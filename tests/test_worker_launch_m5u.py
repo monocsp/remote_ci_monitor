@@ -295,7 +295,8 @@ def test_rw32_c_the_three_key_sets_cover_worker_config_exactly():
     assert worker_launch.key_set_problems(WorkerConfig) == []
     assert {"implementation", "rust_binary", "path"} == set(worker_launch.FRONT_KEYS)
     assert "pair_secret" in worker_launch.HANDOFF_KEYS  # M13 PR2 — Rust 가 관문을 연다
-    assert worker_launch.RUST_REFUSED_KEYS == frozenset()
+    # M10 PR2 — Rust 워커에는 SSH 준비가 없다(약속 J): 두 키는 기본값이 아니면 관문이 거절한다
+    assert worker_launch.RUST_REFUSED_KEYS == frozenset({"ssh_port", "ssh_authorized_keys"})
 
 
 def test_rw32_c_a_new_field_outside_the_sets_is_named():

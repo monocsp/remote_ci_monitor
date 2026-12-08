@@ -47,7 +47,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
-from remote_ci_monitor import __version__
+from remote_ci_monitor import __version__, device_ssh
 from remote_ci_monitor.capabilities import (
     CHECK_LABEL,
     CHECK_REQUESTER,
@@ -1083,6 +1083,11 @@ class App(
                 self.tick_trials()
             except Exception as e:  # noqa: BLE001
                 self.record_error(f"trials: {type(e).__name__}: {_safe(str(e))}")
+            try:
+                # 짝지은 토큰이 사라진 기기의 SSH 키 · 설정을 지운다(M10 §4.10) — M5z 블록 뒤다
+                self.tick_device_ssh()
+            except Exception as e:  # noqa: BLE001
+                self.record_error(f"device ssh: {type(e).__name__}: {_safe(str(e))}")
 
     def tick_schedule(self, now: datetime | None = None) -> tuple[list[int], list[int]]:
         """예약의 주기 판정(M5s §4.1 · §4.7) — 5초 루프가 부른다. `(expired, promoted)`.
@@ -5362,6 +5367,35 @@ class App(
             "fingerprint_hash": fingerprint,
         }
 
+    # ── 기기에 SSH 준비(M10 §4.7 ~ §4.10) ────────────────────────────────────
+
+    @property
+    def device_ssh(self) -> device_ssh.DeviceSsh:
+        got = self.__dict__.get("_device_ssh")
+        if got is None:
+            got = self.__dict__.setdefault("_device_ssh", device_ssh.DeviceSsh.for_app(self))
+        return got
+
+    def worker_ssh(self, token: TokenInfo, body: Any, addr: str | None) -> dict[str, Any]:
+        """`POST /worker/ssh` — 거절은 `ApiError` 로 바꿔 준다."""
+        try:
+            return self.device_ssh.offer(token, body, addr)
+        except device_ssh.SshOfferError as e:
+            raise ApiError(e.status, e.message, code=e.code) from None
+
+    def devices_ssh_doc(self) -> dict[str, Any]:
+        return self.device_ssh.doc()
+
+    def tick_device_ssh(self) -> None:
+        self.device_ssh.reconcile()
+
+    def ssh_addr_changed(self, name: str, addr: str | None) -> None:
+        """등록 주소가 바뀌면 managed `HostName` 을 고친다. 실패해도 등록은 그대로다."""
+        try:
+            self.device_ssh.addr_changed(name, addr)
+        except Exception as e:  # noqa: BLE001
+            self.record_error(f"device ssh: {type(e).__name__}: {_safe(str(e))}")
+
     def worker_device_doc(self, token: TokenInfo) -> dict[str, Any]:
         """`GET /worker/device`(M10 §4.1) — 그 토큰 이름의 기기 줄 하나.
 
@@ -7609,6 +7643,12 @@ class Handler(HandoverHandlerMixin, ShelfHandlerMixin, BaseHTTPRequestHandler):
             self._no_worker_token()
             self._send_json(200, self.app.routing_doc(_int_param(query, "days", 14, 1, 45)))
             return
+        if path == "/api/devices/ssh":
+            # M10 §4.12 — 관리자 Bearer 만. 열쇠 · 지문은 싣지 않는다. 메서드 → 관리자 순서다
+            self._only(method, "GET")
+            self.app.require_admin(self._token())
+            self._send_json(200, self.app.devices_ssh_doc())
+            return
         if path in ("/api/devices", "/api/devices/remove"):
             # 토큰 이름과 연결한 때가 실리므로 `read_auth` 와 상관없이 관리자 Bearer 만 받는다(M5z).
             # 메서드 → 관리자 → 본문 순서다
@@ -8153,6 +8193,16 @@ class Handler(HandoverHandlerMixin, ShelfHandlerMixin, BaseHTTPRequestHandler):
                 # 교체가 있을 때만 키 `handover` 를 더한다(M9 §4.3 3, F82) — 없으면 응답은 그대로다
                 self.app.handover_heartbeat(t, body, answer, str(self.client_address[0]))
                 self._send_json(200, answer)
+            return
+        if path == "/worker/ssh":
+            # M10 §4.8 — 짝지은 워커의 SSH 제안. 인증은 위에서 했고 본문은 8 KiB 까지다
+            self._only(method, "POST")
+            self._send_json(
+                200,
+                self.app.worker_ssh(
+                    t, self._json_body(device_ssh.MAX_BODY), str(self.client_address[0])
+                ),
+            )
             return
         m = _WORKER_JOB_RE.match(path)
         if not m:

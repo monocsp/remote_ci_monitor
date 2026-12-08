@@ -122,6 +122,8 @@ class ServerSection:
     sse_max_connections: int = 16
     sse_keepalive_seconds: int = 15
     public_url: str = ""
+    #: 짝지은 워커에 메인 계정이 쓰는 SSH 접속을 묻지 않고 준비한다(M10 결정 619). 끄는 뒷길
+    device_ssh: bool = True
     git_resolve_timeout_seconds: int = 20  # 제출 시 ls-remote 상한
     git_fetch_timeout_seconds: int = 600  # 자재화(fetch · clone) 상한
     retention_sweep_interval_seconds: int = 3600  # janitor 주기(하한 60)
@@ -573,6 +575,10 @@ class WorkerConfig:
     #: 서버에서 받은 파일을 다시 받지 않으려고 두는 캐시의 한도(M11 §4.7). 기본은 4 GiB, 0 은 끔
     #: (env 키는 없다). 0 이 아니면 `TREE_CACHE_MIN_BYTES`(64 MiB) 이상이어야 한다
     tree_cache_max_bytes: int = 4 * 1024**3
+    #: SSH 준비의 뒷길(M10 §4.7). 시험 · 하네스가 대역 sshd 를 가리킬 때 쓴다. 설치도 워커도
+    #: `worker.toml` 에 적지 않는다 — 사람이 켠 sshd 의 값은 워커가 `sshd -G` 로 읽는다
+    ssh_port: int = 22
+    ssh_authorized_keys: str = ""
 
     @property
     def wants_discovery(self) -> bool:
@@ -2367,6 +2373,8 @@ _WORKER_KEYS = {
     "implementation",
     "rust_binary",
     "tree_cache_max_bytes",
+    "ssh_port",
+    "ssh_authorized_keys",
 }
 #: 워커 구현의 값(M5u 결정 362)
 WORKER_IMPLEMENTATIONS = ("python", "rust")
@@ -2676,6 +2684,8 @@ def load_worker_config(
     _validate_repos(cfg.repos)
     if cfg.git_fetch_timeout_seconds < 1:
         raise ConfigError("worker git_fetch_timeout_seconds must be >= 1")
+    if not 1 <= cfg.ssh_port <= 65535:
+        raise ConfigError("worker ssh_port must be between 1 and 65535")
     if cfg.tree_cache_max_bytes != 0 and cfg.tree_cache_max_bytes < TREE_CACHE_MIN_BYTES:
         raise ConfigError(
             "worker tree_cache_max_bytes must be 0 (off) or at least "

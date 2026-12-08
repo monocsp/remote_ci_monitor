@@ -1288,6 +1288,21 @@ yours to do. Open or close it yourself and that choice is remembered.
 6. **The heaviest processes**, which is usually enough to see what else is competing for it.
 7. Each **remote worker** gets its own card under its pool.
 
+### SSH to a paired worker
+
+A worker you paired with a code prepares SSH for the main computer's account by itself, with no
+question and no command. On the main computer:
+
+```sh
+ssh rcm-build-01       # rcm- plus the worker's name; the plain name works too when no other host uses it
+```
+
+If it does not work, the worker says why in `rcm doctor` (`ssh` row, on both computers). The usual
+reason is `sshd_off`: sshd is not turned on there, and running the install line again turns it on
+(it asks for the administrator password once). `rcm leave` on the worker removes the one line it
+added to `~/.ssh/authorized_keys`. Turn the whole thing off with `device_ssh = false` in
+`server.toml`. Details: [SSH to workers](operating.md#ssh-to-workers).
+
 ### When a worker stops
 
 ![the banner, the down pill and the pool header when a worker stops answering](images/ui/web-worker-down.png)

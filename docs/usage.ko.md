@@ -1211,6 +1211,21 @@ curl "http://macmini.local:8787/api/shelf/latest/app-map-shots?branch=dev"   # �
 6. **무거운 프로세스들.** 보통 이걸로 무엇이 자원을 뺏는지 알 수 있다.
 7. **원격 워커**는 자기 풀 아래 자기 카드를 갖는다.
 
+### 짝지은 워커에 SSH 로 들어가기
+
+코드로 짝지은 워커는 메인 컴퓨터 계정을 위한 SSH 를 스스로 준비합니다. 묻는 것도 치는 명령도
+없습니다. 메인 컴퓨터에서 이렇게 들어갑니다.
+
+```sh
+ssh rcm-build-01       # rcm- 에 워커 이름을 붙입니다. 다른 호스트가 쓰지 않는 이름이면 이름만으로도 됩니다
+```
+
+안 되면 두 컴퓨터의 `rcm doctor` 에 있는 `ssh` 행이 까닭을 말합니다. 흔한 까닭은 `sshd_off` 입니다.
+그 컴퓨터의 sshd 가 꺼져 있는 것이고, 설치 줄을 다시 실행하면 켭니다(관리자 암호를 한 번 묻습니다).
+워커에서 `rcm leave` 를 하면 `~/.ssh/authorized_keys` 에 더했던 줄 하나가 지워집니다. 전부 끄려면
+`server.toml` 에 `device_ssh = false` 를 적습니다. 자세한 것은
+[SSH to workers](operating.md#ssh-to-workers) 에 있습니다.
+
 ### 워커가 멈추면
 
 ![워커가 응답을 멈췄을 때 — 경고 띠 · down 필 · 풀 머리줄](images/ui/web-worker-down.png)

@@ -29982,6 +29982,459 @@ MUTANTS = (
         tests=("worker::tests::rp104_c_an_address_that_did_not_prove_itself_is_not_asked_again",),
         runner="cargo",
     ),
+    # ── M10 PR2 — 메인 · 서브 SSH 와 sshd 계획(docs/m10-workplan.md §7.2) ──
+    Mutant(
+        # device_ssh 꺼짐을 안 본다 — 꺼진 서버가 제안을 받는다(LV39)
+        name="device-ssh-ignores-switch",
+        path="src/remote_ci_monitor/device_ssh.py",
+        old='        if not self._enabled():\n            raise SshOfferError(409, "device ssh is off on this server", "device_ssh_off")\n',  # noqa: E501
+        new="",
+        tests=(
+            "tests/test_device_ssh_m10.py::test_lv39_a_server_with_the_switch_off_answers_409_and_writes_nothing",
+        ),
+    ),
+    Mutant(
+        # device_ssh 의 코드 기본을 끈다(LV43)
+        name="device-ssh-default-off",
+        path="src/remote_ci_monitor/config.py",
+        old="    device_ssh: bool = True\n",
+        new="    device_ssh: bool = False\n",
+        tests=(
+            "tests/test_device_ssh_m10.py::test_lv43_the_default_switch_is_on_and_a_good_offer_gets_a_signed_ed25519_key",
+        ),
+    ),
+    Mutant(
+        # pair_id 가 없는 토큰도 받는다(LV40)
+        name="device-ssh-unpaired-accepted",
+        path="src/remote_ci_monitor/device_ssh.py",
+        old='        if not pair_id:\n            raise SshOfferError(403, "only a paired worker can offer ssh", "pair_required")\n',  # noqa: E501
+        new="",
+        tests=(
+            "tests/test_device_ssh_m10.py::test_lv40_an_unpaired_worker_token_is_403_pair_required_and_nothing_appears",
+        ),
+    ),
+    Mutant(
+        # 제안 MAC 검사를 뺀다(LV41)
+        name="device-ssh-offer-mac-skipped",
+        path="src/remote_ci_monitor/device_ssh.py",
+        old='        if not pair_core.same_mac(body["mac"], want):\n            raise SshOfferError(403, "the offer\'s mac is wrong", "ssh_offer_bad_mac")\n',  # noqa: E501
+        new="",
+        tests=("tests/test_device_ssh_m10.py::test_lv41_a_wrong_mac_is_403_and_nothing_appears",),
+    ),
+    Mutant(
+        # 호스트 키 꼴 검사를 느슨하게 — 줄바꿈이 든 키도 받는다(LV42)
+        name="device-ssh-key-options-accepted",
+        path="src/remote_ci_monitor/core/sshfiles.py",
+        old='    r" [A-Za-z0-9+/=]{1,1024}"\n',
+        new='    r" [\\s\\S]{1,1024}"\n',
+        tests=(
+            "tests/test_device_ssh_m10.py::test_lv42_malformed_offers_are_400_and_nothing_appears",
+        ),
+    ),
+    Mutant(
+        # 홈 비교를 뺀다 — 계정 홈이 Path.home() 과 달라도 쓴다(LV47)
+        name="device-ssh-writes-foreign-home",
+        path="src/remote_ci_monitor/device_ssh.py",
+        old="        if home is None or Path(os.path.realpath(home)) != Path(os.path.realpath(Path.home())):\n",  # noqa: E501
+        new="        if home is None:\n",
+        tests=(
+            "tests/test_device_ssh_m10.py::test_lv47_a_home_that_is_not_the_account_home_is_never_written",
+        ),
+    ),
+    Mutant(
+        # account_home() 이 None 이면 Path.home() 을 쓴다(LV47)
+        name="device-ssh-home-unknown-writes",
+        path="src/remote_ci_monitor/device_ssh.py",
+        old="        home = account_setup.account_home()\n        if home is None or Path(os.path.realpath(home))",  # noqa: E501
+        new="        home = account_setup.account_home() or Path.home()\n        if home is None or Path(os.path.realpath(home))",  # noqa: E501
+        tests=(
+            "tests/test_device_ssh_m10.py::test_lv47_a_home_that_is_not_the_account_home_is_never_written",
+        ),
+    ),
+    Mutant(
+        # 별칭 충돌 검사를 뺀다(LV48)
+        name="device-ssh-shadows-user-alias",
+        path="src/remote_ci_monitor/core/sshfiles.py",
+        old="        if cand.lower() in user_tokens or (cand == name and known(cand)):\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_device_ssh_m10.py::test_lv48_a_host_the_user_already_has_keeps_its_name_and_the_alias_is_prefixed",
+        ),
+    ),
+    Mutant(
+        # 임시 파일 + 이름 바꾸기 대신 제자리에 쓴다(LV50)
+        name="device-ssh-writes-in-place",
+        path="src/remote_ci_monitor/core/sshfiles.py",
+        old="        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)\n",
+        new="        fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)\n",
+        tests=(
+            "tests/test_device_ssh_m10.py::test_lv50_the_managed_files_are_written_through_a_rename",
+        ),
+    ),
+    Mutant(
+        # 대조가 revoked_at 을 보지 않는다(LV51)
+        name="device-ssh-keeps-revoked",
+        path="src/remote_ci_monitor/device_ssh.py",
+        old="                if t.revoked_at is None and t.pair_id\n",
+        new="                if t.pair_id\n",
+        tests=(
+            "tests/test_device_ssh_m10.py::test_lv51_a_revoked_token_takes_its_files_with_it_after_the_next_turn_and_only_its_own",
+        ),
+    ),
+    Mutant(
+        # 대조가 맞는 기기 항목까지 지운다(LV51)
+        name="device-ssh-reconcile-wipes-all",
+        path="src/remote_ci_monitor/device_ssh.py",
+        old='                if alive.get(name) != doc["devices"][name].get("connected_at"):\n',
+        new="                if True:\n",
+        tests=(
+            "tests/test_device_ssh_m10.py::test_lv51_a_revoked_token_takes_its_files_with_it_after_the_next_turn_and_only_its_own",
+        ),
+    ),
+    Mutant(
+        # 점 검사를 뺀다 — 점이 든 이름도 둘째 별칭이 된다(LV85)
+        name="device-ssh-dotted-alias",
+        path="src/remote_ci_monitor/core/sshfiles.py",
+        old='        if cand == name and "." in name:\n            continue\n',
+        new="",
+        tests=(
+            "tests/test_device_ssh_m10.py::test_lv85_a_dotted_device_name_only_gets_the_prefixed_alias",
+        ),
+    ),
+    Mutant(
+        # known_hosts 검사를 뺀다(LV86)
+        name="device-ssh-ignores-known-hosts",
+        path="src/remote_ci_monitor/device_ssh.py",
+        old="    return done.returncode != 1\n",
+        new="    return False\n",
+        tests=(
+            "tests/test_device_ssh_m10.py::test_lv86_a_name_in_known_hosts_or_an_unknown_world_never_becomes_a_plain_alias",
+        ),
+    ),
+    Mutant(
+        # 대조가 입력 파일의 바뀜을 보지 않는다 — 한 번 정한 별칭을 둔다(LV87)
+        name="device-ssh-alias-checked-once",
+        path="src/remote_ci_monitor/device_ssh.py",
+        old='                d["aliases"] = sf.choose_aliases(name, user_tokens=tokens, known=known)\n',  # noqa: E501
+        new='                d["aliases"] = d.get("aliases") or sf.choose_aliases(\n                    name, user_tokens=tokens, known=known\n                )\n',  # noqa: E501
+        tests=(
+            "tests/test_device_ssh_m10.py::test_lv87_a_host_added_later_to_an_included_file_takes_the_plain_alias_away",
+        ),
+    ),
+    Mutant(
+        # 기본 자리 규칙을 뺀다 — 어떤 data_dir 도 사용자 config 에 묶는다(LV88)
+        name="device-ssh-include-any-data-dir",
+        path="src/remote_ci_monitor/device_ssh.py",
+        old='        if account_setup.real_path(data) != account_setup.real_path(\n            home / ".local" / "share" / "rcm"\n        ):\n',  # noqa: E501
+        new="        if False:\n",
+        tests=(
+            "tests/test_device_ssh_m10.py::test_lv88_a_data_dir_that_is_not_the_default_never_touches_the_user_config",
+        ),
+    ),
+    Mutant(
+        # 준비 전에 TTY 면 묻는다(LV57)
+        name="ssh-offer-asks-first",
+        path="src/remote_ci_monitor/ssh_offer.py",
+        old="            plan = self.plan()\n",
+        new='            plan = self.plan()\n            if sys.stdin.isatty():\n                input("prepare ssh? [y/N] ")\n',  # noqa: E501
+        tests=(
+            "tests/test_ssh_offer_m10.py::test_lv57_no_prompt_and_no_read_of_stdin_whether_or_not_it_is_a_tty",
+        ),
+    ),
+    Mutant(
+        # 줄에서 expiry-time 을 뺀다(LV56)
+        name="ssh-line-without-expiry",
+        path="src/remote_ci_monitor/core/sshfiles.py",
+        old="    return f'{OPTIONS},expiry-time=\"{expiry_text(expires)}\" {public_key} {MARK} pair:{pair_id}'\n",  # noqa: E501
+        new="    return f'{OPTIONS} {public_key} {MARK} pair:{pair_id}'\n",
+        tests=(
+            "tests/test_ssh_offer_m10.py::test_lv56_a_paired_worker_offers_once_and_writes_one_line_leaving_the_rest",
+        ),
+    ),
+    Mutant(
+        # 갱신의 「마지막 2H 안 연락」 조건을 뺀다(LV108)
+        name="ssh-renew-without-contact",
+        path="src/remote_ci_monitor/ssh_offer.py",
+        old="            if heard is None or now - heard > timedelta(seconds=2 * self._heartbeat):\n",  # noqa: E501
+        new="            if False:\n",
+        tests=(
+            "tests/test_ssh_offer_m10.py::test_lv108_without_a_contact_in_the_last_two_heartbeat_periods_the_line_stays",
+        ),
+    ),
+    Mutant(
+        # 자체 시험이 끝나도 임시 줄을 남긴다(LV109)
+        name="ssh-selftest-line-kept",
+        path="src/remote_ci_monitor/ssh_offer.py",
+        old="            if written:  # mutcheck: ssh-selftest-line-kept\n",
+        new="            if False:\n",
+        tests=(
+            "tests/test_ssh_offer_m10.py::test_lv109_the_selftest_line_and_key_are_gone_after_either_result",
+        ),
+    ),
+    Mutant(
+        # not_prepared 제안을 prepared 로 적는다(LV58)
+        name="ssh-unavailable-recorded-as-ready",
+        path="src/remote_ci_monitor/device_ssh.py",
+        old='            "state": "not_prepared",\n            "why": why,\n            "aliases": [],\n',  # noqa: E501
+        new='            "state": "prepared",\n            "why": why,\n            "aliases": [],\n',  # noqa: E501
+        tests=(
+            "tests/test_device_ssh_m10.py::test_lv58_a_not_prepared_offer_is_never_recorded_as_ready",
+        ),
+    ),
+    Mutant(
+        # GET /api/devices/ssh 의 관리자 검사를 뺀다(LV111)
+        name="ssh-state-route-open",
+        path="src/remote_ci_monitor/server.py",
+        old="            self.app.require_admin(self._token())\n            self._send_json(200, self.app.devices_ssh_doc())\n",  # noqa: E501
+        new="            self._send_json(200, self.app.devices_ssh_doc())\n",
+        tests=(
+            "tests/test_device_ssh_m10.py::test_lv111_the_state_route_is_admin_only_and_carries_no_key_material",
+        ),
+    ),
+    Mutant(
+        # ssh_mac 검사를 뺀다(LV60)
+        name="ssh-offer-trusts-unsigned-key",
+        path="src/remote_ci_monitor/ssh_offer.py",
+        old='            or not pair_core.same_mac(doc.get("ssh_mac"), want)\n',
+        new="",
+        tests=(
+            "tests/test_ssh_offer_m10.py::test_lv60_a_missing_or_wrong_ssh_mac_writes_nothing_and_the_worker_goes_on",
+        ),
+    ),
+    Mutant(
+        # 서버의 options · public_key 를 검사 없이 줄에 쓴다(LV89)
+        name="ssh-offer-takes-server-options",
+        path="src/remote_ci_monitor/ssh_offer.py",
+        old="            or options != sf.OPTIONS\n            or not sf.public_key_ok(public)\n",
+        new="",
+        tests=(
+            "tests/test_ssh_offer_m10.py::test_lv89_a_signed_answer_with_a_bad_options_or_key_is_not_written",
+        ),
+    ),
+    Mutant(
+        # 줄바꿈 없는 마지막 줄 처리를 뺀다(LV61)
+        name="ssh-offer-joins-last-line",
+        path="src/remote_ci_monitor/core/sshfiles.py",
+        old='    return f"{text}\\n{line}"\n',
+        new='    return f"{text}{line}\\n"\n',
+        tests=(
+            "tests/test_ssh_offer_m10.py::test_lv61_a_file_without_a_final_newline_keeps_its_bytes_and_the_line_has_its_own_line",
+        ),
+    ),
+    Mutant(
+        # 치우기에서 줄 지우기를 뺀다(LV62)
+        name="ssh-line-kept-after-leave",
+        path="src/remote_ci_monitor/leave_cleanup.py",
+        old="        ssh_offer.remove_line(data)  # mutcheck: ssh-line-kept-after-leave\n",
+        new="        pass\n",
+        tests=(
+            "tests/test_ssh_offer_m10.py::test_lv62_the_cleanup_takes_the_line_and_the_bytes_return_to_before",
+        ),
+    ),
+    Mutant(
+        # J6 의 줄 지우기를 뺀다(LV63)
+        name="ssh-line-kept-after-revoked",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old="            self.ssh_remove()  # mutcheck: ssh-line-kept-after-revoked\n",
+        new="            pass\n",
+        tests=(
+            "tests/test_ssh_offer_m10.py::test_lv63_a_proved_401_removes_the_line_before_the_worker_ends",
+        ),
+    ),
+    Mutant(
+        # J6 조건을 빼서 J7 · J9 에서도 줄을 지운다(LV90)
+        name="ssh-line-dropped-on-any-terminal",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old='        if reason == "token_rejected":\n            self.ssh_remove()',
+        new="        if True:\n            self.ssh_remove()",
+        tests=(
+            "tests/test_ssh_offer_m10.py::test_lv90_other_terminals_keep_the_line_the_settings_and_the_files",
+        ),
+    ),
+    Mutant(
+        # 서브의 기본 자리 규칙을 뺀다(LV91)
+        name="ssh-offer-default-path-any-data-dir",
+        path="src/remote_ci_monitor/ssh_offer.py",
+        old="            if account_setup.real_path(self.data_path) != account_setup.real_path(default):\n",  # noqa: E501
+        new="            if False:\n",
+        tests=(
+            "tests/test_ssh_offer_m10.py::test_lv91_a_custom_data_dir_without_an_explicit_file_is_not_prepared",
+        ),
+    ),
+    Mutant(
+        # 서비스 상태가 켜짐이어도 켜기 · 050-rcm.conf 를 낸다(LV112)
+        name="sshd-plan-touches-running-sshd",
+        path="src/remote_ci_monitor/sshd_setup.py",
+        old='    if facts.sshd_state != "off" or facts.match_found:\n        return []\n',
+        new="    if facts.match_found:\n        return []\n",
+        tests=("tests/test_sshd_setup_m10.py",),
+    ),
+    Mutant(
+        # 050-rcm.conf 를 내지 않는다(LV112)
+        name="sshd-plan-password-left-open",
+        path="src/remote_ci_monitor/sshd_setup.py",
+        old="    acts.append(_conf_write(facts, guard))\n",
+        new="",
+        tests=("tests/test_sshd_setup_m10.py",),
+    ),
+    Mutant(
+        # sshd -T 의 키로만 확인을 빼고 켠다(LV113)
+        name="sshd-plan-enables-without-key-only",
+        path="src/remote_ci_monitor/sshd_setup.py",
+        old='        ci.AdminCheck(("sshd", "-T", "-C", target), KEY_ONLY_EXPECT),\n',
+        new="",
+        tests=("tests/test_sshd_setup_m10.py",),
+    ),
+    Mutant(
+        # 서브 doctor 의 ok 문장을 「can open a session」으로(LV70)
+        name="ssh-doctor-claims-reachable",
+        path="src/remote_ci_monitor/doctor.py",
+        old="can reach this computer is not checked",
+        new="can open a session",
+        tests=(
+            "tests/test_ssh_offer_m10.py::test_lv70_the_worker_row_says_only_what_was_checked_on_this_computer",
+        ),
+    ),
+    Mutant(
+        # 050-rcm.conf 쓰기를 켜기 argv 뒤로 옮긴다(LV112)
+        name="sshd-plan-enables-before-conf",
+        path="src/remote_ci_monitor/sshd_setup.py",
+        old="    acts.append(_conf_write(facts, guard))\n",
+        new='    acts.append(ci.AdminRun(("systemctl", "enable", "--now", service)))\n    acts.append(_conf_write(facts, guard))\n',  # noqa: E501
+        tests=("tests/test_sshd_setup_m10.py",),
+    ),
+    Mutant(
+        # 「이미 켜짐」을 서비스 상태 대신 127.0.0.1:22 배너로 판다(LV112)
+        name="sshd-plan-banner-means-on",
+        path="src/remote_ci_monitor/sshd_setup.py",
+        old='        base["sshd_state"] = _linux_state(units, run) if units else "unknown"\n',
+        new='        base["sshd_state"] = (\n            "on" if run(["ssh-keyscan", "-p", "22", "127.0.0.1"])[0] == 0 else "off"\n        ) if units else "unknown"\n',  # noqa: E501
+        tests=("tests/test_sshd_setup_m10.py",),
+    ),
+    Mutant(
+        # 검사에서 -C 와 Match grep 을 뺀다(LV113)
+        name="sshd-plan-check-without-match",
+        path="src/remote_ci_monitor/sshd_setup.py",
+        old='                "^[[:space:]]*match[[:space:]]",\n',
+        new='                "^$",\n',
+        tests=("tests/test_sshd_setup_m10.py",),
+    ),
+    Mutant(
+        # policy-rc.d 쓰기를 뺀다(LV113)
+        name="sshd-plan-apt-unguarded",
+        path="src/remote_ci_monitor/sshd_setup.py",
+        old='        acts.append(ci.AdminWrite(POLICY_RC, POLICY_RC_BYTES, 0o755, undo="remove"))\n',  # noqa: E501
+        new="        pass\n",
+        tests=("tests/test_sshd_setup_m10.py",),
+    ),
+    Mutant(
+        # m10_ssh_live.sh 의 운영 거절을 뺀다(LV135)
+        name="ssh-live-runs-on-production",
+        path="scripts/acceptance/m10_ssh_live.sh",
+        old="  if is_production; then\n",
+        new="  if false; then\n",
+        tests=(
+            "tests/test_ssh_live_refusal_m10.py::test_lv135_a_production_machine_is_refused_with_no_sshd_or_keygen_run",
+        ),
+    ),
+    Mutant(
+        # 워커의 준비가 sshd -G 의 포트를 읽지 않고 22 만 쓴다(LV144)
+        name="ssh-offer-ignores-sshd-port",
+        path="src/remote_ci_monitor/ssh_offer.py",
+        old="        if port == 22 and sshd_port is not None:\n",
+        new="        if False:\n",
+        tests=("tests/test_ssh_offer_m10.py::test_lv144_a_the_port_and_the_file_come_from_sshd",),
+    ),
+    Mutant(
+        # 구성원 여부를 보지 않고 접근 그룹 동작과 그 undo 를 늘 넣는다(LV138)
+        name="sshd-plan-undoes-preexisting",
+        path="src/remote_ci_monitor/sshd_setup.py",
+        old="    if facts.access_group and not facts.group_member:\n",
+        new="    if facts.access_group:\n",
+        tests=("tests/test_sshd_setup_m10.py",),
+    ),
+    Mutant(
+        # policy-rc.d 쓰기의 undo 를 뺀다(LV113)
+        name="sshd-plan-policy-rc-without-undo",
+        path="src/remote_ci_monitor/sshd_setup.py",
+        old='        acts.append(ci.AdminWrite(POLICY_RC, POLICY_RC_BYTES, 0o755, undo="remove"))\n',  # noqa: E501
+        new="        acts.append(ci.AdminWrite(POLICY_RC, POLICY_RC_BYTES, 0o755))\n",
+        tests=("tests/test_sshd_setup_m10.py",),
+    ),
+    Mutant(
+        # systemsetup 동작의 fallback 을 뺀다(LV112)
+        name="sshd-plan-macos-no-fallback",
+        path="src/remote_ci_monitor/sshd_setup.py",
+        old='            fallback=("launchctl", "bootstrap", "system", MAC_PLIST),\n',
+        new="",
+        tests=("tests/test_sshd_setup_m10.py",),
+    ),
+    Mutant(
+        # 되돌림 자리(true 동작)를 뺀다(LV112)
+        name="sshd-plan-no-undo-anchor",
+        path="src/remote_ci_monitor/sshd_setup.py",
+        old='        ci.AdminRun(("true",), undo=("launchctl", "bootout", MAC_LABEL)),\n',
+        new="",
+        tests=("tests/test_sshd_setup_m10.py",),
+    ),
+    Mutant(
+        # 동작마다 AdminStep 하나로 낸다(LV112)
+        name="sshd-plan-split-steps",
+        path="src/remote_ci_monitor/sshd_setup.py",
+        old='    return [ci.AdminStep("sshd", why, tuple(acts))]\n',
+        new='    return [ci.AdminStep("sshd", why, (a,)) for a in acts]\n',
+        tests=("tests/test_sshd_setup_m10.py",),
+    ),
+    Mutant(
+        # 설정 쓰기의 undo_guard 를 None 으로 둔다(LV112)
+        name="sshd-plan-conf-undo-unguarded",
+        path="src/remote_ci_monitor/sshd_setup.py",
+        old="        undo_guard=guard,\n",
+        new="        undo_guard=None,\n",
+        tests=("tests/test_sshd_setup_m10.py",),
+    ),
+    Mutant(
+        # 끄기와 가드 G 의 유닛 목록에서 ssh.socket 을 뺀다(LV113)
+        name="sshd-plan-socket-left-on",
+        path="src/remote_ci_monitor/sshd_setup.py",
+        old="    units = facts.units or _default_units(facts.packager)\n",
+        new='    units = tuple(u for u in (facts.units or _default_units(facts.packager)) if u != "ssh.socket")\n',  # noqa: E501
+        tests=("tests/test_sshd_setup_m10.py",),
+    ),
+    Mutant(
+        # S1 이 .service 유닛만 읽는다 — 소켓만 켜진 sshd 를 꺼짐으로 읽는다(LV113)
+        name="sshd-plan-s1-ignores-socket",
+        path="src/remote_ci_monitor/sshd_setup.py",
+        old="        units = tuple(u for u in UNIT_NAMES if u in listed) if code == 0 else ()\n",
+        new='        units = tuple(u for u in UNIT_NAMES if u in listed and u.endswith(".service")) if code == 0 else ()\n',  # noqa: E501
+        tests=("tests/test_sshd_setup_m10.py",),
+    ),
+    Mutant(
+        # sshd 단계가 비어도 방화벽 단계를 낸다(LV113)
+        name="sshd-firewall-without-sshd-step",
+        path="src/remote_ci_monitor/sshd_setup.py",
+        old='    if facts.sshd_state != "off" or facts.match_found:\n        return []\n',
+        new='    if facts.sshd_state != "off" or facts.match_found:\n        fw = _plan_firewall(facts, facts.units) if facts.platform == "linux" else None\n        return [fw] if fw is not None else []\n',  # noqa: E501
+        tests=("tests/test_sshd_setup_m10.py",),
+    ),
+    Mutant(
+        # 방화벽이 S11 의 포트 대신 22 를 쓴다(LV138)
+        name="sshd-firewall-default-port",
+        path="src/remote_ci_monitor/sshd_setup.py",
+        old='    port = f"{facts.port}/tcp"\n',
+        new='    port = "22/tcp"\n',
+        tests=("tests/test_sshd_setup_m10.py",),
+    ),
+    Mutant(
+        # SSH 일을 기다리지 않고 치운다(LV168)
+        name="leave-ssh-beside-the-cleanup",
+        path="src/remote_ci_monitor/ssh_offer.py",
+        old="        self.closing.set()\n        with self._lock:\n            self._closed = True\n            thread = self._thread\n        if thread is not None and thread is not threading.current_thread():\n            thread.join()  # mutcheck: leave-ssh-beside-the-cleanup\n",  # noqa: E501
+        new="        self.closing.set()\n        self._closed = True\n",
+        tests=(
+            "tests/test_ssh_offer_m10.py::test_lv168_j6_while_a_write_is_stalled_waits_for_it_and_then_no_line_is_left",
+        ),
+    ),
 )
 
 
