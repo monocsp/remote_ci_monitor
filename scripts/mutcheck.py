@@ -30162,7 +30162,7 @@ MUTANTS = (
         name="m13-ssh-helper-ignores-last-ok",
         path="src/remote_ci_monitor/worker_helper.py",
         old="        contact=lambda: heard,\n",
-        new="        contact=lambda: datetime.now(UTC),\n",
+        new="        contact=lambda: datetime.max.replace(tzinfo=UTC),\n",
         tests=("tests/test_rust_ssh_m13.py::test_rp137_an_old_last_contact_keeps_the_bytes",),
     ),
     Mutant(

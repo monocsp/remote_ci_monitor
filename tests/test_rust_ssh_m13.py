@@ -151,6 +151,6 @@ def test_pr4_the_offer_is_signed_with_the_name_the_parent_registered_under(sub):
 def test_rp137_an_old_last_contact_keeps_the_bytes(sub):  # noqa: F811
     # RP137 — 마지막 연락이 2H 보다 오래됐으면 키 파일이 그대로다
     before = _prepared_near_expiry(sub)
-    out = _ssh_helper(sub, last_ok_age=3600)
+    out = _ssh_helper(sub, last_ok_age=3 * 3600)
     assert out and out[-1]["type"] == "done", out
     assert sub.ak_bytes() == before
