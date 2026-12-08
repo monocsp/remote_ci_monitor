@@ -30776,6 +30776,30 @@ MUTANTS = (
         new="",
         tests=("tests/test_install_sshd_m10.py",),
     ),
+    Mutant(
+        # 쓴 파일을 되읽어 견주지 않는다 — 바뀐 임시 파일의 내용이 그대로 남는다(TOCTOU)
+        name="admin-write-skips-readback",
+        path="src/remote_ci_monitor/install.py",
+        old="        if a.mode & 0o004 and self.env.read_bytes(a.path) != a.content:\n",
+        new="        if False:\n",
+        tests=("tests/test_install_sshd_m10.py",),
+    ),
+    Mutant(
+        # 실패한 sshd 단계 뒤에 까닭 줄을 붙이지 않는다(LV133 · LV147)
+        name="sshd-failure-lines-not-added",
+        path="src/remote_ci_monitor/install.py",
+        old='        if "sshd" in out.failed:\n',
+        new="        if False:\n",
+        tests=("tests/test_install_sshd_m10.py",),
+    ),
+    Mutant(
+        # 제공자에게 읽는 수단을 주지 않는다 — 진짜 설치에서 sshd 단계가 한 번도 서지 않는다(LV114)
+        name="sshd-facts-without-reader",
+        path="src/remote_ci_monitor/install.py",
+        old="            read=self._read,\n",
+        new="            read=None,\n",
+        tests=("tests/test_install_sshd_m10.py",),
+    ),
 )
 
 

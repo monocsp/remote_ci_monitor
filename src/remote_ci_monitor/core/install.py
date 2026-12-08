@@ -730,6 +730,10 @@ def signal_exit_code(signum: int) -> int:
 
 
 SUDO_EVERY_STEP = "this computer's sudo asks for the password for every step"
+NOT_WHAT_RCM_WROTE = (
+    "the file's content was not what rcm wrote (the temporary file may have been replaced), "
+    "so rcm removed it"
+)
 TOOLS_NO_TERMINAL = "no terminal here — the coordinator's install commands were not run"
 
 

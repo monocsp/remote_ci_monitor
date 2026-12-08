@@ -18,7 +18,15 @@ import pytest
 from m10_system_guard import refuse_real_system  # noqa: F401
 from remote_ci_monitor import sshd_setup as ss
 from remote_ci_monitor.core import install as ci
-from test_install_admin_m8 import FW, Host, _safe_signals, run_steps, said  # noqa: F401
+from test_install_admin_m8 import (  # noqa: F401
+    FW,
+    Host,
+    _safe_signals,
+    bare_env,
+    plan_of,
+    said,
+)
+from test_install_admin_m8 import run_steps as _run_steps  # noqa: F401
 
 CONF = ss.CONF
 POLICY = ss.POLICY_RC
@@ -87,6 +95,15 @@ class RootedHost(Host):
             if cmd[: len(prefix)] == prefix:
                 return code, out
         return 0, ""
+
+
+def run_steps(host, steps, marker=None, **over):
+    """M8 의 `run_steps` 와 같다. 다만 되읽는 수단(`read_bytes`)이 가짜 `/etc` 를 본다."""
+    env = bare_env(host.tmp, host, **over)
+    env.read_bytes = host.read  # type: ignore[attr-defined]
+    marker = marker or ci.Marker(root=str(env.root))
+    outcome = install.run_admin(env, plan_of(host, steps).steps, marker)
+    return outcome, env, marker
 
 
 @pytest.fixture
@@ -626,3 +643,176 @@ def test_lv114_the_provider_reads_with_the_injected_reader_never_the_real_system
     )
     assert "launchctl print-disabled system" in seen
     assert not any(re.match(r"(sudo|systemsetup|dseditgroup)\b", s) for s in seen)
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# 2라운드 — 진짜 설치 흐름(`Rig`) 위의 LV114 · LV134 · 요약 줄, AdminWrite 의 임시 파일(TOCTOU)
+# ═════════════════════════════════════════════════════════════════════════════
+
+import hashlib  # noqa: E402
+
+from remote_ci_monitor import install  # noqa: E402
+from test_install_admin_m8 import wire  # noqa: E402
+from test_install_m8 import Rig  # noqa: E402
+from test_ssh_offer_m10 import Sub  # noqa: E402
+
+MAC_PROBES = {
+    ("launchctl", "print-disabled", "system"): (0, '\t"com.openssh.sshd" => disabled\n'),
+    ("launchctl", "print", "system/com.openssh.sshd"): (113, ""),
+    ("dscl", ".", "-read", "/Groups/com.apple.access_ssh", "GroupMembership"): (
+        0,
+        "GroupMembership: root\n",
+    ),
+    ("sshd", "-G"): (0, "port 22\n"),
+}
+
+
+def rig_with_sshd(tmp_path, monkeypatch, *, on: bool = False):
+    """짝지은 워커(macOS) 설치 한 번의 대역 — sudo · 서비스 관리자 · /etc 는 모두 가짜다."""
+    rig = Rig(tmp_path, monkeypatch)
+    host = RootedHost(tmp_path)
+    wire(rig, host)
+    rig.env.lexists = host.lexists
+    rig.env.read_bytes = host.read
+    rig.env.listdir = lambda path: []
+    host.files["/etc/ssh/sshd_config"] = "Include /etc/ssh/sshd_config.d/*\n"
+    host.put("/etc/ssh/ssh_host_ed25519_key")
+    host.put("/etc/ssh/ssh_host_ecdsa_key")
+    host.put("/etc/ssh/ssh_host_rsa_key")
+    host.probes.update(MAC_PROBES)
+    if on:
+        host.probes[("launchctl", "print-disabled", "system")] = (
+            0,
+            '\t"com.openssh.sshd" => enabled\n',
+        )
+    answer_checks(host, linux=False)
+    host.answers.append((MAC_GUARD, 0, ""))
+    return rig, host
+
+
+def test_lv114_through_the_install_an_off_sshd_adds_one_step_under_one_password(
+    tmp_path, monkeypatch
+):
+    rig, host = rig_with_sshd(tmp_path, monkeypatch)
+    assert rig.run() == 0, rig.text()
+    assert host.sudo_without_n() == [("-v",)], host.sudo
+    assert host.events.index("sudo -v") > host.events.index("setup done")
+    assert ("/usr/sbin/systemsetup", "-f", "-setremotelogin", "on") in host.cmds
+    assert host.read(CONF) == ss.CONF_BYTES
+    assert "rcm will do as administrator:" in rig.text() and "  sshd  (" in rig.text()
+    assert host.events[-1] == "sudo -k"
+
+
+def test_lv114_through_the_install_an_sshd_that_is_on_means_no_admin_step_and_the_same_worker_toml(
+    tmp_path, monkeypatch
+):
+    rig, host = rig_with_sshd(tmp_path, monkeypatch, on=True)
+    assert rig.run() == 0, rig.text()
+    assert host.sudo == [] and host.cmds == []
+    toml = (rig.cfg / "worker.toml").read_text()
+    assert "ssh_port" not in toml and "ssh_authorized_keys" not in toml
+    assert toml.startswith('server = "http://c:1"\n')
+
+
+def test_lv114_through_the_install_without_a_paired_main_the_provider_does_nothing(
+    tmp_path, monkeypatch
+):
+    rig, host = rig_with_sshd(tmp_path, monkeypatch)
+    rig.role = "client"
+    rig.run()
+    assert host.cmds == []
+
+
+def test_lv133_through_the_install_a_failed_step_prints_the_reason_line_and_keeps_exit_zero(
+    tmp_path, monkeypatch
+):
+    rig, host = rig_with_sshd(tmp_path, monkeypatch)
+    host.once.append(("/usr/sbin/systemsetup",))
+    host.rules.append((MAC_BOOTSTRAP, 1, "no"))
+    assert rig.run() == 0, rig.text()
+    text = rig.text()
+    assert "not done (failed): sshd — " in text
+    assert "sshd_off — " in text
+    assert host.read(CONF) is None
+
+
+def test_lv147_through_the_install_a_failed_undo_leaves_the_file_and_says_sshd_may_still_run(
+    tmp_path, monkeypatch
+):
+    rig, host = rig_with_sshd(tmp_path, monkeypatch)
+    host.rules.append((("/bin/launchctl", "bootout"), 1, "no such job"))
+    host.rules.append((("/usr/bin/ssh-keyscan",), 0, "nothing"))
+    assert rig.run() == 0, rig.text()
+    text = rig.text()
+    assert "left in place: " + CONF in text
+    assert MAY_STILL in text and "did not turn sshd on" not in text
+    assert host.read(CONF) == ss.CONF_BYTES
+
+
+def snapshot(folder):
+    return {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(folder.iterdir())}
+
+
+def test_lv134_install_with_the_step_on_touches_nothing_in_ssh_and_the_first_start_adds_one_line(
+    tmp_path,
+    monkeypatch,
+    refuse_real_system,  # noqa: F811
+):
+    rig, host = rig_with_sshd(tmp_path, monkeypatch)
+    account = (
+        refuse_real_system  # 가드가 계정의 홈으로 돌려 놓은 tmp 홈 — 워커가 `~/.ssh` 로 보는 곳
+    )
+    ssh = account / ".ssh"
+    ssh.mkdir(mode=0o700)
+    (ssh / "config").write_text("Host x\n  HostName y\n")
+    (ssh / "id_ed25519").write_text("not a real key\n")
+    (ssh / "known_hosts").write_text("example ssh-ed25519 AAAA\n")
+    (ssh / "authorized_keys").write_text("ssh-ed25519 AAAAC3 person@laptop\n")
+    before = snapshot(ssh)
+    assert rig.run() == 0, rig.text()
+    assert ("/usr/sbin/systemsetup", "-f", "-setremotelogin", "on") in host.cmds
+    assert snapshot(ssh) == before, "the install itself never touches ~/.ssh"
+    assert not (rig.home / ".ssh").exists()
+    monkeypatch.setattr(
+        install.rcm_setup, "account_home", lambda: account
+    )  # Rig 가 None 으로 돌려 놓았다
+    sub = Sub(account)
+    sub.offer.prepare()
+    after = snapshot(ssh)
+    changed = {n for n in after if before.get(n) != after[n]}
+    assert changed == {"authorized_keys"}, changed
+    text = (ssh / "authorized_keys").read_text()
+    kept = "ssh-ed25519 AAAAC3 person@laptop\n"
+    assert text.startswith(kept)
+    extra = text[len(kept) :].splitlines()
+    assert len(extra) == 1 and f"pair:{sub.pair_id}" in extra[0] and "rcm-managed" in extra[0]
+
+
+# ── AdminWrite 의 임시 파일 — root 는 사용자가 바꿔칠 수 있는 파일을 믿지 않는다 ──────────
+
+
+def test_toctou_a_temp_file_swapped_before_root_reads_it_is_noticed_and_the_file_is_removed(
+    tmp_path,
+):
+    host = RootedHost(tmp_path)
+
+    def swap(cmd):
+        if cmd[0] == ci.INSTALL_BIN:
+            Path(cmd[3]).write_bytes(b"PasswordAuthentication yes\n")
+
+    host.on_cmd = swap
+    answer_checks(host, linux=False)
+    host.answers.append((MAC_GUARD, 0, ""))
+    outcome, _, _ = run_steps(host, ss.plan(mac_facts()))
+    assert outcome.failed == ["sshd"]
+    assert host.read(CONF) is None, "the swapped content must not stay"
+    assert (ci.RM_BIN, "-f", CONF) in host.cmds
+    assert any("not what rcm wrote" in ln for ln in outcome.lines), outcome.lines
+
+
+def test_toctou_an_untouched_temp_file_costs_no_extra_command(host):
+    answer_checks(host, linux=False)
+    host.answers.append((MAC_GUARD, 0, ""))
+    outcome, _, _ = run_steps(host, ss.plan(mac_facts()))
+    assert outcome.done == ["sshd"]
+    assert [c for c in host.cmds if c[0] == ci.RM_BIN] == []

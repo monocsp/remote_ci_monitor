@@ -381,6 +381,11 @@ question, and is done through `sudo` with these limits. They are what to audit.
   guard (for example "only if the service is really off") is skipped when the guard fails or an
   earlier undo failed, and the line says `left in place: …`. Failed steps are listed in the
   summary and do not change the exit code.
+- A file the installer writes goes through a temporary file in a private folder of yours. Root
+  copies it with `/usr/bin/install`, and the installer then reads the written file back as you
+  (only for modes that anyone may read). If the bytes are not the ones rcm meant to write, because
+  something replaced the temporary file in between, the write counts as failed, the file is
+  removed (or the earlier one is put back) and the summary says so.
 - A file that was already there is copied first to `.<name>.rcm-install-before` and the copy is
   kept; the path is recorded in `rcm-install.json` under `kept`. A copy that a dead run left
   behind (`.<name>.rcm-install-undo`) stops the write: `… already exists and may hold the earlier

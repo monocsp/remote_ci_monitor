@@ -330,6 +330,20 @@ def _real_read_file(path: str) -> str | None:
         return None
 
 
+def _real_read_bytes(path: str) -> bytes | None:
+    try:
+        return Path(path).read_bytes()
+    except OSError:
+        return None
+
+
+def _real_listdir(path: str) -> list[str]:
+    try:
+        return os.listdir(path)
+    except OSError:
+        return []
+
+
 def _trusted_admin_path(path: str) -> bool:
     """설정이 준 절대 경로를 관리자 동작으로 받을 수 있나 — 그 파일과 위 폴더가 모두 root 소유이고
     그룹 · 다른 사용자가 쓸 수 없다(§4.5, IN144)."""
@@ -527,7 +541,7 @@ class AdminSession:
         src.write_bytes(a.content)
         os.chmod(src, 0o600)
         label = f"write {a.path}"
-        before, undo_copy = ci.before_copy(a.path), ci.undo_copy(a.path)
+        undo_copy = ci.undo_copy(a.path)
         if a.undo == "restore":
             if mode == "blocked":  # 앞선 실행이 죽으며 남긴 원본일 수 있다 — 아무것도 하지 않는다
                 return label, ci.blocked_why(undo_copy)
@@ -537,16 +551,29 @@ class AdminSession:
                     return label, _why(code, out)
         code, out = self.admin((ci.INSTALL_BIN, "-m", f"{a.mode:04o}", str(src), a.path))
         if code != 0:
-            if a.undo == "restore":  # 이 동작 안의 정리 — 되돌림이 아니다
-                if mode == "copy":
-                    back, _ = self.admin((ci.MV_BIN, undo_copy, a.path))
-                    if back != 0:
-                        self._keep(a.path)
-                elif mode == "reuse":
-                    self.admin((ci.CP_BIN, "-p", before, a.path))
+            self._undo_in_write(a, mode)
             return label, _why(code, out)
+        if a.mode & 0o004 and self.env.read_bytes(a.path) != a.content:
+            # root 가 읽은 임시 파일은 같은 사용자가 바꿔칠 수 있다. 쓴 파일은 root 소유라 그 뒤에는
+            # 바뀌지 않으므로, 되읽은 바이트가 다르면 임시 파일이 바뀐 것이다 — 두지 않는다
+            if a.undo == "remove":
+                self.admin((ci.RM_BIN, "-f", a.path))
+            else:
+                self._undo_in_write(a, mode)
+            return label, ci.NOT_WHAT_RCM_WROTE
         done.append(_Done(a, mode))
         return None
+
+    def _undo_in_write(self, a: ci.AdminWrite, mode: str | None) -> None:
+        """이 동작 안의 정리 — 되돌림이 아니다. `restore` 쓰기는 원래 파일을 사본에서 되돌린다."""
+        if a.undo != "restore":
+            return
+        if mode == "copy":
+            back, _ = self.admin((ci.MV_BIN, ci.undo_copy(a.path), a.path))
+            if back != 0:
+                self._keep(a.path)
+        elif mode == "reuse":
+            self.admin((ci.CP_BIN, "-p", ci.before_copy(a.path), a.path))
 
     # ── 원래 파일을 잃지 않는다(사본 규칙 4) ──
     def _note_kept(self, copy: str) -> None:
@@ -967,6 +994,9 @@ class Env:
     interactive: Callable[[], bool] = _real_interactive
     lexists: Callable[[str], bool] = os.path.lexists
     read_file: Callable[[str], str | None] = _real_read_file
+    #: 관리자가 쓴 파일을 **사용자 권한으로** 되읽는다 — 임시 파일이 바뀌지 않았는지 본다(§4.5)
+    read_bytes: Callable[[str], bytes | None] = _real_read_bytes
+    listdir: Callable[[str], list[str]] = _real_listdir
     trusted: Callable[[str], bool] = _trusted_admin_path
     user: Callable[[], str] = getpass.getuser
     uid: Callable[[], int] = os.getuid
@@ -1333,7 +1363,37 @@ class _Phase:
             role=self.role,
             port=self._port(),
             service_python=python,
+            read=self._read,
+            exists=self.env.lexists,
+            read_text=self._read_text,
+            listdir=self.env.listdir,
+            which=self._find,
+            main_name=self._main_host(),
+            main_addr=self._main_host(),
         )
+
+    def _read_text(self, path: str) -> str:
+        text = self.env.read_file(path)
+        if text is None:
+            raise OSError(path)
+        return text
+
+    def _main_host(self) -> str:
+        """짝지은 메인의 호스트 — 워커 설정의 `server` 주소에서 읽는다. 짝짓지 않았으면 빈 값."""
+        if self.config is None or self.role != "worker":
+            return ""
+        try:
+            doc = tomllib.loads(self.config.read_text(encoding="utf-8"))
+        except (OSError, tomllib.TOMLDecodeError):
+            return ""
+        if not doc.get("token") or not doc.get("pair_secret"):
+            return ""
+        from urllib.parse import urlsplit
+
+        try:
+            return urlsplit(str(doc.get("server", ""))).hostname or ""
+        except ValueError:
+            return ""
 
     # ── rcm 자신의 관리자 단계 ──
     def _own_steps(self, facts: ci.AdminFacts) -> list[ci.AdminStep]:
@@ -1488,6 +1548,12 @@ class _Phase:
             return None
         out = run_admin(self.env, steps, self.marker)
         self.summary += out.lines
+        if "sshd" in out.failed:
+            from remote_ci_monitor import sshd_setup
+
+            self.summary += sshd_setup.failure_lines(
+                out.lines, self.env.read_bytes(sshd_setup.CONF)
+            )
         for item in admin_items:
             self.state[item.tool] = (
                 "declined"
