@@ -623,7 +623,7 @@ class _Leaver:
         return [str(s.entry) for s in plan.mine if s.entry is not None]
 
     def start_notifier(self) -> str | None:
-        env, cfg = self.env, self.cfg
+        env = self.env
         manager = core_setup.manager_of(self.platform)
         try:
             mine = leave_cleanup._service_plan(self.config).mine
@@ -632,26 +632,19 @@ class _Leaver:
         svc = mine[0] if mine and manager is not None else None
         stat = env.stat_mtime or _stat_mtime
         lock = self.data / leave_marker.LOCK_NAME
-        rust = getattr(cfg, "implementation", "python") == "rust"
-        if svc is not None and rust:
-            self.restart(svc, manager)
+        # Rust 도 같은 길이다(M13 PR4 · L9) — `rcmw` 는 표식을 보고 스스로 알리미가 되어
+        # 박동한다. 박동이 있으면 그 프로세스가 알리미이고 없으면 서비스를 다시 시작하거나
+        # 알리미 프로세스를 띄운다
+        seen = self.watch(stat, lock, NOTIFIER_QUIET_SECONDS, need=1)
+        if seen == "yes":
             seen = self.watch(stat, lock, NOTIFIER_WINDOW_SECONDS)
-        else:
-            if svc is None and rust:
-                self.say(
-                    f"stop the rcmw you started by hand — it keeps asking {self.display()} for "
-                    "work until it removes this computer"
-                )
-            seen = self.watch(stat, lock, NOTIFIER_QUIET_SECONDS, need=1)
-            if seen == "yes":
-                seen = self.watch(stat, lock, NOTIFIER_WINDOW_SECONDS)
-            elif seen == "no":
-                if svc is not None:
-                    self.restart(svc, manager)
-                elif not self.spawn_process():
-                    seen = "no"
-                    return self.report_notifier(seen, lock, None)
-                seen = self.watch(stat, lock, NOTIFIER_WINDOW_SECONDS)
+        elif seen == "no":
+            if svc is not None:
+                self.restart(svc, manager)
+            elif not self.spawn_process():
+                seen = "no"
+                return self.report_notifier(seen, lock, None)
+            seen = self.watch(stat, lock, NOTIFIER_WINDOW_SECONDS)
         return self.report_notifier(seen, lock, "service" if svc is not None else "process")
 
     def report_notifier(self, seen: str, lock: Path, kind: str | None) -> str | None:

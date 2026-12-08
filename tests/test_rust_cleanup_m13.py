@@ -16,6 +16,7 @@ import rust_tool
 from m10_system_guard import refuse_real_system  # noqa: F401  (픽스처)
 from test_e2e_pair_move_rust_m13 import claim_doc, seen, serve
 from test_e2e_pair_rust_m13 import stop, wait_until
+from test_launch_paired_m13 import front  # noqa: F401
 from test_rust_leave_m13 import (  # noqa: F401
     _authorized,
     _config,
@@ -24,6 +25,7 @@ from test_rust_leave_m13 import (  # noqa: F401
     binary,
     box,
 )
+from test_worker_launch_m5u import flow, version_ok  # noqa: F401
 
 
 def _reject_after_start(rec, coord, started) -> None:
@@ -203,6 +205,32 @@ def test_rp231_a_marker_of_another_token_is_left_alone_by_rcmw_and_cleanup_start
     assert code == 0, out
     assert _kinds(log) == ["cleanup"], _kinds(log)
     assert path.read_bytes() == before
+
+
+def test_rp124_a_verified_401_before_the_download_cleans_the_computer_from_the_front_end(
+    front, monkeypatch, tmp_path, refuse_real_system, capsys
+):
+    # RP124 — 앞단이 바이너리를 받기 전에 검증된 401(주입 홈): 종료 0 이고 worker.toml 이 없다
+    from remote_ci_monitor import follow
+    from test_launch_paired_m13 import paired_toml, serve
+    from test_pairing_client import Coordinator, Recorder
+    from test_worker_launch_m5u import FakeExec, run_main
+
+    rec, coord = Recorder(), Coordinator()
+    try:
+        serve(rec, coord)
+        rec.routes[("GET", "/worker/spec")] = lambda r, s: coord.reject(
+            s, 401, {"error": "invalid or revoked token"}
+        )
+        cfg = paired_toml(tmp_path, rec, coord)
+        fake = FakeExec()
+        code = run_main(monkeypatch, ["worker", "--config", str(cfg)], fake)
+    finally:
+        rec.close()
+        follow.set_pair_gate(None)
+    assert code == 0, capsys.readouterr().err
+    assert fake.calls == []
+    assert not cfg.exists(), "the front end ended without cleaning up"
 
 
 def _ended(proc, timeout: float = 60) -> int | None:

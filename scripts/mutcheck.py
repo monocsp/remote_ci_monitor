@@ -28866,8 +28866,8 @@ MUTANTS = (
         # 서비스가 없을 때 알리미 프로세스를 띄우지 않는다(LV126)
         name="leave-spawn-skipped",
         path="src/remote_ci_monitor/leave.py",
-        old="                elif not self.spawn_process():\n",
-        new="                elif True:\n",
+        old="            elif not self.spawn_process():\n",
+        new="            elif True:\n",
         tests=(
             "tests/test_leave_cli_m10.py::test_lv126_without_a_service_or_a_worker_a_notifier_process_is_started",
         ),
@@ -28877,26 +28877,26 @@ MUTANTS = (
         name="leave-stopped-service-not-restarted",
         path="src/remote_ci_monitor/leave.py",
         old=(
-            "                if svc is not None:\n                    "
-            "self.restart(svc, manager)\n                elif not "
+            "            if svc is not None:\n                "
+            "self.restart(svc, manager)\n            elif not "
             "self.spawn_process():\n"
         ),
         new=(
-            "                if svc is not None:\n                    pass\n     "
-            "           elif not self.spawn_process():\n"
+            "            if svc is not None:\n                pass\n"
+            "            elif not self.spawn_process():\n"
         ),
         tests=(
             "tests/test_leave_cli_m10.py::test_lv83_a_leaving_end_says_lost_release_hold_and_that_it_tells_the_coordinator",
         ),
     ),
     Mutant(
-        # Rust 서비스를 다시 시작하지 않는다(LV101)
-        name="leave-rust-service-left-running",
+        # 박동하는 Rust 서비스도 다시 시작한다(LV101 · RP118, M13 PR4 · L9)
+        name="m13-leave-restarts-a-live-rust-service",
         path="src/remote_ci_monitor/leave.py",
-        old="        if svc is not None and rust:\n            self.restart(svc, manager)\n",
-        new="        if svc is not None and rust:\n            pass\n",
+        old="        seen = self.watch(stat, lock, NOTIFIER_QUIET_SECONDS, need=1)\n",
+        new='        seen = "no"\n',
         tests=(
-            "tests/test_leave_cli_m10.py::test_lv101_a_rust_service_is_restarted_at_once_and_its_files_stay",
+            "tests/test_leave_cli_m10.py::test_lv101_a_rust_service_that_already_beats_is_not_restarted_and_its_files_stay",
         ),
     ),
     Mutant(
@@ -30256,7 +30256,7 @@ MUTANTS = (
         # bad_mac · pool_mismatch 처럼 검증된 종료면 무엇이든 치운다
         name="rs-cleanup-on-bad-mac",
         path="rust/rcmw/src/worker.rs",
-        old='.terminal_reason().as_deref() == Some("token_rejected")); // mutcheck: rs-cleanup-on-bad-mac\n',
+        old='.terminal_reason().as_deref() == Some("token_rejected")); // mutcheck: rs-cleanup-on-bad-mac\n',  # noqa: E501
         new=".terminal_reason().is_some());\n",
         tests=(
             "tests/test_rust_cleanup_m13.py::test_rp128_a_proof_failure_or_pool_mismatch_leaves_the_configuration_alone",
@@ -30309,10 +30309,20 @@ MUTANTS = (
         runner="cargo",
     ),
     Mutant(
+        # 앞단이 바이너리를 받기 전의 검증된 401 뒤 치우지 않고 끝낸다
+        name="m13-front-401-skips-the-cleanup",
+        path="src/remote_ci_monitor/cli.py",
+        old="            return code if ended is None else ended  # mutcheck: m13-front-401-skips-the-cleanup\n",  # noqa: E501
+        new="            return code\n",
+        tests=(
+            "tests/test_rust_cleanup_m13.py::test_rp124_a_verified_401_before_the_download_cleans_the_computer_from_the_front_end",
+        ),
+    ),
+    Mutant(
         # 쓸기가 따로 돌지 않고 부른 쪽을 붙든다
         name="rs-leftovers-block-the-start",
         path="rust/rcmw/src/leftovers.rs",
-        old="    let _ = std::thread::Builder::new().name(\"rcm-worker-leftovers\".into()).spawn(move || {\n        sweep(&data, &remover, &*log);\n    });\n",  # noqa: E501
+        old='    let _ = std::thread::Builder::new().name("rcm-worker-leftovers".into()).spawn(move || {\n        sweep(&data, &remover, &*log);\n    });\n',  # noqa: E501
         new="    sweep(&data, &remover, &*log);\n",
         tests=("leftovers::tests::rp228_",),
         runner="cargo",
