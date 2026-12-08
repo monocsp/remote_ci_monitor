@@ -371,6 +371,9 @@ of a key bumps that number and is listed here.
   ([#374](https://github.com/monocsp/remote_ci_monitor/pull/374))
 
 ### Fixed
+- **A running worker that turns into the leave notifier now cleans up with its own session.**
+  The cleanup did not know the notifier's own session lock, read it as another running worker and
+  left `worker.toml` behind after the notice was delivered.
 - **A stopping worker no longer burns a CPU while its lanes finish their jobs.** After the stop
   was requested, the supervising loop waited on the already-set stop event, which returns at once,
   so it spun until the last lane ended. It now rests 0.2 seconds per turn. The Rust worker leaves
