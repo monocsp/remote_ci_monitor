@@ -1008,3 +1008,197 @@ def after_line(tool: str, before: ToolItem | None, now: ToolItem | None) -> str:
             f"coordinator {now.coordinator or '?'}"
         )
     return f"  {tool} — still missing"
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# 코디네이터 역할 · 올리기 (M8 PR5, §4.7 · §4.8 · §4.16)
+# ══════════════════════════════════════════════════════════════════════════════
+
+#: 코디네이터가 모든 macOS arm64 Rust 워커에게 내주는 바이너리(§4.7) — 자산 이름과 합 파일의 줄
+RUST_TARGET = "aarch64-apple-darwin"
+RUST_ASSET = f"rcmw-{RUST_TARGET}"
+SUMS_ASSET = "SHA256SUMS"
+SUMS_KEY = f"{RUST_TARGET}/rcmw"
+#: 설치 자리 안의 바이너리 폴더(§4.1) — 새 `server.toml` 의 `worker_binaries_dir` 가 된다
+BINARIES_DIR = "worker-binaries"
+
+
+def coordinator_silent_line(url: str, log: str, tail: str) -> str:
+    last = f"; last lines: {tail}" if tail else ""
+    return f"the coordinator did not answer on {url} within 60 seconds — log: {log}{last}"
+
+
+def rust_fallback_line(why: str) -> str:
+    return (
+        f"the Rust worker binary was not placed ({one_line(why, 400)}) — "
+        "Rust workers will run the Python worker until you run this line again"
+    )
+
+
+def firewall_unknown_line(port: int) -> str:
+    return (
+        "could not tell whether a firewall is on — "
+        f"if other computers cannot reach this one, open port {port}/tcp"
+    )
+
+
+def only_here_line() -> str:
+    return (
+        "this link opens only on this computer — "
+        "from another computer, run rcm web in an SSH session from that computer"
+    )
+
+
+def probes_line(names: Sequence[str]) -> str:
+    return "turned on the version probes of the tools found here: " + ", ".join(names)
+
+
+def parse_sums(text: str) -> dict[str, str]:
+    """`SHA256SUMS` 의 {이름: sha256}. `sha256sum` 의 두 꼴만 읽는다."""
+    out: dict[str, str] = {}
+    for raw in text.splitlines():
+        found = re.fullmatch(r"([0-9a-fA-F]{64}) [ *](\S.*)", raw.strip())
+        if found:
+            out[found.group(2).strip()] = found.group(1).lower()
+    return out
+
+
+def service_path_of(data: bytes, manager: str) -> str | None:
+    """서비스 파일이 서비스에 주는 `PATH`. 읽지 못하면 None."""
+    try:
+        if manager == core_setup.LAUNCHD:
+            import plistlib
+
+            env = plistlib.loads(data).get("EnvironmentVariables") or {}
+            value = env.get("PATH")
+            return value if isinstance(value, str) else None
+        found = re.search(r'^Environment="?PATH=([^"\n]*)"?$', data.decode("utf-8"), re.M)
+        return found.group(1) if found else None
+    except (ValueError, UnicodeDecodeError):
+        return None
+
+
+def ssh_link_target(
+    ssh_connection: str | None, bind: str, is_local: Callable[[str], bool]
+) -> tuple[str, str] | None:
+    """SSH 로 설치했을 때 링크가 쓸 (이 컴퓨터의 주소, SSH 클라이언트의 주소). 셋이 모두 맞을
+    때만이다: `SSH_CONNECTION` 의 클라이언트 · 서버 주소가 올바른 IP 이고, 서버 주소가 이 컴퓨터의
+    것이고, 서버가 그 주소에서 듣는다(`bind` 가 모든 주소이거나 그 주소)(§4.16)."""
+    import ipaddress
+
+    parts = (ssh_connection or "").split()
+    if len(parts) != 4:  # mutcheck: m8-headless-link-loopback-only
+        return None
+    client, server = parts[0], parts[2]
+    try:
+        client_ip, server_ip = ipaddress.ip_address(client), ipaddress.ip_address(server)
+    except ValueError:
+        return None
+    if server_ip.is_unspecified or server_ip.is_multicast or client_ip.is_unspecified:
+        return None
+    if not is_local(server):
+        return None
+    if bind not in ("0.0.0.0", "", "::") and bind != server:
+        return None
+    return server, client
+
+
+# ── 올리기 일지(§4.8) ─────────────────────────────────────────────────────────
+
+UPGRADE_NAME = "upgrade.json"
+#: 일지의 stage — 이 순서로 간다
+STAGES = ("token", "binaries", "paused", "waiting", "stopping", "switched", "started")
+#: 서비스가 멈췄거나 새 빌드가 DB 를 바꿨을 수 있는 stage — 다시 실행해도 묻지 않고 거기서 잇는다
+LATE_STAGES = ("stopping", "switched", "started")
+UPGRADE_TOKEN_PREFIX = "rcm-install-upgrade-"
+
+
+@dataclass
+class Journal:
+    """`upgrade.json` — 올리는 동안에만 있다. 토큰 값은 들지 않는다(이름만)."""
+
+    from_: str
+    to: str
+    stage: str = "token"
+    upgrade_tokens: list[str] = field(default_factory=list)
+    db_user_version: int | None = None
+    v: int = 1
+
+    def text(self) -> str:
+        doc = {
+            "v": self.v,
+            "from": self.from_,
+            "to": self.to,
+            "stage": self.stage,
+            "upgrade_tokens": list(self.upgrade_tokens),
+            "db_user_version": self.db_user_version,
+        }
+        return json.dumps(doc, indent=2) + "\n"
+
+
+def parse_journal(text: str) -> Journal | None:
+    try:
+        doc = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(doc, dict) or doc.get("v") != 1:
+        return None
+    names, stage = doc.get("upgrade_tokens"), doc.get("stage")
+    version = doc.get("db_user_version")
+    if (
+        not isinstance(doc.get("from"), str)
+        or not isinstance(doc.get("to"), str)
+        or stage not in STAGES
+        or not isinstance(names, list)
+        or not all(isinstance(n, str) for n in names)
+        or not (version is None or (isinstance(version, int) and not isinstance(version, bool)))
+    ):
+        return None
+    return Journal(doc["from"], doc["to"], stage, list(names), version)
+
+
+def upgrade_token_name(suffix: str) -> str:
+    return UPGRADE_TOKEN_PREFIX + suffix
+
+
+def interrupted_upgrade_line(to: str) -> str:
+    return f"an upgrade to {to} was interrupted here — run the v{to} line again"
+
+
+NOT_INSTALLED_COORDINATOR = (
+    "this coordinator was not installed by rcm-install — follow docs/operating.md «Upgrade»"
+)
+NOT_ADMIN_FIRST = (
+    "the upgrade could not get an admin token on this coordinator — "
+    "nothing was paused; run this line again"
+)
+NOT_ADMIN_LATE = (
+    "the upgrade could not get an admin token — the queue stays paused; run this line again"
+)
+
+
+def going_back_line(old: str, new: str) -> str:
+    return (
+        f"Going back to {old} needs you: {new} did not start and the database may have changed — "
+        "see docs/operating.md «Going back to the old build»; the upgrade journal was kept, "
+        "run the same line again after fixing it"
+    )
+
+
+def restore_question(old: str, kept: str) -> str:
+    return (
+        "the new version changed the database and did not start; "
+        f"go back to {old} with the copy the server made before the change? "
+        f"the changed database is kept as {kept} [y/N] "
+    )
+
+
+def scheduled_line(count: int) -> str:
+    return (
+        f"{count} scheduled job(s) are waiting — one that comes due while the coordinator is "
+        "stopped starts late"
+    )
+
+
+def already_current_line(version: str) -> str:
+    return f"rcm {version} is already what this coordinator runs"

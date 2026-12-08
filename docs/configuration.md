@@ -1860,6 +1860,11 @@ worker-binaries/
     aarch64-apple-darwin/rcmw     # the release asset rcmw-aarch64-apple-darwin, chmod +x
 ```
 
+The one-line installer does this for a coordinator it sets up and upgrades: it writes
+`worker_binaries_dir` (`~/.local/share/rcm-install/worker-binaries`) when the key is missing and
+puts the release's `rcmw` and `SHA256SUMS` in the version folder
+([what it does](operating.md#the-coordinator-role-of-the-one-line-installer)).
+
 `shasum -a 256 -c SHA256SUMS`, run inside the version folder, checks the copy. A binary built
 with `cargo build --release --locked` in `rust/` works the same way, with its own `SHA256SUMS` line.
 A file downloaded with a browser carries the quarantine attribute; remove it with

@@ -9,6 +9,19 @@ of a key bumps that number and is listed here.
 
 ### Added
 - **The Nearby tab can make a paired worker the main, and the page follows a main that moved.** A worker row has **Make this the main**, or a line that says why it cannot be (not paired with a code, connection down, another handover under way). The dialog asks the machine first and shows what cannot run there before the start button appears, then the progress; a band above the summary tells everyone the main is moving and gives an admin **Start without the old main** and **Cancel the handover** where they apply, each behind a confirmation. A page open on the old main goes to the new one with the admin token in the part of the address after `#/moved/` (never sent to a server, removed from the address bar at once), and the retired main's page does the same for a bookmark. The new page keeps a token it already uses when that still works. ([#N](https://github.com/monocsp/remote_ci_monitor/pull/N))
+- **The one-line installer sets up a coordinator and upgrades it in place.** With `--role
+  coordinator` or `coordinator-worker` (or by itself when nobody answers on the network) it also
+  places the release's Rust worker binary after checking it against `SHA256SUMS` and writes
+  `worker_binaries_dir`, turns on the version probes of the programs it finds on the service's
+  `PATH`, opens the port when the firewall is on, and exits 0 only once `/api/health` answers with
+  the installed version. Run the line of a newer release again on the coordinator and it upgrades
+  it: it makes its own short-lived admin token with the old build, pauses the queue unless an
+  operator did, waits for running and `irreversible` jobs, stops, switches, starts, resumes, and
+  revokes the token. A run that is killed picks up from `upgrade.json` when the same line is run
+  again; a new version that does not start goes back by itself when the database header is
+  unchanged and asks before restoring the server's own backup when it changed. Over SSH the sign-in
+  link names this computer's address. A coordinator that runs from a git checkout is not touched.
+  See [operating](docs/operating.md#upgrade-a-coordinator-the-installer-set-up).
 - **The server turns on sending jobs where they finish first by itself, and turns it off when it
   does not help.** Once the record of an `any-capable` preset shows at least 50 decided jobs, 20
   of them moved and a positive `net`, a lane that is not the fastest leaves a job in the queue for
