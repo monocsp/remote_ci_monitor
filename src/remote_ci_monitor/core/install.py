@@ -28,7 +28,7 @@ LOG_NAME = "install.log"
 ROOT_NAME = "rcm-install"
 LOCK_NAME = "rcm-install.lock"
 
-#: 새 서브는 Python 워커로 돈다(약속 J) — Rust 워커는 이 설치가 짝지을 수 없다
+#: 설치가 만드는 새 서브의 기본은 Python 워커다(약속 J) — Rust 는 사람이 `worker.toml` 에서 고른다
 WORKER_IMPLEMENTATION = "python"
 
 #: PATH 줄 끝에 붙이는 표시 — `--remove` 가 이 표시가 붙은 줄만 지운다(§4.17)
