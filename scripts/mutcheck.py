@@ -22535,9 +22535,9 @@ MUTANTS = (
         # 관리자 동작마다 그 앞에서 `sudo -v` 를 다시 부른다 — 암호를 여러 번 묻는다(IN82)
         name="m8-admin-asks-twice",
         path="src/remote_ci_monitor/install.py",
-        old='        return self.sudo(["-n", "--", *argv])\n',
+        old='        return self.sudo(["-n", "--", *argv], data=data)\n',
         new=(
-            '        self.sudo(["-v"], tty=True)\n        return self.sudo(["-n", "--", *argv])\n'
+            '        self.sudo(["-v"], tty=True)\n        return self.sudo(["-n", "--", *argv], data=data)\n'  # noqa: E501
         ),
         tests=(
             "tests/test_install_admin_m8.py::test_in82_one_password_then_only_non_interactive_calls_and_a_last_sudo_k",
@@ -22547,16 +22547,16 @@ MUTANTS = (
         # `sudo -S` 로 표준 입력에서 암호를 받는다 — 설치 프로그램이 암호를 만진다(IN83)
         name="m8-admin-password-through-stdin",
         path="src/remote_ci_monitor/install.py",
-        old='        return self.sudo(["-n", "--", *argv])\n',
-        new='        return self.sudo(["-S", "-n", "--", *argv])\n',
+        old='        return self.sudo(["-n", "--", *argv], data=data)\n',
+        new='        return self.sudo(["-S", "-n", "--", *argv], data=data)\n',
         tests=("tests/test_install_admin_m8.py::test_in83_the_password_is_never_read_or_passed",),
     ),
     Mutant(
         # 관리자 동작을 `sudo sh -c` 하나로 묶는다(IN85)
         name="m8-admin-runs-a-shell",
         path="src/remote_ci_monitor/install.py",
-        old='        return self.sudo(["-n", "--", *argv])\n',
-        new='        return self.sudo(["-n", "--", "sh", "-c", " ".join(argv)])\n',
+        old='        return self.sudo(["-n", "--", *argv], data=data)\n',
+        new='        return self.sudo(["-n", "--", "sh", "-c", " ".join(argv)], data=data)\n',
         tests=(
             "tests/test_install_admin_m8.py::test_in85_every_admin_argv_is_one_of_the_allowed_programs",
         ),
@@ -22832,11 +22832,11 @@ MUTANTS = (
         name="m8-admin-runs-after-failure",
         path="src/remote_ci_monitor/install.py",
         old=(
-            "                failure = self._do(planned, done, Path(tmp), n)\n"
-            "                if failure is not None:\n"
-            "                    break\n"
+            "            failure = self._do(planned, done)\n"
+            "            if failure is not None:\n"
+            "                break\n"
         ),
-        new=("                failure = self._do(planned, done, Path(tmp), n) or failure\n"),
+        new=("            failure = self._do(planned, done) or failure\n"),
         tests=(
             "tests/test_install_admin_m8.py::test_in134_a_a_failed_check_undoes_what_succeeded_and_skips_the_rest",
         ),
@@ -30749,9 +30749,9 @@ MUTANTS = (
         # 제공자가 따로 sudo 를 한 번 더 부르는 단계를 낸다 — 암호 질문이 하나가 아니게 된다(LV114)
         name="sshd-plan-second-prompt",
         path="src/remote_ci_monitor/core/install.py",
-        old="    return sshd_setup.plan(seen)\n",
+        old="    return sshd_setup.plan(replace(seen, main_addr=addr))\n",
         new=(
-            "    return sshd_setup.plan(seen) + "
+            "    return sshd_setup.plan(replace(seen, main_addr=addr)) + "
             '[AdminStep("sshd-prompt", "ask again", (AdminRun(("sudo", "-v")),))]\n'
         ),
         tests=("tests/test_install_sshd_m10.py",),
@@ -30792,11 +30792,67 @@ MUTANTS = (
         tests=("tests/test_install_sshd_m10.py",),
     ),
     Mutant(
-        # 쓴 파일을 되읽어 견주지 않는다 — 바뀐 임시 파일의 내용이 그대로 남는다(TOCTOU)
+        # root 의 `cmp` 판정을 무시한다 — 다른 바이트가 쓰여도 성공으로 센다(TOCTOU 교차 확인)
         name="admin-write-skips-readback",
         path="src/remote_ci_monitor/install.py",
-        old="        if a.mode & 0o004 and self.env.read_bytes(a.path) != a.content:\n",
-        new="        if False:\n",
+        old="        if same == 0:\n",
+        new="        if True:\n",
+        tests=("tests/test_install_sshd_m10.py",),
+    ),
+    Mutant(
+        # 틀린 쓰기를 되돌려 놓지 않는다 — restore 쓰기의 원래 파일이 돌아오지 않는다
+        name="admin-write-restore-mismatch-kept",
+        path="src/remote_ci_monitor/install.py",
+        old="        self._undo_in_write(a, mode)\n        return True\n",
+        new="        return True\n",
+        tests=("tests/test_install_sshd_m10.py",),
+    ),
+    Mutant(
+        # 틀린 파일을 지우다 실패해도 지웠다고 말한다
+        name="admin-write-ignores-rm-result",
+        path="src/remote_ci_monitor/install.py",
+        old="            if code != 0:\n                self._note_kept(a.path)\n                return False\n            return True\n",  # noqa: E501
+        new="            return True\n",
+        tests=("tests/test_install_sshd_m10.py",),
+    ),
+    Mutant(
+        # 읽지 못한 것을 바뀐 것으로 말한다
+        name="admin-write-blames-a-swap-for-unreadable",
+        path="src/remote_ci_monitor/install.py",
+        old="        differs = same == 1\n",
+        new="        differs = True\n",
+        tests=("tests/test_install_sshd_m10.py",),
+    ),
+    Mutant(
+        # 표준 입력으로 내용을 넘기지 않는다
+        name="admin-write-drops-the-stdin-bytes",
+        path="src/remote_ci_monitor/install.py",
+        old="self.admin((ci.TEE_BIN, staged), a.content)",
+        new="self.admin((ci.TEE_BIN, staged))",
+        tests=("tests/test_install_sshd_m10.py",),
+    ),
+    Mutant(
+        # 메인 이름을 엄격한 글자로 거르지 않는다 — -C 값에 쉼표 · 등호가 들어간다
+        name="sshd-provider-trusts-the-main-name",
+        path="src/remote_ci_monitor/core/install.py",
+        old="    name = _ip_text(facts.main_name) or (\n        facts.main_name if _NAME_OK.fullmatch(facts.main_name) else None\n    )\n",  # noqa: E501
+        new="    name = facts.main_name\n",
+        tests=("tests/test_install_sshd_m10.py",),
+    ),
+    Mutant(
+        # 주소 자리에 이름을 쓴다(명세 a3 의 addr 는 주소)
+        name="sshd-provider-name-as-address",
+        path="src/remote_ci_monitor/core/install.py",
+        old="    addr = _ip_text(facts.main_addr) or _ip_text(name)\n",
+        new="    addr = facts.main_addr or name\n",
+        tests=("tests/test_install_sshd_m10.py",),
+    ),
+    Mutant(
+        # 패키지 설치가 실패한 줄에 패키지가 남을 수 있다는 말을 빼 먹는다
+        name="sshd-package-failure-silent",
+        path="src/remote_ci_monitor/sshd_setup.py",
+        old="        if first in PACKAGERS:",
+        new="        if False:",
         tests=("tests/test_install_sshd_m10.py",),
     ),
     Mutant(

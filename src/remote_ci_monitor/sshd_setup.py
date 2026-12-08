@@ -392,4 +392,7 @@ def failure_lines(lines: list[str], conf_now: bytes | None) -> list[str]:
         sentence = "the check after turning it on failed, so rcm did not turn sshd on"
     else:
         sentence = f"{first} failed, so rcm did not turn sshd on"
+        # 패키지가 반쯤 깔렸을 수 있다 — 끄는 되돌림은 패키지를 지우지 않는다
+        if first in PACKAGERS:
+            sentence += " (the openssh-server package may still be installed)"
     return [f"sshd_off — {sentence}"]
