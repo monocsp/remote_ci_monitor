@@ -25463,6 +25463,59 @@ MUTANTS = (
             "tests/test_routing_mode_m7.py::test_pk109_a_preset_with_a_human_value_is_never_switched_and_the_api_names_the_override",
         ),
     ),
+    Mutant(
+        # 로컬 레인이 신원(양보 계획)을 `admit` 안에서 만든다 — `_admit_lock` 을 잡은 채 계산한다
+        name="m7-claimant-built-under-admit-lock",
+        path="src/remote_ci_monitor/worker.py",
+        old=(
+            "        return self.store.claim(self.lane, now, claimant=claimant, now_fn=self.now_fn)"
+        ),
+        new=(
+            "        return self.store.claim(\n"
+            "            self.lane, now, claimant=self.claimant(now), now_fn=self.now_fn\n"
+            "        )"
+        ),
+        tests=(
+            "tests/test_yield_m7.py::test_r2_1_the_local_lane_builds_its_claimant_before_the_admit_gate",
+        ),
+    ),
+    Mutant(
+        # 시운전 점검이 양보 시계를 켠다 — 레인이 묻지 않은 잡이 `waiting_for_machine` 이 된다
+        name="m7-trial-check-starts-the-yield-clock",
+        path="src/remote_ci_monitor/core/routing.py",
+        old=(
+            "            if observe:  # 시운전 점검은 읽기만 한다 — "
+            "레인이 묻지 않았는데 시계를 켜지 않는다\n"
+        ),
+        new="            if True:\n",
+        tests=("tests/test_yield_m7.py::test_r2_2_a_trial_check_never_touches_the_yield_clock",),
+    ),
+    Mutant(
+        # 계획 잠금을 못 얻으면 모든 `fastest` 잡을 닫은 채 둔다 — `yield_seconds` 상한이 안 걸린다
+        name="m7-plan-lock-timeout-holds-the-job",
+        path="src/remote_ci_monitor/server.py",
+        old=(
+            '                self._routing_error("gate", TimeoutError("plan lock"))\n'
+            "                return (), ()\n"
+        ),
+        new="                return choosy, ()\n",
+        tests=(
+            "tests/test_yield_m7.py::test_r2_4_a_plan_lock_that_times_out_fails_open_like_an_exception",
+        ),
+    ),
+    Mutant(
+        # 기다리지 않는 프리셋(`yield_seconds = 0`)도 검토해 효과 없는 열쇠를 적는다
+        name="m7-review-covers-a-preset-that-never-waits",
+        path="src/remote_ci_monitor/server.py",
+        old=(
+            "                if preset.yield_seconds is not None and preset.yield_seconds <= 0:\n"
+            "                    continue"
+        ),
+        new="                if False:\n                    continue",
+        tests=(
+            "tests/test_routing_mode_m7.py::test_r2_5_the_review_skips_a_preset_that_never_waits",
+        ),
+    ),
     # ── M11 PR4 — Rust 워커의 파일 캐시(rust/rcmw/src/tree_cache.rs) + 검토 2라운드의 낮은 지적 ──
     Mutant(
         # 복사할 때 sha256 을 보지 않는다 — 캐시에서 비트 하나 바뀐 blob 이 그대로 잡에 들어간다
