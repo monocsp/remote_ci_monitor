@@ -40,7 +40,8 @@ HOST_KEYS = tuple(f"/etc/ssh/ssh_host_{k}_key" for k in ("ed25519", "ecdsa", "rs
 UNIT_NAMES = ("ssh.service", "ssh.socket", "sshd.service", "sshd.socket")
 # 패키지 관리자 이름은 `hostsample.PACKAGE_MANAGERS` 한 곳에서만 상수로 나온다(TD23).
 # 목록이 바뀌어 풀리지 않으면 여기서 바로 터진다. `zypper` 는 그 목록에 없어 이 모듈의 이름이다.
-_BREW, _APT, _DNF, _PACMAN = hostsample.PACKAGE_MANAGERS
+_NAMES = hostsample.package_manager_names()
+_BREW, _APT, _DNF, _PACMAN = _NAMES.brew, _NAMES.apt, _NAMES.dnf, _NAMES.pacman
 _ZYPPER = "zypper"
 PACKAGERS = (_APT, _DNF, _ZYPPER, _PACMAN)
 INSTALL_ARGV = {
