@@ -7357,14 +7357,18 @@ MUTANTS = (
         name="ok-at-before-the-answer",
         path="src/remote_ci_monitor/remote_worker.py",
         old=(
-            '                box["out"] = self.client.heartbeat('
-            "jobs, host, seq=seq, claims_settled=settled)\n"
+            '                box["out"] = self.client.heartbeat(\n'
+            "                    jobs, host, seq=seq, claims_settled=settled, "
+            "**self._handover_progress()\n"
+            "                )\n"
             "                self.mark_ok(*sent)\n"
         ),
         new=(
             "                self.mark_ok(*sent)\n"
-            '                box["out"] = self.client.heartbeat('
-            "jobs, host, seq=seq, claims_settled=settled)\n"
+            '                box["out"] = self.client.heartbeat(\n'
+            "                    jobs, host, seq=seq, claims_settled=settled, "
+            "**self._handover_progress()\n"
+            "                )\n"
         ),
         tests=(
             "tests/test_worker_selfstop_m5tb.py::"
@@ -26597,6 +26601,212 @@ MUTANTS = (
         new="            except ValueError:\n                raise\n",
         tests=(
             "tests/test_handover_retire.py::test_review1_low4_a_bad_content_length_in_the_retired_mode_gets_400",
+        ),
+    ),
+    Mutant(
+        # 봉인 뒤 차이 대신 전부 다시 받는다
+        name="m9-final-refetches-all",
+        path="src/remote_ci_monitor/become.py",
+        old=(
+            "                # mutcheck: m9-final-refetches-all\n"
+            "                skip = manifest.get(rel) == [size, mtime]\n"
+        ),
+        new=("                skip = False\n"),
+        tests=(
+            "tests/test_e2e_handover.py::test_ho112_after_the_first_copy_only_the_new_and_the_changed_files_are_fetched_again",
+        ),
+    ),
+    Mutant(
+        # 러너가 받은 파일의 sha256 비교를 지운다
+        name="m9-sum-not-checked",
+        path="src/remote_ci_monitor/become.py",
+        old=("        # mutcheck: m9-sum-not-checked\n        if got != theirs:\n"),
+        new=("        if False:\n"),
+        tests=(
+            "tests/test_e2e_handover.py::test_ho113_a_received_file_whose_sum_differs_rolls_the_runner_back",
+        ),
+    ),
+    Mutant(
+        # `place` 에서 `handover-in.json` 을 마지막에 쓴다
+        name="m9-place-marker-last",
+        path="src/remote_ci_monitor/become.py",
+        old=(
+            "        # mutcheck: m9-place-marker-last\n"
+            "        self._placed(1, self._place_marker)\n"
+            "        self._placed(2, self._place_aside)\n"
+            "        self._placed(3, self._place_data)\n"
+            "        self._placed(4, self._place_key)\n"
+            "        self._placed(5, self._place_boxes)\n"
+        ),
+        new=(
+            "        self._placed(2, self._place_aside)\n"
+            "        self._placed(3, self._place_data)\n"
+            "        self._placed(4, self._place_key)\n"
+            "        self._placed(5, self._place_boxes)\n"
+            "        self._placed(1, self._place_marker)\n"
+        ),
+        tests=(
+            "tests/test_e2e_handover.py::test_ho72_a_runner_killed_after_the_database_is_placed_picks_up_and_finishes",
+        ),
+    ),
+    Mutant(
+        # 옮겨 두는 대신 B 의 옛 `server.toml` 을 지운다
+        name="m9-replaced-config-deleted",
+        path="src/remote_ci_monitor/become.py",
+        old=(
+            "            # mutcheck: m9-replaced-config-deleted\n"
+            '            _move(cfg, self.config_dir / f"handover-replaced-{self.hid}" '
+            '/ "server.toml")\n'
+        ),
+        new=("            cfg.unlink()\n"),
+        tests=(
+            "tests/test_e2e_handover.py::test_ho115_an_existing_server_is_set_aside_with_the_same_bytes_not_deleted",
+        ),
+    ),
+    Mutant(
+        # 쓰인 포트를 그대로 `to_url` 에 싣는다
+        name="m9-port-not-chosen",
+        path="src/remote_ci_monitor/become.py",
+        old=(
+            "        # mutcheck: m9-port-not-chosen\n"
+            "        if self.deps.port_free(plan_port):\n"
+            "            return plan_port\n"
+        ),
+        new=("        if True:\n            return plan_port\n"),
+        tests=(
+            "tests/test_e2e_handover.py::test_ho111_a_busy_port_is_not_reused_and_the_chosen_one_can_be_bound",
+        ),
+    ),
+    Mutant(
+        # 정리가 `pair.key` 와 `ssh/` 를 남긴다
+        name="m9-old-main-keeps-secrets",
+        path="src/remote_ci_monitor/become.py",
+        old=(
+            "    # mutcheck: m9-old-main-keeps-secrets\n"
+            '    for name in ("pair.key", "ssh", "handover"):\n'
+        ),
+        new=('    for name in ("handover",):\n'),
+        tests=(
+            "tests/test_e2e_handover.py::test_ho155_the_old_coordinators_secrets_and_moved_files_are_removed_after_b_accepts_it",
+        ),
+    ),
+    Mutant(
+        # B 의 증명 전에 옛 서버를 정리한다
+        name="m9-cleanup-before-proof",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old=("            # mutcheck: m9-cleanup-before-proof\n"),
+        new=("            self._clean_retired_server()\n"),
+        tests=(
+            "tests/test_e2e_handover.py::test_ho156_a_proof_that_fails_leaves_the_old_pair_key_byte_for_byte",
+        ),
+    ),
+    Mutant(
+        # 봉인을 본 러너가 A 에 닿지 않으면 되돌린다
+        name="m9-runner-rolls-back-after-seal",
+        path="src/remote_ci_monitor/become.py",
+        old=(
+            "        # mutcheck: m9-runner-rolls-back-after-seal\n"
+            '        if self.state["step"] in BEFORE_SEAL and '
+            "self._silent_for() > UNREACHABLE_SECONDS:\n"
+        ),
+        new=(
+            "        # mutcheck: m9-runner-rolls-back-after-seal\n"
+            "        if self._silent_for() > UNREACHABLE_SECONDS:\n"
+        ),
+        tests=(
+            "tests/test_e2e_handover.py::test_ho157_a_runner_that_saw_the_seal_never_rolls_back_for_a_silent_a",
+        ),
+    ),
+    Mutant(
+        # 봉인 전 러너가 A 에 닿지 않아도 되돌리지 않는다
+        name="m9-runner-waits-forever-before-seal",
+        path="src/remote_ci_monitor/become.py",
+        old=(
+            "# mutcheck: m9-runner-waits-forever-before-seal\n"
+            "BEFORE_SEAL = (STEP_CHECK, STEP_COPY, STEP_WAIT_SEAL)\n"
+        ),
+        new="BEFORE_SEAL = ()\n",
+        tests=(
+            "tests/test_e2e_handover.py::test_ho158_a_runner_before_the_seal_rolls_back_after_121_silent_seconds",
+        ),
+    ),
+    Mutant(
+        # 은퇴한 옛 메인이 대상일 때 그 포트를 다시 쓰지 않는다
+        name="m9-retired-target-port-not-reused",
+        path="src/remote_ci_monitor/become.py",
+        old=(
+            "        # mutcheck: m9-retired-target-port-not-reused\n"
+            "        if retired is not None:\n"
+            '            return int(retired["port"])\n'
+        ),
+        new="",
+        tests=(
+            "tests/test_e2e_handover.py::test_ho159_a_retired_old_main_as_the_target_loses_its_service_and_keeps_its_port",
+        ),
+    ),
+    Mutant(
+        # `place` ② 의 조건을 「`server.toml` 과 `rcm.sqlite3` 가 둘 다 있을 때」로 되돌린다
+        name="m9-place-keeps-handed-over-marker",
+        path="src/remote_ci_monitor/become.py",
+        old=(
+            "        # mutcheck: m9-place-keeps-handed-over-marker\n"
+            '        if not (cfg.is_file() or (data / "rcm.sqlite3").exists() '
+            "or (data / MARKER_FILE).exists()):\n"
+        ),
+        new=('        if not (cfg.is_file() and (data / "rcm.sqlite3").exists()):\n'),
+        tests=(
+            "tests/test_e2e_handover.py::test_ho173_a_target_with_only_a_server_toml_and_a_marker_still_gets_them_moved",
+        ),
+    ),
+    Mutant(
+        # 409 `handover_target_unreachable` 을 다시 보내지 않고 되돌린다
+        name="m9-runner-unreachable-rolls-back",
+        path="src/remote_ci_monitor/become.py",
+        old=(
+            "                # mutcheck: m9-runner-unreachable-rolls-back\n"
+            '                if e.status == 409 and code == "handover_target_unreachable":\n'
+        ),
+        new=("                if False:\n"),
+        tests=(
+            "tests/test_e2e_handover.py::test_ho178_a_confirm_refused_as_unreachable_twice_is_retried_not_rolled_back",
+        ),
+    ),
+    Mutant(
+        # ⑦ 이 지우기 전에 `became_sub_at` 을 더하지 않는다
+        name="m9-cleanup-skips-sub-mark",
+        path="src/remote_ci_monitor/become.py",
+        old=(
+            '    # mutcheck: m9-cleanup-skips-sub-mark\n    if not marker.get("became_sub_at"):\n'
+        ),
+        new=("    if False:\n"),
+        tests=(
+            "tests/test_e2e_handover.py::test_ho188_a_missing_sub_mark_is_added_before_anything_is_removed",
+        ),
+    ),
+    Mutant(
+        # 대기로 뜨지 않는 서버를 60초 뒤에도 되돌리지 않는다
+        name="m9-wait-pending-forever",
+        path="src/remote_ci_monitor/become.py",
+        old=(
+            "            # mutcheck: m9-wait-pending-forever\n"
+            "            if self.deps.mono_fn() >= deadline:\n"
+        ),
+        new=("            if False:\n"),
+        tests=(
+            "tests/test_e2e_handover.py::test_ho50_a_server_that_never_turns_pending_rolls_everything_back",
+        ),
+    ),
+    Mutant(
+        # 다시 시작한 러너가 끝낸 `place` 하위 단계를 또 한다
+        name="m9-place-redoes-done-steps",
+        path="src/remote_ci_monitor/become.py",
+        old=(
+            "        # mutcheck: m9-place-redoes-done-steps\n"
+            '        if n in self.state["place_done"]:\n'
+        ),
+        new=("        if False:\n"),
+        tests=(
+            "tests/test_e2e_handover.py::test_ho72_a_runner_killed_after_the_database_is_placed_picks_up_and_finishes",
         ),
     ),
 )
