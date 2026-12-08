@@ -3347,8 +3347,33 @@ def _machines_decisions(client: Client, args: argparse.Namespace) -> int:
     return 0
 
 
+def _machines_repo_share(args: argparse.Namespace) -> int:
+    """`rcm machines --repo-share NAME=on|off` — 저장소 스위치를 켜고 끈다(admin, M7 §4.9).
+    웹의 버튼과 같은 길이다. 이 명령의 다른 모양과 달리 서버의 값을 바꾼다."""
+    from urllib.parse import quote
+
+    name, sep, value = str(args.repo_share).partition("=")
+    if not sep or not name or value not in ("on", "off"):
+        return _usage("--repo-share takes NAME=on or NAME=off, e.g. --repo-share app=on")
+    client = _client(args)
+    try:
+        resp = client.post_json(f"/repos/{quote(name, safe='')}/share", {"on": value == "on"})
+    except ClientError as e:
+        if e.status == 403:
+            return _usage(f"repo-share: {e.message} — it needs an admin token")
+        if e.status == 404:
+            return _usage(f"repo-share: unknown repo '{name}' (or an older server)")
+        return _client_fail(client, "machines", e)
+    state = "on" if (resp or {}).get("share") is True else "off"
+    print(f"{follow.clean(name)}: sending to other machines is {state}")
+    return 0
+
+
 def cmd_machines(args: argparse.Namespace) -> int:
-    """`rcm machines` — 워커마다 호스트 · 풀 · 레인 · 지문 · 프리셋 가능 수(§8.2). 읽기 전용."""
+    """`rcm machines` — 워커마다 호스트 · 풀 · 레인 · 지문 · 프리셋 가능 수(§8.2). 읽기 전용.
+    `--repo-share` 만 서버의 저장소 스위치를 바꾼다(admin)."""
+    if getattr(args, "repo_share", None) is not None:
+        return _machines_repo_share(args)
     client = _client(args, need_token=False)
     if getattr(args, "decisions", False):
         return _machines_decisions(client, args)
@@ -7154,6 +7179,11 @@ def build_parser() -> argparse.ArgumentParser:
         default=14,
         metavar="N",
         help="with --decisions: how many days back, 1 to 45 (default 14)",
+    )
+    machines.add_argument(
+        "--repo-share",
+        metavar="NAME=on|off",
+        help="send a repository's code to other machines too (admin token; the web switch)",
     )
     machines.add_argument("--json", action="store_true", help="the server's document as is")
     client_opts(machines)

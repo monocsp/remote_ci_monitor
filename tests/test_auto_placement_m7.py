@@ -1,3 +1,4 @@
+# ruff: noqa: F811 — 가져온 픽스처 `fake` 를 시험의 인자로 다시 쓴다
 """M7 PR7 — 배치를 적지 않은 프리셋도 증명된 다른 컴퓨터를 스스로 쓴다(명세 `docs/m7-workplan.md`
 §4.9 · §7.1 의 PK116 · PK117 · PK118 · PK123 · PK125 · PK134~PK136 · PK138~PK140).
 
@@ -26,6 +27,8 @@ from remote_ci_monitor.config import parse_preset
 from remote_ci_monitor.core import trial as tr
 from remote_ci_monitor.core.model import PLACEMENT_CAPABLE, PLACEMENT_POOL
 from remote_ci_monitor.store import Store
+from test_cli_m5n import fake  # noqa: F401  (CLI 시험이 쓰는 픽스처다)
+from test_cli_m5n import run as cli_run
 from test_server_m5n import HOST_B, HOST_C, M5nServer
 from test_trials_m7 import (
     COORD,
@@ -608,3 +611,38 @@ def test_pk136_a_reload_that_succeeds_calls_the_seed(tmp_path):
         assert on is not None and on["by"] == "rcm:install"
     finally:
         s.close()
+
+
+# ── rcm machines --repo-share (뒷길, 웹 스위치와 같은 라우트) ──────────────────────
+
+
+def test_pk120_the_cli_back_door_posts_the_same_route_as_the_web_switch(fake, capsys):
+    """# PK120 — 뒷길은 웹 스위치와 같은 라우트에 `{"on": true}` 를 건다."""
+    fake.route("POST", "/repos/app/share", {"repo": "app", "share": True})
+    code, out, err = cli_run(capsys, ["machines", "--repo-share", "app=on"])
+    assert code == 0, err
+    sent = fake.calls("POST", "/repos/app/share")
+    assert len(sent) == 1 and sent[0].body == {"on": True}, sent
+    assert "app" in out and "on" in out
+    fake.route("POST", "/repos/app/share", {"repo": "app", "share": False})
+    code, out, err = cli_run(capsys, ["machines", "--repo-share", "app=off"])
+    assert code == 0, err
+    assert fake.calls("POST", "/repos/app/share")[-1].body == {"on": False}
+
+
+@pytest.mark.parametrize("bad", ["app", "app=maybe", "=on", "app=ON"])
+def test_pk120_the_cli_back_door_refuses_a_malformed_value_without_asking_the_server(
+    fake, capsys, bad
+):
+    code, _, err = cli_run(capsys, ["machines", "--repo-share", bad])
+    assert code == 2 and "NAME=on" in err, err
+    assert fake.calls("POST", "/repos/app/share") == []
+
+
+def test_pk120_the_cli_back_door_says_admin_on_403_and_unknown_repo_on_404(fake, capsys):
+    fake.route("POST", "/repos/app/share", {"error": "admin token required"}, status=403)
+    code, _, err = cli_run(capsys, ["machines", "--repo-share", "app=on"])
+    assert code == 2 and "admin" in err, err
+    fake.route("POST", "/repos/nope/share", {"error": "no such repo"}, status=404)
+    code, _, err = cli_run(capsys, ["machines", "--repo-share", "nope=on"])
+    assert code == 2 and "unknown repo 'nope'" in err, err

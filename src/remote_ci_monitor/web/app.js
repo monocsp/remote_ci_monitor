@@ -1117,6 +1117,8 @@
         names: Array.isArray(d.names) && d.names.length ? d.names.join(", ") : DASH });
       case "repo_not_on_machine": return T(lang, "place.repo_not_on_machine", { repo: d.repo == null ? DASH : String(d.repo) });
       case "needs_secrets": return T(lang, "place.needs_secrets");
+      // M7 PR7 — 저장소 스위치가 꺼져 이 저장소의 코드를 그 머신에 보내지 않는다
+      case "repo_not_shared": return T(lang, "place.repo_not_shared", { repo: d.repo == null ? DASH : String(d.repo) });
       case "disk_short": return T(lang, "place.disk_short", { free: gbText(d.free_gb), need: gbText(d.need_gb) });
       case "memory_short": return d.exceeds_total === true
         ? T(lang, "place.memory_exceeds", { need: gbText(d.need_gb) })
@@ -1154,7 +1156,7 @@
   var PLACE_GROUPS = ["tool_missing", "workspace_tool", "check_failed", "check_running", "check_needed",
     "check_recheck", "report_missing", "report_stale", "fingerprint_unknown",
     "os_mismatch", "script_missing", "repo_not_on_machine", "needs_secrets", "disk_short", "memory_short",
-    "gpu_busy", "facts_missing", "trial_needed", "trial_unavailable"];
+    "gpu_busy", "facts_missing", "trial_needed", "trial_unavailable", "repo_not_shared"];
   /** 판정 하나의 묶음 열쇠 — 짧은 사유(`placementReason`)와 같은 갈래로 나눈다. */
   function placementGroupKey(n) {
     if (n.state === "down" || n.code === "worker_down") return "down";
@@ -1342,15 +1344,53 @@
       by[l.preset].push(l);
     });
     var lines = order.map(function (name) { return { preset: name, text: routingLineText(routingCurrent(by[name]), lang, tzName) }; });
-    return { kind: lines.length ? "ok" : "empty", lines: lines, note: lines.length ? T(lang, "routing.note") : "" };
+    return {
+      kind: lines.length ? "ok" : "empty", lines: lines, note: lines.length ? T(lang, "routing.note") : "",
+      repos: repoShareRows(doc, lang, opts), admin: !!(opts && opts.admin)
+    };
+  }
+  /**
+   * M7 PR7 — 저장소마다 스위치 한 줄. `/api/routing` 의 `repos[]` 가 없으면(옛 서버) 줄이 없다. 숫자는 이 화면이 이미
+   * 가진 문서에서 센다: 증명된 머신 = 그 저장소의 `any-capable` 프리셋이 제 풀 밖의 원격 머신에서 `eligible` ·
+   * `ok` 이고 증명 없이 받는 게 아닌 것, 시운전 중 = 아직 `trial_needed` 인 머신.
+   */
+  function repoShareRows(doc, lang, opts) {
+    if (!doc || !Array.isArray(doc.repos)) return [];
+    var presets = opts && Array.isArray(opts.presets) ? opts.presets : [];
+    var machines = opts && Array.isArray(opts.machines) ? opts.machines : [];
+    return doc.repos.filter(function (r) { return r && typeof r === "object" && typeof r.name === "string" && r.name; }).map(function (r) {
+      var mine = presets.filter(function (p) { return p && p.repo === r.name && p.placement === "any-capable"; });
+      var proven = 0, trial = 0;
+      machines.forEach(function (m) {
+        if (!m || m.kind === "local" || m.alive === false) return;
+        var ok = false, need = false;
+        mine.forEach(function (p) {
+          var v = m.presets && typeof m.presets === "object" ? m.presets[p.name] : null;
+          if (!v || m.pool === p.pool) return;
+          var d = v.detail && typeof v.detail === "object" ? v.detail : {};
+          if (v.state === "eligible" && v.code === "ok" && !d.unproven) ok = true;
+          else if (v.code === "trial_needed") need = true;
+        });
+        if (ok) proven++; else if (need) trial++;
+      });
+      var on = r.share === true;
+      var key = on ? "routing.share_on" : (proven > 0 ? "routing.share_off_proven" : "routing.share_off_none");
+      return { repo: r.name, share: on, proven: proven, trial: trial, text: T(lang, key, { repo: r.name, proven: proven, trial: trial }) };
+    });
   }
   function routingBlockHtml(m, lang) {
     if (!m || m.kind === "absent") return "";
     var h = '<div class="routing-block" data-routing-block><div class="routing-title">' + esc(T(lang, "routing.title")) + "</div>";
-    if (m.kind === "empty") return h + '<div class="sub" data-routing-empty>' + esc(T(lang, "routing.empty")) + "</div></div>";
+    var repos = Array.isArray(m.repos) ? m.repos : [];
+    var reposHtml = repos.length ? '<ul class="routing-list routing-repos">' + repos.map(function (r) {
+      return '<li class="routing-line" data-repo-share="' + esc(r.repo) + '" data-share="' + (r.share ? "on" : "off") + '"><span class="routing-text">' + esc(r.text) + "</span>"
+        + (m.admin ? ' <button type="button" class="btn share-toggle" data-share-toggle="' + esc(r.repo) + '" aria-pressed="' + (r.share ? "true" : "false") + '">' + esc(T(lang, "routing.share_toggle")) + "</button>" : "")
+        + "</li>";
+    }).join("") + "</ul>" : "";
+    if (m.kind === "empty") return h + '<div class="sub" data-routing-empty>' + esc(T(lang, "routing.empty")) + "</div>" + reposHtml + "</div>";
     h += '<ul class="routing-list">' + m.lines.map(function (l) {
       return '<li class="routing-line" data-routing-line="' + esc(l.preset) + '"><b class="routing-preset">' + esc(l.preset) + '</b> <span class="routing-text">' + esc(l.text) + "</span></li>";
-    }).join("") + "</ul>";
+    }).join("") + "</ul>" + reposHtml;
     return h + '<div class="sub routing-note" data-routing-note>' + esc(m.note) + "</div></div>";
   }
   /** 머신 줄의 시운전 진행 — 「시운전 4/10 · 마지막 차이 …」와 증명 없이 받는 프리셋. 줄이 없는 프리셋은 건너뛴다. */
@@ -7147,7 +7187,7 @@
       }
     });
     // M7 PR5 — 「어디로 보내나」 블록. 옛 서버(`/api/routing` 없음)면 블록이 없다
-    body.innerHTML = h + "</tbody></table></div>" + routingBlockHtml(routingBlockModel(state.routing, L(), { tz: tz() }), L());
+    body.innerHTML = h + "</tbody></table></div>" + routingBlockHtml(routingBlockModel(state.routing, L(), { tz: tz(), admin: admin, presets: state.status && state.status.presets, machines: machineList() }), L());
   }
   /** 지문 칸 — 프로브마다 `<이름> <값>` 과 태그(있으면 제목에 까닭이나 두 값이 있다). 태그가 없으면 글 그대로다. */
   function fingerprintHtml(r) {
@@ -7198,6 +7238,33 @@
       state.machinesKey = null;
       fetchMachines(); scheduleRefetch();
     }).catch(function () { toast(tr("machines.recheck_failed", { detail: tr("version.edit.save.network") })); })
+      .then(function () { if (btn && document.contains(btn)) btn.disabled = false; });
+  }
+  /**
+   * M7 PR7 — 저장소 스위치(`POST /api/repos/<이름>/share`, 관리자). 눌린 값의 반대를 보내고, 서버가 받으면 그 값으로
+   * 줄을 다시 그린다. 버튼은 관리자일 때만 그려지므로 여기는 지운 토큰과 경주하는 자리다.
+   */
+  function toggleRepoShare(name, btn) {
+    if (!state.admin || !state.routing || !Array.isArray(state.routing.repos)) return;
+    var cur = state.routing.repos.filter(function (r) { return r && r.name === name; })[0];
+    if (!cur) return;
+    if (btn) btn.disabled = true;
+    var sentTok = state.token, want = cur.share !== true;
+    api("/api/repos/" + encodeURIComponent(name) + "/share", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ on: want }) }).then(function (r) {
+      return r.json().catch(function () { return null; }).then(function (body) { return { ok: r.ok, status: r.status, body: body }; });
+    }).then(function (res) {
+      if (!res.ok) {
+        toast(tr("routing.share_failed", { detail: (res.body && res.body.error) || res.status }));
+        if ((res.status === 401 || res.status === 403) && state.token === sentTok) tokenRejected();
+        return;
+      }
+      if (state.token === sentTok && state.routing && Array.isArray(state.routing.repos)) {
+        state.routing.repos.forEach(function (r) { if (r && r.name === name) r.share = want; });
+        withFocus(renderMachines);
+      }
+      state.machinesKey = null;
+      fetchMachines(); scheduleRefetch();
+    }).catch(function () { toast(tr("routing.share_failed", { detail: tr("version.edit.save.network") })); })
       .then(function () { if (btn && document.contains(btn)) btn.disabled = false; });
   }
   /** 보관함에서 지우기(M5p 결정 146) — `DELETE /shelf/N` 에 Bearer. 버튼은 토큰이 있을 때만 그려진다. */
@@ -7933,8 +8000,9 @@
       if (rv && !rv.hidden && !rv.contains(ev.target) && !cutEl && !revBtn) closeReveal(false);
       if (cutEl) { openCutReveal(cutEl); return; }
       if (revBtn) { openReveal(revBtn, revBtn.getAttribute("data-reveal")); return; }
-      var t = ev.target.closest("[data-goto],[data-toggle],[data-log],[data-cancel],[data-more-queue],[data-more-recent],[data-rtoggle],[data-copy],[data-inputs],[data-src],[data-envchip],[data-recheck],[data-place-more],[data-rfull],[data-shelf-delete],[data-other-computers],[data-board-goto],[data-board-toggle],[data-run-again]");
+      var t = ev.target.closest("[data-goto],[data-toggle],[data-log],[data-cancel],[data-more-queue],[data-more-recent],[data-rtoggle],[data-copy],[data-inputs],[data-src],[data-envchip],[data-recheck],[data-place-more],[data-rfull],[data-shelf-delete],[data-other-computers],[data-board-goto],[data-board-toggle],[data-run-again],[data-share-toggle]");
       if (!t) return;
+      if (t.hasAttribute("data-share-toggle")) { toggleRepoShare(t.getAttribute("data-share-toggle"), t); return; }
       if (t.hasAttribute("data-run-again")) { runAgain(parseInt(t.getAttribute("data-run-again"), 10)); return; }
       if (t.hasAttribute("data-board-goto")) { gotoJob(parseInt(t.getAttribute("data-board-goto"), 10)); return; }
       if (t.hasAttribute("data-board-toggle")) {

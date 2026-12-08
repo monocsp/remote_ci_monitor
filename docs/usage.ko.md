@@ -1599,7 +1599,9 @@ heartbeat 에서 새 버전을 알아챈다. 새 작업은 받지 않고 받아 
 
 어떤 작업을 가져가는지는 프리셋이 정한다. 풀에 묶인 프리셋은 그 풀에서만 돌고,
 `placement = "any-capable"` 인 프리셋은 도구를 갖춘 아무 머신에서 돈다
-([Which machine runs a job](configuration.md#which-machine-runs-a-job)). 대기 이유 두 가지가
+([Which machine runs a job](configuration.md#which-machine-runs-a-job)). 배치를 적지 않은
+프리셋은 머신 절의 「다른 컴퓨터에도 보내기」를 켜기 전에는 제 풀에서만 돌고, 켜면 증명된
+컴퓨터도 받는다([자세히](configuration.md#presets-with-no-placement-written)). 대기 이유 두 가지가
 새로 생겼다. 둘 다 코드가 아니라 머신 이야기다.
 
 - **`no capable machine — mbp: fvm missing · mac2-worker: down`**(웹: `실행 가능한 머신 없음`) — 지금

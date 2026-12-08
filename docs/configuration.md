@@ -2343,8 +2343,9 @@ key. `rcm reload` re-reads `[[probes]]`; every worker then fetches the new list 
 
 | `placement` | who may take the job |
 |---|---|
-| `"pool"` (default) | the lanes of the preset's `pool` — exactly as before |
+| `"pool"` | the lanes of the preset's `pool` — exactly as before |
 | `"any-capable"` | any worker, in any pool, whose verdict for this preset is `eligible` |
+| (nothing written) | an *auto preset*: rcm picks, see [Presets with no placement written](#presets-with-no-placement-written) |
 
 ```toml
 [[presets]]
@@ -2363,6 +2364,27 @@ X` pins that one job to pool X — the person's choice wins. A worker missing a 
 sees an `any-capable` job. A `pool` job is unchanged: a worker of that pool still picks it up and
 it fails at once with `tool_missing`, because you tied it to that pool and a quick red beats a
 silent wait.
+
+#### Presets with no placement written
+
+A preset that writes none of `placement`, `pool` and `pools` is an *auto preset*. It still runs
+at home as before: the workers of its own pool (the default pool unless you wrote one) take its
+jobs, including a dedicated worker with `accept_any = false`. On top of that rcm may use another
+machine, but only one it has **proven**: the machine ran the preset on the same input and got the
+same result as at home (see the verdict `trial_needed`). A machine that cannot be proven (its
+tools differ, there is no earlier run to compare with) gets `trial_unavailable` and no jobs; an
+explicit `placement = "any-capable"` keeps taking such a machine without proof, because you wrote
+that line yourself. A preset that is `local_only`, `irreversible`, or in a `concurrency_group`
+whose scope is `pool` is never auto.
+
+Sending a repository's code to another machine is a switch per repository, **off by default**.
+Turn it on in the machines section of the web page (an admin sees the button), or with
+`rcm machines --repo-share NAME=on` (admin token). While it is off, a `git_ref` job of that
+repository's auto presets runs only at home and no trial run is made; a session's own working
+tree (`rcm run` from a checkout) still goes to proven machines, because you sent it. Turning the
+switch off cancels the repository's queued trial runs; one already running finishes. On a new
+install the first repository in the config starts switched on; on an upgrade nothing is
+switched on. To keep one auto preset at home for good, write `pool = "default"` on it.
 
 `any-capable` is for presets that need no secrets. The release profile's secret files live on the
 server under `<config dir>/secrets/<repo>/` and are never shipped to a worker, so a deploy, upload
