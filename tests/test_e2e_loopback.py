@@ -74,6 +74,22 @@ def rcm(*args: str, env: dict, cwd: Path | None = None, timeout: float = 60):
     )
 
 
+def isolated_home_env(tmp_path: Path) -> dict:
+    """진짜 홈 · 설정 · 데이터 · 캐시 · 상태 폴더 대신 이 시험의 tmp_path 만 가리키는 환경."""
+    home = tmp_path / "home"
+    env = {k: v for k, v in os.environ.items() if not k.startswith("RCM_")}
+    env["HOME"] = str(home)
+    for var, sub in (
+        ("XDG_CONFIG_HOME", ".config"),
+        ("XDG_DATA_HOME", ".local/share"),
+        ("XDG_CACHE_HOME", ".cache"),
+        ("XDG_STATE_HOME", "state"),
+    ):
+        env[var] = str(home / sub)
+    home.mkdir(parents=True, exist_ok=True)
+    return env
+
+
 class ServerProc:
     def __init__(self, tmp_path: Path):
         self.port = free_port()
@@ -81,11 +97,11 @@ class ServerProc:
         self.config = tmp_path / "server.toml"
         self.config.write_text(SERVER_TOML.format(port=self.port, data_dir=self.data_dir))
         self.env = {
-            **os.environ,
+            # 홈 · XDG 폴더가 모두 tmp_path 아래 — `rcm check` 가 진짜 ~/.config/rcm 을 읽지 않고,
+            # `rcm run` 의 cancel token 상태 파일(M5j G5)도 이 시험의 것이다
+            **isolated_home_env(tmp_path),
             "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src"),
             "PYTHONUNBUFFERED": "1",
-            # `rcm run` 이 cancel token 을 두는 상태 파일(M5j G5)은 이 시험의 것 — 진짜 홈이 아니라
-            "XDG_STATE_HOME": str(tmp_path / "state"),
         }
         self.proc: subprocess.Popen | None = None
         self.log = tmp_path / "server.log"
@@ -263,9 +279,23 @@ def test_rcm_run_exit_codes_0_1_2_3_and_restart_leaves_lost(server, tree, tmp_pa
     assert "laptop" in listed.stdout and token not in listed.stdout
 
 
-def test_rcm_run_without_server_is_3(tree):
+def test_child_env_never_points_at_the_real_home(tmp_path):
+    # 자식 `rcm` 은 진짜 ~/.config/rcm 이 아니라 이 시험의 홈만 본다
+    env = ServerProc(tmp_path).env
+    probe = (
+        "from pathlib import Path; from remote_ci_monitor.config import user_config_dir;"
+        "print(Path.home()); print(user_config_dir())"
+    )
+    out = subprocess.run([sys.executable, "-c", probe], env=env, capture_output=True, text=True)
+    assert out.returncode == 0, out.stderr
+    for line in out.stdout.split():
+        assert Path(line).resolve().is_relative_to(tmp_path.resolve()), line
+    assert "RCM_CONFIG" not in env
+
+
+def test_rcm_run_without_server_is_3(tree, tmp_path):
     env = {
-        **os.environ,
+        **isolated_home_env(tmp_path),
         "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src"),
         "RCM_SERVER": "http://127.0.0.1:1",
         "RCM_TOKEN": "x",
