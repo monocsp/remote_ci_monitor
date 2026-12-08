@@ -325,6 +325,18 @@ def test_lv124_a_refused_leave_does_not_cancel_the_handover(srv):
     assert srv.state() == ch.OFFERED
 
 
+def test_lv124_a_stale_body_answered_409_leaves_the_offered_handover_as_it_was(srv):
+    srv.offer("build-02")
+    body = leave_body(srv, "build-02")
+    body["connected_at"] = "2020-01-01T00:00:00.000000Z"  # 낡은 본문 — 그사이 다시 연결됐다
+    status, answer = at(
+        srv, B_IP, "POST", "/api/devices/leave", token="build-02-web", json_body=body
+    )
+    assert status == 409 and answer.get("code") == "device_changed", answer
+    assert srv.state() == ch.OFFERED
+    untouched(srv, "build-02")
+
+
 def test_lv124_after_the_seal_the_write_gate_answers_409_handing_over(srv):
     srv.to_sealed("build-02")
     body = leave_body(srv, "build-02")

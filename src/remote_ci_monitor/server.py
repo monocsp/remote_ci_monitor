@@ -5430,9 +5430,11 @@ class App(
             "connected_at": device_rules.connected_at_text(token.created_at),
             "jobs": jobs,
         }
-        # 교체 대상이 `offered` · `copying` 이면 교체를 먼저 취소한다(M9 약속 H, LV118)
+        # 삭제가 받아들여진 뒤에만 교체를 취소한다(M9 약속 H, LV118).
+        # 낡은 본문의 409 는 교체를 건드리지 않는다
+        result = self.remove_device(lambda: row, token)
         self.handover_cancel_for_leave(token.name)  # mutcheck: m9-leave-route-skips-handover-cancel
-        return self.remove_device(lambda: row, token)
+        return result
 
     def _page_computers(
         self, token: TokenInfo, addr: str
@@ -5495,10 +5497,12 @@ class App(
                 "this worker was not paired, so it cannot clean itself up — run `rcm leave` on it",
                 code="device_not_paired",
             )
-        # 교체 대상이 `offered` · `copying` 이면 교체를 먼저 취소한다(M9 약속 H, LV124)
-        self.handover_cancel_for_leave(name)  # mutcheck: m9-devices-leave-skips-handover-cancel
         body = {"name": name, "connected_at": connected_at, "jobs": shown}
-        return self.remove_device(lambda: body, token)
+        # 삭제가 받아들여진 뒤에만 교체를 취소한다(M9 약속 H, LV124). 낡은 본문이라 409 로 거절되면
+        # `offered` · `copying` 교체는 그대로다 — 예외는 취소 앞에서 빠져나간다
+        result = self.remove_device(lambda: body, token)
+        self.handover_cancel_for_leave(name)  # mutcheck: m9-devices-leave-skips-handover-cancel
+        return result
 
     def worker_spec_for(self, token: TokenInfo, query_pool: str | None = None) -> dict[str, Any]:
         """`GET /worker/spec` — 워커 토큰이면 누구나(등록 전에도 잴 수 있다). 그 토큰의 풀로
