@@ -18,8 +18,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use crate::client::{self, ClientError, WorkerClient};
 use crate::collect;
 use crate::drain::{self, Drain};
-use crate::gate::{Gate, GateOptions, Link, Pair, StartAct};
+use crate::gate::{self, Gate, GateOptions, Link, Pair, StartAct};
 use crate::git;
+use crate::helper;
+use crate::pairing::HelloVerdict;
 use crate::host::{self, Sampler};
 use crate::probe;
 use crate::handoff::{self, Handoff};
@@ -58,6 +60,8 @@ pub const ONE_TIME_SERVER_ENV: &str = "RCM_WORKER_SERVER_ONE_TIME";
 pub const MOVE_CHAIN_MAX: u32 = 3;
 /// 이 초가 지나면 사슬을 잊는다(Python `client.MOVE_CHAIN_RESET_SECONDS`)
 pub const MOVE_CHAIN_RESET_SECONDS: f64 = 600.0;
+/// 짝지은 워커가 연결 실패 몇 번째에 도우미 `discover` 를 띄우나 — 그 뒤 이 수의 배수마다(§4.7)
+pub const DISCOVER_AFTER: u32 = 5;
 /// 교체 중(503 `handing_over`)에 기동 요청이 기다리며 남기는 줄 — 프로세스에 처음 한 번, 그 뒤 1분마다
 pub const HANDOVER_WAIT_LINE: &str = "the coordinator is being handed over — waiting";
 
@@ -88,23 +92,9 @@ fn handover_line_due() -> bool {
 /// 설정에 적힌 서버의 글 — 이 프로세스의 `server` 가 `server-moved.json` 의 `to` 면 그 파일의 `from` 이다.
 /// 세션 폴더의 주인이 옮겨 가도 그대로라 옮긴 뒤 다시 뜬 워커가 끝난 잡의 결과를 잃지 않는다(M13 F33)
 pub fn configured_server(h: &Handoff) -> String {
-    configured_server_for(h, false)
-}
-
-/// `one_time` 이면 파일을 보지 않는다 — 한 번 준 주소가 설정의 글이다
-pub fn configured_server_for(h: &Handoff, one_time: bool) -> String {
-    if one_time {
-        return h.server.clone();
-    }
-    let doc = std::fs::read_to_string(h.data_dir.join(MOVED_FILE)).ok().and_then(|t| json::parse(&t));
-    if let Some(doc) = doc {
-        if let (Some(from), Some(to)) = (doc.get("from").and_then(Value::as_str), doc.get("to").and_then(Value::as_str)) {
-            if client::same_server(to, &h.server) {
-                return from.to_string();
-            }
-        }
-    }
-    h.server.clone()
+    // 앞단이 넘긴 글이다(M13 PR3, 결정 691) — 찾은 서버면 `auto`, 옮긴 뒤에도 설정의 글 그대로.
+    // 파일을 읽어 짐작하지 않는다
+    if h.configured_server.trim().is_empty() { h.server.clone() } else { h.configured_server.clone() } // mutcheck: rs-configured-text-from-server
 }
 
 /// 한 번 준 주소로 떠 있나(env `RCM_WORKER_SERVER_ONE_TIME` 이 `1`)
@@ -120,7 +110,7 @@ pub fn move_chain(data_dir: &Path, now: f64) -> u32 {
     let Some(at) = doc.get("at").and_then(Value::as_str).and_then(session::parse_iso) else {
         return 0;
     };
-    if now - at > MOVE_CHAIN_RESET_SECONDS {
+    if (now - at).abs() > MOVE_CHAIN_RESET_SECONDS { // mutcheck: rs-moved-chain-future-stamp
         return 0;
     }
     match doc.get("chain") {
@@ -139,8 +129,8 @@ pub fn write_server_moved(h: &Handoff, to: &str, now: f64) -> std::io::Result<()
     let doc = Value::Object(vec![
         ("at".into(), Value::Str(iso_z(now))),
         ("chain".into(), Value::Int(i128::from(chain))),
-        ("from".into(), Value::Str(configured_server(h))),
-        ("pair_id".into(), Value::Null),
+        ("from".into(), Value::Str(configured_server(h))), // mutcheck: rs-moved-file-from-current
+        ("pair_id".into(), pair_id_of(h).map_or(Value::Null, Value::Str)),
         ("to".into(), Value::Str(to.to_string())),
         ("v".into(), Value::Int(1)),
     ]);
@@ -152,6 +142,11 @@ pub fn write_server_moved(h: &Handoff, to: &str, now: f64) -> std::io::Result<()
     f.sync_all()?;
     drop(f);
     std::fs::rename(&tmp, h.data_dir.join(MOVED_FILE))
+}
+
+/// 이 워커의 `pair_id`(짝지었으면) — `server-moved.json` 에 적는다
+fn pair_id_of(h: &Handoff) -> Option<String> {
+    crate::pairing::parse_pair_secret(&h.pair_secret).map(|(id, _)| id)
 }
 
 /// 끝내는 이유 — 메시지(있으면 `rcm: ` 를 붙여 stderr)와 종료 코드
@@ -940,6 +935,13 @@ pub struct Worker {
     claims: Mutex<HashMap<u64, Value>>,
     /// 짝지은 워커의 판정 · 상태 파일(M13). 짝짓지 않은 워커는 None 이고 모든 길이 지금과 같다
     pub pair: Option<Arc<Pair>>,
+    /// 도우미 `discover` 가 돌고 있다(M13 PR3) — 하나만 띄운다
+    discovering: AtomicBool,
+    /// 다음에 다시 찾을 연결 실패의 이어진 횟수(처음 5, 그 뒤 5의 배수마다)
+    discover_next: std::sync::atomic::AtomicU32,
+    /// 시험 빌드: 다시 찾기를 따로 둔 스레드가 아니라 부른 자리에서 돌린다
+    #[cfg(test)]
+    discover_inline: AtomicBool,
 }
 
 impl Worker {
@@ -989,7 +991,132 @@ impl Worker {
             sample_host: AtomicBool::new(!cfg!(test)),
             claims: Mutex::new(HashMap::new()),
             pair,
+            discovering: AtomicBool::new(false),
+            discover_next: std::sync::atomic::AtomicU32::new(DISCOVER_AFTER),
+            #[cfg(test)]
+            discover_inline: AtomicBool::new(false),
         })
+    }
+
+    /// 지금 붙은 서버(옮겼으면 옮긴 곳)
+    pub fn current_server(&self) -> String {
+        self.client.server_now()
+    }
+
+    /// 도우미 `discover` 를 띄울 때인가(§4.7). 짝지은 워커이고 연결 실패가 이어서 5번(그 뒤 5번마다)이며
+    /// 고정 루프백 주소가 아닐 때다. 부르면 다음 차례를 5 더 뒤로 민다
+    pub fn discover_due(&self) -> bool {
+        if self.pair.is_none() {
+            return false;
+        }
+        let streak = self.client.lost_streak();
+        if streak == 0 {
+            self.discover_next.store(DISCOVER_AFTER, Ordering::SeqCst);
+            return false;
+        }
+        let next = self.discover_next.load(Ordering::SeqCst);
+        if streak < next { // mutcheck: rs-discover-never
+            return false;
+        }
+        let fixed = configured_server(&self.h).trim() != "auto";
+        if fixed && client::is_loopback(&self.current_server()) {
+            return false;
+        }
+        self.discover_next.store((streak / DISCOVER_AFTER + 1) * DISCOVER_AFTER, Ordering::SeqCst); // mutcheck: rs-discover-at-every-failure
+        true
+    }
+
+    /// heartbeat 가 부른다 — 때가 되면 도우미 `discover` 를 따로 둔 스레드에서 돌린다. heartbeat · 레인은
+    /// 도우미를 기다리지 않는다(§4.6)
+    fn maybe_discover(self: &Arc<Self>) {
+        if self.stopping.is_set() || !self.discover_due() {
+            return;
+        }
+        if self.discovering.swap(true, Ordering::SeqCst) {
+            return; // 이미 돈다 — 종류마다 하나
+        }
+        let me = Arc::clone(self);
+        let run = move || {
+            me.discover_now();
+            me.discovering.store(false, Ordering::SeqCst);
+        };
+        #[cfg(test)]
+        if self.discover_inline.load(Ordering::SeqCst) {
+            run();
+            return;
+        }
+        if std::thread::Builder::new().name("rcm-worker-discover".into()).spawn(run).is_err() {
+            self.discovering.store(false, Ordering::SeqCst);
+        }
+    }
+
+    /// 도우미 `discover` 로 후보를 받아 앞 8개에 hello 를 보내고 정확히 하나가 통과하면 옮긴다(M5t-c 310)
+    pub fn discover_now(self: &Arc<Self>) {
+        let (Some(pair), Some(gate)) = (&self.pair, &self.client.gate) else { return };
+        let cur = self.current_server();
+        let auto = configured_server(&self.h).trim() == "auto";
+        self.log(&format!("server unreachable at {} — looking for it on the network", crate::pairing::redact_userinfo(&cur)));
+        let last_ok = self.ok_at().map_or(0, |(wall, _)| wall as i64);
+        let start = helper::start_message("discover", self.session_id(), &cur, &self.h.token, last_ok, None);
+        let out = helper::run(&self.h.helper, "discover", &start, helper::DISCOVER_DEADLINE, &|| self.stopping.is_set());
+        if let Some(why) = &out.error {
+            self.log(&format!("helper discover: {why}"));
+            return;
+        }
+        let Some(urls) = helper::found_urls(&out.lines) else {
+            self.log("helper discover: no answer");
+            return;
+        };
+        let mut candidates: Vec<String> = Vec::new();
+        for u in urls {
+            if !client::server_url_ok(&u) {
+                continue;
+            }
+            let u = u.trim_end_matches('/').to_string();
+            if !candidates.iter().any(|c| client::same_server(c, &u)) {
+                candidates.push(u);
+            }
+        }
+        candidates.truncate(gate::DISCOVERY_MAX); // mutcheck: rs-discovery-candidates-unbounded
+        let proved: Vec<String> = candidates.into_iter().filter(|u| gate.hello_at(u).verdict == HelloVerdict::Ok).collect(); // mutcheck: rs-discover-moves-without-proof
+        match proved.len() {
+            0 => pair.discovery_failed(false, auto),
+            1 => { // mutcheck: rs-discover-picks-the-first-of-two
+                if client::same_server(&proved[0], &cur) {
+                    return; // 지금 붙은 곳이 다시 답한다 — 옮길 것이 없다
+                }
+                if self.move_in_process(&proved[0]) {
+                    self.reregister("server moved");
+                }
+            }
+            _ => pair.discovery_failed(true, auto),
+        }
+    }
+
+    /// 짝지은 워커가 프로세스 안에서 서버를 옮긴다(M13 PR3, 결정 689) — pid · 세션 · 도는 잡은 그대로다.
+    /// 부르는 쪽이 `to` 가 같은 신원을 증명했음을 이미 확인했다. 파일(`server-moved.json`)을 쓰고 관문의 대상을
+    /// 바꾼다. 다음 토큰 요청이 새 서버에 hello 하고, 부르는 쪽이 다시 등록한다
+    fn move_in_process(&self, to: &str) -> bool {
+        let (Some(pair), Some(gate)) = (&self.pair, &self.client.gate) else { return false };
+        let from = self.current_server();
+        if client::same_server(to, &from) {
+            return false;
+        }
+        self.log(&format!("server moved: {} → {to}", crate::pairing::redact_userinfo(&from)));
+        if !self.moved_skipped { // mutcheck: rs-inprocess-move-writes-no-file
+            if let Err(e) = write_server_moved(&self.h, to, self.epoch()) {
+                self.log(&format!("cannot remember the move in {}: {}", self.h.data_dir.join(MOVED_FILE).display(), strerror(&e)));
+            }
+        }
+        if let Err(e) = gate.retarget(to) {
+            self.log(&format!("cannot follow the coordinator to {to}: {e}"));
+            return false;
+        }
+        pair.moved();
+        self.client.reset_lost();
+        self.discover_next.store(DISCOVER_AFTER, Ordering::SeqCst);
+        self.chain_said.store(false, Ordering::SeqCst);
+        true
     }
 
     /// 짝지은 워커의 기동 거절. Ok(true) 면 기다렸으니 같은 요청을 다시, Ok(false) 면 오늘의 처리, Err 면 끝
@@ -1215,6 +1342,15 @@ impl Worker {
                         continue;
                     }
                     if let Some(to) = client::moved_target(&e) {
+                        if self.pair.is_some() {
+                            if self.note_moved_running(&to) {
+                                continue; // 새 서버에 등록한다(관문이 hello 부터)
+                            }
+                            if self.stopping.wait(5.0) {
+                                return Err((Exit::new(0, "stopped before registering"), None));
+                            }
+                            continue; // 옮기지 못했다 — 같은 답이면 5초 뒤 다시 본다
+                        }
                         self.note_moved(&to);
                         return Ok(()); // 레인은 드레인 중이라 다시 claim 하지 않고 멈춰 선다
                     }
@@ -1314,6 +1450,7 @@ impl Worker {
 
     pub fn heartbeat_once(self: &Arc<Self>) -> bool {
         self.fault("heartbeat");
+        self.maybe_discover();
         if self.pair.as_ref().is_some_and(|p| p.held_for("heartbeat") > 0.0) {
             return false; // J6′ · J12′ 의 물러섬 — hello 도 요청도 보내지 않는다
         }
@@ -1328,7 +1465,11 @@ impl Worker {
             Err(None) => return false,
             Err(Some(e)) => {
                 if let Some(to) = client::moved_target(&e) { // mutcheck: rs-m9-retired-not-followed
-                    self.note_moved(&to); // 드레인을 시작한다 — 도는 잡을 끝낸 뒤 앞단이 새 메인으로 다시 시작한다
+                    // 짝지은 워커는 프로세스 안에서 옮기고 다시 등록한다. 짝짓지 않은 워커는 드레인을 시작하고
+                    // 도는 잡을 끝낸 뒤 앞단이 새 메인으로 다시 시작한다
+                    if self.note_moved_running(&to) {
+                        self.reregister("server moved");
+                    }
                     return false;
                 }
                 if self.pair.as_ref().is_some_and(|p| p.refused_running(&e, Some("heartbeat"))) {
@@ -1600,7 +1741,12 @@ impl Worker {
                 }
                 Err(e) => {
                     if let Some(to) = client::moved_target(&e) {
-                        self.note_moved(&to);
+                        if self.note_moved_running(&to) {
+                            continue; // 다음 claim 이 새 서버로 간다 — 등록이 없으면 아래의 409 가 다시 등록한다
+                        }
+                        if self.pair.is_some() && self.stopping.wait(5.0) {
+                            break;
+                        }
                         continue;
                     }
                     if let Some(p) = &self.pair {
@@ -2291,6 +2437,30 @@ impl Worker {
         Ok(())
     }
 
+    /// 도는 중 받은 옮김 알림 — 짝지은 워커는 알림의 주소가 같은 신원을 증명하면 프로세스 안에서 옮긴다
+    /// (드레인도 exec 도 없다). 짝짓지 않은 워커는 `note_moved` 의 드레인 · exec 길이다. 옮겼으면 참이고
+    /// 부르는 쪽이 새 서버에 다시 등록한다
+    fn note_moved_running(&self, to: &str) -> bool {
+        if self.pair.is_none() { // mutcheck: rs-paired-handed-over-execs
+            self.note_moved(to);
+            return false;
+        }
+        if client::same_server(to, &self.current_server()) {
+            return false;
+        }
+        let chain = if self.moved_skipped { 0 } else { move_chain(&self.h.data_dir, self.epoch()) };
+        if chain >= MOVE_CHAIN_MAX {
+            if !self.chain_said.swap(true, Ordering::SeqCst) {
+                self.log(&chain_line(to, chain));
+            }
+            return false;
+        }
+        if self.pair.as_ref().is_some_and(|p| !p.proves_move(to)) { // mutcheck: rs-inprocess-handed-over-without-proof
+            return false; // 증명하지 못한 주소 — 토큰도 파일도 없다. 같은 답이면 5초 뒤 다시 본다
+        }
+        self.move_in_process(to)
+    }
+
     /// 옛 메인이 새 메인으로 옮겨 갔다고 알렸다 — 처음 알림이면 옮긴 곳을 적고 드레인을 시작한다. 드레인이
     /// 끝나면(`run`) 앞단으로 다시 실행해 그 파일의 `to` 로 간다. 알림의 주소는 앞단이 다시 검사한다
     fn note_moved(&self, to: &str) {
@@ -2572,9 +2742,7 @@ impl Worker {
             Err(x) => return self.start_ended(x, env),
         };
         // 주인은 설정의 글로 셈한다 — 옮긴 뒤 다시 떠도 같은 폴더를 받는다(M9 PR2)
-        let owner = session::owner_of(&configured_server_for(&self.h, self.moved_skipped), &self.h.server_name, &token_name);
-        let moved_owner = session::owner_of(&self.h.server, &self.h.server_name, &token_name);
-        let alt_owners: Vec<Value> = if moved_owner.same(&owner) { Vec::new() } else { vec![moved_owner] };
+        let (owner, alt_owners) = session::owners_for(&configured_server(&self.h), &self.current_server(), &self.h.server_name, &token_name);
         let notes = Notes::new(self.log_fn.clone());
         let dir = match SessionDir::prepare_with(self.data(), self.session_id(), owner, &alt_owners, self.h.grace_seconds as f64, notes) {
             Ok(dir) => dir,
@@ -2638,7 +2806,7 @@ impl Worker {
             lock(&self.name),
             py(out.get("pool")),
             py(out.get("lanes")),
-            self.client.server,
+            self.client.server_now(),
             self.heartbeat_seconds()
         ));
         self.start_sampler();
@@ -2674,6 +2842,7 @@ impl Worker {
             }
         }
         self.stopping.set();
+        helper::stop_all(); // 도는 도우미를 거둔다 — SIGTERM, 5초 뒤 SIGKILL(§4.6). 끝난 뒤 남는 도우미가 없다
         if self.h.once && self.drain.draining() {
             // `--once` 의 ④ — 등록이 막혀 잡을 받지 못했다(§14 B질문4)
             self.exit_code.store(2, Ordering::SeqCst);
@@ -3007,7 +3176,8 @@ mod tests {
         let dir = tmp("handoff");
         let text = format!(
             concat!(
-                r#"{{"accept_any": true, "data_dir": {:?}, "follow_tail": null, "following": {}, "#,
+                r#"{{"accept_any": true, "configured_server": "", "helper": {{"argv": ["/nonexistent-helper"], "tail": ["worker"]}}, "#,
+                r#""data_dir": {:?}, "follow_tail": null, "following": {}, "#,
                 r#""git_fetch_timeout_seconds": 600, "grace_seconds": 10, "#,
                 r#""host": {{"gpu": "auto", "history_samples": 60, "interval_seconds": 5, "top_processes": 5}}, "#,
                 r#""keep_workspace_on_failure": true, "lanes": 1, "name": "build-02", "once": false, "pair_secret": "", "#,
@@ -3018,7 +3188,9 @@ mod tests {
             ),
             dir.display().to_string(), following, server
         );
-        handoff::parse(&text).unwrap()
+        let mut h = handoff::parse(&text).unwrap();
+        h.configured_server = server.to_string();
+        h
     }
 
     struct Run {
@@ -3532,7 +3704,8 @@ mod tests {
     fn loop_handoff(server: &str, data: &Path, once: bool) -> Handoff {
         let text = format!(
             concat!(
-                r#"{{"accept_any": true, "data_dir": "{}", "follow_tail": null, "following": false, "#,
+                r#"{{"accept_any": true, "configured_server": "", "helper": {{"argv": ["/nonexistent-helper"], "tail": ["worker"]}}, "#,
+                r#""data_dir": "{}", "follow_tail": null, "following": false, "#,
                 r#""git_fetch_timeout_seconds": 600, "grace_seconds": 2, "#,
                 r#""host": {{"gpu": "auto", "history_samples": 60, "interval_seconds": 5, "top_processes": 5}}, "#,
                 r#""keep_workspace_on_failure": false, "lanes": 1, "name": "build-02", "once": {}, "pair_secret": "", "#,
@@ -3544,7 +3717,9 @@ mod tests {
             once,
             server
         );
-        handoff::parse(&text).unwrap()
+        let mut h = handoff::parse(&text).unwrap();
+        h.configured_server = server.to_string();
+        h
     }
 
     type Logs = Arc<Mutex<Vec<String>>>;
@@ -4629,6 +4804,372 @@ mod tests {
         clock.advance(crate::gate::WARN_REPEAT_SECONDS + 1.0);
         assert!(!pair.proves_move(&refusing.url()));
         assert_eq!(hellos.load(std::sync::atomic::Ordering::SeqCst), 2, "never asked again after the window");
+    }
+
+    // ── M13 PR3: 다시 찾기 · 프로세스 안의 옮김(RP94 ~ RP105) ──
+
+    const PAIR_ID: &str = "00112233445566778899aabbccddeeff";
+
+    fn pair_secret_text() -> String {
+        use crate::pairing::{derive_pair_secret, format_pair_secret};
+        format_pair_secret(PAIR_ID, &derive_pair_secret(&[0x0b; 32], PAIR_ID))
+    }
+
+    /// 같은 신원을 증명하는 가짜 서버 — hello 에 맞는 MAC 을 내고 그 밖의 길은 `other` 가 답한다
+    fn proving_server(other: impl Fn(&str) -> Option<Vec<u8>> + Send + 'static) -> crate::http::testserver::Server {
+        use crate::pairing::{derive_pair_secret, hello_mac};
+        let k = derive_pair_secret(&[0x0b; 32], PAIR_ID);
+        let challenge = format!("1764115200.0011223344556677.{}", "ab".repeat(32));
+        start(move |req, _| {
+            if path_of(req) == "/pair/hello" {
+                let doc = json::parse(std::str::from_utf8(&req.body).unwrap_or("")).unwrap_or(Value::Null);
+                let text = |key: &str| doc.get(key).and_then(Value::as_str).unwrap_or("").to_string();
+                let mac = hello_mac(&k, PAIR_ID, &text("nonce"), &text("dialed"), &challenge);
+                return Some(answer(200, &format!(r#"{{"v": 1, "challenge": "{challenge}", "mac": "{mac}"}}"#)));
+            }
+            other(&path_of(req))
+        })
+    }
+
+    struct Disc {
+        w: Arc<Worker>,
+        data: PathBuf,
+        launches: PathBuf,
+        urls: PathBuf,
+        logs: Logs,
+    }
+
+    impl Disc {
+        fn launches(&self) -> usize {
+            std::fs::read_to_string(&self.launches).map_or(0, |t| t.lines().count())
+        }
+        fn offer(&self, urls: &[&str]) {
+            let quoted: Vec<String> = urls.iter().map(|u| format!("\"{u}\"")).collect();
+            std::fs::write(&self.urls, quoted.join(",")).unwrap();
+        }
+        fn beat(&self, n: usize) {
+            for _ in 0..n {
+                self.w.heartbeat_once();
+            }
+        }
+        fn said(&self, needle: &str) -> usize {
+            self.logs.lock().unwrap().iter().filter(|l| l.contains(needle)).count()
+        }
+    }
+
+    /// 짝지은 워커 하나 — `server` 는 `configured` 로 적힌 주소, 길은 시험의 주소 지도가 잇는다. 도우미는
+    /// 부른 횟수를 적고 `urls` 파일의 주소를 `found` 로 답하는 셸이다
+    fn disc_rig(tag: &str, server: &str, configured: &str, real: &[(&str, std::net::SocketAddr)], blocked: &[&str]) -> Disc {
+        disc_rig_with(tag, server, configured, real, blocked, None)
+    }
+
+    /// `script` 는 도우미 대역의 셸 본문 — 없으면 부른 횟수를 적고 `urls` 의 주소를 `found` 로 답한다
+    fn disc_rig_with(tag: &str, server: &str, configured: &str, real: &[(&str, std::net::SocketAddr)], blocked: &[&str], script: Option<String>) -> Disc {
+        let data = tmp(tag);
+        let launches = data.join("helper-launches.txt");
+        let urls = data.join("helper-urls.txt");
+        std::fs::write(&urls, "").unwrap();
+        let map = crate::gate::testkit::AddressMap::new();
+        for (from, to) in real {
+            map.add(from, *to);
+        }
+        for b in blocked {
+            map.block(b);
+        }
+        let clock = crate::gate::testkit::ManualClock::new(1000.0);
+        let opts = GateOptions { clock: clock.clock(), resolve: None, recheck_wait: None };
+        let gate = Gate::new(server, &pair_secret_text(), Link::new(map.connect_fn()), opts).unwrap();
+        let client = WorkerClient::new(server, "tok").unwrap().with_gate(gate);
+        let logs: Logs = Arc::new(Mutex::new(Vec::new()));
+        let l2 = logs.clone();
+        let mut h = loop_handoff(server, &data, false);
+        h.pair_secret = pair_secret_text();
+        h.configured_server = configured.to_string();
+        let script = script.unwrap_or_else(|| format!("echo x >> {}; read start; printf '{{\"v\":1,\"type\":\"found\",\"urls\":[%s]}}\\n' \"$(cat {})\"", launches.display(), urls.display()));
+        h.helper = handoff::Helper { argv: vec!["/bin/sh".into(), "-c".into(), script, "helper-double".into()], tail: vec!["worker".into()] };
+        let w = Worker::new(h, client, "build-02".into(), Arc::new(move |m: &str| l2.lock().unwrap().push(m.to_string())), Clock::default());
+        w.discover_inline.store(true, Ordering::SeqCst);
+        Disc { w, data, launches, urls, logs }
+    }
+
+    fn registering(path: &str) -> Option<Vec<u8>> {
+        start_answer(path, 5).or_else(|| Some(answer(200, "{}")))
+    }
+
+    #[test]
+    fn rp94_five_lost_contacts_in_a_row_start_the_discover_helper_and_one_proved_address_is_followed() {
+        let b = proving_server(registering);
+        let a = start(|_, _| Some(answer(200, "{}")));
+        let d = disc_rig("rp94", "http://192.0.2.10:8787", "http://192.0.2.10:8787", &[("192.0.2.10:8787", a.addr()), ("192.0.2.20:8787", b.addr())], &["192.0.2.10:8787"]);
+        d.offer(&["http://192.0.2.20:8787"]);
+        d.beat(5);
+        assert_eq!(d.launches(), 0, "asked the helper before the fifth failure had passed");
+        d.beat(1);
+        assert_eq!(d.launches(), 1);
+        assert_eq!(d.said("server moved: http://192.0.2.10:8787 → http://192.0.2.20:8787"), 1, "{:?}", d.logs.lock().unwrap());
+        assert_eq!(d.w.current_server(), "http://192.0.2.20:8787");
+        // 옮긴 뒤 B 에 등록했다 — 첫 요청은 hello 다
+        let reqs = b.requests();
+        assert_eq!(reqs[0].request_line().split(' ').nth(1), Some("/pair/hello"));
+        assert!(reqs.iter().any(|r| path_of(r) == "/worker/register"), "{:?}", reqs.iter().map(|r| r.request_line().to_string()).collect::<Vec<_>>());
+        let _ = std::fs::remove_dir_all(&d.data);
+    }
+
+    #[test]
+    fn rp95_four_lost_contacts_never_start_the_helper() {
+        let a = start(|_, _| Some(answer(200, "{}")));
+        let d = disc_rig("rp95", "http://192.0.2.10:8787", "http://192.0.2.10:8787", &[("192.0.2.10:8787", a.addr())], &["192.0.2.10:8787"]);
+        d.beat(5); // 다섯 번째 호출의 시작에서는 실패가 넷이다
+        assert_eq!(d.launches(), 0);
+        let _ = std::fs::remove_dir_all(&d.data);
+    }
+
+    #[test]
+    fn rp96_an_address_that_cannot_prove_itself_gets_no_token_and_the_worker_does_not_move() {
+        // 잘못 구현해 위장 서버로 옮기면 그 서버와의 대화에서 멈출 수 있다 — 매달리지 않고 빨갛게 끝나게 안전망을 둔다
+        let finished = Arc::new(AtomicBool::new(false));
+        let flag = finished.clone();
+        std::thread::spawn(move || {
+            for _ in 0..300 {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                if flag.load(Ordering::SeqCst) {
+                    return;
+                }
+            }
+            eprintln!("rp96: the worker hung after an unproved address (30s) — failing");
+            std::process::abort();
+        });
+        let a = start(|_, _| Some(answer(200, "{}")));
+        let impostor = start(|_, _| Some(answer(200, r#"{"v": 1, "challenge": "1764115200.0011223344556677.00", "mac": "00"}"#)));
+        let d = disc_rig("rp96", "http://192.0.2.10:8787", "http://192.0.2.10:8787", &[("192.0.2.10:8787", a.addr()), ("192.0.2.30:8787", impostor.addr())], &["192.0.2.10:8787"]);
+        d.offer(&["http://192.0.2.30:8787"]);
+        d.beat(6);
+        assert_eq!(d.launches(), 1);
+        assert_eq!(d.w.current_server(), "http://192.0.2.10:8787");
+        assert!(impostor.requests().iter().all(|r| r.header("authorization").is_none()));
+        assert!(!d.data.join(MOVED_FILE).exists());
+        assert!(!d.w.pair.as_ref().unwrap().reason().is_some_and(|r| r.starts_with("discovery_")), "a fixed address does not write a discovery reason");
+        finished.store(true, Ordering::SeqCst);
+        let _ = std::fs::remove_dir_all(&d.data);
+    }
+
+    #[test]
+    fn rp97_two_proving_servers_are_ambiguous_and_an_auto_worker_writes_why() {
+        let a = start(|_, _| Some(answer(200, "{}")));
+        let b1 = proving_server(registering);
+        let b2 = proving_server(registering);
+        let rig = |tag: &str, configured: &str| {
+            disc_rig(tag, "http://192.0.2.10:8787", configured, &[("192.0.2.10:8787", a.addr()), ("192.0.2.20:8787", b1.addr()), ("192.0.2.21:8787", b2.addr())], &["192.0.2.10:8787"])
+        };
+        let auto = rig("rp97a", "auto");
+        auto.offer(&["http://192.0.2.20:8787", "http://192.0.2.21:8787"]);
+        auto.beat(6);
+        assert_eq!(auto.w.current_server(), "http://192.0.2.10:8787");
+        assert_eq!(auto.w.pair.as_ref().unwrap().reason().as_deref(), Some("discovery_ambiguous"));
+        let fixed = rig("rp97b", "http://192.0.2.10:8787");
+        fixed.offer(&["http://192.0.2.20:8787", "http://192.0.2.21:8787"]);
+        fixed.beat(6);
+        assert!(!fixed.w.pair.as_ref().unwrap().reason().is_some_and(|r| r.starts_with("discovery_")));
+        let none = rig("rp97c", "auto");
+        none.offer(&[]);
+        none.beat(6);
+        assert_eq!(none.w.pair.as_ref().unwrap().reason().as_deref(), Some("discovery_none"));
+        let _ = std::fs::remove_dir_all(&auto.data);
+        let _ = std::fs::remove_dir_all(&fixed.data);
+        let _ = std::fs::remove_dir_all(&none.data);
+    }
+
+    #[test]
+    fn rp98_at_most_eight_candidates_get_a_hello() {
+        let a = start(|_, _| Some(answer(200, "{}")));
+        let counted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let c2 = counted.clone();
+        let many = start(move |_, _| {
+            c2.fetch_add(1, Ordering::SeqCst);
+            Some(answer(500, "{}"))
+        });
+        let ips: Vec<String> = (31..40).map(|n| format!("192.0.2.{n}:8787")).collect();
+        let mut real: Vec<(&str, std::net::SocketAddr)> = vec![("192.0.2.10:8787", a.addr())];
+        for ip in &ips {
+            real.push((ip.as_str(), many.addr()));
+        }
+        let d = disc_rig("rp98", "http://192.0.2.10:8787", "http://192.0.2.10:8787", &real, &["192.0.2.10:8787"]);
+        let urls: Vec<String> = ips.iter().map(|i| format!("http://{i}")).collect();
+        let refs: Vec<&str> = urls.iter().map(String::as_str).collect();
+        d.offer(&refs);
+        d.beat(6);
+        assert_eq!(counted.load(Ordering::SeqCst), 8);
+        let _ = std::fs::remove_dir_all(&d.data);
+    }
+
+    #[test]
+    fn rp108_a_helper_that_never_answers_does_not_hold_the_heartbeat() {
+        // RP108 — 다시 찾기는 따로 둔 스레드다: 도우미가 멈춰 있어도 heartbeat 는 곧 돌아온다. 돌아온 때
+        // 도우미는 아직 돈다(`discovering`) — heartbeat 가 기다렸다면 시한(15초)이 끝나 거둬진 뒤다
+        let a = start(|_, _| Some(answer(200, "{}")));
+        let dir = tmp("rp108-sh");
+        let release = dir.join("release");
+        let started = dir.join("started");
+        let script = format!("echo x >> {}; read start; while [ ! -e {} ]; do sleep 0.02; done", started.display(), release.display());
+        let d = disc_rig_with("rp108", "http://192.0.2.10:8787", "http://192.0.2.10:8787", &[("192.0.2.10:8787", a.addr())], &["192.0.2.10:8787"], Some(script));
+        d.w.discover_inline.store(false, Ordering::SeqCst);
+        d.beat(6);
+        assert!(wait_until(10.0, || started.exists()), "the helper never started");
+        assert!(d.w.discovering.load(Ordering::SeqCst), "the heartbeat waited for the helper to end");
+        std::fs::write(&release, "go").unwrap();
+        assert!(wait_until(10.0, || !d.w.discovering.load(Ordering::SeqCst)));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&d.data);
+    }
+
+    #[test]
+    fn rp99_a_fixed_loopback_address_never_looks_for_the_server() {
+        let gone = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap()
+        };
+        let url = format!("http://127.0.0.1:{}", gone.port());
+        let d = disc_rig("rp99", &url, &url, &[], &[]);
+        d.beat(12);
+        assert_eq!(d.launches(), 0);
+        let _ = std::fs::remove_dir_all(&d.data);
+    }
+
+    #[test]
+    fn rp94_b_after_the_fifth_failure_it_looks_again_every_fifth() {
+        let a = start(|_, _| Some(answer(200, "{}")));
+        let d = disc_rig("rp94b", "http://192.0.2.10:8787", "http://192.0.2.10:8787", &[("192.0.2.10:8787", a.addr())], &["192.0.2.10:8787"]);
+        d.offer(&[]);
+        d.beat(6);
+        assert_eq!(d.launches(), 1);
+        d.beat(4);
+        assert_eq!(d.launches(), 1, "asked again before five more failures");
+        d.beat(1);
+        assert_eq!(d.launches(), 2);
+        let _ = std::fs::remove_dir_all(&d.data);
+    }
+
+    #[test]
+    fn rp100_a_proved_move_keeps_the_process_the_session_and_writes_the_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let a = start(|_, _| Some(answer(200, "{}")));
+        let b = proving_server(registering);
+        let d = disc_rig("rp100", "http://192.0.2.10:8787", "http://192.0.2.10:8787", &[("192.0.2.10:8787", a.addr()), ("192.0.2.20:8787", b.addr())], &[]);
+        let session = d.w.session_id().to_string();
+        assert!(d.w.note_moved_running("http://192.0.2.20:8787"));
+        assert_eq!(d.w.session_id(), session);
+        assert_eq!(d.w.client.session_id, session);
+        let path = d.data.join(MOVED_FILE);
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        let doc = json::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(doc.get("from").and_then(Value::as_str), Some("http://192.0.2.10:8787"));
+        assert_eq!(doc.get("to").and_then(Value::as_str), Some("http://192.0.2.20:8787"));
+        assert_eq!(doc.get("pair_id").and_then(Value::as_str), Some(PAIR_ID));
+        assert!(!b.requests().iter().any(|r| r.header("authorization").is_some()), "the token went out before the hello");
+        // 다음 토큰 요청은 B 로 가고 그 앞이 hello 다
+        let _ = d.w.client.whoami();
+        let lines: Vec<String> = b.requests().iter().map(|r| r.request_line().to_string()).collect();
+        assert!(lines[0].starts_with("POST /pair/hello") && lines.iter().any(|l| l.contains("/api/whoami")), "{lines:?}");
+        let _ = std::fs::remove_dir_all(&d.data);
+    }
+
+    #[test]
+    fn rp102_the_from_text_is_the_configured_text_also_for_auto() {
+        let a = start(|_, _| Some(answer(200, "{}")));
+        let b = proving_server(registering);
+        let d = disc_rig("rp102", "http://192.0.2.10:8787", "auto", &[("192.0.2.10:8787", a.addr()), ("192.0.2.20:8787", b.addr())], &[]);
+        assert!(d.w.note_moved_running("http://192.0.2.20:8787"));
+        let doc = json::parse(&std::fs::read_to_string(d.data.join(MOVED_FILE)).unwrap()).unwrap();
+        assert_eq!(doc.get("from").and_then(Value::as_str), Some("auto"));
+        let _ = std::fs::remove_dir_all(&d.data);
+    }
+
+    #[test]
+    fn rp104_d_an_impostor_in_the_notice_gets_no_token_no_file_and_no_move() {
+        let a = start(|_, _| Some(answer(200, "{}")));
+        let impostor = start(|_, _| Some(answer(500, "{}")));
+        let d = disc_rig("rp104d", "http://192.0.2.10:8787", "http://192.0.2.10:8787", &[("192.0.2.10:8787", a.addr()), ("192.0.2.40:8787", impostor.addr())], &[]);
+        assert!(!d.w.note_moved_running("http://192.0.2.40:8787"));
+        assert_eq!(d.w.current_server(), "http://192.0.2.10:8787");
+        assert!(!d.data.join(MOVED_FILE).exists());
+        assert!(impostor.requests().iter().all(|r| r.header("authorization").is_none()));
+        let _ = std::fs::remove_dir_all(&d.data);
+    }
+
+    #[test]
+    fn rp105_the_same_address_is_looked_at_again_after_five_seconds() {
+        let clock = crate::gate::testkit::ManualClock::new(1000.0);
+        let proving_now = Arc::new(AtomicBool::new(false));
+        let flag = proving_now.clone();
+        let hellos = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = hellos.clone();
+        let server = {
+            use crate::pairing::{derive_pair_secret, hello_mac};
+            let k = derive_pair_secret(&[0x0b; 32], PAIR_ID);
+            let challenge = format!("1764115200.0011223344556677.{}", "ab".repeat(32));
+            start(move |req, _| {
+                counted.fetch_add(1, Ordering::SeqCst);
+                if !flag.load(Ordering::SeqCst) {
+                    return Some(answer(500, "{}"));
+                }
+                let doc = json::parse(std::str::from_utf8(&req.body).unwrap_or("")).unwrap_or(Value::Null);
+                let text = |key: &str| doc.get(key).and_then(Value::as_str).unwrap_or("").to_string();
+                let mac = hello_mac(&k, PAIR_ID, &text("nonce"), &text("dialed"), &challenge);
+                Some(answer(200, &format!(r#"{{"v": 1, "challenge": "{challenge}", "mac": "{mac}"}}"#)))
+            })
+        };
+        let pair = test_pair("rp105", &clock);
+        assert!(!pair.proves_move(&server.url()));
+        clock.advance(4.0);
+        assert!(!pair.proves_move(&server.url()));
+        assert_eq!(hellos.load(Ordering::SeqCst), 1, "asked again inside five seconds");
+        proving_now.store(true, Ordering::SeqCst);
+        clock.advance(1.5);
+        assert!(pair.proves_move(&server.url()), "still refused after five seconds");
+    }
+
+    #[test]
+    fn rp105_b_an_address_that_never_answers_is_not_asked_every_five_seconds() {
+        // 답이 없는 주소의 hello 는 시한(10초)까지 heartbeat 를 붙든다 — 그래서 5초 규칙은 답이 온
+        // 주소(위장 서버)에만 쓰고, 답이 없으면 60초 안에 다시 묻지 않는다. 시계는 손으로 민다
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let accepted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = accepted.clone();
+        std::thread::spawn(move || {
+            for conn in listener.incoming() {
+                counted.fetch_add(1, Ordering::SeqCst);
+                drop(conn);
+            }
+        });
+        let clock = crate::gate::testkit::ManualClock::new(1000.0);
+        let pair = test_pair("rp105b", &clock);
+        assert!(!pair.proves_move(&url));
+        let first = accepted.load(Ordering::SeqCst);
+        assert!(first >= 1);
+        clock.advance(10.0);
+        assert!(!pair.proves_move(&url));
+        assert_eq!(accepted.load(Ordering::SeqCst), first, "asked an unanswering address again inside a minute");
+        clock.advance(55.0);
+        assert!(!pair.proves_move(&url));
+        assert!(accepted.load(Ordering::SeqCst) > first, "never asked again after a minute");
+    }
+
+    #[test]
+    fn pr3_low1_a_server_moved_stamp_from_the_future_does_not_keep_the_chain() {
+        let data = tmp("low1");
+        let now = 1_800_000_000.0;
+        let write = |at: f64, chain: i64| {
+            let doc = Value::Object(vec![("at".into(), Value::Str(iso_z(at))), ("chain".into(), Value::Int(i128::from(chain)))]);
+            std::fs::write(data.join(MOVED_FILE), json::dumps_sorted(&doc)).unwrap();
+        };
+        write(now - 100.0, 3);
+        assert_eq!(move_chain(&data, now), 3);
+        write(now + 100.0, 3);
+        assert_eq!(move_chain(&data, now), 3);
+        write(now + MOVE_CHAIN_RESET_SECONDS + 5.0, 3);
+        assert_eq!(move_chain(&data, now), 0);
+        let _ = std::fs::remove_dir_all(&data);
     }
 
     fn path_of(req: &crate::http::testserver::Seen) -> String {

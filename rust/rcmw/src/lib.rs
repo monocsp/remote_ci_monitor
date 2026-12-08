@@ -24,6 +24,7 @@ pub mod tools;
 // M5u PR4 — 워커 프로토콜 고리(`rcmw run`)
 pub mod client;
 pub mod handoff;
+pub mod helper;
 pub mod http;
 pub mod restart;
 pub mod sender;

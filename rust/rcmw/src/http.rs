@@ -519,6 +519,9 @@ pub(crate) mod testserver {
         pub fn url(&self) -> String {
             format!("http://127.0.0.1:{}", self.port)
         }
+        pub fn addr(&self) -> std::net::SocketAddr {
+            std::net::SocketAddr::from(([127, 0, 0, 1], self.port))
+        }
         pub fn requests(&self) -> Vec<Seen> {
             self.seen.lock().unwrap().clone()
         }

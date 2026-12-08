@@ -1,0 +1,47 @@
+{
+  "about": "M13 PR3 RP196 — who owns a worker-sessions/ folder. The owner text is the CONFIGURED server text (what worker.toml says; `auto` for a paired auto worker), never the address dialed now. `configured_server` is what the front end hands over, `server` is the address in use. `write` lists the texts hashed for the owner of a NEW folder (one), `accept` the texts whose folders this worker takes as its own (the first is `write`). Both languages compute owner_of(text, server_name, token_name) for each text and compare. Python: tests/test_worker_owner_m13.py; Rust: session::tests rp196_. No hashes here on purpose (L17).",
+  "server_name": "",
+  "token_name": "w1",
+  "cases": [
+    {
+      "id": "fixed",
+      "config": {"server": "http://192.0.2.10:8787", "configured_server": "http://192.0.2.10:8787", "discovered": false},
+      "configured_server": "http://192.0.2.10:8787",
+      "server": "http://192.0.2.10:8787",
+      "write": ["http://192.0.2.10:8787"],
+      "accept": ["http://192.0.2.10:8787"]
+    },
+    {
+      "id": "moved_fixed",
+      "config": {"server": "http://192.0.2.20:8787", "configured_server": "http://192.0.2.10:8787", "discovered": false},
+      "configured_server": "http://192.0.2.10:8787",
+      "server": "http://192.0.2.20:8787",
+      "write": ["http://192.0.2.10:8787"],
+      "accept": ["http://192.0.2.10:8787", "http://192.0.2.20:8787"]
+    },
+    {
+      "id": "auto_found",
+      "config": {"server": "http://192.0.2.30:8787", "configured_server": "auto", "discovered": true},
+      "configured_server": "auto",
+      "server": "http://192.0.2.30:8787",
+      "write": ["auto"],
+      "accept": ["auto"]
+    },
+    {
+      "id": "empty_is_auto",
+      "config": {"server": "http://192.0.2.30:8787", "configured_server": "", "discovered": true},
+      "configured_server": "auto",
+      "server": "http://192.0.2.30:8787",
+      "write": ["auto"],
+      "accept": ["auto"]
+    },
+    {
+      "id": "trailing_slash",
+      "config": {"server": "http://192.0.2.10:8787", "configured_server": "http://192.0.2.10:8787/", "discovered": false},
+      "configured_server": "http://192.0.2.10:8787/",
+      "server": "http://192.0.2.10:8787",
+      "write": ["http://192.0.2.10:8787/"],
+      "accept": ["http://192.0.2.10:8787/"]
+    }
+  ]
+}

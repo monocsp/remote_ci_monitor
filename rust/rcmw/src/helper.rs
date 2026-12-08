@@ -1,0 +1,329 @@
+//! 도우미 프로세스를 띄우고 말을 주고받는다(M13 PR3, `docs/m13-workplan.md` §4.6 · 결정 681 · 690).
+//!
+//! 관리 일 가운데 Python 이 가진 것(망에서 서버 찾기)은 Rust 로 다시 짓지 않는다. `rcmw` 가 넘기기 문서의
+//! `helper` 명령으로 Python 도우미를 **자식 프로세스**로 띄우고 한 줄 JSON 을 주고받는다.
+//!
+//! - 띄우기: `argv + [종류, "--", *tail]`. 제 프로세스 그룹이고 stdin · stdout 은 파이프, stderr 는 워커 로그
+//!   (이 프로세스의 stderr 를 그대로 물려준다). 토큰도 비밀도 인자에 없다.
+//! - stdin 은 도우미가 끝날 때까지 연다 — 닫힌 stdin 은 도우미에게 「부모가 죽었다」다.
+//! - 시한을 넘기면 그 그룹에 SIGTERM, 5초 뒤 SIGKILL. 이 프로세스가 멈출 때도 도는 도우미를 같은 순서로
+//!   거둔다([`stop_all`]).
+//! - stdout 은 전체 64 KiB, 줄 하나도 64 KiB 까지다. 넘거나 JSON 이 아니면 읽기를 멈추고 도우미를 거두고
+//!   로그 한 줄을 남긴다.
+//! - 파이프를 만들고 띄우는 동안 [`crate::runner::SPAWN_LOCK`] 을 쥔다 — 같은 순간에 뜨는 잡의 fd 에 도우미의
+//!   파이프가 새지 않게 한다.
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::process::CommandExt;
+use std::process::{Command, Stdio};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use crate::handoff::Helper;
+use crate::outbox::json::{self, Value};
+
+/// 한 줄의 상한 · stdout 전체의 상한(바이트)
+pub const LINE_MAX: usize = 64 * 1024;
+/// 시한을 넘기거나 멈출 때 SIGTERM 에서 SIGKILL 까지
+pub const KILL_AFTER: Duration = Duration::from_secs(5);
+/// `discover` 의 시한(§4.6 의 표)
+pub const DISCOVER_DEADLINE: Duration = Duration::from_secs(15);
+
+/// 도는 도우미의 프로세스 그룹들 — 멈출 때 거둔다
+static RUNNING: Mutex<Vec<i32>> = Mutex::new(Vec::new());
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// 도우미 한 번의 결과
+#[derive(Debug, Default)]
+pub struct Outcome {
+    /// 읽은 줄(JSON 객체)들
+    pub lines: Vec<Value>,
+    /// 시한 · 멈춤 · 상한으로 우리가 거뒀나
+    pub killed: bool,
+    /// 띄우지 못했거나 읽다가 멈춘 이유(로그에 한 줄)
+    pub error: Option<String>,
+}
+
+/// `kind` 도우미를 띄워 끝날 때까지 줄을 모은다. `start` 는 stdin 의 첫 줄이다. `stop` 이 참이 되면 거둔다.
+/// 이 함수는 부르는 스레드를 막는다 — heartbeat · 레인에서 부르지 말고 따로 둔 스레드에서 부른다
+pub fn run(helper: &Helper, kind: &str, start: &Value, deadline: Duration, stop: &dyn Fn() -> bool) -> Outcome {
+    let mut out = Outcome::default();
+    let Some(program) = helper.argv.first() else {
+        out.error = Some(String::from("the helper command is empty"));
+        return out;
+    };
+    let mut cmd = Command::new(program);
+    cmd.args(&helper.argv[1..]).arg(kind).arg("--").args(&helper.tail);
+    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).process_group(0);
+    let spawned = {
+        let _spawning = crate::runner::SPAWN_LOCK.lock().unwrap_or_else(|e| e.into_inner()); // mutcheck: rs-helper-spawn-without-the-lock
+        cmd.spawn()
+    };
+    let mut child = match spawned {
+        Ok(c) => c,
+        Err(e) => {
+            out.error = Some(format!("cannot start: {}", crate::outbox::strerror(&e).unwrap_or_else(|| e.to_string())));
+            return out;
+        }
+    };
+    let pgid = child.id() as i32;
+    lock(&RUNNING).push(pgid);
+    let mut stdin = child.stdin.take();
+    let stdout = child.stdout.take();
+    // 시작 메시지 한 줄 — 도우미가 읽기 전에 죽었으면 쓰기가 실패한다(그냥 둔다)
+    let mut line = json::dumps_sorted(start);
+    line.push('\n');
+    if let Some(w) = stdin.as_mut() {
+        let _ = w.write_all(line.as_bytes()).and_then(|_| w.flush());
+    }
+    let (tx, rx) = std::sync::mpsc::channel::<Result<Value, String>>();
+    let reader = stdout.map(|so| {
+        std::thread::Builder::new().name("rcm-helper-read".into()).spawn(move || read_lines(so, &tx)).ok()
+    });
+    let began = Instant::now();
+    let mut term_at: Option<Instant> = None;
+    loop {
+        while let Ok(item) = rx.try_recv() {
+            match item {
+                Ok(v) => out.lines.push(v),
+                Err(why) => {
+                    out.error.get_or_insert(why);
+                    if term_at.is_none() {
+                        term_at = Some(Instant::now());
+                        signal_group(pgid, libc::SIGTERM);
+                        out.killed = true;
+                    }
+                }
+            }
+        }
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => {}
+            Err(_) => break,
+        }
+        let over = began.elapsed() >= deadline; // mutcheck: rs-helper-no-deadline
+        if (over || stop()) && term_at.is_none() {
+            term_at = Some(Instant::now());
+            out.killed = true;
+            signal_group(pgid, libc::SIGTERM);
+        }
+        if term_at.is_some_and(|t| t.elapsed() >= KILL_AFTER) {
+            signal_group(pgid, libc::SIGKILL); // mutcheck: rs-helper-never-killed
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // 그룹에 남은 자손도 거둔다 — 도우미가 부른 프로세스가 남지 않게
+    signal_group(pgid, libc::SIGKILL);
+    let _ = child.wait();
+    drop(stdin);
+    if let Some(Some(r)) = reader {
+        let _ = r.join();
+    }
+    while let Ok(item) = rx.try_recv() {
+        match item {
+            Ok(v) => out.lines.push(v),
+            Err(why) => {
+                out.error.get_or_insert(why);
+            }
+        }
+    }
+    lock(&RUNNING).retain(|p| *p != pgid);
+    out
+}
+
+/// stdout 을 줄 단위로 읽어 JSON 객체를 보낸다. 줄 · 전체 상한을 넘거나 JSON 이 아니면 이유 하나를 보내고 멈춘다
+fn read_lines(stdout: impl Read, tx: &std::sync::mpsc::Sender<Result<Value, String>>) {
+    let mut r = BufReader::new(stdout);
+    let mut total = 0usize;
+    loop {
+        let mut buf = Vec::new();
+        let n = match (&mut r).take(LINE_MAX as u64 + 1).read_until(b'\n', &mut buf) {
+            Ok(n) => n,
+            Err(_) => return,
+        };
+        if n == 0 {
+            return;
+        }
+        total += n;
+        if n > LINE_MAX || total > LINE_MAX {
+            let _ = tx.send(Err(String::from("answered more than 64 KiB — ignoring it"))); // mutcheck: rs-helper-output-unbounded
+            return;
+        }
+        let text = String::from_utf8_lossy(&buf);
+        let text = text.trim_end_matches(['\n', '\r']);
+        if text.is_empty() {
+            continue;
+        }
+        match json::parse(text).filter(Value::is_object) { // mutcheck: rs-helper-junk-trusted
+            Some(v) => {
+                if tx.send(Ok(v)).is_err() {
+                    return;
+                }
+            }
+            None => {
+                let _ = tx.send(Err(String::from("answered something that is not a JSON object — ignoring it")));
+                return;
+            }
+        }
+    }
+}
+
+fn signal_group(pgid: i32, sig: libc::c_int) {
+    unsafe {
+        libc::killpg(pgid, sig);
+    }
+}
+
+/// 멈출 때 — 도는 도우미를 모두 SIGTERM, 5초 뒤 SIGKILL 하고 없어질 때까지 기다린다. 뜨는 중인 도우미는
+/// `run` 의 `stop` 이 거둔다(부르는 쪽이 멈춤을 먼저 켠다)
+pub fn stop_all() {
+    let groups: Vec<i32> = lock(&RUNNING).clone();
+    stop_groups(&groups);
+}
+
+/// `groups` 의 도우미를 SIGTERM, 5초 뒤 SIGKILL 하고 명부에서 빠질 때까지 기다린다(`stop_all` 의 몸)
+pub fn stop_groups(groups: &[i32]) {
+    for g in groups {
+        signal_group(*g, libc::SIGTERM); // mutcheck: rs-helper-left-at-stop
+    }
+    let began = Instant::now();
+    while lock(&RUNNING).iter().any(|g| groups.contains(g)) {
+        if began.elapsed() >= KILL_AFTER + Duration::from_secs(1) {
+            for g in groups {
+                signal_group(*g, libc::SIGKILL);
+            }
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// 시작 메시지(§4.6) — `session_id` · 지금 붙은 서버 · 토큰의 sha256 · 마지막으로 닿은 때 · 이유
+pub fn start_message(kind: &str, session_id: &str, server: &str, token: &str, last_ok: i64, reason: Option<&str>) -> Value {
+    json::object(vec![
+        ("v", Value::Int(1)),
+        ("kind", Value::Str(kind.to_string())),
+        ("session_id", Value::Str(session_id.to_string())),
+        ("server", Value::Str(server.to_string())),
+        ("token_sha256", Value::Str(crate::session::sha256_hex(token.as_bytes()))),
+        ("last_ok", Value::Int(i128::from(last_ok))),
+        ("reason", reason.map_or(Value::Null, |r| Value::Str(r.to_string()))),
+    ])
+}
+
+/// `found` 줄들에서 주소만 — 문자열이 아닌 것은 버린다
+pub fn found_urls(lines: &[Value]) -> Option<Vec<String>> {
+    for l in lines {
+        if l.get("type").and_then(Value::as_str) == Some("found") && l.get("v").and_then(Value::as_strict_int) == Some(1) {
+            if let Some(Value::Array(items)) = l.get("urls") {
+                return Some(items.iter().filter_map(|i| i.as_str().map(str::to_string)).collect());
+            }
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn helper_sh(script: &str) -> Helper {
+        // `sh -c <script> <이름> <종류> -- <꼬리>` — 종류와 꼬리는 $0 이후의 인자다
+        Helper { argv: vec!["/bin/sh".into(), "-c".into(), script.into(), "helper-double".into()], tail: vec!["worker".into()] }
+    }
+
+    fn start() -> Value {
+        start_message("discover", &"0".repeat(32), "http://192.0.2.10:8787", "tok", 1, None)
+    }
+
+    #[test]
+    fn rp107_the_start_message_carries_a_hash_of_the_token_and_the_command_no_secret() {
+        let doc = json::dumps_sorted(&start());
+        assert!(!doc.contains("\"tok\""), "{doc}");
+        assert!(doc.contains(&crate::session::sha256_hex(b"tok")), "{doc}");
+        assert_eq!(start().get("v").and_then(Value::as_strict_int), Some(1));
+    }
+
+    #[test]
+    fn pr3_a_helper_that_answers_one_line_is_read_and_its_kind_and_tail_follow_the_command() {
+        let script = r#"read first; echo "{\"v\":1,\"type\":\"found\",\"urls\":[\"http://192.0.2.20:8787\"]}"; echo "$1 $2 $3" >&2"#;
+        let out = run(&helper_sh(script), "discover", &start(), Duration::from_secs(10), &|| false);
+        assert_eq!(found_urls(&out.lines), Some(vec!["http://192.0.2.20:8787".to_string()]), "{out:?}");
+        assert!(!out.killed && out.error.is_none(), "{out:?}");
+    }
+
+    #[test]
+    fn rp110_more_than_64_kib_of_not_json_is_ignored_with_one_error() {
+        let script = r"yes 'not json at all not json at all' | head -c 102400; exit 0";
+        let out = run(&helper_sh(script), "discover", &start(), Duration::from_secs(10), &|| false);
+        assert!(out.lines.is_empty(), "{out:?}");
+        assert!(out.error.is_some(), "{out:?}");
+    }
+
+    #[test]
+    fn rp109_a_helper_that_never_answers_is_ended_at_the_deadline_with_its_children() {
+        // 시한을 짧게 둔 대역 — 진짜 15초는 e2e 가 잰다. `sleep` 자식도 그룹으로 함께 끝난다
+        let script = "sleep 4 & wait";
+        let began = Instant::now();
+        let out = run(&helper_sh(script), "discover", &start(), Duration::from_millis(200), &|| false);
+        assert!(out.killed && out.lines.is_empty(), "{out:?}");
+        assert!(began.elapsed() < Duration::from_secs(5), "{:?}", began.elapsed());
+    }
+
+    #[test]
+    fn pr3_a_stop_signal_ends_a_running_helper() {
+        let stopped = AtomicBool::new(false);
+        let stopper = &stopped;
+        let began = Instant::now();
+        let out = std::thread::scope(|s| {
+            s.spawn(|| {
+                std::thread::sleep(Duration::from_millis(150));
+                stopper.store(true, Ordering::SeqCst);
+            });
+            run(&helper_sh("sleep 300 & wait"), "discover", &start(), Duration::from_secs(60), &|| stopped.load(Ordering::SeqCst))
+        });
+        assert!(out.killed, "{out:?}");
+        assert!(began.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn rp112_stopping_ends_a_running_helper_and_its_children_before_it_returns() {
+        // RP112 — 도는 도우미를 둔 채 멈추면 `stop_groups` 가 돌아온 때 도우미와 그 자식이 없다.
+        // 시험은 자기 도우미만 거둔다(다른 시험의 도우미를 건드리지 않게 `stop_all` 이 아니라 그룹으로)
+        let dir = std::env::temp_dir().join(format!("rcmw-helper-rp112-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pidfile = dir.join("pid");
+        let _ = std::fs::remove_file(&pidfile);
+        let script = format!("echo $$ > {}; sleep 300 & wait", pidfile.display());
+        let h = helper_sh(&script);
+        let runner = std::thread::spawn(move || run(&h, "discover", &start(), Duration::from_secs(60), &|| false));
+        let until = Instant::now() + Duration::from_secs(10);
+        let pid = loop {
+            if let Some(p) = std::fs::read_to_string(&pidfile).ok().and_then(|t| t.trim().parse::<i32>().ok()) {
+                break p;
+            }
+            assert!(Instant::now() < until, "the helper never wrote its pid");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(unsafe { libc::kill(pid, 0) }, 0, "the helper is not running");
+        let began = Instant::now();
+        stop_groups(&[pid]);
+        let out = runner.join().unwrap();
+        assert!(out.lines.is_empty());
+        assert!(began.elapsed() < Duration::from_secs(4), "{:?}", began.elapsed());
+        // 그룹 전체가 없다 — 그룹에 신호 0 이 닿지 않는다
+        assert_ne!(unsafe { libc::killpg(pid, 0) }, 0, "something of the helper group is still there");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pr3_a_helper_that_cannot_start_is_an_error_not_a_panic() {
+        let h = Helper { argv: vec!["/nonexistent-helper".into()], tail: vec![] };
+        let out = run(&h, "discover", &start(), Duration::from_secs(1), &|| false);
+        assert!(out.error.is_some() && out.lines.is_empty(), "{out:?}");
+    }
+}

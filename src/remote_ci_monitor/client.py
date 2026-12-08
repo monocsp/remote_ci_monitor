@@ -866,7 +866,10 @@ def moved_chain(doc: dict[str, Any] | None, now: float) -> int:
     if doc is None:
         return 0
     at = _moved_at_epoch(doc.get("at"))
-    if at is None or now - at > MOVE_CHAIN_RESET_SECONDS:
+    # 시계가 거꾸로 간 파일(`at` 이 지금보다 한참 뒤)도 오래된 것이다 — 아니면 사슬이 영영 안 잊힌다
+    # mutcheck: m13-moved-chain-future-stamp
+    stale = at is None or abs(now - at) > MOVE_CHAIN_RESET_SECONDS
+    if stale:
         return 0
     return int(doc.get("chain", 1))
 

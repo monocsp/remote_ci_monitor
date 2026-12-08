@@ -212,11 +212,16 @@ def test_ho139_e_the_front_end_does_not_chase_itself_or_loop_forever(monkeypatch
         wb.FetchError(
             "m", status=503, body={"code": "handed_over", "to_url": f"http://127.0.0.1:{n}"}
         )
-        for n in range(2, 12)
+        for n in range(2, 6)
     ]
     (tmp_path / "again").mkdir()
-    code, cfg, seen, sleeps, errs, execs = _launch(monkeypatch, tmp_path / "again", hops)
-    assert code == 2 and execs == []
+    # M13 PR3(메모 LOW 3): 네 번째 알림은 따르지 않지만 종료 2 가 아니라 기다린다 — 서버가 다른
+    # 답(바이너리)을 주면 그대로 이어 간다. 줄은 한 번이다
+    code, cfg, seen, sleeps, errs, execs = _launch(monkeypatch, tmp_path / "again", [*hops, None])
+    assert code == 0 and len(execs) == 1, errs
+    assert cfg.server == "http://127.0.0.1:4"  # 셋을 따랐고 넷째 알림(5)은 따르지 않았다
+    assert sleeps == [worker_launch.HANDOVER_WAIT_SECONDS]
+    assert len([e for e in errs if "not following" in e and "waiting" in e]) == 1, errs
 
 
 # ── 3라운드: 앞단의 한 번 준 주소 · 사슬 · 자기 가리킴 줄(검토 2 MED 1 · LOW 2 · 3 · 4) ──
@@ -286,8 +291,12 @@ def test_ho139_g_the_front_end_counts_the_chain_in_the_file_across_restarts(monk
     code, cfg, seen, sleeps, errs, execs = _launch(
         monkeypatch, tmp_path / "full", [moved, None], server=a, now=NOW
     )
-    assert code == 2 and execs == [] and seen == [b], errs
-    assert any("not following" in e for e in errs)
+    # M13 PR3(메모 LOW 3): 종료 2 가 아니라 기다린다 — 같은 서버에 다시 물어 바이너리를 받는다
+    assert code == 0 and len(execs) == 1 and seen == [b, b], errs
+    assert sleeps == [worker_launch.HANDOVER_WAIT_SECONDS]
+    assert any("not following" in e and "waiting" in e for e in errs)
+    doc = json.loads((tmp_path / "full" / "wd" / "server-moved.json").read_text())
+    assert (doc["to"], doc["chain"]) == (b, 3)  # 파일은 그대로다
 
     # (2) 같은 파일이 10분이 넘은 것이면 사슬은 잊혔다 — 따르고, 새 사슬은 1 이다
     (tmp_path / "old").mkdir()

@@ -1413,6 +1413,7 @@ def owner_of(config: WorkerConfig, token_name: str, server: str | None = None) -
     (결정 325). 설정의 글로 해시한다 — 해석한 주소나 옮겨 간 주소가 아니다(M9 PR2): auto 가 주소를
     바꾸거나 메인이 옮겨 가도 제 폴더를 남의 것으로 보지 않는다. `server` 는 덮어쓰는 값이다."""
     if server is None:
+        # mutcheck: m13-owner-from-the-moved-address
         server = "auto" if getattr(config, "discovered_server", False) else _configured(config)
     key = f"{server.strip().rstrip('/')}\n{config.server_name}"
     return {"server_sha256": hashlib.sha256(key.encode()).hexdigest(), "token_name": token_name}
@@ -1431,6 +1432,7 @@ def owner_alternates(
     if getattr(config, "discovered_server", False):
         return []
     other = owner_of(config, token_name, server=config.server)
+    # mutcheck: m13-owner-only-the-config-text
     return [] if other == primary else [other]
 
 
