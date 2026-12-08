@@ -186,7 +186,7 @@ def _mark(data: Path, token: str, state: str) -> None:
 
 
 def _launch(
-    binary, tmp_path, coord, url, *, grace=10, config=None, helper=None, once=False
+    binary, tmp_path, coord, url, *, grace=10, config=None, helper=None, once=False, lanes=1
 ) -> subprocess.Popen:
     """짝지은 Rust 워커. `config` 가 있으면 다시 실행할 앞단이 그 파일을 읽는다.
     `helper` 는 도우미를 띄울 명령(`argv`)을 바꾼다 — 도우미 대역이다."""
@@ -197,6 +197,7 @@ def _launch(
         data_dir=str(tmp_path / "wd"),
         name="w1",
         grace_seconds=grace,
+        lanes=lanes,
         implementation="rust",
     )
     argv = ["worker"] + (["--config", str(config)] if config else [])
@@ -360,7 +361,7 @@ def test_rp116_a_job_that_ignores_sigterm_does_not_stop_the_beat(binary, tmp_pat
                     stamps.append((time.monotonic(), m))
             time.sleep(0.25)
         assert len(stamps) >= 3, stamps
-        assert all(b[0] - a[0] >= 3.5 for a, b in zip(stamps, stamps[1:], strict=False)), stamps
+        assert all(b[0] - a[0] >= 4.0 for a, b in zip(stamps, stamps[1:], strict=False)), stamps
     finally:
         stop(proc)
         with contextlib.suppress(ProcessLookupError):
@@ -374,14 +375,17 @@ def test_rp207_a_marker_of_another_token_changes_nothing(binary, tmp_path, box, 
     # RP207 — 다른 토큰의 표식은 없는 것이다 — claim 이 이어지고 잡은 신호를 받지 않는다
     coord, rec = box
     pid_file, term = tmp_path / "pid", tmp_path / "term"
-    proc = _running(binary, tmp_path, box, TERM_TRAP.format(term=term, pid=pid_file))
+    proc = _running(binary, tmp_path, box, TERM_TRAP.format(term=term, pid=pid_file), lanes=2)
     try:
         _job_pid(pid_file)
         _mark(tmp_path / "wd", "somebody-else", state)
         before = len(seen(rec, "POST", "/worker/heartbeat"))
+        claims = len(seen(rec, "POST", "/worker/claim"))
         wait_until(
             lambda: len(seen(rec, "POST", "/worker/heartbeat")) >= before + 4, "beats", timeout=20
         )
+        # 둘째 레인이 표식 뒤에도 claim 을 이어 보낸다
+        assert len(seen(rec, "POST", "/worker/claim")) > claims
         assert not term.exists() and proc.poll() is None
         assert not (tmp_path / "wd" / leave_marker.LOCK_NAME).exists()
     finally:

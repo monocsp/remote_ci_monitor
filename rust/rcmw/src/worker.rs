@@ -222,6 +222,37 @@ pub fn valid_version(v: &str) -> bool {
     true
 }
 
+/// 시작하는 동안의 표식 지킴이(§4.8) — 레인이 뜨기 전, 서버를 기다리는 동안 1초마다 끊기 표식을 본다.
+/// 표식이 보이면 `stopping` 을 걸어 기다림(프로토콜 확인 · 등록 재시도)을 끝낸다. 끝나면(`end` 나 버려질 때)
+/// 스레드도 끝난다
+struct StartupWatch(Arc<AtomicBool>);
+
+impl StartupWatch {
+    fn start(worker: &Arc<Worker>) -> Self {
+        let over = Arc::new(AtomicBool::new(false));
+        let (flag, me) = (Arc::clone(&over), Arc::clone(worker));
+        let _ = std::thread::Builder::new().name("rcm-worker-startup-watch".into()).spawn(move || {
+            while !flag.load(Ordering::SeqCst) {
+                me.leave_check(); // mutcheck: rs-startup-wait-ignores-the-marker
+                if me.leave.load(Ordering::SeqCst) != LEAVE_NONE {
+                    me.stopping.set();
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(250));
+            }
+        });
+        StartupWatch(over)
+    }
+
+    fn end(self) {}
+}
+
+impl Drop for StartupWatch {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
 /// 기동에 필요한 바깥 것 — 시험은 가짜를 준다
 pub struct StartEnv<'a> {
     /// `RCM_WORKER_RESTARTED_AT` 의 값
@@ -2882,7 +2913,13 @@ impl Worker {
     /// 시작 · 도는 중 · 죽은 큐 어느 길로든 검증된 401(J6)로 끝났으면 이 컴퓨터를 치운다(§4.8). J7 · J9 · J12 와
     /// 검증되지 않은 거절은 치우지 않는다(M10 §4.10)
     pub fn run(self: &Arc<Self>, env: &mut StartEnv) -> Result<i32, Exit> {
-        let result = self.run_inner(env);
+        let mut result = self.run_inner(env);
+        // 시작하며 기다리는 동안 끊기 표식을 보아 멈춘 것이다 — 그냥 끝내지 않고 알리미가 되거나 치우러 간다
+        if matches!(&result, Err(x) if x.code == 0) && !self.signalled.load(Ordering::SeqCst) && self.leave.load(Ordering::SeqCst) != LEAVE_NONE {
+            if let Some(code) = self.startup_leave(env) {
+                result = Ok(code);
+            }
+        }
         let ended = match &result {
             Ok(code) => *code == 0,
             Err(x) => x.code == 0,
@@ -2892,6 +2929,19 @@ impl Worker {
             return Ok(self.clean_up("token_rejected"));
         }
         result
+    }
+
+    /// (아래 `StartupWatch` 가 시작하는 동안 1초마다 같은 표식을 본다.)
+    /// 시작하는 동안에도 끊기 표식을 본다(§4.8) — 등록하기 전 · 죽은 큐를 보내기 전 · 능력을 재기 전.
+    /// 표식이 있으면 토큰 요청을 더 보내지 않고 `leaving` 은 앞단으로 다시 실행해 알리미가 되며 `left`
+    /// 는 치운다. 아직 잡도 레인도 없으니 기다릴 것이 없다. 표식이 없으면 None
+    fn startup_leave(self: &Arc<Self>, env: &mut StartEnv) -> Option<i32> {
+        self.leave_check();
+        match self.leave.load(Ordering::SeqCst) {
+            LEAVE_LEAVING => Some(self.exec_notifier(env)), // mutcheck: rs-startup-never-hands-over
+            LEAVE_LEFT => Some(self.clean_up("left")),
+            _ => None,
+        }
     }
 
     fn run_inner(self: &Arc<Self>, env: &mut StartEnv) -> Result<i32, Exit> {
@@ -2905,6 +2955,12 @@ impl Worker {
         self.sweep_workspaces();
         session::sweep_sessions(self.data(), WORKSPACE_KEEP_DAYS, self.epoch())
             .map_err(|e| Exit::new(1, format!("cannot read the worker session folder ({})", runner::error_class(e.raw_os_error()))))?;
+        if let Some(code) = self.startup_leave(env) {
+            return Ok(code);
+        }
+        // 시작이 서버를 기다리며 멈춰 있는 동안(프로토콜 확인 · 등록 재시도)에도 표식을 본다 — 이 문 아래
+        // 레인이 뜰 때까지 1초마다. 표식이 보이면 멈춤을 걸어 기다림을 끝내고, 아래 `run` 이 알리미로 넘긴다
+        let startup = StartupWatch::start(self);
         // 등록 전에 프로토콜을 본다 — 세션 폴더는 그 뒤에 만든다(재시작 루프가 빈 폴더를 쌓지 않게)
         if let Err(x) = self.check_protocol() {
             return self.start_ended(x, env);
@@ -2931,6 +2987,9 @@ impl Worker {
         // 남은 조각의 쓸기 — 따로 둔 스레드 하나, 등록을 기다리게 하지 않는다(§4.8 5번)
         if self.pair.is_some() {
             crate::leftovers::spawn(self.data().to_path_buf(), self.log_fn.clone()); // mutcheck: rs-leftovers-never-swept
+        }
+        if let Some(code) = self.startup_leave(env) {
+            return Ok(code);
         }
         // 죽은 세션 D 의 보고 큐를 D 의 id 로 먼저 보낸다 — 등록은 그 뒤다
         let registered = self.send_dead_queues(&token_name).and_then(|_| {
@@ -2986,6 +3045,10 @@ impl Worker {
             self.heartbeat_seconds()
         ));
         self.start_sampler();
+        if let Some(code) = self.startup_leave(env) {
+            return Ok(code);
+        }
+        startup.end();
         // 레인이 뜨기 **전에** 재서 보낸다 — 첫 claim 부터 이 워커가 무엇을 할 수 있는지 서버가 안다
         self.measure_and_report(); // mutcheck: rs-lanes-start-before-the-report
         self.heartbeat_guarded();

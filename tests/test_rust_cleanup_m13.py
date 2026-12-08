@@ -533,3 +533,56 @@ def test_rp128_a_proof_failure_or_pool_mismatch_leaves_the_configuration_alone(
         out = stop(proc)
     assert code == 0, out
     assert config.read_bytes() == before, out
+
+
+OFF = ("POST", "/pair/hello"), ("GET", "/worker/spec"), ("GET", "/worker/device")
+
+
+@pytest.mark.skipif(not rust_tool.AVAILABLE, reason=rust_tool.SKIP_REASON)
+@pytest.mark.slow
+def test_rp119_rp120_a_hand_started_worker_that_is_still_registering_becomes_the_notifier(
+    binary,
+    tmp_path,
+    box,  # noqa: F811
+):
+    # RP119 — 서버가 꺼진 채(등록 재시도 중) 끊기 명령을 친다: 손으로 띄운 rcmw 가 표식을 보고
+    #         박동해 notifier 가 process 이고 손으로 멈추라는 줄이 없다
+    # RP120 — 그 뒤 서버가 켜져 검증된 401 을 주면 워커 프로세스가 종료 0 이고 worker.toml 이 없다
+    from e2e_leave_support import Iso
+
+    coord, rec = box
+    config = _config(tmp_path, coord, rec.url)
+    serve(rec, coord)
+    on = dict(rec.routes)
+    rec.routes = {key: (lambda r, s: "drop") for key in (*on, *OFF)}
+    proc = _launch(binary, tmp_path, coord, rec.url, config=config)
+    try:
+        wait_until(lambda: rec.seen, "the first request", timeout=60)
+        iso = Iso(tmp_path, isolated_home_env(tmp_path, {"PATH": os.environ.get("PATH", "")}))
+        res = iso.leave(config)
+        shown = json.loads(res.stdout)
+        assert (shown["state"], shown["notifier"], res.returncode) == ("leaving", "process", 3), (
+            res.stdout,
+            res.stderr,
+        )
+        assert "stop the rcmw" not in res.stdout + res.stderr
+        assert proc.poll() is None, "the process ended instead of becoming the notifier"
+        # 같은 pid 가 앞단으로 다시 실행되어 알리미가 되었다 — 따로 띄운 알리미가 아니다
+        ps = subprocess.run(
+            ["ps", "-o", "command=", "-p", str(proc.pid)], capture_output=True, text=True
+        )
+        assert "rcmw" not in ps.stdout, ps.stdout
+        rec.routes = {
+            **on,
+            ("GET", "/worker/device"): lambda r, s: coord.reject(
+                s, 401, {"error": "a valid worker token is required"}
+            ),
+        }
+        try:
+            code = proc.wait(timeout=120)
+        except subprocess.TimeoutExpired:
+            code = None
+    finally:
+        out = stop(proc)
+    assert code == 0, out
+    assert not config.exists(), out

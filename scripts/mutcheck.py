@@ -30291,6 +30291,26 @@ MUTANTS = (
         runner="cargo",
     ),
     Mutant(
+        # 시작하며 서버를 기다리는 동안 끊기 표식을 보지 않는다 — 표식 뒤에도 등록을 되풀이한다
+        name="rs-startup-wait-ignores-the-marker",
+        path="rust/rcmw/src/worker.rs",
+        old="                me.leave_check(); // mutcheck: rs-startup-wait-ignores-the-marker\n",
+        new="",
+        tests=(
+            "tests/test_rust_cleanup_m13.py::test_rp119_rp120_a_hand_started_worker_that_is_still_registering_becomes_the_notifier",  # noqa: E501
+        ),
+    ),
+    Mutant(
+        # 시작하다 본 `leaving` 을 알리미로 넘기지 않고 그냥 둔다
+        name="rs-startup-never-hands-over",
+        path="rust/rcmw/src/worker.rs",
+        old="            LEAVE_LEAVING => Some(self.exec_notifier(env)), // mutcheck: rs-startup-never-hands-over\n",  # noqa: E501
+        new="            LEAVE_LEAVING => None,\n",
+        tests=(
+            "tests/test_rust_cleanup_m13.py::test_rp119_rp120_a_hand_started_worker_that_is_still_registering_becomes_the_notifier",  # noqa: E501
+        ),
+    ),
+    Mutant(
         # `.rcm-left-` 로 시작하는 모든 폴더를 지운다
         name="rs-leftovers-loose-name",
         path="rust/rcmw/src/leftovers.rs",
