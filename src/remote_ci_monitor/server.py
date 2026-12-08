@@ -5381,6 +5381,8 @@ class App(
             "connected_at": device_rules.connected_at_text(token.created_at),
             "jobs": jobs,
         }
+        # 교체 대상이 `offered` · `copying` 이면 교체를 먼저 취소한다(M9 약속 H, LV118)
+        self.handover_cancel_for_leave(token.name)  # mutcheck: m9-leave-route-skips-handover-cancel
         return self.remove_device(lambda: row, token)
 
     def worker_spec_for(self, token: TokenInfo, query_pool: str | None = None) -> dict[str, Any]:
