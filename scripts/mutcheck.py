@@ -30282,6 +30282,15 @@ MUTANTS = (
         ),
     ),
     Mutant(
+        # 모르는 state 도 표식으로 받는다 — 모양이 다른 표식은 없는 것이어야 한다
+        name="rs-marker-shape-loose",
+        path="rust/rcmw/src/marker.rs",
+        old="        _ => return None, // mutcheck: rs-marker-shape-loose\n",
+        new="        _ => State::Left,\n",
+        tests=("marker::tests::rp208_",),
+        runner="cargo",
+    ),
+    Mutant(
         # `.rcm-left-` 로 시작하는 모든 폴더를 지운다
         name="rs-leftovers-loose-name",
         path="rust/rcmw/src/leftovers.rs",

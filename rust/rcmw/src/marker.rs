@@ -64,7 +64,7 @@ pub fn parse(text: &str) -> Option<Marker> {
     let state = match doc.get("state").and_then(Value::as_str)? {
         "leaving" => State::Leaving,
         "left" => State::Left,
-        _ => return None,
+        _ => return None, // mutcheck: rs-marker-shape-loose
     };
     let proven = match doc.get("proven") {
         None | Some(Value::Null) => None,
