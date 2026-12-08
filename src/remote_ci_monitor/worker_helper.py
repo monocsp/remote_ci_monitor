@@ -1,0 +1,227 @@
+"""워커 도우미(M13 PR3, `docs/m13-workplan.md` §4.6 · 결정 681 · 690).
+
+짝지은 Rust 워커(`rcmw`)가 도는 동안 앞단은 같은 pid 로 `rcmw` 로 바뀌어 남아 있지 않다. 그런데
+관리 일 가운데 Python 이 이미 가진 것(망에서 서버 다시 찾기, 뒤의 PR 의 SSH · 치우기 등)을
+Rust 로 다시 짓지 않는다 — `rcmw` 가 이 모듈을 **자식 프로세스**로 띄워 한 가지 일을 시킨다.
+
+- 띄우는 법: `[sys.executable, "-P", "-c", HELPER, <패키지가 든 폴더>] + [<종류>, "--", *꼬리]`.
+  꼬리는 원래 `rcm worker` 의 인자다. 토큰과 비밀은 인자에 없다 — 설정을 같은 파서로 다시 읽는다.
+- 말: stdin 의 첫 줄(JSON)이 시작 메시지이고 stdout 에 한 줄짜리 JSON 으로 답한다. 한 줄은 64 KiB
+  까지다. 이 PR 의 종류는 `discover` 하나다(다른 종류는 뒤의 PR 이 더한다).
+- 도우미는 등록하지 않는다. 모든 종류가 일하기 앞서 설정을 다시 읽어 토큰의 sha256 을 시작 메시지의
+  `token_sha256` 과 견준다 — 다르면 요청도 쓰기도 없이 `ok: false` 로 끝난다(그사이 다시 짝지은
+  컴퓨터에서 옛 워커의 도우미가 새 신원으로 일하지 않게).
+- 부모가 죽으면 스스로 끝난다: stdin 이 닫히거나 부모 pid 가 시작할 때와 달라지면 10초 안에.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import select
+import sys
+import threading
+from collections.abc import Callable, Sequence
+from pathlib import Path
+from typing import Any, TextIO
+
+import remote_ci_monitor
+
+#: 도우미를 띄우는 `-c` 코드 — 네 줄. 앞단이 돈 패키지가 든 폴더를 `sys.path` 앞에 넣고 `main()` 을
+#: 부른다. `RESTART` 는 쓰지 않는다: 그 코드는 설치본을 부르고 따라가기를 다시 하는데 도우미는 도는
+#: 워커와 같은 판이어야 한다
+HELPER = (
+    "import sys\n"
+    "sys.path.insert(0, sys.argv[1])\n"
+    "from remote_ci_monitor import worker_helper\n"
+    "raise SystemExit(worker_helper.main())\n"
+)
+#: 시작 메시지 한 줄 · 답 한 줄의 상한(바이트)
+LINE_MAX = 64 * 1024
+#: 부모를 살피는 간격(초) — 10초 안에 끝나려면 이보다 훨씬 작아야 한다
+PARENT_POLL_SECONDS = 1.0
+#: 이 PR 이 아는 종류
+KINDS = ("discover",)
+
+Emit = Callable[[dict[str, Any]], None]
+
+
+def package_folder() -> str:
+    """이 모듈이 든 패키지가 놓인 폴더 — 앞단이 돈 코드의 폴더다(따라간 앞단이면 캐시 폴더)."""
+    return str(Path(remote_ci_monitor.__file__).resolve().parent.parent)
+
+
+def helper_argv(folder: str | None = None) -> list[str]:
+    """`rcmw` 가 `+ [종류, "--", *꼬리]` 를 붙여 띄울 명령. 토큰도 비밀도 없다."""
+    return [sys.executable, "-P", "-c", HELPER, folder if folder is not None else package_folder()]
+
+
+def sha256_text(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+# ── 일 ────────────────────────────────────────────────────────────────────────────────────────────
+
+
+def _done(emit: Emit, ok: bool, line: str) -> int:
+    emit({"v": 1, "type": "done", "ok": ok, "line": line})
+    return 0
+
+
+def _load_config(tail: Sequence[str]) -> Any:
+    """원래 `rcm worker` 의 인자 꼬리로 설정을 다시 읽는다(앞단과 같은 파서 · 같은 규칙)."""
+    from remote_ci_monitor import cli
+
+    args = cli.build_parser().parse_args(list(tail))
+    return cli._worker_config(args)
+
+
+def _comparable_token(cfg: Any) -> str:
+    """`worker.toml` 에 적힌 토큰. 파일에 없으면(또는 파일이 없으면) 설정이 푼 토큰(env)이다."""
+    from remote_ci_monitor.config import ConfigError, load_worker_config
+
+    path = getattr(cfg, "path", None)
+    if path is not None:
+        try:
+            filed = load_worker_config(path, overrides={}, environ={}).token
+        except (ConfigError, OSError):
+            filed = ""
+        if filed:
+            return str(filed)
+    return str(cfg.token or "")
+
+
+def run_helper(kind: str, start: dict[str, Any], tail: Sequence[str], emit: Emit) -> int:
+    """한 종류의 일을 하고 `emit` 으로 답한다. 종료 코드를 돌려준다 — 실패는 코드가 아니라 `done` 의
+    `ok: false` 로 말한다(부르는 `rcmw` 는 코드를 보지 않는다)."""
+    if kind not in KINDS:
+        return _done(emit, False, f"unknown helper kind {kind!r}")
+    try:
+        cfg = _load_config(tail)
+    except (SystemExit, Exception) as e:  # noqa: BLE001 — 설정을 못 읽으면 일하지 않는다
+        return _done(emit, False, f"cannot read the worker config: {type(e).__name__}")
+    wanted = start.get("token_sha256")
+    # 견주는 토큰은 `worker.toml` 에 적힌 것이고 파일에 없을 때만 env 의 것이다(M10 §13 7)
+    if (
+        not isinstance(wanted, str) or sha256_text(_comparable_token(cfg)) != wanted
+    ):  # mutcheck: m13-helper-other-token
+        return _done(emit, False, "the worker token changed since this helper was started")
+    if kind == "discover":
+        return _discover(emit)
+    return _done(emit, False, f"unknown helper kind {kind!r}")  # pragma: no cover
+
+
+def _discover(emit: Emit) -> int:
+    """망에서 서버 후보를 찾아 준다 — 주소만. hello 와 판정은 `rcmw` 가 한다."""
+    from remote_ci_monitor import cli
+
+    try:
+        urls = [str(u) for u in cli._paired_candidates()]
+    except Exception:  # noqa: BLE001 — 찾기 실패는 「0개」다
+        urls = []
+    emit({"v": 1, "type": "found", "urls": urls})
+    return 0
+
+
+# ── 부모 보기(F21) ────────────────────────────────────────────────────────────────────────────────
+
+
+class ParentWatch:
+    """부모가 죽었나 — stdin 이 닫혔거나 부모 pid 가 시작할 때와 달라졌다. 시험이 세 자리를 쥔다."""
+
+    def __init__(
+        self,
+        *,
+        start_ppid: int,
+        getppid: Callable[[], int],
+        stdin_closed: Callable[[], bool],
+        on_dead: Callable[[int], Any],
+    ) -> None:
+        self.start_ppid = start_ppid
+        self.getppid = getppid
+        self.stdin_closed = stdin_closed
+        self.on_dead = on_dead
+
+    def poll(self) -> bool:
+        """한 번 본다. 죽었으면 `on_dead(1)` 을 부르고 참을 돌려준다."""
+        if (
+            self.getppid() != self.start_ppid or self.stdin_closed()
+        ):  # mutcheck: m13-helper-ignores-its-parent
+            self.on_dead(1)
+            return True
+        return False
+
+
+def _stdin_closed(fd: int) -> bool:
+    """stdin 이 닫혔나(EOF). 읽을 것이 있으면 버린다 — 첫 줄 뒤에는 stdin 을 쓰지 않는다."""
+    try:
+        ready, _, _ = select.select([fd], [], [], 0)
+        if not ready:
+            return False
+        return os.read(fd, 65536) == b""
+    except (OSError, ValueError):
+        return True
+
+
+def start_parent_watch(*, poll_seconds: float = PARENT_POLL_SECONDS) -> threading.Thread:
+    """부모를 살피는 스레드를 띄운다. 죽었으면 `os._exit(1)` — 일이 어디서 막혀 있어도 끝난다."""
+    watch = ParentWatch(
+        start_ppid=os.getppid(),
+        getppid=os.getppid,
+        stdin_closed=lambda: _stdin_closed(0),
+        on_dead=os._exit,
+    )
+
+    def loop() -> None:
+        while not watch.poll():
+            threading.Event().wait(poll_seconds)
+
+    t = threading.Thread(target=loop, name="rcm-helper-parent", daemon=True)
+    t.start()
+    return t
+
+
+# ── 입구 ──────────────────────────────────────────────────────────────────────────────────────────
+
+
+def _read_start(stdin: TextIO) -> dict[str, Any] | None:
+    """stdin 의 첫 줄(상한 `LINE_MAX`). JSON 객체에 `v: 1` 이어야 한다."""
+    line = stdin.readline(LINE_MAX + 1)
+    if not line or len(line) > LINE_MAX:
+        return None
+    try:
+        doc = json.loads(line)
+    except ValueError:
+        return None
+    if not isinstance(doc, dict) or doc.get("v") != 1 or isinstance(doc.get("v"), bool):
+        return None
+    return doc
+
+
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    stdin: TextIO | None = None,
+    stdout: TextIO | None = None,
+    watch: bool = True,
+) -> int:
+    """`[종류, "--", *꼬리]` 를 받아 한 가지 일을 한다. 기본 argv 는 `sys.argv[2:]` 다."""
+    args = list(sys.argv[2:] if argv is None else argv)
+    inp = stdin if stdin is not None else sys.stdin
+    out = stdout if stdout is not None else sys.stdout
+    if stdout is None:
+        sys.stdout = sys.stderr  # 라이브러리의 print 가 답 줄에 섞이지 않게
+
+    def emit(doc: dict[str, Any]) -> None:
+        out.write(json.dumps(doc, separators=(",", ":")) + "\n")
+        out.flush()
+
+    if watch:
+        start_parent_watch()
+    kind = args[0] if args else ""
+    tail = args[2:] if len(args) >= 2 and args[1] == "--" else []
+    start = _read_start(inp)
+    if start is None:
+        return _done(emit, False, "the start message is missing or not a JSON object")
+    return run_helper(kind, start, tail, emit)

@@ -36,9 +36,10 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from remote_ci_monitor import __version__, follow, worker_binaries
+from remote_ci_monitor import __version__, follow, worker_binaries, worker_helper
 from remote_ci_monitor.client import (
     MOVE_CHAIN_MAX,
+    MOVE_CHAIN_RESET_SECONDS,
     SERVER_MOVED_FILE,
     apply_moved_to_config,
     move_chain_full,
@@ -75,7 +76,17 @@ FRONT_KEYS = frozenset({"implementation", "rust_binary", "path"})
 #: 넘기기 키로 옮겨 지금은 비어 있다. 새 필드가 생기면 여기에 먼저 넣는다
 RUST_REFUSED_KEYS: frozenset[str] = frozenset({"ssh_port", "ssh_authorized_keys"})
 #: 넘기기 문서의 설정 밖 키 — 앞단이 잰 Python 버전, `--once`, 따라가기 상태, 다시 실행 방법
-FRONT_STATE_KEYS = ("python", "once", "following", "follow_tail", "restart")
+#: `helper`(M13 PR3)는 도우미를 띄울 명령(`{argv, tail}`)이고 `configured_server` 는 설정의 글이다 —
+#: 찾은 서버면 `auto`. 둘 다 `WorkerConfig` 의 필드가 아니라 앞단이 정해 싣는다
+FRONT_STATE_KEYS = (
+    "python",
+    "once",
+    "following",
+    "follow_tail",
+    "restart",
+    "helper",
+    "configured_server",
+)
 
 #: 앞단이 `--server` · 환경 변수로 한 번 준 주소로 바이너리를 띄울 때 싣는 env(값 `1`). 그 주소는
 #: 설정의 글이 아니라 바이너리도 `server-moved.json` 을 읽지도 쓰지도 않는다. 넘기기 문서의 키
@@ -141,7 +152,9 @@ def refuse_unsupported(cfg: WorkerConfig) -> None:
     찾기 갈래보다 앞이라 mDNS 질의 · 부모가 넘긴 `RCM_SERVER` 읽기 · 요청이 0건이다."""
     if getattr(cfg, "implementation", "python") != "rust":  # mutcheck: m5u-paired-config-runs-rust
         return
-    if cfg.wants_discovery:
+    # 짝지은 `auto` 는 받는다(M13 PR3) — 앞단이 hello 를 통과한 서버를 찾아 넘긴다. 짝짓지 않은
+    # `auto` 는 증명 없이 토큰을 아무 응답자에게 보내게 되므로 지금처럼 거절한다
+    if cfg.wants_discovery and not cfg.pair_secret:  # mutcheck: m13-paired-auto-refused
         raise ConfigError(f'server = "{cfg.server}" {REFUSED_TAIL}')
     defaults = WorkerConfig()
     for name in sorted(RUST_REFUSED_KEYS):
@@ -411,7 +424,20 @@ def handoff(
         "drop_env": list(follow.BOOT_ENV),
         "stamp_env": follow.ENV_WORKER_RESTARTED_AT,
     }
+    # 도우미를 띄울 명령(§4.6) — `rcmw` 가 `+ [종류, "--", *꼬리]` 를 붙인다. 꼬리는 원래 인자라
+    # 토큰도 비밀도 없다(토큰은 플래그로 줄 수 없고 비밀은 설정 파일 · env 에서 다시 읽힌다)
+    doc["helper"] = {"argv": worker_helper.helper_argv(), "tail": list(follow_argv)}
+    doc["configured_server"] = configured_server_text(cfg)
     return doc
+
+
+def configured_server_text(cfg: WorkerConfig) -> str:
+    """세션 폴더의 주인과 `server-moved.json` 의 `from` 이 되는 설정의 글(§4.7). 찾은 서버(짝지은
+    `auto`)면 `auto` 이고 그 밖에는 설정에 적힌 글이다 — 찾거나 옮긴 주소가 아니다. `remote_worker.
+    owner_of` 와 같은 규칙이라 두 구현의 주인이 늘 같다."""
+    if getattr(cfg, "discovered_server", False):
+        return "auto"
+    return str(getattr(cfg, "configured_server", None) or cfg.server)
 
 
 def handoff_fd(doc: Mapping[str, Any]) -> int:
@@ -533,7 +559,9 @@ def _run_rust(
     apply_moved_to_config(cfg, cfg.data_path / SERVER_MOVED_FILE)
     skipped = bool(getattr(cfg, "moved_skipped", False))
     hops = 0
+    hopped_at = 0.0
     said = False
+    said_chain = False
     retry_wait = RETRY_START_SECONDS
     said_self = False
     moved_path = cfg.data_path / SERVER_MOVED_FILE
@@ -576,13 +604,20 @@ def _run_rust(
                 continue
             # 한 번 준 주소는 파일을 읽지도 쓰지도 않는다 — 사슬은 이 실행의 `hops` 만 센다. 아니면
             # 파일의 `chain` 이 앞단이 다시 뜬 횟수를 건넨다(exec 마다 `hops` 는 0 에서 시작한다)
-            if (
-                hops >= MOVE_CHAIN_MAX
-                or (not skipped and move_chain_full(moved_path, clock()))
-                or m.to.startswith("https://")
-            ):
+            if m.to.startswith("https://"):
                 err(f"not following the coordinator to {m.to}")
                 return 2
+            if hops and clock() - hopped_at > MOVE_CHAIN_RESET_SECONDS:
+                hops = 0  # 오래된 사슬은 잊는다 — 임시로 서로를 가리킨 서버를 영영 못 따르지 않게
+            if hops >= MOVE_CHAIN_MAX or (not skipped and move_chain_full(moved_path, clock())):
+                # 방금 세 번 옮겼다 — 따르지 않는다. 종료 2 가 아니라 기다린다: 사슬이 오래되면
+                # 잊히고 서버가 다른 답을 줄 수도 있다(Rust 워커 · Python 워커와 같다). 줄은 한 번
+                if not said_chain:  # mutcheck: m13-front-exits-at-the-chain-limit
+                    said_chain = True
+                    times = hops or MOVE_CHAIN_MAX
+                    err(f"not following the coordinator to {m.to}: moved {times} times — waiting")
+                _launch_sleep(HANDOVER_WAIT_SECONDS)
+                continue
             err(f"server moved: {cfg.server} → {m.to}")
             if not skipped:
                 try:
@@ -602,6 +637,7 @@ def _run_rust(
                 # `PairElsewhere` 로 막혀 못 받고, Python 워커로 이어 가도 옛 서버로 간다
                 worker._move_to(m.to)  # mutcheck: m13-front-keeps-the-old-gate-after-a-move
             hops += 1
+            hopped_at = clock()
         except LaunchError as e:
             for line in str(e).splitlines():
                 err(line)

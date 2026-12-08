@@ -276,10 +276,13 @@ def test_rw32_e_python_accepts_https(tmp_path):
 
 def test_rw32_the_first_failing_condition_is_the_one_named(tmp_path):
     # RW32 — 순서: 빈 값 · auto, RUST_REFUSED_KEYS, https://. 처음 걸린 하나만 말한다
-    cfg = WorkerConfig(server="auto", pair_secret=PAIR, implementation="rust")
+    # M13 PR3 — 짝지은 `auto` 는 관문을 지난다(앞단이 서버를 찾는다). 짝짓지 않은 것만 거절한다
+    cfg = WorkerConfig(server="auto", implementation="rust")
     with pytest.raises(ConfigError) as e:
         worker_launch.refuse_unsupported(cfg)
     assert str(e.value).startswith('server = "auto" ')
+    paired = WorkerConfig(server="auto", pair_secret=PAIR, implementation="rust")
+    worker_launch.refuse_unsupported(paired)
     cfg = WorkerConfig(server="https://x", pair_secret=PAIR, implementation="rust")
     with pytest.raises(ConfigError) as e:
         worker_launch.refuse_unsupported(cfg)

@@ -3007,7 +3007,8 @@ mod tests {
         let dir = tmp("handoff");
         let text = format!(
             concat!(
-                r#"{{"accept_any": true, "data_dir": {:?}, "follow_tail": null, "following": {}, "#,
+                r#"{{"accept_any": true, "configured_server": "", "helper": {{"argv": ["/nonexistent-helper"], "tail": ["worker"]}}, "#,
+                r#""data_dir": {:?}, "follow_tail": null, "following": {}, "#,
                 r#""git_fetch_timeout_seconds": 600, "grace_seconds": 10, "#,
                 r#""host": {{"gpu": "auto", "history_samples": 60, "interval_seconds": 5, "top_processes": 5}}, "#,
                 r#""keep_workspace_on_failure": true, "lanes": 1, "name": "build-02", "once": false, "pair_secret": "", "#,
@@ -3018,7 +3019,9 @@ mod tests {
             ),
             dir.display().to_string(), following, server
         );
-        handoff::parse(&text).unwrap()
+        let mut h = handoff::parse(&text).unwrap();
+        h.configured_server = server.to_string();
+        h
     }
 
     struct Run {
@@ -3532,7 +3535,8 @@ mod tests {
     fn loop_handoff(server: &str, data: &Path, once: bool) -> Handoff {
         let text = format!(
             concat!(
-                r#"{{"accept_any": true, "data_dir": "{}", "follow_tail": null, "following": false, "#,
+                r#"{{"accept_any": true, "configured_server": "", "helper": {{"argv": ["/nonexistent-helper"], "tail": ["worker"]}}, "#,
+                r#""data_dir": "{}", "follow_tail": null, "following": false, "#,
                 r#""git_fetch_timeout_seconds": 600, "grace_seconds": 2, "#,
                 r#""host": {{"gpu": "auto", "history_samples": 60, "interval_seconds": 5, "top_processes": 5}}, "#,
                 r#""keep_workspace_on_failure": false, "lanes": 1, "name": "build-02", "once": {}, "pair_secret": "", "#,
@@ -3544,7 +3548,9 @@ mod tests {
             once,
             server
         );
-        handoff::parse(&text).unwrap()
+        let mut h = handoff::parse(&text).unwrap();
+        h.configured_server = server.to_string();
+        h
     }
 
     type Logs = Arc<Mutex<Vec<String>>>;
