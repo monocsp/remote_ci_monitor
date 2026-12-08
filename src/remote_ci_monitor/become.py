@@ -75,6 +75,8 @@ RETRY_SECONDS = 5.0
 PENDING_SECONDS = 60.0
 CLOCK_SKEW_SECONDS = 3600.0
 UNREACHABLE_LOG_SECONDS = 60.0
+#: 확인을 보낸 뒤 답이 없는 채로 기다리는 한도 — 옛 메인이 은퇴한 뒤 ⑦ 이 지우기까지의 말미(§4.6)
+CONFIRM_GIVE_UP_SECONDS = ch.GRACE_SECONDS
 PORT_FIRST, PORT_TRIES = 8787, 200
 
 #: 점검 거절 코드와 되돌림 코드(§4.10)
@@ -992,24 +994,31 @@ class HandoverRunner:
         self.deps.stage("confirm_marked")
         proof = ch.confirm_proof((data / "pair.key").read_bytes(), hid, to_url)
         said = -UNREACHABLE_LOG_SECONDS
+        silent_since: float | None = None  # 답이 없거나 5xx 인 채로 흐른 시간의 시작
         while True:
             try:
                 answer = self.client.handover_confirm({"id": hid, "proof": proof})
             except ClientError as e:
-                if e.status == 0:
+                now = self.deps.mono_fn()
+                # mutcheck: m9-commit-5xx-rolls-back
+                if e.status == 0 or e.status >= 500:
+                    if e.status:
+                        self._ok()
+                    if silent_since is None:
+                        silent_since = now
+                    # mutcheck: m9-commit-retries-for-ever
+                    if now - silent_since >= CONFIRM_GIVE_UP_SECONDS:
+                        self._leave_run(f"no answer for {int(now - silent_since)} s")
+                        return
                     self._sleep(RETRY_SECONDS)
                     continue
                 self._ok()
+                silent_since = None
                 code = (e.body or {}).get("code")
                 if e.status == 409 and code == ch.CODE_NO_HANDOVER:
                     raise _Rollback(ch.CODE_NO_HANDOVER) from e
-                # mutcheck: m9-commit-5xx-rolls-back
-                if e.status >= 500:  # 확인을 보낸 뒤라 A 는 은퇴했을 수 있다 — 답이 없는 것과 같다
-                    self._sleep(RETRY_SECONDS)
-                    continue
                 # mutcheck: m9-runner-unreachable-rolls-back
                 if e.status == 409 and code == "handover_target_unreachable":
-                    now = self.deps.mono_fn()
                     if now - said >= UNREACHABLE_LOG_SECONDS:
                         said = now
                         self._log(
@@ -1018,7 +1027,10 @@ class HandoverRunner:
                         )
                     self._sleep(RETRY_SECONDS)
                     continue
-                raise
+                # 확인을 보낸 뒤라 A 는 은퇴했을 수 있다 — 되돌리면 어느 쪽도 못 선다
+                # mutcheck: m9-commit-refusal-rolls-back
+                self._leave_run(f"the old coordinator answered {e.status} ({code or e.message})")
+                return
             self._ok()
             break
         self.deps.stage("confirm_answered")
@@ -1027,6 +1039,14 @@ class HandoverRunner:
             retired_proof=str(answer.get("retired_proof") or ""),
             old_main_last_seen=self.state.get("a_last_seen"),
         )
+
+    def _leave_run(self, why: str) -> None:
+        """확인에 증명을 못 받았다. 되돌리지 않고 상태 파일을 남겨 서버가 정하게 한다."""
+        self._log(
+            f"handover {self.hid}: {why} after the confirm was sent — keeps the run file and "
+            "leaves it to the new server to decide"
+        )
+        update_in_file(self.server_data_dir, old_main_last_seen=self.state.get("a_last_seen"))
 
     def keep_fresh(self) -> None:
         """확인을 마친 뒤 — B 의 서버가 파일을 지울 때까지 A 를 본 시각을 파일에 적는다."""
@@ -1085,12 +1105,21 @@ class HandoverRunner:
         if manager is not None and STEPS.index(self.state["step"]) >= STEPS.index(STEP_SERVICES):
             with contextlib.suppress(Exception):
                 install.remove_service(self._server_label(), manager=manager)
+        restored = False
         try:
             self._restore_local()
+            restored = True
         except OSError as e:  # 못 옮겨도 A 에는 알린다 — A 가 봉인된 채 남지 않게
             self._log(f"handover {hid}: could not restore everything here — {e}")
         # mutcheck: m9-retired-service-not-restored
-        if manager is not None and self.state.get("retired_service_removed"):
+        if (
+            manager is not None
+            and self.state.get("retired_service_removed")
+            # mutcheck: m9-retired-service-back-after-failed-restore
+            and restored
+            # mutcheck: m9-retired-service-needs-the-marker
+            and (self.server_data_dir / MARKER_FILE).is_file()
+        ):
             try:  # 은퇴 모드로 돌던 서비스를 다시 올린다(R19)
                 staged = self._stage_server_service(manager)
                 install.register_service(staged, label=self._server_label(), manager=manager)
