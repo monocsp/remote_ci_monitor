@@ -1862,6 +1862,7 @@
     "handover.result.parts": function (a) { return "Database " + a.bytes + " · " + a.count + " files (" + a.size + ")"; },
     "handover.result.boxes": "The server's identity key, the SSH keys, the settings, the secrets and the credentials go along in sealed boxes.",
     "handover.result.missing": "Cannot run on the new main:",
+    "handover.result.missing_unknown": "What cannot run on the new main is unknown — the answer did not carry the list. Start only after you read it again.",
     "handover.missing.preset": "preset",
     "handover.missing.notify": "notification",
     "handover.missing.probe": "probe",
@@ -1870,7 +1871,7 @@
     "handover.result.sub": "The old main becomes a sub of the new main.",
     "handover.result.wait": function (a) {
       return "While it copies, this main works as usual. After that, new work waits while the running jobs"
-        + (a.n > 0 ? " (" + a.n + ")" : "") + " finish and while the last difference is moved.";
+        + (a.n === "—" ? " (—)" : a.n > 0 ? " (" + a.n + ")" : "") + " finish and while the last difference is moved.";
     },
     "handover.result.scheduled": function (a) {
       return a.n + " scheduled job(s) start within the hour — if the start deadline (15 minutes) passes while waiting, they expire.";
@@ -1878,7 +1879,7 @@
     "handover.start": "Start the handover",
     "handover.cancel": "Cancel the handover",
     "handover.phase.copying": "Copying",
-    "handover.phase.draining": function (a) { return a.n > 0 ? "Waiting for " + a.n + " running job(s) to finish" : "Waiting for the running jobs to finish"; },
+    "handover.phase.draining": function (a) { return a.n === "—" ? "Waiting for the running jobs (—) to finish" : a.n > 0 ? "Waiting for " + a.n + " running job(s) to finish" : "Waiting for the running jobs to finish"; },
     "handover.phase.sealed": "Sealed — moving the last difference and starting the new main",
     "handover.phase.unknown": "In progress",
     "handover.done": function (a) { return "The main moved to " + a.url + "."; },
@@ -3504,6 +3505,7 @@
     "handover.result.parts": function (a) { return "DB " + a.bytes + " · 파일 " + a.count + "개(" + a.size + ")"; },
     "handover.result.boxes": "서버 신원 키, SSH 키, 설정, 비밀, 자격 증명은 봉한 상자에 담겨 함께 갑니다.",
     "handover.result.missing": "새 메인에서 돌 수 없는 것:",
+    "handover.result.missing_unknown": "새 메인에서 돌 수 없는 것을 알 수 없습니다 — 답에 목록이 없었습니다. 다시 읽은 뒤에 시작합니다.",
     "handover.missing.preset": "프리셋",
     "handover.missing.notify": "알림",
     "handover.missing.probe": "프로브",
@@ -3511,7 +3513,7 @@
     "handover.missing.public_url": function (a) { return "public_url " + a.path; },
     "handover.result.sub": "옛 메인은 새 메인의 서브가 됩니다.",
     "handover.result.wait": function (a) {
-      return "복사하는 동안 이 메인은 평소처럼 일합니다. 그 뒤 도는 작업" + (a.n > 0 ? " " + a.n + "개가" : "이")
+      return "복사하는 동안 이 메인은 평소처럼 일합니다. 그 뒤 도는 작업" + (a.n === "—" ? "(—)이" : a.n > 0 ? " " + a.n + "개가" : "이")
         + " 끝나기를 기다리는 동안과 마지막 차이를 옮기는 동안은 새 작업이 기다립니다.";
     },
     "handover.result.scheduled": function (a) {
@@ -3520,7 +3522,7 @@
     "handover.start": "바꾸기 시작",
     "handover.cancel": "교체 취소",
     "handover.phase.copying": "복사 중",
-    "handover.phase.draining": function (a) { return a.n > 0 ? "도는 작업 " + a.n + "개가 끝나기를 기다리는 중" : "도는 작업이 끝나기를 기다리는 중"; },
+    "handover.phase.draining": function (a) { return a.n === "—" ? "도는 작업(—)이 끝나기를 기다리는 중" : a.n > 0 ? "도는 작업 " + a.n + "개가 끝나기를 기다리는 중" : "도는 작업이 끝나기를 기다리는 중"; },
     "handover.phase.sealed": "봉인 — 마지막 차이를 옮기고 새 메인을 시작하는 중",
     "handover.phase.unknown": "진행 중",
     "handover.done": function (a) { return "메인이 " + a.url + " 로 옮겨졌습니다."; },

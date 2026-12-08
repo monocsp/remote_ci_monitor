@@ -12,6 +12,7 @@ data_dir). 두 출처가 필요한 행(HO127 · HO160 · HO175 · HO176)은 서�
 
 from __future__ import annotations
 
+import http.client
 import json
 import threading
 from typing import Any
@@ -20,7 +21,7 @@ import pytest
 
 from remote_ci_monitor.config import ServerConfig
 from remote_ci_monitor.handover import worker_config_path
-from remote_ci_monitor.retired import serve_retired
+from remote_ci_monitor.retired import moved_page, serve_retired
 from test_server import Server
 from test_web_browser import Chrome
 from test_web_browser_devices import _worker
@@ -102,6 +103,9 @@ FAKE_JS = r"""
     }
     if (method === "GET" && p === "/api/handover/targets") return answer(200, F.targets);
     if (p === "/api/handover" || p.startsWith("/api/handover?")) {
+      if (method === "GET" && F.handover_status) {
+        return answer(F.handover_status, { error: "fake" });
+      }
       if (method === "DELETE") {
         return answer(200, { handover: null,
           last: { id: "h1", outcome: "cancelled", code: "admin_cancelled", at: iso() } });
@@ -398,15 +402,17 @@ def test_ho126_the_progress_bar_follows_done_over_total(srv, tmp_path):
 
 
 @needs_chrome
-def test_ho130_the_result_step_has_no_sideways_scroll_at_375px(srv, tmp_path):
+@pytest.mark.parametrize("width", [320, 360, 375, 390])
+@pytest.mark.parametrize("lang", ["en", "ko"])
+def test_ho130_the_result_step_has_no_sideways_scroll_at_phone_widths(srv, tmp_path, width, lang):
     ready = _doc(_view("offered", preflight=READY, to_url=TO_URL))
-    with Chrome(tmp_path / "chrome-ho130", window="500,900") as c:
-        c.viewport(375, 800, mobile=True)
+    with Chrome(tmp_path / f"chrome-ho130-{width}-{lang}", window="500,900") as c:
+        c.viewport(width, 800, mobile=True)
         _open_nearby(
             c,
             srv,
             {"devices": [_worker("build-01")], "targets": TARGETS[:1], "handover": ready},
-            lang="en",
+            lang=lang,
         )
         _js_wait(c, f"{TO_BUTTONS} === 1")
         _press(c)
@@ -609,3 +615,45 @@ def test_ho176_a_token_the_new_main_rejects_is_replaced_by_the_moved_one(srv_b, 
         assert _stored(c) == moved
         assert moved not in c.eval("location.href")
         assert c.page_errors() == []
+
+
+# ── 두 번째 검토(review-1) ────────────────────────────────────────────────────
+
+
+@needs_chrome
+def test_ho124_start_is_hidden_while_the_last_read_of_the_result_step_failed(srv, tmp_path):
+    ready = _doc(_view("offered", preflight=READY, to_url=TO_URL))
+    with Chrome(tmp_path / "chrome-ho124-stale", window="1200,900") as c:
+        config = {"devices": [_worker("build-01")], "targets": TARGETS[:1], "handover": ready}
+        _open_nearby(c, srv, config)
+        _js_wait(c, f"{TO_BUTTONS} === 1")
+        _press(c)
+        _js_wait(c, START_SHOWN)
+        _fake(c, handover_status=500)
+        _tick(c, 2000)
+        _js_wait(c, f"!({START_SHOWN})")
+        # 다시 읽히면 돌아온다
+        _fake(c, handover_status=0)
+        _tick(c, 2000)
+        _js_wait(c, START_SHOWN)
+        assert c.page_errors() == []
+
+
+def test_ho123_the_retired_page_links_only_http_addresses_and_sends_a_csp(tmp_path):
+    ok = moved_page("http://192.0.2.20:8787").decode()
+    assert 'href="http://192.0.2.20:8787"' in ok
+    bad = moved_page("javascript:alert(1)").decode()
+    assert "href=" not in bad.split("<script")[0]
+    assert "javascript:alert(1)" in bad  # 글자로는 보인다
+    a = RetiredA(tmp_path, "http://192.0.2.20:8787")
+    try:
+        for path in ("/", "/moved.js"):
+            conn = http.client.HTTPConnection("127.0.0.1", a.port, timeout=10)
+            conn.request("GET", path)
+            resp = conn.getresponse()
+            resp.read()
+            csp = resp.getheader("Content-Security-Policy")
+            conn.close()
+            assert csp == "default-src 'none'; script-src 'self'", (path, csp)
+    finally:
+        a.close()

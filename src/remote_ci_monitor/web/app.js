@@ -4679,6 +4679,8 @@
   var handoverPure = {
     HANDOVER_POLL_MS: HANDOVER_POLL_MS, MOVED_GO_MS: MOVED_GO_MS,
     targetsMap: handoverTargetsMap, controlHtml: handoverControlHtml, bannerHtml: handoverBannerHtml,
+    resultHtml: function (v, lang) { return handoverResultHtml(v, lang); },
+    phaseText: function (v, lang) { return handoverPhaseText(v, lang); },
     progressValue: handoverProgressValue, movedUrl: handoverMovedUrl, movedDecision: handoverMovedDecision
   };
 
@@ -10945,7 +10947,10 @@
   }
 
   /** 점검 결과 단계의 본문 — 옮길 것 · 새 메인에서 돌 수 없는 것 · 기다림. */
-  function handoverMissingHtml(missing, lang) {
+  function handoverMissingHtml(missing, lang, showUnknown) {
+    if (showUnknown && !Array.isArray(missing)) {   // mutcheck: m9-web-missing-unknown-hidden
+      return '<p class="dv-warn" data-handover-missing-unknown>' + esc(T(lang, "handover.result.missing_unknown")) + "</p>";
+    }
     var items = (Array.isArray(missing) ? missing : []).slice(0, 50).map(function (m) {
       var kind = m && m.kind;
       var text = kind === "public_url"
@@ -10964,9 +10969,9 @@
     if (isNum(pre.need_bytes)) out += p("handover.result.size", { bytes: fmtBytes(pre.need_bytes) }, "data-handover-size");
     if (isNum(pre.free_bytes)) out += p("handover.result.free", { free: fmtBytes(pre.free_bytes) });
     out += p("handover.result.boxes");
-    out += handoverMissingHtml(pre.missing, lang);
+    out += handoverMissingHtml(pre.missing, lang, true);
     out += p("handover.result.sub");
-    out += p("handover.result.wait", { n: isNum(v.running) ? v.running : 0 }, "data-handover-wait");
+    out += p("handover.result.wait", { n: isNum(v.running) ? v.running : DASH }, "data-handover-wait");   // mutcheck: m9-web-unknown-running-as-zero
     if (isNum(pre.scheduled_soon) && pre.scheduled_soon > 0) out += '<p class="dv-warn" data-handover-scheduled>' + esc(T(lang, "handover.result.scheduled", { n: pre.scheduled_soon })) + "</p>";
     return out;
   }
@@ -10977,11 +10982,12 @@
     var text = last.code && I18N.has(key) ? T(lang, key) : T(lang, "handover.refused.other", { detail: nbCell(last.code) });
     return '<p data-handover-ended>' + esc(text) + "</p>" + handoverMissingHtml(last.missing, lang);
   }
-  function handoverPhaseText(v) {
-    if (v.state === "copying") return tr("handover.phase.copying");
-    if (v.state === "draining") return tr("handover.phase.draining", { n: isNum(v.running) ? v.running : 0 });
-    if (v.state === "sealed") return tr("handover.phase.sealed");
-    return tr("handover.phase.unknown");
+  function handoverPhaseText(v, lang) {
+    lang = lang || L();
+    if (v.state === "copying") return T(lang, "handover.phase.copying");
+    if (v.state === "draining") return T(lang, "handover.phase.draining", { n: isNum(v.running) ? v.running : DASH });
+    if (v.state === "sealed") return T(lang, "handover.phase.sealed");
+    return T(lang, "handover.phase.unknown");
   }
   /** 대화상자와 띠의 「취소」가 보이는 때 — 봉인 뒤(`db_served_at`)에는 새 메인이 답하지 않거나 닿지 않을 때만(§4.7 6). */
   function handoverCancelAllowed(v) {
@@ -11009,7 +11015,7 @@
     if (d.phase === "offering") status = tr("handover.status.sending");
     else if (d.phase === "checking") status = tr("handover.dialog.checking", { name: d.name });
     else if (d.phase === "result") body = handoverResultHtml(v, lang);
-    else if (d.phase === "progress") status = handoverPhaseText(v);
+    else if (d.phase === "progress") status = handoverPhaseText(v, lang);
     else if (d.phase === "ended") body = handoverEndedHtml(d, lang);
     else if (d.phase === "done") status = tr("handover.done", { url: d.toUrl || v.to_url || DASH });
     if (d.error) status = d.error;
@@ -11024,7 +11030,7 @@
       if (pct == null) bar.removeAttribute("value"); else bar.value = pct;
     }
     var start = q("[data-handover-start]");
-    start.hidden = d.phase !== "result";
+    start.hidden = d.phase !== "result" || !!d.readError;   // mutcheck: m9-web-start-after-failed-read
     start.setAttribute("aria-disabled", d.starting ? "true" : "false");   // `disabled` 가 아니다 — 두 번째 누름을 막는 것은 `submitHandoverStart` 의 검사 하나다
     q("[data-handover-cancel]").hidden = !(d.phase === "progress" && handoverCancelAllowed(v));
   }

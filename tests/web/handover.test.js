@@ -161,3 +161,23 @@ describe("HO160 은퇴 모드 안내 쪽 moved.js", () => {
     assert.equal(M("pickLang")(undefined), "en");
   });
 });
+
+describe("두 번째 검토", () => {
+  test("모르는 running 은 0 이 아니라 —", () => {
+    const res = fn("resultHtml")({ state: "offered", preflight: { ready: true, missing: [] } }, "ko");
+    assert.match(text(res), /도는 작업\(—\)/);
+    assert.doesNotMatch(text(res), /도는 작업 0/);
+    const known = fn("resultHtml")({ state: "offered", running: 2, preflight: { ready: true, missing: [] } }, "en");
+    assert.match(text(known), /running jobs \(2\)/);
+    assert.match(fn("phaseText")({ state: "draining" }, "ko"), /—/);
+    assert.match(fn("phaseText")({ state: "draining", running: 3 }, "ko"), /3개/);
+  });
+  test("목록이 아닌 missing 은 알 수 없다는 줄이 있다", () => {
+    const bad = fn("resultHtml")({ state: "offered", preflight: { ready: true, missing: "x" } }, "ko");
+    assert.match(bad, /data-handover-missing-unknown/);
+    const none = fn("resultHtml")({ state: "offered", preflight: { ready: true } }, "ko");
+    assert.match(none, /data-handover-missing-unknown/);
+    const empty = fn("resultHtml")({ state: "offered", preflight: { ready: true, missing: [] } }, "ko");
+    assert.doesNotMatch(empty, /data-handover-missing/);
+  });
+});

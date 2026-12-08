@@ -26826,6 +26826,53 @@ MUTANTS = (
         tests=(HB + "test_ho176_a_token_the_new_main_rejects_is_replaced_by_the_moved_one",),
         needs_chrome=True,
     ),
+    # review-1 — MED 1 · LOW 2 · LOW 3 · LOW 4 · LOW 5
+    Mutant(
+        name="m9-web-unknown-running-as-zero",
+        path="src/remote_ci_monitor/web/app.js",
+        old='isNum(v.running) ? v.running : DASH }, "data-handover-wait");'
+        "   // mutcheck: m9-web-unknown-running-as-zero\n",
+        new='isNum(v.running) ? v.running : 0 }, "data-handover-wait");'
+        "   // mutcheck: m9-web-unknown-running-as-zero\n",
+        tests=("tests/web/handover.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        name="m9-web-start-after-failed-read",
+        path="src/remote_ci_monitor/web/app.js",
+        old='    start.hidden = d.phase !== "result" || !!d.readError;'
+        "   // mutcheck: m9-web-start-after-failed-read\n",
+        new='    start.hidden = d.phase !== "result";'
+        "   // mutcheck: m9-web-start-after-failed-read\n",
+        tests=(HB + "test_ho124_start_is_hidden_while_the_last_read_of_the_result_step_failed",),
+        needs_chrome=True,
+    ),
+    Mutant(
+        name="m9-web-missing-unknown-hidden",
+        path="src/remote_ci_monitor/web/app.js",
+        old="    if (showUnknown && !Array.isArray(missing)) {"
+        "   // mutcheck: m9-web-missing-unknown-hidden\n",
+        new="    if (false) {   // mutcheck: m9-web-missing-unknown-hidden\n",
+        tests=("tests/web/handover.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        name="m9-retired-links-any-scheme",
+        path="src/remote_ci_monitor/retired.py",
+        old="        if _http_url(to_url)  # mutcheck: m9-retired-links-any-scheme\n",
+        new="        if True  # mutcheck: m9-retired-links-any-scheme\n",
+        tests=(HB + "test_ho123_the_retired_page_links_only_http_addresses_and_sends_a_csp",),
+    ),
+    Mutant(
+        name="m9-retired-without-csp",
+        path="src/remote_ci_monitor/retired.py",
+        old=(
+            "            # mutcheck: m9-retired-without-csp\n"
+            '            self.send_header("Content-Security-Policy", CSP)\n'
+        ),
+        new="            pass  # mutcheck: m9-retired-without-csp\n",
+        tests=(HB + "test_ho123_the_retired_page_links_only_http_addresses_and_sends_a_csp",),
+    ),
     # ── M8 PR5 — 코디네이터 역할 설치와 제자리 올리기 (docs/m8-workplan.md §7.2) ──
     Mutant(
         # 지문을 견주지 않고 받은 바이너리를 둔다 — 바뀐 rcmw 가 서버가 내주는 자리에 놓인다(IN48)
