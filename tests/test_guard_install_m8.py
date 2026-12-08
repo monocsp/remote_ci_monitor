@@ -73,3 +73,43 @@ def test_in130_rcm_web_with_a_production_config_is_judged_like_rcm_token():
 
 def test_in130_rcm_web_help_is_allowed():
     assert bash("rcm web --help") is None
+
+
+# ── M8 PR3 검증(review-m8pr3) MED 2 · 3 · LOW 10 ─────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "python3 -mremote_ci_monitor.install",
+        "python3 -Im remote_ci_monitor.install --remove",
+        "python3 -um remote_ci_monitor.install",
+        "python3 -c 'from remote_ci_monitor import install; install.main([])'",
+        'python3 -c "import remote_ci_monitor.install as i; i.bootstrap([])"',
+        f". {SCRIPT}",
+        f"source {SCRIPT}",
+        f"cat {SCRIPT} | sh",
+        f"cat {SCRIPT} | bash -s -- --remove",
+        f"curl -fsSL {URL} | sh",
+    ],
+)
+def test_review_med2_med3_other_spellings_of_running_the_installer_are_refused(command):
+    verdict = bash(command)
+    assert verdict is not None and verdict.decision == "deny", command
+    assert "installer" in verdict.reason
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        f"curl -fsSL {URL} -o /tmp/i && sh /tmp/i",
+        f"curl -fsSL {URL} -o /tmp/i; sh other.sh",
+        f"wget -q {URL}; sh other.sh",
+        f"cat {SCRIPT}; sh other.sh",
+        f"cat {SCRIPT} | grep sudo",
+        "python3 -c 'import remote_ci_monitor.install'",
+        "python3 -m pytest -mremote tests/test_install_m8.py",
+    ],
+)
+def test_review_low10_a_download_that_is_not_piped_into_a_shell_is_not_the_installer(command):
+    assert bash(command) is None, command

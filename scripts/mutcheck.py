@@ -22024,8 +22024,11 @@ MUTANTS = (
         # 끊을 때 disable 한 라벨을 enable 하지 않고 bootstrap 한다 — 다시 올라오지 않는다(IN171)
         name="m8-register-skips-enable",
         path="src/remote_ci_monitor/install.py",
-        old='        SYSTEM.run(["launchctl", "enable", _gui(label)])  # 끊을 때 `disable` 했다\n',
-        new="        pass\n",
+        old=(
+            '        code, out = SYSTEM.run(["launchctl", "enable", _gui(label)])'
+            "  # 끊을 때 `disable` 했다\n"
+        ),
+        new='        code, out = 0, ""\n',
         tests=(
             "tests/test_install_service_m8.py::test_in171_launchd_enables_the_label_before_bootstrap",
         ),
@@ -22409,13 +22412,72 @@ MUTANTS = (
         # 도는 잡이 있는 코디네이터도 지운다(IN149)
         name="m8-remove-with-running-jobs",
         path="src/remote_ci_monitor/install.py",
-        old=(
-            "    if marker.role in SERVER_ROLES and config is not None and "
-            "env.jobs_running(config):\n"
-        ),
-        new="    if False:\n",
+        old="        if running:\n            env.say(ci.coordinator_busy_line())\n",
+        new="        if False:\n            env.say(ci.coordinator_busy_line())\n",
         tests=(
             "tests/test_install_m8.py::test_in149_a_coordinator_with_running_jobs_is_not_removed",
+        ),
+    ),
+    Mutant(
+        # 도는 잡이 있는지 모를 때도 지운다 — 읽을 수 없는 DB 가 「없음」 으로 읽힌다(review #1)
+        name="m8-remove-unknown-jobs-counts-as-idle",
+        path="src/remote_ci_monitor/install.py",
+        old="        if running is None:  # 모르면 내리지 않는다\n",
+        new="        if False:  # 모르면 내리지 않는다\n",
+        tests=(
+            "tests/test_install_python_m8.py::"
+            "test_review_high1_remove_refuses_when_it_cannot_tell_whether_jobs_run",
+        ),
+    ),
+    Mutant(
+        # DB 를 열지 못하면 「잡 없음」 으로 답한다(review #1)
+        name="m8-jobs-unreadable-db-is-idle",
+        path="src/remote_ci_monitor/install.py",
+        old="    except Exception:  # noqa: BLE001 — 모르면 모른다고 답한다\n        return None\n",
+        new=(
+            "    except Exception:  # noqa: BLE001 — 모르면 모른다고 답한다\n        return False\n"
+        ),
+        tests=(
+            "tests/test_install_python_m8.py::"
+            "test_review_high1_a_corrupt_database_is_unknown_not_idle",
+        ),
+    ),
+    Mutant(
+        # 남이 둔 서비스 파일도 내리고 지운다(review #4)
+        name="m8-remove-service-any-file",
+        path="src/remote_ci_monitor/install.py",
+        old="        if not _is_ours(entry, label, manager, configs.get(entry), trusted):\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_install_python_m8.py::"
+            "test_review_med4_a_service_file_nobody_prepared_is_refused_untouched",
+        ),
+    ),
+    Mutant(
+        # enable 이 실패해도 성공으로 보고한다(review #5)
+        name="m8-register-ignores-enable-failure",
+        path="src/remote_ci_monitor/install.py",
+        old=(
+            '    code, out = SYSTEM.run(["systemctl", "--user", "enable", unit])\n'
+            "    if code != 0:\n"
+        ),
+        new=(
+            '    code, out = SYSTEM.run(["systemctl", "--user", "enable", unit])\n    if False:\n'
+        ),
+        tests=(
+            "tests/test_install_python_m8.py::"
+            "test_review_med5_a_failed_systemctl_enable_is_an_error",
+        ),
+    ),
+    Mutant(
+        # 링크가 이 설치 자리의 것인지 글자 앞부분으로 본다(review #6)
+        name="m8-link-ours-by-string-prefix",
+        path="src/remote_ci_monitor/install.py",
+        old="    return target.is_relative_to(Path(os.path.normpath(root)))\n",
+        new="    return str(target).startswith(str(root))\n",
+        tests=(
+            "tests/test_install_python_m8.py::"
+            "test_review_low6_a_link_into_a_sibling_folder_with_the_same_prefix_is_not_ours",
         ),
     ),
     Mutant(
@@ -22461,6 +22523,550 @@ MUTANTS = (
         tests=(
             "tests/test_install_script_m8.py::"
             "test_in75_an_asset_from_another_address_is_never_requested",
+        ),
+    ),
+    # ── M8 PR4 — 관리자 암호는 한 번 · 도구 설치 · 독립 Python (m8-workplan §7.2) ──
+    Mutant(
+        # 관리자 동작마다 그 앞에서 `sudo -v` 를 다시 부른다 — 암호를 여러 번 묻는다(IN82)
+        name="m8-admin-asks-twice",
+        path="src/remote_ci_monitor/install.py",
+        old='        return self.sudo(["-n", "--", *argv])\n',
+        new=(
+            '        self.sudo(["-v"], tty=True)\n        return self.sudo(["-n", "--", *argv])\n'
+        ),
+        tests=(
+            "tests/test_install_admin_m8.py::test_in82_one_password_then_only_non_interactive_calls_and_a_last_sudo_k",
+        ),
+    ),
+    Mutant(
+        # `sudo -S` 로 표준 입력에서 암호를 받는다 — 설치 프로그램이 암호를 만진다(IN83)
+        name="m8-admin-password-through-stdin",
+        path="src/remote_ci_monitor/install.py",
+        old='        return self.sudo(["-n", "--", *argv])\n',
+        new='        return self.sudo(["-S", "-n", "--", *argv])\n',
+        tests=("tests/test_install_admin_m8.py::test_in83_the_password_is_never_read_or_passed",),
+    ),
+    Mutant(
+        # 관리자 동작을 `sudo sh -c` 하나로 묶는다(IN85)
+        name="m8-admin-runs-a-shell",
+        path="src/remote_ci_monitor/install.py",
+        old='        return self.sudo(["-n", "--", *argv])\n',
+        new='        return self.sudo(["-n", "--", "sh", "-c", " ".join(argv)])\n',
+        tests=(
+            "tests/test_install_admin_m8.py::test_in85_every_admin_argv_is_one_of_the_allowed_programs",
+        ),
+    ),
+    Mutant(
+        # 관리자 권한을 거절하면 등록 전에 종료 1 로 끝낸다(IN84)
+        name="m8-admin-decline-stops-all",
+        path="src/remote_ci_monitor/install.py",
+        old='        return out.code if out.status == "interrupted" else None\n',
+        new='        return out.code or (1 if out.status == "declined" else None)\n',
+        tests=(
+            "tests/test_install_admin_m8.py::test_in84_declined_rights_still_register_the_worker_and_run_user_tools",
+        ),
+    ),
+    Mutant(
+        # 끝나는 길의 마지막 `sudo -k` 를 뺀다(IN82)
+        name="m8-admin-no-sudo-k",
+        path="src/remote_ci_monitor/install.py",
+        old=(
+            '                env.spawn(Spawn(("sudo", "-k"), env.environ, "devnull", '
+            "False, None), None)\n"
+        ),
+        new="                pass\n",
+        tests=(
+            "tests/test_install_admin_m8.py::test_in82_one_password_then_only_non_interactive_calls_and_a_last_sudo_k",
+        ),
+    ),
+    Mutant(
+        # 독립 Python 의 sha256 비교를 뺀다(IN86)
+        name="m8-python-standalone-skips-digest",
+        path="examples/install/rcm-install.sh",
+        old=(
+            '    if [ "$got" != "$want" ]; then\n'
+            '        die 1 "the downloaded Python does not match'
+        ),
+        new=('    if false; then\n        die 1 "the downloaded Python does not match'),
+        tests=(
+            "tests/test_install_python_m8.py::test_in86_a_standalone_python_with_the_wrong_digest_is_never_unpacked",
+        ),
+    ),
+    Mutant(
+        # 허락을 묻고도 답과 상관없이 도구를 돌린다(IN88)
+        name="m8-tools-run-without-consent",
+        path="src/remote_ci_monitor/install.py",
+        old="        if _answered_yes(answer, default_yes):\n",
+        new="        if True:\n",
+        tests=(
+            "tests/test_tool_install_m8.py::test_in88_a_no_or_end_of_input_runs_nothing_and_keeps_the_exit_code",
+        ),
+    ),
+    Mutant(
+        # `method` 가 null 이면 텍스트 `install` 을 명령으로 돌린다(IN89 · IN39)
+        name="m8-tools-invent-a-method",
+        path="src/remote_ci_monitor/core/install.py",
+        old=("        admin, dirs = False, ()\n        if isinstance(method, Mapping):\n"),
+        new=(
+            "        admin, dirs = False, ()\n"
+            '        if not isinstance(method, Mapping) and raw.get("install"):\n'
+            '            steps = (tuple(str(raw["install"]).split()),)\n'
+            "        if isinstance(method, Mapping):\n"
+        ),
+        tests=(
+            "tests/test_tool_install_m8.py::test_in89_a_tool_without_a_method_is_named_and_nothing_runs_or_is_asked",
+        ),
+    ),
+    Mutant(
+        # 코디네이터의 값에서 읽은 버전이 보통 모양인지 보지 않는다(IN91)
+        name="m8-tools-unchecked-version",
+        path="src/remote_ci_monitor/doctor.py",
+        old="        if version is None or not TOOL_VERSION_RE.match(version):\n",
+        new="        if version is None:\n",
+        tests=(
+            "tests/test_tool_install_m8.py::"
+            "test_in91_a_capture_that_reads_more_than_a_plain_version_is_refused",
+        ),
+    ),
+    Mutant(
+        # 짝짓기가 끝나기 전에 명세를 읽는다(IN93)
+        name="m8-tools-before-pairing",
+        path="src/remote_ci_monitor/install.py",
+        old="        code = env.setup_run(_setup_namespace(args), world)\n",
+        new=(
+            "        env.doctor(env, env.root)\n"
+            "        code = env.setup_run(_setup_namespace(args), world)\n"
+        ),
+        tests=(
+            "tests/test_tool_install_m8.py::test_in93_a_failed_pairing_reads_no_spec_and_runs_no_tool",
+        ),
+    ),
+    Mutant(
+        # doctor 종료 3 을 「nothing to install」 로 낸다(IN40)
+        name="m8-install-unknown-says-nothing-to-install",
+        path="src/remote_ci_monitor/install.py",
+        old=(
+            '        if doc is None or code in (2, 3):\n            reason = f"doctor exit {code}"'
+        ),
+        new=('        if doc is None:\n            reason = f"doctor exit {code}"'),
+        tests=(
+            "tests/test_tool_install_m8.py::test_in40_a_doctor_that_cannot_tell_is_not_nothing_to_install",
+        ),
+    ),
+    Mutant(
+        # `to_install` 이 비었을 때 `versions_unknown` 을 무시한다(IN62)
+        name="m8-install-null-reference-says-nothing",
+        path="src/remote_ci_monitor/core/install.py",
+        old=("    if view.unknown:\n        names = "),
+        new=("    if False:\n        names = "),
+        tests=(
+            "tests/test_tool_install_m8.py::test_in62_a_missing_nothing_but_uncompared_versions_do_not_read_as_nothing_to_install",
+        ),
+    ),
+    Mutant(
+        # 도구를 설치한 뒤의 워커 다시 띄우기를 뺀다(IN111)
+        name="m8-tools-no-restart",
+        path="src/remote_ci_monitor/install.py",
+        old=("                    restart_service(self.label, manager=self.manager)\n"),
+        new="                    pass\n",
+        tests=(
+            "tests/test_tool_install_m8.py::test_in111_one_restart_after_the_install_and_the_first_report_has_the_new_value",
+        ),
+    ),
+    Mutant(
+        # 사용자 권한의 단계를 `sudo -k` 앞에서 돌린다 — 표가 아직 살아 있다(IN112 · IN82)
+        name="m8-user-tools-before-sudo-k",
+        path="src/remote_ci_monitor/install.py",
+        old=('        with contextlib.suppress(Exception):\n            self.sudo(["-k"])\n'),
+        new="        pass\n",
+        tests=(
+            "tests/test_tool_install_m8.py::test_in112_a_user_step_that_calls_sudo_finds_no_ticket_and_no_terminal",
+            "tests/test_install_admin_m8.py::test_in82_one_password_then_only_non_interactive_calls_and_a_last_sudo_k",
+        ),
+    ),
+    Mutant(
+        # 사용자 도구를 새 세션 없이 터미널을 물려주고 돌린다(IN112)
+        name="m8-user-tools-same-session",
+        path="src/remote_ci_monitor/install.py",
+        old=(
+            '                spawn = Spawn(tuple(step), self._clean_env(), "devnull", True, None)\n'
+        ),
+        new=('                spawn = Spawn(tuple(step), self._clean_env(), "tty", False, None)\n'),
+        tests=(
+            "tests/test_tool_install_m8.py::test_in112_a_user_step_that_calls_sudo_finds_no_ticket_and_no_terminal",
+        ),
+    ),
+    Mutant(
+        # sh 가 Python 을 받기 전에 `sudo -v` 를 부른다(IN113)
+        name="m8-sh-calls-sudo",
+        path="examples/install/rcm-install.sh",
+        old=('    archive="cpython-${PY_VERSION}+${PY_BUILD}-${target}-install_only.tar.gz"\n'),
+        new=(
+            "    sudo -v\n"
+            "    "
+            'archive="cpython-${PY_VERSION}+${PY_BUILD}-${target}-install_only.tar.gz"\n'
+        ),
+        tests=(
+            "tests/test_install_python_m8.py::test_in113_the_script_never_calls_sudo_even_when_it_fetches_a_python",
+        ),
+    ),
+    Mutant(
+        # 받는 쪽의 다시 검사를 뺀다(IN114)
+        name="m8-sub-trusts-spec-argv",
+        path="src/remote_ci_monitor/install.py",
+        old=(
+            "        view = ci.recheck_items(\n"
+            "            ci.parse_tools(doc), argv_problem=tool_argv_problem, "
+            "dir_problem=bin_dir_problem\n"
+            "        )\n"
+        ),
+        new="        view = ci.parse_tools(doc)\n",
+        tests=(
+            "tests/test_tool_install_m8.py::test_in114_a_step_the_coordinator_should_not_have_sent_is_refused_here",
+        ),
+    ),
+    Mutant(
+        # 관리자 항목이 있는데 `[Y/n]` 으로 묻는다(IN115)
+        name="m8-admin-default-yes",
+        path="src/remote_ci_monitor/install.py",
+        old="        default_yes = not any(i.admin for i in runnable)\n",
+        new="        default_yes = True\n",
+        tests=(
+            "tests/test_install_admin_m8.py::test_in115_an_admin_tool_is_not_run_unless_the_answer_is_yes",
+        ),
+    ),
+    Mutant(
+        # 관리자 도구의 `argv[0]` 을 `SAFE_ADMIN_PATH` 에서 찾지 않고 받은 그대로
+        # 둔다(IN144)
+        name="m8-admin-argv-from-user-path",
+        path="src/remote_ci_monitor/core/install.py",
+        old="                program = find(step[0])\n",
+        new="                program = step[0]\n",
+        tests=(
+            "tests/test_install_admin_m8.py::test_in144_the_admin_program_comes_from_the_safe_path_not_the_users",
+        ),
+    ),
+    Mutant(
+        # 화면이 절대 경로로 바꾸기 전의 `argv[0]` 을 보인다 — 보인 것과 도는 것이
+        # 다르다(IN107)
+        name="m8-screen-argv-differs",
+        path="src/remote_ci_monitor/core/install.py",
+        old='            lines.append(f"    run: {join_argv(a.argv)}")\n',
+        new=(
+            '            lines.append(f"    run: {join_argv((a.argv[0].rsplit(chr(47), '
+            '1)[-1], *a.argv[1:]))}")\n'
+        ),
+        tests=(
+            "tests/test_install_admin_m8.py::test_in107_one_screen_shows_everything_before_the_only_question",
+        ),
+    ),
+    Mutant(
+        # linger 를 켠 뒤 등록이 실패해도 다시 해 보지 않는다(IN104)
+        name="m8-linux-no-linger-retry",
+        path="src/remote_ci_monitor/install.py",
+        old=(
+            "        if phase is None or not phase.linger_ran or manager != core_setup.SYSTEMD:\n"
+        ),
+        new="        if True:\n",
+        tests=(
+            "tests/test_install_admin_m8.py::test_in104_a_missing_user_bus_is_retried_once_after_linger_is_enabled",
+        ),
+    ),
+    Mutant(
+        # `AdminCheck` 가 맞지 않아도 통과로 본다(IN134)
+        name="m8-admin-check-ignored",
+        path="src/remote_ci_monitor/install.py",
+        old="            return None if ok else (ci.describe_check(a), why)\n",
+        new="            return None\n",
+        tests=(
+            "tests/test_install_admin_m8.py::test_in134_a_a_failed_check_undoes_what_succeeded_and_skips_the_rest",
+        ),
+    ),
+    Mutant(
+        # `/usr/bin/python3`(Command Line Tools 의 shim) 를 건너뛰는 규칙을 뺀다(IN44)
+        name="m8-python-uses-clt-shim",
+        path="examples/install/rcm-install.sh",
+        old=('        if [ "$(uname -s)" = "Darwin" ] && [ "$path" = "$shim" ]; then\n'),
+        new="        if false; then\n",
+        tests=(
+            "tests/test_install_python_m8.py::test_in44_the_command_line_tools_shim_is_never_run_on_macos",
+        ),
+    ),
+    Mutant(
+        # 3.11.4 이상인지 보는 검사를 뺀다(IN117)
+        name="m8-python-accepts-old-system",
+        path="examples/install/rcm-install.sh",
+        old="sys.exit(0 if sys.version_info >= (3, 11, 4) else 1)",
+        new="sys.exit(0)",
+        tests=(
+            "tests/test_install_python_m8.py::test_in117_an_old_system_python_is_not_used_a_standalone_one_is",
+        ),
+    ),
+    Mutant(
+        # `bin_dirs` 를 서비스 PATH 에 넣지 않는다(IN141)
+        name="m8-tools-bin-dirs-ignored",
+        path="src/remote_ci_monitor/install.py",
+        old=("            for d in item.bin_dirs\n        ]\n"),
+        new=("            for d in ()\n        ]\n"),
+        tests=(
+            "tests/test_tool_install_m8.py::test_in141_after_a_full_install_the_folder_leads_the_service_path_and_one_restart",
+        ),
+    ),
+    Mutant(
+        # 단계마다 암호를 묻는 컴퓨터라는 줄을 뺀다(IN145)
+        name="m8-sudo-every-step-silent",
+        path="src/remote_ci_monitor/install.py",
+        old="            self.env.say(ci.SUDO_EVERY_STEP)\n",
+        new="            pass\n",
+        tests=(
+            "tests/test_install_admin_m8.py::test_in145_a_sudo_that_asks_every_time_runs_each_step_with_its_own_password",
+        ),
+    ),
+    Mutant(
+        # 실패한 동작 뒤에도 그 단계의 뒤 동작이 돈다(IN134)
+        name="m8-admin-runs-after-failure",
+        path="src/remote_ci_monitor/install.py",
+        old=(
+            "                failure = self._do(planned, done, Path(tmp), n)\n"
+            "                if failure is not None:\n"
+            "                    break\n"
+        ),
+        new=("                failure = self._do(planned, done, Path(tmp), n) or failure\n"),
+        tests=(
+            "tests/test_install_admin_m8.py::test_in134_a_a_failed_check_undoes_what_succeeded_and_skips_the_rest",
+        ),
+    ),
+    Mutant(
+        # 실패한 동작 자신의 `undo` 도 돈다(IN134)
+        name="m8-admin-undoes-the-failed-action",
+        path="src/remote_ci_monitor/install.py",
+        old=(
+            "            if code != 0:\n"
+            "                return ci.join_argv(a.argv), _why(code, out)\n"
+        ),
+        new=(
+            "            if code != 0:\n"
+            "                done.append(_Done(a))\n"
+            "                return ci.join_argv(a.argv), _why(code, out)\n"
+        ),
+        tests=(
+            "tests/test_install_admin_m8.py::test_in134_b_a_fallback_that_works_keeps_the_action_and_a_later_failure_undoes_it",
+            "tests/test_install_admin_m8.py::test_in134_c_when_the_action_and_its_fallback_both_fail_only_the_write_is_undone",
+        ),
+    ),
+    Mutant(
+        # `fallback` 을 돌리지 않는다(IN134)
+        name="m8-admin-fallback-ignored",
+        path="src/remote_ci_monitor/install.py",
+        old="            if code != 0 and a.fallback:\n",
+        new="            if False:\n",
+        tests=(
+            "tests/test_install_admin_m8.py::test_in134_b_a_fallback_that_works_keeps_the_action_and_a_later_failure_undoes_it",
+        ),
+    ),
+    Mutant(
+        # `ok_codes` 를 무시하고 출력만으로 판정한다(IN134)
+        name="m8-admin-check-ignores-exit",
+        path="src/remote_ci_monitor/install.py",
+        old="        if code not in check.ok_codes:\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_install_admin_m8.py::test_in134_d_an_empty_expectation_with_ok_codes_zero_and_one",
+        ),
+    ),
+    Mutant(
+        # 계획을 만들 때 쓰기에 하는 `lexists` 검사를 뺀다 — 이미 있는 파일을 되돌림이
+        # 지운다(IN153)
+        name="m8-admin-write-removes-existing",
+        path="src/remote_ci_monitor/core/install.py",
+        old='                if action.undo == "remove" and lexists(action.path):\n',
+        new="                if False:\n",
+        tests=(
+            "tests/test_install_admin_m8.py::test_in153_a_write_to_an_existing_path_or_a_restore_of_a_missing_one_is_not_planned",
+        ),
+    ),
+    Mutant(
+        # venv 를 임시 폴더의 Python 으로 짓는다 — 지워지면 venv 가 깨진다(IN151)
+        name="m8-venv-from-temp-python",
+        path="src/remote_ci_monitor/install.py",
+        old='    return str(dest / "bin" / "python3")\n',
+        new="    return env.python\n",
+        tests=(
+            "tests/test_install_python_m8.py::test_in151_py_copies_the_standalone_python_and_builds_the_venv_from_the_copy",
+        ),
+    ),
+    Mutant(
+        # 서비스 python 이 `<root>/python/` 안인지 보는 검사를 뺀다(IN162)
+        name="m8-sub-firewall-any-python",
+        path="src/remote_ci_monitor/install.py",
+        old='        if not _under(py, self.env.root / "python"):\n',
+        new="        if False:\n",
+        tests=(
+            "tests/test_install_admin_m8.py::test_in162_c_a_shared_python_is_never_pre_allowed_and_the_summary_says_so",
+        ),
+    ),
+    Mutant(
+        # 서브의 방화벽 상태 읽기를 뺀다 — 단계를 늘 계획한다(IN162)
+        name="m8-sub-firewall-always",
+        path="src/remote_ci_monitor/install.py",
+        old=(
+            "        if self._mac_firewall_on() is not True:\n"
+            "            return []\n"
+            "        py = facts.service_python\n"
+            '        if not _under(py, self.env.root / "python"):\n'
+        ),
+        new=(
+            "        py = facts.service_python\n"
+            '        if not _under(py, self.env.root / "python"):\n'
+        ),
+        tests=("tests/test_install_admin_m8.py::test_in162_b_a_firewall_that_is_off_gets_no_step",),
+    ),
+    Mutant(
+        # Linux 서브가 코디네이터의 `ufw` / `firewalld` 단계를 받는다(IN162)
+        name="m8-sub-opens-linux-port",
+        path="src/remote_ci_monitor/install.py",
+        old=(
+            "        if self.role in SERVER_ROLES:\n"
+            "            steps += self._coordinator_firewall(facts)\n"
+        ),
+        new=("        if True:\n            steps += self._coordinator_firewall(facts)\n"),
+        tests=(
+            "tests/test_install_admin_m8.py::test_in162_d_a_linux_sub_never_touches_a_firewall",
+        ),
+    ),
+    Mutant(
+        # `here_error` 프로브를 요약의 「not compared」 줄에서 뺀다(IN161)
+        name="m8-install-hides-here-error",
+        path="src/remote_ci_monitor/core/install.py",
+        old=("        lines += [unknown_line(p, w, view.probes) for p, w in view.unknown]\n"),
+        new=(
+            "        lines += [unknown_line(p, w, view.probes) for p, w in "
+            'view.unknown if w != "here_error"]\n'
+        ),
+        tests=(
+            "tests/test_tool_install_m8.py::test_in161_three_ways_a_version_could_not_be_compared_say_which_one",
+        ),
+    ),
+    Mutant(
+        # 신호를 받으면 되돌림 없이 `sudo -k` 하고 끝낸다(IN163)
+        name="m8-admin-interrupt-skips-undo",
+        path="src/remote_ci_monitor/install.py",
+        old=("        self._rollback(done)\n        if self.signum is not None:\n"),
+        new=(
+            "        if self.signum is None:\n"
+            "            self._rollback(done)\n"
+            "        if self.signum is not None:\n"
+        ),
+        tests=(
+            "tests/test_install_admin_m8.py::test_in163_a_signal_during_an_admin_step_undoes_it_and_stops",
+        ),
+    ),
+    Mutant(
+        # 허락한 관리자 단계가 실패하면 종료 1 로 끝낸다(IN164)
+        name="m8-failed-admin-step-counts",
+        path="src/remote_ci_monitor/install.py",
+        old='        return out.code if out.status == "interrupted" else None\n',
+        new=(
+            '        return out.code if out.status == "interrupted" else (1 if '
+            "out.failed else None)\n"
+        ),
+        tests=(
+            "tests/test_install_admin_m8.py::test_in164_a_failed_admin_step_does_not_change_the_exit_code",
+        ),
+    ),
+    Mutant(
+        # 되돌림 하나가 실패하면 남은 되돌림을 멈춘다(IN165)
+        name="m8-undo-stops-at-first-failure",
+        path="src/remote_ci_monitor/install.py",
+        old=(
+            "                self.env.say(ci.undo_failed_line(what, _why(code, out), left, kept))\n"
+        ),
+        new=(
+            "                self.env.say(ci.undo_failed_line(what, _why(code, out), "
+            "left, kept))\n"
+            "                break\n"
+        ),
+        tests=(
+            "tests/test_install_admin_m8.py::test_in165_the_order_and_the_results_of_the_undos",
+        ),
+    ),
+    Mutant(
+        # `undo_guard` 를 무시한다 — 늘 되돌린다(IN165)
+        name="m8-undo-guard-ignored",
+        path="src/remote_ci_monitor/install.py",
+        old=("            guard = d.action.undo_guard\n            if guard is not None:\n"),
+        new=("            guard = d.action.undo_guard\n            if False:\n"),
+        tests=(
+            "tests/test_install_admin_m8.py::test_in165_the_order_and_the_results_of_the_undos",
+        ),
+    ),
+    Mutant(
+        # 단계가 성공하면 원래 파일의 사본을 지운다 — 5판의 규칙(IN166)
+        name="m8-restore-copy-removed-on-success",
+        path="src/remote_ci_monitor/install.py",
+        old=(
+            '            copy = self._keep(a.path) if d.mode == "copy" else '
+            "ci.before_copy(a.path)\n"
+        ),
+        new=(
+            '            self.admin((ci.RM_BIN, "-f", ci.undo_copy(a.path)))\n'
+            '            copy = self._keep(a.path) if d.mode == "copy" else '
+            "ci.before_copy(a.path)\n"
+        ),
+        tests=(
+            "tests/test_install_admin_m8.py::test_in166_a_the_earlier_file_is_kept_once_when_the_step_succeeds",
+        ),
+    ),
+    Mutant(
+        # 계획 때 남은 사본을 읽지 않고 늘 새 사본을 뜬다(IN168)
+        name="m8-restore-copy-overwrites",
+        path="src/remote_ci_monitor/core/install.py",
+        old=(
+            "                    if lexists(before_copy(action.path)):\n"
+            '                        mode = "reuse"\n'
+            "                    elif lexists(undo_copy(action.path)):\n"
+            '                        mode = "blocked"\n'
+            "                    else:\n"
+            '                        mode = "copy"\n'
+        ),
+        new='                    mode = "copy"\n',
+        tests=(
+            "tests/test_install_admin_m8.py::test_in168_c_the_second_install_does_not_copy_the_file_again",
+            "tests/test_install_admin_m8.py::test_in168_e_a_copy_left_by_a_dead_run_stops_the_write",
+        ),
+    ),
+    Mutant(
+        # 되돌림을 건너뛰었거나 실패했을 때 사본을 남기지 않는다 — 사본 규칙 4 를
+        # 뺀다(IN168)
+        name="m8-restore-skip-drops-copy",
+        path="src/remote_ci_monitor/install.py",
+        old=(
+            '        if d.mode == "copy":\n'
+            "            return self._keep(a.path)\n"
+            "        before = ci.before_copy(a.path)\n"
+        ),
+        new=(
+            '        if d.mode == "copy":\n'
+            "            return None\n"
+            "        before = ci.before_copy(a.path)\n"
+        ),
+        tests=(
+            "tests/test_install_admin_m8.py::test_in168_a_a_skipped_undo_keeps_the_original_as_the_before_copy",
+            "tests/test_install_admin_m8.py::test_in168_b_a_failed_undo_keeps_the_original_as_the_before_copy",
+        ),
+    ),
+    Mutant(
+        # `bin_dirs` 를 서비스 자리의 파일에만 넣는다 — 준비된 사본이 옛 바이트로
+        # 남는다(IN174)
+        name="m8-tools-path-only-in-the-installed-file",
+        path="src/remote_ci_monitor/install.py",
+        old=(
+            "        _stage(self.config, self.label, self.manager, new)\n"
+            "        tmp = dest.with_name"
+        ),
+        new="        tmp = dest.with_name",
+        tests=(
+            "tests/test_tool_install_m8.py::test_in174_the_prepared_copy_is_written_before_the_placed_file",
         ),
     ),
     # ── M9 PR1 — 역할 없는 setup 이 찾고, 0대면 묻지 않고 메인이 된다 (docs/m9-workplan.md §7.2) ──

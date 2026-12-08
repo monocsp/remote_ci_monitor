@@ -113,7 +113,27 @@ def worker_service_bytes(home: Path, manager: str, label: str = LABEL) -> bytes:
     return core.worker_unit(rcm=rcm, config=config, home=home, label=label, log=log, path="/bin")
 
 
+def prepared_copy(home: Path, manager: str, label: str = LABEL) -> Path:
+    """설정 폴더의 준비된 사본 — setup 이 서비스 자리 파일과 같은 바이트로 먼저 쓰는 것이다.
+    `remove_service` 는 이 사본과 같은 파일(또는 표지가 적은 경로)만 지운다."""
+    data = worker_service_bytes(home, manager, label)
+    config = home / ".config" / "rcm" / "worker.toml"
+    path = core.staged_service_dir(config) / core.service_file_name(label, manager)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    return path
+
+
 def planted(home: Path, manager: str, label: str = LABEL) -> Path:
+    path = core.install_path(label, manager, home)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(worker_service_bytes(home, manager, label))
+    prepared_copy(home, manager, label)  # 설치 프로그램이 둔 서비스에는 준비된 사본이 있다
+    return path
+
+
+def hand_placed(home: Path, manager: str, label: str = LABEL) -> Path:
+    """사람이 손으로 둔 서비스 — 준비된 사본도 표지도 없다."""
     path = core.install_path(label, manager, home)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(worker_service_bytes(home, manager, label))
@@ -169,13 +189,24 @@ def test_in99_nothing_to_delete_still_brings_it_down_and_is_repeatable(home, fak
 # ── IN136 · 손으로 둔 서비스 · 시스템 자리 ───────────────────────────────────
 
 
-def test_in136_a_hand_placed_user_service_is_taken_down_and_deleted(home, fake):
-    # IN136 — 설치 프로그램이 등록한 적 없는 사용자 자리의 서비스도 받는다
+def test_in136_a_user_service_setup_prepared_is_taken_down_and_deleted(home, fake):
+    # IN136 — 설치 프로그램이 등록한 적 없어도 setup 이 준비한 사용자 자리의 서비스는 받는다.
+    # 준비된 사본과 같은 바이트여야 한다(검증 review-m8pr3 #4: 사람이 손으로 둔 파일은 거절한다)
     path = planted(home, core.LAUNCHD)
     assert [s.name for s in install.SYSTEM.scan()] == [LABEL]
     install.remove_service(LABEL, manager=core.LAUNCHD)
     assert not path.exists()
     assert fake.words("launchctl", "bootout")
+
+
+def test_in136_a_hand_placed_user_service_is_refused_untouched(home, fake):
+    # IN136 의 뒷면 — 사람이 손으로 둔 서비스는 내리지도 지우지도 않는다
+    path = hand_placed(home, core.LAUNCHD)
+    before = path.read_bytes()
+    with pytest.raises(install.ServiceError, match="not written by rcm-install"):
+        install.remove_service(LABEL, manager=core.LAUNCHD)
+    assert path.read_bytes() == before
+    assert not fake.words("launchctl", "bootout")
 
 
 def test_in136_a_service_in_the_system_place_is_refused_untouched(home, fake, tmp_path):
@@ -272,6 +303,7 @@ def test_in154_a_linked_service_entry_loses_only_the_link(
     target = dotfiles / core.service_file_name(LABEL, manager)
     data = worker_service_bytes(home, manager)
     target.write_bytes(data)
+    prepared_copy(home, manager)
     entry = core.install_path(LABEL, manager, home)
     entry.parent.mkdir(parents=True, exist_ok=True)
     entry.symlink_to(target)

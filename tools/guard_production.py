@@ -1112,12 +1112,84 @@ INSTALL_SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh"})
 INSTALL_FETCHERS = frozenset({"curl", "wget"})
 
 
+def _module_words(words: list[str]) -> bool:
+    """`python` 의 `-m` 이 설치 프로그램 모듈을 받는 모든 철자: `-m <모듈>` · `-m<모듈>` ·
+    `-Im <모듈>`(짧은 플래그 묶음의 끝 `m` 이 모듈 이름을 받는다)."""
+    for at, word in enumerate(words):
+        if word == "--":
+            break
+        found = re.fullmatch(r"-([A-Za-z]*?)m(.*)", word)
+        if found is None:
+            continue
+        module = found.group(2) or (words[at + 1] if at + 1 < len(words) else "")
+        if module == INSTALL_MODULE:
+            return True
+    return False
+
+
+def _code_runs_installer(words: list[str]) -> bool:
+    """`python -c '<글>'` 이 설치 프로그램 모듈을 가져와 **부르는** 글인가. 가져오기만 하는 글
+    (`import remote_ci_monitor.install`)은 읽기라 통과한다 — 부르는 글에는 괄호가 있다."""
+    for at, word in enumerate(words):
+        if word == "--":
+            break
+        if re.fullmatch(r"-[A-Za-z]*c", word) and at + 1 < len(words):
+            text = words[at + 1]
+            names = INSTALL_MODULE in text or re.search(r"\bimport\s+install\b", text)
+            if names and "(" in text:
+                return True
+    return False
+
+
+def _fetch_to_file(head: str, words: list[str]) -> bool:
+    """`curl` · `wget` 이 받은 것을 표준 출력이 아니라 파일로 쓰는가 — 그러면 셸에 파이프로 넘어가지
+    않는다."""
+    if head == "curl":
+        return any(
+            re.fullmatch(r"-[A-Za-z]*[oOJ]", w) or w.startswith(("--output", "--remote-name"))
+            for w in words
+            if w.startswith("-")
+        )
+    if head == "wget":
+        joined = " ".join(words)
+        return not re.search(r"(?:^|\s)-[A-Za-z]*O\s*-(?:\s|$)|--output-document(?:=|\s+)-", joined)
+    return False
+
+
+def _pipe_pairs(command: str) -> list[tuple[list[str], list[str]]] | None:
+    """`|` 로 이어진 조각 쌍들 — (앞 조각 낱말, 뒤 조각 낱말). 따옴표는 셸처럼 읽는다. 줄바꿈이
+    있거나 읽지 못하면 None(이어짐을 모른다 — 부르는 쪽이 넓게 막는다)."""
+    if "\n" in command:
+        return None
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    try:
+        tokens = list(lexer)
+    except ValueError:
+        return None
+    pairs: list[tuple[list[str], list[str]]] = []
+    previous: list[str] = []
+    current: list[str] = []
+    piped = False
+    for token in tokens:
+        if token in ("|", "|&", "&&", "||", ";", "&", ";;"):
+            if piped and previous and current:
+                pairs.append((previous, current))
+            previous, current, piped = current, [], token in ("|", "|&")
+            continue
+        current.append(token)
+    if piped and previous and current:
+        pairs.append((previous, current))
+    return pairs
+
+
 def _installer_verdict(command: str) -> Verdict | None:
-    """설치 프로그램을 **실행하는** 명령 넷: 셸이 `rcm-install.sh` 를 읽음(`-n` 하나뿐이면 문법
-    검사라 통과) · 그 경로가 명령 낱말 · `curl`/`wget` 으로 받아 셸에 넘김 · `python -m
-    remote_ci_monitor.install`(`--remove` 포함). 이름을 대거나 읽기만 하는 명령은 통과한다. 허용하는
-    길은 없다 — 에이전트는 이 컴퓨터에서 설치 프로그램을 실행하지 않는다."""
-    fetched = shell_waits = False
+    """설치 프로그램을 **실행하는** 명령: 셸이 `rcm-install.sh` 를 읽음(`-n` 하나뿐이면 문법
+    검사라 통과) · 그 경로가 명령 낱말 · `. rcm-install.sh` · `source rcm-install.sh` · 그 파일을
+    `|` 로 셸에 넘김(`curl … | sh`, `cat … | sh`) · `python -m` 으로 설치 모듈(모든 철자, `--remove`
+    포함) · 그 모듈을 가져와 부르는 `python -c`. 이름을 대거나 읽기만 하는 명령은 통과한다.
+    허용하는 길은 없다 — 에이전트는 이 컴퓨터에서 설치 프로그램을 실행하지 않는다."""
+    mentions = shell_waits = False
     for segment in _split_segments(command):
         argv = _argv(segment)
         if not argv:
@@ -1125,6 +1197,8 @@ def _installer_verdict(command: str) -> Verdict | None:
         head, words = _name(argv[0]), argv[1:]
         if head.endswith(INSTALL_SCRIPT):
             return _installer_deny("runs the installer script")
+        if argv[0] in (".", "source") and any(INSTALL_SCRIPT in w for w in words):
+            return _installer_deny("sources the installer script into a shell")
         if head in INSTALL_SHELLS:
             names = [w for w in words if INSTALL_SCRIPT in w]
             options = [w for w in words if w.startswith("-") and INSTALL_SCRIPT not in w]
@@ -1132,14 +1206,27 @@ def _installer_verdict(command: str) -> Verdict | None:
                 return _installer_deny("hands the installer script to a shell")
             if not names:
                 shell_waits = True
-        if head in INSTALL_FETCHERS and any(INSTALL_SCRIPT in w for w in words):
-            fetched = True
-        if head.startswith("python") and "-m" in words:
-            at = words.index("-m")
-            if at + 1 < len(words) and words[at + 1] == INSTALL_MODULE:
+        if any(INSTALL_SCRIPT in w for w in words) and not _fetch_to_file(head, words):
+            mentions = True
+        if head.startswith("python"):
+            if _module_words(words):
                 return _installer_deny("runs the installer module")
-    if fetched and shell_waits:
-        return _installer_deny("pipes the installer script into a shell")
+            if _code_runs_installer(words):
+                return _installer_deny("runs the installer module from python -c")
+    pairs = _pipe_pairs(command)
+    if pairs is None:  # 이어짐을 모르면 넓게 본다
+        if mentions and shell_waits:
+            return _installer_deny("pipes the installer script into a shell")
+        return None
+    for before, after in pairs:
+        before_argv, after_argv = _argv(shlex.join(before)), _argv(shlex.join(after))
+        if not before_argv or not after_argv:
+            continue
+        head, words = _name(before_argv[0]), before_argv[1:]
+        reads = any(INSTALL_SCRIPT in w for w in words) and not _fetch_to_file(head, words)
+        into = _name(after_argv[0]) in INSTALL_SHELLS
+        if reads and into and not any(INSTALL_SCRIPT in w for w in after_argv[1:]):
+            return _installer_deny("pipes the installer script into a shell")
     return None
 
 

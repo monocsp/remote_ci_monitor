@@ -275,6 +275,21 @@ of a key bumps that number and is listed here.
   the same bytes `rcm worker --check` and `rcm doctor` already read). Python and Rust both pass
   one shared vector, `tests/vectors/pairing/pairing.json`. The worker does not use any of it
   yet, so what a worker sends and does is unchanged.
+- **The one-line installer asks for the administrator password once, installs the coordinator's
+  tools, and brings its own Python when there is none.** After pairing it shows one screen and asks
+  one question: what rcm itself will do as administrator (`loginctl enable-linger` on Linux, the
+  macOS firewall allowance for the service's own Python) and the install commands the coordinator
+  sent for tools this computer lacks. You type the password to `sudo` once; rcm never reads or
+  stores it. Every administrator step is `sudo -n -- <absolute program>`, a failed step is undone
+  and does not change the exit code, an interrupt undoes the running step and exits with 128 plus
+  the signal, and `sudo -k` runs before any command as you and when the install ends. A file it
+  replaces is kept as `.<name>.rcm-install-before`. The coordinator's commands are checked again on
+  this computer and run only after a yes (the default is no when one needs administrator rights);
+  tool folders go to the front of the worker service's `PATH`, the worker restarts once, and the
+  summary says `same as coordinator`, `differs from coordinator` or `still missing` per tool.
+  Without a usable Python the script downloads a standalone one, checks its SHA-256 against the
+  release's stamp, and keeps a copy under `~/.local/share/rcm-install/python/`. See
+  [Administrator steps](docs/usage.md#administrator-steps-and-the-coordinators-tools).
 
 ### Changed
 - **`scripts/ci/rcm-ci.sh` fetches `dev` itself before it asks for the plan.** The worker's mirror
@@ -339,6 +354,12 @@ of a key bumps that number and is listed here.
   another tab changes the token, the header drops the old name at once instead of keeping it until
   the new token is checked.
   ([#372](https://github.com/monocsp/remote_ci_monitor/pull/372))
+- **The one-line installer's `--remove` is stricter.** It refuses a coordinator when it cannot
+  tell whether jobs are running (a missing, unreadable or empty database) and counts `cancelling`
+  jobs as running. It removes only a service file that is the copy setup prepared or one the
+  installer lists, and a failed `systemctl enable` is an error instead of a success. The release
+  guard also refuses `python -mremote_ci_monitor.install`, a `-c` text that imports the
+  installer, `. rcm-install.sh`, `source rcm-install.sh` and a pipe of the script into a shell.
 
 ## [0.16.0] - 2026-12-04
 
