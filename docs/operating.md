@@ -1634,6 +1634,18 @@ The one way a Rust config runs Python is a worker without `rust_binary` whose se
 Python worker
 ([the worker binary](configuration.md#the-worker-binary-the-server-hands-out-worker_binaries_dir)).
 
+### Leaving and SSH on a Rust worker
+
+A Rust worker follows `rcm leave` through the marker `left.json` in its `data_dir`, once per
+heartbeat and only for its own token. On `leaving` it stops claiming, stops its running jobs the
+way a cancel does (SIGTERM, the grace period, then KILL), sends no request that carries the token
+and beats `left.lock` every 5 seconds; when no job is left, the same process starts the Python
+front end again, which becomes the notifier. On `left` it only closes the token, waits for its
+jobs and runs the cleanup helper. A marker of another token changes nothing. After it has
+registered, and then every hour, a paired Rust worker also runs the helper `ssh` (90 seconds at
+most, never inside the heartbeat), which prepares SSH exactly as the Python worker does; the
+key line is renewed only if the coordinator answered a heartbeat within the last two hours.
+
 ### What the Rust worker refuses
 
 `rcm worker` refuses, before it looks for a server, a configuration the Rust worker cannot run

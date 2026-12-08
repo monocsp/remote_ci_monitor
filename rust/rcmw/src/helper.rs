@@ -29,6 +29,11 @@ pub const LINE_MAX: usize = 64 * 1024;
 pub const KILL_AFTER: Duration = Duration::from_secs(5);
 /// `discover` 의 시한(§4.6 의 표)
 pub const DISCOVER_DEADLINE: Duration = Duration::from_secs(15);
+/// `ssh` 의 시한(§4.6 의 표) · 그 뒤 다시 띄우는 간격(§4.9)
+pub const SSH_DEADLINE: Duration = Duration::from_secs(90);
+pub const SSH_EVERY: Duration = Duration::from_secs(3600);
+/// 시한이 없는 도우미(`cleanup` · `handover`) — 옛 데이터가 수십 GB 일 수 있다
+pub const NO_DEADLINE: Duration = Duration::from_secs(10 * 365 * 24 * 3600);
 
 /// 도는 도우미의 프로세스 그룹들 — 멈출 때 거둔다
 static RUNNING: Mutex<Vec<i32>> = Mutex::new(Vec::new());
@@ -213,6 +218,22 @@ pub fn start_message(kind: &str, session_id: &str, server: &str, token: &str, la
         ("last_ok", Value::Int(i128::from(last_ok))),
         ("reason", reason.map_or(Value::Null, |r| Value::Str(r.to_string()))),
     ])
+}
+
+/// 시작 메시지에 정수 키 하나를 더한다 — `ssh` 가 기한을 늘려도 되는 창(2H)을 셀 때 하트비트 간격을 쓴다
+pub fn with_int(mut start: Value, key: &str, n: i64) -> Value {
+    if let Value::Object(items) = &mut start {
+        items.push((key.to_string(), Value::Int(i128::from(n))));
+    }
+    start
+}
+
+/// 시작 메시지에 문자열 키 하나를 더한다 — `ssh` 가 서명에 쓸 부모의 등록 이름
+pub fn with_str(mut start: Value, key: &str, text: &str) -> Value {
+    if let Value::Object(items) = &mut start {
+        items.push((key.to_string(), Value::Str(text.to_string())));
+    }
+    start
 }
 
 /// `found` 줄들에서 주소만 — 문자열이 아닌 것은 버린다

@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -951,7 +951,27 @@ pub struct Worker {
     /// 시험 빌드: 다시 찾기를 따로 둔 스레드가 아니라 부른 자리에서 돌린다
     #[cfg(test)]
     discover_inline: AtomicBool,
+    /// 끊기 표식을 본 상태(M13 PR4, §4.8) — `LEAVE_*`
+    leave: AtomicU8,
+    /// 박동 스레드를 멈추는 신호 · 알리미 잠금(exec 에서 풀린다)
+    leave_halt: Event,
+    leave_lock: Mutex<Option<std::fs::File>>,
+    /// 메인이 2xx 로 받아 준 마지막 **heartbeat** 를 보낸 때(epoch 초, 0 이면 아직 없다) — 도우미 `ssh` 의
+    /// `last_ok`(§4.9). hello 도 다른 요청의 2xx 도 세지 않는다
+    hb_ok_sent: AtomicI64,
+    /// 다음에 도우미 `ssh` 를 띄울 때(단조 시계 초). None 이면 등록 뒤 첫 번째다
+    ssh_next: Mutex<Option<f64>>,
+    /// 도우미 `ssh` 가 돌고 있다 — 하나만 띄운다
+    sshing: AtomicBool,
+    /// 시험 빌드: `ssh` 도우미를 따로 둔 스레드가 아니라 부른 자리에서 돌린다
+    #[cfg(test)]
+    ssh_inline: AtomicBool,
 }
+
+/// 끊기 표식을 아직 보지 못했다 · `leaving`(메인은 아직 모른다) · `left`(메인의 확인을 받았다)
+const LEAVE_NONE: u8 = 0;
+const LEAVE_LEAVING: u8 = 1;
+const LEAVE_LEFT: u8 = 2;
 
 impl Worker {
     pub fn new(h: Handoff, client: WorkerClient, name: String, log: Arc<dyn Fn(&str) + Send + Sync>, clock: Clock) -> Arc<Worker> {
@@ -1004,7 +1024,124 @@ impl Worker {
             discover_next: std::sync::atomic::AtomicU32::new(DISCOVER_AFTER),
             #[cfg(test)]
             discover_inline: AtomicBool::new(false),
+            leave: AtomicU8::new(LEAVE_NONE),
+            leave_halt: Event::new(),
+            leave_lock: Mutex::new(None),
+            hb_ok_sent: AtomicI64::new(0),
+            ssh_next: Mutex::new(None),
+            sshing: AtomicBool::new(false),
+            #[cfg(test)]
+            ssh_inline: AtomicBool::new(false),
         })
+    }
+
+    /// 도우미 `ssh` 를 띄울 때인가(§4.9) — 짝지은 워커가 등록을 마친 뒤 한 번, 그 뒤 1시간마다. `--once` ·
+    /// 끊는 중 · 끝내는 중은 아니다. 부르면 다음 때를 한 시간 뒤로 민다
+    pub fn ssh_due(&self) -> bool {
+        let registered = self.pair.as_ref().is_some_and(|p| p.is_registered());
+        if !registered || self.h.once || self.finishing() { // mutcheck: rs-once-starts-the-ssh-helper
+            return false;
+        }
+        let now = self.mono();
+        let mut next = lock(&self.ssh_next);
+        if next.is_some_and(|t| now < t) { // mutcheck: rs-ssh-asked-every-heartbeat
+            return false;
+        }
+        *next = Some(now + helper::SSH_EVERY.as_secs_f64());
+        true
+    }
+
+    /// heartbeat 가 부른다 — 때가 되면 도우미 `ssh` 를 따로 둔 스레드에서 돌린다. heartbeat · 레인은 기다리지
+    /// 않는다(RP140)
+    fn maybe_ssh(self: &Arc<Self>) {
+        if self.stopping.is_set() || !self.ssh_due() {
+            return;
+        }
+        if self.sshing.swap(true, Ordering::SeqCst) {
+            return; // 이미 돈다 — 종류마다 하나
+        }
+        let me = Arc::clone(self);
+        let run = move || {
+            me.ssh_now();
+            me.sshing.store(false, Ordering::SeqCst);
+        };
+        #[cfg(test)]
+        if self.ssh_inline.load(Ordering::SeqCst) {
+            run();
+            return;
+        }
+        // mutcheck: rs-ssh-helper-waited-in-the-heartbeat
+        if std::thread::Builder::new().name("rcm-worker-ssh".into()).spawn(run).is_err() {
+            self.sshing.store(false, Ordering::SeqCst);
+        }
+    }
+
+    /// 도우미 `ssh` 를 한 번 돌린다. 무엇을 보낼지는 도우미(M10 의 함수)가 정한다. 실패는 로그 한 줄이고 한
+    /// 시간 뒤 다시 한다
+    pub fn ssh_now(&self) {
+        let last_ok = self.hb_ok_sent.load(Ordering::SeqCst);
+        let start = helper::start_message("ssh", self.session_id(), &self.current_server(), &self.h.token, last_ok, None);
+        let start = helper::with_int(start, "heartbeat_seconds", self.heartbeat_seconds());
+        let start = helper::with_str(start, "name", &lock(&self.name).clone());
+        let out = helper::run(&self.h.helper, "ssh", &start, helper::SSH_DEADLINE, &|| self.stopping.is_set());
+        if let Some(why) = &out.error {
+            self.log(&format!("helper ssh: {why}"));
+        } else if out.killed {
+            self.log("helper ssh: did not finish in time — asking again in an hour");
+        }
+        if let Some(done) = out.lines.iter().rev().find(|l| l.get("type").and_then(Value::as_str) == Some("done")) {
+            if !matches!(done.get("ok"), Some(Value::Bool(true))) {
+                self.log(&format!("helper ssh: {}", done.get("line").and_then(Value::as_str).unwrap_or("not done")));
+            }
+        }
+    }
+
+    /// 끊기 표식을 본다(§4.8) — heartbeat 가 돌 때마다 파일 stat 하나다. 이 프로세스의 토큰과 맞는 표식만
+    /// 본다. `leaving` 이면 토큰 요청을 닫고 박동을 시작하며 멈춘다(새 claim 0, 도는 잡은 메인의 취소와 같은
+    /// 길). `left` 면 토큰만 닫고 도는 잡이 끝나기를 기다린다. 한 번 `left` 가 되면 되돌지 않는다
+    fn leave_check(self: &Arc<Self>) {
+        if self.leave.load(Ordering::SeqCst) == LEAVE_LEFT {
+            return;
+        }
+        let sha = session::sha256_hex(self.h.token.as_bytes());
+        let Some(m) = crate::marker::for_token(self.data(), &sha) else { return }; // mutcheck: rs-leave-marker-of-another-token
+        let want = match m.state {
+            crate::marker::State::Leaving => LEAVE_LEAVING,
+            crate::marker::State::Left => LEAVE_LEFT,
+        };
+        if self.leave.swap(want, Ordering::SeqCst) == want {
+            return;
+        }
+        self.client.close_token();
+        if want == LEAVE_LEAVING {
+            self.start_leave_beat();
+            self.log(&format!("this computer is leaving {} — stopping; it tells it when it answers", m.server));
+            self.stopping.set(); // mutcheck: rs-leaving-keeps-claiming
+        } else {
+            self.log("this worker left its coordinator — waiting for its jobs to end");
+        }
+    }
+
+    /// 알리미 박동 — `left.lock` 의 mtime 을 5초마다 고친다. 잡을 멈추는 일을 기다리지 않는 스레드다
+    fn start_leave_beat(self: &Arc<Self>) {
+        *lock(&self.leave_lock) = crate::marker::notifier_lock(self.data());
+        let me = Arc::clone(self);
+        let _ = std::thread::Builder::new().name("rcm-worker-leave-beat".into()).spawn(move || {
+            let mut failed = false;
+            loop {
+                match crate::marker::beat(me.data()) {
+                    Ok(()) => failed = false,
+                    Err(e) if !failed => {
+                        failed = true;
+                        me.log(&format!("cannot update {}: {}", crate::marker::lock_path(me.data()).display(), strerror(&e)));
+                    }
+                    Err(_) => {}
+                }
+                if me.leave_halt.wait(crate::marker::BEAT_SECONDS) { // mutcheck: rs-leave-beat-only-once
+                    return;
+                }
+            }
+        });
     }
 
     /// 지금 붙은 서버(옮겼으면 옮긴 곳)
@@ -1151,8 +1288,9 @@ impl Worker {
         Ok(true)
     }
 
+    /// 새 claim 도 토큰 요청도 하지 않는 때 — 짝지은 워커의 검증된 401(J6 · J7 · J9)이거나 끊기 표식을 본 뒤
     fn finishing(&self) -> bool {
-        self.pair.as_ref().is_some_and(|p| p.finishing().is_some())
+        self.leave.load(Ordering::SeqCst) != LEAVE_NONE || self.pair.as_ref().is_some_and(|p| p.finishing().is_some())
     }
 
     pub fn session_id(&self) -> &str {
@@ -1462,10 +1600,16 @@ impl Worker {
 
     pub fn heartbeat_once(self: &Arc<Self>) -> bool {
         self.fault("heartbeat");
+        self.leave_check();
+        if self.leave.load(Ordering::SeqCst) != LEAVE_NONE {
+            return false; // 끊는 중이면 heartbeat 도 토큰 요청이다 — 보내지 않는다
+        }
         self.maybe_discover();
         if self.pair.as_ref().is_some_and(|p| p.held_for("heartbeat") > 0.0) {
             return false; // J6′ · J12′ 의 물러섬 — hello 도 요청도 보내지 않는다
         }
+        self.maybe_ssh();
+        let sent_at = self.epoch();
         // 순번 · 목록 · 「끝난 claim 까지」는 한 잠금 구간에서 함께 찍는다(결정 339-a)
         let (seq, jobs, settled) = {
             let mut st = self.st();
@@ -1520,6 +1664,7 @@ impl Worker {
         if let Some(p) = &self.pair {
             p.answered("heartbeat");
         }
+        self.hb_ok_sent.store(sent_at as i64, Ordering::SeqCst); // mutcheck: rs-ssh-last-ok-counts-other-requests
         let was = {
             let mut hb = lock(&self.hb);
             let was = hb.failures;
@@ -2875,6 +3020,15 @@ impl Worker {
                 std::thread::sleep(Duration::from_millis(20));
             }
         }
+        if !self.signalled.load(Ordering::SeqCst) {
+            // 끊기 표식을 봤다(§4.8) — 잡은 모두 끝났다. `leaving` 은 앞단으로 다시 실행해 Python 알리미가 되고,
+            // `left` 는 이 컴퓨터를 치운다
+            match self.leave.load(Ordering::SeqCst) {
+                LEAVE_LEAVING => return Ok(self.exec_notifier(env)),
+                LEAVE_LEFT => return Ok(self.clean_up("left")),
+                _ => {}
+            }
+        }
         let restart_for = self.drain.restart_for();
         let moved = self.drain.moved_to();
         if restart_for.is_none() && moved.is_none() {
@@ -2905,6 +3059,58 @@ impl Worker {
         let err = restart::exec(&self.h.restart, &env.environ, self.epoch() as u64, env.execve);
         self.log(&format!("restart failed: {}", strerror(&err)));
         1
+    }
+
+    /// `leaving` 의 끝 — 잡이 0 이다. 앞단으로 다시 실행하면 표식을 먼저 보고 Python 알리미가 된다(M10 §4.5).
+    /// 세션 잠금은 close-on-exec 라 exec 에서 풀린다. 돌아오면 실패라 로그 한 줄과 종료 1
+    fn exec_notifier(&self, env: &mut StartEnv) -> i32 {
+        self.release_probes();
+        self.log("stopped — restarting through the installed rcm to tell the coordinator");
+        self.release_pair_state();
+        let err = restart::exec(&self.h.restart, &env.environ, self.epoch() as u64, env.execve); // mutcheck: rs-leaving-never-hands-over
+        self.log(&format!("restart failed: {}", strerror(&err)));
+        1
+    }
+
+    /// 이 컴퓨터를 치운다(§4.8) — `left` 표식을 보았거나 검증된 401(J6)을 받았다. 잡은 모두 끝났다.
+    /// 도우미를 부르기 앞에 하는 일: 도는 다른 도우미를 거두고, 상태 파일에 `exited` 를 쓰고 그 스레드를 멈춘다.
+    /// 그 뒤에는 `data_dir` 에 아무것도 쓰지 않는다. 표식이 없으면 먼저 `left` 를 쓴다. 도우미는 끝날 때까지
+    /// 기다린다(시한이 없다) — 신호를 받으면 거두고 끝난다. 어디서 끝나도 다음 기동이 이어 치운다. 종료 0
+    fn clean_up(&self, reason: &str) -> i32 {
+        helper::stop_all(); // mutcheck: rs-cleanup-leaves-the-other-helpers
+        self.release_pair_state();
+        let sha = session::sha256_hex(self.h.token.as_bytes());
+        let marker_path = self.data().join(crate::marker::MARKER_NAME);
+        if std::fs::symlink_metadata(&marker_path).is_err() {
+            let m = crate::marker::Marker {
+                state: crate::marker::State::Left,
+                token_sha256: sha,
+                server: self.current_server(),
+                name: lock(&self.name).clone(),
+                at: iso_z(self.epoch()),
+                proven: Some(true),
+            };
+            if let Err(e) = crate::marker::write(self.data(), &m) {
+                self.log(&format!("cannot write {}: {} — cleaning anyway", marker_path.display(), strerror(&e)));
+            }
+        }
+        let last_ok = self.ok_at().map_or(0, |(wall, _)| wall as i64);
+        let start = helper::start_message("cleanup", self.session_id(), &self.current_server(), &self.h.token, last_ok, Some(reason));
+        self.log("this computer left its coordinator — removing its worker data");
+        let out = helper::run(&self.h.helper, "cleanup", &start, helper::NO_DEADLINE, &|| self.signalled.load(Ordering::SeqCst));
+        if let Some(why) = &out.error {
+            self.log(&format!("helper cleanup: {why}"));
+        }
+        match out.lines.iter().rev().find(|l| l.get("type").and_then(Value::as_str) == Some("done")) {
+            Some(done) => {
+                let line = done.get("line").and_then(Value::as_str).unwrap_or("");
+                if !line.is_empty() {
+                    self.log(line);
+                }
+            }
+            None => self.log("helper cleanup: no answer — the next start finishes it"),
+        }
+        0
     }
 
     /// exec 직전 — 짝지은 워커는 상태 파일 스레드를 멈추고 `exited` 를 쓴다(Python 과 같다)
@@ -4883,6 +5089,11 @@ mod tests {
     }
 
     fn disc_rig_full(tag: &str, server: &str, configured: &str, real: &[(&str, std::net::SocketAddr)], blocked: &[&str], script: Option<String>, once: bool) -> Disc {
+        disc_rig_clocked(tag, server, configured, real, blocked, script, once, Clock::default())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn disc_rig_clocked(tag: &str, server: &str, configured: &str, real: &[(&str, std::net::SocketAddr)], blocked: &[&str], script: Option<String>, once: bool, worker_clock: Clock) -> Disc {
         let data = tmp(tag);
         let launches = data.join("helper-launches.txt");
         let urls = data.join("helper-urls.txt");
@@ -4903,10 +5114,18 @@ mod tests {
         let mut h = loop_handoff(server, &data, once);
         h.pair_secret = pair_secret_text();
         h.configured_server = configured.to_string();
-        let script = script.unwrap_or_else(|| format!("echo x >> {}; read start; printf '{{\"v\":1,\"type\":\"found\",\"urls\":[%s]}}\\n' \"$(cat {})\"", launches.display(), urls.display()));
+        // 기본 대역은 `discover` 만 센다 — 등록 뒤에 뜨는 `ssh` 는 `done` 으로만 답한다(M13 PR4)
+        let script = script.unwrap_or_else(|| {
+            format!(
+                "read start; case \"$start\" in *discover*) echo x >> {}; printf '{{\"v\":1,\"type\":\"found\",\"urls\":[%s]}}\\n' \"$(cat {})\";; *) printf '{{\"v\":1,\"type\":\"done\",\"ok\":true,\"line\":\"x\"}}\\n';; esac",
+                launches.display(),
+                urls.display()
+            )
+        });
         h.helper = handoff::Helper { argv: vec!["/bin/sh".into(), "-c".into(), script, "helper-double".into()], tail: vec!["worker".into()] };
-        let w = Worker::new(h, client, "build-02".into(), Arc::new(move |m: &str| l2.lock().unwrap().push(m.to_string())), Clock::default());
+        let w = Worker::new(h, client, "build-02".into(), Arc::new(move |m: &str| l2.lock().unwrap().push(m.to_string())), worker_clock);
         w.discover_inline.store(true, Ordering::SeqCst);
+        w.ssh_inline.store(true, Ordering::SeqCst);
         Disc { w, data, launches, urls, logs, map, clock }
     }
 
@@ -4931,6 +5150,84 @@ mod tests {
         assert_eq!(reqs[0].request_line().split(' ').nth(1), Some("/pair/hello"));
         assert!(reqs.iter().any(|r| path_of(r) == "/worker/register"), "{:?}", reqs.iter().map(|r| r.request_line().to_string()).collect::<Vec<_>>());
         let _ = std::fs::remove_dir_all(&d.data);
+    }
+
+    // ── M13 PR4: 도우미 `ssh`(RP132 · RP209) ──
+
+    /// 도우미 대역 — 받은 시작 메시지를 `starts` 에 적고 `done` 으로 답한다
+    fn ssh_double(tag: &str) -> (String, PathBuf, PathBuf) {
+        let dir = tmp(tag);
+        let starts = dir.join("helper-starts.txt");
+        let script = format!("read start; echo \"$start\" >> {}; printf '{{\"v\":1,\"type\":\"done\",\"ok\":true,\"line\":\"x\"}}\\n'", starts.display());
+        (script, dir, starts)
+    }
+
+    /// 종류가 `ssh` 인 시작 메시지의 줄들
+    fn ssh_starts(starts: &Path) -> Vec<String> {
+        std::fs::read_to_string(starts).unwrap_or_default().lines().map(|l| l.replace(' ', "")).filter(|l| l.contains("\"kind\":\"ssh\"")).collect()
+    }
+
+    #[test]
+    fn rp132_the_ssh_helper_starts_once_after_the_registration_not_at_every_heartbeat() {
+        // RP132 — 등록하고 heartbeat 를 열 번 보낸다(도우미 대역) → `ssh` 를 띄운 횟수가 1
+        let a = proving_server(registering);
+        let (script, dir, starts) = ssh_double("rp132-sh");
+        let d = disc_rig_with("rp132", "http://192.0.2.10:8787", "http://192.0.2.10:8787", &[("192.0.2.10:8787", a.addr())], &[], Some(script));
+        assert!(d.w.register_running().is_ok());
+        d.beat(10);
+        assert_eq!(ssh_starts(&starts).len(), 1, "{:?}", ssh_starts(&starts));
+        let _ = std::fs::remove_dir_all(&d.data);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rp132_b_an_unregistered_or_once_worker_never_starts_the_ssh_helper() {
+        let a = proving_server(registering);
+        let (script, dir, starts) = ssh_double("rp132b-sh");
+        let d = disc_rig_with("rp132b", "http://192.0.2.10:8787", "http://192.0.2.10:8787", &[("192.0.2.10:8787", a.addr())], &[], Some(script));
+        d.beat(3); // 등록하지 않았다
+        assert!(ssh_starts(&starts).is_empty());
+        let (script, dir2, starts2) = ssh_double("rp132c-sh");
+        let once = disc_rig_full("rp132c", "http://192.0.2.10:8787", "http://192.0.2.10:8787", &[("192.0.2.10:8787", a.addr())], &[], Some(script), true);
+        assert!(once.w.register_running().is_ok());
+        once.beat(3);
+        assert!(ssh_starts(&starts2).is_empty());
+        for p in [&d.data, &once.data, &dir, &dir2] {
+            let _ = std::fs::remove_dir_all(p);
+        }
+    }
+
+    #[test]
+    fn rp209_last_ok_is_the_last_heartbeat_the_main_computer_accepted_not_a_hello() {
+        // RP209 — heartbeat 하나가 2xx 를 받은 뒤 3시간 동안 hello 만 통과하고 heartbeat 는 MAC 없는 401 을 받는다.
+        // 그 뒤 뜬 도우미의 `last_ok` 는 그 하나의 heartbeat 를 보낸 시각이다
+        let wall = Arc::new(Mutex::new(1_764_800_000.0f64));
+        let w1 = wall.clone();
+        let clock = Clock { wall: Box::new(move || *w1.lock().unwrap()), mono: Box::new(runner::monotonic) };
+        let refuse = Arc::new(AtomicBool::new(false));
+        let r2 = refuse.clone();
+        let a = proving_server(move |path| {
+            if path == "/worker/heartbeat" && r2.load(Ordering::SeqCst) {
+                return Some(answer(401, r#"{"error": "unauthorized"}"#));
+            }
+            registering(path)
+        });
+        let (script, dir, starts) = ssh_double("rp209-sh");
+        let d = disc_rig_clocked("rp209", "http://192.0.2.10:8787", "http://192.0.2.10:8787", &[("192.0.2.10:8787", a.addr())], &[], Some(script), false, clock);
+        assert!(d.w.register_running().is_ok());
+        d.beat(1); // 2xx — 이 시각이 `last_ok` 다
+        refuse.store(true, Ordering::SeqCst);
+        for _ in 0..3 {
+            *wall.lock().unwrap() += 3600.0;
+            d.clock.advance(3600.0); // 관문의 hello 는 계속 통과한다
+            d.beat(1);
+        }
+        d.w.ssh_now();
+        let all = ssh_starts(&starts);
+        let line = all.last().expect("a start message");
+        assert!(line.contains("\"last_ok\":1764800000"), "{line}");
+        let _ = std::fs::remove_dir_all(&d.data);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

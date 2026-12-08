@@ -234,6 +234,8 @@ pub struct WorkerClient {
     /// 서버에 닿지 못한 요청이 이어서 몇 번인가(M13 PR3, §4.7) — 어떤 답이든(거절 포함) 오면 0 이다.
     /// 세션이 다른 복사본(`with_session`)과 하나를 나눠 쓴다
     lost: Arc<AtomicU32>,
+    /// 끊는 중이다(M13 PR4, §4.8) — 토큰이 든 요청은 하나도 나가지 않는다. 세션이 다른 복사본과 나눠 쓴다
+    closed: Arc<AtomicBool>,
 }
 
 fn empty() -> Value {
@@ -254,6 +256,7 @@ impl WorkerClient {
             tree_cache_max_bytes: TREE_CACHE_DEFAULT_BYTES,
             gate: None,
             lost: Arc::new(AtomicU32::new(0)),
+            closed: Arc::new(AtomicBool::new(false)),
         })
     }
 
@@ -276,7 +279,17 @@ impl WorkerClient {
             tree_cache_max_bytes: self.tree_cache_max_bytes,
             gate: self.gate.clone(),
             lost: self.lost.clone(),
+            closed: self.closed.clone(),
         }
+    }
+
+    /// 끊는 중 — 이 뒤로 토큰 요청은 보내지 않는다(관문이 닫힌 것과 같은 오류가 난다)
+    pub fn close_token(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+    }
+
+    pub fn token_closed(&self) -> bool {
+        self.closed.load(Ordering::SeqCst)
     }
 
     /// 지금 붙은 서버(관문이 있으면 관문이 옮긴 곳). 로그와 오류 글에 쓴다
@@ -333,6 +346,11 @@ impl WorkerClient {
     /// 요청 하나를 보낸다. 관문이 있으면 관문을 지나고(확인 전에는 토큰이 나가지 않는다) 거절 답에
     /// 검증 결과를 단다. 닿지 않거나 관문이 막으면 상태 0 의 오류다
     fn exchange<'r>(&'r self, req: Request<'r>, sink: Option<&mut dyn std::io::Write>) -> Result<(http::Response, PairNote), ClientError> {
+        if self.token_closed() { // mutcheck: rs-leave-keeps-sending-the-token
+            let pair = PairNote { reject_verified: None, stop: Some(GateStop::Closed) };
+            let message = String::from("this computer is leaving its coordinator — no request carries the token");
+            return Err(ClientError { status: 0, message, body: empty(), pair });
+        }
         let Some(gate) = &self.gate else {
             return match http::send(&self.base, req, sink) {
                 Ok(r) => {
