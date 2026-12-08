@@ -30120,7 +30120,7 @@ MUTANTS = (
         # 도우미가 토큰 sha256 을 견주지 않고 일한다
         name="m13-helper-other-token",
         path="src/remote_ci_monitor/worker_helper.py",
-        old="    # mutcheck: m13-helper-other-token\n    same = sha256_text(_comparable_token(cfg)) == wanted\n",  # noqa: E501
+        old="    # mutcheck: m13-helper-other-token\n    same = sha256_text(token) == wanted\n",  # noqa: E501
         new="    same = True\n",
         tests=(
             "tests/test_worker_helper_m13.py::test_rp199_a_helper_whose_token_differs_does_nothing",
