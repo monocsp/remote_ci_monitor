@@ -381,6 +381,18 @@ of a key bumps that number and is listed here.
   not verified, 401, 5xx, cut off) is retried instead of exiting 2. `rcm worker --check` shows
   `rust binary` as `FAIL — skipped: server not verified` until the hello passes. `server = "auto"`
   and `https://` are still refused for the Rust worker.
+- **A worker's own computer can disconnect itself from the web page, and the connected-machines
+  rows show the SSH state.** The line that says which computer this is gets **Disconnect this
+  computer (build-01)** when your token names a computer that has a paired worker (it reads
+  **Disconnect build-01** when the connection address does not confirm it). The dialog reads the
+  list first, lists the jobs it cancels, and sends the row it drew; it never sends again by itself.
+  The server decides whether the page is on that computer: the token and the connection address must
+  name the same worker, and a worker made without pairing is refused with `rcm leave` as the way
+  out. After the server accepts, the browser's own login ends too, which is the normal end. New
+  routes `GET /api/devices/here` and `POST /api/devices/leave`, for client and admin tokens. Each
+  worker row of the Nearby tab has an **SSH** line (`ssh rcm-build-01`, or why it is not prepared);
+  when the state cannot be read it says so and never says "not prepared".
+  ([#N](https://github.com/monocsp/remote_ci_monitor/pull/N))
 
 ### Changed
 - **`scripts/ci/rcm-ci.sh` fetches `dev` itself before it asks for the plan.** The worker's mirror
