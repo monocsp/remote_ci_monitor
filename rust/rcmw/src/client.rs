@@ -358,10 +358,10 @@ impl WorkerClient {
                     GateError::Closed(_) => Some(GateStop::Closed),
                     GateError::Unverified(_) => Some(GateStop::Unverified),
                     GateError::Elsewhere { .. } => Some(GateStop::Elsewhere),
-                    GateError::Unreachable(_) => None,
+                    GateError::Unreachable(_) | GateError::Moved => None,
                 };
                 match &e {
-                    GateError::Unreachable(_) => self.note_reach(false),
+                    GateError::Unreachable(_) => self.note_reach(false), // mutcheck: rs-moved-request-counts-as-lost
                     GateError::Unverified(h) => self.note_reach(h.status != 0), // 상태 0 은 답이 없었다 — 그 밖은 위장 서버도 답한 것이다
                     _ => {}
                 }

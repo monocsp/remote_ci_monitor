@@ -292,8 +292,10 @@ mod tests {
         let _ = std::fs::remove_file(&pidfile);
         let script = format!("trap '' TERM; echo $$ > {}; while :; do sleep 1; done", pidfile.display());
         let h = helper_sh(&script);
+        // 시한이 아니라 준비 표식이 거둠을 시작한다 — 셸이 trap 을 걸기 전에 SIGTERM 이 닿는 일이 없다
+        let ready = pidfile.clone();
         let began = Instant::now();
-        let out = bounded(20, move || run(&h, "discover", &start(), Duration::from_millis(300), &|| false));
+        let out = bounded(30, move || run(&h, "discover", &start(), Duration::from_secs(60), &|| ready.exists()));
         let pid = std::fs::read_to_string(&pidfile).ok().and_then(|t| t.trim().parse::<i32>().ok());
         if out.is_none() {
             if let Some(p) = pid {
@@ -303,7 +305,13 @@ mod tests {
         let out = out.expect("the helper that ignores SIGTERM was never killed");
         assert!(out.killed, "{out:?}");
         assert!(began.elapsed() >= Duration::from_secs(4), "ended before the SIGKILL grace: {:?}", began.elapsed());
-        assert_ne!(unsafe { libc::killpg(pid.expect("a pid"), 0) }, 0, "the helper group is still there");
+        // 죽은 자식을 거두는 데 걸리는 틈을 준다
+        let pid = pid.expect("a pid");
+        let until = Instant::now() + Duration::from_secs(3);
+        while unsafe { libc::killpg(pid, 0) } == 0 && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_ne!(unsafe { libc::killpg(pid, 0) }, 0, "the helper group is still there");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

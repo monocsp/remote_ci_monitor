@@ -30300,6 +30300,15 @@ MUTANTS = (
         runner="cargo",
     ),
     Mutant(
+        # 옮김과 겹쳐 거절된 요청을 닿지 못한 것으로 센다 — 다시 찾기를 괜히 부른다
+        name="rs-moved-request-counts-as-lost",
+        path="rust/rcmw/src/client.rs",
+        old="                    GateError::Unreachable(_) => self.note_reach(false), // mutcheck: rs-moved-request-counts-as-lost\n",  # noqa: E501
+        new="                    GateError::Unreachable(_) | GateError::Moved => self.note_reach(false),\n",  # noqa: E501
+        tests=("gate::tests::pr3_r5_",),
+        runner="cargo",
+    ),
+    Mutant(
         # 옮김 알림의 주소를 hello 없이 믿는다 — 위장 서버의 한 줄로 레인이 멈추고 파일이 쓰인다
         name="rs-handed-over-without-proof",
         path="rust/rcmw/src/worker.rs",

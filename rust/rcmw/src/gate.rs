@@ -107,6 +107,8 @@ pub enum GateError {
     Unverified(Hello),
     /// 토큰 요청이 서버에 닿지 못했다(J11 — 확인을 놓았다)
     Unreachable(String),
+    /// 요청이 시작하는 사이 관문이 다른 서버로 옮겨 갔다 — 토큰은 나가지 않았고 닿지 못한 것도 아니다
+    Moved,
 }
 
 impl std::fmt::Display for GateError {
@@ -121,6 +123,7 @@ impl std::fmt::Display for GateError {
             ),
             GateError::Unverified(h) => f.write_str(&pairing::hello_sentence(h.verdict, h.status, &h.dialed)),
             GateError::Unreachable(msg) => f.write_str(msg),
+            GateError::Moved => f.write_str("the coordinator moved while this request was starting — not sending the token"),
         }
     }
 }
@@ -497,7 +500,7 @@ impl Gate {
         let (seen_server, seen_base) = lock(&self.target).clone();
         self.ensure(None)?;
         if lock(&self.target).0 != seen_server { // mutcheck: rs-request-follows-a-move-midway
-            return Err(GateError::Unreachable(String::from("the coordinator moved while this request was starting")));
+            return Err(GateError::Moved);
         }
         let nonce = new_nonce();
         let mut headers = std::mem::take(&mut req.headers);
@@ -1340,6 +1343,29 @@ mod tests {
         assert!(answer.is_err(), "the token request went out although the server moved under it");
         assert!(b.requests().iter().all(|s| s.header("authorization").is_none()), "the token reached B");
         assert!(a.server.requests().iter().all(|s| s.header("authorization").is_none()), "the token reached A");
+    }
+
+    #[test]
+    fn pr3_r5_a_request_that_raced_a_move_is_not_counted_as_a_lost_contact() {
+        // 리뷰 4 #1 — 옮김과 겹쳐 거절된 요청은 닿지 못한 것이 아니다: 다시 찾기를 부르는 연결 실패 수에 들지 않는다
+        let slot: Arc<Mutex<Option<Arc<Gate>>>> = Arc::new(Mutex::new(None));
+        let b = start_threaded(|_, _| Some(json(200, "{}")));
+        let b_url = format!("http://127.0.0.1:{}", b.port);
+        let hand = slot.clone();
+        let a = rig(
+            move |_| {
+                if let Some(g) = hand.lock().unwrap().clone() {
+                    g.retarget(&b_url).unwrap();
+                }
+                Reply::Good
+            },
+            ok_token,
+            0,
+        );
+        *slot.lock().unwrap() = Some(a.gate.clone());
+        let client = crate::client::WorkerClient::new(&a.url, "tok").unwrap().with_gate(a.gate.clone());
+        assert!(client.whoami().is_err(), "the request should have been refused");
+        assert_eq!(client.lost_streak(), 0, "a request that raced a move counted as a lost contact");
     }
 
     #[test]
