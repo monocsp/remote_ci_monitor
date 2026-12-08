@@ -317,6 +317,17 @@ of a key bumps that number and is listed here.
   a `handover` key; `rcm token` exits 2 while a handover runs and after one. The new machine's
   half is not in this change, so nothing starts a handover from the web page yet.
   ([#N](https://github.com/monocsp/remote_ci_monitor/pull/N))
+- **A paired worker takes over the coordinator by itself.** When the old coordinator offers the
+  move, the chosen machine's `rcm worker` checks that it can take the job (version, clock, disk,
+  other services, production folders), copies the data first and only the difference after the
+  seal, opens the key boxes, places the database, `pair.key` and the settings (setting aside, never
+  deleting, what an older server of its own left), starts the server service and confirms. A
+  failed step is undone and the old coordinator stays the coordinator; two minutes of silence
+  before the seal undo it, silence after the seal never does. Once the old coordinator's worker
+  joins the new one, the old machine's secrets and copied files are removed.
+  `rcm become-coordinator` (`--server`, `--config`, `--yes`, `--cancel`, `--old-main-gone`; exit 0
+  done, 1 refused or undone, 2 usage, 3 unknown, 130 after Ctrl-C) does the same through the API
+  and is not followed to another server version.
 
 ### Changed
 - **`scripts/ci/rcm-ci.sh` fetches `dev` itself before it asks for the plan.** The worker's mirror

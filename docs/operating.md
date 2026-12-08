@@ -2170,9 +2170,10 @@ there: do not put this route behind a proxy that sits on the coordinator itself.
 ## Moving the coordinator to another machine
 
 The coordinator can move to one of its paired workers: its queue, its history, its tokens, its
-identity key and its configuration all go along. This section is the old coordinator's half, the
-part that already ships. The new machine's half (the command that runs there and the buttons in
-the web page) arrives with later changes, so today the admin routes below are the only way to
+identity key and its configuration all go along. This section has two halves: the old
+coordinator's, and the new machine's, which is its own worker (see
+[What the new machine does](#what-the-new-machine-does)). The buttons in the web page arrive with
+a later change, so today the admin routes below and `rcm become-coordinator` are the ways to
 start one.
 
 An admin token drives it: `POST /api/handover` with `{"target": "<worker token name>"}` offers the
@@ -2219,6 +2220,72 @@ If you retired a coordinator by mistake and the new machine never became the coo
 and comes back. This does not remove the worker service it installed for the new coordinator;
 stop that yourself. Do this only when the new machine is really gone for good, because nothing
 checks that for you.
+
+### What the new machine does
+
+Nobody types anything on the new machine. Its `rcm worker` hears from the old coordinator that it
+was chosen and runs the whole move itself; the steps are written to `handover-run.json` in the
+worker's data folder, so a worker that stops or restarts picks up where it was.
+
+1. **Check.** It refuses, and says why, when it is Windows (`target_windows`), runs another version
+   (`target_version_differs`), has a clock more than an hour off (`target_clock_skew`), has too
+   little free disk (`target_disk_short`: the files, twice the database and `min_free_bytes`),
+   would overwrite another service on this machine (`target_would_overwrite_service`) or would
+   touch the folder a production service runs from (`target_production`). It chooses the port of
+   the old coordinator when that is free here, otherwise the first free one from 8787, and lists
+   the commands and paths the presets need that this machine lacks as `missing`; that does not
+   stop the move.
+2. **Copy.** While the old coordinator keeps working, the worker stops taking jobs, finishes the
+   ones it runs and copies the data folder into `.handover-<id>/` inside its own data folder. A
+   file that is already there with the same size and checksum is not fetched again, so a restart
+   continues. After the seal only what changed or is new is fetched again and what vanished is
+   removed, then the database and the four boxes (identity key, SSH keys, settings, secrets).
+3. **Place.** It writes `handover-in.json` first, moves anything it finds of an older server of
+   its own aside (`server.toml` to `<config dir>/handover-replaced-<id>/`, the data folder to
+   `<data_dir>.before-<id>`; nothing is deleted), puts the database and the files in place, writes
+   `pair.key` (0600, never over an existing file) and writes the keys, the secrets, the
+   repository token files (`<config dir>/repo-tokens/<repo>.token`, 0600) and a rewritten
+   `server.toml`. A `public_url` that points at the old machine is dropped and the run says so.
+4. **Start and confirm.** It installs and starts the server service, waits up to 60 seconds for
+   the server to say it is waiting (`handover.state` is `pending`), then sends the confirmation
+   and keeps the proof the old coordinator returns. The server goes live by itself from there. A
+   409 `handover_target_unreachable` is not a failure: the old coordinator could not reach this
+   machine's new address (a firewall often blocks incoming connections), so the worker asks again
+   every five seconds and writes a line about it once a minute.
+
+**When the old coordinator cannot be reached.** Before the seal, two minutes without an answer
+undo the move on the new machine. After it, the worker never turns back by itself and asks again
+every five seconds, because the old coordinator may already have handed its database over.
+
+**Undoing.** A failed step (a file whose checksum differs, a full disk, a box that does not open,
+a server that does not come up, a handover the old coordinator no longer knows) removes the
+server service, moves the new data folder to `<data_dir>.failed-<id>`, moves the settings it
+wrote to `<config dir>/handover-failed-<id>/`, puts back what it had set aside, tells the old
+coordinator, and restarts the worker. The old coordinator is still the coordinator.
+
+**The old machine.** When the old coordinator's own worker has joined the new one, it deletes
+what no longer belongs there: `pair.key`, `ssh/`, the database, `handover/`, the copied job
+files, blobs, bundles, the shelf and the worker binaries (a folder outside the data folder only
+when it carries a `.rcm-shelf` mark) and `<config dir>/secrets/`. It keeps `handed-over.json`.
+Nothing is deleted when the new coordinator could not prove who it is.
+
+### `rcm become-coordinator`
+
+The same move from a terminal on the new machine, for when the web page is out of reach:
+
+```
+RCM_TOKEN=<admin token of the old coordinator> rcm become-coordinator --server http://old:8787
+```
+
+It reads the worker token from `worker.toml`, asks the old coordinator to offer the move to this
+machine, prints what the check found, asks `[y/N]` and then follows the progress every two
+seconds. `--yes` skips the question and is required without a terminal (exit 2 otherwise).
+`--cancel` cancels the move in progress. `--old-main-gone` starts this machine as the coordinator
+when the old one is gone for good; run it on the machine that shows `pending`, and only when the
+old coordinator will not come back. If this machine's worker is not running the check never
+arrives and the command says `the worker on this machine is not running — start it first`
+(exit 1). Exit codes: 0 done, 1 refused, cancelled or rolled back, 2 usage, 3 unknown, 130 after
+Ctrl-C (one cancel is sent first).
 
 ## Security notes
 
