@@ -452,6 +452,53 @@ def left_start(args: Any, cfg: Any, marker: dict[str, Any], env: Env | None = No
     return 0
 
 
+def clean_inside(args: Any, cfg: Any, worker: Any, env: Env | None = None) -> int:
+    """도는 워커가 끝난 뒤(`run()` 이 돌아온 뒤)의 치우기 — 검증된 401(J6)이나 `left` 표식이 끝낸
+    워커가 부른다(§4.4 · §13 12). 도는 잡의 프로세스가 모두 끝난 다음이다. 부르기 앞에 죽은 세션의
+    잠금을 놓고 박동을 멈춘다. 이 프로세스 자신의 세션만 3b 에서 뺀다. 표식을 쓰지 못해도 계속한다
+    (13 행). 종료 코드는 늘 0 이다."""
+    env = env or Env()
+    log = env.log or _stderr
+    worker.release_session_locks()
+    worker.release_leave()
+    from remote_ci_monitor.leave import _CleanArgs
+
+    sha = leave_marker.token_sha256(cfg.token)
+    marker = leave_marker.read_marker(Path(cfg.data_path))
+    server = redact_userinfo(marker["server"] if marker else cfg.server)
+    config = getattr(args, "config", None) or getattr(cfg, "path", None)
+    clean = env.clean or leave_cleanup.clean
+    result = clean(
+        _CleanArgs(config, getattr(args, "data", None)),
+        token_sha256=sha,
+        inside=True,
+        own_session=getattr(worker, "session_id", None),
+        stop=lambda: bool(getattr(worker, "signalled", False)),
+        log=log,
+        platform=env.platform,
+        server=server,
+        name=(marker["name"] if marker else None) or getattr(cfg, "name", "") or "",
+        proven=True if getattr(worker, "terminal_reason", None) == "token_rejected" else None,
+        marker_optional=True,
+    )
+    report_clean(
+        result,
+        marker or {"server": server, "at": "", "blocked": [], "state": "left", "proven": None},
+        log,
+    )
+    return 0
+
+
+def hand_over(args: Any, cfg: Any, worker: Any) -> int:
+    """`leaving` 을 본 도는 워커가 멈춘 뒤 그 프로세스가 그대로 알리미가 된다(§4.3 의 2번)."""
+    worker.release_session_locks()
+    halt, lock = worker._leave_halt, worker.leave_lock
+    worker.leave_lock = None
+    if halt is not None:
+        halt.set()  # 워커의 박동은 알리미의 박동이 이어받는다
+    return run(args, cfg, lock=lock)
+
+
 def startup(args: Any, cfg: Any, marker: dict[str, Any]) -> int:
     """`cmd_worker` 가 표식이 맞는 기동에서 부른다. `leaving` 은 알리미로, `left` 는 치우기만."""
     if marker["state"] == "leaving":
@@ -465,6 +512,8 @@ __all__ = [
     "GAVE_UP_LINE",
     "Notifier",
     "left_sentence",
+    "clean_inside",
+    "hand_over",
     "left_start",
     "leaving_sentence",
     "marker_sentence",

@@ -44,7 +44,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from remote_ci_monitor import __version__, follow
+from remote_ci_monitor import __version__, follow, leave_cleanup, leave_marker, leave_notifier
 from remote_ci_monitor.client import (
     PAIR_HELLO_BACKOFF_MAX,
     PAIR_HELLO_BACKOFF_START,
@@ -285,6 +285,8 @@ def pair_sentence(kind: str, dialed: str, **kw: Any) -> str:
 
 #: 끝내는 중의 요지(되풀이 줄)
 _FINISHING_GIST = {
+    "leaving": "this computer is leaving its coordinator",
+    "left": "this worker left its coordinator",
     "token_rejected": "the coordinator rejected this worker's token",
     "proof_bad_mac": "the coordinator rejected this worker's pairing proof",
     "pool_mismatch": "this worker's token is bound to another pool",
@@ -2836,6 +2838,8 @@ class RemoteWorker:
         return doc
 
     def heartbeat_once(self) -> bool:
+        if self.leave_state is not None:
+            return False  # 끊는 중 — 토큰을 싣는 요청은 없다(§4.5)
         if self._pair_held_for("heartbeat") > 0:
             return False  # J6′ · J12′ 의 물러섬 — hello 도 요청도 보내지 않는다(P6 G6)
         # 순번 · 목록 · 「끝난 claim 까지」는 한 잠금 구간에서 함께 찍는다(결정 339-a, R20)
@@ -3211,6 +3215,7 @@ class RemoteWorker:
     def _heartbeat_loop(self) -> None:
         while not self.stopping.wait(self.heartbeat_seconds):
             try:
+                self.leave_check()  # mutcheck: worker-ignores-leave-marker-running
                 self.heartbeat_once()
             except Exception as e:  # noqa: BLE001 — heartbeat 이 죽으면 서버가 lost 로 본다
                 self.log(f"heartbeat: {type(e).__name__}")
@@ -3873,6 +3878,95 @@ class RemoteWorker:
 
     # ── 수명 ────────────────────────────────────────────────────────────────
 
+    # ── M10: 끊기 표식 · 남은 조각 ──────────────────────────────────────────
+
+    #: 이 프로세스가 본 끊기 표식의 상태 — `leaving` · `left` · None(없다)
+    leave_state: str | None = None
+    #: `leaving` 을 본 순간 잡은 알리미 잠금 — 알리미로 넘어갈 때 그대로 넘긴다
+    leave_lock: tuple[str, int | None] | None = None
+    _leave_halt: threading.Event | None = None
+
+    def leave_check(self) -> None:
+        """끊기 표식을 본다(§4.5). heartbeat 고리가 돌 때마다 한 번 — 파일 stat 한 번이다.
+
+        `leaving`: 새 claim 을 하지 않고, 도는 잡은 메인의 취소와 같은 길(SIGTERM · grace · KILL)로
+        멈추며, 토큰은 두 라우트 말고는 싣지 않는다. 박동은 잡을 멈추는 일을 기다리지 않는다.
+        `left`: 다른 프로세스가 메인의 확인을 받았다. 잡은 끝까지 두고 토큰만 막는다(F69 · F70)."""
+        if self.leave_state == "left":
+            return
+        doc = leave_marker.marker_for(self.config.data_path, self.config.token)
+        if doc is None or doc["state"] == self.leave_state:
+            return
+        if doc["state"] == "leaving":
+            self.leave_state = "leaving"
+            self._close_token("leaving")
+            self._start_leave_beat()
+            self._finish_for("leaving")
+            self.log(
+                f"this computer is leaving {doc['server']} — stopping; it tells it when it answers"
+            )
+            self.stopping.set()
+        else:
+            self.leave_state = "left"
+            self._close_token("left")
+            self._finish_for("left")
+            self.log("this worker left its coordinator — waiting for its jobs to end")
+
+    def _close_token(self, how: str) -> None:
+        try:
+            self.client.token_closed = how
+        except AttributeError:  # 시험의 가짜 클라이언트(slots 등)
+            pass
+
+    def _finish_for(self, reason: str) -> None:
+        """`_begin_finishing` 과 같되 짝지은 관문의 `closed` 말은 건드리지 않는다."""
+        with self._pair_lock:
+            if self.finishing is None:
+                self.finishing = reason
+
+    def _start_leave_beat(self) -> None:
+        path = Path(self.config.data_path) / leave_marker.LOCK_NAME
+        self.leave_lock = leave_marker.notifier_lock(path)
+        halt = threading.Event()
+        self._leave_halt = halt
+        beater = leave_notifier.Beater(path, log=self.log, beat=leave_marker.beat)
+        threading.Thread(
+            target=beater.run, args=(halt,), name="rcm-worker-leave-beat", daemon=True
+        ).start()
+
+    def release_leave(self) -> None:
+        """박동을 멈추고 잡은 잠금을 놓는다."""
+        if self._leave_halt is not None:
+            self._leave_halt.set()
+        lock, self.leave_lock = self.leave_lock, None
+        if lock is not None and lock[1] is not None:
+            with contextlib.suppress(OSError):
+                os.close(lock[1])
+
+    def start_sweep(self) -> threading.Thread:
+        """시작할 때 남은 조각 폴더를 스레드 하나로 지운다(§13 11). 표식과 토큰은 보지 않는다."""
+
+        def sweep() -> None:
+            try:
+                leave_cleanup.sweep_leftovers(
+                    Path(self.config.data_path), stop=self.stopping.is_set, log=self.log
+                )
+            except Exception as e:  # noqa: BLE001 — 등록 · heartbeat 를 막지 않는다
+                self.log(f"leftover sweep: {type(e).__name__}: {e}")
+
+        thread = threading.Thread(target=sweep, name="rcm-worker-leave-sweep", daemon=True)
+        thread.start()
+        return thread
+
+    def release_session_locks(self) -> None:
+        """이 프로세스가 쥔 죽은 세션 폴더의 잠금을 모두 놓는다(§13 12). 같은 프로세스가 다시
+        잠가도 `flock` 은 연 파일마다라 막히기 때문이다."""
+        for dead in self.dead_sessions:
+            if dead.fd >= 0:
+                with contextlib.suppress(OSError):
+                    os.close(dead.fd)
+                dead.fd = -1
+
     def stop(self) -> None:
         self.stopping.set()
 
@@ -3936,6 +4030,7 @@ class RemoteWorker:
         # 뒤에 만든다 — 재시작 루프가 빈 폴더를 쌓지 않게(V2-12)
         self.check_protocol()
         self.prepare_sessions()
+        self.start_sweep()
         # 죽은 세션 D 의 보고 큐를 D 의 id 로 먼저 보낸다(§4.4 의 7) — 등록은 그 뒤다
         self.send_dead_queues()
         try:

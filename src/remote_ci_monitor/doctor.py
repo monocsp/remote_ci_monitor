@@ -2622,8 +2622,15 @@ class _Run:
         self.git_requirements(cfg, env)
 
     def worker_server(self, cfg: Any, env: dict[str, str]) -> None:
+        from remote_ci_monitor import leave_marker, leave_notifier
         from remote_ci_monitor.client import WorkerClient
 
+        marker = leave_marker.marker_for(cfg.data_path, cfg.token) if cfg.token else None
+        if marker is not None:  # mutcheck: worker-check-ignores-leave-marker-doctor
+            # M10 §4.5 — 끊기 표식이 맞는 컴퓨터는 서버에 묻지 않는다. 요청은 0 이다
+            self.server_doc("—", "config", "not checked")
+            self.problems.append(leave_notifier.marker_sentence(marker))
+            return
         secret = getattr(cfg, "pair_secret", "") or ""
         self.pairing["paired"] = bool(secret)
         if secret:

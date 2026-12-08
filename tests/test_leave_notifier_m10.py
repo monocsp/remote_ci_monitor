@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import errno
+import os
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -352,3 +353,249 @@ def test_lv34_a_marker_of_another_token_is_ignored_at_start(home, monkeypatch, s
     # --check 가 서버에 닿으려 하지만 표식은 무시된다 — 알리미로 가지 않는다
     cli.cmd_worker(ns)
     assert seen == []
+
+
+@pytest.mark.parametrize("state", ["leaving", "left"])
+def test_lv81_doctor_names_the_marker_in_the_problems_and_sends_nothing(
+    home, monkeypatch, scripted, capsys, state
+):
+    import json
+
+    srv = scripted({GET: [doc_with(7)]})
+    box = leaving_box(home, monkeypatch, srv.url, state=state)
+    code = cli.main(["doctor", "--role", "worker", "--config", str(box.config), "--json"])
+    doc = json.loads(capsys.readouterr().out)
+    assert code == 1 and doc["exit"] == 1
+    want = "is leaving" if state == "leaving" else "this worker left"
+    assert any(want in line for line in doc["problems"]), doc["problems"]
+    assert doc["server"]["state"] == "not checked"
+    assert srv.requests == []
+
+
+# ── 도는 워커: 표식을 보고 · 401 로 끝나면 안에서 치운다(§4.4 · §4.5 · §13 11 · 12) ─────────
+
+
+from remote_ci_monitor import remote_worker as rw  # noqa: E402
+from remote_ci_monitor.config import WorkerConfig  # noqa: E402
+
+
+class Gate:
+    """`token_closed` 를 받아 적는 클라이언트 대역."""
+
+    token_closed = None
+    pair = None
+    session_id = ""
+
+
+def running_worker(box: Box) -> rw.RemoteWorker:
+    cfg = WorkerConfig(
+        server=box.url if hasattr(box, "url") else "http://127.0.0.1:9",
+        token=T1,
+        data_dir=str(box.data),
+        name="build-01",
+    )
+    return rw.RemoteWorker(cfg, client=Gate(), log=lambda line: None)
+
+
+def put_marker(box: Box, state: str) -> None:
+    err = leave_marker.write_marker(
+        box.data,
+        server="http://127.0.0.1:9",
+        name="build-01",
+        token_sha256=leave_marker.token_sha256(T1),
+        at=iso(NOW),
+        state=state,
+        proven=None,
+    )
+    assert err is None
+
+
+def test_lv117_a_running_worker_that_sees_leaving_stops_its_jobs_and_keeps_beating(
+    home, monkeypatch
+):
+    box = Box(home, monkeypatch, "http://127.0.0.1:9", services=False)
+    worker = running_worker(box)
+    worker.leave_check()
+    assert worker.leave_state is None  # 표식이 없다
+    put_marker(box, "leaving")
+    worker.leave_check()
+    assert worker.leave_state == "leaving"
+    assert worker.stopping.is_set()  # 도는 잡은 메인의 취소와 같은 길(SIGTERM · grace · KILL)
+    assert worker.finishing == "leaving"
+    assert worker.client.token_closed == "leaving"
+    assert leave_marker.notifier_lock(box.data / leave_marker.LOCK_NAME)[0] == "held"
+    worker.release_leave()
+
+
+def test_lv117_the_second_look_at_the_same_marker_does_nothing_more(home, monkeypatch):
+    box = Box(home, monkeypatch, "http://127.0.0.1:9", services=False)
+    put_marker(box, "leaving")
+    worker = running_worker(box)
+    worker.leave_check()
+    worker.leave_check()
+    assert worker.leave_state == "leaving"
+    worker.release_leave()
+
+
+def test_lv33_a_running_worker_that_sees_left_waits_for_its_jobs_without_stopping_them(
+    home, monkeypatch
+):
+    box = Box(home, monkeypatch, "http://127.0.0.1:9", services=False)
+    put_marker(box, "left")
+    worker = running_worker(box)
+    worker.leave_check()
+    assert worker.leave_state == "left"
+    assert worker.client.token_closed == "left"
+    assert worker.finishing == "left" and not worker.stopping.is_set()
+
+
+def test_lv117_a_marker_of_another_token_is_not_seen_by_a_running_worker(home, monkeypatch):
+    box = Box(home, monkeypatch, "http://127.0.0.1:9", services=False)
+    leave_marker.write_marker(
+        box.data,
+        server="http://127.0.0.1:9",
+        name="build-01",
+        token_sha256=leave_marker.token_sha256("tok-other-dddddddd"),
+        at=iso(NOW),
+        state="leaving",
+        proven=None,
+    )
+    worker = running_worker(box)
+    worker.leave_check()
+    assert worker.leave_state is None and worker.finishing is None
+
+
+def test_lv13_the_start_removes_leftover_pieces_in_a_thread_without_asking_the_marker(
+    home, monkeypatch
+):
+    box = Box(home, monkeypatch, "http://127.0.0.1:9", services=False)
+    piece = box.data / (".rcm-left-" + "ab" * 16)
+    (piece / "workspaces" / "1").mkdir(parents=True)
+    (piece / "workspaces" / "1" / "src.txt").write_text("x")
+    keep = box.data / "my-own-notes"
+    keep.mkdir()
+    worker = running_worker(box)
+    thread = worker.start_sweep()
+    thread.join(5)
+    assert not piece.exists() and keep.exists()
+
+
+class J6Worker(rw.RemoteWorker):
+    """`run()` 이 검증된 401(J6)로 끝난 것처럼 돌려주는 워커 — 진짜 서버는 없다."""
+
+    hook: Any = None
+
+    def run(self) -> int:
+        if J6Worker.hook is not None:
+            J6Worker.hook(self)
+        self.terminal_reason = "token_rejected"
+        self.finishing = "token_rejected"
+        return 0
+
+
+@pytest.fixture
+def j6(monkeypatch):
+    J6Worker.hook = None
+    monkeypatch.setattr(rw, "RemoteWorker", J6Worker)
+    yield J6Worker
+    J6Worker.hook = None
+
+
+def test_lv98_a_worker_that_ends_on_a_proved_401_removes_its_service_and_settings_from_inside(
+    home, monkeypatch, scripted, j6
+):
+    srv = scripted({})
+    box = Box(home, monkeypatch, srv.url, services=True)
+    (box.data / "workspaces" / "5").mkdir(parents=True)
+    names: list[str] = []
+    j6.hook = lambda w: names.append("run")
+    assert cli.cmd_worker(args_of(box)) == 0
+    assert names == ["run"]
+    assert not box.config.exists() and not box.service.exists()
+    assert box.marker() is None and not (box.data / "workspaces").exists()
+    calls = box.fake.names()
+    assert not any("bootout" in c for c in calls)  # 안에서는 내리지 않는다
+    assert sum(1 for c in calls if c.startswith("launchctl disable")) == 1
+
+
+def test_lv99_a_worker_whose_config_already_holds_another_token_removes_nothing(
+    home, monkeypatch, scripted, j6
+):
+    srv = scripted({})
+    box = Box(home, monkeypatch, srv.url, services=False)
+    (box.data / "workspaces" / "5").mkdir(parents=True)
+
+    def paired_again(worker: rw.RemoteWorker) -> None:
+        box.config.write_text(box.config.read_text().replace(T1, "tok-new-eeeeeeee"))
+
+    j6.hook = paired_again
+    assert cli.cmd_worker(args_of(box)) == 0
+    assert box.config.exists() and (box.data / "workspaces" / "5").exists()
+    assert box.marker() is None
+
+
+def test_lv128_nothing_is_removed_until_the_running_job_has_ended(home, monkeypatch, scripted, j6):
+    srv = scripted({})
+    box = Box(home, monkeypatch, srv.url, services=False)
+    job_dir = box.data / "workspaces" / "9"
+    job_dir.mkdir(parents=True)
+    seen: list[tuple[bool, bool]] = []
+    j6.hook = lambda w: seen.append((box.config.exists(), job_dir.exists()))
+    assert cli.cmd_worker(args_of(box)) == 0
+    assert seen == [(True, True)]  # run() 안에서는 둘 다 그대로였다
+    assert not box.config.exists() and not job_dir.exists()
+
+
+def test_lv162_a_marker_that_cannot_be_written_does_not_stop_the_cleanup_after_a_proved_401(
+    home, monkeypatch, scripted, j6
+):
+    srv = scripted({})
+    box = Box(home, monkeypatch, srv.url, services=False)
+    (box.data / "workspaces" / "5").mkdir(parents=True)
+    monkeypatch.setattr(
+        leave_marker, "write_marker", lambda *a, **k: OSError(errno.ENOSPC, "no space")
+    )
+    assert cli.cmd_worker(args_of(box)) == 0
+    assert not box.config.exists() and not (box.data / "workspaces").exists()
+
+
+def test_lv98_a_worker_that_ends_for_another_reason_removes_nothing(
+    home, monkeypatch, scripted, j6
+):
+    srv = scripted({})
+    box = Box(home, monkeypatch, srv.url, services=False)
+    j6.hook = lambda w: setattr(w, "_skip", True)
+
+    def other(self: rw.RemoteWorker) -> int:
+        self.terminal_reason = "fenced"
+        return 0
+
+    monkeypatch.setattr(J6Worker, "run", other)
+    assert cli.cmd_worker(args_of(box)) == 0
+    assert box.config.exists()
+
+
+def test_lv117_a_worker_that_stopped_for_leaving_continues_as_the_notifier_with_its_lock(
+    home, monkeypatch, scripted, j6
+):
+    srv = scripted({})
+    box = Box(home, monkeypatch, srv.url, services=False)
+    seen: dict[str, Any] = {}
+
+    def enter(worker: rw.RemoteWorker) -> None:
+        put_marker(box, "leaving")
+        worker.leave_check()
+        seen["state"] = worker.leave_state
+
+    def fake_run(args: Any, cfg: Any, env: Any = None, *, lock: Any = None) -> int:
+        seen["lock"] = lock
+        if lock and lock[1] is not None:
+            os.close(lock[1])
+        return 0
+
+    j6.hook = enter
+    monkeypatch.setattr(J6Worker, "run", lambda self: (enter(self), 0)[1])
+    monkeypatch.setattr(ln, "run", fake_run)
+    assert cli.cmd_worker(args_of(box)) == 0
+    assert seen["state"] == "leaving" and seen["lock"][0] == "mine"
+    assert box.config.exists()  # 알리미가 돌고 있으니 아직 치우지 않았다

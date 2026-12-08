@@ -59,6 +59,7 @@ from typing import Any
 from remote_ci_monitor import (
     SCHEMA_VERSION,
     __version__,
+    config_lock,
     follow,
     leave_cli,
     leave_marker,
@@ -4237,10 +4238,12 @@ def cmd_init_worker(args: argparse.Namespace) -> int:
         not name.strip() or any(c in '"\\' or (c.isspace() and c != " ") for c in name)
     ):
         return _usage("--name must not be empty or contain quotes, backslashes or line breaks")
-    if path.exists() and not args.force:
-        return _usage(f"refusing to overwrite {path} (use --force)")
     try:
-        write_private(path, worker_template(server, pool, lanes, name), 0o600)
+        # 설정 잠금(M10 §13 4 행) — 끊은 뒤 치우는 쪽과 겹치지 않게 쓰는 길 하나만 쥔다
+        with config_lock.hold(path, say=_info, required=False):
+            if path.exists() and not args.force:
+                return _usage(f"refusing to overwrite {path} (use --force)")
+            write_private(path, worker_template(server, pool, lanes, name), 0o600)
     except OSError as e:
         return _usage(f"cannot write {path}: {e.strerror or e}")
     print(path, flush=True)
@@ -5421,7 +5424,11 @@ def cmd_worker(args: argparse.Namespace) -> int:
     except WorkerExit as e:
         if e.message:
             _err(e.message)
-        return e.code
+        ended = _worker_leave_end(args, cfg, worker)
+        return e.code if ended is None else ended
+    ended = _worker_leave_end(args, cfg, worker)
+    if ended is not None:
+        return ended
     if worker.restart_for is None or worker.signalled or not following:
         return code
     # 드레인이 끝났다 — 잡은 다 보고했다. 측정 프로브를 정리하고 설치본으로 다시 실행한다(§3.3 의 5)
@@ -5577,6 +5584,21 @@ def _impl_row(
     if got.unsure:  # 모르는 사실은 ok 가 아니다(P6 G5)  # mutcheck: m5u-check-unsure-is-ok
         return (doctor.IMPL_ROW, None, f"{got.facts} · {got.fix}")
     return (doctor.IMPL_ROW, True, got.facts)
+
+
+def _worker_leave_end(args: argparse.Namespace, cfg: Any, worker: Any) -> int | None:
+    """워커가 끝난 뒤의 끊기 갈래(M10 §4.4 · §4.5). 도는 잡은 이미 모두 끝났다.
+
+    - `leaving` 을 본 워커는 그 프로세스가 알리미가 된다.
+    - `left` 를 봤거나 검증된 401(J6)로 끝났으면 안에서 치운다(종료 0).
+    - 그 밖에는 None 이다 — 부르는 쪽이 종료 코드를 그대로 쓴다."""
+    state = getattr(worker, "leave_state", None)
+    if state == "leaving":
+        return leave_notifier.hand_over(args, cfg, worker)
+    if state == "left" or getattr(worker, "terminal_reason", None) == "token_rejected":
+        # mutcheck: leave-self-cleanup-skipped
+        return leave_notifier.clean_inside(args, cfg, worker)
+    return None
 
 
 def _worker_left_check(marker: dict[str, Any]) -> int:
