@@ -399,6 +399,34 @@ question, and is done through `sudo` with these limits. They are what to audit.
   when the firewall is on and that Python lives under the installer's `python/` folder; a shared
   Python is never allowed (the summary says so).
 
+### The coordinator role of the one-line installer
+
+Run with `--role coordinator` or `--role coordinator-worker` — or with no role on a network where
+nobody answers, when the installer becomes the coordinator by itself — the installer also does
+this, and nothing else, for the coordinator:
+
+- **The Rust worker binary.** It fetches `rcmw-aarch64-apple-darwin` and `SHA256SUMS` of its own
+  release from GitHub, compares the binary with the `aarch64-apple-darwin/rcmw` line (and each
+  asset with the `digest` GitHub reports; `SHA256SUMS` is not taken without one), and puts them in
+  `~/.local/share/rcm-install/worker-binaries/<version>/` with mode 0755, after looking at every
+  folder on the way: a symbolic link, a path that is not a folder or a folder that is not yours
+  stops it. The same folder is written to `worker_binaries_dir` in `server.toml`. When anything
+  fails it prints `Rust workers will run the Python worker` and the exit code stays what it was.
+- **Version probes.** For each commented `[[probes]]` and `[[tools]]` group of the template whose
+  program is found on the service's `PATH`, the comment is removed. A `server.toml` that already
+  holds a `[[probes]]` table is left as it is.
+- **The firewall.** Only when it is on — read without administrator rights — one step opens the
+  port (`socketfilterfw --add` and `--unblockapp` for the service's Python on macOS, `ufw allow
+  <port>/tcp` or `firewall-cmd --add-port` on Linux). The step has no undo: it could remove an
+  opening that was there before. When the state cannot be read, the summary says so and names the
+  port.
+- **"Done" means answered.** The installer exits 0 only when `GET /api/health` answers with the
+  installed version within 60 seconds; otherwise it exits 1 with the service log's last lines.
+- **The sign-in link.** The last line is `http://127.0.0.1:<port>/#/token/lt-…`, good once for ten
+  minutes. Installed over SSH on a computer with no screen, the link names this computer's address
+  from `SSH_CONNECTION` and the ticket also opens from the SSH client's address; when that address
+  is not this computer's the link stays on loopback and says it opens only on this computer.
+
 ## Check a machine before you use it: `rcm doctor`
 
 `rcm doctor` says what this machine can build and test, and what to install first. It measures the
@@ -826,6 +854,46 @@ the write-ahead log:
 ```sh
 sqlite3 ~/.local/share/rcm/rcm.sqlite3 ".backup ~/rcm-before-upgrade.sqlite3"
 ```
+
+### Upgrade a coordinator the installer set up
+
+Run the one-line installer of the new release again on the coordinator. Nothing else needs to be
+typed: it builds the new version next to the running one, and then:
+
+1. Creates a short-lived admin token of its own, `rcm-install-upgrade-<8 hex>`, with the **old**
+   build (`rcm token add … --admin`), and checks `/api/whoami` says `admin: true`. If not, it
+   revokes the token, pauses nothing and exits 1.
+2. Places the new `rcmw` (see above), then pauses the queue — unless an operator already paused it,
+   in which case that pause is left alone — and waits until no job is `running`, `cancelling` or
+   `uploading`. A running [`irreversible`](configuration.md#jobs-that-must-not-run-twice-irreversible)
+   job counts; held groups are never released. Scheduled jobs are named first: one that comes due
+   while the coordinator is stopped starts late. Ctrl-C while waiting gives the queue back, revokes
+   the token, removes the journal and exits 130.
+3. Stops the service, records the database header version, switches `current` to the new version,
+   starts the service and waits up to 60 seconds for `/api/health` to answer with the new version.
+4. Resumes the queue only if it was this upgrade's token that paused it, revokes the token and
+   removes the journal.
+
+The journal is `~/.local/share/rcm-install/upgrade.json`: the stage, the old and new version, the
+token **names** (never a value) and the header version. Kill the installer at any point and run the
+same line again; it revokes every name in the journal first, writes a new name before it creates
+the token, and goes on from the stage it died in. After the stop it makes its token only once the
+service answers; if that token is not an admin token it leaves the queue paused, says so and keeps
+the journal. A journal for another version stops the line with exit 2:
+`an upgrade to <to> was interrupted here — run the v<to> line again`.
+
+If the new version does not answer in 60 seconds: with the database header unchanged the installer
+goes back by itself (`current` to the old version, start, resume, revoke) and exits 1. With a
+header the new version raised and a backup `backup/rcm.sqlite3.v<old>.bak` that still holds the old
+header it asks `[y/N]`; yes moves the changed database to `backup/rcm.sqlite3.failed-<to>-<time>`
+(it is never deleted), puts the backup in its place and starts the old version. With no terminal,
+an empty answer or an unreadable header (`-wal` not empty) it prints `Going back to <old> needs you`,
+leaves everything and keeps the journal; see [Going back to the old build](#going-back-to-the-old-build).
+
+A coordinator that does not run from `~/.local/share/rcm-install/versions` (an editable checkout,
+or a service the installer did not write) is not upgraded: exit 2 and
+`this coordinator was not installed by rcm-install`, with no pause, token or restart. Use the steps
+above.
 
 ### Going back to the old build
 
