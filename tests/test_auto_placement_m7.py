@@ -224,6 +224,19 @@ def test_pk117_a_dedicated_remote_worker_in_the_home_pool_still_takes_the_job(sr
     assert status == 200 and body["job"]["id"] == jid, (status, body)
 
 
+def test_pk117_an_accept_any_home_worker_without_a_passing_verdict_still_takes_the_job(srv):
+    """검토 1 MED 2 — `accept_any = true` 인 제 풀의 워커도 그 프리셋의 판정이 eligible 이
+    아니어도(보고에 그 프리셋이 없다) 오늘 풀 잡처럼 집는다. `takes_capable` 이 `capable` 에
+    `home_capable` 을 더한다."""
+    report(srv, "mbp", pool="default", host=HOST_C, accept_any=True, names=["pinned"])
+    jid = srv.queued("treeauto")
+    claimant = srv.app.claimant_for("mbp", "default", now_of(srv))
+    assert claimant.accept_any is True and "treeauto" not in claimant.capable, claimant
+    assert "treeauto" in claimant.home_capable
+    status, body = srv.claim("mbp")
+    assert status == 200 and body["job"]["id"] == jid, (status, body)
+
+
 def test_pk117_a_local_lane_that_takes_no_any_capable_job_still_takes_it(tmp_path):
     s = M5nServer(
         tmp_path,
@@ -259,8 +272,8 @@ def test_pk116_only_an_admin_flips_the_switch_and_an_unknown_repo_is_404(srv):
     status, body = switch(srv, True)
     assert status == 200 and body == {"repo": "app", "share": True}, body
     assert routing_repos(srv) == [
-        {"name": "app", "share": True},
-        {"name": "other", "share": False},
+        {"name": "app", "share": True, "auto": ["auto", "needslinux"]},
+        {"name": "other", "share": False, "auto": ["otherauto"]},
     ]
     assert switch(srv, False)[1] == {"repo": "app", "share": False}
     assert [r["share"] for r in routing_repos(srv)] == [False, False]
@@ -343,7 +356,7 @@ def test_pk134_a_repo_never_switched_on_sends_nothing_anywhere_and_runs_at_home(
     notes = {n["worker"]: n for n in row_of(srv, git_job)["placement_detail"]}
     assert notes["build-02"]["code"] == "repo_not_shared"
     assert verdict_of(srv, preset="auto")["code"] == "trial_needed"
-    assert routing_repos(srv)[0] == {"name": "app", "share": False}
+    assert routing_repos(srv)[0]["share"] is False and "by" not in routing_repos(srv)[0]
     # 제 풀의 워커는 둘 다 집는다
     report(srv, "mbp", pool="default", host=HOST_C, lanes=2)
     first = srv.claim("mbp", 1)
@@ -531,8 +544,8 @@ def test_pk135_a_new_install_starts_its_first_repo_on_and_never_turns_it_on_agai
         done = state_doc(s, "repo_share_seed")
         assert done is not None and (done["state"], done["repo"]) == ("done", "app")
         assert [r for r in routing_repos(s)] == [
-            {"name": "app", "share": True},
-            {"name": "other", "share": False},
+            {"name": "app", "share": True, "auto": ["auto", "needslinux"]},
+            {"name": "other", "share": False, "auto": ["otherauto"]},
         ]
         assert "by" not in json.dumps(routing_repos(s))
         assert switch(s, False)[0] == 200
@@ -646,3 +659,12 @@ def test_pk120_the_cli_back_door_says_admin_on_403_and_unknown_repo_on_404(fake,
     fake.route("POST", "/repos/nope/share", {"error": "no such repo"}, status=404)
     code, _, err = cli_run(capsys, ["machines", "--repo-share", "nope=on"])
     assert code == 2 and "unknown repo 'nope'" in err, err
+
+
+def test_pk116_the_routing_doc_names_the_auto_presets_of_each_repo(srv):
+    """검토 1 MED 1 — `/api/routing` 의 `repos[]` 가 저장소마다 자동 프리셋의 이름을 낸다(웹이
+    그 이름만 센다). 손으로 `placement` 를 적은 프리셋과 풀을 적은 프리셋은 들어 있지 않다."""
+    repos = {r["name"]: r for r in routing_repos(srv)}
+    assert repos["app"]["auto"] == ["auto", "needslinux"], repos
+    assert repos["other"]["auto"] == ["otherauto"], repos
+    assert set(repos["app"]) == {"name", "share", "auto"}

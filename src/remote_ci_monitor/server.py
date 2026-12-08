@@ -1614,8 +1614,15 @@ class App(
             out.append(doc)
         # M7 PR7: 저장소마다 스위치 한 줄 — 설정 순서. 누가 켰는지(`by`)는 내지 않는다
         shares = self.store.repo_share_map()
+        # `auto` 는 그 저장소의 자동 프리셋 이름들 — 웹의 스위치 줄이 이 이름만 센다(손으로 적은
+        # `any-capable` 은 스위치가 막지 않는다). `/api/status` 의 프리셋 키는 늘리지 않는다
         repos = [
-            {"name": r.name, "share": bool(shares.get(r.name, False))} for r in self.config.repos
+            {
+                "name": r.name,
+                "share": bool(shares.get(r.name, False)),
+                "auto": [p.name for p in self.config.presets if p.auto and p.repo == r.name],
+            }
+            for r in self.config.repos
         ]
         return {"days": days, "since": iso(since), "presets": out, "repos": repos}
 

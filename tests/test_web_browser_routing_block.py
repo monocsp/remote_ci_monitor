@@ -60,7 +60,10 @@ SCENES = {
 def routing_doc(share: bool) -> dict[str, Any]:
     return {
         **ROUTING_DOC,
-        "repos": [{"name": "app", "share": share}, {"name": "other", "share": False}],
+        "repos": [
+            {"name": "app", "share": share, "auto": ["auto"]},
+            {"name": "other", "share": False, "auto": []},
+        ],
     }
 
 
@@ -220,4 +223,46 @@ def test_pk120_a_token_less_page_has_no_switch_either(make_page, tmp_path):
         open_page(c, srv, "en", token=None)
         assert c.eval(LINE_JS) == LINES["on"]["en"]
         assert c.eval("document.querySelectorAll('#machines [data-share-toggle]').length") == 0
+        assert c.page_errors() == []
+
+
+def test_pk134_a_hand_written_any_capable_preset_never_counts_on_the_switch_line(
+    make_page, tmp_path
+):
+    """검토 1 MED 1 — 같은 저장소의 손으로 쓴 `any-capable` 프리셋이 증명된 머신에서 돌아도, 스위치가 꺼진
+    저장소의 줄은 자동 프리셋만 센다. 자동 프리셋(`auto`)은 증명이 없으니 「보내지 않음」 글이다."""
+    srv = make_page("off-none")
+    status = multi_doc(remote=False)
+    status["server"]["generation"] = "1:1"
+    status["presets"] = [
+        {"name": "auto", "repo": "app", "placement": "any-capable", "pool": "default"},
+        {"name": "hand", "repo": "app", "placement": "any-capable", "pool": "default"},
+    ]
+    machines = [machine("@local", "local", {"auto": OK, "hand": OK})]
+    for i in range(3):
+        m = machine(f"linux-0{i + 1}", "remote", {"auto": NEEDED, "hand": OK})
+        m["pool"] = "linux"
+        machines.append(m)
+    status["server"]["machines"] = [
+        {
+            "id": m["id"],
+            "display_name": m["display_name"],
+            "kind": m["kind"],
+            "pool": m["pool"],
+            "host_label": m["host_label"],
+            "alive": True,
+            "fingerprint_hash": "1111aaaa2222bbbb",
+            "fingerprint_changed_at": None,
+            "eligible_count": 1,
+            "preset_count": len(m["presets"]),
+            "problems": [],
+        }
+        for m in machines
+    ]
+    srv.route("GET", "/api/status", status)
+    srv.route("GET", "/api/machines", {"generation": "1:1", "machines": machines})
+    with Chrome(tmp_path / "chrome-pk134-hand", window="1240,900") as c:
+        open_page(c, srv, "en")
+        got = c.eval(LINE_JS)
+        assert got == LINES["off-none"]["en"], got
         assert c.page_errors() == []

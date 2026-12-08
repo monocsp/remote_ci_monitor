@@ -24688,6 +24688,31 @@ MUTANTS = (
         ),
     ),
     Mutant(
+        # accept_any 가 참인 제 풀의 워커가 제 풀의 자동 프리셋을 더하지 않는다 —
+        # 보고 없는 워커가 오늘 받던 잡을 잃는다
+        name="m7-accept-any-home-worker-loses-home",
+        path="src/remote_ci_monitor/store.py",
+        old="tuple(dict.fromkeys((*self.capable, *home)))",
+        new="tuple(dict.fromkeys((*self.capable,)))",
+        tests=(
+            "tests/test_auto_placement_m7.py::"
+            "test_pk117_an_accept_any_home_worker_without_a_passing_verdict_still_takes_the_job",
+        ),
+    ),
+    Mutant(
+        # 스위치 줄이 자동 프리셋 이름이 아니라 `any-capable` 배치를 센다 —
+        # 손으로 적은 프리셋의 증명이 꺼진 저장소의 줄에 「증명된 컴퓨터로 간다」로 보인다
+        name="m7-switch-line-counts-hand-written",
+        path="src/remote_ci_monitor/web/app.js",
+        old="auto.indexOf(p.name) >= 0",
+        new='p.placement === "any-capable"',
+        tests=(
+            "tests/test_web_browser_routing_block.py::"
+            "test_pk134_a_hand_written_any_capable_preset_never_counts_on_the_switch_line",
+        ),
+        needs_chrome=True,
+    ),
+    Mutant(
         # 스위치가 꺼진 저장소의 자동 프리셋에서 tree 잡도 막는다 — 세션이 보낸 작업 트리가 안 간다
         name="m7-tree-job-blocked-by-switch",
         path="src/remote_ci_monitor/store.py",
