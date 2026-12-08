@@ -71,10 +71,10 @@ HANDOFF_KEYS = frozenset(
     }
 )
 #: 앞단만 쓰는 필드 — 넘기지도 거절하지도 않는다
-FRONT_KEYS = frozenset({"implementation", "rust_binary", "path"})
+FRONT_KEYS = frozenset({"implementation", "rust_binary", "path", "ssh_port", "ssh_authorized_keys"})
 #: Rust 가 아직 모르는 필드 — 기본값이 아니면 관문이 거절한다(결정 390). M13 PR2 가 `pair_secret` 을
 #: 넘기기 키로 옮겨 지금은 비어 있다. 새 필드가 생기면 여기에 먼저 넣는다
-RUST_REFUSED_KEYS: frozenset[str] = frozenset({"ssh_port", "ssh_authorized_keys"})
+RUST_REFUSED_KEYS: frozenset[str] = frozenset()
 #: 넘기기 문서의 설정 밖 키 — 앞단이 잰 Python 버전, `--once`, 따라가기 상태, 다시 실행 방법
 #: `helper`(M13 PR3)는 도우미를 띄울 명령(`{argv, tail}`)이고 `configured_server` 는 설정의 글이다 —
 #: 찾은 서버면 `auto`. 둘 다 `WorkerConfig` 의 필드가 아니라 앞단이 정해 싣는다

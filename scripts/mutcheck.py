@@ -30138,6 +30138,16 @@ MUTANTS = (
         ),
     ),
     Mutant(
+        # 옛 메인의 코드 없는 404 를 곧바로 다시 보낸다(RP138)
+        name="m13-ssh-404-asked-again-at_once",
+        path="src/remote_ci_monitor/ssh_offer.py",
+        old="            if status == 404 and not code:\n",
+        new="            if status == 404 and not code and False:\n",
+        tests=(
+            "tests/test_rust_ssh_m13.py::test_rp138_a_code_less_404_is_not_asked_again_within_an_hour",
+        ),
+    ),
+    Mutant(
         # 시계가 거꾸로 간 server-moved.json 이 사슬을 붙잡는다
         name="m13-moved-chain-future-stamp",
         path="src/remote_ci_monitor/client.py",

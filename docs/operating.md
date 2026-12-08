@@ -1656,8 +1656,8 @@ server answered 301 — rcmw does not follow redirects; set server to the final 
 
 The Python worker follows redirects, so a `server` URL behind a redirect works there.
 
-The two SSH keys `ssh_port` and `ssh_authorized_keys` are refused too, unless they hold their
-defaults (22 and empty): the Rust worker has no SSH preparation
+The two SSH keys `ssh_port` and `ssh_authorized_keys` are not refused: a paired Rust worker
+prepares SSH through its Python helper and reads both keys in the front end
 ([SSH to workers](#ssh-to-workers)).
 
 ### A paired Rust worker
@@ -2441,7 +2441,9 @@ token is revoked, replaced or gone (every five seconds), and everything when `de
 
 **Settings.** `[server] device_ssh` (default `true`), and the worker keys `ssh_port` (default 22) and
 `ssh_authorized_keys` (a path), which only tests and unusual sshd setups need; the worker reads the
-real values from `sshd -G`. The Rust worker has no SSH preparation.
+real values from `sshd -G`. A paired Rust worker prepares SSH the same way, through its Python
+helper. An old coordinator that answers the offer with a 404 and no code is asked again after an
+hour, the same as `not_prepared`.
 
 ## Two coordinators on one network
 
