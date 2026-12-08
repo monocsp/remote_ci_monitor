@@ -5535,8 +5535,10 @@ def cmd_worker(args: argparse.Namespace) -> int:
         )
         if code is not None:
             # 바이너리를 받기 전에 검증된 401(J6)을 받았으면 앞단도 같은 치우기를 한다(M13 §4.8)
-            ended = _worker_leave_end(args, cfg, worker) if worker is not None else None
-            return code if ended is None else ended  # mutcheck: m13-front-401-skips-the-cleanup
+            ended = None
+            if worker is not None:  # mutcheck: m13-front-401-skips-the-cleanup
+                ended = _worker_leave_end(args, cfg, worker)
+            return code if ended is None else ended
     following = bool(getattr(args, "follow_enabled", False))
     if worker is None:
         worker = RemoteWorker(

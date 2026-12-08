@@ -30312,8 +30312,8 @@ MUTANTS = (
         # 앞단이 바이너리를 받기 전의 검증된 401 뒤 치우지 않고 끝낸다
         name="m13-front-401-skips-the-cleanup",
         path="src/remote_ci_monitor/cli.py",
-        old="            return code if ended is None else ended  # mutcheck: m13-front-401-skips-the-cleanup\n",  # noqa: E501
-        new="            return code\n",
+        old="            if worker is not None:  # mutcheck: m13-front-401-skips-the-cleanup\n",
+        new="            if False:\n",
         tests=(
             "tests/test_rust_cleanup_m13.py::test_rp124_a_verified_401_before_the_download_cleans_the_computer_from_the_front_end",
         ),
