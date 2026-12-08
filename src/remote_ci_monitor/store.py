@@ -1032,6 +1032,17 @@ class Claimant:
     #: 분배기 컴퓨터의 워커는 빈 목록이다
     unshared: tuple[str, ...] = ()
 
+    @property
+    def takes_capable(self) -> tuple[str, ...]:
+        """셋째 갈래(`capable` 잡)로 이 워커가 집을 수 있는 프리셋. 제 풀의 자동 프리셋은 오늘
+        풀 잡이었다 — 판정이 eligible 이 아니어도(보고가 없거나 도구가 없어도) 그 풀의 워커가
+        집어 바로 결과를 낸다. 그래서 `accept_any` 와 무관하게 더한다. `accept_any` 가 거짓이면
+        이것만 쓴다."""
+        home = tuple(self.home_capable)
+        if self.accept_any:
+            return tuple(dict.fromkeys((*self.capable, *home)))
+        return home
+
 
 @dataclass(frozen=True)
 class MachineRow:
@@ -4316,7 +4327,7 @@ class Store:
         gate_sql = f" AND preset NOT IN ({','.join('?' * len(gated))})" if gated else ""
         clauses.append(f"(target_worker IS NULL AND placement = ? AND pool = ?{gate_sql})")
         params += [PLACEMENT_POOL, c.pool, *gated]
-        capable = tuple(c.capable) if c.accept_any else tuple(c.home_capable)
+        capable = c.takes_capable
         if capable:
             # M7 PR4: `fastest` 프리셋의 잡은 서버의 양보 계획이 연 것만 집는다. 이 갈래에만 건다 —
             # 지정 잡 · 풀 잡은 옮기지도 양보하지도 않는다(결정 536)

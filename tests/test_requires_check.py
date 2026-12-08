@@ -25,15 +25,18 @@ data_dir = "{data_dir}"
 
 [[presets]]
 name = "gate"
+pool = "default"
 argv = ["sh", "-c", "true"]
 requires = ["sh", "%s"]
 
 [[presets]]
 name = "plain"
+pool = "default"
 argv = ["sh", "-c", "true"]
 
 [[presets]]
 name = "deploy"
+pool = "default"
 argv = ["sh", "-c", "true"]
 requires = ["sh"]
 """
@@ -109,6 +112,7 @@ requires = ["%s"]
 
 [[presets]]
 name = "deploy"
+pool = "default"
 argv = ["sh", "-c", "true"]
 requires = ["sh"]
 """

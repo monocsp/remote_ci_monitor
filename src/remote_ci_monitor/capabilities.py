@@ -1570,7 +1570,7 @@ class CapabilitiesMixin:
                         )
                     )
                     continue
-                if v.state == cap.ELIGIBLE and accepts:
+                if (v.state == cap.ELIGIBLE and accepts) or self._home_open(preset, view, v):
                     workers.add(key(view))
                 judged_notes.append(self._note(view, v, accepts=accepts))
             return Placement(
@@ -1709,7 +1709,8 @@ class CapabilitiesMixin:
             return [
                 view.id
                 for view, v in self._placement_notes(preset, live, now, memo)
-                if v.state == cap.ELIGIBLE and self._accepts_any(view, preset)
+                if (v.state == cap.ELIGIBLE and self._accepts_any(view, preset))
+                or self._home_open(preset, view, v)
             ]
         in_pool = [v for v in live if v.pool == preset.pool]
         if not preset.checks:
@@ -1719,6 +1720,15 @@ class CapabilitiesMixin:
             for view, v in self._placement_notes(preset, in_pool, now, memo)
             if v.state == cap.ELIGIBLE or v.code in _TOOL_CODES
         ]
+
+    def _home_open(self, preset: Preset, view: _MachineView, v: Verdict) -> bool:
+        """자동 프리셋(M7 §4.9)의 제 풀에 든 머신이 오늘 풀 잡처럼 그 잡을 받을 수 있나.
+        점검(`checks`)이 없으면 판정과 무관하게 받고(집어서 바로 결과를 낸다), 있으면 오늘 풀
+        잡의 규칙(eligible 이거나 도구 문제)을 따른다. 사람이 배치를 적은 프리셋과 제 풀 밖의
+        머신은 해당 없다."""
+        if not (preset.auto and view.pool == preset.pool):
+            return False
+        return not preset.checks or v.state == cap.ELIGIBLE or v.code in _TOOL_CODES
 
     def _accepts_any(self, view: _MachineView, preset: Preset | None = None) -> bool:
         """그 머신이 이 프리셋의 `any-capable` 잡을 받나. 자동 프리셋(M7 §4.9)은 예외 하나가 있다:

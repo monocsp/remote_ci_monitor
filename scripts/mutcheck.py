@@ -24696,8 +24696,8 @@ MUTANTS = (
         # accept_any 가 거짓이면 빈 목록을 쓴다 — 전용 워커가 받던 잡을 잃는다
         name="m7-dedicated-worker-loses-home",
         path="src/remote_ci_monitor/store.py",
-        old=("capable = tuple(c.capable) if c.accept_any else tuple(c.home_capable)"),
-        new=("capable = tuple(c.capable) if c.accept_any else ()"),
+        old=("        return home\n"),
+        new=("        return ()\n"),
         tests=(
             "tests/test_auto_placement_m7.py::test_pk117_a_dedicated_remote_worker_in_the_home_pool_still_takes_the_job",
         ),

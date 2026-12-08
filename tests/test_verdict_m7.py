@@ -1528,6 +1528,7 @@ argv = ["/bin/sh", "{SERVER_SCRIPT}", "{later}"]
 
 [[presets]]
 name = "poolp"
+pool = "default"
 argv = ["/bin/sh", "{SERVER_SCRIPT}", "{pooled}"]
 """
     srv.write(toml)

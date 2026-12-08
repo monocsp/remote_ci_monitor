@@ -413,7 +413,7 @@ class TrialsMixin:
         if self.store.waiting_for_worker(  # type: ignore[attr-defined]
             view.id,
             view.pool,
-            claimant.capable,
+            claimant.takes_capable,
             choosy=claimant.choosy,
             open_ids=claimant.open_ids,
             unshared=claimant.unshared,
@@ -629,7 +629,7 @@ class TrialsMixin:
         if not self.store.waiting_for_worker(  # type: ignore[attr-defined]
             view.id,
             view.pool,
-            claimant.capable,
+            claimant.takes_capable,
             choosy=claimant.choosy,
             open_ids=claimant.open_ids,
             unshared=claimant.unshared,
