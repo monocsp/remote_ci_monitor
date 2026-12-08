@@ -359,7 +359,10 @@ def test_lv86_a_name_in_known_hosts_is_not_taken_and_an_unreadable_world_is_clos
         "rcm-build-01"
     ]
     assert sf.choose_aliases("build-01", user_tokens=None, known=absent) == []
-    assert sf.choose_aliases("build-01", user_tokens=set(), known=lambda n: True) == []
+    closed = sf.choose_aliases("build-01", user_tokens=set(), known=lambda n: True)
+    assert closed == ["rcm-build-01"], "an unreadable known_hosts only closes the plain name"
+    both = sf.choose_aliases("build-01", user_tokens={"rcm-build-01", "build-01"}, known=absent)
+    assert both == [], "both blocked is alias_taken"
 
 
 def test_lv48_user_hosts_follow_includes_with_globs_and_a_relative_base(tmp_path):

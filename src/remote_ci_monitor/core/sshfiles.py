@@ -433,7 +433,9 @@ def choose_aliases(
     for cand in (f"rcm-{name}", name):
         if cand == name and "." in name:
             continue
-        if cand.lower() in user_tokens or known(cand):
+        # known_hosts 는 실제 호스트 이름을 가로채지 않으려는 검사라 `<기기>` 만 본다(F10b · F12b).
+        # `rcm-` 이름은 known_hosts 에 있을 일이 없고, 도구가 없을 때도 늘 후보다(LV86)
+        if cand.lower() in user_tokens or (cand == name and known(cand)):
             continue
         out.append(cand)
     return out

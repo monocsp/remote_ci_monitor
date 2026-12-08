@@ -984,6 +984,9 @@ class RemoteWorkersMixin:
                 f"worker {name} registered from {addr} — its previous registration came from "
                 f"{before}"
             )
+        hook = getattr(self, "ssh_addr_changed", None)  # M10 — managed `HostName` 을 맞춘다
+        if hook is not None:
+            hook(name, addr)
 
     def note_heard_addr(self, name: str, addr: str | None) -> None:
         """그 워커의 소식이 이 주소에서 왔다(등록 · heartbeat 가 성공했다). 주소는 읽을 때와 같은
