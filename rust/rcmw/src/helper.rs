@@ -315,6 +315,13 @@ pub const HANDOVER_DEADLINE: Duration = NO_DEADLINE;
 pub const RETIRED_DEADLINE: Duration = Duration::from_secs(60);
 /// 옛 서버를 지우지 못했을 때 다시 묻기까지(초)
 pub const RETIRED_RETRY_SECONDS: i64 = 60;
+/// 그 간격의 상한(1시간)
+pub const RETIRED_RETRY_MAX: i64 = 3600;
+/// 옛 서버 정리가 `failures` 번째 실패한 뒤 다시 묻기까지(초)
+pub fn retired_wait(failures: u32) -> i64 {
+    // mutcheck: rs-retired-backoff-never-grows
+    (RETIRED_RETRY_SECONDS << failures.saturating_sub(1).min(6)).min(RETIRED_RETRY_MAX)
+}
 /// 도우미의 stdin 에 쌓아 두는 줄의 상한(바이트) — 도우미가 읽지 않으면 넘치는 줄은 버린다
 pub const PENDING_MAX: usize = 256 * 1024;
 /// 죽은 `handover` 도우미를 다시 띄우는 물러섬(5 → 60초 두 배씩)

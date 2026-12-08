@@ -356,6 +356,7 @@ def _handover(
         running_jobs=lambda: running[0],
         progress=lambda doc: emit({"v": 1, "type": "progress", "handover": doc}),
         restart=lambda: restarts.append(1),
+        stopped=stop.is_set,
     )
     own_deps = deps is None
     deps = host.bind(become.RunnerDeps() if own_deps else deps)

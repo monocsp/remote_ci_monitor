@@ -1008,9 +1008,23 @@ def test_rp149_a_killed_rcmw_leaves_the_handover_to_the_python_worker_that_finis
             "the Python worker's progress for the same id",
             timeout=40,
         )
-        # 러너는 앞단 안에 하나뿐이다 — 앞단의 자식 도우미도, 죽은 rcmw 의 도우미도 없다
-        mine = [p for p in rust_tool._processes() if p[1] == front.pid or p[0] == helper[0]]
-        assert not [p for p in mine if "worker_helper" in p[4]], mine
+        # 러너는 하나뿐이다 — 앞단의 러너가 잠금을 쥐고 있어 두 번째 러너는 기다리다 「locked」 다
+        assert (tmp_path / "wd" / become.LOCK_FILE).exists()
+        clock = [0.0]
+        second = become.HandoverRunner(
+            WorkerClient(rec.url, coord.token, pair_secret=coord.pair_secret),
+            pair_secret=coord.pair_secret,
+            worker_data=tmp_path / "wd",
+            config_dir=tmp_path / "cfg2",
+            server_data_dir=tmp_path / "data2",
+            handover=None,
+            deps=become.RunnerDeps(
+                mono_fn=lambda: clock[0],
+                wait=lambda sec: clock.__setitem__(0, clock[0] + sec) or False,
+            ),
+        )
+        assert second.run() == "locked" and clock[0] >= 30.0
+        assert json.loads((tmp_path / "wd" / RUN).read_text())["id"] == HID
         fake.cancelled = True
         try:
             wait_until(lambda: fake.aborts, "the runner to end the handover", timeout=40)
@@ -1027,3 +1041,192 @@ def test_rp149_a_killed_rcmw_leaves_the_handover_to_the_python_worker_that_finis
         out = stop(front) if front is not None else ""
     assert "running the Python worker until it ends" in out, out
     assert len([s for s in rec.seen if s.path.startswith("/worker/binary")]) == binaries
+
+
+# ── 라운드 3: 리뷰 2 의 MED 1 · MED 2 · LOW 3 · LOW 4 ────────────────────────────────────────────
+
+
+def paired_worker(tmp_path):
+    """가짜 서버 없이(요청을 보내지 않는다) 짝지은 `RemoteWorker` 하나."""
+    from test_pairing_worker_e2e import Harness
+
+    rec = Recorder()
+    coord = Coordinator()
+    h = Harness(tmp_path, rec, coord)
+    h.w._registered = True
+    return h.w, rec
+
+
+def handover_finishing(w):
+    runner = w._make_handover_runner(None)
+    runner.deps.begin_finishing("handover")
+    assert w.finishing == "handover" and w.pair.closed is None
+    return runner
+
+
+def test_r3_med1_a_verified_401_while_finishing_for_a_handover_closes_the_token(tmp_path):
+    # MED 1 · J6 — 교체 중에 검증된 401 을 받으면 토큰을 닫고 `token_rejected` 를 적는다
+    from remote_ci_monitor.client import ClientError
+
+    w, rec = paired_worker(tmp_path)
+    try:
+        handover_finishing(w)
+        e = ClientError(401, "unauthorized")
+        e.reject_verified = True
+        assert w._pair_refused_running(e, "heartbeat") is True
+        assert w.pair.closed is not None
+        assert w.terminal_reason == "token_rejected" and w.finishing == "token_rejected"
+    finally:
+        rec.close()
+
+
+@pytest.mark.parametrize("reason", ["proof_bad_mac", "pool_mismatch"])
+def test_r3_med1_a_terminal_verdict_while_finishing_for_a_handover_closes_the_token(
+    tmp_path, reason
+):
+    # MED 1 · J7 · J9 — 교체 중에도 종료 증거는 토큰을 닫고 이유를 적는다
+    from remote_ci_monitor.remote_worker import PairFinishing
+
+    w, rec = paired_worker(tmp_path)
+    try:
+        handover_finishing(w)
+        with pytest.raises(PairFinishing):
+            w._pair_end(reason, "terminal")
+        assert w.pair.closed is not None
+        assert w.terminal_reason == reason and w.finishing == reason
+    finally:
+        rec.close()
+
+
+def test_r3_med1_token_rejected_and_leaving_close_the_token_after_a_handover_began(tmp_path):
+    w, rec = paired_worker(tmp_path)
+    try:
+        handover_finishing(w)
+        w._begin_finishing("token_rejected")
+        assert w.pair.closed is not None and w.finishing == "token_rejected"
+    finally:
+        rec.close()
+
+
+def test_r3_the_handover_runner_does_not_close_the_pair_token_by_itself(tmp_path):
+    # RP149 의 Python 쪽 — 러너의 「끝내는 중」은 새 claim 만 멈추고 토큰은 열어 둔다
+    w, rec = paired_worker(tmp_path)
+    try:
+        handover_finishing(w)
+    finally:
+        rec.close()
+
+
+def test_r3_the_worker_stays_up_while_the_runner_thread_lives(tmp_path):
+    # RP149 의 Python 쪽 — 레인이 다 빠져도 러너가 돌면 워커의 바깥 고리는 끝나지 않는다
+    w, rec = paired_worker(tmp_path)
+    try:
+        assert w._busy() is False
+        gate = __import__("threading").Event()
+        w._handover_thread = __import__("threading").Thread(target=gate.wait, daemon=True)
+        w._handover_thread.start()
+        assert w._busy() is True
+        gate.set()
+        w._handover_thread.join(timeout=5)
+        assert w._busy() is False
+    finally:
+        rec.close()
+
+
+class SlowFiles:
+    """복사만 흉내 내는 A — 파일 하나를 조각조각 준다."""
+
+    def __init__(self, names, chunks, on_chunk=None):
+        self.names, self.chunks, self.on_chunk = names, chunks, on_chunk
+        self.fetched: list[str] = []
+        self.delivered = 0
+
+    def handover_files(self, hid, phase):
+        return [{"path": n, "size": self.chunks * 10, "mtime_ns": 1} for n in self.names]
+
+    def handover_sum(self, hid, rel):
+        return {"sha256": ""}
+
+    def handover_fetch(self, what, hid, dest, *, path=None, on_bytes=None):
+        self.fetched.append(path)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(b"x" * self.chunks * 10)
+        if on_bytes is not None:
+            for _ in range(self.chunks):
+                self.delivered += 1
+                on_bytes(10)
+                if self.on_chunk is not None:
+                    self.on_chunk(self.delivered)
+        return self.chunks * 10, "", None
+
+
+def copy_runner(tmp_path, client, stopped):
+    deps = become.RunnerDeps(wait=lambda s: False)
+    deps.stopped = stopped  # 멈춤을 묻는 이음매(아직 없으면 그냥 붙는다)
+    return become.HandoverRunner(
+        client,
+        pair_secret="p:" + "00" * 32,
+        worker_data=tmp_path / "wd",
+        config_dir=tmp_path / "cfg",
+        server_data_dir=tmp_path / "data",
+        handover={"id": HID, "role": "target", "state": "copying"},
+        deps=deps,
+    )
+
+
+def test_r3_med2_a_stop_during_a_file_ends_the_copy_within_a_chunk(tmp_path):
+    # MED 2 — 조각 하나를 받을 때마다 멈춤을 본다. SIGTERM 은 파일 하나가 끝나기를 기다리지 않는다
+    stop = [False]
+    a = SlowFiles(["big"], chunks=50, on_chunk=lambda n: stop.__setitem__(0, n >= 3))
+    runner = copy_runner(tmp_path, a, lambda: stop[0])
+    with pytest.raises(become._Stopped):
+        runner._sync_files("copy")
+    assert a.delivered <= 4, a.delivered
+
+
+def test_r3_med2_a_stop_between_files_ends_the_copy_before_the_next_file(tmp_path):
+    # MED 2 — 조각 콜백이 없는 응답(받은 것을 건너뜀 · 한 번에 받음)에서도 파일마다 멈춤을 본다
+    stop = [False]
+    a = SlowFiles(["a", "b", "c"], chunks=0)
+    orig = a.handover_fetch
+
+    def fetch(*args, **kw):
+        out = orig(*args, **kw)
+        stop[0] = True  # 첫 파일이 끝난 순간 멈춤이 온다
+        return out
+
+    a.handover_fetch = fetch
+    runner = copy_runner(tmp_path, a, lambda: stop[0])
+    with pytest.raises(become._Stopped):
+        runner._sync_files("copy")
+    assert a.fetched == ["a"], a.fetched
+
+
+def test_r3_med2_a_sigterm_in_the_middle_of_a_real_copy_leaves_a_resumable_run_file(srv, tmp_path):
+    # MED 2 — 진짜 A 에서 복사 중에 멈추면 `stopped` 로 끝나고 `handover-run.json` 이 남는다
+    from test_e2e_handover import Bed, seed_files
+
+    seed_files(srv, {"jobs/1/log.txt": b"y" * (64 * 1024 * 8)})
+    bed = Bed(tmp_path, srv)
+    stop = [False]
+    bed.deps.stopped = lambda: stop[0]
+    bed.make_runner()
+    inner = bed.client.inner
+    orig = inner.handover_fetch
+    seen = [0]
+
+    def fetch(what, hid, dest, *, path=None, on_bytes=None):
+        def count(n):
+            seen[0] += 1
+            if seen[0] == 2:
+                stop[0] = True
+            if on_bytes is not None:
+                on_bytes(n)
+
+        return orig(what, hid, dest, path=path, on_bytes=count)
+
+    inner.handover_fetch = fetch
+    assert bed.runner.run() == "stopped"
+    assert seen[0] <= 3, seen[0]
+    doc = bed.run_file()
+    assert doc is not None and doc["step"] in ("copy", "wait_copy", "check"), doc
