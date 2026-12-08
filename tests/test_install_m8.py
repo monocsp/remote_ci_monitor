@@ -60,6 +60,14 @@ class Rig:
         self.crash_at: str | None = None
         self.link_error: str | None = None
         self.jobs = False
+        # PR4: 프로세스 · 사용자 도구 · doctor 의 대역 — 진짜 sudo · 방화벽 도구에 닿지 않는다
+        self.spawned: list[Any] = []
+        self.doctor_doc: dict[str, Any] | None = {
+            "exit": 0,
+            "probes": {},
+            "to_install": [],
+            "versions_unknown": [],
+        }
         self.wheel = tmp_path / f"remote_ci_monitor-{VERSION}-py3-none-any.whl"
         self.wheel.write_bytes(b"not really a wheel")
         self.env = need("Env")(
@@ -83,9 +91,23 @@ class Rig:
             ticket_link=self.ticket_link,
             jobs_running=lambda config: self.jobs,
             healthy=lambda config: True,
+            spawn=self.spawn,
+            doctor=lambda env, config: (0, self.doctor_doc),
+            interactive=lambda: False,
+            ask=lambda prompt: None,
+            lexists=os.path.lexists,
+            read_file=lambda path: None,
+            trusted=lambda path: False,
+            user=lambda: "tester",
+            uid=lambda: 501,
         )
 
     # ── 대역 ──
+    def spawn(self, spawn: Any, on_line: Any = None) -> tuple[int, str]:
+        """읽기 전용 확인 · 관리자 · 사용자 도구 어느 것도 이 컴퓨터에서 돌지 않는다."""
+        self.spawned.append(spawn)
+        return 127, f"{spawn.argv[0]}: not found"
+
     def sleep(self, seconds: float) -> None:
         self.t += seconds
 
@@ -133,10 +155,11 @@ class Rig:
         plan = rcm_setup.Plan(role=self.role, config=config)
         plan.files = [rcm_setup.Planned(config, b"", 0o600, "config")]
         if self.role != "client":
-            staged = core.staged_service_dir(config) / core.service_file_name(LABEL, core.LAUNCHD)
+            kind = core.SYSTEMD if self.env.platform.startswith("linux") else core.LAUNCHD
+            staged = core.staged_service_dir(config) / core.service_file_name(LABEL, kind)
             staged.parent.mkdir(parents=True, exist_ok=True)
-            staged.write_bytes(worker_service_bytes(self.home, core.LAUNCHD))
-            plan.service, plan.manager, plan.label = staged, core.LAUNCHD, LABEL
+            staged.write_bytes(worker_service_bytes(self.home, kind))
+            plan.service, plan.manager, plan.label = staged, kind, LABEL
             plan.log = self.home / "Library" / "Logs" / "rcm" / "worker.log"
         world.on_written(plan)
         return 0

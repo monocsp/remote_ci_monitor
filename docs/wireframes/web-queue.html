@@ -673,6 +673,32 @@ details.est .row { padding: 6px 0 0 14px; display: flex; flex-wrap: wrap; gap: 6
           <div class="sub" style="margin-top:8px">0 이나 「없음」으로 그리지 않는다</div>
         </div>
       </div>
+      <div class="variant"><div class="vt">M7 — 대기 행의 이유 줄과 시운전 꼬리표</div>
+        <div>
+          <div class="sub"><span class="mono">#815</span> gate · 어느 머신이든</div>
+          <div class="sub" style="color:var(--ink)">linux-01 선택: 8분 뒤 완료 예상, build-01 은 41분</div>
+          <div class="sub" style="margin-top:8px"><span class="mono">#901</span> gate <span class="chip">시운전 · <button class="jlink" type="button">#812</button> 와 견줌</span></div>
+          <div class="sub" style="margin-top:8px">먼저 끝날 곳으로 보내는 규칙이 꺼져 있으면 「linux-01 이 더 빠를 것으로 보임(적용 안 함)」이라고 말한다. 행을 펼치면 머신마다 한 줄이다. 옛 서버의 문서는 이 줄과 꼬리표가 없고 오늘과 같다</div>
+        </div>
+      </div>
+      <div class="variant"><div class="vt">M7 — 머신 절의 「어디로 보내나」 블록</div>
+        <div>
+          <div class="s-h"><span class="t">어디로 보내나</span></div>
+          <div class="sub"><b class="mono">gate</b> 기록 중 — 50건 가운데 31건, 옮겼을 작업 20건 가운데 8건</div>
+          <div class="sub"><b class="mono">build</b> 먼저 끝날 곳으로 보내는 중 — 12월 20일 스스로 켬: 52건 가운데 21건을 옮겼다면 37분 덜 걸림</div>
+          <div class="sub"><b class="mono">lint</b> 먼저 비는 머신이 맡음 — 12월 24일 스스로 끔: 켠 뒤 20건에서 예상이 맞는지 잴 수 없음</div>
+          <div class="sub" style="margin-top:6px">linux-01 · <b class="mono">gate</b> 시운전 4/10 · 마지막 차이: #821 성공 → #904 pytest 에서 실패</div>
+          <div class="sub" style="margin-top:8px">「옮겼다면」은 예상으로 한 셈이라는 한 줄이 붙는다. 모르는 수는 —, 버튼은 없다</div>
+        </div>
+      </div>
+      <div class="variant"><div class="vt">M7 — 워커 카드의 「예상 대기」 한 줄</div>
+        <article class="board-card">
+          <div class="bh"><span class="nm">linux-01</span><span class="bst idle">쉬는 중</span></div>
+          <div class="bl">이 워커만 기다리는 작업 없음</div>
+          <div class="bl">예상 대기 2개 · <span class="chip">예상</span><button class="jlink" type="button">#812</button> <span class="chip">예상</span><button class="jlink" type="button">#815</button> +1</div>
+        </article>
+        <div class="sub" style="margin-top:8px">늘 한 줄이다(없으면 「예상으로 이 워커에 갈 작업은 없습니다」). 덧붙인 예상이라 이 워커 대기의 셈에 들지 않는다</div>
+      </div>
     </div>
     <div class="gutter"></div>
     <svg class="lines" aria-hidden="true"></svg>

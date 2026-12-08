@@ -1112,12 +1112,136 @@ INSTALL_SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh"})
 INSTALL_FETCHERS = frozenset({"curl", "wget"})
 
 
+def _module_words(words: list[str]) -> bool:
+    """`python` 의 `-m` 이 설치 프로그램 모듈을 받는 모든 철자: `-m <모듈>` · `-m<모듈>` ·
+    `-Im <모듈>`(짧은 플래그 묶음의 끝 `m` 이 모듈 이름을 받는다)."""
+    for at, word in enumerate(words):
+        if word == "--":
+            break
+        found = re.fullmatch(r"-([A-Za-z]*?)m(.*)", word)
+        if found is None:
+            continue
+        module = found.group(2) or (words[at + 1] if at + 1 < len(words) else "")
+        if module == INSTALL_MODULE:
+            return True
+    return False
+
+
+def _code_runs_installer(words: list[str]) -> bool:
+    """`python -c '<글>'` 이 설치 프로그램 모듈을 가져와 **부르는** 글인가. 가져오기만 하는 글
+    (`import remote_ci_monitor.install`)은 읽기라 통과한다 — 부르는 글에는 괄호가 있다."""
+    for at, word in enumerate(words):
+        if word == "--":
+            break
+        if re.fullmatch(r"-[A-Za-z]*c", word) and at + 1 < len(words):
+            text = words[at + 1]
+            names = INSTALL_MODULE in text or re.search(r"\bimport\s+install\b", text)
+            if names and "(" in text:
+                return True
+    return False
+
+
+def _curl_targets(words: list[str]) -> list[str]:
+    """`curl` 이 파일로 쓰는 곳들 — `-o X` · `-oX` · `-fsSLo X` · `--output X` · `--output=X`.
+    `-O` · `-J` · `--remote-name` 은 이름을 따로 정하지 않는 파일이라 `""` 로 센다. 하나도 없으면
+    빈 목록."""
+    out: list[str] = []
+    for at, w in enumerate(words):
+        nxt = words[at + 1] if at + 1 < len(words) else ""
+        if w == "--output":
+            out.append(nxt)
+        elif w.startswith("--output="):
+            out.append(w.split("=", 1)[1])
+        elif w.startswith("--remote-name"):
+            out.append("")
+        elif w.startswith("--") or not w.startswith("-"):
+            continue
+        elif re.fullmatch(r"-[A-Za-z]*o", w):
+            out.append(nxt)
+        elif re.fullmatch(r"-[A-Za-z]*o.+", w):
+            out.append(w.split("o", 1)[1])
+        elif re.fullmatch(r"-[A-Za-z]*[OJ][A-Za-z]*", w):
+            out.append("")
+    return out
+
+
+#: 표준 출력을 가리키는 이름들 — `-` 와 장치 파일 셋
+STDOUT_NAMES = frozenset({"-", "/dev/stdout", "/dev/fd/1", "/proc/self/fd/1"})
+
+
+def _wget_targets(words: list[str]) -> list[str]:
+    """`wget` 이 받은 글을 쓰는 곳들 — `-O X` · `-OX` · `-qO X` · `-qO-` · `--output-document X` ·
+    `--output-document=X`. `-O` 가 없으면 빈 목록이다(주소에서 딴 이름의 파일에 쓴다)."""
+    out: list[str] = []
+    for at, w in enumerate(words):
+        nxt = words[at + 1] if at + 1 < len(words) else ""
+        if w == "--output-document":
+            out.append(nxt)
+        elif w.startswith("--output-document="):
+            out.append(w.split("=", 1)[1])
+        elif w.startswith("--") or not w.startswith("-"):
+            continue
+        else:
+            found = re.fullmatch(r"-[A-Za-z]*O(.*)", w)
+            if found:
+                out.append(found.group(1) or nxt)
+    return out
+
+
+def _fetch_to_file(head: str, words: list[str]) -> bool:
+    """`curl` · `wget` 이 받은 것을 표준 출력이 아니라 파일로 쓰는가 — 그러면 셸에 파이프로 넘어가지
+    않는다. 출력 대상이 하나라도 표준 출력(`STDOUT_NAMES`)이면 아니다 — `curl` 은 주소와 `-o` 를
+    차례로 짝지어서 주소 여럿에 하나만 표준 출력일 수 있다."""
+    if head == "curl":
+        targets = _curl_targets(words)
+        return bool(targets) and not any(t in STDOUT_NAMES for t in targets)
+    if head == "wget":
+        return not any(t in STDOUT_NAMES for t in _wget_targets(words))
+    return False
+
+
+def _pipelines(command: str) -> list[list[list[str]]] | None:
+    """`|` 로 이어진 조각의 사슬들 — 사슬 하나는 조각마다의 낱말 목록이다. `&&` · `||` · `;` ·
+    `&` 에서 사슬이 끊어진다. 따옴표는 셸처럼 읽는다. 줄바꿈이 있거나 읽지 못하면 None(이어짐을
+    모른다 — 부르는 쪽이 넓게 막는다)."""
+    if "\n" in command:
+        return None
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    try:
+        tokens = list(lexer)
+    except ValueError:
+        return None
+    chains: list[list[list[str]]] = []
+    chain: list[list[str]] = []
+    current: list[str] = []
+    for token in tokens:
+        if token in ("|", "|&"):
+            if current:
+                chain.append(current)
+            current = []
+        elif token in ("&&", "||", ";", "&", ";;"):
+            if current:
+                chain.append(current)
+            if len(chain) > 1:
+                chains.append(chain)
+            chain, current = [], []
+        else:
+            current.append(token)
+    if current:
+        chain.append(current)
+    if len(chain) > 1:
+        chains.append(chain)
+    return chains
+
+
 def _installer_verdict(command: str) -> Verdict | None:
-    """설치 프로그램을 **실행하는** 명령 넷: 셸이 `rcm-install.sh` 를 읽음(`-n` 하나뿐이면 문법
-    검사라 통과) · 그 경로가 명령 낱말 · `curl`/`wget` 으로 받아 셸에 넘김 · `python -m
-    remote_ci_monitor.install`(`--remove` 포함). 이름을 대거나 읽기만 하는 명령은 통과한다. 허용하는
-    길은 없다 — 에이전트는 이 컴퓨터에서 설치 프로그램을 실행하지 않는다."""
-    fetched = shell_waits = False
+    """설치 프로그램을 **실행하는** 명령: 셸이 `rcm-install.sh` 를 읽음(`-n` 하나뿐이면 문법
+    검사라 통과) · 그 경로가 명령 낱말 · `. rcm-install.sh` · `source rcm-install.sh` · 그 파일을
+    `|` 로 셸에 넘김(`curl … | sh`, `cat … | sh`) · `python -m` 으로 설치 모듈(모든 철자, `--remove`
+    포함) · 그 모듈을 가져와 부르는 `python -c`. 이름을 대거나 읽기만 하는 명령은 통과한다.
+    허용하는 길은 없다 — 에이전트는 이 컴퓨터에서 설치 프로그램을 실행하지 않는다."""
+    mentions = shell_waits = False
     for segment in _split_segments(command):
         argv = _argv(segment)
         if not argv:
@@ -1125,6 +1249,8 @@ def _installer_verdict(command: str) -> Verdict | None:
         head, words = _name(argv[0]), argv[1:]
         if head.endswith(INSTALL_SCRIPT):
             return _installer_deny("runs the installer script")
+        if argv[0] in (".", "source") and any(INSTALL_SCRIPT in w for w in words):
+            return _installer_deny("sources the installer script into a shell")
         if head in INSTALL_SHELLS:
             names = [w for w in words if INSTALL_SCRIPT in w]
             options = [w for w in words if w.startswith("-") and INSTALL_SCRIPT not in w]
@@ -1132,14 +1258,31 @@ def _installer_verdict(command: str) -> Verdict | None:
                 return _installer_deny("hands the installer script to a shell")
             if not names:
                 shell_waits = True
-        if head in INSTALL_FETCHERS and any(INSTALL_SCRIPT in w for w in words):
-            fetched = True
-        if head.startswith("python") and "-m" in words:
-            at = words.index("-m")
-            if at + 1 < len(words) and words[at + 1] == INSTALL_MODULE:
+        if any(INSTALL_SCRIPT in w for w in words) and not _fetch_to_file(head, words):
+            mentions = True
+        if head.startswith("python"):
+            if _module_words(words):
                 return _installer_deny("runs the installer module")
-    if fetched and shell_waits:
-        return _installer_deny("pipes the installer script into a shell")
+            if _code_runs_installer(words):
+                return _installer_deny("runs the installer module from python -c")
+    chains = _pipelines(command)
+    if chains is None:  # 이어짐을 모르면 넓게 본다
+        if mentions and shell_waits:
+            return _installer_deny("pipes the installer script into a shell")
+        return None
+    for chain in chains:  # 셸로 끝나는 사슬 어디에서든 설치 프로그램을 읽으면 막는다
+        last = _argv(shlex.join(chain[-1]))
+        if not last or _name(last[0]) not in INSTALL_SHELLS:
+            continue
+        if any(INSTALL_SCRIPT in w for w in last[1:]):
+            continue
+        for stage in chain[:-1]:
+            argv = _argv(shlex.join(stage))
+            if not argv:
+                continue
+            head, words = _name(argv[0]), argv[1:]
+            if any(INSTALL_SCRIPT in w for w in words) and not _fetch_to_file(head, words):
+                return _installer_deny("pipes the installer script into a shell")
     return None
 
 

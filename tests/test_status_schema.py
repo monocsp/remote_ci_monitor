@@ -285,6 +285,7 @@ def test_status_is_json_serializable_with_expected_shape():
         "presets",
         "pools",
         "irreversible_holds",  # M5t-b §4.8 — 열린 그룹 홀드(없으면 []) · 키 추가만
+        "handover",  # M9 §4.3 13 — 교체 요약(없으면 null) · 키 추가만
     }
     assert back["irreversible_holds"] == []
     assert set(back["server"]) == {
@@ -391,7 +392,11 @@ def test_paused_and_worker_down_are_visible_in_server():
     doc = status_json(
         model(queue=[], paused=Paused(by="macmini-admin", at=ago(minutes=2)), workers=wk)
     )
-    assert doc["server"]["paused"] == {"by": "macmini-admin", "at": iso(ago(minutes=2))}
+    assert doc["server"]["paused"] == {
+        "by": "macmini-admin",
+        "at": iso(ago(minutes=2)),
+        "reason": None,  # M9 §4.3 8 — 사람이 건 정지는 reason 이 null 이다
+    }
     assert doc["server"]["workers"][0]["state"] == "down"
     assert doc["server"]["workers"][0]["error"] == "ENOSPC"
 

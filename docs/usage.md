@@ -154,7 +154,7 @@ a file of mode 600 and from there into the shell, so it never stands on a comman
 shell history:
 
 ```sh
-unset RCM_CONFIG RCM_SERVER RCM_TOKEN RCM_LABEL RCM_WORKER_TOKEN RCM_CLIENT_VERSION RCM_SERVER_DATA_DIR RCM_WORKER_DATA_DIR RCM_WORKER_IMPLEMENTATION RCM_WORKER_RUST_BINARY
+unset RCM_CONFIG RCM_SERVER RCM_TOKEN RCM_LABEL RCM_WORKER_TOKEN RCM_CLIENT_VERSION RCM_SERVER_DATA_DIR RCM_WORKER_DATA_DIR RCM_WORKER_IMPLEMENTATION RCM_WORKER_RUST_BINARY RCM_INSTALL_STANDALONE RCM_INSTALL_PY_VERSION RCM_INSTALL_PY_TARGET
 env | grep '^RCM_'                             # prints nothing
 rcm setup --role coordinator-worker --bind 127.0.0.1 --port 8790 --no-advertise --label com.example.rcm-test --config ~/rcm-test/server.toml --data-dir ~/rcm-test/data --yes
 rcm serve --config ~/rcm-test/server.toml      # in a terminal of its own; Ctrl-C stops it
@@ -203,15 +203,19 @@ database, job logs and workspaces stays until you delete it. `rcm token revoke N
 `examples/install/rcm-install.sh` installs rcm for one user and sets it up in one go. It is pinned to
 one release: it downloads that release's wheel, checks it against the digest GitHub reports for the
 asset, and only then hands it to the Python code inside. It never runs as root and never asks for a
-password itself (steps that need one come later and are asked once). Run it as the user who will use
-rcm:
+password itself. A step that needs administrator rights comes later and is asked once (see
+[Administrator steps](#administrator-steps-and-the-coordinators-tools)). Run it as the user who
+will use rcm:
 
 ```sh
 curl --proto '=https' --tlsv1.2 -fsSL <the release's rcm-install.sh> | sh
 ```
 
 What it does, in order: finds Python 3.11.4 or newer (the macOS Command Line Tools stub is never
-run), downloads and checks the wheel, builds a virtual environment under
+run; when there is none it downloads a standalone Python for this computer from
+python-build-standalone, checks it against the SHA-256 the release stamped into the script, and
+keeps its own copy under `~/.local/share/rcm-install/python/` — no password is involved),
+downloads and checks the wheel, builds a virtual environment under
 `~/.local/share/rcm-install/`, runs `rcm setup` with no role (so a coordinator on the network is
 found, and when nobody answers this computer becomes the main), registers the service,
 waits until the worker has registered, prints a sign-in link and puts `~/.local/bin` on your PATH in
@@ -229,6 +233,44 @@ your shell's startup file (one line marked `# added by rcm-install`).
   check and says so). There is no flag for a code, a password or a token.
 - `--remove` stops and deletes the service, the `~/.local/bin/rcm` link, the PATH line and the
   install folder. Configs and data stay. A coordinator with running jobs refuses; pause it first.
+  A file the installer replaced as administrator is not put back by `--remove`; it names the
+  kept copy (`the earlier file … is kept at …`) and leaves it for you.
+
+### Administrator steps and the coordinator's tools
+
+After pairing, the installer shows **one screen** and asks **one question**. The screen lists what
+rcm itself will do as administrator (for example `loginctl enable-linger` on Linux so the worker
+starts at boot, or letting the service's own Python through the macOS firewall when the firewall is
+on), then the install commands the coordinator sent for the tools this computer lacks or has in
+another version (`this machine needs, for the coordinator's presets:`), and the tools that do not
+apply here. The question is `Run the coordinator's commands above? [y/N]`; it is `[Y/n]` only when
+no command needs administrator rights.
+
+- You type your password once, to `sudo` itself, in that terminal. rcm never reads, passes or
+  stores it. Every administrator step after it runs as `sudo -n -- <absolute program> …` on the
+  same sudo ticket, never through a shell. rcm drops the ticket (`sudo -k`) before it runs any
+  command as you and when the install ends, however it ends. A computer whose sudo asks for the
+  password every time says so and asks at each step.
+- If you decline, or there is no terminal, nothing needing administrator rights runs. The worker is
+  still registered, and the summary says `not done (administrator rights declined): … — run this
+  line again to do them`. Commands for tools only run after you say yes; the text hint the
+  coordinator shows for a tool with no method is never run.
+- The coordinator only sends commands; the installer checks each one again here (no `sudo`, shell,
+  `env` or interpreter, no stray characters) and shows a refused one as refused.
+- A step stops at its first failure and undoes what it had done in that step, newest first
+  (`undone: …`). A step that failed does not change the exit code. Ctrl-C (or `SIGTERM` / `SIGHUP`)
+  during an administrator step lets the running action finish, undoes the step, drops the ticket
+  and exits with 128 plus the signal number.
+- When a step replaces a file that was already there, the earlier file is copied first to
+  `.<name>.rcm-install-before` next to it and kept (the line says where). A copy left by a run that
+  died stops the write instead of guessing; move it away and run the line again.
+- Tools that need no administrator rights run as you, in a new session without a terminal, after
+  the ticket is dropped. Folders such as `~/fvm/default/bin` go to the front of the worker
+  service's `PATH`, the worker is restarted once, and the installer measures again and prints
+  `same as coordinator`, `differs from coordinator: here X, coordinator Y` or `still missing` for
+  each tool. Versions the coordinator could not compare are listed with the reason; `nothing to
+  install for the coordinator's presets` appears only when nothing is missing and nothing is
+  unknown.
 
 The sign-in link looks like `http://<coordinator>:<port>/#/token/lt-…`. It carries a one-time ticket
 that works for 10 minutes from this computer only, never a token. Run `rcm web` on the computer
@@ -1079,6 +1121,14 @@ server with no remote workers does not show it.
    to look. Jobs **running on an unknown worker** are only counted. Every waiting job is counted
    exactly once, so the numbers add up to the queue's own count.
 
+An open card has one more line under the queued-here line: **expected here**. It names the jobs
+for any worker that the server expects this worker to take (`expected here: 2 · expected #812
+expected #815 +1`, or `nothing expected here`). It is a forecast. A job for any worker is still
+counted once, in the line below the cards, and **N queued here** keeps counting only the jobs sent
+to this worker, so adding the forecast never changes a number you already read. A job that has
+yielded to another machine (see [Where jobs go](#where-jobs-go)) appears on that machine's card. A
+folded card on a phone has no such line.
+
 When the queue cannot be read, the cards stay and say that the counts are unknown; nothing is shown as
 zero. With an admin token, one **Manage in connected devices** link in the section head opens the
 Nearby tab. On a phone the cards fold; see [On a phone](#on-a-phone).
@@ -1115,10 +1165,44 @@ Nearby tab. On a phone the cards fold; see [On a phone](#on-a-phone).
 8. **Another pool**, with its own workers and queue. The **Source** column shows the commit only;
    the repository it came from is in the expanded block, since every row usually repeats it.
 
+A waiting job for any machine says where the server expects it to go, and why, in a line under its
+reason: `going to linux-01 — done in ~8m, build-01 ~41m`. When the rule that sends a job to the
+machine finishing first is not switched on, the line says `would go to linux-01 (not applied)`
+instead, because nothing is moved yet. Open the row to see one line per machine with its expected
+time and CPU. A trial run, a job the server starts on another computer to prove that it gets the
+same result there, carries a `trial · compared with #812` tag; the number opens the job it is
+compared with. A server that does not send these fields draws the queue exactly as before.
+
 A name longer than its column is cut in the middle (`android-integration-test-s… name-that-goes`),
 so names that start the same still differ at the end. Tap or click a cut name — or Tab to it and
 press Enter — to read it in full, with a **Copy** button. Tap again, tap elsewhere or press Escape
 to close it. It needs no hover, so it works on a phone too.
+
+### Where jobs go
+
+The **Machines** section ends with a block named **Where jobs go**. There is one line per preset
+that any machine may take. Each line says the current mode, why it is in that mode, and the numbers
+behind it:
+
+- `recording — 31 of 50 runs, 8 of 20 moves`: the server only writes down where each job would have
+  gone. It turns the rule on by itself once 50 runs have finished, 20 of them would have moved, and
+  moving them would have saved time.
+- `sending to the fastest machine — turned on by itself on Dec 20: 21 of 52 runs would have saved
+  ~37m`: the server turned the rule on.
+- `first free machine — turned off by itself on Dec 24: 20 runs took ~9m longer`: the server turned
+  it off again because the runs got slower. When the gain cannot be measured it says `could not tell
+  over 20 runs whether it helped`.
+- `… — set by hand in the config`: `machine_choice` was written in the preset, so the server leaves
+  it alone.
+
+"Would have saved" is an estimate: how long a moved run really takes on the other machine is not
+known until it runs there. A number the server does not know is shown as `—`, never as 0. The block
+has no button; nothing in it can be changed from the page.
+
+Under a machine that is still being proven, a line per preset shows the progress and the last
+difference: `trial 4/10 · last difference: #821 succeeded → #904 failed at pytest`. A preset that
+cannot be proven is taken as written and says so (`taken without proof (irreversible work)`). A
+server without `GET /api/routing` has no block.
 
 ### Scheduled jobs, and a job that needs a person
 

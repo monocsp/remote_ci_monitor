@@ -5961,6 +5961,12 @@ def cmd_token(args: argparse.Namespace) -> int:
         cfg = _server_config(args)
     except ConfigError as e:
         return _usage(f"config: {e}")
+    from remote_ci_monitor.handover import token_refusal
+
+    # 메인 교체(M9 §4.3 14) — 은퇴한 컴퓨터는 DB 가 없을 수 있어 열기 전에 표식부터 본다
+    why = token_refusal(cfg.data_dir, None)
+    if why:
+        return _usage(why)
     try:
         store = Store(cfg.data_dir / "rcm.sqlite3")  # 열면서 마이그레이션한다 — 거절도 여기서
     except OSError as e:
@@ -5968,6 +5974,14 @@ def cmd_token(args: argparse.Namespace) -> int:
         return _usage(str(e.strerror or e))
     except (StoreError, sqlite3.Error) as e:
         return _usage(str(e))
+    try:
+        why = token_refusal(cfg.data_dir, store)
+    except (StoreError, sqlite3.Error) as e:
+        store.close()
+        return _usage(str(e))
+    if why:  # mutcheck: m9-token-cmd-during-handover
+        store.close()
+        return _usage(why)
     now = datetime.now(UTC)
     try:
         if args.token_command == "add":

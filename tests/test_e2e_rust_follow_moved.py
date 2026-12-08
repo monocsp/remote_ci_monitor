@@ -176,3 +176,64 @@ def test_ho92_b_a_503_with_a_bad_to_url_moves_nothing(tmp_path, request):
         assert not (tmp_path / "wd" / "server-moved.json").exists()
     finally:
         a.close()
+
+
+def test_ho92_d_a_one_time_server_follows_but_does_not_write_the_move(tmp_path, request):
+    """검토 2 MED 1: 앞단이 `RCM_WORKER_SERVER_ONE_TIME=1` 로 한 번 준 주소를 알리면 바이너리는
+    옮김을 따라 다시 실행하되 `server-moved.json` 은 쓰지 않는다 — 기억해 둔 옮김을 덮지 않게."""
+    binary = rust_tool.release_binary(request)
+    a, b = Recorder(), Recorder()
+    try:
+        serve_a_worker(a)
+        a.routes[("POST", "/worker/heartbeat")] = lambda rr, s: jbody(
+            503, {"error": "moved", "code": "handed_over", "to_url": b.url}
+        )
+        proc, mark = start_rcmw(
+            binary, tmp_path, a.url, env_extra={"RCM_WORKER_SERVER_ONE_TIME": "1"}
+        )
+        try:
+            wait_until(mark.exists, "the restart script to run")
+        finally:
+            out = stop(proc)
+        assert mark.read_text().split() == ["restarted"], out
+        assert not (tmp_path / "wd" / "server-moved.json").exists(), out
+    finally:
+        a.close()
+        b.close()
+
+
+def test_ho92_e_a_full_chain_in_the_file_is_not_followed_again(tmp_path, request):
+    """검토 2 LOW 2 · 4: 600초 안에 세 번 옮긴 파일이 있으면 바이너리는 네 번째 알림을 따르지
+    않는다 — 다시 실행 없이 줄 하나를 남기고 파일은 그대로다. 두 서버가 서로를 가리켜도
+    앞단과 번갈아 영영 다시 뜨지 않는다. 시각은 방금이라 600초 창에 넉넉히 든다. 시작 규칙이
+    파일을 풀어 C 로 넘기고, C 가 B 로 옮기라고 알린다."""
+    binary = rust_tool.release_binary(request)
+    a, b, c = Recorder(), Recorder(), Recorder()
+    try:
+        serve_a_worker(c, heartbeat_seconds=1)
+        c.routes[("POST", "/worker/heartbeat")] = lambda rr, s: jbody(
+            503, {"error": "moved", "code": "handed_over", "to_url": b.url}
+        )
+        wd = tmp_path / "wd"
+        wd.mkdir()
+        at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        doc = json.dumps(
+            {"v": 1, "from": a.url, "to": c.url, "pair_id": None, "at": at, "chain": 3}
+        )
+        (wd / "server-moved.json").write_text(doc)
+        proc, mark = start_rcmw(binary, tmp_path, a.url)
+        try:
+            wait_until(
+                lambda: c.paths().count("POST /worker/heartbeat") >= 3,
+                "three heartbeats",
+                timeout=30,
+            )
+        finally:
+            out = stop(proc)
+        assert not mark.exists(), out
+        assert (wd / "server-moved.json").read_text() == doc
+        assert out.count("not following") == 1, out
+    finally:
+        a.close()
+        b.close()
+        c.close()

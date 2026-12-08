@@ -324,12 +324,13 @@ class Worker(threading.Thread):
             self._job_id = job_id
             self._error = error
 
-    def _claim(self, now: datetime) -> Job | None:
+    def _claim(self, now: datetime, claimant: Any = None) -> Job | None:
         # 시작 마감(M5s)은 claim 트랜잭션 안에서 다시 읽은 시각으로 본다 — admit 이 걸린 동안
-        # 마감이 지났을 수 있다
+        # 마감이 지났을 수 있다. 신원은 `admit`(= `_admit_lock`) 앞에서 만들어 넘긴다: 양보 계획이
+        # 그 락 안에서 만들어지면 다른 레인이 그만큼 기다린다(M7 검토 2라운드 MED 1)
         if self.claimant is None:
             return self.store.claim(self.lane, now, now_fn=self.now_fn)
-        return self.store.claim(self.lane, now, claimant=self.claimant(now), now_fn=self.now_fn)
+        return self.store.claim(self.lane, now, claimant=claimant, now_fn=self.now_fn)
 
     def _set_hold(self, hold: Any) -> None:
         """부하로 막혔으면 `held`, 아니면 `idle`. `_set` 이 상태가 바뀔 때만 `_since` 를 되감으므로
@@ -386,7 +387,8 @@ class Worker(threading.Thread):
                 if self.admit is None:
                     current, hold = self.store.claim(self.lane, now, now_fn=self.now_fn), None
                 else:
-                    current, hold = self.admit(self.lane, now, partial(self._claim, now))
+                    who = self.claimant(now) if self.claimant is not None else None
+                    current, hold = self.admit(self.lane, now, partial(self._claim, now, who))
                 if current is None:
                     self._set_hold(hold)
                     self.wake.wait(IDLE_WAIT_SECONDS)

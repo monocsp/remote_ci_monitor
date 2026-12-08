@@ -54,8 +54,8 @@
 | `rcm doctor [--role ROLE] [--json] [--offline] [--server URL] [--config PATH] [--service-file PATH] [--shell-path]` | 이 머신이 무엇을 빌드하고 시험할 수 있는지, 먼저 무엇을 깔아야 하는지([rcm doctor](operating.md#check-a-machine-before-you-use-it-rcm-doctor)) |
 | `rcm pair --worker\|--client [--pool P] [--name N] [--replace] [--ttl MINUTES] [--cancel]` | 코디네이터에서 관리자 토큰으로 짝짓기 창을 열고 한 번 쓰는 코드를 찍는다 |
 | `rcm web [--config PATH]` | 코디네이터의 웹 화면을 이 컴퓨터로 로그인한 채 여는 링크를 찍는다. 링크에는 토큰이 아니라 10분 동안 한 번만 쓰이는 표가 실린다. 브라우저를 로그인시킬 컴퓨터에서 실행한다 |
-| `rcm token add NAME [--admin\|--worker]` · `rcm token list` · `rcm token revoke NAME` | 서버에서 토큰을 만들고, 보고, 폐기한다. `--config PATH` 나 `--data-dir DIR` 은 `add` · `list` · `revoke` 앞에 적는다 |
-| `rcm serve [--config PATH] [--data-dir DIR] [--bind ADDRESS] [--port N] [--debug]` | 이 터미널에서 서버를 돌린다 |
+| `rcm token add NAME [--admin\|--worker]` · `rcm token list` · `rcm token revoke NAME` | 서버에서 토큰을 만들고, 보고, 폐기한다. `--config PATH` 나 `--data-dir DIR` 은 `add` · `list` · `revoke` 앞에 적는다. DB 를 직접 열기 때문에 메인 교체가 비우는 · 봉인된 · 대기 중인 동안과 메인을 이미 넘긴 컴퓨터에서는 **2** 로 끝난다 |
+| `rcm serve [--config PATH] [--data-dir DIR] [--bind ADDRESS] [--port N] [--debug]` | 이 터미널에서 서버를 돌린다. 메인이 다른 컴퓨터로 옮겨 간 컴퓨터(`handed-over.json` 이 있다)에서는 옮겨 갔다는 쪽만 보이고, 새 메인의 워커가 되지 못하면 서비스 관리자가 다시 띄우도록 1 로 끝난다([메인 옮기기](operating.md#moving-the-coordinator-to-another-machine)) |
 | `rcm worker [--server URL] [--pool P] [--lanes N] [--name NAME] [--config PATH] [--data DIR] [--check] [--once] [--no-follow]` | 이 터미널에서 워커를 돌린다. `--check` 는 서버 · 토큰 · 풀 · 저장소만 확인하고, `--once` 는 작업 하나만 하고 끝난다 |
 | `rcm init server\|client\|worker [--path PATH] [--force]` | 틀에서 설정 파일만 쓴다. `client` 에는 `--server URL` 이 있어야 한다. `worker` 는 `--server` `--pool` `--lanes` `--name` 도 받고, `--service-file` 을 주면 설정 대신 서비스 파일을 쓴다 |
 | `rcm skills list` · `rcm skills install --into DIR [--force]` | [프로젝트를 연결](usage.ko.md#스토어-탭-프로젝트-연결)할 때 쓰는, rcm 이 싣고 있는 Claude Code 스킬 |

@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import calendar
 import contextlib
 import errno
 import hashlib
@@ -808,13 +809,43 @@ def read_server_moved(path: Path) -> dict[str, Any] | None:
         return None
     if not isinstance(doc.get("at"), str):
         return None
+    chain = doc.get("chain", 1)  # 옛 파일에는 없다 — 한 번 옮긴 것으로 센다
+    if isinstance(chain, bool) or not isinstance(chain, int) or chain < 0:
+        return None
     return doc
 
 
-def write_server_moved(path: Path, *, frm: str, to: str, pair_id: str | None, at: str) -> None:
-    """`{v: 1, from, to, pair_id | null, at}` 를 0600 으로 쓴다 — 임시 파일 → `fsync` →
-    `os.replace`."""
-    doc = {"v": 1, "from": frm, "to": to, "pair_id": pair_id, "at": at}
+def _moved_at_epoch(text: Any) -> float | None:
+    """파일의 `at`(`%Y-%m-%dT%H:%M:%SZ`)의 epoch 초. 읽을 수 없으면 None."""
+    try:
+        return float(calendar.timegm(time.strptime(str(text), "%Y-%m-%dT%H:%M:%SZ")))
+    except (ValueError, OverflowError):
+        return None
+
+
+def moved_chain(doc: dict[str, Any] | None, now: float) -> int:
+    """파일이 세는 「성공 없이 이어 옮긴 횟수」. 앞 옮김에서 `MOVE_CHAIN_RESET_SECONDS` 가 지났거나
+    읽을 수 없으면 0 이다. 시계는 부르는 쪽이 넘긴다(프로세스가 다시 떠도 파일이 사슬을 건넨다)."""
+    if doc is None:
+        return 0
+    at = _moved_at_epoch(doc.get("at"))
+    if at is None or now - at > MOVE_CHAIN_RESET_SECONDS:
+        return 0
+    return int(doc.get("chain", 1))
+
+
+def move_chain_full(path: Path, now: float) -> bool:
+    """방금 `MOVE_CHAIN_MAX` 번 옮겼나 — 그렇다면 다음 알림은 따르지 않는다(Python 워커의 메모리
+    사슬과 같은 한도를 Rust 워커 · 앞단이 파일로 센다)."""
+    return moved_chain(read_server_moved(path), now) >= MOVE_CHAIN_MAX
+
+
+def write_server_moved(
+    path: Path, *, frm: str, to: str, pair_id: str | None, at: str, chain: int = 1
+) -> None:
+    """`{v: 1, from, to, pair_id | null, at, chain}` 를 0600 으로 쓴다 — 임시 파일 → `fsync` →
+    `os.replace`. `chain` 은 이어 옮긴 횟수다."""
+    doc = {"v": 1, "from": frm, "to": to, "pair_id": pair_id, "at": at, "chain": chain}
     path.parent.mkdir(parents=True, exist_ok=True)
     # 임시 파일 이름은 쓸 때마다 고유하다 — heartbeat · 레인 · 보내는 스레드가 함께 옮겨도 서로의
     # 임시 파일을 밟지 않는다. mkstemp 는 0600 으로 만든다
@@ -845,7 +876,10 @@ def remember_move(
     쓰지 못해도 옮김은 이미 됐다 — 부르는 쪽이 오류를 받아 로그로 남긴다."""
     prev = read_server_moved(path)
     frm = prev["from"] if prev is not None and same_server(prev["to"], current) else configured
-    write_server_moved(path, frm=frm, to=to, pair_id=pair_id, at=at)
+    # 사슬은 앞 옮김이 600초 안이면 하나 늘고 아니면 1 이다 — 시각은 새 `at` 이 잰다
+    now_at = _moved_at_epoch(at)
+    chain = 1 if now_at is None else moved_chain(prev, now_at) + 1
+    write_server_moved(path, frm=frm, to=to, pair_id=pair_id, at=at, chain=chain)
 
 
 def apply_server_moved(

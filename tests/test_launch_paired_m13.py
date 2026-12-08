@@ -446,3 +446,38 @@ def test_rp86_an_unpaired_auto_or_empty_server_is_refused_before_any_mdns_query(
 def test_rp87_pair_secret_is_a_handoff_key_and_the_key_sets_are_exact():
     assert worker_launch.key_set_problems() == []
     assert "pair_secret" in worker_launch.HANDOFF_KEYS
+
+
+class _StopWaiting(Exception):
+    pass
+
+
+def test_rp191_b_a_moved_notice_to_an_address_that_cannot_prove_itself_is_not_followed(
+    front, monkeypatch, tmp_path, rec, coord
+):
+    """M9 PR2 x M13 PR2: 짝지은 앞단은 옮겨 가라는 알림의 주소가 같은 신원을 증명해야 옮긴다.
+    증명하지 못하는 주소에는 토큰도 없고 `server-moved.json` 도 없고 exec 도 없다."""
+    other = Recorder()
+    try:
+        serve(rec, coord)
+        other.routes[("POST", "/pair/hello")] = impostor_hello
+        rec.routes[("GET", BIN_ROUTE)] = lambda r, s: jbody(
+            503, {"error": "moved", "code": "handed_over", "to_url": other.url}
+        )
+        sleeps: list[float] = []
+
+        def sleep(seconds: float) -> None:
+            sleeps.append(seconds)
+            if len(sleeps) >= 2:
+                raise _StopWaiting
+
+        monkeypatch.setattr(worker_launch, "_launch_sleep", sleep)
+        fake = FakeExec()
+        cfg = paired_toml(tmp_path, rec, coord)
+        with pytest.raises(_StopWaiting):
+            run_main(monkeypatch, ["worker", "--config", str(cfg)], fake)
+        assert other.with_authorization() == []
+        assert not (tmp_path / "wd" / "server-moved.json").exists()
+        assert fake.calls == []
+    finally:
+        other.close()

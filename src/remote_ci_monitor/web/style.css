@@ -1384,3 +1384,21 @@ table.gh td.subj, table.gh td.meta { white-space: nowrap; overflow: hidden; text
   .board-actions a, .board-manage { min-width: 44px; min-height: 44px; padding: 0 8px; }
   .board-toggle { min-width: 44px; min-height: 44px; margin: -10px -10px -10px 0; }
 }
+
+/* M7 PR5 — 어디로 보내나(docs/m7-workplan.md §4.5). 큐 행의 이유 줄 · 시운전 꼬리표 · 머신 절의 블록 · 머신 줄의 시운전 진행 ·
+   워커 카드의 「예상 대기」 한 줄. 새 클래스만 쓰고 M12 · M9 · M10 의 규칙은 건드리지 않는다. 글이 길어도 넘치지 않는다. */
+.routing-why { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; min-width: 0; }
+.chip.trial-tag { cursor: default; white-space: normal; overflow-wrap: anywhere; max-width: 100%; }
+.chip.trial-tag .jlink { font: inherit; }
+.route-list { padding-bottom: 6px; border-bottom: 1px dotted var(--line); margin-bottom: 4px; }
+.routing-block { margin-top: 12px; min-width: 0; }
+.routing-title { margin: 0 0 6px; font: 600 12px var(--sans); color: var(--muted); }
+.routing-list { list-style: none; margin: 0; padding: 0; }
+.routing-line { padding: 4px 0; border-bottom: 1px solid var(--line-2); font: 12.5px/1.45 var(--sans); overflow-wrap: anywhere; min-width: 0; }
+.routing-preset { margin-right: 6px; font: 600 12.5px var(--mono); }
+.routing-note { margin-top: 6px; overflow-wrap: anywhere; }
+table.mtab tr.mtrial-row td { padding-top: 0; border-bottom: 1px solid var(--line-2); }
+.mtrial-list { list-style: none; margin: 0; padding: 0 0 4px; font: 12.5px/1.45 var(--sans); color: var(--muted); }
+.mtrial-list li { overflow-wrap: anywhere; }
+.board-eid { display: inline-flex; align-items: center; flex: none; }
+.board-tag.board-etag { border-color: var(--line); color: var(--muted); }

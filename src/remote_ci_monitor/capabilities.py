@@ -1044,7 +1044,7 @@ class CapabilitiesMixin:
             )
         return None
 
-    def claimant_for(self, worker: str, pool: str, now: datetime) -> Claimant:
+    def claimant_for(self, worker: str, pool: str, now: datetime, *, gate: bool = True) -> Claimant:
         """claim 직전의 신원과 받을 수 있는 것(§5.2). 보고가 없으면 capable 은 비어 있다."""
         report = self.report_of(worker)
         verdicts = self.verdicts_for(worker, now, pool=pool)
@@ -1076,9 +1076,17 @@ class CapabilitiesMixin:
             if worker == LOCAL
             else tuple(name for name, p in presets.items() if not self.machines_for(p, [view]))
         )
+        # M7 PR4: 이 레인이 지금 집어도 되는 `fastest` 잡(양보 계획). 계산이 실패하면 빈 값이고 제한
+        # 없이 집는다 — 예외는 `routing_gate` 안에서 잡힌다(결정 538)
+        # `gate=False` 는 레인이 묻는 길이 아니다(시운전 점검): 같은 문을 읽기만 하고 양보 시계는
+        # 건드리지 않는다
+        door = getattr(self, "routing_gate", None)
+        choosy, open_ids = door(worker, now, observe=gate) if door is not None else ((), ())
         return Claimant(
             worker=worker,
             pool=pool,
+            choosy=choosy,
+            open_ids=open_ids,
             host_key=self.host_of(worker, report),
             fingerprint_hash=report.fingerprint.hash if report else None,
             fingerprint_stale=bool(report and report.fingerprint.stale),
@@ -1680,6 +1688,10 @@ class CapabilitiesMixin:
         """
         if not self.config.server.auto_checks:
             return []
+        if (
+            self.store.handover_row() is not None
+        ):  # 교체 중에는 건너뛴다(M9 §4.3 7) — 잡을 새로 걸지 않는다
+            return []
         now = self.now_fn()
         submitted: list[int] = []
         for view in self.machine_views(now):
@@ -1868,6 +1880,10 @@ class CapabilitiesMixin:
                 from remote_ci_monitor.server import _safe
 
                 self.record_error(f"trials: {type(e).__name__}: {_safe(str(e))}")
+            review = getattr(self, "review_routing_if_due", None)
+            if review is not None:
+                # 600초에 한 번 `auto` 프리셋의 모드를 검토한다(M7 §4.4). 예외는 안에서 잡힌다
+                review()
 
 
 def _frees_itself(note: PlacementNote) -> bool:

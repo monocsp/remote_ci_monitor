@@ -1638,13 +1638,14 @@ from a machine that cannot prove it and is on `https`. A machine follows at most
 without one request being answered, and forgets that count after 10 minutes. A request that may
 have left the machine and not been answered (a `POST /jobs` that timed out) is never sent again to
 the new address; reads and requests that never left are. The move is written to
-`server-moved.json` (`{"v": 1, "from", "to", "pair_id", "at"}`, mode 0600) in the worker's
+`server-moved.json` (`{"v": 1, "from", "to", "pair_id", "at", "chain"}`, mode 0600) in the worker's
 `data_dir`, or next to `client.toml` for a client; the config file is never rewritten. At the next
 start a machine whose `server` is the file's `from` starts at `to` (a paired one proves it again
 first); if `server` is something else you edited it, so the file is ignored and deleted. A
 `--server` flag or `RCM_SERVER` given for one run is not an edit: that run uses it and the file is
-neither read, deleted nor written. `rcm check` and the automatic client update read the file
-too. The
+neither read, deleted nor written (the Rust worker is told with the environment variable
+`RCM_WORKER_SERVER_ONE_TIME=1` and writes nothing either). `rcm check` and the automatic client
+update read the file too. The
 session folders of a worker that moved keep their owner, so a job that finished before the move
 still reports its result after the worker restarts. `rcm worker --check` shows
 `using <new> (moved from <old> at <time>)` on its `server` row.
@@ -1668,7 +1669,12 @@ reads the file and hands `rcmw` the new address; the front end that downloads `r
 coordinator waits and follows in the same way when that route answers 503. A move to the server
 the worker is already on is waited on, not followed, and a restart that follows another move
 within 5 minutes pauses 5 seconds first, so two servers pointing at each other do not make a hot
-loop. While a coordinator is being replaced
+loop. They also stop at the same limit of 3 moves in a row as the Python worker: the Rust worker
+and the front end restart for every move, so the count lives in the file (`chain`, one more than
+the move before it when that was less than 10 minutes ago, else 1); a fourth announcement within
+10 minutes is not followed and is said once (`not following the coordinator to <url>: it has moved
+3 times without an answer`). A move to the server the worker is already on says
+`<url> announced its own address as the new coordinator — waiting` once. While a coordinator is being replaced
 (`503 {"code": "handing_over"}`) a worker that is starting, Python or Rust, waits and asks again
 every 5 seconds instead of exiting 2, and says
 `the coordinator is being handed over — waiting` once, then once a minute. `rcm run` does the
@@ -2790,6 +2796,58 @@ It never says `going to`, because nothing is applied.
 unknown until it runs there. The count only fills once jobs placed with `placement = "any-capable"`
 run.
 
+### Sending a job where it finishes first
+
+The record above says what the rule would have done. Once the numbers show that following it
+helps, the server follows it by itself. Nothing to write: `machine_choice` defaults to `auto`.
+
+```toml
+[[presets]]
+name = "rcm-ci-mutants"
+placement = "any-capable"
+# machine_choice = "auto"   # optional: "auto" (default) | "fastest" | "first-free"
+# yield_seconds = 300       # optional: 0–3600; the longest a job waits for a faster computer (0 = never waits)
+```
+
+With the rule on, a lane that asks for an `any-capable` job does not take it when all nine
+conditions of the record hold: another computer would finish it sooner, its CPU is quiet, its lane
+frees up soon and nothing in the same `concurrency_group` waits. The job stays in the queue
+with the reason `waiting_for_machine` (it is not an alarm and not in "needs action") and the
+other computer takes it on its next ask. A job never waits more than `yield_seconds` in all: the
+clock starts at its first yield and a new partner, a new estimate or a joined submission does not
+restart it. After that the first free lane takes it as before and the record says `yield_expired`.
+When the computer the job waited for took it, the record says `yielded`. The first-yield time is
+kept in memory, so a restarted server counts from its start. Jobs sent with `--machine` or
+`--pool` are never held back, and neither is a preset that is not `any-capable`.
+
+**Who turns it on.** With `auto`, the server reviews each `any-capable` preset every 10 minutes
+and keeps its mode in `server_state` under `routing_mode:<preset>` (the database version does
+not change; the key survives a restart):
+
+| mode | the server switches to it when |
+|---|---|
+| `fastest` (reason `auto_on`) | the preset is `first-free`, at least 50 jobs are decided, at least 20 of them moved and `net` is above 0 |
+| `first-free` (reason `auto_off`) | the preset is `fastest` and at least 20 jobs have ended since it was switched on and `net` is below 0 or cannot be measured |
+
+Only jobs that ended after the switch (`since`) are counted for the next review, so a good record
+from before it does not switch it on again at once. Every switch is one log line, and the numbers
+are kept in the key. Without a key the mode is `first-free`, the behaviour before this
+section. Reading the key or computing the plan can fail: the server then holds nothing back
+and records the error once.
+
+**Taking over by hand.** `machine_choice = "fastest"` always sends the job where it finishes first
+and `machine_choice = "first-free"` never does; the server does not review a preset that has
+either value, and writing `auto` (or removing the key) hands it back. `yield_seconds = 0` equals
+`first-free`. Both are preset keys, so `rcm reload` picks them up and the next ask of a lane
+already follows them, for jobs waiting in the queue too. `machine_choice = "fastest"` on a preset
+that is not `any-capable` or is `local_only` is a configuration error that names the preset.
+
+`GET /api/routing` gains four keys on every line: `since` (when the server chose the mode, or
+`null`), `reason` (`auto_on`, `auto_off` or `null`), `override` (`fastest` or `first-free` when you
+wrote it, else `null`) and `current` (whether that line is the mode in force). The record's
+`mode` is `fastest` for a job taken under the rule. `routing_choice` of a waiting job then says
+`yielded` with `until`, the time its wait ends at the latest.
+
 ### Seeing it: `rcm machines`, `rcm check`, `rcm recheck`
 
 ```
@@ -2836,6 +2894,7 @@ pinned one `on <machine>`.
 | `[[presets]]` | `local_only` | `false` |
 | `[presets.needs]` | `os` · `disk_gb` · `memory_gb` · `gpu_max_percent` | none (no requirement) |
 | `[[presets]]` | `trial_runs` | `10` (`0` = trust another computer without proof) |
+| `[[presets]]` | `machine_choice` · `yield_seconds` | `"auto"` · `300` |
 | `worker.toml` | `server = "auto"` · `server_name` · `accept_any` | — · `""` · `true` |
 
 `rcm reload` picks up `[[probes]]` and the preset keys. The `[server]` keys need a restart, like

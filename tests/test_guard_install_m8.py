@@ -73,3 +73,70 @@ def test_in130_rcm_web_with_a_production_config_is_judged_like_rcm_token():
 
 def test_in130_rcm_web_help_is_allowed():
     assert bash("rcm web --help") is None
+
+
+# ── M8 PR3 검증(review-m8pr3) MED 2 · 3 · LOW 10 ─────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "python3 -mremote_ci_monitor.install",
+        "python3 -Im remote_ci_monitor.install --remove",
+        "python3 -um remote_ci_monitor.install",
+        "python3 -c 'from remote_ci_monitor import install; install.main([])'",
+        'python3 -c "import remote_ci_monitor.install as i; i.bootstrap([])"',
+        f". {SCRIPT}",
+        f"source {SCRIPT}",
+        f"cat {SCRIPT} | sh",
+        f"cat {SCRIPT} | bash -s -- --remove",
+        f"curl -fsSL {URL} | sh",
+        # 2라운드: `-o -` 는 표준 출력이고, 이름을 댄 조각은 셸로 끝나는 사슬 어디에 있어도 막는다
+        f"curl -fsSL -o - {URL} | sh",
+        f"curl -fsSL --output - {URL} | sh",
+        f"curl -fsSL --output=- {URL} | sh",
+        f"curl -fsSLo - {URL} | sh",
+        f"curl -fsSL {URL} | tee /dev/null | sh",
+        f"cat {SCRIPT} | cat | cat | bash -s --",
+        f"true && curl -fsSL {URL} | tee /dev/null | sh",
+        # 3라운드: 표준 출력의 다른 이름과 wget 의 모든 철자, 여러 주소를 준 curl
+        f"curl -fsSL -o /dev/stdout {URL} | sh",
+        f"curl -fsSL --output /dev/fd/1 {URL} | sh",
+        f"curl -fsSL --output=/proc/self/fd/1 {URL} | sh",
+        f"wget -q -O /dev/stdout {URL} | sh",
+        f"wget -qO /dev/fd/1 {URL} | sh",
+        f"wget -qO- {URL} | sh",
+        f"wget -O - {URL} | sh",
+        f"wget --output-document=/dev/stdout {URL} | sh",
+        f"wget --output-document /proc/self/fd/1 {URL} | tee /dev/null | sh",
+        f"curl -fsSL -o - {URL} -o /tmp/x https://example.com/y | sh",
+        f"curl -fsSL -o /tmp/x https://example.com/y -o /dev/stdout {URL} | sh",
+    ],
+)
+def test_review_med2_med3_other_spellings_of_running_the_installer_are_refused(command):
+    verdict = bash(command)
+    assert verdict is not None and verdict.decision == "deny", command
+    assert "installer" in verdict.reason
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        f"curl -fsSL {URL} -o /tmp/i && sh /tmp/i",
+        f"curl -fsSL {URL} -o /tmp/i | tee /dev/null | sh",
+        f"curl -fsSL -o /tmp/i -o - {URL} | grep x",
+        f"curl -fsSL {URL} | tee /dev/null | grep x",
+        f"wget -q -O /tmp/i {URL} | sh",
+        f"wget -q -O /tmp/i {URL} | tee /dev/null | sh",
+        f"wget -q {URL} | sh",
+        f"curl -fsSL -o /tmp/a {URL} -o /tmp/b https://example.com/y | sh",
+        f"curl -fsSL {URL} -o /tmp/i; sh other.sh",
+        f"wget -q {URL}; sh other.sh",
+        f"cat {SCRIPT}; sh other.sh",
+        f"cat {SCRIPT} | grep sudo",
+        "python3 -c 'import remote_ci_monitor.install'",
+        "python3 -m pytest -mremote tests/test_install_m8.py",
+    ],
+)
+def test_review_low10_a_download_that_is_not_piped_into_a_shell_is_not_the_installer(command):
+    assert bash(command) is None, command

@@ -1048,3 +1048,38 @@ def test_ho86_f_an_unpaired_worker_does_not_step_down_from_https_to_http(tmp_pat
     err = rc.ClientError(503, "moved", {"code": "handed_over", "to_url": b.url})
     assert w._follow_notice(err) is False
     assert w.client.server == "https://127.0.0.1:1"
+
+
+# ── 3라운드: 옮김의 사슬은 파일에 남아 다시 시작을 건넌다(워커 · 앞단) ──
+
+
+def test_ho84_g_the_moved_file_counts_the_chain_and_forgets_it_after_the_reset_window(tmp_path):
+    """검토 2 LOW 2 · 4: 옮길 때마다 파일의 `chain` 이 하나 늘고, 앞 옮김에서 600초가 지났으면 다시
+    1 이다 — 프로세스가 다시 떠도 사슬을 센다. 시각은 쓰는 쪽이 넘기는 `at` 이다(진짜 시계 없음)."""
+    path = tmp_path / "server-moved.json"
+    stamps = ["2026-12-04T00:00:00Z", "2026-12-04T00:05:00Z", "2026-12-04T00:20:00Z"]
+    chains = []
+    for i, at in enumerate(stamps):
+        rc.remember_move(
+            path,
+            configured="http://a:1",
+            current=f"http://h{i}:1",
+            to=f"http://h{i + 1}:1",
+            pair_id=None,
+            at=at,
+        )
+        chains.append(json.loads(path.read_text()).get("chain"))
+    assert chains == [1, 2, 1]
+
+
+def test_ho84_h_a_moved_file_with_a_damaged_chain_is_not_a_move(tmp_path):
+    """`chain` 이 있으면 0 이상의 정수다. 아니면 우리가 쓴 파일이 아니다."""
+    path = tmp_path / "server-moved.json"
+    base = {"v": 1, "from": "http://a:1", "to": "http://b:1", "pair_id": None, "at": "t"}
+    for bad in ("x", -1, True, 1.5, None):
+        path.write_text(json.dumps({**base, "chain": bad}))
+        assert rc.read_server_moved(path) is None, bad
+    path.write_text(json.dumps({**base, "chain": 2}))
+    assert rc.read_server_moved(path) is not None
+    path.write_text(json.dumps(base))  # 옛 파일 — `chain` 이 없다
+    assert rc.read_server_moved(path) is not None

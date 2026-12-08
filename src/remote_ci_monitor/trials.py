@@ -400,8 +400,10 @@ class TrialsMixin:
         group = preset.concurrency_group
         if group and self.store.group_jobs(group):  # type: ignore[attr-defined]
             return None
-        claimant = self.claimant_for(view.id, view.pool, now)  # type: ignore[attr-defined]
-        if self.store.waiting_for_worker(view.id, view.pool, claimant.capable):  # type: ignore[attr-defined]
+        claimant = self.claimant_for(view.id, view.pool, now, gate=False)  # type: ignore[attr-defined]
+        if self.store.waiting_for_worker(  # type: ignore[attr-defined]
+            view.id, view.pool, claimant.capable, choosy=claimant.choosy, open_ids=claimant.open_ids
+        ):
             return None  # 진짜 일이 먼저다
         state = self.trial_state_of(view.id, preset.name)
         host_key = self.host_of(view.id, report)  # type: ignore[attr-defined]
@@ -609,8 +611,10 @@ class TrialsMixin:
         if view is None or not view.alive:
             # 그 워커가 사라졌다 — 기다리는 시운전은 영영 시작하지 못하고 그 워커를 잊는 것도 막는다
             return job.state == QUEUED
-        claimant = self.claimant_for(view.id, view.pool, now)  # type: ignore[attr-defined]
-        if not self.store.waiting_for_worker(view.id, view.pool, claimant.capable):  # type: ignore[attr-defined]
+        claimant = self.claimant_for(view.id, view.pool, now, gate=False)  # type: ignore[attr-defined]
+        if not self.store.waiting_for_worker(  # type: ignore[attr-defined]
+            view.id, view.pool, claimant.capable, choosy=claimant.choosy, open_ids=claimant.open_ids
+        ):
             return False
         return not self._free_lane_opens(view, now)
 

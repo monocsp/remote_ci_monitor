@@ -342,10 +342,13 @@ def test_claimant_has_the_spec_fields_and_defaults():
         "known",  # 엣지 검증: 설정에 없는 프리셋의 any-capable 잡을 집어 바로 끝낸다
         "excluded",  # M5t-a 결정 254: 이 워커가 어느 갈래로도 못 집는 local_only 프리셋
         "fingerprint_stale",  # M11: 이 지문이 시간 초과 프로브의 앞 값을 이어 쓴 것이다
+        "choosy",  # M7 PR4: 지금 모드가 fastest 인 프리셋
+        "open_ids",  # M7 PR4: 이 컴퓨터가 지금 집어도 되는 fastest 잡 번호
     ]
     c = Claimant(worker="mbp", pool="mbp", host_key=HOST_B, fingerprint_hash=FP_B)
     assert (c.capable, c.gated, c.accept_any, c.known, c.excluded) == ((), (), True, (), ())
     assert c.fingerprint_stale is False
+    assert (c.choosy, c.open_ids) == ((), ())
     with pytest.raises(dataclasses.FrozenInstanceError):
         c.pool = "x"  # type: ignore[misc]
 

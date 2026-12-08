@@ -362,6 +362,43 @@ interrupted`), 1 not written (an unexpected error is one line, without a traceba
 is on disk), 2 usage, 130 interrupted before every file is written. `rcm setup` does not follow
 the server's version.
 
+### What the one-line installer does as administrator
+
+`examples/install/rcm-install.sh` (see [Usage](usage.md#one-line-install-macos-and-linux)) runs as
+you. Anything that needs administrator rights comes after pairing, on one screen, with one
+question, and is done through `sudo` with these limits. They are what to audit.
+
+- One `sudo -v` asks for the password, and `sudo` reads it from the terminal itself. The installer
+  has no `-S` or `-A`, drops `SUDO_ASKPASS` from the environment, and keeps the ticket warm with
+  `sudo -n -v` every 60 seconds only while administrator steps run. Every other call is
+  `sudo -n -- <absolute argv>`. `sudo` itself and the first word of each argv are looked up in
+  `/usr/sbin:/usr/bin:/sbin:/bin` (never in your `PATH`); a program the coordinator named by an
+  absolute path is used only when it and every folder above it belong to root and nobody else can
+  write them. There is no `sh -c`, no shell and no text from the coordinator's `install` hint.
+- A step is a list of actions: write a file (with `/usr/bin/install`), run a command, or check
+  one. Each action carries its undo. A step stops at its first failed action and undoes the
+  actions that succeeded, newest first; the failed action's own undo never runs. An undo with a
+  guard (for example "only if the service is really off") is skipped when the guard fails or an
+  earlier undo failed, and the line says `left in place: …`. Failed steps are listed in the
+  summary and do not change the exit code.
+- A file that was already there is copied first to `.<name>.rcm-install-before` and the copy is
+  kept; the path is recorded in `rcm-install.json` under `kept`. A copy that a dead run left
+  behind (`.<name>.rcm-install-undo`) stops the write: `… already exists and may hold the earlier
+  file — move it away and run this line again`. `--remove` never calls `sudo`; it prints
+  `the earlier file … is kept at …` and leaves the copy.
+- SIGINT, SIGTERM and SIGHUP are held only while administrator steps run: the running action
+  finishes, the rest is skipped, the step is undone, `sudo -k` runs, and the exit code is 128 plus
+  the signal number. At the password prompt only Ctrl-C counts as a refusal; SIGTERM or SIGHUP
+  there stops the install the same way. A computer whose sudo has `timestamp_timeout=0` is
+  detected and asked at each step instead.
+- The coordinator's tool commands run only after you answer yes, once, and each one is checked
+  here again with the rules the server uses. Those that need no administrator rights run after
+  `sudo -k`, as you, in a new session with no terminal.
+- On Linux, `loginctl enable-linger` runs only when `loginctl show-user` says `Linger=no`. On a
+  macOS worker, `socketfilterfw --add` and `--unblockapp` for the service's own Python run only
+  when the firewall is on and that Python lives under the installer's `python/` folder; a shared
+  Python is never allowed (the summary says so).
+
 ## Check a machine before you use it: `rcm doctor`
 
 `rcm doctor` says what this machine can build and test, and what to install first. It measures the
@@ -1772,6 +1809,16 @@ machine sends its token only to a server that proves it holds the coordinator's 
 ([a paired machine checks the server](configuration.md#a-paired-machine-checks-the-server-before-it-sends-its-token)).
 This section is what that means for whoever runs the coordinator.
 
+The identity key stays on the coordinator, with one exception: a handover to another machine
+([Moving the coordinator to another machine](#moving-the-coordinator-to-another-machine)). Then
+the key travels once, sealed in a box that only the chosen machine can open. The box key comes
+from that machine's own pairing secret mixed with a fresh key exchange made for this handover, so
+someone who watched the pairing, or who holds a copy of that secret, cannot open it. Both
+exchange values are signed with that secret, and the old coordinator refuses one that was swapped
+in on the way. Only an
+admin token starts a handover, and only the chosen machine's worker token can fetch the files and
+the boxes. A worker token that leaks, without an admin token, does not hand over the identity.
+
 ### Back up `pair.key` with the database
 
 The server's identity is one file outside the database, `<data_dir>/pair.key` (32 random bytes,
@@ -2147,6 +2194,59 @@ within 8 seconds) opens the token box and says to run `rcm web` again.
 The address check reads the connection's own source address, never a forwarded header. Behind a
 reverse proxy on the coordinator every browser arrives from loopback, so the check proves nothing
 there: do not put this route behind a proxy that sits on the coordinator itself.
+
+## Moving the coordinator to another machine
+
+The coordinator can move to one of its paired workers: its queue, its history, its tokens, its
+identity key and its configuration all go along. This section is the old coordinator's half, the
+part that already ships. The new machine's half (the command that runs there and the buttons in
+the web page) arrives with later changes, so today the admin routes below are the only way to
+start one.
+
+An admin token drives it: `POST /api/handover` with `{"target": "<worker token name>"}` offers the
+move to a paired worker, `POST /api/handover/start` starts the copy once that worker has checked
+that it can take the job over, `GET /api/handover` shows where it is, and `DELETE /api/handover`
+cancels it at any point before the old coordinator retires. `GET /api/handover/targets` lists the
+workers that can be chosen and says why one cannot (not paired, not answering, or busy with
+another handover). A worker token you made by hand cannot be chosen, because the identity key may
+only go to a machine that paired itself.
+
+What the old coordinator does, in order:
+
+1. **Copying.** The queue keeps running. The chosen worker copies the data folder (not the
+   workspaces, the git mirrors or the database) while the old coordinator works as usual. A
+   worker that stops answering for two minutes cancels the handover.
+2. **Draining.** The queue is paused with the reason `handover` (a pause you set yourself stays
+   exactly as you set it and is put back if the handover is cancelled). New jobs are refused with
+   409 `handing_over`; jobs that are running, cancelling or uploading, and bundles being
+   collected, finish first. Cancelling a job and releasing a hold still work.
+3. **Sealed.** When nothing is running the coordinator seals: it makes a verified copy of the
+   database and a token for its own machine, and from then on it answers workers with 503
+   `handing_over`. The new machine takes the database and the sealed key files. Once the database
+   has been handed out, the old coordinator does not turn back by itself, whatever the lease
+   says, because the new machine may already be the coordinator.
+4. **Retired.** The new machine proves it opened the key box and answers from its own address;
+   the old coordinator checks that address itself (an unreachable new coordinator answers 409
+   `handover_target_unreachable`, and nothing retires). Then it writes
+   `<data_dir>/handed-over.json`, becomes a worker of the new coordinator and serves only a
+   short page with a link to the new address; the API answers 503 `handed_over` with the new
+   address in `to_url`.
+
+While a handover is in progress, `GET /api/status` has a top-level `handover` object (`null`
+otherwise) with the state, the target, the progress and whether the target went silent, and
+`server.paused` carries a `reason`. `GET /api/health` has a `handover` key too. `rcm token`
+refuses (exit 2) while a handover is draining, sealed or pending, and on a machine that has
+retired, because it opens the database directly.
+
+If the handover is cancelled, or the old coordinator is killed before it retires, it comes back
+as the coordinator it was, with the pause put back. If it is stopped after it retired, it starts
+in the retired mode again, so a restart never brings two coordinators up.
+
+If you retired a coordinator by mistake and the new machine never became the coordinator, delete
+`<data_dir>/handed-over.json` on the old one and start it again: it removes the handover record
+and comes back. This does not remove the worker service it installed for the new coordinator;
+stop that yourself. Do this only when the new machine is really gone for good, because nothing
+checks that for you.
 
 ## Security notes
 
