@@ -570,3 +570,37 @@ def test_rp191_e_an_exec_error_still_writes_exited_1(front, monkeypatch, tmp_pat
     assert run_main(monkeypatch, ["worker", "--config", str(cfg)], Boom()) == 1
     got = _exited(tmp_path, coord)
     assert got and got["code"] == 1
+
+
+def test_rp191_f_after_a_proved_move_and_a_404_the_python_worker_talks_to_the_new_server(
+    front, monkeypatch, tmp_path, rec, coord
+):
+    """리뷰 5 MED 1 — 증명된 옮김 뒤 `worker.client` 도 새 서버의 것이다. 새 서버가 404
+    `no_worker_binary` 로 답해 Python 워커로 이어 가면 그 첫 요청이 새 서버로 간다."""
+    other = Recorder()
+    try:
+        serve(rec, coord)
+        serve(other, coord)
+        rec.routes[("GET", BIN_ROUTE)] = lambda r, s: jbody(
+            503, {"error": "moved", "code": "handed_over", "to_url": other.url}
+        )
+        other.routes[("GET", BIN_ROUTE)] = lambda r, s: jbody(
+            404, {"error": "none", "code": worker_binaries.NO_BINARY_CODE}
+        )
+        monkeypatch.setattr(worker_launch, "_launch_sleep", lambda s: None)
+        after: dict = {}
+
+        def fake_run(self):
+            before_a, before_b = len(rec.seen), len(other.seen)
+            self.check_protocol()  # 토큰을 싣는 첫 요청 — 이 워커의 클라이언트가 가는 곳
+            after["a"] = [s.path for s in rec.seen[before_a:]]
+            after["b"] = [s.path for s in other.seen[before_b:]]
+            return 0
+
+        monkeypatch.setattr(remote_worker.RemoteWorker, "run", fake_run)
+        cfg = paired_toml(tmp_path, rec, coord)
+        run_main(monkeypatch, ["worker", "--config", str(cfg)], FakeExec())
+        assert after["a"] == [], after
+        assert any(p.startswith("/worker/spec") for p in after["b"]), after
+    finally:
+        other.close()

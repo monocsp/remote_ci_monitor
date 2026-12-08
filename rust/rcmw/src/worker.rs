@@ -3004,9 +3004,10 @@ mod tests {
     }
 
     fn handoff(server: &str, following: bool) -> Handoff {
+        let dir = tmp("handoff");
         let text = format!(
             concat!(
-                r#"{{"accept_any": true, "data_dir": "/tmp/rcmw-w", "follow_tail": null, "following": {}, "#,
+                r#"{{"accept_any": true, "data_dir": {:?}, "follow_tail": null, "following": {}, "#,
                 r#""git_fetch_timeout_seconds": 600, "grace_seconds": 10, "#,
                 r#""host": {{"gpu": "auto", "history_samples": 60, "interval_seconds": 5, "top_processes": 5}}, "#,
                 r#""keep_workspace_on_failure": true, "lanes": 1, "name": "build-02", "once": false, "pair_secret": "", "#,
@@ -3015,7 +3016,7 @@ mod tests {
                 r#""drop_env": ["RCM_FOLLOWED"], "stamp_env": "RCM_WORKER_RESTARTED_AT"}}, "#,
                 r#""server": "{}", "server_name": "", "token": "tok", "tree_cache_max_bytes": 4294967296}}"#
             ),
-            following, server
+            dir.display().to_string(), following, server
         );
         handoff::parse(&text).unwrap()
     }
@@ -4586,6 +4587,48 @@ mod tests {
         assert!(w.drain.moved_to().is_none(), "drained for an address that did not prove itself");
         assert!(!data.join(MOVED_FILE).exists(), "wrote server-moved.json for an unproved address");
         assert!(said.lock().unwrap().iter().any(|l| l.contains("does not prove")), "{:?}", said.lock().unwrap());
+    }
+
+    #[test]
+    fn rp104_b_a_paired_worker_follows_a_moved_notice_that_proves_itself() {
+        // 리뷰 5 LOW 2 — 증명하는 서버로의 알림은 따른다: 드레인을 시작하고 `server-moved.json` 을 쓴다
+        use crate::pairing::{derive_pair_secret, hello_mac};
+        let pair_id = "00112233445566778899aabbccddeeff";
+        let k = derive_pair_secret(&[0x0b; 32], pair_id);
+        let challenge = format!("1764115200.0011223344556677.{}", "ab".repeat(32));
+        let proving = start(move |req, _| {
+            let doc = json::parse(std::str::from_utf8(&req.body).unwrap_or("")).unwrap_or(Value::Null);
+            let text = |key: &str| doc.get(key).and_then(Value::as_str).unwrap_or("").to_string();
+            let mac = hello_mac(&k, pair_id, &text("nonce"), &text("dialed"), &challenge);
+            Some(answer(200, &format!(r#"{{"v": 1, "challenge": "{challenge}", "mac": "{mac}"}}"#)))
+        });
+        let srv = start(|_, _| Some(answer(200, "{}")));
+        let data = tmp("rp104b");
+        let clock = crate::gate::testkit::ManualClock::new(1000.0);
+        let (mut w, _) = worker_at(&srv.url(), &data, false);
+        Arc::get_mut(&mut w).unwrap().pair = Some(test_pair("rp104b", &clock));
+        w.note_moved(&proving.url());
+        assert_eq!(w.drain.moved_to().as_deref(), Some(proving.url().as_str()));
+        assert!(data.join(MOVED_FILE).exists(), "no server-moved.json for an address that proved itself");
+    }
+
+    #[test]
+    fn rp104_c_an_address_that_did_not_prove_itself_is_not_asked_again_within_the_warning_window() {
+        // 리뷰 5 LOW 3 — heartbeat 마다 10초짜리 hello 를 같은 주소에 보내지 않는다
+        let hellos = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = hellos.clone();
+        let refusing = start(move |_, _| {
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Some(answer(500, "{}"))
+        });
+        let clock = crate::gate::testkit::ManualClock::new(1000.0);
+        let pair = test_pair("rp104c", &clock);
+        assert!(!pair.proves_move(&refusing.url()));
+        assert!(!pair.proves_move(&refusing.url()));
+        assert_eq!(hellos.load(std::sync::atomic::Ordering::SeqCst), 1, "asked the same address twice");
+        clock.advance(crate::gate::WARN_REPEAT_SECONDS + 1.0);
+        assert!(!pair.proves_move(&refusing.url()));
+        assert_eq!(hellos.load(std::sync::atomic::Ordering::SeqCst), 2, "never asked again after the window");
     }
 
     fn path_of(req: &crate::http::testserver::Seen) -> String {

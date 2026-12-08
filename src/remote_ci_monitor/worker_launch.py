@@ -598,14 +598,9 @@ def _run_rust(
                     err(f"cannot remember the move: {oe.strerror or oe}")
             cfg.server = m.to
             if worker is not None:
-                # 관문도 새 서버의 것이다 — 아니면 토큰 요청이 `PairElsewhere` 로 막혀 못 받는다
-                old = worker.pair
-                new = old.sibling(m.to)
-                new.listeners.extend(old.listeners)
-                for_follow = new  # mutcheck: m13-front-keeps-the-old-gate-after-a-move
-                follow.replace_pair_gate(old, for_follow)
-                worker.pair = new
-                old.stop()
+                # 클라이언트 · 관문 · 따라가기의 관문이 다 새 서버의 것이다 — 아니면 토큰 요청이
+                # `PairElsewhere` 로 막혀 못 받고, Python 워커로 이어 가도 옛 서버로 간다
+                worker._move_to(m.to)  # mutcheck: m13-front-keeps-the-old-gate-after-a-move
             hops += 1
         except LaunchError as e:
             for line in str(e).splitlines():
