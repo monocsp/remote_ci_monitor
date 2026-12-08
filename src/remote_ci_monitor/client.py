@@ -1243,8 +1243,10 @@ class WorkerClient:
         *,
         seq: int | None = None,
         claims_settled: int | None = None,
+        handover: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """`seq` · `claims_settled` 는 목록을 찍은 순간의 값이다(M5t-b 결정 339-a)."""
+        """`seq` · `claims_settled` 는 목록을 찍은 순간의 값이다(M5t-b 결정 339-a). `handover` 는
+        메인 교체의 대상일 때 러너의 진행(`{id, phase, done_bytes, total_bytes}`)이다(M9 §4.5)."""
         if seq is None:
             self._hb_seq += 1
             seq = self._hb_seq
@@ -1253,7 +1255,97 @@ class WorkerClient:
         body: dict[str, Any] = {"jobs": list(jobs), "seq": seq, "claims_settled": claims_settled}
         if host_sample is not None:
             body["host_sample"] = host_sample
+        if handover is not None:
+            body["handover"] = handover
         return self._post("/worker/heartbeat", body) or {}
+
+    # ── 메인 교체의 대상 쪽(M9 PR4, `docs/m9-workplan.md` §4.3 · §4.5) ──
+
+    @staticmethod
+    def _hq(hid: str, **query: str) -> str:
+        pairs = {"id": hid, **query}
+        return urllib.parse.urlencode(pairs)
+
+    def handover_plan(self, hid: str) -> dict[str, Any]:
+        """`GET /worker/handover/plan` — 옛 메인의 점검 자료."""
+        return self._inner.get_json(f"/worker/handover/plan?{self._hq(hid)}") or {}
+
+    def handover_files(self, hid: str, phase: str) -> list[dict[str, Any]]:
+        """`GET /worker/handover/files?phase=copy|final` — 평문 목록 `[{path, size, mtime_ns}]`."""
+        got = self._inner.get_json(f"/worker/handover/files?{self._hq(hid, phase=phase)}")
+        return list(got) if isinstance(got, list) else []
+
+    def handover_sum(self, hid: str, path: str) -> dict[str, Any]:
+        """`GET /worker/handover/sum` — 옛 메인이 보낸 파일의 sha256."""
+        return self._inner.get_json(f"/worker/handover/sum?{self._hq(hid, path=path)}") or {}
+
+    def handover_boxes(self, hid: str) -> dict[str, Any]:
+        """`GET /worker/handover/boxes` — 잠긴 상자 다섯(봉인 뒤에만)."""
+        return self._inner.get_json(f"/worker/handover/boxes?{self._hq(hid)}") or {}
+
+    def handover_answer(self, body: dict[str, Any]) -> dict[str, Any]:
+        """`POST /worker/handover/answer` — 점검 답."""
+        return self._post("/worker/handover/answer", body) or {}
+
+    def handover_confirm(self, body: dict[str, Any]) -> dict[str, Any]:
+        """`POST /worker/handover/confirm` — `pair.key` 를 가졌다는 증명."""
+        return self._post("/worker/handover/confirm", body) or {}
+
+    def handover_abort(self, body: dict[str, Any]) -> dict[str, Any]:
+        """`POST /worker/handover/abort` — 대상 러너의 되돌림을 옛 메인에 알린다."""
+        return self._post("/worker/handover/abort", body) or {}
+
+    def handover_fetch(
+        self,
+        what: str,
+        hid: str,
+        dest: Path,
+        *,
+        path: str | None = None,
+        on_bytes: Callable[[int], None] | None = None,
+    ) -> tuple[int, str, str | None]:
+        """`GET /worker/handover/file` · `db` 를 `dest` 에 흘려 받는다(`.part` → 교체).
+        `(받은 바이트, 받으며 잰 sha256, 서버가 헤더로 준 sha256)`. `Content-Length` 와 다르면
+        `ClientError`(잘린 파일을 놓지 않는다)."""
+        query = self._hq(hid, path=path) if path is not None else self._hq(hid)
+        headers = {"User-Agent": f"rcm/{__version__}", **(self._session_headers() or {})}
+        nonce = self._inner._auth(headers, force=True)
+        req = urllib.request.Request(
+            self.server + f"/worker/handover/{what}?{query}", method="GET", headers=headers
+        )
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        part = dest.with_name(dest.name + ".part")
+        digest = hashlib.sha256()
+        received = 0
+        try:
+            with self._inner._open(req, timeout=max(self.timeout, 60.0)) as resp:
+                raw = resp.headers.get("Content-Length")
+                expected = int(raw) if raw and raw.isdigit() else None
+                said = resp.headers.get("X-RCM-Sha256")
+                with part.open("wb") as fh:
+                    while True:
+                        chunk = resp.read(65536)
+                        if not chunk:
+                            break
+                        fh.write(chunk)
+                        digest.update(chunk)
+                        received += len(chunk)
+                        if on_bytes is not None:
+                            on_bytes(len(chunk))
+        except urllib.error.HTTPError as e:
+            part.unlink(missing_ok=True)
+            raise self._inner._http_error(e, "GET", req, nonce, b"") from e
+        except (TimeoutError, urllib.error.URLError, http.client.HTTPException) as e:
+            part.unlink(missing_ok=True)
+            raise self._inner._unreachable(e) from e
+        except OSError:
+            part.unlink(missing_ok=True)  # 디스크가 찼다 · 쓸 수 없다 — 부르는 쪽이 되돌린다
+            raise
+        if expected is not None and received != expected:
+            part.unlink(missing_ok=True)
+            raise ClientError(0, f"handover download incomplete: {received} of {expected} bytes")
+        part.replace(dest)
+        return received, digest.hexdigest(), said
 
     def download_tree(self, job_id: int, dest: Path) -> int:
         """`GET /worker/jobs/{id}/tree` 를 `dest` 에 흘려 받는다(`.part` → 교체). 받은 바이트 수.
@@ -2024,6 +2116,29 @@ class Client:
 
     def whoami(self) -> dict[str, Any]:
         return self.get_json("/api/whoami")
+
+    # ── 메인 교체(M9 PR4) — 관리자 토큰으로 A 의 `/api/handover*` 를 부른다 ──
+
+    def handover_get(self) -> dict[str, Any]:
+        """`GET /api/handover` — `{handover, last}`."""
+        return self.get_json("/api/handover") or {}
+
+    def handover_offer(self, target: str) -> dict[str, Any]:
+        """`POST /api/handover {target}` — 제안."""
+        return self.post_json("/api/handover", {"target": target}) or {}
+
+    def handover_start(self, hid: str) -> dict[str, Any]:
+        """`POST /api/handover/start {id}` — 점검 답이 ready 인 제안을 시작한다."""
+        return self.post_json("/api/handover/start", {"id": hid}) or {}
+
+    def handover_cancel(self, hid: str | None = None) -> dict[str, Any]:
+        """`DELETE /api/handover` — `retired` 전의 어느 때든 취소한다."""
+        query = "?id=" + urllib.parse.quote(hid, safe="") if hid else ""
+        return self.delete_json("/api/handover" + query) or {}
+
+    def handover_live(self, hid: str) -> dict[str, Any]:
+        """`POST /api/handover/live {id, old_main_gone: true}` — 대기 B 를 메인으로(H5)."""
+        return self.post_json("/api/handover/live", {"id": hid, "old_main_gone": True}) or {}
 
     def status(self) -> dict[str, Any]:
         return self.get_json("/api/status")
