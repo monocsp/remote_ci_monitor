@@ -883,3 +883,6 @@ class StatusModel:
     irreversible_holds: tuple[OpenHold, ...] | None = ()
     #: 교체 · 합치기 요약(M9 §4.3 13) — `/api/status` 의 `handover`. 없으면 None. 비밀은 없다
     handover: dict[str, Any] | None = None
+    #: 같은 망에서 찾은 다른 메인(M9 PR6 §4.8 1) — `/api/status` 의 `coordinators_seen`
+    #: `{checked_at, error, servers}`. 한 번도 안 찾았으면 None, 막혔으면 `servers` 가 None(모름)
+    coordinators_seen: dict[str, Any] | None = None

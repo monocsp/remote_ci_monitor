@@ -1488,6 +1488,17 @@ sees none of this and the page asks the server nothing about it.
   browser already uses on the new main when that one still works, and takes the moved one only when
   the browser has none or the new main refuses it.
 
+### Another coordinator on the network
+
+When the band above the summary says *Another coordinator, build-02, is on this network*, an admin
+can press **Merge this main into build-02**. The dialog explains that this main finishes its own
+queue first and joins the other one as a worker afterwards; new jobs are refused meanwhile, and
+a scheduled job stops the merge (wait until it ran or remove it). Press **Cancel merge** in the
+band to stop before the other main's admin approves. A red line means a server with this server's
+own identity is on the network (a copied folder): this server paused itself, and **Resume**
+appears once that server is gone. See [Two coordinators on one
+network](operating.md#two-coordinators-on-one-network).
+
 ### The Nearby tab
 
 With an admin token the header gains **Nearby** (`#/nearby`), even on a server with no Store and

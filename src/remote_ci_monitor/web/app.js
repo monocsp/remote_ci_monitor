@@ -4587,7 +4587,10 @@
       handoverOffer: function (body) { return call("POST", "/api/handover", JSON.stringify(body), W); },
       handoverStart: function (body) { return call("POST", "/api/handover/start", JSON.stringify(body), W); },
       handoverCancel: function (id) { return call("DELETE", "/api/handover" + (id ? "?id=" + encodeURIComponent(id) : ""), null, W); },
-      handoverLive: function (body) { return call("POST", "/api/handover/live", JSON.stringify(body), W); }
+      handoverLive: function (body) { return call("POST", "/api/handover/live", JSON.stringify(body), W); },
+      // 같은 망의 다른 메인(M9 §4.8) — 합치기와 같은 신원 정지 풀기
+      merge: function (body) { return call("POST", "/api/merge", JSON.stringify(body), W); },
+      resume: function () { return call("POST", "/resume", "{}", W); }
     };
   }
   var nearbyPure = {
@@ -4656,6 +4659,40 @@
     return lines.map(function (l) { return '<span class="ho-line" data-handover-line="' + l[0] + '">' + esc(l[1]) + "</span>"; }).join("")
       + (buttons ? '<span class="ho-act">' + buttons + "</span>" : "");
   }
+  /** 다른 메인 띠(M9 §4.8) — `coordinators_seen` · 정지 · 교체 요약으로 줄과 단추를 만든다. 못 읽었으면 빈 글. */
+  function coordinatorsBannerHtml(seen, paused, ho, admin, lang) {
+    var lines = [], buttons = "";
+    var btn = function (attr, label) { return '<button type="button" class="btn" ' + attr + ">" + esc(label) + "</button>"; };
+    var host = function (u) { try { return new URL(String(u)).host; } catch (e) { return String(u); } };
+    if (ho && ho.state === "merging") {
+      lines.push(["merging", T(lang, "coordinators.merging", { name: host(ho.to_url) }), ""]);
+      if (admin) buttons += btn("data-merge-cancel", T(lang, "coordinators.merge.cancel"));
+    } else if (seen && typeof seen === "object") {
+      var servers = Array.isArray(seen.servers) ? seen.servers : null;
+      if (servers === null) {
+        lines.push(["blocked", T(lang, "coordinators.blocked", { reason: nbCell(seen.error) }), ""]);
+      } else {
+        var sameSeen = false;
+        servers.forEach(function (sv) {
+          if (!sv || typeof sv.url !== "string") return;
+          var name = nbCell(sv.name);
+          if (sv.same_identity === true) {
+            sameSeen = true;
+            lines.push(["same", T(lang, "coordinators.same", { name: name }), " co-line-same"]);
+          } else {
+            lines.push(["other", T(lang, "coordinators.other", { name: name }), ""]);
+            if (admin) buttons += '<button type="button" class="btn" data-merge-to="' + esc(sv.url) + '" data-merge-name="' + esc(name) + '">' + esc(T(lang, "coordinators.merge", { name: name })) + "</button>";
+          }
+        });
+        if (!sameSeen && paused && paused.reason === "identity_conflict") {
+          lines.push(["gone", T(lang, "coordinators.gone"), ""]);
+          if (admin) buttons += btn("data-merge-resume", T(lang, "coordinators.resume"));
+        }
+      }
+    }
+    return lines.map(function (l) { return '<span class="ho-line' + l[2] + '" data-coordinator-line="' + l[0] + '">' + esc(l[1]) + "</span>"; }).join("")
+      + (buttons ? '<span class="ho-act">' + buttons + "</span>" : "");
+  }
   /** 진행 막대의 값(0~100) — 모르면 null(막대는 값 없이 돈다). */
   function handoverProgressValue(done, total) {
     if (!isNum(done) || !isNum(total) || total <= 0) return null;
@@ -4679,6 +4716,7 @@
   var handoverPure = {
     HANDOVER_POLL_MS: HANDOVER_POLL_MS, MOVED_GO_MS: MOVED_GO_MS,
     targetsMap: handoverTargetsMap, controlHtml: handoverControlHtml, bannerHtml: handoverBannerHtml,
+    coordinatorsHtml: coordinatorsBannerHtml,
     resultHtml: function (v, lang) { return handoverResultHtml(v, lang); },
     phaseText: function (v, lang) { return handoverPhaseText(v, lang); },
     progressValue: handoverProgressValue, movedUrl: handoverMovedUrl, movedDecision: handoverMovedDecision
@@ -11156,6 +11194,36 @@
     dlg.showModal();
     dlg.querySelector("[data-handover-confirm-close]").focus();
   }
+  var mergeTo = null;
+  /** 합치기 · 취소 · 다시 시작 뒤 — 상태를 곧 다시 읽는다. */
+  function refreshAfterMerge() { fetchStatus(); }
+  /** 합치기 확인 창(M9 §4.8 3) — 이 메인은 남은 일을 마친 뒤 `to` 의 서브가 된다. */
+  function openMergeDialog(to, name, trigger) {
+    var dlg = $("#merge-dialog");
+    if (!dlg || dlg.open || !to) return;
+    mergeTo = to;
+    dlg.querySelector("[data-merge-text]").textContent = tr("coordinators.merge.ask", { name: name || to });
+    dlg.querySelector("[data-merge-status]").textContent = "";
+    dlg.querySelector("[data-merge-go]").disabled = false;
+    if (trigger) state.lastTrigger = trigger;
+    dlg.showModal();
+    dlg.querySelector("[data-merge-close]").focus();
+  }
+  function submitMerge() {
+    var dlg = $("#merge-dialog");
+    if (!dlg || !mergeTo) return;
+    var go = dlg.querySelector("[data-merge-go]"), status = dlg.querySelector("[data-merge-status]");
+    go.disabled = true;
+    nearbyCall("merge", { url: mergeTo }).catch(function () { return null; }).then(function (r) {
+      if (!r) { go.disabled = false; return; }
+      if (r.ok) { dlg.close(); refreshAfterMerge(); return; }
+      go.disabled = false;
+      var b = r.body || {};
+      status.textContent = b.code === "merge_has_scheduled" && Array.isArray(b.scheduled)
+        ? tr("coordinators.merge.scheduled", { count: b.scheduled.length })
+        : tr("coordinators.merge.failed", { detail: nearbyErrorText(r, L()) });
+    });
+  }
   function submitHandoverConfirm() {
     var c = hoState().confirm, dlg = $("#handover-confirm-dialog");
     if (!c || !dlg || c.busy) return;
@@ -11185,7 +11253,9 @@
   function renderCoordinatorBanner() {
     var el = $("#coordinator-banner");
     if (!el) return;
-    var html = handoverBannerHtml(state.status && state.status.handover, nearbyAdmin(), L());
+    var st = state.status || {};
+    var html = handoverBannerHtml(st.handover, nearbyAdmin(), L())
+      + coordinatorsBannerHtml(st.coordinators_seen, st.server && st.server.paused, st.handover, nearbyAdmin(), L());
     if (el.getAttribute("data-html") === html) return;
     el.setAttribute("data-html", html);
     el.innerHTML = html;
@@ -11229,7 +11299,18 @@
       var s = (state.status && state.status.handover) || {};
       if (t.hasAttribute("data-handover-cancel")) openHandoverConfirm(s.target_unreachable === true ? "cancel_unreachable" : "cancel_silent", nbCell(s.target), t);
       else if (t.hasAttribute("data-handover-live")) openHandoverConfirm("live", nbCell(s.target), t);
+      else if (t.hasAttribute("data-merge-to")) openMergeDialog(t.getAttribute("data-merge-to"), t.getAttribute("data-merge-name"), t);
+      else if (t.hasAttribute("data-merge-cancel")) {
+        nearbyCall("handoverCancel", "").catch(function () { return null; }).then(function (r) { if (r) refreshAfterMerge(); });
+      } else if (t.hasAttribute("data-merge-resume")) {
+        nearbyCall("resume").catch(function () { return null; }).then(function (r) { if (r) refreshAfterMerge(); });
+      }
     });
+    var mdlg = $("#merge-dialog");
+    if (mdlg) {
+      mdlg.querySelector("form").addEventListener("submit", function (ev) { ev.preventDefault(); submitMerge(); });
+      mdlg.querySelector("[data-merge-close]").addEventListener("click", function () { mdlg.close(); });
+    }
     var dlg = $("#handover-dialog");
     if (dlg) {
       dlg.querySelector("[data-handover-start]").addEventListener("click", submitHandoverStart);

@@ -302,6 +302,7 @@ def test_the_chrome_files_are_the_ones_that_bring_in_the_harness():
         "test_web_browser.py",
         "test_web_browser_board.py",
         "test_web_browser_computer.py",
+        "test_web_browser_coordinators.py",
         "test_web_browser_devices.py",
         "test_web_browser_empty_pool.py",
         "test_web_browser_handover.py",

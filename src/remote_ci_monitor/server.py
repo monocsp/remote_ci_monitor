@@ -85,6 +85,7 @@ from remote_ci_monitor.config import (
     supersede_warnings,
     tool_warnings,
 )
+from remote_ci_monitor.coordinators import CoordinatorsMixin, check_on_start, retire_on_start
 from remote_ci_monitor.core import admission, jobenv, outcome, routing
 from remote_ci_monitor.core import artifacts as art
 from remote_ci_monitor.core import devices as device_rules
@@ -418,8 +419,9 @@ def log_line(msg: str) -> None:
     print(f"[rcm] {msg}", file=sys.stderr, flush=True)
 
 
-#: 기동 단계 수 — port · database · presets(`serve`) + `App.start` 가 켜는 아홉(M5n 의 machine 포함)
-STARTUP_STEPS = 12
+#: 기동 단계 수 — port · database · identity(M9 PR6) · presets(`serve`) + `App.start` 가 켜는 아홉
+#: (M5n 의 machine 포함)
+STARTUP_STEPS = 13
 #: 프리셋 이름을 다 싣지 않는다 — 전부는 「listening」 배너에 있다
 STARTUP_PRESET_NAMES = 3
 
@@ -675,6 +677,7 @@ class App(
     ShelfAppMixin,
     PairingMixin,
     DevicesMixin,
+    CoordinatorsMixin,  # `HandoverMixin` 앞 — `handover_delete` 가 합치기 행을 먼저 본다(M9 PR6)
     HandoverMixin,
 ):
     """서버의 상태와 동작. HTTP 핸들러는 얇고, 규칙은 여기에 있다(테스트하기 쉽게)."""
@@ -840,6 +843,7 @@ class App(
         self._trials_init()
         self._shelf_init()  # 보관함(M5p) — 전용 전송 슬롯 · zip hold · manifest 캐시
         self._handover_init()  # 메인 교체(M9) — 잠금 · 시험 이음매
+        self._coordinators_init()  # 같은 망의 다른 메인(M9 PR6) — 찾기 · 합치기
 
     # ── 수명 ────────────────────────────────────────────────────────────────
 
@@ -996,6 +1000,10 @@ class App(
                 self.log(warning)
         else:
             step("discovery", "off")
+        if advertise_enabled(self.config.server):
+            # 광고하는 서버는 60초마다 같은 망의 다른 메인을 찾는다(M9 §4.8 1) —
+            # 대기 B · 교체 중은 건너뛴다
+            self.start_coordinators_watch()
 
     def _make_responder(self, name: str, host: str) -> Responder:
         """서버 광고 응답기(M5c). 띄우지는 않는다 — 시험이 소켓 없이 `handle` 을 부르려고.
@@ -1065,6 +1073,11 @@ class App(
                 self.tick_handover()
             except Exception as e:  # noqa: BLE001
                 self.record_error(f"handover: {type(e).__name__}: {_safe(str(e))}")
+            try:
+                # 합치기 — 남은 잡이 끝났으면 노크하고, 승인된 것을 마친다(M9 PR6 §4.8 3)
+                self.tick_merge()
+            except Exception as e:  # noqa: BLE001
+                self.record_error(f"merge: {type(e).__name__}: {_safe(str(e))}")
             try:
                 # 진짜 잡이 오면 시운전이 비킨다(M7 PR3) — 5초마다 본다. 셈은 30초 고리의 일이다
                 self.tick_trials()
@@ -4624,6 +4637,7 @@ class App(
             # M5t-b §4.8 — 못 읽었으면 None(모름, `/api/health` 와 같다)
             irreversible_holds=None if snap.open_holds is None else tuple(snap.open_holds),
             handover=self._status_handover(),  # M9 §4.3 13 — 없으면 None
+            coordinators_seen=self._status_coordinators(),  # M9 §4.8 1 — 안 찾았으면 None
         )
         tails: dict[int, list[str]] = {}
         if queue and token is not None:
@@ -7568,6 +7582,15 @@ class Handler(HandoverHandlerMixin, ShelfHandlerMixin, BaseHTTPRequestHandler):
         if path == "/api/handover" or path.startswith("/api/handover/"):
             self._handover_api_route(method, path, query)  # M9 §4.3 — 관리자 길
             return
+        if path == "/api/merge":  # M9 PR6 §4.8 3 — 다른 신원의 메인에 합치기(관리자)
+            if method not in ("GET", "POST"):
+                raise ApiError(405, "method not allowed; use GET or POST")
+            admin = self.app.require_admin(self._token())  # mutcheck: m9-merge-admin-check-skipped
+            if method == "GET":
+                self._send_json(200, self.app.merge_get())
+            else:
+                self._send_json(200, self.app.merge_start(admin, self._json_body()))
+            return
         if path == "/api/machines":
             self._only(method, "GET")
             self._read_only_ok()
@@ -8465,10 +8488,13 @@ def serve(
     debug: bool = False,
     ready: Callable[[int], None] | None = None,
     stop: threading.Event | None = None,
+    search: Callable[[], Any] | None = None,
 ) -> int:
     """`rcm serve` 본체. SIGINT/SIGTERM 으로 멈춘다.
 
-    시험 이음매: `ready(port)` 는 포트를 잡고 뜬 뒤에 불리고, `stop` 이 서면 서버가 멈춘다."""
+    시험 이음매: `ready(port)` 는 포트를 잡고 뜬 뒤에 불리고, `stop` 이 서면 서버가 멈춘다.
+    `search` 는 같은 신원 검사(⑤, M9 §4.8 4)가 같은 망을 찾는 함수다 —
+    없으면 `mdns.search_servers`."""
     data_dir = config.data_dir
     # ⓪ `handed-over.json`(M9 §4.6) — 포트를 잡기 전에 본다. 은퇴한 옛 메인은 은퇴 모드로 가고,
     # 낡은 표식은 치우고 메인으로 뜬다
@@ -8520,6 +8546,35 @@ def serve(
     bound_host, bound_port = httpd.server_address[0], httpd.server_address[1]
     progress.step("port", f"http://{bound_host}:{bound_port}", seconds=bound_at - began)
     progress.step("database", f"schema v{DB_VERSION}", seconds=opened_at - bound_at)
+    # ⑤ 같은 신원 검사(M9 §4.8 4) — `handover-in.json` 판정 ③ 과 `pair.key` ④ 뒤, App ⑥ 앞이다.
+    # 광고하는 서버이고 짝 토큰이 있고 행이 `pending` 이 아닐 때만 같은 망을 찾는다
+    try:
+        # mutcheck: m9-identity-check-skipped
+        ident = check_on_start(store, config, pair_key, search=search, log=log_line)
+    except BaseException:
+        httpd.server_close()
+        store.close()
+        raise
+    if ident.retire is not None:  # 예외 (가) — 봉인 중인 이 서버를 이어받은 새 메인이 보인다
+        try:
+            marker = retire_on_start(store, config, pair_key, ident.retire, log_line)
+        except Exception as e:  # noqa: BLE001 — 1 로 끝나 서비스 관리자가 다시 띄운다(A-5)
+            log_line(f"handover: could not retire after seeing the new coordinator — {e}")
+            return 1
+        finally:
+            httpd.server_close()
+            store.close()
+        from remote_ci_monitor.retired import serve_retired
+
+        stopper = stop if stop is not None else threading.Event()
+        if stop is None:
+            _stop_on_signals(stopper, log_line)
+        return serve_retired(config, marker, ready=ready, stop=stopper)
+    if ident.refuse is not None:
+        httpd.server_close()
+        store.close()
+        raise StoreError(ident.refuse)
+    progress.step("identity", ident.detail)
     try:
         app = App(config, store, debug=debug, pair_key=pair_key)
         app.handover_startup = handover_startup

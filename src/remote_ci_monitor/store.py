@@ -6953,6 +6953,52 @@ class Store:
         )
         return [str(r["pair_id"]) for r in rows]
 
+    def merge_counts(self) -> dict[str, Any]:
+        """합치기(M9 PR6 §4.8)가 보는 이 메인의 일 — 잡 행 수 · 기다리는 잡 · 예약 잡 수와 가장 늦은
+        시작 시각(`latest_not_before`, epoch 초). 한 읽기로 읽는다."""
+        conn = self._conn()
+        jobs = conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0]
+        waiting = conn.execute(
+            "SELECT COUNT(*) FROM jobs WHERE state IN (?, ?)", (UPLOADING, QUEUED)
+        ).fetchone()[0]
+        sched = conn.execute(
+            "SELECT COUNT(*), MAX(not_before) FROM jobs WHERE state=?", (SCHEDULED,)
+        ).fetchone()
+        return {
+            "jobs": int(jobs),
+            "waiting": int(waiting),
+            "scheduled": int(sched[0]),
+            "latest_not_before": float(sched[1]) if sched[1] is not None else None,
+        }
+
+    def set_paused_unless_paused(self, by: str, now: datetime, *, reason: str) -> bool:
+        """정지가 없을 때만 `reason` 을 단 정지를 건다 — 사람이 건 정지는 덮지 않는다."""
+        with self._write() as conn:
+            held = conn.execute(_PAUSED_SQL).fetchone()
+            if held is not None:
+                return False
+            doc = {"by": by, "at": _ts(now), "reason": reason}
+            conn.execute(
+                "INSERT OR REPLACE INTO server_state (key, value) VALUES ('paused', ?)",
+                (json.dumps(doc),),
+            )
+        return True
+
+    def merge_knocked(self, url: str) -> bool:
+        """이 메인이 `url` 의 메인에 자동 노크를 이미 보냈는가(`merge_knocked:<url>` 행)."""
+        row = (
+            self._conn()
+            .execute("SELECT 1 FROM server_state WHERE key=?", (f"merge_knocked:{url}",))
+            .fetchone()
+        )
+        return row is not None
+
+    def mark_merge_knocked(self, url: str, now: datetime) -> None:
+        self._conn().execute(
+            "INSERT OR REPLACE INTO server_state (key, value) VALUES (?, ?)",
+            (f"merge_knocked:{url}", json.dumps({"at": _ts(now)})),
+        )
+
     def delete_token_row(self, name: str) -> bool:
         """토큰 행을 **지운다**(폐기가 아니다) — 취소된 교체의 자기 토큰 행이 이름을 쥐지 않게."""
         return self._conn().execute("DELETE FROM tokens WHERE name=?", (name,)).rowcount == 1

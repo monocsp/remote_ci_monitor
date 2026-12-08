@@ -286,6 +286,7 @@ def test_status_is_json_serializable_with_expected_shape():
         "pools",
         "irreversible_holds",  # M5t-b §4.8 — 열린 그룹 홀드(없으면 []) · 키 추가만
         "handover",  # M9 §4.3 13 — 교체 요약(없으면 null) · 키 추가만
+        "coordinators_seen",  # M9 PR6 §4.8 1 — 같은 망의 다른 메인(안 찾았으면 null) · 키 추가만
     }
     assert back["irreversible_holds"] == []
     assert set(back["server"]) == {

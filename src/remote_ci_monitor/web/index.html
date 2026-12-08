@@ -316,6 +316,19 @@
   </form>
 </dialog>
 
+<!-- 같은 망의 다른 메인에 합치기(M9 §4.8 3) — 띠의 「이 메인을 … 에 합치기」가 연다 -->
+<dialog id="merge-dialog" aria-labelledby="merge-dialog-title">
+  <form method="dialog" class="dlg">
+    <h2 id="merge-dialog-title" data-i18n="coordinators.merge.go">합치기</h2>
+    <p class="ho-ask" data-merge-text></p>
+    <p class="dlg-status sub" data-merge-status role="status"></p>
+    <div class="dlg-actions ho-actions">
+      <button type="button" class="btn" data-merge-close autofocus data-i18n="dialog.close">닫기</button>
+      <button type="submit" class="btn danger" data-merge-go data-i18n="coordinators.merge.go">합치기</button>
+    </div>
+  </form>
+</dialog>
+
 <!-- 연결된 기기 삭제 (M5z §4.8). 열 때 목록을 새로 읽고, 읽기 전에는 확인이 꺼져 있다. 첫 초점은 닫기다. -->
 <dialog id="device-dialog" aria-labelledby="device-dialog-title">
   <form method="dialog" class="dlg">

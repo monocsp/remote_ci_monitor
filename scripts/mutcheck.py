@@ -29602,6 +29602,242 @@ MUTANTS = (
             "tests/test_e2e_pair_rust_m13.py::test_rp84_an_unpaired_rust_worker_sends_no_hello_and_no_nonce_header",
         ),
     ),
+    # HO48: 시작할 때 같은 신원 검사를 하지 않는다.
+    Mutant(
+        name="m9-identity-check-skipped",
+        path="src/remote_ci_monitor/server.py",
+        old=(
+            "        # mutcheck: m9-identity-check-skipped\n"
+            "        ident = check_on_start(store, config, pair_key, sear"
+            "ch=search, log=log_line)\n"
+        ),
+        new=(
+            "        # mutcheck: m9-identity-check-skipped\n"
+            "        ident = check_on_start(\n"
+            "            store,\n"
+            "            config,\n"
+            "            pair_key,\n"
+            '            search=lambda: type("R", (), {"found": [], "erro'
+            'r": None})(),\n'
+            "            log=log_line,\n"
+            "        )\n"
+        ),
+        tests=(
+            (
+                "tests/test_coordinators_start.py::test_ho48_a_server_that_an"
+                "other_server_proves_to_be_itself_refuses_to_start"
+            ),
+            ("tests/test_coordinators_start.py::test_ho48_rcm_serve_ends_with_two_and_says_why"),
+        ),
+    ),
+    # HO77: 광고하지 않는 서버도 같은 망을 찾는다.
+    Mutant(
+        name="m9-identity-check-ignores-advertise",
+        path="src/remote_ci_monitor/coordinators.py",
+        old=(
+            "    if not advertise_enabled(config.server):  # mutcheck: m9"
+            "-identity-check-ignores-advertise\n"
+        ),
+        new=("    if False:  # mutcheck: m9-identity-check-ignores-advertise\n"),
+        tests=(
+            (
+                "tests/test_coordinators_start.py::test_ho77_a_server_that_do"
+                "es_not_advertise_never_searches"
+            ),
+        ),
+    ),
+    # HO131: 자기 응답기를 다른 메인으로 센다.
+    Mutant(
+        name="m9-seen-includes-self",
+        path="src/remote_ci_monitor/coordinators.py",
+        old=("        if f.name == name and f.port == port:  # mutcheck: m9-seen-includes-self\n"),
+        new="        if False:  # mutcheck: m9-seen-includes-self\n",
+        tests=(
+            (
+                "tests/test_coordinators_seen.py::test_ho131_the_server_itsel"
+                "f_is_left_out_of_the_servers_it_saw"
+            ),
+        ),
+    ),
+    # HO133: 같은 신원 서버가 사라지면 정지를 스스로 푼다.
+    Mutant(
+        name="m9-conflict-auto-resumes",
+        path="src/remote_ci_monitor/coordinators.py",
+        old="                # mutcheck: m9-conflict-auto-resumes\n",
+        new=(
+            "                # mutcheck: m9-conflict-auto-resumes\n"
+            "                self.store.clear_paused()\n"
+        ),
+        tests=(
+            (
+                "tests/test_coordinators_seen.py::test_ho133_the_pause_stays_"
+                "when_the_other_server_disappears"
+            ),
+        ),
+    ),
+    # HO135: 남은 잡이 있어도 노크한다.
+    Mutant(
+        name="m9-merge-before-queue-empty",
+        path="src/remote_ci_monitor/coordinators.py",
+        old=(
+            "        # mutcheck: m9-merge-before-queue-empty\n        if not self._merge_idle():\n"
+        ),
+        new=("        # mutcheck: m9-merge-before-queue-empty\n        if False:\n"),
+        tests=(
+            (
+                "tests/test_coordinators_merge.py::test_ho135_the_knock_waits"
+                "_until_the_waiting_jobs_are_done"
+            ),
+        ),
+    ),
+    # HO162: 막혔는데 이전 목록을 남겨 괜찮은 것으로 보인다.
+    Mutant(
+        name="m9-seen-blocked-keeps-old",
+        path="src/remote_ci_monitor/coordinators.py",
+        old=(
+            "            # mutcheck: m9-seen-blocked-keeps-old\n"
+            "            self._coord_seen = seen\n"
+        ),
+        new=(
+            "            # mutcheck: m9-seen-blocked-keeps-old\n"
+            "            self._coord_seen = self._coord_seen or seen\n"
+        ),
+        tests=(
+            (
+                "tests/test_coordinators_seen.py::test_ho162_a_blocked_search"
+                "_reports_unknown_not_the_old_list"
+            ),
+        ),
+    ),
+    # HO163: 예약 잡이 있어도 합치기를 받는다.
+    Mutant(
+        name="m9-merge-ignores-scheduled",
+        path="src/remote_ci_monitor/coordinators.py",
+        old=(
+            "            # mutcheck: m9-merge-ignores-scheduled\n"
+            '            if counts["scheduled"] > 0:\n'
+        ),
+        new=("            # mutcheck: m9-merge-ignores-scheduled\n            if False:\n"),
+        tests=(("tests/test_coordinators_merge.py::test_ho163_a_scheduled_job_refuses_the_merge"),),
+    ),
+    # HO164: 합치기 행에 번호가 없어 풀 수 없다.
+    Mutant(
+        name="m9-merge-row-without-id",
+        path="src/remote_ci_monitor/coordinators.py",
+        old=('                "id": hid,  # mutcheck: m9-merge-row-without-id\n'),
+        new="                # mutcheck: m9-merge-row-without-id\n",
+        tests=(
+            (
+                "tests/test_coordinators_merge.py::test_a_merge_row_has_an_id"
+                "_the_target_and_the_prior_pause"
+            ),
+            (
+                "tests/test_coordinators_merge.py::test_ho164_the_delete_with"
+                "_the_merge_id_lifts_the_merging"
+            ),
+        ),
+    ),
+    # HO165: 잡이 있는 메인도 스스로 노크한다.
+    Mutant(
+        name="m9-auto-merge-nonempty",
+        path="src/remote_ci_monitor/coordinators.py",
+        old=(
+            "        empty = (  # mutcheck: m9-auto-merge-nonempty\n"
+            '            counts["jobs"] == 0\n'
+        ),
+        new=(
+            "        empty = (  # mutcheck: m9-auto-merge-nonempty\n"
+            '            counts["jobs"] >= 0\n'
+        ),
+        tests=(
+            (
+                "tests/test_coordinators_merge.py::test_ho165_a_coordinator_w"
+                "ith_a_job_never_knocks_by_itself"
+            ),
+        ),
+    ),
+    # HO171: 대기 B 도 옛 메인을 같은 신원으로 보고 거절한다.
+    Mutant(
+        name="m9-identity-check-before-pending",
+        path="src/remote_ci_monitor/coordinators.py",
+        old=(
+            "    # mutcheck: m9-identity-check-before-pending\n"
+            '    if row is not None and row.get("state") == ch.PENDING:\n'
+        ),
+        new=("    # mutcheck: m9-identity-check-before-pending\n    if False:\n"),
+        tests=(
+            (
+                "tests/test_coordinators_start.py::test_ho171_a_pending_b_is_"
+                "not_stopped_by_the_old_coordinator_it_copies"
+            ),
+        ),
+    ),
+    # HO172: 교체하며 내려가는 옛 메인을 충돌로 센다.
+    Mutant(
+        name="m9-old-main-counts-as-conflict",
+        path="src/remote_ci_monitor/coordinators.py",
+        old=(
+            "            # mutcheck: m9-old-main-counts-as-conflict\n"
+            "            state = old_main_exception(health, done) if done"
+            " else None\n"
+        ),
+        new=("            # mutcheck: m9-old-main-counts-as-conflict\n            state = None\n"),
+        tests=(
+            (
+                "tests/test_coordinators_seen.py::test_ho172_ho181_the_old_co"
+                "ordinator_still_handing_over_is_not_a_conflict"
+            ),
+        ),
+    ),
+    # HO181: 은퇴한 옛 메인은 예외가 아니다.
+    Mutant(
+        name="m9-old-main-exception-sealed-only",
+        path="src/remote_ci_monitor/coordinators.py",
+        old=(
+            "    # mutcheck: m9-old-main-exception-sealed-only\n"
+            '    if state in (ch.SEALED, ch.RETIRED) and h.get("id") == d'
+            'one["id"]:\n'
+        ),
+        new=(
+            "    # mutcheck: m9-old-main-exception-sealed-only\n"
+            '    if state == ch.SEALED and h.get("id") == done["id"]:\n'
+        ),
+        tests=(
+            (
+                "tests/test_coordinators_seen.py::test_ho172_ho181_the_old_co"
+                "ordinator_still_handing_over_is_not_a_conflict"
+            ),
+        ),
+    ),
+    # HO184: 관리자가 아니어도 합치기를 시작한다.
+    Mutant(
+        name="m9-merge-admin-check-skipped",
+        path="src/remote_ci_monitor/server.py",
+        old=(
+            "            admin = self.app.require_admin(self._token())  #"
+            " mutcheck: m9-merge-admin-check-skipped\n"
+        ),
+        new=(
+            '            admin = type("A", (), {"name": "anyone"})()  # m'
+            "utcheck: m9-merge-admin-check-skipped\n"
+        ),
+        tests=(
+            ("tests/test_coordinators_merge.py::test_ho184_the_merge_route_is_for_admins_only"),
+        ),
+    ),
+    # HO137: 합친 뒤의 표식에 서브가 됐다는 값이 없다.
+    Mutant(
+        name="m9-merge-marker-without-sub-mark",
+        path="src/remote_ci_monitor/coordinators.py",
+        old=('            "became_sub_at": at,\n        }\n        if not write_marker_new('),
+        new=("        }\n        if not write_marker_new("),
+        tests=(
+            (
+                "tests/test_coordinators_merge.py::test_ho137_after_the_appro"
+                "val_this_computer_is_a_worker_of_the_other_coordinator"
+            ),
+        ),
+    ),
 )
 
 

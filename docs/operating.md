@@ -2357,6 +2357,41 @@ The address check reads the connection's own source address, never a forwarded h
 reverse proxy on the coordinator every browser arrives from loopback, so the check proves nothing
 there: do not put this route behind a proxy that sits on the coordinator itself.
 
+## Two coordinators on one network
+
+A coordinator that advertises on the network looks for other rcm servers there once a minute and
+sends each a `POST /pair/hello` with its own first paired token. The answer says whether that
+server holds the same identity key (`coordinators_seen` in `/api/status`, a line in the band above
+the summary). Three things can follow.
+
+- **A different identity.** The band says another coordinator is on the network and gives an
+  admin **Merge this main into <name>**. The merge refuses to start while a scheduled job waits
+  here (`409 merge_has_scheduled`, with how many and the latest start time); new jobs are refused
+  (`409 handing_over`) while the jobs here finish, then this server knocks on the other one like
+  any new machine. When the other main's admin approves, this computer becomes its worker, the
+  server service stops and the page of this main says where it went. Cancel in the band, or
+  `DELETE /api/handover`, lifts the merge up to the approval. A coordinator with no jobs and no
+  paired machine knocks once, by itself, on every other coordinator it sees.
+- **The same identity** (a copied `data_dir`). A server that sees this at start refuses with exit
+  2 (`cannot start server: another server on this network proves this server's identity …`); one
+  that is running pauses itself (`paused.reason = identity_conflict`, by `rcm`). A pause an
+  operator set is never overwritten. Neither case resumes by itself, not even when the other copy
+  goes away: the band says so and gives **Resume** once you decided which copy stays. The old
+  coordinator of a handover that is under way is not a conflict.
+- **Unknown.** When the search itself is blocked (no Local Network permission on macOS, no
+  multicast), the band says so and the status document gives `servers: null` plus the error name.
+  Nothing is read as "no other coordinator".
+
+The start step list has one more step, `identity`, between `database` and `app`: `checked`,
+`skipped: advertise off`, `skipped: no paired tokens`, `skipped: pending` or `blocked: <errno>`.
+
+### When the coordinator is gone
+
+If the machine that held the identity is lost for good and you started another one from a copy of
+its `data_dir`, the copy pauses while both are visible. Once the lost machine is off, resume the
+copy from the band. If you would rather give the copy its own identity, follow
+[Resetting the server's identity](#resetting-the-servers-identity).
+
 ## Moving the coordinator to another machine
 
 The coordinator can move to one of its paired workers: its queue, its history, its tokens, its
