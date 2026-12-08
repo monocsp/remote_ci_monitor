@@ -23110,8 +23110,8 @@ MUTANTS = (
         # `curl -o -` 도 파일로 받는 명령으로 본다 — 표준 출력으로 셸에 가는 줄이 지난다(2라운드)
         name="m8-guard-curl-output-dash-is-a-file",
         path="tools/guard_production.py",
-        old='        return any(t != "-" for t in _curl_targets(words))\n',
-        new="        return bool(_curl_targets(words))\n",
+        old=("        return bool(targets) and not any(t in STDOUT_NAMES for t in targets)\n"),
+        new="        return bool(targets)\n",
         tests=(
             "tests/test_guard_install_m8.py::test_review_med2_med3_other_spellings_of_running_the_installer_are_refused",
         ),
@@ -23124,6 +23124,47 @@ MUTANTS = (
         new="        for stage in chain[-2:-1]:\n",
         tests=(
             "tests/test_guard_install_m8.py::test_review_med2_med3_other_spellings_of_running_the_installer_are_refused",
+        ),
+    ),
+    Mutant(
+        # `/dev/stdout` · `/dev/fd/1` 을 파일로 센다 — 표준 출력의 다른 이름이 지난다(3라운드)
+        name="m8-guard-stdout-device-is-a-file",
+        path="tools/guard_production.py",
+        old=('STDOUT_NAMES = frozenset({"-", "/dev/stdout", "/dev/fd/1", "/proc/self/fd/1"})\n'),
+        new='STDOUT_NAMES = frozenset({"-"})\n',
+        tests=(
+            "tests/test_guard_install_m8.py::test_review_med2_med3_other_spellings_of_running_the_installer_are_refused",
+        ),
+    ),
+    Mutant(
+        # wget 의 출력 대상을 보지 않는다 — `-O /dev/stdout` 이 지난다(3라운드)
+        name="m8-guard-wget-ignores-its-output-target",
+        path="tools/guard_production.py",
+        old="        return not any(t in STDOUT_NAMES for t in _wget_targets(words))\n",
+        new="        return True\n",
+        tests=(
+            "tests/test_guard_install_m8.py::test_review_med2_med3_other_spellings_of_running_the_installer_are_refused",
+        ),
+    ),
+    Mutant(
+        # 대상 하나라도 파일이면 파일로 센다 — 주소 여럿 중 표준 출력이 지난다(3라운드)
+        name="m8-guard-one-file-target-hides-stdout",
+        path="tools/guard_production.py",
+        old=("        return bool(targets) and not any(t in STDOUT_NAMES for t in targets)\n"),
+        new="        return any(t not in STDOUT_NAMES for t in targets)\n",
+        tests=(
+            "tests/test_guard_install_m8.py::test_review_med2_med3_other_spellings_of_running_the_installer_are_refused",
+        ),
+    ),
+    Mutant(
+        # 안전한 경로에 sudo 가 없어도 「거절했다」고 말한다 — 이유를 숨긴다(IN144, 3라운드)
+        name="m8-no-sudo-says-declined",
+        path="src/remote_ci_monitor/install.py",
+        old='        if sudo_program(self.env) is None:\n            return "no-sudo"\n',
+        new='        if False:\n            return "no-sudo"\n',
+        tests=(
+            "tests/test_install_admin_m8.py::"
+            "test_in144_without_a_sudo_in_the_safe_path_nothing_is_asked_or_run",
         ),
     ),
     # ── M9 PR1 — 역할 없는 setup 이 찾고, 0대면 묻지 않고 메인이 된다 (docs/m9-workplan.md §7.2) ──

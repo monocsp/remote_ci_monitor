@@ -1165,14 +1165,38 @@ def _curl_targets(words: list[str]) -> list[str]:
     return out
 
 
+#: 표준 출력을 가리키는 이름들 — `-` 와 장치 파일 셋
+STDOUT_NAMES = frozenset({"-", "/dev/stdout", "/dev/fd/1", "/proc/self/fd/1"})
+
+
+def _wget_targets(words: list[str]) -> list[str]:
+    """`wget` 이 받은 글을 쓰는 곳들 — `-O X` · `-OX` · `-qO X` · `-qO-` · `--output-document X` ·
+    `--output-document=X`. `-O` 가 없으면 빈 목록이다(주소에서 딴 이름의 파일에 쓴다)."""
+    out: list[str] = []
+    for at, w in enumerate(words):
+        nxt = words[at + 1] if at + 1 < len(words) else ""
+        if w == "--output-document":
+            out.append(nxt)
+        elif w.startswith("--output-document="):
+            out.append(w.split("=", 1)[1])
+        elif w.startswith("--") or not w.startswith("-"):
+            continue
+        else:
+            found = re.fullmatch(r"-[A-Za-z]*O(.*)", w)
+            if found:
+                out.append(found.group(1) or nxt)
+    return out
+
+
 def _fetch_to_file(head: str, words: list[str]) -> bool:
     """`curl` · `wget` 이 받은 것을 표준 출력이 아니라 파일로 쓰는가 — 그러면 셸에 파이프로 넘어가지
-    않는다. `-o -` · `--output -` 는 표준 출력이다."""
+    않는다. 출력 대상이 하나라도 표준 출력(`STDOUT_NAMES`)이면 아니다 — `curl` 은 주소와 `-o` 를
+    차례로 짝지어서 주소 여럿에 하나만 표준 출력일 수 있다."""
     if head == "curl":
-        return any(t != "-" for t in _curl_targets(words))
+        targets = _curl_targets(words)
+        return bool(targets) and not any(t in STDOUT_NAMES for t in targets)
     if head == "wget":
-        joined = " ".join(words)
-        return not re.search(r"(?:^|\s)-[A-Za-z]*O\s*-(?:\s|$)|--output-document(?:=|\s+)-", joined)
+        return not any(t in STDOUT_NAMES for t in _wget_targets(words))
     return False
 
 

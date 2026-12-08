@@ -347,7 +347,7 @@ def _trusted_admin_path(path: str) -> bool:
 class AdminOutcome:
     """관리자 부분(§4.2 의 11)의 결과 — 요약이 읽는다."""
 
-    status: str = "none"  # none | ran | declined | interrupted
+    status: str = "none"  # none | ran | declined | no-sudo | interrupted
     done: list[str] = field(default_factory=list)
     failed: list[str] = field(default_factory=list)
     declined: list[str] = field(default_factory=list)
@@ -446,7 +446,10 @@ class AdminSession:
 
     # ── 시작과 끝 ──
     def begin(self) -> str:
-        """`declined` · `interrupted` · `ok`. 암호를 물을 수 있는 호출은 이 `sudo -v` 하나뿐이다."""
+        """`no-sudo` · `declined` · `interrupted` · `ok`. 암호를 물을 수 있는 호출은 이 `sudo -v`
+        하나뿐이다. 안전한 경로에 `sudo` 가 없으면 아무것도 부르지 않고 그렇다고 알린다."""
+        if sudo_program(self.env) is None:
+            return "no-sudo"
         self._hold_signals()
         code, _ = self.sudo(["-v"], tty=True)
         if self.signum in (signal.SIGTERM, signal.SIGHUP):  # 거절이 아니라 중단이다
@@ -641,6 +644,11 @@ def run_admin(
     session = AdminSession(env, marker)
     try:
         state = session.begin()
+        if state == "no-sudo":
+            out.status = "no-sudo"
+            out.declined = [s.name for s in steps]
+            out.lines.append(ci.no_sudo_line(out.declined))
+            return out
         if state == "declined":
             out.status = "declined"
             out.declined = [s.name for s in steps]
@@ -1406,7 +1414,7 @@ class _Phase:
         for item in admin_items:
             self.state[item.tool] = (
                 "declined"
-                if out.status == "declined"
+                if out.status in ("declined", "no-sudo")
                 else "ok"
                 if item.tool in out.done
                 else "failed"

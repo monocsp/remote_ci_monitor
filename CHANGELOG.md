@@ -388,8 +388,10 @@ of a key bumps that number and is listed here.
   release guard also refuses `python -mremote_ci_monitor.install`, a `-c` text that imports the
   installer, `. rcm-install.sh`, `source rcm-install.sh` and the script piped into a shell, also
   through `curl -o -` or other commands in between. The installer finds `sudo` in
-  `/usr/sbin:/usr/bin:/sbin:/bin`, not in your `PATH`, and SIGTERM or SIGHUP at the password
-  prompt stops the install (only Ctrl-C is a refusal).
+  `/usr/sbin:/usr/bin:/sbin:/bin`, not in your `PATH` (and says `not done (sudo not found)` when
+  there is none), and SIGTERM or SIGHUP at the password prompt stops the install (only Ctrl-C is
+  a refusal). The guard also treats `/dev/stdout`, `/dev/fd/1` and `/proc/self/fd/1` as standard
+  output for `curl` and `wget`.
 
 ## [0.16.0] - 2026-12-04
 
