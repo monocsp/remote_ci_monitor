@@ -721,6 +721,19 @@ mod tests {
     }
 
     #[test]
+    fn rp3_c_redact_userinfo_rows_are_the_shared_vector() {
+        // 같은 줄을 Python `redact_userinfo` 도 시험한다 — 비밀번호의 `/` 도 같은 답이다
+        let doc = vector();
+        let rows = rows(&doc, "redact_userinfo");
+        assert!(rows.iter().any(|r| r.get("url").and_then(Value::as_str) == Some("http://alice:pa/ss@h:8787")));
+        for row in rows {
+            let url = row.get("url").and_then(Value::as_str).unwrap();
+            let want = row.get("want").and_then(Value::as_str).unwrap();
+            assert_eq!(redact_userinfo(url), want, "{url}");
+        }
+    }
+
+    #[test]
     fn rp4_classify_hello_rows_are_the_vector() {
         let doc = vector();
         let list = rows(&doc, "classify_hello");

@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 
+from pair_vectors import VECTOR
 from remote_ci_monitor import (
     __version__,
     doctor,
@@ -74,6 +75,13 @@ def _fetch(rec, tmp_path):
 def test_rp_redact_userinfo_hides_a_password_with_a_slash():
     # 비밀번호의 `/` 에서 끊기면 `pa/ss` 의 뒷부분이 로그에 남는다(Rust 는 마지막 `@` 까지 지운다)
     assert redact_userinfo("http://alice:pa/ss@h:8787") == "http://***@h:8787"
+
+
+def test_rp_redact_userinfo_rows_of_the_shared_vector_are_what_python_answers():
+    rows = json.loads(VECTOR.read_text(encoding="utf-8"))["redact_userinfo"]
+    assert any(r["url"] == "http://alice:pa/ss@h:8787" for r in rows)
+    for row in rows:
+        assert redact_userinfo(row["url"]) == row["want"], row["url"]
 
 
 # ── 바이너리 받기: 다시 해 볼 실패와 종료 2 인 실패(RP39 · RP191 · RP190) ───────────────────────
