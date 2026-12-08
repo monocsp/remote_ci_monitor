@@ -178,6 +178,15 @@ def test_lv105_another_computers_client_is_refused_and_nothing_changes(srv):
     untouched(srv, "build-01")
 
 
+def test_lv105_another_computers_client_from_the_address_of_the_target_is_refused(srv):
+    # 주소 길은 맞다(build-01 의 주소) — 그래도 토큰 길이 다른 컴퓨터를 말하면 끊을 수 없다
+    status, answer = at(
+        srv, A_IP, "POST", "/api/devices/leave", token="build-02-web", json_body=leave_body(srv)
+    )
+    assert status == 403 and answer.get("code") == "not_this_computer", answer
+    untouched(srv, "build-01")
+
+
 @pytest.mark.parametrize("host", [None, "build-01"])
 def test_lv105_an_admin_token_is_refused_even_with_a_paired_host(srv, host):
     client(srv, "main-web", host, kind="admin")
