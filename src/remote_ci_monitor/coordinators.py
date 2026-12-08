@@ -43,6 +43,7 @@ from remote_ci_monitor.core.status import iso
 from remote_ci_monitor.handover import (
     BEFORE_SUFFIX,
     _api_error,
+    _config_guard,
     _manager,
     config_folder,
     read_marker,
@@ -52,6 +53,7 @@ from remote_ci_monitor.handover import (
     write_marker_new,
     write_private,
 )
+from remote_ci_monitor.mdns import local_ipv4s
 
 if TYPE_CHECKING:
     from remote_ci_monitor.config import ServerConfig
@@ -89,11 +91,21 @@ def own_name(config: ServerConfig) -> str:
     return config.server.advertise_name or socket.gethostname().split(".")[0] or "host"
 
 
-def candidates(found: Any, name: str, port: int) -> list[Any]:
-    """찾은 서버에서 자기 응답기(이름 + 포트가 같다, F58)를 빼고 최대 `CANDIDATES_MAX` 개."""
+def own_ips() -> frozenset[str]:
+    """이 컴퓨터의 비루프백 IPv4 들 — 못 읽으면 빈 집합."""
+    try:
+        return frozenset(local_ipv4s())
+    except Exception:  # noqa: BLE001 — 자기를 알아보는 보조 수단이다
+        return frozenset()
+
+
+def candidates(found: Any, name: str, port: int, ips: frozenset[str] = frozenset()) -> list[Any]:
+    """찾은 서버에서 자기 응답기를 빼고 최대 `CANDIDATES_MAX` 개. 자기는 이름 + 포트가 같거나(F58)
+    포트가 같고 주소가 이 컴퓨터의 것인 서버다 — 광고하는 이름이 달라도 알아본다."""
     out = []
     for f in found:
-        if f.name == name and f.port == port:  # mutcheck: m9-seen-includes-self
+        mine = f.port == port and (f.name == name or any(ip in ips for ip in f.ips))
+        if mine:  # mutcheck: m9-seen-includes-self
             continue
         out.append(f)
     return out[:CANDIDATES_MAX]
@@ -179,7 +191,7 @@ def look(
     if getattr(result, "error", None):
         return {"checked_at": checked, "error": str(result.error), "servers": None}, []
     servers: list[dict[str, Any]] = []
-    cands = candidates(result.found, name, port)
+    cands = candidates(result.found, name, port, own_ips())
     for f in cands:
         same = False
         if pair_id is not None and k is not None:
@@ -241,7 +253,7 @@ def check_on_start(
         return IdentityStart(f"blocked: {blocked}")
     k = derive_pair_secret(pair_key, pair_ids[0])
     done = store.handover_done()
-    for f in candidates(result.found, own_name(config), config.server.port):
+    for f in candidates(result.found, own_name(config), config.server.port, own_ips()):
         try:
             verdict = getattr(hello(f.address, pair_ids[0], k), "verdict", None)
         except Exception:  # noqa: BLE001
@@ -570,13 +582,15 @@ class CoordinatorsMixin:
         return {"handover": None, "last": self.store.handover_last()}
 
     def _merge_idle(self) -> bool:
-        """도는 잡 · 대기 잡 · 업로드 · 묶음이 모두 0 인가."""
+        """도는 잡 · 대기 잡 · 예약 잡 · 업로드 · 묶음이 모두 0 인가."""
         busy = self.store.handover_busy()
+        counts = self.store.merge_counts()
         return (
             busy["running"] == 0
             and busy["uploading"] == 0
             and busy["bundles"] == 0
-            and self.store.merge_counts()["waiting"] == 0
+            and counts["waiting"] == 0
+            and counts["scheduled"] == 0  # mutcheck: m9-merge-idle-ignores-scheduled
         )
 
     def tick_merge(self) -> None:
@@ -725,7 +739,20 @@ class CoordinatorsMixin:
         은퇴 모드."""
         with self._merge_lock:  # 두 스레드(고리 · 노크)가 같은 합치기를 두 번 마치지 않는다
             pending = self._merge_doc
-            if pending is None or not self._merge_idle():
+            if pending is None:
+                return
+            if pending["auto"] and self.store.merge_counts()["scheduled"] > 0:
+                # 스스로 노크한 합치기 — 노크하는 사이 예약 잡이 생겼다. 서브가 되면 그 잡이 이
+                # 메인에 남아 돌지 못하니 합치기를 접고 이 메인으로 계속 일한다
+                self._merge_doc = None
+                self._merge_info = None
+                self.log(
+                    f"merge {pending['id']}: a scheduled job appeared while the knock waited — "
+                    f"staying a coordinator; the token '{pending['doc'].get('name')}' on "
+                    f"{pending['to_url']} is not used, revoke it there"
+                )
+                return
+            if not self._merge_idle():
                 return
             self._merge_doc = None
         hid, to_url, auto, doc = pending["id"], pending["to_url"], pending["auto"], pending["doc"]
@@ -789,34 +816,44 @@ class CoordinatorsMixin:
             text = text.replace(f"pool = {json.dumps(DEFAULT_POOL)}", f"pool = {json.dumps(pool)}")
         target = worker_config_path(config)
         target.parent.mkdir(parents=True, exist_ok=True)
-        aside = None
-        if target.exists():
-            aside = Path(f"{target}{BEFORE_SUFFIX}{hid}")
-            n = 2
-            while aside.exists():
-                aside = Path(f"{target}{BEFORE_SUFFIX}{hid}-{n}")
-                n += 1
-            target.replace(aside)
-        try:
-            write_private(target, text.encode("utf-8"))
-            _register_worker_service(config, target)
-        except BaseException:
-            with contextlib.suppress(OSError):
-                target.unlink()
-                if aside is not None:
-                    aside.replace(target)
-            raise
-        at = iso(datetime.now().astimezone())
-        marker = {  # mutcheck: m9-merge-marker-without-sub-mark
-            "v": 1,
-            "kind": ch.KIND_MERGE,
-            "id": hid,
-            "to_url": to_url,
-            "at": at,
-            "became_sub_at": at,
-        }
-        if not write_marker_new(data_dir, marker):
+        # mutcheck: m9-join-marker-checked-late
+        if read_marker(data_dir) is not None:  # 서비스를 건드리기 전에 본다(표식이 맨 끝이다)
             raise OSError("handed-over.json already exists")
+        with _config_guard(target, self.log):
+            aside = None
+            if target.exists():
+                aside = Path(f"{target}{BEFORE_SUFFIX}{hid}")
+                n = 2
+                while aside.exists():
+                    aside = Path(f"{target}{BEFORE_SUFFIX}{hid}-{n}")
+                    n += 1
+                target.replace(aside)
+            registering = False
+            try:
+                write_private(target, text.encode("utf-8"))
+                registering = True  # 서비스가 반쯤 올라가다 말아도 내린다
+                _register_worker_service(config, target)
+                at = iso(datetime.now().astimezone())
+                marker = {  # mutcheck: m9-merge-marker-without-sub-mark
+                    "v": 1,
+                    "kind": ch.KIND_MERGE,
+                    "id": hid,
+                    "to_url": to_url,
+                    "at": at,
+                    "became_sub_at": at,
+                }
+                if not write_marker_new(data_dir, marker):
+                    raise OSError("handed-over.json already exists")
+            except BaseException:
+                if registering:
+                    with contextlib.suppress(Exception):
+                        _unregister_worker_service()  # mutcheck: m9-join-service-left-up
+                with contextlib.suppress(OSError):
+                    target.unlink()
+                if aside is not None:
+                    with contextlib.suppress(OSError):
+                        aside.replace(target)
+                raise
 
 
 def _register_worker_service(config: ServerConfig, target: Path) -> None:
@@ -846,6 +883,16 @@ def _register_worker_service(config: ServerConfig, target: Path) -> None:
     staged.parent.mkdir(parents=True, exist_ok=True)
     staged.write_bytes(data)
     install.register_service(staged, label=label, manager=manager)
+
+
+def _unregister_worker_service() -> None:
+    """`_register_worker_service` 가 올린 워커 서비스를 같은 관리자 · 같은 라벨로 내린다."""
+    from remote_ci_monitor import install
+
+    manager = _manager()
+    if manager is None:
+        return
+    install.remove_service(worker_service_label(), manager=manager)
 
 
 def _new_id() -> str:

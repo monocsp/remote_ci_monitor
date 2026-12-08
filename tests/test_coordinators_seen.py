@@ -240,3 +240,16 @@ def test_a_server_without_paired_tokens_lists_others_but_proves_nothing(
         assert body["coordinators_seen"]["servers"][0]["same_identity"] is False
     finally:
         s.close()
+
+
+def test_review1_low5_its_own_responder_under_another_name_is_not_a_copy(srv, monkeypatch):
+    from remote_ci_monitor import coordinators
+
+    monkeypatch.setattr(coordinators, "local_ipv4s", lambda: ["192.0.2.77"])
+    port = srv.app.config.server.port
+    me = found("renamed", ip="192.0.2.77", port=port)
+    srv.net.found = [me]
+    srv.net.verdicts[me.address] = "ok"  # 자기 hello 는 자기 신원을 증명한다
+    round_(srv)
+    assert seen(srv)["servers"] == []
+    assert srv.store.get_paused() is None

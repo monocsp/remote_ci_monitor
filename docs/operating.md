@@ -2371,7 +2371,9 @@ the summary). Three things can follow.
   any new machine. When the other main's admin approves, this computer becomes its worker, the
   server service stops and the page of this main says where it went. Cancel in the band, or
   `DELETE /api/handover`, lifts the merge up to the approval. A coordinator with no jobs and no
-  paired machine knocks once, by itself, on every other coordinator it sees.
+  paired machine knocks once, by itself, on every other coordinator it sees; if a scheduled job
+  appears while that knock waits, it stays a coordinator instead of stranding the job. The worker
+  service is taken down again when the merge fails after it started.
 - **The same identity** (a copied `data_dir`). A server that sees this at start refuses with exit
   2 (`cannot start server: another server on this network proves this server's identity …`); one
   that is running pauses itself (`paused.reason = identity_conflict`, by `rcm`). A pause an

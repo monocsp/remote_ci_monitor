@@ -11212,15 +11212,18 @@
   function submitMerge() {
     var dlg = $("#merge-dialog");
     if (!dlg || !mergeTo) return;
+    var sent = state.token;   // 부른 때의 토큰 — 토큰이 바뀐 뒤에 온 답은 버린다(fetchRouting 과 같다)
     var go = dlg.querySelector("[data-merge-go]"), status = dlg.querySelector("[data-merge-status]");
     go.disabled = true;
     nearbyCall("merge", { url: mergeTo }).catch(function () { return null; }).then(function (r) {
       if (!r) { go.disabled = false; return; }
+      if (state.token !== sent) { go.disabled = false; return; }   // mutcheck: m9-web-merge-late-answer-shown
       if (r.ok) { dlg.close(); refreshAfterMerge(); return; }
       go.disabled = false;
       var b = r.body || {};
-      status.textContent = b.code === "merge_has_scheduled" && Array.isArray(b.scheduled)
-        ? tr("coordinators.merge.scheduled", { count: b.scheduled.length })
+      var count = typeof b.scheduled === "number" ? b.scheduled : (Array.isArray(b.scheduled) ? b.scheduled.length : null);
+      status.textContent = b.code === "merge_has_scheduled" && count !== null
+        ? tr("coordinators.merge.scheduled", { count: count })
         : tr("coordinators.merge.failed", { detail: nearbyErrorText(r, L()) });
     });
   }
@@ -11301,9 +11304,11 @@
       else if (t.hasAttribute("data-handover-live")) openHandoverConfirm("live", nbCell(s.target), t);
       else if (t.hasAttribute("data-merge-to")) openMergeDialog(t.getAttribute("data-merge-to"), t.getAttribute("data-merge-name"), t);
       else if (t.hasAttribute("data-merge-cancel")) {
-        nearbyCall("handoverCancel", "").catch(function () { return null; }).then(function (r) { if (r) refreshAfterMerge(); });
+        var sentC = state.token;
+        nearbyCall("handoverCancel", "").catch(function () { return null; }).then(function (r) { if (r && state.token === sentC) refreshAfterMerge(); });
       } else if (t.hasAttribute("data-merge-resume")) {
-        nearbyCall("resume").catch(function () { return null; }).then(function (r) { if (r) refreshAfterMerge(); });
+        var sentR = state.token;
+        nearbyCall("resume").catch(function () { return null; }).then(function (r) { if (r && state.token === sentR) refreshAfterMerge(); });
       }
     });
     var mdlg = $("#merge-dialog");

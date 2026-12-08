@@ -29653,8 +29653,8 @@ MUTANTS = (
     Mutant(
         name="m9-seen-includes-self",
         path="src/remote_ci_monitor/coordinators.py",
-        old=("        if f.name == name and f.port == port:  # mutcheck: m9-seen-includes-self\n"),
-        new="        if False:  # mutcheck: m9-seen-includes-self\n",
+        old=("        if mine:  # mutcheck: m9-seen-includes-self\n"),
+        new="        if False and mine:  # mutcheck: m9-seen-includes-self\n",
         tests=(
             (
                 "tests/test_coordinators_seen.py::test_ho131_the_server_itsel"
@@ -29832,8 +29832,12 @@ MUTANTS = (
     Mutant(
         name="m9-merge-marker-without-sub-mark",
         path="src/remote_ci_monitor/coordinators.py",
-        old=('            "became_sub_at": at,\n        }\n        if not write_marker_new('),
-        new=("        }\n        if not write_marker_new("),
+        old=(
+            '                    "became_sub_at": at,\n'
+            "                }\n"
+            "                if not write_marker_new("
+        ),
+        new=("                }\n                if not write_marker_new("),
         tests=(
             (
                 "tests/test_coordinators_merge.py::test_ho137_after_the_appro"
@@ -29860,6 +29864,48 @@ MUTANTS = (
         tests=(
             "tests/test_leave_cleanup_m10.py::test_lv160_a_mode_is_changed_only_inside_a_piece_folder",
         ),
+    ),
+    # 리뷰 MED 1: 예약 잡이 있어도 합칠 수 있다고 본다.
+    Mutant(
+        name="m9-merge-idle-ignores-scheduled",
+        path="src/remote_ci_monitor/coordinators.py",
+        old='            and counts["scheduled"] == 0  # mutcheck: m9-merge-idle-ignores-scheduled\n',  # noqa: E501
+        new="            and True  # mutcheck: m9-merge-idle-ignores-scheduled\n",
+        tests=(
+            "tests/test_coordinators_merge.py::test_review1_med1_the_idle_check_counts_scheduled_jobs",
+            "tests/test_coordinators_merge.py::test_review1_med1_a_scheduled_job_that_came_during_the_auto_knock_is_not_stranded",
+        ),
+    ),
+    # 리뷰 MED 2: 이미 있는 표식을 서비스를 올린 뒤에야 본다.
+    Mutant(
+        name="m9-join-marker-checked-late",
+        path="src/remote_ci_monitor/coordinators.py",
+        old="        # mutcheck: m9-join-marker-checked-late\n        if read_marker(data_dir) is not None:  # 서비스를 건드리기 전에 본다(표식이 맨 끝이다)\n",  # noqa: E501
+        new="        # mutcheck: m9-join-marker-checked-late\n        if False:\n",
+        tests=(
+            "tests/test_coordinators_merge.py::test_review1_med2_a_marker_that_already_exists_is_found_before_the_service_is_touched",
+        ),
+    ),
+    # 리뷰 MED 2: 표식을 못 써도 워커 서비스를 내리지 않는다.
+    Mutant(
+        name="m9-join-service-left-up",
+        path="src/remote_ci_monitor/coordinators.py",
+        old="                        _unregister_worker_service()  # mutcheck: m9-join-service-left-up\n",  # noqa: E501
+        new="                        pass  # mutcheck: m9-join-service-left-up\n",
+        tests=(
+            "tests/test_coordinators_merge.py::test_review1_med2_a_failed_marker_write_takes_the_worker_service_down_again",
+        ),
+    ),
+    # 리뷰 6: 토큰이 바뀐 뒤에 온 합치기 답을 그린다.
+    Mutant(
+        name="m9-web-merge-late-answer-shown",
+        path="src/remote_ci_monitor/web/app.js",
+        old="      if (state.token !== sent) { go.disabled = false; return; }   // mutcheck: m9-web-merge-late-answer-shown\n",  # noqa: E501
+        new="      // mutcheck: m9-web-merge-late-answer-shown\n",
+        tests=(
+            "tests/test_web_browser_coordinators.py::test_review1_unknown6_a_merge_answer_after_a_token_change_is_dropped",
+        ),
+        needs_chrome=True,
     ),
 )
 

@@ -49,8 +49,12 @@ FAKE_JS = r"""
         return answer(200, { merge: null, counts: { jobs: 0, scheduled: 0, paired: 1,
           latest_not_before: null } });
       }
-      return answer(200, F.merge_reply || { handover: { id: "m1", kind: "merge",
-        state: "merging", to_url: "http://192.0.2.20:8787" } });
+      const reply = () => answer(F.merge_status || 200, F.merge_reply || { handover: {
+        id: "m1", kind: "merge", state: "merging", to_url: "http://192.0.2.20:8787" } });
+      if (F.merge_hold && method === "POST" && p === "/api/merge") {
+        return new Promise((go) => { window.rcmRelease = () => go(reply()); });
+      }
+      return reply();
     }
     return real(path, opts);
   };
@@ -151,4 +155,42 @@ def test_ho134_a_merging_main_shows_the_line_and_a_cancel_button(srv, tmp_path):
         _js_wait(c, _q("#coordinator-banner [data-coordinator-line='merging']", " !== null"))
         c.eval(_q("#coordinator-banner [data-merge-cancel]", ".click()"))
         _js_wait(c, "window.rcmFake.calls.some(x => x[0] === 'DELETE')")
+        assert c.page_errors() == []
+
+
+def _press_merge(c: Chrome) -> None:
+    c.eval(_q("#coordinator-banner [data-merge-to]", ".click()"))
+    _js_wait(c, f"{DLG} !== null && {DLG}.open")
+    c.eval(_q("#merge-dialog [data-merge-go]", ".click()"))
+
+
+@needs_chrome
+def test_review1_low4_a_scheduled_refusal_shows_the_count_the_server_sent(srv, tmp_path):
+    reply = {"error": "scheduled", "code": "merge_has_scheduled", "scheduled": 2}
+    config = {"seen": _seen(OTHER), "merge_status": 409, "merge_reply": reply}
+    with Chrome(tmp_path / "chrome-r1-low4", window="1200,900") as c:
+        _open(c, srv, config)
+        _js_wait(c, _q("#coordinator-banner [data-merge-to]", " !== null"))
+        _press_merge(c)
+        _js_wait(c, f"{DLG}.querySelector('[data-merge-status]').innerText.includes('2')")
+        assert c.page_errors() == []
+
+
+@needs_chrome
+def test_review1_unknown6_a_merge_answer_after_a_token_change_is_dropped(srv, tmp_path):
+    with Chrome(tmp_path / "chrome-r1-late", window="1200,900") as c:
+        _open(c, srv, {"seen": _seen(OTHER), "merge_hold": True})
+        _js_wait(c, _q("#coordinator-banner [data-merge-to]", " !== null"))
+        _press_merge(c)
+        _js_wait(c, "typeof window.rcmRelease === 'function'")
+        c.eval(
+            "(() => { localStorage.setItem('rcm.token', 'tok-other-tab');"
+            " window.dispatchEvent(new StorageEvent('storage',"
+            " {key: 'rcm.token', newValue: 'tok-other-tab'})); })()"
+        )
+        c.frames(2)
+        c.eval("window.rcmRelease()")
+        c.frames(3)
+        assert c.eval(f"{DLG}.open") is True  # 늦은 성공이 창을 닫지 않는다
+        assert c.eval(_q("#merge-dialog [data-merge-go]", ".disabled")) is False
         assert c.page_errors() == []
