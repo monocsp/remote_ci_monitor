@@ -26713,6 +26713,35 @@ MUTANTS = (
         runner="node",
     ),
     Mutant(
+        # /api/routing 을 못 읽으면 마지막 문서를 그대로 보인다(fail-open)
+        name="m7-routing-failure-keeps-last",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            "      if (!r.ok) return null;   // 404 · 401 · 5xx 모두 문서 없음이다 — "
+            "mutcheck: m7-routing-failure-keeps-last"
+        ),
+        new="      if (!r.ok) return state.routing;",
+        tests=(
+            "tests/test_web_browser_routing.py::"
+            "test_pk119_a_failed_read_after_a_good_document_removes_the_block",
+        ),
+        needs_chrome=True,
+    ),
+    Mutant(
+        # 토큰이 바뀐 뒤에 닿은 옛 토큰의 답을 그대로 보인다
+        name="m7-routing-late-answer-shown",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            '      if (mine()) state.routing = doc && typeof doc === "object" ? doc : null;   '
+            "// mutcheck: m7-routing-late-answer-shown"
+        ),
+        new='      state.routing = doc && typeof doc === "object" ? doc : null;',
+        tests=(
+            "tests/test_web_browser_routing.py::test_pk119_a_late_answer_for_an_old_token_is_not_shown",
+        ),
+        needs_chrome=True,
+    ),
+    Mutant(
         # 예상 대기 잡을 카드의 지정 대기 셈에도 더한다 — M12 의 「이 워커 대기 K개」가 달라진다
         name="m7-expected-wait-counted",
         path="src/remote_ci_monitor/web/app.js",
