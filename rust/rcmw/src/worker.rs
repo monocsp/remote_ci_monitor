@@ -222,7 +222,7 @@ pub fn valid_version(v: &str) -> bool {
     true
 }
 
-/// 시작하는 동안의 표식 지킴이(§4.8) — 레인이 뜨기 전, 서버를 기다리는 동안 1초마다 끊기 표식을 본다.
+/// 시작하는 동안의 표식 지킴이(§4.8) — 레인이 뜨기 전, 서버를 기다리는 동안 0.25초마다 끊기 표식을 본다.
 /// 표식이 보이면 `stopping` 을 걸어 기다림(프로토콜 확인 · 등록 재시도)을 끝낸다. 끝나면(`end` 나 버려질 때)
 /// 스레드도 끝난다
 struct StartupWatch(Arc<AtomicBool>);
@@ -2933,7 +2933,7 @@ impl Worker {
         result
     }
 
-    /// (아래 `StartupWatch` 가 시작하는 동안 1초마다 같은 표식을 본다.)
+    /// (아래 `StartupWatch` 가 시작하는 동안 0.25초마다 같은 표식을 본다.)
     /// 시작하는 동안에도 끊기 표식을 본다(§4.8) — 등록하기 전 · 죽은 큐를 보내기 전 · 능력을 재기 전.
     /// 표식이 있으면 토큰 요청을 더 보내지 않고 `leaving` 은 앞단으로 다시 실행해 알리미가 되며 `left`
     /// 는 치운다. 아직 잡도 레인도 없으니 기다릴 것이 없다. 표식이 없으면 None
@@ -2941,7 +2941,7 @@ impl Worker {
         self.leave_check();
         match self.leave.load(Ordering::SeqCst) {
             LEAVE_LEAVING => Some(self.exec_notifier(env)), // mutcheck: rs-startup-never-hands-over
-            LEAVE_LEFT => Some(self.clean_up("left")),
+            LEAVE_LEFT => Some(self.clean_up("left")), // mutcheck: rs-startup-never-cleans-a-left-marker
             _ => None,
         }
     }
@@ -2961,7 +2961,7 @@ impl Worker {
             return Ok(code);
         }
         // 시작이 서버를 기다리며 멈춰 있는 동안(프로토콜 확인 · 등록 재시도)에도 표식을 본다 — 이 문 아래
-        // 레인이 뜰 때까지 1초마다. 표식이 보이면 멈춤을 걸어 기다림을 끝내고, 아래 `run` 이 알리미로 넘긴다
+        // 레인이 뜰 때까지 0.25초마다. 표식이 보이면 멈춤을 걸어 기다림을 끝내고, 아래 `run` 이 알리미로 넘긴다
         let startup = StartupWatch::start(self);
         // 등록 전에 프로토콜을 본다 — 세션 폴더는 그 뒤에 만든다(재시작 루프가 빈 폴더를 쌓지 않게)
         if let Err(x) = self.check_protocol() {
