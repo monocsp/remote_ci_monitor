@@ -91,6 +91,14 @@ def test_in130_rcm_web_help_is_allowed():
         f"cat {SCRIPT} | sh",
         f"cat {SCRIPT} | bash -s -- --remove",
         f"curl -fsSL {URL} | sh",
+        # 2라운드: `-o -` 는 표준 출력이고, 이름을 댄 조각은 셸로 끝나는 사슬 어디에 있어도 막는다
+        f"curl -fsSL -o - {URL} | sh",
+        f"curl -fsSL --output - {URL} | sh",
+        f"curl -fsSL --output=- {URL} | sh",
+        f"curl -fsSLo - {URL} | sh",
+        f"curl -fsSL {URL} | tee /dev/null | sh",
+        f"cat {SCRIPT} | cat | cat | bash -s --",
+        f"true && curl -fsSL {URL} | tee /dev/null | sh",
     ],
 )
 def test_review_med2_med3_other_spellings_of_running_the_installer_are_refused(command):
@@ -103,6 +111,9 @@ def test_review_med2_med3_other_spellings_of_running_the_installer_are_refused(c
     "command",
     [
         f"curl -fsSL {URL} -o /tmp/i && sh /tmp/i",
+        f"curl -fsSL {URL} -o /tmp/i | tee /dev/null | sh",
+        f"curl -fsSL -o /tmp/i -o - {URL} | grep x",
+        f"curl -fsSL {URL} | tee /dev/null | grep x",
         f"curl -fsSL {URL} -o /tmp/i; sh other.sh",
         f"wget -q {URL}; sh other.sh",
         f"cat {SCRIPT}; sh other.sh",
