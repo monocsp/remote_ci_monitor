@@ -23167,6 +23167,57 @@ MUTANTS = (
             "test_in144_without_a_sudo_in_the_safe_path_nothing_is_asked_or_run",
         ),
     ),
+    # ── M8 PR5 2라운드 — 리뷰 1 ──
+    Mutant(
+        # 서버 오류를 잡지 않는다 — 상태를 못 읽으면 트레이스백이고 큐가 멈춘 채 남는다(HIGH 1)
+        name="m8-upgrade-api-error-traceback",
+        path="src/remote_ci_monitor/install.py",
+        old="    except _api_errors() as e:\n        _give_queue_back(up, build)\n",
+        new="    except ZeroDivisionError as e:\n        _give_queue_back(up, build)\n",
+        tests=(
+            "tests/test_install_upgrade_m8.py::test_review1_high1_a_server_error_while_waiting_gives_the_queue_back_with_exit_one",
+        ),
+    ),
+    Mutant(
+        # 멈춤과 시작 사이의 SIGINT 를 기록만 하지 않는다 — 서버가 내려간 채 끝난다(HIGH 2)
+        name="m8-upgrade-sigint-not-held",
+        path="src/remote_ci_monitor/install.py",
+        old="        old = signal.signal(signal.SIGINT, lambda signum, frame: held.record())\n",
+        new="        old = signal.signal(signal.SIGINT, signal.default_int_handler)\n",
+        tests=(
+            "tests/test_install_upgrade_m8.py::test_review1_high2_a_sigint_between_the_stop_and_the_start_is_held_until_the_start",
+        ),
+    ),
+    Mutant(
+        # `waiting` 의 다시 실행이 큐가 풀렸는지 보지 않는다 — 풀린 큐에서 기다리다 멈춘다(MED 3)
+        name="m8-upgrade-waiting-rerun-no-pause",
+        path="src/remote_ci_monitor/install.py",
+        old="        _pause_step(up)  # 큐가 풀렸으면 `waiting` 의 다시 실행도 다시 멈춘다\n",
+        new='        if index <= ci.STAGES.index("paused"):\n            _pause_step(up)\n',
+        tests=(
+            "tests/test_install_upgrade_m8.py::test_review1_med3_a_rerun_at_waiting_pauses_again_when_the_queue_is_not_paused",
+        ),
+    ),
+    Mutant(
+        # 머리글이 그대로인데 옛 빌드로 토큰을 폐기하지 않는다 — 활성 admin 토큰이 남는다(LOW 4)
+        name="m8-going-back-keeps-tokens",
+        path="src/remote_ci_monitor/install.py",
+        old="    else:\n        _revoke_all(up, up.journal.from_)\n    up.save()\n",
+        new="    else:\n        pass\n    up.save()\n",
+        tests=(
+            "tests/test_install_upgrade_m8.py::test_review1_low4_going_back_with_an_unchanged_header_revokes_the_tokens",
+        ),
+    ),
+    Mutant(
+        # 되돌리는 stage 를 `switched` 로 둔다 — 죽은 뒤 다시 실행이 못 뜬 새 판을 또 띄운다(LOW 7)
+        name="m8-rollback-stage-not-saved",
+        path="src/remote_ci_monitor/install.py",
+        old='    up.save("rolling-back")\n',
+        new='    up.save("switched")\n',
+        tests=(
+            "tests/test_install_upgrade_m8.py::test_review1_low7_a_kill_inside_the_rollback_does_not_start_the_failed_build_again",
+        ),
+    ),
     # ── M9 PR1 — 역할 없는 setup 이 찾고, 0대면 묻지 않고 메인이 된다 (docs/m9-workplan.md §7.2) ──
     Mutant(
         # 찾기의 오류를 읽지 않는다 — 막힌 망을 「아무도 없다」로 읽어 둘째 메인이 생긴다(fail-open)
@@ -26794,10 +26845,10 @@ MUTANTS = (
         name="m8-upgrade-resumes-an-operator-pause",
         path="src/remote_ci_monitor/install.py",
         old=(
-            "    if by is not None and by in up.journal.upgrade_tokens:\n        up"
+            "        if by is not None and by in up.journal.upgrade_tokens:\n            up"
             '.api().resume(up.secret or "")\n'
         ),
-        new='    if by is not None:\n        up.api().resume(up.secret or "")\n',
+        new='        if by is not None:\n            up.api().resume(up.secret or "")\n',
         tests=(
             "tests/test_install_upgrade_m8.py::test_in55_an_operators_pause_stays_after_the_upgrade",
             "tests/test_install_upgrade_m8.py::test_in159_a_pause_by_the_operator_is_never_lifted",
@@ -26851,8 +26902,8 @@ MUTANTS = (
         # DB 머리글이 그대로여도 되돌리지 않는다 — 새 판이 못 뜬 채 남는다(IN58)
         name="m8-upgrade-no-rollback",
         path="src/remote_ci_monitor/install.py",
-        old="    if header == old_int:\n        return _back_to_old(up, restored=False)\n",
-        new="    if header == old_int:\n        return _going_back(up)\n",
+        old="    if header == old_int:\n        return _back_to_old(up)\n",
+        new="    if header == old_int:\n        return _going_back(up, header_changed=True)\n",
         tests=(
             "tests/test_install_upgrade_m8.py::test_in58_a_new_version_that_did_not_start_with_the_same_header_goes_back",
         ),
@@ -26863,10 +26914,11 @@ MUTANTS = (
         path="src/remote_ci_monitor/install.py",
         old=(
             "    if old_int is None or header is None:  # 모르면 되돌리지 않는다\n "
-            "       return _going_back(up)\n"
+            "       return _going_back(up, header_changed=True)\n"
         ),
         new=(
-            "    if old_int is None:\n        return _going_back(up)\n    header = "
+            "    if old_int is None:\n        return _going_back(up, header_changed=True)\n"
+            "    header = "
             "old_int if header is None else header\n"
         ),
         tests=(
