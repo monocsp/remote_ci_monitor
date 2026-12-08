@@ -890,8 +890,9 @@ header it asks `[y/N]`; yes moves the changed database to `backup/rcm.sqlite3.fa
 an empty answer or an unreadable header (`-wal` not empty) it prints `Going back to <old> needs you`,
 leaves everything and keeps the journal; see [Going back to the old build](#going-back-to-the-old-build).
 
-A Ctrl-C between stopping the service and starting it is only noted: the service is started again
-first, then the installer stops with exit 130 and keeps the journal. When the coordinator cannot
+A Ctrl-C from stopping the service until the new build answers (the start and the 60-second health
+wait), and through a database restore and the start of the old build, is only noted: the service is
+started again first, then the installer stops with exit 130 and keeps the journal. When the coordinator cannot
 be asked (an error from `/api/status`, `pause` or `resume`) the installer gives the queue back and
 exits 1 before the stop; after the start it revokes its token, keeps the journal and says the
 queue stays paused. When going back needs you, an unchanged database header revokes the upgrade
