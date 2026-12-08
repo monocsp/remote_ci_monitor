@@ -2130,6 +2130,24 @@ worker data — run rcm leave again to finish`.
 
 What stays on purpose: the installed program, caches, and whatever sshd files the install made.
 
+**A worker that is running when it leaves.** A running Python `rcm worker` looks at `left.json`
+at every heartbeat. When the marker says `leaving` and carries this worker's token, the worker stops
+taking jobs, stops the ones it runs the way a cancel does, sends the token only to the two leave
+routes, and goes on beating the notifier lock so `rcm leave` can see it. When the coordinator
+answers with a verified 401 (or the marker says `left`), the worker removes its own service and
+settings from inside, after the last job has ended, and exits 0. It does nothing when the settings
+hold another token, because the computer was paired again. `rcm worker --check` and
+`rcm doctor --role worker` report the marker (`left` or `leaving`) and send no request.
+
+**Pairing the computer again.** `rcm setup --role worker` and the install line treat a computer
+that has left (the `worker.toml` token matches a `left` marker) as free: they replace `worker.toml`
+and the prepared service file without `--force`, and the install line takes the old service down
+before it registers the new one. A `worker.toml` without a matching `left` marker still needs
+`--force`. Writing `worker.toml` (`rcm setup`, `rcm init worker`, the cleanup) takes the lock
+`<worker.toml>.lock`, so a new pairing never loses data to a cleanup that is still running. On macOS
+the start line of a worker also runs `launchctl enable gui/<uid>/<label>` first, because a service
+that removed itself leaves launchd's "disabled" mark on its label.
+
 On the coordinator, `GET /worker/device` returns the device row of the calling worker token and
 `POST /worker/leave` with `{"v": 1, "jobs": [...]}` starts the same removal as
 `POST /api/devices/remove`. Neither counts as hearing the worker, so a notifier that asks every
