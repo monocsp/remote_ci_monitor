@@ -210,7 +210,7 @@ fn follow_version(e: &ClientError, log: &mut dyn FnMut(&str)) -> Option<String> 
 
 /// 기동 등록이 버전 409 를 받았다(M5q ②, 결정 393). 따라가면 `restart` 로 exec 한다 — 돌아오면
 /// 실패라 `restart failed` 와 종료 1. 따라가지 않으면 409 문장(+ 이유 꼬리)과 종료 2
-fn follow_409(h: &Handoff, e: &ClientError, version: &str, env: &mut StartEnv) -> Exit {
+fn follow_409(h: &Handoff, pair: Option<&Pair>, e: &ClientError, version: &str, env: &mut StartEnv) -> Exit {
     if !h.following {
         let msg = match &h.follow_tail {
             Some(tail) if !tail.is_empty() => format!("{} · {tail}", e.message),
@@ -223,9 +223,19 @@ fn follow_409(h: &Handoff, e: &ClientError, version: &str, env: &mut StartEnv) -
         return Exit::new(2, format!("{} · not following: already following v{}", e.message, crate::VERSION));
     }
     (env.log)(&format!("register: server runs v{version} — following"));
+    release_pair(pair);
     let err = restart::exec(&h.restart, &env.environ, env.now as u64, env.execve); // mutcheck: rs-m5q-worker-follow-not-a-worker-exit
     (env.log)(&format!("restart failed: {}", strerror(&err)));
     Exit::new(1, "")
+}
+
+/// exec 직전 — 짝지은 워커는 상태 파일 스레드를 멈추고 `exited` 를 쓴다(Python 과 같다). 다시 실행하는
+/// 모든 길(기동 등록의 따라가기 · 옮김, 드레인 뒤, 옮김 뒤)이 이 하나를 부른다
+fn release_pair(pair: Option<&Pair>) {
+    if let Some(p) = pair {
+        let reason = p.terminal_reason().unwrap_or_else(|| "stopped".to_string());
+        p.state.release(0, &reason);
+    }
 }
 
 /// 다시 실행한 지 300초 안인데 또 옮기라는 알림이면 5초 쉬고 간다 — 두 서버가 서로를 가리키거나 한
@@ -239,11 +249,12 @@ fn pace_before_restart(env: &mut StartEnv) -> Option<Exit> {
 
 /// 기동 등록이 503 `handed_over` 를 받았다(M9 PR2, §4.2 8). 옮겨 간 곳을 적고 `restart` 로 exec 한다 —
 /// 앞단이 그 파일을 풀어 `server` 를 정해 넘긴다. 돌아오면 실패라 `restart failed` 와 종료 1
-fn moved_409(h: &Handoff, to: &str, env: &mut StartEnv) -> Exit {
+fn moved_409(h: &Handoff, pair: Option<&Pair>, to: &str, env: &mut StartEnv) -> Exit {
     (env.log)(&format!("server moved: {} → {to}", h.server));
     if let Err(e) = write_server_moved(h, to, env.now) {
         (env.log)(&format!("cannot remember the move in {}: {}", h.data_dir.join(MOVED_FILE).display(), strerror(&e)));
     }
+    release_pair(pair);
     let err = restart::exec(&h.restart, &env.environ, env.now as u64, env.execve);
     (env.log)(&format!("restart failed: {}", strerror(&err)));
     Exit::new(1, "")
@@ -329,7 +340,7 @@ pub fn register_paired(
                 }
                 if e.status == 409 {
                     if let Some(version) = follow_version(&e, env.log) {
-                        return Err(follow_409(h, &e, &version, env));
+                        return Err(follow_409(h, pair, &e, &version, env));
                     }
                 }
                 if client::waits_for_handover(&e) { // mutcheck: rs-m9-register-503-exits
@@ -353,7 +364,7 @@ pub fn register_paired(
                     if let Some(stop) = pace_before_restart(env) {
                         return Err(stop);
                     }
-                    return Err(moved_409(h, &to, env));
+                    return Err(moved_409(h, pair, &to, env));
                 }
                 if e.status != 0 {
                     // 3xx 도 여기 — 따르지 않고(Q11 (a)) 그 상태의 거절로 끝난다(Python 의 5xx 와 같은 자리)
@@ -2626,10 +2637,7 @@ impl Worker {
 
     /// exec 직전 — 짝지은 워커는 상태 파일 스레드를 멈추고 `exited` 를 쓴다(Python 과 같다)
     fn release_pair_state(&self) {
-        if let Some(p) = &self.pair {
-            let reason = p.terminal_reason().unwrap_or_else(|| "stopped".to_string());
-            p.state.release(0, &reason);
-        }
+        release_pair(self.pair.as_deref());
     }
 
     /// exec 직전 — 측정이 돌고 있으면 `grace_seconds` 까지 기다리고, 그래도 돌면 그 프로브를 끝낸다
@@ -3074,6 +3082,44 @@ mod tests {
         let got = run_start(&srv.url(), true, None, true, 1);
         assert_eq!(got.exit.unwrap_err().code, 1);
         assert!(got.logs.iter().any(|l| l.starts_with("restart failed: ")), "{:?}", got.logs);
+    }
+
+    /// 짝지은 등록 고리를 가짜 execve 로 — exec 순간에 상태 파일에 `exited` 가 있었는지 돌려준다
+    fn paired_exec_sees_exited(body: &'static str, status: u16, tag: &str) -> (bool, bool) {
+        let srv = start(move |_, _| Some(answer(status, body)));
+        let clock = crate::gate::testkit::ManualClock::new(1000.0);
+        let pair = test_pair(tag, &clock);
+        let client = WorkerClient::new(&srv.url(), "tok").unwrap();
+        let h = handoff(&srv.url(), true);
+        let path = pair.state.path();
+        let mut seen = false;
+        let mut execs = 0;
+        let mut log = |_: &str| {};
+        let mut execve = |_: &CString, _: &[CString], _: &[CString]| {
+            execs += 1;
+            seen = std::fs::read_to_string(&path).is_ok_and(|t| t.contains("\"exited\":{"));
+            io::Error::other("fake exec returned")
+        };
+        let mut wait = |_: Duration| true;
+        let mut env = StartEnv { restarted_at: None, now: 1_000_000.0, environ: vec![], execve: &mut execve, log: &mut log, wait: &mut wait };
+        let _ = register_paired(&client, Some(&pair), &h, "build-02", &mut env, None, &[], &[]);
+        drop(env);
+        (execs == 1, seen)
+    }
+
+    #[test]
+    fn rp43_a_version_409_follow_writes_exited_before_the_exec() {
+        // M13 PR2 — 기동 등록의 따라가기 exec 도 다른 다시 실행 길처럼 `exited` 를 먼저 쓴다
+        let (execed, exited_first) = paired_exec_sees_exited(r#"{"error": "server runs 9.9.9", "server_version": "9.9.9"}"#, 409, "rp43f");
+        assert!(execed);
+        assert!(exited_first, "the follow exec ran without writing exited");
+    }
+
+    #[test]
+    fn rp43_a_moved_503_restart_writes_exited_before_the_exec() {
+        let (execed, exited_first) = paired_exec_sees_exited(r#"{"error": "moved", "code": "handed_over", "to_url": "http://127.0.0.1:9"}"#, 503, "rp43m");
+        assert!(execed);
+        assert!(exited_first, "the moved exec ran without writing exited");
     }
 
     #[test]
