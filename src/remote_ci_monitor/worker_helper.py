@@ -20,6 +20,7 @@ import hashlib
 import json
 import os
 import select
+import socket
 import sys
 import threading
 from collections.abc import Callable, Sequence
@@ -43,7 +44,9 @@ LINE_MAX = 64 * 1024
 #: 부모를 살피는 간격(초) — 10초 안에 끝나려면 이보다 훨씬 작아야 한다
 PARENT_POLL_SECONDS = 1.0
 #: 이 PR 이 아는 종류
-KINDS = ("discover", "cleanup")
+KINDS = ("discover", "cleanup", "ssh")
+#: 시작 메시지가 하트비트 간격을 싣지 않았을 때의 간격(초) — 서버의 기본값이다
+DEFAULT_HEARTBEAT_SECONDS = 5
 
 Emit = Callable[[dict[str, Any]], None]
 
@@ -93,9 +96,18 @@ def _comparable_token(cfg: Any) -> str:
     return str(cfg.token or "")
 
 
-def run_helper(kind: str, start: dict[str, Any], tail: Sequence[str], emit: Emit) -> int:
+def run_helper(
+    kind: str,
+    start: dict[str, Any],
+    tail: Sequence[str],
+    emit: Emit,
+    *,
+    ssh_env: Any = None,
+    ssh_post: Callable[[dict[str, Any]], Any] | None = None,
+) -> int:
     """한 종류의 일을 하고 `emit` 으로 답한다. 종료 코드를 돌려준다 — 실패는 코드가 아니라 `done` 의
-    `ok: false` 로 말한다(부르는 `rcmw` 는 코드를 보지 않는다)."""
+    `ok: false` 로 말한다(부르는 `rcmw` 는 코드를 보지 않는다). `ssh_env` · `ssh_post` 는 시험이
+    sshd · 서버 자리를 갈아 끼우는 곳이다."""
     if kind not in KINDS:
         return _done(emit, False, f"unknown helper kind {kind!r}")
     try:
@@ -115,7 +127,67 @@ def run_helper(kind: str, start: dict[str, Any], tail: Sequence[str], emit: Emit
         return _discover(emit)
     if kind == "cleanup":
         return _cleanup(emit, cfg, tail, start)
+    if kind == "ssh":
+        return _ssh(emit, cfg, start, env=ssh_env, post=ssh_post)
     return _done(emit, False, f"unknown helper kind {kind!r}")  # pragma: no cover
+
+
+def _ssh(
+    emit: Emit,
+    cfg: Any,
+    start: dict[str, Any],
+    *,
+    env: Any = None,
+    post: Callable[[dict[str, Any]], Any] | None = None,
+) -> int:
+    """SSH 준비(M10 PR2)를 한 번 한다 — 제안할 때면 제안하고 아니면 기한을 늘린다(`periodic`).
+    무엇을 보낼지 · 다시 보낼 때인지는 모두 `ssh_offer` 가 `ssh/state.json` 을 보고 정한다.
+    도우미는 등록하지 않는다 — 토큰 요청은 시작 메시지의 세션 id 로 하고 자기 hello 를 먼저
+    한다(F24). `last_ok` 는 메인이 2xx 로 받아 준 마지막 heartbeat 의 시각이다
+    (기한을 늘려도 되는 근거)."""
+    from remote_ci_monitor import ssh_offer
+
+    if not (cfg.pair_secret and cfg.pair_id):
+        return _done(emit, False, "ssh: this worker is not paired")
+    if post is None:
+        from remote_ci_monitor.client import WorkerClient
+
+        client = WorkerClient(
+            str(start.get("server") or cfg.server),
+            cfg.token,
+            pair_secret=cfg.pair_secret,
+            pool=cfg.pool,
+        )
+        sid = start.get("session_id")
+        if isinstance(sid, str) and sid:
+            client.session_id = sid  # 부모의 세션이다 — 서버가 같은 워커로 읽는다
+        post = lambda body: client._post("/worker/ssh", body)  # noqa: E731
+    last_ok = start.get("last_ok")
+    heard = (
+        datetime.fromtimestamp(last_ok, UTC)
+        if isinstance(last_ok, int) and not isinstance(last_ok, bool) and last_ok > 0
+        else None
+    )
+    beat = start.get("heartbeat_seconds")
+    seconds = beat if isinstance(beat, int) and not isinstance(beat, bool) and beat > 0 else None
+    offer = ssh_offer.SshOffer(
+        data_path=cfg.data_path,
+        # 서명의 이름은 부모가 등록한 이름이다(메인이 매긴 것일 수 있다) — 없으면 설정 · 호스트 이름
+        name=str(start.get("name") or "") or cfg.name or socket.gethostname().split(".")[0],
+        pair_secret=cfg.pair_secret,
+        ssh_port=cfg.ssh_port,
+        ssh_authorized_keys=cfg.ssh_authorized_keys,
+        post=post,
+        contact=lambda: heard,
+        heartbeat_seconds=float(seconds or DEFAULT_HEARTBEAT_SECONDS),
+        log=lambda line: print(line, file=sys.stderr),
+        env=env,
+    )
+    try:
+        offer.periodic()
+    except Exception as e:  # noqa: BLE001 — SSH 준비가 워커를 멈추지 않는다
+        return _done(emit, False, f"ssh: {type(e).__name__} — will try again later")
+    return _done(emit, True, "ssh: done")
 
 
 def _cleanup(emit: Emit, cfg: Any, tail: Sequence[str], start: dict[str, Any]) -> int:
@@ -268,11 +340,13 @@ def main(
         out.write(json.dumps(doc, separators=(",", ":")) + "\n")
         out.flush()
 
-    if watch:
-        start_parent_watch()
     kind = args[0] if args else ""
     tail = args[2:] if len(args) >= 2 and args[1] == "--" else []
+    # 시작 줄을 먼저 읽는다 — 부모 보기는 stdin 에 읽을 것이 있으면 버리므로 그 스레드가 먼저 돌면
+    # 시작 메시지를 삼킨다(M13 PR4). 부모가 죽었으면 stdin 이 닫혀 이 읽기가 돌아온다
     start = _read_start(inp)
+    if watch:
+        start_parent_watch()
     if start is None:
         return _done(emit, False, "the start message is missing or not a JSON object")
     return run_helper(kind, start, tail, emit)

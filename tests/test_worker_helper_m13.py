@@ -208,6 +208,28 @@ def test_pr3_a_bad_start_line_ends_with_ok_false(text):
 # ── 부모 보기(RP111 의 Python 쪽 몸통) ──────────
 
 
+def test_pr4_the_start_line_is_read_before_the_parent_watch_can_eat_it():
+    # M13 PR4 — 부모 보기는 stdin 에 읽을 것이 있으면 버린다. 시작 줄을 읽기 전에 그 스레드가 돌면
+    # 시작 메시지를 삼켜 도우미가 영영 멈춘다(rp129 의 간헐 정지). 줄을 먼저 읽고 스레드를 띄운다
+    order: list[str] = []
+    real = worker_helper._read_start
+
+    def read(stdin):
+        order.append("read")
+        return real(stdin)
+
+    watched = lambda **kw: order.append("watch")  # noqa: E731
+    stdin = io.StringIO(json.dumps({"v": 1, "kind": "discover"}) + "\n")
+    out = io.StringIO()
+    old = (worker_helper._read_start, worker_helper.start_parent_watch)
+    worker_helper._read_start, worker_helper.start_parent_watch = read, watched
+    try:
+        worker_helper.main(["discover", "--"], stdin=stdin, stdout=out, watch=True)
+    finally:
+        worker_helper._read_start, worker_helper.start_parent_watch = old
+    assert order == ["read", "watch"], order
+
+
 def test_rp111_the_parent_watch_ends_the_process_when_stdin_closes_or_the_parent_changes():
     # 시계 · 부모 pid · 끝내는 함수를 시험이 쥔다 — 진짜 sleep 도 진짜 종료도 없다
     ended: list[int] = []
