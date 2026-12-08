@@ -5430,9 +5430,16 @@ def cmd_worker(args: argparse.Namespace) -> int:
         )
     if getattr(args, "check", False):
         # M5u — Rust 구현이면 시작과 같은 바이너리 검사를 행 하나로 싣는다(P3 1라운드 #2). 서버를
-        # 고르지 못해 일찍 돌아가는 길에도 싣는다(P6 L4)
+        # 고르지 못해 일찍 돌아가는 길에도 싣는다(P6 L4). 짝지은 설정이 `rust_binary` 없이
+        # 서버가 내주는 `rcmw` 를 쓰면 행은 hello 가 통과한 뒤에 만든다(M13 PR2, §4.2) —
+        # 토큰은 그 앞에 나가지 않는다
         rust = getattr(cfg, "implementation", "python") == "rust"
-        binary = worker_launch.binary_row(cfg) if rust else None  # mutcheck: m5u-check-skips-rcmw
+        deferred = rust and paired and not cfg.rust_binary
+        binary = (
+            (lambda: worker_launch.binary_row(cfg))
+            if deferred
+            else (worker_launch.binary_row(cfg) if rust else None)  # mutcheck: m5u-check-skips-rcmw
+        )
         if paired and cfg.wants_discovery:
             # A4 — 묻지 않는다. 후보 hello 가 J1 하나일 때만 그 서버로 점검한다
             url, how = _pick_proving(_paired_candidates(), cfg.pair_secret)
@@ -5448,7 +5455,21 @@ def cmd_worker(args: argparse.Namespace) -> int:
             pool=cfg.pool,  # mutcheck: worker-check-spec-pool-not-sent
         )
         return _worker_check(cfg, client, binary=binary)
+    worker = None
     if getattr(cfg, "implementation", "python") == "rust":
+        if paired:
+            # M13 PR2 — 짝지은 설정은 같은 `RemoteWorker` 를 만들고 관문을 따라가기 ·
+            # 바이너리 받기보다 먼저 세운다(F3). 신호 처리기는 달지 않는다 — 받는 동안 온
+            # SIGTERM 이 앞단을 바로 끝낸다(F34)
+            worker = RemoteWorker(
+                cfg,
+                client=_worker_client(cfg),
+                once=bool(getattr(args, "once", False)),
+                discover=None,
+            )
+            follow.set_pair_gate(
+                getattr(worker, "pair", None)
+            )  # mutcheck: rs-front-end-gate-after-follow
         # M5u — 따라가기 ① 뒤 같은 PID 로 `rcmw run`(결정 363). None 이면 Python 워커로
         # 돈다 — 서버가 그 바이너리가 없다고 답한 때뿐이다(Q4 (a), PR6). 다른 문제는 종료 2
         code = worker_launch.run_rust(
@@ -5457,16 +5478,18 @@ def cmd_worker(args: argparse.Namespace) -> int:
             follow_start=_worker_follow_start,
             follow_policy=_worker_follow_policy,
             err=_err,
+            worker=worker,
         )
         if code is not None:
             return code
     following = bool(getattr(args, "follow_enabled", False))
-    worker = RemoteWorker(
-        cfg,
-        client=None if cfg.wants_discovery else _worker_client(cfg),
-        once=bool(getattr(args, "once", False)),
-        discover=_worker_discover(cfg, paired=paired, discovered=discovered),
-    )
+    if worker is None:
+        worker = RemoteWorker(
+            cfg,
+            client=None if cfg.wants_discovery else _worker_client(cfg),
+            once=bool(getattr(args, "once", False)),
+            discover=_worker_discover(cfg, paired=paired, discovered=discovered),
+        )
     if paired and cfg.wants_discovery:
         # A2 — 따라가기 ① 앞에서 hello 를 통과한 서버를 찾는다. 0개 · 둘 이상이면 물러서며 다시
         try:
@@ -5702,7 +5725,8 @@ def _worker_check(
     from remote_ci_monitor.client import ClientError
 
     rows: list[tuple[str, bool | None, str]] = [python_row()]
-    if binary is not None:
+    deferred = callable(binary)  # 짝지은 설정의 서버가 내주는 `rcmw` — hello 가 통과한 뒤에 받는다
+    if binary is not None and not deferred:
         rows.append(binary)  # `implementation = "rust"` 의 바이너리 행(M5u PR4)
     verified = True
     if cfg.pair_secret:
@@ -5711,6 +5735,14 @@ def _worker_check(
         else:
             rows.append(_identity_row(client.pair))
         verified = rows[-1][1] is True
+        if deferred:
+            if verified:
+                follow.set_pair_gate(client.pair)
+                binary = binary()
+            else:
+                binary = (worker_launch.CHECK_ROW, False, "— skipped: server not verified")
+            rows.insert(1, binary)
+            deferred = False
         rows.append(_worker_state_row(cfg))
     else:
         rows.append(

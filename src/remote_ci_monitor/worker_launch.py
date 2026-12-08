@@ -64,7 +64,7 @@ HANDOFF_KEYS = frozenset(
         "tree_cache_max_bytes",  # M11 PR2 — Rust 는 받기만 한다(캐시는 PR4)
         "host",
         "repos",
-        "pair_secret",  # M13 PR2 — 짝지은 워커의 비밀. Rust 가 관문을 연다(`Debug` 에는 가려 찍는다)
+        "pair_secret",  # M13 PR2 — 짝지은 워커의 비밀. Rust 가 관문을 연다(`Debug` 는 가린다)
     }
 )
 #: 앞단만 쓰는 필드 — 넘기지도 거절하지도 않는다
@@ -98,6 +98,17 @@ class MovedAway(LaunchError):
     def __init__(self, to: str):
         super().__init__(f"the coordinator moved to {to}")
         self.to = to
+
+
+#: 짝지은 설정이 바이너리를 못 받을 때의 물러섬(5 → 60초, §4.2 6)
+RETRY_START_SECONDS = 5.0
+RETRY_MAX_SECONDS = 60.0
+
+
+def _worker_exit_type() -> type[Exception]:
+    from remote_ci_monitor.remote_worker import WorkerExit
+
+    return WorkerExit
 
 
 #: 교체 중에 바이너리를 다시 받기까지(기동 요청과 같은 5초)와 그 잠 — 시험이 갈아 끼운다
@@ -305,6 +316,8 @@ def find_binary(cfg: WorkerConfig, *, state: Any = None, tail: str | None = None
             to = moved_target(e.body)
             if to is not None:
                 raise MovedAway(to) from None
+        if e.retry and cfg.pair_secret:  # mutcheck: rs-paired-fetch-failure-exits-2
+            raise  # 짝지은 설정은 물러서며 다시 한다 — `run_rust` · `binary_row` 가 받는다
         raise LaunchError(f"{NEEDS_BINARY} — cannot get it from {cfg.server}: {e}") from None
     return check_file(path, "rcmw", machine=None)
 
@@ -336,6 +349,11 @@ def binary_row(cfg: WorkerConfig) -> BinaryRow:
         path = find_binary(cfg)
     except LaunchError as e:
         return BinaryRow((CHECK_ROW, False, " · ".join(str(e).splitlines())))
+    except worker_binaries.FetchError as e:
+        # 짝지은 설정의 다시 해 볼 실패 — 시작은 물러서며 다시 하지만 점검은 FAIL 한 줄이다
+        return BinaryRow(
+            (CHECK_ROW, False, f"{NEEDS_BINARY} — cannot get it from {cfg.server}: {e}")
+        )
     except worker_binaries.NoServedBinary as e:
         # 시작은 Python 워커로 돈다(Q4 (a)) — 고른 구현이 돌지 않으니 점검에서는 실패로 말한다
         return BinaryRow(
@@ -434,12 +452,26 @@ def run_rust(
     follow_start: Callable[[Any, Any], Any],
     follow_policy: Callable[[Any], tuple[bool, str | None]],
     err: Callable[[str], None],
+    worker: Any = None,
 ) -> int | None:
     """`cmd_worker` 의 Rust 갈래 — 따라가기 ① 뒤 바이너리 검사, 넘기기, exec. 돌아오면 종료 코드.
 
     None 은 「Python 워커로 돈다」이다. 서버가 그 버전의 바이너리가 없다고 404
     `no_worker_binary` 로 답한 때만이다(Q4 (a), 결정 365) — 한 줄을 남긴다. 그 밖의 바이너리
     문제는 종료 2 이고 물러나지 않는다(결정 362)."""
+    if worker is not None:
+        # 짝지은 설정(M13 PR2, §4.2 5) — 따라가기와 바이너리 받기는 토큰을 싣는다. 서버가
+        # 증명한 뒤에만 그 길로 간다. `check_protocol` 이 J2 ~ J13 을 판정하고, 물러서며
+        # 기다리고, 검증된 401 이면 종료 0
+        worker.open_pair_state()
+        if getattr(args, "follow_enabled", False) or not cfg.rust_binary:
+            try:
+                worker.check_protocol()
+            except _worker_exit_type() as e:  # mutcheck: rs-front-end-skips-the-gate
+                if e.message:
+                    err(e.message)
+                worker.close_pair_state(e.code)
+                return e.code
     state = None
     if getattr(args, "follow_enabled", False):
         try:
@@ -453,10 +485,18 @@ def run_rust(
     apply_moved_to_config(cfg, cfg.data_path / SERVER_MOVED_FILE)
     hops = 0
     said = False
+    retry_wait = RETRY_START_SECONDS
     while True:
         try:
             binary = find_binary(cfg, state=state, tail=tail)
             break
+        except worker_binaries.FetchError as e:
+            # 짝지은 설정의 다시 해 볼 실패(find_binary 가 짝지은 설정만 올린다) — 5초부터 60초까지
+            err(f"cannot get the rcmw from {cfg.server}: {e} — retrying in {retry_wait:.0f}s")
+            _launch_sleep(retry_wait)
+            retry_wait = min(retry_wait * 2, RETRY_MAX_SECONDS)
+            if worker is not None:
+                worker.pair.invalidate()  # 다음 요청 앞에 hello 가 선다
         except worker_binaries.NoServedBinary as e:
             err(f"no rcmw {e.version} for {e.target} on the server — running the Python worker")
             return None
@@ -498,6 +538,8 @@ def run_rust(
         follow_tail=tail,
         follow_argv=args.follow_argv,
     )
+    if worker is not None:
+        worker.release_pair_state()  # 스레드를 멈춘다 — `exited` 는 쓰지 않고 `rcmw` 가 이어 쓴다
     try:
         exec_rust(binary, doc, args.follow_argv, environ=os.environ, execve=args.follow_execve)
     except OSError as e:
