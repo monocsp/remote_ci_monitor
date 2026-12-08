@@ -808,16 +808,16 @@ impl JobSender {
         if e.is_gate_closed() {
             // 끝내는 중의 관문 — 연결 실패가 아니라 이 프로세스가 더는 토큰을 보내지 않는다. 죽은 세션의
             // 큐는 디스크에 둔 채 멈추고, 도는 잡의 큐는 조용히 물러선다
-            if self.dead.is_some() { // mutcheck: rs-dead-queue-pair-closed-retries
+            if self.dead.is_some() {
                 self.halt.set();
                 return true;
             }
             return false;
         }
-        match self.proc.pair_running(e, &what) { // mutcheck: rs-dead-queue-skips-pair-verdict
+        match self.proc.pair_running(e, &what) {
             PairAct::Halt => {
                 // J6 — 보고는 디스크에 남긴다. 같은 이름으로 다시 짝지은 워커가 보낸다
-                self.halt.set(); // mutcheck: rs-dead-queue-dropped-on-proved-401
+                self.halt.set();
                 return true;
             }
             PairAct::Retry => {

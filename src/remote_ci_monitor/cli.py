@@ -5237,7 +5237,7 @@ def _worker_config(args: argparse.Namespace):
             path = default
             _info(f"config: {default}")
     cfg = load_worker_config(path, overrides=overrides)
-    worker_launch.refuse_unsupported(cfg)  # mutcheck: m5u-gate-after-discovery
+    worker_launch.refuse_unsupported(cfg)
     if cfg.wants_discovery:
         if not cfg.pair_secret:
             # A1 · A3 — mDNS 질의 전에 거절한다(M5t-c 결정 283 · 315)
@@ -5435,11 +5435,10 @@ def cmd_worker(args: argparse.Namespace) -> int:
         # 토큰은 그 앞에 나가지 않는다
         rust = getattr(cfg, "implementation", "python") == "rust"
         deferred = rust and paired and not cfg.rust_binary
-        binary = (
-            (lambda: worker_launch.binary_row(cfg))
-            if deferred
-            else (worker_launch.binary_row(cfg) if rust else None)  # mutcheck: m5u-check-skips-rcmw
-        )
+        eager = rust and not deferred
+        binary = worker_launch.binary_row(cfg) if eager else None  # mutcheck: m5u-check-skips-rcmw
+        if deferred:
+            binary = lambda: worker_launch.binary_row(cfg)  # noqa: E731
         if paired and cfg.wants_discovery:
             # A4 — 묻지 않는다. 후보 hello 가 J1 하나일 때만 그 서버로 점검한다
             url, how = _pick_proving(_paired_candidates(), cfg.pair_secret)
@@ -5467,9 +5466,8 @@ def cmd_worker(args: argparse.Namespace) -> int:
                 once=bool(getattr(args, "once", False)),
                 discover=None,
             )
-            follow.set_pair_gate(
-                getattr(worker, "pair", None)
-            )  # mutcheck: rs-front-end-gate-after-follow
+            gate = getattr(worker, "pair", None)
+            follow.set_pair_gate(gate)  # mutcheck: rs-front-end-gate-after-follow
         # M5u — 따라가기 ① 뒤 같은 PID 로 `rcmw run`(결정 363). None 이면 Python 워커로
         # 돈다 — 서버가 그 바이너리가 없다고 답한 때뿐이다(Q4 (a), PR6). 다른 문제는 종료 2
         code = worker_launch.run_rust(

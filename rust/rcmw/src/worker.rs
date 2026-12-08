@@ -2327,7 +2327,8 @@ impl Worker {
             if self.stopping.wait(0.05) {
                 break;
             }
-            if let Some(reason) = self.pair.as_ref().and_then(|p| p.finishing()) { // mutcheck: rs-dead-queues-ignore-finishing
+            let now = self.mono();
+            if let Some(reason) = self.pair.as_ref().and_then(|p| p.finishing()) {
                 // 한 큐의 검증된 401(J6)로 끝내는 중이다 — 이 프로세스는 더 토큰을 보내지 않는다.
                 // 남은 큐를 모두 디스크에 둔 채 멈추고 등록(종료 0)으로 간다
                 let name = if owner_token.is_empty() { "<this worker's name>" } else { owner_token };
@@ -2337,7 +2338,6 @@ impl Worker {
                 ));
                 break;
             }
-            let now = self.mono();
             let answering = senders.iter().any(|s| s.alive() && s.answered().0);
             if answering {
                 answered += (now - last).max(0.0);
@@ -2665,7 +2665,7 @@ impl Proc for Worker {
         if !self.fenced.swap(true, Ordering::SeqCst) {
             self.log(&format!("{what}: {FENCED}"));
             if let Some(p) = &self.pair {
-                p.fenced(); // mutcheck: rs-proved-fence-without-record
+                p.fenced();
             }
         }
         self.exit_code.store(0, Ordering::SeqCst); // mutcheck: rs-fenced-exit-nonzero
@@ -3092,6 +3092,10 @@ mod tests {
 
     /// 짝지은 판정 시험용 — 관문은 닿지 않는 문서용 주소를 보고, 시계는 손으로 민다
     fn test_pair(tag: &str, clock: &crate::gate::testkit::ManualClock) -> Arc<Pair> {
+        test_pair_logged(tag, clock).0
+    }
+
+    fn test_pair_logged(tag: &str, clock: &crate::gate::testkit::ManualClock) -> (Arc<Pair>, Arc<Mutex<Vec<String>>>) {
         use crate::pairing::{derive_pair_secret, format_pair_secret};
         let pair_id = "00112233445566778899aabbccddeeff";
         let secret = format_pair_secret(pair_id, &derive_pair_secret(&[0x0b; 32], pair_id));
@@ -3100,7 +3104,9 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("rcmw-worker-pair-{tag}-{}-{}", std::process::id(), crate::client::session_id()));
         std::fs::create_dir_all(&dir).unwrap();
         let state = PairStateWriter::new(&dir, pair_id, StateOptions::real(1, None, Arc::new(|_: &str| {})));
-        Pair::new(gate, state, Arc::new(|_: &str| {}))
+        let lines: Arc<Mutex<Vec<String>>> = Arc::default();
+        let sink = lines.clone();
+        (Pair::new(gate, state, Arc::new(move |m: &str| sink.lock().unwrap().push(m.to_string()))), lines)
     }
 
     fn refusal(status: u16, proved: Option<bool>, body: &str) -> ClientError {
@@ -3146,8 +3152,12 @@ mod tests {
         let mut wait = |_: Duration| {
             waits += 1;
             // 다른 레인의 heartbeat 가 검증된 401 을 받았다
-            assert!(other.refused_running(&refusal(401, Some(true), "{}"), None));
-            false
+            if waits == 1 {
+                assert!(other.refused_running(&refusal(401, Some(true), "{}"), None));
+                false
+            } else {
+                true // 변이가 끝내는 중을 못 보면 다음 물러섬에서 멈춤 신호로 끝난다
+            }
         };
         let mut env = StartEnv { restarted_at: None, now: 1_000_000.0, environ: vec![], execve: &mut execve, log: &mut log, wait: &mut wait };
         let got = register_paired(&client, Some(&pair), &h, "build-02", &mut env, None, &[], &[]);
@@ -3155,6 +3165,72 @@ mod tests {
         assert_eq!(waits, 1);
         assert_eq!(srv.requests().len(), 1, "a registration was sent after the proved 401");
         assert_eq!(pair.finishing().as_deref(), Some("token_rejected"));
+        assert!(matches!(pair.gate.ensure(None), Err(crate::gate::GateError::Closed(_))), "the gate must close when finishing begins");
+    }
+
+    #[test]
+    fn pair_the_verdict_table_follows_the_j_rows() {
+        // RP63 ~ RP69 의 판정 표 — 증명 여부가 같은 거절의 길을 가른다
+        use crate::gate::Verdict::*;
+        let clock = crate::gate::testkit::ManualClock::new(1000.0);
+        let pair = test_pair("rp66", &clock);
+        let bad_mac = r#"{"code": "pair_proof_invalid", "reason": "bad_mac"}"#;
+        let rows: Vec<(u16, Option<bool>, &str, bool, crate::gate::Verdict)> = vec![
+            (401, Some(true), "{}", false, J6),
+            (401, Some(false), "{}", true, J6u),
+            (401, None, "{}", true, J6u),
+            (409, Some(true), r#"{"code": "session_fenced"}"#, false, J12),
+            (409, Some(false), r#"{"code": "session_fenced"}"#, false, J12u),
+            (403, Some(true), bad_mac, true, J7),
+            (403, Some(false), bad_mac, true, J7u),
+            (403, Some(true), r#"{"code": "pair_proof_invalid", "reason": "expired"}"#, true, J8),
+            (403, Some(true), r#"{"code": "pair_proof_invalid", "reason": "reused"}"#, true, J8),
+            (409, Some(true), r#"{"code": "pool_mismatch"}"#, true, J9),
+            (409, Some(false), r#"{"code": "pool_mismatch"}"#, true, J9u),
+            (409, Some(true), r#"{"code": "protocol_required"}"#, true, Jproto),
+            (409, Some(false), r#"{"code": "protocol_required"}"#, true, J13),
+            (400, None, "{}", true, J13),
+            (422, Some(true), "{}", true, J13),
+            (403, Some(true), bad_mac, false, Today),
+            (500, None, "{}", true, Today),
+        ];
+        for (status, proved, body, registering, want) in rows {
+            let got = pair.verdict(&refusal(status, proved, body), registering);
+            assert_eq!(got, want, "{status} {proved:?} {body} registering={registering}");
+        }
+    }
+
+    #[test]
+    fn pair_the_same_warning_is_said_once_and_again_after_600_seconds() {
+        let clock = crate::gate::testkit::ManualClock::new(1000.0);
+        let (pair, lines) = test_pair_logged("rp67", &clock);
+        let e = refusal(401, Some(false), "{}");
+        let said = || lines.lock().unwrap().iter().filter(|l| l.contains("without proof")).count();
+        pair.refused_running(&e, None);
+        pair.refused_running(&e, None);
+        assert_eq!(said(), 1);
+        clock.advance(599.0);
+        pair.refused_running(&e, None);
+        assert_eq!(said(), 1);
+        clock.advance(2.0);
+        pair.refused_running(&e, None);
+        assert_eq!(said(), 2);
+    }
+
+    #[test]
+    fn rp79_the_finishing_line_is_said_once_for_all_lanes() {
+        let clock = crate::gate::testkit::ManualClock::new(1000.0);
+        let (pair, lines) = test_pair_logged("rp79", &clock);
+        assert!(pair.refused_running(&refusal(401, Some(true), "{}"), None));
+        for _ in 0..4 {
+            pair.say_finishing(2);
+        }
+        let finishing = lines.lock().unwrap().iter().filter(|l| l.starts_with("stopping:")).count();
+        assert_eq!(finishing, 1);
+        // 같은 검증된 401 을 또 받아도 끝내는 중은 한 번이다
+        assert!(pair.refused_running(&refusal(401, Some(true), "{}"), None));
+        let proved = lines.lock().unwrap().iter().filter(|l| l.contains("proved it")).count();
+        assert_eq!(proved, 1);
     }
 
     #[test]

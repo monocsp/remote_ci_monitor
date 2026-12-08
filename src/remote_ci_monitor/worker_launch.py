@@ -466,8 +466,8 @@ def run_rust(
         worker.open_pair_state()
         if getattr(args, "follow_enabled", False) or not cfg.rust_binary:
             try:
-                worker.check_protocol()
-            except _worker_exit_type() as e:  # mutcheck: rs-front-end-skips-the-gate
+                worker.check_protocol()  # mutcheck: rs-front-end-skips-the-gate
+            except _worker_exit_type() as e:
                 if e.message:
                     err(e.message)
                 worker.close_pair_state(e.code)
