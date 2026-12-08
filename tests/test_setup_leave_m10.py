@@ -99,6 +99,22 @@ def test_lv164_a_worker_toml_that_has_not_left_still_needs_force(cfg, tmp_path, 
     assert path.read_bytes() == before
 
 
+def test_lv172_the_knock_check_before_the_claim_does_not_count_a_left_config_as_appeared(
+    cfg, tmp_path
+):
+    """`--knock` 은 claim 직전에 「그 사이 생긴 파일」을 다시 본다 — 끊은 설정은 새로 생긴 것이
+    아니다(§13 15 행). 끊은 설정이 아니면 그 파일이 막는다."""
+    import argparse
+
+    path = put_old_worker(cfg, tmp_path, state="left")
+    plan = setup.Plan(role="worker", config=path)
+    plan.files.append(setup.Planned(path, b"", 0o600, "config"))
+    args = argparse.Namespace(force=None)
+    assert setup._appeared(args, plan) == []
+    leave_marker.remove_marker(tmp_path / "worker-data")  # 표식이 없으면 막는다
+    assert [f.path for f in setup._appeared(args, plan)] == [path]
+
+
 def test_lv164_a_marker_of_another_token_does_not_make_the_config_free(cfg, tmp_path):
     path = put_old_worker(cfg, tmp_path, state="left", token="tok-new-bbbbbbbb")
     fake = Fake()

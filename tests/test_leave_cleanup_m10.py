@@ -436,6 +436,21 @@ def test_lv160_read_only_folders_go_and_a_file_that_cannot_go_keeps_its_piece(pc
     assert stat.S_IMODE(pieces[0].stat().st_mode) & 0o700 == 0o700
 
 
+def test_lv160_a_folder_without_any_rights_is_opened_before_it_is_deleted(pc):
+    pc.fill()
+    locked = pc.data / "workspaces" / "locked"
+    locked.mkdir(parents=True)
+    (locked / "f").write_text("x")
+    locked.chmod(0o000)
+    try:
+        out = pc.clean(inside=True)
+    finally:
+        for path in pc.data.rglob("locked"):  # 못 지웠으면 시험 폴더가 치워지게 되돌려 둔다
+            path.chmod(0o700)
+    assert out.state == "done" and out.left == []
+    assert not list(pc.data.glob(".rcm-left-*"))
+
+
 def test_lv161_a_stop_signal_ends_the_sweep_and_the_next_run_finishes(pc):
     pc.fill()
     calls = {"n": 0}
