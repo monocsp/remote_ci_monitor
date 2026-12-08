@@ -5587,8 +5587,7 @@ def cmd_worker(args: argparse.Namespace) -> int:
         # 실행한다(§3.3 의 5)
         worker.release_probes()
         worker.log(
-            "drained — restarting through the installed rcm "
-            f"for v{follow.clean(worker.restart_for)}"
+            f"drained — restarting through the installed rcm for v{follow.clean(worker.restart_for)}"  # noqa: E501
         )
         return _worker_exec_installed(args, worker, code)
     finally:
