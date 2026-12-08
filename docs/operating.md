@@ -362,6 +362,42 @@ interrupted`), 1 not written (an unexpected error is one line, without a traceba
 is on disk), 2 usage, 130 interrupted before every file is written. `rcm setup` does not follow
 the server's version.
 
+### What the one-line installer does as administrator
+
+`examples/install/rcm-install.sh` (see [Usage](usage.md#one-line-install-macos-and-linux)) runs as
+you. Anything that needs administrator rights comes after pairing, on one screen, with one
+question, and is done through `sudo` with these limits. They are what to audit.
+
+- One `sudo -v` asks for the password, and `sudo` reads it from the terminal itself. The installer
+  has no `-S` or `-A`, drops `SUDO_ASKPASS` from the environment, and keeps the ticket warm with
+  `sudo -n -v` every 60 seconds only while administrator steps run. Every other call is
+  `sudo -n -- <absolute argv>`. The first word of each argv is looked up in
+  `/usr/sbin:/usr/bin:/sbin:/bin` (never in your `PATH`); a program the coordinator named by an
+  absolute path is used only when it and every folder above it belong to root and nobody else can
+  write them. There is no `sh -c`, no shell and no text from the coordinator's `install` hint.
+- A step is a list of actions: write a file (with `/usr/bin/install`), run a command, or check
+  one. Each action carries its undo. A step stops at its first failed action and undoes the
+  actions that succeeded, newest first; the failed action's own undo never runs. An undo with a
+  guard (for example "only if the service is really off") is skipped when the guard fails or an
+  earlier undo failed, and the line says `left in place: …`. Failed steps are listed in the
+  summary and do not change the exit code.
+- A file that was already there is copied first to `.<name>.rcm-install-before` and the copy is
+  kept; the path is recorded in `rcm-install.json` under `kept`. A copy that a dead run left
+  behind (`.<name>.rcm-install-undo`) stops the write: `… already exists and may hold the earlier
+  file — move it away and run this line again`. `--remove` never calls `sudo`; it prints
+  `the earlier file … is kept at …` and leaves the copy.
+- SIGINT, SIGTERM and SIGHUP are held only while administrator steps run: the running action
+  finishes, the rest is skipped, the step is undone, `sudo -k` runs, and the exit code is 128 plus
+  the signal number. A computer whose sudo has `timestamp_timeout=0` is detected and asked at each
+  step instead.
+- The coordinator's tool commands run only after you answer yes, once, and each one is checked
+  here again with the rules the server uses. Those that need no administrator rights run after
+  `sudo -k`, as you, in a new session with no terminal.
+- On Linux, `loginctl enable-linger` runs only when `loginctl show-user` says `Linger=no`. On a
+  macOS worker, `socketfilterfw --add` and `--unblockapp` for the service's own Python run only
+  when the firewall is on and that Python lives under the installer's `python/` folder; a shared
+  Python is never allowed (the summary says so).
+
 ## Check a machine before you use it: `rcm doctor`
 
 `rcm doctor` says what this machine can build and test, and what to install first. It measures the

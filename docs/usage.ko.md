@@ -149,7 +149,7 @@ rcm 이 이미 서비스로 도는 머신에서 `rcm setup` 은 그 서비스의
 모드 600 파일에 받은 다음 그 파일에서 셸로 읽는다. 그래서 토큰이 명령 줄이나 셸 기록에 남지 않는다.
 
 ```sh
-unset RCM_CONFIG RCM_SERVER RCM_TOKEN RCM_LABEL RCM_WORKER_TOKEN RCM_CLIENT_VERSION RCM_SERVER_DATA_DIR RCM_WORKER_DATA_DIR RCM_WORKER_IMPLEMENTATION RCM_WORKER_RUST_BINARY
+unset RCM_CONFIG RCM_SERVER RCM_TOKEN RCM_LABEL RCM_WORKER_TOKEN RCM_CLIENT_VERSION RCM_SERVER_DATA_DIR RCM_WORKER_DATA_DIR RCM_WORKER_IMPLEMENTATION RCM_WORKER_RUST_BINARY RCM_INSTALL_STANDALONE RCM_INSTALL_PY_VERSION RCM_INSTALL_PY_TARGET
 env | grep '^RCM_'                             # 아무것도 찍지 않는다
 rcm setup --role coordinator-worker --bind 127.0.0.1 --port 8790 --no-advertise --label com.example.rcm-test --config ~/rcm-test/server.toml --data-dir ~/rcm-test/data --yes
 rcm serve --config ~/rcm-test/server.toml      # 따로 연 터미널에서. Ctrl-C 로 멈춘다
@@ -195,15 +195,17 @@ setup 은 마지막 줄 바로 앞에 자기 경로가 든 `to remove: …` 줄�
 
 `examples/install/rcm-install.sh` 는 한 사용자의 rcm 설치와 설정을 한 번에 한다. 릴리스 하나에 고정돼
 있다. 그 릴리스의 wheel 을 받아 GitHub 가 알려 주는 지문(digest)과 견준 뒤에야 안의 Python 코드에
-넘긴다. root 로는 돌지 않고 스스로 암호를 묻지 않는다(암호가 필요한 단계는 뒤에 오고 한 번만 묻는다).
-rcm 을 쓸 사용자로 실행한다.
+넘긴다. root 로는 돌지 않고 스스로 암호를 묻지 않는다. 관리자 권한이 필요한 단계는 뒤에 오고 한 번만
+묻는다([관리자 단계](#관리자-단계와-코디네이터가-준-도구) 참고). rcm 을 쓸 사용자로 실행한다.
 
 ```sh
 curl --proto '=https' --tlsv1.2 -fsSL <그 릴리스의 rcm-install.sh 주소> | sh
 ```
 
-차례는 이렇다. Python 3.11.4 이상을 찾는다(macOS 의 Command Line Tools 껍데기는 실행하지 않는다).
-wheel 을 받아 확인한다. `~/.local/share/rcm-install/` 아래에 가상 환경을 만든다. 역할 없이 `rcm setup`
+차례는 이렇다. Python 3.11.4 이상을 찾는다(macOS 의 Command Line Tools 껍데기는 실행하지 않는다.
+쓸 만한 Python 이 없으면 python-build-standalone 에서 이 컴퓨터에 맞는 독립 Python 을 받아, 릴리스가
+스크립트에 찍어 둔 SHA-256 과 맞을 때만 풀고 `~/.local/share/rcm-install/python/` 에 자기 사본을
+둔다. 이 과정에 암호는 쓰이지 않는다). wheel 을 받아 확인한다. `~/.local/share/rcm-install/` 아래에 가상 환경을 만든다. 역할 없이 `rcm setup`
 을 돌린다(같은 망의 코디네이터를 찾고, 아무도 답하지 않으면 이 컴퓨터가 메인이 된다). 서비스를 등록하고
 워커가 등록될 때까지 기다린다. 로그인 링크를 찍고 셸의 시작 파일에 `~/.local/bin` 을 PATH 에 넣는 한
 줄(`# added by rcm-install` 표시)을 더한다.
@@ -219,7 +221,39 @@ wheel 을 받아 확인한다. `~/.local/share/rcm-install/` 아래에 가상 �
   시험과 오프라인용으로 `--wheel FILE` 도 받는다(지문 확인을 건너뛰고 그렇다고 말한다). 코드 · 암호 ·
   토큰을 받는 플래그는 없다.
 - `--remove` 는 서비스, `~/.local/bin/rcm` 링크, PATH 줄, 설치 폴더를 지운다. 설정과 데이터는 남는다.
-  도는 잡이 있는 코디네이터는 거절한다. 먼저 멈춘다.
+  도는 잡이 있는 코디네이터는 거절한다. 먼저 멈춘다. 관리자 권한으로 바꾼 파일은 `--remove` 가 되돌리지
+  않는다. 남겨 둔 사본의 위치를 `the earlier file … is kept at …` 줄로 알려 주고 그대로 둔다.
+
+### 관리자 단계와 코디네이터가 준 도구
+
+짝짓기가 끝나면 설치 프로그램은 **화면 하나**를 보이고 **질문 하나**를 한다. 화면에는 rcm 이 스스로
+관리자 권한으로 할 일(예를 들어 Linux 에서 로그인하지 않아도 워커가 부팅 때 뜨게 하는
+`loginctl enable-linger`, 방화벽이 켜진 macOS 에서 서비스 자신의 Python 을 미리 허용하는 일)이 먼저
+나온다. 이어서 코디네이터가 보낸 설치 명령 가운데 이 컴퓨터에 없거나 버전이 다른 도구의 것이
+`this machine needs, for the coordinator's presets:` 아래에 나오고, 이 컴퓨터에 해당하지 않는 도구도
+적힌다. 질문은 `Run the coordinator's commands above? [y/N]` 이다. 관리자 권한이 필요한 명령이 하나도
+없을 때만 `[Y/n]` 이 된다.
+
+- 암호는 그 터미널에서 `sudo` 에게 한 번 친다. rcm 은 암호를 읽지도 넘기지도 저장하지도 않는다. 그
+  뒤의 관리자 단계는 같은 sudo 표 위에서 `sudo -n -- <절대 경로 프로그램> …` 으로 돌고 셸을 거치지
+  않는다. 사용자 권한 명령을 돌리기 전과 설치가 어떻게 끝나든 끝날 때 `sudo -k` 로 표를 버린다. 단계마다
+  암호를 묻도록 설정된 컴퓨터는 그렇다고 알리고 단계마다 묻는다.
+- 거절하거나 터미널이 없으면 관리자 권한이 필요한 일은 하나도 돌지 않는다. 워커는 그대로 등록되고
+  요약에 `not done (administrator rights declined): … — run this line again to do them` 이 찍힌다. 도구
+  명령은 「예」 라고 답한 뒤에만 돈다. 설치 방법이 없는 도구에 코디네이터가 보인 글 힌트는 돌리지 않는다.
+- 코디네이터는 명령을 보내기만 한다. 설치 프로그램이 이 컴퓨터에서 한 번 더 검사하고(`sudo` · 셸 ·
+  `env` · 해석기와 이상한 글자를 거른다) 거른 명령은 거절했다고 보인다.
+- 단계는 첫 실패에서 멈추고, 그 단계에서 한 일을 나중 것부터 되돌린다(`undone: …`). 실패한 단계는
+  종료 코드를 바꾸지 않는다. 관리자 단계 도중의 Ctrl-C(또는 `SIGTERM` · `SIGHUP`)는 돌던 동작을 마치게
+  하고 그 단계를 되돌린 뒤 표를 버리고 128 에 신호 번호를 더한 값으로 끝낸다.
+- 이미 있던 파일을 단계가 바꿀 때는 먼저 그 옆에 `.<이름>.rcm-install-before` 로 원래 파일을 복사해
+  남긴다(줄이 위치를 알려 준다). 앞 실행이 죽으며 남긴 사본이 있으면 짐작하지 않고 쓰기를 멈춘다.
+  그 사본을 치우고 같은 줄을 다시 실행한다.
+- 관리자 권한이 필요 없는 도구는 표를 버린 뒤 터미널 없는 새 세션에서 사용자 권한으로 돈다.
+  `~/fvm/default/bin` 같은 폴더는 워커 서비스 `PATH` 의 맨 앞에 들어가고, 워커를 한 번 다시 띄운 뒤
+  도구마다 다시 재서 `same as coordinator`, `differs from coordinator: here X, coordinator Y`,
+  `still missing` 중 하나를 찍는다. 코디네이터가 견주지 못한 버전은 까닭과 함께 나열한다.
+  `nothing to install for the coordinator's presets` 는 빠진 것도 모르는 것도 없을 때만 나온다.
 
 로그인 링크는 `http://<코디네이터>:<포트>/#/token/lt-…` 꼴이다. 토큰이 아니라 10분 동안 이 컴퓨터에서만
 한 번 쓰이는 표가 실린다. 브라우저를 로그인시킬 컴퓨터에서 `rcm web` 을 실행하면 새 링크를 찍는다.
