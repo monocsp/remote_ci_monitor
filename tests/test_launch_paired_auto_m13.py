@@ -172,17 +172,20 @@ def test_rp106_b_a_moved_file_to_an_impostor_is_not_followed_at_start(
     )
     cfg.chmod(0o600)
     fake = FakeExec()
+    reached: list[str] = []
 
-    class Waited(Exception):
+    class Stop(Exception):
         pass
 
-    def boom(seconds):
-        raise Waited  # 시계를 기다리는 길에 들어서면 곧바로 끝낸다 — 진짜로 자지 않는다
+    def first_contact(self):
+        # 앞단이 다 정한 뒤 처음 서버를 만나는 자리 — 거기서 붙을 주소를 적고 곧바로 끝낸다
+        reached.append(self.config.server)
+        raise Stop
 
-    monkeypatch.setattr(worker_launch, "_launch_sleep", boom)
+    monkeypatch.setattr(remote_worker.RemoteWorker, "check_protocol", first_contact)
     try:
         run_main(monkeypatch, ["worker", "--config", str(cfg)], fake)
-    except Waited:
+    except Stop:
         pass
+    assert reached in ([], [a]), reached  # 위장 서버 B 로는 시작하지 않는다
     assert rec.with_authorization() == []
-    assert not fake.calls or fake.handoff["server"] == a

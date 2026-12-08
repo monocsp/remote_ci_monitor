@@ -30211,6 +30211,7 @@ MUTANTS = (
         ),
         tests=(
             "tests/test_launch_paired_auto_m13.py::test_rp106_a_moved_file_to_b_with_a_down_makes_the_first_request_a_hello_at_b",
+            "tests/test_launch_paired_auto_m13.py::test_rp106_b_a_moved_file_to_an_impostor_is_not_followed_at_start",
         ),
     ),
     Mutant(
@@ -30255,10 +30256,7 @@ MUTANTS = (
         # 증명한 주소로의 옮김도 따르지 않는다 — 짝지은 rcmw 가 옮김을 영영 못 따른다
         name="rs-proves-move-never",
         path="rust/rcmw/src/gate.rs",
-        old=(
-            "        if hello.verdict == HelloVerdict::Ok {"
-            " // mutcheck: rs-proves-move-never\n"
-        ),
+        old=("        if hello.verdict == HelloVerdict::Ok { // mutcheck: rs-proves-move-never\n"),
         new="        if false {\n",
         tests=("worker::tests::rp104_b_a_paired_worker_follows_a_moved_notice_that_proves_itself",),
         runner="cargo",

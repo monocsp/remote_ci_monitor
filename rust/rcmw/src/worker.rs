@@ -4926,6 +4926,19 @@ mod tests {
 
     #[test]
     fn rp96_an_address_that_cannot_prove_itself_gets_no_token_and_the_worker_does_not_move() {
+        // 잘못 구현해 위장 서버로 옮기면 그 서버와의 대화에서 멈출 수 있다 — 매달리지 않고 빨갛게 끝나게 안전망을 둔다
+        let finished = Arc::new(AtomicBool::new(false));
+        let flag = finished.clone();
+        std::thread::spawn(move || {
+            for _ in 0..300 {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                if flag.load(Ordering::SeqCst) {
+                    return;
+                }
+            }
+            eprintln!("rp96: the worker hung after an unproved address (30s) — failing");
+            std::process::abort();
+        });
         let a = start(|_, _| Some(answer(200, "{}")));
         let impostor = start(|_, _| Some(answer(200, r#"{"v": 1, "challenge": "1764115200.0011223344556677.00", "mac": "00"}"#)));
         let d = disc_rig("rp96", "http://192.0.2.10:8787", "http://192.0.2.10:8787", &[("192.0.2.10:8787", a.addr()), ("192.0.2.30:8787", impostor.addr())], &["192.0.2.10:8787"]);
@@ -4936,6 +4949,7 @@ mod tests {
         assert!(impostor.requests().iter().all(|r| r.header("authorization").is_none()));
         assert!(!d.data.join(MOVED_FILE).exists());
         assert!(!d.w.pair.as_ref().unwrap().reason().is_some_and(|r| r.starts_with("discovery_")), "a fixed address does not write a discovery reason");
+        finished.store(true, Ordering::SeqCst);
         let _ = std::fs::remove_dir_all(&d.data);
     }
 
