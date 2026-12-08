@@ -389,8 +389,9 @@ class Stack:
             lambda: (
                 self.tap.count("/worker/capabilities", since) >= 1
                 and self.tap.count("/worker/heartbeat", since) >= 1
+                and self.tap.count("/worker/ssh", since) >= 1  # 등록 뒤 SSH 제안(M10 §4.8)
             ),
-            "the first capabilities report and a heartbeat",
+            "the first capabilities report, a heartbeat and the ssh offer",
         )
 
     def stop(self, proc: subprocess.Popen) -> int:
