@@ -30376,6 +30376,16 @@ MUTANTS = (
         ),  # noqa: E501
     ),
     Mutant(
+        # 시작하다 본 `left` 를 치우지 않고 그냥 끝낸다
+        name="rs-startup-never-cleans-a-left-marker",
+        path="rust/rcmw/src/worker.rs",
+        old='            LEAVE_LEFT => Some(self.clean_up("left")), // mutcheck: rs-startup-never-cleans-a-left-marker\n',  # noqa: E501
+        new="            LEAVE_LEFT => None,\n",
+        tests=(
+            "tests/test_rust_cleanup_m13.py::test_rp129_b_a_left_marker_found_while_registering_cleans_the_computer",
+        ),
+    ),
+    Mutant(
         # `.rcm-left-` 로 시작하는 모든 폴더를 지운다
         name="rs-leftovers-loose-name",
         path="rust/rcmw/src/leftovers.rs",

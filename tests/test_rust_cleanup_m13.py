@@ -594,11 +594,15 @@ def test_rp119_rp120_a_hand_started_worker_that_is_still_registering_becomes_the
         )
         assert "stop the rcmw" not in res.stdout + res.stderr
         assert proc.poll() is None, "the process ended instead of becoming the notifier"
+
         # 같은 pid 가 앞단으로 다시 실행되어 알리미가 되었다 — 따로 띄운 알리미가 아니다
-        ps = subprocess.run(
-            ["ps", "-o", "command=", "-p", str(proc.pid)], capture_output=True, text=True
-        )
-        assert "rcmw" not in ps.stdout, ps.stdout
+        def command() -> str:
+            ps = subprocess.run(
+                ["ps", "-o", "command=", "-p", str(proc.pid)], capture_output=True, text=True
+            )
+            return ps.stdout
+
+        wait_until(lambda: "rcmw" not in command(), "the exec to finish", timeout=5)
         rec.routes = {
             **on,
             ("GET", "/worker/device"): lambda r, s: coord.reject(
@@ -618,7 +622,12 @@ def test_rp119_rp120_a_hand_started_worker_that_is_still_registering_becomes_the
 CLEANUP_LAUNCHER = (
     "import sys\n"
     "sys.path.insert(0, sys.argv[1])\n"
-    "from remote_ci_monitor import leave_cleanup, worker_helper\n"
+    "from pathlib import Path\n"
+    "import os\n"
+    "from remote_ci_monitor import install, leave_cleanup, worker_helper\n"
+    "from remote_ci_monitor import setup as rcm_setup\n"
+    "rcm_setup.account_home = lambda: Path(os.environ['HOME'])\n"
+    "install.SYSTEM.scan = lambda *a, **k: []\n"
     "leave_cleanup.SWEEP_DELAY = {delay}\n"
     "code = worker_helper.main()\n"
     "open({done!r}, 'a').write('done\\n')\n"
@@ -675,3 +684,29 @@ def test_rp226_a_computer_paired_again_while_the_old_cleanup_deletes_runs_its_jo
             rec.released.set()
             rec.close()
     assert code == 0, out
+
+
+@pytest.mark.skipif(not rust_tool.AVAILABLE, reason=rust_tool.SKIP_REASON)
+@pytest.mark.slow
+def test_rp129_b_a_left_marker_found_while_registering_cleans_the_computer(
+    binary,
+    tmp_path,
+    box,  # noqa: F811
+):
+    # 서버가 꺼져 등록을 되풀이하는 워커가 `left` 표식을 본다: 토큰 요청 없이 치우기 도우미를 한 번
+    # 불러 종료 0 이다(감시 스레드의 LEFT 갈래 → `run` 의 치우기)
+    coord, rec = box
+    helper, log, _ = _stub(tmp_path)
+    config = _config(tmp_path, coord, rec.url)
+    serve(rec, coord)
+    rec.routes = {key: (lambda r, s: "drop") for key in (*rec.routes, *OFF)}
+    proc = _launch(binary, tmp_path, coord, rec.url, config=config, helper=helper)
+    try:
+        wait_until(lambda: rec.seen, "the first request", timeout=60)
+        _mark(tmp_path / "wd", coord.token, "left")
+        code = _ended(proc, 60)
+    finally:
+        out = stop(proc)
+    assert code == 0, out
+    assert _kinds(log) == ["cleanup"], _kinds(log)
+    assert _authorized(rec) == 0
