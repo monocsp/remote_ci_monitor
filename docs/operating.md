@@ -2331,7 +2331,10 @@ worker's data folder, so a worker that stops or restarts picks up where it was.
    machine's new address (a firewall often blocks incoming connections), so the worker asks again
    every five seconds and writes a line about it once a minute. A server error (5xx) is treated
    the same way: the confirmation was sent, the old coordinator may already have retired, and only
-   the answer "no handover" ends the run.
+   the answer "no handover" undoes the move. When no answer comes for 30 seconds (the old
+   coordinator's grace before it deletes its retire secret), or it answers 410, 403 or 400, the
+   worker stops asking, writes a line, keeps `handover-run.json` and leaves it to the new server
+   to decide by when it last saw the old coordinator.
 
 **When the old coordinator cannot be reached.** Before the seal, two minutes without an answer
 undo the move on the new machine. After it, the worker never turns back by itself and asks again
