@@ -410,6 +410,7 @@ RU = "tests/test_reuse_upload_paths_m11.py::"
 RA = "tests/test_run_again_m11.py::"
 WR = "tests/test_worker_tree_routes_m11.py::"
 TC = "tests/test_tree_cache_m11.py::"
+HB = "tests/test_web_browser_handover.py::"
 
 MUTANTS = (
     # ── M11 PR1 — 통과한 일의 재사용 (docs/m11-workplan.md §7.2). 판정 · 정의 · 해시 ──
@@ -26749,6 +26750,81 @@ MUTANTS = (
         new="      if (card) { out[card.key].ids.push(r.id); card.assigned.ids.push(r.id); }",
         tests=("tests/web/expected_wait.test.js",),
         runner="node",
+    ),
+    # ── M9 PR5 — 메인을 바꾸는 웹 화면(docs/M9-workplan.md §4.7 · §7.2) ──
+    # HO125: 「바꾸기 시작」을 두 번 누르면 요청이 두 번 간다.
+    Mutant(
+        name="m9-web-start-twice",
+        path="src/remote_ci_monitor/web/app.js",
+        old='    if (!d || d.phase !== "result" || d.starting) return;'
+        "   // mutcheck: m9-web-start-twice\n",
+        new='    if (!d || d.phase !== "result") return;   // mutcheck: m9-web-start-twice\n',
+        tests=(HB + "test_ho125_start_is_sent_exactly_once_even_when_pressed_twice",),
+        needs_chrome=True,
+    ),
+    # HO127: 옮겨 갈 때 `#/moved/` 조각에 토큰을 싣지 않는다.
+    Mutant(
+        name="m9-web-move-without-token",
+        path="src/remote_ci_monitor/web/app.js",
+        old='    return base + "/" + (typeof token === "string" && MOVED_TOKEN_RE.test(token)'
+        ' ? "#/moved/" + token : "");   // mutcheck: m9-web-move-without-token\n',
+        new='    return base + "/" + "";   // mutcheck: m9-web-move-without-token\n',
+        tests=(
+            HB
+            + "test_ho127_a_handed_over_main_sends_the_token_in_the_fragment_not_the_address_bar",
+        ),
+        needs_chrome=True,
+    ),
+    # HO160: 은퇴 모드 안내 쪽의 스크립트가 저장된 토큰을 읽지 않는다.
+    Mutant(
+        name="m9-web-bookmark-token-dropped",
+        path="src/remote_ci_monitor/web/moved.js",
+        old='    try { token = win.localStorage.getItem("rcm.token"); } catch (e) { token = null; }'
+        "   // mutcheck: m9-web-bookmark-token-dropped\n",
+        new="    try { token = null; } catch (e) { token = null; }"
+        "   // mutcheck: m9-web-bookmark-token-dropped\n",
+        tests=(HB + "test_ho160_the_retired_page_carries_the_stored_token_to_the_new_main",),
+        needs_chrome=True,
+    ),
+    # HO161: 봉인 뒤 「교체 취소」를 새 메인이 답하는지와 상관없이 보인다.
+    Mutant(
+        name="m9-web-cancel-always-shown",
+        path="src/remote_ci_monitor/web/app.js",
+        old='      if (admin && h.state === "sealed" && (silent || unreachable)) {'
+        "   // mutcheck: m9-web-cancel-always-shown\n",
+        new='      if (admin && h.state === "sealed") {'
+        "   // mutcheck: m9-web-cancel-always-shown\n",
+        tests=(HB + "test_ho161_cancel_shows_only_when_the_new_main_is_silent",),
+        needs_chrome=True,
+    ),
+    # HO170: 새 메인에 닿지 않을 때(방화벽)의 「교체 취소」가 없다.
+    Mutant(
+        name="m9-web-cancel-hidden-when-unreachable",
+        path="src/remote_ci_monitor/web/app.js",
+        old="      var unreachable = h.target_unreachable === true;"
+        "   // mutcheck: m9-web-cancel-hidden-when-unreachable\n",
+        new="      var unreachable = false;   // mutcheck: m9-web-cancel-hidden-when-unreachable\n",
+        tests=(HB + "test_ho170_cancel_shows_when_the_new_main_is_unreachable",),
+        needs_chrome=True,
+    ),
+    # HO175: 받은 토큰이 새 메인에서 이미 쓰던 토큰을 늘 덮는다.
+    Mutant(
+        name="m9-web-moved-overwrites-valid-token",
+        path="src/remote_ci_monitor/web/app.js",
+        old='    return "keep";   // mutcheck: m9-web-moved-overwrites-valid-token\n',
+        new='    return "use";   // mutcheck: m9-web-moved-overwrites-valid-token\n',
+        tests=(HB + "test_ho175_a_token_the_new_main_still_accepts_is_not_overwritten",),
+        needs_chrome=True,
+    ),
+    # HO176: 저장된 토큰을 새 메인이 거절해도 그대로 둔다.
+    Mutant(
+        name="m9-web-moved-ignores-rejected-token",
+        path="src/remote_ci_monitor/web/app.js",
+        old='    if (status === 401 || status === 403) return "use";'
+        "   // mutcheck: m9-web-moved-ignores-rejected-token\n",
+        new='    if (false) return "use";   // mutcheck: m9-web-moved-ignores-rejected-token\n',
+        tests=(HB + "test_ho176_a_token_the_new_main_rejects_is_replaced_by_the_moved_one",),
+        needs_chrome=True,
     ),
 )
 
