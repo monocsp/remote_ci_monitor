@@ -613,3 +613,65 @@ def test_rp119_rp120_a_hand_started_worker_that_is_still_registering_becomes_the
         out = stop(proc)
     assert code == 0, out
     assert not config.exists(), out
+
+
+CLEANUP_LAUNCHER = (
+    "import sys\n"
+    "sys.path.insert(0, sys.argv[1])\n"
+    "from remote_ci_monitor import leave_cleanup, worker_helper\n"
+    "leave_cleanup.SWEEP_DELAY = {delay}\n"
+    "code = worker_helper.main()\n"
+    "open({done!r}, 'a').write('done\\n')\n"
+    "raise SystemExit(code)\n"
+)
+
+
+@pytest.mark.skipif(not rust_tool.AVAILABLE, reason=rust_tool.SKIP_REASON)
+@pytest.mark.slow
+def test_rp226_a_computer_paired_again_while_the_old_cleanup_deletes_runs_its_job(
+    binary,
+    tmp_path,
+):
+    # RP226 — 옛 워커의 치우기 도우미가 옮긴 폴더를 지우려 기다리는 동안(시험은 40초) 같은 컴퓨터를
+    # 다시 짝짓는다: 새 토큰의 설정을 쓰고 같은 data_dir 로 새 Rust 워커를 띄워 잡 하나를 낸다.
+    # 새 워커는 옛 도우미가 끝나기 전에 등록하고 잡이 succeeded 이며, 옛 도우미가 끝난 뒤에도 새
+    # 설정의 바이트가 그대로다
+    from test_pairing_client import Coordinator, Recorder
+
+    coord_a, rec_a = Coordinator(), Recorder()
+    coord_b, rec_b = Coordinator(), Recorder()
+    done = tmp_path / "old-helper.done"
+    launcher = CLEANUP_LAUNCHER.format(delay=40, done=str(done))
+    helper = [sys.executable, "-P", "-c", launcher, worker_helper.package_folder()]
+    data = tmp_path / "wd"
+    config = _config(tmp_path, coord_a, rec_a.url)
+    serve(rec_a, coord_a)
+    rec_a.routes[("GET", "/worker/spec")] = lambda r, s: coord_a.reject(
+        s, 401, {"error": "a valid worker token is required"}
+    )
+    serve(rec_b, coord_b, job=claim_doc({}), script="echo ok\n")
+    old = _launch(binary, tmp_path, coord_a, rec_a.url, config=config, helper=helper)
+    new = None
+    try:
+        wait_until(lambda: list(data.glob(".rcm-left-*")), "the moved folder", timeout=90)
+        assert not done.exists(), "the old cleanup helper had ended already"
+        _config(tmp_path, coord_b, rec_b.url)  # 다시 짝짓기의 쓰기 — 같은 경로의 새 토큰
+        fresh = config.read_bytes()
+        new = _launch(binary, tmp_path, coord_b, rec_b.url, config=config)
+        wait_until(lambda: seen(rec_b, "POST", "/worker/register"), "the new worker", timeout=90)
+        assert not done.exists(), "the new worker registered only after the old helper ended"
+        wait_until(lambda: seen(rec_b, "POST", "/worker/jobs/1/finish"), "its job", timeout=90)
+        assert b"succeeded" in seen(rec_b, "POST", "/worker/jobs/1/finish")[0].body
+        wait_until(lambda: done.exists(), "the old cleanup helper to end", timeout=90)
+        code = _ended(old, 60)
+        assert code == 0
+        assert config.read_bytes() == fresh, "the old cleanup touched the new configuration"
+        assert new.poll() is None, "the new worker ended"
+    finally:
+        out = stop(old)
+        if new is not None:
+            stop(new)
+        for rec in (rec_a, rec_b):
+            rec.released.set()
+            rec.close()
+    assert code == 0, out
