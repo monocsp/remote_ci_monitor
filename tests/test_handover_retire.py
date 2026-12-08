@@ -604,3 +604,26 @@ def test_ho148_a_restart_with_live_true_and_no_row_removes_the_old_worker_servic
         assert not b.infile_path().exists()
     finally:
         b.close()
+
+
+@pytest.mark.parametrize("length", ["abc", "-1"])
+def test_review1_low4_a_bad_content_length_in_the_retired_mode_gets_400(srv, length):
+    retired_a(srv)
+    t, box, stop = start_serve(srv.cfg)
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", box["port"], timeout=15)
+        conn.putrequest("POST", "/jobs")
+        conn.putheader("Content-Length", length)
+        conn.endheaders()
+        try:
+            resp = conn.getresponse()
+        except http.client.HTTPException as e:
+            pytest.fail(f"the retired mode gave no answer: {e!r}")
+        assert resp.status == 400
+        resp.read()
+        conn.close()
+        status, _ = call(box["port"], "GET", "/")  # 서버는 그대로 산다
+        assert status == 200
+    finally:
+        stop.set()
+        t.join(20)

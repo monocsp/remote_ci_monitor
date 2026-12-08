@@ -237,3 +237,63 @@ def test_ho29_the_rewritten_config_keeps_the_presets_and_moves_the_address():
     assert new["repos"][0]["token_file"] == "/new/app.token"
     assert new["include"] == ["/new/conf/extra.toml"]
     assert "shelf_dir" not in new["server"]
+
+
+# ── 검토 1라운드(MED 1) — 순수 계층에는 디스크도 난수도 없다 ───────────────────────
+
+
+def test_review1_med1_the_pure_layer_reads_no_disk_and_makes_no_random_numbers():
+    import inspect
+
+    src = inspect.getsource(ch)
+    for word in ("import os", "import secrets", "os.walk", "secrets.", ".resolve()", ".stat()"):
+        assert word not in src, word
+    for name in ("plain_file_index", "plain_file_list", "_walk", "_inside"):
+        assert not hasattr(ch, name), name
+    assert ch.new_dh_secret(1234567) == 1234567
+    for bad in (0, 1, -5, 2**256):
+        with pytest.raises(ValueError):
+            ch.new_dh_secret(bad)
+
+
+def test_review1_med1_the_disk_listing_lives_in_the_handover_module(tmp_path):
+    from remote_ci_monitor import handover as hv
+
+    (tmp_path / "keep.txt").write_text("x")
+    (tmp_path / "pair.key").write_bytes(b"k")
+    (tmp_path / "workspaces").mkdir()
+    (tmp_path / "workspaces" / "w.txt").write_text("w")
+    got = [f["path"] for f in hv.plain_file_list(tmp_path)]
+    assert got == ["keep.txt"]
+
+
+# ── 검토 1라운드 제안 — 키 교환값에 K 로 만든 MAC ────────────────────────────────
+
+
+def test_review1_dh_the_plan_carries_a_mac_of_dh_a_under_k(srv):
+    hid = srv.offer("build-02")
+    status, plan = srv.req("GET", f"/worker/handover/plan?id={hid}", token="build-02")
+    assert status == 200
+    assert plan["dh_a_mac"] == ch.dh_mac(srv.k_of("build-02"), "a", hid, plan["dh_a"])
+
+
+def test_review1_dh_a_dh_b_that_was_swapped_in_is_refused(srv):
+    hid = srv.offer("build-02")
+    own = ch.new_dh_secret(secrets.randbits(255) + 2)
+    other = ch.new_dh_secret(secrets.randbits(255) + 2)
+    k = srv.k_of("build-02")
+    base = {"id": hid, "ready": True, "to_url": "http://10.9.9.9:8787", "missing": []}
+    theirs = format(ch.dh_public(other), "x")
+    swapped = dict(base, dh_b=theirs, dh_b_mac=ch.dh_mac(k, "b", hid, ch.dh_public(own)))
+    status, body = srv.req("POST", "/worker/handover/answer", token="build-02", json_body=swapped)
+    assert status == 403 and body["code"] == "handover_bad_dh", body
+    missing = dict(base, dh_b=theirs)
+    status, body = srv.req("POST", "/worker/handover/answer", token="build-02", json_body=missing)
+    assert status == 403 and body["code"] == "handover_bad_dh", body
+    wrong_side = dict(base, dh_b=theirs, dh_b_mac=ch.dh_mac(k, "a", hid, ch.dh_public(other)))
+    status, _ = srv.req("POST", "/worker/handover/answer", token="build-02", json_body=wrong_side)
+    assert status == 403
+    assert srv.state() == ch.OFFERED  # 거절은 상태를 바꾸지 않는다
+    good = dict(base, dh_b=theirs, dh_b_mac=ch.dh_mac(k, "b", hid, ch.dh_public(other)))
+    status, _ = srv.req("POST", "/worker/handover/answer", token="build-02", json_body=good)
+    assert status == 200

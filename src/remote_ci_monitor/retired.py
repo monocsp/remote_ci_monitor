@@ -109,7 +109,14 @@ def _make_handler(state: _State, log: Callable[[str], None]) -> type[BaseHTTPReq
             method = self.command
             path = urlsplit(self.path).path.rstrip("/") or "/"
             # 본문은 읽고 버린다 — 안 읽은 바이트가 다음 요청으로 파싱되지 않게
-            length = int(self.headers.get("Content-Length") or 0) if method == "POST" else 0
+            try:
+                length = int(self.headers.get("Content-Length") or 0) if method == "POST" else 0
+            except ValueError:
+                length = -1
+            if length < 0:  # 읽을 수 없는 길이 — 답하고 연결을 닫는다
+                self.close_connection = True
+                self._json(400, {"error": "bad Content-Length", "code": "bad_request"})
+                return
             raw = self.rfile.read(min(length, MAX_BODY)) if length > 0 else b""
             if length > MAX_BODY:
                 self.close_connection = True

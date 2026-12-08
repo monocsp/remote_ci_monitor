@@ -26099,14 +26099,13 @@ MUTANTS = (
     Mutant(
         # `plain_file_list` 가 `pair.key` 와 `ssh/` 를 빼지 않는다
         name="m9-secrets-in-plain",
-        path="src/remote_ci_monitor/core/handover.py",
+        path="src/remote_ci_monitor/handover.py",
         old=(
             "        # mutcheck: m9-secrets-in-plain\n"
-            "        if is_sealed_path(rel) or is_ski"
-            'pped(rel) or rel.split("/")[0] in outsid'
-            "e:\n"
+            "        if ch.is_sealed_path(rel) or ch.is_skipped(rel) or rel.sp"
+            'lit("/")[0] in outside:\n'
         ),
-        new=('        if is_skipped(rel) or rel.split("/")[0] in outside:\n'),
+        new=('        if ch.is_skipped(rel) or rel.split("/")[0] in outside:\n'),
         tests=(
             "tests/test_handover_files.py::test_ho143_the_pair_key_and_ssh_never_travel_in_plain",
         ),
@@ -26565,6 +26564,39 @@ MUTANTS = (
         new="        if True:\n",
         tests=(
             "tests/test_handover_retire.py::test_ho187_a_delete_that_waits_for_the_lock_loses_to_the_retirement",
+        ),
+    ),
+    Mutant(
+        # 대상의 키 교환값에 달린 MAC 을 보지 않는다 — 바꿔치기한 값이 받아들여진다
+        name="m9-dh-b-mac-not-checked",
+        path="src/remote_ci_monitor/handover.py",
+        old="        if not dh_ok:  # mutcheck: m9-dh-b-mac-not-checked\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_handover_files.py::test_review1_dh_a_dh_b_that_was_swapped_in_is_refused",
+        ),
+    ),
+    Mutant(
+        # 행을 못 읽은 상태 문서가 「교체 없음」(null)으로 나간다
+        name="m9-unreadable-row-shown-as-no-handover",
+        path="src/remote_ci_monitor/handover.py",
+        old=(
+            "            return dict(UNREADABLE)  # 못 읽은 것을 「교체 없음」"
+            "(null)으로 보이지 않는다\n"
+        ),
+        new="            return None\n",
+        tests=(
+            "tests/test_handover_flow.py::test_review1_low3_an_unreadable_handover_row_is_not_reported_as_no_handover",
+        ),
+    ),
+    Mutant(
+        # 은퇴 모드가 읽을 수 없는 Content-Length 에 답하지 않고 연결을 끊는다
+        name="m9-retired-bad-content-length-unanswered",
+        path="src/remote_ci_monitor/retired.py",
+        old="            except ValueError:\n                length = -1\n",
+        new="            except ValueError:\n                raise\n",
+        tests=(
+            "tests/test_handover_retire.py::test_review1_low4_a_bad_content_length_in_the_retired_mode_gets_400",
         ),
     ),
 )
