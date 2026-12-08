@@ -5909,6 +5909,29 @@ def _worker_capability_rows(
     return rows, len(missing)
 
 
+def cmd_become_coordinator(args: argparse.Namespace) -> int:
+    """`rcm become-coordinator` — 메인 교체의 뒷길(M9 §4.5 12). 주 길은 옛 메인 웹의 「메인으로
+    바꾸기」다. 이 명령은 같은 API 를 부르고 지켜볼 뿐이고 실행은 이 기기의 워커가 한다."""
+    from remote_ci_monitor import become
+
+    try:
+        cfg = _worker_config(args)
+    except ConfigError as e:
+        return _usage(str(e))
+    server = getattr(args, "server", None) or ""
+    if hasattr(cfg, "data_path") and not server:
+        apply_moved_to_config(
+            cfg,
+            cfg.data_path / SERVER_MOVED_FILE,
+            prove=_prover(cfg.pair_secret),
+            skip=False,
+        )
+    server = server or cfg.server
+    if not server or str(server).strip().lower() == "auto":
+        return _usage("no coordinator to move from: pass --server URL")
+    return become.run_cli(args, server=server, worker_token=cfg.token)
+
+
 def cmd_doctor(args: argparse.Namespace) -> int:
     """`rcm doctor` — 이 머신에서 무엇을 빌드 · 시험할 수 있고 무엇을 깔아야 하는지(M5t-a 결정
     246). 판정과 출력은 `doctor` 모듈이 한다. 여기서는 바깥 세계를 넘긴다 — mDNS 찾기와
@@ -7390,6 +7413,21 @@ def build_parser() -> argparse.ArgumentParser:
     doc.add_argument("--shell-path", action="store_true")
     doc.add_argument("--service-file")
     doc.set_defaults(func=cmd_doctor)
+
+    bc = sub.add_parser(
+        "become-coordinator",
+        help="make this machine the coordinator (the web page of the old one is the main way)",
+    )
+    bc.add_argument("--server", help="the old coordinator (default: this machine's worker.toml)")
+    bc.add_argument("--config", help="path to worker.toml")
+    bc.add_argument("--yes", action="store_true", help="do not ask for a confirmation")
+    bc.add_argument("--cancel", action="store_true", help="cancel the handover in progress")
+    bc.add_argument(
+        "--old-main-gone",
+        action="store_true",
+        help="start this machine as the coordinator without the old one (run it on this machine)",
+    )
+    bc.set_defaults(func=cmd_become_coordinator)
 
     version = sub.add_parser("version", help="print the version (and Python/OS with --json)")
     version.add_argument("--json", action="store_true")
