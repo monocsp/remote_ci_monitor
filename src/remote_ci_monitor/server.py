@@ -1355,7 +1355,7 @@ class App(
             self._plan_lock.release()
 
     def routing_gate(
-        self, worker: str | None, now: datetime
+        self, worker: str | None, now: datetime, *, observe: bool = True
     ) -> tuple[tuple[str, ...], tuple[int, ...]]:
         """`Claimant` 에 담을 `(choosy, open_ids)` — 이 레인이 지금 집어도 되는 `fastest` 잡 번호.
 
@@ -1370,7 +1370,10 @@ class App(
             host = lane_computer(self.host_of(worker or LOCAL_WORKER), who)
             found = self._yield_plan(now)
             if found is None:
-                return choosy, ()
+                # 계획을 못 얻었다(잠금 시한) — 예외와 같은 길이다: 제한 없이 집는다. 아니면 첫 양보
+                # 시각이 적히지 않아 `yield_seconds` 가 상한이 못 된다(검토 2라운드 LOW 4)
+                self._routing_error("gate", TimeoutError("plan lock"))
+                return (), ()
             rows, plan = found
             gate = routing.claim_gate(
                 rows,
@@ -1379,6 +1382,7 @@ class App(
                 host=host,
                 clock=self._yields,
                 mono=self.mono_fn(),
+                observe=observe,
             )
             return choosy, gate.open_ids
         except Exception as e:  # noqa: BLE001 — 위 docstring
@@ -1405,6 +1409,8 @@ class App(
                     continue
                 if preset.machine_choice not in (None, routing.MACHINE_AUTO):
                     continue
+                if preset.yield_seconds is not None and preset.yield_seconds <= 0:
+                    continue  # 기다리지 않는 프리셋은 늘 `first-free` 다
                 state = modes.get(preset.name)
                 since = routing.review_since(state, now)
                 rows = [x for x in self.store.routing_rows(since) if x.preset == preset.name]

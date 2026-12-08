@@ -5969,7 +5969,15 @@ class Store:
         )
         return {int(r["lane"]) for r in rows}
 
-    def waiting_for_worker(self, worker: str, pool: str, capable: Sequence[str]) -> int:
+    def waiting_for_worker(
+        self,
+        worker: str,
+        pool: str,
+        capable: Sequence[str],
+        *,
+        choosy: Sequence[str] = (),
+        open_ids: Sequence[int] = (),
+    ) -> int:
         """그 워커가 집을 수 있는 대기 잡(시운전은 뺀다)의 수 — 지정한 잡 · 그 풀의 풀 잡 · 그
         워커가 지금 받을 수 있는 `any-capable` 프리셋의 잡(`capable`). 시운전이 이 수를 보고
         비킨다."""
@@ -5980,8 +5988,17 @@ class Store:
         )
         params: list[Any] = [QUEUED, TRIAL_REQUESTER, worker, PLACEMENT_POOL, pool]
         if names:
-            sql += f" OR (placement = ? AND preset IN ({','.join('?' * len(names))}))"
+            sql += f" OR (placement = ? AND preset IN ({','.join('?' * len(names))})"
             params += [PLACEMENT_CAPABLE, *names]
+            if choosy:
+                # 그 컴퓨터가 양보하는 `fastest` 잡은 그 컴퓨터가 집을 일이 아니다(claim 과 같은 문)
+                sql += f" AND (preset NOT IN ({','.join('?' * len(choosy))})"
+                params += list(choosy)
+                if open_ids:
+                    sql += f" OR id IN ({','.join('?' * len(open_ids))})"
+                    params += list(open_ids)
+                sql += ")"
+            sql += ")"
         sql += ")))"
         return int(self._conn().execute(sql, params).fetchone()["n"])
 

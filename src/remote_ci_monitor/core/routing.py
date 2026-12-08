@@ -519,6 +519,7 @@ def claim_gate(
     host: str,
     clock: YieldClock,
     mono: float,
+    observe: bool = True,
 ) -> Gate:
     """`host` 컴퓨터가 집어도 되는 `fastest` 잡 번호(§4.4 의 차례 3).
 
@@ -539,7 +540,8 @@ def claim_gate(
         if verdict is None or verdict.take:
             open_ids.append(job.id)
         else:
-            clock.note_yield(job.id, mono, verdict.target)
+            if observe:  # 시운전 점검은 읽기만 한다 — 레인이 묻지 않았는데 시계를 켜지 않는다
+                clock.note_yield(job.id, mono, verdict.target)
             yielding.append(job.id)
     return Gate(tuple(open_ids), tuple(yielding))
 

@@ -639,3 +639,126 @@ def test_pk59_a_submission_that_joins_a_yielded_job_does_not_move_its_first_yiel
     assert body["joined"] is True and int(body["job_id"]) == jid
     assert ys.claim(SLOW)[0] == 204
     assert ys.app._yields.first_at(jid) == first
+
+
+# ── 검토 2라운드 ──────────────────────────────────────────────────────────────
+
+
+def test_r2_1_the_local_lane_builds_its_claimant_before_the_admit_gate():
+    """MED 1 — `admit` 안(= `_admit_lock` 안)에서 신원을 만들면 계획이 그 락 안에서 만들어진다.
+    신원은 `admit` 을 부르기 전에 만들고 `admit` 안에서는 그 값을 쓴다."""
+    import threading
+
+    from remote_ci_monitor.worker import Worker
+
+    inside = {"now": False}
+    built_inside: list[bool] = []
+
+    class FakeStore:
+        def get_paused(self):
+            return None
+
+        def claim(self, lane, now, **kw):
+            return None
+
+    stop = threading.Event()
+
+    def admit(lane, now, claim):
+        inside["now"] = True
+        try:
+            claim()
+        finally:
+            inside["now"] = False
+            stop.set()
+        return None, None
+
+    def claimant(now):
+        built_inside.append(inside["now"])
+        return None
+
+    w = Worker(
+        1, FakeStore(), None, stop=stop, admit=admit, claimant=claimant,  # type: ignore[arg-type]
+    )  # fmt: skip
+    w.wake.set()
+    w.run()
+    assert built_inside == [False]
+
+
+def test_r2_2_a_trial_check_never_touches_the_yield_clock(ys):
+    """MED 2 — 시운전이 보는 신원은 양보 시계를 건드리지 않는다. 그 컴퓨터가 양보하는 잡은
+    「그 컴퓨터가 집을 대기 잡」에 세지 않는다(시운전이 그 잡에 비키지 않는다)."""
+    running, jid = yield_state(ys)
+    assert ys.app._yields.first_at(jid) is None
+    seen = ys.app.claimant_for(SLOW, "mac2", ys.clock(), gate=False)
+    assert ys.app._yields.first_at(jid) is None  # 읽기만 했다
+    assert NAME in seen.choosy and jid not in seen.open_ids
+    assert ys.store.waiting_for_worker(SLOW, "mac2", seen.capable) == 1  # 옛 호출은 세던 것
+    got = ys.store.waiting_for_worker(
+        SLOW, "mac2", seen.capable, choosy=seen.choosy, open_ids=seen.open_ids
+    )
+    assert got == 0
+    asked = ys.app.claimant_for(SLOW, "mac2", ys.clock())  # 레인이 묻는 길은 시계를 시작한다
+    assert asked.choosy == seen.choosy and ys.app._yields.first_at(jid) is not None
+
+
+def test_r2_4_a_plan_lock_that_times_out_fails_open_like_an_exception(ys, monkeypatch):
+    """LOW 4 — 계획 잠금을 못 얻어도 잡이 `yield_seconds` 를 넘겨 붙잡히지 않는다. 예외와 같은
+    길(제한
+    없이 집는다)이다."""
+    from remote_ci_monitor import server as srv_mod
+
+    running, jid = yield_state(ys)
+    monkeypatch.setattr(srv_mod, "ROUTING_GATE_LOCK_SECONDS", 0.01)
+    assert ys.app._plan_lock.acquire(timeout=1)
+    try:
+        assert ys.app.routing_gate(SLOW, ys.clock()) == ((), ())
+    finally:
+        ys.app._plan_lock.release()
+
+
+def test_r2_3_the_pure_plan_for_200_waiting_jobs_and_8_lanes_is_measured():
+    """MED 3 — 순수 층의 한 회차(큐 계산 + 계획 + 문): 대기 200 · 레인 8(컴퓨터 둘, 넷씩). 넘으면
+    `ROUTING_PLAN_SECONDS` 를 1.0 으로 늘려야 한다."""
+    import time
+
+    from remote_ci_monitor import server as srv_mod
+
+    workers = [wi(None, A_HOST, lane=i) for i in range(1, 5)] + [
+        wi(B_WORKER, B_HOST, lane=i) for i in range(1, 5)
+    ]
+    lanes = {(B_WORKER, i): r.LaneFacts(asked_age=1.0) for i in range(1, 5)}
+    best = None
+    for _ in range(3):
+        t0 = time.perf_counter()
+        rows = world([capable(i) for i in range(1, 201)], workers=workers)
+        plan = r.make_plan(
+            rows, presets=JF_PRESETS, now=JF_NOW, cpu={A_HOST: OK, B_HOST: OK}, lanes=lanes
+        )
+        r.claim_gate(rows, plan, choosy=CHOOSY, host=A_HOST, clock=r.YieldClock(), mono=1.0)
+        took = time.perf_counter() - t0
+        best = took if best is None else min(best, took)
+    print(f"R2_3 pure round, 200 waiting, 8 lanes: {best * 1000:.1f} ms")
+    assert best < 0.05 or srv_mod.ROUTING_PLAN_SECONDS >= 1.0
+
+
+def test_r2_3_the_claim_time_plan_costs_under_fifty_milliseconds_for_200_jobs_and_8_lanes(ys):
+    """MED 3 — 대기 200 · 레인 8 에서 문의 한 번(계획을 새로 만드는 물음)이 50 ms 안이다. 넘으면
+    `ROUTING_PLAN_SECONDS` 를 1.0 으로 늘려야 한다(명세 §4.4 「비용」). 잰 시간은 출력에 남는다."""
+    import time
+
+    from remote_ci_monitor import server as srv_mod
+
+    two_computers(ys)
+    for _ in range(200):
+        ys.queued(NAME)
+    samples(ys)
+    best = None
+    for _ in range(5):
+        ys.app._plan_cache = None
+        ys.app._mark_dirty()
+        t0 = time.perf_counter()
+        ys.app.routing_gate(SLOW, ys.clock())
+        took = time.perf_counter() - t0
+        best = took if best is None else min(best, took)
+    print(f"R2_3 claim-time plan, 200 waiting: {best * 1000:.1f} ms")
+    assert best < 0.05 or srv_mod.ROUTING_PLAN_SECONDS >= 1.0
