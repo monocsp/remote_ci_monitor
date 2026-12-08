@@ -698,7 +698,10 @@ def test_in144_without_a_sudo_in_the_safe_path_nothing_is_asked_or_run(linux):
     rig.doctor_doc = doc_with(tool("pkg-admin", [["apt-get", "install", "-y", "x"]], admin=True))
     assert rig.run() == 0, rig.text()
     assert host.sudo == [] and host.bare_sudo == [] and host.cmds == []
-    assert "not done (administrator rights declined)" in rig.text()
+    # 거절이 아니라 sudo 가 없다고 말한다(검증 3라운드 LOW) — 그래도 아무것도 돌지 않는다
+    assert "sudo not found" in rig.text()
+    assert "administrator rights declined" not in rig.text()
+    assert "not done (sudo not found): enable-linger, pkg-admin" in rig.text()
 
 
 def test_in85_every_admin_argv_is_one_of_the_allowed_programs(linux):

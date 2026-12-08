@@ -673,6 +673,13 @@ def declined_line(names: Sequence[str]) -> str:
     )
 
 
+def no_sudo_line(names: Sequence[str]) -> str:
+    return (
+        f"not done (sudo not found): {', '.join(names)} — there is no sudo in {SAFE_ADMIN_PATH}; "
+        "install it and run this line again"
+    )
+
+
 def interrupted_line(step: str) -> str:
     return f"interrupted during {step} — what it had done there was undone; run this line again"
 
