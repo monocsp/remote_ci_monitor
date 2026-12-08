@@ -8,6 +8,7 @@ of a key bumps that number and is listed here.
 ## [Unreleased]
 
 ### Added
+- **The one-line installer turns on the worker's SSH server when it is off.** On a paired worker the administrator step that already asks for the password once now also turns on sshd (macOS Remote Login, or the distribution's `openssh-server`), keys only: `050-rcm.conf` is written and checked (`sshd -T -C`, no `Match`) before sshd is turned on, and `ssh-keyscan` on `127.0.0.1` has to answer. An sshd that a person turned on, a `Match` line or an unreadable state means no administrator action. A failed action undoes the ones before it, and the keys-only file is removed only after sshd is seen to be off; otherwise it stays and the summary says `sshd may still be running …`. Linux with a firewall on gets a second step that opens the sshd port. See [the installer's administrator steps](docs/operating.md#what-the-one-line-installer-does-as-administrator). `scripts/acceptance/m10_sshd_live.sh` is the live check for a test Mac or Linux VM and refuses to run on a production build machine.
 - **A paired worker prepares SSH for the main computer by itself: `ssh rcm-build-01`.** After it
   registers, a paired Python worker offers the coordinator a one-line key, with no question and no
   command (`POST /worker/ssh`, signed with the pairing key). The coordinator writes a key pair, an
