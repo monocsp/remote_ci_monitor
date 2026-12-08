@@ -1359,7 +1359,9 @@
     var presets = opts && Array.isArray(opts.presets) ? opts.presets : [];
     var machines = opts && Array.isArray(opts.machines) ? opts.machines : [];
     return doc.repos.filter(function (r) { return r && typeof r === "object" && typeof r.name === "string" && r.name; }).map(function (r) {
-      var mine = presets.filter(function (p) { return p && p.repo === r.name && p.placement === "any-capable"; });
+      // 서버가 낸 자동 프리셋 이름만 센다 — 손으로 `any-capable` 을 적은 프리셋은 스위치가 막지 않는다
+      var auto = Array.isArray(r.auto) ? r.auto : [];
+      var mine = presets.filter(function (p) { return p && p.repo === r.name && auto.indexOf(p.name) >= 0; });
       var proven = 0, trial = 0;
       machines.forEach(function (m) {
         if (!m || m.kind === "local" || m.alive === false) return;
