@@ -124,6 +124,7 @@ read start
 echo "$kind" >> "{log}"
 case "$kind" in
   ssh)
+    {trap}
     echo $$ > "{sshpid}"
     sleep 60
     ;;
@@ -143,12 +144,13 @@ esac
 """
 
 
-def _stub(tmp_path):
+def _stub(tmp_path, *, deaf=False):
     """도우미 대역 — 부른 종류를 적고, `cleanup` 이 뜬 때에 `ssh` 가 살아 있었는지 적고,
     아무것도 지우지 않은 채 종료 1 로 끝난다."""
     script = tmp_path / "stub.sh"
     log, sshpid, sshstate = tmp_path / "stub.log", tmp_path / "ssh.pid", tmp_path / "ssh.state"
-    script.write_text(STUB.format(log=log, sshpid=sshpid, sshstate=sshstate))
+    trap = "trap '' TERM" if deaf else ":"
+    script.write_text(STUB.format(log=log, sshpid=sshpid, sshstate=sshstate, trap=trap))
     return ["/bin/sh", str(script)], log, sshstate
 
 
@@ -181,6 +183,31 @@ def test_rp202_rp230_a_helper_that_removes_nothing_leaves_the_left_marker_and_ss
     marker = json.loads((tmp_path / "wd" / "left.json").read_text())
     assert marker["state"] == "left" and marker["proven"] is True
     assert config.exists(), "the stub removed nothing, so the configuration stays"
+
+
+@pytest.mark.skipif(not rust_tool.AVAILABLE, reason=rust_tool.SKIP_REASON)
+@pytest.mark.slow
+def test_rp230_b_a_left_marker_stops_the_running_ssh_helper_before_the_cleanup_helper(
+    binary,
+    tmp_path,
+    box,  # noqa: F811
+):
+    # RP230 — 신호를 무시하는 ssh 도우미가 도는 채 `left` 표식을 본다: 치우기 도우미가 뜰 때
+    # ssh 가 없으려면 거두고 기다려야 한다(스스로 멈추는 도우미는 이 순서를 가리지 못한다)
+    coord, rec = box
+    helper, log, sshstate = _stub(tmp_path, deaf=True)
+    config = _config(tmp_path, coord, rec.url)
+    serve(rec, coord)
+    proc = _launch(binary, tmp_path, coord, rec.url, config=config, helper=helper)
+    try:
+        wait_until(lambda: "ssh" in _kinds(log), "the ssh helper", timeout=60)
+        _mark(tmp_path / "wd", coord.token, "left")
+        code = _ended(proc, 90)
+    finally:
+        out = stop(proc)
+    assert code == 0, out
+    assert _kinds(log) == ["ssh", "cleanup"], _kinds(log)
+    assert sshstate.read_text().strip() == "gone", "the ssh helper was still running"
 
 
 @pytest.mark.skipif(not rust_tool.AVAILABLE, reason=rust_tool.SKIP_REASON)

@@ -29664,8 +29664,7 @@ MUTANTS = (
         name="rs-finishing-exits-nonzero",
         path="rust/rcmw/src/worker.rs",
         old=(
-            "        helper::stop_all();"
-            " // 도는 도우미를 거둔다 — SIGTERM, 5초 뒤 SIGKILL(§4.6). 끝난 뒤 남는 도우미가 없다\n"
+            "        Self::stop_helpers(); // 끝난 뒤 남는 도우미가 없다(§4.6)\n"
             "        if self.h.once && self.drain.draining() {\n"
         ),
         new=(
@@ -30237,7 +30236,7 @@ MUTANTS = (
         # `last_ok` 를 적지 않는다 — 기한을 늘릴 근거가 없다
         name="rs-ssh-last-ok-never-set",
         path="rust/rcmw/src/worker.rs",
-        old="        self.hb_ok_sent.store(sent_at as i64, Ordering::SeqCst); // mutcheck: rs-ssh-last-ok-counts-other-requests\n",  # noqa: E501
+        old="        self.hb_ok_sent.store(sent_at as i64, Ordering::SeqCst); // mutcheck: rs-ssh-last-ok-never-set\n",  # noqa: E501
         new="",
         tests=("worker::tests::rp209_",),
         runner="cargo",
@@ -30311,6 +30310,52 @@ MUTANTS = (
         ),
     ),
     Mutant(
+        # 치우기 도우미에 시한을 둔다 — 오래 걸리면 반쯤 지운 채 끊긴다
+        name="rs-cleanup-cut-by-a-limit",
+        path="rust/rcmw/src/worker.rs",
+        old="        helper::NO_DEADLINE // mutcheck: rs-cleanup-cut-by-a-limit\n",
+        new="        Duration::from_secs(120)\n",
+        tests=("worker::tests::rp130_b_",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 치우기 앞에 도는 다른 도우미(ssh)를 거두지 않는다
+        name="rs-cleanup-leaves-the-other-helpers",
+        path="rust/rcmw/src/worker.rs",
+        old="        helper::stop_all(); // mutcheck: rs-cleanup-leaves-the-other-helpers\n",
+        new="",
+        tests=(
+            "tests/test_rust_cleanup_m13.py::test_rp230_b_a_left_marker_stops_the_running_ssh_helper_before_the_cleanup_helper",  # noqa: E501
+        ),
+    ),
+    Mutant(
+        # 못 지운 조각 하나가 쓸기를 패닉으로 끝낸다
+        name="rs-leftovers-failure-ends-the-worker",
+        path="rust/rcmw/src/leftovers.rs",
+        old='            Err(e) => log(&format!("cannot remove the leftover {} ({}) — remove it by hand", path.display(), e)), // mutcheck: rs-leftovers-failure-ends-the-worker\n',  # noqa: E501
+        new='            Err(e) => panic!("cannot remove the leftover {} ({})", path.display(), e),\n',  # noqa: E501
+        tests=("leftovers::tests::rp229_",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 도우미 `last_ok` 를 heartbeat 가 아니라 아무 요청의 2xx 로 센다
+        name="rs-ssh-last-ok-counts-other-requests",
+        path="rust/rcmw/src/worker.rs",
+        old="        let last_ok = self.hb_ok_sent.load(Ordering::SeqCst); // mutcheck: rs-ssh-last-ok-counts-other-requests\n",  # noqa: E501
+        new="        let last_ok = self.ok_at().map_or(0, |(wall, _)| wall as i64);\n",
+        tests=("worker::tests::rp209_",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 멈춤으로 거둔 도우미를 시한을 넘긴 것으로 적는다
+        name="rs-helper-stop-reads-as-timeout",
+        path="rust/rcmw/src/helper.rs",
+        old="            out.stopped = !over; // mutcheck: rs-helper-stop-reads-as-timeout\n",
+        new="            out.stopped = false;\n",
+        tests=("worker::tests::rp140_c_",),
+        runner="cargo",
+    ),
+    Mutant(
         # `.rcm-left-` 로 시작하는 모든 폴더를 지운다
         name="rs-leftovers-loose-name",
         path="rust/rcmw/src/leftovers.rs",
@@ -30341,8 +30386,8 @@ MUTANTS = (
         # 멈출 때 도우미 cleanup 만 거두지 않는다
         name="rs-cleanup-left-at-stop",
         path="rust/rcmw/src/worker.rs",
-        old='        let out = helper::run(&self.h.helper, "cleanup", &start, helper::NO_DEADLINE, &|| self.signalled.load(Ordering::SeqCst)); // mutcheck: rs-cleanup-left-at-stop\n',  # noqa: E501
-        new='        let out = helper::run(&self.h.helper, "cleanup", &start, helper::NO_DEADLINE, &|| false);\n',  # noqa: E501
+        old='        let out = helper::run(&self.h.helper, "cleanup", &start, Self::cleanup_deadline(), &|| self.signalled.load(Ordering::SeqCst)); // mutcheck: rs-cleanup-left-at-stop\n',  # noqa: E501
+        new='        let out = helper::run(&self.h.helper, "cleanup", &start, Self::cleanup_deadline(), &|| false);\n',  # noqa: E501
         tests=(
             "tests/test_rust_cleanup_m13.py::test_rp203_rp204_rp205_a_cleanup_cut_in_the_middle_is_finished_by_the_next_start",
         ),

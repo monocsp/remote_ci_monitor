@@ -1110,13 +1110,15 @@ impl Worker {
     /// 도우미 `ssh` 를 한 번 돌린다. 무엇을 보낼지는 도우미(M10 의 함수)가 정한다. 실패는 로그 한 줄이고 한
     /// 시간 뒤 다시 한다
     pub fn ssh_now(&self) {
-        let last_ok = self.hb_ok_sent.load(Ordering::SeqCst);
+        let last_ok = self.hb_ok_sent.load(Ordering::SeqCst); // mutcheck: rs-ssh-last-ok-counts-other-requests
         let start = helper::start_message("ssh", self.session_id(), &self.current_server(), &self.h.token, last_ok, None);
         let start = helper::with_int(start, "heartbeat_seconds", self.heartbeat_seconds());
         let start = helper::with_str(start, "name", &lock(&self.name).clone());
         let out = helper::run(&self.h.helper, "ssh", &start, helper::SSH_DEADLINE, &|| self.stopping.is_set());
         if let Some(why) = &out.error {
             self.log(&format!("helper ssh: {why}"));
+        } else if out.stopped {
+            self.log("helper ssh: ended because the worker is stopping");
         } else if out.killed {
             self.log("helper ssh: did not finish in time — asking again in an hour");
         }
@@ -1695,7 +1697,7 @@ impl Worker {
         if let Some(p) = &self.pair {
             p.answered("heartbeat");
         }
-        self.hb_ok_sent.store(sent_at as i64, Ordering::SeqCst); // mutcheck: rs-ssh-last-ok-counts-other-requests
+        self.hb_ok_sent.store(sent_at as i64, Ordering::SeqCst); // mutcheck: rs-ssh-last-ok-never-set
         let was = {
             let mut hb = lock(&self.hb);
             let was = hb.failures;
@@ -3081,7 +3083,7 @@ impl Worker {
             }
         }
         self.stopping.set();
-        helper::stop_all(); // 도는 도우미를 거둔다 — SIGTERM, 5초 뒤 SIGKILL(§4.6). 끝난 뒤 남는 도우미가 없다
+        Self::stop_helpers(); // 끝난 뒤 남는 도우미가 없다(§4.6)
         if self.h.once && self.drain.draining() {
             // `--once` 의 ④ — 등록이 막혀 잡을 받지 못했다(§14 B질문4)
             self.exit_code.store(2, Ordering::SeqCst);
@@ -3159,7 +3161,23 @@ impl Worker {
     /// 그 뒤에는 `data_dir` 에 아무것도 쓰지 않는다. 표식이 없으면 먼저 `left` 를 쓴다. 도우미는 끝날 때까지
     /// 기다린다(시한이 없다) — 신호를 받으면 거두고 끝난다. 어디서 끝나도 다음 기동이 이어 치운다. 종료 0
     fn clean_up(&self, reason: &str) -> i32 {
+        Self::stop_helpers();
+        self.cleanup_now(reason)
+    }
+
+    /// 도는 도우미를 모두 거둔다 — SIGTERM, 5초 뒤 SIGKILL. 끝낼 때와 치우기 앞에서 같은 길이다: 치우기
+    /// 도우미가 뜰 때 다른 도우미(신호를 무시하는 ssh 까지)가 없다
+    fn stop_helpers() {
         helper::stop_all(); // mutcheck: rs-cleanup-leaves-the-other-helpers
+    }
+
+    /// 치우기 도우미의 시한 — 없다. 오래 걸려도 도중에 끊으면 반쯤 지운 컴퓨터가 남는다
+    fn cleanup_deadline() -> Duration {
+        helper::NO_DEADLINE // mutcheck: rs-cleanup-cut-by-a-limit
+    }
+
+    /// `clean_up` 의 몸 — 다른 도우미를 거둔 뒤의 일. 시험은 프로세스 전체의 도우미를 거두지 않으려 이쪽을 부른다
+    fn cleanup_now(&self, reason: &str) -> i32 {
         self.release_pair_state();
         if let Some(s) = lock(&self.session).as_mut() {
             s.release_dead_locks();
@@ -3182,7 +3200,7 @@ impl Worker {
         let last_ok = self.ok_at().map_or(0, |(wall, _)| wall as i64);
         let start = helper::start_message("cleanup", self.session_id(), &self.current_server(), &self.h.token, last_ok, Some(reason));
         self.log("this computer left its coordinator — removing its worker data");
-        let out = helper::run(&self.h.helper, "cleanup", &start, helper::NO_DEADLINE, &|| self.signalled.load(Ordering::SeqCst)); // mutcheck: rs-cleanup-left-at-stop
+        let out = helper::run(&self.h.helper, "cleanup", &start, Self::cleanup_deadline(), &|| self.signalled.load(Ordering::SeqCst)); // mutcheck: rs-cleanup-left-at-stop
         if let Some(why) = &out.error {
             self.log(&format!("helper cleanup: {why}"));
         }
@@ -5307,12 +5325,39 @@ mod tests {
             d.clock.advance(3600.0); // 관문의 hello 는 계속 통과한다
             d.beat(1);
         }
+        // hello 도 heartbeat 가 아닌 다른 요청(보고 · claim)의 2xx 도 `last_ok` 를 밀지 못한다 — 그런 2xx 는
+        // 세션 쪽 `ok_at` 만 민다
+        let later = *wall.lock().unwrap() + 7200.0;
+        d.w.mark_ok(later, d.w.mono());
         d.w.ssh_now();
         let all = ssh_starts(&starts);
         let line = all.last().expect("a start message");
         assert!(line.contains("\"last_ok\":1764800000"), "{line}");
         let _ = std::fs::remove_dir_all(&d.data);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rp130_b_the_cleanup_call_site_gives_the_helper_no_deadline() {
+        // RP130 — 치우기를 부르는 자리(`cleanup_now`)가 도우미에 주는 시한이 없다. 시한을 주는 줄이 고쳐지면
+        // (예: 120초) 이 시험이 깨진다. 짧은 대역이 끝난 뒤 `run` 이 받은 시한을 본다
+        let script = r#"read s; printf '{"v":1,"type":"done","ok":true,"line":"x"}\n'"#;
+        let d = disc_rig_with("rp130b", "http://192.0.2.10:8787", "http://192.0.2.10:8787", &[], &[], Some(script.to_string()));
+        assert_eq!(d.w.cleanup_now("left"), 0);
+        let given = crate::helper::LAST_DEADLINE.with(|c| c.get()).expect("the cleanup helper was run");
+        assert!(given >= Duration::from_secs(300), "the cleanup helper got a deadline of {given:?}");
+        let _ = std::fs::remove_dir_all(&d.data);
+    }
+
+    #[test]
+    fn rp140_c_a_helper_ended_because_the_worker_stops_is_not_logged_as_a_timeout() {
+        let d = disc_rig_with("rp140c", "http://192.0.2.10:8787", "http://192.0.2.10:8787", &[], &[], Some("read s; sleep 30".to_string()));
+        d.w.stopping.set();
+        d.w.ssh_now();
+        let logs = d.logs.lock().unwrap().clone();
+        assert!(logs.iter().any(|l| l.contains("ended because the worker is stopping")), "{logs:?}");
+        assert!(!logs.iter().any(|l| l.contains("did not finish in time")), "{logs:?}");
+        let _ = std::fs::remove_dir_all(&d.data);
     }
 
     #[test]
