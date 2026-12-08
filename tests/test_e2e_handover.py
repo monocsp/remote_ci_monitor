@@ -1828,3 +1828,106 @@ def test_review1_l8_a_crash_before_setting_aside_then_a_failed_move_leaves_the_o
     assert not list(bed.server_data.glob(".handover-*"))
     assert not (bed.server_data / "handover-in.json").exists()
     rollback_leaves_a_alone(srv, bed)
+
+
+# ── 3라운드: 확인 뒤의 끝없는 재시도 · 반쯤 된 복구 ──────────────────────────────
+
+
+@pytest.mark.parametrize("status", [0, 503])
+def test_review2_m1_a_confirm_that_never_gets_an_answer_gives_up_after_the_grace(
+    srv, tmp_path, status
+):  # HO63 HO178
+    """A 가 은퇴했고 ⑦ 이 증명할 것을 지웠으면 끝내 답이 없다 — 러너가 영원히 돌면 안 된다."""
+    bed = Bed(tmp_path, srv)
+
+    def confirm(body):
+        raise ClientError(status, "no answer", {})
+
+    bed.client.handover_confirm = confirm
+    t0 = srv.clock.mono()
+    assert outcome(bed.run) == "committed"
+    assert srv.clock.mono() - t0 <= 120  # 말미(30초) 뒤에 멈춘다
+    infile = bed.infile()
+    assert infile["confirm_sent"] is True and infile["retired_proof"] is None
+    assert bed.run_file() is not None  # 서버가 `old_main_last_seen` 으로 정하도록 남긴다
+    assert not bed.failed_dir(bed.hid_after).exists()
+    assert any("keeps the run file" in line for line in bed.logs)
+
+
+@pytest.mark.parametrize(
+    ("status", "code"),
+    [
+        (410, "handover_retired_done"),  # 은퇴했고 증명할 비밀은 지워졌다
+        (403, "handover_bad_proof"),
+        (400, "bad_request"),
+    ],
+)
+def test_review2_m1_l3_after_the_confirm_was_sent_these_answers_do_not_roll_back(
+    srv, tmp_path, status, code
+):  # HO74 HO178
+    bed = Bed(tmp_path, srv)
+
+    def confirm(body):
+        raise ClientError(status, "refused", {"code": code})
+
+    bed.client.handover_confirm = confirm
+    assert outcome(bed.run) == "committed"
+    assert bed.infile()["confirm_sent"] is True
+    assert bed.run_file() is not None
+    assert not bed.failed_dir(bed.hid_after).exists()
+    assert any(str(status) in line for line in bed.logs)
+
+
+def test_review2_m1_a_503_between_unreachable_answers_does_not_start_the_clock_early(
+    srv, tmp_path
+):  # HO178
+    """A 가 `handover_target_unreachable` 로 답하는 동안은 A 가 살아 있다 — 말미를 세지 않는다."""
+    bed = Bed(tmp_path, srv)
+    real = bed.client.inner.handover_confirm
+    calls: list[int] = []
+
+    def confirm(body):
+        calls.append(1)
+        if len(calls) <= 20:  # 100초 — 말미(30초)보다 길다
+            raise ClientError(
+                409, "unreachable", {"code": "handover_target_unreachable", "to_url": "http://x"}
+            )
+        return real(body)
+
+    bed.client.handover_confirm = confirm
+    assert bed.run() == "committed"
+    assert bed.infile()["retired_proof"]
+
+
+@pytest.mark.parametrize("how", ["raises", "raises_late", "marker_gone"])
+def test_review2_l2_a_restore_that_fails_does_not_put_the_retired_service_back(
+    srv,
+    tmp_path,
+    fake_services,  # noqa: F811
+    monkeypatch,
+    how,
+):  # HO50 HO159
+    bed = Bed(tmp_path, srv)
+    install_retired_main(bed, fake_services, 9418)
+    bed.deps.port_free = lambda port: port != 9418
+    label = core_setup.default_label("coordinator")
+    place = core_setup.install_path(
+        label, core_setup.manager_of(os.sys.platform), fake_services.home
+    )
+    bed.health_answer = None
+
+    real = become.HandoverRunner._restore_local
+
+    def broken(self):
+        if how == "raises":
+            raise OSError(errno.EIO, "Input/output error")
+        real(self)  # 표식은 돌아왔지만 끝에서 실패한다 · 또는 표식이 없다
+        if how == "raises_late":
+            raise OSError(errno.EIO, "Input/output error")
+        (self.server_data_dir / "handed-over.json").unlink()
+
+    monkeypatch.setattr(become.HandoverRunner, "_restore_local", broken)
+    assert bed.run() == "rolled_back"
+    assert not place.exists()  # 새 서비스는 내렸고 은퇴 모드 서비스는 올리지 않았다
+    if how != "marker_gone":
+        assert any("could not restore everything" in line for line in bed.logs)
