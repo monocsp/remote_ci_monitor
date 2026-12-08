@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import platform
+import threading
 from pathlib import Path
 
 import pytest
@@ -142,7 +143,13 @@ def front(monkeypatch, tmp_path, flow, version_ok):  # noqa: F811
     monkeypatch.setattr(follow, "cache_root", lambda: tmp_path / "cache")
     monkeypatch.setattr(worker_launch, "_launch_sleep", lambda s: None)
     waits: list[float] = []
-    monkeypatch.setattr(worker_launch, "_launch_sleep", waits.append)
+
+    def sleeper(seconds: float) -> None:
+        waits.append(seconds)
+        if len(waits) > 60:  # 물러서기만 하고 끝나지 않는 앞단은 시험이 멈춰 준다
+            raise AssertionError("the front end kept backing off")
+
+    monkeypatch.setattr(worker_launch, "_launch_sleep", sleeper)
     return waits
 
 
@@ -293,17 +300,23 @@ def test_rp43_the_state_file_is_released_before_the_exec_with_exited_still_null(
 ):
     serve(rec, coord)
     seen: list[tuple[str, dict | None]] = []
+    threads: list[list[str]] = []
 
     class Probe(FakeExec):
         def __call__(self, path, argv, env):
             seen.append(read_pair_state(tmp_path / "wd", coord.pair_id))
+            threads.append([t.name for t in threading.enumerate()])
             super().__call__(path, argv, env)
 
     cfg = paired_toml(tmp_path, rec, coord)
+    before = [t.name for t in threading.enumerate()].count("pair-state")  # 앞 시험이 남긴 것
     run_main(monkeypatch, ["worker", "--config", str(cfg)], Probe())
     status, doc = seen[0]
     assert status == "ok" and doc["exited"] is None
     assert doc["server_identity"] == "verified"
+    assert threads[0].count("pair-state") <= before, (
+        "the state file thread was still running at the exec"
+    )
 
 
 def test_rp190_a_503_twice_then_the_binary_is_waited_for_not_exit_2(
@@ -481,3 +494,18 @@ def test_rp191_b_a_moved_notice_to_an_address_that_cannot_prove_itself_is_not_fo
         assert fake.calls == []
     finally:
         other.close()
+
+
+def test_rp48_b_the_exec_argv_and_environment_never_carry_the_pair_secret(
+    front, monkeypatch, tmp_path, rec, coord
+):
+    """RP48 의 앞단 쪽 — 비밀 · 키 · 토큰은 넘기기 문서로만 가고 exec 의 인자나 env 에 없다."""
+    serve(rec, coord)
+    fake = FakeExec()
+    cfg = paired_toml(tmp_path, rec, coord)
+    run_main(monkeypatch, ["worker", "--config", str(cfg)], fake)
+    assert len(fake.calls) == 1
+    _path, argv, env = fake.calls[0]
+    text = "\n".join([*argv, *env.keys(), *env.values()])
+    for secret in (coord.pair_secret, coord.k.hex(), coord.token):
+        assert secret not in text
