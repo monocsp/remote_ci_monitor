@@ -847,6 +847,8 @@ def _plain_reason_text(row: dict[str, Any], workers: list[dict[str, Any]] | None
     if reason == "waiting_for_lane":
         ahead = row.get("ahead_job_id")
         return f"waiting for lane · behind #{ahead}" if ahead else "waiting for lane"
+    if reason == "waiting_for_machine":
+        return "waiting for a faster machine"
     if reason == "held_by_load":
         _n, why = held_summary(workers)
         # 레인의 CPU 부하와 그 잡이 기다리는 컴퓨터의 까닭(메모리 · GPU)은 둘 다 보인다 — 하나가

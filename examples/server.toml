@@ -295,6 +295,8 @@ default = "default"
 # trial_runs = 10                  # optional. How many equal trial runs another computer must show before it
 #                                   # takes this any-capable preset's jobs (default 10; 0 = trust it without
 #                                   # proof). rcm runs the trials itself while that computer is idle.
+# machine_choice = "auto"          # optional. "auto" lets the server switch it on and off from the record; "fastest" or "first-free" is yours.
+# yield_seconds = 300              # optional. 0-3600: the longest a job waits for a faster computer (0 = never waits).
 #
 # Simulator QA only where sim-check passed with the machine's current fingerprint.
 # [[presets]]

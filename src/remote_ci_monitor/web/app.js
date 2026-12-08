@@ -281,6 +281,9 @@
         if (loadNotes.length) parts.push(loadNotes.join(" · "));
         out.text = parts.join(" · "); break;
       }
+      case "waiting_for_machine":
+        // 서버가 더 빠른 컴퓨터를 기다리게 한 잡(M7 §4.4) — 스스로 풀리는 이유라 actionable 아님
+        out.text = T(lang, "reason.waiting_for_machine"); break;
       case "blocked_by_group": {
         var bb = row.blocked_by || {};
         // 조각은 남기고 모르는 숫자만 —(「frees in —」): 막는 잡이 있는 한 「언제 풀리나」는 늘 묻는 질문이다
