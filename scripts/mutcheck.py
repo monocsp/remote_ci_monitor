@@ -23126,6 +23126,334 @@ MUTANTS = (
             "tests/test_guard_install_m8.py::test_review_med2_med3_other_spellings_of_running_the_installer_are_refused",
         ),
     ),
+    # ── M8 PR5 — 코디네이터 역할 설치와 제자리 올리기 (docs/m8-workplan.md §7.2) ──
+    Mutant(
+        # 지문을 견주지 않고 받은 바이너리를 둔다 — 바뀐 rcmw 가 서버가 내주는 자리에 놓인다(IN48)
+        name="m8-rcmw-placed-without-sum",
+        path="src/remote_ci_monitor/install.py",
+        old=(
+            "    if want != hashlib.sha256(body).hexdigest():  # mutcheck: m8-rcmw-"
+            "placed-without-sum\n"
+        ),
+        new="    if False:  # mutcheck: m8-rcmw-placed-without-sum\n",
+        tests=(
+            "tests/test_install_coordinator_m8.py::test_in48_an_rcmw_that_does_not_match_its_sums_line_is_not_placed",
+        ),
+    ),
+    Mutant(
+        # health 를 기다리지 않고 「됐다」 로 센다 — 안 뜬 코디네이터가 종료 0 이다(IN66)
+        name="m8-install-coordinator-done-without-health",
+        path="src/remote_ci_monitor/install.py",
+        old=(
+            "    while not _answers(env, config, want):  # mutcheck: m8-install-coo"
+            "rdinator-done-without-health\n"
+        ),
+        new="    while False:  # mutcheck: m8-install-coordinator-done-without-health\n",
+        tests=(
+            "tests/test_install_coordinator_m8.py::test_in66_a_coordinator_that_never_answers_on_health_is_exit_one_with_a_line",
+            "tests/test_install_coordinator_m8.py::test_in66_a_health_that_answers_with_another_version_is_not_done",
+        ),
+    ),
+    Mutant(
+        # 도는 잡을 기다리지 않는다 — 잡 밑에서 서비스를 멈춘다(IN53 · IN54)
+        name="m8-upgrade-stops-with-a-running-job",
+        path="src/remote_ci_monitor/install.py",
+        old="        if busy == 0:\n            return\n",
+        new="        if True:\n            return\n",
+        tests=(
+            "tests/test_install_upgrade_m8.py::test_in53_a_running_job_is_waited_for_before_the_service_is_stopped",
+            "tests/test_install_upgrade_m8.py::test_in54_a_held_group_and_a_running_irreversible_job_are_never_touched",
+        ),
+    ),
+    Mutant(
+        # 끝에서 누가 멈췄든 큐를 푼다 — 운영자가 멈춘 큐가 올리기 뒤에 풀린다(IN55 · IN159)
+        name="m8-upgrade-resumes-an-operator-pause",
+        path="src/remote_ci_monitor/install.py",
+        old=(
+            "    if by is not None and by in up.journal.upgrade_tokens:\n        up"
+            '.api().resume(up.secret or "")\n'
+        ),
+        new='    if by is not None:\n        up.api().resume(up.secret or "")\n',
+        tests=(
+            "tests/test_install_upgrade_m8.py::test_in55_an_operators_pause_stays_after_the_upgrade",
+            "tests/test_install_upgrade_m8.py::test_in159_a_pause_by_the_operator_is_never_lifted",
+        ),
+    ),
+    Mutant(
+        # whoami 가 admin 이 아니라고 해도 토큰을 쓴다 — 권한 없는 토큰으로 큐를 멈추려 든다(IN152)
+        name="m8-upgrade-pauses-without-admin",
+        path="src/remote_ci_monitor/install.py",
+        old='    return bool(who and who.get("admin"))\n',
+        new="    return bool(who)\n",
+        tests=(
+            "tests/test_install_upgrade_m8.py::test_in152_a_token_that_is_not_admin_stops_before_anything_is_paused",
+        ),
+    ),
+    Mutant(
+        # 옛 빌드가 아니라 새 빌드로 토큰을 만든다 — 시험하지 않은 코드가 옛 DB 를 만진다(IN102)
+        name="m8-upgrade-token-from-new-build",
+        path="src/remote_ci_monitor/install.py",
+        old="    build = up.journal.from_\n    if not first:\n",
+        new="    build = up.env.version\n    if not first:\n",
+        tests=(
+            "tests/test_install_upgrade_m8.py::test_in56_in102_in77_a_rerun_with_a_new_version_upgrades_with_its_own_admin_token",
+        ),
+    ),
+    Mutant(
+        # 이름을 폐기하지 않는다 — 활성 admin 토큰이 남는다(IN56 · IN103)
+        name="m8-upgrade-token-left-active",
+        path="src/remote_ci_monitor/install.py",
+        old='        _token_command(up, build, "revoke", name)  # 이미 없는 이름은 끝난 일이다\n',
+        new="        pass\n",
+        tests=(
+            "tests/test_install_upgrade_m8.py::test_in56_in102_in77_a_rerun_with_a_new_version_upgrades_with_its_own_admin_token",
+            "tests/test_install_upgrade_m8.py::test_in152_a_token_that_is_not_admin_stops_before_anything_is_paused",
+        ),
+    ),
+    Mutant(
+        # 새 판이 다 지어졌는지 보지 않고 큐부터 멈춘다 — 못 지은 판 때문에 큐가 선다(IN59)
+        name="m8-upgrade-pauses-before-digest",
+        path="src/remote_ci_monitor/install.py",
+        old=(
+            "        if not (vdir / ci.OK_NAME).exists() or env.venv_version(vdir /"
+            ' "venv") != env.version:\n'
+        ),
+        new="        if False:\n",
+        tests=(
+            "tests/test_install_upgrade_m8.py::test_in59_a_build_that_is_not_marked_complete_is_checked_before_the_pause",
+        ),
+    ),
+    Mutant(
+        # DB 머리글이 그대로여도 되돌리지 않는다 — 새 판이 못 뜬 채 남는다(IN58)
+        name="m8-upgrade-no-rollback",
+        path="src/remote_ci_monitor/install.py",
+        old="    if header == old_int:\n        return _back_to_old(up, restored=False)\n",
+        new="    if header == old_int:\n        return _going_back(up)\n",
+        tests=(
+            "tests/test_install_upgrade_m8.py::test_in58_a_new_version_that_did_not_start_with_the_same_header_goes_back",
+        ),
+    ),
+    Mutant(
+        # 읽지 못한 머리글을 「그대로」 로 짐작한다 — -wal 에 새 판이 있어도 옛 판으로 돌린다(IN57)
+        name="m8-upgrade-rolls-back-unknown-header",
+        path="src/remote_ci_monitor/install.py",
+        old=(
+            "    if old_int is None or header is None:  # 모르면 되돌리지 않는다\n "
+            "       return _going_back(up)\n"
+        ),
+        new=(
+            "    if old_int is None:\n        return _going_back(up)\n    header = "
+            "old_int if header is None else header\n"
+        ),
+        tests=(
+            "tests/test_install_upgrade_m8.py::test_in57_a_header_nobody_can_read_is_never_guessed_to_be_unchanged",
+        ),
+    ),
+    Mutant(
+        # 묻지 않고 사본으로 되돌린다 — N · EOF · 터미널 없음에도 DB 가 바뀐다(IN106)
+        name="m8-restore-without-confirm",
+        path="src/remote_ci_monitor/install.py",
+        old=(
+            '    if (answer or "").strip().lower() not in ("y", "yes"):  # mutcheck'
+            ": m8-restore-without-confirm\n"
+        ),
+        new="    if False:  # mutcheck: m8-restore-without-confirm\n",
+        tests=(
+            "tests/test_install_upgrade_m8.py::test_in106_a_refused_restore_leaves_everything_and_the_journal",
+        ),
+    ),
+    Mutant(
+        # 바뀐 DB 를 옮겨 두지 않고 지운다 — 되돌린 뒤 새 판이 쓴 데이터가 사라진다(IN76)
+        name="m8-restore-deletes-failed-db",
+        path="src/remote_ci_monitor/install.py",
+        old="        os.replace(db, kept)\n",
+        new="        os.unlink(db)\n",
+        tests=(
+            "tests/test_install_upgrade_m8.py::test_in76_a_changed_database_goes_back_with_the_servers_own_backup_when_you_say_yes",
+        ),
+    ),
+    Mutant(
+        # 이미 멈춰 있어도 다시 멈춘다 — 다시 실행이 자기 멈춤을 잊는다(IN159)
+        name="m8-upgrade-rerun-forgets-its-pause",
+        path="src/remote_ci_monitor/install.py",
+        old="    if by is None:  # 멈춰 있지 않다 — 이 이름으로 멈춘다\n",
+        new="    if True:  # 멈춰 있지 않다 — 이 이름으로 멈춘다\n",
+        tests=(
+            "tests/test_install_upgrade_m8.py::test_in159_a_pause_that_reached_the_server_is_not_sent_again",
+            "tests/test_install_upgrade_m8.py::test_in55_an_operators_pause_stays_after_the_upgrade",
+        ),
+    ),
+    Mutant(
+        # 중단할 때 이름이 아니라 「멈춰 있다」 만 보고 푼다 — 운영자의 멈춤을 푼다(IN55)
+        name="m8-upgrade-owns-pause-by-time",
+        path="src/remote_ci_monitor/install.py",
+        old=(
+            "            if by is not None and by in up.journal.upgrade_tokens:\n  "
+            "              up.api().resume(up.secret)\n"
+        ),
+        new="            if by is not None:\n                up.api().resume(up.secret)\n",
+        tests=(
+            "tests/test_install_upgrade_m8.py::test_in55_a_ctrl_c_leaves_an_operators_pause_alone",
+        ),
+    ),
+    Mutant(
+        # 토큰을 만든 뒤에 일지에 적는다 — 만들자마자 죽으면 이름이 어디에도 없다(IN103)
+        name="m8-upgrade-rerun-mints-before-journal",
+        path="src/remote_ci_monitor/install.py",
+        old='    up.save()\n    code, out = _token_command(up, build, "add", name, "--admin")\n',
+        new='    code, out = _token_command(up, build, "add", name, "--admin")\n    up.save()\n',
+        tests=(
+            "tests/test_install_upgrade_m8.py::test_in103_a_run_that_dies_after_the_token_revokes_it_first",
+            "tests/test_install_upgrade_m8.py::test_in160_a_run_that_dies_before_the_token_goes_on_without_a_second_pause",
+        ),
+    ),
+    Mutant(
+        # 이름을 일지에 적지 않는다 — 죽은 뒤 다시 실행이 폐기할 이름을 모른다(IN103)
+        name="m8-upgrade-token-before-journal",
+        path="src/remote_ci_monitor/install.py",
+        old="    up.journal.upgrade_tokens.append(name)\n    up.save()\n",
+        new="    up.journal.upgrade_tokens.append(name)\n",
+        tests=(
+            "tests/test_install_upgrade_m8.py::test_in103_a_run_that_dies_after_the_token_revokes_it_first",
+            "tests/test_install_upgrade_m8.py::test_in103_a_run_that_dies_between_the_journal_and_the_token_revokes_the_name_first",
+        ),
+    ),
+    Mutant(
+        # SSH 로 설치했는지 보지 않고 늘 루프백 링크다 — 화면 없는 서버의 링크가 안 열린다(IN158)
+        name="m8-headless-link-loopback-only",
+        path="src/remote_ci_monitor/core/install.py",
+        old="    if len(parts) != 4:  # mutcheck: m8-headless-link-loopback-only\n",
+        new="    if True:  # mutcheck: m8-headless-link-loopback-only\n",
+        tests=(
+            "tests/test_install_coordinator_m8.py::test_in158_a_headless_main_installed_over_ssh_gets_a_link_for_the_ssh_client",
+        ),
+    ),
+    Mutant(
+        # 방화벽 허용에 되돌림을 단다 — 단계가 틀어지면 이미 있던 허용까지 지울 수 있다(IN132)
+        name="m8-firewall-undo-removes",
+        path="src/remote_ci_monitor/install.py",
+        old='                        ci.AdminRun((ci.FIREWALL_TOOL, "--add", py)),\n',
+        new=(
+            '                        ci.AdminRun((ci.FIREWALL_TOOL, "--add", py), u'
+            'ndo=(ci.FIREWALL_TOOL, "--remove", py)),\n'
+        ),
+        tests=(
+            "tests/test_install_coordinator_m8.py::test_in132_e_a_failed_firewall_step_removes_nothing_it_did_not_add",
+        ),
+    ),
+    Mutant(
+        # 올리기를 옛 모듈이 한다 — 새 판의 코드가 아니라 돌던 코드가 자기를 바꾼다(IN77)
+        name="m8-upgrade-runs-the-old-module",
+        path="src/remote_ci_monitor/install.py",
+        old=(
+            '    return env.handover(env, env.root / "versions" / env.version / "ve'
+            'nv", list(argv))\n'
+        ),
+        new='    return env.handover(env, env.root / "current" / "venv", list(argv))\n',
+        tests=(
+            "tests/test_install_upgrade_m8.py::test_in56_in102_in77_a_rerun_with_a_new_version_upgrades_with_its_own_admin_token",
+        ),
+    ),
+    Mutant(
+        # editable 체크아웃을 돌리는 서비스도 올린다 — 운영 체크아웃을 건드린다(IN124)
+        name="m8-upgrade-allows-editable",
+        path="src/remote_ci_monitor/install.py",
+        old="        if svc.problem or svc.checkout is not None or svc.venv is None:\n",
+        new="        if svc.problem or svc.venv is None:\n",
+        tests=(
+            "tests/test_install_upgrade_m8.py::test_in124_a_coordinator_that_runs_from_a_checkout_is_not_upgraded",
+        ),
+    ),
+    Mutant(
+        # 관리자가 쓴 `[[probes]]` 가 있어도 주석 블록을 켠다 — 사람이 쓴 목록이 섞인다(IN110)
+        name="m8-probes-overwrite-admin-list",
+        path="src/remote_ci_monitor/core/setup.py",
+        old="    if _LIVE_PROBES.search(text):  # mutcheck: m8-probes-overwrite-admin-list\n",
+        new="    if False:  # mutcheck: m8-probes-overwrite-admin-list\n",
+        tests=(
+            "tests/test_install_coordinator_m8.py::test_in110_a_server_toml_with_a_probe_the_admin_wrote_is_left_as_it_is",
+        ),
+    ),
+    Mutant(
+        # PATH 에 없는 프로그램의 프로브도 켠다 — 없는 도구를 재는 프로브가 남는다(IN109)
+        name="m8-probes-for-missing-tool",
+        path="src/remote_ci_monitor/core/setup.py",
+        old="        if not program or not found(program):\n",
+        new="        if not program:\n",
+        tests=(
+            "tests/test_install_coordinator_m8.py::test_in109_probes_and_tools_of_the_found_programs_are_turned_on_and_the_rest_stay",
+            "tests/test_install_coordinator_m8.py::test_in109_enable_probes_unit_leaves_the_notes_and_the_unfound_blocks_alone",
+        ),
+    ),
+    Mutant(
+        # 심링크를 따라 둔다 — 설치 자리의 심링크 밑에 바이너리가 다른 곳으로 간다(IN122)
+        name="m8-rcmw-under-symlink",
+        path="src/remote_ci_monitor/install.py",
+        old="    if stat.S_ISLNK(st.st_mode):  # mutcheck: m8-rcmw-under-symlink\n",
+        new="    if False:  # mutcheck: m8-rcmw-under-symlink\n",
+        tests=(
+            "tests/test_install_coordinator_m8.py::test_in122_a_symlinked_binaries_folder_is_refused_with_no_write_behind_it",
+            "tests/test_install_coordinator_m8.py::test_in122_a_symlinked_version_folder_is_refused_too",
+        ),
+    ),
+    Mutant(
+        # 올리기가 새 판의 바이너리를 두지 않는다 — Rust 서브가 새 판을 받지 못한다(IN123)
+        name="m8-upgrade-skips-binaries",
+        path="src/remote_ci_monitor/install.py",
+        old="            _refresh_and_place(up)\n",
+        new="            pass\n",
+        tests=(
+            "tests/test_install_upgrade_m8.py::test_in56_in102_in77_a_rerun_with_a_new_version_upgrades_with_its_own_admin_token",
+            "tests/test_install_upgrade_m8.py::test_in123_the_binaries_stage_is_between_the_token_and_the_pause",
+        ),
+    ),
+    Mutant(
+        # ufw 가 꺼져 있거나 읽지 못해도 허용 단계를 둔다 — 켜지 않은 방화벽에 sudo 를 부른다(IN132)
+        name="m8-firewall-step-always",
+        path="src/remote_ci_monitor/install.py",
+        old='        if conf is not None and re.search(r"^ENABLED=yes\\s*$", conf, re.M):\n',
+        new="        if True:\n",
+        tests=(
+            "tests/test_install_coordinator_m8.py::test_in132_d_a_firewall_nobody_can_read_says_so_and_has_no_step",
+        ),
+    ),
+    Mutant(
+        # 링크 줄을 설치 로그에 그대로 남긴다 — 로그에 로그인 표가 남는다(IN125)
+        name="m8-main-link-prints-token",
+        path="src/remote_ci_monitor/install.py",
+        old='        env.say(ci.link_line(link), stream="out", log=ci.LINK_LOGGED)\n',
+        new='        env.say(ci.link_line(link), stream="out")\n',
+        tests=(
+            "tests/test_install_coordinator_m8.py::test_in125_the_main_link_carries_a_ticket_never_a_token",
+        ),
+    ),
+    Mutant(
+        # 늦은 stage 의 다시 실행이 서비스가 뜨기 전에 토큰부터 만든다 — 내려간 서버에 만든다(IN65)
+        name="m8-late-rerun-makes-token-first",
+        path="src/remote_ci_monitor/install.py",
+        old="    if journal.stage in ci.LATE_STAGES:\n        return _late_steps(up)\n",
+        new=(
+            "    if journal.stage in ci.LATE_STAGES:\n        _mint(up, journal.fro"
+            "m_)\n        return _late_steps(up)\n"
+        ),
+        tests=(
+            "tests/test_install_upgrade_m8.py::test_in65_a_run_that_dies_after_the_stop_mints_its_token_only_after_the_service_is_up",
+        ),
+    ),
+    Mutant(
+        # 늦은 다시 실행의 토큰이 admin 이 아니어도 큐를 푼다 — 풀기가 실패해도 모른다(IN169)
+        name="m8-late-rerun-resumes-without-admin",
+        path="src/remote_ci_monitor/install.py",
+        old=(
+            "    if up.secret is None and not _mint(up, build):  # 늦은 다시 실행(I"
+            "N65) — 서비스가 답한 뒤에야\n        return _give_up_token(up, build, "
+            "late=True)\n"
+        ),
+        new="    if up.secret is None:\n        _mint(up, build)\n",
+        tests=(
+            "tests/test_install_upgrade_m8.py::test_in169_a_late_rerun_whose_token_is_not_admin_leaves_the_queue_paused",
+        ),
+    ),
     # ── M9 PR1 — 역할 없는 setup 이 찾고, 0대면 묻지 않고 메인이 된다 (docs/m9-workplan.md §7.2) ──
     Mutant(
         # 찾기의 오류를 읽지 않는다 — 막힌 망을 「아무도 없다」로 읽어 둘째 메인이 생긴다(fail-open)
