@@ -1722,7 +1722,7 @@ stays in the worker's environment, as it does for the Python worker. A **paired*
 `worker.toml` holds `pair_secret`) can run on Rust: `rcmw` says hello to the coordinator and sends
 its pairing proof before any token, and a server that cannot prove it is the coordinator never
 sees the token, the same as for the Python worker (see
-[A paired worker on Rust](operating.md#a-paired-worker-on-rust)). The Rust worker does not
+[A paired Rust worker](operating.md#a-paired-rust-worker)). The Rust worker does not
 do everything yet, so `rcm worker` refuses, before it
 looks for a server, a configuration it cannot run: `server = "auto"` or an empty `server`
 on a worker that is not paired, and an `https://` server (a paired worker may use
