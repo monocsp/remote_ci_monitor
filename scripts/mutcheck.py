@@ -22268,15 +22268,15 @@ MUTANTS = (
         name="m8-blocked-becomes-main",
         path="src/remote_ci_monitor/install.py",
         old=(
-            "        code = env.setup_run(_setup_namespace(args), world)\n"
+            "        code = env.setup_run(_setup_namespace(args, env), world)\n"
             "        if code != 0:\n"
             "            return code\n"
         ),
         new=(
-            "        code = env.setup_run(_setup_namespace(args), world)\n"
+            "        code = env.setup_run(_setup_namespace(args, env), world)\n"
             "        if code != 0 and not args.role:\n"
             '            args.role = "coordinator-worker"\n'
-            "            code = env.setup_run(_setup_namespace(args), world)\n"
+            "            code = env.setup_run(_setup_namespace(args, env), world)\n"
             "        if code != 0:\n"
             "            return code\n"
         ),
@@ -22647,10 +22647,10 @@ MUTANTS = (
         # 짝짓기가 끝나기 전에 명세를 읽는다(IN93)
         name="m8-tools-before-pairing",
         path="src/remote_ci_monitor/install.py",
-        old="        code = env.setup_run(_setup_namespace(args), world)\n",
+        old="        code = env.setup_run(_setup_namespace(args, env), world)\n",
         new=(
             "        env.doctor(env, env.root)\n"
-            "        code = env.setup_run(_setup_namespace(args), world)\n"
+            "        code = env.setup_run(_setup_namespace(args, env), world)\n"
         ),
         tests=(
             "tests/test_tool_install_m8.py::test_in93_a_failed_pairing_reads_no_spec_and_runs_no_tool",
