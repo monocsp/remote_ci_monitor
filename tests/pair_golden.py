@@ -252,9 +252,24 @@ def as_python(lines: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
-def compare(golden: list[dict[str, Any]], actual: list[dict[str, Any]]) -> list[str]:
+#: 이름 붙은 허용: 「Rust 워커는 M13 PR4 의 도우미 `ssh` 가 들어오기 전까지 POST /worker/ssh 를
+#: 보내지 않는다」. Rust 사례에만 쓴다. rcmw 가 보내기 시작하면 `compare` 가 이 이름을 대며
+#: 실패하므로 M13 PR4 가 이 상수와 `Stack.rust_skips_ssh` 를 함께 걷는다.
+RUST_NO_SSH_OFFER = True
+SSH_PATH = "/worker/ssh"
+
+
+def compare(
+    golden: list[dict[str, Any]], actual: list[dict[str, Any]], impl: str = "python"
+) -> list[str]:
     """차이 목록 — 비면 같다."""
     problems: list[str] = []
+    if impl == "rust" and RUST_NO_SSH_OFFER:
+        if any(x.get("path") == SSH_PATH for x in actual):
+            problems.append(
+                "rcmw now sends POST /worker/ssh — remove RUST_NO_SSH_OFFER (M13 PR4 allowance)"
+            )
+        golden = [x for x in golden if x.get("path") != SSH_PATH]
     want = {json.dumps(x, sort_keys=True) for x in golden}
     got = {json.dumps(x, sort_keys=True) for x in as_python(actual)}
     for text in sorted(want - got):
@@ -384,12 +399,16 @@ class Stack:
         self.procs.append(proc)
         return proc
 
+    def rust_skips_ssh(self) -> bool:
+        """`RUST_NO_SSH_OFFER` 허용 아래서 Rust 는 SSH 제안을 기다리지 않는다."""
+        return self.impl == "rust" and RUST_NO_SSH_OFFER
+
     def settle(self, since: int = 0) -> None:
         wait(
             lambda: (
                 self.tap.count("/worker/capabilities", since) >= 1
                 and self.tap.count("/worker/heartbeat", since) >= 1
-                and self.tap.count("/worker/ssh", since) >= 1  # 등록 뒤 SSH 제안(M10 §4.8)
+                and (self.rust_skips_ssh() or self.tap.count("/worker/ssh", since) >= 1)
             ),
             "the first capabilities report, a heartbeat and the ssh offer",
         )

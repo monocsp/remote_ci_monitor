@@ -46,6 +46,20 @@ def test_rp28_the_compare_reports_a_missing_an_extra_and_a_reordered_line():
     assert pg.compare(lines, rust) == [], "worker_impl is the one allowed difference"
 
 
+def test_rp28_the_named_rust_allowance_drops_only_the_ssh_offer_and_only_for_rust():
+    """M10 PR2 · M13 PR4: rcmw sends no POST /worker/ssh until PR4's helper `ssh`."""
+    golden, _ = pg.read_golden("start")
+    offers = [x for x in golden if x["path"] == "/worker/ssh"]
+    assert len(offers) == 1 and pg.RUST_NO_SSH_OFFER is True
+    without = [x for x in golden if x["path"] != "/worker/ssh"]
+    assert pg.compare(golden, without, impl="rust") == []
+    assert any(x.startswith("missing") for x in pg.compare(golden, without)), "Python needs it"
+    assert any(x.startswith("missing") for x in pg.compare(golden, without[:-1], impl="rust"))
+    # rcmw 가 보내기 시작하면 허용을 걷어야 한다 — 걷을 때까지 이 시험이 빨갛다
+    sent = pg.compare(golden, golden, impl="rust")
+    assert sent and "RUST_NO_SSH_OFFER" in sent[0]
+
+
 @pytest.mark.slow
 @pytest.mark.parametrize("scenario", pg.SCENARIOS)
 def test_rp28_a_paired_python_worker_matches_its_golden(scenario, tmp_path):
@@ -63,7 +77,7 @@ def test_rp29_a_paired_rust_worker_matches_the_same_golden(scenario, tmp_path, r
     golden, code = pg.read_golden(scenario)
     binary = rust_tool.release_binary(request)
     lines, got = pg.run_scenario(scenario, tmp_path, "rust", binary)
-    assert pg.compare(golden, lines) == []
+    assert pg.compare(golden, lines, impl="rust") == []
     assert got == code
     assert any(
         x.get("body", {}).get("worker_impl") == "rust"
