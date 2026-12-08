@@ -481,6 +481,48 @@ def test_lv13_the_start_removes_leftover_pieces_in_a_thread_without_asking_the_m
     assert not piece.exists() and keep.exists()
 
 
+def test_lv170_the_start_does_not_wait_for_the_sweep_before_it_goes_on_to_register(
+    home, monkeypatch
+):
+    """조각이 많아도 등록 · heartbeat 가 늦지 않는다 — 치우기는 스레드이고 시작은 기다리지 않는다
+    (§13 11)."""
+    import threading
+
+    box = Box(home, monkeypatch, "http://127.0.0.1:9", services=False)
+    release = threading.Event()
+
+    def slow_sweep(data, *, stop, log):
+        release.wait(3)  # 시험이 풀어 줄 때까지 — 변이로 시작이 기다리면 이 상한에서 풀린다
+        return 0, []
+
+    monkeypatch.setattr(rw.leave_cleanup, "sweep_leftovers", slow_sweep)
+    worker = running_worker(box)
+    seen: dict[str, Any] = {}
+
+    class Reached(Exception):
+        pass
+
+    real_start = worker.start_sweep
+
+    def start_sweep() -> Any:
+        seen["thread"] = real_start()
+        return seen["thread"]
+
+    def next_step() -> None:
+        seen["sweeping"] = seen["thread"].is_alive()  # 등록으로 가는 길의 첫 걸음에 닿았다
+        release.set()
+        raise Reached
+
+    monkeypatch.setattr(worker, "check_protocol", lambda: None)
+    monkeypatch.setattr(worker, "prepare_sessions", lambda: None)
+    monkeypatch.setattr(worker, "start_sweep", start_sweep)
+    monkeypatch.setattr(worker, "send_dead_queues", next_step)
+    with pytest.raises(Reached):
+        worker._run()
+    seen["thread"].join(5)
+    assert seen["sweeping"] is True
+
+
 class J6Worker(rw.RemoteWorker):
     """`run()` 이 검증된 401(J6)로 끝난 것처럼 돌려주는 워커 — 진짜 서버는 없다."""
 
@@ -517,6 +559,33 @@ def test_lv98_a_worker_that_ends_on_a_proved_401_removes_its_service_and_setting
     calls = box.fake.names()
     assert not any("bootout" in c for c in calls)  # 안에서는 내리지 않는다
     assert sum(1 for c in calls if c.startswith("launchctl disable")) == 1
+
+
+def test_lv163_the_dead_session_locks_are_let_go_before_the_cleanup_starts(
+    home, monkeypatch, scripted
+):
+    """같은 프로세스가 죽은 세션 폴더를 다시 잠그려 해도 `flock` 은 연 파일마다라 막힌다 — 치우기를
+    부르기 앞에 그 잠금과 박동을 놓는다(§13 12)."""
+    from types import SimpleNamespace
+
+    srv = scripted({})
+    box = Box(home, monkeypatch, srv.url, services=False)
+    order: list[str] = []
+
+    def fake_clean(_args, **kw):
+        order.append("clean")
+        return SimpleNamespace(state="done", left=[], blocked=[], kept=[])
+
+    monkeypatch.setattr(ln.leave_cleanup, "clean", fake_clean)
+    worker = SimpleNamespace(
+        release_session_locks=lambda: order.append("locks"),
+        release_leave=lambda: order.append("leave"),
+        session_id="b" * 32,
+        signalled=False,
+    )
+    cfg = cli._worker_config(box.args())
+    assert ln.clean_inside(box.args(), cfg, worker) == 0
+    assert order[-1] == "clean" and "locks" in order[:-1] and "leave" in order[:-1], order
 
 
 def test_lv99_a_worker_whose_config_already_holds_another_token_removes_nothing(
@@ -588,7 +657,9 @@ def test_lv117_a_worker_that_stopped_for_leaving_continues_as_the_notifier_with_
         worker.leave_check()
         seen["state"] = worker.leave_state
 
-    def fake_run(args: Any, cfg: Any, env: Any = None, *, lock: Any = None) -> int:
+    def fake_run(
+        args: Any, cfg: Any, env: Any = None, *, lock: Any = None, own_session: Any = None
+    ) -> int:
         seen["lock"] = lock
         if lock and lock[1] is not None:
             os.close(lock[1])
