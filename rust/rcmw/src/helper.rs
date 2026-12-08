@@ -278,6 +278,17 @@ mod tests {
     }
 
     #[test]
+    fn rp130_a_cleanup_helper_that_works_past_every_deadline_is_never_signalled() {
+        // 치우기는 시한이 없다 — 오래 일해도 신호를 받지 않고 끝난 뒤에야 돌아온다(300초는 시한 상수의 꼬리일 뿐
+        // 시계를 앞으로 밀 수 없어 짧은 작업으로 「시한 없음」과 「신호 0」을 본다)
+        let script = r#"read first; sleep 1; echo '{"v":1,"type":"done","ok":true,"line":"ok"}'"#;
+        let out = run(&helper_sh(script), "cleanup", &start(), NO_DEADLINE, &|| false);
+        assert!(!out.killed && out.error.is_none(), "{out:?}");
+        assert_eq!(out.lines.last().and_then(|l| l.get("type")).and_then(Value::as_str), Some("done"));
+        assert!(NO_DEADLINE >= Duration::from_secs(300), "the cleanup deadline is shorter than 300 seconds");
+    }
+
+    #[test]
     fn rp110_more_than_64_kib_of_not_json_is_ignored_with_one_error() {
         let script = r"yes 'not json at all not json at all' | head -c 102400; exit 0";
         let out = run(&helper_sh(script), "discover", &start(), Duration::from_secs(10), &|| false);

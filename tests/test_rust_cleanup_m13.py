@@ -185,6 +185,44 @@ def test_rp202_rp230_a_helper_that_removes_nothing_leaves_the_left_marker_and_ss
 
 @pytest.mark.skipif(not rust_tool.AVAILABLE, reason=rust_tool.SKIP_REASON)
 @pytest.mark.slow
+def test_rp131_a_left_marker_and_configuration_are_cleaned_by_the_next_start_with_no_request(
+    binary,
+    tmp_path,
+    box,  # noqa: F811
+):
+    # RP131 — 도우미가 아무것도 지우지 못해 표식 left 와 설정이 남은 컴퓨터(RP202 의 끝)에서
+    # 같은 설정으로 rcm worker 를 다시 띄운다: 요청 0건으로 남은 것을 치우고 종료 0 이다
+    coord, rec = box
+    helper, _log, _ = _stub(tmp_path)
+    config = _config(tmp_path, coord, rec.url)
+    serve(rec, coord)
+    rec.routes[("GET", "/worker/spec")] = lambda r, s: coord.reject(
+        s, 401, {"error": "a valid worker token is required"}
+    )
+    proc = _launch(binary, tmp_path, coord, rec.url, config=config, helper=helper)
+    try:
+        assert _ended(proc, 60) == 0
+    finally:
+        stop(proc)
+    assert config.exists() and (tmp_path / "wd" / "left.json").exists()
+    before = len(rec.seen)
+    env = isolated_home_env(tmp_path, {"PATH": os.environ.get("PATH", "")})
+    rcm = Path(sys.executable).parent / "rcm"
+    again = subprocess.run(
+        [str(rcm), "worker", "--config", str(config)],
+        env=env,
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert len(rec.seen) == before, "the next start sent a request"
+    assert not config.exists()
+
+
+@pytest.mark.skipif(not rust_tool.AVAILABLE, reason=rust_tool.SKIP_REASON)
+@pytest.mark.slow
 @pytest.mark.parametrize("state", ["leaving", "left"])
 def test_rp231_a_marker_of_another_token_is_left_alone_by_rcmw_and_cleanup_starts_once(
     binary,
@@ -385,6 +423,14 @@ def test_rp203_rp204_rp205_a_cleanup_cut_in_the_middle_is_finished_by_the_next_s
     names = sorted(p.name for p in data.iterdir()) if data.exists() else []
     assert not [n for n in names if n.startswith(".rcm-left-") or n == "workspaces"], names
     assert not config.exists()
+
+
+@pytest.mark.skipif(not rust_tool.AVAILABLE, reason=rust_tool.SKIP_REASON)
+@pytest.mark.slow
+def test_rp130_a_cleanup_helper_has_no_deadline_and_is_never_signalled(request):
+    # RP130 — helper.rs 의 시험을 감싼다
+    passed, output = rust_tool.cargo_test("helper::tests::rp130_", request)
+    assert passed >= 1, output[-3000:]
 
 
 def _ended(proc, timeout: float = 60) -> int | None:
