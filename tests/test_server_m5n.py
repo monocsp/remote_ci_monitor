@@ -67,6 +67,7 @@ argv = ["{PY}", "-c", "print('Xc 1')"]
 PRESETS = f"""
 [[presets]]
 name = "ok"
+pool = "default"
 argv = ["sh", "-c", "echo ok"]
 
 [[presets]]
@@ -88,6 +89,7 @@ argv = ["sh", "-c", "echo anywhere"]
 
 [[presets]]
 name = "simcheck"
+pool = "default"
 source_modes = ["git_ref"]
 repo = "app"
 argv = ["sh", "-c", "echo check"]
@@ -100,7 +102,7 @@ requires = ["{FAKE_TOOL}"]
 argv = ["sh", "-c", "echo qa"]
 """
 #: reload 시나리오가 붙이는 프리셋 하나 — 파일이 실제로 바뀌어야 「다시 읽었다」가 확실하다
-LATE = '\n[[presets]]\nname = "late"\nargv = ["true"]\n'
+LATE = '\n[[presets]]\nname = "late"\npool = "default"\nargv = ["true"]\n'
 PRESET_NAMES = ["ok", "needtool", "capgate", "anywhere", "simcheck", "scenario"]
 #: `/worker/spec` 은 그 워커의 풀로 거른다(M5t-c 결정 294 · F9) — 그 풀 것과 any-capable 만
 MAC2_NAMES = ["needtool", "capgate", "anywhere", "scenario"]
@@ -853,7 +855,8 @@ def test_a_pool_job_with_a_missing_tool_is_still_claimed_by_its_pool(srv):
 
 def test_a_pool_job_with_a_missing_tool_still_fails_tool_missing_on_a_local_lane(tmp_path):
     """edge 7 — 로컬 레인 쪽 회귀. 프로세스를 안 띄우고 `tool_missing` 으로 빨개진다."""
-    presets = PRESETS + f'\n[[presets]]\nname = "needlocal"\nrequires = ["{FAKE_TOOL}"]\n'
+    presets = PRESETS + '\n[[presets]]\nname = "needlocal"\npool = "default"\n'
+    presets += f'requires = ["{FAKE_TOOL}"]\n'
     presets += 'argv = ["sh", "-c", "echo never"]\n'
     s = M5nServer(tmp_path, workers=True, presets=presets)
     try:

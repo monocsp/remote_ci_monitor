@@ -86,7 +86,8 @@ test("모든 키가 두 언어에서 비어 있지 않은 문자열을 만든다
     need: "20 GB", os: "linux",
     // M7 PR5 — 「어디로 보내나」 이유 줄 · 블록 · 예상 대기 · 시운전 꼬리표
     machine: "linux-01", rest: "build-01 ~41m", date: "Dec 20", decided: 52, moved: 21,
-    decidedNeed: 50, movedNeed: 20, net: "~37m", before: "#821 succeeded", after: "#904 failed at pytest", arrow: "->"
+    decidedNeed: 50, movedNeed: 20, net: "~37m", before: "#821 succeeded", after: "#904 failed at pytest", arrow: "->",
+    proven: 2, trial: 1  // M7 PR7 — 저장소 스위치 줄
   };
   LANGS.forEach((lang) => {
     Object.keys(I18N.MESSAGES[lang]).forEach((k) => {

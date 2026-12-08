@@ -26,7 +26,7 @@
 | `rcm version [--json]` | 설치된 판과, 따라가는 서버의 판 |
 | `rcm presets [--json]` | 서버가 제공하는 프리셋과 입력 |
 | `rcm discover [--json] [--timeout S]` | 이 네트워크의 rcm 서버들(mDNS). 발견으로 정해지면 `rcm check` 가 `(found on this network)` 를 붙인다 |
-| `rcm machines [--json] [--machine ID] [--decisions [--days N]]` | 잡을 돌리는 머신 전부: 호스트 · 풀 · 레인 · 환경 지문(`xcode 27.2 · flutter 3.47.8`) · 돌릴 수 있는 프리셋 수와 나머지의 사유. `--machine` 은 한 머신의 프리셋별 판정과 점검([머신](configuration.md#which-machine-runs-a-job)). `--decisions` 는 프리셋마다 `any-capable` 잡이 가장 빨리 끝날 머신으로 갔다면 어디로 갔을지를 센다. 기록만 하고 아무것도 옮기지 않는다(`--days` 1~45, 기본 14, [어디로 보냈을지](configuration.md#where-a-job-would-go-recorded-not-applied)) |
+| `rcm machines [--json] [--machine ID] [--decisions [--days N]] [--repo-share NAME=on\|off]` | 잡을 돌리는 머신 전부: 호스트 · 풀 · 레인 · 환경 지문(`xcode 27.2 · flutter 3.47.8`) · 돌릴 수 있는 프리셋 수와 나머지의 사유. `--machine` 은 한 머신의 프리셋별 판정과 점검([머신](configuration.md#which-machine-runs-a-job)). `--decisions` 는 프리셋마다 `any-capable` 잡이 가장 빨리 끝날 머신으로 갔다면 어디로 갔을지를 센다. 기록만 하고 아무것도 옮기지 않는다(`--days` 1~45, 기본 14, [어디로 보냈을지](configuration.md#where-a-job-would-go-recorded-not-applied)). `--repo-share app=on`(또는 `off`)만 서버의 값을 바꾼다: 그 저장소의 코드를 다른 컴퓨터에도 보낼지의 스위치다(관리자 토큰, [배치를 적지 않은 프리셋](configuration.md#presets-with-no-placement-written)) |
 | `rcm recheck MACHINE [CHECK…]` | 머신을 고친 뒤 그 머신의 점검 프리셋을 다시 건다(관리자) |
 | `rcm cancel N` · `rcm pause` · `rcm resume` | 취소(합류자는 합류만 취소된다) · 큐 일시정지·재개(관리자). `rcm cancel` 은 `rcm run` 이 저장해 둔 취소 토큰을 쓴다. `--cancel-token T` 나 `--submission-id ID` 로 다른 것을 고른다 |
 | `rcm reload [--dry-run] [--json]` | 설정 파일과 `include` 파일 다시 읽기 — 프리셋·저장소만, 재시작 없이(관리자). `--dry-run` 은 바뀔 것의 이름만 보이고 아무것도 안 바꾼다 |

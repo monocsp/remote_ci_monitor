@@ -24656,6 +24656,122 @@ MUTANTS = (
         ),
     ),
     Mutant(
+        # 자동 프리셋의 조건에서 「배치를 적지 않음」을 뺀다 — 사람이 적은 배치가 조용히 자동이 된다
+        name="m7-pinned-preset-goes-auto",
+        path="src/remote_ci_monitor/config.py",
+        old=("        not placement_written\n        and not local_only\n"),
+        new=("        True\n        and not local_only\n"),
+        tests=("tests/test_auto_placement_m7.py::test_pk118_what_a_person_wrote_is_left_alone",),
+    ),
+    Mutant(
+        # 꺼진 저장소의 자동 프리셋에도 시운전을 만든다 — 허락 없이 코드가 다른 컴퓨터로 간다
+        name="m7-unshared-repo-trialed",
+        path="src/remote_ci_monitor/trials.py",
+        old=(
+            "            if preset.auto and not shares.get(preset.repo, False):\n"
+            "                continue\n"
+        ),
+        new=("            if False:\n                continue\n"),
+        tests=(
+            "tests/test_auto_placement_m7.py::test_pk116_while_it_is_on_a_trial_is_made_and_a_git_job_goes_there_then_it_stops",
+            "tests/test_auto_placement_m7.py::test_pk134_a_repo_never_switched_on_sends_nothing_anywhere_and_runs_at_home",
+        ),
+    ),
+    Mutant(
+        # accept_any 가 거짓이면 빈 목록을 쓴다 — 전용 워커가 받던 잡을 잃는다
+        name="m7-dedicated-worker-loses-home",
+        path="src/remote_ci_monitor/store.py",
+        old=("        return home\n"),
+        new=("        return ()\n"),
+        tests=(
+            "tests/test_auto_placement_m7.py::test_pk117_a_dedicated_remote_worker_in_the_home_pool_still_takes_the_job",
+        ),
+    ),
+    Mutant(
+        # 스위치가 꺼진 저장소의 자동 프리셋에서 tree 잡도 막는다 — 세션이 보낸 작업 트리가 안 간다
+        name="m7-tree-job-blocked-by-switch",
+        path="src/remote_ci_monitor/store.py",
+        old=('                    "OR tree_hash IS NOT NULL)"\n'),
+        new=('                    "OR 0)"\n'),
+        tests=(
+            "tests/test_auto_placement_m7.py::test_pk123_after_it_is_switched_off_a_proven_machine_takes_the_tree_job_not_the_git_job",
+        ),
+    ),
+    Mutant(
+        # repo_share: 열쇠가 없을 때 켜짐으로 읽는다 — 올리는 순간 다른 프로젝트의 코드가 나간다
+        name="m7-switch-default-on",
+        path="src/remote_ci_monitor/capabilities.py",
+        old=("MODE_GIT_REF in p.source_modes and not shares.get(p.repo, False)"),
+        new=("MODE_GIT_REF in p.source_modes and not shares.get(p.repo, True)"),
+        tests=(
+            "tests/test_auto_placement_m7.py::test_pk134_a_repo_never_switched_on_sends_nothing_anywhere_and_runs_at_home",
+        ),
+    ),
+    Mutant(
+        # 씨앗 열쇠가 없는 DB 를 upgrade 가 아니라 fresh 로 쓴다 — 쓰던 서버가 새 설치로 읽힌다
+        name="m7-seed-on-upgrade",
+        path="src/remote_ci_monitor/store.py",
+        old=("self._write_seed(conn, REPO_SHARE_SEED_UPGRADE, None, at)"),
+        new=("self._write_seed(conn, REPO_SHARE_SEED_FRESH, None, at)"),
+        tests=(
+            "tests/test_auto_placement_m7.py::test_pk136_an_upgraded_install_turns_nothing_on_whatever_the_jobs_table_holds",
+        ),
+    ),
+    Mutant(
+        # 첫 저장소만이 아니라 모든 저장소를 켠다
+        name="m7-seed-every-repo",
+        path="src/remote_ci_monitor/store.py",
+        old=("                first = repos[0]\n                key = REPO_SHARE_PREFIX + first\n"),
+        new=(
+            "                first = repos[0]\n"
+            "                for extra in repos[1:]:\n"
+            "                    conn.execute(\n"
+            '                        "INSERT OR IGNORE INTO server_state VALUES (?, ?)",\n'
+            "                        (\n"
+            "                            REPO_SHARE_PREFIX + extra,\n"
+            '                            \'{"v":1,"on":true,"by":"rcm:install","at":"x"}\',\n'
+            "                        ),\n"
+            "                    )\n"
+            "                key = REPO_SHARE_PREFIX + first\n"
+        ),
+        tests=(
+            "tests/test_auto_placement_m7.py::test_pk135_every_repo_is_not_turned_on_only_the_first",
+        ),
+    ),
+    Mutant(
+        # 자동 프리셋을 pool_takes 에서 pool 프리셋으로 본다 — 다른 풀의 명세에 싣지 않는다
+        name="m7-auto-preset-not-in-other-pool-spec",
+        path="src/remote_ci_monitor/capabilities.py",
+        old=("return preset.placement == PLACEMENT_CAPABLE or"),
+        new=("return preset.placement == PLACEMENT_CAPABLE and not preset.auto or"),
+        tests=(
+            "tests/test_auto_placement_m7.py::test_pk138_an_automatic_preset_is_in_another_pools_spec_and_a_pinned_one_is_not",
+        ),
+    ),
+    Mutant(
+        # _accepts_any 가 프리셋을 안 본다 — 큐 · 제출 · 점검이 전용 워커를 후보로 안 본다
+        name="m7-dedicated-worker-no-capable-machine",
+        path="src/remote_ci_monitor/capabilities.py",
+        old=(
+            "        if preset is not None and preset.auto and view.pool == preset.pool:\n"
+            "            return True\n"
+        ),
+        new="",
+        tests=(
+            "tests/test_auto_placement_m7.py::test_pk139_a_dedicated_home_worker_is_a_candidate_in_the_queue_the_submit_and_the_health",
+        ),
+    ),
+    Mutant(
+        # 스위치를 끌 때 기다리는 시운전을 닫지 않는다
+        name="m7-switch-off-keeps-queued-trial",
+        path="src/remote_ci_monitor/store.py",
+        old=("            if not on and names:\n"),
+        new=("            if False and names:\n"),
+        tests=(
+            "tests/test_auto_placement_m7.py::test_pk140_switching_off_closes_a_queued_trial_and_lets_a_running_one_finish",
+        ),
+    ),
+    Mutant(
         # 제 풀의 워커에도 `trial_needed` 를 준다 — 올리는 순간 오늘 받던 잡을 잃는다
         name="m7-pool-worker-needs-proof",
         path="src/remote_ci_monitor/trials.py",
@@ -25501,7 +25617,7 @@ MUTANTS = (
         # `any-capable` 을 받지 않는 컴퓨터도 기준 후보로 센다 — 기준 잡이 영영 안 생겨 잡이 선다
         name="m7-no-base-counts-a-computer-that-takes-none",
         path="src/remote_ci_monitor/trials.py",
-        old="            and self._accepts_any(v)  # type: ignore[attr-defined]\n",
+        old="            and self._accepts_any(v, preset)  # type: ignore[attr-defined]\n",
         new="",
         tests=(
             "tests/test_trials_m7.py::test_h1_a_coordinator_that_takes_no_any_capable_job_is_no_base",

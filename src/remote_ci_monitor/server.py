@@ -352,7 +352,9 @@ _WORKER_JOB_RE = re.compile(
 _ID_IN_PATH = re.compile(r"/(\d+)")
 #: 스토어 탭(릴리스 프로파일) — `/api/repos/<repo>[/fetch|/secrets[/<secret>[/<file>]]|/verify]`.
 #: 이름 조각은 `/` 없는 아무 글자 — 맞는지는 설정의 이름과 **글자 그대로** 비교해 정한다.
-_REPO_RE = re.compile(r"^/api/repos/([^/]+)(?:/(fetch|verify|secrets)(?:/([^/]+)(?:/([^/]+))?)?)?$")
+_REPO_RE = re.compile(
+    r"^/api/repos/([^/]+)(?:/(fetch|verify|secrets|share)(?:/([^/]+)(?:/([^/]+))?)?)?$"
+)
 #: `PUT …/secrets/<name>` 본문 상한 — 프로파일의 `max_kb` 는 그 안에서 다시 잰다
 MAX_SECRET_BODY = 4 * 1024 * 1024
 #: 스토어 탭 API 계약 v2 — `/api/repos/<repo>/release[/<action>[/validate|/file]]`.
@@ -848,6 +850,17 @@ class App(
 
     # ── 수명 ────────────────────────────────────────────────────────────────
 
+    def _seed_repo_share(self) -> None:
+        """새로 설치한 서버의 첫 저장소 스위치를 한 번 켠다(M7-11 (나)). 못 해도 서버는 뜬다 —
+        스위치는 꺼진 채로 둘 뿐이다."""
+        try:
+            turned = self.store.seed_repo_share([r.name for r in self.config.repos], self.now_fn())
+        except Exception as e:  # noqa: BLE001 — 씨앗이 기동 · 재읽기를 막지 않는다
+            self.log(f"repo share seed failed: {e}")
+            return
+        if turned:
+            self.log(f"repo share on for {turned!r} (new install)")
+
     def start(self, *, progress: Startup | None = None) -> None:
         # 진행 표시는 선택이다 — 테스트와 안에서 서버를 띄우는 곳은 안 넘긴다(그러면 조용하다)
         step = progress.step if progress is not None else noop_step
@@ -859,6 +872,7 @@ class App(
             step("client wheel", "unavailable")
         # 메인 교체(M9 §4.6) — 봉인 ②~④ 사이에 꺼졌으면 취소하고, `live: true` 가 디스크에 있으면
         # live 의 ② 부터 끝낸다(S-3 · S-4). 둘 다 레인 · 응답기가 뜨기 전이다
+        self._seed_repo_share()
         self.handover_recover()
         if self.handover_startup.finish_live:
             self.handover_go_live(via="resume")
@@ -1598,7 +1612,30 @@ class App(
             )
             doc["current"] = line.mode == self.mode_of(preset, modes)
             out.append(doc)
-        return {"days": days, "since": iso(since), "presets": out}
+        # M7 PR7: 저장소마다 스위치 한 줄 — 설정 순서. 누가 켰는지(`by`)는 내지 않는다
+        shares = self.store.repo_share_map()
+        repos = [
+            {"name": r.name, "share": bool(shares.get(r.name, False))} for r in self.config.repos
+        ]
+        return {"days": days, "since": iso(since), "presets": out, "repos": repos}
+
+    def repo_share_set(self, name: str, body: Any, token: TokenInfo) -> dict[str, Any]:
+        """`POST /api/repos/<name>/share`(admin) — 그 저장소의 코드를 다른 컴퓨터에도 보낼지
+        (M7 §4.9). 본문은 `{"on": true|false}` 하나다. 끌 때는 그 저장소의 자동 프리셋의 대기
+        시운전을 닫는다."""
+        if not isinstance(body, dict) or set(body) != {"on"} or not isinstance(body["on"], bool):
+            raise ApiError(400, 'body must be {"on": true|false}')
+        if not any(r.name == name for r in self.config.repos):
+            raise ApiError(404, f"no such repo {name!r}")
+        auto = [p.name for p in self.config.presets if p.auto and p.repo == name]
+        closed = self.store.set_repo_share(
+            name, body["on"], by=token.name, now=self.now_fn(), trial_presets=auto
+        )
+        for jid in closed:
+            self._publish_job(None, jid)
+        if closed:
+            self.wake.set()
+        return {"repo": name, "share": body["on"]}
 
     def _set_choice(
         self,
@@ -6766,6 +6803,7 @@ class App(
                 self.bump_generation()
             finally:
                 self._config_settling = False
+        self._seed_repo_share()
         self.measure_capabilities_later()
         self._mark_dirty()
         self._publish_server()
@@ -7938,6 +7976,13 @@ class Handler(HandoverHandlerMixin, ShelfHandlerMixin, BaseHTTPRequestHandler):
             self._only(method, "POST")
             self.app.require_client_token(self._token())
             self._send_json(200, self.app.secrets_verify(name, self._json_body()))
+            return
+        if sub == "share":
+            if secret is not None:
+                raise ApiError(404, "not found", hint=not_found_hint(self.path))
+            self._only(method, "POST")
+            token = self.app.require_admin(self._token())
+            self._send_json(200, self.app.repo_share_set(name, self._json_body(), token))
             return
         # secrets
         if secret is None:

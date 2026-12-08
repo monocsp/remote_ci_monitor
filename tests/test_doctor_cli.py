@@ -711,12 +711,14 @@ data_dir = "{env / "data"}"
 
 [[presets]]
 name = "unit"
+pool = "default"
 argv = ["true"]
 requires = ["{HAVE}"]
 env_passthrough = ["PATH"]
 
 [[presets]]
 name = "lint"
+pool = "default"
 argv = ["true"]
 requires = ["{LACK}"]
 env_passthrough = ["PATH"]

@@ -32,6 +32,7 @@ REF = "Flutter 3.47.8"
 PRESETS = f"""
 [[presets]]
 name = "ok"
+pool = "default"
 argv = ["sh", "-c", "echo ok"]
 
 [[presets]]

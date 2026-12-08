@@ -345,3 +345,28 @@ def test_the_changelog_says_what_a_user_sees_of_the_fastest_machine_rule():
     assert "The server turns on sending jobs where they finish first by itself" in flat
     for phrase in ("`machine_choice`", "`yield_seconds`", "`waiting_for_machine`", "`rcm reload`"):
         assert phrase in flat, phrase
+
+
+def test_the_docs_and_plan_say_what_an_unplaced_preset_and_the_repo_switch_do():
+    """M7 PR7 — 설정 문서 · 명령 문서 · PLAN 의 API 표 · CHANGELOG 가 새 동작을 한 말로 한다."""
+    conf = " ".join(CONFIGURATION.read_text(encoding="utf-8").split())
+    assert "#### Presets with no placement written" in CONFIGURATION.read_text(encoding="utf-8")
+    for phrase in (
+        "*auto preset*",
+        "**off by default**",
+        "`trial_unavailable`",
+        '`pool = "default"`',
+    ):
+        assert phrase in conf, phrase
+    for name in ("commands.md", "commands.ko.md"):
+        assert "--repo-share" in (ROOT / "docs" / name).read_text(encoding="utf-8"), name
+    plan = (ROOT / "PLAN.md").read_text(encoding="utf-8")
+    row = next(x for x in plan.splitlines() if "POST /api/repos/{repo}/share" in x)
+    assert "admin" in row and "repos[]" in row
+    flat = " ".join(
+        CHANGELOG.read_text(encoding="utf-8")
+        .split("## [Unreleased]", 1)[1]
+        .split("\n## [", 1)[0]
+        .split()
+    )
+    assert "--repo-share" in flat and "off by default" in flat

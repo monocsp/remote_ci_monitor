@@ -407,6 +407,7 @@ of a key bumps that number and is listed here.
   worker row of the Nearby tab has an **SSH** line (`ssh rcm-build-01`, or why it is not prepared);
   when the state cannot be read it says so and never says "not prepared".
   ([#N](https://github.com/monocsp/remote_ci_monitor/pull/N))
+- **A preset with no placement written uses proven machines by itself, and a per-repository switch decides whether your code goes there.** A preset that writes none of `placement`, `pool` and `pools` still runs at home as before (a dedicated worker in its own pool keeps getting its jobs). Other machines take it only after they ran it on the same input with the same result; one that cannot be proven shows `trial_unavailable`. Sending a repository's code is **off by default**: turn it on in the machines section ("Send to other machines too", admin) or with `rcm machines --repo-share NAME=on`. While it is off a repository's `git_ref` jobs stay at home and no trial run starts; a working tree you send from a session still goes to proven machines. Turning it off cancels the queued trial runs. A new install starts with its first repository on; an upgrade changes nothing. Write `pool = "default"` on a preset to keep it at home for good.
 
 ### Changed
 - **`scripts/ci/rcm-ci.sh` fetches `dev` itself before it asks for the plan.** The worker's mirror

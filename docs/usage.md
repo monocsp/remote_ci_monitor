@@ -1780,7 +1780,10 @@ A worker can also run on `rcmw`, an experimental worker written in Rust
 
 Which jobs it takes depends on the preset. A preset tied to a pool runs only there; a preset with
 `placement = "any-capable"` runs on any machine that has its tools
-([Which machine runs a job](configuration.md#which-machine-runs-a-job)). Two waiting reasons are
+([Which machine runs a job](configuration.md#which-machine-runs-a-job)). A preset with
+no placement written stays at home until you switch its repository on in the machines section
+("Send to other machines too"); then proven machines take it
+([details](configuration.md#presets-with-no-placement-written)). Two waiting reasons are
 new, and both are about a machine, not your code:
 
 - **`no capable machine — mbp: fvm missing · mac2-worker: down`** — no machine can run this preset
