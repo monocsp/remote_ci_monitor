@@ -25632,7 +25632,7 @@ MUTANTS = (
         # `any-capable` 을 받지 않는 컴퓨터도 기준 후보로 센다 — 기준 잡이 영영 안 생겨 잡이 선다
         name="m7-no-base-counts-a-computer-that-takes-none",
         path="src/remote_ci_monitor/trials.py",
-        old="            and self._accepts_any(v)  # type: ignore[attr-defined]\n",
+        old="            and self._accepts_any(v, preset)  # type: ignore[attr-defined]\n",
         new="",
         tests=(
             "tests/test_trials_m7.py::test_h1_a_coordinator_that_takes_no_any_capable_job_is_no_base",
