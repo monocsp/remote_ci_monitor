@@ -23177,7 +23177,7 @@ MUTANTS = (
         # 서버 오류를 잡지 않는다 — 상태를 못 읽으면 트레이스백이고 큐가 멈춘 채 남는다(HIGH 1)
         name="m8-upgrade-api-error-traceback",
         path="src/remote_ci_monitor/install.py",
-        old="    except _api_errors() as e:\n        _give_queue_back(up, build)\n",
+        old="    except _api_errors()[0] as e:\n        _give_queue_back(up, build)\n",
         new="    except ZeroDivisionError as e:\n        _give_queue_back(up, build)\n",
         tests=(
             "tests/test_install_upgrade_m8.py::test_review1_high1_a_server_error_while_waiting_gives_the_queue_back_with_exit_one",
@@ -23221,6 +23221,86 @@ MUTANTS = (
         new='    up.save("switched")\n',
         tests=(
             "tests/test_install_upgrade_m8.py::test_review1_low7_a_kill_inside_the_rollback_does_not_start_the_failed_build_again",
+        ),
+    ),
+    # ── M8 PR5 3라운드 — 리뷰 2 ──
+    Mutant(
+        # 헬스 기다림이 SIGINT 를 잡는 구간 밖이다 — Ctrl-C 가 트레이스백이 된다(MED 1)
+        name="m8-upgrade-health-wait-not-held",
+        path="src/remote_ci_monitor/install.py",
+        old="        if registered and not _wait_healthy(\n",
+        new="    if registered and not _wait_healthy(\n",
+        tests=(
+            "tests/test_install_upgrade_m8.py::test_review2_med1_a_sigint_during_the_health_wait_ends_with_130_and_the_journal",
+        ),
+    ),
+    Mutant(
+        # 복원이 SIGINT 를 잡는 구간 밖이다 — 서비스를 멈춘 채 트레이스백이 난다(MED 2)
+        name="m8-restore-not-held",
+        path="src/remote_ci_monitor/install.py",
+        old=(
+            "    with _held_sigint():  # 복원부터 옛 판이 뜰 때까지 한 구간이다\n"
+            "        if not _restore_database(up, kept_name):\n"
+            "            return _going_back(up, header_changed=True)\n"
+            "        return _back_to_old(up)\n"
+        ),
+        new=(
+            "    if not _restore_database(up, kept_name):\n"
+            "        return _going_back(up, header_changed=True)\n"
+            "    return _back_to_old(up)\n"
+        ),
+        tests=(
+            "tests/test_install_upgrade_m8.py::test_review2_med2_a_sigint_inside_the_restore_is_held_until_the_old_build_runs",
+        ),
+    ),
+    Mutant(
+        # 되돌리는 stage 를 서비스를 멈춘 뒤에야 저장한다 — 그 사이 죽으면 새 판이 또 뜬다(MED 2)
+        name="m8-restore-stage-saved-after-stop",
+        path="src/remote_ci_monitor/install.py",
+        old='    up.save("rolling-back")  # 멈추기 전에',
+        new="    pass  # 멈추기 전에",
+        tests=(
+            "tests/test_install_upgrade_m8.py::test_review2_med2_a_kill_at_the_restore_stop_never_starts_the_new_build_again",
+        ),
+    ),
+    Mutant(
+        # 잡아 둔 SIGINT 가 있으면 못 뜬 새 판을 다루지 않고 130 으로 끝낸다(LOW 3)
+        name="m8-held-sigint-skips-start-failed",
+        path="src/remote_ci_monitor/install.py",
+        old=(
+            "    if not registered:  # 잡아 둔 SIGINT 가 있어도 먼저 못 뜬 새 판을 다룬다\n"
+            "        return _start_failed(up)\n"
+            "    if held.hit:\n"
+        ),
+        new=(
+            "    if held.hit:\n"
+            "        return 130\n"
+            "    if not registered:\n"
+            "        return _start_failed(up)\n"
+            "    if False:\n"
+        ),
+        tests=(
+            "tests/test_install_upgrade_m8.py::test_review2_low3_a_held_sigint_with_a_failed_registration_goes_through_start_failed",
+        ),
+    ),
+    Mutant(
+        # 파일 오류를 코디네이터 오류라고 말한다(LOW 4)
+        name="m8-local-error-called-coordinator-error",
+        path="src/remote_ci_monitor/install.py",
+        old='            f"rcm-install: stopped by a local error (',
+        new='            f"rcm-install: could not talk to the coordinator (',
+        tests=(
+            "tests/test_install_upgrade_m8.py::test_review2_low4_a_local_file_error_is_not_called_a_coordinator_error",
+        ),
+    ),
+    Mutant(
+        # DB 를 옮긴 뒤 죽은 다시 실행이 DB 가 없는지 보지 않는다 — 빈 DB 로 옛 판이 뜬다
+        name="m8-rolling-back-rerun-without-database",
+        path="src/remote_ci_monitor/install.py",
+        old="        if not _db_path(up).exists():  # 옮긴 뒤 죽었다",
+        new="        if False:  # 옮긴 뒤 죽었다",
+        tests=(
+            "tests/test_install_upgrade_m8.py::test_review2_a_rerun_at_rolling_back_without_a_database_is_left_to_the_person",
         ),
     ),
     # ── M9 PR1 — 역할 없는 setup 이 찾고, 0대면 묻지 않고 메인이 된다 (docs/m9-workplan.md §7.2) ──

@@ -125,6 +125,9 @@ class Server:
 
     # ── 기록 ──
     def hit(self, name: str) -> None:
+        if self.sigint_at == name:
+            self.sigint_at = None
+            os.kill(os.getpid(), signal.SIGINT)
         if self.crash_at == name:
             self.crash_at = None
             raise Crash(name)
@@ -156,9 +159,9 @@ class Server:
         if words[:2] == ["launchctl", "bootout"]:
             self.up = False
             self.note("stop")
-            if self.sigint_at == self.rig.sigint_point:
-                self.sigint_at = None
-                os.kill(os.getpid(), signal.SIGINT)
+            journal = self.journal()
+            if journal is not None and journal.stage == "rolling-back":
+                self.hit("restore-stop")
             self.hit("after-stop")
         elif words[:2] == ["launchctl", "print"]:
             journal = self.journal()
@@ -253,7 +256,6 @@ class UpRig(CoordRig):
         self.env.spawn = self.server.spawn
         self.env.health_version = self.server.health
         self.env.version = OLD
-        self.sigint_point = "after-stop"
         self.asked_questions: list[str] = []
         self.answer: str | None = None
         self.env.ask = self._answer
@@ -887,3 +889,92 @@ def test_review1_low7_a_kill_inside_the_rollback_does_not_start_the_failed_build
     assert s.all("start:") == [f"start:{OLD}"] and up.current() == OLD
     assert s.paused_by is None and not up.journal_path.exists()
     assert all(r["revoked"] for r in s.tokens.values())
+
+
+# ── 3라운드: 리뷰 2 ──────────────────────────────────────────────────────────
+
+
+def test_review2_med1_a_sigint_during_the_health_wait_ends_with_130_and_the_journal(up):
+    s = up.server
+    s.sigint_at = "in-health"
+    try:
+        code = up.run()
+    except KeyboardInterrupt:
+        pytest.fail("SIGINT escaped during the health wait")
+    assert code == 130, up.text()
+    assert s.journal() is not None and s.journal().stage == "started"
+    assert "run this line again" in up.text() and "Traceback" not in up.text()
+    assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
+    assert up.run() == 0, up.text()
+    assert s.paused_by is None and not up.journal_path.exists()
+
+
+def _raised_header_restore(up):
+    s = up.server
+    start_fails(up)
+    s.bump_db[NEW] = HEADER + 1
+    up.write_backup()
+    up.env.interactive = lambda: True
+    up.answer = "y"
+
+
+def test_review2_med2_a_sigint_inside_the_restore_is_held_until_the_old_build_runs(up):
+    s = up.server
+    _raised_header_restore(up)
+    s.sigint_at = "restore-stop"
+    try:
+        code = up.run()
+    except KeyboardInterrupt:
+        pytest.fail("SIGINT escaped inside the restore")
+    assert code == 130, up.text()
+    assert s.up and s.version == OLD and up.current() == OLD
+    assert s.journal() is not None and s.journal().stage == "rolling-back"
+    assert s.all(f"start:{NEW}") == [f"start:{NEW}"]
+    assert up.run() == 1 and s.all(f"start:{NEW}") == [f"start:{NEW}"]
+
+
+def test_review2_med2_a_kill_at_the_restore_stop_never_starts_the_new_build_again(up):
+    s = up.server
+    _raised_header_restore(up)
+    s.crash_at = "restore-stop"
+    with pytest.raises(Crash):
+        up.run()
+    assert s.journal().stage == "rolling-back"
+    up.run()
+    assert s.all(f"start:{NEW}") == [f"start:{NEW}"]
+
+
+def test_review2_low3_a_held_sigint_with_a_failed_registration_goes_through_start_failed(
+    up, monkeypatch
+):
+    s = up.server
+    s.sigint_at = "after-stop"
+
+    def refuse(*args, **kwargs):
+        raise install.ServiceError("the service manager said no")
+
+    monkeypatch.setattr(install, "register_service", refuse)
+    assert up.run() == 1, up.text()
+    assert "Going back" in up.text()
+
+
+def test_review2_low4_a_local_file_error_is_not_called_a_coordinator_error(up, monkeypatch):
+    def broken(*args, **kwargs):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(install, "_refresh_and_place", broken)
+    assert up.run() == 1, up.text()
+    assert "local error" in up.text() and "could not talk to the coordinator" not in up.text()
+    assert not up.journal_path.exists()
+
+
+def test_review2_a_rerun_at_rolling_back_without_a_database_is_left_to_the_person(up):
+    s = up.server
+    start_fails(up)
+    s.crash_at = "rollback-start"
+    with pytest.raises(Crash):
+        up.run()
+    (up.data_dir / "rcm.sqlite3").unlink()
+    s.events.clear()
+    assert up.run() == 1
+    assert "Going back" in up.text() and s.all("start:") == []

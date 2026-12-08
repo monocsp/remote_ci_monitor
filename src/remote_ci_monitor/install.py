@@ -2233,12 +2233,20 @@ def _back_to_old(up: _Up) -> int:
     """`current` 를 옛 판으로 돌리고 띄운다 — 옛 판이 답하면 큐를 풀고 정리한다. 종료 1."""
     env = up.env
     old = up.journal.from_
-    point_current(env.root, old)
-    up.save("rolling-back")
-    if not _start_and_wait(up, old):
+    with _held_sigint() as held:  # 옛 판을 띄우고 답할 때까지 SIGINT 는 기록만 한다
+        point_current(env.root, old)
+        up.save("rolling-back")
+        answered = _start_and_wait(up, old)
+    if not answered:
         env.say(f"rcm-install: the old version {old} did not answer either — see the service log")
         changed = rcm_setup.db_header_version(_db_path(up)) != up.journal.db_user_version
         return _going_back(up, header_changed=changed)
+    if held.hit:
+        env.say(
+            f"rcm-install: interrupted — {old} was started again, the queue stays paused; "
+            "run this line again to finish"
+        )
+        return 130
     if up.secret is None and not _mint(up, old):
         return _give_up_token(up, old, late=True)
     _give_queue_back(up, old)
@@ -2255,6 +2263,7 @@ def _restore_database(up: _Up, kept_name: str) -> bool:
     db = _db_path(up)
     backup = db.parent / "backup" / f"rcm.sqlite3.v{up.journal.db_user_version}.bak"
     kept = db.parent / "backup" / kept_name
+    up.save("rolling-back")  # 멈추기 전에 — 여기서 죽어도 다시 실행이 새 판을 또 띄우지 않는다
     stop_service(up.label, manager=up.manager)
     try:
         os.replace(db, kept)
@@ -2265,6 +2274,7 @@ def _restore_database(up: _Up, kept_name: str) -> bool:
         _write_new(db, backup.read_bytes(), 0o600)
     except OSError as e:
         up.env.say(f"rcm-install: could not put the old database back ({e.strerror or e})")
+        up.save("started")  # 반쯤 옮겼을 수 있다 — 다시 실행이 머리글부터 다시 본다
         return False
     return True
 
@@ -2290,9 +2300,10 @@ def _start_failed(up: _Up) -> int:
     answer = env.ask(ci.restore_question(up.journal.from_, f"backup/{kept_name}"))
     if (answer or "").strip().lower() not in ("y", "yes"):  # mutcheck: m8-restore-without-confirm
         return _going_back(up, header_changed=True)
-    if not _restore_database(up, kept_name):
-        return _going_back(up, header_changed=True)
-    return _back_to_old(up)
+    with _held_sigint():  # 복원부터 옛 판이 뜰 때까지 한 구간이다
+        if not _restore_database(up, kept_name):
+            return _going_back(up, header_changed=True)
+        return _back_to_old(up)
 
 
 def _late_steps(up: _Up) -> int:
@@ -2309,17 +2320,22 @@ def _late_steps(up: _Up) -> int:
             point_current(env.root, env.version)
             up.save("switched")
         registered = _register_new(up)
+        if registered and not _wait_healthy(
+            env, up.config, version=env.version, say=False
+        ):  # 헬스 기다림도 같은 구간이다
+            registered = False
+    if not registered:  # 잡아 둔 SIGINT 가 있어도 먼저 못 뜬 새 판을 다룬다
+        return _start_failed(up)
     if held.hit:
         env.say(
             "rcm-install: interrupted — the service was started again, the queue stays paused; "
             "run this line again to finish"
         )
         return 130
-    if registered and not _wait_healthy(env, up.config, version=env.version, say=False):
-        registered = False
-    if not registered:
-        return _start_failed(up)
     return _finish_ok(up, previous)
+
+
+_ACTIVE: list[_Held] = []
 
 
 class _Held:
@@ -2333,15 +2349,20 @@ class _Held:
 def _held_sigint() -> Iterator[_Held]:
     """블록 안에서 SIGINT 를 받으면 기록만 하고 블록 뒤에 부르는 쪽이 처리한다. 메인 스레드가
     아니면 걸 수 없으므로 그대로 둔다."""
+    if _ACTIVE:  # 바깥이 이미 잡고 있다 — 같은 기록을 쓴다
+        yield _ACTIVE[-1]
+        return
     held = _Held()
     try:
         old = signal.signal(signal.SIGINT, lambda signum, frame: held.record())
     except ValueError:
         yield held
         return
+    _ACTIVE.append(held)
     try:
         yield held
     finally:
+        _ACTIVE.pop()
         signal.signal(signal.SIGINT, old)
 
 
@@ -2383,6 +2404,8 @@ def _upgrade(env: Env, marker: ci.Marker, config: Path | None, manager: str | No
         return _early(up, first=True)
     up.journal = journal
     if journal.stage == "rolling-back":
+        if not _db_path(up).exists():  # 옮긴 뒤 죽었다 — 빈 DB 로 옛 판을 띄우지 않는다
+            return _going_back(up, header_changed=True)
         return _back_to_old(up)
     if journal.stage in ci.LATE_STAGES:
         return _late_steps(up)
@@ -2412,7 +2435,14 @@ def _early(up: _Up, *, first: bool) -> int:
         _give_queue_back(up, build)
         env.say("rcm-install: stopped — the queue was given back and nothing was changed")
         return 130
-    except _api_errors() as e:
+    except OSError as e:
+        _give_queue_back(up, build)
+        env.say(
+            f"rcm-install: stopped by a local error ({ci.one_line(str(e), 120)}) — "
+            "the queue was given back and nothing was changed"
+        )
+        return ci.EXIT_FAILED
+    except _api_errors()[0] as e:
         _give_queue_back(up, build)
         env.say(
             f"rcm-install: could not talk to the coordinator ({ci.one_line(str(e), 120)}) — "
