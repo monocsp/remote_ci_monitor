@@ -30535,6 +30535,185 @@ MUTANTS = (
             "tests/test_sshfiles_m10.py::test_r2_sug_a_symlink_whose_target_is_missing_is_refused_and_makes_no_folders",
         ),
     ),
+    Mutant(
+        # 끊기의 증명에서 토큰 길(이 컴퓨터의 워커인가)을 뺀다 — 아무 client 나 끊는다(LV105)
+        name="device-leave-any-client",
+        path="src/remote_ci_monitor/leave.py",
+        old=(
+            '    if name not in by_token.get("workers", ()):  # mutcheck: device-leave-any-client\n'
+        ),
+        new="    if False:  # mutcheck: device-leave-any-client\n",
+        tests=(
+            "tests/test_devices_here_m10.py::test_lv105_another_computers_client_from_the_address_of_the_target_is_refused",
+            "tests/test_devices_here_m10.py::test_lv122_a_worker_of_another_computer_is_not_in_the_proof",
+        ),
+    ),
+    Mutant(
+        # `here` 가 이 컴퓨터의 워커로 거르지 않고 모든 줄을 낸다(LV106)
+        name="device-here-other-computers",
+        path="src/remote_ci_monitor/server.py",
+        old=(
+            '                r for r in self._device_rows(now) if r["name"] in mine\n'
+            "            ]  # mutcheck: device-here-other-computers\n"
+        ),
+        new=(
+            "                r for r in self._device_rows(now)\n"
+            "            ]  # mutcheck: device-here-other-computers\n"
+        ),
+        tests=(
+            "tests/test_devices_here_m10.py::test_lv106_a_client_of_the_computer_gets_only_its_own_worker_lines",
+        ),
+    ),
+    Mutant(
+        # 증명에서 주소 길을 뺀다 — 이름표(토큰 길)만으로 끊는다(LV122)
+        name="device-leave-label-only",
+        path="src/remote_ci_monitor/leave.py",
+        old=(
+            "    if by_addr is None or name not in by_addr.get(\n"
+            '        "workers", ()\n'
+            "    ):  # mutcheck: device-leave-label-only\n"
+        ),
+        new="    if False:  # mutcheck: device-leave-label-only\n",
+        tests=(
+            "tests/test_devices_here_m10.py::test_lv122_the_address_of_another_computer_does_not_leave_this_one",
+        ),
+    ),
+    Mutant(
+        # 짝짓지 않은 워커의 `device_not_paired` 409 를 뺀다(LV123)
+        name="device-leave-unpaired-allowed",
+        path="src/remote_ci_monitor/server.py",
+        old=(
+            '        if row is not None and row["paired"] is not True:'
+            "  # mutcheck: device-leave-unpaired-allowed\n"
+        ),
+        new="        if False:  # mutcheck: device-leave-unpaired-allowed\n",
+        tests=(
+            "tests/test_devices_here_m10.py::test_lv123_a_worker_made_by_hand_cannot_be_left_from_the_page",
+        ),
+    ),
+    Mutant(
+        # `here` 가 토큰 길과 주소 길이 어긋나도 `address_mismatch` 를 내지 않고 줄을 준다(LV106)
+        name="device-here-ignores-address",
+        path="src/remote_ci_monitor/leave.py",
+        old="        return None if _overlaps(by_token, by_addr) else WHY_ADDRESS_MISMATCH\n",
+        new="        return None\n",
+        tests=(
+            "tests/test_devices_here_m10.py::test_lv106_a_token_of_one_computer_from_the_address_of_another_is_a_mismatch",
+        ),
+    ),
+    Mutant(
+        # 끊기 앞의 `handover_cancel_for_leave` 한 줄을 지운다(LV124)
+        name="m9-devices-leave-skips-handover-cancel",
+        path="src/remote_ci_monitor/server.py",
+        old=(
+            "        self.handover_cancel_for_leave(name)  # mutcheck: "
+            "m9-devices-leave-skips-handover-cancel\n"
+        ),
+        new="        pass\n",
+        tests=(
+            "tests/test_devices_here_m10.py::test_lv124_a_target_that_leaves_from_the_page_while_offered_cancels_the_handover",
+        ),
+    ),
+    Mutant(
+        # 토큰이 아니라 고르기만으로도 단추를 보인다(LV103)
+        name="web-leave-button-without-token",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            "    var t = multiMachine(state.status) && state.hereFor === tok ? "
+            "leaveTarget(state.here) : null;   // mutcheck: web-leave-button-without-token\n"
+        ),
+        new=(
+            "    var t = multiMachine(state.status) && state.hereFor === tok ? "
+            "(leaveTarget(state.here) || (pickedComputer() ? "
+            "{ label: String(pickedComputer()), workers: [] } : null)) : null;"
+            "   // mutcheck: web-leave-button-without-token\n"
+        ),
+        tests=(
+            "tests/test_web_browser_leave_m10.py::test_lv103_the_slot_stays_hidden_and_empty_without_a_token_answer_with_a_worker",
+        ),
+        needs_chrome=True,
+    ),
+    Mutant(
+        # 409 로 새 줄을 그린 뒤 사람이 누르기 전에 저절로 다시 보낸다(LV104)
+        name="web-leave-dialog-resends",
+        path="src/remote_ci_monitor/web/app.js",
+        old='          d.phase = "ask";   // mutcheck: web-leave-dialog-resends\n',
+        new=(
+            '          d.phase = "ask"; setTimeout(submitLeave, 0);'
+            "   // mutcheck: web-leave-dialog-resends\n"
+        ),
+        tests=(
+            "tests/test_web_browser_leave_m10.py::test_lv104_a_409_redraws_the_new_row_says_the_old_jobs_may_be_cancelled_and_sends_nothing_by_itself",
+        ),
+        needs_chrome=True,
+    ),
+    Mutant(
+        # SSH 상태를 못 읽으면 「읽지 못했습니다」 대신 칸을 비워 「준비 안 됨」처럼 둔다(LV110)
+        name="ssh-state-hidden-when-unknown",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            '    if (!ssh.doc) return say("unread", "devices.ssh.unread");'
+            "   // mutcheck: ssh-state-hidden-when-unknown\n"
+        ),
+        new=(
+            '    if (!ssh.doc) return say("none", "devices.ssh.none");'
+            "   // mutcheck: ssh-state-hidden-when-unknown\n"
+        ),
+        tests=("tests/web/leave_computer.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 추정한 컴퓨터(`how == "address"`)에도 단추를 보인다(LV103)
+        name="web-leave-button-on-guess",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            '    if (!here || typeof here !== "object" || here.how !== "token") return null;'
+            "   // mutcheck: web-leave-button-on-guess\n"
+        ),
+        new=(
+            '    if (!here || typeof here !== "object" || '
+            '(here.how !== "token" && here.how !== "address")) return null;'
+            "   // mutcheck: web-leave-button-on-guess\n"
+        ),
+        tests=("tests/web/leave_computer.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 단추 문구가 토큰 길의 추정 여부가 아니라 페이지의 `guess`(고르면 거짓)를 본다(LV145)
+        name="web-leave-guess-says-this-computer",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            "    var text = leaveButtonText(t, currentComputer().tokenGuess, L());"
+            "   // mutcheck: web-leave-guess-says-this-computer\n"
+        ),
+        new=(
+            "    var text = leaveButtonText(t, currentComputer().guess, L());"
+            "   // mutcheck: web-leave-guess-says-this-computer\n"
+        ),
+        tests=(
+            "tests/test_web_browser_leave_m10.py::test_lv145_the_text_of_the_button_follows_the_token_guess_and_not_the_pick",
+        ),
+        needs_chrome=True,
+    ),
+    Mutant(
+        # 끊기 뒤 목록 읽기의 401 을 로그인의 끝이 아니라 「읽지 못함」으로 그린다(LV146)
+        name="web-leave-401-as-error",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            '    if (res && res.status === 401) { d.phase = "ended_login"; d.res = res; '
+            "leaveSay(d); return; }   // 브라우저 토큰도 죽었다 — 끝(LV146) "
+            "mutcheck: web-leave-401-as-error\n"
+        ),
+        new=(
+            '    if (false) { d.phase = "ended_login"; d.res = res; '
+            "leaveSay(d); return; }   // 브라우저 토큰도 죽었다 — 끝(LV146) "
+            "mutcheck: web-leave-401-as-error\n"
+        ),
+        tests=(
+            "tests/test_web_browser_leave_m10.py::test_lv146_a_401_after_the_202_is_the_end_of_this_browsers_login_and_not_an_error",
+        ),
+        needs_chrome=True,
+    ),
 )
 
 

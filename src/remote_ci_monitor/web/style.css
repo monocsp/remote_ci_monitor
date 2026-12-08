@@ -1295,6 +1295,12 @@ table.gh td.subj, table.gh td.meta { white-space: nowrap; overflow: hidden; text
 .dv-jobs { padding: 0; list-style: none; display: grid; gap: 4px; }
 .dv-warn { color: var(--warn); font-weight: 600; }
 #device-dialog h2, #device-dialog [data-device-status] { overflow-wrap: anywhere; min-width: 0; }
+/* 서브의 화면이 자기 컴퓨터를 끊는다(M10 §4.6) — 단추는 긴 이름표에도 폭 안에서 줄을 접고, 터치에서는 44px */
+[data-leave-computer] { max-width: 100%; min-height: 28px; white-space: normal; overflow-wrap: anywhere; text-align: left; touch-action: manipulation; }
+.dv-leave-row { display: grid; gap: 8px; min-width: 0; padding-top: 8px; border-top: 1px solid var(--line); }
+.dv-leave-row > * { min-width: 0; margin: 0; overflow-wrap: anywhere; }
+.dv-ssh { overflow-wrap: anywhere; min-width: 0; margin: 0; }
+@media (pointer: coarse), (max-width: 720px) { [data-leave-computer] { min-height: 44px; } }
 
 /* ── 워커 절 (M12 PR3 §4.7 · §4.10) ──
    U1 좁은 폭부터(720 이하에서 카드는 접힌다: 머리 한 줄 + 한 줄) · U6/U7 표적 44×44(폰 · 터치) · 24×24(그 밖) · touch-action ·

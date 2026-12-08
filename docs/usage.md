@@ -1085,6 +1085,35 @@ matches, the line says so, and the numbers are the server's own, labelled with t
 
 A server with no remote workers looks exactly as before.
 
+### Disconnecting this computer
+
+On the computer of a paired worker, the end of that line has a button, **Disconnect this computer
+(build-01)**. It is there only when your token names the computer (a token paired on that computer,
+or a worker's own) and that computer has a worker. The computer found from the connection address,
+one you picked with **Change**, an admin token, and a computer with clients only get no button.
+When the connection address does not confirm the token's computer, the button reads **Disconnect
+build-01** and does not say "this computer".
+
+1. The button opens a dialog that reads the list from the server first; until it has, the
+   confirmation is off. The dialog says what happens, then lists the jobs of that computer's workers
+   that would be cancelled (the ones they run and the waiting ones only they may run), and the
+   confirmation reads **Cancel them all and disconnect**. Nothing is sent when you close it.
+2. The server decides whether the page is on that computer, not the page: the token and the
+   connection address must name the same worker. If they do not (a VPN, say), or the token does not
+   tell which computer this is, the dialog says so, keeps the confirmation off and points to
+   **Connected machines** on the coordinator's page and to `rcm leave` on this computer. A worker made
+   by hand (`rcm token add`) or a Rust worker cannot clean up after itself, so the dialog names
+   `rcm leave` and keeps the confirmation off. While the coordinator is being replaced the server
+   refuses, and the dialog says to press again after it.
+3. If the machine changed meanwhile, the dialog shows the new row and asks again; it never sends by
+   itself. When the answer is lost, the page reads the list and says what it sees: still connected
+   (press again), being disconnected, or gone.
+4. When the server accepts, the computer is removed as in **Connected machines**: its jobs are
+   cancelled and it leaves the list when they have closed. The rcm worker on that computer then
+   erases its settings and service by itself (within 5 seconds, once its running jobs have ended).
+   The browser token of that computer dies with the worker's, so the page reports **This browser's
+   login ended too** — that is the normal end, not an error.
+
 ### Workers
 
 When the build machine has remote workers, a **Workers** section sits between the summary and the
@@ -1539,6 +1568,14 @@ before each next read, up to a minute for a list and 30 seconds for a window.
   are `—`, and its row shows the jobs it asked for. Admin tokens are not in the list; revoke one on
   the server with `rcm token revoke <name>`. When the list cannot be read there is one line that
   says so, with no old rows and no buttons; the search below goes on.
+- A worker row has one **SSH** line, read from the coordinator separately from the list, so a failed
+  read leaves the list as it is. It shows `ssh rcm-build-01` and says the key was checked on that
+  computer (whether the coordinator can reach it is known at the first connection), or why SSH is
+  not prepared there: the SSH server is off, it does not accept rcm's key (rcm does not change the
+  settings of an SSH server a person turned on), WSL or Windows, a data folder that is not the
+  default, an unconfirmed home folder, an unusable key path, no ssh tools, or an alias name that was
+  taken (then `ssh -F <data_dir>/ssh/config rcm-build-01`). A worker that was not paired has none.
+  When the state cannot be read the line says **Could not read the SSH state**, never "not prepared".
 - **Remove** opens a dialog that reads the list again first; until it has, it cannot be confirmed.
   It shows every job that would be cancelled — the ones the machine runs and the waiting ones that
   only this machine may run — and **Cancel them all and remove** cancels them, waits until they
