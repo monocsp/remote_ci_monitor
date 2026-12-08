@@ -1035,8 +1035,10 @@ def test_r4_a_a_restore_that_worked_says_the_earlier_file_was_put_back(host):
     host.rules.append(((ci.CMP_BIN,), 1, "differ"))
     outcome, _, _ = restore_write(host, with_before=True)
     assert outcome.failed == ["sshd"]
-    assert any("put the earlier file back" in ln for ln in outcome.lines), outcome.lines
+    assert any("so rcm put the earlier file back" in ln for ln in outcome.lines), outcome.lines
+    assert not any("could not" in ln for ln in outcome.lines)
     assert not any("so rcm removed it" in ln for ln in outcome.lines)
+    assert host.read(CONF) == b"# earlier file\nUsePAM yes\n", "the earlier bytes are back"
 
 
 def test_r4_b_a_failing_cp_in_reuse_says_could_not_and_keeps_the_path(host):
@@ -1096,3 +1098,39 @@ def test_r4_h_the_root_temp_folder_is_a_directory_made_from_the_exact_template(h
     outcome, _, _ = mac_run(host)
     assert outcome.done == ["sshd"]
     assert write_cmds(host)[0] == (ci.MKTEMP_BIN, "-d", "/var/tmp/rcm-admin.XXXXXXXX")
+
+
+# ── 라운드 5: 쓰기 전에 실패해도 되돌림 결과를 말한다 ───────────────────────────
+
+
+def test_r5_a_a_failed_mktemp_with_a_failed_undo_says_so_and_keeps_the_path(host):
+    host.rules.append(((ci.MKTEMP_BIN,), 1, "mktemp: no space"))
+    host.rules.append(((ci.MV_BIN, ci.undo_copy(CONF), CONF), 1, "busy"))
+    outcome, _, marker = restore_write(host, with_before=False)
+    assert outcome.failed == ["sshd"]
+    assert any("could not put the earlier file back" in ln for ln in outcome.lines), outcome.lines
+    assert CONF in marker.kept
+
+
+def test_r5_b_a_bad_mktemp_name_with_a_failed_undo_says_so(host):
+    host.rules.append(((ci.MKTEMP_BIN,), 0, "/etc"))
+    host.rules.append(((ci.CP_BIN, "-p", ci.before_copy(CONF), CONF), 1, "busy"))
+    outcome, _, marker = restore_write(host, with_before=True)
+    assert any("could not put the earlier file back" in ln for ln in outcome.lines), outcome.lines
+    assert CONF in marker.kept
+
+
+def test_r5_c_a_failed_mktemp_whose_undo_worked_says_nothing_extra(host):
+    host.rules.append(((ci.MKTEMP_BIN,), 1, "mktemp: no space"))
+    outcome, _, marker = restore_write(host, with_before=False)
+    assert outcome.failed == ["sshd"]
+    assert not any("could not put" in ln for ln in outcome.lines)
+    assert CONF not in marker.kept
+
+
+def test_r5_d_a_failed_install_with_a_failed_undo_says_so(host):
+    host.rules.append(((ci.INSTALL_BIN,), 1, "no space"))
+    host.rules.append(((ci.MV_BIN, ci.undo_copy(CONF), CONF), 1, "busy"))
+    outcome, _, marker = restore_write(host, with_before=False)
+    assert any("could not put the earlier file back" in ln for ln in outcome.lines), outcome.lines
+    assert CONF in marker.kept

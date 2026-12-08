@@ -499,8 +499,9 @@ def sshd_provider(facts: AdminFacts) -> list[AdminStep]:
     """설치가 켜는 sshd 의 단계(M10 §4.11, 결정 620). 짝지은 워커(메인 이름을 안다)가 macOS ·
     Linux 에서 읽는 수단을 받았을 때만 낸다. 사실을 읽는 쪽은 주입한 수단이고 이 함수는 아무것도
     실행하지 않는다 — 계획은 순수 모듈 `sshd_setup` 이 세운다. 메인 이름은 엄격한 글자만 받고(`-C`
-    값에 쉼표 · 등호가 들어가지 못한다), 주소는 IP 로 확인된 것만 쓴다(명세 a3). 이름을 주소로
-    바꾸는 일은 단계를 낼 때만 한다."""
+    값에 쉼표 · 등호가 들어가지 못한다), 주소는 IP 로 풀리면 그 IP, 풀리지 않으면 엄격히 확인한
+    이름 그대로 쓴다(`Match` 를 허용하지 않아 그 값은 결과를 바꾸지 못한다). 이름을 주소로 바꾸는
+    일은 단계를 낼 때만 한다."""
     if facts.role != "worker" or not facts.main_name or facts.read is None:
         return []
     if not facts.platform.startswith(("darwin", "linux")):
@@ -796,6 +797,7 @@ WRITE_UNCHECKED = "the written file could not be read back to check it, so rcm r
 WRITE_UNCHECKED_KEPT = (
     "the written file could not be read back to check it and rcm could not remove it"
 )
+WRITE_NOT_RESTORED = "rcm could not put the earlier file back"
 WRITE_DIFFERS_RESTORED = (
     "the written file differs from what rcm meant to write, so rcm put the earlier file back"
 )
