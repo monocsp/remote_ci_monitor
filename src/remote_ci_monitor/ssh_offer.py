@@ -519,6 +519,10 @@ class SshOffer:
             code = (getattr(e, "body", {}) or {}).get("code")
             if status == 409 and code == "device_ssh_off":
                 return "off", None
+            if status == 404 and not code:
+                # 옛 메인은 이 길을 모른다 — not_prepared 처럼 1시간 뒤에 다시 묻는다(M13 §4.9)
+                self.log("ssh: the coordinator does not know the offer route — asking again later")
+                return "old", None
             self.log(f"ssh: the offer was not accepted ({status or type(e).__name__})")
             return "failed", None
         return "ok", doc if isinstance(doc, dict) else {}
@@ -553,7 +557,8 @@ class SshOffer:
         if verdict == "failed":
             return
         self._drop_own_line()
-        self._record("not_prepared", "device_ssh_off" if verdict == "off" else why, line=None)
+        left = {"off": "device_ssh_off", "old": "old_coordinator"}.get(verdict, why)
+        self._record("not_prepared", left, line=None)
 
     def _offer_prepared(self, plan: Plan) -> None:
         assert plan.path is not None
@@ -561,9 +566,13 @@ class SshOffer:
         verdict, doc = self._send(body)
         if verdict == "failed":
             return
-        if verdict == "off":
+        if verdict in ("off", "old"):
             self._drop_own_line()
-            self._record("not_prepared", "device_ssh_off", line=None)
+            self._record(
+                "not_prepared",
+                "device_ssh_off" if verdict == "off" else "old_coordinator",
+                line=None,
+            )
             return
         assert doc is not None
         public, options = doc.get("public_key"), doc.get("options")

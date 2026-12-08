@@ -53,11 +53,14 @@ def test_operating_has_the_ssh_section_with_what_is_written_and_what_removes_it(
     assert "can open a session" not in body
 
 
-def test_the_rust_refused_section_lists_both_ssh_keys():
+def test_the_rust_refused_section_says_both_ssh_keys_are_no_longer_refused():
+    # M13 PR4 (L1) — 두 키는 앞단 몫이 되어 거절 목록에서 빠진다
     body = section(read("docs/operating.md"), "### What the Rust worker refuses")
     for name in ("ssh_port", "ssh_authorized_keys"):
-        assert name in worker_launch.RUST_REFUSED_KEYS
+        assert name not in worker_launch.RUST_REFUSED_KEYS
+        assert name in worker_launch.FRONT_KEYS
         assert f"`{name}`" in body, name
+    assert "not refused" in body
 
 
 def test_configuration_names_the_switch_and_both_worker_keys():
