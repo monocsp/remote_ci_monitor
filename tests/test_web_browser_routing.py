@@ -43,6 +43,8 @@ from test_web_layout import OVERFLOW_JS, describe
 ROOT = Path(__file__).resolve().parent.parent
 WEB = ROOT / "src" / "remote_ci_monitor" / "web"
 PHONE_MAX = 720
+# 폰 너비 셋(320 · 360 · 390)을 두 언어로, 넓은 화면 하나
+WIDTHS = [(w, lang) for w in (320, 360, 390) for lang in ("ko", "en")] + [(1240, "en")]
 OPEN_JS = (
     "(() => { const d = document.querySelector('#machines'); d.open = true; return d.open; })()"
 )
@@ -136,7 +138,7 @@ TAG = {"ko": "시운전 · #812 와 견줌", "en": "trial · compared with #812"
 RECENT_TAG = {"ko": "시운전 · #700 와 견줌", "en": "trial · compared with #700"}
 
 
-@pytest.mark.parametrize(("width", "lang"), [(390, "ko"), (390, "en"), (320, "ko"), (1240, "en")])
+@pytest.mark.parametrize(("width", "lang"), WIDTHS)
 def test_pk50_pk88_the_queue_row_names_the_machine_and_the_trial(page, tmp_path, width, lang):
     with Chrome(tmp_path / f"chrome-pk50-{width}-{lang}", window="1280,900") as c:
         c.viewport(width, 900, mobile=width <= PHONE_MAX)
@@ -346,7 +348,7 @@ BLOCK = {
 }
 
 
-@pytest.mark.parametrize(("width", "lang"), [(390, "ko"), (390, "en"), (320, "ko"), (1240, "en")])
+@pytest.mark.parametrize(("width", "lang"), WIDTHS)
 def test_pk119_the_block_says_mode_reason_and_numbers_and_never_a_zero_for_unknown(
     block_page, tmp_path, width, lang
 ):
@@ -377,6 +379,60 @@ def test_pk119_the_block_says_mode_reason_and_numbers_and_never_a_zero_for_unkno
         body = c.eval("document.querySelector('#machines [data-routing-block]').innerText")
         assert "undefined" not in body and "NaN" not in body and "null" not in body
         no_overflow(c, width, f"{lang}@{width}")
+        assert c.page_errors() == []
+
+
+CLOSE_JS = (
+    "(() => { const d = document.querySelector('#machines'); d.open = false; return d.open; })()"
+)
+BLOCKS_JS = "document.querySelectorAll('#machines [data-routing-block]').length"
+
+
+def reopen(c: Chrome) -> None:
+    """접었다 펼친다 — toggle 이벤트가 머신 문서를 다시 받는다."""
+    assert c.eval(CLOSE_JS) is False
+    c.frames(2)
+    assert c.eval(OPEN_JS) is True
+
+
+def test_pk119_a_failed_read_after_a_good_document_removes_the_block(block_page, tmp_path):
+    """MED 1 — 못 읽은 것을 마지막 문서로 보이지 않는다(fail-open 금지)."""
+    with Chrome(tmp_path / "chrome-pk119-500", window="1240,900") as c:
+        c.open(url(block_page, "ko"), ready_js=block_ready("ko"))
+        assert c.eval(OPEN_JS) is True
+        assert c.eval(BLOCKS_JS) == 1
+        before = len(block_page.calls("GET", "/api/routing"))
+        block_page.route("GET", "/api/routing", {"error": "boom"}, status=500)
+        reopen(c)
+        wait(c, BLOCKS_JS + " === 0")
+        assert len(block_page.calls("GET", "/api/routing")) > before
+        assert c.eval("document.querySelectorAll('#machines tr[data-machine]').length") == 2
+        assert c.page_errors() == []
+
+
+def test_pk119_a_late_answer_for_an_old_token_is_not_shown(block_page, tmp_path):
+    """MED 1 — 토큰이 바뀐 뒤에 닿은 옛 토큰의 답은 버린다."""
+    with Chrome(tmp_path / "chrome-pk119-late", window="1240,900") as c:
+        c.open(url(block_page, "ko"), ready_js=block_ready("ko"))
+        assert c.eval(OPEN_JS) is True
+        assert c.eval(BLOCKS_JS) == 1
+        # /api/routing 의 답을 손으로 풀어 줄 때까지 붙든다
+        c.eval(
+            "(() => { const real = window.fetch.bind(window); window.__held = []; "
+            "window.fetch = (p, o) => String(p).startsWith('/api/routing') "
+            "? new Promise((ok) => window.__held.push(() => ok(real(p, o)))) : real(p, o); })()"
+        )
+        reopen(c)
+        wait(c, "window.__held.length === 1")
+        # 다른 탭이 토큰을 바꿨고 서버는 새 토큰을 받아 준다(거절하면 토큰이 도로 비어 옛 답과 같아진다)
+        block_page.route("GET", "/api/whoami", {"name": "bob", "admin": False})
+        c.eval(
+            "window.dispatchEvent(new StorageEvent('storage', {key: 'rcm.token', newValue: 'tok-b'}))"
+        )
+        c.eval("window.__held.forEach((f) => f())")
+        wait(c, BLOCKS_JS + " === 0")
+        c.frames(3)
+        assert c.eval(BLOCKS_JS) == 0
         assert c.page_errors() == []
 
 
@@ -502,15 +558,17 @@ def test_pk130_each_wide_card_shows_its_own_expected_jobs_and_the_counts_stay(tm
         assert c.page_errors() == []
 
 
-def test_pk130_a_narrow_folded_card_has_no_expected_slot(tmp_path, srv):
+@pytest.mark.parametrize(("width", "lang"), [w for w in WIDTHS if w[0] <= PHONE_MAX])
+def test_pk130_a_narrow_folded_card_has_no_expected_slot(tmp_path, srv, width, lang):
     st = board_doc(pk130_queue())
-    with HostChrome(tmp_path / "chrome-pk130-narrow", window="500,1400") as c:
-        c.viewport(390, 844, mobile=True)
+    with HostChrome(tmp_path / f"chrome-pk130-narrow-{width}-{lang}", window="500,1400") as c:
+        c.viewport(width, 844, mobile=True)
         load(
             c,
             srv,
             {"status": st},
             storage={"rcm.token": "tok-alice", "rcm.board": None},
+            query=f"?poll=1&lang={lang}",
             freeze=GEN_MS,
         )
         wait(c, "document.querySelectorAll('#board [data-board-card]').length === 3")
@@ -526,7 +584,13 @@ def test_pk130_a_narrow_folded_card_has_no_expected_slot(tmp_path, srv):
             c,
             "!document.querySelector('#board [data-board-card=linux-01] [data-board-expect]').hidden",
         )
-        assert expect_of(c, "linux-01")["goto"] == ["812"]
+        got = expect_of(c, "linux-01")
+        assert got["goto"] == ["812"]
+        # 고정 자리 규칙 — 좁아도 한 줄이고 가로로 넘치지 않는다
+        assert got["lines"] == 1 and got["hidden"] is False, got
+        c.frames(2)
+        m = c.eval(OVERFLOW_JS)
+        assert m["scrollWidth"] <= m["clientWidth"] + 1 and not m["wide"], describe(m)
         assert c.page_errors() == []
 
 

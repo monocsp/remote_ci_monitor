@@ -5857,7 +5857,7 @@
       // 새 토큰의 확인이 끝나기 전에 옛 토큰으로 안 컴퓨터를 이름표에 두지 않는다(「확실」로 보이는 틈)
       if (prev !== tok) {
         // 옛 이름 · 관리자 표시 · 거부됨 표시를 새 토큰 곁에 두지 않는다 — 새 토큰은 아직 확인 전이다
-        state.me = null; state.admin = false; state.tokenBad = false; state.token = tok;
+        state.me = null; state.admin = false; state.tokenBad = false; state.token = tok; state.routing = null;
         dropTokenAnswer(); refreshComputer(true);   // 확인(시한 없음)이 끝나기를 기다리지 않고 새 토큰으로 바로 묻는다
         renderTokenButton(); render();
       }
@@ -5959,7 +5959,7 @@
 
   // ── 토큰 (항목 4 · 29) ──
   function tokenRejected() {
-    state.tokenBad = true; state.me = null; state.admin = false; state.token = null; lsSet("rcm.token", null); lsSet("rcm.token_via", null);
+    state.tokenBad = true; state.me = null; state.admin = false; state.token = null; state.routing = null; lsSet("rcm.token", null); lsSet("rcm.token_via", null);
     dropTokenAnswer(); refreshComputer(true);
     forgetNearbyWindows();
     renderTokenButton(); render(); if (state.view === "store") renderStore();
@@ -6006,7 +6006,8 @@
       return r.json();
     }).then(function (me) {
       if (stale()) return STALE;
-      if (me && me.bad) { state.token = null; state.me = null; state.tokenBad = true; lsSet("rcm.token", null); lsSet("rcm.token_via", null); if (status) status.textContent = tr("token.rejected"); return false; }
+      if (me && me.bad) { state.token = null; state.me = null; state.tokenBad = true; state.routing = null; lsSet("rcm.token", null); lsSet("rcm.token_via", null); if (status) status.textContent = tr("token.rejected"); return false; }
+      if (state.token !== tok) state.routing = null;
       state.token = tok; state.me = me && me.name ? me.name : null; state.admin = !!(me && me.admin === true); state.tokenBad = false; lsSet("rcm.token", tok);
       if (status) status.textContent = "ok · " + (state.me || "") + (me && me.admin ? " (admin)" : "");
       return true;
@@ -6049,7 +6050,7 @@
     });
     $("[data-tok-cancel]").addEventListener("click", function () { dlg.close(); });
     $("[data-tok-forget]").addEventListener("click", function () {
-      state.token = null; state.me = null; state.admin = false; state.tokenBad = false; lsSet("rcm.token", null); lsSet("rcm.token_via", null);
+      state.token = null; state.me = null; state.admin = false; state.tokenBad = false; state.routing = null; lsSet("rcm.token", null); lsSet("rcm.token_via", null);
       state.verifySeq++;   // 날고 있는 확인이 방금 잊은 토큰을 되돌려 쓰지 못하게 한다 — mutcheck: here-forget-keeps-late-whoami
       dropTokenAnswer(); refreshComputer(true);
       renderTokenButton(); render(); storeAuthChanged(); dlg.close();
@@ -6063,7 +6064,7 @@
     });
     window.addEventListener("storage", function (ev) {
       if (ev.key === "rcm.token") {
-        state.token = ev.newValue; state.tokenBad = false; state.me = null; state.admin = false;
+        state.token = ev.newValue; state.tokenBad = false; state.me = null; state.admin = false; state.routing = null;
         renderTokenButton();   // 확인이 끝나기 전에도 머리에 옛 이름이 남지 않는다(M12 PR3) — mutcheck: storage-token-change-keeps-old-name
         if (state.token) {
           // 다른 탭이 토큰을 바꿨다 — 옛 토큰으로 안 컴퓨터는 확인이 끝나기 전에도 버린다(M12 §4.1.2 c)
@@ -6947,13 +6948,22 @@
       if (state.status) withFocus(function () { renderHeader(); renderMachines(); });
     });
   }
-  /** M7 PR5 — `/api/routing`(PR2 · PR4). 404(옛 서버)는 블록이 없다는 뜻이고, 못 받으면 마지막 문서를 그대로 둔다. 던지지 않는다. */
+  /**
+   * M7 PR5 — `/api/routing`(PR2 · PR4). 404(옛 서버)와 그 밖의 실패는 블록이 없다는 뜻이다 — 못 읽은 것을 마지막
+   * 문서로 보이지 않는다(fail-open 금지). 요청을 보낸 뒤 토큰이 바뀌었으면 그 답은 옛 토큰의 것이라 버린다.
+   * 던지지 않는다.
+   */
   function fetchRouting() {
+    var sent = state.token;
+    function mine() { return state.token === sent; }
     return api("/api/routing?days=14").then(function (r) {
-      if (r.status === 404) { state.routing = null; return null; }
-      if (!r.ok) return null;
-      return r.json().then(function (doc) { state.routing = doc && typeof doc === "object" ? doc : null; });
-    }).catch(function () { /* 마지막 문서를 그대로 둔다 — 다음 머신 갱신이나 펼침에서 다시 받는다 */ });
+      if (!r.ok) return null;   // 404 · 401 · 5xx 모두 문서 없음이다 — mutcheck: m7-routing-failure-keeps-last
+      return r.json();
+    }).then(function (doc) {
+      if (mine()) state.routing = doc && typeof doc === "object" ? doc : null;   // mutcheck: m7-routing-late-answer-shown
+    }).catch(function () {
+      if (mine()) state.routing = null;
+    });
   }
   function machineList() {
     return state.machines && Array.isArray(state.machines.machines) ? state.machines.machines : [];
