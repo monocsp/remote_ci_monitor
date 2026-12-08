@@ -101,3 +101,16 @@ def test_rp163_the_docs_say_re_pairing_keeps_the_worker_implementation():
 def test_rp162_the_changelog_names_the_lifted_limits():
     unreleased = _read("CHANGELOG.md").split("\n## ", 2)[1]
     assert "Re-pairing keeps" in unreleased and "implementation" in unreleased
+
+
+def test_rp159_the_screen_catalogue_has_no_rust_in_either_language():
+    """# RP159: 화면 문구 카탈로그(두 언어)에 「Rust」 가 없다. 글의 값은 node 시험
+    (`tests/web/limits_lifted_m13.test.js`)이 렌더링해서 보고, 여기서는 소스 글에서 한 번 더 본다."""
+    source = (ROOT / "src" / "remote_ci_monitor" / "web" / "i18n.js").read_text(encoding="utf-8")
+    assert "Rust" not in source and "rust" not in source.lower().replace("trust", "")
+    for key in (
+        "devices.leave.status.unpaired",
+        "devices.ssh.unpaired",
+        "handover.reason.unpaired",
+    ):
+        assert source.count(f'"{key}"') == 2, key  # 영어와 한국어에 하나씩

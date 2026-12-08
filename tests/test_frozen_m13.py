@@ -7,7 +7,9 @@ M13 은 서버와 기기가 주고받는 것에 새 것을 더하지 않는다. 
 
 from __future__ import annotations
 
+import os
 import re
+import subprocess
 from pathlib import Path
 
 from remote_ci_monitor import SCHEMA_VERSION, remote_worker, remote_workers
@@ -37,3 +39,41 @@ def test_rp165_the_rust_worker_says_the_same_protocol_number():
     source = (ROOT / "rust" / "rcmw" / "src" / "client.rs").read_text()
     sent = re.findall(r'\("worker_protocol",\s*Value::Int\((\d+)\)\)', source)
     assert sent == ["2"], sent
+
+
+# ── 실기 대본 `scripts/acceptance/m13_live.sh` 의 안전 검사(서버를 띄우지 않는다) ──────────────
+
+LIVE = ROOT / "scripts" / "acceptance" / "m13_live.sh"
+
+
+def _live(*args: str, **env: str) -> subprocess.CompletedProcess[str]:
+    full = {"PATH": os.environ["PATH"], "HOME": os.environ["HOME"], **env}
+    return subprocess.run(
+        ["bash", str(LIVE), *args],
+        capture_output=True,
+        text=True,
+        timeout=20,
+        env=full,
+        check=False,
+    )
+
+
+def test_the_live_script_lists_every_row_it_judges():
+    done = _live("--list")
+    assert done.returncode == 0, done.stderr
+    ids = [line.split("|")[0] for line in done.stdout.splitlines()]
+    assert ids == ["RP163", "RP164", "RP165", "RP160", "RP158", "H2", "CLEANUP"], ids
+
+
+def test_the_live_script_refuses_the_production_port_and_ports_outside_the_test_range():
+    for port in ("8787", "8788", "8000", "99999", "abc"):
+        done = _live(M13_PORT=port)
+        assert done.returncode == 2, (port, done.stderr)
+        assert "is not a test port" in done.stderr, done.stderr
+
+
+def test_the_live_script_never_removes_a_folder_or_touches_the_service_manager():
+    body = LIVE.read_text(encoding="utf-8")
+    code = "\n".join(ln for ln in body.splitlines() if not ln.lstrip().startswith("#"))
+    for word in ("rm -r", "launchctl", "systemctl", "sudo"):
+        assert word not in code, word
