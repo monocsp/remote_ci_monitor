@@ -192,6 +192,7 @@ def test_the_state_round_trips_through_its_key_text_and_a_broken_text_is_not_a_s
 AUTO = "autoany"  # 적지 않음 = auto
 OVER_FAST = "overfast"  # 사람이 fastest 를 적었다
 OVER_FREE = "overfree"  # 사람이 first-free 를 적었다
+OVER_ZERO = "overzero"  # yield_seconds = 0: 기다리지 않는 프리셋
 SLOW, FAST = "build-02", "mac2-worker"
 
 MODE_PRESETS = (
@@ -213,6 +214,12 @@ name = "{OVER_FREE}"
 placement = "any-capable"
 machine_choice = "first-free"
 argv = ["sh", "-c", "echo free"]
+
+[[presets]]
+name = "{OVER_ZERO}"
+placement = "any-capable"
+yield_seconds = 0
+argv = ["sh", "-c", "echo zero"]
 """
 )
 
@@ -293,6 +300,15 @@ def test_pk109_a_preset_with_a_human_value_is_never_switched_and_the_api_names_t
     assert got[(OVER_FAST, "first-free")]["override"] == "fastest"
     names = ms.app.choosy_presets(ms.clock())
     assert OVER_FAST in names and OVER_FREE not in names
+
+
+def test_r2_5_the_review_skips_a_preset_that_never_waits(ms):
+    """검토 2라운드 LOW 5 — `yield_seconds = 0` 인 프리셋은 `first-free` 와 같다. 문턱을 넘어도
+    열쇠를 적지 않는다: 열쇠가 효과 없는 전환을 말하면 안 된다."""
+    seed(ms, OVER_ZERO, batch(50, 20))
+    ms.app.review_routing_modes(ms.clock())
+    assert key_of(ms, OVER_ZERO) is None
+    assert OVER_ZERO not in ms.app.choosy_presets(ms.clock())
 
 
 def test_the_api_lines_carry_mode_since_reason_override_and_say_which_line_is_current(ms):
