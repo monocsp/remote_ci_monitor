@@ -94,6 +94,7 @@ NO_FOLLOW_COMMANDS = frozenset(
         "pair",
         "web",
         "become-coordinator",
+        "leave",
     }
 )
 MARKER, LOCK, BAD = ".rcm-client.json", ".lock", ".bad"

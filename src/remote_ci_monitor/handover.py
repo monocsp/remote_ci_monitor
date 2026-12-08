@@ -323,6 +323,14 @@ def worker_toml_text(
     )
 
 
+def _config_guard(target: Path, log: Callable[[str], None]):
+    """`worker.toml` 을 쓰는 동안 쥐는 설정 잠금. 잠금을 못 쥐는 폴더면 잠금 없이 한 줄을 쓴다."""
+    from remote_ci_monitor import config_lock
+
+    # mutcheck: m9-old-main-writes-without-the-lock
+    return config_lock.hold(target, say=log, required=False)
+
+
 def become_sub(
     config: ServerConfig,
     marker: dict[str, Any],
@@ -360,19 +368,21 @@ def become_sub(
     )
     target = worker_config_path(config)
     target.parent.mkdir(parents=True, exist_ok=True)
-    existing = None
-    with contextlib.suppress(OSError):
-        existing = target.read_text(encoding="utf-8")
-    if existing != text:
-        if existing is not None:
-            aside = Path(str(target) + BEFORE_SUFFIX + hid)
-            n = 2
-            while aside.exists():
-                aside = Path(f"{target}{BEFORE_SUFFIX}{hid}-{n}")
-                n += 1
-            os.replace(target, aside)
-        # mutcheck: m9-old-main-no-worker
-        write_private(target, text.encode("utf-8"))
+    # 주인이 바뀌는 순간(`worker.toml` 을 쓰는 순간)은 설정 잠금 안에서 하나다(M10 §13, HO189)
+    with _config_guard(target, log):
+        existing = None
+        with contextlib.suppress(OSError):
+            existing = target.read_text(encoding="utf-8")
+        if existing != text:
+            if existing is not None:
+                aside = Path(str(target) + BEFORE_SUFFIX + hid)
+                n = 2
+                while aside.exists():
+                    aside = Path(f"{target}{BEFORE_SUFFIX}{hid}-{n}")
+                    n += 1
+                os.replace(target, aside)
+            # mutcheck: m9-old-main-no-worker
+            write_private(target, text.encode("utf-8"))
     secrets_dir = config_folder(config) / "secrets"
     write_json_private(
         worker_data / RETIRED_SERVER_FILE,

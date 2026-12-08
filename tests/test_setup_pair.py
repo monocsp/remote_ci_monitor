@@ -198,7 +198,12 @@ def closed_port() -> int:
 def files_under(root: Path) -> list[str]:
     if not root.exists():
         return []
-    return sorted(str(p.relative_to(root)) for p in root.rglob("*") if p.is_file())
+    # 설정 잠금 파일(`worker.toml.lock`, M10 §13 22 행) 하나만 뺀다 — 비교는 그대로 정확하다
+    return sorted(
+        str(p.relative_to(root))
+        for p in root.rglob("*")
+        if p.is_file() and p.name != "worker.toml.lock"
+    )
 
 
 def exchange_route(

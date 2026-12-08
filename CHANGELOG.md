@@ -354,6 +354,23 @@ of a key bumps that number and is listed here.
   `rcm become-coordinator` (`--server`, `--config`, `--yes`, `--cancel`, `--old-main-gone`; exit 0
   done, 1 refused or undone, 2 usage, 3 unknown, 130 after Ctrl-C) does the same through the API
   and is not followed to another server version.
+- **A worker can leave by itself: `rcm leave`.** It asks the coordinator to remove this worker
+  (`GET /worker/device`, `POST /worker/leave`), waits for the jobs to be cancelled and then removes
+  this computer's worker settings, service and data. `--yes` skips the question and `--json` prints
+  one line of ten keys. Exit 0 when the coordinator confirmed, 1 when it refused, 2 for a usage
+  error or "no", 3 when it could not be reached: then a notifier (the service, or a background
+  worker) tells it when it answers. The cleanup moves old data aside under a lock next to
+  `worker.toml` and deletes only what it moved, so pairing the computer again at the same time is
+  safe. A running worker watches the marker and removes itself after a verified 401; `rcm worker
+  --check` and `rcm doctor --role worker` name the marker; `rcm setup --role worker` and the install
+  line replace a computer that has left without `--force`, and a macOS worker's start line enables
+  the label first. ([#375](https://github.com/monocsp/remote_ci_monitor/pull/375))
+- **`rcm leave` and its notifier follow a coordinator that moved.** They start at the server that
+  `server-moved.json` names and follow a 503 `handed_over` answer; a paired worker moves only to a
+  coordinator that proves the same identity, and sends nothing with its token to one that does not.
+  A worker that leaves while the coordinator handover is still `offered` or `copying` cancels the
+  handover first (`target_left`). The retired coordinator writes its `worker.toml` under the same
+  settings lock as `rcm leave`.
 
 ### Changed
 - **`scripts/ci/rcm-ci.sh` fetches `dev` itself before it asks for the plan.** The worker's mirror
@@ -429,6 +446,9 @@ of a key bumps that number and is listed here.
   there is none), and SIGTERM or SIGHUP at the password prompt stops the install (only Ctrl-C is
   a refusal). The guard also treats `/dev/stdout`, `/dev/fd/1` and `/proc/self/fd/1` as standard
   output for `curl` and `wget`.
+- **A running worker that turns into the leave notifier now cleans up with its own session.**
+  The cleanup did not know the notifier's own session lock, read it as another running worker and
+  left `worker.toml` behind after the notice was delivered.
 
 ## [0.16.0] - 2026-12-04
 

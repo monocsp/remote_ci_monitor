@@ -36,6 +36,7 @@ cli 는 `register(subparsers)` 로 `rcm setup` 을 달고, 인자 없는 `rcm` �
 from __future__ import annotations
 
 import argparse
+import contextlib
 import errno
 import getpass
 import http.client
@@ -1628,6 +1629,51 @@ def _pick_coordinator(
         )
 
 
+def _left_config(plan: Plan) -> Path | None:
+    """역할 `worker` 이고 쓸 `worker.toml` 이 이미 끊은 설정이면 그 진짜 경로(M10 §13 15 행). 부를
+    때마다 새로 판정한다 — 표식과 파일의 토큰이 맞을 때만 참이다."""
+    if plan.role != dc.ROLE_WORKER:
+        return None
+    from remote_ci_monitor import leave_marker
+
+    return real_path(plan.config) if leave_marker.left_config(plan.config) else None
+
+
+def _left_replaceable(plan: Plan) -> set[Path]:
+    """끊은 설정이면 `--force` 없이 바꿔도 되는 쓸 파일들(§13 15 행): 그 `worker.toml` 과, 설정
+    폴더의 `service/` 안에 있고 링크가 아니며 이 설정을 읽는 준비된 서비스 파일."""
+    if _left_config(plan) is None:
+        return set()
+    free = {plan.config}
+    folder = real_path(core.staged_service_dir(plan.config))
+    want = real_path(plan.config)
+    for f in plan.files:
+        if f.kind != "service" or f.path.is_symlink() or real_path(f.path.parent) != folder:
+            continue
+        try:
+            svc = _rcm_service(f.path, home=account_home(), root=False)
+        except Exception:  # noqa: BLE001 — 읽지 못하는 파일은 바꾸지 않는다
+            continue
+        if svc is not None and svc.config is not None and real_path(svc.config) == want:
+            free.add(f.path)
+    return free
+
+
+@contextlib.contextmanager
+def _config_held(plan: Plan, world: World):
+    """`worker.toml` 을 쓰는 실행(역할 `worker`)만 설정 잠금을 쥔다(§13 4 행). 잠글 수 없으면
+    한 줄을 쓰고 그대로 쓴다."""
+    if plan.role != dc.ROLE_WORKER:
+        yield
+        return
+    from remote_ci_monitor import config_lock
+
+    with config_lock.hold(
+        plan.config, say=lambda line: _say(world, f"rcm: {line}"), required=False
+    ):  # mutcheck: setup-writes-without-the-config-lock
+        yield
+
+
 def _check_production(args: argparse.Namespace, plan: Plan, world: World) -> None:
     """쓸 자리가 이 머신의 rcm 서비스가 쓰는 것이면 거절한다(결정 352) — 종료 1, 쓰지 않는다,
     우회 플래그는 없다. 계획을 마친 뒤와 쓰기 직전에 한 번씩 부른다(스캔과 쓰기 사이에 생긴
@@ -1649,6 +1695,9 @@ def _check_production(args: argparse.Namespace, plan: Plan, world: World) -> Non
             written.append(plan.service.read_bytes())
         except OSError:
             pass
+    left = _left_config(
+        plan
+    )  # 서비스를 훑기 앞에 한 번 — 마무리가 그 사이에 끝나도 거절하지 않는다
     services = world.services()
     for svc in services:  # 읽지 못한 다른 프로그램의 파일 — 보고에 한 번 남긴다(batch 11 MED)
         if svc.warning is not None and svc.warning not in plan.warnings:
@@ -1661,6 +1710,7 @@ def _check_production(args: argparse.Namespace, plan: Plan, world: World) -> Non
         force_service=bool(set(args.force or ()) & {"service", "all"}),
         fold_case=fold,
         installed=real_path(plan.installed) if plan.installed is not None else None,
+        left_config=left,
     )
     if reason is not None:
         raise SetupFailed(reason)
@@ -2012,7 +2062,12 @@ def _forced(args: argparse.Namespace) -> set[str]:
 def _appeared(args: argparse.Namespace, plan: Plan) -> list[Planned]:
     """① 뒤에 생긴, `--force` 가 허락하지 않은 쓸 파일들. 대상이 없는 링크도 있는 것으로 센다."""
     forced = _forced(args)
-    return [f for f in plan.files if os.path.lexists(f.path) and f.kind not in forced]
+    free = _left_replaceable(plan)
+    return [
+        f
+        for f in plan.files
+        if os.path.lexists(f.path) and f.kind not in forced and f.path not in free
+    ]
 
 
 def _knock_still_free(args: argparse.Namespace, plan: Plan) -> None:
@@ -2223,7 +2278,9 @@ def _knock(plan: Plan, args: argparse.Namespace, world: World) -> Plan:
     job.url = ready.url  # LAN 모드면 찾은 그 코디네이터(`Found.address`)
     job.replaced = plan.config.exists()
     plan.files[0].data = _paired_config(plan, job, job.issued)
-    plan.files[0].exclusive = "config" not in _forced(args)
+    plan.files[0].exclusive = "config" not in _forced(args) and plan.files[
+        0
+    ].path not in _left_replaceable(plan)
     return plan
 
 
@@ -2530,7 +2587,10 @@ def _check_free(args: argparse.Namespace, plan: Plan) -> None:
     forced = set(args.force or ())
     if "all" in forced:
         forced |= {"config", "service"}
-    blocked = [f for f in plan.files if f.path.exists() and f.kind not in forced]
+    free = _left_replaceable(plan)
+    blocked = [
+        f for f in plan.files if f.path.exists() and f.kind not in forced and f.path not in free
+    ]
     if blocked:
         raise SetupFailed(
             "; ".join(f"{f.path} exists — pass --force {f.kind} to replace it" for f in blocked)
@@ -2754,6 +2814,7 @@ def _report(plan: Plan, world: World) -> None:
             installed=plan.installed,
             label=plan.label or "",
             log=plan.log or plan.service,
+            worker=plan.role == dc.ROLE_WORKER,
         ):
             err.write(f"  {line}\n")
         err.write(
@@ -2763,7 +2824,11 @@ def _report(plan: Plan, world: World) -> None:
         if plan.replacing:
             err.write("to replace the service already installed or loaded, in this order:\n")
             for line in core.replace_commands(
-                plan.manager, staged=plan.service, installed=plan.installed, label=plan.label or ""
+                plan.manager,
+                staged=plan.service,
+                installed=plan.installed,
+                label=plan.label or "",
+                worker=plan.role == dc.ROLE_WORKER,
             ):
                 err.write(f"  {line}\n")
     if plan.tokens and not token_first:
@@ -2901,18 +2966,21 @@ def run(args: argparse.Namespace, world: World, _redo: _Redo | None = None) -> i
         if plan.pair is not None and not knocking:
             plan.pair.replaced = plan.config.exists()
             _pair_exchange(plan, world)  # ② ③ ④
-        _check_production(args, plan, world)  # 쓰기 직전에 한 번 더(결정 352)
-        if knocking:
-            _knock_nothing_appeared(args, plan)  # claim 뒤에 생긴 파일(P5 1라운드 GAP 1)
-        auto = bool(getattr(args, "auto_main", False))
-        if auto:
-            _recheck_before_write(world)  # 쓰기 바로 앞 — 메인이 보이면 `_Redo`
-            _check_free(args, plan)  # 그 찾기 동안 다른 실행이 파일을 만들었으면 덮지 않는다
-        _write(plan)  # ⑤
-        if plan.pair is not None:
-            plan.pair.written = True
-        if world.on_written is not None:
-            world.on_written(plan)
+        with _config_held(plan, world):  # 쓰기 직전부터 쓰기가 끝날 때까지(§13 4 행)
+            _check_production(args, plan, world)  # 쓰기 직전에 한 번 더(결정 352)
+            if knocking:
+                _knock_nothing_appeared(args, plan)  # claim 뒤에 생긴 파일(P5 1라운드 GAP 1)
+            else:
+                _check_free(args, plan)  # 잠금 안에서 본 파일 — 잠금을 쥔 뒤의 것이다
+            auto = bool(getattr(args, "auto_main", False))
+            if auto:
+                _recheck_before_write(world)  # 쓰기 바로 앞 — 메인이 보이면 `_Redo`
+                _check_free(args, plan)  # 그 찾기 동안 다른 실행이 파일을 만들었으면 덮지 않는다
+            _write(plan)  # ⑤
+            if plan.pair is not None:
+                plan.pair.written = True
+            if world.on_written is not None:
+                world.on_written(plan)
     except _Redo as again:
         return run(original, world, again)
     except SetupUsage as e:

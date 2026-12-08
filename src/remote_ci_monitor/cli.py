@@ -56,7 +56,17 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from remote_ci_monitor import SCHEMA_VERSION, __version__, follow, submissions, worker_launch
+from remote_ci_monitor import (
+    SCHEMA_VERSION,
+    __version__,
+    config_lock,
+    follow,
+    leave_cli,
+    leave_marker,
+    leave_notifier,
+    submissions,
+    worker_launch,
+)
 from remote_ci_monitor import apply as apply_mod
 from remote_ci_monitor import setup as setup_cmd
 from remote_ci_monitor.client import (
@@ -4323,10 +4333,12 @@ def cmd_init_worker(args: argparse.Namespace) -> int:
         not name.strip() or any(c in '"\\' or (c.isspace() and c != " ") for c in name)
     ):
         return _usage("--name must not be empty or contain quotes, backslashes or line breaks")
-    if path.exists() and not args.force:
-        return _usage(f"refusing to overwrite {path} (use --force)")
     try:
-        write_private(path, worker_template(server, pool, lanes, name), 0o600)
+        # 설정 잠금(M10 §13 4 행) — 끊은 뒤 치우는 쪽과 겹치지 않게 쓰는 길 하나만 쥔다
+        with config_lock.hold(path, say=_info, required=False):
+            if path.exists() and not args.force:
+                return _usage(f"refusing to overwrite {path} (use --force)")
+            write_private(path, worker_template(server, pool, lanes, name), 0o600)
     except OSError as e:
         return _usage(f"cannot write {path}: {e.strerror or e}")
     print(path, flush=True)
@@ -5419,6 +5431,13 @@ def cmd_worker(args: argparse.Namespace) -> int:
             "no worker token: set RCM_WORKER_TOKEN (create one on the server with "
             "`rcm token add NAME --worker`)"
         )
+    # 끊기 표식(M10 §4.5) — `--check` · Rust 갈래 · 따라가기보다 앞이다. 자기 토큰과 맞을 때만 본다
+    data_path = getattr(cfg, "data_path", None)  # 줄인 설정 대역에는 없을 수 있다
+    marker = leave_marker.marker_for(data_path, cfg.token) if data_path is not None else None
+    if marker is not None:
+        if getattr(args, "check", False):
+            return _worker_left_check(marker)  # mutcheck: worker-check-ignores-leave-marker
+        return leave_notifier.startup(args, cfg, marker)  # mutcheck: worker-ignores-leave-marker
     paired = bool(cfg.pair_secret)
     discovered = bool(getattr(cfg, "discovered_server", False))
     if hasattr(cfg, "data_path"):  # 시험의 가짜 설정에는 없다
@@ -5509,7 +5528,11 @@ def cmd_worker(args: argparse.Namespace) -> int:
     except WorkerExit as e:
         if e.message:
             _err(e.message)
-        return e.code
+        ended = _worker_leave_end(args, cfg, worker)
+        return e.code if ended is None else ended
+    ended = _worker_leave_end(args, cfg, worker)
+    if ended is not None:
+        return ended
     if worker.restart_for is None or worker.signalled or not following:
         return code
     # 드레인이 끝났다 — 잡은 다 보고했다. 측정 프로브를 정리하고 설치본으로 다시 실행한다(§3.3 의 5)
@@ -5685,6 +5708,30 @@ def _impl_row(
     if got.unsure:  # 모르는 사실은 ok 가 아니다(P6 G5)  # mutcheck: m5u-check-unsure-is-ok
         return (doctor.IMPL_ROW, None, f"{got.facts} · {got.fix}")
     return (doctor.IMPL_ROW, True, got.facts)
+
+
+def _worker_leave_end(args: argparse.Namespace, cfg: Any, worker: Any) -> int | None:
+    """워커가 끝난 뒤의 끊기 갈래(M10 §4.4 · §4.5). 도는 잡은 이미 모두 끝났다.
+
+    - `leaving` 을 본 워커는 그 프로세스가 알리미가 된다.
+    - `left` 를 봤거나 검증된 401(J6)로 끝났으면 안에서 치운다(종료 0).
+    - 그 밖에는 None 이다 — 부르는 쪽이 종료 코드를 그대로 쓴다."""
+    state = getattr(worker, "leave_state", None)
+    if state == "leaving":
+        return leave_notifier.hand_over(args, cfg, worker)
+    if state == "left" or getattr(worker, "terminal_reason", None) == "token_rejected":
+        # mutcheck: leave-self-cleanup-skipped
+        return leave_notifier.clean_inside(args, cfg, worker)
+    return None
+
+
+def _worker_left_check(marker: dict[str, Any]) -> int:
+    """`rcm worker --check` 가 끊기 표식을 만났다 — 첫 행이 `left`(FAIL)이고 요청은 없다(LV81)."""
+    rows = [python_row(), ("left", False, leave_notifier.marker_sentence(marker))]
+    for name, ok, detail in rows:
+        mark = "ok " if ok else ("warn" if ok is None else "FAIL")
+        print(f"{mark}  {name:<13} {detail}")
+    return 1
 
 
 def _worker_check(
@@ -7366,6 +7413,8 @@ def build_parser() -> argparse.ArgumentParser:
         help=NO_FOLLOW_HELP,
     )
     worker.set_defaults(func=cmd_worker)
+
+    leave_cli.add_parser(sub)
 
     init = sub.add_parser("init", help="write a starter config file (server, client or worker)")
     isub = init.add_subparsers(dest="init_kind", required=True)
