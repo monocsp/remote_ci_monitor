@@ -25190,6 +25190,107 @@ MUTANTS = (
             "tests/test_launch_paired_m13.py::test_rp37_the_binary_request_carries_a_nonce_and_follows_a_hello",
         ),
     ),
+    Mutant(
+        # 토큰 요청에 nonce 헤더를 싣지 않는다
+        name="rs-paired-request-without-nonce",
+        path="rust/rcmw/src/gate.rs",
+        old=(
+            '        headers.push(("X-RCM-Pair-Nonce".into(), nonce.clone'
+            "())); // mutcheck: rs-paired-request-without-nonce\n"
+        ),
+        new=("        let _ = nonce.clone();\n"),
+        tests=(
+            "tests/test_worker_pair_golden_m13.py::test_rp29_a_paired_rust_worker_matches_the_same_golden[start]",
+        ),
+    ),
+    Mutant(
+        # 첫 토큰 요청 앞의 hello 를 뺀다 — 확인 없이 토큰이 나간다
+        name="rs-paired-hello-skipped-at-start",
+        path="rust/rcmw/src/gate.rs",
+        old=("            if self.fresh(&st) { // mutcheck: rs-paired-hello-skipped-at-start\n"),
+        new=("            if true {\n"),
+        tests=(
+            "tests/test_e2e_pair_rust_m13.py::test_rp30_a_wrong_mac_server_never_gets_an_authorization_header",
+        ),
+    ),
+    Mutant(
+        # `last_terminal` 을 받은 순간이 아니라 끝날 때 쓴다
+        name="rs-terminal-written-at-exit",
+        path="rust/rcmw/src/gate.rs",
+        old=("        self.state.terminal(reason); // mutcheck: rs-terminal-written-at-exit\n"),
+        new="",
+        tests=(
+            "tests/test_e2e_pair_rust_m13.py::test_rp55_a_killed_worker_after_a_proved_401_is_a_fail_row_that_says_it_stopped",
+        ),
+    ),
+    Mutant(
+        # `expired` · `reused` 에 끝낸다
+        name="rs-expired-proof-ends",
+        path="rust/rcmw/src/gate.rs",
+        old=(
+            '                Some("expired" | "reused") => Verdict::J8, /'
+            "/ mutcheck: rs-expired-proof-ends\n"
+        ),
+        new=('                Some("expired" | "reused") => Verdict::J6,\n'),
+        tests=(
+            "tests/test_e2e_pair_rust_m13.py::test_rp70_a_proof_older_than_two_minutes_is_retried_with_a_new_challenge",
+        ),
+    ),
+    Mutant(
+        # 검증된 펜싱을 상태 파일에 적지 않는다
+        name="rs-proved-fence-without-record",
+        path="rust/rcmw/src/gate.rs",
+        old=(
+            '        self.state.terminal("fenced"); // mutcheck: rs-proved-fence-without-record\n'
+        ),
+        new="",
+        tests=(
+            "tests/test_e2e_pair_rust_m13.py::test_rp62_a_second_worker_on_the_same_token_fences_the_first_with_a_proved_409",
+        ),
+    ),
+    Mutant(
+        # 죽은 세션의 큐가 짝지은 판정을 지나지 않는다
+        name="rs-dead-queue-skips-pair-verdict",
+        path="rust/rcmw/src/sender.rs",
+        old=(
+            "        match self.proc.pair_running(e, &what) { // mutcheck"
+            ": rs-dead-queue-skips-pair-verdict\n"
+        ),
+        new=(
+            "        match (if self.dead.is_some() { PairAct::Today } els"
+            "e { self.proc.pair_running(e, &what) }) {\n"
+        ),
+        tests=(
+            "tests/test_e2e_pair_rust_m13.py::test_rp81_a_forged_fence_while_sending_a_dead_queue_keeps_the_queue_until_the_server_is_real",
+        ),
+    ),
+    Mutant(
+        # 검증된 401 에 죽은 세션의 큐를 지운다
+        name="rs-dead-queue-dropped-on-proved-401",
+        path="rust/rcmw/src/sender.rs",
+        old=("                self.halt.set(); // mutcheck: rs-dead-queue-dropped-on-proved-401\n"),
+        new=(
+            "                if let Some(d) = &self.dead { self.proc.drop"
+            "_dead_queue(&d.session_id, &e.message); }\n                se"
+            "lf.halt.set();\n"
+        ),
+        tests=(
+            "tests/test_e2e_pair_rust_m13.py::test_rp82_a_proved_401_while_sending_a_dead_queue_ends_without_registering_or_touching_it",
+        ),
+    ),
+    Mutant(
+        # 앞단이 Rust 갈래 앞에서 깃발만 세우는 신호 처리기를 단다
+        name="m13-front-swallows-the-stop-signal",
+        path="src/remote_ci_monitor/worker_launch.py",
+        old=("            binary = find_binary(cfg, state=state, tail=tail)\n"),
+        new=(
+            '            __import__("signal").signal(15, lambda *_: None)\n'
+            "            binary = find_binary(cfg, state=state, tail=tail)\n"
+        ),
+        tests=(
+            "tests/test_e2e_pair_rust_m13.py::test_rp189_a_stop_signal_during_the_binary_download_ends_the_front_end_within_5_seconds",
+        ),
+    ),
 )
 
 

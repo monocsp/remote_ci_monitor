@@ -814,10 +814,10 @@ impl JobSender {
             }
             return false;
         }
-        match self.proc.pair_running(e, &what) {
+        match self.proc.pair_running(e, &what) { // mutcheck: rs-dead-queue-skips-pair-verdict
             PairAct::Halt => {
                 // J6 — 보고는 디스크에 남긴다. 같은 이름으로 다시 짝지은 워커가 보낸다
-                self.halt.set();
+                self.halt.set(); // mutcheck: rs-dead-queue-dropped-on-proved-401
                 return true;
             }
             PairAct::Retry => {

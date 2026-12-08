@@ -419,7 +419,7 @@ impl Gate {
         let _turn = lock(&self.hello_lock); // mutcheck: rs-gate-parallel-hellos
         let waiting_on = {
             let st = lock(&self.state);
-            if self.fresh(&st) {
+            if self.fresh(&st) { // mutcheck: rs-paired-hello-skipped-at-start
                 return Ok(());
             }
             if st.next_hello_at.is_some_and(|t| (self.clock)() < t) { st.last.clone() } else { None }
@@ -463,7 +463,7 @@ impl Gate {
         self.ensure(None)?;
         let nonce = new_nonce();
         let mut headers = std::mem::take(&mut req.headers);
-        headers.push(("X-RCM-Pair-Nonce".into(), nonce.clone()));
+        headers.push(("X-RCM-Pair-Nonce".into(), nonce.clone())); // mutcheck: rs-paired-request-without-nonce
         headers.push(("Authorization".into(), format!("Bearer {}", req.token)));
         let body = std::mem::replace(&mut req.body, Body::Empty);
         let (sent, sha) = match body {
@@ -778,7 +778,7 @@ impl Pair {
         if e.status == 403 && code == Some("pair_proof_invalid") {
             return match e.body.get("reason").and_then(Value::as_str) {
                 Some("bad_mac") => if proved { Verdict::J7 } else { Verdict::J7u }, // mutcheck: rs-unproved-bad-mac-counted
-                Some("expired" | "reused") => Verdict::J8,
+                Some("expired" | "reused") => Verdict::J8, // mutcheck: rs-expired-proof-ends
                 _ => Verdict::J13,
             };
         }
@@ -800,7 +800,7 @@ impl Pair {
     /// 검증된 종료 증거(J6 · J7 3번째 · J9) — 그 순간 상태 파일에 쓰고 문장을 남긴다
     fn terminal(&self, reason: &str, sentence: &str) {
         lock(&self.inner).terminal = Some(reason.to_string());
-        self.state.terminal(reason);
+        self.state.terminal(reason); // mutcheck: rs-terminal-written-at-exit
         self.say(sentence);
     }
 
@@ -944,7 +944,7 @@ impl Pair {
     /// 검증된 펜싱(J12) — 상태 파일에 그 순간 남긴다
     pub fn fenced(&self) {
         lock(&self.inner).terminal = Some("fenced".into());
-        self.state.terminal("fenced");
+        self.state.terminal("fenced"); // mutcheck: rs-proved-fence-without-record
     }
 
     /// 서버를 확인하지 못해 토큰이 나가지 않았다(J2 ~ J5). 참이면 hello 물러섬만큼 기다렸다 다시 한다
