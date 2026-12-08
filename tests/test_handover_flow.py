@@ -285,3 +285,34 @@ def test_ho_reasons_the_status_shows_the_handover_and_the_pause_reason(srv):
     assert doc["server"]["paused"]["reason"] == "handover"
     status, health = srv.req("GET", "/api/health")
     assert health["handover"]["state"] == ch.DRAINING
+
+
+# ── 검토 1라운드(LOW 2 · LOW 3) ───────────────────────────────────────────────
+
+
+def test_review1_low2_progress_that_is_not_known_is_null_and_not_zero(srv):
+    srv.offer("build-02")  # 아직 heartbeat 가 없다 — 진행은 모른다
+    _, doc = srv.api("GET", "/api/handover")
+    assert doc["handover"]["done_bytes"] is None and doc["handover"]["total_bytes"] is None
+    summary = srv.status()["handover"]
+    assert summary["done_bytes"] is None and summary["total_bytes"] is None
+
+
+def test_review1_low2_known_progress_is_shown_as_sent(srv):
+    hid = srv.to_copying()
+    srv.progress("build-02", hid, done_bytes=0, total_bytes=0)
+    summary = srv.status()["handover"]
+    assert summary["done_bytes"] == 0 and summary["total_bytes"] == 0  # 0 은 아는 값이다
+
+
+def test_review1_low3_an_unreadable_handover_row_is_not_reported_as_no_handover(srv, monkeypatch):
+    def broken():
+        raise StoreError("database is locked")
+
+    # 관문은 요청마다 행을 읽으므로 상태 문서 쪽만 깨뜨린다 — 이 두 곳이 못 읽음을 가려야 한다
+    monkeypatch.setattr(srv.app, "handover_summary", broken)
+    monkeypatch.setattr(srv.app, "handover_health", broken)
+    marker = {"state": None, "error": "unreadable"}
+    assert srv.status()["handover"] == marker
+    status, health = srv.req("GET", "/api/health")
+    assert health["handover"] == marker

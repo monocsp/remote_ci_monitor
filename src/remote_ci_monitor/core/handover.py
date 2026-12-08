@@ -11,13 +11,10 @@ import fnmatch
 import hashlib
 import hmac
 import json
-import os
 import re
-import secrets
 import tomllib
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any
 
 from remote_ci_monitor.core.pairing import enc, pair_mac, same_mac
@@ -104,76 +101,6 @@ def is_skipped(rel: str) -> bool:
     return any(fnmatch.fnmatchcase(parts[-1], pat) for pat in HANDOVER_SKIP_NAMES)
 
 
-def _inside(path: Path, root: Path) -> bool:
-    try:
-        path.resolve().relative_to(root.resolve())
-    except (OSError, ValueError):
-        return False
-    return True
-
-
-def _walk(root: Path) -> Iterable[tuple[str, Path]]:
-    """`root` 아래의 보통 파일 `(상대 경로, 절대 경로)` — 심링크는 따르지 않는다."""
-    if not root.is_dir():
-        return
-    for base, dirs, files in os.walk(root, followlinks=False):
-        dirs.sort()
-        for name in sorted(files):
-            full = Path(base) / name
-            if full.is_symlink() or not full.is_file():
-                continue
-            yield full.relative_to(root).as_posix(), full
-
-
-def plain_file_index(
-    data_dir: Path,
-    *,
-    shelf_dir: Path | None = None,
-    worker_binaries_dir: Path | None = None,
-) -> dict[str, Path]:
-    """B 로 평문으로 옮길 파일 전부 — `상대 경로 → A 의 절대 경로`(§4.4 2 · 3 · 4).
-
-    `data_dir` 의 모든 파일에서 `HANDOVER_SKIP` 과 `SEALED_DATA_PATHS` 를 뺀 것이다. 보관함과 워커
-    바이너리 폴더가 `data_dir` 밖이면 그 폴더 전체를 `shelf/…` · `worker-binaries/…` 로 싣는다.
-    받기 라우트는 이 함수의 결과만 쓴다 — 목록에 없는 경로는 어떤 이름으로도 나가지 않는다."""
-    out: dict[str, Path] = {}
-    outside: dict[str, Path] = {}
-    if shelf_dir is not None and not _inside(shelf_dir, data_dir):
-        outside[SHELF_TOP] = shelf_dir
-    if worker_binaries_dir is not None and not _inside(worker_binaries_dir, data_dir):
-        outside[BINARIES_TOP] = worker_binaries_dir
-    for rel, full in _walk(data_dir):
-        # mutcheck: m9-secrets-in-plain
-        if is_sealed_path(rel) or is_skipped(rel) or rel.split("/")[0] in outside:
-            continue
-        out[rel] = full
-    for top, folder in outside.items():
-        for rel, full in _walk(folder):
-            if is_skipped(rel) or is_sealed_path(rel):
-                continue
-            out[f"{top}/{rel}"] = full
-    return dict(sorted(out.items()))
-
-
-def plain_file_list(
-    data_dir: Path,
-    *,
-    shelf_dir: Path | None = None,
-    worker_binaries_dir: Path | None = None,
-) -> list[dict[str, Any]]:
-    """`plain_file_index` 의 `[{path, size, mtime_ns}]` — `files?phase=` 가 주는 모양이다."""
-    out: list[dict[str, Any]] = []
-    for rel, full in plain_file_index(
-        data_dir, shelf_dir=shelf_dir, worker_binaries_dir=worker_binaries_dir
-    ).items():
-        try:
-            st = full.stat()
-        except OSError:  # 목록을 만드는 사이에 사라졌다 — 없는 파일이다
-            continue
-        out.append({"path": rel, "size": st.st_size, "mtime_ns": st.st_mtime_ns})
-    return out
-
-
 # ── 키 교환(RFC 3526 의 2048비트 MODP 군) ─────────────────────────────────────
 
 MODP_2048 = int(
@@ -190,12 +117,12 @@ MODP_2048 = int(
 MODP_GENERATOR = 2
 
 
-def new_dh_secret() -> int:
-    """비밀 지수 — 256비트 난수다(§4.4). 0 이나 1 이 나오지 않게 아래를 막는다."""
-    while True:
-        a = secrets.randbits(256)
-        if a > 1:
-            return a
+def new_dh_secret(rand: int) -> int:
+    """비밀 지수 — 부르는 쪽이 난수 모듈로 만든 256비트 수를 넘긴다(결정 311).
+    0 이나 1 이거나 256비트를 넘으면 `ValueError` 다 — 부르는 쪽이 다시 뽑는다."""
+    if isinstance(rand, bool) or not isinstance(rand, int) or not 2 <= rand < 1 << 256:
+        raise ValueError("the key exchange exponent must be a 256-bit number above 1")
+    return rand
 
 
 def dh_public(secret: int) -> int:
@@ -209,6 +136,15 @@ def dh_public_ok(value: Any) -> bool:
 
 def dh_shared(public: int, secret: int) -> int:
     return pow(public, secret, MODP_2048)
+
+
+def dh_mac(k: bytes, side: str, handover_id: str, public: int) -> str:
+    """키 교환 공개값의 MAC — `side` 는 `a`(옛 메인) 나 `b`(대상). 바꿔치기를 막는다."""
+    return pair_mac(k, f"rcm-handover-dh-{side}-v1", handover_id, format(public, "x"))
+
+
+def dh_mac_ok(k: bytes, side: str, handover_id: str, public: int, mac: Any) -> bool:
+    return same_mac(mac, dh_mac(k, side, handover_id, public))
 
 
 def box_key(k: bytes, handover_id: str, z: int) -> bytes:

@@ -20,7 +20,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -171,6 +171,92 @@ def move_marker_stale(data_dir: Path, marker: dict[str, Any], log: Callable[[str
         f"handover {hid}: handed-over.json has no handover row and no sealed worker token — "
         f"moved it to handed-over.json.stale-{hid}; this server is the coordinator"
     )
+
+
+# ── 옮길 파일 목록 — 디스크를 읽으므로 순수 계층 밖이다(검토 1라운드 MED 1) ──
+
+
+def _inside(path: Path, root: Path) -> bool:
+    try:
+        path.resolve().relative_to(root.resolve())
+    except (OSError, ValueError):
+        return False
+    return True
+
+
+def _walk(root: Path) -> Iterable[tuple[str, Path]]:
+    """`root` 아래의 보통 파일 `(상대 경로, 절대 경로)` — 심링크는 따르지 않는다."""
+    if not root.is_dir():
+        return
+    for base, dirs, files in os.walk(root, followlinks=False):
+        dirs.sort()
+        for name in sorted(files):
+            full = Path(base) / name
+            if full.is_symlink() or not full.is_file():
+                continue
+            yield full.relative_to(root).as_posix(), full
+
+
+def plain_file_index(
+    data_dir: Path,
+    *,
+    shelf_dir: Path | None = None,
+    worker_binaries_dir: Path | None = None,
+) -> dict[str, Path]:
+    """B 로 평문으로 옮길 파일 전부 — `상대 경로 → A 의 절대 경로`(§4.4 2 · 3 · 4).
+
+    `data_dir` 의 모든 파일에서 `HANDOVER_SKIP` 과 `SEALED_DATA_PATHS` 를 뺀 것이다. 보관함과 워커
+    바이너리 폴더가 `data_dir` 밖이면 그 폴더 전체를 `shelf/…` · `worker-binaries/…` 로 싣는다.
+    받기 라우트는 이 함수의 결과만 쓴다 — 목록에 없는 경로는 어떤 이름으로도 나가지 않는다."""
+    out: dict[str, Path] = {}
+    outside: dict[str, Path] = {}
+    if shelf_dir is not None and not _inside(shelf_dir, data_dir):
+        outside[ch.SHELF_TOP] = shelf_dir
+    if worker_binaries_dir is not None and not _inside(worker_binaries_dir, data_dir):
+        outside[ch.BINARIES_TOP] = worker_binaries_dir
+    for rel, full in _walk(data_dir):
+        # mutcheck: m9-secrets-in-plain
+        if ch.is_sealed_path(rel) or ch.is_skipped(rel) or rel.split("/")[0] in outside:
+            continue
+        out[rel] = full
+    for top, folder in outside.items():
+        for rel, full in _walk(folder):
+            if ch.is_skipped(rel) or ch.is_sealed_path(rel):
+                continue
+            out[f"{top}/{rel}"] = full
+    return dict(sorted(out.items()))
+
+
+def plain_file_list(
+    data_dir: Path,
+    *,
+    shelf_dir: Path | None = None,
+    worker_binaries_dir: Path | None = None,
+) -> list[dict[str, Any]]:
+    """`plain_file_index` 의 `[{path, size, mtime_ns}]` — `files?phase=` 가 주는 모양이다."""
+    out: list[dict[str, Any]] = []
+    for rel, full in plain_file_index(
+        data_dir, shelf_dir=shelf_dir, worker_binaries_dir=worker_binaries_dir
+    ).items():
+        try:
+            st = full.stat()
+        except OSError:  # 목록을 만드는 사이에 사라졌다 — 없는 파일이다
+            continue
+        out.append({"path": rel, "size": st.st_size, "mtime_ns": st.st_mtime_ns})
+    return out
+
+
+def _fresh_dh_secret() -> int:
+    """키 교환의 비밀 지수 — 난수는 여기서 뽑아 순수 계층에 넘긴다(결정 311)."""
+    while True:
+        try:
+            return ch.new_dh_secret(secrets.randbits(256))
+        except ValueError:  # 0 이나 1 — 다시 뽑는다
+            continue
+
+
+#: 교체 행을 못 읽었다는 표 — `null`(교체 없음)과 다르다(PLAN 「fail-open 금지」)
+UNREADABLE: dict[str, Any] = {"state": None, "error": "unreadable"}
 
 
 def in_file_path(data_dir: Path) -> Path:
@@ -604,8 +690,8 @@ class HandoverMixin:
             "target": row.get("target_name"),
             "to_url": row.get("to_url"),
             "phase": prog.get("phase"),
-            "done_bytes": prog.get("done_bytes", 0),
-            "total_bytes": prog.get("total_bytes", 0),
+            "done_bytes": prog.get("done_bytes"),
+            "total_bytes": prog.get("total_bytes"),
             "running": busy["running"],
             "uploading": busy["uploading"],
             "bundles_busy": busy["bundles"],
@@ -640,8 +726,8 @@ class HandoverMixin:
             "target": row.get("target_name"),
             "to_url": row.get("to_url"),
             "phase": prog.get("phase"),
-            "done_bytes": prog.get("done_bytes", 0),
-            "total_bytes": prog.get("total_bytes", 0),
+            "done_bytes": prog.get("done_bytes"),
+            "total_bytes": prog.get("total_bytes"),
             "target_silent": silent,
             "target_unreachable": bool(row.get("target_unreachable")),
         }
@@ -664,13 +750,13 @@ class HandoverMixin:
         try:
             return self.handover_summary()
         except Exception:  # noqa: BLE001
-            return None
+            return dict(UNREADABLE)  # 못 읽은 것을 「교체 없음」(null)으로 보이지 않는다
 
     def _health_handover(self) -> dict[str, Any] | None:
         try:
             return self.handover_health()
         except Exception:  # noqa: BLE001
-            return None
+            return dict(UNREADABLE)
 
     # ── 관문 ─────────────────────────────────────────────────────────────────
 
@@ -769,7 +855,7 @@ class HandoverMixin:
         hid = secrets.token_hex(8)
         folder = handover_dir(self.config.data_dir, hid)
         retire = secrets.token_bytes(32)
-        dh_secret = ch.new_dh_secret()
+        dh_secret = _fresh_dh_secret()
         row = ch.new_row(
             handover_id=hid,
             target_name=target,
@@ -1176,7 +1262,7 @@ class HandoverMixin:
 
     def _file_index(self) -> dict[str, Path]:
         cfg = self.config
-        return ch.plain_file_index(
+        return plain_file_index(
             cfg.data_dir, shelf_dir=cfg.shelf_dir, worker_binaries_dir=self._binaries_dir()
         )
 
@@ -1207,6 +1293,8 @@ class HandoverMixin:
         a = int(
             (handover_dir(self.config.data_dir, str(row["id"])) / DH_SECRET_FILE).read_text(), 16
         )
+        k = derive_pair_secret(self.pair_key, str(row["target_pair_id"]))  # type: ignore[attr-defined]
+        dh_a = ch.dh_public(a)
         index = self._file_index()
         total = 0
         for full in index.values():
@@ -1221,7 +1309,8 @@ class HandoverMixin:
             "db_version": store_mod.DB_VERSION,
             "now": iso(now),
             "port": self.config.server.port,
-            "dh_a": ch.dh_public(a),
+            "dh_a": dh_a,
+            "dh_a_mac": ch.dh_mac(k, "a", str(row["id"]), dh_a),
             "sizes": {"db_bytes": db_bytes, "files_bytes": total, "files": len(index)},
             "scheduled_soon": self.store.scheduled_within(now, 3600),
             "paths": self._paths(),
@@ -1232,7 +1321,7 @@ class HandoverMixin:
         if phase not in ("copy", "final"):
             raise _api_error(400, "phase must be copy or final")
         cfg = self.config
-        return ch.plain_file_list(
+        return plain_file_list(
             cfg.data_dir, shelf_dir=cfg.shelf_dir, worker_binaries_dir=self._binaries_dir()
         )
 
@@ -1310,7 +1399,7 @@ class HandoverMixin:
         cfg = self.config
         data = cfg.data_dir
         ssh: dict[str, bytes] = {}
-        for rel, full in ch._walk(data / "ssh"):
+        for rel, full in _walk(data / "ssh"):
             with contextlib.suppress(OSError):
                 ssh[rel] = full.read_bytes()
         conf: dict[str, bytes] = {}
@@ -1330,7 +1419,7 @@ class HandoverMixin:
         for repo in cfg.repos:
             folder = secrets_dir(cfg.path, repo.name)
             if folder is not None:
-                for rel, full in ch._walk(folder):
+                for rel, full in _walk(folder):
                     with contextlib.suppress(OSError):
                         secret_files[f"{repo.name}/{rel}"] = full.read_bytes()
             tf = repo.credential
@@ -1374,6 +1463,10 @@ class HandoverMixin:
                 dh_b = None
         if not ch.dh_public_ok(dh_b):
             raise _api_error(409, "the target key is not acceptable", code="handover_bad_target")
+        k = derive_pair_secret(self.pair_key, str(row["target_pair_id"]))  # type: ignore[attr-defined]
+        dh_ok = ch.dh_mac_ok(k, "b", hid, dh_b, body.get("dh_b_mac"))
+        if not dh_ok:  # mutcheck: m9-dh-b-mac-not-checked
+            raise _api_error(403, "the key exchange value is not signed", code="handover_bad_dh")
         to_url = body.get("to_url")
         from remote_ci_monitor.client import _server_url_ok
 

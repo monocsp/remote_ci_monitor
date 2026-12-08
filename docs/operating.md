@@ -1784,7 +1784,9 @@ The identity key stays on the coordinator, with one exception: a handover to ano
 ([Moving the coordinator to another machine](#moving-the-coordinator-to-another-machine)). Then
 the key travels once, sealed in a box that only the chosen machine can open. The box key comes
 from that machine's own pairing secret mixed with a fresh key exchange made for this handover, so
-someone who watched the pairing, or who holds a copy of that secret, cannot open it. Only an
+someone who watched the pairing, or who holds a copy of that secret, cannot open it. Both
+exchange values are signed with that secret, and the old coordinator refuses one that was swapped
+in on the way. Only an
 admin token starts a handover, and only the chosen machine's worker token can fetch the files and
 the boxes. A worker token that leaks, without an admin token, does not hand over the identity.
 

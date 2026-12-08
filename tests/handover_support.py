@@ -158,12 +158,13 @@ class HandoverServer(WorkerServer):
         return str(body["handover"]["id"])
 
     def answer(self, name: str, hid: str, *, ready: bool = True, **extra: Any):
-        secret = ch.new_dh_secret()
+        secret = ch.new_dh_secret(secrets.randbits(255) + 2)
         self.b_secret[hid] = secret
         body = {
             "id": hid,
             "ready": ready,
             "dh_b": format(ch.dh_public(secret), "x"),
+            "dh_b_mac": ch.dh_mac(self.k_of(name), "b", hid, ch.dh_public(secret)),
             "to_url": TO_URL,
             "free_bytes": 10**12,
             "need_bytes": 10**6,
