@@ -10,7 +10,7 @@
 //! (a1)). 부르는 쪽은 5xx 처럼 물러서고 1분에 한 번 [`redirect_line`] 을 쓴다.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
 
 use crate::gate::{Gate, GateError, TokenRequest};
@@ -130,6 +130,13 @@ pub fn moved_target(e: &ClientError) -> Option<String> {
     server_url_ok(url).then(|| url.trim_end_matches('/').to_string()) // mutcheck: rs-m9-moved-url-unchecked
 }
 
+/// 주소가 이 컴퓨터 자신인가(`127.x` · `::1` · `localhost`) — 고정 루프백 주소는 다시 찾지 않는다(M13 PR3)
+pub fn is_loopback(url: &str) -> bool {
+    let Ok(base) = Base::parse(url) else { return false };
+    let host = base.host.trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase();
+    host == "localhost" || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback()) // mutcheck: rs-loopback-fixed-address-discovers
+}
+
 /// 같은 서버 주소인가 — 끝의 `/` · 대소문자 · 기본 포트를 무시한다(Python `client.same_server`)
 pub fn same_server(a: &str, b: &str) -> bool {
     fn key(u: &str) -> String {
@@ -224,6 +231,9 @@ pub struct WorkerClient {
     pub tree_cache_max_bytes: u64,
     /// 짝지은 워커의 신원 관문(M13). 있으면 모든 토큰 요청이 이 관문을 지난다
     pub gate: Option<Arc<Gate>>,
+    /// 서버에 닿지 못한 요청이 이어서 몇 번인가(M13 PR3, §4.7) — 어떤 답이든(거절 포함) 오면 0 이다.
+    /// 세션이 다른 복사본(`with_session`)과 하나를 나눠 쓴다
+    lost: Arc<AtomicU32>,
 }
 
 fn empty() -> Value {
@@ -243,6 +253,7 @@ impl WorkerClient {
             tree_blobs: AtomicBool::new(false),
             tree_cache_max_bytes: TREE_CACHE_DEFAULT_BYTES,
             gate: None,
+            lost: Arc::new(AtomicU32::new(0)),
         })
     }
 
@@ -264,6 +275,33 @@ impl WorkerClient {
             tree_blobs: AtomicBool::new(self.tree_blobs()),
             tree_cache_max_bytes: self.tree_cache_max_bytes,
             gate: self.gate.clone(),
+            lost: self.lost.clone(),
+        }
+    }
+
+    /// 지금 붙은 서버(관문이 있으면 관문이 옮긴 곳). 로그와 오류 글에 쓴다
+    pub fn server_now(&self) -> String {
+        match &self.gate {
+            Some(g) => g.server(),
+            None => self.server.clone(),
+        }
+    }
+
+    /// 서버에 닿지 못한 요청의 이어진 횟수
+    pub fn lost_streak(&self) -> u32 {
+        self.lost.load(Ordering::SeqCst)
+    }
+
+    /// 새 서버로 옮겼거나 다시 찾았다 — 센 것을 비운다
+    pub fn reset_lost(&self) {
+        self.lost.store(0, Ordering::SeqCst);
+    }
+
+    fn note_reach(&self, reached: bool) {
+        if reached {
+            self.lost.store(0, Ordering::SeqCst); // mutcheck: rs-lost-streak-never-reset
+        } else {
+            self.lost.fetch_add(1, Ordering::SeqCst);
         }
     }
 
@@ -297,14 +335,21 @@ impl WorkerClient {
     fn exchange<'r>(&'r self, req: Request<'r>, sink: Option<&mut dyn std::io::Write>) -> Result<(http::Response, PairNote), ClientError> {
         let Some(gate) = &self.gate else {
             return match http::send(&self.base, req, sink) {
-                Ok(r) => Ok((r, PairNote::default())),
-                Err(e) => Err(self.unreachable(&e)),
+                Ok(r) => {
+                    self.note_reach(true);
+                    Ok((r, PairNote::default()))
+                }
+                Err(e) => {
+                    self.note_reach(false);
+                    Err(self.unreachable(&e))
+                }
             };
         };
         let headers: Vec<(String, String)> = req.headers.into_iter().filter(|(k, _)| !k.eq_ignore_ascii_case("authorization")).collect();
         let tr = TokenRequest { method: req.method, path: req.path, token: &self.token, headers, body: req.body, timeout: req.timeout };
         match gate.request_with(tr, sink) {
             Ok(a) => {
+                self.note_reach(true);
                 let note = PairNote { reject_verified: a.reject_verified, stop: None };
                 Ok((http::Response { status: a.status, headers: a.headers, body: a.body, body_len: a.body_len }, note))
             }
@@ -315,6 +360,11 @@ impl WorkerClient {
                     GateError::Elsewhere { .. } => Some(GateStop::Elsewhere),
                     GateError::Unreachable(_) => None,
                 };
+                match &e {
+                    GateError::Unreachable(_) => self.note_reach(false),
+                    GateError::Unverified(h) => self.note_reach(h.status != 0), // 상태 0 은 답이 없었다 — 그 밖은 위장 서버도 답한 것이다
+                    _ => {}
+                }
                 Err(ClientError { status: 0, message: e.to_string(), body: empty(), pair: PairNote { reject_verified: None, stop } })
             }
         }

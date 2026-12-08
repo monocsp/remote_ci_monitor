@@ -103,9 +103,9 @@ def run_helper(kind: str, start: dict[str, Any], tail: Sequence[str], emit: Emit
         return _done(emit, False, f"cannot read the worker config: {type(e).__name__}")
     wanted = start.get("token_sha256")
     # 견주는 토큰은 `worker.toml` 에 적힌 것이고 파일에 없을 때만 env 의 것이다(M10 §13 7)
-    if (
-        not isinstance(wanted, str) or sha256_text(_comparable_token(cfg)) != wanted
-    ):  # mutcheck: m13-helper-other-token
+    # mutcheck: m13-helper-other-token
+    same = sha256_text(_comparable_token(cfg)) == wanted
+    if not isinstance(wanted, str) or not same:
         return _done(emit, False, "the worker token changed since this helper was started")
     if kind == "discover":
         return _discover(emit)
@@ -145,9 +145,9 @@ class ParentWatch:
 
     def poll(self) -> bool:
         """한 번 본다. 죽었으면 `on_dead(1)` 을 부르고 참을 돌려준다."""
-        if (
-            self.getppid() != self.start_ppid or self.stdin_closed()
-        ):  # mutcheck: m13-helper-ignores-its-parent
+        # mutcheck: m13-helper-ignores-its-parent
+        gone = self.getppid() != self.start_ppid or self.stdin_closed()
+        if gone:
             self.on_dead(1)
             return True
         return False

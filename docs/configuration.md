@@ -1725,7 +1725,9 @@ sees the token, the same as for the Python worker (see
 [A paired worker on Rust](operating.md#a-paired-worker-on-rust)). The Rust worker does not
 do everything yet, so `rcm worker` refuses, before it
 looks for a server, a configuration it cannot run: `server = "auto"` or an empty `server`
-and an `https://` server — `rcm: server = "auto" is not supported by the Rust worker
+on a worker that is not paired, and an `https://` server — a paired worker may use
+`server = "auto"` (the front end finds the coordinator and hands it over) — as in
+`rcm: server = "auto" is not supported by the Rust worker
 yet — use implementation = "python"` and exit 2. It does not follow redirects either: a 3xx
 answer is retried like a 5xx and logged once a minute (`server answered 301 — rcmw does not
 follow redirects; set server to the final URL`). If one of

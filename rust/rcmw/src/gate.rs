@@ -52,6 +52,8 @@ pub const BAD_MAC_RETRY_SECONDS: f64 = 5.0;
 pub const WARN_REPEAT_SECONDS: f64 = 600.0;
 /// 다시 찾기 때 hello 할 후보의 상한
 pub const DISCOVERY_MAX: usize = 8;
+/// 증명하지 못한 옮김 알림의 같은 주소를 다시 hello 하기까지(초) — 경고는 `WARN_REPEAT_SECONDS` 마다 하나다
+pub const UNPROVED_MOVE_RECHECK_SECONDS: f64 = 5.0; // mutcheck: rs-handed-over-tried-once
 
 /// 단조 시계(초). 시험이 손으로 민다
 pub type Clock = Arc<dyn Fn() -> f64 + Send + Sync>;
@@ -259,8 +261,9 @@ struct State {
 pub struct Gate {
     pub pair_id: String,
     k: Secret,
-    server: String,
-    base: Base,
+    /// 지금 확인하는 서버와 그 주소 분해. 옮김(`retarget`)이 바꾼다 — 짝지은 워커는 서버를 옮겨도
+    /// 프로세스 · 세션 · 관문이 그대로다(M13 PR3, 결정 689)
+    target: Mutex<(String, Base)>,
     clock: Clock,
     link: Link,
     resolve: Resolver,
@@ -277,7 +280,7 @@ pub struct Gate {
 
 impl std::fmt::Debug for Gate {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Gate").field("pair_id", &self.pair_id).field("server", &pairing::redact_userinfo(&self.server)).finish_non_exhaustive()
+        f.debug_struct("Gate").field("pair_id", &self.pair_id).field("server", &pairing::redact_userinfo(&self.server())).finish_non_exhaustive()
     }
 }
 
@@ -317,8 +320,7 @@ impl Gate {
         Ok(Arc::new(Gate {
             pair_id,
             k: Secret::new(k),
-            server,
-            base,
+            target: Mutex::new((server, base)),
             clock: opts.clock,
             link,
             resolve,
@@ -336,11 +338,33 @@ impl Gate {
 
     /// 이 관문이 확인하는 서버의 정규형 — 글·로그에 싣는 주소(사용자 정보 없음)
     pub fn dialed(&self) -> String {
-        pairing::canonical_dialed(&self.server).unwrap_or_else(|| pairing::redact_userinfo(&self.server))
+        let server = self.server();
+        pairing::canonical_dialed(&server).unwrap_or_else(|| pairing::redact_userinfo(&server))
     }
 
-    pub fn server(&self) -> &str {
-        &self.server
+    pub fn server(&self) -> String {
+        lock(&self.target).0.clone()
+    }
+
+    fn base(&self) -> Base {
+        lock(&self.target).1.clone()
+    }
+
+    /// 확인하는 서버를 `url` 로 바꾼다 — 확인 상태 · hello 물러섬을 처음으로 되돌린다. 새 서버가 같은 신원을
+    /// 증명했는지는 부르는 쪽이 `hello_at` 으로 이미 봤다. 토큰 요청은 그 뒤 첫 요청에서 다시 hello 한다
+    pub fn retarget(&self, url: &str) -> Result<(), String> {
+        let url = base_url(url);
+        let base = Base::parse(&url).map_err(|e| server_error(&e))?;
+        *lock(&self.target) = (url, base);
+        let mut st = lock(&self.state);
+        st.verified_at = None;
+        st.addresses = None;
+        st.moved = false;
+        st.backoff = HELLO_BACKOFF_START;
+        st.next_hello_at = None;
+        drop(st);
+        self.wake_up();
+        Ok(())
     }
 
     /// hello 마다 부른다(워커의 경고 · 상태 파일). 값은 넘기지 않는다
@@ -369,7 +393,7 @@ impl Gate {
 
     /// hello 하나를 보내고 판정을 남긴다. J1 이면 「확인됨」 시계와 hello 물러섬을 새로 한다
     pub fn hello(self: &Arc<Self>) -> Hello {
-        let h = pair_hello(&self.link, &self.server, &self.pair_id, &self.k, self.hello_deadline);
+        let h = pair_hello(&self.link, &self.server(), &self.pair_id, &self.k, self.hello_deadline);
         let now = (self.clock)();
         {
             let mut st = lock(&self.state);
@@ -403,11 +427,12 @@ impl Gate {
     /// `url` 이 이 관문이 확인하는 서버로 가나 — 정규형 `dialed` 가 같을 때만
     pub fn serves(&self, url: &str) -> bool {
         let there = base_url(url);
-        if there == self.server {
+        let here = self.server();
+        if there == here {
             // 이 관문의 서버 그대로다 — 정규형이 없는 주소라도 hello 로 판정한다(J5)
             return true;
         }
-        pairing::canonical_dialed(&there).is_some_and(|d| Some(d) == pairing::canonical_dialed(&self.server))
+        pairing::canonical_dialed(&there).is_some_and(|d| Some(d) == pairing::canonical_dialed(&here))
     }
 
     /// 토큰을 싣기 전. 확인됨이면 그대로, 아니면 hello — J1 이 아니면 `Unverified`. `url` 은 그 토큰
@@ -484,12 +509,12 @@ impl Gate {
             Ok(r) => r,
             Err(e) => {
                 self.invalidate(); // mutcheck: rs-gate-keeps-verified-after-failure
-                return Err(GateError::Unreachable(format!("cannot reach {}: {e}", pairing::redact_userinfo(&self.server))));
+                return Err(GateError::Unreachable(format!("cannot reach {}: {e}", pairing::redact_userinfo(&self.server()))));
             }
         };
         let reject_verified = matches!(resp.status, 401 | 403 | 409).then(|| {
             let parsed = std::str::from_utf8(&resp.body).ok().and_then(json::parse).filter(Value::is_object).unwrap_or_else(|| Value::Object(Vec::new()));
-            let path = format!("{}{}", self.base.prefix, req.path.split('?').next().unwrap_or(""));
+            let path = format!("{}{}", self.base().prefix, req.path.split('?').next().unwrap_or(""));
             self.reject_verified(req.method, &path, resp.status, Some(&parsed), &nonce, &sha)
         });
         Ok(Answer { status: resp.status, headers: resp.headers, body: resp.body, body_len: resp.body_len, nonce, reject_verified })
@@ -506,7 +531,7 @@ impl Gate {
         sink: Option<&mut dyn io::Write>,
     ) -> io::Result<Response> {
         let out = Request { method, path, headers, body, timeout };
-        http::send_via(&*self.link.connect, &self.base, out, sink)
+        http::send_via(&*self.link.connect, &self.base(), out, sink)
     }
 
     /// 다음 hello 까지 기다릴 초(J2 ~ J5 의 물러섬). 물러섬 시각이 없으면 5초 — Python `_hello_wait`
@@ -532,7 +557,8 @@ impl Gate {
     /// 이름 URL 이면 다시 풀기 스레드를 한 번 띄운다. 이미 돌면 깨워 이 J1 의 집합을 바로 재게 한다.
     /// IP URL 은 풀 이름이 없다
     fn start_recheck(self: &Arc<Self>) {
-        let host = self.base.host.as_str();
+        let host = self.base().host;
+        let host = host.as_str();
         if host.is_empty() || is_ip(host) || self.recheck_stopped.load(Ordering::SeqCst) {
             return;
         }
@@ -569,7 +595,8 @@ impl Gate {
     /// 이름 URL 의 주소를 다시 푼다. J1 뒤 첫 풀이가 그때의 집합이고 그 뒤 달라지면 「확인 전」이다. IP URL
     /// 은 보지 않는다. 풀지 못하면 이전 집합을 그대로 둔다
     pub fn recheck_addresses(&self) {
-        let host = self.base.host.as_str();
+        let host = self.base().host;
+        let host = host.as_str();
         if host.is_empty() || is_ip(host) {
             return;
         }
@@ -702,7 +729,8 @@ impl Pair {
         {
             let g = lock(&self.inner);
             // 증명하지 못하는 주소가 heartbeat 마다 10초짜리 hello 를 물지 않게 한다(리뷰 5 LOW 3)
-            if g.unproved_move.as_ref().is_some_and(|(at, when)| *at == shown && now - when < WARN_REPEAT_SECONDS) { // mutcheck: rs-unproved-move-rechecked-every-time
+            // 같은 주소는 5초 안에 다시 hello 하지 않는다 — 위장 서버가 12초 뒤 진짜로 바뀌면 곧 따른다(RP105)
+            if g.unproved_move.as_ref().is_some_and(|(at, when)| *at == shown && now - when < UNPROVED_MOVE_RECHECK_SECONDS) { // mutcheck: rs-unproved-move-rechecked-every-time
                 return false;
             }
         }
@@ -712,6 +740,30 @@ impl Pair {
         lock(&self.inner).unproved_move = Some((shown.clone(), now));
         self.warn(("moved".to_string(), shown.clone()), &format!("{shown} was announced as the new coordinator but does not prove its identity — not following it"));
         false
+    }
+
+    /// 상태 파일에 쓴 마지막 이유(없으면 None)
+    pub fn reason(&self) -> Option<String> {
+        lock(&self.inner).reason.clone()
+    }
+
+    /// 서버를 옮겼다(관문의 대상은 부르는 쪽이 이미 바꿨다) — 옛 주소의 「증명 못 함」 기억을 비운다
+    pub fn moved(&self) {
+        lock(&self.inner).unproved_move = None;
+    }
+
+    /// 다시 찾기가 서버를 하나도(`ambiguous` 가 아니면) 못 골랐다(M13 PR3, §4.7). `auto` 면 상태 파일에
+    /// 이유를 쓰고(M9 §4.2 3), 고정 주소면 파일을 덮지 않는다 — 경고 한 줄만이다
+    pub fn discovery_failed(&self, ambiguous: bool, auto: bool) {
+        let (reason, sentence) = if ambiguous {
+            ("discovery_ambiguous", "several servers prove this worker's identity — a copied data_dir is not supported (decision 289)")
+        } else {
+            ("discovery_none", "no server on this network proves this worker's identity — retrying")
+        };
+        if auto { // mutcheck: rs-fixed-address-discovery-writes-state
+            self.update(Update { server_identity: Some("unknown".into()), reason: Some(Some(reason.to_string())), ..Update::default() });
+        }
+        self.warn(("discovery".to_string(), reason.to_string()), sentence);
     }
 
     pub fn finishing(&self) -> Option<String> {
@@ -1013,6 +1065,7 @@ pub(crate) mod testkit {
     #[derive(Default)]
     pub struct AddressMap {
         pairs: Mutex<Vec<(SocketAddr, SocketAddr)>>,
+        blocked: Mutex<Vec<SocketAddr>>,
     }
 
     impl AddressMap {
@@ -1024,9 +1077,17 @@ pub(crate) mod testkit {
             self.pairs.lock().unwrap().push((from.parse().expect("a socket address"), to));
         }
 
+        /// 그 주소로 가는 길을 막는다 — 연결이 실패한다(RP94)
+        pub fn block(&self, from: &str) {
+            self.blocked.lock().unwrap().push(from.parse().expect("a socket address"));
+        }
+
         pub fn connect_fn(self: &Arc<Self>) -> Arc<ConnectFn> {
             let me = self.clone();
             Arc::new(move |addr: &SocketAddr, timeout: Duration| {
+                if me.blocked.lock().unwrap().contains(addr) {
+                    return Err(std::io::Error::new(std::io::ErrorKind::ConnectionRefused, "blocked by the test address map"));
+                }
                 let target = me.pairs.lock().unwrap().iter().find(|(from, _)| from == addr).map_or(*addr, |(_, to)| *to);
                 http::connect(&target, timeout)
             })

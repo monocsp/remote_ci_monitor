@@ -126,6 +126,21 @@ pub fn owner_of(server: &str, server_name: &str, token_name: &str) -> Value {
     ])
 }
 
+/// 새 폴더에 쓰는 주인(첫째)과 제 것으로 받아들이는 주인들(M13 PR3, 결정 691). 주인은 설정의 글
+/// (`configured`, 찾은 서버면 `auto`)로 센다. 설정이 `auto` 가 아니면 지금 붙은 주소(`server`)로 센
+/// 폴더도 받는다 — 옮긴 서버로 시작한 앞 프로세스가 남긴 것이다. Python `owner_of` ·
+/// `owner_alternates` 와 같고 `tests/vectors/pairing/owner.json` 이 두 쪽을 묶는다
+pub fn owners_for(configured: &str, server: &str, server_name: &str, token_name: &str) -> (Value, Vec<Value>) {
+    let configured = if py_strip(configured).is_empty() { "auto" } else { configured }; // mutcheck: rs-owner-ignores-configured-text
+    let primary = owner_of(configured, server_name, token_name);
+    if py_strip(configured) == "auto" {
+        return (primary, Vec::new());
+    }
+    let other = owner_of(server, server_name, token_name);
+    let alts = if other.same(&primary) { Vec::new() } else { vec![other] }; // mutcheck: rs-owner-only-the-config-text
+    (primary, alts)
+}
+
 // ── 락 ───────────────────────────────────────────────────────────────────────
 
 /// Python `try_lock`: `flock(LOCK_EX | LOCK_NB)` 로 잠가 본다. 잠그면 fd(놓으면 풀린다), 누가 쥐고
@@ -942,6 +957,52 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    fn texts(v: &Value, key: &str) -> Vec<String> {
+        match v.get(key) {
+            Some(Value::Array(items)) => items.iter().map(|i| i.as_str().unwrap().to_string()).collect(),
+            _ => panic!("no list {key}"),
+        }
+    }
+
+    #[test]
+    fn rp196_the_owner_is_the_configured_text_and_the_moved_address_is_also_taken() {
+        // RP196 — 같은 벡터를 Python(`tests/test_worker_owner_m13.py`)도 먹는다
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/vectors/pairing/owner.json");
+        let doc = json::parse(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let name = doc.get("token_name").and_then(Value::as_str).unwrap().to_string();
+        let server_name = doc.get("server_name").and_then(Value::as_str).unwrap().to_string();
+        let Some(Value::Array(cases)) = doc.get("cases") else { panic!("no cases") };
+        assert!(cases.len() >= 5);
+        for case in cases {
+            let id = case.get("id").and_then(Value::as_str).unwrap();
+            let configured = case.get("configured_server").and_then(Value::as_str).unwrap();
+            let server = case.get("server").and_then(Value::as_str).unwrap();
+            let (primary, alts) = owners_for(configured, server, &server_name, &name);
+            let mut want_write: Vec<Value> = Vec::new();
+            for t in texts(case, "write") {
+                let o = owner_of(&t, &server_name, &name);
+                if !want_write.iter().any(|w| w.same(&o)) {
+                    want_write.push(o);
+                }
+            }
+            assert_eq!(want_write.len(), 1, "{id}");
+            assert!(primary.same(&want_write[0]), "{id}: write");
+            let mut want_accept: Vec<Value> = Vec::new();
+            for t in texts(case, "accept") {
+                let o = owner_of(&t, &server_name, &name);
+                if !want_accept.iter().any(|w| w.same(&o)) {
+                    want_accept.push(o);
+                }
+            }
+            let mut got = vec![primary];
+            got.extend(alts);
+            assert_eq!(got.len(), want_accept.len(), "{id}: accept count");
+            for (g, w) in got.iter().zip(&want_accept) {
+                assert!(g.same(w), "{id}: accept");
+            }
+        }
     }
 
     fn vector(name: &str) -> Value {

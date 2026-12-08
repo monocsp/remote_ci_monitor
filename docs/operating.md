@@ -1634,9 +1634,10 @@ yet, and exits 2 with one line:
 rcm: server = "auto" is not supported by the Rust worker yet — use implementation = "python"
 ```
 
-The same line names `server = ""` and an `https://` server: the Rust worker has no TLS, and it
-does not look for a server by itself yet (a paired `server = "auto"` is refused with the same
-line). Run those machines on the Python worker. The Rust worker does not follow
+The same line names `server = ""` and an `https://` server: the Rust worker has no TLS, and a
+worker that is **not paired** does not look for a server by itself (it would send its token to
+whoever answers). A paired worker may use `server = "auto"`: see
+[A paired Rust worker](#a-paired-rust-worker). Run the others on the Python worker. The Rust worker does not follow
 redirects either. A 3xx answer counts as a failed request: the worker backs off as for a 5xx,
 keeps what it has to report, and logs once a minute
 
@@ -1655,6 +1656,24 @@ defaults (22 and empty): the Rust worker has no SSH preparation
 A worker whose `worker.toml` holds `pair_secret` (written by `rcm setup --pair`) can set
 `implementation = "rust"`; nothing else changes in the file. It then behaves like a paired Python
 worker:
+
+- With `server = "auto"` the front end looks for the coordinator on the network, keeps only a
+  server that proves it is the coordinator, and hands that address to `rcmw`. After **5
+  connection failures in a row** (then every 5th) `rcmw` looks again: it starts a small Python
+  helper process (it carries no token and no pairing secret), asks it for candidate addresses,
+  says hello to at most 8 of them, and moves only when exactly one proves itself. If none or
+  several do, an `auto` worker writes `discovery_none` or `discovery_ambiguous` to its state
+  file and keeps retrying; a worker with a fixed address leaves the file alone, and a fixed
+  loopback address (`127.0.0.1`) never looks. A helper that does not answer in 15 seconds is
+  ended, and it ends by itself when `rcmw` dies.
+- When the coordinator is replaced (`503 handed_over`), the worker says hello to the new address
+  and, if it proves itself, moves **without restarting**: the process, the session and the
+  running jobs stay, and the next request goes to the new coordinator. It writes
+  `<data_dir>/server-moved.json` (mode 0600) with the text from `worker.toml` as `from`. An
+  address that does not prove itself gets no token and is asked again after 5 seconds.
+- The folder name under `worker-sessions/` is computed from the text in `worker.toml` (`auto`
+  for a found server), not from the address in use, so a worker that restarts after a move, or
+  switches between the Python and the Rust worker, still finds the results of its finished jobs.
 
 - `rcm worker` says hello to the coordinator **before** it asks for `rcmw`, for the version
   follow and for anything else that carries the token. A server that cannot prove it is the

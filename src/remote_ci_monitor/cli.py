@@ -5479,12 +5479,23 @@ def cmd_worker(args: argparse.Namespace) -> int:
             # M13 PR2 — 짝지은 설정은 같은 `RemoteWorker` 를 만들고 관문을 따라가기 ·
             # 바이너리 받기보다 먼저 세운다(F3). 신호 처리기는 달지 않는다 — 받는 동안 온
             # SIGTERM 이 앞단을 바로 끝낸다(F34)
+            auto = cfg.wants_discovery
             worker = RemoteWorker(
                 cfg,
-                client=_worker_client(cfg),
+                client=None if auto else _worker_client(cfg),
                 once=bool(getattr(args, "once", False)),
-                discover=None,
+                discover=(
+                    _worker_discover(cfg, paired=True, discovered=discovered) if auto else None
+                ),
             )
+            if auto:
+                # M13 PR3 — 짝지은 `auto` 는 hello 를 통과한 서버를 앞단이 찾아 넘긴다(§4.2).
+                # 0개 · 둘 이상이면 물러서며 다시 — 토큰은 그 앞에 나가지 않는다
+                try:
+                    worker.find_paired_server()  # mutcheck: m13-rust-auto-skips-find
+                except WorkerExit as e:
+                    return e.code
+                cfg.server = worker.client.server
             gate = getattr(worker, "pair", None)
             follow.set_pair_gate(gate)  # mutcheck: rs-front-end-gate-after-follow
         # M5u — 따라가기 ① 뒤 같은 PID 로 `rcmw run`(결정 363). None 이면 Python 워커로
