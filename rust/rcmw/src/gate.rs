@@ -395,6 +395,11 @@ impl Gate {
         h
     }
 
+    /// 다른 후보 주소에 같은 비밀로 hello 하나(옮김 알림 검증). 이 관문의 상태는 바꾸지 않는다
+    pub fn hello_at(&self, server: &str) -> Hello {
+        pair_hello(&self.link, &base_url(server), &self.pair_id, &self.k, self.hello_deadline)
+    }
+
     /// `url` 이 이 관문이 확인하는 서버로 가나 — 정규형 `dialed` 가 같을 때만
     pub fn serves(&self, url: &str) -> bool {
         let there = base_url(url);
@@ -686,6 +691,16 @@ impl Pair {
 
     pub fn dialed(&self) -> String {
         self.gate.dialed()
+    }
+
+    /// 옮겨 가라는 알림의 주소가 같은 신원을 증명하나(M9 결정 310). 아니면 경고 한 줄이고 거짓이다
+    pub fn proves_move(&self, to: &str) -> bool {
+        if self.gate.hello_at(to).verdict == HelloVerdict::Ok {
+            return true;
+        }
+        let shown = pairing::redact_userinfo(to);
+        self.warn(("moved".to_string(), shown.clone()), &format!("{shown} was announced as the new coordinator but does not prove its identity — not following it"));
+        false
     }
 
     pub fn finishing(&self) -> Option<String> {

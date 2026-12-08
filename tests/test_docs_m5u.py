@@ -238,7 +238,7 @@ def test_rw25_p6_g3_the_fallback_sentence_names_the_one_404_that_runs_python():
     assert f"`rcm: {line}`" in body
     # 문서의 줄은 시작이 찍는 그 꼴이다
     assert '"no rcmw {e.version} for {e.target} on the server — running the Python worker"' in (
-        inspect.getsource(worker_launch.run_rust)
+        inspect.getsource(worker_launch._run_rust)
     )
     assert "`404 no_worker_binary`" in body
     assert "no automatic fallback" in body

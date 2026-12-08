@@ -2305,6 +2305,12 @@ impl Worker {
             }
             return;
         }
+        if self.drain.moved_to().is_some() {
+            return; // 둘째 알림은 처음 것을 바꾸지 않는다
+        }
+        if self.pair.as_ref().is_some_and(|p| !p.proves_move(to)) { // mutcheck: rs-handed-over-without-proof
+            return; // 짝지은 워커는 알림의 주소가 같은 신원을 증명해야 옮긴다 — 파일도 드레인도 없다
+        }
         if !self.drain.moved(to) {
             return;
         }
@@ -4565,6 +4571,21 @@ mod tests {
             clock,
         );
         (w, logs)
+    }
+
+    #[test]
+    fn rp104_a_paired_worker_does_not_drain_for_a_moved_notice_that_cannot_prove_itself() {
+        // 리뷰 4 MED 3 — 짝지은 워커는 알림의 주소가 hello 를 통과해야 옮긴다(Python 과 같다)
+        let srv = start(|_, _| Some(answer(200, "{}")));
+        let data = tmp("rp104");
+        let clock = crate::gate::testkit::ManualClock::new(1000.0);
+        let (mut w, _) = worker_at(&srv.url(), &data, false);
+        let (pair, said) = test_pair_logged("rp104", &clock);
+        Arc::get_mut(&mut w).unwrap().pair = Some(pair);
+        w.note_moved("http://127.0.0.1:9");
+        assert!(w.drain.moved_to().is_none(), "drained for an address that did not prove itself");
+        assert!(!data.join(MOVED_FILE).exists(), "wrote server-moved.json for an unproved address");
+        assert!(said.lock().unwrap().iter().any(|l| l.contains("does not prove")), "{:?}", said.lock().unwrap());
     }
 
     fn path_of(req: &crate::http::testserver::Seen) -> String {

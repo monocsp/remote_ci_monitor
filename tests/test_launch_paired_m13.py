@@ -509,3 +509,64 @@ def test_rp48_b_the_exec_argv_and_environment_never_carry_the_pair_secret(
     text = "\n".join([*argv, *env.keys(), *env.values()])
     for secret in (coord.pair_secret, coord.k.hex(), coord.token):
         assert secret not in text
+
+
+def test_rp191_c_a_proved_move_is_followed_the_gate_moves_and_the_exec_runs_once(
+    front, monkeypatch, tmp_path, rec, coord
+):
+    """리뷰 4 HIGH 1 — 증명된 옮김 뒤 관문도 새 서버의 것이다. 아니면 바이너리를 영영 못 받는다."""
+    other = Recorder()
+    try:
+        serve(rec, coord)
+        serve(other, coord)
+        rec.routes[("GET", BIN_ROUTE)] = lambda r, s: jbody(
+            503, {"error": "moved", "code": "handed_over", "to_url": other.url}
+        )
+        sleeps: list[float] = []
+
+        def sleep(seconds: float) -> None:
+            sleeps.append(seconds)
+            if len(sleeps) >= 5:
+                raise _StopWaiting
+
+        monkeypatch.setattr(worker_launch, "_launch_sleep", sleep)
+        fake = FakeExec()
+        cfg = paired_toml(tmp_path, rec, coord)
+        run_main(monkeypatch, ["worker", "--config", str(cfg)], fake)
+        assert len(fake.calls) == 1, (sleeps, other.paths())
+        assert fake.handoff["server"].rstrip("/") == other.url.rstrip("/")
+        mine = [s.path for s in other.seen]
+        assert mine and mine[0] == "/pair/hello", mine
+    finally:
+        other.close()
+
+
+def _exited(tmp_path, coord):
+    status, doc = read_pair_state(tmp_path / "wd", coord.pair_id)
+    assert status == "ok", status
+    return doc["exited"]
+
+
+def test_rp191_d_every_non_exec_return_of_the_front_end_writes_exited(
+    front, monkeypatch, tmp_path, rec, coord
+):
+    """리뷰 4 MED 2 — 종료 2 (바이너리 거절) 도 `exited` 를 쓴다."""
+    serve(rec, coord)
+    rec.routes[("GET", BIN_ROUTE)] = lambda r, s: jbody(403, {"error": "no", "code": "forbidden"})
+    cfg = paired_toml(tmp_path, rec, coord)
+    assert run_main(monkeypatch, ["worker", "--config", str(cfg)], FakeExec()) == 2
+    got = _exited(tmp_path, coord)
+    assert got and got["code"] == 2
+
+
+def test_rp191_e_an_exec_error_still_writes_exited_1(front, monkeypatch, tmp_path, rec, coord):
+    serve(rec, coord)
+
+    class Boom(FakeExec):
+        def __call__(self, path, argv, env):
+            raise OSError(8, "Exec format error")
+
+    cfg = paired_toml(tmp_path, rec, coord)
+    assert run_main(monkeypatch, ["worker", "--config", str(cfg)], Boom()) == 1
+    got = _exited(tmp_path, coord)
+    assert got and got["code"] == 1

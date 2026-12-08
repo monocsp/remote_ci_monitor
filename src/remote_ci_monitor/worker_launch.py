@@ -463,6 +463,47 @@ def run_rust(
     worker: Any = None,
     clock: Callable[[], float] = time.time,
 ) -> int | None:
+    """`_run_rust` 를 감싼다 — 짝지은 설정이면 exec 로 넘기지 않고 끝나는 모든 길에서 상태 파일에
+    `exited` 를 쓴다(리뷰 4 MED 2). `None`(Python 워커로 계속)은 같은 상태 파일을 이어 쓰므로
+    닫지 않는다."""
+    if worker is None:
+        return _run_rust(
+            args,
+            cfg,
+            follow_start=follow_start,
+            follow_policy=follow_policy,
+            err=err,
+            worker=None,
+            clock=clock,
+        )
+    worker.open_pair_state()
+    code: int | None = 1  # 예외로 나가면 1
+    try:
+        code = _run_rust(
+            args,
+            cfg,
+            follow_start=follow_start,
+            follow_policy=follow_policy,
+            err=err,
+            worker=worker,
+            clock=clock,
+        )
+        return code
+    finally:
+        if code is not None:  # mutcheck: m13-front-exits-without-exited
+            worker.close_pair_state(code)
+
+
+def _run_rust(
+    args: Any,
+    cfg: WorkerConfig,
+    *,
+    follow_start: Callable[[Any, Any], Any],
+    follow_policy: Callable[[Any], tuple[bool, str | None]],
+    err: Callable[[str], None],
+    worker: Any = None,
+    clock: Callable[[], float] = time.time,
+) -> int | None:
     """`cmd_worker` 의 Rust 갈래 — 따라가기 ① 뒤 바이너리 검사, 넘기기, exec. 돌아오면 종료 코드.
 
     None 은 「Python 워커로 돈다」이다. 서버가 그 버전의 바이너리가 없다고 404
@@ -472,14 +513,12 @@ def run_rust(
         # 짝지은 설정(M13 PR2, §4.2 5) — 따라가기와 바이너리 받기는 토큰을 싣는다. 서버가
         # 증명한 뒤에만 그 길로 간다. `check_protocol` 이 J2 ~ J13 을 판정하고, 물러서며
         # 기다리고, 검증된 401 이면 종료 0
-        worker.open_pair_state()
         if getattr(args, "follow_enabled", False) or not cfg.rust_binary:
             try:
                 worker.check_protocol()  # mutcheck: rs-front-end-skips-the-gate
             except _worker_exit_type() as e:
                 if e.message:
                     err(e.message)
-                worker.close_pair_state(e.code)
                 return e.code
     state = None
     if getattr(args, "follow_enabled", False):
@@ -558,6 +597,15 @@ def run_rust(
                 except OSError as oe:
                     err(f"cannot remember the move: {oe.strerror or oe}")
             cfg.server = m.to
+            if worker is not None:
+                # 관문도 새 서버의 것이다 — 아니면 토큰 요청이 `PairElsewhere` 로 막혀 못 받는다
+                old = worker.pair
+                new = old.sibling(m.to)
+                new.listeners.extend(old.listeners)
+                for_follow = new  # mutcheck: m13-front-keeps-the-old-gate-after-a-move
+                follow.replace_pair_gate(old, for_follow)
+                worker.pair = new
+                old.stop()
             hops += 1
         except LaunchError as e:
             for line in str(e).splitlines():
@@ -580,5 +628,7 @@ def run_rust(
         exec_rust(binary, doc, args.follow_argv, environ=environ, execve=args.follow_execve)
     except OSError as e:
         err(f"cannot start {binary}: {e.strerror or e}")
+        if worker is not None:
+            worker.close_pair_state(1, after_release=True)  # 넘기기 전에 놓았어도 `exited` 는 쓴다
         return 1
     return 0  # 가짜 execve 가 돌아온 경우(시험)
