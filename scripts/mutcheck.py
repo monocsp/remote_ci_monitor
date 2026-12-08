@@ -27572,19 +27572,6 @@ MUTANTS = (
         ),
     ),
     Mutant(
-        # 확인에 5xx 가 오면 5초 뒤 다시 보내지 않고 되돌린다
-        name="m9-commit-5xx-rolls-back",
-        path="src/remote_ci_monitor/become.py",
-        old=(
-            "                # mutcheck: m9-commit-5xx-rolls-back\n"
-            "                if e.status >= 500:"
-        ),
-        new=("                if False:"),
-        tests=(
-            "tests/test_e2e_handover.py::test_review1_m3_a_5xx_answer_to_the_confirm_is_retried_not_rolled_back",
-        ),
-    ),
-    Mutant(
         # 다시 시작한 러너가 ② 의 흔적을 다시 판정한다(도중에 꺼지면 남은 것을 못 옮긴다)
         name="m9-aside-retests-traces",
         path="src/remote_ci_monitor/become.py",
@@ -27625,19 +27612,6 @@ MUTANTS = (
         ),
     ),
     Mutant(
-        # 서비스 뒤에 되돌려도 은퇴 모드의 서비스를 다시 올리지 않는다
-        name="m9-retired-service-not-restored",
-        path="src/remote_ci_monitor/become.py",
-        old=(
-            "        # mutcheck: m9-retired-service-not-restored\n"
-            '        if manager is not None and self.state.get("retired_service_removed"):\n'
-        ),
-        new=("        if False:\n"),
-        tests=(
-            "tests/test_e2e_handover.py::test_review1_l7_a_rollback_after_services_puts_the_retired_service_back",
-        ),
-    ),
-    Mutant(
         # 받은 DB 를 기본 권한(0644)으로 만든다
         name="m9-db-world-readable",
         path="src/remote_ci_monitor/become.py",
@@ -27663,6 +27637,82 @@ MUTANTS = (
         new=("                pass\n"),
         tests=(
             "tests/test_e2e_handover.py::test_review1_a_link_in_the_data_folder_is_not_followed_when_placing",
+        ),
+    ),
+    Mutant(
+        # 확인에 5xx 가 오면 5초 뒤 다시 보내지 않고 거절로 본다
+        name="m9-commit-5xx-rolls-back",
+        path="src/remote_ci_monitor/become.py",
+        old=(
+            "                # mutcheck: m9-commit-5xx-rolls-back\n"
+            "                if e.status == 0 or e.status >= 500:\n"
+        ),
+        new=("                if e.status == 0:\n"),
+        tests=(
+            "tests/test_e2e_handover.py::test_review1_m3_a_5xx_answer_to_the_confirm_is_retried_not_rolled_back",
+        ),
+    ),
+    Mutant(
+        # 확인에 답이 없어도 말미 뒤에 멈추지 않고 영원히 다시 보낸다
+        name="m9-commit-retries-for-ever",
+        path="src/remote_ci_monitor/become.py",
+        old=(
+            "                    # mutcheck: m9-commit-retries-for-ever\n"
+            "                    if now - silent_since >= CONFIRM_GIVE_UP_SECONDS:\n"
+        ),
+        new=("                    if False:\n"),
+        tests=(
+            "tests/test_e2e_handover.py::test_review2_m1_a_confirm_that_never_gets_an_answer_gives_up_after_the_grace",
+        ),
+    ),
+    Mutant(
+        # 확인을 보낸 뒤 410 · 403 · 400 이 오면 상태 파일을 남기지 않고 되돌린다
+        name="m9-commit-refusal-rolls-back",
+        path="src/remote_ci_monitor/become.py",
+        old=(
+            "                # mutcheck: m9-commit-refusal-rolls-back\n"
+            '                self._leave_run(f"the old coordinator answered {e.status} '
+            '({code or e.message})")\n'
+        ),
+        new=("                raise\n"),
+        tests=(
+            "tests/test_e2e_handover.py::test_review2_m1_l3_after_the_confirm_was_sent_these_answers_do_not_roll_back",
+        ),
+    ),
+    Mutant(
+        # 서비스 뒤에 되돌려도 은퇴 모드의 서비스를 다시 올리지 않는다
+        name="m9-retired-service-not-restored",
+        path="src/remote_ci_monitor/become.py",
+        old=("        # mutcheck: m9-retired-service-not-restored\n        if (\n"),
+        new=("        if False and (\n"),
+        tests=(
+            "tests/test_e2e_handover.py::test_review1_l7_a_rollback_after_services_puts_the_retired_service_back",
+        ),
+    ),
+    Mutant(
+        # 복구가 끝나지 않았어도 은퇴 모드의 서비스를 올린다
+        name="m9-retired-service-back-after-failed-restore",
+        path="src/remote_ci_monitor/become.py",
+        old=(
+            "            # mutcheck: m9-retired-service-back-after-failed-restore\n"
+            "            and restored\n"
+        ),
+        new=("            and True\n"),
+        tests=(
+            "tests/test_e2e_handover.py::test_review2_l2_a_restore_that_fails_does_not_put_the_retired_service_back",
+        ),
+    ),
+    Mutant(
+        # 표식이 돌아오지 않았어도 은퇴 모드의 서비스를 올린다
+        name="m9-retired-service-needs-the-marker",
+        path="src/remote_ci_monitor/become.py",
+        old=(
+            "            # mutcheck: m9-retired-service-needs-the-marker\n"
+            "            and (self.server_data_dir / MARKER_FILE).is_file()\n"
+        ),
+        new=("            and True\n"),
+        tests=(
+            "tests/test_e2e_handover.py::test_review2_l2_a_restore_that_fails_does_not_put_the_retired_service_back",
         ),
     ),
 )
