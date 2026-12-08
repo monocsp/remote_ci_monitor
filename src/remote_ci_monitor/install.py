@@ -25,7 +25,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, TextIO
 
-from remote_ci_monitor import __version__
+from remote_ci_monitor import __version__, leave_marker
 from remote_ci_monitor import setup as rcm_setup
 from remote_ci_monitor.core import install as ci
 from remote_ci_monitor.core import setup as core_setup
@@ -753,13 +753,24 @@ def _install(env: Env, args: argparse.Namespace) -> int:
     assert marker is not None
     manager = core_setup.manager_of(env.platform)
     config = _config_of(marker)
+    # 끊은 설정인가(M10 §13 16 행) — 한 번 판정하고 그 답을 끝까지 쓴다. 참이면 그 설정은
+    # 「설치됨」으로도 「짝지었음」으로도 세지 않는다
+    # mutcheck: install-marked-config-counts-as-paired
+    left = bool(config is not None and leave_marker.left_config(config))
     have_service = bool(
         marker.label
         and manager
         and os.path.lexists(core_setup.install_path(marker.label, manager, env.home))
     )
+    # 짝지은 뒤 등록 앞에서 끊긴 실행(§13 16 행 (3)): 설치된 서비스 파일이 준비된 사본과 다르다
+    unfinished = bool(
+        marker.role == "worker"
+        and have_service
+        and not left
+        and _unfinished_registration(env, marker, config, manager)
+    )
     # 이미 설치된 워커 — 새 판은 지어 두되 `current` 와 서비스는 그대로다(568)
-    if marker.role == "worker" and have_service:
+    if marker.role == "worker" and have_service and not left and not unfinished:
         env.say(ci.FOLLOWS_COORDINATOR)
         return _finish(env, marker, config, None, announce=False)
     if marker.role in SERVER_ROLES and have_service:
@@ -779,7 +790,7 @@ def _install(env: Env, args: argparse.Namespace) -> int:
         config = _config_of(marker)
         label = marker.label
         return _ready_and_finish(env, marker, config, label, None, previous)
-    paired = marker.role in SERVER_ROLES or (config is not None and env.hello(config))
+    paired = marker.role in SERVER_ROLES or (config is not None and not left and env.hello(config))
     if config is None or not config.exists() or not paired:
         plan_box: list[Any] = []
         world = env.world()
@@ -801,6 +812,10 @@ def _install(env: Env, args: argparse.Namespace) -> int:
             if plan.role == "worker" and not _is_python_worker(plan.config):
                 env.say("rcm-install: this installer pairs Python workers only")
                 return ci.EXIT_FAILED
+            if left:  # 등록 바로 앞에 옛 서비스를 치운다 — 짝짓기 앞에는 건드리지 않았다
+                remove_service(  # mutcheck: install-left-service-not-removed
+                    plan.label or "", manager=plan.manager, from_inside=False
+                )
             register_service(plan.service, label=plan.label or "", manager=plan.manager)
             marker.add_file(
                 core_setup.install_path(plan.label or "", plan.manager, env.home), "service"
@@ -810,8 +825,32 @@ def _install(env: Env, args: argparse.Namespace) -> int:
             label, manager
         )
         if staged.exists():
+            if unfinished:  # 짝짓기는 건너뛰고 옛 서비스를 치운 뒤 등록한다
+                remove_service(label, manager=manager, from_inside=False)
             register_service(staged, label=label, manager=manager)
     return _ready_and_finish(env, marker, config, label, log_path, previous)
+
+
+def _unfinished_registration(
+    env: Env, marker: ci.Marker, config: Path | None, manager: str | None
+) -> bool:
+    """설치된 서비스 파일의 바이트가 설정 폴더에 준비된 사본과 다르면 끊긴 실행이다(§13 16 행 (3)).
+    사본이 없거나 읽지 못하면 아니다 — M8 그대로 둔다. (그 서비스의 프로세스가 없을 때의 판정은
+    이 판에 없다.)"""
+    if config is None or manager is None or not marker.label:
+        return False
+    staged = core_setup.staged_service_dir(config) / core_setup.service_file_name(
+        marker.label, manager
+    )
+    installed = core_setup.install_path(marker.label, manager, env.home)
+    try:
+        return (
+            staged.is_file()
+            and not staged.is_symlink()
+            and installed.read_bytes() != staged.read_bytes()
+        )
+    except OSError:
+        return False
 
 
 def _is_python_worker(config: Path) -> bool:
