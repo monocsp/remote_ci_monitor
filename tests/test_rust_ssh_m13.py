@@ -6,8 +6,13 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
+import json
 import re
+import socket
+import sys
+import threading
 from datetime import timedelta
 from pathlib import Path
 
@@ -19,7 +24,11 @@ from remote_ci_monitor import worker_helper, worker_launch
 from remote_ci_monitor.client import ClientError
 from remote_ci_monitor.core import pairing as cp
 from remote_ci_monitor.core import sshfiles as sf
-from test_ssh_offer_m10 import OTHER, home, sub  # noqa: F401  (픽스처)
+from test_e2e_pair_move_rust_m13 import seen, serve
+from test_e2e_pair_rust_m13 import stop, wait_until
+from test_pairing_client import jbody
+from test_rust_leave_m13 import _config, _launch, binary, box  # noqa: F401  (픽스처)
+from test_ssh_offer_m10 import OTHER, PUB, home, sub  # noqa: F401  (픽스처)
 
 SSH_TOKEN = "tok-ssh"
 
@@ -154,3 +163,137 @@ def test_rp137_an_old_last_contact_keeps_the_bytes(sub):  # noqa: F811
     out = _ssh_helper(sub, last_ok_age=3 * 3600)
     assert out and out[-1]["type"] == "done", out
     assert sub.ak_bytes() == before
+
+
+# ── 진짜 Rust 워커 + 진짜 도우미 `ssh`(RP133 · RP139) ────────────────────────────────────────────
+# 서버 · sshd · 호스트 키 폴더 · `ssh` 는 대역이고 홈은 주입한 것이다. 도우미는 발사기로 뜬다:
+# 호스트 키 폴더(`ssh_offer.HOST_KEY_DIR`)만 이 시험의 폴더로 바꾸고 나머지는 같은
+# `worker_helper.main` 이다. 설정에 `ssh_port` 와 `ssh_authorized_keys` 를 적어 `sshd -G` 와
+# 계정 홈을 보지 않게 한다
+
+
+class SshdDouble:
+    """루프백에서 `SSH-2.0-` 배너만 내는 서버 — 도우미의 배너 확인(2초)이 본다."""
+
+    def __init__(self) -> None:
+        self.sock = socket.socket()
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.listen(8)
+        self.port = self.sock.getsockname()[1]
+        threading.Thread(target=self._serve, daemon=True).start()
+
+    def _serve(self) -> None:
+        while True:
+            try:
+                conn, _ = self.sock.accept()
+            except OSError:
+                return
+            with contextlib.suppress(OSError):
+                conn.sendall(b"SSH-2.0-double\r\n")
+                conn.close()
+
+    def close(self) -> None:
+        self.sock.close()
+
+
+HELPER_LAUNCHER = (
+    "import sys\n"
+    "sys.path.insert(0, sys.argv[1])\n"
+    "from pathlib import Path\n"
+    "from remote_ci_monitor import ssh_offer, worker_helper\n"
+    "ssh_offer.HOST_KEY_DIR = Path({keys!r})\n"
+    "code = worker_helper.main()\n"
+    "open({done!r}, 'a').write('done\\n')\n"
+    "raise SystemExit(code)\n"
+)
+
+
+def _ssh_rig(tmp_path, coord, rec):
+    """sshd 대역 · 호스트 키 · 가짜 `ssh` · 키 파일(다른 줄 하나가 이미 있다)과 그것을 쓰는 설정."""
+    sshd = SshdDouble()
+    keys = tmp_path / "hostkeys"
+    keys.mkdir(exist_ok=True)
+    (keys / "ssh_host_ed25519_key.pub").write_text(
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5" + "H" * 48 + " host\n", encoding="utf-8"
+    )
+    fake = tmp_path / "fakebin"
+    fake.mkdir(exist_ok=True)
+    (fake / "ssh").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    (fake / "ssh").chmod(0o755)
+    ak = tmp_path / "authorized_keys"
+    ak.write_text(OTHER, encoding="utf-8")
+    ak.chmod(0o600)
+    done = tmp_path / "helper.done"
+    launcher = HELPER_LAUNCHER.format(keys=str(keys), done=str(done))
+    helper = [sys.executable, "-P", "-c", launcher, worker_helper.package_folder()]
+    config = _config(
+        tmp_path,
+        coord,
+        rec.url,
+        extra=f'ssh_port = {sshd.port}\nssh_authorized_keys = "{ak}"\n',
+    )
+
+    def accept(r, s):
+        body = json.loads(s.body)
+        options = "restrict,pty"
+        mac = cp.pair_mac(coord.k, "rcm-ssh-accept-v1", body["nonce"], PUB, options)
+        return jbody(
+            200,
+            {"v": 1, "public_key": PUB, "options": options, "aliases": ["rcm-w1"], "ssh_mac": mac},
+        )
+
+    rec.routes[("POST", "/worker/ssh")] = accept
+    return sshd, ak, done, helper, config, fake
+
+
+def _managed(ak: Path) -> list[str]:
+    return [ln for ln in ak.read_text(encoding="utf-8").splitlines() if "rcm-managed" in ln]
+
+
+@pytest.mark.skipif(not rust_tool.AVAILABLE, reason=rust_tool.SKIP_REASON)
+@pytest.mark.slow
+def test_rp133_rp139_a_registered_rust_worker_prepares_ssh_once_and_a_restart_asks_nothing(
+    binary,  # noqa: F811
+    tmp_path,
+    box,  # noqa: F811
+):
+    # RP133 — 짝지은 Rust 워커가 등록하면 키 파일에 `rcm-managed pair:<pair_id>` 줄이 하나 생기고
+    #         나머지 바이트는 그대로다
+    # RP139 — 같은 data_dir 로 다시 뜬 Rust 워커는 `POST /worker/ssh` 를 보내지 않는다. 준비는 이미
+    #         끝났고 준비한 쪽이 Python 이든 Rust 든 같은 `ssh/state.json` 이다
+    coord, rec = box
+    serve(rec, coord)
+    sshd, ak, done, helper, config, fake = _ssh_rig(tmp_path, coord, rec)
+    posts = lambda: len(seen(rec, "POST", "/worker/ssh"))  # noqa: E731
+    try:
+        proc = _launch(
+            binary, tmp_path, coord, rec.url, config=config, helper=helper, path_front=fake
+        )
+        try:
+            wait_until(lambda: done.exists() and _managed(ak), "the key line", timeout=90)
+        finally:
+            stop(proc)
+        managed = _managed(ak)
+        assert len(managed) == 1 and f"pair:{coord.pair_id}" in managed[0], managed
+        rest = "".join(
+            ln
+            for ln in ak.read_text(encoding="utf-8").splitlines(keepends=True)
+            if "rcm-managed" not in ln
+        )
+        assert rest == OTHER
+        first = posts()
+        assert first >= 1
+        runs = done.read_text().count("done")
+        # 같은 data_dir 로 다시 — 도우미는 다시 돌지만 아무것도 묻지 않는다
+        proc = _launch(
+            binary, tmp_path, coord, rec.url, config=config, helper=helper, path_front=fake
+        )
+        try:
+            wait_until(
+                lambda: done.read_text().count("done") > runs, "the second helper", timeout=90
+            )
+        finally:
+            stop(proc)
+        assert posts() == first, "a restart sent POST /worker/ssh again"
+    finally:
+        sshd.close()

@@ -30356,6 +30356,26 @@ MUTANTS = (
         runner="cargo",
     ),
     Mutant(
+        # 등록한 뒤 도우미 ssh 를 돌리지 않는다 — 키 파일에 줄이 생기지 않는다
+        name="rs-ssh-helper-never-runs",
+        path="rust/rcmw/src/worker.rs",
+        old="            me.ssh_now(); // mutcheck: rs-ssh-helper-never-runs\n",
+        new="",
+        tests=(
+            "tests/test_rust_ssh_m13.py::test_rp133_rp139_a_registered_rust_worker_prepares_ssh_once_and_a_restart_asks_nothing",
+        ),  # noqa: E501
+    ),
+    Mutant(
+        # 준비가 끝난 컴퓨터도 다시 뜨면 제안을 다시 보낸다
+        name="m13-ssh-restart-asks-again",
+        path="src/remote_ci_monitor/ssh_offer.py",
+        old="        return path is None or sf.find_line(_read_text(path), self.pair_id) is None\n",
+        new="        return True\n",
+        tests=(
+            "tests/test_rust_ssh_m13.py::test_rp133_rp139_a_registered_rust_worker_prepares_ssh_once_and_a_restart_asks_nothing",
+        ),  # noqa: E501
+    ),
+    Mutant(
         # `.rcm-left-` 로 시작하는 모든 폴더를 지운다
         name="rs-leftovers-loose-name",
         path="rust/rcmw/src/leftovers.rs",

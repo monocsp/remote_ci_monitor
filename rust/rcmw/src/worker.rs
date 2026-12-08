@@ -1093,7 +1093,7 @@ impl Worker {
         }
         let me = Arc::clone(self);
         let run = move || {
-            me.ssh_now();
+            me.ssh_now(); // mutcheck: rs-ssh-helper-never-runs
             me.sshing.store(false, Ordering::SeqCst);
         };
         #[cfg(test)]

@@ -186,7 +186,17 @@ def _mark(data: Path, token: str, state: str) -> None:
 
 
 def _launch(
-    binary, tmp_path, coord, url, *, grace=10, config=None, helper=None, once=False, lanes=1
+    binary,
+    tmp_path,
+    coord,
+    url,
+    *,
+    grace=10,
+    config=None,
+    helper=None,
+    once=False,
+    lanes=1,
+    path_front=None,
 ) -> subprocess.Popen:
     """짝지은 Rust 워커. `config` 가 있으면 다시 실행할 앞단이 그 파일을 읽는다.
     `helper` 는 도우미를 띄울 명령(`argv`)을 바꾼다 — 도우미 대역이다."""
@@ -205,7 +215,10 @@ def _launch(
     if helper:
         doc["helper"]["argv"] = list(helper)
     fd = worker_launch.handoff_fd(doc)
-    env = isolated_home_env(tmp_path, {"PATH": os.environ.get("PATH", "")})
+    path = os.environ.get("PATH", "")
+    if path_front:
+        path = f"{path_front}{os.pathsep}{path}"
+    env = isolated_home_env(tmp_path, {"PATH": path})
     try:
         return subprocess.Popen(
             [str(binary), "run", "--handoff-fd", str(fd), "--", "worker"],
@@ -220,14 +233,14 @@ def _launch(
         os.close(fd)
 
 
-def _config(tmp_path: Path, coord, url: str, *, grace: int = 10) -> Path:
+def _config(tmp_path: Path, coord, url: str, *, grace: int = 10, extra: str = "") -> Path:
     """앞단이 다시 실행되어 읽는 `worker.toml` — 진짜 홈이 아니라 시험의 홈 아래다."""
     path = tmp_path / "home" / ".config" / "rcm" / "worker.toml"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
         f'server = "{url}"\ntoken = "{coord.token}"\npair_secret = "{coord.pair_secret}"\n'
         f'data_dir = "{tmp_path / "wd"}"\nname = "w1"\nimplementation = "rust"\n'
-        f"grace_seconds = {grace}\n",
+        f"grace_seconds = {grace}\n{extra}",
         encoding="utf-8",
     )
     path.chmod(0o600)
