@@ -1740,6 +1740,8 @@ worker:
   and continues from `handover-run.json`. The helper works under
   `helper-handover.lock` in the worker's `data_dir`, so two runners never run at once; the second
   waits 30 seconds and then gives up without touching the run file.
+  Every HTTP answer of the old main counts as "reachable", a 503 too: `rcmw` passes it to the
+  helper, which keeps the old main's last-seen time current.
 - If the worker or the machine dies in the middle of a handover, the front end finds
   `handover-run.json` and runs the **Python worker** until the handover ends, because the old main
   no longer hands out `rcmw`: it logs `a coordinator handover is in progress — running the Python
@@ -1748,6 +1750,8 @@ worker:
   registration at the new main succeeds (a heartbeat answered with 2xx) and `retired-server.json`
   names that main, `rcmw` starts the helper `retired` (60 seconds), which removes the old server's
   `pair.key`, database and copied files. Never before the registration succeeded.
+  If the cleanup did not finish (the helper answers not ok, or runs out of its 60 seconds), the
+  worker logs why and asks again a minute later.
 
 Not in this release for a paired Rust worker: finding the server with `server = "auto"`, and
 checking a move announcement against the pairing key.
