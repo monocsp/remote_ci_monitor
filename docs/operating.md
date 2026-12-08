@@ -1759,8 +1759,15 @@ worker:
   usual. A stop signal (SIGTERM) ends the copy within one chunk of the file in flight and leaves
   `handover-run.json`, so the next start continues.
 
-Not in this release for a paired Rust worker: finding the server with `server = "auto"`, and
-checking a move announcement against the pairing key.
+- Re-pairing keeps the choice. `rcm setup --pair` (or `--knock`) with `--force config` writes a new
+  `worker.toml` and keeps `implementation` and `rust_binary` from the old one when it parses as
+  TOML and both values pass the same checks as at start (`implementation` is `python` or `rust`,
+  `rust_binary` is empty or an absolute path). If the old file cannot be read as TOML or a value
+  fails its check, pairing still succeeds and the new file has the template's lines (no
+  `implementation`, so Python). A machine with no old file is set up as before.
+
+Not in this release for a paired Rust worker: checking a move announcement against the pairing
+key.
 
 ### Signing and the quarantine attribute
 
@@ -2307,8 +2314,8 @@ removed or has been quiet for 7 days. Use it when a token leaked and must stop w
 the device when you retire the machine.
 
 **After you remove a worker.** A paired worker that hears the coordinator prove the revocation
-[stops for good](#a-paired-worker-that-stopped-for-good). A worker with a token from
-`rcm token add --worker`, and every Rust worker, does not stop: it keeps asking and gets a 401 each
+[stops for good](#a-paired-worker-that-stopped-for-good). A worker with a
+hand-made token (`rcm token add --worker`) does not stop: it keeps asking and gets a 401 each
 time. It does not come back into the list, but stop the service on that machine too, with
 `launchctl bootout gui/<uid>/<label>` or `systemctl --user disable --now <unit>`.
 

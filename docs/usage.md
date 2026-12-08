@@ -1102,7 +1102,7 @@ build-01** and does not say "this computer".
    connection address must name the same worker. If they do not (a VPN, say), or the token does not
    tell which computer this is, the dialog says so, keeps the confirmation off and points to
    **Connected machines** on the coordinator's page and to `rcm leave` on this computer. A worker made
-   by hand (`rcm token add`) or a Rust worker cannot clean up after itself, so the dialog names
+   by hand (`rcm token add`) cannot clean up after itself, so the dialog names
    `rcm leave` and keeps the confirmation off. While the coordinator is being replaced the server
    refuses, and the dialog says to press again after it.
 3. If the machine changed meanwhile, the dialog shows the new row and asks again; it never sends by
@@ -1502,8 +1502,8 @@ The pictures below are drawn from sample data (an app called `app`, version 1.0.
 With an admin token, the **Connected machines** list of the Nearby tab can hand the coordinator
 over to a worker that was connected with a pairing code. Each worker row has one of two things.
 **Make this the main** starts the handover. A row without it says why: *this device cannot become
-the main* because it was not paired with a code (it uses a hand-made token, or it is a Rust worker,
-so it cannot receive the server's identity key), because its connection is down (you can pick it
+the main* because it was not paired with a code (it uses a hand-made token, so it cannot receive
+the server's identity key), because its connection is down (you can pick it
 once it is back), or because another handover or merge is already under way. A read-only token
 sees none of this and the page asks the server nothing about it.
 

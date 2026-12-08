@@ -32056,6 +32056,26 @@ MUTANTS = (
         tests=("worker::tests::r3_low3_a_retired_cleanup_that_keeps_failing",),
         runner="cargo",
     ),
+    Mutant(
+        # 다시 짝지을 때 옛 `implementation` · `rust_binary` 를 새 파일에 옮기지 않는다
+        name="m13-setup-drops-the-implementation",
+        path="src/remote_ci_monitor/setup.py",
+        old="    for key, value in keep.items():  # mutcheck: m13-setup-drops-the-implementation\n",  # noqa: E501
+        new="    for key, value in {}.items():\n",  # noqa: E501
+        tests=(
+            "tests/test_setup_pair.py::test_rp163_repairing_keeps_implementation_and_rust_binary",
+        ),
+    ),
+    Mutant(
+        # 읽을 수 없는 옛 설정(TOML 오류)에서 짝짓기가 예외로 실패한다
+        name="m13-setup-reads-a-broken-config",
+        path="src/remote_ci_monitor/setup.py",
+        old="    except (OSError, ValueError):  # mutcheck: m13-setup-reads-a-broken-config\n",  # noqa: E501
+        new="    except OSError:\n",  # noqa: E501
+        tests=(
+            "tests/test_setup_pair.py::test_rp164_an_unreadable_or_invalid_old_config_pairs_without_the_implementation",
+        ),
+    ),
 )
 
 

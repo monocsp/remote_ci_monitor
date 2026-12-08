@@ -2294,6 +2294,7 @@ def _paired_config(plan: Plan, job: PairJob, got: Issued) -> bytes:
         text = cli.worker_template(job.url, got.pool, job.lanes, got.name).decode("utf-8")
         text = core.set_value(text, "token", core.toml_str(got.token), commented=True)
         text = core.set_value(text, "pair_secret", core.toml_str(got.pair_secret), commented=True)
+        text = _keep_implementation(text, plan.config)
         return text.encode("utf-8")
     text = cli.client_template(job.url).decode("utf-8")
     if job.by:
@@ -2302,6 +2303,37 @@ def _paired_config(plan: Plan, job: PairJob, got: Issued) -> bytes:
     secret = f"pair_secret = {core.toml_str(got.pair_secret)}"
     text = text.rstrip("\n") + f"\n{secret:<35} # written by rcm setup --pair — never by hand\n"
     return text.encode("utf-8")
+
+
+def _keep_implementation(text: str, old_config: Path) -> str:
+    """다시 짝지을 때(`--force config`) 옛 `worker.toml` 의 `implementation` · `rust_binary` 를
+    새 템플릿으로 옮긴다(M13 결정 695). 옛 파일이 없거나 TOML 로 읽히지 않거나 두 값 가운데
+    하나라도 지금의 검사(`WORKER_IMPLEMENTATIONS` · `check_rust_binary`)에 지면 템플릿 그대로다."""
+    from remote_ci_monitor import config as rcfg
+
+    try:
+        with old_config.open("rb") as fh:
+            old = tomllib.load(fh)
+    except (OSError, ValueError):  # mutcheck: m13-setup-reads-a-broken-config
+        return text
+    keep: dict[str, str] = {}
+    impl = old.get("implementation")
+    binary = old.get("rust_binary")
+    if impl is not None:
+        if impl not in rcfg.WORKER_IMPLEMENTATIONS:
+            return text
+        keep["implementation"] = impl
+    if binary is not None:
+        if not isinstance(binary, str):
+            return text
+        try:
+            rcfg.check_rust_binary(binary)
+        except rcfg.ConfigError:
+            return text
+        keep["rust_binary"] = binary
+    for key, value in keep.items():  # mutcheck: m13-setup-drops-the-implementation
+        text = core.set_value(text, key, core.toml_str(value), commented=True)
+    return text
 
 
 def _unsaved(name: str) -> str:
