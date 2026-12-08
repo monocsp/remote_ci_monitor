@@ -261,7 +261,9 @@ of a key bumps that number and is listed here.
   and Rust), so a result that was finished before it is still reported, and a dead session's report
   goes to the new server. A request that may already have reached the old server (a timed-out
   `POST /jobs`) is not sent again. `--server` or `RCM_SERVER` for one run leaves the remembered
-  move alone.
+  move alone, for the Rust worker and its front end too. They also stop after 3 moves in a row, as
+  the Python worker does (the count is the file's `chain`, forgotten after 10 minutes), and the
+  front end says once that an announcement points at the server itself.
   ([#374](https://github.com/monocsp/remote_ci_monitor/pull/374))
 - **The Rust worker learns to prove the coordinator (M13, part 1 — nothing is wired in yet).**
   `rcmw` gets the pieces a paired worker needs before it may send a token: the pure pairing

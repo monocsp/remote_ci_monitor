@@ -25038,6 +25038,135 @@ MUTANTS = (
         tests=("pair_state::tests::rp24_c_close_stops_waiting_for_a_hung_writer_thread",),
         runner="cargo",
     ),
+    Mutant(
+        # 한 번 준 주소로 뜬 앞단이 server-moved.json 을 덮어쓴다 — 기억해 둔 옮김을 잃는다
+        name="m9-front-end-one-time-writes-the-file",
+        path="src/remote_ci_monitor/worker_launch.py",
+        old="            if not skipped:\n                try:\n                    remember_move(",
+        new="            if True:\n                try:\n                    remember_move(",
+        tests=(
+            "tests/test_worker_waits_handover.py::"
+            "test_ho139_f_a_one_time_server_neither_writes_the_move_nor_hides_the_rule_from_the_binary",
+        ),
+    ),
+    Mutant(
+        # 앞단이 한 번 준 주소의 표지를 바이너리에게 알리지 않는다 — 바이너리가 파일을 덮는다
+        name="m9-front-end-one-time-env-missing",
+        path="src/remote_ci_monitor/worker_launch.py",
+        old="        if skipped:\n            environ[ONE_TIME_SERVER_ENV]",
+        new="        if False:\n            environ[ONE_TIME_SERVER_ENV]",
+        tests=(
+            "tests/test_worker_waits_handover.py::"
+            "test_ho139_f_a_one_time_server_neither_writes_the_move_nor_hides_the_rule_from_the_binary",
+        ),
+    ),
+    Mutant(
+        # 앞단이 파일의 사슬을 읽지 않는다 — exec 마다 0 에서 시작해 서로 가리키는 서버를 영영 돈다
+        name="m9-front-end-chain-not-read",
+        path="src/remote_ci_monitor/worker_launch.py",
+        old="                or (not skipped and move_chain_full(moved_path, clock()))\n",
+        new="",
+        tests=(
+            "tests/test_worker_waits_handover.py::"
+            "test_ho139_g_the_front_end_counts_the_chain_in_the_file_across_restarts",
+        ),
+    ),
+    Mutant(
+        # 파일의 chain 이 늘지 않는다 — 몇 번을 옮겨도 사슬은 1 이다
+        name="m9-moved-chain-not-counted",
+        path="src/remote_ci_monitor/client.py",
+        old="    chain = 1 if now_at is None else moved_chain(prev, now_at) + 1\n",
+        new="    chain = 1\n",
+        tests=(
+            "tests/test_follow_moved_coordinator.py::"
+            "test_ho84_g_the_moved_file_counts_the_chain_and_forgets_it_after_the_reset_window",
+        ),
+    ),
+    Mutant(
+        # 자기 자신을 가리키는 알림을 기다리는 앞단이 아무 말도 하지 않는다
+        name="m9-front-end-self-address-silent",
+        path="src/remote_ci_monitor/worker_launch.py",
+        old="                if not said_self:\n                    said_self = True\n",
+        new="                if False:\n",
+        tests=(
+            "tests/test_worker_waits_handover.py::"
+            "test_ho139_h_waiting_on_an_announcement_that_points_at_itself_says_so_once",
+        ),
+    ),
+    Mutant(
+        # 바이너리의 기동 등록이 사슬 한도를 보지 않는다 — 서로 가리키는 서버를 앞단과 번갈아 돈다
+        name="rs-m9-chain-limit-removed",
+        path="rust/rcmw/src/worker.rs",
+        old=(
+            "                    if chain >= MOVE_CHAIN_MAX { "
+            "// mutcheck: rs-m9-chain-limit-removed\n"
+        ),
+        new="                    if false {\n",
+        tests=("worker::tests::m9_a_full_chain_is_not_followed_at_the_start_and_says_so_once",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 바이너리가 사슬을 잊지 않는다 — 하루 전에 세 번 옮겼어도 영영 따르지 않는다
+        name="rs-m9-chain-never-forgotten",
+        path="rust/rcmw/src/worker.rs",
+        old="    if now - at > MOVE_CHAIN_RESET_SECONDS {\n",
+        new="    if false {\n",
+        tests=(
+            "worker::tests::m9_the_chain_is_counted_in_the_file_and_forgotten_after_the_reset_window",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # 한 번 준 주소로 뜬 바이너리의 기동 등록이 파일을 덮어쓴다
+        name="rs-m9-one-time-writes-the-file",
+        path="rust/rcmw/src/worker.rs",
+        old="    if !one_time_server(&env.environ) { // mutcheck: rs-m9-one-time-writes-the-file\n",
+        new="    if true {\n",
+        tests=(
+            "worker::tests::m9_a_one_time_server_follows_the_announcement_but_writes_no_move_file",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # 바이너리의 자기 가리킴 줄이 기다릴 때마다 찍힌다
+        name="rs-m9-self-address-line-every-time",
+        path="rust/rcmw/src/worker.rs",
+        old=(
+            "                        if !said_self { "
+            "// mutcheck: rs-m9-self-address-line-every-time\n"
+        ),
+        new="                        if true {\n",
+        tests=("worker::tests::m9_waiting_on_an_announcement_of_the_server_itself_says_so_once",),
+        runner="cargo",
+    ),
+    Mutant(
+        # heartbeat 의 알림이 사슬 한도를 보지 않는다 — 바이너리가 서로 가리키는 서버를 번갈아 돈다
+        name="rs-m9-heartbeat-chain-limit-removed",
+        path="rust/rcmw/src/worker.rs",
+        old=(
+            "        if chain >= MOVE_CHAIN_MAX { "
+            "// mutcheck: rs-m9-heartbeat-chain-limit-removed\n"
+        ),
+        new="        if false {\n",
+        tests=(
+            "tests/test_e2e_rust_follow_moved.py::"
+            "test_ho92_e_a_full_chain_in_the_file_is_not_followed_again",
+        ),
+    ),
+    Mutant(
+        # heartbeat 의 알림이 한 번 준 주소의 파일도 쓴다
+        name="rs-m9-heartbeat-one-time-writes-the-file",
+        path="rust/rcmw/src/worker.rs",
+        old=(
+            "        if !self.moved_skipped { "
+            "// mutcheck: rs-m9-heartbeat-one-time-writes-the-file\n"
+        ),
+        new="        if true {\n",
+        tests=(
+            "tests/test_e2e_rust_follow_moved.py::"
+            "test_ho92_d_a_one_time_server_follows_but_does_not_write_the_move",
+        ),
+    ),
 )
 
 
