@@ -614,6 +614,7 @@ def install_commands(
     label: str,
     log: Path,
     uid: int | None = None,
+    worker: bool = False,
 ) -> list[str]:
     """사람이 칠 명령(⛔ Q9: setup 은 등록도 시작도 하지 않는다).
 
@@ -628,6 +629,8 @@ def install_commands(
     # 나온다 — 그래서 문장이 둘 다 말하고, 바꿔 끼우는 길도 가리킨다(P5 B-E2)
     if manager == LAUNCHD:
         start = f"launchctl bootstrap {gui_domain(uid)} {q(str(installed))}"
+        if worker:  # 안에서 치운 워커의 이름표에는 launchd 의 꺼짐 표시가 남는다(M10 §13 25 행)
+            start = f"launchctl enable {gui_domain(uid)}/{q(label)} && {start}"
         swap = "launchctl bootout, cp without -n, launchctl bootstrap"
     else:
         unit = installed.name
@@ -642,7 +645,13 @@ def install_commands(
 
 
 def replace_commands(
-    manager: str, *, staged: Path, installed: Path, label: str, uid: int | None = None
+    manager: str,
+    *,
+    staged: Path,
+    installed: Path,
+    label: str,
+    uid: int | None = None,
+    worker: bool = False,
 ) -> list[str]:
     """이미 올라간 서비스를 setup 이 쓴 파일로 바꿔 끼우는 순서(P5 B-E2) — 내리고, 덮어
     쓰고(`cp`, `-n` 없이), 다시 올린다. `--force service` 로 다시 썼을 때와 같은 라벨이 이미
@@ -651,9 +660,11 @@ def replace_commands(
     copy = f"cp {q(str(staged))} {q(str(installed))}"
     if manager == LAUNCHD:
         gui = gui_domain(uid)
+        enable = [f"launchctl enable {gui}/{q(label)}"] if worker else []
         return [
             f"launchctl bootout {gui}/{q(label)}",
             copy,
+            *enable,
             f"launchctl bootstrap {gui} {q(str(installed))}",
         ]
     unit = q(installed.name)
@@ -1092,6 +1103,7 @@ def production_refusal(
     force_service: bool,
     fold_case: bool,
     installed: Path | None = None,
+    left_config: Path | None = None,
 ) -> str | None:
     """setup 이 쓸 자리(`targets`: 플래그 이름 → 경로)가 이 머신의 rcm 서비스가 쓰는 것이면 그
     거절 문장, 아니면 None. 우회 플래그는 없다.
@@ -1128,9 +1140,24 @@ def production_refusal(
     def own(svc: RcmService) -> bool:
         return force_service and ours(svc)
 
+    def left(svc: RcmService) -> bool:
+        """끊은 설정을 읽는 setup 자신의 서비스 하나(M13 결정 706, M10 §13 24 행) — 읽는 설정의
+        진짜 경로가 이번에 쓸 `worker.toml` 과 같고(1), 나머지 셋은 `ours` 의 조건 그대로다.
+        (2) 끊은 설정이라는 판정은 부르는 쪽이 하고 `left_config` 로 넘긴다."""
+        return (
+            left_config is not None
+            and svc.config is not None
+            and same_or_inside(svc.config, left_config, fold_case=fold_case)
+            and same_or_inside(left_config, svc.config, fold_case=fold_case)
+            and ours(svc)
+        )
+
     for flag, target in targets.items():
         for svc in services:
             for attr, what in PRODUCTION_PIECES:
+                # 그 서비스의 설정 검사만 뺀다 — 서비스 파일 · data_dir · venv 는 그대로
+                if attr == "config" and left(svc):  # mutcheck: setup-left-config-exception-widens
+                    continue
                 value = getattr(svc, attr)
                 for root in value if isinstance(value, tuple) else (value,):
                     if root is not None and same_or_inside(target, root, fold_case=fold_case):
@@ -1142,7 +1169,7 @@ def production_refusal(
                             f"was written){hint}"
                         )
     for svc in services:
-        if mine.intersection(names(svc.names)) and not own(svc):
+        if mine.intersection(names(svc.names)) and not own(svc) and not left(svc):
             return (
                 f"--label {label}: this is {svc.name}'s label — refusing (nothing was written); "
                 f"{svc.file} is installed and is not a file this setup wrote. Pass another "
