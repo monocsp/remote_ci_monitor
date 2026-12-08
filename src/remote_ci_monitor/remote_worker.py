@@ -1707,6 +1707,13 @@ class RemoteWorker:
         self._claim_shape_said = False
         self._handover_said: float | None = None
         self._announced_to: str | None = None
+        # M9 PR4 — 메인 교체의 대상일 때 도는 러너(`become.HandoverRunner`)와 시험 이음매
+        self._handover_runner: Any = None
+        self._handover_thread: threading.Thread | None = None
+        self._handover_ended: set[str] = set()  # 끝난 교체의 id — 같은 제안을 다시 띄우지 않는다
+        self.handover_deps: Any = None
+        self.handover_server_data: Path | None = None
+        self.handover_config_dir: Path | None = None
         # 짝지은 워커의 빈 `server` 는 `auto` 와 같다(A2) — 찾기 전의 자리표시. `find_paired_server`
         # 가 hello 를 통과한 서버로 옮긴다(P3 1라운드 MED 3)
         server = config.server
@@ -2170,6 +2177,108 @@ class RemoteWorker:
                 self._pair_hold(kind)  # mutcheck: running-unproved-refusal-not-held
             return True
         return False
+
+    # ── 메인 교체(M9 PR4, `become.py`) ───────────────────────────────────────
+
+    def _handover_progress(self) -> dict[str, Any]:
+        """heartbeat 에 실을 러너의 진행(`handover=`) — 러너가 없으면 아무것도 싣지 않는다."""
+        runner = self._handover_runner
+        return {"handover": runner.progress()} if runner is not None else {}
+
+    def _handover_touch(self) -> None:
+        runner = self._handover_runner
+        if runner is not None:
+            runner.touch()
+
+    def _handover_heard(self, section: Any) -> None:
+        """heartbeat 응답의 `handover` 부분. 러너가 있으면 들려주고, 없고 `role` 이 `target` 이면
+        띄운다(한 번에 하나)."""
+        doc = section if isinstance(section, dict) else None
+        runner = self._handover_runner
+        if runner is not None:
+            runner.heard(doc)
+            return
+        if (
+            doc is not None
+            and doc.get("role") == "target"
+            and self.config.pair_secret
+            and doc.get("id") not in self._handover_ended
+        ):
+            self._start_handover_runner(doc)
+
+    def _make_handover_runner(self, section: dict[str, Any] | None) -> Any:
+        from remote_ci_monitor import become
+        from remote_ci_monitor.config import user_config_dir
+
+        deps = self.handover_deps or become.RunnerDeps()
+        deps.begin_finishing = self._begin_finishing
+        deps.restart = self._handover_restart
+        deps.log = self.log
+        deps.wait = lambda seconds: self.stopping.wait(seconds)
+        config_dir = self.handover_config_dir or (
+            Path(self.config.path).parent if self.config.path else user_config_dir()
+        )
+        data = self.handover_server_data or Path("~/.local/share/rcm").expanduser()
+        return become.HandoverRunner(
+            self.client,
+            pair_secret=self.config.pair_secret,
+            worker_data=self.config.data_path,
+            config_dir=config_dir,
+            server_data_dir=data,
+            lanes=self.config.lanes,
+            handover=section,
+            deps=deps,
+        )
+
+    def _start_handover_runner(self, section: dict[str, Any] | None) -> None:
+        if self._handover_runner is not None:
+            return
+        self._handover_runner = self._make_handover_runner(section)
+        self._handover_thread = threading.Thread(
+            target=self._run_handover, name="rcm-handover-runner", daemon=True
+        )
+        self._handover_thread.start()
+
+    def _resume_handover_runner(self) -> None:
+        """워커가 다시 떴을 때 `handover-run.json` 이 있으면 러너를 이어 띄운다(§4.5 10)."""
+        from remote_ci_monitor import become
+
+        if self.config.pair_secret and become.needs_resume(self.config.data_path):
+            self._start_handover_runner(None)
+
+    def _run_handover(self) -> None:
+        runner = self._handover_runner
+        try:
+            result = runner.run()
+            if result == "committed":
+                runner.keep_fresh()
+        except Exception as e:  # noqa: BLE001 — 러너가 죽어도 워커는 평소대로 돈다
+            self.log(f"handover: the runner stopped ({type(e).__name__}: {e})")
+        finally:
+            self._handover_ended.add(runner.hid)
+            if self.finishing is None:
+                self._handover_runner = None  # 끝내는 중이면 되돌림 뒤 재시작이 곧 온다
+
+    def _handover_restart(self) -> None:
+        """되돌림이 끝났다 — 레인이 멈춘 워커를 평소대로 되돌리려고 비정상 종료로 다시 띄운다."""
+        self.log("handover: rolled back — restarting the worker")
+        self.exit_code = 1
+        self.stopping.set()
+
+    def _clean_retired_server(self) -> None:
+        """이 워커가 옛 메인의 것이고 옮긴 주소에 짝지은 등록을 마쳤다 — 옛 서버의 비밀을 지운다.
+        증명에 실패한 등록(`_pair_registered` 에 닿지 않는다)에서는 부르지 않는다(HO156)."""
+        from remote_ci_monitor import become
+        from remote_ci_monitor.client import same_server
+        from remote_ci_monitor.handover import RETIRED_SERVER_FILE, read_json_file
+
+        path = self.config.data_path / RETIRED_SERVER_FILE
+        doc = read_json_file(path)
+        if doc is None or doc.get("done") is True:
+            return
+        if not same_server(str(doc.get("to_url") or ""), str(self.client.server)):
+            return
+        become.clean_retired_server(path, self.log)
 
     def _pair_registered(self) -> None:
         self._registered = True
@@ -2880,6 +2989,7 @@ class RemoteWorker:
             # 매 회 본다 — 물러서는 동안 다른 스레드(heartbeat · 다른 레인 · 보고)가 검증된
             # J6 · J7 · J9 를 받아 끝내는 중이 될 수 있다(P6 G1). 그 뒤로는 hello 도 보내지 않는다
             self._end_if_finishing()  # mutcheck: register-loop-ignores-finishing
+            # mutcheck: m9-cleanup-before-proof
             proof: dict[str, str] | None = None
             if self.pair is not None:
                 # 등록마다 새 hello 와 그 챌린지로 증명한다(§4.3 상태 전이). J1 이 아니면 토큰 0
@@ -2943,6 +3053,7 @@ class RemoteWorker:
             self.mark_ok(*sent)
             if self.pair is not None:
                 self._pair_registered()  # `last_terminal` 이 지워지는 유일한 때(340)
+                self._clean_retired_server()  # M9 §4.6 ⑦ — 옛 메인이었다면 비밀을 지운다
             # 첫 등록만 싣는다 — 받은 확인된 D 의 폴더는 지운다(P6 GAP1)
             self._settle_reported(sessions.get("previous_sessions", []))
             self.previous_sessions, self.unverified_sessions = [], []
@@ -3024,6 +3135,8 @@ class RemoteWorker:
         except _HeartbeatSkipped:
             return False
         except ClientError as e:
+            if e.status:
+                self._handover_touch()  # 어떤 답이든 A 가 닿는다는 뜻이다(M9 §4.5 10)
             if self._follow_notice(e):
                 return False  # 다음 heartbeat 부터 새 메인으로 간다
             if self._pair_refused_running(e, "heartbeat", "heartbeat"):
@@ -3061,6 +3174,7 @@ class RemoteWorker:
             self._announced_to = moved_target(
                 {"code": "handed_over", "to_url": sealed.get("to_url")}
             )
+        self._handover_heard(sealed)  # M9 PR4 — 러너가 있으면 A 의 답을 들려준다 · 대상이면 띄운다
         timeout = out.get("timeout_seconds")
         if isinstance(timeout, int) and not isinstance(timeout, bool) and timeout > 0:
             self.timeout_seconds = timeout  # L 의 T(F62)
@@ -3113,7 +3227,9 @@ class RemoteWorker:
 
         def call() -> None:
             try:
-                box["out"] = self.client.heartbeat(jobs, host, seq=seq, claims_settled=settled)
+                box["out"] = self.client.heartbeat(
+                    jobs, host, seq=seq, claims_settled=settled, **self._handover_progress()
+                )
                 self.mark_ok(*sent)
             except BaseException as e:  # noqa: BLE001 — 부른 쪽이 다시 올린다
                 box["err"] = e
@@ -4163,6 +4279,7 @@ class RemoteWorker:
         self.sampler.start()
         # 레인이 뜨기 **전에** 재서 보낸다 — 첫 claim 부터 이 워커가 무엇을 할 수 있는지 서버가 안다
         self.measure_and_report()
+        self._resume_handover_runner()
         self.heartbeat_once()
         hb = threading.Thread(target=self._heartbeat_loop, name="rcm-worker-heartbeat", daemon=True)
         hb.start()
