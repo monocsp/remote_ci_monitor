@@ -239,16 +239,18 @@ def test_wb20_wb51_wb52_the_cards_read_plainly_and_the_chips_and_links_follow_wh
         )
         assert by["down-01"][0] == "down" and "다시 켜지면 저절로 이어집니다" in by["down-01"][1]
         assert all("일시정지" in t for _, t in by.values()), "paused server marks every card"
-        # WB52 — 「이 컴퓨터(추정)」 는 build-01 카드에만, 빈 자리와 동작 줄은 비어 있다
+        # WB52 — 「이 컴퓨터(추정)」 는 build-01 카드에만, 예상 대기 자리는 한 줄(M7 PR5 가 채운다)이고 동작 줄은 비어 있다
         chips = c.eval(
             "[...document.querySelectorAll('#board [data-board-card]')].filter((e) => e.textContent.includes('이 컴퓨터')).map((e) => e.dataset.boardCard)"
         )
         assert chips == ["build-01"], chips
         assert "이 컴퓨터(추정)" in by["build-01"][1]
-        empties = c.eval(
-            "[...document.querySelectorAll('#board [data-board-expect]')].map((e) => [e.hidden, e.children.length, e.getBoundingClientRect().height])"
+        # M7 PR5 — 펼친 카드마다 `[data-board-expect]` 가 하나이고 `hidden` 이 아니며 줄이 정확히 하나다
+        # (대기 잡이 없으면 「예상으로 이 워커에 갈 작업은 없습니다」). 앞 판은 「hidden · 자식 0 · 높이 0」이었다
+        slots = c.eval(
+            "[...document.querySelectorAll('#board [data-board-card]')].map((card) => { const s = card.querySelectorAll('[data-board-expect]'); const e = s[0]; return [s.length, e.hidden, e.querySelectorAll('.board-line').length, e.getBoundingClientRect().height > 0]; })"
         )
-        assert empties and all(e == [True, 0, 0] for e in empties), empties
+        assert slots and all(s == [1, False, 1, True] for s in slots), slots
         acts = c.eval(
             "[...document.querySelectorAll('#board [data-board-actions]')].map((e) => [e.hidden, e.children.length, e.getBoundingClientRect().height])"
         )
