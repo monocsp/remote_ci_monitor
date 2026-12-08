@@ -91,6 +91,17 @@ pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// 보내는 스레드가 워커에게 묻고 알리는 것(Python 의 `self.proc`)
+/// 짝지은 워커의 판정이 보고 하나의 거절에 내린 결정(M13)
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PairAct {
+    /// 오늘의 응답 표로 간다(짝짓지 않은 워커는 늘 이것이다)
+    Today,
+    /// 검증된 401(J6) — 보고는 디스크에 남기고 이 보내는 스레드는 멈춘다
+    Halt,
+    /// 검증되지 않은 401 · 펜싱(J6′ · J12′) — 같은 항목을 물러서며 다시
+    Retry,
+}
+
 pub trait Proc: Send + Sync {
     fn log(&self, line: &str);
     /// 벽시계(epoch 초)
@@ -110,6 +121,10 @@ pub trait Proc: Send + Sync {
     fn drop_dead_queue(&self, dead_session: &str, message: &str);
     /// 3xx 줄 — 1분에 한 번만(프로세스 하나에 한 시계)
     fn redirect_said(&self, status: u16);
+    /// 짝지은 워커의 판정(M13). 짝짓지 않은 워커는 오늘의 표다
+    fn pair_running(&self, _e: &ClientError, _what: &str) -> PairAct {
+        PairAct::Today
+    }
 }
 
 /// 죽은 세션 D 의 큐
@@ -790,6 +805,31 @@ impl JobSender {
             None => format!("#{jid} {}", step.name()),
             Some(d) => format!("dead session {} #{jid}", &d.session_id[..8.min(d.session_id.len())]),
         };
+        if e.is_gate_closed() {
+            // 끝내는 중의 관문 — 연결 실패가 아니라 이 프로세스가 더는 토큰을 보내지 않는다. 죽은 세션의
+            // 큐는 디스크에 둔 채 멈추고, 도는 잡의 큐는 조용히 물러선다
+            if self.dead.is_some() { // mutcheck: rs-dead-queue-pair-closed-retries
+                self.halt.set();
+                return true;
+            }
+            return false;
+        }
+        match self.proc.pair_running(e, &what) { // mutcheck: rs-dead-queue-skips-pair-verdict
+            PairAct::Halt => {
+                // J6 — 보고는 디스크에 남긴다. 같은 이름으로 다시 짝지은 워커가 보낸다
+                self.halt.set(); // mutcheck: rs-dead-queue-dropped-on-proved-401
+                return true;
+            }
+            PairAct::Retry => {
+                if self.dead.is_some() {
+                    let mut f = self.lock_flags();
+                    f.answered = true;
+                    f.answered_local = false;
+                }
+                return false;
+            }
+            PairAct::Today => {}
+        }
         if e.status == 409 && code == Some("session_fenced") {
             match &self.dead {
                 None => self.proc.on_fenced(&what),
@@ -1121,7 +1161,7 @@ pub(crate) mod tests {
             let status = input.get("status").and_then(Value::as_py_int).unwrap() as u16;
             let message = input.get("message").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| format!("HTTP {status}"));
             let body = input.get("body").cloned().unwrap_or(Value::Object(Vec::new()));
-            let proceed = s.refused(step, &ClientError { status, message, body });
+            let proceed = s.refused(step, &ClientError::plain(status, message, body));
             let st = s.ob.state();
             let lines: Vec<String> = lock(&p.logs).iter().map(|l| if step_name == "heartbeat" { l.replacen("#7 phase", "#7 heartbeat", 1) } else { l.clone() }).collect();
             let strs = |k: &str| match want.get(k) {

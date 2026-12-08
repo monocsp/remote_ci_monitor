@@ -18,15 +18,17 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use crate::client::{self, ClientError, WorkerClient};
 use crate::collect;
 use crate::drain::{self, Drain};
+use crate::gate::{Gate, GateOptions, Link, Pair, StartAct};
 use crate::git;
 use crate::host::{self, Sampler};
 use crate::probe;
 use crate::handoff::{self, Handoff};
 use crate::outbox::JobOutbox;
+use crate::pair_state::{PairStateWriter, StateOptions};
 use crate::outbox::json::{self, Value};
 use crate::restart;
 use crate::runner::{self, RunFailure, RunOptions, RunSpec, RunnerError, SpawnRefused};
-use crate::sender::{self, Dead, Event, JobSender, Proc, lock};
+use crate::sender::{self, Dead, Event, JobSender, PairAct, Proc, lock};
 use crate::session::{self, Notes, SessionDir, Verdict};
 use crate::tree;
 use crate::watchdog::{self, Watched};
@@ -42,6 +44,9 @@ pub const EXIT_LANE_PANIC: i32 = 1;
 pub const REGISTER_RETRY: Duration = Duration::from_secs(5);
 /// 버전 글의 상한(Python `follow.VERSION_MAX`)
 pub const VERSION_MAX: usize = 64;
+/// 도는 중의 재등록이 끝내는 중(검증된 J6 · J7 · J9)으로 끝났다는 표지(실제 종료 코드가 아니다) —
+/// 레인은 새 claim 없이 빠지고 워커를 멈추지 않는다
+pub const EXIT_FINISHING: i32 = -78;
 /// 기동 요청이 끝나지 않고 「옮겨 갔다」로 돌아왔다는 표지(실제 종료 코드가 아니다 — `run` 이 풀어 쓴다)
 pub const EXIT_MOVED: i32 = -77;
 /// 옛 메인이 옮겨 간 곳을 적는 파일(`<data_dir>/server-moved.json`, Python `client.SERVER_MOVED_FILE`)
@@ -266,10 +271,50 @@ pub fn register_with(
     previous: &[String],
     unverified: &[String],
 ) -> Result<Value, Exit> {
+    register_paired(client, None, h, name, env, host, previous, unverified)
+}
+
+/// 등록 고리 — `pair` 가 있으면 짝지은 워커의 판정(J6 ~ J13)을 오늘의 거절 표보다 먼저 지난다
+#[allow(clippy::too_many_arguments)]
+pub fn register_paired(
+    client: &WorkerClient,
+    pair: Option<&Pair>,
+    h: &Handoff,
+    name: &str,
+    env: &mut StartEnv,
+    host: Option<Value>,
+    previous: &[String],
+    unverified: &[String],
+) -> Result<Value, Exit> {
     loop {
+        // 매 회 본다 — 물러서는 동안 다른 스레드가 검증된 J6 을 받아 끝내는 중이 될 수 있다
+        if pair.is_some_and(|p| p.finishing().is_some()) { // mutcheck: rs-register-loop-ignores-finishing
+            return Err(Exit::new(0, ""));
+        }
         match client.register(&h.pool, h.lanes, Some(name), crate::VERSION, host.clone(), previous, unverified) {
-            Ok(out) => return Ok(out),
+            Ok(out) => {
+                if let Some(p) = pair {
+                    p.registered(); // `last_terminal` 이 지워지는 유일한 때
+                }
+                return Ok(out);
+            }
             Err(e) => {
+                if let Some(p) = pair {
+                    if e.is_gate_closed() {
+                        return Err(Exit::new(0, ""));
+                    }
+                    let waited = match p.refused_at_start(&e, true) {
+                        StartAct::Wait(s) => Some(s),
+                        StartAct::End { .. } => return Err(Exit::new(0, "")),
+                        StartAct::Today => p.hello_wait(&e),
+                    };
+                    if let Some(s) = waited {
+                        if (env.wait)(Duration::from_secs_f64(s)) {
+                            return Err(Exit::new(0, "stopped before registering"));
+                        }
+                        continue;
+                    }
+                }
                 if e.status == 409 && e.code() == Some("session_fenced") {
                     return Err(Exit::new(0, FENCED));
                 }
@@ -813,6 +858,8 @@ pub struct Worker {
     pub sample_host: AtomicBool,
     /// 도는 잡의 claim 답(git_ref 의 `repo` · `sha`, 산출물 정책) — 잡이 끝나면 뺀다
     claims: Mutex<HashMap<u64, Value>>,
+    /// 짝지은 워커의 판정 · 상태 파일(M13). 짝짓지 않은 워커는 None 이고 모든 길이 지금과 같다
+    pub pair: Option<Arc<Pair>>,
 }
 
 impl Worker {
@@ -822,6 +869,11 @@ impl Worker {
         // 재실행 시각은 프로세스가 시작할 때 한 번 읽는다(§14 B질문9)
         let restarted_epoch = restart::restarted_at(restarted_at.as_deref(), (clock.wall)());
         let policy = drain::Policy { once: h.once, following: h.following, follow_tail: h.follow_tail.clone() };
+        let pair = client.gate.as_ref().map(|gate| {
+            let pid = i64::from(std::process::id());
+            let state = PairStateWriter::new(&h.data_dir, &gate.pair_id, StateOptions::real(pid, crate::ident::process_start(pid), log.clone()));
+            Pair::new(gate.clone(), state, log.clone())
+        });
         Arc::new(Worker {
             h,
             client: Arc::new(client),
@@ -853,7 +905,32 @@ impl Worker {
             sampler: Mutex::new(None),
             sample_host: AtomicBool::new(!cfg!(test)),
             claims: Mutex::new(HashMap::new()),
+            pair,
         })
+    }
+
+    /// 짝지은 워커의 기동 거절. Ok(true) 면 기다렸으니 같은 요청을 다시, Ok(false) 면 오늘의 처리, Err 면 끝
+    fn pair_start(&self, e: &ClientError, registering: bool) -> Result<bool, Exit> {
+        let Some(p) = &self.pair else { return Ok(false) };
+        if e.is_gate_closed() {
+            return Err(Exit::new(0, ""));
+        }
+        let secs = match p.refused_at_start(e, registering) {
+            StartAct::Wait(s) => s,
+            StartAct::End { .. } => return Err(Exit::new(0, "")),
+            StartAct::Today => match p.hello_wait(e) {
+                Some(s) => s,
+                None => return Ok(false),
+            },
+        };
+        if self.stopping.wait(secs) {
+            return Err(Exit::new(0, "stopped before registering"));
+        }
+        Ok(true)
+    }
+
+    fn finishing(&self) -> bool {
+        self.pair.as_ref().is_some_and(|p| p.finishing().is_some())
     }
 
     pub fn session_id(&self) -> &str {
@@ -1028,11 +1105,17 @@ impl Worker {
     /// 따라가는 워커의 레인은 그 값으로 드레인한다(④, Python `WorkerFollow`)
     fn register_running(&self) -> Result<(), (Exit, Option<String>)> {
         loop {
+            if self.finishing() {
+                return Err((Exit::new(EXIT_FINISHING, ""), None));
+            }
             let sent = (self.epoch(), self.mono());
             let name = lock(&self.name).clone();
             let host = Some(self.host_facts()); // mutcheck: rs-reregister-without-host-facts
             match self.client.register(&self.h.pool, self.h.lanes, Some(&name), crate::VERSION, host, &[], &[]) {
                 Ok(out) => {
+                    if let Some(p) = &self.pair {
+                        p.registered();
+                    }
                     self.mark_ok(sent.0, sent.1);
                     self.reporter.forget_generation();
                     self.apply_register(&out);
@@ -1051,6 +1134,12 @@ impl Worker {
                     if let Some(to) = client::moved_target(&e) {
                         self.note_moved(&to);
                         return Ok(()); // 레인은 드레인 중이라 다시 claim 하지 않고 멈춰 선다
+                    }
+                    match self.pair_start(&e, true) {
+                        Ok(true) => continue,
+                        Ok(false) => {}
+                        Err(x) if x.code == 0 && x.message.is_empty() => return Err((Exit::new(EXIT_FINISHING, ""), None)),
+                        Err(x) => return Err((x, None)),
                     }
                     if e.status == 409 && e.code() == Some("session_fenced") {
                         return Err((Exit::new(0, FENCED), None));
@@ -1121,7 +1210,7 @@ impl Worker {
         });
         if spawned.is_err() {
             lock(&self.hb).inflight -= 1;
-            return Err(Some(ClientError { status: 0, message: "cannot start a thread".into(), body: Value::Object(Vec::new()) }));
+            return Err(Some(ClientError::plain(0, "cannot start a thread", Value::Object(Vec::new()))));
         }
         let deadline = *lock(&self.hb_deadline);
         match rx.recv_timeout(deadline) { // mutcheck: rs-heartbeat-no-deadline
@@ -1132,16 +1221,19 @@ impl Worker {
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
                 std::panic::resume_unwind(Box::new("the heartbeat helper panicked"))
             }
-            Err(_) => Err(Some(ClientError {
-                status: 0,
-                message: format!("no answer in {}s", watchdog::HEARTBEAT_DEADLINE_SECONDS),
-                body: Value::Object(Vec::new()),
-            })),
+            Err(_) => Err(Some(ClientError::plain(
+                0,
+                format!("no answer in {}s", watchdog::HEARTBEAT_DEADLINE_SECONDS),
+                Value::Object(Vec::new()),
+            ))),
         }
     }
 
     pub fn heartbeat_once(self: &Arc<Self>) -> bool {
         self.fault("heartbeat");
+        if self.pair.as_ref().is_some_and(|p| p.held_for("heartbeat") > 0.0) {
+            return false; // J6′ · J12′ 의 물러섬 — hello 도 요청도 보내지 않는다
+        }
         // 순번 · 목록 · 「끝난 claim 까지」는 한 잠금 구간에서 함께 찍는다(결정 339-a)
         let (seq, jobs, settled) = {
             let mut st = self.st();
@@ -1154,6 +1246,9 @@ impl Worker {
             Err(Some(e)) => {
                 if let Some(to) = client::moved_target(&e) { // mutcheck: rs-m9-retired-not-followed
                     self.note_moved(&to); // 드레인을 시작한다 — 도는 잡을 끝낸 뒤 앞단이 새 메인으로 다시 시작한다
+                    return false;
+                }
+                if self.pair.as_ref().is_some_and(|p| p.refused_running(&e, Some("heartbeat"))) {
                     return false;
                 }
                 if e.status == 409 && e.code() == Some("session_fenced") {
@@ -1186,6 +1281,9 @@ impl Worker {
                 return false;
             }
         };
+        if let Some(p) = &self.pair {
+            p.answered("heartbeat");
+        }
         let was = {
             let mut hb = lock(&self.hb);
             let was = hb.failures;
@@ -1367,6 +1465,9 @@ impl Worker {
         }
         while !self.stopping.is_set() {
             self.fault("lane");
+            if self.finishing() {
+                break; // 끝내는 중 — 새 claim 0. 도는 잡은 이 레인이 이미 끝냈다
+            }
             if self.drain.lane_waits(lane) { // mutcheck: rs-m5q-worker-lane-claims-while-draining
                 // 드레인 중 — claim 하지 않고 기다린다. 받은 잡은 이미 끝내고 보고했다(§3.3 의 2)
                 self.reach("drain_wait");
@@ -1409,12 +1510,23 @@ impl Worker {
             let claimed = match got {
                 Ok(c) => {
                     self.mark_ok(sent.0, sent.1);
+                    if let Some(p) = &self.pair {
+                        p.answered(&format!("claim {lane}"));
+                    }
                     c
                 }
                 Err(e) => {
                     if let Some(to) = client::moved_target(&e) {
                         self.note_moved(&to);
                         continue;
+                    }
+                    if let Some(p) = &self.pair {
+                        let kind = format!("claim {lane}");
+                        if p.refused_running(&e, Some(&kind)) {
+                            // J6′ · J12′ 면 등록 재시도 물러섬(5 → 60초), 그 밖은 오늘의 2~4초
+                            self.stopping.wait(p.held_for(&kind).max(self.backoff(RETRY_WAIT_SECONDS)));
+                            continue;
+                        }
                     }
                     if e.status == 409 && e.code() == Some("session_fenced") {
                         self.on_fenced(&format!("lane {lane}"));
@@ -1427,6 +1539,9 @@ impl Worker {
                             self.register_running()
                         };
                         if let Err((x, follow)) = done {
+                            if x.code == EXIT_FINISHING {
+                                break; // 검증된 J6 · J7 · J9 — 끝내는 중(새 claim 0)
+                            }
                             if let Some(version) = follow.filter(|_| self.h.following) { // mutcheck: rs-lane-409-ends-a-following-worker
                                 // ④ — 다른 레인의 잡을 잃지 않고 드레인한다(M5q §3.2)
                                 self.drain.from_lane(lane, &version, &|l| self.log(l));
@@ -1996,6 +2111,10 @@ impl Worker {
         let mut since: Option<f64> = None;
         while sender.alive() {
             sender.join(0.2);
+            if self.finishing() {
+                // 끝내는 중은 토큰을 보내지 않는다 — 기다려도 큐는 끝나지 않는다. 디스크에 남는다
+                return sender.ob.state().done;
+            }
             if self.drain.draining() && !self.stopping.is_set() {
                 let now = self.mono();
                 let s = *since.get_or_insert(now);
@@ -2047,7 +2166,12 @@ impl Worker {
                     }
                     return Ok(()); // 버전이 다르다 — 등록이 버전 409 를 받고 따라가거나 종료 2
                 }
-                Err(e) => self.start_refusal(e, "register")?,
+                Err(e) => {
+                    if self.pair_start(&e, false)? {
+                        continue;
+                    }
+                    self.start_refusal(e, "register")?
+                }
             }
         }
     }
@@ -2126,10 +2250,15 @@ impl Worker {
         loop {
             match self.client.whoami() {
                 Ok(out) => return Ok(out.get("name").and_then(Value::as_str).unwrap_or("").to_string()),
-                Err(e) if matches!(e.status, 401 | 403) => {
-                    return Err(Exit::new(2, format!("{} — set RCM_WORKER_TOKEN", e.message)));
+                Err(e) => {
+                    if self.pair_start(&e, false)? {
+                        continue;
+                    }
+                    if matches!(e.status, 401 | 403) {
+                        return Err(Exit::new(2, format!("{} — set RCM_WORKER_TOKEN", e.message)));
+                    }
+                    self.start_refusal(e, "whoami")?
                 }
-                Err(e) => self.start_refusal(e, "whoami")?,
             }
         }
     }
@@ -2157,7 +2286,7 @@ impl Worker {
     }
 
     /// 등록 전에 D 의 큐를 D 의 세션 id 로 보낸다(§4.4 의 7 · 결정 326 · 337)
-    fn send_dead_queues(self: &Arc<Self>) -> Result<(), Exit> {
+    fn send_dead_queues(self: &Arc<Self>, owner_token: &str) -> Result<(), Exit> {
         let (queues, deads): (Vec<(usize, u64, JobOutbox)>, Vec<(String, Vec<(u64, Verdict)>)>) = {
             let guard = lock(&self.session);
             let Some(s) = guard.as_ref() else { return Ok(()) };
@@ -2195,6 +2324,16 @@ impl Worker {
         let mut last = self.mono(); // mutcheck: rs-dead-session-wall-clock
         while senders.iter().any(|s| s.alive()) {
             if self.stopping.wait(0.05) {
+                break;
+            }
+            if let Some(reason) = self.pair.as_ref().and_then(|p| p.finishing()) { // mutcheck: rs-dead-queues-ignore-finishing
+                // 한 큐의 검증된 401(J6)로 끝내는 중이다 — 이 프로세스는 더 토큰을 보내지 않는다.
+                // 남은 큐를 모두 디스크에 둔 채 멈추고 등록(종료 0)으로 간다
+                let name = if owner_token.is_empty() { "<this worker's name>" } else { owner_token };
+                self.log(&format!(
+                    "dead session queues: stopping: {} — keeping them on disk; only this worker paired again under the same name sends them (on the coordinator: rcm pair --worker --name {name} --replace, then rcm setup --role worker --pair)",
+                    crate::gate::finishing_gist(&reason)
+                ));
                 break;
             }
             let now = self.mono();
@@ -2313,6 +2452,11 @@ impl Worker {
     pub fn run(self: &Arc<Self>, env: &mut StartEnv) -> Result<i32, Exit> {
         std::fs::create_dir_all(self.data())
             .map_err(|e| Exit::new(1, format!("cannot create the data folder {} ({})", self.data().display(), runner::error_class(e.raw_os_error()))))?;
+        if let Some(p) = &self.pair {
+            // 상태 파일 스레드는 프로세스마다 한 번 — 앞단이 쓰던 파일을 이어 쓴다(pid · 시작 시각이 같다)
+            p.state.set_session(Some(self.session_id()));
+            p.state.start(true);
+        }
         self.sweep_workspaces();
         session::sweep_sessions(self.data(), WORKSPACE_KEEP_DAYS, self.epoch())
             .map_err(|e| Exit::new(1, format!("cannot read the worker session folder ({})", runner::error_class(e.raw_os_error()))))?;
@@ -2342,7 +2486,7 @@ impl Worker {
         };
         *lock(&self.session) = Some(dir);
         // 죽은 세션 D 의 보고 큐를 D 의 id 로 먼저 보낸다 — 등록은 그 뒤다
-        let registered = self.send_dead_queues().and_then(|_| {
+        let registered = self.send_dead_queues(&token_name).and_then(|_| {
             let lists = lock(&self.session).as_ref().and_then(SessionDir::register_lists).unwrap_or_default();
             let sent = (self.epoch(), self.mono());
             let name = lock(&self.name).clone();
@@ -2366,7 +2510,7 @@ impl Worker {
                 wait: &mut *env.wait,
             };
             let host = Some(self.host_facts()); // mutcheck: rs-register-without-host-facts
-            let out = register_with(&self.client, &self.h, &name, &mut env, host, &lists.0, &lists.1)?;
+            let out = register_paired(&self.client, self.pair.as_deref(), &self.h, &name, &mut env, host, &lists.0, &lists.1)?;
             self.mark_ok(sent.0, sent.1);
             Ok((out, lists.0))
         });
@@ -2412,6 +2556,11 @@ impl Worker {
             }
         }
         while lanes.iter().any(|(_, t)| !t.is_finished()) {
+            if let Some(p) = &self.pair {
+                if p.finishing().is_some() {
+                    p.say_finishing(self.st().observers.len());
+                }
+            }
             let alive: BTreeSet<u32> = lanes.iter().filter(|(_, t)| !t.is_finished()).map(|(n, _)| *n).collect();
             if self.drain.drained(&alive, self.stopping.is_set()) {
                 break; // 레인은 이미 잡 없이 기다린다(§3.3 의 4) — 여기서 처음 멈춘다
@@ -2505,6 +2654,9 @@ impl Proc for Worker {
     fn on_fenced(&self, what: &str) {
         if !self.fenced.swap(true, Ordering::SeqCst) {
             self.log(&format!("{what}: {FENCED}"));
+            if let Some(p) = &self.pair {
+                p.fenced(); // mutcheck: rs-proved-fence-without-record
+            }
         }
         self.exit_code.store(0, Ordering::SeqCst); // mutcheck: rs-fenced-exit-nonzero
         self.stopping.set();
@@ -2518,7 +2670,25 @@ impl Proc for Worker {
         let _g = lock(&self.rereg);
         self.log(&format!("{what}: worker not registered — registering again"));
         if let Err((x, _)) = self.register_running() {
-            self.log(&format!("{what}: {}", x.message));
+            if x.code == EXIT_FINISHING {
+                // 검증된 J6 · J7 · J9 — 이유는 J 문장이 이미 찍었다. 끝내는 중의 문장
+                if let Some(p) = &self.pair {
+                    p.say_finishing(self.st().observers.len());
+                }
+            } else {
+                self.log(&format!("{what}: {}", x.message));
+            }
+        }
+    }
+    fn pair_running(&self, e: &ClientError, _what: &str) -> PairAct {
+        let Some(p) = &self.pair else { return PairAct::Today };
+        if !p.refused_running(e, None) {
+            return PairAct::Today;
+        }
+        if e.status == 401 && e.pair.reject_verified == Some(true) {
+            PairAct::Halt
+        } else {
+            PairAct::Retry
         }
     }
     fn drop_dead_queue(&self, dead_session: &str, message: &str) {
@@ -2643,6 +2813,11 @@ fn finish(exit: Exit) -> i32 {
 /// 넘기기 문서로 서버 클라이언트를 만든다 — 풀 이름과 파일 캐시 상한(`0` 은 끔)을 싣는다
 fn build_client(h: &Handoff) -> Result<WorkerClient, String> {
     let mut client = WorkerClient::new(&h.server, &h.token)?;
+    if !h.pair_secret.is_empty() {
+        // 짝지은 워커 — 토큰은 관문을 지나서만 나간다. 비밀이 틀렸으면 오류 글에 싣지 않고 종료 2
+        let gate = Gate::new(&h.server, &h.pair_secret, Link::product(), GateOptions::real())?;
+        client.gate = Some(gate);
+    }
     client.pool = Some(h.pool.clone());
     client.tree_cache_max_bytes = h.tree_cache_max_bytes;
     Ok(client)
@@ -2679,7 +2854,21 @@ pub fn main(args: &[String]) -> i32 {
         log: &mut log,
         wait: &mut wait,
     };
-    match worker.run(&mut env) {
+    let result = worker.run(&mut env);
+    let code = match &result {
+        Ok(code) => *code,
+        Err(exit) => exit.code,
+    };
+    if let Some(p) = &worker.pair {
+        // 스레드를 멈추고 `exited` 를 한 번 쓴다 — `last_terminal` 은 건드리지 않는다
+        let reason = match p.terminal_reason() {
+            Some(r) => r,
+            None if code == EXIT_PROTOCOL => "protocol".to_string(),
+            None => "stopped".to_string(),
+        };
+        p.state.close(i64::from(code), &reason);
+    }
+    match result {
         Ok(code) => code,
         Err(exit) => finish(exit),
     }
@@ -2711,7 +2900,7 @@ mod tests {
                 r#"{{"accept_any": true, "data_dir": "/tmp/rcmw-w", "follow_tail": null, "following": {}, "#,
                 r#""git_fetch_timeout_seconds": 600, "grace_seconds": 10, "#,
                 r#""host": {{"gpu": "auto", "history_samples": 60, "interval_seconds": 5, "top_processes": 5}}, "#,
-                r#""keep_workspace_on_failure": true, "lanes": 1, "name": "build-02", "once": false, "#,
+                r#""keep_workspace_on_failure": true, "lanes": 1, "name": "build-02", "once": false, "pair_secret": "", "#,
                 r#""pool": "mac", "python": "3.11.15", "repos": [], "#,
                 r#""restart": {{"argv": ["/py", "-P", "-c", "boot", "worker", "--config", "w.toml"], "#,
                 r#""drop_env": ["RCM_FOLLOWED"], "stamp_env": "RCM_WORKER_RESTARTED_AT"}}, "#,
@@ -2936,7 +3125,7 @@ mod tests {
                 r#"{{"accept_any": true, "data_dir": "{}", "follow_tail": null, "following": false, "#,
                 r#""git_fetch_timeout_seconds": 600, "grace_seconds": 2, "#,
                 r#""host": {{"gpu": "auto", "history_samples": 60, "interval_seconds": 5, "top_processes": 5}}, "#,
-                r#""keep_workspace_on_failure": false, "lanes": 1, "name": "build-02", "once": {}, "#,
+                r#""keep_workspace_on_failure": false, "lanes": 1, "name": "build-02", "once": {}, "pair_secret": "", "#,
                 r#""pool": "mac", "python": "3.11.15", "repos": [], "#,
                 r#""restart": {{"argv": ["/py"], "drop_env": [], "stamp_env": "RCM_WORKER_RESTARTED_AT"}}, "#,
                 r#""server": "{}", "server_name": "", "token": "tok", "tree_cache_max_bytes": 4294967296}}"#

@@ -1420,7 +1420,7 @@ mod tests {
     }
 
     fn client_error(status: u16, message: &str) -> ClientError {
-        ClientError { status, message: message.into(), body: Value::Object(Vec::new()) }
+        ClientError::plain(status, message, Value::Object(Vec::new()))
     }
 
     /// 파일 `(경로, 내용, 실행 비트)` 와 링크 `(경로, target)` 로 서버가 낼 manifest

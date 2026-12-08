@@ -64,13 +64,14 @@ HANDOFF_KEYS = frozenset(
         "tree_cache_max_bytes",  # M11 PR2 — Rust 는 받기만 한다(캐시는 PR4)
         "host",
         "repos",
+        "pair_secret",  # M13 PR2 — 짝지은 워커의 비밀. Rust 가 관문을 연다(`Debug` 에는 가려 찍는다)
     }
 )
 #: 앞단만 쓰는 필드 — 넘기지도 거절하지도 않는다
 FRONT_KEYS = frozenset({"implementation", "rust_binary", "path"})
-#: Rust 가 아직 모르는 필드 — 기본값이 아니면 관문이 거절한다(결정 390). `pair_secret` 은 M5t-c
-#: PR3 이 M5u PR4 보다 먼저 머지돼 PR4 가 넣었다(§4.10 표의 첫 줄)
-RUST_REFUSED_KEYS = frozenset({"pair_secret"})
+#: Rust 가 아직 모르는 필드 — 기본값이 아니면 관문이 거절한다(결정 390). M13 PR2 가 `pair_secret` 을
+#: 넘기기 키로 옮겨 지금은 비어 있다. 새 필드가 생기면 여기에 먼저 넣는다
+RUST_REFUSED_KEYS: frozenset[str] = frozenset()
 #: 넘기기 문서의 설정 밖 키 — 앞단이 잰 Python 버전, `--once`, 따라가기 상태, 다시 실행 방법
 FRONT_STATE_KEYS = ("python", "once", "following", "follow_tail", "restart")
 #: `[[repos]]` 한 항목에서 넘기는 키(스토어 `release` 프로파일은 워커가 쓰지 않는다)

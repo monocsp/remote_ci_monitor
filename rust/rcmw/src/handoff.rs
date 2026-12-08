@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use crate::outbox::json::{self, Value};
 
 /// 넘기기 문서의 최상위 키(정렬). `worker_launch.HANDOFF_KEYS` ∪ `FRONT_STATE_KEYS`
-pub const KEYS: [&str; 19] = [
+pub const KEYS: [&str; 20] = [
     "accept_any",
     "data_dir",
     "follow_tail",
@@ -24,6 +24,7 @@ pub const KEYS: [&str; 19] = [
     "lanes",
     "name",
     "once",
+    "pair_secret",
     "pool",
     "python",
     "repos",
@@ -93,6 +94,8 @@ pub struct Handoff {
     pub restart: Restart,
     /// 파일 캐시(`<data_dir>/tree-cache`)의 상한 바이트 — `0` 은 캐시를 끈다(Python 쪽 설정과 같다)
     pub tree_cache_max_bytes: u64,
+    /// 짝짓기 비밀(`<pair_id>.<hex>` 꼴). 짝짓지 않은 워커는 빈 문자열이다(M13 결정 683)
+    pub pair_secret: String,
 }
 
 impl std::fmt::Debug for Handoff {
@@ -117,6 +120,7 @@ impl std::fmt::Debug for Handoff {
             .field("follow_tail", &self.follow_tail)
             .field("restart", &self.restart)
             .field("tree_cache_max_bytes", &self.tree_cache_max_bytes)
+            .field("pair_secret", &format_args!("<redacted>")) // mutcheck: rs-handoff-debug-shows-pair-secret
             .finish()
     }
 }
@@ -252,6 +256,7 @@ pub fn parse(text: &str) -> Result<Handoff, String> {
             stamp_env: string(restart, "stamp_env")?,
         },
         tree_cache_max_bytes: int(&doc, "tree_cache_max_bytes", 0, i64::MAX)? as u64,
+        pair_secret: string(&doc, "pair_secret")?,
     })
 }
 
@@ -297,7 +302,7 @@ mod tests {
             r#""following": true, "git_fetch_timeout_seconds": 600, "grace_seconds": 10, "#,
             r#""host": {"gpu": "auto", "history_samples": 60, "interval_seconds": 5, "#,
             r#""top_processes": 5}, "keep_workspace_on_failure": true, "lanes": 2, "#,
-            r#""name": "build-02", "once": false, "pool": "mac", "python": "3.11.15", "#,
+            r#""name": "build-02", "once": false, "pair_secret": "", "pool": "mac", "python": "3.11.15", "#,
             r#""repos": [{"name": "app", "token_file": null, "url": "https://g/app.git"}], "#,
             r#""restart": {"argv": ["/py", "-P", "-c", "x", "worker"], "#,
             r#""drop_env": ["RCM_FOLLOWED"], "stamp_env": "RCM_WORKER_RESTARTED_AT"}, "#,
@@ -315,6 +320,19 @@ mod tests {
         assert!(!shown.contains("tk\u{e9}") && !shown.contains("tké"), "{shown}");
         assert!(shown.contains("token: <redacted>"), "{shown}");
         assert!(shown.contains("server: \"http://127.0.0.1:8790\""), "{shown}");
+    }
+
+    #[test]
+    fn rp51_debug_never_prints_the_pair_secret_either() {
+        // RP51 — 토큰과 짝짓기 비밀 둘 다 `<redacted>` 로 찍힌다(값은 이 시험이 만든다)
+        let secret = format!("{}.{}", "ab".repeat(16), "0b".repeat(32));
+        let text = sample().replacen("\"pair_secret\": \"\"", &format!("\"pair_secret\": \"{secret}\""), 1);
+        let h = parse(&text).unwrap();
+        assert_eq!(h.pair_secret, secret);
+        let shown = format!("{h:?}");
+        assert!(!shown.contains(&secret) && !shown.contains(&"0b".repeat(32)), "{shown}");
+        assert_eq!(shown.matches("<redacted>").count(), 2, "{shown}");
+        assert!(shown.contains("pair_secret: <redacted>"), "{shown}");
     }
 
     #[test]
@@ -370,9 +388,9 @@ mod tests {
 
     #[test]
     fn rw32_d_an_unknown_key_is_refused_not_ignored() {
-        let text = sample().replacen("{\"accept_any\"", "{\"pair_secret\": \"x\", \"accept_any\"", 1);
+        let text = sample().replacen("{\"accept_any\"", "{\"not_a_key\": \"x\", \"accept_any\"", 1);
         let err = parse(&text).unwrap_err();
-        assert!(err.contains("pair_secret"), "{err}");
+        assert!(err.contains("not_a_key"), "{err}");
         // [host] · repos · restart 안의 모르는 키도
         let text = sample().replacen("\"gpu\": \"auto\"", "\"gpu\": \"auto\", \"fan\": 1", 1);
         assert!(parse(&text).unwrap_err().contains("fan"));

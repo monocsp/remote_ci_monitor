@@ -220,17 +220,20 @@ def test_rw32_b_python_auto_still_gets_the_a1_line(monkeypatch, tmp_path, flow, 
 def test_rw32_a_a_field_rust_does_not_know_is_refused(
     monkeypatch, tmp_path, flow, listener, python_worker, check
 ):
-    # RW32 (a) — `pair_secret` 이 기본값이 아니면 거절(RUST_REFUSED_KEYS). 명시 URL 이어도
+    # RW32 (a) — M13 PR2: `pair_secret` 은 더 이유가 못 된다(넘기기 키다). 그래도 `https://` 는 거절이고
+    # 그 줄은 서버만 말한다 — 비밀은 어디에도 찍히지 않는다
     monkeypatch.setenv("RCM_WORKER_TOKEN", "tok-rw32")
     cfg = write_toml(
-        tmp_path, f'implementation = "rust"\nserver = "{listener.url}"\npair_secret = "{PAIR}"\n'
+        tmp_path,
+        f'implementation = "rust"\nserver = "https://{listener.url[7:]}"\npair_secret = "{PAIR}"\n',
     )
     fake = FakeExec()
     argv = ["worker", "--config", str(cfg), *(["--check"] if check else [])]
     code = run_main(monkeypatch, argv, fake)
     err = capsys_text(monkeypatch)
     assert code == 2
-    assert f"rcm: pair_secret {REFUSED_LINE}" in err
+    assert f"rcm: server = " in err and REFUSED_LINE in err
+    assert "pair_secret" not in err
     assert PAIR not in err
     assert fake.calls == []
     assert python_worker == []
@@ -280,7 +283,7 @@ def test_rw32_the_first_failing_condition_is_the_one_named(tmp_path):
     cfg = WorkerConfig(server="https://x", pair_secret=PAIR, implementation="rust")
     with pytest.raises(ConfigError) as e:
         worker_launch.refuse_unsupported(cfg)
-    assert str(e.value).startswith("pair_secret ")
+    assert str(e.value).startswith('server = "https://x" ')  # M13 PR2 — 비밀은 이유가 아니다
 
 
 def test_rw32_c_the_three_key_sets_cover_worker_config_exactly():
@@ -291,7 +294,8 @@ def test_rw32_c_the_three_key_sets_cover_worker_config_exactly():
     assert sum(len(s) for s in sets) == len(names)
     assert worker_launch.key_set_problems(WorkerConfig) == []
     assert {"implementation", "rust_binary", "path"} == set(worker_launch.FRONT_KEYS)
-    assert "pair_secret" in worker_launch.RUST_REFUSED_KEYS  # §4.10 첫 줄 — M5t-c PR3 이 먼저
+    assert "pair_secret" in worker_launch.HANDOFF_KEYS  # M13 PR2 — Rust 가 관문을 연다
+    assert worker_launch.RUST_REFUSED_KEYS == frozenset()
 
 
 def test_rw32_c_a_new_field_outside_the_sets_is_named():

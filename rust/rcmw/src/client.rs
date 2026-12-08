@@ -9,9 +9,11 @@
 //! 다른 것은 3xx 하나다 — Python 은 따르지만 rcmw 는 따르지 않고 그 상태로 오류를 낸다(Q11 (a) +
 //! (a1)). 부르는 쪽은 5xx 처럼 물러서고 1분에 한 번 [`redirect_line`] 을 쓴다.
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use crate::gate::{Gate, GateError, TokenRequest};
 use crate::http::{self, Base, Body, Request};
 use crate::outbox::json::{self, Value};
 
@@ -27,6 +29,26 @@ pub const MAX_MANIFEST_ANSWER: u64 = 64 * 1024 * 1024;
 /// `tree_cache_max_bytes` 의 기본값(4 GiB) — 앞단이 넘긴 설정이 이 값을 고쳐 준다(`0` 은 끔)
 pub const TREE_CACHE_DEFAULT_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 
+/// 관문(짝지은 워커)이 이 오류에 붙인 것 — 짝짓지 않은 워커는 늘 기본값이다
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct PairNote {
+    /// 401 · 403 · 409 의 `pair_reject_mac` 이 이 요청의 nonce 와 보낸 본문으로 맞나
+    pub reject_verified: Option<bool>,
+    /// 토큰이 나가지 않은 까닭(관문이 막았다)
+    pub stop: Option<GateStop>,
+}
+
+/// 관문이 토큰 요청을 막은 까닭 — Python `PairClosed` · `PairUnverified` 에 해당한다
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum GateStop {
+    /// 끝내는 중
+    Closed,
+    /// 서버를 확인하지 못했다(J2 ~ J5). `refused_hello` 가 참이면 421 · 거절이 아니라 답이 없던 것
+    Unverified,
+    /// 다른 서버로 가는 요청
+    Elsewhere,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ClientError {
     /// 0 은 닿지 않음
@@ -34,9 +56,19 @@ pub struct ClientError {
     pub message: String,
     /// 오류 본문(객체가 아니면 빈 객체)
     pub body: Value,
+    pub pair: PairNote,
 }
 
 impl ClientError {
+    pub fn plain(status: u16, message: impl Into<String>, body: Value) -> ClientError {
+        ClientError { status, message: message.into(), body, pair: PairNote::default() }
+    }
+    pub fn is_gate_closed(&self) -> bool {
+        self.pair.stop == Some(GateStop::Closed)
+    }
+    pub fn is_unverified(&self) -> bool {
+        self.pair.stop == Some(GateStop::Unverified)
+    }
     pub fn code(&self) -> Option<&str> {
         self.body.get("code").and_then(Value::as_str)
     }
@@ -190,6 +222,8 @@ pub struct WorkerClient {
     tree_blobs: AtomicBool,
     /// 파일 캐시의 한도(M11 §4.7). `0` 은 끔
     pub tree_cache_max_bytes: u64,
+    /// 짝지은 워커의 신원 관문(M13). 있으면 모든 토큰 요청이 이 관문을 지난다
+    pub gate: Option<Arc<Gate>>,
 }
 
 fn empty() -> Value {
@@ -208,7 +242,14 @@ impl WorkerClient {
             pool: None,
             tree_blobs: AtomicBool::new(false),
             tree_cache_max_bytes: TREE_CACHE_DEFAULT_BYTES,
+            gate: None,
         })
+    }
+
+    /// 이 클라이언트의 토큰 요청을 관문 뒤로 보낸다(짝지은 워커)
+    pub fn with_gate(mut self, gate: Arc<Gate>) -> WorkerClient {
+        self.gate = Some(gate);
+        self
     }
 
     /// 같은 서버 · 토큰, 다른 세션 id(죽은 세션 D 의 큐 · 재확인 — Python `copy.copy(client)`)
@@ -222,6 +263,7 @@ impl WorkerClient {
             pool: self.pool.clone(),
             tree_blobs: AtomicBool::new(self.tree_blobs()),
             tree_cache_max_bytes: self.tree_cache_max_bytes,
+            gate: self.gate.clone(),
         }
     }
 
@@ -238,12 +280,44 @@ impl WorkerClient {
     }
 
     fn headers(&self, accept: &str) -> Vec<(String, String)> {
-        vec![
+        let mut out = vec![
             ("Accept-Encoding".into(), "identity".into()),
             ("User-Agent".into(), format!("rcm/{}", crate::VERSION)),
             ("Accept".into(), accept.into()),
-            ("Authorization".into(), format!("Bearer {}", self.token)),
-        ]
+        ];
+        // 관문이 있으면 토큰은 관문이 싣는다(hello 가 통과한 뒤에만, 요청마다 nonce 와 함께)
+        if self.gate.is_none() {
+            out.push(("Authorization".into(), format!("Bearer {}", self.token))); // mutcheck: rs-gated-token-bypasses-gate
+        }
+        out
+    }
+
+    /// 요청 하나를 보낸다. 관문이 있으면 관문을 지나고(확인 전에는 토큰이 나가지 않는다) 거절 답에
+    /// 검증 결과를 단다. 닿지 않거나 관문이 막으면 상태 0 의 오류다
+    fn exchange<'r>(&'r self, req: Request<'r>, sink: Option<&mut dyn std::io::Write>) -> Result<(http::Response, PairNote), ClientError> {
+        let Some(gate) = &self.gate else {
+            return match http::send(&self.base, req, sink) {
+                Ok(r) => Ok((r, PairNote::default())),
+                Err(e) => Err(self.unreachable(&e)),
+            };
+        };
+        let headers: Vec<(String, String)> = req.headers.into_iter().filter(|(k, _)| !k.eq_ignore_ascii_case("authorization")).collect();
+        let tr = TokenRequest { method: req.method, path: req.path, token: &self.token, headers, body: req.body, timeout: req.timeout };
+        match gate.request_with(tr, sink) {
+            Ok(a) => {
+                let note = PairNote { reject_verified: a.reject_verified, stop: None };
+                Ok((http::Response { status: a.status, headers: a.headers, body: a.body, body_len: a.body_len }, note))
+            }
+            Err(e) => {
+                let stop = match &e {
+                    GateError::Closed(_) => Some(GateStop::Closed),
+                    GateError::Unverified(_) => Some(GateStop::Unverified),
+                    GateError::Elsewhere { .. } => Some(GateStop::Elsewhere),
+                    GateError::Unreachable(_) => None,
+                };
+                Err(ClientError { status: 0, message: e.to_string(), body: empty(), pair: PairNote { reject_verified: None, stop } })
+            }
+        }
     }
 
     pub fn session_header(&self) -> (String, String) {
@@ -251,17 +325,8 @@ impl WorkerClient {
     }
 
     /// 요청 하나 — 답을 `ClientError` 규칙으로 읽는다. 2xx 면 본문 바이트(204 · 빈 본문은 None)
-    pub fn request(&self, req: Request, sink: Option<&mut dyn std::io::Write>) -> Result<Option<Vec<u8>>, ClientError> {
-        let resp = match http::send(&self.base, req, sink) {
-            Ok(r) => r,
-            Err(e) => {
-                return Err(ClientError {
-                    status: 0,
-                    message: format!("cannot reach {}: {e}", self.server),
-                    body: empty(),
-                });
-            }
-        };
+    pub fn request<'r>(&'r self, req: Request<'r>, sink: Option<&mut dyn std::io::Write>) -> Result<Option<Vec<u8>>, ClientError> {
+        let (resp, note) = self.exchange(req, sink)?;
         let status = resp.status;
         if (200..300).contains(&status) {
             if status == 204 || (resp.body.is_empty() && resp.body_len == 0) {
@@ -269,28 +334,14 @@ impl WorkerClient {
             }
             return Ok(Some(resp.body));
         }
-        if (300..400).contains(&status) {
-            // 따르지 않는다 — Location 으로 가는 요청 0건(Q11 (a) + (a1))
-            return Err(ClientError { status, message: redirect_line(status), body: empty() });
-        }
-        let parsed = std::str::from_utf8(&resp.body).ok().and_then(json::parse).filter(Value::is_object);
-        let body = parsed.unwrap_or_else(empty);
-        let message = match body.get("error").and_then(Value::as_str) {
-            Some(m) if !m.is_empty() => m.to_string(),
-            _ => format!("HTTP {status}"),
-        };
-        Err(ClientError { status, message, body })
+        Err(Self::refusal(&resp, note))
     }
 
     fn json_answer(raw: Option<Vec<u8>>, status_hint: u16) -> Result<Option<Value>, ClientError> {
         let Some(raw) = raw else { return Ok(None) };
         match std::str::from_utf8(&raw).ok().and_then(json::parse) {
             Some(v) => Ok(Some(v)),
-            None => Err(ClientError {
-                status: 502,
-                message: format!("HTTP {status_hint} with an answer that is not JSON"),
-                body: empty(),
-            }),
+            None => Err(ClientError::plain(502, format!("HTTP {status_hint} with an answer that is not JSON"), empty(),)),
         }
     }
 
@@ -340,6 +391,22 @@ impl WorkerClient {
         ];
         if let Some(h) = host {
             body.push(("host", h));
+        }
+        // 짝지은 워커: 등록마다 새 hello 를 하고 그 챌린지로 증명한다(M5t-c §4.2). J1 이 아니면 토큰은
+        // 나가지 않는다 — 부르는 쪽이 hello 물러섬만큼 기다렸다 다시 한다
+        if let Some(gate) = &self.gate {
+            let h = gate.hello();
+            let challenge = h.challenge.clone().filter(|_| h.verdict == crate::pairing::HelloVerdict::Ok);
+            let Some(challenge) = challenge else {
+                return Err(ClientError {
+                    status: 0,
+                    message: GateError::Unverified(h).to_string(),
+                    body: empty(),
+                    pair: PairNote { reject_verified: None, stop: Some(GateStop::Unverified) },
+                });
+            };
+            let (c, mac) = gate.register_proof(&challenge, &self.session_id);
+            body.push(("pair_proof", json::object(vec![("challenge", Value::Str(c)), ("mac", Value::Str(mac))]))); // mutcheck: rs-register-without-proof
         }
         // Rust 만 보내는 구현 표식(Q9 (a), 결정 374). 옛 서버는 모르는 키를 버린다
         body.push(("worker_impl", Value::Str("rust".into())));
@@ -442,33 +509,21 @@ impl WorkerClient {
         let mut file = std::fs::File::create(&part).map_err(|e| self.unreachable(&e))?;
         let timeout = self.timeout.max(LOG_TIMEOUT);
         let req = Request { method: "GET", path: &path, headers, body: Body::Empty, timeout };
-        let sent = http::send(&self.base, req, Some(&mut file));
+        let sent = self.exchange(req, Some(&mut file));
         drop(file);
-        let resp = match sent {
+        let (resp, note) = match sent {
             Ok(r) => r,
             Err(e) => {
                 let _ = std::fs::remove_file(&part);
-                let text = e.to_string();
-                if text.starts_with("the answer ended before its Content-Length") {
-                    return Err(ClientError { status: 0, message: format!("snapshot download incomplete: {text}"), body: empty() });
+                if let Some(text) = cut_short(&e) {
+                    return Err(ClientError::plain(0, format!("snapshot download incomplete: {text}"), empty()));
                 }
-                return Err(self.unreachable(&e));
+                return Err(e);
             }
         };
         if !(200..300).contains(&resp.status) {
             let _ = std::fs::remove_file(&part);
-            let err = if resp.status < 400 && resp.status >= 300 {
-                ClientError { status: resp.status, message: redirect_line(resp.status), body: empty() }
-            } else {
-                let parsed = std::str::from_utf8(&resp.body).ok().and_then(json::parse).filter(Value::is_object);
-                let body = parsed.unwrap_or_else(empty);
-                let message = match body.get("error").and_then(Value::as_str) {
-                    Some(m) if !m.is_empty() => m.to_string(),
-                    _ => format!("HTTP {}", resp.status),
-                };
-                ClientError { status: resp.status, message, body }
-            };
-            return Err(err);
+            return Err(Self::refusal(&resp, note));
         }
         std::fs::rename(&part, dest).map_err(|e| {
             let _ = std::fs::remove_file(&part);
@@ -492,26 +547,25 @@ impl WorkerClient {
         let timeout = self.timeout.max(LOG_TIMEOUT);
         let req = Request { method: "GET", path: &path, headers, body: Body::Empty, timeout };
         let mut sink = CappedBuf { buf: Vec::new(), cap, over: false };
-        let sent = http::send(&self.base, req, Some(&mut sink));
-        let resp = match sent {
+        let sent = self.exchange(req, Some(&mut sink));
+        let (resp, note) = match sent {
             Ok(r) => r,
             Err(e) => {
                 if sink.over {
-                    return Err(ClientError { status: 502, message: "the manifest answer is too large".into(), body: empty() });
+                    return Err(ClientError::plain(502, "the manifest answer is too large", empty()));
                 }
-                let text = e.to_string();
-                if text.starts_with("the answer ended before its Content-Length") {
-                    return Err(ClientError { status: 0, message: format!("manifest download incomplete: {text}"), body: empty() });
+                if let Some(text) = cut_short(&e) {
+                    return Err(ClientError::plain(0, format!("manifest download incomplete: {text}"), empty()));
                 }
-                return Err(self.unreachable(&e));
+                return Err(e);
             }
         };
         if !(200..300).contains(&resp.status) {
-            return Err(Self::refusal(&resp));
+            return Err(Self::refusal(&resp, note));
         }
         match std::str::from_utf8(&sink.buf).ok().and_then(json::parse) {
             Some(v) => Ok(v),
-            None => Err(ClientError { status: 502, message: "the manifest answer is not JSON".into(), body: empty() }),
+            None => Err(ClientError::plain(502, "the manifest answer is not JSON", empty())),
         }
     }
 
@@ -533,34 +587,33 @@ impl WorkerClient {
         let mut sink = CappedFile { file, cap: max_bytes, seen: 0, over: false };
         let timeout = self.timeout.max(LOG_TIMEOUT);
         let req = Request { method: "POST", path: &path, headers, body: Body::Bytes(text.as_bytes()), timeout };
-        let sent = http::send(&self.base, req, Some(&mut sink));
+        let sent = self.exchange(req, Some(&mut sink));
         let over = sink.over;
         drop(sink);
-        let resp = match sent {
+        let (resp, note) = match sent {
             Ok(r) => r,
             Err(e) => {
                 let _ = std::fs::remove_file(dest);
                 if over {
-                    return Err(ClientError { status: 502, message: "the blob answer is larger than the manifest allows".into(), body: empty() });
+                    return Err(ClientError::plain(502, "the blob answer is larger than the manifest allows", empty()));
                 }
-                let text = e.to_string();
-                if text.starts_with("the answer ended before its Content-Length") {
-                    return Err(ClientError { status: 0, message: format!("blob download incomplete: {text}"), body: empty() });
+                if let Some(text) = cut_short(&e) {
+                    return Err(ClientError::plain(0, format!("blob download incomplete: {text}"), empty()));
                 }
-                return Err(self.unreachable(&e));
+                return Err(e);
             }
         };
         if !(200..300).contains(&resp.status) {
             let _ = std::fs::remove_file(dest);
-            return Err(Self::refusal(&resp));
+            return Err(Self::refusal(&resp, note));
         }
         Ok(resp.body_len)
     }
 
     /// 2xx 가 아닌 답을 `ClientError` 로(3xx 는 따르지 않는다)
-    fn refusal(resp: &http::Response) -> ClientError {
+    fn refusal(resp: &http::Response, pair: PairNote) -> ClientError {
         if (300..400).contains(&resp.status) {
-            return ClientError { status: resp.status, message: redirect_line(resp.status), body: empty() };
+            return ClientError { pair, ..ClientError::plain(resp.status, redirect_line(resp.status), empty()) };
         }
         let parsed = std::str::from_utf8(&resp.body).ok().and_then(json::parse).filter(Value::is_object);
         let body = parsed.unwrap_or_else(empty);
@@ -568,7 +621,7 @@ impl WorkerClient {
             Some(m) if !m.is_empty() => m.to_string(),
             _ => format!("HTTP {}", resp.status),
         };
-        ClientError { status: resp.status, message, body }
+        ClientError { pair, ..ClientError::plain(resp.status, message, body) }
     }
 
     /// `PUT /worker/jobs/{id}/artifacts` — 모은 묶음을 흘려 올리고 영수증을 받는다(Python
@@ -587,8 +640,16 @@ impl WorkerClient {
     }
 
     fn unreachable(&self, e: &dyn std::fmt::Display) -> ClientError {
-        ClientError { status: 0, message: format!("cannot reach {}: {e}", self.server), body: empty() }
+        ClientError::plain(0, format!("cannot reach {}: {e}", self.server), empty())
     }
+}
+
+/// 받는 도중 `Content-Length` 보다 일찍 끊긴 오류면 그 이유 글(`the answer ended before …`)
+fn cut_short(e: &ClientError) -> Option<&str> {
+    if e.status != 0 {
+        return None;
+    }
+    e.message.find("the answer ended before its Content-Length").map(|at| &e.message[at..])
 }
 
 /// 상한까지만 담는 메모리 sink — 넘기면 쓰기를 오류로 거절하고 `over` 를 켠다(부르는 쪽이 502 로 읽는다)
