@@ -371,7 +371,7 @@ question, and is done through `sudo` with these limits. They are what to audit.
 - One `sudo -v` asks for the password, and `sudo` reads it from the terminal itself. The installer
   has no `-S` or `-A`, drops `SUDO_ASKPASS` from the environment, and keeps the ticket warm with
   `sudo -n -v` every 60 seconds only while administrator steps run. Every other call is
-  `sudo -n -- <absolute argv>`. The first word of each argv is looked up in
+  `sudo -n -- <absolute argv>`. `sudo` itself and the first word of each argv are looked up in
   `/usr/sbin:/usr/bin:/sbin:/bin` (never in your `PATH`); a program the coordinator named by an
   absolute path is used only when it and every folder above it belong to root and nobody else can
   write them. There is no `sh -c`, no shell and no text from the coordinator's `install` hint.
@@ -388,8 +388,9 @@ question, and is done through `sudo` with these limits. They are what to audit.
   `the earlier file … is kept at …` and leaves the copy.
 - SIGINT, SIGTERM and SIGHUP are held only while administrator steps run: the running action
   finishes, the rest is skipped, the step is undone, `sudo -k` runs, and the exit code is 128 plus
-  the signal number. A computer whose sudo has `timestamp_timeout=0` is detected and asked at each
-  step instead.
+  the signal number. At the password prompt only Ctrl-C counts as a refusal; SIGTERM or SIGHUP
+  there stops the install the same way. A computer whose sudo has `timestamp_timeout=0` is
+  detected and asked at each step instead.
 - The coordinator's tool commands run only after you answer yes, once, and each one is checked
   here again with the rules the server uses. Those that need no administrator rights run after
   `sudo -k`, as you, in a new session with no terminal.

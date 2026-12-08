@@ -376,6 +376,11 @@ class _StepResult:
     interrupted: bool = False
 
 
+def sudo_program(env: Env) -> str | None:
+    """`sudo` 의 절대 경로 — `SAFE_ADMIN_PATH` 에서만 찾는다(IN144, 검증 2라운드 LOW)."""
+    return ci.find_admin_program("sudo", exists=env.lexists, trusted=env.trusted)
+
+
 class AdminSession:
     """한 번의 승격(§4.5, 약속 E). `sudo -v` 는 한 번이고 암호는 sudo 가 터미널에서 스스로 읽는다 —
     설치 프로그램은 암호를 받지도 넘기지도 않는다. 관리자 동작은 `sudo -n -- <절대 경로 argv>` 다.
@@ -396,8 +401,11 @@ class AdminSession:
         return {k: v for k, v in self.env.environ.items() if k != "SUDO_ASKPASS"}
 
     def sudo(self, args: Sequence[str], *, tty: bool = False) -> tuple[int, str]:
+        program = sudo_program(self.env)
+        if program is None:  # 암호를 받는 프로그램은 사용자의 PATH 에서 찾지 않는다
+            return 127, f"sudo: not found in {ci.SAFE_ADMIN_PATH}"
         self.env.elevated = True
-        spawn = Spawn(("sudo", *args), self._clean_env(), "tty" if tty else "devnull", False, None)
+        spawn = Spawn((program, *args), self._clean_env(), "tty" if tty else "devnull", False, None)
         return self.env.spawn(spawn, None)
 
     def admin(self, argv: Sequence[str]) -> tuple[int, str]:
@@ -441,6 +449,8 @@ class AdminSession:
         """`declined` · `interrupted` · `ok`. 암호를 물을 수 있는 호출은 이 `sudo -v` 하나뿐이다."""
         self._hold_signals()
         code, _ = self.sudo(["-v"], tty=True)
+        if self.signum in (signal.SIGTERM, signal.SIGHUP):  # 거절이 아니라 중단이다
+            return "interrupted"
         if code != 0:  # 틀린 암호 · 터미널 없음 · 암호 입력 중의 Ctrl-C 는 거절이다
             self.signum = None
             return "declined"
@@ -1596,9 +1606,11 @@ def main(argv: Sequence[str] | None = None, *, env: Env | None = None) -> int:
     try:
         return _main(argv, env)
     finally:
-        if env.elevated:
+        program = sudo_program(env) if env.elevated else None
+        if program is not None:
+            clean = {k: v for k, v in env.environ.items() if k != "SUDO_ASKPASS"}
             with contextlib.suppress(Exception):
-                env.spawn(Spawn(("sudo", "-k"), env.environ, "devnull", False, None), None)
+                env.spawn(Spawn((program, "-k"), clean, "devnull", False, None), None)
 
 
 def _main(argv: Sequence[str] | None, env: Env) -> int:

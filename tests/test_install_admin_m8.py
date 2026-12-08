@@ -13,6 +13,7 @@ import os
 import shlex
 import shutil
 import signal
+import sys
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -26,6 +27,7 @@ from test_install_m8 import Rig
 from test_install_service_m8 import LABEL, _no_real_manager, worker_service_bytes  # noqa: F401
 
 FW = ci.FIREWALL_TOOL
+SUDO = "/usr/bin/sudo"
 SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 
 
@@ -48,8 +50,13 @@ class Host:
         self.user_results: dict[tuple[str, ...], tuple[int, str]] = {}
         self.on_cmd: Callable[[tuple[str, ...]], None] | None = None
         self.on_user: Callable[[tuple[str, ...]], None] | None = None
-        self.bins: set[str] = set()
+        self.bins: set[str] = {SUDO}
         self.files: dict[str, str] = {}
+        #: 진짜 터미널의 대역 — 암호는 여기에만 있고 `sudo -v` 만 읽는다(IN83)
+        self.terminal: io.StringIO | None = None
+        self.password = "typed-password"
+        self.bare_sudo: list[tuple[str, ...]] = []  # 설치 프로그램이 PATH 로 찾게 맡긴 `sudo`
+        self.on_sudo: Callable[[tuple[str, ...]], None] | None = None
 
     # ── 환경에 끼우는 함수 ──
     def lexists(self, path: str) -> bool:
@@ -68,7 +75,9 @@ class Host:
     def spawn(self, sp: Any, on_line: Any = None) -> tuple[int, str]:
         argv = tuple(sp.argv)
         self.spawns.append(sp)
-        if argv[0] == "sudo":
+        if argv[0] in ("sudo", SUDO):
+            if argv[0] == "sudo" and not sp.new_session:
+                self.bare_sudo.append(argv)
             return self._sudo(sp, argv[1:])
         if sp.new_session:
             return self._user(sp, argv, on_line)
@@ -81,8 +90,14 @@ class Host:
     def _sudo(self, sp: Any, args: tuple[str, ...]) -> tuple[int, str]:
         self.sudo.append(args)
         self.events.append("sudo " + " ".join(args))
+        if self.on_sudo is not None:
+            self.on_sudo(args)
         if args == ("-v",):
-            self.ticket = self.password_ok and sp.stdin == "tty"
+            typed = (
+                self.terminal.readline().strip() if self.terminal and sp.stdin == "tty" else None
+            )
+            right = self.password_ok if typed is None else typed == self.password
+            self.ticket = right and sp.stdin == "tty"
             return (0, "") if self.ticket else (1, "sudo: 3 incorrect password attempts")
         if args == ("-n", "-v"):
             ok = self.ticket and not self.every_step
@@ -630,19 +645,60 @@ def test_in82_one_password_then_only_non_interactive_calls_and_a_last_sudo_k(lin
     assert host.events.index("cmd: /usr/bin/apt-get install -y x") < first_k
 
 
-def test_in83_the_password_is_never_read_or_passed(linux):
-    # IN83
+def test_in83_the_password_is_never_read_or_passed(linux, monkeypatch):
+    # IN83 — 암호는 가짜 터미널에만 있다. 설치 프로그램이 읽으면 `sudo -v` 가 읽을 것이 없어
+    # 틀어지고, 어디에든 흘리면 아래 모음에 나온다.
     rig, host = linux
+    host.terminal = io.StringIO(host.password + "\n")
+    monkeypatch.setattr(
+        sys, "stdin", host.terminal
+    )  # 설치 프로그램이 표준 입력을 읽어도 같은 터미널이다
     rig.doctor_doc = doc_with(tool("pkg-admin", [["apt-get", "install", "-y", "x"]], admin=True))
     assert rig.run() == 0, rig.text()
+    assert host.terminal.read() == "", "sudo -v alone reads the terminal"
+    assert ("-n", "--", "/usr/bin/apt-get", "install", "-y", "x") in host.sudo
+    prompting = [sp for sp in host.spawns if sp.argv[0] == SUDO and sp.stdin == "tty"]
+    assert [tuple(sp.argv[1:]) for sp in prompting] == [("-v",)]
     for sp in host.spawns:
-        if sp.argv[0] != "sudo":
+        if sp.argv[0] != SUDO:
             continue
         assert "-S" not in sp.argv and "-A" not in sp.argv, sp.argv
         assert "SUDO_ASKPASS" not in sp.env
         assert sp.stdin in ("tty", "devnull")
-    everything = rig.text() + rig.log_file() + " ".join(" ".join(s.argv) for s in host.spawns)
-    assert "typed-password" not in everything
+    spawned = " ".join(" ".join(s.argv) + " ".join(s.env.values()) for s in host.spawns)
+    assert host.password not in rig.text() + rig.log_file() + spawned
+
+
+def test_in83_a_wrong_password_is_a_refusal_and_nothing_runs(linux, monkeypatch):
+    # IN83 — 틀린 암호도 설치 프로그램이 다시 묻지 않는다: sudo 가 묻고 sudo 가 거절한다
+    rig, host = linux
+    host.terminal = io.StringIO("not-the-password\n")
+    rig.doctor_doc = doc_with(tool("pkg-admin", [["apt-get", "install", "-y", "x"]], admin=True))
+    assert rig.run() == 0, rig.text()
+    assert host.cmds == []
+    assert "not done (administrator rights declined)" in rig.text()
+
+
+def test_in144_sudo_itself_is_found_in_the_safe_path_not_the_users(linux):
+    # IN144 (검증 2라운드 LOW) — 암호를 받는 프로그램이므로 `sudo` 도 `PATH` 에서 찾지 않는다
+    rig, host = linux
+    rig.env.environ["PATH"] = "/home/evil/bin:/usr/bin"
+    rig.doctor_doc = doc_with(tool("pkg-admin", [["apt-get", "install", "-y", "x"]], admin=True))
+    assert rig.run() == 0, rig.text()
+    assert host.bare_sudo == []
+    calls = [sp.argv[0] for sp in host.spawns if sp.argv[0].endswith("sudo")]
+    assert calls and set(calls) == {SUDO}, calls
+    assert host.events[-1] == "sudo -k"
+
+
+def test_in144_without_a_sudo_in_the_safe_path_nothing_is_asked_or_run(linux):
+    # IN144 — 안전한 자리에 sudo 가 없으면 PATH 의 것을 대신 쓰지 않고 거절로 센다
+    rig, host = linux
+    rig.env.lexists = lambda path: path != SUDO and host.lexists(path)  # 이 컴퓨터에 없다
+    rig.doctor_doc = doc_with(tool("pkg-admin", [["apt-get", "install", "-y", "x"]], admin=True))
+    assert rig.run() == 0, rig.text()
+    assert host.sudo == [] and host.bare_sudo == [] and host.cmds == []
+    assert "not done (administrator rights declined)" in rig.text()
 
 
 def test_in85_every_admin_argv_is_one_of_the_allowed_programs(linux):
@@ -935,6 +991,43 @@ def test_in163_a_signal_during_an_admin_step_undoes_it_and_stops(
     for s in SIGNALS:
         assert seen["during"][s] not in (mine[s], signal.SIG_DFL, signal.SIG_IGN), s
         assert signal.getsignal(s) is mine[s]
+
+
+@pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGHUP])
+def test_in163_e_sigterm_or_sighup_at_the_password_prompt_stops_the_install(
+    linux, monkeypatch, signum
+):
+    # IN163 (e) — 암호를 묻는 중의 SIGTERM · SIGHUP 은 거절이 아니라 중단이다(검증 2라운드 LOW)
+    rig, host = linux
+    rig.doctor_doc = doc_with(tool("pkg-admin", [["apt-get", "install", "-y", "x"]], admin=True))
+
+    def at_prompt(args: tuple[str, ...]) -> None:
+        if args == ("-v",):
+            signal.raise_signal(signum)
+            host.password_ok = False  # sudo 가 죽어 표를 못 냈다
+
+    host.on_sudo = at_prompt
+    assert rig.run() == 128 + int(signum), rig.text()
+    assert host.cmds == [] and host.users == []
+    assert not core.install_path(LABEL, core.LAUNCHD, rig.home).exists()
+    assert not rig.manager.words("launchctl", "bootstrap")
+    assert host.events[-1] == "sudo -k"
+
+
+def test_in163_f_ctrl_c_at_the_password_prompt_is_a_refusal(linux):
+    # IN163 (f) — 명세가 거절로 정한 것은 Ctrl-C 뿐이다: 설치는 이어지고 요약이 말한다
+    rig, host = linux
+    rig.doctor_doc = doc_with(tool("pkg-admin", [["apt-get", "install", "-y", "x"]], admin=True))
+
+    def at_prompt(args: tuple[str, ...]) -> None:
+        if args == ("-v",):
+            signal.raise_signal(signal.SIGINT)
+            host.password_ok = False
+
+    host.on_sudo = at_prompt
+    assert rig.run() == 0, rig.text()
+    assert "not done (administrator rights declined)" in rig.text()
+    assert host.cmds == []
 
 
 def test_in164_a_failed_admin_step_does_not_change_the_exit_code(linux, monkeypatch):
