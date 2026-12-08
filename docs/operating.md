@@ -1728,6 +1728,26 @@ worker:
   restart through the installed `rcm`, writes `exited` before it hands over.
 - The `pair_secret` reaches `rcmw` over the unnamed file like the token. It is never in the
   arguments, the environment, a job's environment, a log or the state file.
+- A paired Rust worker can be made the main like a paired Python worker. When the old main offers
+  the handover (`role: "target"` in the heartbeat answer), `rcmw` starts a Python helper that runs
+  the same runner (`HandoverRunner`): the check, the copy, the seal, the placing. `rcmw` keeps its
+  own part: it carries the runner's progress in the next heartbeats (only while the helper lives),
+  stops claiming when the runner says the jobs must finish, and lets the running jobs end. A
+  refused check or a cancelled offer ends with `stay`: nothing was stopped, the worker goes on in
+  the same process, and the runner removes `handover-run.json` itself. A rollback after the jobs
+  were told to finish ends with `restart`: once no job runs, `rcmw` restarts through the front end
+  in the same process. A helper that dies without an end is started again after 5, 10, … 60 seconds
+  and continues from `handover-run.json`. The helper works under
+  `helper-handover.lock` in the worker's `data_dir`, so two runners never run at once; the second
+  waits 30 seconds and then gives up without touching the run file.
+- If the worker or the machine dies in the middle of a handover, the front end finds
+  `handover-run.json` and runs the **Python worker** until the handover ends, because the old main
+  no longer hands out `rcmw`: it logs `a coordinator handover is in progress — running the Python
+  worker until it ends`. After the rollback or the end the next start is Rust again.
+- A worker that was the old main's own worker cleans the old server up by itself: after its
+  registration at the new main succeeds (a heartbeat answered with 2xx) and `retired-server.json`
+  names that main, `rcmw` starts the helper `retired` (60 seconds), which removes the old server's
+  `pair.key`, database and copied files. Never before the registration succeeded.
 
 Not in this release for a paired Rust worker: finding the server with `server = "auto"`, and
 checking a move announcement against the pairing key.
