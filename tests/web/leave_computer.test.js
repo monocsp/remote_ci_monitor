@@ -39,7 +39,11 @@ function here(devices, patch) {
   }, patch || {});
 }
 function ok(body) { return { ok: true, status: 200, body: body }; }
-function text(html) { return html.replace(/<[^>]*>/g, " ").replace(/&#39;/g, "'").replace(/\s+/g, " ").trim(); }
+// 눈에 보이는 글 — 줄 안의 태그(`bdi` · `code`)는 글을 끊지 않는다. 엔티티는 글자로 되돌린다
+function text(html) {
+  return html.replace(/<\/?(bdi|code)[^>]*>/g, "").replace(/<[^>]*>/g, " ").replace(/&lt;/g, "<").replace(/&gt;/g, ">")
+    .replace(/&#39;/g, "'").replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/\s+/g, " ").trim();
+}
 
 describe("the button", () => {
   test("LV103 only a token answer with a worker on the computer has a target", () => {

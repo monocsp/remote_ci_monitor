@@ -4409,7 +4409,7 @@
     return T(lang, "devices.wait.cancel");
   }
   /** 목록의 한 줄. 값은 모두 `esc` 를 지나고, 이름은 `<bdi>` 안이다 — 방향 바꿈 문자가 옆 글을 뒤집지 않는다. */
-  function deviceRowHtml(dev, lang, tzName, nowMs, handoverMap) {
+  function deviceRowHtml(dev, lang, tzName, nowMs, handoverMap, ssh) {
     var d = dev || {};
     var last = parseIso(d.last_seen_at);
     var client = d.kind === "client";
@@ -4440,16 +4440,16 @@
     return '<div class="nb-row" data-device="' + esc(key) + '">'
       + '<div class="nb-top"><span class="nb-name" data-cut="nb-name" title="' + esc(named ? d.name : "") + '"><bdi>' + esc(nbCell(d.name)) + "</bdi></span>"
       + '<span class="nb-chip dv-state" data-device-state="' + esc(st) + '">' + esc(deviceStateWord(st, lang)) + "</span></div>"
-      + '<div class="nb-facts sub">' + facts + "</div>" + act + "</div>";
+      + '<div class="nb-facts sub">' + facts + "</div>" + deviceSshHtml(d, ssh, lang) + act + "</div>";
   }
   /** 절의 본문. `doc` 은 읽은 응답, `err` 은 못 읽은 답이다. 못 읽은 것은 실패 줄 하나이고 「없습니다」가
       아니다(PLAN fail-open). 이 화면의 시계를 모르면 나이를 응답의 `generated_at` 에서 센다. */
-  function devicesHtml(doc, err, lang, tzName, nowMs, handoverMap) {
+  function devicesHtml(doc, err, lang, tzName, nowMs, handoverMap, ssh) {
     if (err) return '<p class="empty" data-devices-failed>' + esc(T(lang, "devices.load_failed", { detail: nearbyErrorText(err, lang) })) + "</p>";
     if (!doc) return '<p class="sub" data-devices-loading>' + esc(T(lang, "devices.loading")) + "</p>";
     if (!doc.devices.length) return '<p class="empty" data-devices-empty>' + esc(T(lang, "devices.empty")) + "</p>";
     var at = isNum(nowMs) ? nowMs : parseIso(doc.generated_at);
-    return '<div class="nb-list" data-devices-list>' + doc.devices.map(function (d) { return deviceRowHtml(d, lang, tzName, at, handoverMap); }).join("") + "</div>";
+    return '<div class="nb-list" data-devices-list>' + doc.devices.map(function (d) { return deviceRowHtml(d, lang, tzName, at, handoverMap, ssh); }).join("") + "</div>";
   }
   /** 다이얼로그가 물을 수 있는 줄인가 — 지울 작업을 다 보였는지 모르면 묻지 않는다. 배열이 빠진 줄을 빈
       목록으로 읽으면 「맡긴 작업이 없습니다」라고 거짓을 말한다. */
@@ -4482,12 +4482,15 @@
     }).join("") + "</ul>";
   }
   /** 다이얼로그의 본문(§4.8 표). `d` 는 `deviceUsable` 인 줄이다. */
-  function deviceDialogHtml(d, lang) {
+  function deviceDialogHtml(d, lang) { return deviceDialogBody(d, lang, false); }
+  /** 삭제와 끊기가 같이 쓰는 본문. `leave` 면 말이 끊기의 것이고 「이 이름으로 다시 연결」 줄은 없다. */
+  function deviceDialogBody(d, lang, leave) {
     function p(key, args, cls) { return '<p class="' + (cls || "sub") + '">' + esc(T(lang, key, args)) + "</p>"; }
     var cancels = deviceCancels(d);
     var h = "";
-    if (cancels.length) h += p("devices.dialog.ask", { n: cancels.length }, "dv-ask") + deviceJobsHtml(cancels, lang, "data-device-job");
-    else if (!d.requested.length) h += p("devices.dialog.none", null, "dv-ask");
+    var prefix = leave ? "devices.leave." : "devices.dialog.";
+    if (cancels.length) h += p(prefix + "ask", { n: cancels.length }, "dv-ask") + deviceJobsHtml(cancels, lang, "data-device-job");
+    else if (!d.requested.length) h += p(prefix + "none", null, "dv-ask");
     if (d.requested.length) h += p("devices.dialog.requested", { n: d.requested.length }, "dv-ask") + deviceJobsHtml(d.requested, lang, "data-device-requested");
     if (isNum(d.closes_in_seconds)) h += p("devices.dialog.unreachable", { dur: fmtDuration(d.closes_in_seconds) }, "nb-warn");
     if (d.holds.length) {
@@ -4496,7 +4499,7 @@
       }).join("") + "</ul>";
     }
     if (isNum(d.pool_waiting) && d.pool_waiting > 0) h += p("devices.dialog.last_worker", { n: d.pool_waiting }, "nb-warn");
-    return h + p("devices.dialog.again", { value: T(lang, "nearby.dialog.replace") });
+    return leave ? h : h + p("devices.dialog.again", { value: T(lang, "nearby.dialog.replace") });
   }
   /** 확인을 누를 수 있는 때인가. 못 읽었거나 보내는 중이면 아니다. */
   function deviceCanConfirm(phase) {
@@ -4538,6 +4541,123 @@
     if (["changed", "reconnected", "repaired", "notyet", "unknown"].indexOf(key) < 0) return deviceStatusText(phase, res, lang);
     return T(lang, "devices.toast." + key, { detail: res ? nearbyErrorText(res, lang) : DASH });
   }
+  // ── 서브의 화면이 자기 컴퓨터를 끊는다(docs/m10-workplan.md §4.6) · 연결된 기기 줄의 SSH 칸(§4.12) — 순수 함수.
+  // 서버 계약은 `GET /api/devices/here` 와 `POST /api/devices/leave`(client · admin 토큰, 같은 증명)다.
+  var LEAVE_BIDI_RE = /[‎‏‪-‮⁦-⁩]/g;
+  var LEAVE_OPEN_PHASES = ["ask", "sending", "checking", "refused", "notyet", "unknown", "unpaired", "handing_over"];
+
+  /** 단추의 대상 — 이 브라우저의 토큰이 말하는(`how: "token"`) 컴퓨터이고 워커가 있어야 한다. 추정(`address`) ·
+      고름 · 워커 없는 컴퓨터는 대상이 아니다. 이름표는 한 줄 글이라 방향 바꿈 문자를 뺀다. */
+  function leaveTarget(here) {
+    if (!here || typeof here !== "object" || here.how !== "token") return null;   // mutcheck: web-leave-button-on-guess
+    var c = here.computer;
+    if (!c || typeof c !== "object" || !Array.isArray(c.workers) || !c.workers.length) return null;
+    var label = typeof c.label === "string" && c.label !== "" ? c.label : String(c.workers[0]);
+    return { label: label.replace(LEAVE_BIDI_RE, ""), workers: c.workers.slice() };
+  }
+  /** 단추의 글. `tokenGuess` 는 고르기 줄의 `data-here-token-guess` — 거짓일 때만 「이 컴퓨터」라고 말한다. */
+  function leaveButtonText(target, tokenGuess, lang) {
+    return T(lang, tokenGuess === false ? "devices.leave.button" : "devices.leave.button_named", { name: target.label });
+  }
+  /** 이름을 `<bdi>` 로 가른 글 — `nearbyIsolatedHtml` 과 같은 방식이지만 언어를 인자로 받는다. */
+  function leaveIsolated(lang, key, args, keys) {
+    var marked = {};
+    Object.keys(args).forEach(function (k) {
+      var i = keys.indexOf(k);
+      marked[k] = i >= 0 ? "" + i + "" : args[k];
+    });
+    return esc(T(lang, key, marked)).replace(/(\d+)/g, function (all, i) {
+      return "<bdi>" + esc(String(args[keys[+i]])) + "</bdi>";
+    });
+  }
+  /** `GET /api/devices/here` 의 답을 가른다. `kind`: unread(못 읽었다 — `login` 이면 401) · mismatch · no_computer ·
+      empty · partial(줄이 모자란다) · unpaired(짝짓지 않은 줄이 있다) · ask. 모르는 것을 물을 수 있다고 하지 않는다. */
+  function leaveRead(res) {
+    var b = res && res.ok && res.body && typeof res.body === "object" ? res.body : null;
+    if (!b) return { kind: "unread", rows: [], login: !!res && res.status === 401, res: res || null };
+    if (b.why === "address_mismatch") return { kind: "mismatch", rows: [], res: res };
+    if (b.why === "no_computer") return { kind: "no_computer", rows: [], res: res };
+    if (b.why != null || !Array.isArray(b.devices)) return { kind: "unread", rows: [], login: false, res: res };
+    var rows = b.devices;
+    if (!rows.length) return { kind: "empty", rows: [], res: res };
+    if (!rows.every(deviceUsable)) return { kind: "partial", rows: rows, res: res };
+    if (rows.some(function (d) { return d.paired !== true; })) return { kind: "unpaired", rows: rows, res: res };
+    return { kind: "ask", rows: rows, res: res };
+  }
+  /** `POST /api/devices/leave` 의 본문들 — 그린 줄의 값 그대로(워커마다 하나). */
+  function leaveBodies(rows) { return rows.map(deviceRemoveBody); }
+  function leaveCancels(rows) {
+    return rows.reduce(function (all, d) { return all.concat(deviceCancels(d)); }, []);
+  }
+  function leaveGoText(rows, lang) { return T(lang, leaveCancels(rows).length ? "devices.leave.go_all" : "devices.leave.go"); }
+  /** 확인 창의 본문 — 맨 위 한 줄과 워커마다 M5z 와 같은 사실(작업 · 지정 대기 · 홀드 · 마지막 워커 · 닫힐 시간). */
+  function leaveDialogHtml(rows, label, lang) {
+    var h = '<p class="dv-ask">' + leaveIsolated(lang, "devices.leave.intro", { name: label }, ["name"]) + "</p>";
+    rows.forEach(function (d) {
+      h += '<div class="dv-leave-row" data-leave-worker="' + esc(deviceKey(d.name)) + '"><p class="sub"><bdi>' + esc(d.name) + "</bdi></p>"
+        + deviceDialogBody(d, lang, true) + "</div>";
+    });
+    return h;
+  }
+  /** 대화상자 상태 줄의 글. `n` 은 요청하지 못한 워커의 수(`ended_rest`). */
+  function leaveStatusText(phase, res, lang, n) {
+    var detail = res ? nearbyErrorText(res, lang) : DASH;
+    if (phase === "ask") return "";
+    if (phase === "checking") return T(lang, "devices.status.checking", { detail: detail });
+    if (phase === "ended_login") return T(lang, "devices.leave.status.ended", null) + " " + T(lang, "devices.leave.status.ended_login", null);
+    if (phase === "ended_rest") {
+      return T(lang, "devices.leave.status.ended", null) + " " + T(lang, "devices.leave.status.ended_login", null) + " "
+        + T(lang, "devices.leave.status.ended_rest", { n: n });
+    }
+    return T(lang, "devices.leave.status." + phase, { detail: detail });
+  }
+  /** 끊기 요청의 답. 모르는 것(망 · 5xx · 서버의 것이 아닌 2xx)은 lost 다 — 끊었다고 하지 않는다. */
+  function leaveAnswer(res) {
+    var b = res && res.body && typeof res.body === "object" ? res.body : {};
+    if (res && res.ok) return b.state === "removed" || b.state === "removing" ? b.state : "lost";
+    if (!res || !res.status || res.status >= 500) return "lost";
+    if (res.status === 401) return "login";
+    if (res.status === 409 && b.code === "handing_over") return "handing_over";
+    if (res.status === 409 && b.code === "device_changed") return "changed";
+    if (res.status === 409 && b.code === "device_not_paired") return "unpaired";
+    if (res.status === 404 && b.code === "no_such_device") return "missing";
+    if (res.status === 403 && b.code === "not_this_computer") return "mismatch";
+    if (res.status === 403 && b.code === "no_computer") return "no_computer";
+    return "refused";
+  }
+  function leaveCanConfirm(phase) { return phase === "ask" || phase === "notyet" || phase === "refused" || phase === "handing_over"; }
+
+  var SSH_WHY_KEYS = {
+    sshd_off: "sshd_off", self_test_failed: "self_test_failed", wsl: "not_supported", windows: "not_supported",
+    custom_data_dir: "custom_data_dir", home_mismatch: "home_mismatch", unsafe_ssh_path: "unsafe_ssh_path", no_ssh_keygen: "no_ssh_keygen"
+  };
+  /** 기기 줄의 SSH 칸(§4.12). `ssh` 가 undefined 면 이 줄은 SSH 를 묻지 않는다(칸이 없다). `{doc, err}` 의 둘 다 null 이면
+      아직 읽는 중이라 칸이 없다. 못 읽은 것은 「읽지 못했습니다」이고 「준비 안 됨」이 아니다. */
+  function deviceSshHtml(d, ssh, lang) {
+    if (ssh === undefined || !d || d.kind !== "worker" || deviceRemoving(d)) return "";
+    function cell(code, html) { return '<p class="sub dv-ssh" data-device-ssh="' + esc(code) + '">' + html + "</p>"; }
+    function say(code, key, args) { return cell(code, esc(T(lang, key, args))); }
+    if (d.paired === false) return say("unpaired", "devices.ssh.unpaired");
+    if (!ssh || (!ssh.doc && !ssh.err)) return "";
+    if (!ssh.doc) return say("unread", "devices.ssh.unread");   // mutcheck: ssh-state-hidden-when-unknown
+    var doc = ssh.doc;
+    var rec = doc.enabled === false || !doc.devices || typeof doc.devices !== "object" ? null : doc.devices[d.name];
+    if (!rec || typeof rec !== "object") return say("none", "devices.ssh.none");
+    var aliases = Array.isArray(rec.aliases) ? rec.aliases.filter(function (a) { return typeof a === "string" && a !== ""; }) : [];
+    var named = { name: d.name, path: "<data_dir>/ssh/config" };
+    if (rec.why === "alias_taken") return say("alias_taken", "devices.ssh.alias_taken", named);
+    if (rec.why === "device_ssh_off") return say("none", "devices.ssh.none");
+    if (rec.state === "prepared") {
+      var cmds = aliases.map(function (a) { return "<code>ssh " + esc(a) + "</code>"; }).join(" · ");
+      return cell("prepared", cmds + (cmds ? " " : "") + '<span class="sub">' + esc(T(lang, "devices.ssh.prepared_note")) + "</span>");
+    }
+    if (rec.state === "not_prepared") {
+      var key = SSH_WHY_KEYS[rec.why];
+      return key ? say(String(rec.why), "devices.ssh." + key) : say("other", "devices.ssh.other", { detail: nbCell(rec.why) });
+    }
+    return say("other", "devices.ssh.other", { detail: nbCell(rec.state) });
+  }
+
   /** 근처 기기 탭의 서버 호출 층 — `makeStoreApi` 와 같은 꼴(`{ok, status, body}`). 시험은
       `window.rcmNearbyApi` 로 통째로 바꿔 끼운다(F43). 답이 오지 않으면 읽기는 10초, 쓰기는 30초 뒤에
       요청을 끊고 `{ok: false, status: 0, timeout: ms}` 로 끝낸다. `clock` 은 시험이 넣는 가짜 시계
@@ -4581,6 +4701,10 @@
       cancel: function (kind, id) { return call("POST", "/pair/cancel", JSON.stringify({ kind: kind, id: id }), W); },
       devices: function () { return call("GET", "/api/devices", null, R); },
       removeDevice: function (body) { return call("POST", "/api/devices/remove", JSON.stringify(body), W); },
+      // 서브의 화면이 자기 컴퓨터를 끊는다(M10 §4.6) — client · admin 길 · 연결된 기기 줄의 SSH 칸(§4.12)
+      devicesHere: function () { return call("GET", "/api/devices/here", null, R); },
+      leaveDevice: function (body) { return call("POST", "/api/devices/leave", JSON.stringify(body), W); },
+      deviceSsh: function () { return call("GET", "/api/devices/ssh", null, R); },
       // 메인 바꾸기(M9 §4.3 · §4.7) — 관리자 길
       handoverTargets: function () { return call("GET", "/api/handover/targets", null, R); },
       handover: function () { return call("GET", "/api/handover", null, R); },
@@ -4608,6 +4732,9 @@
     deviceDialogHtml: deviceDialogHtml, deviceGoText: deviceGoText, deviceRemoveBody: deviceRemoveBody,
     deviceCanConfirm: deviceCanConfirm, deviceRemoveAnswer: deviceRemoveAnswer, deviceLostOutcome: deviceLostOutcome,
     deviceToastText: deviceToastText,
+    leaveTarget: leaveTarget, leaveButtonText: leaveButtonText, leaveRead: leaveRead, leaveBodies: leaveBodies,
+    leaveGoText: leaveGoText, leaveDialogHtml: leaveDialogHtml, leaveStatusText: leaveStatusText,
+    leaveAnswer: leaveAnswer, leaveCanConfirm: leaveCanConfirm, deviceSshHtml: deviceSshHtml,
     NEARBY_REFRESH_MAX_MS: NEARBY_REFRESH_MAX_MS, NEARBY_WINDOW_POLL_MAX_MS: NEARBY_WINDOW_POLL_MAX_MS
   };
 
@@ -7542,7 +7669,7 @@
   function render() {
     if (!state.status) { renderHeaderConn(); return; }
     if (state.bootGate) return;   // 첫 `/api/here` 답(또는 시한)이 오기 전에는 그리지 않는다 — 「모름」이 먼저 보였다 바뀌지 않게(M12 §4.1.2)
-    withFocus(function () { renderHeader(); renderHere(); renderSummary(); renderBoard(); renderQueue(); renderHost(); renderMachines(); renderRecent(); markCut(document); });
+    withFocus(function () { renderHeader(); renderHere(); renderLeave(); renderSummary(); renderBoard(); renderQueue(); renderHost(); renderMachines(); renderRecent(); markCut(document); });
     renderNav();  // 보관함 링크는 상태의 `shelf_storage` 를 따른다(M5p)
     renderCoordinatorBanner();   // M9 — 메인을 옮기는 중이면 띠(§4.7 4)
   }
@@ -10740,7 +10867,7 @@
     var body = $("[data-devices-body]");
     if (!wrap || !body || state.view !== "nearby") return;
     wrap.hidden = !nearbyAdmin();
-    body.innerHTML = wrap.hidden ? "" : devicesHtml(state.nearby.devices, state.nearby.devicesError, L(), tz(), now(), hoState().targets);
+    body.innerHTML = wrap.hidden ? "" : devicesHtml(state.nearby.devices, state.nearby.devicesError, L(), tz(), now(), hoState().targets, state.nearby.ssh || { doc: null, err: null });
     markCut(body);
   }
   function focusDevice(key) {
@@ -10751,6 +10878,7 @@
     clearTimeout(state.nearby.devicesTimer); state.nearby.devicesTimer = null;
     state.nearby.devicesSeq += 1;   // 날고 있는 읽기의 답은 그리지 않는다
     state.nearby.devices = null; state.nearby.devicesError = null; state.nearby.devicesFailures = 0;
+    state.nearby.ssh = null; state.nearby.sshSeq = (state.nearby.sshSeq || 0) + 1;
     forgetHandoverTargets();
   }
   /** 목록 읽기 하나와 그다음 5초 차례. 나중에 나간 읽기가 있으면 그리지 않는다. 이 읽기의 결과를
@@ -10772,9 +10900,24 @@
         followDeviceDialog();
         if (doc) followRemovingToast(doc);
         loadHandoverTargets();   // M9 — 같은 차례로 대상 자격을 읽는다(관리자만, 못 읽으면 단추가 없다)
+        if (doc) loadDeviceSsh();   // M10 §4.12 — SSH 칸은 따로 읽고 따로 실패한다
         scheduleDevices();
       }
       return { doc: doc, res: res };
+    });
+  }
+  /** SSH 상태 읽기(§4.12). 못 읽었으면 `err` 를 두고 칸은 「읽지 못했습니다」 한 줄이다 — 「준비 안 됨」이라 말하지 않는다. */
+  function loadDeviceSsh() {
+    if (typeof nearbyApi().deviceSsh !== "function") return Promise.resolve(null);
+    var seq = (state.nearby.sshSeq = (state.nearby.sshSeq || 0) + 1);
+    return Promise.resolve().then(function () { return nearbyCall("deviceSsh"); }).catch(function () {
+      return { ok: false, status: 0, body: null };
+    }).then(function (res) {
+      if (!res || seq !== state.nearby.sshSeq) return null;
+      var doc = res.ok && res.body && typeof res.body === "object" && !Array.isArray(res.body) ? res.body : null;
+      state.nearby.ssh = doc ? { doc: doc, err: null } : { doc: null, err: res };
+      renderDevices();
+      return res;
     });
   }
   function scheduleDevices() {
@@ -10794,7 +10937,8 @@
     var dev = state.nearby.devices && state.nearby.devices.devices.filter(function (d) {
       return !!d && typeof d.name === "string" && deviceKey(d.name) === key;
     })[0];
-    if (!dlg || dlg.open || !dev) return;
+    if (!dlg || dlg.open || !dev || state.leave) return;
+    dlg.removeAttribute("data-mode");
     // phase: loading · unread(목록을 못 읽었다) · partial(그 기기의 줄이 모자라다) · ask · sending ·
     // checking(답을 잃어 목록을 다시 읽는다) · refused · gone(목록에서 빠졌다) · missing(서버가 없다고
     // 했다) · removing · removed · notyet · unknown
@@ -10864,6 +11008,7 @@
     if (el.textContent !== text) el.textContent = text;   // 같은 글을 5초마다 다시 읽어 주지 않게
   }
   function renderDeviceDialog() {
+    if (state.leave) { renderLeaveDialog(); return; }
     var d = state.nearby.dialog;
     if (!d) return;
     $("[data-device-title]").innerHTML = nearbyIsolatedHtml("devices.dialog.title", { name: d.name }, ["name"]);
@@ -10938,14 +11083,178 @@
   function wireDevices() {
     var dlg = $("#device-dialog");
     if (!dlg) return;
-    dlg.querySelector("form").addEventListener("submit", function (ev) { ev.preventDefault(); submitDeviceDialog(); });
+    dlg.querySelector("form").addEventListener("submit", function (ev) {
+      ev.preventDefault();
+      if (state.leave) submitLeave(); else submitDeviceDialog();
+    });
     $("[data-device-cancel]").addEventListener("click", function () { dlg.close(); });
+    var slot = $("[data-here-actions]");
+    if (slot) slot.addEventListener("click", function (ev) {
+      var b = ev.target && ev.target.closest ? ev.target.closest("[data-leave-computer]") : null;
+      if (b) openLeaveDialog();
+    });
     dlg.addEventListener("close", function () {
+      if (state.leave && !dlg.open) { closedLeave(); return; }
       var d = state.nearby.dialog;
       if (!d || dlg.open) return;
       state.nearby.dialog = null;
       if (state.view === "nearby" && nearbyAdmin()) focusDevice(d.key);   // 눌렀던 단추는 다시 그려져 문서에 없을 수 있다
     });
+  }
+
+  // ── 서브의 화면이 자기 컴퓨터를 끊는다(docs/m10-workplan.md §4.6) — DOM ──
+  // 단추는 고르기 줄의 `[data-here-actions]` 안에 한 번만 만들고 글만 바꾼다(초점이 남는다). 대화상자는 M5z 의
+  // `#device-dialog` 를 `data-mode="leave"` 로 쓴다. 끊기 호출은 `nearbyCall` 을 타지 않는다 — 그 길은 401 · 403 을
+  // 「관리자 토큰을 잃음」으로 읽는데, 여기서 401 은 끊기가 받아들여진 뒤 이 브라우저 토큰이 함께 죽은 정상 끝이다(LV146).
+  // 대화상자의 상태는 `state.leave` 하나이고 닫았다 다시 열면 새 객체라 늦게 온 답이 뒤의 창을 건드리지 않는다.
+  function renderLeave() {
+    var slot = $("[data-here-actions]");
+    if (!slot) return;
+    var tok = state.token || null;
+    var t = multiMachine(state.status) && state.hereFor === tok ? leaveTarget(state.here) : null;   // mutcheck: web-leave-button-without-token
+    var btn = slot.querySelector("[data-leave-computer]");
+    if (!t) {
+      slot.hidden = true;
+      if (btn && !(state.leave && $("#device-dialog") && $("#device-dialog").open)) slot.textContent = "";
+      return;
+    }
+    if (!btn) {
+      btn = document.createElement("button");
+      btn.type = "button"; btn.className = "btn"; btn.setAttribute("data-leave-computer", "");
+      btn.setAttribute("aria-haspopup", "dialog");
+      slot.appendChild(btn);
+    }
+    var text = leaveButtonText(t, currentComputer().tokenGuess, L());   // mutcheck: web-leave-guess-says-this-computer
+    if (btn.textContent !== text) btn.textContent = text;
+    slot.hidden = false;
+  }
+  function leaveFailed() { return { ok: false, status: 0, body: null }; }
+  function leaveCall(name, arg) {
+    var api = nearbyApi();
+    if (typeof api[name] !== "function") return Promise.resolve(leaveFailed());
+    return Promise.resolve().then(function () { return api[name](arg); }).catch(leaveFailed);
+  }
+  function openLeaveDialog() {
+    var dlg = $("#device-dialog");
+    var t = leaveTarget(state.here);
+    if (!dlg || dlg.open || state.leave || state.nearby.dialog || !t) return;
+    // phase: loading · unread · partial · empty · mismatch · no_computer · unpaired(확인이 꺼진 읽기 결과) · ask ·
+    // sending · checking · refused · notyet · unknown · handing_over · removing · ended · ended_login · ended_rest · gone
+    var d = state.leave = { phase: "loading", label: t.label, token: state.token || null, rows: [], res: null, sent: null,
+      changed: null, changedRow: null, lost: false, rest: 0, timer: null };
+    dlg.setAttribute("data-mode", "leave");
+    renderLeaveDialog();
+    dlg.showModal();
+    $("[data-device-cancel]").focus();   // 첫 초점은 닫기 — Enter 한 번에 끊기지 않는다
+    leaveCall("devicesHere").then(function (res) {
+      if (state.leave !== d || d.phase !== "loading" || d.token !== (state.token || null)) return;
+      var r = leaveRead(res);
+      d.phase = r.kind; d.rows = r.rows; d.res = res;
+      renderLeaveDialog();
+    });
+  }
+  function closedLeave() {
+    var d = state.leave;
+    var dlg = $("#device-dialog");
+    state.leave = null;
+    if (d) { clearTimeout(d.timer); d.timer = null; }
+    if (dlg) dlg.removeAttribute("data-mode");
+    var b = $("[data-leave-computer]");
+    if (b) b.focus({ preventScroll: true });
+  }
+  function renderLeaveDialog() {
+    var d = state.leave;
+    if (!d) return;
+    $("[data-device-title]").innerHTML = leaveIsolated(L(), "devices.leave.title", { name: d.label }, ["name"]);
+    var asking = d.rows.length > 0 && LEAVE_OPEN_PHASES.indexOf(d.phase) >= 0 && d.phase !== "unpaired";
+    var changed = $("[data-device-changed]");
+    changed.hidden = !(asking && d.changed && d.changedRow);
+    changed.innerHTML = changed.hidden ? "" : esc(tr("devices.changed." + d.changed, { clock: deviceClockSeconds(d.changedRow.connected_at, tz(), now()) }))
+      + (d.changed !== "jobs" && d.changedRow.paired_host ? " · <bdi>" + esc(d.changedRow.paired_host) + "</bdi>" : "");
+    $("[data-device-body]").innerHTML = asking ? leaveDialogHtml(d.rows, d.label, L()) : "";
+    var text;
+    if (d.phase === "removing") {
+      text = (d.lost ? tr("devices.leave.status.lost", { detail: nearbyErrorText(d.res, L()) }) + " " : "") + tr("devices.leave.status.removing");
+    } else text = leaveStatusText(d.phase, d.res, L(), d.rest);
+    var el = $("[data-device-status]");
+    if (el.textContent !== text) el.textContent = text;
+    var go = $("[data-device-go]");
+    var off = !leaveCanConfirm(d.phase) || !d.rows.length;
+    if (off && document.activeElement === go) $("[data-device-cancel]").focus();   // 꺼지는 단추가 초점을 잃기 전에
+    go.disabled = off;
+    go.textContent = asking ? leaveGoText(d.rows, L()) : tr("devices.leave.go");
+  }
+  /** 창을 닫은 뒤에 온 답은 토스트로 말한다. 한 줄 글이라 `<bdi>` 가 없어 이름에서 방향 바꿈 문자를 뺀다. */
+  function leaveSay(d) {
+    if (state.leave === d && $("#device-dialog").open) { renderLeaveDialog(); return; }
+    var text = d.phase === "removing" ? tr("devices.leave.status.removing") : leaveStatusText(d.phase, d.res, L(), d.rest);
+    toast(d.label.replace(LEAVE_BIDI_RE, "") + " · " + text);
+  }
+  function submitLeave() {
+    var d = state.leave;
+    if (!d || !leaveCanConfirm(d.phase) || !d.rows.length) return;
+    var bodies = leaveBodies(d.rows);   // 그린 줄의 값 그대로 — 보내기 직전에 다시 읽어 바꾸지 않는다
+    d.sent = bodies; d.phase = "sending"; d.changed = null; d.changedRow = null; d.res = null; d.lost = false;
+    renderLeaveDialog();
+    sendLeave(d, bodies, 0);
+  }
+  /** 워커마다 하나씩, 차례로. 하나라도 받아들여지지 않으면 거기서 멈추고 나머지는 보내지 않는다. */
+  function sendLeave(d, bodies, i) {
+    leaveCall("leaveDevice", bodies[i]).then(function (res) {
+      var out = leaveAnswer(res);
+      d.res = res;
+      if (out === "removed" || out === "removing") {
+        if (i + 1 < bodies.length) { sendLeave(d, bodies, i + 1); return; }
+        leaveReread(d); return;
+      }
+      if (out === "lost") { d.lost = true; leaveReread(d); return; }
+      if (out === "login" && i > 0) {   // 앞의 워커가 끊기며 이 브라우저 토큰이 죽었다 — 남은 워커는 요청하지 못했다
+        d.phase = "ended_rest"; d.rest = bodies.length - i; leaveSay(d); return;
+      }
+      if (i > 0) { leaveReread(d); return; }   // 앞의 것은 받아들여졌다 — 목록이 지금을 말하게 한다
+      if (out === "changed") {
+        var row = res.body && res.body.device;
+        var mine = d.rows.map(function (r) { return r.name; }).indexOf(bodies[0].name);
+        if (deviceUsable(row) && mine >= 0) {
+          d.rows[mine] = row; d.changedRow = row;
+          d.changed = reconnected({ connected_at: bodies[0].connected_at }, row) ? "reconnected" : "jobs";
+          d.phase = "ask";   // mutcheck: web-leave-dialog-resends
+        } else d.phase = "partial";
+      } else if (out === "missing") d.phase = "gone";
+      else d.phase = out === "login" ? "refused" : out;   // handing_over · unpaired · mismatch · no_computer · refused
+      leaveSay(d);
+    });
+  }
+  /** 보낸 뒤(또는 답을 잃은 뒤) 목록을 한 번 다시 읽고 본 대로 말한다. */
+  function leaveReread(d) {
+    d.phase = "checking";
+    if (state.leave === d) renderLeaveDialog();
+    leaveCall("devicesHere").then(function (res) { leaveSettle(d, res); });
+  }
+  function leaveSettle(d, res) {
+    if (res && res.status === 401) { d.phase = "ended_login"; d.res = res; leaveSay(d); return; }   // 브라우저 토큰도 죽었다 — 끝(LV146) mutcheck: web-leave-401-as-error
+    var r = leaveRead(res);
+    var sent = (d.sent || []).map(function (b) { return b.name; });
+    var mine = r.rows.filter(function (row) { return row && sent.indexOf(row.name) >= 0; });
+    if (r.kind === "empty" || ((r.kind === "ask" || r.kind === "unpaired" || r.kind === "partial") && !mine.length)) {
+      d.phase = "ended"; d.res = res;
+    } else if (r.kind === "ask" || r.kind === "unpaired" || r.kind === "partial") {
+      if (mine.some(deviceRemoving)) { d.phase = "removing"; d.rows = mine; d.res = d.lost ? d.res : res; }
+      else if (mine.some(function (row) {
+        return (d.sent || []).some(function (b) { return b.name === row.name && b.connected_at !== row.connected_at; });
+      })) {
+        d.rows = r.rows; d.changed = "repaired"; d.changedRow = mine[0]; d.phase = "ask";
+      } else { d.rows = r.rows; d.phase = "notyet"; if (!d.lost) d.res = res; }
+    } else { d.phase = "unknown"; d.res = res; }
+    leaveSay(d);
+    if (d.phase === "removing" && state.leave === d) {
+      clearTimeout(d.timer);
+      d.timer = setTimeout(function () {
+        d.timer = null;
+        if (state.leave !== d || d.phase !== "removing") return;
+        leaveCall("devicesHere").then(function (again) { if (state.leave === d && d.phase === "removing") leaveSettle(d, again); });
+      }, NEARBY_REFRESH_MS);
+    }
   }
 
   // ── 메인 바꾸기 화면(docs/M9-workplan.md §4.7, PR5) — DOM ──

@@ -263,8 +263,11 @@ def settle(c: Chrome) -> None:
     c.frames(3)
 
 
-def tick(c: Chrome) -> None:
-    assert c.eval("window.rcmTick(5000)") >= 1, "no 5 s timer is armed"
+def tick(c: Chrome, *, armed: bool = False) -> None:
+    """5초를 손으로 흘린다. `armed` 면 그 시각에 걸린 타이머가 있어야 한다(다시 읽는 차례)."""
+    ran = c.eval("window.rcmTick(5000)")
+    if armed:
+        assert ran >= 1, "no 5 s timer is armed"
     settle(c)
 
 
@@ -624,7 +627,7 @@ def test_lv146_a_row_that_leaves_the_list_is_the_other_way_the_end_is_known(tmp_
         _js_wait(c, "/끊는 중/.test(" + STATUS + ")")
         assert "메인에서 끊었습니다" not in c.eval(STATUS)
         c.eval("window.rcmLeaveFake.after = 'gone'")
-        tick(c)
+        tick(c, armed=True)
         _js_wait(c, "/메인에서 끊었습니다/.test(" + STATUS + ")")
         assert "로그인" not in c.eval(STATUS)
         assert c.page_errors() == []
