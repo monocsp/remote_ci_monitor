@@ -25167,6 +25167,34 @@ MUTANTS = (
             "test_ho92_d_a_one_time_server_follows_but_does_not_write_the_move",
         ),
     ),
+    # ── M7 PR5 — 웹의 이유 줄 · 머신 절 블록 · 워커 카드의 예상 대기 (m7-workplan §7.2) ──
+    Mutant(
+        # 블록의 모르는 수(null)를 0 으로 그린다
+        name="m7-web-null-as-zero",
+        path="src/remote_ci_monitor/web/app.js",
+        old="function routingNum(v) { return isNum(v) ? String(Math.round(v)) : DASH; }",
+        new='function routingNum(v) { return isNum(v) ? String(Math.round(v)) : "0"; }',
+        tests=("tests/web/routing_block.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 예상 대기의 잡 번호를 data-board-goto 대신 data-goto 로 단다 — 갱신 뒤 초점이 큐로 뛴다
+        name="m7-expect-uses-data-goto",
+        path="src/remote_ci_monitor/web/app.js",
+        old='"</span>" + boardJobBtn(id) + "</span>";',
+        new='"</span>" + boardJobBtn(id).replace("data-board-goto", "data-goto") + "</span>";',
+        tests=("tests/web/expected_wait.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 예상 대기 잡을 카드의 지정 대기 셈에도 더한다 — M12 의 「이 워커 대기 K개」가 달라진다
+        name="m7-expected-wait-counted",
+        path="src/remote_ci_monitor/web/app.js",
+        old="      if (card) out[card.key].ids.push(r.id);",
+        new="      if (card) { out[card.key].ids.push(r.id); card.assigned.ids.push(r.id); }",
+        tests=("tests/web/expected_wait.test.js",),
+        runner="node",
+    ),
 )
 
 
