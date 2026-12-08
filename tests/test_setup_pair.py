@@ -1232,3 +1232,60 @@ def test_p3r2_a_real_tls_handshake_failure_is_still_cannot_reach(rec, cfg):
     assert go(fake, *worker(url)) == 1, fake.text
     assert f"cannot reach {url} — nothing was sent" in fake.err.getvalue(), fake.err.getvalue()
     assert files_under(cfg) == []
+
+
+# ════════════════════════════════════════════════════════════════════════════
+# M13 PR8: 다시 짝지을 때 구현을 지킨다(결정 695)
+# ════════════════════════════════════════════════════════════════════════════
+
+
+def test_rp163_repairing_keeps_implementation_and_rust_binary(rec, coord, cfg):
+    """# RP163: `--force config` 로 다시 짝지어도 옛 `worker.toml` 의 `implementation` ·
+    `rust_binary` 는 새 파일에 그대로 있다. 토큰은 새 것이다."""
+    cfg.mkdir(parents=True)
+    (cfg / "worker.toml").write_text(
+        'server = "http://x:1"\ntoken = "old"\n'
+        'implementation = "rust"\nrust_binary = "/opt/rcm-test/bin/helper-worker"\n'
+    )
+    code = new_code()
+    fake_coordinator(rec, coord, code)
+    fake = Fake(code)
+    assert go(fake, *worker(rec.url, "--force", "config")) == 0, fake.text
+    doc = tomllib.loads((cfg / "worker.toml").read_text())
+    assert doc["implementation"] == "rust", doc
+    assert doc["rust_binary"] == "/opt/rcm-test/bin/helper-worker", doc
+    assert doc["token"] == coord.token
+
+
+@pytest.mark.parametrize(
+    "old",
+    [
+        'implementation = "rust"\nrust_binary = [unclosed\n',  # TOML 이 아니다
+        'implementation = "rust"\nrust_binary = "relative/bin"\n',  # 절대 경로 검사에 진다
+        'implementation = "cobol"\n',  # 모르는 구현
+    ],
+)
+def test_rp164_an_unreadable_or_invalid_old_config_pairs_without_the_implementation(
+    rec, coord, cfg, old
+):
+    """# RP164: 옛 파일을 TOML 로 읽지 못하거나 값이 검사에 지면 짝짓기는 성공하고 새 파일에
+    `implementation` 값이 없다(템플릿 그대로)."""
+    cfg.mkdir(parents=True)
+    (cfg / "worker.toml").write_text(old)
+    code = new_code()
+    fake_coordinator(rec, coord, code)
+    fake = Fake(code)
+    assert go(fake, *worker(rec.url, "--force", "config")) == 0, fake.text
+    doc = tomllib.loads((cfg / "worker.toml").read_text())
+    assert "implementation" not in doc, doc
+    assert "rust_binary" not in doc, doc
+    assert doc["token"] == coord.token
+
+
+def test_rp163_a_fresh_install_has_no_implementation_value(rec, coord, cfg):
+    """# RP163: 옛 파일이 없는 새 설치는 바뀌지 않는다(기본은 Python)."""
+    code = new_code()
+    fake_coordinator(rec, coord, code)
+    fake = Fake(code)
+    assert go(fake, *worker(rec.url)) == 0, fake.text
+    assert "implementation" not in tomllib.loads((cfg / "worker.toml").read_text())
