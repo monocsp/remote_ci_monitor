@@ -26612,12 +26612,12 @@ MUTANTS = (
         name="m9-old-main-no-worker",
         path="src/remote_ci_monitor/handover.py",
         old=(
-            "        # mutcheck: m9-old-main-no-worke"
+            "            # mutcheck: m9-old-main-no-worke"
             "r\n"
-            "        write_private(target, text.encod"
-            'e("utf-8"))\n'
+            "            write_private(target, text.enc"
+            'ode("utf-8"))\n'
         ),
-        new="        pass\n",
+        new="            pass\n",
         tests=(
             "tests/test_handover_retire.py::test_ho105_ho106_the_retired_coordinator_becomes_a_worker_of_the_new_one",
         ),
@@ -27116,6 +27116,85 @@ MUTANTS = (
         new="      if (card) { out[card.key].ids.push(r.id); card.assigned.ids.push(r.id); }",
         tests=("tests/web/expected_wait.test.js",),
         runner="node",
+    ),
+    Mutant(
+        # 은퇴 ⑥ 의 `worker.toml` 쓰기가 설정 잠금을 쥐지 않는다(HO189)
+        name="m9-old-main-writes-without-the-lock",
+        path="src/remote_ci_monitor/handover.py",
+        old=(
+            "    # mutcheck: m9-old-main-writes-without-the-lock\n    return "
+            "config_lock.hold(target, say=log, required=False)\n"
+        ),
+        new="    return contextlib.nullcontext()\n",
+        tests=(
+            "tests/test_handover_leave_m10.py::test_ho189_the_retirement_writes_worker_toml_only_while_it_holds_the_config_lock",
+        ),
+    ),
+    Mutant(
+        # `POST /worker/leave` 앞의 `handover_cancel_for_leave` 한 줄을 지운다(LV118)
+        name="m9-leave-route-skips-handover-cancel",
+        path="src/remote_ci_monitor/server.py",
+        old=(
+            "        self.handover_cancel_for_leave(token.name)  # mutcheck: "
+            "m9-leave-route-skips-handover-cancel\n"
+        ),
+        new="        pass\n",
+        tests=(
+            "tests/test_handover_leave_m10.py::test_lv118_a_target_that_leaves_while_offered_cancels_the_handover",
+            "tests/test_handover_leave_m10.py::test_lv118_a_target_that_leaves_while_copying_cancels_the_handover",
+        ),
+    ),
+    Mutant(
+        # 알리미 · `rcm leave` 가 `server-moved.json` 으로 시작하지 않는다(LV130)
+        name="notifier-ignores-moved-server",
+        path="src/remote_ci_monitor/leave.py",
+        old=(
+            "    # mutcheck: notifier-ignores-moved-server\n    "
+            "apply_moved_to_config(cfg, data / SERVER_MOVED_FILE, prove=prove)\n"
+        ),
+        new="    pass\n",
+        tests=(
+            "tests/test_leave_moved_m10.py::test_lv130_the_notifier_starts_at_the_server_the_move_file_names",
+        ),
+    ),
+    Mutant(
+        # `rcm leave` 의 클라이언트가 503 `handed_over` 를 따라가지 않는다(LV142)
+        name="leave-ignores-handed-over",
+        path="src/remote_ci_monitor/leave.py",
+        old=(
+            "        # mutcheck: leave-ignores-handed-over\n        "
+            "self.client.follower = move_follower(cfg, self.data, self.say)\n"
+        ),
+        new="        pass\n",
+        tests=(
+            "tests/test_leave_moved_m10.py::test_lv142_a_proven_new_coordinator_is_followed_and_the_move_is_written",
+        ),
+    ),
+    Mutant(
+        # 알리미의 클라이언트가 503 `handed_over` 를 따라가지 않는다(LV142)
+        name="leave-notifier-ignores-handed-over",
+        path="src/remote_ci_monitor/leave_notifier.py",
+        old=(
+            "    # mutcheck: leave-notifier-ignores-handed-over\n    "
+            "made.follower = leave.move_follower(cfg, Path(cfg.data_path), "
+            "_stderr)\n"
+        ),
+        new="    pass\n",
+        tests=(
+            "tests/test_leave_moved_m10.py::test_lv142_the_notifier_follows_the_announcement_to_the_next_request",
+        ),
+    ),
+    Mutant(
+        # 알리미가 따라가 옮긴 서버를 다음 바퀴에 잊는다(LV142)
+        name="leave-notifier-forgets-the-move",
+        path="src/remote_ci_monitor/leave_notifier.py",
+        old=(
+            "                self.cfg.server = moved  # mutcheck: leave-notifier-forgets-the-move\n"
+        ),
+        new="                pass\n",
+        tests=(
+            "tests/test_leave_moved_m10.py::test_lv142_the_notifier_goes_on_at_the_new_server_in_its_next_turn",
+        ),
     ),
 )
 

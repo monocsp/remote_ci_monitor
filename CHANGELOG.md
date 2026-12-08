@@ -19,6 +19,12 @@ of a key bumps that number and is listed here.
   --check` and `rcm doctor --role worker` name the marker; `rcm setup --role worker` and the install
   line replace a computer that has left without `--force`, and a macOS worker's start line enables
   the label first. ([#375](https://github.com/monocsp/remote_ci_monitor/pull/375))
+- **`rcm leave` and its notifier follow a coordinator that moved.** They start at the server that
+  `server-moved.json` names and follow a 503 `handed_over` answer; a paired worker moves only to a
+  coordinator that proves the same identity, and sends nothing with its token to one that does not.
+  A worker that leaves while the coordinator handover is still `offered` or `copying` cancels the
+  handover first (`target_left`). The retired coordinator writes its `worker.toml` under the same
+  settings lock as `rcm leave`.
 - **The server turns on sending jobs where they finish first by itself, and turns it off when it
   does not help.** Once the record of an `any-capable` preset shows at least 50 decided jobs, 20
   of them moved and a positive `net`, a lane that is not the fastest leaves a job in the queue for
