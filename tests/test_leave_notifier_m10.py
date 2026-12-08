@@ -629,3 +629,30 @@ def test_lv117_the_heartbeat_loop_looks_at_the_marker_on_every_turn(home, monkey
     assert worker.leave_state == "leaving"
     assert worker.client.token_closed == "leaving"
     worker.release_leave()
+
+
+def test_lv35_the_notifier_a_worker_becomes_cleans_with_the_workers_own_session(
+    home, monkeypatch, scripted
+):
+    """도는 워커가 `leaving` 을 보고 알리미가 되면 그 프로세스의 세션 잠금이 아직 쥐어져 있다 —
+    치우기가 그것을 「도는 다른 워커」로 읽어 멈추지 않게 자기 세션을 뺀다."""
+    from types import SimpleNamespace
+
+    srv = scripted({GET: [GONE]})
+    box = leaving_box(home, monkeypatch, srv.url)
+    seen: dict[str, Any] = {}
+
+    def fake_clean(_args, **kw):
+        seen.update(kw)
+        return SimpleNamespace(state="done", left=[], blocked=[], kept=[])
+
+    monkeypatch.setattr(ln.leave_cleanup, "clean", fake_clean)
+    worker = SimpleNamespace(
+        release_session_locks=lambda: None,
+        _leave_halt=None,
+        leave_lock=None,
+        session_id="a" * 32,
+    )
+    cfg = cli._worker_config(box.args())
+    assert ln.hand_over(box.args(), cfg, worker) == 0
+    assert seen.get("own_session") == "a" * 32, seen

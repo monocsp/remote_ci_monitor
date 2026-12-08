@@ -179,8 +179,9 @@ class _Stop:
 
 
 class Notifier:
-    def __init__(self, args: Any, cfg: Any, env: Env, stop: _Stop):
+    def __init__(self, args: Any, cfg: Any, env: Env, stop: _Stop, own_session: str | None = None):
         self.args = args
+        self.own_session = own_session
         self.cfg = cfg
         self.env = env
         self.stop = stop
@@ -361,7 +362,8 @@ class Notifier:
             _CleanArgs(config, getattr(self.args, "data", None)),
             token_sha256=self.sha,
             inside=True,
-            own_session=None,
+            # mutcheck: leave-notifier-forgets-own-session
+            own_session=self.own_session,
             stop=self.stop.event.is_set,
             log=self.log,
             platform=self.env.platform,
@@ -392,11 +394,12 @@ def run(
     env: Env | None = None,
     *,
     lock: tuple[str, int | None] | None = None,
+    own_session: str | None = None,
 ) -> int:
     """알리미로 돈다. 끝나거나 멈춤 신호를 받으면 0 이다. `lock` 은 도는 워커가 잡은 잠금이다."""
     env = env or Env()
     stop = _Stop()
-    notifier = Notifier(args, cfg, env, stop)
+    notifier = Notifier(args, cfg, env, stop, own_session)
     log = notifier.log
     data = notifier.data
     lock_path = data / leave_marker.LOCK_NAME
@@ -514,7 +517,7 @@ def hand_over(args: Any, cfg: Any, worker: Any) -> int:
     worker.leave_lock = None
     if halt is not None:
         halt.set()  # 워커의 박동은 알리미의 박동이 이어받는다
-    return run(args, cfg, lock=lock)
+    return run(args, cfg, lock=lock, own_session=getattr(worker, "session_id", None))
 
 
 def startup(args: Any, cfg: Any, marker: dict[str, Any]) -> int:
