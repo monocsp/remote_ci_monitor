@@ -31013,6 +31013,22 @@ MUTANTS = (
         tests=("tests/test_install_sshd_m10.py",),
     ),
     Mutant(
+        # restore 쓰기가 틀려 사본에서 되돌렸는데도 되돌리지 못했다고 말한다
+        name="admin-write-restore-always-says-not-restored",
+        path="src/remote_ci_monitor/install.py",
+        old="        fixed = self._remove_bad_write(a, mode)\n",
+        new='        fixed = self._remove_bad_write(a, mode) and a.undo != "restore"\n',
+        tests=("tests/test_install_sshd_m10.py",),
+    ),
+    Mutant(
+        # 파일을 두기 전에 실패했을 때 되돌림이 틀어진 것을 말하지 않는다
+        name="admin-write-early-failure-hides-the-undo",
+        path="src/remote_ci_monitor/install.py",
+        old='        self._note_kept(a.path)\n        return f"{why} — {ci.WRITE_NOT_RESTORED}"\n',
+        new="        return why\n",
+        tests=("tests/test_install_sshd_m10.py",),
+    ),
+    Mutant(
         # 표준 입력으로 내용을 넘기지 않는다
         name="admin-write-drops-the-stdin-bytes",
         path="src/remote_ci_monitor/install.py",

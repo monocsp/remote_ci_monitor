@@ -21,6 +21,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from remote_ci_monitor import hostsample
 from remote_ci_monitor.core import install as ci
 
 CONF_DIR = "/etc/ssh/sshd_config.d"
@@ -37,12 +38,16 @@ MAC_PLIST = "/System/Library/LaunchDaemons/ssh.plist"
 ACCESS_GROUP = "com.apple.access_ssh"
 HOST_KEYS = tuple(f"/etc/ssh/ssh_host_{k}_key" for k in ("ed25519", "ecdsa", "rsa"))
 UNIT_NAMES = ("ssh.service", "ssh.socket", "sshd.service", "sshd.socket")
-PACKAGERS = ("apt-get", "dnf", "zypper", "pacman")
+# 패키지 관리자 이름은 `hostsample.PACKAGE_MANAGERS` 한 곳에서만 상수로 나온다(TD23).
+# 목록이 바뀌어 풀리지 않으면 여기서 바로 터진다. `zypper` 는 그 목록에 없어 이 모듈의 이름이다.
+_BREW, _APT, _DNF, _PACMAN = hostsample.PACKAGE_MANAGERS
+_ZYPPER = "zypper"
+PACKAGERS = (_APT, _DNF, _ZYPPER, _PACMAN)
 INSTALL_ARGV = {
-    "apt-get": ("apt-get", "install", "-y", "openssh-server"),
-    "dnf": ("dnf", "install", "-y", "openssh-server"),
-    "zypper": ("zypper", "--non-interactive", "install", "openssh-server"),
-    "pacman": ("pacman", "-S", "--needed", "--noconfirm", "openssh"),
+    _APT: (_APT, "install", "-y", "openssh-server"),
+    _DNF: (_DNF, "install", "-y", "openssh-server"),
+    _ZYPPER: (_ZYPPER, "--non-interactive", "install", "openssh-server"),
+    _PACMAN: (_PACMAN, "-S", "--needed", "--noconfirm", "openssh"),
 }
 
 #: a3 · d8 — `Match` 까지 적용한 값이 키로만 받는 것을 보인다(F65)
@@ -86,9 +91,7 @@ class SshdFacts:
 
 
 def _default_units(packager: str | None) -> tuple[str, ...]:
-    return (
-        ("ssh.service", "ssh.socket") if packager == "apt-get" else ("sshd.service", "sshd.socket")
-    )
+    return ("ssh.service", "ssh.socket") if packager == _APT else ("sshd.service", "sshd.socket")
 
 
 def _no_run(argv: list[str]) -> tuple[int, str]:
@@ -306,7 +309,7 @@ def _plan_linux(facts: SshdFacts) -> list[ci.AdminStep]:
     units = facts.units or _default_units(facts.packager)
     service = next((u for u in units if u.endswith(".service")), units[0])
     guard = _linux_guard(units)
-    policy = facts.packager == "apt-get" and not facts.sshd_installed and not facts.policy_rc_exists
+    policy = facts.packager == _APT and not facts.sshd_installed and not facts.policy_rc_exists
     acts: list[Any] = []
     if not facts.conf_dir_exists:
         acts.append(ci.AdminRun(("mkdir", "-p", "-m", "0755", CONF_DIR)))

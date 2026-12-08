@@ -572,8 +572,7 @@ class AdminSession:
         if code != 0 or not ci.root_tmp_name_ok(folder):
             if code == 0 and ci.root_tmp_name_removable(folder):
                 self.admin((ci.RM_BIN, "-rf", folder))
-            self._undo_in_write(a, mode)
-            return label, _why(code or 1, out)
+            return label, self._failed_before_install(a, mode, _why(code or 1, out))
         staged = f"{folder}/content"
         try:
             code, out = self.admin((ci.TEE_BIN, staged), a.content)
@@ -585,8 +584,7 @@ class AdminSession:
             else:
                 installed = False
             if not installed:
-                self._undo_in_write(a, mode)
-                return label, _why(code, out)
+                return label, self._failed_before_install(a, mode, _why(code, out))
             same, out = self.admin((ci.CMP_BIN, staged, a.path))
         finally:
             gone, _ = self.admin((ci.RM_BIN, "-rf", folder))
@@ -604,6 +602,13 @@ class AdminSession:
         if differs:
             return label, ci.WRITE_DIFFERS if fixed else ci.WRITE_DIFFERS_KEPT
         return label, ci.WRITE_UNCHECKED if fixed else ci.WRITE_UNCHECKED_KEPT
+
+    def _failed_before_install(self, a: ci.AdminWrite, mode: str | None, why: str) -> str:
+        """파일을 두기 전에 실패했다. 사본에서 되돌리지 못했으면 그것도 말하고 경로를 남긴다."""
+        if self._undo_in_write(a, mode):
+            return why
+        self._note_kept(a.path)
+        return f"{why} — {ci.WRITE_NOT_RESTORED}"
 
     def _remove_bad_write(self, a: ci.AdminWrite, mode: str | None) -> bool:
         """견주기가 틀린 파일을 두지 않는다. 지우지 못하면 그 경로를 남긴 것으로 적는다."""
