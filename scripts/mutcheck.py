@@ -30055,8 +30055,8 @@ MUTANTS = (
         # 별칭 충돌 검사를 뺀다(LV48)
         name="device-ssh-shadows-user-alias",
         path="src/remote_ci_monitor/core/sshfiles.py",
-        old="        if cand.lower() in user_tokens or (cand == name and known(cand)):\n",
-        new="        if False:\n",
+        old="        if cand.lower() in user_tokens or (\n",
+        new="        if False and (\n",
         tests=(
             "tests/test_device_ssh_m10.py::test_lv48_a_host_the_user_already_has_keeps_its_name_and_the_alias_is_prefixed",
         ),
@@ -30433,6 +30433,106 @@ MUTANTS = (
         new="        self.closing.set()\n        self._closed = True\n",
         tests=(
             "tests/test_ssh_offer_m10.py::test_lv168_j6_while_a_write_is_stalled_waits_for_it_and_then_no_line_is_left",
+        ),
+    ),
+    Mutant(
+        # 자체 시험 줄의 기한을 10분이 아니라 1시간으로(리뷰 MED 1)
+        name="ssh-selftest-line-long-lived",
+        path="src/remote_ci_monitor/ssh_offer.py",
+        old="env.now() + timedelta(minutes=10))",
+        new="env.now() + timedelta(hours=1))",
+        tests=(
+            "tests/test_ssh_offer_m10.py::test_r2_med1_a_selftest_line_left_by_a_crash_expires_in_ten_minutes",
+        ),
+    ),
+    Mutant(
+        # AuthorizedKeysFile 의 첫 항목만 쓴다(리뷰 MED 2)
+        name="ssh-offer-first-keys-file-only",
+        path="src/remote_ci_monitor/ssh_offer.py",
+        old="            template = default if (not files or default in files) else files[0]\n",
+        new="            template = files[0] if files else default\n",
+        tests=(
+            "tests/test_ssh_offer_m10.py::test_r2_med2_the_default_file_wins_when_it_is_anywhere_in_the_list",
+        ),
+    ),
+    Mutant(
+        # 포트나 키 파일을 정했어도 sshd -G 를 읽는다(리뷰 LOW 3)
+        name="ssh-offer-reads-sshd-always",
+        path="src/remote_ci_monitor/ssh_offer.py",
+        old="        if port == 22 and not explicit:",
+        new="        if True:",
+        tests=(
+            "tests/test_ssh_offer_m10.py::test_r2_low3_sshd_is_read_only_when_neither_key_is_set",
+        ),
+    ),
+    Mutant(
+        # 배너를 SSH-2.0- 가 아니라 SSH- 로만 본다(리뷰 LOW 4)
+        name="ssh-banner-accepts-any-ssh",
+        path="src/remote_ci_monitor/ssh_offer.py",
+        old='    want = b"SSH-2.0-"\n',
+        new='    want = b"SSH-"\n',
+        tests=(
+            "tests/test_ssh_offer_m10.py::test_r2_low4_the_banner_check_takes_only_ssh_2_greetings_within_two_seconds",
+        ),
+    ),
+    Mutant(
+        # 자체 시험이 어긋나도 ssh 의 오류 줄을 남기지 않는다(리뷰 LOW 5)
+        name="ssh-selftest-error-not-logged",
+        path="src/remote_ci_monitor/ssh_offer.py",
+        old="            if rc != 0:\n                last = next(",
+        new="            if False:\n                last = next(",
+        tests=(
+            "tests/test_ssh_offer_m10.py::test_r2_low5_the_last_line_of_sshs_error_output_is_logged_on_a_failed_selftest",
+        ),
+    ),
+    Mutant(
+        # 치우기가 쓰다 멈춘 직전 줄을 찾지 않는다(리뷰 LOW 6)
+        name="ssh-leave-ignores-previous-line",
+        path="src/remote_ci_monitor/ssh_offer.py",
+        old='for line_key, path_key in (("line", "path"), ("prev_line", "prev_path")):',
+        new='for line_key, path_key in (("line", "path"),):',
+        tests=(
+            "tests/test_ssh_offer_m10.py::test_r2_low6_a_renewal_that_stops_after_the_record_still_finds_both_lines",
+        ),
+    ),
+    Mutant(
+        # 키 파일 자리가 바뀌어도 옛 파일의 줄을 남긴다(리뷰 LOW 7)
+        name="ssh-old-keys-file-line-kept",
+        path="src/remote_ci_monitor/ssh_offer.py",
+        old='        elif before.get("line") and before.get("path"):\n',
+        new="        elif False:\n",
+        tests=(
+            "tests/test_ssh_offer_m10.py::test_r2_low7_a_changed_keys_file_loses_its_line_in_the_old_file",
+        ),
+    ),
+    Mutant(
+        # 읽을 수 없는 Include 줄을 충돌이 아니라 건너뛴다(리뷰 LOW 8)
+        name="ssh-include-unparseable-skipped",
+        path="src/remote_ci_monitor/core/sshfiles.py",
+        old="                    except ValueError:\n                        return False\n                    for pattern in patterns:",  # noqa: E501
+        new="                    except ValueError:\n                        patterns = []\n                    for pattern in patterns:",  # noqa: E501
+        tests=(
+            "tests/test_sshfiles_m10.py::test_r2_low8_an_unparseable_include_or_host_line_counts_as_a_collision",
+        ),
+    ),
+    Mutant(
+        # 와일드카드 Host 가 맞아도 둘째 별칭을 준다(리뷰 제안)
+        name="ssh-alias-wildcard-ignored",
+        path="src/remote_ci_monitor/core/sshfiles.py",
+        old="fnmatch.fnmatchcase(cand.lower(), p)",
+        new="False",
+        tests=(
+            "tests/test_sshfiles_m10.py::test_r2_sug_a_wildcard_host_that_matches_the_bare_name_blocks_only_that_alias",
+        ),
+    ),
+    Mutant(
+        # 끊어진 링크의 대상 폴더를 만들며 쓴다(리뷰 제안)
+        name="ssh-atomic-write-follows-missing-link",
+        path="src/remote_ci_monitor/core/sshfiles.py",
+        old="    if os.path.islink(path) and not os.path.lexists(target):\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_sshfiles_m10.py::test_r2_sug_a_symlink_whose_target_is_missing_is_refused_and_makes_no_folders",
         ),
     ),
 )

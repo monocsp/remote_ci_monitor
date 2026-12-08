@@ -47,6 +47,12 @@ TICK_SECONDS = 3600.0
 HOST_KEY_DIR = Path("/etc/ssh")
 HOST_KEY_NAMES = ("ssh_host_ed25519_key.pub", "ssh_host_ecdsa_key.pub", "ssh_host_rsa_key.pub")
 STEP_TIMEOUT = 20.0
+#: 명세 §4.8 의 시한(초) — `sshd -G` · 배너 · 자체 시험의 `ssh`
+SSHD_G_TIMEOUT = 2.0
+BANNER_TIMEOUT = 2.0
+SELFTEST_TIMEOUT = 10.0
+#: 자체 시험이 어긋났을 때 로그에 남기는 `ssh` 오류 줄의 길이 상한
+ERR_LOG_CHARS = 200
 
 
 def _utc(text: str) -> datetime | None:
@@ -60,8 +66,11 @@ def _iso(when: datetime) -> str:
     return when.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def default_run(argv: list[str], timeout: float = STEP_TIMEOUT) -> tuple[int, str]:
-    """외부 프로그램 하나 — 없거나 시한을 넘기면 (127 · 124, "")."""
+def default_run(
+    argv: list[str], timeout: float = STEP_TIMEOUT, stderr: bool = False
+) -> tuple[int, str]:
+    """외부 프로그램 하나 — 없거나 시한을 넘기면 (127 · 124, ""). `stderr` 면 두 번째 값이 표준
+    오류다."""
     try:
         done = subprocess.run(
             argv,
@@ -77,15 +86,22 @@ def default_run(argv: list[str], timeout: float = STEP_TIMEOUT) -> tuple[int, st
         return 124, ""
     except OSError:
         return 126, ""
-    return done.returncode, done.stdout
+    return done.returncode, (done.stderr if stderr else done.stdout)
 
 
-def default_banner(port: int, timeout: float = 3.0) -> bool:
-    """`127.0.0.1:<port>` 가 `SSH-` 배너를 내는가 — 연결 하나, 읽기만."""
+def default_banner(port: int, timeout: float = BANNER_TIMEOUT) -> bool:
+    """`127.0.0.1:<port>` 가 `SSH-2.0-` 배너를 내는가 — 연결 하나, 읽기만."""
+    want = b"SSH-2.0-"
     try:
         with socket.create_connection(("127.0.0.1", port), timeout=timeout) as conn:
             conn.settimeout(timeout)
-            return conn.recv(4) == b"SSH-"
+            got = b""
+            while len(got) < len(want):
+                chunk = conn.recv(len(want) - len(got))
+                if not chunk:
+                    break
+                got += chunk
+            return got == want
     except OSError:
         return False
 
@@ -172,18 +188,24 @@ def remove_line(data_path: Path) -> bool:
     """치우기와 J6 이 부른다 — 상태 파일이 적어 둔 줄과 바이트가 같은 줄 하나만 뺀다. 파일 · 줄이
     없으면 아무것도 안 한다. 뺐으면 참. 상태 파일은 치우기가 옮기므로 여기서 지우지 않는다."""
     st = read_state(data_path)
-    if not st or not st.get("line") or not st.get("path"):
+    if not st:
         return False
-    path = Path(st["path"])
-    try:
-        text = _read_text(path)
-    except OSError:
-        return False
-    new = sf.remove_line(text, st["line"])
-    if new == text:
-        return False
-    _write_text(path, new)
-    return True
+    removed = False
+    # 현재 줄과, 쓰는 도중에 멈췄을 때 남을 수 있는 직전 줄(`prev_*`)을 모두 찾는다
+    for line_key, path_key in (("line", "path"), ("prev_line", "prev_path")):
+        line, where = st.get(line_key), st.get(path_key)
+        if not line or not where:
+            continue
+        path = Path(where)
+        try:
+            text = _read_text(path)
+        except OSError:
+            continue
+        new = sf.remove_line(text, line)
+        if new != text:
+            _write_text(path, new)
+            removed = True
+    return removed
 
 
 # ── 준비 ─────────────────────────────────────────────────────────────────────
@@ -383,13 +405,18 @@ class SshOffer:
         if env.which("ssh-keygen") is None or env.which("ssh") is None:
             return Plan(why="no_ssh_keygen")
         port = self.ssh_port
-        rc, out = env.run(["sshd", "-G"])
-        sshd_port, files = _sshd_values(out) if rc == 0 else (None, [])
+        sshd_port: int | None = None
+        files: list[str] = []
+        if port == 22 and not explicit:  # 둘 다 정하지 않았을 때만 sshd 가 알려 준다(§4.8 3a)
+            rc, out = env.run(["sshd", "-G"], timeout=SSHD_G_TIMEOUT)
+            sshd_port, files = _sshd_values(out) if rc == 0 else (None, [])
         if port == 22 and sshd_port is not None:
             port = sshd_port
         if path is None:
             assert home is not None
-            template = files[0] if files else ".ssh/authorized_keys"
+            default = ".ssh/authorized_keys"
+            # 기본 파일이 목록 어디에든 있거나 목록이 비면 그것, 아니면 첫 항목
+            template = default if (not files or default in files) else files[0]
             path = _expand(template, home, user)
             if path is None or not sf.path_safe(str(path)):
                 return Plan(why="unsafe_ssh_path" if path is not None else "self_test_failed")
@@ -403,7 +430,7 @@ class SshOffer:
                 return Plan(why="self_test_failed")  # 홈 밖의 키 파일은 쓰지 않는다
         elif not sf.path_safe(str(path)):
             return Plan(why="unsafe_ssh_path")
-        if not env.banner(port):
+        if not env.banner(port):  # 시한 2초는 default_banner 의 것
             return Plan(why="sshd_off")
         keys = env.host_keys()
         if not keys or not user or sf.USER_RE.fullmatch(user) is None:
@@ -430,10 +457,10 @@ class SshOffer:
             public = f"{parts[0]} {parts[1]}"
             if not sf.public_key_ok(public):
                 return False
-            line = sf.selftest_line(public, env.now() + timedelta(hours=1))
+            line = sf.selftest_line(public, env.now() + timedelta(minutes=10))
             _write_text(path, sf.add_line(_read_text(path), line))
             written = True
-            rc, _ = env.run(
+            rc, err = env.run(
                 [
                     "ssh",
                     "-F",
@@ -454,8 +481,13 @@ class SshOffer:
                     str(port),
                     f"{user}@127.0.0.1",
                     "true",
-                ]
+                ],
+                timeout=SELFTEST_TIMEOUT,
+                stderr=True,
             )
+            if rc != 0:
+                last = next((ln for ln in reversed(err.splitlines()) if ln.strip()), "")
+                self.log(f"ssh: the self test failed (exit {rc}): {last[:ERR_LOG_CHARS]}")
             return rc == 0
         except OSError:
             return False
@@ -502,6 +534,8 @@ class SshOffer:
             "host_keys": extra.pop("host_keys", old.get("host_keys", [])),
             "port": extra.pop("port", old.get("port")),
             "user": extra.pop("user", old.get("user")),
+            "prev_line": extra.pop("prev_line", None),
+            "prev_path": extra.pop("prev_path", None),
             "state": state,
             "why": why,
             "expires_at": extra.pop("expires_at", None),
@@ -551,16 +585,33 @@ class SshOffer:
         self._write_line(plan, public)
 
     def _write_line(self, plan: Plan, public: str) -> None:
-        if self.env.before_write is not None:
-            self.env.before_write()
         assert plan.path is not None
         now = self.env.now()
         expires = now + timedelta(days=sf.EXPIRY_DAYS)
         line = sf.authorized_line(public, self.pair_id or "", expires)
-        text = _read_text(plan.path)
         before = read_state(self.data_path) or {}
+        # 파일을 쓰기 전에 줄을 상태에 적는다 — 쓰다 멈춰도 치우기가 찾는다(`pending`)
+        self._record(
+            "pending",
+            None,
+            path=str(plan.path),
+            line=line,
+            prev_line=before.get("line"),
+            prev_path=before.get("path"),
+            host_keys=plan.host_keys,
+            port=plan.port,
+            user=plan.user,
+        )
+        if self.env.before_write is not None:
+            self.env.before_write()
+        text = _read_text(plan.path)
         if before.get("line") and before.get("path") == str(plan.path):
             text = sf.remove_line(text, before["line"])  # 교체 연결 — 옛 줄은 이 줄로 바뀐다(LV64)
+        elif before.get("line") and before.get("path"):
+            # 키 파일 자리가 바뀌었다 — 옛 파일의 줄을 뺀다
+            with contextlib.suppress(OSError):
+                other = Path(before["path"])
+                _write_text(other, sf.remove_line(_read_text(other), before["line"]))
         old = sf.find_line(text, self.pair_id)
         if old is not None:
             new = sf.replace_line(text, old, line)
@@ -598,8 +649,6 @@ class SshOffer:
             got = sf.parse_line(st["line"])
             if got is None:
                 return False
-            if self.env.before_write is not None:
-                self.env.before_write()
             path = Path(st["path"])
             expires = now + timedelta(days=sf.EXPIRY_DAYS)
             line = sf.authorized_line(
@@ -608,7 +657,15 @@ class SshOffer:
             text = _read_text(path)
             if st["line"] not in text:
                 return False
-            _write_text(path, sf.replace_line(text, st["line"], line))
-            st.update(line=line, expires_at=_iso(expires), renewed_at=_iso(now), at=_iso(now))
+            old_line = st["line"]
+            # 새 줄을 먼저 적고(직전 줄은 `prev_line`) 파일을 쓴 뒤 직전 줄을 비운다
+            st.update(line=line, prev_line=old_line, prev_path=str(path))
+            write_state(self.data_path, st)
+            if self.env.before_write is not None:
+                self.env.before_write()
+            _write_text(path, sf.replace_line(text, old_line, line))
+            st.update(expires_at=_iso(expires), renewed_at=_iso(now), at=_iso(now))
+            st.pop("prev_line", None)
+            st.pop("prev_path", None)
             write_state(self.data_path, st)
             return True
