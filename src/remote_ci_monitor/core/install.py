@@ -388,6 +388,24 @@ BEFORE_SUFFIX, UNDO_SUFFIX = ".rcm-install-before", ".rcm-install-undo"
 #: 관리자 쓰기 — root 가 만든 root 만의 임시 폴더 · 표준 입력으로 받은 바이트 · 견주기(3라운드)
 MKTEMP_BIN, TEE_BIN, CMP_BIN = "/usr/bin/mktemp", "/usr/bin/tee", "/usr/bin/cmp"
 ROOT_TMP_TEMPLATE = "/var/tmp/rcm-admin.XXXXXXXX"
+#: `mktemp` 가 돌려준 폴더 이름은 이 앞머리 아래의 한 칸이어야 쓴다 · 지운다
+ROOT_TMP_PREFIX = ROOT_TMP_TEMPLATE.rstrip("X")
+
+
+def root_tmp_name_ok(name: str) -> bool:
+    """`mktemp -d` 의 출력이 우리가 청한 모양(앞머리 + 글자 · 숫자)인가."""
+    rest = name[len(ROOT_TMP_PREFIX) :]
+    return name.startswith(ROOT_TMP_PREFIX) and re.fullmatch(r"[A-Za-z0-9]+", rest) is not None
+
+
+def root_tmp_name_removable(name: str) -> bool:
+    """모양이 틀려도 우리 앞머리 바로 아래 한 칸이면 지워도 된다 — 다른 곳은 건드리지 않는다."""
+    rest = name[len(ROOT_TMP_PREFIX) :]
+    return (
+        name.startswith(ROOT_TMP_PREFIX) and bool(rest) and "/" not in rest and "\x00" not in rest
+    )
+
+
 #: 표를 살려 두는 간격(초) — 관리자 단계가 길 때 sudo 표가 끝나지 않게 한다
 KEEPALIVE_SECONDS = 60.0
 #: 신호 번호 → 종료 코드(128 + 번호)
@@ -524,7 +542,8 @@ def sshd_provider(facts: AdminFacts) -> list[AdminStep]:
         except OSError:
             addr = None
     if addr is None:
-        return []
+        # 풀리지 않아도 이름은 엄격한 글자만이다 — `Match` 허용이 없어 값은 결과를 안 바꾼다
+        addr = name  # 풀리지 않아도
     return sshd_setup.plan(replace(seen, main_addr=addr))
 
 
@@ -776,6 +795,20 @@ WRITE_DIFFERS_KEPT = (
 WRITE_UNCHECKED = "the written file could not be read back to check it, so rcm removed it"
 WRITE_UNCHECKED_KEPT = (
     "the written file could not be read back to check it and rcm could not remove it"
+)
+WRITE_DIFFERS_RESTORED = (
+    "the written file differs from what rcm meant to write, so rcm put the earlier file back"
+)
+WRITE_DIFFERS_NOT_RESTORED = (
+    "the written file differs from what rcm meant to write"
+    " and rcm could not put the earlier file back"
+)
+WRITE_UNCHECKED_RESTORED = (
+    "the written file could not be read back to check it, so rcm put the earlier file back"
+)
+WRITE_UNCHECKED_NOT_RESTORED = (
+    "the written file could not be read back to check it"
+    " and rcm could not put the earlier file back"
 )
 TOOLS_NO_TERMINAL = "no terminal here — the coordinator's install commands were not run"
 

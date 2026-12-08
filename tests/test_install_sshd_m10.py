@@ -636,7 +636,8 @@ def test_lv114_a_machine_with_sshd_on_gets_no_admin_step(host):
 def test_lv114_without_a_reader_or_a_paired_main_the_provider_gives_nothing(host):
     assert ci.sshd_provider(admin_facts()) == []  # 읽는 수단이 없다 — 닫힌 쪽
     assert ci.sshd_provider(reading(host, on=False, role="coordinator")) == []
-    assert ci.sshd_provider(reading(host, on=False, main_addr="")) == []
+    # 라운드 4: 주소를 못 구해도 이름(엄격한 글자)으로 단계를 낸다 — 조용히 건너뛰지 않는다
+    assert [x.name for x in ci.sshd_provider(reading(host, on=False, main_addr=""))] == ["sshd"]
     assert ci.sshd_provider(reading(host, on=False, platform="win32")) == []
 
 
@@ -861,24 +862,24 @@ def test_r3_b_the_user_temp_folder_is_never_made_and_no_argv_names_it(host, tmp_
         assert not any(str(user_tmp) in word for word in cmd), cmd
 
 
-def test_r3_c_a_symlink_at_a_user_path_cannot_reach_root(host, tmp_path, monkeypatch):
+def test_r3_c_root_opens_only_its_own_folder_the_target_and_the_copies(host, tmp_path):
+    """root 가 여는 경로는 root 의 임시 폴더 · 목적지 · 사본뿐이다 — 사용자 쪽 임시 자리를 거치는
+    구현(바이트를 사용자 파일에 써 두고 root 가 읽는 것)은 여기서 빨개진다. 바이트는 표준 입력으로만
+    간다."""
     import tempfile
 
-    user_tmp = tmp_path / "user-tmp"
-    user_tmp.mkdir()
-    monkeypatch.setattr(tempfile, "tempdir", str(user_tmp))
-    secret = tmp_path / "secret"
-    secret.write_bytes(b"root only\n")
-
-    def attack(cmd):  # 사용자 쪽 임시 자리에 링크를 건다 — 그 자리가 있다면
-        for p in user_tmp.rglob("write-*"):
-            p.unlink()
-            p.symlink_to(secret)
-
-    host.on_cmd = attack
     outcome, _, _ = mac_run(host)
     assert outcome.done == ["sshd"]
-    assert host.read(CONF) == ss.CONF_BYTES, "the secret did not reach the written file"
+    folder = write_cmds(host)[1][1].rsplit("/", 1)[0]
+    allowed_prefixes = (folder, CONF, ci.undo_copy(CONF), ci.before_copy(CONF))
+    user_tmp = tempfile.gettempdir()
+    for cmd in host.cmds[1:5]:  # 0 은 mktemp 의 본보기 이름
+        for word in cmd[1:]:
+            if word.startswith("/"):
+                assert word.startswith(allowed_prefixes), (cmd, word)
+                assert not word.startswith(user_tmp) or word.startswith(folder), (cmd, word)
+    tee = next(c for c in host.cmds if c[0] == ci.TEE_BIN)
+    assert host.inputs[tee] == ss.CONF_BYTES, "the bytes go in on standard input"
 
 
 def test_r3_d_a_cmp_mismatch_removes_a_new_file_and_says_it_differs(host):
@@ -971,8 +972,24 @@ def test_r3_k_the_address_is_the_resolved_ip_not_the_name():
 
 
 @pytest.mark.parametrize("bad", [None, "", "not an ip", "192.0.2.1,user=x", "fe80::1%en0"])
-def test_r3_l_an_address_that_does_not_resolve_to_an_ip_gives_no_step(bad):
-    assert provider_with("main.lan", lambda h: bad) == []
+def test_r3_l_a_name_that_does_not_resolve_still_gives_the_step_with_the_literal_name(bad):
+    steps = provider_with("main.lan", lambda h: bad)
+    assert [s.name for s in steps] == ["sshd"], "no silent skip: the person is not left looping"
+    check = next(
+        a for a in steps[0].actions if isinstance(a, ci.AdminCheck) and a.argv[1:2] == ("-T",)
+    )
+    assert check.argv[-1] == "user=builder,host=main.lan,addr=main.lan"
+
+
+def test_r3_l2_a_resolver_that_raises_still_gives_the_step():
+    def boom(name):
+        raise OSError("no mdns")
+
+    assert [s.name for s in provider_with("main.lan", boom)] == ["sshd"]
+
+
+def test_r3_l3_a_host_without_a_resolver_gives_the_step_with_the_literal_name():
+    assert [s.name for s in provider_with("main.lan", None)] == ["sshd"]
 
 
 def test_r3_m_an_ip_literal_host_is_not_resolved():
@@ -1000,3 +1017,82 @@ def test_r3_o_a_failed_package_install_says_the_package_may_remain():
     assert out and "openssh-server" in out[0] and "may still be installed" in out[0]
     other = ss.failure_lines(["not done (failed): sshd — /usr/bin/ssh-keygen -A: x"], None)
     assert "openssh-server" not in other[0]
+
+
+# ── 라운드 4: 되돌림 결과 · mktemp 실패 · 임시 폴더 모양 ─────────────────────────
+
+
+def restore_write(host, *, with_before: bool):
+    host.put(CONF, b"# earlier file\nUsePAM yes\n")
+    if with_before:
+        host.put(ci.before_copy(CONF), b"# earlier file\nUsePAM yes\n")
+    answer_checks(host, linux=False)
+    host.answers.append((MAC_GUARD, 0, ""))
+    return run_steps(host, ss.plan(mac_facts(conf_exists=True)))
+
+
+def test_r4_a_a_restore_that_worked_says_the_earlier_file_was_put_back(host):
+    host.rules.append(((ci.CMP_BIN,), 1, "differ"))
+    outcome, _, _ = restore_write(host, with_before=True)
+    assert outcome.failed == ["sshd"]
+    assert any("put the earlier file back" in ln for ln in outcome.lines), outcome.lines
+    assert not any("so rcm removed it" in ln for ln in outcome.lines)
+
+
+def test_r4_b_a_failing_cp_in_reuse_says_could_not_and_keeps_the_path(host):
+    host.rules.append(((ci.CMP_BIN,), 1, "differ"))
+    host.rules.append(((ci.CP_BIN, "-p", ci.before_copy(CONF), CONF), 1, "busy"))
+    outcome, _, marker = restore_write(host, with_before=True)
+    assert outcome.failed == ["sshd"]
+    assert any("could not put the earlier file back" in ln for ln in outcome.lines), outcome.lines
+    assert not any("so rcm removed it" in ln for ln in outcome.lines)
+    assert CONF in marker.kept
+
+
+def test_r4_c_a_failing_mv_in_copy_says_could_not_and_keeps_the_path(host):
+    host.rules.append(((ci.CMP_BIN,), 1, "differ"))
+    host.rules.append(((ci.MV_BIN, ci.undo_copy(CONF), CONF), 1, "busy"))
+    outcome, _, marker = restore_write(host, with_before=False)
+    assert outcome.failed == ["sshd"]
+    assert any("could not put the earlier file back" in ln for ln in outcome.lines), outcome.lines
+    assert CONF in marker.kept
+
+
+def test_r4_d_an_unreadable_restore_that_could_not_be_put_back_says_so(host):
+    host.rules.append(((ci.CMP_BIN,), 2, "cmp: cannot read"))
+    host.rules.append(((ci.CP_BIN, "-p", ci.before_copy(CONF), CONF), 1, "busy"))
+    outcome, _, marker = restore_write(host, with_before=True)
+    assert any("could not be read back" in ln for ln in outcome.lines), outcome.lines
+    assert any("could not put the earlier file back" in ln for ln in outcome.lines)
+    assert CONF in marker.kept
+
+
+def test_r4_e_a_failing_mktemp_fails_the_write_before_anything_is_written(host):
+    host.rules.append(((ci.MKTEMP_BIN,), 1, "mktemp: no space"))
+    outcome, _, _ = mac_run(host)
+    assert outcome.failed == ["sshd"] and host.read(CONF) is None
+    assert not any(c[0] in (ci.TEE_BIN, ci.INSTALL_BIN, ci.CMP_BIN) for c in host.cmds)
+    assert not any(c[:2] == (ci.RM_BIN, "-rf") for c in host.cmds), "nothing was made"
+
+
+def test_r4_f_a_mktemp_name_that_fails_the_check_is_removed_and_nothing_is_written(host):
+    odd = ROOT_TMP + "ab cd"
+    host.rules.append(((ci.MKTEMP_BIN,), 0, odd))
+    outcome, _, _ = mac_run(host)
+    assert outcome.failed == ["sshd"] and host.read(CONF) is None
+    assert (ci.RM_BIN, "-rf", odd) in host.cmds
+    assert not any(c[0] in (ci.TEE_BIN, ci.INSTALL_BIN) for c in host.cmds)
+
+
+@pytest.mark.parametrize("odd", ["/etc", "/var/tmp/rcm-admin.x/../../etc", "relative", "/"])
+def test_r4_g_a_mktemp_name_outside_the_template_is_never_removed(host, odd):
+    host.rules.append(((ci.MKTEMP_BIN,), 0, odd))
+    outcome, _, _ = mac_run(host)
+    assert outcome.failed == ["sshd"]
+    assert not any(c[:2] == (ci.RM_BIN, "-rf") for c in host.cmds), host.cmds
+
+
+def test_r4_h_the_root_temp_folder_is_a_directory_made_from_the_exact_template(host):
+    outcome, _, _ = mac_run(host)
+    assert outcome.done == ["sshd"]
+    assert write_cmds(host)[0] == (ci.MKTEMP_BIN, "-d", "/var/tmp/rcm-admin.XXXXXXXX")

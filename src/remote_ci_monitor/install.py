@@ -569,7 +569,9 @@ class AdminSession:
                     return label, _why(code, out)
         code, out = self.admin((ci.MKTEMP_BIN, "-d", ci.ROOT_TMP_TEMPLATE))
         folder = out.strip().splitlines()[-1].strip() if out.strip() else ""
-        if code != 0 or not re.fullmatch(r"/[A-Za-z0-9._/-]+", folder):
+        if code != 0 or not ci.root_tmp_name_ok(folder):
+            if code == 0 and ci.root_tmp_name_removable(folder):
+                self.admin((ci.RM_BIN, "-rf", folder))
             self._undo_in_write(a, mode)
             return label, _why(code or 1, out)
         staged = f"{folder}/content"
@@ -594,10 +596,14 @@ class AdminSession:
             done.append(_Done(a, mode))
             return None
         differs = same == 1
-        removed = self._remove_bad_write(a, mode)
+        fixed = self._remove_bad_write(a, mode)
+        if a.undo == "restore":
+            if differs:
+                return label, ci.WRITE_DIFFERS_RESTORED if fixed else ci.WRITE_DIFFERS_NOT_RESTORED
+            return label, ci.WRITE_UNCHECKED_RESTORED if fixed else ci.WRITE_UNCHECKED_NOT_RESTORED
         if differs:
-            return label, ci.WRITE_DIFFERS if removed else ci.WRITE_DIFFERS_KEPT
-        return label, ci.WRITE_UNCHECKED if removed else ci.WRITE_UNCHECKED_KEPT
+            return label, ci.WRITE_DIFFERS if fixed else ci.WRITE_DIFFERS_KEPT
+        return label, ci.WRITE_UNCHECKED if fixed else ci.WRITE_UNCHECKED_KEPT
 
     def _remove_bad_write(self, a: ci.AdminWrite, mode: str | None) -> bool:
         """견주기가 틀린 파일을 두지 않는다. 지우지 못하면 그 경로를 남긴 것으로 적는다."""
@@ -607,19 +613,25 @@ class AdminSession:
                 self._note_kept(a.path)
                 return False
             return True
-        self._undo_in_write(a, mode)
-        return True
+        if self._undo_in_write(a, mode):
+            return True
+        self._note_kept(a.path)
+        return False
 
-    def _undo_in_write(self, a: ci.AdminWrite, mode: str | None) -> None:
-        """이 동작 안의 정리 — 되돌림이 아니다. `restore` 쓰기는 원래 파일을 사본에서 되돌린다."""
+    def _undo_in_write(self, a: ci.AdminWrite, mode: str | None) -> bool:
+        """이 동작 안의 정리 — 되돌림이 아니다. `restore` 쓰기는 원래 파일을 사본에서 되돌린다.
+        되돌렸으면(할 일이 없었어도) True, 되돌리지 못했으면 False."""
         if a.undo != "restore":
-            return
+            return True
         if mode == "copy":
             back, _ = self.admin((ci.MV_BIN, ci.undo_copy(a.path), a.path))
             if back != 0:
                 self._keep(a.path)
-        elif mode == "reuse":
-            self.admin((ci.CP_BIN, "-p", ci.before_copy(a.path), a.path))
+            return back == 0
+        if mode == "reuse":
+            code, _ = self.admin((ci.CP_BIN, "-p", ci.before_copy(a.path), a.path))
+            return code == 0
+        return True
 
     # ── 원래 파일을 잃지 않는다(사본 규칙 4) ──
     def _note_kept(self, copy: str) -> None:

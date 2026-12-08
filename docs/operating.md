@@ -387,8 +387,8 @@ question, and is done through `sudo` with these limits. They are what to audit.
   the result with the staged bytes, and the folder is removed (`rm -rf`). All of this runs inside
   the one `sudo` session, so there is still one password prompt. If `cmp` finds a difference, or
   cannot run, the new file is removed (or the earlier one is put back) and the summary says which
-  of the two it was; if even the removal fails, the path is recorded under `kept` and the summary
-  says rcm could not remove it.
+  of the two it was; if even the removal or the putting back fails, the path is recorded under
+  `kept` and the summary says rcm could not remove it or could not put the earlier file back.
 - A file that was already there is copied first to `.<name>.rcm-install-before` and the copy is
   kept; the path is recorded in `rcm-install.json` under `kept`. A copy that a dead run left
   behind (`.<name>.rcm-install-undo`) stops the write: `… already exists and may hold the earlier
