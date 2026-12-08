@@ -293,6 +293,7 @@ pub struct PairStateWriter {
     fail_said_at: Mutex<Option<f64>>,
     wake: (Mutex<bool>, Condvar),
     stop: AtomicBool,
+    closed: AtomicBool,
     thread: Mutex<Option<(JoinHandle<()>, Receiver<()>)>>,
     #[cfg(test)]
     inject: std::sync::atomic::AtomicU32,
@@ -340,6 +341,7 @@ impl PairStateWriter {
             fail_said_at: Mutex::new(None),
             wake: (Mutex::new(false), Condvar::new()),
             stop: AtomicBool::new(false),
+            closed: AtomicBool::new(false),
             thread: Mutex::new(None),
             #[cfg(test)]
             inject: std::sync::atomic::AtomicU32::new(0),
@@ -479,6 +481,9 @@ impl PairStateWriter {
     /// 스레드를 멈추고(기다린다) `exited` 를 한 번 쓴다. `last_terminal` 은 건드리지 않는다 — 멈춤 ·
     /// 프로토콜 종료가 검증된 종료 증거를 덮지 않는다
     pub fn close(&self, code: i64, reason: &str) {
+        if self.closed.swap(true, Ordering::SeqCst) { // mutcheck: rs-pair-state-closes-twice
+            return; // `exited` 는 한 번만 쓴다 — exec 가 돌아온 뒤의 둘째 닫기가 덮지 않는다
+        }
         self.stop.store(true, Ordering::SeqCst);
         self.wake_up();
         let thread = lock(&self.thread).take();
@@ -992,6 +997,20 @@ mod tests {
         assert!(text.contains("\"exited\":{\"at\":"), "{text}");
         assert!(text.contains("\"code\":0") && text.contains("\"reason\":\"stopped\""), "{text}");
         assert!(w.thread_done(), "the writer thread kept running after release");
+    }
+
+    #[test]
+    fn rp43_b_a_second_close_after_a_failed_exec_keeps_the_first_exited() {
+        // 리뷰 4 LOW 4 — exec 가 돌아와 `main` 이 다시 닫아도 `exited` 는 처음 한 번의 것이다
+        let data = scratch("rp43b").join("data");
+        let r = rig("2026-01-05T10:00:00Z");
+        let w = PairStateWriter::new(&data, PAIR_ID, options(&r, 1, None));
+        w.start(true);
+        w.release(0, "stopped");
+        w.close(1, "failed");
+        let text = text_of(&data);
+        assert!(text.contains("\"code\":0") && text.contains("\"reason\":\"stopped\""), "{text}");
+        assert!(!text.contains("\"reason\":\"failed\""), "{text}");
     }
 
     #[test]

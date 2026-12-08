@@ -29907,6 +29907,55 @@ MUTANTS = (
         ),
         needs_chrome=True,
     ),
+    Mutant(
+        # 증명된 옮김 뒤에도 옛 서버의 관문을 쥔다 — 바이너리 요청이 PairElsewhere 로 영영 막힌다
+        name="m13-front-keeps-the-old-gate-after-a-move",
+        path="src/remote_ci_monitor/worker_launch.py",
+        old=(
+            "                for_follow = new  "
+            "# mutcheck: m13-front-keeps-the-old-gate-after-a-move\n"
+        ),
+        new="                for_follow = old\n",
+        tests=(
+            "tests/test_launch_paired_m13.py::test_rp191_c_a_proved_move_is_followed_the_gate_moves_and_the_exec_runs_once",
+        ),
+    ),
+    Mutant(
+        # 앞단이 exec 로 넘기지 않고 끝나는 길에서 `exited` 를 쓰지 않는다
+        name="m13-front-exits-without-exited",
+        path="src/remote_ci_monitor/worker_launch.py",
+        old="        if code is not None:  # mutcheck: m13-front-exits-without-exited\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_launch_paired_m13.py::test_rp191_d_every_non_exec_return_of_the_front_end_writes_exited",
+        ),
+    ),
+    Mutant(
+        # 옮김 알림의 주소를 hello 없이 믿는다 — 위장 서버의 한 줄로 레인이 멈추고 파일이 쓰인다
+        name="rs-handed-over-without-proof",
+        path="rust/rcmw/src/worker.rs",
+        old=(
+            "        if self.pair.as_ref().is_some_and(|p| !p.proves_move(to)) {"
+            " // mutcheck: rs-handed-over-without-proof\n"
+        ),
+        new="        if false {\n",
+        tests=("worker::tests::rp104_a_paired_worker_does_not_drain_for_a_moved_notice",),
+        runner="cargo",
+    ),
+    Mutant(
+        # `exited` 를 두 번 쓴다 — exec 가 돌아온 뒤의 둘째 닫기가 첫 것을 덮는다
+        name="rs-pair-state-closes-twice",
+        path="rust/rcmw/src/pair_state.rs",
+        old=(
+            "        if self.closed.swap(true, Ordering::SeqCst) {"
+            " // mutcheck: rs-pair-state-closes-twice\n"
+        ),
+        new="        if false {\n",
+        tests=(
+            "pair_state::tests::rp43_b_a_second_close_after_a_failed_exec_keeps_the_first_exited",
+        ),
+        runner="cargo",
+    ),
 )
 
 

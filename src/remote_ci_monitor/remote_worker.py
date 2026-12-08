@@ -4339,10 +4339,13 @@ class RemoteWorker:
         self._pair_state_closed = True
         st.release()
 
-    def close_pair_state(self, code: int) -> None:
-        """상태 파일 스레드를 멈추고 `exited` 를 한 번 쓴다. 띄우지 않았으면 아무것도 안 한다."""
+    def close_pair_state(self, code: int, *, after_release: bool = False) -> None:
+        """상태 파일 스레드를 멈추고 `exited` 를 한 번 쓴다. 띄우지 않았으면 아무것도 안 한다.
+        `after_release` 는 exec 앞에서 놓았는데 exec 가 돌아온 때다 — 그래도 `exited` 를 쓴다."""
         st = self.pair_state
-        if st is None or not self._pair_state_open or self._pair_state_closed:
+        if st is None or not self._pair_state_open:
+            return
+        if self._pair_state_closed and not after_release:
             return
         self._pair_state_closed = True
         st.close(code, self._exit_reason(code))
