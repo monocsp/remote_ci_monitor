@@ -620,35 +620,35 @@ dev 의 `PLAN.md` 에는 M7 ~ M12 의 줄이 이미 있다(#366, `eb9fe06f`). �
 
 ## 6. 진행 체크리스트
 
-상태 칸은 PR 이 머지될 때마다 메인 세션이 고친다. 24 ~ 26 은 떼어 낸 기능의 번호라 비워 둔다.
+상태 칸은 PR 이 머지될 때마다 메인 세션이 고친다. 「통합 브랜치에 지음」은 통합 브랜치에서 짓고 시험을 마쳤으나 아직 dev 에 머지하지 않았다는 뜻이다. 24 ~ 26 은 떼어 낸 기능의 번호라 비워 둔다.
 
 | # | 할 일 | PR | 의존 | 상태 |
 |---|---|---|---|---|
 | 1 | 최신 dev 를 합침 · 명세 PR 머지 · PLAN.md E1~E4 · M8 · M9 · M10 §13 의 행(§2) | PR0 | — | 대기 |
-| 2 | 공유 벡터와 Python 쪽 대조 · `pairing.rs` · `Sha256::digest` (RP1 · RP2 · RP3 · RP4 · RP5 · RP6 · RP7) | PR1 | 1 | 대기 |
-| 3 | `http.rs` 전체 시한 · `gate.rs` (RP8 · RP9 · RP10 · RP11 · RP12 · RP13 · RP14 · RP15 · RP16 · RP17 · RP18) | PR1 | 2 | 대기 |
-| 4 | `pair_state.rs` (RP19 · RP20 · RP21 · RP22 · RP23 · RP24) | PR1 | 2 | 대기 |
-| 5 | PR1 변이 · gitleaks 한 번(L17) · CHANGELOG | PR1 | 3 · 4 | 대기 |
-| 6 | 넘기기 키 `pair_secret` · 세 집합 · 관문 · 잠근 시험 L1~L7 (RP87 · RP51 · RP85 · RP86) | PR2 | PR1 머지 | 대기 |
-| 7 | 앞단의 짝지은 시작 길 · 바이너리 받기 · 상태 파일 놓기 (RP35 · RP36 · RP37 · RP38 · RP39 · RP40 · RP41 · RP42 · RP43 · RP189 · RP190 · RP191) | PR2 | 6 | 대기 |
-| 8 | `--check` · doctor (RP44 · RP45 · RP46 · RP47) | PR2 | 7 | 대기 |
-| 9 | 관문을 워커 · 클라이언트에 잇기 · 등록 증명 (RP25 · RP26 · RP27 · RP30 · RP31 · RP32 · RP33 · RP34 · RP74 · RP78 · RP77 · RP70 · RP71 · RP72 · RP73) | PR2 | 6 | 대기 |
-| 10 | 판정 표 · 끝내는 중 · 펜싱 · 보내는 쪽 · 죽은 세션 (RP52 · RP53 · RP54 · RP55 · RP56 · RP57 · RP58 · RP59 · RP60 · RP61 · RP62 · RP63 · RP64 · RP65 · RP66 · RP67 · RP68 · RP69 · RP79 · RP80 · RP81 · RP82 · RP75 · RP76) | PR2 | 9 | 대기 |
-| 11 | 비밀이 새지 않는지 · 짝지은 골든 · 바꿔 타기 · 짝짓지 않은 워커 그대로 (RP48 · RP49 · RP50 · RP28 · RP29 · RP83 · RP84 · RP88 · RP89) | PR2 | 10 | 대기 |
-| 12 | PR2 문서 · 변이 · CHANGELOG · 실기 줄 둘(P5) (RP90 · RP91) | PR2 | 11 | 대기 |
-| 13 | 도우미의 뼈대(띄우기 · 말 · 시한 · 거두기 · 부모 보기) (RP107 · RP108 · RP109 · RP110 · RP111 · RP112 · RP113 · RP199) | PR3 | PR2 · M9 PR2 머지 | 대기 |
-| 14 | 짝지은 `auto` · 다시 찾기 (RP92 · RP93 · RP94 · RP95 · RP96 · RP97 · RP98 · RP99) | PR3 | 13 | 대기 |
-| 15 | 프로세스 안에서 옮기기 · `server-moved.json` · 세션 폴더의 주인 (RP100 · RP101 · RP102 · RP103 · RP104 · RP105 · RP106 · RP192 · RP193 · RP194 · RP195 · RP196) | PR3 | 13 | 대기 |
-| 16 | PR3 문서 · 잠근 시험 L2 · L4 · L21 · 변이 · CHANGELOG · 실기 (RP197) | PR3 | 14 · 15 | 대기 |
-| 17 | 표식 · 박동 · 알리미로 exec · `rcm leave` 의 두 길 없애기(L9) (RP114 · RP115 · RP116 · RP117 · RP118 · RP119 · RP120 · RP121 · RP207 · RP208) | PR4 | PR3 · M10 PR1 · PR2 머지 | 대기 |
-| 18 | 도우미 `cleanup` · 모든 J6 의 치우기 · 남은 조각의 쓸기 (RP122 · RP123 · RP124 · RP125 · RP127 · RP128 · RP129 · RP130 · RP131 · RP200 · RP201 · RP202 · RP203 · RP204 · RP205 · RP206 · RP226 · RP227 · RP228 · RP229 · RP230 · RP231) | PR4 | 17 | 대기 |
-| 19 | 도우미 `ssh` · 설정 키 둘(L1) (RP132 · RP133 · RP134 · RP135 · RP136 · RP137 · RP138 · RP139 · RP140 · RP198 · RP209) | PR4 | 17 | 대기 |
-| 20 | PR4 문서 · 변이 · CHANGELOG · SSH 실기 (RP141) | PR4 | 18 · 19 | 대기 |
-| 21 | `RunnerHost` · 도우미 `handover` · heartbeat 진행 (RP142 · RP143 · RP144 · RP145 · RP146 · RP147 · RP210) | PR5 | PR4 · M9 PR3 · PR4 머지 | 대기 |
-| 22 | 교체의 죽음과 되돌림 · Python 으로 이어 가기 · 잠금 (RP148 · RP149 · RP150 · RP151 · RP152 · RP153 · RP154 · RP155) | PR5 | 21 | 대기 |
-| 23 | 옛 메인 컴퓨터의 Rust 워커 · PR5 문서 · 변이 · CHANGELOG · 교체 실기 (RP156 · RP157 · RP158) | PR5 | 22 | 대기 |
-| 27 | 화면 문구 두 언어 · 다시 짝지을 때의 구현 (RP159 · RP160 · RP161 · RP163 · RP164) | PR8 | PR5 · M9 PR5 · M10 PR3 · M8 PR3 머지 | 대기 |
-| 28 | 문서의 제약 걷어내기 · 계약 확인 · 실기 보고서(H2 의 `—` 를 채움) (RP162 · RP165) | PR8 | 27 | 대기 |
+| 2 | 공유 벡터와 Python 쪽 대조 · `pairing.rs` · `Sha256::digest` (RP1 · RP2 · RP3 · RP4 · RP5 · RP6 · RP7) | PR1 | 1 | 통합 브랜치에 지음 |
+| 3 | `http.rs` 전체 시한 · `gate.rs` (RP8 · RP9 · RP10 · RP11 · RP12 · RP13 · RP14 · RP15 · RP16 · RP17 · RP18) | PR1 | 2 | 통합 브랜치에 지음 |
+| 4 | `pair_state.rs` (RP19 · RP20 · RP21 · RP22 · RP23 · RP24) | PR1 | 2 | 통합 브랜치에 지음 |
+| 5 | PR1 변이 · gitleaks 한 번(L17) · CHANGELOG | PR1 | 3 · 4 | 통합 브랜치에 지음 |
+| 6 | 넘기기 키 `pair_secret` · 세 집합 · 관문 · 잠근 시험 L1~L7 (RP87 · RP51 · RP85 · RP86) | PR2 | PR1 머지 | 통합 브랜치에 지음 |
+| 7 | 앞단의 짝지은 시작 길 · 바이너리 받기 · 상태 파일 놓기 (RP35 · RP36 · RP37 · RP38 · RP39 · RP40 · RP41 · RP42 · RP43 · RP189 · RP190 · RP191) | PR2 | 6 | 통합 브랜치에 지음 |
+| 8 | `--check` · doctor (RP44 · RP45 · RP46 · RP47) | PR2 | 7 | 통합 브랜치에 지음 |
+| 9 | 관문을 워커 · 클라이언트에 잇기 · 등록 증명 (RP25 · RP26 · RP27 · RP30 · RP31 · RP32 · RP33 · RP34 · RP74 · RP78 · RP77 · RP70 · RP71 · RP72 · RP73) | PR2 | 6 | 통합 브랜치에 지음 |
+| 10 | 판정 표 · 끝내는 중 · 펜싱 · 보내는 쪽 · 죽은 세션 (RP52 · RP53 · RP54 · RP55 · RP56 · RP57 · RP58 · RP59 · RP60 · RP61 · RP62 · RP63 · RP64 · RP65 · RP66 · RP67 · RP68 · RP69 · RP79 · RP80 · RP81 · RP82 · RP75 · RP76) | PR2 | 9 | 통합 브랜치에 지음 |
+| 11 | 비밀이 새지 않는지 · 짝지은 골든 · 바꿔 타기 · 짝짓지 않은 워커 그대로 (RP48 · RP49 · RP50 · RP28 · RP29 · RP83 · RP84 · RP88 · RP89) | PR2 | 10 | 통합 브랜치에 지음 |
+| 12 | PR2 문서 · 변이 · CHANGELOG · 실기 줄 둘(P5) (RP90 · RP91) | PR2 | 11 | 통합 브랜치에 지음 |
+| 13 | 도우미의 뼈대(띄우기 · 말 · 시한 · 거두기 · 부모 보기) (RP107 · RP108 · RP109 · RP110 · RP111 · RP112 · RP113 · RP199) | PR3 | PR2 · M9 PR2 머지 | 통합 브랜치에 지음 |
+| 14 | 짝지은 `auto` · 다시 찾기 (RP92 · RP93 · RP94 · RP95 · RP96 · RP97 · RP98 · RP99) | PR3 | 13 | 통합 브랜치에 지음 |
+| 15 | 프로세스 안에서 옮기기 · `server-moved.json` · 세션 폴더의 주인 (RP100 · RP101 · RP102 · RP103 · RP104 · RP105 · RP106 · RP192 · RP193 · RP194 · RP195 · RP196) | PR3 | 13 | 통합 브랜치에 지음 |
+| 16 | PR3 문서 · 잠근 시험 L2 · L4 · L21 · 변이 · CHANGELOG · 실기 (RP197) | PR3 | 14 · 15 | 통합 브랜치에 지음 |
+| 17 | 표식 · 박동 · 알리미로 exec · `rcm leave` 의 두 길 없애기(L9) (RP114 · RP115 · RP116 · RP117 · RP118 · RP119 · RP120 · RP121 · RP207 · RP208) | PR4 | PR3 · M10 PR1 · PR2 머지 | 통합 브랜치에 지음 |
+| 18 | 도우미 `cleanup` · 모든 J6 의 치우기 · 남은 조각의 쓸기 (RP122 · RP123 · RP124 · RP125 · RP127 · RP128 · RP129 · RP130 · RP131 · RP200 · RP201 · RP202 · RP203 · RP204 · RP205 · RP206 · RP226 · RP227 · RP228 · RP229 · RP230 · RP231) | PR4 | 17 | 통합 브랜치에 지음 |
+| 19 | 도우미 `ssh` · 설정 키 둘(L1) (RP132 · RP133 · RP134 · RP135 · RP136 · RP137 · RP138 · RP139 · RP140 · RP198 · RP209) | PR4 | 17 | 통합 브랜치에 지음 |
+| 20 | PR4 문서 · 변이 · CHANGELOG · SSH 실기 (RP141) | PR4 | 18 · 19 | 통합 브랜치에 지음 |
+| 21 | `RunnerHost` · 도우미 `handover` · heartbeat 진행 (RP142 · RP143 · RP144 · RP145 · RP146 · RP147 · RP210) | PR5 | PR4 · M9 PR3 · PR4 머지 | 통합 브랜치에 지음 |
+| 22 | 교체의 죽음과 되돌림 · Python 으로 이어 가기 · 잠금 (RP148 · RP149 · RP150 · RP151 · RP152 · RP153 · RP154 · RP155) | PR5 | 21 | 통합 브랜치에 지음 |
+| 23 | 옛 메인 컴퓨터의 Rust 워커 · PR5 문서 · 변이 · CHANGELOG · 교체 실기 (RP156 · RP157 · RP158) | PR5 | 22 | 통합 브랜치에 지음 |
+| 27 | 화면 문구 두 언어 · 다시 짝지을 때의 구현 (RP159 · RP160 · RP161 · RP163 · RP164) | PR8 | PR5 · M9 PR5 · M10 PR3 · M8 PR3 머지 | 통합 브랜치에 지음 |
+| 28 | 문서의 제약 걷어내기 · 계약 확인 · 실기 보고서(H2 의 `—` 를 채움) (RP162 · RP165) | PR8 | 27 | 통합 브랜치에 지음 |
 | 29 | 형제 명세 넷의 §13 한 줄씩(메인 세션) | PR8 | 28 | 대기 |
 
 ## 7. 시험 계획
@@ -1269,4 +1269,35 @@ Excluded (rare): `sshd -G` · `ssh-keygen -F` 가 문서 밖의 답을 냄 · �
 
 ## 13. 구현하며 바뀐 것 (Changed while implementing)
 
-아직 없다. PR 마다 이 명세와 달라진 것을 여기에 적는다.
+PR 마다 이 명세와 달라진 것을 여기에 적는다. 표시 「명세와 다름」은 얼린 글과 다르게 지었다는 뜻이고 「명세에 없음」은 글이 정하지 않은 것을 지었다는 뜻이다. 아래 행은 통합 브랜치에서 PR1 ~ PR5 와 PR8 을 지으며 나왔다. 머지는 아직 하지 않았다.
+
+| # | 표시 | 무엇 | 명세 | 만든 것 | 까닭 |
+|---|---|---|---|---|---|
+| 1 | 명세에 없음 | (PR1) 관문이 만드는 오류 글 | §4.3 은 `Debug` 가 비밀을 가리는 것만 정한다 | `Gate::new` 의 오류는 주소를 어떤 모양으로도 되풀이하지 않고 까닭만 말한다(`the server address ` 로 시작). `redact_userinfo` 는 스킴 뒤의 마지막 `@` 에서 자른다. 오류에 든 주소도 이미 가린 글만 쥔다 | 서버 주소에 비밀번호가 든 설정이 로그에 찍힐 수 있었다. 비밀번호에 `?` · `#` 이 들어도 새지 않게 가장 엄격한 쪽으로 했다(1라운드 검토 MED 1 · 2) |
+| 2 | 명세에 없음 | (PR1) 벡터에 더한 칸과 상태 읽기 규칙 | §7.1 RP3 ~ RP5 의 표 | `canonical_dialed` 7줄, `classify_hello` 4줄, `verify_pair_reject` 3줄, 새 구역 `state_read` 14줄을 더했다. `canonical_dialed` 는 `[` 앞의 글과 `]` 뒤에 `:` 로 시작하지 않는 글을 거절한다. 상태 읽기는 `v` 가 1 과 같은 어떤 수(1.0 · `true`)든 받는다. 닫을 때 쓰는 스레드를 최대 5초(`close_wait`)만 기다리고 놓은 뒤 `exited` 를 쓴다 | 중복 키 · 괄호 · `v` 의 모양을 두 언어가 같이 읽는지 표가 보지 못하던 틈이었다. 닫을 때 멈춘 쓰기가 종료를 붙들지 않게 했다(2라운드 검토 LOW 3 · 5 · 7) |
+| 3 | 명세에 없음 | (PR1) 시험이 쓰는 환경 변수 | 정의 없음 | RP20 시험은 `RCM_M13_RP20_OUT` 이 있으면 그 폴더에 상태 파일을 쓴다 | Python 래퍼가 Rust 가 쓴 파일을 `read_pair_state` 와 `judge_pair_state` 로 읽으려면 파일이 시험 밖에 남아야 한다 |
+| 4 | 명세와 다름 | (PR2) 짝지은 시작의 exec 앞 상태 파일 놓기(§4.2 7) | `PairStateWriter.release()` 로 놓고 `rcmw` 가 이어 쓴다 | Rust 쪽에는 `release` 가 없다. 앞단은 `_run_rust` 를 `run_rust` 가 감싸 닫음을 보장하고, exec 가 실패하면 `exited` 를 1 로 쓴다. Rust 의 닫기는 한 번만 일하므로 exec 실패 뒤에도 처음 쓴 `exited`(코드 0, 멈춤)가 남는다. Python 앞단은 이때 `exited`(1)을 쓴다 | 결정 688 이 말한 놓기는 Python 의 `PairStateWriter` 몫이고 Rust 에 그 함수를 더할 자리가 공유 파일 규칙에 없었다. 두 구현의 exec 실패 값이 다르다는 것은 아직 맞추지 않았다 |
+| 5 | 명세에 없음 | (PR2) 옮겨 따라가기 앞의 증명과 놓기(§4.2) | 앞단은 옮김을 따라간다 | `worker_launch.py` 는 옮긴 주소를 `hello_at` 으로 증명한 뒤에야 따라간다. `worker.rs` 의 `follow_409` · `moved_409` 는 exec 앞에 `release_pair` 를 부르고 M9 의 `one_time_server` 보호를 그대로 둔다. `Pair::proves_move` 와 `Gate::hello_at` 이 새로 생겼다 | M9 PR2 의 옮김 따라가기가 PR2 와 같은 베이스에서 합쳐지며 증명 없이 따라가는 길이 남았다. 증명 없는 길을 막는 변이 `m13-front-follows-an-unproved-move` 와 시험 RP191 의 변형을 더했다 |
+| 6 | 명세와 다름 | (PR2) 짝지은 골든 RP28 · RP29 의 구성(§7.1) | 녹화기 · 시험 서버와 대역 코디네이터 | 대역 코디네이터 대신 진짜 `PairServer` 앞에 요청을 적는 중계(`Tap`, `tests/pair_golden.py`)를 두었다. 골든은 짝지은 Python 워커가 보낸 요청의 정규화된 줄이고 견줌은 줄의 집합과 첫 등록 앞까지의 차례다. 허용한 차이는 Rust 만 보내는 `worker_impl` 하나다 | 대역은 서버가 실제로 주는 답을 따라 하는 데서 어긋난다. 진짜 서버 앞에서 두 워커가 낸 요청을 견주는 편이 같은 판정을 한다 |
+| 7 | 명세와 다름 | (PR2) 몇몇 시험 행의 모양(§7.1) | RP38 은 7초 뒤 서버를 켜서 15초 안에 exec. RP65 는 `bad_mac` 403 네 번. RP56 · RP57 은 잡 프로세스까지. RP58 은 앞서 검증된 거절의 MAC 을 그대로 다시 줌. RP74 · RP75, RP76, RP77 은 각각 따로 | RP38 은 주입한 기다림 변형이다. RP65 는 네 번 가운데 세 번을 본다. RP56 · RP57 은 잡 프로세스를 넣지 않았다. RP58 은 검증된 `bad_mac` 을 등록 길에서 되풀이하는 시험으로 다시 짰다. RP74 · RP75 는 한 시험이고 15초 끊기는 실제 시간으로 루프백 중계를 끊는다. RP76 은 `worker_timeout_seconds` 10 · `disconnect_grace_seconds` 45 로 스스로 멈추는 문턱을 18초로 만들고 서버의 주입 시계가 잡을 닫지 않으므로 프로세스 그룹이 사라지고 서버는 아직 `running` 으로 보는 것을 본다. RP77 은 서버 저장소의 토큰 행을 지워 옛 DB 를 흉내 내고 토큰 요청 세 번을 기다린다(60초를 기다리지 않음). RP189 는 작은 서버(`Dribble`)를 쓴다. Rust 쪽에는 증명된 옮김 갈래를 보는 시험이 없고 증명 안 된 갈래만 단위로 본다 | 실제 시계나 큰 구성으로는 시험이 너무 길거나 닿지 않았다. 줄인 곳은 어느 행의 단언이 약해졌는지 이 줄에 남긴다 |
+| 8 | 명세와 다름 | (PR2) 변이 목록(§7.2) | 정한 변이를 단다 | `m5u-gate-after-discovery` 는 L5 에 따라 지웠고 `m5u-paired-config-runs-rust` 는 새 줄로 옮겼다. 죽은 큐와 펜싱 기록의 변이 다섯은 2라운드에서 RP81 · RP82 시험이 모자라 내렸다가 3라운드에서 진짜 코드에 건 셋(`rs-dead-queue-skips-pair-verdict` · `rs-dead-queue-dropped-on-proved-401` · `rs-proved-fence-without-record`)과 `rs-terminal-written-at-exit` · `rs-expired-proof-ends` · `rs-paired-request-without-nonce` · `rs-paired-hello-skipped-at-start` · `m13-front-swallows-the-stop-signal` 으로 바꿨다. `rs-proved-401-kills-jobs` 의 자리는 `PairAct::Halt` 가 아니라 heartbeat 거절 갈래(`refused_running`)다 | 앞의 닻으로는 변이를 걸어도 시험이 초록이었다 |
+| 9 | 명세와 다름 | (PR2) 홈을 닫는 공유 벡터 | PR1 이 만든 `tests/vectors/pairing/pairing.json` 과 `tests/pair_vectors.py` | PR2 가 `redact_userinfo` 칸을 더했다. 앞단이 같은 가림 함수를 쓰므로 Python 쪽 `redact_userinfo` 도 고쳤고 `http://alice:pa/ss@h:8787` 줄은 Python 단위 시험과 벡터에 둘 다 있다 | 가림 규칙이 두 군데서 어긋나면 비밀이 새는 쪽이 생긴다. 메인 세션이 승인했다(조정 b) |
+| 10 | 명세와 다름 | (PR3) 증명 못 한 옮김 주소를 다시 보는 간격(§4.7, RP105) | A 가 같은 답을 줄 때마다 5초 뒤에 다시 본다 | 답은 했으나 증명하지 못한 주소만 5초 뒤에 다시 보고, 아무 답이 없던 주소는 60초 뒤에 다시 본다(상수 `UNANSWERED_MOVE_RECHECK_SECONDS`, 시험 `rp105_b_`, 변이 `rs-unanswered-move-rechecked-at-five`). PR2 는 같은 주소의 경고 되풀이 600초(`WARN_REPEAT_SECONDS`)에 맞춰 hello 를 건너뛰었고 PR3 가 이를 5초와 60초로 갈랐다 | hello 하나가 heartbeat 를 10초 한도까지 붙들 수 있다. 아직 열리는 중인 진짜 B 는 A 가 503 을 주는 동안 최대 60초 동안 안 물어도 된다 |
+| 11 | 명세와 다름 | (PR3) 옮김 사슬의 한도에서 앞단이 하는 일(M9 PR2 가 지은 `MOVE_CHAIN_MAX` 3) | M9 명세는 사슬 한도를 정하지 않았고 M9 PR2 의 앞단은 한도에서 매번 종료 2 였다 | 앞단은 `not following the coordinator to <url>` 를 한 번 찍고 기다린 뒤 다시 묻는다. `rcmw` 는 시작에서 한 줄을 남기고 5초 쉬었다 다시 묻고, heartbeat 에서는 한 줄만 남기고 비우지 않는다. 시험 `test_ho139_e` · `test_ho139_g` 와 변이 `m13-front-exits-at-the-chain-limit` 이 잠근다 | 서비스 관리자 아래에서 종료 2 는 끝없는 재시작이 된다. 다른 기다림들(HO139)도 기다리는 쪽이다 |
+| 12 | 명세에 없음 | (PR3) 사슬 세기의 시계 | M9 명세에 없음 | `server-moved.json` 의 `at` 이 지금보다 미래이면 사슬을 최근으로 세지 않는다. 나이는 두 구현(`client.py` 의 `moved_chain`, `worker.rs` 의 `move_chain`)에서 시각 차이의 절댓값으로 계산한다. 변이 `m13-moved-chain-future-stamp` · `rs-moved-chain-future-stamp` 가 잠근다 | 시계가 뒤로 가면 미래의 `at` 이 사슬을 영영 살려 두었다(M9 PR2 가 남긴 LOW 1) |
+| 13 | 명세와 다름 | (PR3) e2e 로 정한 행의 몇몇이 단위가 된 것(§7.1) | RP94 ~ RP99 · RP100 · RP102 · RP104 · RP105 · RP108 · RP109 · RP110 · RP112 의 어디서 | 모두 cargo 단위 시험이다. RP102 는 파일 모드 · `from` · `pair_id` 를 보고 RP108 은 멈춘 도우미가 heartbeat 를 붙들지 않음을 보며 RP112 는 SIGTERM 이 아니라 `stop_groups` 를 부른다. RP101 · RP111 은 진짜 e2e 다. RP103 · RP192 ~ RP195 는 e2e 이되 Python 워커는 Python 구동기 프로세스로, Rust 워커는 앞단을 거치지 않고 앞단과 같은 `apply_moved_to_config` 로 만든 넘기기로 돌린다. RP93 은 앞단의 `_wait` 를 대역으로 두고 프로세스가 살아 있는 것은 보지 않는다. RP107 의 인자 모양은 단위 시험이고 `ps` 줄의 비밀 검사만 e2e 다. RP104 는 heartbeat 의 503 을 거치지 않고 `note_moved_running` 을 직접 부른다(503 을 거치는 길은 RP101 · RP103 이 본다). 시험 `rp96_` 은 실제 시간 30초 감시를 달았다 | 주입한 시계와 주소 지도는 진짜 `rcmw` 프로세스에 닿지 않는다(§7.1 의 주소 지도 규칙). 30초 감시는 위장 서버에서 깨진 구현이 멈춰 버려 시험이 끝나지 않던 것을 막는 안전망이고 다른 단언은 손으로 민 시계만 쓴다 |
+| 14 | 명세와 다름 | (PR4) 도우미가 견주는 토큰의 차례(§4.6, 결정 690) | 모든 종류의 도우미는 `worker.toml` 의 토큰을 먼저 보고 파일에 없을 때만 env 의 것으로 `token_sha256` 을 견준다 | `discover` 와 `ssh` 는 시작 메시지의 해시를 지금 도는 워커의 신원, 곧 env 를 먼저 보는 `str(cfg.token)` 과 견준다. `cleanup` 은 `worker.toml` 먼저인 `_comparable_token` 을 그대로 쓴다. 시험 `test_rp199` 의 둘째가 이 차례를 잠근다 | 앞단의 `start_message` 는 env 를 먼저 본다. 파일의 토큰과 다른 `RCM_WORKER_TOKEN` 을 함께 두면 도우미가 `ok: false` 로 끝나 다시 찾기가 조용히 꺼졌다. 이제는 안전한 쪽으로만 실패하지 않고 맞게 돈다(3라운드 검토 LOW 10). 치우기는 지우는 일이라 파일 쪽 신원을 본다 |
+| 15 | 명세에 없음 | (PR4) `RUST_REFUSED_KEYS`(§4.2, §5.3 L1) | PR2 에서 빈 집합이 된다. M10 PR2 의 `ssh_port` · `ssh_authorized_keys` 두 이름은 PR4 가 `FRONT_KEYS` 로 옮길 때까지 남는다 | PR4 에서 집합이 비었다. `FRONT_KEYS` 가 다섯이 되어 두 집합이 서로 겹치지 않으므로 빈 채로 남는 것이 맞다. M10 PR2 가 이미 `RUST_REFUSED_KEYS` 를 두 이름으로 바꾸고 시험 한 줄을 잠가 두어서 PR4 에서 이 줄을 다시 풀었다 | 앞단이 `ssh_*` 키를 직접 다루는 일이 PR4 와 함께 시작된다 |
+| 16 | 명세에 없음 | (PR4) 코드 없는 404 의 이름 | §4.9 는 코드 없는 404 를 `not_prepared` 로 두고 1시간 뒤 다시 한다고 정한다 | 상태 파일에 `not_prepared` 와 함께 `why = old_coordinator` 를 적는다 | 이유를 이름으로 구별해야 doctor 줄이 「옛 메인」 을 말할 수 있다 |
+| 17 | 명세에 없음 | (PR4) 도우미 `cleanup` 이 표식을 쓰는 때(§4.8, RP231) | 다른 토큰의 `left.json` 은 바이트가 그대로이고 `cleanup` 은 한 번 뜬다 | `cleanup` 은 표식이 없거나 다른 토큰의 것이고 파일의 토큰이 시작 메시지와 같을 때 표식을 스스로 쓴다. `ok: true` 는 `clean()` 이 `done` 으로 끝났을 때만 낸다. 벡터 RP208 은 11줄이고 심볼릭 링크 줄은 올바른 표식을 가리키는 링크라서 두 구현이 받는다(Python 의 `open` 이 링크를 따라간다) | 도우미가 표식이 없는 채로 치우면 다음 기동이 이어 치울 근거가 없다. 도우미의 `ok` 가 거짓 성공을 말하지 않게 했다 |
+| 18 | 명세에 없음 | (PR4) `ssh` 시작 메시지의 키(§4.6) | 시작 메시지의 키가 정해져 있다 | `ssh` 시작 메시지에 `heartbeat_seconds` 와 `name` 이 더 있다. `run_helper` 는 시험이 갈아 끼우는 `ssh_env` · `ssh_post` 를 받는다 | 도우미가 설정을 다시 읽지 않고 기한 늘리기 간격과 이름을 알아야 했다 |
+| 19 | 명세와 다름 | (PR4) 몇몇 시험 행의 모양(§7.1) | RP119 와 RP120 은 따로, RP130 은 손으로 민 시계, RP133 · RP139 는 sshd 의 호스트 키 자리를 바꿀 수 있어야 함 | RP119 · RP120 은 한 시험이고 알리미 값과 프로세스 명령줄을 함께 본다. RP130 은 300초를 기다리지 않는 짧은 실제 시간 cargo 단위(신호 0, 시한 없음)다. RP133 · RP139 는 제품 코드에 주입점을 더하지 않고 `ssh_offer.HOST_KEY_DIR` 를 시험 폴더로 바꾼 뒤 같은 `worker_helper.main` 을 부르는 발사기를 쓰며 `ssh_port` · `ssh_authorized_keys` 를 설정에 적어 `sshd -G` 도 계정 홈도 읽지 않게 한다. RP139 의 재시작 앞 준비는 Python 이 아니라 첫 Rust 실행이다. RP137 의 마지막 연락은 3600초가 아니라 10800초다(2H 창 밖). RP203 ~ RP205 는 첫 지우기 앞에서 60초 쉬는 도우미 감싸개를 쓰고 RP203 만 부모 보기를 끈다. RP207 은 레인 둘로 첫 레인이 도는 동안 claim 을 본다. RP230 은 `rp230_b`(`left` 표식과 SIGTERM 을 무시하는 ssh 도우미)를 더했다 | 짧은 시험이 같은 것을 증명하는 곳은 줄였고 RP202 · RP230 만으로는 `clean_up` 안의 `stop_all` 과 `run_inner` 끝의 것을 구별하지 못해 시험을 하나 더했다 |
+| 20 | 명세와 다름 | (PR5) 교체가 끝나는 쪽을 정하는 곳(§4.10) | 도우미는 `stay` · `restart` · `placed` 가운데 하나로 끝나며 러너의 단계와 파일은 바꾸지 않는다 | 끝을 정하는 쪽은 도우미(`worker_helper._handover`)이고 Rust 는 끝 메시지를 따르기만 한다. 러너는 `handover-run.json` 없이 끝나면 `helper-handover.lock` 도 지우고(`flock` 뒤 inode 를 확인해 지워진 파일은 다시 잡는다) 거절 때는 아무것도 남기지 않는다. 변이 `rs-handover-refusal-restarts` 는 Rust 의 `restart` 갈래에 닻을 둔다 | 기존 시험 `test_ho62` 가 거절 뒤 워커 폴더에 아무것도 남지 않기를 요구한다 |
+| 21 | 명세와 다름 | (PR5) 교체 중 짝지은 Python 워커의 「끝내는 중」(M9 §4.5 3) | `_begin_finishing('handover')` 가 짝을 닫아 토큰 요청을 멈춘다 | 러너는 `_begin_handover_finishing` 을 쓴다. 이것은 「끝내는 중」 만 켜고 짝은 열어 둔다. 다른 원인(검증된 거절 같은 끝 판정)이 오면 `_begin_finishing` 이 넘겨받아 짝을 닫는다. J6 의 도는 길은 끝내는 중이 `None` 이나 `'handover'` 일 때 받는다. 메인 루프는 레인이 떠난 뒤에도 러너 스레드가 살아 있는 동안(`_handover_alive`) 기다린다. 변이 `m13-handover-finishing-closes-the-pair` · `m13-worker-leaves-a-running-handover` 가 잠근다 | 짝을 닫으면 짝지은 워커가 토큰을 보내지 않아 A 가 러너의 소식을 듣지 못했다. 루프가 레인만 보고 끝나면 데몬 러너가 죽었다(2라운드 검토 MED 2, 3라운드 MED 1) |
+| 22 | 명세에 없음 | (PR5) 복사를 멈추는 단위와 도우미 stdin(§4.10) | 멈춤은 정의되지 않았다 | `RunnerDeps.stopped` 와 `RunnerHost.stopped`(기본은 멈추지 않음)가 새 이음매다. 복사는 파일마다와 덩어리마다 멈춤을 본다. 멈춘 소켓 읽기는 자기 시한(60초 이상)을 기다린다. `.part` 파일은 남고 다음 러너가 그 파일을 다시 받는다. `run_live` 는 도우미 stdin 을 막지 않는 모드로 두고 보내지 못한 줄이 256 KiB 를 넘으면 넘치는 줄을 버린다(시작 줄은 막아서 쓴다) | 멈추라는 신호가 큰 파일 하나 뒤에야 들렸다. 느린 도우미가 `rcmw` 를 붙들지 않게 했다(검토 LOW 7). 소켓 시한 안의 기다림은 줄이지 못했다 |
+| 23 | 명세와 다름 | (PR5) 옛 메인의 `retired` 도우미가 실패한 뒤 다시 하는 간격(§4.6 표) | 로그 한 줄을 남기고 다음 등록 뒤 다시 | 실패하면 60초부터 두 배씩 3600초까지 물러서며(`helper::retired_wait`) 다시 한다. 성공하면 횟수를 0 으로 되돌린다. 성공한 등록은 전처럼 `retiring` 을 남긴다. 영영 없는 `handed-over.json` 에서 포기하지는 않아서 막힌 치우기는 시간당 도우미 한 번이다 | 다음 등록은 서버가 살아 있는 한 오지 않는다. 막힌 채로 영원히 다시 하지 않는 것도 쉬지 않고 도는 것도 피하려고 했다(검토 LOW 8) |
+| 24 | 명세와 다름 | (PR5) 교체 도중 재시작의 시험 행 RP149 · 시험 틀(§7.1) | RP149 는 같은 때에 `rcmw` 를 SIGKILL 하고 워커를 다시 띄워 교체가 끝까지 가고 live 인 메인이 한 곳이다 | 진짜 `rcmw` 와 무장한 가짜 A 로 복사까지 진행하고 `rcmw` 를 SIGKILL 하면 옛 도우미는 사라지고 앞단이 Python 워커를 띄워 같은 교체 id 를 `handover-run.json` 에서 잇는다. A 가 취소하면 abort 를 보내고 실행 파일을 지우며 `/worker/binary` 요청은 없다. 「live 인 메인이 한 곳」은 B 의 서버를 봉인과 확인 뒤에야 세울 수 있어서 이 시험이 보이지 못하고 RP158(실기)과 M9 의 두 서버 시험이 본다. 「러너가 하나」 단언은 같은 워커 폴더에서 둘째 `HandoverRunner` 가 주입한 30초 뒤 `locked` 를 받고 실행 파일을 남기는 것으로 진짜가 되었다. 도우미를 띄우는 cargo 시험은 `helper::TEST_GATE`(읽기 쪽)를 쥐고 `stop_all` 은 쓰기 쪽을 쥔다 | 전체 실행에서만 다른 cargo 시험의 진짜 `stop_all` 이 모든 도우미를 죽여 새 시험이 실패했다. 한 시험에서 두 메인을 세우려면 서비스 관리자가 필요하다 |
+| 25 | 명세와 다름 | (PR8) 「unpaired」 영어 글(§4.10) | `this device cannot become the main — it was not paired with a code …` 로 시작하는 문장 전체 | 앞의 `this device cannot become the main —` 를 뺀 글을 적는다. 한국어는 명세 그대로다 | `app.js` 가 `handover.cannot` 으로 같은 구절을 이미 앞에 붙인다. 명세 글을 그대로 쓰면 구절이 두 번 찍힌다 |
+| 26 | 명세와 다름 | (PR8) 다시 짝지을 때 옮기는 두 값(§4.11) | 두 값을 옮기고 각각 지금의 검사를 다시 거친다 | 둘 가운데 하나라도 검사에 걸리면 둘 다 옮기지 않고 템플릿 값이 남는다 | `implementation = "rust"` 만 옮기고 `rust_binary` 를 버리면 서버가 주는 바이너리로 조용히 바뀐다 |
+| 27 | 명세와 다름 | (PR8) 시험 행 RP160 · RP161 과 실기(§7.1) | 시험 서버와 CDP. RP160 은 워커 프로세스가 종료 0 인지도 본다 | 390 px CDP 로 M9 · M10 의 가짜 층 위에서 본다. 프로세스 종료는 실기 스크립트에서 UNKNOWN 으로 둔다 | 서버는 Python 과 Rust 워커를 가르지 못한다(F26). 브라우저 시험에서 Rust 워커 프로세스를 움직일 수 없고 실기에는 다른 컴퓨터나 cargo 빌드가 필요하다 |
+| 28 | 명세와 다름 | (PR8) 문서의 고치는 범위(§5.2, RP162) | `pair_secret` 을 거절한다는 문장을 지운다 | 베이스에 이미 PR2 ~ PR5 의 문서가 들어 있어 그 문장이 없었다. 시험이 없음을 잠근다. 같은 문서에서 「Not in this release」 줄은 `server = "auto"` 쪽을 빼고 알림 확인 쪽만 남겼고(PR3 가 `auto` 를 냈다) `configuration.md` 의 닻은 `#a-paired-worker-on-rust` 에서 `#a-paired-rust-worker` 로 고쳤다(없는 제목을 가리켰다). `PLAN.md` 와 README 는 건드리지 않았다(마일스톤 줄은 따로 쓰는 문서 PR, README 에는 Rust 제약 문장이 없었다) | 줄이 같은 문서의 위 문단과 맞지 않았다. 닻은 시험 `test_rp162_a_paired_rust_worker_section_links_resolve` 가 잠근다 |
