@@ -131,12 +131,22 @@ def remove_marker(data_path: Path) -> None:
             pass
 
 
+#: 마지막으로 잠금을 판정하지 못한 오류의 이름(`ENOLCK` 등). 알리미가 로그 줄에 쓴다
+last_lock_errno: str | None = None
+
+
+def _remember(e: OSError) -> None:
+    global last_lock_errno
+    last_lock_errno = errno.errorcode.get(e.errno or 0, "unknown")
+
+
 def notifier_lock(path: Path) -> tuple[str, int | None]:
     """알리미 잠금. `("mine", fd)` 잡음 · `("held", None)` 다른 알리미가 쥠(EWOULDBLOCK) ·
     `("unknown", None)` 판정할 수 없음(그 밖의 OSError). 알리미만 부른다."""
     try:
         fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
-    except OSError:
+    except OSError as e:
+        _remember(e)
         return ("unknown", None)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -144,6 +154,7 @@ def notifier_lock(path: Path) -> tuple[str, int | None]:
         os.close(fd)
         if e.errno in (errno.EWOULDBLOCK, errno.EAGAIN, errno.EACCES):
             return ("held", None)
+        _remember(e)
         return ("unknown", None)
     return ("mine", fd)
 

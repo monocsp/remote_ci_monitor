@@ -61,6 +61,8 @@ from remote_ci_monitor import (
     __version__,
     follow,
     leave_cli,
+    leave_marker,
+    leave_notifier,
     submissions,
     worker_launch,
 )
@@ -5330,6 +5332,12 @@ def cmd_worker(args: argparse.Namespace) -> int:
             "no worker token: set RCM_WORKER_TOKEN (create one on the server with "
             "`rcm token add NAME --worker`)"
         )
+    # 끊기 표식(M10 §4.5) — `--check` · Rust 갈래 · 따라가기보다 앞이다. 자기 토큰과 맞을 때만 본다
+    marker = leave_marker.marker_for(cfg.data_path, cfg.token)
+    if marker is not None:
+        if getattr(args, "check", False):
+            return _worker_left_check(marker)  # mutcheck: worker-check-ignores-leave-marker
+        return leave_notifier.startup(args, cfg, marker)  # mutcheck: worker-ignores-leave-marker
     paired = bool(cfg.pair_secret)
     discovered = bool(getattr(cfg, "discovered_server", False))
     if getattr(args, "check", False):
@@ -5569,6 +5577,15 @@ def _impl_row(
     if got.unsure:  # 모르는 사실은 ok 가 아니다(P6 G5)  # mutcheck: m5u-check-unsure-is-ok
         return (doctor.IMPL_ROW, None, f"{got.facts} · {got.fix}")
     return (doctor.IMPL_ROW, True, got.facts)
+
+
+def _worker_left_check(marker: dict[str, Any]) -> int:
+    """`rcm worker --check` 가 끊기 표식을 만났다 — 첫 행이 `left`(FAIL)이고 요청은 없다(LV81)."""
+    rows = [python_row(), ("left", False, leave_notifier.marker_sentence(marker))]
+    for name, ok, detail in rows:
+        mark = "ok " if ok else ("warn" if ok is None else "FAIL")
+        print(f"{mark}  {name:<13} {detail}")
+    return 1
 
 
 def _worker_check(
