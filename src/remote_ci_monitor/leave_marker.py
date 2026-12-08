@@ -43,7 +43,8 @@ def _shaped(doc: Any) -> bool:
         return False
     if doc.get("state") not in STATES:
         return False
-    if doc.get("proven") not in (True, False, None):
+    # 0 · 1 은 불리언이 아니다 — 파이썬의 `0 == False` 에 기대지 않는다(Rust 와 같은 답)
+    if doc.get("proven") is not None and not isinstance(doc["proven"], bool):
         return False
     blocked = doc.get("blocked", [])
     return isinstance(blocked, list) and all(isinstance(b, str) for b in blocked)

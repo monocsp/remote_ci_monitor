@@ -49,13 +49,23 @@ pub struct Outcome {
     pub lines: Vec<Value>,
     /// 시한 · 멈춤 · 상한으로 우리가 거뒀나
     pub killed: bool,
+    /// 거둔 까닭이 시한이 아니라 부르는 쪽의 멈춤이었나
+    pub stopped: bool,
     /// 띄우지 못했거나 읽다가 멈춘 이유(로그에 한 줄)
     pub error: Option<String>,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// 이 스레드에서 마지막으로 `run` 에 준 시한 — 부르는 자리가 시한을 어떻게 주는지 시험이 본다
+    pub static LAST_DEADLINE: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
 }
 
 /// `kind` 도우미를 띄워 끝날 때까지 줄을 모은다. `start` 는 stdin 의 첫 줄이다. `stop` 이 참이 되면 거둔다.
 /// 이 함수는 부르는 스레드를 막는다 — heartbeat · 레인에서 부르지 말고 따로 둔 스레드에서 부른다
 pub fn run(helper: &Helper, kind: &str, start: &Value, deadline: Duration, stop: &dyn Fn() -> bool) -> Outcome {
+    #[cfg(test)]
+    LAST_DEADLINE.with(|c| c.set(Some(deadline)));
     let mut out = Outcome::default();
     let Some(program) = helper.argv.first() else {
         out.error = Some(String::from("the helper command is empty"));
@@ -111,9 +121,10 @@ pub fn run(helper: &Helper, kind: &str, start: &Value, deadline: Duration, stop:
             Err(_) => break,
         }
         let over = began.elapsed() >= deadline; // mutcheck: rs-helper-no-deadline
-        if (over || stop()) && term_at.is_none() {
+        if term_at.is_none() && (over || stop()) {
             term_at = Some(Instant::now());
             out.killed = true;
+            out.stopped = !over; // mutcheck: rs-helper-stop-reads-as-timeout
             signal_group(pgid, libc::SIGTERM);
         }
         if term_at.is_some_and(|t| t.elapsed() >= KILL_AFTER) {

@@ -124,6 +124,7 @@ read start
 echo "$kind" >> "{log}"
 case "$kind" in
   ssh)
+    {trap}
     echo $$ > "{sshpid}"
     sleep 60
     ;;
@@ -143,12 +144,13 @@ esac
 """
 
 
-def _stub(tmp_path):
+def _stub(tmp_path, *, deaf=False):
     """도우미 대역 — 부른 종류를 적고, `cleanup` 이 뜬 때에 `ssh` 가 살아 있었는지 적고,
     아무것도 지우지 않은 채 종료 1 로 끝난다."""
     script = tmp_path / "stub.sh"
     log, sshpid, sshstate = tmp_path / "stub.log", tmp_path / "ssh.pid", tmp_path / "ssh.state"
-    script.write_text(STUB.format(log=log, sshpid=sshpid, sshstate=sshstate))
+    trap = "trap '' TERM" if deaf else ":"
+    script.write_text(STUB.format(log=log, sshpid=sshpid, sshstate=sshstate, trap=trap))
     return ["/bin/sh", str(script)], log, sshstate
 
 
@@ -181,6 +183,31 @@ def test_rp202_rp230_a_helper_that_removes_nothing_leaves_the_left_marker_and_ss
     marker = json.loads((tmp_path / "wd" / "left.json").read_text())
     assert marker["state"] == "left" and marker["proven"] is True
     assert config.exists(), "the stub removed nothing, so the configuration stays"
+
+
+@pytest.mark.skipif(not rust_tool.AVAILABLE, reason=rust_tool.SKIP_REASON)
+@pytest.mark.slow
+def test_rp230_b_a_left_marker_stops_the_running_ssh_helper_before_the_cleanup_helper(
+    binary,
+    tmp_path,
+    box,  # noqa: F811
+):
+    # RP230 — 신호를 무시하는 ssh 도우미가 도는 채 `left` 표식을 본다: 치우기 도우미가 뜰 때
+    # ssh 가 없으려면 거두고 기다려야 한다(스스로 멈추는 도우미는 이 순서를 가리지 못한다)
+    coord, rec = box
+    helper, log, sshstate = _stub(tmp_path, deaf=True)
+    config = _config(tmp_path, coord, rec.url)
+    serve(rec, coord)
+    proc = _launch(binary, tmp_path, coord, rec.url, config=config, helper=helper)
+    try:
+        wait_until(lambda: "ssh" in _kinds(log), "the ssh helper", timeout=60)
+        _mark(tmp_path / "wd", coord.token, "left")
+        code = _ended(proc, 90)
+    finally:
+        out = stop(proc)
+    assert code == 0, out
+    assert _kinds(log) == ["ssh", "cleanup"], _kinds(log)
+    assert sshstate.read_text().strip() == "gone", "the ssh helper was still running"
 
 
 @pytest.mark.skipif(not rust_tool.AVAILABLE, reason=rust_tool.SKIP_REASON)
@@ -533,3 +560,118 @@ def test_rp128_a_proof_failure_or_pool_mismatch_leaves_the_configuration_alone(
         out = stop(proc)
     assert code == 0, out
     assert config.read_bytes() == before, out
+
+
+OFF = ("POST", "/pair/hello"), ("GET", "/worker/spec"), ("GET", "/worker/device")
+
+
+@pytest.mark.skipif(not rust_tool.AVAILABLE, reason=rust_tool.SKIP_REASON)
+@pytest.mark.slow
+def test_rp119_rp120_a_hand_started_worker_that_is_still_registering_becomes_the_notifier(
+    binary,
+    tmp_path,
+    box,  # noqa: F811
+):
+    # RP119 — 서버가 꺼진 채(등록 재시도 중) 끊기 명령을 친다: 손으로 띄운 rcmw 가 표식을 보고
+    #         박동해 notifier 가 process 이고 손으로 멈추라는 줄이 없다
+    # RP120 — 그 뒤 서버가 켜져 검증된 401 을 주면 워커 프로세스가 종료 0 이고 worker.toml 이 없다
+    from e2e_leave_support import Iso
+
+    coord, rec = box
+    config = _config(tmp_path, coord, rec.url)
+    serve(rec, coord)
+    on = dict(rec.routes)
+    rec.routes = {key: (lambda r, s: "drop") for key in (*on, *OFF)}
+    proc = _launch(binary, tmp_path, coord, rec.url, config=config)
+    try:
+        wait_until(lambda: rec.seen, "the first request", timeout=60)
+        iso = Iso(tmp_path, isolated_home_env(tmp_path, {"PATH": os.environ.get("PATH", "")}))
+        res = iso.leave(config)
+        shown = json.loads(res.stdout)
+        assert (shown["state"], shown["notifier"], res.returncode) == ("leaving", "process", 3), (
+            res.stdout,
+            res.stderr,
+        )
+        assert "stop the rcmw" not in res.stdout + res.stderr
+        assert proc.poll() is None, "the process ended instead of becoming the notifier"
+        # 같은 pid 가 앞단으로 다시 실행되어 알리미가 되었다 — 따로 띄운 알리미가 아니다
+        ps = subprocess.run(
+            ["ps", "-o", "command=", "-p", str(proc.pid)], capture_output=True, text=True
+        )
+        assert "rcmw" not in ps.stdout, ps.stdout
+        rec.routes = {
+            **on,
+            ("GET", "/worker/device"): lambda r, s: coord.reject(
+                s, 401, {"error": "a valid worker token is required"}
+            ),
+        }
+        try:
+            code = proc.wait(timeout=120)
+        except subprocess.TimeoutExpired:
+            code = None
+    finally:
+        out = stop(proc)
+    assert code == 0, out
+    assert not config.exists(), out
+
+
+CLEANUP_LAUNCHER = (
+    "import sys\n"
+    "sys.path.insert(0, sys.argv[1])\n"
+    "from remote_ci_monitor import leave_cleanup, worker_helper\n"
+    "leave_cleanup.SWEEP_DELAY = {delay}\n"
+    "code = worker_helper.main()\n"
+    "open({done!r}, 'a').write('done\\n')\n"
+    "raise SystemExit(code)\n"
+)
+
+
+@pytest.mark.skipif(not rust_tool.AVAILABLE, reason=rust_tool.SKIP_REASON)
+@pytest.mark.slow
+def test_rp226_a_computer_paired_again_while_the_old_cleanup_deletes_runs_its_job(
+    binary,
+    tmp_path,
+):
+    # RP226 — 옛 워커의 치우기 도우미가 옮긴 폴더를 지우려 기다리는 동안(시험은 40초) 같은 컴퓨터를
+    # 다시 짝짓는다: 새 토큰의 설정을 쓰고 같은 data_dir 로 새 Rust 워커를 띄워 잡 하나를 낸다.
+    # 새 워커는 옛 도우미가 끝나기 전에 등록하고 잡이 succeeded 이며, 옛 도우미가 끝난 뒤에도 새
+    # 설정의 바이트가 그대로다
+    from test_pairing_client import Coordinator, Recorder
+
+    coord_a, rec_a = Coordinator(), Recorder()
+    coord_b, rec_b = Coordinator(), Recorder()
+    done = tmp_path / "old-helper.done"
+    launcher = CLEANUP_LAUNCHER.format(delay=40, done=str(done))
+    helper = [sys.executable, "-P", "-c", launcher, worker_helper.package_folder()]
+    data = tmp_path / "wd"
+    config = _config(tmp_path, coord_a, rec_a.url)
+    serve(rec_a, coord_a)
+    rec_a.routes[("GET", "/worker/spec")] = lambda r, s: coord_a.reject(
+        s, 401, {"error": "a valid worker token is required"}
+    )
+    serve(rec_b, coord_b, job=claim_doc({}), script="echo ok\n")
+    old = _launch(binary, tmp_path, coord_a, rec_a.url, config=config, helper=helper)
+    new = None
+    try:
+        wait_until(lambda: list(data.glob(".rcm-left-*")), "the moved folder", timeout=90)
+        assert not done.exists(), "the old cleanup helper had ended already"
+        _config(tmp_path, coord_b, rec_b.url)  # 다시 짝짓기의 쓰기 — 같은 경로의 새 토큰
+        fresh = config.read_bytes()
+        new = _launch(binary, tmp_path, coord_b, rec_b.url, config=config)
+        wait_until(lambda: seen(rec_b, "POST", "/worker/register"), "the new worker", timeout=90)
+        assert not done.exists(), "the new worker registered only after the old helper ended"
+        wait_until(lambda: seen(rec_b, "POST", "/worker/jobs/1/finish"), "its job", timeout=90)
+        assert b"succeeded" in seen(rec_b, "POST", "/worker/jobs/1/finish")[0].body
+        wait_until(lambda: done.exists(), "the old cleanup helper to end", timeout=90)
+        code = _ended(old, 60)
+        assert code == 0
+        assert config.read_bytes() == fresh, "the old cleanup touched the new configuration"
+        assert new.poll() is None, "the new worker ended"
+    finally:
+        out = stop(old)
+        if new is not None:
+            stop(new)
+        for rec in (rec_a, rec_b):
+            rec.released.set()
+            rec.close()
+    assert code == 0, out

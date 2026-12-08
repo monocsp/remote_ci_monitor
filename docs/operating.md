@@ -1637,7 +1637,10 @@ Python worker
 ### Leaving and SSH on a Rust worker
 
 A Rust worker follows `rcm leave` through the marker `left.json` in its `data_dir`, once per
-heartbeat and only for its own token. On `leaving` it stops claiming, stops its running jobs the
+heartbeat and only for its own token. It also looks while it is still starting (before the first
+request, before the dead queues, before the capabilities report, and every second while it waits
+for the coordinator to register), so a worker that is still retrying to register becomes the
+notifier at once. On `leaving` it stops claiming, stops its running jobs the
 way a cancel does (SIGTERM, the grace period, then KILL), sends no request that carries the token
 and beats `left.lock` every 5 seconds; when no job is left, the same process starts the Python
 front end again, which becomes the notifier. On `left` it only closes the token, waits for its
