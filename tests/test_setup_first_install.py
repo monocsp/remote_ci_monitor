@@ -21,6 +21,7 @@ from typing import Any
 
 import pytest
 
+from home_isolation import isolated_home_env, points_outside
 from remote_ci_monitor import mdns, setup
 from remote_ci_monitor.core import setup as core
 from test_pick_m8 import answer, run_search
@@ -811,10 +812,16 @@ def install_stub(tmp_path: Path) -> tuple[dict[str, str], Path]:
         tool = bindir / name
         tool.write_text(f'#!/bin/sh\necho "{name} $@" >> {log}\n')
         tool.chmod(0o755)
-    env = {**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}"}
+    env = {**isolated_home_env(tmp_path), "PATH": f"{bindir}:{os.environ['PATH']}"}
     for name in ("launchctl", "systemctl"):
         assert shutil.which(name, path=env["PATH"]) == str(bindir / name), name
     return env, log
+
+
+def test_install_stub_env_keeps_off_the_real_home(tmp_path):
+    # 안내 줄을 치는 셸이 진짜 홈 · XDG 폴더를 쓰지 않는다
+    env, _ = install_stub(tmp_path)
+    assert points_outside(env, tmp_path) == []
 
 
 def sh(command: str, env: dict[str, str]) -> None:
