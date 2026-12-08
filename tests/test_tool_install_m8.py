@@ -296,6 +296,15 @@ def test_in91_a_version_that_is_not_plain_is_never_run(mac, reference):
     assert "the coordinator's install command was refused here" in rig.text()
 
 
+@pytest.mark.parametrize("value", ["v=1.0;rm", "v=" + "9" * 40, "v=-rf", "v=.5"])
+def test_in91_a_capture_that_reads_more_than_a_plain_version_is_refused(value):
+    # IN91 — 읽어 낸 글이 한 줄 글로는 멀쩡해도 보통 버전 꼴이 아니면 단계에 넣지 않는다
+    info = {**FLUTTER, "version_capture": r"v=(\S+)"}
+    method, refused = doctor.plan_method(info, value, "darwin", frozenset())
+    assert method is None
+    assert refused and "not a plain version" in refused
+
+
 # ═════════════════════════════════════════════════════════════════════════════
 # 설치 뒤(IN92 · IN111 · IN141 · IN174)
 # ═════════════════════════════════════════════════════════════════════════════

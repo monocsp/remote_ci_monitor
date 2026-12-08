@@ -850,6 +850,7 @@ def test_in162_c_a_shared_python_is_never_pre_allowed_and_the_summary_says_so(
 def test_in162_d_a_linux_sub_never_touches_a_firewall(linux):
     # IN162 (d)
     rig, host = linux
+    host.bins.add("/usr/sbin/ufw")  # 코디네이터라면 이 단계를 계획할 수 있었다
     host.files["/etc/ufw/ufw.conf"] = "ENABLED=yes\n"
     host.probes[("loginctl", "show-user")] = (0, "Linger=yes\n")
     assert rig.run() == 0, rig.text()
