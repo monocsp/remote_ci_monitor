@@ -383,7 +383,7 @@ def test_rp56_rp57_an_unproved_heartbeat_401_keeps_the_worker_and_says_retrying(
 
 @pytest.mark.slow
 def test_rp58_a_replayed_proved_refusal_is_not_counted_as_proved(binary, tmp_path, rec, coord):
-    # RP58 — 첫 거절은 검증된 bad_mac 이고(1/3), 그 MAC 을 다음 요청들에 그대로 다시 준다. 다시 준 것은
+    # RP58 — 첫 거절은 검증된 bad_mac 이고(1/3), 그 MAC 을 다음 요청들에 그대로 다시 준다. 그것은
     # 새 nonce 에 맞지 않아 검증되지 않으므로 셈에 들지 않는다 — 셋째 등록이 지나도 끝나지 않는다
     serve_a_worker(rec, coord)
     first: list = []
@@ -623,3 +623,346 @@ def test_rp83_the_unpaired_golden_files_are_not_edited():
     # 여기서는 그 골든 파일의 바이트가 이 PR 에서 바뀌지 않았음을 해시로 잠근다
     assert GOLDEN_WORKER_DIGEST, "fill the digest"
     assert _golden_digest() == GOLDEN_WORKER_DIGEST
+
+
+# ── 진짜 서버(`PairServer`, 주입 시계)에 붙은 짝지은 Rust 워커(RP25 ~ RP27 · RP50 · RP52 ~ RP54 ·
+#    RP59 · RP62 · RP73 · RP88) ─────────────────────────────────────────────────────────────────
+
+
+class Forward:
+    """루프백 중계 — 진짜 서버로 그대로 넘기고 모든 요청을 적는다. `seen` 은
+    (method, path, Authorization 이 있었나, 상태)."""
+
+    def __init__(self) -> None:
+        import http.client
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        self.target_port = 0
+        self.seen: list[tuple[str, str, bool, int]] = []
+        fwd = self
+        drop = {"host", "content-length", "connection"}
+
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *a) -> None:
+                pass
+
+            def _any(self) -> None:
+                n = int(self.headers.get("Content-Length") or 0)
+                body = self.rfile.read(n) if n else b""
+                headers = {k: v for k, v in self.headers.items() if k.lower() not in drop}
+                conn = http.client.HTTPConnection("127.0.0.1", fwd.target_port, timeout=15)
+                conn.request(self.command, self.path, body=body or None, headers=headers)
+                resp = conn.getresponse()
+                data = resp.read()
+                conn.close()
+                has_auth = any(k.lower() == "authorization" for k in self.headers)
+                fwd.seen.append((self.command, self.path.split("?")[0], has_auth, resp.status))
+                self.send_response(resp.status)
+                skip = drop | {"transfer-encoding", "date", "server"}
+                for k, v in resp.getheaders():
+                    if k.lower() not in skip:
+                        self.send_header(k, v)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            do_GET = do_POST = do_PUT = do_DELETE = _any
+
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}"
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.thread.start()
+
+    def close(self) -> None:
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+
+def real_server(tmp_path: Path, presets: list, *, public_url: str | None = None):
+    from test_pairing_server import PairServer
+
+    kw = {"presets": presets, "worker_claim_wait_seconds": 0}
+    if public_url:
+        kw["public_url"] = public_url
+    return PairServer(tmp_path / "srv", **kw)
+
+
+def start_real(
+    binary: Path,
+    tmp_path: Path,
+    url: str,
+    out: dict,
+    *,
+    data: str = "wd",
+    pool: str = "default",
+) -> Run:
+    from remote_ci_monitor.core import pairing as cp
+
+    pair_id, _ = cp.parse_pair_secret(out["pair_secret"])
+    holder = Coordinator()
+    holder.pair_id = pair_id
+    holder.pair_secret = out["pair_secret"]
+    holder.token = out["token"]
+    cfg = WorkerConfig(
+        server=url,
+        token=out["token"],
+        pair_secret=out["pair_secret"],
+        data_dir=str(tmp_path / data),
+        name=out["name"],
+        pool=pool,
+        implementation="rust",
+    )
+    doc = worker_launch.handoff(
+        cfg, once=False, following=False, follow_tail=None, follow_argv=["worker"]
+    )
+    fd = worker_launch.handoff_fd(doc)
+    env = {"PATH": os.environ.get("PATH", ""), "HOME": str(tmp_path)}
+    try:
+        proc = subprocess.Popen(
+            [str(binary), "run", "--handoff-fd", str(fd), "--", "worker"],
+            pass_fds=(fd,),
+            env=env,
+            cwd=tmp_path,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+    finally:
+        os.close(fd)
+    return Run(proc, tmp_path / data, holder)
+
+
+def job_state(srv, jid: int) -> str:
+    job = srv.store.get_job(jid)
+    return job.state if job else "none"
+
+
+def test_rp25_rp27_a_paired_rust_worker_runs_a_job_and_the_server_shows_rust(binary, tmp_path):
+    from test_server import sh
+
+    srv = real_server(tmp_path, [sh("ok", "echo ok")])
+    try:
+        out = srv.paired_by_exchange("worker")
+        jid = srv.queued_job(preset="ok")
+        run = start_real(binary, tmp_path, srv.dialed, out)
+        try:
+            wait_until(lambda: job_state(srv, jid) == "succeeded", "the job", timeout=60)
+            status, doc = srv.req("GET", "/api/machines", token="alice")
+        finally:
+            run.output()
+        assert status == 200
+
+        def impls(node):
+            if isinstance(node, dict):
+                if node.get("id") == out["name"] and "worker_impl" in node:
+                    yield node["worker_impl"]
+                for v in node.values():
+                    yield from impls(v)
+            elif isinstance(node, list):
+                for v in node:
+                    yield from impls(v)
+
+        assert "rust" in list(impls(doc)), doc
+    finally:
+        srv.close()
+
+
+def test_rp50_a_job_of_a_paired_rust_worker_has_no_secret_and_no_extra_fd(binary, tmp_path):
+    from test_server import sh
+
+    report = tmp_path / "probe.json"
+    script = tmp_path / "probe.py"
+    script.write_text(
+        "import fcntl, json, os, sys\n"
+        "fds = []\n"
+        "for fd in range(256):\n"
+        "    try:\n"
+        "        fcntl.fcntl(fd, fcntl.F_GETFD)\n"
+        "        fds.append(fd)\n"
+        "    except OSError:\n"
+        "        pass\n"
+        "json.dump({'fds': fds, 'env': dict(os.environ)}, open(sys.argv[1], 'w'))\n"
+    )
+    srv = real_server(tmp_path, [sh("probe", f"{sys.executable} {script} {report}")])
+    try:
+        out = srv.paired_by_exchange("worker")
+        jid = srv.queued_job(preset="probe")
+        run = start_real(binary, tmp_path, srv.dialed, out)
+        try:
+            wait_until(lambda: job_state(srv, jid) == "succeeded", "the job", timeout=60)
+        finally:
+            run.output()
+        got = json.loads(report.read_text())
+        assert got["fds"] == [0, 1, 2], got["fds"]
+        blob = json.dumps(got["env"])
+        assert out["pair_secret"] not in blob and out["token"] not in blob
+        assert out["pair_secret"].split(":")[1] not in blob
+    finally:
+        srv.close()
+
+
+def _revoked_run(binary, tmp_path):
+    """잡이 도는 중에 토큰을 폐기한다. (srv, fwd, run, marker, jid, revoked 시각의 fwd.seen 길이)"""
+    from test_server import sh
+
+    marker = tmp_path / "job-finished"
+    fwd = Forward()
+    srv = real_server(
+        tmp_path,
+        [sh("hold", f"sleep 6; echo done > {marker}")],
+        public_url=fwd.url,
+    )
+    fwd.target_port = srv.port
+    out = srv.paired_by_exchange("worker")
+    jid = srv.queued_job(preset="hold")
+    run = start_real(binary, tmp_path, fwd.url, out)
+    wait_until(lambda: job_state(srv, jid) == "running", "the job to run", timeout=60)
+    srv.store.revoke_token(out["name"], srv.clock())
+    return srv, fwd, run, marker, jid
+
+
+@pytest.mark.slow
+def test_rp52_rp53_rp54_a_revoked_token_finishes_the_running_job_and_then_the_worker_exits_0(
+    binary, tmp_path
+):
+    srv, fwd, run, marker, jid = _revoked_run(binary, tmp_path)
+    try:
+        # RP52 — 잡 프로세스는 신호를 받지 않고 제 종료로 끝난다(표지 파일이 생긴다)
+        try:
+            wait_until(marker.exists, "the job to finish by itself", timeout=60)
+        except AssertionError:
+            run.proc.terminate()
+            tail = run.output()[-3000:]
+            raise AssertionError(f"job state {job_state(srv, jid)}\n{tail}") from None
+        # RP54 — 잡이 끝나면 워커가 종료 0 이다
+        code = run.proc.wait(timeout=60)
+    finally:
+        run.output()
+        srv.close()
+        fwd.close()
+    assert code == 0
+    first_401 = next(
+        i for i, r in enumerate(fwd.seen) if r[1].startswith("/worker/") and r[3] == 401
+    )
+    after = fwd.seen[first_401 + 1 :]
+    # RP53 — 검증된 401 뒤에는 이 토큰이 실린 요청이 0건이다
+    assert [r for r in after if r[2]] == [], after
+    # RP54 — 그 사이 등록 요청도 0건이다
+    assert [r for r in after if r[1] == "/worker/register"] == []
+
+
+@pytest.mark.slow
+def test_rp59_a_relay_that_changes_the_proof_never_ends_the_worker(binary, tmp_path):
+    from test_pairing_worker_e2e import Relay, flip
+    from test_server import sh
+
+    relay = Relay()
+    srv = real_server(tmp_path, [sh("ok", "echo ok")], public_url=relay.url)
+    relay.target_port = srv.port
+    try:
+        out = srv.paired_by_exchange("worker")
+        relay.tamper = lambda d: d["pair_proof"].update(mac=flip(d["pair_proof"]["mac"]))
+        relay.left = 4
+        run = start_real(binary, tmp_path, relay.url, out)
+        try:
+            # 「세 번 넘게」 — 바뀐 본문의 거절 MAC 은 보낸 본문으로 맞지 않아 셈에 들지 않는다
+            wait_until(lambda: len(relay.seen) >= 4, "four tampered registrations", timeout=90)
+            alive = run.proc.poll() is None
+            st = run.state()
+        finally:
+            run.output()
+        assert alive
+        assert st["last_terminal"] is None and st["reject_verified"] is False
+    finally:
+        relay.close()
+        srv.close()
+
+
+@pytest.mark.slow
+def test_rp62_a_second_worker_on_the_same_token_fences_the_first_with_a_proved_409(
+    binary, tmp_path
+):
+    from test_server import sh
+
+    srv = real_server(tmp_path, [sh("ok", "echo ok")])
+    try:
+        out = srv.paired_by_exchange("worker")
+        first = start_real(binary, tmp_path, srv.dialed, out, data="wd1")
+        try:
+            wait_until(lambda: srv.store.get_worker(out["name"]) is not None, "the first worker")
+            second = start_real(binary, tmp_path, srv.dialed, out, data="wd2")
+            try:
+                code = first.proc.wait(timeout=60)
+                st = first.state()
+            finally:
+                second.output()
+        finally:
+            first.output()
+    finally:
+        srv.close()
+    assert code == 0
+    assert st["last_terminal"]["reason"] == "fenced"
+
+
+def test_rp73_a_server_clock_an_hour_ahead_does_not_stop_the_first_registration(binary, tmp_path):
+    from test_server import sh
+
+    srv = real_server(tmp_path, [sh("ok", "echo ok")])
+    try:
+        out = srv.paired_by_exchange("worker")
+        srv.clock.advance(3600)  # 서버 시계가 워커보다 한 시간 앞이다
+        run = start_real(binary, tmp_path, srv.dialed, out)
+        try:
+            wait_until(lambda: srv.store.get_worker(out["name"]) is not None, "the registration")
+            alive = run.proc.poll() is None
+        finally:
+            run.output()
+        assert alive
+    finally:
+        srv.close()
+
+
+@pytest.mark.slow
+def test_rp88_python_rust_python_on_the_same_worker_toml_register_three_times(binary, tmp_path):
+    from test_server import sh
+
+    srv = real_server(tmp_path, [sh("ok", "echo ok")])
+    try:
+        out = srv.paired_by_exchange("worker")
+        toml = tmp_path / "worker.toml"
+        toml.write_text(
+            f'server = "{srv.dialed}"\ntoken = "{out["token"]}"\n'
+            f'pair_secret = "{out["pair_secret"]}"\n'
+        )
+        toml.chmod(0o600)
+        before = hashlib.sha256(toml.read_bytes()).hexdigest()
+        rcm = Path(sys.executable).parent / "rcm"
+        base = {
+            "PATH": os.environ.get("PATH", ""),
+            "HOME": str(tmp_path),
+            "XDG_CONFIG_HOME": str(tmp_path / "xdg"),
+        }
+        rust = {"RCM_WORKER_IMPLEMENTATION": "rust", "RCM_WORKER_RUST_BINARY": str(binary)}
+        for env_extra in ({}, rust, {}):
+            jid = srv.queued_job(preset="ok")
+            done = subprocess.run(
+                [
+                    str(rcm),
+                    "worker",
+                    "--once",
+                    "--config",
+                    str(toml),
+                    "--data",
+                    str(tmp_path / "wd"),
+                ],
+                env={**base, **env_extra},
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+            assert done.returncode == 0, done.stderr[-2000:]
+            assert job_state(srv, jid) == "succeeded", done.stderr[-2000:]
+        assert hashlib.sha256(toml.read_bytes()).hexdigest() == before
+    finally:
+        srv.close()
