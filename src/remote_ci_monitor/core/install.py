@@ -158,8 +158,8 @@ def enable_failed_line(label: str, output: str) -> str:
 
 def not_ours_line(path: str) -> str:
     return (
-        f"{path} was not written by rcm-install (it differs from the prepared copy and is not in "
-        "the install marker) — rcm left it alone"
+        f"{path} was not written by rcm-install (it is not an rcm service and is not in the "
+        "install marker) — rcm left it alone"
     )
 
 

@@ -22443,14 +22443,25 @@ MUTANTS = (
         ),
     ),
     Mutant(
-        # 남이 둔 서비스 파일도 내리고 지운다(review #4)
+        # rcm 서비스가 아닌 낯선 파일도 내리고 지운다(review #4)
         name="m8-remove-service-any-file",
         path="src/remote_ci_monitor/install.py",
-        old="        if not _is_ours(entry, label, manager, configs.get(entry), trusted):\n",
+        old="        if entry not in recognised and not _is_ours(entry, trusted):\n",
         new="        if False:\n",
         tests=(
             "tests/test_install_python_m8.py::"
-            "test_review_med4_a_service_file_nobody_prepared_is_refused_untouched",
+            "test_review_med4_a_file_that_is_not_an_rcm_service_is_refused_untouched",
+        ),
+    ),
+    Mutant(
+        # 스캔이 rcm 서비스로 알아본 파일도 준비된 사본이 없으면 거절한다 — IN136 을 뒤집는다
+        name="m8-remove-service-needs-prepared-copy",
+        path="src/remote_ci_monitor/install.py",
+        old="        if entry not in recognised and not _is_ours(entry, trusted):\n",
+        new="        if not _is_ours(entry, trusted):\n",
+        tests=(
+            "tests/test_install_service_m8.py::"
+            "test_in136_a_hand_placed_user_service_is_taken_down_and_deleted",
         ),
     ),
     Mutant(

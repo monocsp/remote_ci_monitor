@@ -97,7 +97,9 @@ def test_review_high1_remove_refuses_when_it_cannot_tell_whether_jobs_run(rig):
     assert rig.root.exists() and core.install_path(LABEL, core.LAUNCHD, rig.home).exists()
 
 
-# ── MED 4 · remove_service 는 설치 프로그램의 파일만 ─────────────────────────
+# ── MED 4 · remove_service 는 rcm 서비스가 아닌 낯선 파일을 지우지 않는다 ───────
+# (코디네이터 결정 2라운드: 스캔이 rcm 서비스로 알아본 사용자 자리의 파일은 준비된 사본이 없어도
+#  받는다 — IN136 은 그대로다. 낯선 파일과 시스템 자리만 거절한다.)
 
 
 def _prepared(home: Path, manager: str, data: bytes | None = None) -> Path:
@@ -108,42 +110,48 @@ def _prepared(home: Path, manager: str, data: bytes | None = None) -> Path:
     return path
 
 
-def _foreign(home: Path, manager: str) -> Path:
+def _rcm_service(home: Path, manager: str) -> Path:
     path = core.install_path(LABEL, manager, home)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(worker_service_bytes(home, manager))
     return path
 
 
+def _stranger(home: Path, manager: str) -> Path:
+    """라벨의 자리에 있지만 rcm 서비스가 아닌 파일."""
+    path = core.install_path(LABEL, manager, home)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"this is somebody else's file\n")
+    return path
+
+
 @pytest.mark.parametrize("manager", [core.LAUNCHD, core.SYSTEMD])
-def test_review_med4_a_service_file_nobody_prepared_is_refused_untouched(home, fake, manager):
-    path = _foreign(home, manager)
+def test_review_med4_a_file_that_is_not_an_rcm_service_is_refused_untouched(home, fake, manager):
+    path = _stranger(home, manager)
     before = path.read_bytes()
-    (home / ".config" / "rcm" / "service").mkdir(parents=True, exist_ok=True)
     with pytest.raises(install.ServiceError, match="not written by rcm-install"):
         install.remove_service(LABEL, manager=manager)
     assert path.read_bytes() == before
     assert not any(c[0] in ("launchctl", "systemctl") and c[1] != "print" for c in fake.calls)
 
 
-def test_review_med4_a_file_that_differs_from_the_prepared_copy_is_refused(home, fake):
-    path = _foreign(home, core.LAUNCHD)
-    _prepared(home, core.LAUNCHD, b"another file")
-    with pytest.raises(install.ServiceError, match="not written by rcm-install"):
-        install.remove_service(LABEL, manager=core.LAUNCHD)
-    assert path.exists()
-
-
 @pytest.mark.parametrize("manager", [core.LAUNCHD, core.SYSTEMD])
-def test_review_med4_a_file_equal_to_the_prepared_copy_is_removed(home, fake, manager):
-    path = _foreign(home, manager)
-    _prepared(home, manager)
+def test_review_med4_an_rcm_service_with_no_prepared_copy_is_taken_down(home, fake, manager):
+    path = _rcm_service(home, manager)
     install.remove_service(LABEL, manager=manager)
     assert not path.exists()
 
 
-def test_review_med4_a_path_the_marker_lists_is_removed(home, fake):
-    path = _foreign(home, core.LAUNCHD)
+def test_review_med4_an_rcm_service_that_differs_from_the_prepared_copy_is_taken_down(home, fake):
+    path = _rcm_service(home, core.LAUNCHD)
+    _prepared(home, core.LAUNCHD, b"the staged copy was rewritten later")
+    install.remove_service(LABEL, manager=core.LAUNCHD)
+    assert not path.exists()
+    assert fake.words("launchctl", "bootout")
+
+
+def test_review_med4_a_stranger_the_marker_lists_is_removed(home, fake):
+    path = _stranger(home, core.LAUNCHD)
     root = home / ".local" / "share" / ci.ROOT_NAME
     root.mkdir(parents=True)
     marker = ci.Marker(root=str(root))
