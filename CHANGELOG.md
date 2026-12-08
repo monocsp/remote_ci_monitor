@@ -8,6 +8,7 @@ of a key bumps that number and is listed here.
 ## [Unreleased]
 
 ### Added
+- **The Nearby tab can make a paired worker the main, and the page follows a main that moved.** A worker row has **Make this the main**, or a line that says why it cannot be (not paired with a code, connection down, another handover under way). The dialog asks the machine first and shows what cannot run there before the start button appears, then the progress; a band above the summary tells everyone the main is moving and gives an admin **Start without the old main** and **Cancel the handover** where they apply, each behind a confirmation. A page open on the old main goes to the new one with the admin token in the part of the address after `#/moved/` (never sent to a server, removed from the address bar at once), and the retired main's page does the same for a bookmark. The new page keeps a token it already uses when that still works. ([#N](https://github.com/monocsp/remote_ci_monitor/pull/N))
 - **The server turns on sending jobs where they finish first by itself, and turns it off when it
   does not help.** Once the record of an `any-capable` preset shows at least 50 decided jobs, 20
   of them moved and a positive `net`, a lane that is not the fastest leaves a job in the queue for

@@ -1453,6 +1453,41 @@ The pictures below are drawn from sample data (an app called `app`, version 1.0.
 7. **Booked and running** lists what is booked for this version, with **Cancel**.
 8. The rule again, under the area.
 
+### Making another machine the main
+
+With an admin token, the **Connected machines** list of the Nearby tab can hand the coordinator
+over to a worker that was connected with a pairing code. Each worker row has one of two things.
+**Make this the main** starts the handover. A row without it says why: *this device cannot become
+the main* because it was not paired with a code (it uses a hand-made token, or it is a Rust worker,
+so it cannot receive the server's identity key), because its connection is down (you can pick it
+once it is back), or because another handover or merge is already under way. A read-only token
+sees none of this and the page asks the server nothing about it.
+
+- **The dialog** asks the machine whether it can take over (*waiting for … to check*), then shows
+  what it found: the size to move, the free space there, and — before the start button appears —
+  everything that cannot run on the new main (presets, notifications, probes with their paths,
+  and `public_url`). It says that the old main becomes a sub of the new one, that this main works
+  as usual while it copies, and that new work waits while the running jobs finish and the last
+  difference is moved. When scheduled jobs start within the hour it says they expire if the wait
+  passes their start deadline of 15 minutes. **Start the handover** is sent once, however often it
+  is pressed. **Close** before the start withdraws the offer. After the start the dialog shows
+  the step (copying, waiting for running jobs, sealed) and a progress bar read every two seconds.
+- **The band** above the summary is for everyone. While the main is being moved it says *Moving the
+  main to …*; on the new main it says *Becoming the new main* until the old main confirms. When
+  the old main cannot be reached, an admin also gets **Start without the old main**; it asks you to
+  confirm that the old computer is off or gone, because the old main becomes a sub by itself when it
+  sees this one running.
+- **Cancel the handover** shows once the old main has sealed its database and the new one has not
+  answered for over 120 seconds, or cannot be reached (often its firewall; press *Allow* on its
+  screen or open the port). It asks first: if the new main already started as the main, there are
+  two.
+- **After the move** the old address answers with a short page that links to the new one. A page
+  that was open on the old address says *The main moved to … — moving there* and goes there. The
+  admin token travels in the address after `#/moved/`, which the browser does not send to any
+  server, and the new page removes it from the address bar at once. It keeps the token this
+  browser already uses on the new main when that one still works, and takes the moved one only when
+  the browser has none or the new main refuses it.
+
 ### The Nearby tab
 
 With an admin token the header gains **Nearby** (`#/nearby`), even on a server with no Store and
