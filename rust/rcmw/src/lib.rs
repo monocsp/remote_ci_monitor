@@ -42,6 +42,7 @@ pub mod probe;
 // M13 PR1 — 짝지은 워커의 신원 확인(순수 계산 · 관문 · 상태 파일). 아직 워커에 잇지 않는다
 pub mod gate;
 // M13 PR4 — 끊기 표식 `left.json` 과 알리미 박동
+pub mod leftovers;
 pub mod marker;
 pub mod pair_state;
 pub mod pairing;

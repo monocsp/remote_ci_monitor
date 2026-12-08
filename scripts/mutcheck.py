@@ -30243,6 +30243,81 @@ MUTANTS = (
         runner="cargo",
     ),
     Mutant(
+        # 검증된 401 뒤 도우미 cleanup 을 부르지 않는다
+        name="rs-cleanup-never-asked",
+        path="rust/rcmw/src/worker.rs",
+        old="        if ended && proven && !self.signalled.load(Ordering::SeqCst) && self.leave.load(Ordering::SeqCst) != LEAVE_LEFT { // mutcheck: rs-cleanup-never-asked\n",  # noqa: E501
+        new="        if false {\n",
+        tests=(
+            "tests/test_rust_cleanup_m13.py::test_rp122_rp123_rp206_a_verified_401_waits_for_the_job_then_cleans_everything",
+        ),
+    ),
+    Mutant(
+        # bad_mac · pool_mismatch 처럼 검증된 종료면 무엇이든 치운다
+        name="rs-cleanup-on-bad-mac",
+        path="rust/rcmw/src/worker.rs",
+        old='.terminal_reason().as_deref() == Some("token_rejected")); // mutcheck: rs-cleanup-on-bad-mac\n',
+        new=".terminal_reason().is_some());\n",
+        tests=(
+            "tests/test_rust_cleanup_m13.py::test_rp128_a_proof_failure_or_pool_mismatch_leaves_the_configuration_alone",
+        ),
+    ),
+    Mutant(
+        # 죽은 세션의 잠금을 쥔 채 치우기를 부른다
+        name="rs-dead-locks-kept-over-cleanup",
+        path="rust/rcmw/src/session.rs",
+        old="        if d.lock.take().is_some() { // mutcheck: rs-dead-locks-kept-over-cleanup\n",
+        new="        if d.lock.is_some() {\n",
+        tests=("session::tests::rp201_",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 시작할 때 남은 조각을 지우지 않는다
+        name="rs-leftovers-never-swept",
+        path="rust/rcmw/src/worker.rs",
+        old="            crate::leftovers::spawn(self.data().to_path_buf(), self.log_fn.clone()); // mutcheck: rs-leftovers-never-swept\n",  # noqa: E501
+        new="",
+        tests=(
+            "tests/test_rust_cleanup_m13.py::test_rp227_a_started_worker_sweeps_the_moved_folder_and_nothing_else",
+        ),
+    ),
+    Mutant(
+        # `.rcm-left-` 로 시작하는 모든 폴더를 지운다
+        name="rs-leftovers-loose-name",
+        path="rust/rcmw/src/leftovers.rs",
+        old="        if !name_matches(name) { // mutcheck: rs-leftovers-loose-name\n",
+        new="        if !name.starts_with(PREFIX) {\n",
+        tests=("leftovers::tests::rp227_",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 이름이 맞는 링크를 따라가 폴더로 본다
+        name="rs-leftovers-follow-links",
+        path="rust/rcmw/src/leftovers.rs",
+        old="        let Ok(meta) = fs::symlink_metadata(&path) else { continue }; // mutcheck: rs-leftovers-follow-links\n",  # noqa: E501
+        new="        let Ok(meta) = fs::metadata(&path) else { continue };\n",
+        tests=("leftovers::tests::rp227_",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 모드 때문에 못 지운 폴더를 그대로 둔다
+        name="rs-leftovers-stop-at-read-only",
+        path="rust/rcmw/src/leftovers.rs",
+        old="            open_up(path); // mutcheck: rs-leftovers-stop-at-read-only\n",
+        new="",
+        tests=("leftovers::tests::rp229_",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 쓸기가 따로 돌지 않고 부른 쪽을 붙든다
+        name="rs-leftovers-block-the-start",
+        path="rust/rcmw/src/leftovers.rs",
+        old="    let _ = std::thread::Builder::new().name(\"rcm-worker-leftovers\".into()).spawn(move || {\n        sweep(&data, &remover, &*log);\n    });\n",  # noqa: E501
+        new="    sweep(&data, &remover, &*log);\n",
+        tests=("leftovers::tests::rp228_",),
+        runner="cargo",
+    ),
+    Mutant(
         # 시계가 거꾸로 간 server-moved.json 이 사슬을 붙잡는다
         name="m13-moved-chain-future-stamp",
         path="src/remote_ci_monitor/client.py",

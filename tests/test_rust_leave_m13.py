@@ -185,8 +185,11 @@ def _mark(data: Path, token: str, state: str) -> None:
     assert err is None
 
 
-def _launch(binary, tmp_path, coord, url, *, grace=10, config=None) -> subprocess.Popen:
-    """짝지은 Rust 워커. `config` 가 있으면 다시 실행할 앞단이 그 파일을 읽는다."""
+def _launch(
+    binary, tmp_path, coord, url, *, grace=10, config=None, helper=None, once=False
+) -> subprocess.Popen:
+    """짝지은 Rust 워커. `config` 가 있으면 다시 실행할 앞단이 그 파일을 읽는다.
+    `helper` 는 도우미를 띄울 명령(`argv`)을 바꾼다 — 도우미 대역이다."""
     cfg = WorkerConfig(
         server=url,
         token=coord.token,
@@ -197,9 +200,9 @@ def _launch(binary, tmp_path, coord, url, *, grace=10, config=None) -> subproces
         implementation="rust",
     )
     argv = ["worker"] + (["--config", str(config)] if config else [])
-    doc = worker_launch.handoff(
-        cfg, once=False, following=False, follow_tail=None, follow_argv=argv
-    )
+    doc = worker_launch.handoff(cfg, once=once, following=False, follow_tail=None, follow_argv=argv)
+    if helper:
+        doc["helper"]["argv"] = list(helper)
     fd = worker_launch.handoff_fd(doc)
     env = isolated_home_env(tmp_path, {"PATH": os.environ.get("PATH", "")})
     try:
