@@ -2081,7 +2081,11 @@ class RemoteWorker:
     def _begin_finishing(self, reason: str) -> None:
         """끝내는 중 — 새 claim 0, 토큰 0. 도는 잡은 끝까지 돈다(R19)."""
         with self._pair_lock:
-            if self.finishing is not None:
+            # 교체의 「끝내는 중」(토큰은 열어 둔다)은 종료 증거(J6 · J7 · J9 · 끊기)가 이어받는다
+            # mutcheck: m13-terminal-ignored-during-handover
+            if self.finishing is not None and self.finishing != "handover":
+                return
+            if self.finishing == reason:
                 return
             self.finishing = reason
         if self.pair is not None:
@@ -2189,7 +2193,7 @@ class RemoteWorker:
         act = self._pair_verdict(e, registering=False)
         d = self.pair.dialed
         if act == "J6":
-            if self.finishing is None:
+            if self.finishing in (None, "handover"):
                 self._pair_terminal("token_rejected", pair_sentence("J6", d))
                 self._begin_finishing("token_rejected")
             return True
@@ -2240,6 +2244,7 @@ class RemoteWorker:
             running_jobs=lambda: len(self.running),
             progress=lambda doc: None,  # Python 워커는 heartbeat 때 러너에게서 직접 가져간다
             restart=self._handover_restart,
+            stopped=self.stopping.is_set,
         )
         deps = host.bind(self.handover_deps or become.RunnerDeps())
         deps.log = self.log
@@ -2274,6 +2279,11 @@ class RemoteWorker:
 
         if self.config.pair_secret and become.needs_resume(self.config.data_path):
             self._start_handover_runner(None)
+
+    def _busy(self) -> bool:
+        """바깥 고리가 계속 도나 — 레인이 살아 있거나 러너가 돈다."""
+        # mutcheck: m13-worker-leaves-a-running-handover
+        return any(t.is_alive() for t in self._threads) or self._handover_alive()
 
     def _handover_alive(self) -> bool:
         """러너의 스레드가 아직 돈다 — 그동안 워커는 레인이 다 빠져도 끝나지 않는다(RP149).
@@ -4472,8 +4482,7 @@ class RemoteWorker:
         for t in self._threads:
             t.start()
         try:
-            # mutcheck: m13-worker-leaves-a-running-handover
-            while any(t.is_alive() for t in self._threads) or self._handover_alive():
+            while self._busy():
                 if self._drained():
                     break
                 if self.finishing is not None:

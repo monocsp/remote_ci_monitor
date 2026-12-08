@@ -1751,7 +1751,13 @@ worker:
   names that main, `rcmw` starts the helper `retired` (60 seconds), which removes the old server's
   `pair.key`, database and copied files. Never before the registration succeeded.
   If the cleanup did not finish (the helper answers not ok, or runs out of its 60 seconds), the
-  worker logs why and asks again a minute later.
+  worker logs why and asks again a minute later, then after 2, 4, … minutes, never later than
+  every hour; a success starts the count over.
+- A paired Python worker keeps its token while it finishes for a handover, because the old main
+  must keep hearing the runner. A verified refusal (a revoked token, a wrong pool, a wrong proof)
+  or `rcm leave` that comes during the handover still closes the token and ends the worker as
+  usual. A stop signal (SIGTERM) ends the copy within one chunk of the file in flight and leaves
+  `handover-run.json`, so the next start continues.
 
 Not in this release for a paired Rust worker: finding the server with `server = "auto"`, and
 checking a move announcement against the pairing key.

@@ -438,6 +438,7 @@ of a key bumps that number and is listed here.
 
 ### Fixed
 - **A paired Python worker no longer stops sending heartbeats or ends while it runs a handover (#N).** A worker that was finishing for a handover closed its token like a worker that was leaving, so the old main stopped hearing it, and it ended as soon as its lanes were idle, cutting the runner off. It now keeps its token and stays up until the runner ends. The Rust worker also passes every HTTP answer of the old main to the helper (a 503 counts as reachable), gives the claims back when its helper ends without an end, and asks again a minute later when the cleanup of the old server did not finish.
+  A verified refusal or `rcm leave` during a handover still closes its token, a stop signal ends the copy within one chunk and leaves the run file, and the retry of the old server's cleanup waits 1, 2, 4 … minutes up to an hour.
 - **A stopping worker no longer burns a CPU while its lanes finish their jobs.** After the stop
   was requested, the supervising loop waited on the already-set stop event, which returns at once,
   so it spun until the last lane ended. It now rests 0.2 seconds per turn. The Rust worker leaves

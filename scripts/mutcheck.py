@@ -31948,9 +31948,16 @@ MUTANTS = (
         # 러너가 도는데 레인이 빠졌다고 워커가 끝난다
         name="m13-worker-leaves-a-running-handover",
         path="src/remote_ci_monitor/remote_worker.py",
-        old="            # mutcheck: m13-worker-leaves-a-running-handover\n            while any(t.is_alive() for t in self._threads) or self._handover_alive():\n",  # noqa: E501
-        new="            while any(t.is_alive() for t in self._threads):\n",  # noqa: E501
+        old=(
+            "        # mutcheck: m13-worker-leaves-a-running-handover\n"
+            "        return any(t.is_alive() for t in self._threads) or self._handover_alive()\n"
+        ),
+        new=(
+            "        # mutcheck: m13-worker-leaves-a-running-handover\n"
+            "        return any(t.is_alive() for t in self._threads)\n"
+        ),
         tests=(
+            "tests/test_rust_handover_m13.py::test_r3_the_worker_stays_up_while_the_runner_thread_lives",
             "tests/test_rust_handover_m13.py::test_rp149_a_killed_rcmw_leaves_the_handover_to_the_python_worker_that_finishes_it",
         ),
     ),
@@ -31967,6 +31974,7 @@ MUTANTS = (
             "            begin_finishing=self._begin_finishing,\n"
         ),
         tests=(
+            "tests/test_rust_handover_m13.py::test_r3_the_handover_runner_does_not_close_the_pair_token_by_itself",
             "tests/test_rust_handover_m13.py::test_rp149_a_killed_rcmw_leaves_the_handover_to_the_python_worker_that_finishes_it",
         ),
     ),
@@ -32004,6 +32012,48 @@ MUTANTS = (
         old="        set_nonblocking(w.as_raw_fd()); // mutcheck: rs-helper-stdin-blocks\n",  # noqa: E501
         new="        let _ = w;\n",  # noqa: E501
         tests=("helper::tests::r2_low7_a_helper_that_stops_reading",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 교체 중에 온 종료 증거가 토큰을 닫지 못한다
+        name="m13-terminal-ignored-during-handover",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old='            # mutcheck: m13-terminal-ignored-during-handover\n            if self.finishing is not None and self.finishing != "handover":\n',  # noqa: E501
+        new="            if self.finishing is not None:\n",  # noqa: E501
+        tests=(
+            "tests/test_rust_handover_m13.py::test_r3_med1_a_verified_401_while_finishing_for_a_handover_closes_the_token",
+            "tests/test_rust_handover_m13.py::test_r3_med1_a_terminal_verdict_while_finishing_for_a_handover_closes_the_token",
+            "tests/test_rust_handover_m13.py::test_r3_med1_token_rejected_and_leaving_close_the_token_after_a_handover_began",
+        ),
+    ),
+    Mutant(
+        # 복사가 조각마다 멈춤을 보지 않는다
+        name="m13-copy-ignores-stop-per-chunk",
+        path="src/remote_ci_monitor/become.py",
+        old="            if self.deps.stopped():  # mutcheck: m13-copy-ignores-stop-per-chunk\n",  # noqa: E501
+        new="            if False:\n",  # noqa: E501
+        tests=(
+            "tests/test_rust_handover_m13.py::test_r3_med2_a_stop_during_a_file_ends_the_copy_within_a_chunk",
+            "tests/test_rust_handover_m13.py::test_r3_med2_a_sigterm_in_the_middle_of_a_real_copy_leaves_a_resumable_run_file",
+        ),
+    ),
+    Mutant(
+        # 복사가 파일마다 멈춤을 보지 않는다
+        name="m13-copy-ignores-stop-per-file",
+        path="src/remote_ci_monitor/become.py",
+        old="            if self.deps.stopped():  # mutcheck: m13-copy-ignores-stop-per-file\n",  # noqa: E501
+        new="            if False:\n",  # noqa: E501
+        tests=(
+            "tests/test_rust_handover_m13.py::test_r3_med2_a_stop_between_files_ends_the_copy_before_the_next_file",
+        ),
+    ),
+    Mutant(
+        # 정리 재시도 간격이 늘지 않는다
+        name="rs-retired-backoff-never-grows",
+        path="rust/rcmw/src/helper.rs",
+        old="    // mutcheck: rs-retired-backoff-never-grows\n    (RETIRED_RETRY_SECONDS << failures.saturating_sub(1).min(6)).min(RETIRED_RETRY_MAX)\n",  # noqa: E501
+        new="    let _ = failures;\n    RETIRED_RETRY_SECONDS\n",  # noqa: E501
+        tests=("worker::tests::r3_low3_a_retired_cleanup_that_keeps_failing",),
         runner="cargo",
     ),
 )

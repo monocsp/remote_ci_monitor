@@ -1064,6 +1064,8 @@ pub struct Worker {
     retiring: AtomicBool,
     /// 정리가 끝나지 않았을 때 다시 묻기 전까지의 시각(에포크 초) — 매 heartbeat 마다 도우미를 띄우지 않는다
     retire_not_before: AtomicI64,
+    /// 이어서 실패한 횟수 — 다시 묻는 간격이 이것으로 늘어난다
+    retire_failures: std::sync::atomic::AtomicU32,
     /// 시험 빌드: `handover` 도우미를 따로 둔 스레드가 아니라 부른 자리에서 돌린다
     #[cfg(test)]
     handover_inline: AtomicBool,
@@ -1157,6 +1159,7 @@ impl Worker {
             handover_restart: AtomicBool::new(false),
             retiring: AtomicBool::new(false),
             retire_not_before: AtomicI64::new(0),
+            retire_failures: std::sync::atomic::AtomicU32::new(0),
             #[cfg(test)]
             handover_inline: AtomicBool::new(false),
             #[cfg(test)]
@@ -1454,9 +1457,13 @@ impl Worker {
                 }
                 None => failed = true,
             }
+            if !failed {
+                me.retire_failures.store(0, Ordering::SeqCst);
+            }
             if failed && !out.stopped && !me.stopping.is_set() {
                 // 지우지 못했다 — 성공으로 치지 않는다. 1분 뒤 다음 heartbeat 가 다시 묻는다
-                me.retire_not_before.store(me.epoch() as i64 + helper::RETIRED_RETRY_SECONDS, Ordering::SeqCst);
+                let failures = me.retire_failures.fetch_add(1, Ordering::SeqCst) + 1;
+                me.retire_not_before.store(me.epoch() as i64 + helper::retired_wait(failures), Ordering::SeqCst);
                 me.retiring.store(false, Ordering::SeqCst); // mutcheck: rs-retired-failure-never-retried
             }
         };
@@ -7904,6 +7911,43 @@ mod tests {
         *wall.lock().unwrap() += 61.0;
         d.beat(1);
         assert_eq!(asked(), 2, "never asked again");
+        let _ = std::fs::remove_dir_all(&d.data);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn r3_low3_a_retired_cleanup_that_keeps_failing_is_asked_less_and_less_often() {
+        // 리뷰 2 LOW 3 — 옛 서버의 표식이 영영 없으면 매분 도우미를 띄우지 않는다: 60 → 120 → 240초 …
+        let _gate = helper::TEST_GATE.read().unwrap_or_else(|e| e.into_inner());
+        let wall = Arc::new(Mutex::new(1_764_800_000.0f64));
+        let w1 = wall.clone();
+        let clock = Clock { wall: Box::new(move || *w1.lock().unwrap()), mono: Box::new(runner::monotonic) };
+        let a = proving_server(|p| registering(p));
+        let dir = tmp("r3-low3-sh");
+        let script = format!(
+            "read start; case \"$start\" in *retired*) n=$(cat {c} 2>/dev/null || echo 0); echo $((n+1)) > {c}; printf '{{\"v\":1,\"type\":\"done\",\"ok\":false,\"line\":\"retired: x\"}}\\n';; *) printf '{{\"v\":1,\"type\":\"done\",\"ok\":true,\"line\":\"x\"}}\\n';; esac",
+            c = dir.join("count").display()
+        );
+        let d = disc_rig_clocked("r3-low3", "http://192.0.2.10:8787", "http://192.0.2.10:8787", &[("192.0.2.10:8787", a.addr())], &[], Some(script), false, clock);
+        d.w.handover_inline.store(true, Ordering::SeqCst);
+        assert!(d.w.register_running().is_ok());
+        std::fs::write(d.data.join("retired-server.json"), "{}").unwrap();
+        let asked = || std::fs::read_to_string(dir.join("count")).map_or(0, |t| t.trim().parse::<u32>().unwrap_or(0));
+        d.beat(1);
+        assert_eq!(asked(), 1);
+        *wall.lock().unwrap() += 61.0; // 첫 실패 뒤 60초
+        d.beat(1);
+        assert_eq!(asked(), 2);
+        *wall.lock().unwrap() += 61.0; // 두 번째 실패 뒤 120초가 지나지 않았다
+        d.beat(1);
+        assert_eq!(asked(), 2, "asked again after only a minute");
+        *wall.lock().unwrap() += 60.0;
+        d.beat(1);
+        assert_eq!(asked(), 3, "never asked again after two minutes");
+        assert_eq!(helper::retired_wait(1), 60);
+        assert_eq!(helper::retired_wait(2), 120);
+        assert_eq!(helper::retired_wait(3), 240);
+        assert_eq!(helper::retired_wait(40), 3600);
         let _ = std::fs::remove_dir_all(&d.data);
         let _ = std::fs::remove_dir_all(&dir);
     }

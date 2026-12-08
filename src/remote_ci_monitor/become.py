@@ -171,6 +171,8 @@ class RunnerDeps:
     manager: Callable[[], str | None] = lambda: core_setup.manager_of(sys.platform)
     #: 진행이 바뀔 때마다 받는다(`{id, phase, done_bytes, total_bytes}`) — 도우미가 워커에 넘긴다
     progress: Callable[[dict[str, Any]], None] = lambda doc: None
+    #: 워커가 멈추는 중인가 — 복사가 조각마다 본다(SIGTERM 이 파일 하나를 기다리지 않게)
+    stopped: Callable[[], bool] = lambda: False
 
 
 @dataclasses.dataclass
@@ -182,11 +184,13 @@ class RunnerHost:
     running_jobs: Callable[[], int]
     progress: Callable[[dict[str, Any]], None]
     restart: Callable[[], None]
+    stopped: Callable[[], bool] = lambda: False
 
     def bind(self, deps: RunnerDeps) -> RunnerDeps:
         deps.begin_finishing = self.begin_finishing
         deps.restart = self.restart
         deps.progress = self.progress
+        deps.stopped = self.stopped
         return deps
 
 
@@ -670,6 +674,8 @@ class HandoverRunner:
             self._phase = "copying"
         n = 0
         for rel, (size, mtime) in want.items():
+            if self.deps.stopped():  # mutcheck: m13-copy-ignores-stop-per-file
+                raise _Stopped
             local = files / rel
             have = local.is_file() and local.stat().st_size == size
             if have and phase == "final":
@@ -698,6 +704,8 @@ class HandoverRunner:
 
     def _download(self, rel: str, dest: Path) -> None:
         def count(n: int) -> None:
+            if self.deps.stopped():  # mutcheck: m13-copy-ignores-stop-per-chunk
+                raise _Stopped  # `.part` 는 남고 다음 러너가 이 파일을 다시 받는다
             if self._phase == "copying":
                 self._done += n
 
