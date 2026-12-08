@@ -30309,6 +30309,36 @@ MUTANTS = (
         runner="cargo",
     ),
     Mutant(
+        # 멈출 때 도우미 cleanup 만 거두지 않는다
+        name="rs-cleanup-left-at-stop",
+        path="rust/rcmw/src/worker.rs",
+        old='        let out = helper::run(&self.h.helper, "cleanup", &start, helper::NO_DEADLINE, &|| self.signalled.load(Ordering::SeqCst)); // mutcheck: rs-cleanup-left-at-stop\n',  # noqa: E501
+        new='        let out = helper::run(&self.h.helper, "cleanup", &start, helper::NO_DEADLINE, &|| false);\n',  # noqa: E501
+        tests=(
+            "tests/test_rust_cleanup_m13.py::test_rp203_rp204_rp205_a_cleanup_cut_in_the_middle_is_finished_by_the_next_start",
+        ),
+    ),
+    Mutant(
+        # 도우미 ssh 를 heartbeat 스레드가 기다린다
+        name="rs-ssh-helper-blocks",
+        path="rust/rcmw/src/worker.rs",
+        old='        if std::thread::Builder::new().name("rcm-worker-ssh".into()).spawn(run).is_err() { // mutcheck: rs-ssh-helper-blocks\n',  # noqa: E501
+        new="        if { run(); false } {\n",
+        tests=(
+            "tests/test_rust_cleanup_m13.py::test_rp140_a_stalled_ssh_helper_does_not_stretch_the_gap_between_heartbeats",
+        ),
+    ),
+    Mutant(
+        # `--once` 에서도 도우미를 띄운다(RP198)
+        name="rs-once-starts-helpers",
+        path="rust/rcmw/src/worker.rs",
+        old="        if !registered || self.h.once || self.finishing() { // mutcheck: rs-once-starts-the-ssh-helper\n",  # noqa: E501
+        new="        if !registered || self.finishing() {\n",
+        tests=(
+            "tests/test_rust_cleanup_m13.py::test_rp198_a_once_worker_runs_its_job_and_starts_no_helper",
+        ),
+    ),
+    Mutant(
         # 앞단이 바이너리를 받기 전의 검증된 401 뒤 치우지 않고 끝낸다
         name="m13-front-401-skips-the-cleanup",
         path="src/remote_ci_monitor/cli.py",

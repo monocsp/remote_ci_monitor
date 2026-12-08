@@ -7,13 +7,19 @@ e2e 는 진짜 `rcmw` 와 진짜 도우미 `cleanup` 을 격리한 홈에서 돌
 from __future__ import annotations
 
 import json
+import os
+import signal
 import subprocess
+import sys
 import time
+from pathlib import Path
 
 import pytest
 
 import rust_tool
+from home_isolation import isolated_home_env
 from m10_system_guard import refuse_real_system  # noqa: F401  (픽스처)
+from remote_ci_monitor import worker_helper
 from test_e2e_pair_move_rust_m13 import claim_doc, seen, serve
 from test_e2e_pair_rust_m13 import stop, wait_until
 from test_launch_paired_m13 import front  # noqa: F401
@@ -231,6 +237,154 @@ def test_rp124_a_verified_401_before_the_download_cleans_the_computer_from_the_f
     assert code == 0, capsys.readouterr().err
     assert fake.calls == []
     assert not cfg.exists(), "the front end ended without cleaning up"
+
+
+@pytest.mark.skipif(not rust_tool.AVAILABLE, reason=rust_tool.SKIP_REASON)
+@pytest.mark.slow
+def test_rp198_a_once_worker_runs_its_job_and_starts_no_helper(binary, tmp_path, box):
+    # RP198 — `--once` 로 잡 하나를 돌린다(도우미 대역): 종료 0 이고 도우미를 띄운 횟수가 0 이다
+    coord, rec = box
+    helper, log, _ = _stub(tmp_path)
+    serve(rec, coord, job=claim_doc({}), script="echo once\n")
+    proc = _launch(binary, tmp_path, coord, rec.url, helper=helper, once=True)
+    try:
+        code = _ended(proc, 90)
+    finally:
+        out = stop(proc)
+    assert code == 0, out
+    assert seen(rec, "POST", "/worker/jobs/1/finish"), out
+    assert _kinds(log) == []
+
+
+@pytest.mark.skipif(not rust_tool.AVAILABLE, reason=rust_tool.SKIP_REASON)
+@pytest.mark.slow
+def test_rp140_a_stalled_ssh_helper_does_not_stretch_the_gap_between_heartbeats(
+    binary, tmp_path, box
+):
+    # RP140 — 도우미 ssh 가 60초 멈춘다: 등록한 때부터 70초 동안 heartbeat 사이가 10초를 넘지 않는다
+    coord, rec = box
+    helper, log, _ = _stub(tmp_path)
+    serve(rec, coord)
+    stamps: list[float] = []
+    for key in (("POST", "/worker/register"), ("POST", "/worker/heartbeat")):
+        inner = rec.routes[key]
+
+        def timed(r, s, inner=inner):
+            stamps.append(time.monotonic())
+            return inner(r, s)
+
+        rec.routes[key] = timed
+    proc = _launch(binary, tmp_path, coord, rec.url, helper=helper)
+    try:
+        wait_until(lambda: stamps, "the registration", timeout=60)
+        start = stamps[0]
+        wait_until(lambda: time.monotonic() - start >= 70, "70 seconds", timeout=90)
+        assert "ssh" in _kinds(log), "the ssh helper never started"
+        window = [t for t in stamps if t - start <= 70]
+    finally:
+        stop(proc)
+    gaps = [b - a for a, b in zip(window, window[1:], strict=False)]
+    assert max(gaps) <= 10, gaps
+
+
+SLOW_HELPER = """import os, pathlib, sys, time
+sys.path.insert(0, {folder!r})
+from remote_ci_monitor import leave_cleanup, worker_helper
+MARK = pathlib.Path({mark!r})
+real = leave_cleanup.HOOKS.unlink
+slept = []
+def unlink(path):
+    if not slept and ".rcm-left-" in str(path):
+        slept.append(1)
+        MARK.write_text(str(os.getpid()))
+        time.sleep(60)
+    return real(path)
+leave_cleanup.HOOKS.unlink = unlink
+if {no_watch}:
+    worker_helper.start_parent_watch = lambda **kw: None
+raise SystemExit(worker_helper.main(sys.argv[1:]))
+"""
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+@pytest.mark.skipif(not rust_tool.AVAILABLE, reason=rust_tool.SKIP_REASON)
+@pytest.mark.slow
+@pytest.mark.parametrize("how", ["term_rcmw", "kill_rcmw", "term_helper"])
+def test_rp203_rp204_rp205_a_cleanup_cut_in_the_middle_is_finished_by_the_next_start(
+    binary,
+    tmp_path,
+    box,
+    how,  # noqa: F811
+):
+    # RP203 · RP204 · RP205 — 옮긴 폴더를 지우는 중(앞에 60초)에 rcmw 에 SIGTERM · SIGKILL,
+    # 또는 도우미에 SIGTERM: 도우미는 15초 안에 없어지고 worker.toml 과 left.json 이 남으며,
+    # 같은 설정으로 rcm worker 를 다시 띄우면 이름도 조각 폴더도 하나 남지 않고 종료 0 이다
+    coord, rec = box
+    config = _config(tmp_path, coord, rec.url)
+    data = tmp_path / "wd"
+    (data / "workspaces" / "9").mkdir(parents=True)
+    (data / "workspaces" / "9" / "f.txt").write_text("x")
+    mark = tmp_path / "removing.pid"
+    script = tmp_path / "slow_helper.py"
+    script.write_text(
+        SLOW_HELPER.format(
+            mark=str(mark),
+            folder=worker_helper.package_folder(),
+            no_watch=how == "term_rcmw",
+        )
+    )
+    serve(rec, coord)
+    rec.routes[("GET", "/worker/spec")] = lambda r, s: coord.reject(
+        s, 401, {"error": "a valid worker token is required"}
+    )
+    proc = _launch(
+        binary, tmp_path, coord, rec.url, config=config, helper=[sys.executable, "-P", str(script)]
+    )
+    code = None
+    try:
+        try:
+            wait_until(mark.exists, "the helper removing", timeout=40)
+        except AssertionError:
+            proc.kill()
+            raise AssertionError(proc.communicate()[0]) from None
+        pid = int(mark.read_text())
+        if how == "term_rcmw":
+            proc.send_signal(signal.SIGTERM)
+        elif how == "kill_rcmw":
+            proc.kill()
+        else:
+            os.kill(pid, signal.SIGTERM)
+        if how != "kill_rcmw":
+            code = _ended(proc, 30)
+        wait_until(lambda: not _alive(pid), "the helper gone", timeout=15)
+    finally:
+        stop(proc)
+    if how != "kill_rcmw":
+        assert code == 0
+    assert config.exists() and (data / "left.json").exists()
+    env = isolated_home_env(tmp_path, {"PATH": os.environ.get("PATH", "")})
+    rcm = Path(sys.executable).parent / "rcm"
+    again = subprocess.run(
+        [str(rcm), "worker", "--config", str(config)],
+        env=env,
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert again.returncode == 0, again.stdout + again.stderr
+    names = sorted(p.name for p in data.iterdir()) if data.exists() else []
+    assert not [n for n in names if n.startswith(".rcm-left-") or n == "workspaces"], names
+    assert not config.exists()
 
 
 def _ended(proc, timeout: float = 60) -> int | None:

@@ -1070,8 +1070,8 @@ impl Worker {
             run();
             return;
         }
-        // mutcheck: rs-ssh-helper-waited-in-the-heartbeat
-        if std::thread::Builder::new().name("rcm-worker-ssh".into()).spawn(run).is_err() {
+        // heartbeat 스레드는 도우미를 기다리지 않는다 — 따로 둔 스레드에서 돈다(RP140)
+        if std::thread::Builder::new().name("rcm-worker-ssh".into()).spawn(run).is_err() { // mutcheck: rs-ssh-helper-blocks
             self.sshing.store(false, Ordering::SeqCst);
         }
     }
@@ -3119,7 +3119,7 @@ impl Worker {
         let last_ok = self.ok_at().map_or(0, |(wall, _)| wall as i64);
         let start = helper::start_message("cleanup", self.session_id(), &self.current_server(), &self.h.token, last_ok, Some(reason));
         self.log("this computer left its coordinator — removing its worker data");
-        let out = helper::run(&self.h.helper, "cleanup", &start, helper::NO_DEADLINE, &|| self.signalled.load(Ordering::SeqCst));
+        let out = helper::run(&self.h.helper, "cleanup", &start, helper::NO_DEADLINE, &|| self.signalled.load(Ordering::SeqCst)); // mutcheck: rs-cleanup-left-at-stop
         if let Some(why) = &out.error {
             self.log(&format!("helper cleanup: {why}"));
         }
