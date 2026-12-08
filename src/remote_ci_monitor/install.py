@@ -2044,7 +2044,7 @@ def _token_command(up: _Up, build: str, *words: str) -> tuple[int, str]:
     env = up.env
     rcm = env.root / "versions" / build / "venv" / "bin" / "rcm"
     clean = {k: v for k, v in env.environ.items() if k != "SUDO_ASKPASS"}
-    argv = (str(rcm), "token", *words, "--config", str(up.config))
+    argv = (str(rcm), "token", "--config", str(up.config), *words)  # `--config` 는 `token` 의 것
     return env.spawn(Spawn(argv, clean, "devnull", False, 60.0), None)
 
 

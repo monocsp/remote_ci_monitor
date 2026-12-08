@@ -501,3 +501,66 @@ def test_in158_a_ssh_address_that_is_not_this_computers_falls_back_to_loopback_w
     assert "this link opens only on this computer" in rig.text()
     ((_, row),) = login_rows(rig.data_dir / "rcm.sqlite3")
     assert row["from"] == ["local"]
+
+
+# ── 진짜 받기(`_real_release_asset`)는 urlopen 만 바꿔 끼워 본다 — 망에 닿지 않는다 ──────────────
+
+
+class _Resp:
+    def __init__(self, body: bytes) -> None:
+        self.body = body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc) -> None:
+        return None
+
+    def read(self, limit: int = -1) -> bytes:
+        return self.body if limit < 0 else self.body[:limit]
+
+
+def _fake_net(monkeypatch, assets: list[dict], files: dict[str, bytes]) -> list[str]:
+    import urllib.request
+
+    asked: list[str] = []
+
+    def urlopen(request, timeout=0):
+        url = getattr(request, "full_url", request)
+        asked.append(url)
+        if "api.github.com" in url:
+            return _Resp(json.dumps({"assets": assets}).encode())
+        return _Resp(files[url])
+
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    return asked
+
+
+def _asset(name: str, body: bytes, *, digest: bool = True, host: str | None = None) -> dict:
+    prefix = host or install.RELEASE_PREFIX.format(version="9.9.9")
+    row = {"name": name, "browser_download_url": prefix + name}
+    if digest:
+        row["digest"] = "sha256:" + sha(body)
+    return row
+
+
+def test_in48_the_real_fetch_takes_an_asset_only_when_the_api_digest_matches(monkeypatch):
+    # IN48 — 받은 바이트의 지문이 릴리스 API 의 digest 와 맞아야 준다
+    body = b"the worker"
+    row = _asset(RCMW_ASSET, body)
+    _fake_net(monkeypatch, [row], {row["browser_download_url"]: body})
+    assert install._real_release_asset("9.9.9", RCMW_ASSET) == body
+    _fake_net(monkeypatch, [row], {row["browser_download_url"]: b"swapped"})
+    assert install._real_release_asset("9.9.9", RCMW_ASSET) is None
+
+
+def test_in48_the_real_fetch_refuses_sums_without_a_digest_and_foreign_addresses(monkeypatch):
+    # IN48 — SHA256SUMS 는 digest 가 없으면 못 믿는다 · 다른 주소의 자산은 받지 않는다
+    body = b"sums"
+    bare = _asset(SUMS_ASSET, body, digest=False)
+    _fake_net(monkeypatch, [bare], {bare["browser_download_url"]: body})
+    assert install._real_release_asset("9.9.9", SUMS_ASSET) is None
+    foreign = _asset(RCMW_ASSET, body, host="https://evil.example/")
+    asked = _fake_net(monkeypatch, [foreign], {foreign["browser_download_url"]: body})
+    assert install._real_release_asset("9.9.9", RCMW_ASSET) is None
+    assert foreign["browser_download_url"] not in asked

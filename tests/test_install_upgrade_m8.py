@@ -185,9 +185,11 @@ class Server:
         return self.rig.spawn(sp, on_line)
 
     def token_command(self, build: str, argv: list[str]) -> tuple[int, str]:
-        sub, name = argv[2], argv[3]
+        # 진짜 CLI 는 `--config` 를 `token` 바로 뒤에서만 받는다 — `add X --config` 는 거절한다
+        assert argv[2] == "--config", argv
+        sub, name = argv[4], argv[5]
         if sub == "add":
-            assert "--admin" in argv and "--config" in argv
+            assert "--admin" in argv
             self.hit("before-mint")
             journal = self.journal()
             self.mint_journal[name] = (
