@@ -1646,6 +1646,10 @@ server answered 301 — rcmw does not follow redirects; set server to the final 
 
 The Python worker follows redirects, so a `server` URL behind a redirect works there.
 
+The two SSH keys `ssh_port` and `ssh_authorized_keys` are refused too, unless they hold their
+defaults (22 and empty): the Rust worker has no SSH preparation
+([SSH to workers](#ssh-to-workers)).
+
 ### A paired Rust worker
 
 A worker whose `worker.toml` holds `pair_secret` (written by `rcm setup --pair`) can set
@@ -2356,6 +2360,60 @@ within 8 seconds) opens the token box and says to run `rcm web` again.
 The address check reads the connection's own source address, never a forwarded header. Behind a
 reverse proxy on the coordinator every browser arrives from loopback, so the check proves nothing
 there: do not put this route behind a proxy that sits on the coordinator itself.
+
+## SSH to workers
+
+A paired Python worker prepares SSH for the coordinator's account by itself, with no question. Once
+it has registered, the worker offers the coordinator a one-line key (`POST /worker/ssh`, signed
+with the pairing key). The coordinator makes a key pair for that device and writes its own files;
+the worker puts one line into its account's `authorized_keys`. Afterwards, on the coordinator:
+
+```sh
+ssh rcm-build-01        # the device name, with rcm- in front; the plain name too when it is free
+```
+
+**What the coordinator writes.** Everything is under `<data_dir>/ssh/`: `keys/<device>` (mode 0600),
+`config`, `known_hosts` and `state.json`. When `data_dir` is the default
+(`~/.local/share/rcm`) and the account's passwd home is this process's home, one marked block of
+three lines is put on top of `~/.ssh/config` (`# >>> rcm <data_dir> >>>`, an `Include` line,
+`# <<< rcm <data_dir> <<<`). Nothing else in that file changes, and the block goes away with the last
+device or when `[server] device_ssh = false`. A `data_dir` that is not the default, or a home that is
+not the account's, never touches `~/.ssh`; connect with
+`ssh -F <data_dir>/ssh/config rcm-build-01`. `GET /api/devices/ssh` (admin token) shows each device's
+state and why it is not prepared, and never a key.
+
+**What the worker writes.** One line in `~/.ssh/authorized_keys`, made by the worker itself (it
+never copies the options it is sent):
+
+```
+restrict,pty,expiry-time="YYYYMMDDHHMMSSZ" ssh-ed25519 AAAA… rcm-managed pair:<pair_id>
+```
+
+`restrict` turns off forwarding, agents, X11 and `~/.ssh/rc`; a shell and commands still work. The
+line is valid for 7 days. The worker looks once an hour: when less than 6 days are left and the
+coordinator answered a heartbeat within the last two heartbeat periods, it rewrites the line with
+7 more days. A coordinator that is gone for 7 days therefore closes the line; it opens again by
+itself. Before it offers, the worker proves that its own sshd takes a key: it reads `port` and
+`authorizedkeysfile` from `sshd -G`, looks for the sshd banner on `127.0.0.1`, and logs in with a
+temporary key (`rcm-selftest`, removed again, pass or fail). It says what it checked and no more:
+that this computer's sshd accepts the key, not that the coordinator can reach it.
+
+**It does not turn on or off, and it does not ask when it cannot.** The worker offers
+`not_prepared` with a reason instead: `sshd_off` (sshd is not running; run the install line again,
+it turns sshd on after one administrator password), `wsl`, `windows`, `home_mismatch`,
+`custom_data_dir` (a worker whose `data_dir` is not `~/.local/share/rcm-worker` and has no
+`ssh_authorized_keys`), `unsafe_ssh_path`, `no_ssh_keygen`, `self_test_failed`. `rcm doctor` has an
+`ssh` row on both sides and its exit code does not depend on it (a `warn` when the coordinator
+cannot add its `Include` block).
+
+**What removes the line.** `rcm leave` (and the cleanup a worker does when it ends on a verified 401)
+removes exactly the line the worker wrote, and nothing else in the file. A worker that ends for any
+other reason leaves it. On the coordinator, the janitor drops a device's key and config when its
+token is revoked, replaced or gone (every five seconds), and everything when `device_ssh = false`.
+
+**Settings.** `[server] device_ssh` (default `true`), and the worker keys `ssh_port` (default 22) and
+`ssh_authorized_keys` (a path), which only tests and unusual sshd setups need; the worker reads the
+real values from `sshd -G`. The Rust worker has no SSH preparation.
 
 ## Two coordinators on one network
 

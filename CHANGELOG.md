@@ -8,6 +8,19 @@ of a key bumps that number and is listed here.
 ## [Unreleased]
 
 ### Added
+- **A paired worker prepares SSH for the main computer by itself: `ssh rcm-build-01`.** After it
+  registers, a paired Python worker offers the coordinator a one-line key, with no question and no
+  command (`POST /worker/ssh`, signed with the pairing key). The coordinator writes a key pair, an
+  SSH config and a `known_hosts` per device under `<data_dir>/ssh/` and, only when its `data_dir`
+  is the default, one marked `Include` block on top of `~/.ssh/config`. The worker proves first
+  that its own sshd takes a key (`sshd -G`, the banner, a temporary key that it removes again) and
+  writes one `restrict,pty,expiry-time=…` line to `authorized_keys` itself. The line lasts 7 days
+  and is renewed hourly only while the coordinator answers heartbeats. `rcm leave` and a verified
+  401 remove exactly that line, and the coordinator drops a device's files when its token is
+  revoked or replaced. A worker that cannot prepare says why (`sshd_off`, `wsl`, `windows`,
+  `custom_data_dir`, …). `GET /api/devices/ssh` shows the state to an admin, `rcm doctor` has an
+  `ssh` row on both sides, `[server] device_ssh = false` turns it off, and the worker keys
+  `ssh_port` and `ssh_authorized_keys` are refused by the Rust worker. See [SSH to workers](docs/operating.md#ssh-to-workers).
 - **Coordinators on one network see each other.** An advertising coordinator looks for other servers once a minute and shows the result in `coordinators_seen` and in the band above the summary. A server that proves this server's own identity (a copied `data_dir`) makes a starting server stop with exit 2 and a running one pause itself (`paused.reason = identity_conflict`, never resumed by itself); a handover's old coordinator is no conflict. Another identity gets **Merge this main into <name>**: scheduled jobs refuse it, the queue here finishes first, then this server knocks on the other main, and once approved it becomes that main's worker. A coordinator with no jobs and no paired machine knocks by itself, once. A blocked search says "unknown", never "none". New route `POST /api/merge` (and `GET`), admin only. ([#N](https://github.com/monocsp/remote_ci_monitor/pull/N))
 - **The Nearby tab can make a paired worker the main, and the page follows a main that moved.** A worker row has **Make this the main**, or a line that says why it cannot be (not paired with a code, connection down, another handover under way). The dialog asks the machine first and shows what cannot run there before the start button appears, then the progress; a band above the summary tells everyone the main is moving and gives an admin **Start without the old main** and **Cancel the handover** where they apply, each behind a confirmation. A page open on the old main goes to the new one with the admin token in the part of the address after `#/moved/` (never sent to a server, removed from the address bar at once), and the retired main's page does the same for a bookmark. The new page keeps a token it already uses when that still works. ([#N](https://github.com/monocsp/remote_ci_monitor/pull/N))
 - **The one-line installer sets up a coordinator and upgrades it in place.** With `--role

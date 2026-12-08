@@ -184,6 +184,10 @@ def test_lv112_a_the_checks_demand_key_only_and_no_match():
     assert re.fullmatch(a4.expect, "/etc/ssh/sshd_config:0\n/etc/ssh/sshd_config.d/a.conf:0\n")
     assert not re.fullmatch(a4.expect, "/etc/ssh/sshd_config:0\n/etc/ssh/sshd_config.d/a.conf:1\n")
     assert not re.fullmatch(a4.expect, ""), "an empty output is not a pass"
+    # 무엇을 grep 하는지 — 패턴이 빠지면 `Match` 가 있는 설정도 지난다(LV113)
+    assert a4.argv[0] == "grep" and "^[[:space:]]*match[[:space:]]" in a4.argv
+    assert a4.argv[-2:] == ("/etc/ssh/sshd_config", "/etc/ssh/sshd_config.d")
+    assert a3.argv[:3] == ("sshd", "-T", "-C") and a3.argv[3].startswith("user=")
 
 
 def test_lv112_b_an_enabled_service_is_left_alone_even_with_nothing_on_port_22():

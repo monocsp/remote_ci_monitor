@@ -1699,7 +1699,9 @@ reports its running jobs as `lost` (`worker stopped`). `worker.toml` keys: `serv
 `data_dir`, `grace_seconds`, `keep_workspace_on_failure`, `implementation` and `rust_binary`
 (experimental, below), `tree_cache_max_bytes` (the files kept to skip re-downloads: 4 GiB by
 default, `0` turns it off, otherwise at least 64 MiB; see
-[A worker's file cache](operating.md#a-workers-file-cache)), `[host]` (sampler) and `[[repos]]`. See
+[A worker's file cache](operating.md#a-workers-file-cache)), `ssh_port` and `ssh_authorized_keys`
+(only for tests and unusual sshd setups: the paired worker reads the real values from `sshd -G`;
+see [SSH to workers](operating.md#ssh-to-workers)), `[host]` (sampler) and `[[repos]]`. See
 `examples/worker.toml`. `rcm worker --once` runs at most one job and exits (cron, tests).
 
 **The Rust worker (experimental).** `implementation = "rust"` (or `RCM_WORKER_IMPLEMENTATION=rust`)
@@ -2283,6 +2285,15 @@ no probe it runs, no wheel it follows. It never follows a redirect.
   `"pairing": {"paired", "server_identity", "reason", "worker_state"}` (`paired: false` and nulls
   when unpaired), and the `pairing` row in `rcm_requirements` warns when this Python has no
   `hashlib.scrypt`, without changing the exit code.
+
+**SSH to workers (`[server] device_ssh`, default `true`).** A paired Python worker offers the
+coordinator a one-line key after it registers; the coordinator then writes a key pair, an SSH config
+and a `known_hosts` for that device under `<data_dir>/ssh/`, so that `ssh rcm-<device>` works from
+the coordinator's account. `device_ssh = false` is the way back: the server answers `409
+device_ssh_off` to offers and removes everything it wrote. The coordinator's `~/.ssh/config` gets
+its marked `Include` block only when `data_dir` is the default `~/.local/share/rcm`. The worker keys
+`ssh_port` and `ssh_authorized_keys` are for tests and unusual sshd setups. How it works, what is
+written, and what removes it: [SSH to workers](operating.md#ssh-to-workers).
 
 ## Which machine runs a job
 
