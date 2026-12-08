@@ -2227,9 +2227,13 @@ class RemoteWorker:
         from remote_ci_monitor import become
         from remote_ci_monitor.config import user_config_dir
 
-        deps = self.handover_deps or become.RunnerDeps()
-        deps.begin_finishing = self._begin_finishing
-        deps.restart = self._handover_restart
+        host = become.RunnerHost(
+            begin_finishing=self._begin_finishing,
+            running_jobs=lambda: len(self.running),
+            progress=lambda doc: None,  # Python 워커는 heartbeat 때 러너에게서 직접 가져간다
+            restart=self._handover_restart,
+        )
+        deps = host.bind(self.handover_deps or become.RunnerDeps())
         deps.log = self.log
         deps.wait = lambda seconds: self.stopping.wait(seconds)
         config_dir = self.handover_config_dir or (

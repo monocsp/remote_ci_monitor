@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import fcntl
 import hashlib
 import json
 import os
@@ -43,6 +44,11 @@ from remote_ci_monitor.handover import (
 )
 
 RUN_FILE = "handover-run.json"
+#: 러너가 도는 동안 쥐는 잠금 파일(워커 `data_dir`, 0600, 비어 있음) — 죽은 부모의 도우미와
+#: 새 부모의
+#: 도우미(또는 Python 워커 안의 러너)가 겹치지 않게 한다(M13 §4.6)
+LOCK_FILE = "helper-handover.lock"
+LOCK_WAIT_SECONDS = 30.0
 RUN_VERSION = 1
 STAGING_PREFIX = ".handover-"
 
@@ -163,6 +169,25 @@ class RunnerDeps:
     link: Callable[[Any, Any], None] = os.link
     rand_dh: Callable[[], int] = lambda: secrets.randbits(256)
     manager: Callable[[], str | None] = lambda: core_setup.manager_of(sys.platform)
+    #: 진행이 바뀔 때마다 받는다(`{id, phase, done_bytes, total_bytes}`) — 도우미가 워커에 넘긴다
+    progress: Callable[[dict[str, Any]], None] = lambda doc: None
+
+
+@dataclasses.dataclass
+class RunnerHost:
+    """러너가 도는 워커에서 쓰는 넷(M13 §4.10) — 새 claim 멈춤 · 도는 잡 수 · 진행 · 다시 실행.
+    Python 워커와 도우미가 하나씩 만든다. 러너의 단계와 파일은 이것으로 바뀌지 않는다."""
+
+    begin_finishing: Callable[[str], None]
+    running_jobs: Callable[[], int]
+    progress: Callable[[dict[str, Any]], None]
+    restart: Callable[[], None]
+
+    def bind(self, deps: RunnerDeps) -> RunnerDeps:
+        deps.begin_finishing = self.begin_finishing
+        deps.restart = self.restart
+        deps.progress = self.progress
+        return deps
 
 
 class _Rollback(Exception):
@@ -258,6 +283,7 @@ class HandoverRunner:
         self._total = 0
         self._finishing = False
         self._boxes: dict[str, bytes] | None = None
+        self._lock_fd: int | None = None
         existing = _read_run(self._run_path)
         if existing is not None:
             self.state: dict[str, Any] = existing
@@ -296,6 +322,7 @@ class HandoverRunner:
         self._latest = handover
         self._heard_once = True
         self._ok()
+        self.deps.progress(self.progress())
 
     def touch(self) -> None:
         """A 가 어떤 답이든(503 도) 했다 — 닿는다는 뜻이다."""
@@ -322,6 +349,7 @@ class HandoverRunner:
     def _set_step(self, step: str) -> None:
         self.state["step"] = step
         self._save()
+        self.deps.progress(self.progress())
         self.deps.stage(f"step:{step}")
 
     def _log(self, msg: str) -> None:
@@ -387,8 +415,50 @@ class HandoverRunner:
 
     # ── 몸 ──────────────────────────────────────────────────────────────────
 
+    def _take_lock(self) -> bool:
+        """`helper-handover.lock` 을 쥔다. 쥔 쪽이 있으면 30초까지 기다리고 안 되면 거짓이다 —
+        그동안 `handover-run.json` 에는 손대지 않는다."""
+        self.worker_data.mkdir(parents=True, exist_ok=True)
+        fd = os.open(self.worker_data / LOCK_FILE, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+        began = self.deps.mono_fn()
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                if self.deps.mono_fn() - began >= LOCK_WAIT_SECONDS or self.deps.wait(1.0):
+                    os.close(fd)
+                    return False
+                continue
+            try:  # 기다리는 사이 앞 러너가 파일을 지웠다면 새 파일에서 다시 쥔다
+                same = os.fstat(fd).st_ino == os.stat(self.worker_data / LOCK_FILE).st_ino
+            except OSError:
+                same = False
+            if not same:
+                os.close(fd)
+                return self._take_lock()
+            self._lock_fd = fd
+            return True
+
+    def _drop_lock(self) -> None:
+        if self._lock_fd is not None:
+            if not self._run_path.exists():  # 남길 진행이 없으면 잠금 파일도 남기지 않는다
+                (self.worker_data / LOCK_FILE).unlink(missing_ok=True)
+            os.close(self._lock_fd)  # 닫으면 잠금도 풀린다
+            self._lock_fd = None
+
     def run(self) -> str:
-        """`committed`(증명을 받았다) · `refused`(점검 거절) · `rolled_back` · `stopped`."""
+        """`committed`(증명을 받았다) · `refused`(점검 거절) · `rolled_back` · `stopped` ·
+        `locked`(다른 러너가 잠금을 쥐고 있다)."""
+        # mutcheck: m13-two-runners-at-once
+        if not self._take_lock():
+            self._log(f"handover {self.hid}: another runner holds {LOCK_FILE} — not starting")
+            return "locked"
+        try:
+            return self._run_locked()
+        finally:
+            self._drop_lock()
+
+    def _run_locked(self) -> str:
         try:
             if not self._run_path.exists():
                 self._save()  # 러너를 띄울 때부터 있다(§4.5 1)
@@ -535,6 +605,7 @@ class HandoverRunner:
         to_url = f"http://{host}:{port}"
         if self.state["dh_b_secret"] is None:
             self.state["dh_b_secret"] = format(ch.new_dh_secret(self.deps.rand_dh()), "x")
+        # mutcheck: m13-handover-secret-logged
         dh_b = ch.dh_public(int(self.state["dh_b_secret"], 16))
         self.state.update(
             to_url=to_url,
@@ -570,6 +641,7 @@ class HandoverRunner:
             self.client.handover_answer(
                 {"id": self.hid, "ready": False, "code": r.code, "missing": r.missing}
             )
+        # mutcheck: m13-refused-handover-leaves-the-run-file
         self._run_path.unlink(missing_ok=True)
 
     # ── 복사 ────────────────────────────────────────────────────────────────
