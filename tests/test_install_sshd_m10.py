@@ -33,7 +33,16 @@ POLICY = ss.POLICY_RC
 PLIST = ss.MAC_PLIST
 MAC = {"platform": "darwin", "user": "builder", "main_name": "main.lan", "main_addr": "192.0.2.1"}
 LIN = {**MAC, "platform": "linux"}
-FILE_PROGS = (ci.INSTALL_BIN, ci.CP_BIN, ci.MV_BIN, ci.RM_BIN, ci.LN_BIN)
+FILE_PROGS = (
+    ci.INSTALL_BIN,
+    ci.CP_BIN,
+    ci.MV_BIN,
+    ci.RM_BIN,
+    ci.LN_BIN,
+    ci.TEE_BIN,
+    ci.CMP_BIN,
+    ci.MKTEMP_BIN,
+)
 UNITS = ("ssh.service", "ssh.socket")
 BINS = (
     "/bin/launchctl /usr/sbin/systemsetup /usr/sbin/dseditgroup /usr/bin/ssh-keygen /usr/sbin/sshd "
@@ -53,6 +62,7 @@ class RootedHost(Host):
         self.answers: list[tuple[tuple[str, ...], int, str]] = []
         #: 한 번만 틀어지는 호출 — 같은 argv 의 되돌림은 돌아야 한다
         self.once: list[tuple[str, ...]] = []
+        self.inputs: dict[tuple[str, ...], bytes] = {}
 
     def real(self, path: str) -> str:
         if path.startswith("/etc/") or path == POLICY:
@@ -85,6 +95,8 @@ class RootedHost(Host):
         for prefix, code, out in self.rules:
             if cmd[: len(prefix)] == prefix:
                 return code, out
+        if cmd[0] == ci.TEE_BIN:
+            self.inputs[cmd] = self._input
         if cmd[0] in FILE_PROGS:
             mapped = tuple(self.real(w) for w in cmd)
             n, e = len(self.cmds), len(self.events)
@@ -244,9 +256,24 @@ def _fail_write_to(host: RootedHost, want: str):
     return hook
 
 
+def expand(row, *, failed: bool) -> list[tuple[str, ...]]:
+    """한 동작이 부르는 sudo 아래의 명령들. 쓰기는 root 의 임시 폴더를 거친다: 폴더 만들기 ·
+    표준 입력으로 쓰기 · `install -o root` · 견주기 · 폴더 지우기. `install` 이 틀어지면
+    견주지 않는다."""
+    if row[3] != "write":
+        return [row[1]]
+    install = (ci.INSTALL_BIN, "-m", row[1][2], "-o", "root")
+    head = [(ci.MKTEMP_BIN, "-d", ci.ROOT_TMP_TEMPLATE), (ci.TEE_BIN,), install]
+    if failed:
+        return [*head, (ci.RM_BIN, "-rf")]
+    return [*head, (ci.CMP_BIN,), (ci.RM_BIN, "-rf")]
+
+
 def expected_after(table, guard, n: int, *, extra_run: tuple[str, ...] | None = None):
     """동작 n(0부터)이 틀어졌을 때 부를 argv 의 앞부분과 되돌림 — 표에서 낸다."""
-    called = [row[1] for row in table[: n + 1]]
+    called: list[tuple[str, ...]] = []
+    for i, row in enumerate(table[: n + 1]):
+        called += expand(row, failed=i == n)
     if extra_run is not None:
         called.append(extra_run)
     undone: list[tuple[str, ...]] = []
@@ -675,6 +702,7 @@ def rig_with_sshd(tmp_path, monkeypatch, *, on: bool = False):
     rig.env.lexists = host.lexists
     rig.env.read_bytes = host.read
     rig.env.listdir = lambda path: []
+    rig.env.resolve = lambda name: "192.0.2.1"
     host.files["/etc/ssh/sshd_config"] = "Include /etc/ssh/sshd_config.d/*\n"
     host.put("/etc/ssh/ssh_host_ed25519_key")
     host.put("/etc/ssh/ssh_host_ecdsa_key")
@@ -791,28 +819,184 @@ def test_lv134_install_with_the_step_on_touches_nothing_in_ssh_and_the_first_sta
 # ── AdminWrite 의 임시 파일 — root 는 사용자가 바꿔칠 수 있는 파일을 믿지 않는다 ──────────
 
 
-def test_toctou_a_temp_file_swapped_before_root_reads_it_is_noticed_and_the_file_is_removed(
-    tmp_path,
-):
-    host = RootedHost(tmp_path)
+# ── 3라운드: root 는 사용자 소유 경로를 열지 않는다 ───────────────────────────────
 
-    def swap(cmd):
-        if cmd[0] == ci.INSTALL_BIN:
-            Path(cmd[3]).write_bytes(b"PasswordAuthentication yes\n")
+ROOT_TMP = "/var/tmp/rcm-admin."
 
-    host.on_cmd = swap
+
+def write_cmds(host: RootedHost) -> list[tuple[str, ...]]:
+    """첫 쓰기(`050-rcm.conf`)를 이루는 sudo 아래의 명령 다섯."""
+    return host.cmds[:5]
+
+
+def mac_run(host: RootedHost, **facts: Any):
     answer_checks(host, linux=False)
     host.answers.append((MAC_GUARD, 0, ""))
-    outcome, _, _ = run_steps(host, ss.plan(mac_facts()))
-    assert outcome.failed == ["sshd"]
-    assert host.read(CONF) is None, "the swapped content must not stay"
-    assert (ci.RM_BIN, "-f", CONF) in host.cmds
-    assert any("not what rcm wrote" in ln for ln in outcome.lines), outcome.lines
+    return run_steps(host, ss.plan(mac_facts(**facts)))
 
 
-def test_toctou_an_untouched_temp_file_costs_no_extra_command(host):
-    answer_checks(host, linux=False)
-    host.answers.append((MAC_GUARD, 0, ""))
-    outcome, _, _ = run_steps(host, ss.plan(mac_facts()))
+def test_r3_a_write_is_root_temp_folder_then_stdin_then_install_then_cmp_then_remove(host):
+    outcome, _, _ = mac_run(host)
     assert outcome.done == ["sshd"]
-    assert [c for c in host.cmds if c[0] == ci.RM_BIN] == []
+    mk, tee, inst, cmp_, rm = write_cmds(host)
+    assert mk[0] == ci.MKTEMP_BIN and mk[1] == "-d" and mk[2].startswith(ROOT_TMP)
+    assert tee[0] == ci.TEE_BIN and tee[1].endswith("/content")
+    assert inst[:5] == (ci.INSTALL_BIN, "-m", "0644", "-o", "root")
+    assert inst[5] == tee[1] and inst[6] == CONF
+    assert cmp_ == (ci.CMP_BIN, tee[1], CONF)
+    assert rm[:2] == (ci.RM_BIN, "-rf") and rm[2] == tee[1].rsplit("/", 1)[0]
+    assert host.inputs[tee] == ss.CONF_BYTES
+    assert host.sudo_without_n() == [("-v",)]
+
+
+def test_r3_b_the_user_temp_folder_is_never_made_and_no_argv_names_it(host, tmp_path, monkeypatch):
+    import tempfile
+
+    user_tmp = tmp_path / "user-tmp"
+    user_tmp.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(user_tmp))
+    mac_run(host)
+    assert list(user_tmp.iterdir()) == [], "no rcm-admin-* folder for a same-user process to swap"
+    for cmd in host.cmds:
+        assert not any(str(user_tmp) in word for word in cmd), cmd
+
+
+def test_r3_c_a_symlink_at_a_user_path_cannot_reach_root(host, tmp_path, monkeypatch):
+    import tempfile
+
+    user_tmp = tmp_path / "user-tmp"
+    user_tmp.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(user_tmp))
+    secret = tmp_path / "secret"
+    secret.write_bytes(b"root only\n")
+
+    def attack(cmd):  # 사용자 쪽 임시 자리에 링크를 건다 — 그 자리가 있다면
+        for p in user_tmp.rglob("write-*"):
+            p.unlink()
+            p.symlink_to(secret)
+
+    host.on_cmd = attack
+    outcome, _, _ = mac_run(host)
+    assert outcome.done == ["sshd"]
+    assert host.read(CONF) == ss.CONF_BYTES, "the secret did not reach the written file"
+
+
+def test_r3_d_a_cmp_mismatch_removes_a_new_file_and_says_it_differs(host):
+    host.rules.append(((ci.CMP_BIN,), 1, "differ"))
+    outcome, _, _ = mac_run(host)
+    assert outcome.failed == ["sshd"]
+    assert (ci.RM_BIN, "-f", CONF) in host.cmds and host.read(CONF) is None
+    assert any("differs from what rcm meant to write" in ln for ln in outcome.lines)
+    assert not any("replaced" in ln for ln in outcome.lines)
+
+
+@pytest.mark.parametrize("copy_there", [False, True], ids=["copy", "reuse"])
+def test_r3_e_a_cmp_mismatch_on_a_restore_write_puts_the_earlier_file_back(host, copy_there):
+    host.put(CONF, b"# earlier file\nUsePAM yes\n")
+    if copy_there:
+        host.put(ci.before_copy(CONF), b"# earlier file\nUsePAM yes\n")
+    host.once.append((ci.CMP_BIN,))
+    answer_checks(host, linux=False)
+    host.answers.append((MAC_GUARD, 0, ""))
+    outcome, _, _ = run_steps(host, ss.plan(mac_facts(conf_exists=True)))
+    assert outcome.failed == ["sshd"]
+    assert host.read(CONF) == b"# earlier file\nUsePAM yes\n"
+
+
+def test_r3_f_cmp_that_cannot_run_says_it_could_not_be_checked_not_a_swap(host):
+    host.rules.append(((ci.CMP_BIN,), 2, "cmp: cannot read"))
+    outcome, _, _ = mac_run(host)
+    assert outcome.failed == ["sshd"]
+    assert any("could not be read back" in ln for ln in outcome.lines), outcome.lines
+    assert not any("replaced" in ln or "differs" in ln for ln in outcome.lines)
+    assert (ci.RM_BIN, "-f", CONF) in host.cmds
+
+
+def test_r3_g_a_rm_that_fails_after_a_mismatch_keeps_the_path_and_says_so(host):
+    host.rules.append(((ci.CMP_BIN,), 1, "differ"))
+    host.rules.append(((ci.RM_BIN, "-f", CONF), 1, "busy"))
+    outcome, env, marker = mac_run(host)
+    assert outcome.failed == ["sshd"]
+    assert any("could not remove it" in ln for ln in outcome.lines), outcome.lines
+    assert not any("so rcm removed it" in ln for ln in outcome.lines)
+    assert CONF in marker.kept
+
+
+def test_r3_h_the_root_temp_folder_is_removed_when_the_install_fails_too(host):
+    host.rules.append(((ci.INSTALL_BIN,), 1, "no space"))
+    outcome, _, _ = mac_run(host)
+    assert outcome.failed == ["sshd"]
+    assert any(c[:2] == (ci.RM_BIN, "-rf") for c in host.cmds)
+
+
+def test_r3_i_a_failed_mktemp_or_tee_fails_the_write_and_leaves_no_conf(host):
+    host.rules.append(((ci.TEE_BIN,), 1, "no space"))
+    outcome, _, _ = mac_run(host)
+    assert outcome.failed == ["sshd"] and host.read(CONF) is None
+    assert not any(c[0] == ci.INSTALL_BIN for c in host.cmds)
+
+
+# ── 주소 · 이름 확인(LOW 6) ─────────────────────────────────────────────────
+
+
+def provider_with(host_name: str, resolve):
+    facts = reading(None, on=False, main_name=host_name, main_addr="")  # type: ignore[arg-type]
+    return ci.sshd_provider(
+        ci.AdminFacts(**{**facts.__dict__, "resolve": resolve}),
+    )
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["a,user=root", "a b", "x\ny", "a=b", "-x", "", "a" * 300, "[::1", "a%eth0"],
+)
+def test_r3_j_a_main_name_outside_the_strict_set_gives_no_step(name):
+    assert provider_with(name, lambda h: "192.0.2.1") == []
+
+
+def test_r3_k_the_address_is_the_resolved_ip_not_the_name():
+    seen: list[str] = []
+
+    def resolve(name):
+        seen.append(name)
+        return "192.0.2.7"
+
+    steps = provider_with("main.lan", resolve)
+    assert [s.name for s in steps] == ["sshd"]
+    check = next(
+        a for a in steps[0].actions if isinstance(a, ci.AdminCheck) and a.argv[1:2] == ("-T",)
+    )
+    assert check.argv[-1] == "user=builder,host=main.lan,addr=192.0.2.7"
+    assert seen == ["main.lan"]
+
+
+@pytest.mark.parametrize("bad", [None, "", "not an ip", "192.0.2.1,user=x", "fe80::1%en0"])
+def test_r3_l_an_address_that_does_not_resolve_to_an_ip_gives_no_step(bad):
+    assert provider_with("main.lan", lambda h: bad) == []
+
+
+def test_r3_m_an_ip_literal_host_is_not_resolved():
+    def never(name):
+        raise AssertionError("resolved " + name)
+
+    steps = provider_with("192.0.2.9", never)
+    assert [s.name for s in steps] == ["sshd"]
+
+
+def test_r3_n_nothing_is_resolved_when_no_step_would_be_planned():
+    def never(name):
+        raise AssertionError("resolved " + name)
+
+    facts = reading(None, on=True, main_name="main.lan", main_addr="")  # type: ignore[arg-type]
+    assert ci.sshd_provider(ci.AdminFacts(**{**facts.__dict__, "resolve": never})) == []
+
+
+# ── 패키지 설치가 실패한 뒤의 줄(제안) ───────────────────────────────────────
+
+
+def test_r3_o_a_failed_package_install_says_the_package_may_remain():
+    line = "not done (failed): sshd — /usr/bin/apt-get install -y openssh-server: E: lock"
+    out = ss.failure_lines([line], None)
+    assert out and "openssh-server" in out[0] and "may still be installed" in out[0]
+    other = ss.failure_lines(["not done (failed): sshd — /usr/bin/ssh-keygen -A: x"], None)
+    assert "openssh-server" not in other[0]

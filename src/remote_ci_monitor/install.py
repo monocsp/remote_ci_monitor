@@ -238,12 +238,20 @@ class Spawn:
     stdin: str = "devnull"
     new_session: bool = False
     timeout: float | None = 60.0
+    #: 표준 입력으로 줄 바이트 — 관리자 쓰기가 내용을 사용자 소유 파일 없이 root 에게 넘긴다
+    input: bytes | None = None
 
 
 def _exec_real(spawn: Spawn, on_line: Callable[[str], None] | None = None) -> tuple[int, str]:
     """(종료 코드, 출력). 못 찾으면 127, 시한을 넘기면 124. `on_line` 이 있으면 줄마다 부른다."""
     argv, env = list(spawn.argv), dict(spawn.env)
     try:
+        if spawn.input is not None:  # 터미널의 암호는 sudo 가 /dev/tty 에서 스스로 읽는다
+            piped = subprocess.run(  # noqa: S603
+                argv, env=env, input=spawn.input, capture_output=True, timeout=spawn.timeout
+            )
+            text = (piped.stdout + piped.stderr).decode("utf-8", "replace")
+            return piped.returncode, text
         if spawn.stdin == "tty":  # 암호는 sudo 가 터미널에서 스스로 읽는다 — 우리는 받지 않는다
             done = subprocess.run(  # noqa: S603
                 argv,
@@ -337,6 +345,15 @@ def _real_read_bytes(path: str) -> bytes | None:
         return None
 
 
+def _real_resolve(name: str) -> str | None:
+    """이름의 첫 IP 주소(역방향 조회는 하지 않는다). 못 찾으면 None."""
+    try:
+        found = socket.getaddrinfo(name, None, type=socket.SOCK_STREAM)
+    except OSError:
+        return None
+    return str(found[0][4][0]) if found else None
+
+
 def _real_listdir(path: str) -> list[str]:
     try:
         return os.listdir(path)
@@ -415,18 +432,22 @@ class AdminSession:
     def _clean_env(self) -> dict[str, str]:
         return {k: v for k, v in self.env.environ.items() if k != "SUDO_ASKPASS"}
 
-    def sudo(self, args: Sequence[str], *, tty: bool = False) -> tuple[int, str]:
+    def sudo(
+        self, args: Sequence[str], *, tty: bool = False, data: bytes | None = None
+    ) -> tuple[int, str]:
         program = sudo_program(self.env)
         if program is None:  # 암호를 받는 프로그램은 사용자의 PATH 에서 찾지 않는다
             return 127, f"sudo: not found in {ci.SAFE_ADMIN_PATH}"
         self.env.elevated = True
-        spawn = Spawn((program, *args), self._clean_env(), "tty" if tty else "devnull", False, None)
+        spawn = Spawn(
+            (program, *args), self._clean_env(), "tty" if tty else "devnull", False, None, data
+        )
         return self.env.spawn(spawn, None)
 
-    def admin(self, argv: Sequence[str]) -> tuple[int, str]:
+    def admin(self, argv: Sequence[str], data: bytes | None = None) -> tuple[int, str]:
         if self.every_step:  # 이 컴퓨터는 단계마다 암호를 묻는다
-            return self.sudo(["--", *argv], tty=True)
-        return self.sudo(["-n", "--", *argv])
+            return self.sudo(["--", *argv], tty=True, data=data)
+        return self.sudo(["-n", "--", *argv], data=data)
 
     def check(self, check: ci.AdminCheck) -> tuple[bool, str]:
         if check.admin:
@@ -500,14 +521,13 @@ class AdminSession:
         done: list[_Done] = []
         failure: tuple[str, str] | None = None
         skipped = False
-        with tempfile.TemporaryDirectory(prefix="rcm-admin-") as tmp:
-            for n, planned in enumerate(step.actions):
-                if self.signum is not None:  # 남은 동작은 돌리지 않는다
-                    skipped = True
-                    break
-                failure = self._do(planned, done, Path(tmp), n)
-                if failure is not None:
-                    break
+        for planned in step.actions:
+            if self.signum is not None:  # 남은 동작은 돌리지 않는다
+                skipped = True
+                break
+            failure = self._do(planned, done)
+            if failure is not None:
+                break
         if failure is None and not skipped:
             self._keep_originals(done)
             return _StepResult(True)
@@ -517,9 +537,7 @@ class AdminSession:
         assert failure is not None
         return _StepResult(False, ci.step_failed_line(step.name, *failure))
 
-    def _do(
-        self, planned: ci.PlannedAction, done: list[_Done], tmp: Path, n: int
-    ) -> tuple[str, str] | None:
+    def _do(self, planned: ci.PlannedAction, done: list[_Done]) -> tuple[str, str] | None:
         """동작 하나 — 실패하면 (동작, 까닭). 실패한 동작 자신의 `undo` 는 쌓지 않는다."""
         a = planned.action
         if isinstance(a, ci.AdminCheck):
@@ -533,13 +551,13 @@ class AdminSession:
                 return ci.join_argv(a.argv), _why(code, out)
             done.append(_Done(a))
             return None
-        return self._write(a, planned.mode, done, tmp / f"write-{n}")
+        return self._write(a, planned.mode, done)
 
     def _write(
-        self, a: ci.AdminWrite, mode: str | None, done: list[_Done], src: Path
+        self, a: ci.AdminWrite, mode: str | None, done: list[_Done]
     ) -> tuple[str, str] | None:
-        src.write_bytes(a.content)
-        os.chmod(src, 0o600)
+        """root 가 만든 root 만의 임시 폴더에 내용을 표준 입력으로 쓰고, 거기서 `install` 로 둔 뒤
+        `cmp` 로 견주고 폴더를 지운다. 사용자 소유 경로는 root 가 열지 않는다."""
         label = f"write {a.path}"
         undo_copy = ci.undo_copy(a.path)
         if a.undo == "restore":
@@ -549,20 +567,48 @@ class AdminSession:
                 code, out = self.admin((ci.CP_BIN, "-p", a.path, undo_copy))
                 if code != 0:
                     return label, _why(code, out)
-        code, out = self.admin((ci.INSTALL_BIN, "-m", f"{a.mode:04o}", str(src), a.path))
-        if code != 0:
+        code, out = self.admin((ci.MKTEMP_BIN, "-d", ci.ROOT_TMP_TEMPLATE))
+        folder = out.strip().splitlines()[-1].strip() if out.strip() else ""
+        if code != 0 or not re.fullmatch(r"/[A-Za-z0-9._/-]+", folder):
             self._undo_in_write(a, mode)
-            return label, _why(code, out)
-        if a.mode & 0o004 and self.env.read_bytes(a.path) != a.content:
-            # root 가 읽은 임시 파일은 같은 사용자가 바꿔칠 수 있다. 쓴 파일은 root 소유라 그 뒤에는
-            # 바뀌지 않으므로, 되읽은 바이트가 다르면 임시 파일이 바뀐 것이다 — 두지 않는다
-            if a.undo == "remove":
-                self.admin((ci.RM_BIN, "-f", a.path))
+            return label, _why(code or 1, out)
+        staged = f"{folder}/content"
+        try:
+            code, out = self.admin((ci.TEE_BIN, staged), a.content)
+            if code == 0:
+                code, out = self.admin(
+                    (ci.INSTALL_BIN, "-m", f"{a.mode:04o}", "-o", "root", staged, a.path)
+                )
+                installed = code == 0
             else:
+                installed = False
+            if not installed:
                 self._undo_in_write(a, mode)
-            return label, ci.NOT_WHAT_RCM_WROTE
-        done.append(_Done(a, mode))
-        return None
+                return label, _why(code, out)
+            same, out = self.admin((ci.CMP_BIN, staged, a.path))
+        finally:
+            gone, _ = self.admin((ci.RM_BIN, "-rf", folder))
+            if gone != 0:
+                self.env.say(f"could not remove the temporary folder {folder} — remove it yourself")
+        if same == 0:
+            done.append(_Done(a, mode))
+            return None
+        differs = same == 1
+        removed = self._remove_bad_write(a, mode)
+        if differs:
+            return label, ci.WRITE_DIFFERS if removed else ci.WRITE_DIFFERS_KEPT
+        return label, ci.WRITE_UNCHECKED if removed else ci.WRITE_UNCHECKED_KEPT
+
+    def _remove_bad_write(self, a: ci.AdminWrite, mode: str | None) -> bool:
+        """견주기가 틀린 파일을 두지 않는다. 지우지 못하면 그 경로를 남긴 것으로 적는다."""
+        if a.undo == "remove":
+            code, _ = self.admin((ci.RM_BIN, "-f", a.path))
+            if code != 0:
+                self._note_kept(a.path)
+                return False
+            return True
+        self._undo_in_write(a, mode)
+        return True
 
     def _undo_in_write(self, a: ci.AdminWrite, mode: str | None) -> None:
         """이 동작 안의 정리 — 되돌림이 아니다. `restore` 쓰기는 원래 파일을 사본에서 되돌린다."""
@@ -997,6 +1043,7 @@ class Env:
     #: 관리자가 쓴 파일을 **사용자 권한으로** 되읽는다 — 임시 파일이 바뀌지 않았는지 본다(§4.5)
     read_bytes: Callable[[str], bytes | None] = _real_read_bytes
     listdir: Callable[[str], list[str]] = _real_listdir
+    resolve: Callable[[str], str | None] = _real_resolve
     trusted: Callable[[str], bool] = _trusted_admin_path
     user: Callable[[], str] = getpass.getuser
     uid: Callable[[], int] = os.getuid
@@ -1369,7 +1416,8 @@ class _Phase:
             listdir=self.env.listdir,
             which=self._find,
             main_name=self._main_host(),
-            main_addr=self._main_host(),
+            main_addr="",
+            resolve=self.env.resolve,
         )
 
     def _read_text(self, path: str) -> str:

@@ -75,6 +75,7 @@ class Host:
     def spawn(self, sp: Any, on_line: Any = None) -> tuple[int, str]:
         argv = tuple(sp.argv)
         self.spawns.append(sp)
+        self._input = getattr(sp, "input", None)
         if argv[0] in ("sudo", SUDO):
             if argv[0] == "sudo" and not sp.new_session:
                 self.bare_sudo.append(argv)
@@ -125,8 +126,17 @@ class Host:
                 return code, out
         prog = cmd[0]
         try:
-            if prog == ci.INSTALL_BIN:
-                mode, src, dest = int(cmd[2], 8), cmd[3], cmd[4]
+            if prog == ci.MKTEMP_BIN:  # root 만의 임시 폴더 — 이름은 시험이 정한다
+                folder = self.tmp / "roottmp" / f"d{len(self.cmds)}"
+                folder.mkdir(parents=True)
+                return 0, str(folder)
+            elif prog == ci.TEE_BIN:  # 표준 입력의 바이트를 쓴다
+                Path(cmd[1]).write_bytes(self._input or b"")
+            elif prog == ci.CMP_BIN:
+                same = Path(cmd[1]).read_bytes() == Path(cmd[2]).read_bytes()
+                return (0, "") if same else (1, f"{cmd[1]} {cmd[2]} differ")
+            elif prog == ci.INSTALL_BIN:
+                mode, src, dest = int(cmd[2], 8), cmd[5], cmd[6]
                 Path(dest).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(src, dest)
                 os.chmod(dest, mode)
@@ -135,8 +145,11 @@ class Host:
             elif prog == ci.MV_BIN:
                 os.replace(cmd[-2], cmd[-1])
             elif prog == ci.RM_BIN:
-                for p in cmd[2:]:
-                    Path(p).unlink(missing_ok=True)
+                if cmd[1] == "-rf":
+                    shutil.rmtree(cmd[2], ignore_errors=True)
+                else:
+                    for p in cmd[2:]:
+                        Path(p).unlink(missing_ok=True)
             elif prog == ci.LN_BIN:
                 os.link(cmd[-2], cmd[-1])
             else:
@@ -254,21 +267,27 @@ def s1_actions(tmp: Path, **kw: Any) -> tuple[Any, ...]:
 
 S2 = step_of("s2", ci.AdminRun(("/usr/bin/tool-s2",)))
 
+#: 쓰기 하나가 sudo 아래에서 부르는 명령(M10 PR4 3라운드): root 의 임시 폴더 · 표준 입력으로 쓰기 ·
+#: `install -o root` · 견주기 · 폴더 지우기. root 가 사용자 소유 임시 파일을 여는 일은 없다
+WRITE_CMDS = [ci.MKTEMP_BIN, ci.TEE_BIN, ci.INSTALL_BIN, ci.CMP_BIN, ci.RM_BIN]
+WRITE_NAMES = [ci.MKTEMP_BIN, ci.TEE_BIN, ci.INSTALL_BIN, ci.CMP_BIN, "rm"]
+
 
 def test_in134_a_a_failed_check_undoes_what_succeeded_and_skips_the_rest(host):
     # IN134 (a)
     host.results["/usr/bin/tool-c"] = (0, "bad")
     outcome, env, _ = run_steps(host, [step_of("s1", *s1_actions(host.tmp)), S2])
     assert firsts(host) == [
-        ci.INSTALL_BIN,
+        *WRITE_CMDS,
         "/usr/bin/tool-r",
         "/usr/bin/tool-c",
         "/usr/bin/tool-u",
         ci.RM_BIN,
         "/usr/bin/tool-s2",
     ]
-    assert host.cmds[0][1:3] == ("-m", "0644")
-    assert host.cmds[4] == (ci.RM_BIN, "-f", str(host.tmp / "etc" / "w.conf"))
+    assert host.cmds[2][1:5] == ("-m", "0644", "-o", "root")
+    assert host.cmds[3][0] == ci.CMP_BIN and host.cmds[4][:2] == (ci.RM_BIN, "-rf")
+    assert host.cmds[8] == (ci.RM_BIN, "-f", str(host.tmp / "etc" / "w.conf"))
     assert outcome.failed == ["s1"] and outcome.done == ["s2"]
     assert any("not done (failed): s1 — check" in ln for ln in outcome.lines), outcome.lines
     assert not (host.tmp / "etc" / "w.conf").exists()
@@ -281,14 +300,14 @@ def test_in134_b_a_fallback_that_works_keeps_the_action_and_a_later_failure_undo
     host.results["/usr/bin/tool-c"] = (0, "bad")
     run_steps(host, [step_of("s1", *s1_actions(host.tmp, fallback=fallback))])
     assert firsts(host) == [
-        ci.INSTALL_BIN,
+        *WRITE_CMDS,
         "/usr/bin/tool-r",
         "/usr/bin/tool-r4",
         "/usr/bin/tool-c",
         "/usr/bin/tool-u",
         ci.RM_BIN,
     ]
-    assert host.cmds[2] == fallback
+    assert host.cmds[6] == fallback
 
 
 def test_in134_c_when_the_action_and_its_fallback_both_fail_only_the_write_is_undone(host):
@@ -299,7 +318,7 @@ def test_in134_c_when_the_action_and_its_fallback_both_fail_only_the_write_is_un
         host, [step_of("s1", *s1_actions(host.tmp, fallback=("/usr/bin/tool-r4", "fb")))]
     )
     assert firsts(host) == [
-        ci.INSTALL_BIN,
+        *WRITE_CMDS,
         "/usr/bin/tool-r",
         "/usr/bin/tool-r4",
         ci.RM_BIN,
@@ -985,9 +1004,9 @@ def test_in163_a_signal_during_an_admin_step_undoes_it_and_stops(
     assert code == 128 + int(signum), rig.text()
     names = [c[0] if c[0] != ci.RM_BIN else "rm" for c in host.cmds]
     if after_first:
-        assert names == [ci.INSTALL_BIN, "/usr/bin/tool-r", "/usr/bin/tool-u", "rm"]
+        assert names == [*WRITE_NAMES, "/usr/bin/tool-r", "/usr/bin/tool-u", "rm"]
     else:
-        assert names == [ci.INSTALL_BIN, "/usr/bin/tool-r", "/usr/bin/r2", "/usr/bin/tool-u", "rm"]
+        assert names == [*WRITE_NAMES, "/usr/bin/tool-r", "/usr/bin/r2", "/usr/bin/tool-u", "rm"]
     assert host.events[-1] == "sudo -k"
     assert host.users == [] and "/usr/bin/tool-s2" not in names
     assert not core.install_path(LABEL, core.LAUNCHD, rig.home).exists()

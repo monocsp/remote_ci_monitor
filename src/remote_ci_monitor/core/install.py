@@ -385,6 +385,9 @@ INSTALL_BIN, CP_BIN, MV_BIN, RM_BIN, LN_BIN = (
     "/bin/ln",
 )
 BEFORE_SUFFIX, UNDO_SUFFIX = ".rcm-install-before", ".rcm-install-undo"
+#: 관리자 쓰기 — root 가 만든 root 만의 임시 폴더 · 표준 입력으로 받은 바이트 · 견주기(3라운드)
+MKTEMP_BIN, TEE_BIN, CMP_BIN = "/usr/bin/mktemp", "/usr/bin/tee", "/usr/bin/cmp"
+ROOT_TMP_TEMPLATE = "/var/tmp/rcm-admin.XXXXXXXX"
 #: 표를 살려 두는 간격(초) — 관리자 단계가 길 때 sudo 표가 끝나지 않게 한다
 KEEPALIVE_SECONDS = 60.0
 #: 신호 번호 → 종료 코드(128 + 번호)
@@ -455,19 +458,45 @@ class AdminFacts:
     which: Callable[[str], str | None] | None = None
     main_name: str = ""
     main_addr: str = ""
+    #: 이름을 주소로 바꾼다 — 단계를 낼 때만 부른다. 없으면 이름이 주소일 때만 쓴다
+    resolve: Callable[[str], str | None] | None = None
+
+
+_NAME_OK = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,252}")
+
+
+def _ip_text(value: str) -> str | None:
+    """IP 주소 글자(구역 번호 없는)면 그 정규형, 아니면 None."""
+    import ipaddress
+
+    if not value or "%" in value or any(c.isspace() for c in value):
+        return None
+    try:
+        return str(ipaddress.ip_address(value))
+    except ValueError:
+        return None
 
 
 def sshd_provider(facts: AdminFacts) -> list[AdminStep]:
-    """설치가 켜는 sshd 의 단계(M10 §4.11, 결정 620). 짝지은 워커(메인 이름 · 주소를 안다)가 macOS ·
+    """설치가 켜는 sshd 의 단계(M10 §4.11, 결정 620). 짝지은 워커(메인 이름을 안다)가 macOS ·
     Linux 에서 읽는 수단을 받았을 때만 낸다. 사실을 읽는 쪽은 주입한 수단이고 이 함수는 아무것도
-    실행하지 않는다 — 계획은 순수 모듈 `sshd_setup` 이 세운다."""
-    if facts.role != "worker" or not facts.main_addr or facts.read is None:
+    실행하지 않는다 — 계획은 순수 모듈 `sshd_setup` 이 세운다. 메인 이름은 엄격한 글자만 받고(`-C`
+    값에 쉼표 · 등호가 들어가지 못한다), 주소는 IP 로 확인된 것만 쓴다(명세 a3). 이름을 주소로
+    바꾸는 일은 단계를 낼 때만 한다."""
+    if facts.role != "worker" or not facts.main_name or facts.read is None:
         return []
-    kind = "darwin" if facts.platform.startswith("darwin") else "linux"
     if not facts.platform.startswith(("darwin", "linux")):
         return []
+    name = _ip_text(facts.main_name) or (
+        facts.main_name if _NAME_OK.fullmatch(facts.main_name) else None
+    )
+    if name is None:
+        return []
+    from dataclasses import replace
+
     from remote_ci_monitor import sshd_setup  # 순환을 피한다: sshd_setup 이 이 모듈을 쓴다
 
+    kind = "darwin" if facts.platform.startswith("darwin") else "linux"
     extra: dict[str, Any] = {
         k: v
         for k, v in (
@@ -481,12 +510,22 @@ def sshd_provider(facts: AdminFacts) -> list[AdminStep]:
     seen = sshd_setup.read_facts(
         platform=kind,
         user=facts.user,
-        main_name=facts.main_name,
-        main_addr=facts.main_addr,
+        main_name=name,
+        main_addr="",
         run=lambda argv: facts.read(argv),  # type: ignore[misc]
         **extra,
     )
-    return sshd_setup.plan(seen)
+    if not sshd_setup.plan(seen):
+        return []
+    addr = _ip_text(facts.main_addr) or _ip_text(name)
+    if addr is None and facts.resolve is not None:
+        try:
+            addr = _ip_text(facts.resolve(name) or "")
+        except OSError:
+            addr = None
+    if addr is None:
+        return []
+    return sshd_setup.plan(replace(seen, main_addr=addr))
 
 
 #: 단계를 더하는 제공자 — M10 PR4 가 자기 것을 하나 더한다(sshd). M8 에서는 비어 있었다
@@ -730,9 +769,13 @@ def signal_exit_code(signum: int) -> int:
 
 
 SUDO_EVERY_STEP = "this computer's sudo asks for the password for every step"
-NOT_WHAT_RCM_WROTE = (
-    "the file's content was not what rcm wrote (the temporary file may have been replaced), "
-    "so rcm removed it"
+WRITE_DIFFERS = "the written file differs from what rcm meant to write, so rcm removed it"
+WRITE_DIFFERS_KEPT = (
+    "the written file differs from what rcm meant to write and rcm could not remove it"
+)
+WRITE_UNCHECKED = "the written file could not be read back to check it, so rcm removed it"
+WRITE_UNCHECKED_KEPT = (
+    "the written file could not be read back to check it and rcm could not remove it"
 )
 TOOLS_NO_TERMINAL = "no terminal here — the coordinator's install commands were not run"
 
