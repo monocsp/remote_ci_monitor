@@ -43,6 +43,9 @@
     <button id="tok-btn" class="tokbtn" type="button" aria-haspopup="dialog">토큰 넣기</button>
   </header>
 
+  <!-- 메인을 옮기는 중이면 누구에게나 보이는 띠(M9 §4.7 4). `#summary` 앞의 형제이고 `renderCoordinatorBanner` 가 채운다 -->
+  <div id="coordinator-banner" class="ho-band" role="status" hidden></div>
+
   <!-- 요약 세 칸 (항목 23 · 24 · 25) — 5초 안에 답할 세 질문 -->
   <section id="summary" class="summary" aria-label="요약" data-i18n-attr="aria-label:section.summary">
     <!-- 이 요약이 어느 컴퓨터의 것인가(M12 §4.1) — 원격 워커가 있는 서버에서만 보인다. 글 · 속성은 `renderHere` 가
@@ -281,6 +284,34 @@
     <div class="dlg-actions">
       <button type="button" class="btn" data-nearby-cancel data-i18n="dialog.close">닫기</button>
       <button type="submit" class="btn primary" data-nearby-go data-i18n="nearby.dialog.go">연결</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- 메인 바꾸기 (M9 §4.7 2). 점검 → 점검 결과 → 진행 → 끝. 첫 초점은 닫기다. -->
+<dialog id="handover-dialog" aria-labelledby="handover-dialog-title">
+  <form method="dialog" class="dlg">
+    <h2 id="handover-dialog-title" data-handover-title data-i18n="handover.button">메인으로 바꾸기</h2>
+    <p class="dlg-status sub" data-handover-status role="status"></p>
+    <progress class="ho-bar" data-handover-progress max="100" hidden></progress>
+    <div class="dv-body ho-body" data-handover-body></div>
+    <div class="dlg-actions ho-actions">
+      <button type="button" class="btn" data-handover-close autofocus data-i18n="dialog.close">닫기</button>
+      <button type="button" class="btn danger" data-handover-cancel hidden data-i18n="handover.cancel">교체 취소</button>
+      <button type="button" class="btn primary" data-handover-start hidden data-i18n="handover.start">바꾸기 시작</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- 띠의 「옛 메인 없이 시작」(H5)과 「교체 취소」(H12 · H18)의 확인 창 -->
+<dialog id="handover-confirm-dialog" aria-labelledby="handover-confirm-title">
+  <form method="dialog" class="dlg">
+    <h2 id="handover-confirm-title" data-i18n="handover.confirm.go">확인</h2>
+    <p class="ho-ask" data-handover-confirm-text></p>
+    <p class="dlg-status sub" data-handover-confirm-status role="status"></p>
+    <div class="dlg-actions ho-actions">
+      <button type="button" class="btn" data-handover-confirm-close autofocus data-i18n="dialog.close">닫기</button>
+      <button type="submit" class="btn danger" data-handover-confirm-go data-i18n="handover.confirm.go">확인</button>
     </div>
   </form>
 </dialog>

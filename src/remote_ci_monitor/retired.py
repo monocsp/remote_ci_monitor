@@ -59,8 +59,16 @@ def moved_page(to_url: str) -> bytes:
         "<h1>This computer is no longer the rcm coordinator</h1>"
         # mutcheck: m9-retired-page-without-link
         f'<p>The coordinator moved to <a href="{safe}">{safe}</a>.</p>'
+        '<script src="/moved.js"></script>'
         "</body></html>"
     ).encode()
+
+
+def moved_script() -> bytes:
+    """안내 쪽이 싣는 `web/moved.js` — 앱은 싣지 않는다(CSP `script-src 'self'`, F75)."""
+    import importlib.resources
+
+    return (importlib.resources.files("remote_ci_monitor") / "web" / "moved.js").read_bytes()
 
 
 class _State:
@@ -123,6 +131,9 @@ def _make_handler(state: _State, log: Callable[[str], None]) -> type[BaseHTTPReq
             verdict = ch.retired_mode_gate(method, path)
             if verdict.kind != ch.PASS:
                 self._refuse(verdict.status)
+                return
+            if path == "/moved.js" and method in ("GET", "HEAD"):  # 안내 쪽의 스크립트(§4.7 5)
+                self._send(200, moved_script(), "text/javascript; charset=utf-8")
                 return
             # mutcheck: m9-retired-confirm-not-answered
             if path == "/worker/handover/confirm":

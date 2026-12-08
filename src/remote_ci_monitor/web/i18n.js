@@ -1845,7 +1845,68 @@
       return a.n + " workers unreachable — their jobs go on if back within the grace period, else end as lost";
     },
     "header.workers_names": "Show names",
-    "queue.show_fewer": "show fewer"
+    "queue.show_fewer": "show fewer",
+    // 메인 바꾸기(M9 §4.7) — 기기 줄 · 대화상자 · 띠
+    "handover.button": "Make this the main",
+    "handover.cannot": function (a) { return "This device cannot become the main — " + a.detail; },
+    "handover.reason.unpaired": "it was not paired with a code (it uses a hand-made token, or it is a Rust worker), so it cannot receive the server's identity key",
+    "handover.reason.down": "the connection is down — once it is back you can pick it",
+    "handover.reason.busy": "another handover or merge is in progress",
+    "handover.reason.other": function (a) { return "not possible now (" + a.detail + ")"; },
+    "handover.dialog.title": function (a) { return "Make " + a.name + " the main"; },
+    "handover.status.sending": "Asking the server…",
+    "handover.status.unread": function (a) { return "Could not read the handover (" + a.detail + "). Reading again."; },
+    "handover.dialog.checking": function (a) { return "Waiting for " + a.name + " to check whether it can take over…"; },
+    "handover.result.size": function (a) { return "To move: " + a.bytes; },
+    "handover.result.free": function (a) { return "The new main has " + a.free + " free."; },
+    "handover.result.parts": function (a) { return "Database " + a.bytes + " · " + a.count + " files (" + a.size + ")"; },
+    "handover.result.boxes": "The server's identity key, the SSH keys, the settings, the secrets and the credentials go along in sealed boxes.",
+    "handover.result.missing": "Cannot run on the new main:",
+    "handover.missing.preset": "preset",
+    "handover.missing.notify": "notification",
+    "handover.missing.probe": "probe",
+    "handover.missing.item": function (a) { return a.kind + " " + a.name + " — " + a.path; },
+    "handover.missing.public_url": function (a) { return "public_url " + a.path; },
+    "handover.result.sub": "The old main becomes a sub of the new main.",
+    "handover.result.wait": function (a) {
+      return "While it copies, this main works as usual. After that, new work waits while the running jobs"
+        + (a.n > 0 ? " (" + a.n + ")" : "") + " finish and while the last difference is moved.";
+    },
+    "handover.result.scheduled": function (a) {
+      return a.n + " scheduled job(s) start within the hour — if the start deadline (15 minutes) passes while waiting, they expire.";
+    },
+    "handover.start": "Start the handover",
+    "handover.cancel": "Cancel the handover",
+    "handover.phase.copying": "Copying",
+    "handover.phase.draining": function (a) { return a.n > 0 ? "Waiting for " + a.n + " running job(s) to finish" : "Waiting for the running jobs to finish"; },
+    "handover.phase.sealed": "Sealed — moving the last difference and starting the new main",
+    "handover.phase.unknown": "In progress",
+    "handover.done": function (a) { return "The main moved to " + a.url + "."; },
+    "handover.gone": "This handover no longer exists.",
+    "handover.refused.other": function (a) { return "The handover did not happen: " + a.detail; },
+    "handover.refused.offer_expired": "The offer expired before it was started.",
+    "handover.refused.lease_expired": "The new main stopped answering, so the handover was cancelled.",
+    "handover.refused.target_left": "The new main left, so the handover was cancelled.",
+    "handover.refused.admin_cancelled": "The handover was cancelled.",
+    "handover.error.active": "Another handover or merge is already in progress.",
+    "handover.error.bad_target": function (a) { return "This device cannot become the main now (" + a.detail + ")."; },
+    "handover.error.failed": function (a) { return "The server did not accept it: " + a.detail; },
+    "handover.moving": function (a) { return "The main moved to " + a.url + " — moving there."; },
+    "handover.banner.moving": function (a) { return "Moving the main to " + a.name + " — new work waits for a moment."; },
+    "handover.banner.pending": "Becoming the new main — waiting for the old main to confirm.",
+    "handover.banner.unreachable": function (a) {
+      return a.name + " cannot be reached — its firewall may be blocking incoming connections. Press “Allow” on its screen or open the port and this goes on.";
+    },
+    "handover.banner.silent": function (a) { return a.name + " has not answered for over 120 seconds."; },
+    "handover.live": "Start without the old main",
+    "handover.confirm.go": "Confirm",
+    "handover.confirm.live": "Only when you have checked that the old main computer is off or gone — the old main becomes a sub by itself when it sees this main running.",
+    "handover.confirm.cancel_silent": function (a) {
+      return a.name + " has not answered for over 120 seconds. Cancel only when you have checked that its computer is off or gone — if " + a.name + " already started as the main, there are two mains.";
+    },
+    "handover.confirm.cancel_unreachable": function (a) { return "If you cancel, this computer stays the main and " + a.name + " throws away what it received."; },
+    "handover.confirm.done": "Done.",
+    "handover.confirm.failed": function (a) { return "Not done: " + a.detail; }
   };
 
   var KO = {
@@ -3426,7 +3487,69 @@
       return "워커 " + a.n + "대 연결 끊김 — 유예 시간 안에 돌아오면 작업이 이어지고 넘기면 결과를 잃음";
     },
     "header.workers_names": "이름 보기",
-    "queue.show_fewer": "적게 보기"
+    "queue.show_fewer": "적게 보기",
+    // 메인 바꾸기(M9 §4.7) — 기기 줄 · 대화상자 · 띠
+    "handover.button": "메인으로 바꾸기",
+    "handover.cannot": function (a) { return "이 기기는 메인이 될 수 없습니다 — " + a.detail; },
+    "handover.reason.unpaired": "짝짓기 코드로 붙지 않은 기기입니다(손으로 만든 토큰으로 붙었거나 Rust 워커입니다). 메인이 되려면 서버 신원 키를 봉해 받을 짝짓기 비밀이 있어야 합니다",
+    "handover.reason.down": "연결이 끊겼습니다 — 다시 붙으면 고를 수 있습니다",
+    "handover.reason.busy": "다른 메인 교체나 합치기가 진행 중입니다",
+    "handover.reason.other": function (a) { return "지금은 할 수 없습니다(" + a.detail + ")"; },
+    "handover.dialog.title": function (a) { return withJosa(a.name, "을/를") + " 메인으로"; },
+    "handover.status.sending": "서버에 요청하는 중…",
+    "handover.status.unread": function (a) { return "교체 상태를 읽지 못했습니다(" + a.detail + "). 다시 읽습니다."; },
+    "handover.dialog.checking": function (a) { return withJosa(a.name, "이/가") + " 넘겨받을 수 있는지 확인하는 중…"; },
+    "handover.result.size": function (a) { return "옮길 크기: " + a.bytes; },
+    "handover.result.free": function (a) { return "새 메인의 빈 공간: " + a.free; },
+    "handover.result.parts": function (a) { return "DB " + a.bytes + " · 파일 " + a.count + "개(" + a.size + ")"; },
+    "handover.result.boxes": "서버 신원 키, SSH 키, 설정, 비밀, 자격 증명은 봉한 상자에 담겨 함께 갑니다.",
+    "handover.result.missing": "새 메인에서 돌 수 없는 것:",
+    "handover.missing.preset": "프리셋",
+    "handover.missing.notify": "알림",
+    "handover.missing.probe": "프로브",
+    "handover.missing.item": function (a) { return a.kind + " " + a.name + " — " + a.path; },
+    "handover.missing.public_url": function (a) { return "public_url " + a.path; },
+    "handover.result.sub": "옛 메인은 새 메인의 서브가 됩니다.",
+    "handover.result.wait": function (a) {
+      return "복사하는 동안 이 메인은 평소처럼 일합니다. 그 뒤 도는 작업" + (a.n > 0 ? " " + a.n + "개가" : "이")
+        + " 끝나기를 기다리는 동안과 마지막 차이를 옮기는 동안은 새 작업이 기다립니다.";
+    },
+    "handover.result.scheduled": function (a) {
+      return "1시간 안에 시작할 예약 작업 " + a.n + "개 — 기다리는 동안 시작 마감(15분)을 넘기면 만료됩니다.";
+    },
+    "handover.start": "바꾸기 시작",
+    "handover.cancel": "교체 취소",
+    "handover.phase.copying": "복사 중",
+    "handover.phase.draining": function (a) { return a.n > 0 ? "도는 작업 " + a.n + "개가 끝나기를 기다리는 중" : "도는 작업이 끝나기를 기다리는 중"; },
+    "handover.phase.sealed": "봉인 — 마지막 차이를 옮기고 새 메인을 시작하는 중",
+    "handover.phase.unknown": "진행 중",
+    "handover.done": function (a) { return "메인이 " + a.url + " 로 옮겨졌습니다."; },
+    "handover.gone": "이 교체는 더 이상 없습니다.",
+    "handover.refused.other": function (a) { return "교체가 이루어지지 않았습니다: " + a.detail; },
+    "handover.refused.offer_expired": "시작하기 전에 제안이 만료됐습니다.",
+    "handover.refused.lease_expired": "새 메인이 답하지 않아 교체를 취소했습니다.",
+    "handover.refused.target_left": "새 메인이 떠나서 교체를 취소했습니다.",
+    "handover.refused.admin_cancelled": "교체를 취소했습니다.",
+    "handover.error.active": "다른 메인 교체나 합치기가 이미 진행 중입니다.",
+    "handover.error.bad_target": function (a) { return "이 기기는 지금 메인이 될 수 없습니다(" + a.detail + ")."; },
+    "handover.error.failed": function (a) { return "서버가 받아들이지 않았습니다: " + a.detail; },
+    "handover.moving": function (a) { return "메인이 " + a.url + " 로 옮겨졌습니다 — 이동합니다."; },
+    "handover.banner.moving": function (a) { return "메인을 " + a.name + " 로 옮기는 중 — 새 작업은 잠시 기다립니다."; },
+    "handover.banner.pending": "새 메인으로 바뀌는 중 — 옛 메인의 확인을 기다립니다.",
+    "handover.banner.unreachable": function (a) {
+      return a.name + " 에 닿지 않습니다 — " + a.name + " 의 방화벽이 들어오는 연결을 막고 있을 수 있습니다. 그 화면의 「허용」을 누르거나 그 포트를 열면 이어집니다.";
+    },
+    "handover.banner.silent": function (a) { return withJosa(a.name, "이/가") + " 120초 넘게 답하지 않습니다."; },
+    "handover.live": "옛 메인 없이 시작",
+    "handover.confirm.go": "확인",
+    "handover.confirm.live": "옛 메인 컴퓨터가 꺼졌거나 사라진 것을 확인했을 때만 누릅니다 — 옛 메인은 이 메인이 시작한 것을 보면 스스로 서브가 됩니다.",
+    "handover.confirm.cancel_silent": function (a) {
+      return withJosa(a.name, "이/가") + " 120초 넘게 답하지 않습니다. " + a.name + " 의 컴퓨터가 꺼졌거나 사라진 것을 확인했을 때만 취소합니다 — "
+        + withJosa(a.name, "이/가") + " 이미 메인으로 시작했다면 메인이 둘이 됩니다.";
+    },
+    "handover.confirm.cancel_unreachable": function (a) { return "취소하면 이 컴퓨터가 메인으로 남고 " + withJosa(a.name, "은/는") + " 받은 것을 치웁니다."; },
+    "handover.confirm.done": "했습니다.",
+    "handover.confirm.failed": function (a) { return "하지 못했습니다: " + a.detail; }
   };
 
   var MESSAGES = { en: EN, ko: KO };

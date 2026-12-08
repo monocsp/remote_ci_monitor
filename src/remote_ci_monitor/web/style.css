@@ -1402,3 +1402,17 @@ table.mtab tr.mtrial-row td { padding-top: 0; border-bottom: 1px solid var(--lin
 .mtrial-list li { overflow-wrap: anywhere; }
 .board-eid { display: inline-flex; align-items: center; flex: none; }
 .board-tag.board-etag { border-color: var(--line); color: var(--muted); }
+
+/* ── 메인 바꾸기(M9 §4.7) — 띠 · 대화상자 · 기기 줄의 까닭. 값은 글자로만 들어오고 긴 경로는 줄을 바꾼다 ── */
+.ho-band { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; min-width: 0; margin: 0 0 10px; padding: 8px 12px; border: 1px solid var(--warn); border-radius: 8px; background: var(--warn-soft); color: var(--ink); font: 13px var(--sans); }
+.ho-band[hidden] { display: none; }
+.ho-line, .ho-act { min-width: 0; overflow-wrap: anywhere; }
+.ho-act { display: flex; flex-wrap: wrap; gap: 6px; }
+#handover-dialog h2, #handover-dialog [data-handover-status], #handover-confirm-dialog h2, .ho-ask { overflow-wrap: anywhere; min-width: 0; margin: 0; }
+.ho-body { overflow-x: hidden; }
+.ho-bar { width: 100%; height: 14px; }
+.ho-bar[hidden] { display: none; }
+.ho-actions { flex-wrap: wrap; }
+@media (max-width: 480px) {
+  .ho-band .btn, .ho-actions .btn { min-height: 44px; }
+}
