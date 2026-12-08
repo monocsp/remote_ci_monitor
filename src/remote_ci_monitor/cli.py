@@ -5914,6 +5914,10 @@ def cmd_become_coordinator(args: argparse.Namespace) -> int:
     바꾸기」다. 이 명령은 같은 API 를 부르고 지켜볼 뿐이고 실행은 이 기기의 워커가 한다."""
     from remote_ci_monitor import become
 
+    # mutcheck: m9-tty-check-after-network
+    problem = become.confirmation_problem(args, sys.stdin.isatty())
+    if problem:  # 설정을 읽거나 옛 이전 표식을 증명하기(네트워크) 전에 묻는다
+        return _usage(problem)
     try:
         cfg = _worker_config(args)
     except ConfigError as e:

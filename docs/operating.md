@@ -2317,17 +2317,21 @@ worker's data folder, so a worker that stops or restarts picks up where it was.
    continues. After the seal only what changed or is new is fetched again and what vanished is
    removed, then the database and the four boxes (identity key, SSH keys, settings, secrets).
 3. **Place.** It writes `handover-in.json` first, moves anything it finds of an older server of
-   its own aside (`server.toml` to `<config dir>/handover-replaced-<id>/`, the data folder to
-   `<data_dir>.before-<id>`; nothing is deleted), puts the database and the files in place, writes
-   `pair.key` (0600, never over an existing file) and writes the keys, the secrets, the
-   repository token files (`<config dir>/repo-tokens/<repo>.token`, 0600) and a rewritten
+   its own aside (`server.toml` to `<config dir>/handover-replaced-<id>/`, the whole data folder
+   to `<data_dir>.before-<id>`; nothing is deleted, and a restart in the middle finishes the move),
+   puts the database (0600) and the files in place without following a link that is already
+   there, writes `pair.key` (0600, never over an existing file) and writes the keys, the secrets,
+   the repository token files (`<config dir>/repo-tokens/<repo>.token`, 0600), the included files
+   (`<config dir>/included/<n>/<name>`, so two files of the same name both arrive) and a rewritten
    `server.toml`. A `public_url` that points at the old machine is dropped and the run says so.
 4. **Start and confirm.** It installs and starts the server service, waits up to 60 seconds for
    the server to say it is waiting (`handover.state` is `pending`), then sends the confirmation
    and keeps the proof the old coordinator returns. The server goes live by itself from there. A
    409 `handover_target_unreachable` is not a failure: the old coordinator could not reach this
    machine's new address (a firewall often blocks incoming connections), so the worker asks again
-   every five seconds and writes a line about it once a minute.
+   every five seconds and writes a line about it once a minute. A server error (5xx) is treated
+   the same way: the confirmation was sent, the old coordinator may already have retired, and only
+   the answer "no handover" ends the run.
 
 **When the old coordinator cannot be reached.** Before the seal, two minutes without an answer
 undo the move on the new machine. After it, the worker never turns back by itself and asks again
@@ -2336,8 +2340,12 @@ every five seconds, because the old coordinator may already have handed its data
 **Undoing.** A failed step (a file whose checksum differs, a full disk, a box that does not open,
 a server that does not come up, a handover the old coordinator no longer knows) removes the
 server service, moves the new data folder to `<data_dir>.failed-<id>`, moves the settings it
-wrote to `<config dir>/handover-failed-<id>/`, puts back what it had set aside, tells the old
-coordinator, and restarts the worker. The old coordinator is still the coordinator.
+wrote to `<config dir>/handover-failed-<id>/`, puts back what it had set aside (the service of an
+old coordinator that this machine had retired comes back too), tells the old coordinator, and
+restarts the worker. An error the worker did not expect while placing, such as a read-only folder,
+undoes the move the same way (`runner_place_failed`). Before anything was set aside, only the
+copy in `.handover-<id>/` and `handover-in.json` are removed and the data folder stays where it
+was. The old coordinator is still the coordinator.
 
 **The old machine.** When the old coordinator's own worker has joined the new one, it deletes
 what no longer belongs there: `pair.key`, `ssh/`, the database, `handover/`, the copied job

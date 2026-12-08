@@ -27483,11 +27483,13 @@ MUTANTS = (
         name="m9-place-keeps-handed-over-marker",
         path="src/remote_ci_monitor/become.py",
         old=(
-            "        # mutcheck: m9-place-keeps-handed-over-marker\n"
-            '        if not (cfg.is_file() or (data / "rcm.sqlite3").exists() '
-            "or (data / MARKER_FILE).exists()):\n"
+            "            # mutcheck: m9-place-keeps-handed-over-marker\n"
+            "            if not (\n"
+            '                cfg.is_file() or (data / "rcm.sqlite3").exists() '
+            "or (data / MARKER_FILE).exists()\n"
+            "            ):\n"
         ),
-        new=('        if not (cfg.is_file() and (data / "rcm.sqlite3").exists()):\n'),
+        new=('            if not (cfg.is_file() and (data / "rcm.sqlite3").exists()):\n'),
         tests=(
             "tests/test_e2e_handover.py::test_ho173_a_target_with_only_a_server_toml_and_a_marker_still_gets_them_moved",
         ),
@@ -27541,6 +27543,126 @@ MUTANTS = (
         new=("        if False:\n"),
         tests=(
             "tests/test_e2e_handover.py::test_ho72_a_runner_killed_after_the_database_is_placed_picks_up_and_finishes",
+        ),
+    ),
+    Mutant(
+        # 놓기나 서비스에서 OSError · sqlite 오류 · ValueError 를 되돌리지 않고 밖으로 흘린다
+        name="m9-place-error-not-rolled-back",
+        path="src/remote_ci_monitor/become.py",
+        old=(
+            "        # mutcheck: m9-place-error-not-rolled-back\n"
+            "        except (OSError, sqlite3.Error, ValueError) as e:\n"
+        ),
+        new=("        except ZeroDivisionError as e:\n"),
+        tests=(
+            "tests/test_e2e_handover.py::test_review1_h1_an_unexpected_error_in_place_or_services_rolls_back",
+        ),
+    ),
+    Mutant(
+        # ② 앞에서 되돌릴 때도 data_dir 을 통째로 `.failed` 로 옮긴다
+        name="m9-rollback-before-aside-moves-data",
+        path="src/remote_ci_monitor/become.py",
+        old=(
+            "        # mutcheck: m9-rollback-before-aside-moves-data\n"
+            '        if 2 in self.state["place_done"] or moved_aside:\n'
+        ),
+        new=("        if True:\n"),
+        tests=(
+            "tests/test_e2e_handover.py::test_review1_h2_a_rollback_before_place_keeps_a_retired_old_mains_data_folder",
+        ),
+    ),
+    Mutant(
+        # 확인에 5xx 가 오면 5초 뒤 다시 보내지 않고 되돌린다
+        name="m9-commit-5xx-rolls-back",
+        path="src/remote_ci_monitor/become.py",
+        old=(
+            "                # mutcheck: m9-commit-5xx-rolls-back\n"
+            "                if e.status >= 500:"
+        ),
+        new=("                if False:"),
+        tests=(
+            "tests/test_e2e_handover.py::test_review1_m3_a_5xx_answer_to_the_confirm_is_retried_not_rolled_back",
+        ),
+    ),
+    Mutant(
+        # 다시 시작한 러너가 ② 의 흔적을 다시 판정한다(도중에 꺼지면 남은 것을 못 옮긴다)
+        name="m9-aside-retests-traces",
+        path="src/remote_ci_monitor/become.py",
+        old=(
+            "        # mutcheck: m9-aside-retests-traces\n"
+            '        if not self.state.get("aside_started"):\n'
+        ),
+        new=("        if True:\n"),
+        tests=(
+            "tests/test_e2e_handover.py::test_review1_m4_a_crash_in_the_middle_of_setting_aside_resumes_the_whole_folder",
+        ),
+    ),
+    Mutant(
+        # 같은 이름의 include 두 개를 같은 파일에 쓴다
+        name="m9-includes-share-a-name",
+        path="src/remote_ci_monitor/become.py",
+        old=(
+            "            # mutcheck: m9-includes-share-a-name\n"
+            '            dest = self._config_file("included", str(int(inc["index"])), '
+            '_safe_rel(inc["name"]))\n'
+        ),
+        new=('            dest = self._config_file("included", _safe_rel(inc["name"]))\n'),
+        tests=(
+            "tests/test_e2e_handover.py::test_review1_m5_two_includes_with_the_same_file_name_both_arrive",
+        ),
+    ),
+    Mutant(
+        # 터미널 검사를 설정 읽기와 이전 표식 증명 뒤로 미룬다
+        name="m9-tty-check-after-network",
+        path="src/remote_ci_monitor/cli.py",
+        old=(
+            "    # mutcheck: m9-tty-check-after-network\n"
+            "    problem = become.confirmation_problem(args, sys.stdin.isatty())\n"
+        ),
+        new=("    problem = None\n"),
+        tests=(
+            "tests/test_e2e_handover.py::test_review1_l6_no_terminal_and_no_yes_ends_2_before_any_config_or_network_work",
+        ),
+    ),
+    Mutant(
+        # 서비스 뒤에 되돌려도 은퇴 모드의 서비스를 다시 올리지 않는다
+        name="m9-retired-service-not-restored",
+        path="src/remote_ci_monitor/become.py",
+        old=(
+            "        # mutcheck: m9-retired-service-not-restored\n"
+            '        if manager is not None and self.state.get("retired_service_removed"):\n'
+        ),
+        new=("        if False:\n"),
+        tests=(
+            "tests/test_e2e_handover.py::test_review1_l7_a_rollback_after_services_puts_the_retired_service_back",
+        ),
+    ),
+    Mutant(
+        # 받은 DB 를 기본 권한(0644)으로 만든다
+        name="m9-db-world-readable",
+        path="src/remote_ci_monitor/become.py",
+        old=(
+            "            # mutcheck: m9-db-world-readable\n"
+            "            fd = os.open(dest, os.O_CREAT | os.O_EXCL | os.O_WRONLY | "
+            "os.O_NOFOLLOW, 0o600)\n"
+        ),
+        new=(
+            "            fd = os.open(dest, os.O_CREAT | os.O_EXCL | os.O_WRONLY | "
+            "os.O_NOFOLLOW, 0o644)\n"
+        ),
+        tests=("tests/test_e2e_handover.py::test_review1_the_received_database_is_0600",),
+    ),
+    Mutant(
+        # data_dir 안의 링크 폴더를 따라가 바깥에 쓴다
+        name="m9-place-follows-links",
+        path="src/remote_ci_monitor/become.py",
+        old=(
+            "                # mutcheck: m9-place-follows-links\n"
+            "                self._no_links(dest)\n"
+        ),
+        new=("                pass\n"),
+        tests=(
+            "tests/test_e2e_handover.py::test_review1_a_link_in_the_data_folder_is_not_followed_when_placing",
         ),
     ),
 )
