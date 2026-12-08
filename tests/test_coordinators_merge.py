@@ -354,3 +354,69 @@ def test_the_auto_knock_code_is_shown_to_admins(empty):
     empty.knock.on_show = lambda: seen.update(doc=empty.api("GET", "/api/merge")[1])
     empty.app.tick_coordinators()
     assert seen["doc"]["merge"]["auto"] is True and seen["doc"]["merge"]["code"] == "ABCD-EFGH"
+
+
+# ── 리뷰 1 (MED 1 · MED 2 · LOW 3) ───────────────────────────────────────────
+
+
+def test_review1_med1_a_scheduled_job_that_came_during_the_auto_knock_is_not_stranded(empty):
+    def during():
+        jid = empty.queued_job()
+        schedule_job(empty, jid, 1_900_000_000.0)
+
+    empty.knock.on_show = during
+    empty.app.tick_coordinators()
+    empty.app.tick_merge()
+    assert not worker_config_path(empty.cfg).exists()
+    assert read_marker(empty.cfg.data_dir) is None
+    assert empty.retired_calls == []
+    status, _ = empty.submit()
+    assert status == 201  # 이 메인은 계속 일한다
+
+
+def test_review1_med1_the_idle_check_counts_scheduled_jobs(srv):
+    jid = srv.queued_job()
+    schedule_job(srv, jid, 1_900_000_000.0)
+    assert srv.app._merge_idle() is False
+
+
+def test_review1_med2_a_marker_that_already_exists_is_found_before_the_service_is_touched(srv):
+    from remote_ci_monitor.handover import write_marker_new
+
+    assert write_marker_new(srv.cfg.data_dir, {"v": 1, "kind": "merge", "id": "old"})
+    merge(srv)
+    srv.app.tick_merge()
+    assert srv.services.words("bootstrap") == []
+    assert srv.retired_calls == []
+    assert not worker_config_path(srv.cfg).exists()
+
+
+def test_review1_med2_a_failed_marker_write_takes_the_worker_service_down_again(srv, monkeypatch):
+    from remote_ci_monitor import coordinators
+
+    monkeypatch.setattr(coordinators, "write_marker_new", lambda *a, **k: False)
+    merge(srv)
+    srv.app.tick_merge()
+    assert srv.services.words("bootstrap") != []  # 서비스는 올라갔다가
+    assert srv.services.words("bootout") != []  # 내려왔다
+    assert srv.retired_calls == []
+    assert not worker_config_path(srv.cfg).exists()
+
+
+def test_review1_low3_the_previous_worker_config_comes_back_when_writing_the_new_one_fails(
+    srv, monkeypatch
+):
+    from remote_ci_monitor import coordinators
+
+    conf = worker_config_path(srv.cfg)
+    conf.parent.mkdir(parents=True, exist_ok=True)
+    conf.write_text("# mine\n")
+
+    def boom(*a, **k):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(coordinators, "write_private", boom)
+    merge(srv)
+    srv.app.tick_merge()
+    assert conf.read_text() == "# mine\n"
+    assert read_marker(srv.cfg.data_dir) is None
