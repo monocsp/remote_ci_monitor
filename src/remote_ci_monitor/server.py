@@ -48,6 +48,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 from remote_ci_monitor import __version__
+from remote_ci_monitor import leave as leave_proof
 from remote_ci_monitor.capabilities import (
     CHECK_LABEL,
     CHECK_REQUESTER,
@@ -188,7 +189,7 @@ from remote_ci_monitor.core.status import (
     step_timeline_json,
 )
 from remote_ci_monitor.core.supersede import SUPERSEDE_OFF, successor_of, superseded_by
-from remote_ci_monitor.devices import DevicesMixin
+from remote_ci_monitor.devices import DevicesMixin, _removal_body
 from remote_ci_monitor.events import (
     JOB_KINDS,
     KIND_HOST_SAMPLE,
@@ -5399,6 +5400,72 @@ class App(
         self.handover_cancel_for_leave(token.name)  # mutcheck: m9-leave-route-skips-handover-cancel
         return self.remove_device(lambda: row, token)
 
+    def _page_computers(
+        self, token: TokenInfo, addr: str
+    ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+        """서브 화면의 증명 두 길(M10 §4.6) — (토큰 길, 주소 길). `here_answer` 와 같은 재료다."""
+        rows = self._workers()
+        worker_hosts = {w.name: self.host_of(w.name) for w in rows}
+        alive = {w.name for w in rows if self.worker_alive(w, self.now_fn())}
+        local_key = self.local_host_key()
+        local_label = pair_core.clean_pair_label(
+            socket.gethostname().split(".", 1)[0][: pair_core.PAIR_HOST_NAME_MAX]
+        )
+        by_addr = computer_by_addr(
+            addr, self.heard_addrs(), self._own_ips(), worker_hosts, local_key, local_label, alive
+        )
+        by_token = computer_of(
+            token, self.store.list_tokens(), worker_hosts, local_label, local_key
+        )
+        return by_token, by_addr
+
+    def devices_here_doc(self, token: TokenInfo, addr: str) -> dict[str, Any]:
+        """`GET /api/devices/here`(M10 §4.6) — 이 브라우저의 컴퓨터가 가진 워커 줄만.
+
+        증명이 맞으면 `why: null` 과 그 컴퓨터의 워커 줄이다. 토큰이 컴퓨터를 말하지 못하면
+        `no_computer`, 토큰 길과 주소 길이 어긋나면 `address_mismatch` 이고 줄은 비운다.
+        못 만들면 예외가 그대로 5xx 다(빈 줄로 답하지 않는다)."""
+        now = self.now_fn()
+        by_token, by_addr = self._page_computers(token, addr)
+        why = leave_proof.page_proof(by_token, by_addr)
+        devices: list[dict[str, Any]] = []
+        if why is None and by_token is not None:
+            mine = set(by_token["workers"])
+            devices = [
+                r for r in self._device_rows(now) if r["name"] in mine
+            ]  # mutcheck: device-here-other-computers
+        return {
+            "v": 1,
+            "generated_at": iso(now),
+            "computer": by_token,
+            "why": why,
+            "devices": devices,
+        }
+
+    def leave_this_computer(
+        self, token: TokenInfo, addr: str, read_body: Callable[[], Any]
+    ) -> tuple[int, dict[str, Any]]:
+        """`POST /api/devices/leave`(M10 §4.6 · 결정 629) — 인증은 부른 쪽이 했다.
+
+        차례: 본문 → 증명(토큰 길 · 주소 길 둘 다) → 짝지은 워커인가 → 교체 취소 → 삭제.
+        증명과 짝 검사가 거절하면 아무것도 바뀌지 않는다."""
+        name, connected_at, shown = _removal_body(self._read_removal(read_body))
+        by_token, by_addr = self._page_computers(token, addr)
+        why = leave_proof.page_proof(by_token, by_addr, name)
+        if why is not None:
+            raise ApiError(403, "this page is not on the computer of that device", code=why)
+        row = next((r for r in self._device_rows(self.now_fn()) if r["name"] == name), None)
+        if row is not None and row["paired"] is not True:  # mutcheck: device-leave-unpaired-allowed
+            raise ApiError(
+                409,
+                "this worker was not paired, so it cannot clean itself up — run `rcm leave` on it",
+                code="device_not_paired",
+            )
+        # 교체 대상이 `offered` · `copying` 이면 교체를 먼저 취소한다(M9 약속 H, LV124)
+        self.handover_cancel_for_leave(name)  # mutcheck: m9-devices-leave-skips-handover-cancel
+        body = {"name": name, "connected_at": connected_at, "jobs": shown}
+        return self.remove_device(lambda: body, token)
+
     def worker_spec_for(self, token: TokenInfo, query_pool: str | None = None) -> dict[str, Any]:
         """`GET /worker/spec` — 워커 토큰이면 누구나(등록 전에도 잴 수 있다). 그 토큰의 풀로
         거른다(M5t-c §4.5 · 결정 294 — 풀은 `spec_pool_for`, 프리셋은 `spec_presets_for_pool`).
@@ -7618,6 +7685,18 @@ class Handler(HandoverHandlerMixin, ShelfHandlerMixin, BaseHTTPRequestHandler):
                 self._send_json(200, self.app.devices_doc())
             else:
                 self._send_json(*self.app.remove_device(self._json_body, t))
+            return
+        if path in ("/api/devices/here", "/api/devices/leave"):
+            # M10 §4.6 · 결정 629 — 서브의 브라우저가 자기 컴퓨터를 끊는 두 라우트. client · admin
+            # 토큰을 받고(워커 403 · 토큰 없음 401) 어느 쪽이든 같은 증명을 거친다.
+            # 메서드 → 인증 → 본문 → 증명 순서다
+            self._only(method, "GET" if path == "/api/devices/here" else "POST")
+            t = self.app.require_client_token(self._token())
+            addr = str(self.client_address[0])
+            if path == "/api/devices/here":
+                self._send_json(200, self.app.devices_here_doc(t, addr))
+            else:
+                self._send_json(*self.app.leave_this_computer(t, addr, self._json_body))
             return
         m = _RECHECK_RE.match(path)
         if m:

@@ -816,3 +816,42 @@ def run(args: Any, env: Env | None = None) -> Result:
     if getattr(args, "json", False):
         env.out(json.dumps(result.doc()))
     return result
+
+
+# ── 서브의 화면이 부르는 끊기의 증명(M10 §4.6 · 결정 629) — 서버가 쓴다 ──────────────────
+
+#: 토큰이 어느 컴퓨터도 가리키지 못한다(관리자 · 짝짓지 않은 토큰 · 모호함)
+WHY_NO_COMPUTER = "no_computer"
+#: 토큰 길은 답했지만 요청 주소가 그 컴퓨터의 워커가 말한 주소와 맞지 않는다(`here` 의 낱말)
+WHY_ADDRESS_MISMATCH = "address_mismatch"
+#: 대상이 이 컴퓨터의 워커가 아니다(`POST` 의 403 코드)
+WHY_NOT_THIS_COMPUTER = "not_this_computer"
+
+
+def page_proof(
+    by_token: dict[str, Any] | None, by_addr: dict[str, Any] | None, name: str | None = None
+) -> str | None:
+    """이 요청이 「이 컴퓨터」에서 온 것인가 — 증명이 맞으면 None, 아니면 까닭 낱말.
+
+    둘 다 맞아야 한다. 토큰 길(`computer_of`)이 컴퓨터를 말하고, 주소 길(`computer_by_addr`)이 같은
+    컴퓨터를 말한다. `name` 이 있으면 그 워커가 두 길의 `workers` 에 모두 있어야 한다(끊기). 없으면
+    두 컴퓨터가 겹치기만 하면 된다(읽기). 이름표(`paired_host`)만으로는 정하지 않는다."""
+    if by_token is None:
+        return WHY_NO_COMPUTER
+    if name is None:
+        return None if _overlaps(by_token, by_addr) else WHY_ADDRESS_MISMATCH
+    if name not in by_token.get("workers", ()):  # mutcheck: device-leave-any-client
+        return WHY_NOT_THIS_COMPUTER
+    if by_addr is None or name not in by_addr.get(
+        "workers", ()
+    ):  # mutcheck: device-leave-label-only
+        return WHY_NOT_THIS_COMPUTER
+    return None
+
+
+def _overlaps(a: dict[str, Any], b: dict[str, Any] | None) -> bool:
+    if b is None:
+        return False
+    if a.get("local") and b.get("local"):
+        return True
+    return bool(set(a.get("workers", ())) & set(b.get("workers", ())))
