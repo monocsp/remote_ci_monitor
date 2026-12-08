@@ -5537,31 +5537,38 @@ def cmd_worker(args: argparse.Namespace) -> int:
         _info(f"signal {signum}: stopping — running jobs are reported as lost")
         worker.stop()
 
-    signal.signal(signal.SIGINT, _stop)
-    signal.signal(signal.SIGTERM, _stop)
+    # 같은 프로세스에서 `cmd_worker` 가 돌아온 뒤에도 우리 처리기가 남지 않게 옛 것을 저장해 둔다
+    old_int = signal.signal(signal.SIGINT, _stop)
+    old_term = signal.signal(signal.SIGTERM, _stop)
     try:
-        code = worker.run()
-    except WorkerFollow as e:
-        if not following:
-            _err(e.message)
-            return e.code
-        return _worker_follow_409(args, cfg, worker, e)
-    except WorkerExit as e:
-        if e.message:
-            _err(e.message)
+        try:
+            code = worker.run()
+        except WorkerFollow as e:
+            if not following:
+                _err(e.message)
+                return e.code
+            return _worker_follow_409(args, cfg, worker, e)
+        except WorkerExit as e:
+            if e.message:
+                _err(e.message)
+            ended = _worker_leave_end(args, cfg, worker)
+            return e.code if ended is None else ended
         ended = _worker_leave_end(args, cfg, worker)
-        return e.code if ended is None else ended
-    ended = _worker_leave_end(args, cfg, worker)
-    if ended is not None:
-        return ended
-    if worker.restart_for is None or worker.signalled or not following:
-        return code
-    # 드레인이 끝났다 — 잡은 다 보고했다. 측정 프로브를 정리하고 설치본으로 다시 실행한다(§3.3 의 5)
-    worker.release_probes()
-    worker.log(
-        f"drained — restarting through the installed rcm for v{follow.clean(worker.restart_for)}"
-    )
-    return _worker_exec_installed(args, worker, code)
+        if ended is not None:
+            return ended
+        if worker.restart_for is None or worker.signalled or not following:
+            return code
+        # 드레인이 끝났다 — 잡은 다 보고했다. 측정 프로브를 정리하고 설치본으로 다시
+        # 실행한다(§3.3 의 5)
+        worker.release_probes()
+        worker.log(
+            "drained — restarting through the installed rcm "
+            f"for v{follow.clean(worker.restart_for)}"
+        )
+        return _worker_exec_installed(args, worker, code)
+    finally:
+        signal.signal(signal.SIGINT, old_int)  # mutcheck: worker-signal-handlers-not-restored
+        signal.signal(signal.SIGTERM, old_term)
 
 
 def _worker_discover(cfg: Any, *, paired: bool, discovered: bool) -> Any:
