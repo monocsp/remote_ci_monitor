@@ -25773,6 +25773,633 @@ MUTANTS = (
             "test_ho92_d_a_one_time_server_follows_but_does_not_write_the_move",
         ),
     ),
+    Mutant(
+        # heartbeat 응답의 `handover` 를 대상이 아닌 워커에도 싣는다 — 대상을 알아보는 갈래를 지운다
+        name="m9-handover-not-target-only",
+        path="src/remote_ci_monitor/handover.py",
+        old=(
+            '        if token.name != row.get("target'
+            '_name"):  # mutcheck: m9-handover-not-ta'
+            "rget-only\n"
+        ),
+        new="        if False:\n",
+        tests=(
+            "tests/test_handover_flow.py::test_ho94_only_the_target_sees_the_handover_key_in_its_heartbeat",
+        ),
+    ),
+    Mutant(
+        # 봉인된 서버가 `/worker/*` 에 503 이 아니라 409 로 답한다
+        name="m9-worker-gate-409",
+        path="src/remote_ci_monitor/core/handover.py",
+        old=(
+            "            # mutcheck: m9-worker-gate-4"
+            "09\n"
+            "            return _refuse(503, HANDING_"
+            "OVER)\n"
+        ),
+        new=("            return _refuse(409, HANDING_OVER)\n"),
+        tests=(
+            "tests/test_handover_flow.py::test_ho104_a_sealed_coordinator_answers_other_workers_with_503",
+        ),
+    ),
+    Mutant(
+        # `_route` 의 교체 관문을 지운다 — 봉인된 · 대기 중인 서버가 아무 요청이나 받는다
+        name="m9-handover-gate-skipped",
+        path="src/remote_ci_monitor/server.py",
+        old=(
+            "        # mutcheck: m9-handover-gate-ski"
+            "pped\n"
+            "        early = self.app.handover_gate(m"
+            'ethod, path, self.headers.get("Authoriza'
+            'tion"))\n'
+        ),
+        new="        early = None\n",
+        tests=(
+            "tests/test_handover_flow.py::test_ho104_a_sealed_coordinator_answers_other_workers_with_503",
+            "tests/test_handover_retire.py::test_ho51_ho52_ho168_a_pending_coordinator_takes_no_job_and_does_not_advertise",
+        ),
+    ),
+    Mutant(
+        # 드레인이 시작돼도 정지를 걸지 않는다 — 레인이 계속 잡을 집는다
+        name="m9-handover-no-pause",
+        path="src/remote_ci_monitor/handover.py",
+        old=('        if row["prior_paused"] is None:  # mutcheck: m9-handover-no-pause\n'),
+        new="        if False:\n",
+        tests=("tests/test_handover_flow.py::test_ho41_a_draining_coordinator_hands_out_no_job",),
+    ),
+    Mutant(
+        # 봉인 조건이 도는 잡을 기다리지 않는다
+        name="m9-handover-seal-with-running",
+        path="src/remote_ci_monitor/handover.py",
+        old=("        if working:  # mutcheck: m9-handover-seal-with-running\n"),
+        new="        if False:\n",
+        tests=(
+            "tests/test_handover_flow.py::test_ho42_draining_waits_for_the_running_job_then_seals",
+        ),
+    ),
+    Mutant(
+        # 봉인 조건이 수집 · 업로드 중인 묶음을 세지 않는다
+        name="m9-seal-with-uploading-bundle",
+        path="src/remote_ci_monitor/handover.py",
+        old=(
+            "        # mutcheck: m9-seal-with-uploadi"
+            "ng-bundle\n"
+            '        working = busy["running"] or bus'
+            'y["uploading"] or busy["bundles"]\n'
+        ),
+        new=('        working = busy["running"] or busy["uploading"]\n'),
+        tests=(
+            "tests/test_handover_flow.py::test_ho80_an_uploading_bundle_keeps_the_coordinator_draining",
+        ),
+    ),
+    Mutant(
+        # 스토어 관문을 지운다 — 봉인된 서버에도 점검 스위퍼 · 반복 시도가 잡 행을 넣는다
+        name="m9-store-allows-job-after-seal",
+        path="src/remote_ci_monitor/store.py",
+        old=("        if state in gated:  # mutcheck: m9-store-allows-job-after-seal\n"),
+        new="        if False:\n",
+        tests=(
+            "tests/test_handover_flow.py::test_ho64_a_sealed_coordinator_adds_no_job_row_by_any_path",
+        ),
+    ),
+    Mutant(
+        # 대상의 heartbeat 가 리스를 늘리지 않는다 — 복사가 길면 취소된다
+        name="m9-lease-not-from-heartbeat",
+        path="src/remote_ci_monitor/handover.py",
+        old=(
+            '                    cur["lease_until"] ='
+            " new_lease  # mutcheck: m9-lease-not-fro"
+            "m-heartbeat\n"
+        ),
+        new=('                    cur["lease_until"] = cur.get("lease_until") or new_lease\n'),
+        tests=("tests/test_handover_flow.py::test_ho140_heartbeats_keep_a_copying_handover_alive",),
+    ),
+    Mutant(
+        # 취소가 봉인 때 만든 자기 토큰 행을 남긴다
+        name="m9-cancel-keeps-self-token",
+        path="src/remote_ci_monitor/handover.py",
+        old=(
+            '            if row.get("self_token_name"):  # mutcheck: m9-cancel-keeps-self-token\n'
+        ),
+        new="            if False:\n",
+        tests=(
+            "tests/test_handover_flow.py::test_ho107_a_cancelled_handover_leaves_no_self_token_and_no_folder",
+        ),
+    ),
+    Mutant(
+        # 받기 라우트가 대상이 아닌 워커 토큰도 받는다
+        name="m9-file-route-any-token",
+        path="src/remote_ci_monitor/handover.py",
+        old=(
+            '        if token.name != row.get("target'
+            '_name"):  # mutcheck: m9-file-route-any-'
+            "token\n"
+        ),
+        new="        if False:\n",
+        tests=(
+            "tests/test_handover_files.py::test_ho98_a_worker_that_is_not_the_target_cannot_read_a_file",
+        ),
+    ),
+    Mutant(
+        # 받기 라우트가 평문 목록에 없는 경로도 내준다
+        name="m9-file-route-any-path",
+        path="src/remote_ci_monitor/handover.py",
+        old=(
+            "        # mutcheck: m9-file-route-any-pa"
+            "th\n"
+            "        full = index.get(rel) if isinsta"
+            "nce(rel, str) else None\n"
+        ),
+        new=("        full = self.config.data_dir / rel if isinstance(rel, str) else None\n"),
+        tests=("tests/test_handover_files.py::test_ho99_the_file_route_serves_only_listed_paths",),
+    ),
+    Mutant(
+        # `HANDOVER_SKIP` 을 무시한다 — 작업 폴더와 미러가 목록에 든다
+        name="m9-skip-list-ignored",
+        path="src/remote_ci_monitor/core/handover.py",
+        old=(
+            "    if (\n"
+            "        parts[0] in HANDOVER_SKIP_TOP or"
+            " rel in HANDOVER_SKIP_FILES\n"
+            "    ):  # mutcheck: m9-skip-list-ignored"
+            "\n"
+        ),
+        new="    if rel in HANDOVER_SKIP_FILES:\n",
+        tests=(
+            "tests/test_handover_files.py::test_ho97_the_copy_list_has_the_outside_folders_but_not_workspaces",
+        ),
+    ),
+    Mutant(
+        # `plain_file_list` 가 `pair.key` 와 `ssh/` 를 빼지 않는다
+        name="m9-secrets-in-plain",
+        path="src/remote_ci_monitor/core/handover.py",
+        old=(
+            "        # mutcheck: m9-secrets-in-plain\n"
+            "        if is_sealed_path(rel) or is_ski"
+            'pped(rel) or rel.split("/")[0] in outsid'
+            "e:\n"
+        ),
+        new=('        if is_skipped(rel) or rel.split("/")[0] in outside:\n'),
+        tests=(
+            "tests/test_handover_files.py::test_ho143_the_pair_key_and_ssh_never_travel_in_plain",
+        ),
+    ),
+    Mutant(
+        # 은퇴 증명 R 의 원문을 행에 넣는다 — DB 사본이 R 을 싣는다
+        name="m9-retire-secret-in-db",
+        path="src/remote_ci_monitor/handover.py",
+        old=("                # mutcheck: m9-retire-secret-in-db\n                tx.put(row)\n"),
+        new=('                row["retire_secret"] = retire.hex()\n                tx.put(row)\n'),
+        tests=(
+            "tests/test_handover_retire.py::test_ho101_the_retire_secret_is_in_no_copy_and_no_list",
+        ),
+    ),
+    Mutant(
+        # 대기 B 가 `retired_proof` 의 해시를 보지 않고 live 가 된다
+        name="m9-pending-ignores-proof-hash",
+        path="src/remote_ci_monitor/handover.py",
+        old=("        if proof_ok:  # mutcheck: m9-pending-ignores-proof-hash\n"),
+        new="        if True:\n",
+        tests=(
+            "tests/test_handover_retire.py::test_ho53_ho110_the_retired_proof_decides_when_b_goes_live",
+        ),
+    ),
+    Mutant(
+        # 자기 워커 토큰으로 온 요청을 live 의 증거로 보지 않는다
+        name="m9-self-token-not-evidence",
+        path="src/remote_ci_monitor/handover.py",
+        old=(
+            "                # mutcheck: m9-self-toke"
+            "n-not-evidence\n"
+            "                is_self = state == ch.PE"
+            'NDING and tok.name == row.get("self_toke'
+            'n_name")\n'
+        ),
+        new="                is_self = False\n",
+        tests=(
+            "tests/test_handover_retire.py::test_ho103_the_old_coordinators_worker_token_makes_b_live",
+        ),
+    ),
+    Mutant(
+        # 은퇴한 옛 메인이 `worker.toml` 을 쓰지 않는다
+        name="m9-old-main-no-worker",
+        path="src/remote_ci_monitor/handover.py",
+        old=(
+            "        # mutcheck: m9-old-main-no-worke"
+            "r\n"
+            "        write_private(target, text.encod"
+            'e("utf-8"))\n'
+        ),
+        new="        pass\n",
+        tests=(
+            "tests/test_handover_retire.py::test_ho105_ho106_the_retired_coordinator_becomes_a_worker_of_the_new_one",
+        ),
+    ),
+    Mutant(
+        # 은퇴가 서버 서비스를 끈다 — 은퇴 모드가 돌 자리가 없어진다
+        name="m9-retired-server-service-disabled",
+        path="src/remote_ci_monitor/handover.py",
+        old=(
+            "    # mutcheck: m9-retired-server-servic"
+            "e-disabled\n"
+            "    update_marker(data_dir, became_sub_a"
+            "t=iso(datetime.now().astimezone()))\n"
+        ),
+        new=(
+            '    install.SYSTEM.run(["launchctl", "di'
+            'sable", "gui/501/com.example.rcm-server"'
+            "])\n"
+            "    update_marker(data_dir, became_sub_a"
+            "t=iso(datetime.now().astimezone()))\n"
+        ),
+        tests=(
+            "tests/test_handover_retire.py::test_ho105_ho106_the_retired_coordinator_becomes_a_worker_of_the_new_one",
+        ),
+    ),
+    Mutant(
+        # `handed-over.json` 이 있는데 은퇴 모드 대신 App(큐)을 띄운다
+        name="m9-retired-start-opens-app",
+        path="src/remote_ci_monitor/handover.py",
+        old=("    # mutcheck: m9-retired-start-opens-app\n    return PreServe(retired=marker)\n"),
+        new="    return PreServe()\n",
+        tests=(
+            "tests/test_handover_retire.py::test_ho1_ho149_ho150_ho183_a_restarted_retired_coordinator_serves_the_retired_mode",
+        ),
+    ),
+    Mutant(
+        # 표식이 지워진 A 가 `retired` 행을 지우지 않는다
+        name="m9-undo-keeps-retired-row",
+        path="src/remote_ci_monitor/handover.py",
+        old=("        # mutcheck: m9-undo-keeps-retired-row\n        tx.clear()\n"),
+        new="        pass\n",
+        tests=(
+            "tests/test_handover_retire.py::test_ho71_a_person_who_removes_the_marker_gets_the_coordinator_back",
+        ),
+    ),
+    Mutant(
+        # `cmd_token` 이 교체 중인 DB 를 거절하지 않는다
+        name="m9-token-cmd-during-handover",
+        path="src/remote_ci_monitor/cli.py",
+        old=("    if why:  # mutcheck: m9-token-cmd-during-handover\n"),
+        new="    if False:\n",
+        tests=(
+            "tests/test_handover_retire.py::test_ho60_rcm_token_refuses_while_a_handover_drains",
+        ),
+    ),
+    Mutant(
+        # `open_box` 가 꼬리표를 보지 않는다
+        name="m9-key-box-tag-not-checked",
+        path="src/remote_ci_monitor/core/handover.py",
+        old=(
+            "    # mutcheck: m9-key-box-tag-not-check"
+            "ed\n"
+            "    if not same_mac(tag, _tag(k_box, lab"
+            "el, box_id, nonce_hex, ct_hex)):\n"
+        ),
+        new="    if False:\n",
+        tests=("tests/test_handover_files.py::test_ho45_a_changed_tag_byte_opens_nothing",),
+    ),
+    Mutant(
+        # 리스 만료 취소가 교체 전의 정지 상태를 되돌리지 않는다
+        name="m9-handover-lease-not-restoring-pause",
+        path="src/remote_ci_monitor/handover.py",
+        old=(
+            '            if row.get("state") in (\n'
+            "                ch.DRAINING,\n"
+            "                ch.SEALED,\n"
+            "            ):  # mutcheck: m9-handover-"
+            "lease-not-restoring-pause\n"
+        ),
+        new="            if False:\n",
+        tests=(
+            "tests/test_handover_flow.py::test_ho43_a_silent_target_cancels_a_drain_and_the_pause_goes_back",
+        ),
+    ),
+    Mutant(
+        # 취소된 교체의 confirm 이 행이 없는 것을 보지 않는다
+        name="m9-confirm-after-expiry",
+        path="src/remote_ci_monitor/handover.py",
+        old=(
+            "        # mutcheck: m9-confirm-after-exp"
+            "iry\n"
+            '        if row is None or row.get("kind"'
+            ') != ch.KIND_HANDOVER or row.get("id") !'
+            "= hid:\n"
+        ),
+        new="        if False:\n",
+        tests=(
+            "tests/test_handover_retire.py::test_ho47_a_cancelled_handover_cannot_be_confirmed",
+        ),
+    ),
+    Mutant(
+        # 봉인 커밋이 `sealed` 를 쓰지 않는다 — 사본이 봉인 상태를 담지 못한다(근사)
+        name="m9-copy-before-seal",
+        path="src/remote_ci_monitor/handover.py",
+        old=('            row["state"] = ch.SEALED\n            row["self_token_name"] = name\n'),
+        new=('            row["state"] = ch.DRAINING\n            row["self_token_name"] = name\n'),
+        tests=(
+            "tests/test_handover_retire.py::test_ho51_ho52_ho168_a_pending_coordinator_takes_no_job_and_does_not_advertise",
+        ),
+    ),
+    Mutant(
+        # `db_served_at` 뒤에도 리스 만료가 교체를 취소한다
+        name="m9-sealed-lease-cancels",
+        path="src/remote_ci_monitor/handover.py",
+        old=('            if row.get("db_served_at"):  # mutcheck: m9-sealed-lease-cancels\n'),
+        new="            if False:\n",
+        tests=(
+            "tests/test_handover_retire.py::test_ho141_a_silent_target_after_the_database_left_keeps_the_seal",
+        ),
+    ),
+    Mutant(
+        # 봉인 A 가 `to_url` 의 증명을 보고도 은퇴하지 않는다
+        name="m9-sealed-ignores-live-target",
+        path="src/remote_ci_monitor/handover.py",
+        old=("        if not proven:  # mutcheck: m9-sealed-ignores-live-target\n"),
+        new="        if True:\n",
+        tests=(
+            "tests/test_handover_retire.py::test_ho142_a_sealed_coordinator_retires_when_it_sees_the_new_one_alive",
+        ),
+    ),
+    Mutant(
+        # 다시 켤 때 `self-worker.json` 이 없는 봉인을 그대로 둔다
+        name="m9-seal-copy-incomplete-kept",
+        path="src/remote_ci_monitor/handover.py",
+        old=(
+            "        interrupted = not has_worker_file  # mutcheck: m9-seal-copy-incomplete-kept\n"
+        ),
+        new="        interrupted = False\n",
+        tests=(
+            "tests/test_handover_retire.py::test_ho144_a_coordinator_killed_between_the_copy_and_the_worker_file_cancels",
+        ),
+    ),
+    Mutant(
+        # 다시 켠 은퇴 A 가 ⑥ 서브가 되기를 건너뛴다
+        name="m9-retired-restart-skips-sub",
+        path="src/remote_ci_monitor/handover.py",
+        old=(
+            "        # mutcheck: m9-retired-restart-s"
+            "kips-sub\n"
+            "        become_sub(config, marker, pair_"
+            "key_loader(), log)\n"
+        ),
+        new="        pass\n",
+        tests=(
+            "tests/test_handover_retire.py::test_ho145_a_coordinator_killed_after_the_marker_finishes_retiring_on_restart",
+        ),
+    ),
+    Mutant(
+        # ⑥ 이 실패해도 종료 0 이다 — 서비스 관리자가 다시 띄우지 않는다
+        name="m9-sub-service-failure-exits-0",
+        path="src/remote_ci_monitor/handover.py",
+        old=('            self._finished("exit", 1)  # mutcheck: m9-sub-service-failure-exits-0\n'),
+        new='            self._finished("exit", 0)\n',
+        tests=(
+            "tests/test_handover_retire.py::test_ho146_a_failing_service_install_makes_the_server_exit_nonzero",
+        ),
+    ),
+    Mutant(
+        # `live: true` 인데 행이 `pending` 이면 불일치로 보고 종료 2 로 끝난다
+        name="m9-live-file-pending-exits",
+        path="src/remote_ci_monitor/handover.py",
+        old=(
+            "    # mutcheck: m9-live-file-pending-exi"
+            "ts\n"
+            "    if same and state == ch.PENDING:  # "
+            "S-2 · S-3\n"
+        ),
+        new=(
+            "    if same and state == ch.PENDING and "
+            "live:\n"
+            '        raise HandoverStartupError("hand'
+            "over-in.json does not match this databas"
+            'e")\n'
+            "    if same and state == ch.PENDING:  # "
+            "S-2 · S-3\n"
+        ),
+        tests=(
+            "tests/test_handover_retire.py::test_ho147_a_restart_with_live_true_finishes_going_live",
+        ),
+    ),
+    Mutant(
+        # 다시 켠 B 가 옛 워커 서비스를 내리지 않는다
+        name="m9-live-resume-skips-old-worker",
+        path="src/remote_ci_monitor/handover.py",
+        old=(
+            "            # mutcheck: m9-live-resume-s"
+            "kips-old-worker\n"
+            "            finish_live_services(infile,"
+            " self.log)  # ③\n"
+        ),
+        new="            pass\n",
+        tests=(
+            "tests/test_handover_retire.py::test_ho148_a_restart_with_live_true_and_no_row_removes_the_old_worker_service",
+        ),
+    ),
+    Mutant(
+        # 은퇴 모드가 confirm 에 증명으로 답하지 않는다
+        name="m9-retired-confirm-not-answered",
+        path="src/remote_ci_monitor/retired.py",
+        old=(
+            "            # mutcheck: m9-retired-confi"
+            "rm-not-answered\n"
+            '            if path == "/worker/handover'
+            '/confirm":\n'
+        ),
+        new="            if False:\n",
+        tests=(
+            "tests/test_handover_retire.py::test_ho1_ho149_ho150_ho183_a_restarted_retired_coordinator_serves_the_retired_mode",
+        ),
+    ),
+    Mutant(
+        # 은퇴 모드가 `worker.toml` 이 없어져도 계속 돈다
+        name="m9-retired-mode-never-exits",
+        path="src/remote_ci_monitor/retired.py",
+        old=(
+            "            # mutcheck: m9-retired-mode-"
+            "never-exits\n"
+            "            if to_url is None:  # M10 의 "
+            "끊기가 `worker.toml` 을 치웠다 — 메인으로 뜨지 않는다\n"
+        ),
+        new="            if False:\n",
+        tests=(
+            "tests/test_handover_retire.py::test_ho151_the_retired_mode_ends_with_zero_when_the_worker_config_is_gone",
+        ),
+    ),
+    Mutant(
+        # `handover_cancel_for_leave` 가 교체를 취소하지 않고 참만 돌려준다
+        name="m9-leave-keeps-handover",
+        path="src/remote_ci_monitor/handover.py",
+        old=(
+            "        # mutcheck: m9-leave-keeps-hando"
+            "ver\n"
+            "        return self._cancel(\n"
+            '            str(row["id"]), code=ch.CODE'
+            "_TARGET_LEFT, only_states=(ch.OFFERED, c"
+            "h.COPYING)\n"
+            "        )\n"
+        ),
+        new="        return True\n",
+        tests=("tests/test_handover_flow.py::test_ho152_a_leaving_target_cancels_an_offer",),
+    ),
+    Mutant(
+        # confirm 이 증명 비교를 하지 않는다
+        name="m9-confirm-proof-not-checked",
+        path="src/remote_ci_monitor/handover.py",
+        old=("        if not proof_ok:  # mutcheck: m9-confirm-proof-not-checked\n"),
+        new="        if False:\n",
+        tests=("tests/test_handover_retire.py::test_ho153_a_wrong_proof_does_not_retire",),
+    ),
+    Mutant(
+        # 상자 키에서 키 교환값을 뺀다(`K_box = K`) — 짝짓기를 엿본 사람이 상자를 연다
+        name="m9-box-key-without-dh",
+        path="src/remote_ci_monitor/handover.py",
+        old=(
+            "        # mutcheck: m9-box-key-without-d"
+            "h\n"
+            '        return ch.box_key(k, str(row["id'
+            '"]), ch.dh_shared(b, a))\n'
+        ),
+        new="        return k\n",
+        tests=(
+            "tests/test_handover_files.py::test_ho154_a_pairing_eavesdropper_with_only_k_cannot_open_a_box",
+        ),
+    ),
+    Mutant(
+        # 은퇴 모드 안내 쪽이 새 주소를 싣지 않는다
+        name="m9-retired-page-without-link",
+        path="src/remote_ci_monitor/retired.py",
+        old=(
+            "        # mutcheck: m9-retired-page-with"
+            "out-link\n"
+            "        f'<p>The coordinator moved to <a"
+            ' href="{safe}">{safe}</a>.</p>\'\n'
+        ),
+        new='        "<p>The coordinator moved.</p>"\n',
+        tests=(
+            "tests/test_handover_retire.py::test_ho1_ho149_ho150_ho183_a_restarted_retired_coordinator_serves_the_retired_mode",
+        ),
+    ),
+    Mutant(
+        # 다시 켠 A 가 교체 행을 지운다
+        name="m9-restart-loses-state",
+        path="src/remote_ci_monitor/handover.py",
+        old=('        hid = str(row.get("id"))  # mutcheck: m9-restart-loses-state\n'),
+        new=('        hid = str(row.get("id"))\n        self._cancel(hid, code="restart")\n'),
+        tests=(
+            "tests/test_handover_retire.py::test_ho167_a_restarted_coordinator_keeps_its_state_and_pause",
+        ),
+    ),
+    Mutant(
+        # 다시 켠 대기 B 가 증명 없이 live 가 된다
+        name="m9-pending-restart-goes-live",
+        path="src/remote_ci_monitor/handover.py",
+        old=("        finish = live  # mutcheck: m9-pending-restart-goes-live\n"),
+        new="        finish = True\n",
+        tests=(
+            "tests/test_handover_retire.py::test_ho51_ho52_ho168_a_pending_coordinator_takes_no_job_and_does_not_advertise",
+        ),
+    ),
+    Mutant(
+        # confirm 이 `to_url` 의 hello 결과를 보지 않고 은퇴한다
+        name="m9-confirm-skips-reach-check",
+        path="src/remote_ci_monitor/handover.py",
+        old=("        if not reached:  # mutcheck: m9-confirm-skips-reach-check\n"),
+        new="        if False:\n",
+        tests=(
+            "tests/test_handover_retire.py::test_ho169_an_unreachable_new_coordinator_blocks_the_retirement",
+        ),
+    ),
+    Mutant(
+        # confirm 이 hello 뒤에 행을 다시 읽지 않고 표식 ① 을 쓴다
+        name="m9-delete-during-retire-keeps-marker",
+        path="src/remote_ci_monitor/handover.py",
+        old=("            if gone:  # mutcheck: m9-delete-during-retire-keeps-marker\n"),
+        new="            if False:\n",
+        tests=(
+            "tests/test_handover_retire.py::test_ho179_a_cancel_during_the_reach_check_beats_the_confirm",
+        ),
+    ),
+    Mutant(
+        # ⓪ 의 낡은 표식 갈래를 지운다 — 은퇴를 이으려다 ⑥ 에서 1 로 끝난다
+        name="m9-stale-marker-not-undone",
+        path="src/remote_ci_monitor/handover.py",
+        old=(
+            "    # mutcheck: m9-stale-marker-not-undo"
+            "ne\n"
+            "    if row is None and not has_sealed_wo"
+            "rker:  # 낡은 표식(A-8) — 메인으로 뜬다\n"
+        ),
+        new="    if False:\n",
+        tests=(
+            "tests/test_handover_retire.py::test_ho180_a_stale_marker_is_set_aside_and_the_server_starts_as_the_coordinator",
+        ),
+    ),
+    Mutant(
+        # `/api/handover` 의 관리자 검사를 지운다
+        name="m9-handover-admin-check-skipped",
+        path="src/remote_ci_monitor/handover.py",
+        old=(
+            "            t = h.app.require_admin(h._t"
+            "oken())  # mutcheck: m9-handover-admin-c"
+            "heck-skipped\n"
+        ),
+        new="            t = h._token()\n",
+        tests=(
+            "tests/test_handover_flow.py::test_ho24_offer_needs_an_admin_token",
+            "tests/test_handover_flow.py::test_ho182_the_admin_routes_refuse_everyone_but_an_admin",
+        ),
+    ),
+    Mutant(
+        # 은퇴 모드의 confirm 이 증명을 보지 않고 R 을 준다
+        name="m9-retired-confirm-skips-proof",
+        path="src/remote_ci_monitor/retired.py",
+        old=(
+            "            # mutcheck: m9-retired-confi"
+            "rm-skips-proof\n"
+            "            ok = ok and ch.confirm_proof"
+            "_ok(pair_key, hid, to_url, proof)\n"
+        ),
+        new="            ok = ok\n",
+        tests=(
+            "tests/test_handover_retire.py::test_ho1_ho149_ho150_ho183_a_restarted_retired_coordinator_serves_the_retired_mode",
+        ),
+    ),
+    Mutant(
+        # 낡은 표식 판정이 `became_sub_at` 을 보지 않는다 — ⑥ 을 마친 옛 컴퓨터가 메인으로 뜬다
+        name="m9-stale-marker-ignores-sub-mark",
+        path="src/remote_ci_monitor/handover.py",
+        old=(
+            "    # mutcheck: m9-stale-marker-ignores-"
+            "sub-mark\n"
+            '    if marker.get("became_sub_at"):  # ⑥'
+            " 이 끝났다 — 지워지지 않는 증거다(A-9)\n"
+        ),
+        new="    if False:\n",
+        tests=(
+            "tests/test_handover_retire.py::test_ho185_a_marker_with_became_sub_and_no_worker_config_exits_zero_without_a_database",
+        ),
+    ),
+    Mutant(
+        # abort 가 `_handover_lock` 을 잡지 않는다
+        name="m9-abort-skips-handover-lock",
+        path="src/remote_ci_monitor/handover.py",
+        old=("        with self._handover_lock:  # mutcheck: m9-abort-skips-handover-lock\n"),
+        new="        if True:\n",
+        tests=(
+            "tests/test_handover_retire.py::test_ho186_an_abort_that_waits_for_the_lock_loses_to_the_retirement",
+        ),
+    ),
+    Mutant(
+        # `DELETE /api/handover` 가 `_handover_lock` 을 잡지 않는다
+        name="m9-delete-skips-handover-lock",
+        path="src/remote_ci_monitor/handover.py",
+        old=("        with self._handover_lock:  # mutcheck: m9-delete-skips-handover-lock\n"),
+        new="        if True:\n",
+        tests=(
+            "tests/test_handover_retire.py::test_ho187_a_delete_that_waits_for_the_lock_loses_to_the_retirement",
+        ),
+    ),
 )
 
 

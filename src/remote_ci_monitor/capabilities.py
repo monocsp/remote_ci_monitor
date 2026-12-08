@@ -1680,6 +1680,10 @@ class CapabilitiesMixin:
         """
         if not self.config.server.auto_checks:
             return []
+        if (
+            self.store.handover_row() is not None
+        ):  # 교체 중에는 건너뛴다(M9 §4.3 7) — 잡을 새로 걸지 않는다
+            return []
         now = self.now_fn()
         submitted: list[int] = []
         for view in self.machine_views(now):

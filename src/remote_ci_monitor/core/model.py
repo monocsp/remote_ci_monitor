@@ -751,6 +751,9 @@ class WorkerInfo:
 class Paused:
     by: str
     at: datetime
+    #: `"handover"` · `"identity_conflict"` — 서버가 스스로 건 정지의 까닭(M9 §4.3 8). 사람이
+    #: 건 정지는 None 이다
+    reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -867,3 +870,5 @@ class StatusModel:
     #: 열린 그룹 홀드(M5t-b §4.8) — `/api/status` 의 `irreversible_holds`. 없으면 빈 튜플,
     #: 못 읽었으면 None(모름)
     irreversible_holds: tuple[OpenHold, ...] | None = ()
+    #: 교체 · 합치기 요약(M9 §4.3 13) — `/api/status` 의 `handover`. 없으면 None. 비밀은 없다
+    handover: dict[str, Any] | None = None

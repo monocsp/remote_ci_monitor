@@ -290,6 +290,21 @@ of a key bumps that number and is listed here.
   Without a usable Python the script downloads a standalone one, checks its SHA-256 against the
   release's stamp, and keeps a copy under `~/.local/share/rcm-install/python/`. See
   [Administrator steps](docs/usage.md#administrator-steps-and-the-coordinators-tools).
+- **The old coordinator can hand its job to a paired worker.** An admin token offers the move
+  with `POST /api/handover` (`GET /api/handover/targets` says who can be chosen and why not),
+  starts it with `POST /api/handover/start` and cancels it with `DELETE /api/handover`. The
+  coordinator keeps working while the worker copies, then pauses the queue (`server.paused` gains
+  `reason`, and a pause you set yourself stays as it was), refuses new jobs with 409
+  `handing_over` while running jobs finish, and seals: a verified copy of the database, a worker
+  token for its own machine, and the identity key, the SSH keys, the settings and the secrets
+  in boxes only the chosen worker can open. Once the new machine proves it holds the identity and
+  answers from its address, the old one retires: it writes `handed-over.json`, serves only a page
+  that links to the new address (API requests get 503 `handed_over` with `to_url`) and becomes a
+  worker of the new coordinator. A restart at any step lands in a known state, never in two
+  coordinators. `/api/status` gains a top-level `handover` (`null` without one) and `/api/health`
+  a `handover` key; `rcm token` exits 2 while a handover runs and after one. The new machine's
+  half is not in this change, so nothing starts a handover from the web page yet.
+  ([#N](https://github.com/monocsp/remote_ci_monitor/pull/N))
 
 ### Changed
 - **`scripts/ci/rcm-ci.sh` fetches `dev` itself before it asks for the plan.** The worker's mirror

@@ -1780,6 +1780,14 @@ machine sends its token only to a server that proves it holds the coordinator's 
 ([a paired machine checks the server](configuration.md#a-paired-machine-checks-the-server-before-it-sends-its-token)).
 This section is what that means for whoever runs the coordinator.
 
+The identity key stays on the coordinator, with one exception: a handover to another machine
+([Moving the coordinator to another machine](#moving-the-coordinator-to-another-machine)). Then
+the key travels once, sealed in a box that only the chosen machine can open. The box key comes
+from that machine's own pairing secret mixed with a fresh key exchange made for this handover, so
+someone who watched the pairing, or who holds a copy of that secret, cannot open it. Only an
+admin token starts a handover, and only the chosen machine's worker token can fetch the files and
+the boxes. A worker token that leaks, without an admin token, does not hand over the identity.
+
 ### Back up `pair.key` with the database
 
 The server's identity is one file outside the database, `<data_dir>/pair.key` (32 random bytes,
@@ -2155,6 +2163,59 @@ within 8 seconds) opens the token box and says to run `rcm web` again.
 The address check reads the connection's own source address, never a forwarded header. Behind a
 reverse proxy on the coordinator every browser arrives from loopback, so the check proves nothing
 there: do not put this route behind a proxy that sits on the coordinator itself.
+
+## Moving the coordinator to another machine
+
+The coordinator can move to one of its paired workers: its queue, its history, its tokens, its
+identity key and its configuration all go along. This section is the old coordinator's half, the
+part that already ships. The new machine's half (the command that runs there and the buttons in
+the web page) arrives with later changes, so today the admin routes below are the only way to
+start one.
+
+An admin token drives it: `POST /api/handover` with `{"target": "<worker token name>"}` offers the
+move to a paired worker, `POST /api/handover/start` starts the copy once that worker has checked
+that it can take the job over, `GET /api/handover` shows where it is, and `DELETE /api/handover`
+cancels it at any point before the old coordinator retires. `GET /api/handover/targets` lists the
+workers that can be chosen and says why one cannot (not paired, not answering, or busy with
+another handover). A worker token you made by hand cannot be chosen, because the identity key may
+only go to a machine that paired itself.
+
+What the old coordinator does, in order:
+
+1. **Copying.** The queue keeps running. The chosen worker copies the data folder (not the
+   workspaces, the git mirrors or the database) while the old coordinator works as usual. A
+   worker that stops answering for two minutes cancels the handover.
+2. **Draining.** The queue is paused with the reason `handover` (a pause you set yourself stays
+   exactly as you set it and is put back if the handover is cancelled). New jobs are refused with
+   409 `handing_over`; jobs that are running, cancelling or uploading, and bundles being
+   collected, finish first. Cancelling a job and releasing a hold still work.
+3. **Sealed.** When nothing is running the coordinator seals: it makes a verified copy of the
+   database and a token for its own machine, and from then on it answers workers with 503
+   `handing_over`. The new machine takes the database and the sealed key files. Once the database
+   has been handed out, the old coordinator does not turn back by itself, whatever the lease
+   says, because the new machine may already be the coordinator.
+4. **Retired.** The new machine proves it opened the key box and answers from its own address;
+   the old coordinator checks that address itself (an unreachable new coordinator answers 409
+   `handover_target_unreachable`, and nothing retires). Then it writes
+   `<data_dir>/handed-over.json`, becomes a worker of the new coordinator and serves only a
+   short page with a link to the new address; the API answers 503 `handed_over` with the new
+   address in `to_url`.
+
+While a handover is in progress, `GET /api/status` has a top-level `handover` object (`null`
+otherwise) with the state, the target, the progress and whether the target went silent, and
+`server.paused` carries a `reason`. `GET /api/health` has a `handover` key too. `rcm token`
+refuses (exit 2) while a handover is draining, sealed or pending, and on a machine that has
+retired, because it opens the database directly.
+
+If the handover is cancelled, or the old coordinator is killed before it retires, it comes back
+as the coordinator it was, with the pause put back. If it is stopped after it retired, it starts
+in the retired mode again, so a restart never brings two coordinators up.
+
+If you retired a coordinator by mistake and the new machine never became the coordinator, delete
+`<data_dir>/handed-over.json` on the old one and start it again: it removes the handover record
+and comes back. This does not remove the worker service it installed for the new coordinator;
+stop that yourself. Do this only when the new machine is really gone for good, because nothing
+checks that for you.
 
 ## Security notes
 

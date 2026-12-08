@@ -33,6 +33,7 @@ from typing import Any
 
 from remote_ci_monitor.core import artifacts, outcome
 from remote_ci_monitor.core import devices as device_rules
+from remote_ci_monitor.core import handover as handover_rules
 from remote_ci_monitor.core import shelf as shelf_rules
 from remote_ci_monitor.core import trial as trial_rules
 from remote_ci_monitor.core.capability import CheckRecord
@@ -1390,6 +1391,52 @@ def _open_hold_sql(host_key: str | None, pool: str) -> tuple[str, list[Any]]:
         "AND (? IS NULL OR h.host_key IS NULL OR h.host_key = ?)) OR h.pool = ?))",
         [SCOPE_GLOBAL, SCOPE_GLOBAL, SCOPE_HOST, SCOPE_HOST, host_key, host_key, pool],
     )
+
+
+class HandoverTx:
+    """`Store.handover_tx()` 가 주는 열린 트랜잭션의 손잡이 — 교체 행 · 정지 행 · 마지막 결과를
+    같은 트랜잭션에서 읽고 쓴다. `store` 의 다른 쓰기(토큰 행 등)도 같은 연결이라 함께 간다."""
+
+    def __init__(self, store: Store, conn: sqlite3.Connection):
+        self.store = store
+        self.conn = conn
+        self.row = store.handover_row()
+
+    def put(self, row: dict[str, Any]) -> None:
+        self.row = row
+        self.conn.execute(
+            "INSERT OR REPLACE INTO server_state (key, value) VALUES (?, ?)",
+            (handover_rules.KEY_HANDOVER, json.dumps(row, separators=(",", ":"))),
+        )
+
+    def clear(self) -> None:
+        self.row = None
+        self.conn.execute("DELETE FROM server_state WHERE key=?", (handover_rules.KEY_HANDOVER,))
+
+    def paused_raw(self) -> dict[str, Any] | None:
+        return self.store._state_doc("paused")
+
+    def put_paused_raw(self, doc: dict[str, Any] | None) -> None:
+        """정지 행을 통째로 되돌린다 — `None` 이면 지운다(교체 전에 정지가 아니었다)."""
+        if doc is None:
+            self.conn.execute("DELETE FROM server_state WHERE key='paused'")
+        else:
+            self.conn.execute(
+                "INSERT OR REPLACE INTO server_state (key, value) VALUES ('paused', ?)",
+                (json.dumps(doc),),
+            )
+
+    def put_last(self, doc: dict[str, Any]) -> None:
+        self.conn.execute(
+            "INSERT OR REPLACE INTO server_state (key, value) VALUES (?, ?)",
+            (handover_rules.KEY_HANDOVER_LAST, json.dumps(doc, separators=(",", ":"))),
+        )
+
+    def put_done(self, doc: dict[str, Any]) -> None:
+        self.conn.execute(
+            "INSERT OR REPLACE INTO server_state (key, value) VALUES (?, ?)",
+            (handover_rules.KEY_HANDOVER_DONE, json.dumps(doc, separators=(",", ":"))),
+        )
 
 
 class Store:
@@ -3005,6 +3052,7 @@ class Store:
         issued: tuple[str, str] | None = None
         conn.execute("BEGIN IMMEDIATE")
         try:
+            self._refuse_if_handing_over(conn)  # M9 §4.3 7 — 스토어 관문
             # 부르는 쪽이 머신 목록을 읽은 뒤 ref 를 푸는 몇 초 사이에 그 기기가 지워졌을 수 있다.
             # 없는 기기를 지정한 잡은 아무도 집지 못하고 경보에도 안 든다(M5z). `@local` 은 뺀다
             remote = target_worker is not None and target_worker != LOCAL_WORKER_ID
@@ -4467,6 +4515,7 @@ class Store:
         `(다음 id, 이 시도 번호, 상한, 다음 시각)` 을 돌려준다. 반복 정책이 없거나 상한에 닿았으면
         던진다 — 부르는 쪽(`outcome_for`)이 `exhausted` 로 골랐어야 할 잡이다.
         """
+        self._refuse_if_handing_over(conn)  # M9 §4.3 7 — 잡 행을 넣는 같은 트랜잭션에서 본다
         cols = ", ".join(self._CARRIED_COLUMNS)
         row = conn.execute(
             f"SELECT {cols}, attempt, pool, display_pool, fingerprint_hash FROM jobs WHERE id=?",
@@ -6777,10 +6826,13 @@ class Store:
 
     # ── 서버 상태 ────────────────────────────────────────────────────────────
 
-    def set_paused(self, by: str, now: datetime) -> None:
+    def set_paused(self, by: str, now: datetime, *, reason: str | None = None) -> None:
+        doc: dict[str, Any] = {"by": by, "at": _ts(now)}
+        if reason is not None:  # M9 §4.3 8 — 사람이 건 정지에는 `reason` 이 없다(읽으면 None)
+            doc["reason"] = reason
         self._conn().execute(
             "INSERT OR REPLACE INTO server_state (key, value) VALUES ('paused', ?)",
-            (json.dumps({"by": by, "at": _ts(now)}),),
+            (json.dumps(doc),),
         )
 
     def clear_paused(self) -> None:
@@ -6791,7 +6843,95 @@ class Store:
         if row is None:
             return None
         v = json.loads(row["value"])
-        return Paused(by=v["by"], at=_dt(v["at"]))
+        return Paused(by=v["by"], at=_dt(v["at"]), reason=v.get("reason"))
+
+    # ── 메인 교체 (M9 PR3, docs/m9-workplan.md §4.3) ─────────────────────────────
+
+    def handover_row(self) -> dict[str, Any] | None:
+        """`server_state` 의 키 `handover` — 교체 · 합치기의 상태 행. 없거나 읽히지 않으면 None."""
+        return self._state_doc(handover_rules.KEY_HANDOVER)
+
+    def _state_doc(self, key: str) -> dict[str, Any] | None:
+        row = self._conn().execute("SELECT value FROM server_state WHERE key=?", (key,)).fetchone()
+        if row is None:
+            return None
+        try:
+            doc = json.loads(row["value"])
+        except ValueError:
+            return None
+        return doc if isinstance(doc, dict) else None
+
+    def _refuse_if_handing_over(self, conn: sqlite3.Connection) -> None:
+        """봉인된 · 대기 중인 서버는 새 잡 행을 넣지 않는다 — 열린 트랜잭션 안에서 읽는다(§4.3 7).
+
+        HTTP 관문을 지나지 않는 길(점검 스위퍼 · 반복 시도)도 여기서 막힌다."""
+        row = conn.execute(
+            "SELECT value FROM server_state WHERE key=?", (handover_rules.KEY_HANDOVER,)
+        ).fetchone()
+        if row is None:
+            return
+        try:
+            state = json.loads(row["value"]).get("state")
+        except (ValueError, AttributeError):
+            return
+        gated = (handover_rules.SEALED, handover_rules.PENDING, handover_rules.RETIRED)
+        if state in gated:  # mutcheck: m9-store-allows-job-after-seal
+            raise StoreError("this coordinator is handing over — no new jobs")
+
+    @contextlib.contextmanager
+    def handover_tx(self) -> Iterator[HandoverTx]:
+        """`BEGIN IMMEDIATE` 하나 — 지금 행을 읽고 조건을 본 뒤에 쓴다(§4.3 머리). 안에서는
+        네트워크를 부르지 않는다. 리스 · `db_served_at` · 취소 · 봉인 · 은퇴가 모두 이 모양이다."""
+        with self._write() as conn:
+            yield HandoverTx(self, conn)
+
+    def handover_last(self) -> dict[str, Any] | None:
+        """가장 마지막에 끝난 교체의 `{id, outcome, code, at}` — `GET /api/handover` 의 `last`."""
+        return self._state_doc(handover_rules.KEY_HANDOVER_LAST)
+
+    def handover_done(self) -> dict[str, Any] | None:
+        """새 메인 B 가 live ② 에서 쓴 `{id, from_url, at}` — 봉인 상태의 옛 A 를 알아보는 표."""
+        return self._state_doc(handover_rules.KEY_HANDOVER_DONE)
+
+    def paired_token_ids(self) -> list[str]:
+        """폐기되지 않은 짝 토큰의 `pair_id` 전부(F36) — `active_paired_tokens` 는 수만 준다."""
+        rows = self._conn().execute(
+            "SELECT pair_id FROM tokens WHERE pair_id IS NOT NULL AND revoked_at IS NULL "
+            "ORDER BY created_at, name"
+        )
+        return [str(r["pair_id"]) for r in rows]
+
+    def delete_token_row(self, name: str) -> bool:
+        """토큰 행을 **지운다**(폐기가 아니다) — 취소된 교체의 자기 토큰 행이 이름을 쥐지 않게."""
+        return self._conn().execute("DELETE FROM tokens WHERE name=?", (name,)).rowcount == 1
+
+    def handover_busy(self) -> dict[str, int]:
+        """봉인 조건(§4.3 8) — 도는 · 취소 중인 잡, 업로드 중인 잡, 수집 · 업로드 중인 묶음의 수."""
+        conn = self._conn()
+        running = conn.execute(
+            "SELECT COUNT(*) FROM jobs WHERE state IN (?, ?)", (RUNNING, CANCELLING)
+        ).fetchone()[0]
+        uploading = conn.execute(
+            "SELECT COUNT(*) FROM jobs WHERE state=?", (UPLOADING,)
+        ).fetchone()[0]
+        bundles = conn.execute(
+            "SELECT COUNT(*) FROM job_artifacts WHERE state IN (?, ?)",
+            (artifacts.COLLECTING, artifacts.UPLOADING),
+        ).fetchone()[0]
+        return {"running": int(running), "uploading": int(uploading), "bundles": int(bundles)}
+
+    def scheduled_within(self, now: datetime, seconds: float) -> int:
+        """`seconds` 안에 시작할 예약 잡의 수(`plan` 의 `scheduled_soon`, F74)."""
+        row = (
+            self._conn()
+            .execute(
+                "SELECT COUNT(*) FROM jobs "
+                "WHERE state=? AND not_before IS NOT NULL AND not_before<=?",
+                (SCHEDULED, _ts(now) + seconds),
+            )
+            .fetchone()
+        )
+        return int(row[0])
 
     # ── 정리 ────────────────────────────────────────────────────────────────
 
