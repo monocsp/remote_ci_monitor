@@ -1070,8 +1070,8 @@ impl Worker {
             run();
             return;
         }
-        // mutcheck: rs-ssh-helper-waited-in-the-heartbeat
-        if std::thread::Builder::new().name("rcm-worker-ssh".into()).spawn(run).is_err() {
+        // heartbeat 스레드는 도우미를 기다리지 않는다 — 따로 둔 스레드에서 돈다(RP140)
+        if std::thread::Builder::new().name("rcm-worker-ssh".into()).spawn(run).is_err() { // mutcheck: rs-ssh-helper-blocks
             self.sshing.store(false, Ordering::SeqCst);
         }
     }
@@ -2879,7 +2879,22 @@ impl Worker {
     }
 
     /// 기동부터 끝까지(Python `RemoteWorker._run`). 종료 코드
+    /// 시작 · 도는 중 · 죽은 큐 어느 길로든 검증된 401(J6)로 끝났으면 이 컴퓨터를 치운다(§4.8). J7 · J9 · J12 와
+    /// 검증되지 않은 거절은 치우지 않는다(M10 §4.10)
     pub fn run(self: &Arc<Self>, env: &mut StartEnv) -> Result<i32, Exit> {
+        let result = self.run_inner(env);
+        let ended = match &result {
+            Ok(code) => *code == 0,
+            Err(x) => x.code == 0,
+        };
+        let proven = self.pair.as_ref().is_some_and(|p| p.terminal_reason().as_deref() == Some("token_rejected")); // mutcheck: rs-cleanup-on-bad-mac
+        if ended && proven && !self.signalled.load(Ordering::SeqCst) && self.leave.load(Ordering::SeqCst) != LEAVE_LEFT { // mutcheck: rs-cleanup-never-asked
+            return Ok(self.clean_up("token_rejected"));
+        }
+        result
+    }
+
+    fn run_inner(self: &Arc<Self>, env: &mut StartEnv) -> Result<i32, Exit> {
         std::fs::create_dir_all(self.data())
             .map_err(|e| Exit::new(1, format!("cannot create the data folder {} ({})", self.data().display(), runner::error_class(e.raw_os_error()))))?;
         if let Some(p) = &self.pair {
@@ -2913,6 +2928,10 @@ impl Worker {
             }
         };
         *lock(&self.session) = Some(dir);
+        // 남은 조각의 쓸기 — 따로 둔 스레드 하나, 등록을 기다리게 하지 않는다(§4.8 5번)
+        if self.pair.is_some() {
+            crate::leftovers::spawn(self.data().to_path_buf(), self.log_fn.clone()); // mutcheck: rs-leftovers-never-swept
+        }
         // 죽은 세션 D 의 보고 큐를 D 의 id 로 먼저 보낸다 — 등록은 그 뒤다
         let registered = self.send_dead_queues(&token_name).and_then(|_| {
             let lists = lock(&self.session).as_ref().and_then(SessionDir::register_lists).unwrap_or_default();
@@ -3079,6 +3098,9 @@ impl Worker {
     fn clean_up(&self, reason: &str) -> i32 {
         helper::stop_all(); // mutcheck: rs-cleanup-leaves-the-other-helpers
         self.release_pair_state();
+        if let Some(s) = lock(&self.session).as_mut() {
+            s.release_dead_locks();
+        }
         let sha = session::sha256_hex(self.h.token.as_bytes());
         let marker_path = self.data().join(crate::marker::MARKER_NAME);
         if std::fs::symlink_metadata(&marker_path).is_err() {
@@ -3097,7 +3119,7 @@ impl Worker {
         let last_ok = self.ok_at().map_or(0, |(wall, _)| wall as i64);
         let start = helper::start_message("cleanup", self.session_id(), &self.current_server(), &self.h.token, last_ok, Some(reason));
         self.log("this computer left its coordinator — removing its worker data");
-        let out = helper::run(&self.h.helper, "cleanup", &start, helper::NO_DEADLINE, &|| self.signalled.load(Ordering::SeqCst));
+        let out = helper::run(&self.h.helper, "cleanup", &start, helper::NO_DEADLINE, &|| self.signalled.load(Ordering::SeqCst)); // mutcheck: rs-cleanup-left-at-stop
         if let Some(why) = &out.error {
             self.log(&format!("helper cleanup: {why}"));
         }

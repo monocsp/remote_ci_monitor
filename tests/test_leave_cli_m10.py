@@ -954,21 +954,40 @@ def test_lv83_a_leaving_end_says_lost_release_hold_and_that_it_tells_the_coordin
     )
 
 
-def test_lv101_a_rust_service_is_restarted_at_once_and_its_files_stay(home, monkeypatch, scripted):
+def test_lv101_a_rust_service_that_already_beats_is_not_restarted_and_its_files_stay(
+    home, monkeypatch, scripted
+):
+    # LV101 · RP118 (M13 PR4) — 표식을 아는 rcmw 가 이미 박동하면 서비스 다시 시작이 0건이다
     s = scripted({GET: [(503, {"error": "busy"})]})
     box = Box(home, monkeypatch, s.url, impl="rust")
-    real = box.fake.run
+    box.restart_hook()  # 살아 있는 rcmw 가 표식을 보고 박동을 시작했다
+    res = box.run(yes=True)
+    assert (res.notifier, res.exit) == ("service", 3)
+    assert len(box.restarts()) == 0
+    assert box.service.exists() and box.config.exists()
 
-    def run(argv):
-        if list(argv)[:2] == ["launchctl", "kickstart"]:
-            box.restart_hook()
-        return real(argv)
 
-    box.fake.run = run
-    install.SYSTEM.run = run
+def test_rp121_a_rust_service_without_a_beat_is_restarted_once(home, monkeypatch, scripted):
+    # RP121 — 표식을 모르는 옛 rcmw(박동 없음)가 도는 서비스는 지금 정해진 대로 한 번 다시 시작한다
+    s = scripted({GET: [(503, {"error": "busy"})]})
+    box = Box(home, monkeypatch, s.url, impl="rust")
     res = box.run(yes=True)
     assert res.notifier == "service" and len(box.restarts()) == 1
     assert box.service.exists() and box.config.exists()
+
+
+def test_rp119_a_hand_started_rust_worker_that_beats_is_the_notifier_with_no_stop_line(
+    home, monkeypatch, scripted
+):
+    # RP119 — 서비스 없이 손으로 띄운 짝지은 rcmw 가 박동하면 notifier 가 process 이고
+    # 「stop the rcmw」 줄이 없다
+    s = scripted({GET: [(503, {"error": "busy"})]})
+    box = Box(home, monkeypatch, s.url, impl="rust", services=False)
+    box.restart_hook()
+    res = box.run(yes=True)
+    assert (res.notifier, res.exit) == ("process", 3)
+    assert "stop the rcmw" not in box.text()
+    assert box.spawned == []
 
 
 def test_lv126_without_a_service_or_a_worker_a_notifier_process_is_started(

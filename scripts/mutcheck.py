@@ -28866,8 +28866,8 @@ MUTANTS = (
         # 서비스가 없을 때 알리미 프로세스를 띄우지 않는다(LV126)
         name="leave-spawn-skipped",
         path="src/remote_ci_monitor/leave.py",
-        old="                elif not self.spawn_process():\n",
-        new="                elif True:\n",
+        old="            elif not self.spawn_process():\n",
+        new="            elif True:\n",
         tests=(
             "tests/test_leave_cli_m10.py::test_lv126_without_a_service_or_a_worker_a_notifier_process_is_started",
         ),
@@ -28877,26 +28877,26 @@ MUTANTS = (
         name="leave-stopped-service-not-restarted",
         path="src/remote_ci_monitor/leave.py",
         old=(
-            "                if svc is not None:\n                    "
-            "self.restart(svc, manager)\n                elif not "
+            "            if svc is not None:\n                "
+            "self.restart(svc, manager)\n            elif not "
             "self.spawn_process():\n"
         ),
         new=(
-            "                if svc is not None:\n                    pass\n     "
-            "           elif not self.spawn_process():\n"
+            "            if svc is not None:\n                pass\n"
+            "            elif not self.spawn_process():\n"
         ),
         tests=(
             "tests/test_leave_cli_m10.py::test_lv83_a_leaving_end_says_lost_release_hold_and_that_it_tells_the_coordinator",
         ),
     ),
     Mutant(
-        # Rust 서비스를 다시 시작하지 않는다(LV101)
-        name="leave-rust-service-left-running",
+        # 박동하는 Rust 서비스도 다시 시작한다(LV101 · RP118, M13 PR4 · L9)
+        name="m13-leave-restarts-a-live-rust-service",
         path="src/remote_ci_monitor/leave.py",
-        old="        if svc is not None and rust:\n            self.restart(svc, manager)\n",
-        new="        if svc is not None and rust:\n            pass\n",
+        old="        seen = self.watch(stat, lock, NOTIFIER_QUIET_SECONDS, need=1)\n",
+        new='        seen = "no"\n',
         tests=(
-            "tests/test_leave_cli_m10.py::test_lv101_a_rust_service_is_restarted_at_once_and_its_files_stay",
+            "tests/test_leave_cli_m10.py::test_lv101_a_rust_service_that_already_beats_is_not_restarted_and_its_files_stay",
         ),
     ),
     Mutant(
@@ -30240,6 +30240,121 @@ MUTANTS = (
         old="        self.hb_ok_sent.store(sent_at as i64, Ordering::SeqCst); // mutcheck: rs-ssh-last-ok-counts-other-requests\n",  # noqa: E501
         new="",
         tests=("worker::tests::rp209_",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 검증된 401 뒤 도우미 cleanup 을 부르지 않는다
+        name="rs-cleanup-never-asked",
+        path="rust/rcmw/src/worker.rs",
+        old="        if ended && proven && !self.signalled.load(Ordering::SeqCst) && self.leave.load(Ordering::SeqCst) != LEAVE_LEFT { // mutcheck: rs-cleanup-never-asked\n",  # noqa: E501
+        new="        if false {\n",
+        tests=(
+            "tests/test_rust_cleanup_m13.py::test_rp122_rp123_rp206_a_verified_401_waits_for_the_job_then_cleans_everything",
+        ),
+    ),
+    Mutant(
+        # bad_mac · pool_mismatch 처럼 검증된 종료면 무엇이든 치운다
+        name="rs-cleanup-on-bad-mac",
+        path="rust/rcmw/src/worker.rs",
+        old='.terminal_reason().as_deref() == Some("token_rejected")); // mutcheck: rs-cleanup-on-bad-mac\n',  # noqa: E501
+        new=".terminal_reason().is_some());\n",
+        tests=(
+            "tests/test_rust_cleanup_m13.py::test_rp128_a_proof_failure_or_pool_mismatch_leaves_the_configuration_alone",
+        ),
+    ),
+    Mutant(
+        # 죽은 세션의 잠금을 쥔 채 치우기를 부른다
+        name="rs-dead-locks-kept-over-cleanup",
+        path="rust/rcmw/src/session.rs",
+        old="        if d.lock.take().is_some() { // mutcheck: rs-dead-locks-kept-over-cleanup\n",
+        new="        if d.lock.is_some() {\n",
+        tests=("session::tests::rp201_",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 시작할 때 남은 조각을 지우지 않는다
+        name="rs-leftovers-never-swept",
+        path="rust/rcmw/src/worker.rs",
+        old="            crate::leftovers::spawn(self.data().to_path_buf(), self.log_fn.clone()); // mutcheck: rs-leftovers-never-swept\n",  # noqa: E501
+        new="",
+        tests=(
+            "tests/test_rust_cleanup_m13.py::test_rp227_a_started_worker_sweeps_the_moved_folder_and_nothing_else",
+        ),
+    ),
+    Mutant(
+        # `.rcm-left-` 로 시작하는 모든 폴더를 지운다
+        name="rs-leftovers-loose-name",
+        path="rust/rcmw/src/leftovers.rs",
+        old="        if !name_matches(name) { // mutcheck: rs-leftovers-loose-name\n",
+        new="        if !name.starts_with(PREFIX) {\n",
+        tests=("leftovers::tests::rp227_",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 이름이 맞는 링크를 따라가 폴더로 본다
+        name="rs-leftovers-follow-links",
+        path="rust/rcmw/src/leftovers.rs",
+        old="        let Ok(meta) = fs::symlink_metadata(&path) else { continue }; // mutcheck: rs-leftovers-follow-links\n",  # noqa: E501
+        new="        let Ok(meta) = fs::metadata(&path) else { continue };\n",
+        tests=("leftovers::tests::rp227_",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 모드 때문에 못 지운 폴더를 그대로 둔다
+        name="rs-leftovers-stop-at-read-only",
+        path="rust/rcmw/src/leftovers.rs",
+        old="            open_up(path); // mutcheck: rs-leftovers-stop-at-read-only\n",
+        new="",
+        tests=("leftovers::tests::rp229_",),
+        runner="cargo",
+    ),
+    Mutant(
+        # 멈출 때 도우미 cleanup 만 거두지 않는다
+        name="rs-cleanup-left-at-stop",
+        path="rust/rcmw/src/worker.rs",
+        old='        let out = helper::run(&self.h.helper, "cleanup", &start, helper::NO_DEADLINE, &|| self.signalled.load(Ordering::SeqCst)); // mutcheck: rs-cleanup-left-at-stop\n',  # noqa: E501
+        new='        let out = helper::run(&self.h.helper, "cleanup", &start, helper::NO_DEADLINE, &|| false);\n',  # noqa: E501
+        tests=(
+            "tests/test_rust_cleanup_m13.py::test_rp203_rp204_rp205_a_cleanup_cut_in_the_middle_is_finished_by_the_next_start",
+        ),
+    ),
+    Mutant(
+        # 도우미 ssh 를 heartbeat 스레드가 기다린다
+        name="rs-ssh-helper-blocks",
+        path="rust/rcmw/src/worker.rs",
+        old='        if std::thread::Builder::new().name("rcm-worker-ssh".into()).spawn(run).is_err() { // mutcheck: rs-ssh-helper-blocks\n',  # noqa: E501
+        new="        if { run(); false } {\n",
+        tests=(
+            "tests/test_rust_cleanup_m13.py::test_rp140_a_stalled_ssh_helper_does_not_stretch_the_gap_between_heartbeats",
+        ),
+    ),
+    Mutant(
+        # `--once` 에서도 도우미를 띄운다(RP198)
+        name="rs-once-starts-helpers",
+        path="rust/rcmw/src/worker.rs",
+        old="        if !registered || self.h.once || self.finishing() { // mutcheck: rs-once-starts-the-ssh-helper\n",  # noqa: E501
+        new="        if !registered || self.finishing() {\n",
+        tests=(
+            "tests/test_rust_cleanup_m13.py::test_rp198_a_once_worker_runs_its_job_and_starts_no_helper",
+        ),
+    ),
+    Mutant(
+        # 앞단이 바이너리를 받기 전의 검증된 401 뒤 치우지 않고 끝낸다
+        name="m13-front-401-skips-the-cleanup",
+        path="src/remote_ci_monitor/cli.py",
+        old="            if worker is not None:  # mutcheck: m13-front-401-skips-the-cleanup\n",
+        new="            if False:\n",
+        tests=(
+            "tests/test_rust_cleanup_m13.py::test_rp124_a_verified_401_before_the_download_cleans_the_computer_from_the_front_end",
+        ),
+    ),
+    Mutant(
+        # 쓸기가 따로 돌지 않고 부른 쪽을 붙든다
+        name="rs-leftovers-block-the-start",
+        path="rust/rcmw/src/leftovers.rs",
+        old='    let _ = std::thread::Builder::new().name("rcm-worker-leftovers".into()).spawn(move || {\n        sweep(&data, &remover, &*log);\n    });\n',  # noqa: E501
+        new="    sweep(&data, &remover, &*log);\n",
+        tests=("leftovers::tests::rp228_",),
         runner="cargo",
     ),
     Mutant(

@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 
+from m10_system_guard import refuse_real_system  # noqa: F401  (픽스처)
 from pair_vectors import VECTOR
 from remote_ci_monitor import (
     __version__,
@@ -280,8 +281,9 @@ def test_rp41_a_verified_404_no_worker_binary_runs_the_same_config_as_a_python_w
 
 
 def test_rp42_a_verified_401_before_the_download_ends_the_front_end_with_exit_0(
-    front, monkeypatch, tmp_path, rec, coord, capsys
+    front, monkeypatch, tmp_path, rec, coord, capsys, refuse_real_system
 ):
+    # M13 PR4: 이 끝은 이제 치우기를 부른다(RP124). 격리한 홈에서 돌려 진짜 설정을 읽지 않는다
     serve(rec, coord)
     rec.routes[("GET", "/worker/spec")] = lambda r, s: coord.reject(
         s, 401, {"error": "invalid or revoked token"}

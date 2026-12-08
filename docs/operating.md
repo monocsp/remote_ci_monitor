@@ -1646,6 +1646,18 @@ registered, and then every hour, a paired Rust worker also runs the helper `ssh`
 most, never inside the heartbeat), which prepares SSH exactly as the Python worker does; the
 key line is renewed only if the coordinator answered a heartbeat within the last two hours.
 
+A coordinator that proves it revoked the token (a verified 401) ends a Rust worker the same way
+whichever request met it: at start-up, while sending a dead session's queue, or while running.
+It waits until its running jobs are over, writes the marker `left` if there is none, stops its
+other helpers, releases the locks of dead session folders and runs the cleanup helper, then
+exits 0. A refusal that is not a revocation (`bad_mac` three times, `pool_mismatch`) cleans
+nothing. If the helper cannot remove everything, the marker and `worker.toml` stay and the next
+start finishes the cleanup without sending a request. At every start a Rust worker also removes
+the leftover folders `.rcm-left-<32 hex>` that an earlier cleanup moved aside; a folder it cannot
+remove is named in one log line and the worker goes on. `rcm leave` treats a Rust worker like any
+other: a beat within 10 seconds means that process is the notifier, otherwise the service is
+restarted once (or a notifier process is started when there is no service).
+
 ### What the Rust worker refuses
 
 `rcm worker` refuses, before it looks for a server, a configuration the Rust worker cannot run

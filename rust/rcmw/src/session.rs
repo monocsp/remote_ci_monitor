@@ -619,6 +619,17 @@ struct OkAt {
     written: f64,
 }
 
+/// 죽은 세션들의 잠금을 놓는다 — 놓은 수
+pub fn release_locks(dead: &mut [DeadSession]) -> usize {
+    let mut n = 0;
+    for d in dead {
+        if d.lock.take().is_some() { // mutcheck: rs-dead-locks-kept-over-cleanup
+            n += 1;
+        }
+    }
+    n
+}
+
 /// 이 프로세스의 세션 폴더 S 와 잠근 죽은 세션들(Python `RemoteWorker` 의 세션 부분)
 pub struct SessionDir {
     pub dir: PathBuf,
@@ -764,6 +775,12 @@ impl SessionDir {
         }
         self.previous.clear();
         self.unverified.clear();
+    }
+
+    /// 죽은 세션 폴더의 잠금을 모두 놓는다(M13 PR4, F36) — 치우기 도우미(M10 의 3b)가 잠긴 폴더를 살아 있는
+    /// 워커로 읽고 멈추지 않게. 자기 세션의 잠금은 쥔 채로 둔다
+    pub fn release_dead_locks(&mut self) -> usize {
+        release_locks(&mut self.dead)
     }
 
     /// Python `_drop_own_session`: 등록하지 못한 시작의 제 폴더를 지운다(P6 GAP1)
@@ -957,6 +974,17 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn rp201_releasing_the_dead_locks_frees_the_flock_for_the_cleanup_helper() {
+        let dir = scratch("rp201-locks");
+        let lock = dir.join("lock");
+        let fd = try_lock(&lock).expect("the first lock");
+        let mut dead = vec![DeadSession { session_id: sid('b'), path: dir.clone(), lock: Some(fd), verdicts: vec![], unjudged: vec![] }];
+        assert!(try_lock(&lock).is_none(), "still held");
+        assert_eq!(release_locks(&mut dead), 1);
+        assert!(try_lock(&lock).is_some(), "the lock was kept");
     }
 
     fn texts(v: &Value, key: &str) -> Vec<String> {
