@@ -23,6 +23,7 @@ import select
 import sys
 import threading
 from collections.abc import Callable, Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, TextIO
 
@@ -42,7 +43,7 @@ LINE_MAX = 64 * 1024
 #: 부모를 살피는 간격(초) — 10초 안에 끝나려면 이보다 훨씬 작아야 한다
 PARENT_POLL_SECONDS = 1.0
 #: 이 PR 이 아는 종류
-KINDS = ("discover",)
+KINDS = ("discover", "cleanup")
 
 Emit = Callable[[dict[str, Any]], None]
 
@@ -102,14 +103,64 @@ def run_helper(kind: str, start: dict[str, Any], tail: Sequence[str], emit: Emit
     except (SystemExit, Exception) as e:  # noqa: BLE001 — 설정을 못 읽으면 일하지 않는다
         return _done(emit, False, f"cannot read the worker config: {type(e).__name__}")
     wanted = start.get("token_sha256")
-    # 견주는 토큰은 `worker.toml` 에 적힌 것이고 파일에 없을 때만 env 의 것이다(M10 §13 7)
+    # discover · ssh 는 돌고 있는 워커의 신원과 견준다 — `rcmw` 가 보낸 해시는 설정이 푼 토큰
+    # (config.py 의 풀이: env 가 먼저)의 것이다(M13 PR4, LOW 10). `cleanup` 은 지우는 쪽이라
+    # `worker.toml` 에 적힌 토큰과 견준다(파일에 없을 때만 env, M10 §13 7)
+    token = _comparable_token(cfg) if kind == "cleanup" else str(cfg.token or "")
     # mutcheck: m13-helper-other-token
-    same = sha256_text(_comparable_token(cfg)) == wanted
+    same = sha256_text(token) == wanted
     if not isinstance(wanted, str) or not same:
         return _done(emit, False, "the worker token changed since this helper was started")
     if kind == "discover":
         return _discover(emit)
+    if kind == "cleanup":
+        return _cleanup(emit, cfg, tail, start)
     return _done(emit, False, f"unknown helper kind {kind!r}")  # pragma: no cover
+
+
+def _cleanup(emit: Emit, cfg: Any, tail: Sequence[str], start: dict[str, Any]) -> int:
+    """검증된 401 · `left` 표식 뒤의 치우기 — M10 의 안에서 부르는 갈래(`clean(inside=True)`).
+    부모의 세션 폴더는 「자기 세션」으로 뺀다. 표식이 없거나 다른 토큰의 것이면 먼저 `left` 를
+    쓴다(`rcmw` 가 쓰지 못했거나 `worker.toml` 을 읽어야 아는 경우, RP231)."""
+    from remote_ci_monitor import leave_cleanup, leave_marker
+    from remote_ci_monitor.leave import _CleanArgs
+
+    data = Path(cfg.data_path)
+    sha = leave_marker.token_sha256(_comparable_token(cfg))
+    reason = start.get("reason")
+    proven = True if reason == "token_rejected" else None
+    marker = leave_marker.read_marker(data)
+    if marker is None or marker["token_sha256"] != sha:
+        at = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        leave_marker.write_marker(
+            data,
+            server=str(start.get("server") or cfg.server),
+            name=str(getattr(cfg, "name", "") or ""),
+            token_sha256=sha,
+            at=at,
+            state="left",
+            proven=proven,
+        )
+        marker = leave_marker.read_marker(data)
+    config = getattr(cfg, "path", None)
+    session = start.get("session_id")
+    try:
+        result = leave_cleanup.clean(
+            _CleanArgs(config, None),
+            token_sha256=sha,
+            inside=True,
+            own_session=session if isinstance(session, str) else None,
+            stop=lambda: False,
+            log=lambda line: print(line, file=sys.stderr),
+            platform=sys.platform,
+            server=str((marker or {}).get("server") or cfg.server),
+            name=str((marker or {}).get("name") or getattr(cfg, "name", "") or ""),
+            proven=proven,
+            marker_optional=True,
+        )
+    except Exception as e:  # noqa: BLE001 — 남은 것은 다음 기동이 이어 치운다(§4.8)
+        return _done(emit, False, f"the cleanup stopped: {type(e).__name__}")
+    return _done(emit, result.state == "done", f"cleanup {result.state}")
 
 
 def _discover(emit: Emit) -> int:

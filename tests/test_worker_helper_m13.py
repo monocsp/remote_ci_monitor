@@ -103,9 +103,11 @@ def test_rp199_a_helper_whose_token_differs_does_nothing(rec, tmp_path):
     assert tree_bytes(tmp_path) == before
 
 
-def test_rp199_the_token_is_taken_from_the_file_and_the_environment_only_when_the_file_has_none(
+def test_rp199_low10_discover_compares_with_the_running_identity_env_first(
     rec, tmp_path, monkeypatch
 ):
+    # LOW 10 — rcmw 는 돌고 있는 워커의 토큰(config.py 의 풀이: env 가 먼저)의 sha256 을 보낸다.
+    # discover · ssh 는 같은 풀이로 견준다. 파일 토큰과 다른 env 가 함께 있어도 다시 찾기가 산다
     coord = Coordinator()
     monkeypatch.setenv("RCM_WORKER_TOKEN", "tok-env")
     cfg_path = write_config(tmp_path, rec.url, coord, token=PAIR_TOKEN)
@@ -114,12 +116,12 @@ def test_rp199_the_token_is_taken_from_the_file_and_the_environment_only_when_th
     worker_helper.run_helper(
         "discover", start_message("tok-env"), ["worker", "--config", str(cfg_path)], out.append
     )
-    assert out and out[0]["type"] == "done" and out[0]["ok"] is False  # 파일의 토큰이 이긴다
+    assert out == [{"v": 1, "type": "found", "urls": ["http://192.0.2.20:8787"]}]
     out.clear()
     worker_helper.run_helper(
         "discover", start_message(PAIR_TOKEN), ["worker", "--config", str(cfg_path)], out.append
     )
-    assert out == [{"v": 1, "type": "found", "urls": ["http://192.0.2.20:8787"]}]
+    assert out and out[0]["type"] == "done" and out[0]["ok"] is False  # 돌고 있는 것은 env 의 토큰
 
 
 # ── discover(§4.6 의 종류 표) ──────────
