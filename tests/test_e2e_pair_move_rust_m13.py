@@ -168,6 +168,8 @@ def start_rust(
     configured: str,
     *,
     helper_argv: list[str] | None = None,
+    helper_tail: list[str] | None = None,
+    env_extra: dict[str, str] | None = None,
 ) -> subprocess.Popen:
     cfg = make_config(tmp_path, coord, url, configured, impl="rust")
     doc = worker_launch.handoff(
@@ -175,8 +177,10 @@ def start_rust(
     )
     if helper_argv is not None:
         doc["helper"]["argv"] = helper_argv
+    if helper_tail is not None:
+        doc["helper"]["tail"] = helper_tail
     fd = worker_launch.handoff_fd(doc)
-    env = {"PATH": os.environ.get("PATH", ""), "HOME": str(tmp_path)}
+    env = {"PATH": os.environ.get("PATH", ""), "HOME": str(tmp_path), **(env_extra or {})}
     try:
         return subprocess.Popen(
             [str(binary), "run", "--handoff-fd", str(fd), "--", "worker"],
@@ -506,6 +510,65 @@ def test_rp111_a_killed_rcmw_leaves_no_helper_behind_and_the_helper_carries_no_s
             "the helper to end after its parent was killed",
             timeout=15,
         )
+    finally:
+        if proc.poll() is None:
+            hard_kill(proc)
+        if helper_pid:
+            _reap(helper_pid)
+
+
+SLOW_DISCOVERY = (
+    "import time\n"
+    "from remote_ci_monitor import cli\n"
+    "cli._paired_candidates = lambda timeout=1.5: time.sleep(60) or []\n"
+)
+
+
+def test_rp107_the_real_helper_command_line_holds_no_token_and_no_secret(binary, tmp_path, duo):
+    """RP107 — 명령을 바꾸지 않은 진짜 `helper_argv()` 도우미의 `ps` 줄에 토큰도 비밀도 없다.
+    도우미가 오래 살도록 후보 찾기만 `sitecustomize` 로 느리게 한다(망에 묻지 않는다)."""
+    coord, a, b = duo
+    site = tmp_path / "site"
+    site.mkdir()
+    (site / "sitecustomize.py").write_text(SLOW_DISCOVERY)
+    worker_toml = tmp_path / "worker.toml"
+    worker_toml.write_text(
+        f'server = "{a.url}"\ntoken = "{coord.token}"\npair_secret = "{coord.pair_secret}"\n'
+        f'implementation = "rust"\ndata_dir = "{tmp_path / "wd"}"\n'
+    )
+    worker_toml.chmod(0o600)
+    serve(a, coord)
+    proc = start_rust(
+        binary,
+        tmp_path,
+        coord,
+        a.url,
+        "auto",
+        helper_tail=["worker", "--config", str(worker_toml)],
+        env_extra={"PYTHONPATH": f"{site}:{ROOT / 'src'}"},
+    )
+    helper_pid = 0
+    try:
+        wait_until(lambda: seen(a, "POST", "/worker/register"), "the registration", timeout=60)
+        for tail in ("heartbeat", "claim"):
+            a.routes[("POST", f"/worker/{tail}")] = lambda r, s: "drop"
+
+        def child_line() -> str:
+            out = subprocess.run(
+                ["/bin/ps", "-axo", "pid=,ppid=,command="], capture_output=True, text=True
+            ).stdout
+            for row in out.splitlines():
+                parts = row.split(None, 2)
+                if len(parts) == 3 and parts[1] == str(proc.pid):
+                    return row
+            return ""
+
+        wait_until(lambda: "worker_helper" in child_line(), "the real helper", timeout=60)
+        row = child_line()
+        helper_pid = int(row.split()[0])
+        assert str(ROOT / "src") in row, row  # 진짜 helper_argv 의 폴더
+        assert coord.token not in row and coord.pair_secret not in row, row
+        assert coord.pair_secret.split(":")[-1] not in row
     finally:
         if proc.poll() is None:
             hard_kill(proc)

@@ -78,3 +78,7 @@ def test_pr3_the_moved_chain_forgets_a_stamp_from_the_future(request):
 def test_pr3_review3_a_move_during_a_hello_sends_the_token_nowhere(request):
     # 리뷰 3 #9 — 옮김과 겹친 토큰 요청은 A 에도 B 에도 나가지 않는다
     cargo(request, "gate::tests::pr3_low9_")
+
+
+def test_pr3_review4_a_request_that_raced_a_move_is_not_a_lost_contact(request):
+    cargo(request, "gate::tests::pr3_r5_")
