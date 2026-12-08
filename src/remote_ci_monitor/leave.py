@@ -29,11 +29,14 @@ from typing import Any
 
 from remote_ci_monitor import install, leave_cleanup, leave_marker
 from remote_ci_monitor.client import (
+    SERVER_MOVED_FILE,
     Client,
     ClientError,
+    MoveFollower,
     PairClosed,
     PairGate,
     PairUnverified,
+    apply_moved_to_config,
     redact_userinfo,
 )
 from remote_ci_monitor.config import ConfigError, user_config_dir
@@ -201,6 +204,26 @@ class _Stopper:
                 signal.signal(sig, handler)
 
 
+def move_start(cfg: Any, data: Path) -> None:
+    """시작할 때의 규칙(M9 PR2): `server-moved.json` 의 `from` 이 설정의 `server` 와 같으면 `to` 로
+    시작한다. 짝지은 워커는 `to` 를 hello 로 다시 증명받고, 증명하지 못하면 설정의 주소다."""
+    from remote_ci_monitor import cli
+
+    prove = cli._prover(getattr(cfg, "pair_secret", "") or "")
+    # mutcheck: notifier-ignores-moved-server
+    apply_moved_to_config(cfg, data / SERVER_MOVED_FILE, prove=prove)
+
+
+def move_follower(cfg: Any, data: Path, say: Callable[[str], None]) -> MoveFollower:
+    """503 `handed_over` 를 따라가는 쪽(mDNS 로 다시 찾지는 않는다)."""
+    return MoveFollower(
+        configured=getattr(cfg, "configured_server", None) or cfg.server,
+        moved_path=data / SERVER_MOVED_FILE,
+        candidates=None,
+        say=say,
+    )
+
+
 class _Done(Exception):
     """엔진의 중간에서 결과를 바로 내고 싶을 때."""
 
@@ -286,10 +309,14 @@ class _Leaver:
                 "cannot ask without a terminal: run it in a terminal or pass --yes to confirm"
             )
 
+        if not cfg.wants_discovery:
+            move_start(cfg, self.data)
         server = self.pick_server()
         self.server = server
         gate = PairGate(server, cfg.pair_secret, clock=env.clock) if self.paired else None
         self.client = Client(server, cfg.token, pair=gate, judge_401=False)
+        # mutcheck: leave-ignores-handed-over
+        self.client.follower = move_follower(cfg, self.data, self.say)
 
         kind, payload = self.read_device()
         if kind == "ok":
@@ -368,7 +395,8 @@ class _Leaver:
             "unverified": "unverified",
             "unreachable": "unreachable",
             "server_error": "server_error",
-            "handed_over": "server_error",
+            # 따라가지 못한 알림이다 — 짝지은 워커는 새 주소를 증명받지 못한 것(LV142)
+            "handed_over": "unverified" if self.paired else "server_error",
         }[kind]
         return self.leaving(why)
 
@@ -383,7 +411,7 @@ class _Leaver:
         return self.result("refused", code=code)
 
     def display(self) -> str:
-        server = self.server or ""
+        server = (self.client.server if self.client is not None else self.server) or ""
         return server if server == "auto" else redact_userinfo(server)
 
     # ── 보이고 묻기(6) · 보내기(7) ──────────────────────────────────────────
@@ -515,7 +543,7 @@ class _Leaver:
         elif e.status == 503 and code == "handing_over":
             self.sent_result = self.refuse("handing_over")
         elif e.status == 503 and code == "handed_over":
-            self.sent_result = self.leaving("server_error")
+            self.sent_result = self.leaving("unverified" if self.paired else "server_error")
         elif e.status == 404 and code == "no_such_device":
             self.sent_result = self.wait(proven_hint=self.paired)
         elif e.status == 401:

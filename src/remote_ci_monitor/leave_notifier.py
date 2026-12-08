@@ -122,6 +122,10 @@ class Beater:
 
 def _default_server(cfg: Any) -> str | None:
     if not cfg.wants_discovery:
+        # `server-moved.json` 의 서버로 시작한다(M9 PR2) — 두 번째 부름부터는 같은 결과다
+        from remote_ci_monitor import leave
+
+        leave.move_start(cfg, Path(cfg.data_path))
         return cfg.server
     if not cfg.pair_secret:
         return None
@@ -133,7 +137,12 @@ def _default_server(cfg: Any) -> str | None:
 
 def _default_client(server: str, cfg: Any) -> Client:
     gate = PairGate(server, cfg.pair_secret) if cfg.pair_secret else None
-    return Client(server, cfg.token, pair=gate, judge_401=False)
+    made = Client(server, cfg.token, pair=gate, judge_401=False)
+    from remote_ci_monitor import leave
+
+    # mutcheck: leave-notifier-ignores-handed-over
+    made.follower = leave.move_follower(cfg, Path(cfg.data_path), _stderr)
+    return made
 
 
 def _parse(at: str) -> datetime | None:
@@ -205,6 +214,15 @@ class Notifier:
             return "wait"
         client = (self.env.client or _default_client)(server, self.cfg)
         client.token_closed = "leaving"
+        try:
+            return self._turn_at(client, server)
+        finally:
+            # 따라가 옮겼으면 다음 바퀴도 새 서버에서 시작한다(파일이 없는 짝짓지 않은 워커도)
+            moved = getattr(client, "server", server)
+            if moved != server and not self.cfg.wants_discovery:
+                self.cfg.server = moved  # mutcheck: leave-notifier-forgets-the-move
+
+    def _turn_at(self, client: Client, server: str) -> str:
         kind, row = self.read(client, server)
         if kind == "done":
             return "done"
