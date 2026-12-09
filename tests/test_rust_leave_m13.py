@@ -374,7 +374,8 @@ def test_rp116_a_job_that_ignores_sigterm_does_not_stop_the_beat(binary, tmp_pat
                     stamps.append((time.monotonic(), m))
             time.sleep(0.25)
         assert len(stamps) >= 3, stamps
-        assert all(b[0] - a[0] >= 4.0 for a, b in zip(stamps, stamps[1:], strict=False)), stamps
+        # 간격은 워커가 적은 mtime 으로 잰다 — 시험이 알아챈 때는 부하에서 폴링이 밀리면 줄어든다
+        assert all(b[1] - a[1] >= 4.0 for a, b in zip(stamps, stamps[1:], strict=False)), stamps
     finally:
         stop(proc)
         with contextlib.suppress(ProcessLookupError):
