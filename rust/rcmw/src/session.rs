@@ -984,7 +984,15 @@ mod tests {
         let mut dead = vec![DeadSession { session_id: sid('b'), path: dir.clone(), lock: Some(fd), verdicts: vec![], unjudged: vec![] }];
         assert!(try_lock(&lock).is_none(), "still held");
         assert_eq!(release_locks(&mut dead), 1);
-        assert!(try_lock(&lock).is_some(), "the lock was kept");
+        // 병렬로 도는 다른 시험이 그 사이에 fork 하면 자식이 exec 하기 전까지 fd 사본을 쥔다(O_CLOEXEC 는
+        // exec 때 닫힌다). 그 잠깐은 기다린다 — 정말로 놓지 않았다면 5초 안에도 풀리지 않는다
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut freed = try_lock(&lock).is_some();
+        while !freed && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            freed = try_lock(&lock).is_some();
+        }
+        assert!(freed, "the lock was kept");
     }
 
     fn texts(v: &Value, key: &str) -> Vec<String> {

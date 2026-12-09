@@ -270,6 +270,42 @@ fn signal_group(pgid: i32, sig: libc::c_int) {
 #[cfg(test)]
 pub static TEST_GATE: std::sync::RwLock<()> = std::sync::RwLock::new(());
 
+#[cfg(test)]
+thread_local! {
+    /// 이 스레드가 쥔 `TEST_GATE` 읽기 잠금과 그것을 나눠 쥔 수 — 같은 스레드가 두 번 읽기 잠금을 걸면
+    /// 그 사이에 쓰기를 기다리는 `stop_all` 과 서로 막힐 수 있어 한 번만 건다
+    static GATE_HELD: std::cell::RefCell<(u32, Option<std::sync::RwLockReadGuard<'static, ()>>)> = const { std::cell::RefCell::new((0, None)) };
+}
+
+/// 시험 전용 — `TEST_GATE` 를 같은 스레드에서 겹쳐 쥘 수 있는 읽기 잠금. 마지막 것이 놓일 때 풀린다
+#[cfg(test)]
+pub struct GateHold(());
+
+#[cfg(test)]
+pub fn hold_gate() -> GateHold {
+    GATE_HELD.with(|h| {
+        let mut h = h.borrow_mut();
+        if h.0 == 0 {
+            h.1 = Some(TEST_GATE.read().unwrap_or_else(|e| e.into_inner()));
+        }
+        h.0 += 1;
+    });
+    GateHold(())
+}
+
+#[cfg(test)]
+impl Drop for GateHold {
+    fn drop(&mut self) {
+        GATE_HELD.with(|h| {
+            let mut h = h.borrow_mut();
+            h.0 -= 1;
+            if h.0 == 0 {
+                h.1 = None;
+            }
+        });
+    }
+}
+
 /// 멈출 때 — 도는 도우미를 모두 SIGTERM, 5초 뒤 SIGKILL 하고 없어질 때까지 기다린다. 뜨는 중인 도우미는
 /// `run` 의 `stop` 이 거둔다(부르는 쪽이 멈춤을 먼저 켠다)
 pub fn stop_all() {

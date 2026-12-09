@@ -5490,6 +5490,9 @@ mod tests {
         logs: Logs,
         map: Arc<crate::gate::testkit::AddressMap>,
         clock: crate::gate::testkit::ManualClock,
+        /// 도우미 대역이 도는 동안 병렬로 도는 다른 시험의 `helper::stop_all` 이 그것을 거두지 못하게 한다.
+        /// 거둬진 대역은 시작 줄을 적지도 답하지도 못해 시험이 엉뚱한 값을 본다(RP209 의 `last_ok` 0 · RP98 의 hello 0)
+        _gate: helper::GateHold,
     }
 
     impl Disc {
@@ -5527,6 +5530,7 @@ mod tests {
 
     #[allow(clippy::too_many_arguments)]
     fn disc_rig_clocked(tag: &str, server: &str, configured: &str, real: &[(&str, std::net::SocketAddr)], blocked: &[&str], script: Option<String>, once: bool, worker_clock: Clock) -> Disc {
+        let gate_hold = helper::hold_gate();
         let data = tmp(tag);
         let launches = data.join("helper-launches.txt");
         let urls = data.join("helper-urls.txt");
@@ -5559,7 +5563,7 @@ mod tests {
         let w = Worker::new(h, client, "build-02".into(), Arc::new(move |m: &str| l2.lock().unwrap().push(m.to_string())), worker_clock);
         w.discover_inline.store(true, Ordering::SeqCst);
         w.ssh_inline.store(true, Ordering::SeqCst);
-        Disc { w, data, launches, urls, logs, map, clock }
+        Disc { w, data, launches, urls, logs, map, clock, _gate: gate_hold }
     }
 
     fn registering(path: &str) -> Option<Vec<u8>> {
@@ -7806,7 +7810,7 @@ mod tests {
 
     #[test]
     fn r2_med1_a_non_2xx_heartbeat_answer_is_forwarded_to_the_helper_as_a_touch() {
-        let _gate = helper::TEST_GATE.read().unwrap_or_else(|e| e.into_inner());
+        let _gate = helper::hold_gate();
         // MED 1 — A 가 503 으로 답해도 닿는다는 뜻이다(M9 §4.5 10). 도우미가 돌 때 그 사실을 `touch` 줄로 넘긴다
         let refuse = Arc::new(AtomicBool::new(false));
         let r2 = refuse.clone();
@@ -7840,7 +7844,7 @@ mod tests {
 
     #[test]
     fn r2_rp147_a_helper_that_dies_without_an_end_leaves_no_key_and_is_started_again_until_it_ends() {
-        let _gate = helper::TEST_GATE.read().unwrap_or_else(|e| e.into_inner());
+        let _gate = helper::hold_gate();
         // RP147 — 첫 도우미가 진행만 말하고 죽는다: 다시 뜨기 전에 heartbeat 의 `handover` 키가 없고(진행이 비었다)
         // 두 번째 도우미가 끝을 말하면 같은 제안을 더 띄우지 않는다
         let dir = tmp("r2-rp147-sh");
@@ -7865,7 +7869,7 @@ mod tests {
 
     #[test]
     fn r2_low3_a_helper_that_dies_after_finish_jobs_with_no_run_file_gives_the_claims_back_and_says_so() {
-        let _gate = helper::TEST_GATE.read().unwrap_or_else(|e| e.into_inner());
+        let _gate = helper::hold_gate();
         // LOW 3 — `finish_jobs` 뒤 끝 없이 죽고 러너의 파일도 제안도 없다. 다시 띄울 까닭이 없다 —
         // 새 claim 멈춤이 남지 않아야 하고 로그 한 줄이 있어야 한다
         let dir = tmp("r2-low3-sh");
@@ -7887,7 +7891,7 @@ mod tests {
 
     #[test]
     fn r2_low8_a_retired_helper_that_did_not_finish_is_logged_and_asked_again_after_a_minute() {
-        let _gate = helper::TEST_GATE.read().unwrap_or_else(|e| e.into_inner());
+        let _gate = helper::hold_gate();
         // LOW 8 — `ok: false` 는 로그 한 줄이고 한 번만 막는 것이 아니라 1분 뒤 다시 묻는다
         let wall = Arc::new(Mutex::new(1_764_800_000.0f64));
         let w1 = wall.clone();
@@ -7918,7 +7922,7 @@ mod tests {
     #[test]
     fn r3_low3_a_retired_cleanup_that_keeps_failing_is_asked_less_and_less_often() {
         // 리뷰 2 LOW 3 — 옛 서버의 표식이 영영 없으면 매분 도우미를 띄우지 않는다: 60 → 120 → 240초 …
-        let _gate = helper::TEST_GATE.read().unwrap_or_else(|e| e.into_inner());
+        let _gate = helper::hold_gate();
         let wall = Arc::new(Mutex::new(1_764_800_000.0f64));
         let w1 = wall.clone();
         let clock = Clock { wall: Box::new(move || *w1.lock().unwrap()), mono: Box::new(runner::monotonic) };
