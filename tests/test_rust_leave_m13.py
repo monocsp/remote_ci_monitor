@@ -23,7 +23,7 @@ from m10_system_guard import refuse_real_system  # noqa: F401  (픽스처)
 from remote_ci_monitor import leave_marker, worker_helper, worker_launch
 from remote_ci_monitor.config import WorkerConfig
 from test_e2e_pair_move_rust_m13 import claim_doc, seen, serve
-from test_e2e_pair_rust_m13 import stop, wait_until
+from test_e2e_pair_rust_m13 import settle, stop, wait_until
 from test_pairing_client import Coordinator, Recorder
 
 VECTOR = Path(__file__).parent / "vectors" / "pairing" / "left_marker.json"
@@ -337,8 +337,8 @@ def test_rp129_a_left_marker_blocks_the_token_and_cleans_up_when_the_job_ends(
     try:
         wait_until(lambda: seen(rec, "POST", "/worker/jobs/1/phase"), "the job", timeout=60)
         _mark(tmp_path / "wd", coord.token, "left")
-        time.sleep(2.5)
-        settled = _authorized(rec)
+        # 워커가 표식을 보는 때는 박동 간격과 부하에 달렸다 — 요청이 3초 멎을 때까지 기다린 뒤 센다
+        settled = settle(lambda: _authorized(rec), "the token requests")
         time.sleep(3)
         assert _authorized(rec) == settled, "a request carried the token after the marker"
         assert proc.poll() is None and config.exists(), "the job was cut short"

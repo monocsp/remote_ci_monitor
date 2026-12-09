@@ -157,6 +157,21 @@ def wait_until(cond, what: str, *, timeout: float = 25.0) -> None:
     raise AssertionError(f"timed out waiting for {what}")
 
 
+def settle(count, what: str, *, quiet: float = 3.0, timeout: float = 60.0) -> int:
+    """`count()` 가 `quiet` 초 동안 변하지 않을 때까지 기다리고 그 값을 돌려준다. 워커가 표식을 보고 멎는
+    때는 박동이 도는 간격과 부하에 따라 달라서, 고정된 시간 뒤에 세면 멎기 전의 요청을 센다."""
+    deadline = time.monotonic() + timeout
+    last, since = count(), time.monotonic()
+    while time.monotonic() < deadline:
+        time.sleep(0.05)
+        now = count()
+        if now != last:
+            last, since = now, time.monotonic()
+        elif time.monotonic() - since >= quiet:
+            return last
+    raise AssertionError(f"{what} never went quiet")
+
+
 def stop(proc: subprocess.Popen) -> str:
     if proc.poll() is None:
         proc.terminate()

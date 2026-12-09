@@ -36,7 +36,7 @@ from remote_ci_monitor.config import WorkerConfig
 from remote_ci_monitor.core import handover as ch
 from remote_ci_monitor.handover import MARKER_FILE, RETIRED_SERVER_FILE
 from test_e2e_pair_move_rust_m13 import make_config, seen, serve
-from test_e2e_pair_rust_m13 import stop, wait_until
+from test_e2e_pair_rust_m13 import settle, stop, wait_until
 from test_pairing_client import Coordinator, Recorder, jbody
 
 HID = "h1"
@@ -680,8 +680,8 @@ def test_rp152_a_placed_helper_keeps_the_worker_idle_until_it_is_stopped(binary,
     )
     try:
         wait_until(lambda: "handover" in str(fake.beats) or fake.beats, "a heartbeat")
-        time.sleep(2)
-        settled = claims(rec)
+        # 박동이 보였다고 `placed` 를 이미 처리한 것은 아니다 — claim 이 2초 멎은 뒤에 센다
+        settled = settle(lambda: claims(rec), "the claims", quiet=2.0)
         time.sleep(2)
         assert claims(rec) == settled and proc.poll() is None
     finally:
