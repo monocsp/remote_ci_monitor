@@ -10,7 +10,7 @@ of a key bumps that number and is listed here.
 ### Added
 - **A paired Rust worker can be made the main, like a Python one ([#375](https://github.com/monocsp/remote_ci_monitor/pull/375)).** The Rust worker answers the old main's handover offer through a Python helper that runs the same runner (check, copy, seal, place), carries its progress in the heartbeat, stops claiming when the runner says the jobs must finish and restarts in the same process after a rollback. A worker that dies in the middle of a handover runs the Python worker until it ends (`handover-run.json`), a runner that refuses removes its own run file, two runners never run at once (`helper-handover.lock`), and the old main's worker removes the old server's secrets after it registered at the new main. See [A paired Rust worker](docs/operating.md#a-paired-rust-worker).
 - **A Rust worker follows `rcm leave` and prepares SSH like the Python worker ([#375](https://github.com/monocsp/remote_ci_monitor/pull/375)).** It reads the leave marker on every heartbeat and while it starts or retries to register (its own token only): `leaving` stops claims, cancels running jobs the usual way and hands the process over to the Python notifier; `left` blocks the token, waits for the jobs and cleans up. A paired Rust worker also runs a new helper `ssh` after registering and hourly, signed with the name the main registered it under. A helper process also no longer loses its start message to its parent watch (the cleanup helper sometimes hung). A verified 401 now ends a Rust worker with a cleanup of its computer too (start, dead queue, running; also in the front end before the binary is fetched), and `rcmw` sweeps the leftover `.rcm-left-<hex>` folders at start. `rcm leave` no longer treats a Rust worker specially: a beating process is the notifier. See [Leaving and SSH on a Rust worker](docs/operating.md#leaving-and-ssh-on-a-rust-worker).
-- **The one-line installer turns on the worker's SSH server when it is off.** On a paired worker the administrator step that already asks for the password once now also turns on sshd (macOS Remote Login, or the distribution's `openssh-server`), keys only: `050-rcm.conf` is written and checked (`sshd -T -C`, no `Match`) before sshd is turned on, and `ssh-keyscan` on `127.0.0.1` has to answer. An sshd that a person turned on, a `Match` line or an unreadable state means no administrator action. A failed action undoes the ones before it, and the keys-only file is removed only after sshd is seen to be off; otherwise it stays and the summary says `sshd may still be running …`. Linux with a firewall on gets a second step that opens the sshd port. See [the installer's administrator steps](docs/operating.md#what-the-one-line-installer-does-as-administrator). Root never opens a file you own: the administrator step writes through a root-only folder (`mktemp -d`, bytes over standard input, `install -o root`, `cmp`), still under one password. The main's name is checked against a strict set; when it does not resolve to an IP, the name itself is used (it cannot change what the key-only check sees), so sshd is not silently skipped. When the written file does not match, the summary says whether rcm removed it, put the earlier file back, or could not. `scripts/acceptance/m10_sshd_live.sh` is the live check for a test Mac or Linux VM and refuses to run on a production build machine.
+- **The one-line installer turns on the worker's SSH server when it is off.** On a paired worker the administrator step that already asks for the password once now also turns on sshd (macOS Remote Login, or the distribution's `openssh-server`), keys only: `050-rcm.conf` is written and checked (`sshd -T -C`, no `Match`) before sshd is turned on, and `ssh-keyscan` on `127.0.0.1` has to answer. An sshd that a person turned on, a `Match` line or an unreadable state means no administrator action. A failed action undoes the ones before it, and the keys-only file is removed only after sshd is seen to be off; otherwise it stays and the summary says `sshd may still be running …`. Linux with a firewall on gets a second step that opens the sshd port. See [the installer's administrator steps](docs/operating.md#what-the-one-line-installer-does-as-administrator). Root never opens a file you own: the administrator step writes through a root-only folder (`mktemp -d`, bytes over standard input, `install -o root`, `cmp`), still under one password. The main's name is checked against a strict set; when it does not resolve to an IP, the name itself is used (it cannot change what the key-only check sees), so sshd is not silently skipped. When the written file does not match, the summary says whether rcm removed it, put the earlier file back, or could not. `scripts/acceptance/m10_sshd_live.sh` is the live check for a test Mac or Linux VM and refuses to run on a production build machine. ([#375](https://github.com/monocsp/remote_ci_monitor/pull/375))
 - **A paired worker prepares SSH for the main computer by itself: `ssh rcm-build-01`.** After it
   registers, a paired Python worker offers the coordinator a one-line key, with no question and no
   command (`POST /worker/ssh`, signed with the pairing key). The coordinator writes a key pair, an
@@ -23,9 +23,8 @@ of a key bumps that number and is listed here.
   revoked or replaced. A worker that cannot prepare says why (`sshd_off`, `wsl`, `windows`,
   `custom_data_dir`, …). `GET /api/devices/ssh` shows the state to an admin, `rcm doctor` has an
   `ssh` row on both sides, `[server] device_ssh = false` turns it off, and the worker keys
-  `ssh_port` and `ssh_authorized_keys` are refused by the Rust worker. See [SSH to workers](docs/operating.md#ssh-to-workers).
+  `ssh_port` and `ssh_authorized_keys` are refused by the Rust worker. See [SSH to workers](docs/operating.md#ssh-to-workers). ([#375](https://github.com/monocsp/remote_ci_monitor/pull/375))
 - **Coordinators on one network see each other.** An advertising coordinator looks for other servers once a minute and shows the result in `coordinators_seen` and in the band above the summary. A server that proves this server's own identity (a copied `data_dir`) makes a starting server stop with exit 2 and a running one pause itself (`paused.reason = identity_conflict`, never resumed by itself); a handover's old coordinator is no conflict. Another identity gets **Merge this main into <name>**: scheduled jobs refuse it, the queue here finishes first, then this server knocks on the other main, and once approved it becomes that main's worker. A coordinator with no jobs and no paired machine knocks by itself, once. A blocked search says "unknown", never "none". New route `POST /api/merge` (and `GET`), admin only. ([#375](https://github.com/monocsp/remote_ci_monitor/pull/375))
-- **Rolling back to a build older than this change:** jobs this build queued for presets with no placement written are stored as `any-capable` jobs. An older build has no rule that lets a dedicated worker (`accept_any = false`) of the preset's own pool take them, so on such a pool they can wait for ever. Before going back, let the queue empty, or cancel those jobs and submit them again from the older build.
 - **The Nearby tab can make a paired worker the main, and the page follows a main that moved.** A worker row has **Make this the main**, or a line that says why it cannot be (not paired with a code, connection down, another handover under way). The dialog asks the machine first and shows what cannot run there before the start button appears, then the progress; a band above the summary tells everyone the main is moving and gives an admin **Start without the old main** and **Cancel the handover** where they apply, each behind a confirmation. A page open on the old main goes to the new one with the admin token in the part of the address after `#/moved/` (never sent to a server, removed from the address bar at once), and the retired main's page does the same for a bookmark. The new page keeps a token it already uses when that still works. ([#375](https://github.com/monocsp/remote_ci_monitor/pull/375))
 - **The one-line installer sets up a coordinator and upgrades it in place.** With `--role
   coordinator` or `coordinator-worker` (or by itself when nobody answers on the network) it also
@@ -39,7 +38,7 @@ of a key bumps that number and is listed here.
   again; a new version that does not start goes back by itself when the database header is
   unchanged and asks before restoring the server's own backup when it changed. Over SSH the sign-in
   link names this computer's address. A coordinator that runs from a git checkout is not touched.
-  See [operating](docs/operating.md#upgrade-a-coordinator-the-installer-set-up).
+  See [operating](docs/operating.md#upgrade-a-coordinator-the-installer-set-up). ([#375](https://github.com/monocsp/remote_ci_monitor/pull/375))
 - **The server turns on sending jobs where they finish first by itself, and turns it off when it
   does not help.** Once the record of an `any-capable` preset shows at least 50 decided jobs, 20
   of them moved and a positive `net`, a lane that is not the fastest leaves a job in the queue for
@@ -51,7 +50,7 @@ of a key bumps that number and is listed here.
   stays at version 27). Preset keys `machine_choice` (`auto` by default, `fastest` or
   `first-free` to decide yourself) and `yield_seconds` (0–3600) are picked up by `rcm reload`;
   jobs sent with `--machine` or `--pool` are never held back. `GET /api/routing` lines gain
-  `since`, `reason`, `override` and `current`.
+  `since`, `reason`, `override` and `current`. ([#375](https://github.com/monocsp/remote_ci_monitor/pull/375))
 - **The server records where an `any-capable` job would have gone.** When a worker takes one, the
   server writes which machine took it, every machine that could have run it with its expected
   time and CPU, and whether a rule that sends a job to the machine finishing first would have
@@ -64,7 +63,7 @@ of a key bumps that number and is listed here.
   with a positive net). `/api/status`, `GET /jobs/<id>`, `rcm top --json` and `rcm jobs --json`
   gain `expected_lane` (the lane the queue calculation put a waiting job on) and `routing_choice`;
   `rcm top` and `rcm jobs` say `would go to linux-01 (not applied)` for a waiting job. Unknown
-  seconds are `null`, never `0`; `schema_version` stays 1, the database stays at version 27.
+  seconds are `null`, never `0`; `schema_version` stays 1, the database stays at version 27. ([#375](https://github.com/monocsp/remote_ci_monitor/pull/375))
 - **The first machine on a network becomes the main without being asked.** `rcm setup` with no
   `--role` and no `--server` searches for a coordinator and, when the search ran cleanly and
   nobody answered, writes what `--role coordinator-worker --bind 0.0.0.0 --advertise` writes
@@ -179,7 +178,7 @@ of a key bumps that number and is listed here.
   link target that is not in plain form (`./a/f`), or something that is not a plain file where a
   cached file belongs, no longer makes a difference between the cache and the tar. The Rust worker
   accepts the new key and does not use the cache yet. See
-  [A worker's file cache](docs/operating.md#a-workers-file-cache).
+  [A worker's file cache](docs/operating.md#a-workers-file-cache). ([#375](https://github.com/monocsp/remote_ci_monitor/pull/375))
 - **The Rust worker (`rcmw`) also downloads only the files it does not hold.** It keeps the same
   cache as the Python worker, in the same `<data_dir>/tree-cache/`, with the same checks (a bad
   file list, a link that leaves the workspace, a file whose SHA-256 does not match, or any OS error
@@ -190,7 +189,7 @@ of a key bumps that number and is listed here.
   `tree_cache_max_bytes` like the Python one (`0` turns its cache off). The Python worker also stops
   following a link in `tree-cache/aa`, the server drops a finished job's file list from memory
   at once, and a `POST …/blobs` body of JSON `null` is answered 400. See
-  [A worker's file cache](docs/operating.md#a-workers-file-cache).
+  [A worker's file cache](docs/operating.md#a-workers-file-cache). ([#375](https://github.com/monocsp/remote_ci_monitor/pull/375))
 - **A job is no longer sent to a machine that cannot run it.** The verdict for an `any-capable`
   preset now also looks at the OS, the scripts in the command, the repository and the disk: eight
   new codes in `rcm machines`, `/api/machines`, the queue's reasons and the `placement` of a
@@ -250,7 +249,7 @@ of a key bumps that number and is listed here.
   ten a day; `rcm pause` stops them. `scripts/ci/rcm-ci.sh` posts no commit status when
   `RCM_TRIAL=1`; the build machine's copy is the one you installed. Queue rows and job documents
   gain `trial_of`. A server without `[[probes]]` repeats one trial a day on a proven computer. See
-  [Proving another computer](docs/configuration.md#proving-another-computer-trial-runs).
+  [Proving another computer](docs/configuration.md#proving-another-computer-trial-runs). ([#375](https://github.com/monocsp/remote_ci_monitor/pull/375))
 - **One-line install for macOS and Linux (`examples/install/rcm-install.sh`), and `rcm web`.** The
   script is pinned to one release: it refuses root and WSL (without `--server`), finds Python
   3.11.4 or newer, downloads that release's wheel only from the release's own download address,
@@ -271,7 +270,7 @@ of a key bumps that number and is listed here.
   the service functions other features call: launchd re-enables a label before it is loaded again,
   systemd restarts instead of `enable --now`, and a service entry that is a link loses only the
   link. The release guard refuses running the installer on a machine that runs production (reading
-  it is fine).
+  it is fine). ([#375](https://github.com/monocsp/remote_ci_monitor/pull/375))
 - **A reused result says so on the page, and one button runs it for real.** A job that was
   answered from an earlier pass now shows a `reused · #N` badge in Recent that jumps to job #N. Its
   requester (and an admin) also gets **Run again**: one click, disabled until the server answers,
@@ -318,7 +317,7 @@ of a key bumps that number and is listed here.
   and its answer read to 4096 bytes), and the writer of the pairing state file (`pair_state.rs`,
   the same bytes `rcm worker --check` and `rcm doctor` already read). Python and Rust both pass
   one shared vector, `tests/vectors/pairing/pairing.json`. The worker does not use any of it
-  yet, so what a worker sends and does is unchanged.
+  yet, so what a worker sends and does is unchanged. ([#375](https://github.com/monocsp/remote_ci_monitor/pull/375))
 - **The one-line installer asks for the administrator password once, installs the coordinator's
   tools, and brings its own Python when there is none.** After pairing it shows one screen and asks
   one question: what rcm itself will do as administrator (`loginctl enable-linger` on Linux, the
@@ -333,7 +332,7 @@ of a key bumps that number and is listed here.
   summary says `same as coordinator`, `differs from coordinator` or `still missing` per tool.
   Without a usable Python the script downloads a standalone one, checks its SHA-256 against the
   release's stamp, and keeps a copy under `~/.local/share/rcm-install/python/`. See
-  [Administrator steps](docs/usage.md#administrator-steps-and-the-coordinators-tools).
+  [Administrator steps](docs/usage.md#administrator-steps-and-the-coordinators-tools). ([#375](https://github.com/monocsp/remote_ci_monitor/pull/375))
 - **The old coordinator can hand its job to a paired worker.** An admin token offers the move
   with `POST /api/handover` (`GET /api/handover/targets` says who can be chosen and why not),
   starts it with `POST /api/handover/start` and cancels it with `DELETE /api/handover`. The
@@ -360,7 +359,7 @@ of a key bumps that number and is listed here.
   here** line that names the jobs for any worker the server expects it to take; it forecasts only
   and changes none of the counts on the card. A number the server does not know is `—`, never 0, and
   an older server that does not send the fields draws the page exactly as before. The page reads
-  `GET /api/routing` and has no button for it.
+  `GET /api/routing` and has no button for it. ([#375](https://github.com/monocsp/remote_ci_monitor/pull/375))
 - **A paired worker takes over the coordinator by itself.** When the old coordinator offers the
   move, the chosen machine's `rcm worker` checks that it can take the job (version, clock, disk,
   other services, production folders), copies the data first and only the difference after the
@@ -371,7 +370,7 @@ of a key bumps that number and is listed here.
   joins the new one, the old machine's secrets and copied files are removed.
   `rcm become-coordinator` (`--server`, `--config`, `--yes`, `--cancel`, `--old-main-gone`; exit 0
   done, 1 refused or undone, 2 usage, 3 unknown, 130 after Ctrl-C) does the same through the API
-  and is not followed to another server version.
+  and is not followed to another server version. ([#375](https://github.com/monocsp/remote_ci_monitor/pull/375))
 - **A worker can leave by itself: `rcm leave`.** It asks the coordinator to remove this worker
   (`GET /worker/device`, `POST /worker/leave`), waits for the jobs to be cancelled and then removes
   this computer's worker settings, service and data. `--yes` skips the question and `--json` prints
@@ -388,7 +387,7 @@ of a key bumps that number and is listed here.
   coordinator that proves the same identity, and sends nothing with its token to one that does not.
   A worker that leaves while the coordinator handover is still `offered` or `copying` cancels the
   handover first (`target_left`). The retired coordinator writes its `worker.toml` under the same
-  settings lock as `rcm leave`.
+  settings lock as `rcm leave`. ([#375](https://github.com/monocsp/remote_ci_monitor/pull/375))
 - **A paired worker can run on the Rust worker.** A `worker.toml` with `pair_secret` and
   `implementation = "rust"` now starts: `rcm worker` says hello to the coordinator before it
   downloads `rcmw`, `rcmw` sends its pairing proof with every registration, and a server that cannot
@@ -397,7 +396,7 @@ of a key bumps that number and is listed here.
   state file `rcm worker --check` reads is kept, and a failed download that may pass (unreachable,
   not verified, 401, 5xx, cut off) is retried instead of exiting 2. `rcm worker --check` shows
   `rust binary` as `FAIL — skipped: server not verified` until the hello passes. `server = "auto"`
-  and `https://` are still refused for the Rust worker.
+  and `https://` are still refused for the Rust worker. ([#375](https://github.com/monocsp/remote_ci_monitor/pull/375))
 - **A worker's own computer can disconnect itself from the web page, and the connected-machines
   rows show the SSH state.** The line that says which computer this is gets **Disconnect this
   computer (build-01)** when your token names a computer that has a paired worker (it reads
@@ -411,6 +410,7 @@ of a key bumps that number and is listed here.
   when the state cannot be read it says so and never says "not prepared".
   ([#375](https://github.com/monocsp/remote_ci_monitor/pull/375))
 - **A preset with no placement written uses proven machines by itself, and a per-repository switch decides whether your code goes there.** A preset that writes none of `placement`, `pool` and `pools` still runs at home as before (a dedicated worker in its own pool keeps getting its jobs). Other machines take it only after they ran it on the same input with the same result; one that cannot be proven shows `trial_unavailable`. Sending a repository's code is **off by default**: turn it on in the machines section ("Send to other machines too", admin) or with `rcm machines --repo-share NAME=on`. While it is off a repository's `git_ref` jobs stay at home and no trial run starts; a working tree you send from a session still goes to proven machines. Turning it off cancels the queued trial runs. A new install starts with its first repository on; an upgrade changes nothing. Write `pool = "default"` on a preset to keep it at home for good.
+  **Rolling back to a build older than this change:** jobs this build queued for presets with no placement written are stored as `any-capable` jobs. An older build has no rule that lets a dedicated worker (`accept_any = false`) of the preset's own pool take them, so on such a pool they can wait for ever. Before going back, let the queue empty, or cancel those jobs and submit them again from the older build. ([#375](https://github.com/monocsp/remote_ci_monitor/pull/375))
 - **A paired Rust worker finds the coordinator again and moves with it without restarting.** `server = "auto"` is now accepted for a paired worker on Rust: the front end keeps only a server that proves it is the coordinator. After 5 connection failures in a row `rcmw` asks a small Python helper process (no token, no pairing secret) for candidate addresses, says hello to at most 8 and moves when exactly one proves itself; a fixed loopback address never looks. On a `503 handed_over` to an address that proves itself the worker moves in the same process — the session and the running jobs stay — and writes `server-moved.json` with the text of `worker.toml` as `from` and its `pair_id`. The folder name under `worker-sessions/` is computed from that text in both workers. A `server-moved.json` stamped in the future no longer keeps the move chain alive, and a front end at the chain limit waits instead of exiting 2. ([#375](https://github.com/monocsp/remote_ci_monitor/pull/375))
 - **The screen and the docs no longer say a Rust worker cannot do what a paired one does, and Re-pairing keeps the worker implementation.** The Connected machines row, the disconnect dialog and the SSH cell name only the hand-made token as the reason a worker cannot become the main, clean up after itself or prepare SSH. The operating guide no longer says every Rust worker keeps asking after its device is removed. Re-pairing keeps `implementation` and `rust_binary`: `rcm setup --pair` or `--knock` with `--force config` copies the two values of the old `worker.toml` into the new one when the file parses as TOML and both pass the start checks, so a Rust worker no longer turns into a Python worker by being paired again. An unreadable old file pairs as before with the template's lines. No change to the database (v27), `/api/status` (`schema_version` 1) or the worker protocol (2). ([#375](https://github.com/monocsp/remote_ci_monitor/pull/375))
 
@@ -489,10 +489,10 @@ of a key bumps that number and is listed here.
   `/usr/sbin:/usr/bin:/sbin:/bin`, not in your `PATH` (and says `not done (sudo not found)` when
   there is none), and SIGTERM or SIGHUP at the password prompt stops the install (only Ctrl-C is
   a refusal). The guard also treats `/dev/stdout`, `/dev/fd/1` and `/proc/self/fd/1` as standard
-  output for `curl` and `wget`.
+  output for `curl` and `wget`. ([#375](https://github.com/monocsp/remote_ci_monitor/pull/375))
 - **A running worker that turns into the leave notifier now cleans up with its own session.**
   The cleanup did not know the notifier's own session lock, read it as another running worker and
-  left `worker.toml` behind after the notice was delivered.
+  left `worker.toml` behind after the notice was delivered. ([#375](https://github.com/monocsp/remote_ci_monitor/pull/375))
 
 ## [0.16.0] - 2026-12-04
 
