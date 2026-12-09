@@ -294,6 +294,10 @@ def _follow_isolation(monkeypatch, tmp_path_factory):
         follow = None
     if follow is not None and hasattr(follow, "_STATE"):
         monkeypatch.setattr(follow, "_STATE", None)
+    # 짝지은 앞단·워커 시험이 `cli._main` 안에서 전역 관문을 세우고 치우지 않으면 뒤따르는 시험의
+    # 토큰 실은 요청이 「서버를 확인하지 못함」으로 막힌다(rcm-ci 4878 의 RP191 404). 시험마다 비운다
+    if follow is not None and hasattr(follow, "_PAIR_GATE"):
+        monkeypatch.setattr(follow, "_PAIR_GATE", None)
     # 워커가 exec 직전에 프로브를 닫는다(M5q B2). 한 시험이 닫은 것이 다른 시험의 프로브를 막지
     # 않게 시험마다 되돌린다
     from remote_ci_monitor import hostsample
