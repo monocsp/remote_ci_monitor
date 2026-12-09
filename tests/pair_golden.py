@@ -428,6 +428,15 @@ def _start(st: Stack) -> int:
 def _job(st: Stack) -> int:
     p = st.worker()
     st.settle()
+    # 골든에는 빈 큐의 claim(204)이 있다. 부하가 걸리면 첫 claim 이 잡을 넣은 뒤에 나가
+    # 그 줄이 빠진다(rcm-ci 4947) — 빈 claim 을 본 뒤에 잡을 넣는다
+    wait(
+        lambda: any(
+            r["path"].split("?")[0] == "/worker/claim" and r["status"] == 204
+            for r in st.tap.snapshot()
+        ),
+        "an empty claim",
+    )
     jid = st.srv.queued_job(preset="ok")
     wait(lambda: st.srv.store.get_job(jid).state == "succeeded", "the job to succeed")
     return st.stop(p)
