@@ -575,12 +575,16 @@ def test_rp107_the_real_helper_command_line_holds_no_token_and_no_secret(binary,
             ).stdout
             for row in out.splitlines():
                 parts = row.split(None, 2)
-                if len(parts) == 3 and parts[1] == str(proc.pid):
+                # 다른 자식(이미 끝나 거둬지기 전의 <defunct>)이 먼저 나올 수 있다(rcm-ci 4952)
+                if len(parts) == 3 and parts[1] == str(proc.pid) and "worker_helper" in row:
                     return row
             return ""
 
-        wait_until(lambda: "worker_helper" in child_line(), "the real helper", timeout=60)
-        row = child_line()
+        found: list[str] = []
+        wait_until(
+            lambda: bool(found.append(child_line()) or found[-1]), "the real helper", timeout=60
+        )
+        row = found[-1]
         helper_pid = int(row.split()[0])
         assert str(ROOT / "src") in row, row  # 진짜 helper_argv 의 폴더
         assert coord.token not in row and coord.pair_secret not in row, row
