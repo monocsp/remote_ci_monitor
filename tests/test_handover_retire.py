@@ -23,6 +23,7 @@ from handover_support import (
     fake_services,  # noqa: F401
 )
 from remote_ci_monitor import cli, install
+from remote_ci_monitor import handover as handover_mod
 from remote_ci_monitor import server as server_mod
 from remote_ci_monitor.config import ServerConfig, parse_preset
 from remote_ci_monitor.core import handover as ch
@@ -147,6 +148,24 @@ def test_ho179_a_cancel_during_the_reach_check_beats_the_confirm(srv):
     assert srv.marker() is None and srv.row() is None
 
 
+def test_ho179_a_cancel_whose_folder_outlives_the_row_still_beats_the_confirm(srv, monkeypatch):
+    # 취소는 행을 지운 **뒤에** 폴더를 지운다(`rmtree(ignore_errors=True)`). 폴더가 남아도(지우다
+    # 꺼짐 · 지우기 실패) confirm 은 다시 읽은 행만 보고 409 를 내야 한다 — `retire.secret` 이
+    # 사라졌다는 사실에 기대면 안 된다
+    hid = srv.sealed_and_served()
+    monkeypatch.setattr(handover_mod.shutil, "rmtree", lambda *a, **k: None)
+
+    def cancel_now() -> None:
+        status, _ = srv.api("DELETE", "/api/handover")
+        assert status == 200
+
+    srv.hello.before = cancel_now
+    status, body = srv.confirm("build-02", hid)
+    assert (srv.cfg.data_dir / "handover" / hid / "retire.secret").exists()
+    assert status == 409 and body["code"] == "no_handover"
+    assert srv.marker() is None and srv.row() is None
+
+
 def race(srv: HandoverServer, hid: str, other, lock_stage: str):
     """confirm 이 잠금 안(① 앞)에서 멈춘 사이에 다른 요청이 잠금을 기다리게 한 뒤 은퇴를 푼다."""
     waiting = threading.Event()
@@ -202,6 +221,21 @@ def test_ho141_a_silent_target_after_the_database_left_keeps_the_seal(srv):
     srv.hello.verdict = "none"
     srv.clock.advance(121)
     srv.app.tick_handover()
+    assert srv.state() == ch.SEALED
+    status, body = srv.submit()
+    assert status == 409 and body["code"] == "handing_over"
+
+
+def test_ho141_the_database_served_after_the_tick_read_the_row_keeps_the_seal(srv, monkeypatch):
+    # 5초 고리가 행을 읽은 뒤(아직 `db_served_at` 없음) 같은 순간에 B 가 봉인 DB 를 받아 갔다.
+    # 리스 만료의 트랜잭션이 행을 다시 읽어 `db_served_at` 을 보고 취소하지 않아야 한다(§4.3 6)
+    srv.sealed_and_served()
+    srv.hello.verdict = "none"
+    stale = {**srv.app._row(), "db_served_at": None}
+    monkeypatch.setattr(srv.app, "_row", lambda: dict(stale))
+    srv.clock.advance(121)
+    srv.app.tick_handover()
+    monkeypatch.undo()
     assert srv.state() == ch.SEALED
     status, body = srv.submit()
     assert status == 409 and body["code"] == "handing_over"
@@ -542,6 +576,21 @@ def test_ho51_ho52_ho168_a_pending_coordinator_takes_no_job_and_does_not_adverti
         assert b.store.handover_row()["state"] == ch.PENDING
         assert not any(r.started for r in responders)
         assert b.app.handover_summary()["state"] == ch.PENDING
+    finally:
+        b.close()
+
+
+def test_ho168_a_restarted_pending_b_without_live_stays_pending(srv, tmp_path, responders):
+    # S-2 — 행이 이미 `pending` 인 B 를 `live: false` 로 다시 켠다. 증명 없이 live 가 되면 안 된다
+    hid = srv.to_sealed()
+    srv.serve_db("build-02", hid)
+    b = b_of(tmp_path, srv, hid, row_state=ch.PENDING, start=True)
+    try:
+        assert b.infile_path().exists()
+        assert b.store.handover_row()["state"] == ch.PENDING
+        status, body = b_submit(b)
+        assert status == 409 and body["code"] == "handing_over"
+        assert not any(r.started for r in responders)
     finally:
         b.close()
 

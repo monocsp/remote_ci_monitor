@@ -428,6 +428,10 @@ def test_ho72_a_runner_killed_after_the_database_is_placed_picks_up_and_finishes
     assert bed.resume() == "committed"
     assert (bed.server_data / "pair.key").read_bytes() == srv.pair_key
     assert srv.marker() is not None
+    # 이어 받은 러너는 끝낸 단계를 다시 하지 않는다. ② 를 다시 하면 ③ 에서 놓은 DB 를 옛 서버의
+    # 흔적으로 보고 `.before-<id>` 로 옮긴다. 처음부터 흔적이 없었으니 그 폴더는 없어야 한다
+    hid = bed.hid_after
+    assert not bed.server_data.with_name(bed.server_data.name + f".before-{hid}").exists()
 
 
 def test_ho67_a_box_with_a_changed_tag_leaves_no_pair_key_and_a_stays_the_coordinator(

@@ -26637,6 +26637,9 @@ MUTANTS = (
         new="            if False:\n",
         tests=(
             "tests/test_handover_retire.py::test_ho141_a_silent_target_after_the_database_left_keeps_the_seal",
+            # 5초 고리가 `db_served_at` 없는 행을 미리 걸러 이 줄에 닿으려면 고리의 읽기와
+            # 트랜잭션 사이에 DB 가 나간 경쟁이 있어야 한다 — 위 시험만으로는 닿지 않는다
+            "tests/test_handover_retire.py::test_ho141_the_database_served_after_the_tick_read_the_row_keeps_the_seal",
         ),
     ),
     Mutant(
@@ -26826,6 +26829,8 @@ MUTANTS = (
         new="        finish = True\n",
         tests=(
             "tests/test_handover_retire.py::test_ho51_ho52_ho168_a_pending_coordinator_takes_no_job_and_does_not_advertise",
+            # 위 시험은 행이 `sealed` 인 첫 시작(S-1)이라 S-2 의 이 줄에 닿지 않는다
+            "tests/test_handover_retire.py::test_ho168_a_restarted_pending_b_without_live_stays_pending",
         ),
     ),
     Mutant(
@@ -26846,6 +26851,9 @@ MUTANTS = (
         new="            if False:\n",
         tests=(
             "tests/test_handover_retire.py::test_ho179_a_cancel_during_the_reach_check_beats_the_confirm",
+            # 위 시험에서는 취소가 폴더까지 지워 `retire.secret` 없음이 같은 409 를 낸다 — 폴더가
+            # 남은 경우라야 다시 읽은 행만이 표식을 막는다
+            "tests/test_handover_retire.py::test_ho179_a_cancel_whose_folder_outlives_the_row_still_beats_the_confirm",
         ),
     ),
     Mutant(
