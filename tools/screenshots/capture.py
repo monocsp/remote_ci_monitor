@@ -399,7 +399,25 @@ default = "normal"
     st = {"port": port, "url": url, "cfg": str(cfg), "tokens": tokens, "server_pid": srv.pid}
     save(st)
     wenv = {"RCM_WORKER_TOKEN": tokens["mac2-worker"]}
-    wargs = ["worker", "--server", url, "--pool", "mac2", "--lanes", "1", "--data", str(SRV / "w")]
+    # 1.0.0 의 배치(M7): 워커는 기본으로 `any-capable` 잡도 집는다. 그러면 `demo`(default 풀)의
+    # 첫 잡이 mac2 워커로 가 버려 「A 는 로컬에서 돌고 R 만 mac2 에서 돈다」는 장면이 깨진다.
+    # 문서 장면은 mac2 를 제 풀 프리셋(`remote-demo`) 전용으로 둔 워커로 찍는다 — 전용 머신의
+    # 모습 그대로다(`accept_any = false`, docs/configuration.md).
+    wcfg = SRV / "worker.toml"
+    wcfg.write_text("accept_any = false\n")
+    wargs = [
+        "worker",
+        "--server",
+        url,
+        "--pool",
+        "mac2",
+        "--lanes",
+        "1",
+        "--data",
+        str(SRV / "w"),
+        "--config",
+        str(wcfg),
+    ]
     p = rcm(*wargs, "--check", env=wenv)
     (RAW / "worker-check.txt").write_text(p.stdout + p.stderr)
     wlog = open(SRV / "worker.log", "ab")
@@ -923,7 +941,7 @@ argv = ["/bin/sh", "-c", "exit 1"]
     save(st)
     wenv = {"RCM_WORKER_TOKEN": st["tokens"]["mac2-worker"]}
     wargs = ["worker", "--server", st["url"], "--pool", "mac2", "--lanes", "1"]
-    wargs += ["--data", str(SRV / "w")]
+    wargs += ["--data", str(SRV / "w"), "--config", str(SRV / "worker.toml")]
     wlog = open(SRV / "worker.log", "ab")
     wk = subprocess.Popen(
         [*RCM_ARGV, *wargs],
