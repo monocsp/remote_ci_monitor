@@ -757,7 +757,14 @@ class StartedB:
         self.cfg, self.srv = cfg, srv
         self.store = Store(cfg.data_dir / "rcm.sqlite3")
         startup = startup_check(self.store, cfg, lambda msg: None)
-        self.app = App(cfg, self.store, pair_key=(cfg.data_dir / "pair.key").read_bytes())
+        # B 는 A 와 같은 시계로 산다 — 벽시계면 A 의 가짜 시각(T0)에 끝난 잡이 보존 기간을 넘겨
+        # B 의 청소기가 기동하자마자 로그를 지운다(ho4 가 -n 6 에서 가끔 빨강이던 원인)
+        self.app = App(
+            cfg,
+            self.store,
+            pair_key=(cfg.data_dir / "pair.key").read_bytes(),
+            now_fn=lambda: srv.clock.now,
+        )
         self.app.handover_startup = startup
         self.app.handover_autoretire = False
         self.httpd = make_server(self.app, bind="127.0.0.1", port=0)
@@ -920,6 +927,8 @@ def test_ho4_job_numbers_continue_and_a_finished_jobs_log_is_the_same_bytes(
     assert log_a
     bed = Bed(tmp_path, srv)
     b = started(bed)
+    # B 의 청소기가 한 회차 돈 뒤에도 로그가 그대로다 — 회차를 직접 불러 순서를 고정한다
+    b.app.retention.sweep_once()
     assert (b.cfg.data_dir / "jobs" / str(done) / "log.txt").read_bytes() == log_a
     b.go_live()
     status, new = b.req("POST", "/jobs", token="alice", json_body=TREE_BODY)
