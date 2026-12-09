@@ -1111,9 +1111,22 @@ def test_lv84_the_command_takes_three_flags_and_exits_with_the_result_code(
     box = Box(home, monkeypatch, s.url, services=False)
     box.notifier = True  # 알리미가 이미 박동한다
     box.started_at = box.tick.t
-    monkeypatch.setattr(leave.time, "sleep", box.tick.sleep)
-    monkeypatch.setattr(leave.time, "monotonic", box.tick.monotonic)
+    # cli.main 은 `leave.Env()` 를 만든다. 기본값의 시계 · sleep 은 정의할 때 잡힌 진짜이고
+    # `_spawn` 은 새 세션의 진짜 `rcm worker` 를 띄워 시험 뒤에도 고아로 남겼다 — 바깥만 가짜로
+    real_env = leave.Env
+    monkeypatch.setattr(
+        leave,
+        "Env",
+        lambda: real_env(
+            clock=box.tick.monotonic,
+            sleep=box.tick.sleep,
+            spawn=box.spawn,
+            stat_mtime=box.stat_mtime,
+            platform="darwin",
+        ),
+    )
     code = cli.main(["leave", "--config", str(box.config), "--yes", "--json"])
+    assert box.spawned == []  # 알리미가 이미 박동하므로 새로 띄우지 않는다
     out = capsys.readouterr().out.strip().splitlines()
     assert code == 3
     doc = json.loads(out[-1])
