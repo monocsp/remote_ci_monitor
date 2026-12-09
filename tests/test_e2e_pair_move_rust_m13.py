@@ -332,6 +332,10 @@ def test_rp193_a_restart_names_the_old_session_and_leaves_no_job_group_behind(
     serve(b, coord, script=script)
     proc = start_rust(binary, tmp_path, coord, a.url, "auto")
     wait_until(lambda: pidfile.exists() and pidfile.read_text().strip(), "the job pid", timeout=60)
+    # 잡 스크립트가 pid 파일을 쓰는 순간은 워커가 `proc.json` 에 그룹을 적기 전일 수 있다. 그때 죽이면
+    # 앞 세션은 「띄우는 순간 죽음」(pgid null, 결정 333)이라 확인되지 않아 unverified_sessions 로 간다 —
+    # 제품의 안전한 판정이다. 이 시험은 그룹이 적힌 뒤의 죽음을 본다
+    wait_until(lambda: _recorded_group(tmp_path), "the job's group in proc.json", timeout=60)
     old_session = json.loads(seen(a, "POST", "/worker/register")[0].body)["worker_session_id"]
     hard_kill(proc)
     pid = int(pidfile.read_text())
@@ -345,6 +349,17 @@ def test_rp193_a_restart_names_the_old_session_and_leaves_no_job_group_behind(
     finally:
         stop(proc)
         _reap(pid)
+
+
+def _recorded_group(root: Path) -> bool:
+    """어느 세션 폴더든 `proc.json` 에 pgid 가 적혔으면 참."""
+    for f in root.rglob("proc.json"):
+        try:
+            if json.loads(f.read_text()).get("pgid"):
+                return True
+        except (OSError, ValueError):
+            pass
+    return False
 
 
 def _alive(pid: int) -> bool:
