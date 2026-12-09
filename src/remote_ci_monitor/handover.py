@@ -1641,7 +1641,8 @@ class HandoverMixin:
                 if row is not None and row.get("id") == hid and row.get("state") == ch.PENDING:
                     tx.put_paused_raw(row.get("prior_paused"))
                     tx.put_done({"id": hid, "from_url": infile.get("from_url"), "at": iso(now)})
-                    if row.get("target_name"):  # B 의 옛 원격 워커 행(HO28)
+                    # B 의 옛 원격 워커 행(HO28)
+                    if row.get("target_name"):  # mutcheck: m9-live-keeps-old-worker-row
                         tx.forget_target_worker(str(row["target_name"]))
                     tx.clear()
             self._stage("live_row_cleared")

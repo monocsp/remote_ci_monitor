@@ -573,3 +573,59 @@ def test_rl43_a_local_lane_irreversible_job_runs_under_the_supervisor(tmp_path, 
         assert (parent != os.getpid()) is irreversible
     finally:
         store.close()
+
+
+def _session(store: Store, name: str, sid: str) -> None:
+    store.open_session(
+        name,
+        sid,
+        previous=[],
+        unverified=[],
+        now=NOW,
+        pool=DEFAULT_POOL,
+        lanes=1,
+        host_name=None,
+        version="x",
+    )
+
+
+def _forget_target(store: Store, name: str) -> None:
+    with store.handover_tx() as tx:
+        tx.forget_target_worker(name)
+
+
+def test_ho28_b_forgetting_the_target_takes_only_its_rows(store):
+    """# HO28 메인이 된 기기의 옛 워커 행과 세션 행만 지운다. 다른 워커는 그대로다."""
+    _session(store, "b-w", "b" * 32)
+    _session(store, "other", "c" * 32)
+    _forget_target(store, "b-w")
+    assert store.get_worker("b-w") is None
+    assert store.get_session("b" * 32) is None
+    assert store.get_worker("other") is not None
+    assert store.get_session("c" * 32) is not None
+
+
+def test_ho28_c_a_running_job_keeps_the_target_row(store):
+    """# HO28 그 이름에 도는 잡이 붙어 있으면 남긴다(M5f 결정 49)."""
+    sid = "d" * 32
+    _session(store, "b-w", sid)
+    enqueue(store, "gate")
+    job = claim_remote(store, "b-w", session_id=sid, claim_seq=1, grace_seconds=600)
+    assert job is not None
+    _forget_target(store, "b-w")
+    assert store.get_worker("b-w") is not None
+    assert store.get_session(sid) is not None
+
+
+def test_ho28_d_an_open_hold_keeps_the_target_row(store):
+    """# HO28 열린 홀드가 있으면 남긴다(P6 GAP5). 세션 행이 지워지면
+    돌아온 워커가 홀드를 풀지 못한다."""
+    sid = "e" * 32
+    _session(store, "b-w", sid)
+    enqueue(store, "deploy", group=SYNTH, scope=SCOPE_GLOBAL)
+    job = claim_remote(store, "b-w", session_id=sid, claim_seq=1, grace_seconds=600)
+    assert store.finish(job.id, LOST, now=at(1), summary="x", hold_cause="worker_unreachable")
+    assert store.has_open_hold(job.id)
+    _forget_target(store, "b-w")
+    assert store.get_worker("b-w") is not None
+    assert store.get_session(sid) is not None

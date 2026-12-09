@@ -1040,9 +1040,17 @@ def test_ho27_a_client_that_never_paired_sends_its_next_job_to_b_not_to_a(
 def test_ho28_the_target_machines_remote_worker_row_is_gone_on_b(srv, tmp_path, started):  # HO28
     bed = Bed(tmp_path, srv)
     b = started(bed)
+    q = "SELECT name FROM workers WHERE name=?"
+    # 지울 행이 정말 옮겨져 있어야 「지웠다」가 뜻을 가진다
+    assert [r[0] for r in b.store._conn().execute(q, (NAME,)).fetchall()] == [NAME]
     b.go_live()
-    rows = b.store._conn().execute("SELECT name FROM workers WHERE name=?", (NAME,)).fetchall()
-    assert rows == []
+    assert b.store._conn().execute(q, (NAME,)).fetchall() == []
+    sessions = (
+        b.store._conn()
+        .execute("SELECT 1 FROM worker_sessions WHERE worker_name=?", (NAME,))
+        .fetchall()
+    )
+    assert sessions == []
 
 
 def test_ho173_the_new_coordinator_takes_jobs_once_live_and_not_before(

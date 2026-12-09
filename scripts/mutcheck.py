@@ -32086,6 +32086,36 @@ MUTANTS = (
             "tests/test_setup_pair.py::test_rp164_an_unreadable_or_invalid_old_config_pairs_without_the_implementation",
         ),
     ),
+    Mutant(
+        # B 가 live 가 될 때 자기의 옛 원격 워커 행을 지우지 않는다(HO28)
+        name="m9-live-keeps-old-worker-row",
+        path="src/remote_ci_monitor/handover.py",
+        old='                    if row.get("target_name"):  # mutcheck: m9-live-keeps-old-worker-row\n',  # noqa: E501
+        new="                    if False:\n",
+        tests=(
+            "tests/test_e2e_handover.py::test_ho28_the_target_machines_remote_worker_row_is_gone_on_b",
+        ),
+    ),
+    Mutant(
+        # 도는 잡이 붙은 옛 워커 행도 지운다(M5f 결정 49)
+        name="m9-forget-target-busy-guard",
+        path="src/remote_ci_monitor/store.py",
+        old="        if held is not None:  # mutcheck: m9-forget-target-busy-guard\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_irreversible_hold_m5tb.py::test_ho28_c_a_running_job_keeps_the_target_row",
+        ),
+    ),
+    Mutant(
+        # 열린 홀드가 있는 옛 워커 행도 지운다(P6 GAP5)
+        name="m9-forget-target-hold-guard",
+        path="src/remote_ci_monitor/store.py",
+        old="        if hold is not None:  # mutcheck: m9-forget-target-hold-guard\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_irreversible_hold_m5tb.py::test_ho28_d_an_open_hold_keeps_the_target_row",
+        ),
+    ),
 )
 
 

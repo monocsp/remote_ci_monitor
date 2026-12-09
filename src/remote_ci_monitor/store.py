@@ -1476,13 +1476,21 @@ class HandoverTx:
     def forget_target_worker(self, name: str) -> None:
         """교체 대상이 원격 워커로 있던 행을 지운다(HO28) — 이제 그 기기가 메인이다.
 
-        도는 잡이 그 이름에 붙어 있으면 남긴다(M5f 결정 49). 세션 행은 워커 행과 함께 지운다."""
+        도는 잡이 그 이름에 붙어 있으면 남긴다(M5f 결정 49). 열린 홀드가 있어도 남긴다 —
+        `forget_workers` 와 같은 까닭이다(P6 GAP5). 세션 행은 워커 행과 함께 지운다."""
         busy = ",".join("?" * len(BUSY_STATES))
         held = self.conn.execute(
             f"SELECT 1 FROM jobs WHERE worker_name=? AND state IN ({busy}) LIMIT 1",
             (name, *sorted(BUSY_STATES)),
         ).fetchone()
-        if held is not None:
+        if held is not None:  # mutcheck: m9-forget-target-busy-guard
+            return
+        hold = self.conn.execute(
+            "SELECT 1 FROM jobs j JOIN irreversible_holds h ON h.job_id = j.id "
+            "WHERE j.worker_name=? AND h.released_at IS NULL LIMIT 1",
+            (name,),
+        ).fetchone()
+        if hold is not None:  # mutcheck: m9-forget-target-hold-guard
             return
         self.conn.execute("DELETE FROM workers WHERE name=?", (name,))
         self.conn.execute("DELETE FROM worker_sessions WHERE worker_name=?", (name,))
