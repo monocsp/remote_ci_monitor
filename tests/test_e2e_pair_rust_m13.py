@@ -807,17 +807,20 @@ def _revoked_run(binary, tmp_path):
     from test_server import sh
 
     marker = tmp_path / "job-finished"
+    started = tmp_path / "job-started"
     fwd = Forward()
     srv = real_server(
         tmp_path,
-        [sh("hold", f"sleep 6; echo done > {marker}")],
+        [sh("hold", f"touch {started}; sleep 6; echo done > {marker}")],
         public_url=fwd.url,
     )
     fwd.target_port = srv.port
     out = srv.paired_by_exchange("worker")
     jid = srv.queued_job(preset="hold")
     run = start_real(binary, tmp_path, fwd.url, out)
-    wait_until(lambda: job_state(srv, jid) == "running", "the job to run", timeout=60)
+    # 서버의 running 은 claim 때 서므로 워커가 아직 스냅샷을 받는 중일 수 있다 — 잡 프로세스가 직접 남기는
+    # 표지로 「정말 돈다」를 본 뒤에 폐기한다
+    wait_until(started.exists, "the job process to start", timeout=60)
     srv.store.revoke_token(out["name"], srv.clock())
     return srv, fwd, run, marker, jid
 
@@ -1099,12 +1102,13 @@ def test_rp74_rp75_after_a_15_second_cut_the_first_request_is_a_hello_and_the_jo
     import pair_golden as pg
     from test_server import sh
 
-    st = _stack(tmp_path, binary, presets=[sh("short", "sleep 4")])
+    started = tmp_path / "job-started"
+    st = _stack(tmp_path, binary, presets=[sh("short", f"touch {started}; sleep 4")])
     try:
         p = st.worker()
         st.settle()
         jid = st.srv.queued_job(preset="short")
-        pg.wait(lambda: job_state(st.srv, jid) == "running", "the job to run")
+        pg.wait(started.exists, "the job process to start")
         st.tap.cut = True
         cut_at = time.monotonic()
         pg.wait(lambda: time.monotonic() - cut_at >= 15 and st.tap.cut_hits >= 3, "15 seconds cut")
@@ -1198,12 +1202,13 @@ def test_rp55_a_killed_worker_after_a_proved_401_is_a_fail_row_that_says_it_stop
     from remote_ci_monitor.core import pairing as cp
     from test_server import sh
 
-    st = _stack(tmp_path, binary, presets=[sh("hold", "sleep 30")])
+    started = tmp_path / "job-started"
+    st = _stack(tmp_path, binary, presets=[sh("hold", f"touch {started}; sleep 30")])
     try:
         p = st.worker()
         st.settle()
         jid = st.srv.queued_job(preset="hold")
-        pg.wait(lambda: job_state(st.srv, jid) == "running", "the job to run")
+        pg.wait(started.exists, "the job process to start")
         st.srv.store.revoke_token(st.out["name"], st.srv.clock())
         pair_id, _ = cp.parse_pair_secret(st.out["pair_secret"])
 
