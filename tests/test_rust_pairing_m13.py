@@ -41,7 +41,13 @@ def test_rp2_hmac_sha256_matches_rfc_4231_cases_1_2_3_4_6_7(request):
 
 
 def test_rp3_canonical_dialed_matches_the_vector(request):
-    ran(request, "pairing::tests::rp3_", 2)
+    # 이름이 `rp3_` 로 시작하는 시험은 셋이다: 표(canonical_dialed)와 userinfo 가리기 둘(b · c)
+    ran(request, "pairing::tests::rp3_canonical_dialed_", 1)
+
+
+def test_rp3_b_c_redact_userinfo_matches_the_vector(request):
+    ran(request, "pairing::tests::rp3_b_", 1)
+    ran(request, "pairing::tests::rp3_c_", 1)
 
 
 def test_rp4_classify_hello_matches_the_vector(request):
