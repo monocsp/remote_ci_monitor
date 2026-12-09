@@ -158,8 +158,9 @@ def wait_until(cond, what: str, *, timeout: float = 25.0) -> None:
 
 
 def settle(count, what: str, *, quiet: float = 3.0, timeout: float = 60.0) -> int:
-    """`count()` 가 `quiet` 초 동안 변하지 않을 때까지 기다리고 그 값을 돌려준다. 워커가 표식을 보고 멎는
-    때는 박동이 도는 간격과 부하에 따라 달라서, 고정된 시간 뒤에 세면 멎기 전의 요청을 센다."""
+    """`count()` 가 `quiet` 초 동안 변하지 않을 때까지 기다리고 그 값을 돌려준다.
+    워커가 표식을 보고 멎는 때는 박동이 도는 간격과 부하에 따라 달라서,
+    고정된 시간 뒤에 세면 멎기 전의 요청을 센다."""
     deadline = time.monotonic() + timeout
     last, since = count(), time.monotonic()
     while time.monotonic() < deadline:
@@ -833,8 +834,8 @@ def _revoked_run(binary, tmp_path):
     out = srv.paired_by_exchange("worker")
     jid = srv.queued_job(preset="hold")
     run = start_real(binary, tmp_path, fwd.url, out)
-    # 서버의 running 은 claim 때 서므로 워커가 아직 스냅샷을 받는 중일 수 있다 — 잡 프로세스가 직접 남기는
-    # 표지로 「정말 돈다」를 본 뒤에 폐기한다
+    # 서버의 running 은 claim 때 서므로 워커가 아직 스냅샷을 받는 중일 수 있다 —
+    # 잡 프로세스가 직접 남기는 표지로 「정말 돈다」를 본 뒤에 폐기한다
     wait_until(started.exists, "the job process to start", timeout=60)
     srv.store.revoke_token(out["name"], srv.clock())
     return srv, fwd, run, marker, jid
@@ -1222,7 +1223,7 @@ def test_rp55_a_killed_worker_after_a_proved_401_is_a_fail_row_that_says_it_stop
     try:
         p = st.worker()
         st.settle()
-        jid = st.srv.queued_job(preset="hold")
+        st.srv.queued_job(preset="hold")
         pg.wait(started.exists, "the job process to start")
         st.srv.store.revoke_token(st.out["name"], st.srv.clock())
         pair_id, _ = cp.parse_pair_secret(st.out["pair_secret"])

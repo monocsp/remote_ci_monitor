@@ -623,8 +623,10 @@ def test_rp147_rp148_a_killed_helper_stops_the_key_and_a_new_one_resumes_the_run
         )[0]
         os.kill(helper, signal.SIGKILL)
         mark = len(fake.beats)
-        # 워커가 도우미의 죽음을 거두는 때는 부하에 달렸다 — 「죽인 뒤 두 번째 박동」처럼 자리를 정하지
-        # 않고, 다시 띄우기(5초 뒤) 전에 키 없는 박동이 오는지를 본다. 키가 남는 결함이면 오지 않는다
+
+        # 워커가 도우미의 죽음을 거두는 때는 부하에 달렸다 —
+        # 「죽인 뒤 두 번째 박동」처럼 자리를 정하지 않고, 다시 띄우기(5초 뒤) 전에
+        # 키 없는 박동이 오는지를 본다. 키가 남는 결함이면 오지 않는다
         def keyless() -> int | None:
             return next(
                 (i for i, b in enumerate(fake.beats[mark:], mark) if "handover" not in b), None
