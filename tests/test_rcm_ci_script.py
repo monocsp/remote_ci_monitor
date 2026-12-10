@@ -287,7 +287,8 @@ class Checkout:
     sha: str
     plan: bytes = b""
     plan_exit: int = 0
-    env: dict[str, str] = field(default_factory=dict)
+    #: 아래 시험들은 mutcheck=on 판(예전 full)을 본다. off · only 는 맨 끝에서 본다(2026-12-10)
+    env: dict[str, str] = field(default_factory=lambda: {"RCM_CI_MUTCHECK": "on"})
 
     #: 상태를 읽을 때마다 그 앞에 끼어드는 것 — (상태, 설명[, context]) 들이나 "fails" · "garbage"
     between: list = field(default_factory=list)
@@ -1287,3 +1288,55 @@ def test_pk112_a_failing_trial_run_still_fails_but_posts_no_failure_status(ci: C
     result = ci.run(fail=SMOKE)
     assert result.code == 1
     assert result.posts == []
+
+
+# ── 변이 시험을 rcm/ci 에서 뗐다(2026-12-10 오너 결정) ─────────────────────────
+
+
+def test_mutcheck_is_off_by_default(ci: Checkout):
+    del ci.env["RCM_CI_MUTCHECK"]
+    ci.env["RCM_CI_PLAN"] = "full"
+    result = ci.run()
+    assert result.code == 0, result.output
+    assert MUTCHECK not in result.steps
+    assert result.steps_without_the_plan == [s for s in FULL if s != MUTCHECK]
+    assert {s["context"] for s in result.statuses} == {"rcm/ci"}
+    assert result.statuses[-1]["state"] == "success"
+
+
+@pytest.mark.parametrize("value", ["", "off", "ON", "$(touch PWNED)"])
+def test_an_unknown_mutcheck_value_means_off(ci: Checkout, value):
+    ci.env["RCM_CI_MUTCHECK"] = value
+    ci.env["RCM_CI_PLAN"] = "full"
+    result = ci.run()
+    assert result.code == 0, result.output
+    assert MUTCHECK not in result.steps
+    assert not (ci.repo / "PWNED").exists()
+
+
+def test_the_preset_input_mutcheck_on_puts_it_back(ci: Checkout):
+    del ci.env["RCM_CI_MUTCHECK"]
+    ci.env["RCM_INPUT_MUTCHECK"] = "on"
+    ci.env["RCM_CI_PLAN"] = "full"
+    result = ci.run()
+    assert result.code == 0, result.output
+    assert MUTCHECK in result.steps
+
+
+def test_mutcheck_only_runs_it_alone_and_posts_its_own_context(ci: Checkout):
+    del ci.env["RCM_CI_MUTCHECK"]
+    ci.env["RCM_INPUT_MUTCHECK"] = "only"
+    result = ci.run()
+    assert result.code == 0, result.output
+    assert result.steps == [*PREPARE, MUTCHECK]
+    assert {s["context"] for s in result.statuses} == {"rcm/mutcheck"}
+    assert result.statuses[-1]["state"] == "success"
+
+
+def test_a_red_mutcheck_only_run_never_touches_rcm_ci(ci: Checkout):
+    del ci.env["RCM_CI_MUTCHECK"]
+    ci.env["RCM_INPUT_MUTCHECK"] = "only"
+    result = ci.run(fail=MUTCHECK)
+    assert result.code == 1
+    assert {s["context"] for s in result.statuses} == {"rcm/mutcheck"}
+    assert result.statuses[-1]["state"] == "failure"

@@ -45,7 +45,7 @@ the files:
 |---|---|---|
 | nothing — a merge into `dev` with the same files as the tested head | gitleaks | `same files as <sha> · …` |
 | only documents: `*.md` in the root, `LICENSE`, `docs/`, `*.md` under `.claude/`, `tests/test_docs_*.py` | ruff, the tests that read documents, the web tests, the wheel, the install smoke, gitleaks; not `scripts/mutcheck.py` | `documents only since <sha> · …` |
-| anything else, or anything it could not read | every step | `rcm job <N> passed` |
+| anything else, or anything it could not read | every step except `scripts/mutcheck.py` | `rcm job <N> passed` |
 
 Seven days after the last run of every step, every step runs again: a short run never extends that
 limit. The decision is made by the copy of `tools/ci_plan.py` that is on `origin/dev`, so a pull
@@ -64,6 +64,25 @@ To run every step anyway, give the preset its input:
 ```sh
 cd ~ && rcm run rcm-ci --source git_ref --ref <branch> -f plan=full --no-wait
 ```
+
+**The mutation check runs on its own.** Since 2026-12-10 `rcm/ci` does not run
+`scripts/mutcheck.py`: after the 1.0.0 bundles it took more than an hour by itself and pushed the job
+past its 90-minute limit. The preset input `mutcheck` picks:
+
+| `mutcheck` | what the job does |
+|---|---|
+| `off` (default; any other value too) | the steps above, without the mutation check |
+| `on` | the steps above, with the mutation check in a full run, as before |
+| `only` | the virtual environment, the dependencies and the mutation check alone; it posts the commit status `rcm/mutcheck`, never `rcm/ci` |
+
+`rcm/mutcheck` is not a required check. Run it on `dev` after a merge that changes code, and on the
+release pull request before it merges into `main`:
+
+```sh
+cd ~ && rcm run rcm-ci --source git_ref --ref dev -f mutcheck=only --no-wait
+```
+
+A red `rcm/mutcheck` on `dev` stops the release just as a red `rcm/ci` does, until a fix is merged.
 
 **A test that reads a document belongs in `tests/test_docs_*.py` or in `tests/doc_readers.txt`**,
 because a documents-only pull request runs nothing else. `tests/conftest.py` fails a test that reads
@@ -85,8 +104,8 @@ D=~/.config/rcm/scripts && git fetch -q origin && git show origin/dev:scripts/ci
 
 The last step is a rename: bash reads a script while it runs, and a job that is running keeps the old
 file it has open. Never copy over `rcm-ci.sh` itself. To go back, `mv` the `.bak-` file the same way.
-The `rcm-ci` preset in the server's config needs two things with it, then `rcm reload --dry-run` and
-`rcm reload`: `sample = false`, so that short runs do not pull the estimate down, and the input above.
+The `rcm-ci` preset in the server's config needs these with it, then `rcm reload --dry-run` and
+`rcm reload`: `sample = false`, so that short runs do not pull the estimate down, and the two inputs `plan` and `mutcheck`.
 
 ```toml
 # in the [[presets]] table named "rcm-ci"
@@ -97,6 +116,12 @@ name = "plan"
 type = "choice"
 choices = ["auto", "full"]
 default = "auto"
+
+[[presets.inputs]]
+name = "mutcheck"
+type = "choice"
+choices = ["off", "on", "only"]
+default = "off"
 ```
 
 ## The Linux check job

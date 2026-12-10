@@ -9,9 +9,18 @@
 #   docs   초록이던 조상에서 문서만 바뀌었다      → mutcheck 없이, pytest 는 문서 시험만
 #   full   그 밖의 전부, 그리고 모르는 것 전부    → 모든 단계
 # 사람이 전부 돌리고 싶으면 프리셋 입력 plan=full(RCM_INPUT_PLAN)이나 RCM_CI_PLAN=full.
+#
+# 변이 시험은 rcm/ci 에서 뺐다(2026-12-10 오너 결정: 1.0.0 묶음 뒤 mutcheck 만 60분을 넘어 90분 제한에 걸렸다).
+# 프리셋 입력 mutcheck(RCM_INPUT_MUTCHECK)이나 RCM_CI_MUTCHECK 가 고른다.
+#   off   (기본) rcm/ci 에 mutcheck 를 넣지 않는다
+#   on    예전처럼 full 판에 mutcheck 까지 넣는다
+#   only  venv · deps · mutcheck 만 돌리고 결과를 rcm/mutcheck 상태로 올린다 — rcm/ci 는 건드리지 않는다
 set -uo pipefail
 REPO_SLUG="monocsp/remote_ci_monitor"
 CONTEXT="rcm/ci"
+MUTCHECK_MODE="${RCM_CI_MUTCHECK:-${RCM_INPUT_MUTCHECK:-off}}"
+case "$MUTCHECK_MODE" in on|only) ;; *) MUTCHECK_MODE=off ;; esac
+if [ "$MUTCHECK_MODE" = only ]; then CONTEXT="rcm/mutcheck"; fi
 SHA=$(git rev-parse HEAD)
 # 두 인터프리터는 시험(tests/test_rcm_ci_script.py)이 대역으로 바꿀 수 있게 변수로 둔다
 PY="${RCM_CI_PYTHON:-/opt/homebrew/bin/python3.11}"
@@ -235,6 +244,18 @@ post pending "rcm job ${RCM_JOB_ID:-?} running"
 step venv      "$PY" -m venv .venv
 step deps      .venv/bin/python -m pip install -q --upgrade pip
 step deps      .venv/bin/python -m pip install -q -e ".[dev]" pytest-xdist build
+run_mutcheck() {
+  # 변이 시험도 병렬로(#244 부터 -j 가 있다)
+  MUT_ARGS=""; if grep -q -- "--jobs" scripts/mutcheck.py; then MUT_ARGS="-j 0"; fi
+  step mutcheck  .venv/bin/python scripts/mutcheck.py $MUT_ARGS
+}
+# 변이 시험만 도는 판 — 계획을 묻지 않고, rcm/ci 가 아니라 rcm/mutcheck 를 올린다
+if [ "$MUTCHECK_MODE" = only ]; then
+  run_mutcheck
+  echo "::rcm::summary::MUTCHECK GREEN $(git rev-parse --short HEAD)"
+  post success "rcm job ${RCM_JOB_ID:-?} mutcheck passed"
+  exit 0
+fi
 ask_plan
 printf '== plan %s · %s\n' "$PLAN" "$REASON"
 if [ "$PLAN" != reuse ]; then
@@ -248,10 +269,8 @@ if [ "$PLAN" != reuse ]; then
     step pytest    .venv/bin/pytest $PYTEST_ARGS
   fi
   step node      bash -c 'node --test tests/web/*.test.js'
-  if [ "$PLAN" != docs ]; then
-    # 변이 시험도 병렬로(#244 부터 -j 가 있다) — 12분 → 3분대
-    MUT_ARGS=""; if grep -q -- "--jobs" scripts/mutcheck.py; then MUT_ARGS="-j 0"; fi
-    step mutcheck  .venv/bin/python scripts/mutcheck.py $MUT_ARGS
+  if [ "$PLAN" != docs ] && [ "$MUTCHECK_MODE" = on ]; then
+    run_mutcheck
   fi
   step wheel     bash -c 'rm -rf dist && .venv/bin/python -m build --wheel -q'
   step smoke     bash -c 'PYTHON="$1" scripts/smoke_install.sh dist/*.whl' smoke "$SMOKE_PY"
