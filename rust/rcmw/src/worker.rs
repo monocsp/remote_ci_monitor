@@ -3508,6 +3508,7 @@ impl Worker {
 
     /// `clean_up` 의 몸 — 다른 도우미를 거둔 뒤의 일. 시험은 프로세스 전체의 도우미를 거두지 않으려 이쪽을 부른다
     fn cleanup_now(&self, reason: &str) -> i32 {
+        self.end_senders(); // mutcheck: rs-cleanup-races-the-report-threads
         self.release_pair_state();
         if let Some(s) = lock(&self.session).as_mut() {
             s.release_dead_locks();
@@ -3544,6 +3545,27 @@ impl Worker {
             None => self.log("helper cleanup: no answer — the next start finishes it"),
         }
         0
+    }
+
+    /// 치우기 앞에서 남은 보내는 스레드를 멈추고 끝나기를 기다린다. 검증된 401 로 끝내는 중이면 레인은 큐를
+    /// 기다리지 않고 풀리고(`await_queue`), 보내는 스레드는 `STOP_REPORT_SECONDS` 까지 실패한 시도마다
+    /// `outbox.json` 을 다시 쓴다. 그 쓰기는 부모 폴더를 만들므로, 도우미가 `worker-sessions` 를 옮긴 뒤에
+    /// 쓰면 그 폴더가 되살아나 치운 `data_dir` 에 남는다. 신호를 받으면 기다리지 않는다
+    fn end_senders(&self) {
+        let senders: Vec<Arc<JobSender>> = {
+            let st = self.st();
+            st.senders.values().chain(st.lane_queues.values()).cloned().collect()
+        };
+        for s in &senders {
+            s.halt.set();
+        }
+        for s in &senders {
+            while !s.join(0.5) {
+                if self.signalled.load(Ordering::SeqCst) {
+                    return;
+                }
+            }
+        }
     }
 
     /// exec 직전 — 짝지은 워커는 상태 파일 스레드를 멈추고 `exited` 를 쓴다(Python 과 같다)
@@ -5681,6 +5703,39 @@ mod tests {
         let given = crate::helper::LAST_DEADLINE.with(|c| c.get()).expect("the cleanup helper was run");
         assert!(given >= Duration::from_secs(300), "the cleanup helper got a deadline of {given:?}");
         let _ = std::fs::remove_dir_all(&d.data);
+    }
+
+    #[test]
+    fn rp206_b_a_report_thread_still_retrying_does_not_bring_worker_sessions_back_after_the_cleanup() {
+        // RP206 — 검증된 401 로 끝내는 중에는 레인이 큐를 기다리지 않아 잡의 보내는 스레드가 아직 돈다. 그
+        // 스레드가 실패한 finish 시도마다 `outbox.json` 을 다시 쓰면(부모 폴더를 만든다) 도우미가 옮긴
+        // `worker-sessions` 가 되살아난다. 도우미 대역은 그 폴더를 지우고 3초 기다린다 — 그사이 쓰기가 없어야 한다
+        let url = "http://127.0.0.1:9";
+        let data = tmp("rp206b");
+        let script = format!(
+            "read s; rm -rf '{}'; sleep 3; printf '{{\"v\":1,\"type\":\"done\",\"ok\":true,\"line\":\"x\"}}\\n'",
+            data.join(session::SESSIONS_DIR).display()
+        );
+        let mut h = loop_handoff(url, &data, false);
+        h.helper = handoff::Helper { argv: vec!["/bin/sh".into(), "-c".into(), script, "helper-double".into()], tail: vec!["worker".into()] };
+        let w = Worker::new(h, WorkerClient::new(url, "tok").unwrap(), "build-02".into(), Arc::new(|_: &str| {}), Clock::default());
+        let owner = session::owner_of(url, "", "build-02");
+        let s = SessionDir::prepare(&data, w.session_id(), owner, 2.0, Notes::new(Arc::new(|_: &str| {}))).unwrap();
+        // 로그는 다 보냈고 finish 만 남은 큐
+        let ob = Arc::new(JobOutbox::new(Some(s.job_dir(1))));
+        ob.state().finish = Some(Value::Object(Vec::new()));
+        ob.save();
+        *lock(&w.session) = Some(s);
+        let proc: Arc<dyn Proc> = Arc::clone(&w) as Arc<dyn Proc>;
+        let sender = JobSender::new(proc, 1, ob, w.client.clone(), None, false);
+        lock(&w.st).senders.insert(1, sender.clone());
+        w.client.close_token(); // 검증된 401 뒤처럼 토큰 요청을 닫는다
+        w.stopping.set();
+        sender.start();
+        assert_eq!(w.cleanup_now("token_rejected"), 0);
+        assert!(!data.join(session::SESSIONS_DIR).exists(), "worker-sessions came back during the cleanup");
+        assert!(!sender.alive(), "the report thread still runs after the cleanup");
+        let _ = std::fs::remove_dir_all(&data);
     }
 
     #[test]
