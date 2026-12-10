@@ -64,6 +64,26 @@ flowchart LR
 3. A free **lane** (one job at a time) runs the preset on your files, in a folder of its own.
 4. You see the steps as they happen, then the result as an exit code.
 
+### The pieces, in three pictures
+
+One computer runs `rcm serve` and is the **main**: it keeps the queue in SQLite, serves the web
+page and announces itself on the LAN. Laptops send jobs to it, and paired workers on macOS, Linux
+or WSL (Python `rcm worker` or the Rust `rcmw`) take jobs from it.
+
+![The main computer runs rcm serve with its HTTP API, web page, SQLite store and mDNS. Laptops and browsers talk to it, and paired workers claim jobs from it](https://raw.githubusercontent.com/monocsp/remote_ci_monitor/main/docs/images/architecture/overview.png)
+
+A job skips the queue when the same preset already passed on the same source. Otherwise the main
+decides which computer should finish it first, and that computer claims and runs it.
+
+![A job goes from rcm run to upload, a reuse check, the queue, placement, a claim by a lane or worker, the run and an exit code of 0, 1 or 3](https://raw.githubusercontent.com/monocsp/remote_ci_monitor/main/docs/images/architecture/job-life.png)
+
+A new computer joins with a one-line install and a code typed on the main's web page. Later, any
+paired worker can become the main from the same page; the old main becomes a worker.
+
+![A new computer installs, finds the main on the LAN and is paired by a code. Then Make main moves the data to it, and the old main becomes a worker while everyone follows the new address](https://raw.githubusercontent.com/monocsp/remote_ci_monitor/main/docs/images/architecture/handover.png)
+
+The pictures are generated from code: see [Diagrams](docs/documentation.md#diagrams).
+
 ## Install
 
 Install the same package on the build machine and on every computer that sends jobs. It needs
