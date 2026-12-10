@@ -385,7 +385,7 @@ def template(tmp_path_factory) -> tuple[Path, dict[str, str], str]:
     put(repo / ".gitignore", ".venv/\ndist/\n")
     put(repo / "README.md", "one\n")
     put(repo / "pyproject.toml", 'dev = ["pytest-xdist>=3.6"]\n')
-    put(repo / "scripts/mutcheck.py", '"--jobs"\n')
+    put(repo / "scripts/mutcheck.py", '"--jobs" "--changed-since"\n')
     put(repo / "scripts/smoke_install.sh", STUB_HEAD, executable=True)
     put(
         repo / "tests/doc_readers.txt",
@@ -1293,23 +1293,75 @@ def test_pk112_a_failing_trial_run_still_fails_but_posts_no_failure_status(ci: C
 # ── 변이 시험을 rcm/ci 에서 뗐다(2026-12-10 오너 결정) ─────────────────────────
 
 
-def test_mutcheck_is_off_by_default(ci: Checkout):
+def changed_mutcheck(ci: Checkout) -> str:
+    """기본(changed) 판의 mutcheck 줄 — origin/dev 와의 merge base 이후 바뀐 파일에 걸린 것만."""
+    base = git(ci.repo, "merge-base", "refs/remotes/origin/dev", "HEAD")
+    return f"{MUTCHECK} --changed-since {base}"
+
+
+def test_mutcheck_runs_only_the_changed_files_by_default(ci: Checkout):
     del ci.env["RCM_CI_MUTCHECK"]
     ci.env["RCM_CI_PLAN"] = "full"
     result = ci.run()
     assert result.code == 0, result.output
     assert MUTCHECK not in result.steps
-    assert result.steps_without_the_plan == [s for s in FULL if s != MUTCHECK]
+    want = [changed_mutcheck(ci) if s == MUTCHECK else s for s in FULL]
+    assert result.steps_without_the_plan == want
     assert {s["context"] for s in result.statuses} == {"rcm/ci"}
     assert result.statuses[-1]["state"] == "success"
 
 
-@pytest.mark.parametrize("value", ["", "off", "ON", "$(touch PWNED)"])
-def test_an_unknown_mutcheck_value_means_off(ci: Checkout, value):
+def test_the_changed_mutcheck_also_runs_in_an_asked_full_plan(ci: Checkout):
+    del ci.env["RCM_CI_MUTCHECK"]
+    ci.say("full")
+    result = ci.run()
+    assert result.code == 0, result.output
+    assert changed_mutcheck(ci) in result.steps
+
+
+@pytest.mark.parametrize("plan", ["docs", "reuse"])
+def test_the_changed_mutcheck_stays_out_of_short_plans(ci: Checkout, plan):
+    del ci.env["RCM_CI_MUTCHECK"]
+    ci.say(plan)
+    result = ci.run()
+    assert result.code == 0, result.output
+    assert not [s for s in result.steps if "mutcheck" in s]
+
+
+def test_without_a_merge_base_the_changed_mode_runs_every_mutant(ci: Checkout):
+    del ci.env["RCM_CI_MUTCHECK"]
+    ci.env["RCM_CI_PLAN"] = "full"
+    git(ci.repo, "update-ref", "-d", "refs/remotes/origin/dev")
+    result = ci.run()
+    assert result.code == 0, result.output
+    assert MUTCHECK in result.steps
+    assert "merge base" in result.output
+
+
+def test_a_red_changed_mutcheck_fails_rcm_ci(ci: Checkout):
+    del ci.env["RCM_CI_MUTCHECK"]
+    ci.env["RCM_CI_PLAN"] = "full"
+    result = ci.run(fail=changed_mutcheck(ci))
+    assert result.code == 1
+    assert result.statuses[-1]["state"] == "failure"
+
+
+def test_mutcheck_off_leaves_it_out(ci: Checkout):
+    ci.env["RCM_CI_MUTCHECK"] = "off"
+    ci.env["RCM_CI_PLAN"] = "full"
+    result = ci.run()
+    assert result.code == 0, result.output
+    assert not [s for s in result.steps if "mutcheck" in s]
+    assert result.steps_without_the_plan == [s for s in FULL if s != MUTCHECK]
+
+
+@pytest.mark.parametrize("value", ["", "OFF", "all", "$(touch PWNED)"])
+def test_an_unknown_mutcheck_value_means_changed(ci: Checkout, value):
     ci.env["RCM_CI_MUTCHECK"] = value
     ci.env["RCM_CI_PLAN"] = "full"
     result = ci.run()
     assert result.code == 0, result.output
+    assert changed_mutcheck(ci) in result.steps
     assert MUTCHECK not in result.steps
     assert not (ci.repo / "PWNED").exists()
 
