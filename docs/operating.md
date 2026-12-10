@@ -99,14 +99,16 @@ templates `rcm init` uses:
 | role | what the machine does | what setup writes |
 |---|---|---|
 | `client` | sends jobs and reads their results | `client.toml` (mode 600) |
-| `worker` | runs the jobs a coordinator hands it | `worker.toml` (mode 600) and a worker service file |
+| `worker` | a sub — runs the jobs the main hands it | `worker.toml` (mode 600) and a worker service file |
 | `coordinator` | queues jobs and hands them to other machines; runs none itself | `server.toml` with [`lanes = 0`](configuration.md#a-server-that-only-hands-out-jobs-lanes--0) and a server service file |
-| `coordinator-worker` | a coordinator that also runs jobs here (today's `rcm serve`) | `server.toml` with `lanes = 1` and a server service file |
+| `coordinator-worker` | the main — hands out the work and also runs jobs on this machine (today's `rcm serve`) | `server.toml` with `lanes = 1` and a server service file |
 
 The role is not stored anywhere: rcm reads it back from the config files that exist, the same way
-`rcm doctor` does. In a terminal `rcm setup` asks for the role and for each value, with the
-template's defaults. `rcm setup --role ROLE --yes` asks nothing, and neither does a run without a
-terminal. Then these flags must be given, or it stops with exit 2 before writing anything
+`rcm doctor` does. In a terminal `rcm setup --role ROLE` asks for each value, with the
+template's defaults; a plain `rcm setup` first searches the network (see *Finding the
+coordinator* below) and asks for the role only when it cannot tell. `rcm setup --role ROLE --yes`
+asks nothing, and neither does a run without a terminal. Then these flags must be given, or it
+stops with exit 2 before writing anything
 (options are taken by their whole name only: `--data-dir`, never `--data`; an empty or blank
 `--config`, `--service-file`, `--data-dir` or `--label` is a usage error too):
 
@@ -117,7 +119,7 @@ terminal. Then these flags must be given, or it stops with exit 2 before writing
 | `coordinator`, `coordinator-worker` | `--bind ADDRESS` | `--port`, `--data-dir`, `--label`, `--advertise` / `--no-advertise`, `--service-file`, `--config` |
 
 ```sh
-rcm setup                                                   # asks
+rcm setup                                                   # finds the main, or becomes it
 rcm setup --role worker --server http://macmini:8787 --pool linux --lanes 2 --yes
 rcm setup --role coordinator --bind 100.101.102.103 --yes   # a Tailscale address
 ```
@@ -125,14 +127,43 @@ rcm setup --role coordinator --bind 100.101.102.103 --yes   # a Tailscale addres
 **Finding the coordinator.** `rcm setup` with neither `--role` nor `--server` searches the network
 for a coordinator before it asks for a role (the same mDNS question as `rcm discover`; a failure
 to send is told apart from nobody answering). One answer is used without asking and connects the
-machine the way `--knock` does, several are listed and chosen by number, and a blocked or empty
-search falls back to the role question. Once a coordinator is chosen there are no other questions
-(one lane unless `--lanes` says otherwise, the default service name). Without `--knock` or
-`--pair`, a run with no terminal (or with `--yes`) stops with exit 2 even when one coordinator
-answers. An existing config file or a missing `hashlib.scrypt` stops setup before the list is
-shown. It does not search when a `server.toml` already exists in the default config folder
+machine the way `--knock` does, with or without a terminal (the code is shown on stdout), several
+are listed and chosen by number (with no terminal, or with `--yes`, setup stops with exit 2 and
+sends nothing), and nobody answering makes **this machine the main**: no question is asked, and
+setup writes what `--role coordinator-worker --bind 0.0.0.0 --advertise` would write
+(`lanes = 1`, the default data_dir). Once the files are written it says on stdout that no
+coordinator answered, that a coordinator which is switched off, has `advertise = false`, listens
+only on Tailscale, is on another subnet or is behind a VPN does not answer, and how to undo it:
+run the `to remove:` line that setup prints at the end — it stops the service if you started it
+and deletes the config file and the service files, also after you ran the `next —` lines — and
+then run setup again while the other coordinator is on, and it joins that coordinator. Deleting
+only `server.toml` is not enough: an installed service would still refuse the next run. When a
+machine is not made the main on its own, setup says why in one line (what it found, and the flags
+that make it one anyway). Just before the write, after the plan, the service
+scan and the port check, setup searches once more; a coordinator that has appeared since is used
+as above and nothing is written. A search that saw a coordinator in any earlier try is not read
+as "nobody" by a later empty one either, and neither is an answer whose address could not
+be used. A port that cannot be checked counts as a reason to ask. A search
+that is blocked (a send failed, for example `EHOSTUNREACH`, which macOS gives while the Local
+Network permission is not granted) is never read as "nobody": setup searches again after 10
+seconds, twice, and if it is still blocked it says `cannot search this network: <error>` and asks
+for the role with no default answer (with no terminal it stops with exit 2). The same goes for
+a search that comes back empty inside WSL, where WSL 2 in NAT mode does not pass mDNS, so setup
+cannot say that nobody is there, and for Windows, which cannot be the main. Once a coordinator is
+chosen there are no other questions (one lane unless `--lanes` says otherwise, the default
+service name). An existing config file or a missing `hashlib.scrypt` stops setup before the list
+is shown. It does not search when a `server.toml` already exists in the default config folder
 (readable or not; `--config` does not change which folder this looks at), when a coordinator-only
-flag (`--port`, `--bind`, `--data-dir`, `--advertise`) is given, or with `--role` or `--server`.
+flag (`--port`, `--bind`, `--data-dir`, `--advertise`) is given, or with `--role` or `--server`;
+running it again on a machine that already is a main says so. A machine that already has a worker
+or client config (in the default folder, a broken link there, the file `--config` names,
+`./rcm.toml`, or `RCM_TOKEN`, `RCM_SERVER` and `RCM_WORKER_TOKEN` in the environment), an rcm
+service installed under any label, port 8787 in use, a system other than macOS or Linux (Cygwin
+and MSYS count as Windows), or a run with `--knock`, `--pair`, `--pool`, `--lanes` or `--by`
+never becomes the main on its own: a blocked or empty search falls back to the role question.
+`--knock` and `--pair` runs search as often as the plain run does (three times, 10 seconds
+apart, saying why when blocked). WSL is recognised by the kernel name or by `WSL_DISTRO_NAME` or
+`WSL_INTEROP`.
 The search ignores `0.0.0.0`, multicast and broadcast addresses, `localhost` and loopback
 addresses sent from another computer (also when they arrive as the server's host name), keeps at
 most 64 servers (answers that cannot be listed do not count) and 4 addresses per server, and
@@ -330,6 +361,80 @@ written: the last line is `files written; the report failed: …` or `files writ
 interrupted`), 1 not written (an unexpected error is one line, without a traceback, that says what
 is on disk), 2 usage, 130 interrupted before every file is written. `rcm setup` does not follow
 the server's version.
+
+### What the one-line installer does as administrator
+
+`examples/install/rcm-install.sh` (see [Usage](usage.md#one-line-install-macos-and-linux)) runs as
+you. Anything that needs administrator rights comes after pairing, on one screen, with one
+question, and is done through `sudo` with these limits. They are what to audit.
+
+- One `sudo -v` asks for the password, and `sudo` reads it from the terminal itself. The installer
+  has no `-S` or `-A`, drops `SUDO_ASKPASS` from the environment, and keeps the ticket warm with
+  `sudo -n -v` every 60 seconds only while administrator steps run. Every other call is
+  `sudo -n -- <absolute argv>`. `sudo` itself and the first word of each argv are looked up in
+  `/usr/sbin:/usr/bin:/sbin:/bin` (never in your `PATH`); a program the coordinator named by an
+  absolute path is used only when it and every folder above it belong to root and nobody else can
+  write them. There is no `sh -c`, no shell and no text from the coordinator's `install` hint.
+- A step is a list of actions: write a file (with `/usr/bin/install`), run a command, or check
+  one. Each action carries its undo. A step stops at its first failed action and undoes the
+  actions that succeeded, newest first; the failed action's own undo never runs. An undo with a
+  guard (for example "only if the service is really off") is skipped when the guard fails or an
+  earlier undo failed, and the line says `left in place: …`. Failed steps are listed in the
+  summary and do not change the exit code.
+- Root never opens a file that you own. A file the installer writes is made in a folder that root
+  creates for it (`mktemp -d /var/tmp/rcm-admin.XXXXXXXX`, mode 0700, root only): the bytes go in
+  through standard input (`tee`), `install -m <mode> -o root` puts them in place, `cmp` compares
+  the result with the staged bytes, and the folder is removed (`rm -rf`). All of this runs inside
+  the one `sudo` session, so there is still one password prompt. If `cmp` finds a difference, or
+  cannot run, the new file is removed (or the earlier one is put back) and the summary says which
+  of the two it was; if even the removal or the putting back fails, the path is recorded under
+  `kept` and the summary says rcm could not remove it or could not put the earlier file back.
+- A file that was already there is copied first to `.<name>.rcm-install-before` and the copy is
+  kept; the path is recorded in `rcm-install.json` under `kept`. A copy that a dead run left
+  behind (`.<name>.rcm-install-undo`) stops the write: `… already exists and may hold the earlier
+  file — move it away and run this line again`. `--remove` never calls `sudo`; it prints
+  `the earlier file … is kept at …` and leaves the copy.
+- SIGINT, SIGTERM and SIGHUP are held only while administrator steps run: the running action
+  finishes, the rest is skipped, the step is undone, `sudo -k` runs, and the exit code is 128 plus
+  the signal number. At the password prompt only Ctrl-C counts as a refusal; SIGTERM or SIGHUP
+  there stops the install the same way. A computer whose sudo has `timestamp_timeout=0` is
+  detected and asked at each step instead.
+- The coordinator's tool commands run only after you answer yes, once, and each one is checked
+  here again with the rules the server uses. Those that need no administrator rights run after
+  `sudo -k`, as you, in a new session with no terminal.
+- **sshd.** On a paired worker whose SSH server is off, the same password also turns it on, accepting keys only (decision 620). The step is one `sshd` step. Before anything runs, the installer reads without administrator rights whether sshd is already on (a service state, never the banner on port 22), which package manager exists and whether a `Match` line makes a keys-only setting impossible; an sshd that is on, masked or unreadable, or a `Match` line, means no administrator action at all. Otherwise it writes `/etc/ssh/sshd_config.d/050-rcm.conf` (`PasswordAuthentication no`, `KbdInteractiveAuthentication no`) before it turns anything on, checks with `sshd -T -C …` and a `Match` grep that the result is keys-only, turns sshd on (macOS: `launchctl enable` and `systemsetup -setremotelogin on`, falling back to `launchctl bootstrap`; Debian, Fedora, SUSE and Arch: the package manager and `systemctl enable --now`) and asks `ssh-keyscan 127.0.0.1` whether it answers. On Linux with a firewall on, a second step opens the sshd port. A failed action undoes what came before it; the conf file is removed only after sshd is seen to be off, otherwise it stays and the summary says `sshd may still be running or start at boot here … check sshd before you remove that file`. A failed sshd step is listed as `not done (failed): sshd — …` with a reason line `sshd_off — …` and does not change the exit code. Nothing rcm did to firewall rules is undone, and an sshd package, host keys and the access group stay. `rcm leave` does not turn sshd off (that needs administrator rights). The live check (`scripts/acceptance/m10_sshd_live.sh`, LV115) refuses to run on a production build machine.
+- On Linux, `loginctl enable-linger` runs only when `loginctl show-user` says `Linger=no`. On a
+  macOS worker, `socketfilterfw --add` and `--unblockapp` for the service's own Python run only
+  when the firewall is on and that Python lives under the installer's `python/` folder; a shared
+  Python is never allowed (the summary says so).
+
+### The coordinator role of the one-line installer
+
+Run with `--role coordinator` or `--role coordinator-worker` — or with no role on a network where
+nobody answers, when the installer becomes the coordinator by itself — the installer also does
+this, and nothing else, for the coordinator:
+
+- **The Rust worker binary.** It fetches `rcmw-aarch64-apple-darwin` and `SHA256SUMS` of its own
+  release from GitHub, compares the binary with the `aarch64-apple-darwin/rcmw` line (and each
+  asset with the `digest` GitHub reports; `SHA256SUMS` is not taken without one), and puts them in
+  `~/.local/share/rcm-install/worker-binaries/<version>/` with mode 0755, after looking at every
+  folder on the way: a symbolic link, a path that is not a folder or a folder that is not yours
+  stops it. The same folder is written to `worker_binaries_dir` in `server.toml`. When anything
+  fails it prints `Rust workers will run the Python worker` and the exit code stays what it was.
+- **Version probes.** For each commented `[[probes]]` and `[[tools]]` group of the template whose
+  program is found on the service's `PATH`, the comment is removed. A `server.toml` that already
+  holds a `[[probes]]` table is left as it is.
+- **The firewall.** Only when it is on — read without administrator rights — one step opens the
+  port (`socketfilterfw --add` and `--unblockapp` for the service's Python on macOS, `ufw allow
+  <port>/tcp` or `firewall-cmd --add-port` on Linux). The step has no undo: it could remove an
+  opening that was there before. When the state cannot be read, the summary says so and names the
+  port.
+- **"Done" means answered.** The installer exits 0 only when `GET /api/health` answers with the
+  installed version within 60 seconds; otherwise it exits 1 with the service log's last lines.
+- **The sign-in link.** The last line is `http://127.0.0.1:<port>/#/token/lt-…`, good once for ten
+  minutes. Installed over SSH on a computer with no screen, the link names this computer's address
+  from `SSH_CONNECTION` and the ticket also opens from the SSH client's address; when that address
+  is not this computer's the link stays on loopback and says it opens only on this computer.
 
 ## Check a machine before you use it: `rcm doctor`
 
@@ -572,6 +677,33 @@ none or several, and that row is a FAIL. In both cases nothing waits for a termi
 longer need `--server URL` for it. The `worker state` row reads what the running worker last wrote
 ([its state file](#reading-a-paired-workers-state-file)).
 
+## Trial runs on other computers
+
+When more than one computer can take an `any-capable` preset, the server proves a computer before
+it sends real jobs there: it runs a job the server's own computer already ran, on the same commit,
+on the idle computer and compares the results
+([the rules](configuration.md#proving-another-computer-trial-runs)). What that means for the person
+who runs the build machine:
+
+- **Nothing to set.** The count is the key `trial:<worker>:<preset>` in `server_state`; a new
+  fingerprint, a replaced main or a different result sets it back to 0, and
+  `rcm machines --machine NAME` shows `trial 4/10`. A preset that cannot be proven keeps going to
+  the machine as before, and so does a preset with `trial_runs = 0`.
+- **Real work wins.** A trial runs at the lowest priority, only on a computer whose CPU is below
+  `cpu_max_percent`, at most one per computer, and the server cancels it the moment a real job
+  could use its lane or its `concurrency_group` (`cancelled_by` shows `rcm:trial`). It sends no
+  notification.
+- **To stop all trials**, `rcm pause`: nothing new is made while the server is paused (a trial that is
+  running is cancelled only by a real job). To stop them for one preset, write `trial_runs = 0`
+  on it and `rcm reload`; that also lets every other computer take its jobs without proof.
+- **What a script must know.** The environment of a trial has `RCM_TRIAL=1`. A script that publishes
+  something (a commit status, a deploy, an upload) must publish nothing then. `scripts/ci/rcm-ci.sh`
+  posts no `rcm/ci` status for such a run; the copy the build machine runs is the one you installed,
+  so install the new file (see [CONTRIBUTING.md](../CONTRIBUTING.md), the `.bak-` way back) before a
+  trial can reach it.
+- **Rolling back.** The build before this one does not know `trial_runs`: remove the key first. The
+  counts stay in the database, unread.
+
 ## Docker (Linux build machine)
 
 `Dockerfile` builds a server image (`python:3.12-slim` + git for `git_ref` presets, non-root user
@@ -731,6 +863,54 @@ the write-ahead log:
 ```sh
 sqlite3 ~/.local/share/rcm/rcm.sqlite3 ".backup ~/rcm-before-upgrade.sqlite3"
 ```
+
+### Upgrade a coordinator the installer set up
+
+Run the one-line installer of the new release again on the coordinator. Nothing else needs to be
+typed: it builds the new version next to the running one, and then:
+
+1. Creates a short-lived admin token of its own, `rcm-install-upgrade-<8 hex>`, with the **old**
+   build (`rcm token add … --admin`), and checks `/api/whoami` says `admin: true`. If not, it
+   revokes the token, pauses nothing and exits 1.
+2. Places the new `rcmw` (see above), then pauses the queue — unless an operator already paused it,
+   in which case that pause is left alone — and waits until no job is `running`, `cancelling` or
+   `uploading`. A running [`irreversible`](configuration.md#jobs-that-must-not-run-twice-irreversible)
+   job counts; held groups are never released. Scheduled jobs are named first: one that comes due
+   while the coordinator is stopped starts late. Ctrl-C while waiting gives the queue back, revokes
+   the token, removes the journal and exits 130.
+3. Stops the service, records the database header version, switches `current` to the new version,
+   starts the service and waits up to 60 seconds for `/api/health` to answer with the new version.
+4. Resumes the queue only if it was this upgrade's token that paused it, revokes the token and
+   removes the journal.
+
+The journal is `~/.local/share/rcm-install/upgrade.json`: the stage, the old and new version, the
+token **names** (never a value) and the header version. Kill the installer at any point and run the
+same line again; it revokes every name in the journal first, writes a new name before it creates
+the token, and goes on from the stage it died in. After the stop it makes its token only once the
+service answers; if that token is not an admin token it leaves the queue paused, says so and keeps
+the journal. A journal for another version stops the line with exit 2:
+`an upgrade to <to> was interrupted here — run the v<to> line again`.
+
+If the new version does not answer in 60 seconds: with the database header unchanged the installer
+goes back by itself (`current` to the old version, start, resume, revoke) and exits 1. With a
+header the new version raised and a backup `backup/rcm.sqlite3.v<old>.bak` that still holds the old
+header it asks `[y/N]`; yes moves the changed database to `backup/rcm.sqlite3.failed-<to>-<time>`
+(it is never deleted), puts the backup in its place and starts the old version. With no terminal,
+an empty answer or an unreadable header (`-wal` not empty) it prints `Going back to <old> needs you`,
+leaves everything and keeps the journal; see [Going back to the old build](#going-back-to-the-old-build).
+
+A Ctrl-C from stopping the service until the new build answers (the start and the 60-second health
+wait), and through a database restore and the start of the old build, is only noted: the service is
+started again first, then the installer stops with exit 130 and keeps the journal. When the coordinator cannot
+be asked (an error from `/api/status`, `pause` or `resume`) the installer gives the queue back and
+exits 1 before the stop; after the start it revokes its token, keeps the journal and says the
+queue stays paused. When going back needs you, an unchanged database header revokes the upgrade
+tokens with the old build; a changed or unreadable header leaves them active and says so.
+
+A coordinator that does not run from `~/.local/share/rcm-install/versions` (an editable checkout,
+or a service the installer did not write) is not upgraded: exit 2 and
+`this coordinator was not installed by rcm-install`, with no pause, token or restart. Use the steps
+above.
 
 ### Going back to the old build
 
@@ -1454,6 +1634,33 @@ The one way a Rust config runs Python is a worker without `rust_binary` whose se
 Python worker
 ([the worker binary](configuration.md#the-worker-binary-the-server-hands-out-worker_binaries_dir)).
 
+### Leaving and SSH on a Rust worker
+
+A Rust worker follows `rcm leave` through the marker `left.json` in its `data_dir`, once per
+heartbeat and only for its own token. It also looks while it is still starting (before the first
+request, before the dead queues, before the capabilities report, and four times a second while it waits
+for the coordinator to register), so a worker that is still retrying to register becomes the
+notifier at once. On `leaving` it stops claiming, stops its running jobs the
+way a cancel does (SIGTERM, the grace period, then KILL), sends no request that carries the token
+and beats `left.lock` every 5 seconds; when no job is left, the same process starts the Python
+front end again, which becomes the notifier. On `left` it only closes the token, waits for its
+jobs and runs the cleanup helper. A marker of another token changes nothing. After it has
+registered, and then every hour, a paired Rust worker also runs the helper `ssh` (90 seconds at
+most, never inside the heartbeat), which prepares SSH exactly as the Python worker does; the
+key line is renewed only if the coordinator answered a heartbeat within the last two hours.
+
+A coordinator that proves it revoked the token (a verified 401) ends a Rust worker the same way
+whichever request met it: at start-up, while sending a dead session's queue, or while running.
+It waits until its running jobs are over, writes the marker `left` if there is none, stops its
+other helpers, releases the locks of dead session folders and runs the cleanup helper, then
+exits 0. A refusal that is not a revocation (`bad_mac` three times, `pool_mismatch`) cleans
+nothing. If the helper cannot remove everything, the marker and `worker.toml` stay and the next
+start finishes the cleanup without sending a request. At every start a Rust worker also removes
+the leftover folders `.rcm-left-<32 hex>` that an earlier cleanup moved aside; a folder it cannot
+remove is named in one log line and the worker goes on. `rcm leave` treats a Rust worker like any
+other: a beat within 10 seconds means that process is the notifier, otherwise the service is
+restarted once (or a notifier process is started when there is no service).
+
 ### What the Rust worker refuses
 
 `rcm worker` refuses, before it looks for a server, a configuration the Rust worker cannot run
@@ -1463,8 +1670,10 @@ yet, and exits 2 with one line:
 rcm: server = "auto" is not supported by the Rust worker yet — use implementation = "python"
 ```
 
-The same line names `server = ""`, `pair_secret` (a paired worker) and an `https://` server: the
-Rust worker has no TLS. Run those machines on the Python worker. The Rust worker does not follow
+The same line names `server = ""` and an `https://` server: the Rust worker has no TLS, and a
+worker that is **not paired** does not look for a server by itself (it would send its token to
+whoever answers). A paired worker may use `server = "auto"`: see
+[A paired Rust worker](#a-paired-rust-worker). Run the others on the Python worker. The Rust worker does not follow
 redirects either. A 3xx answer counts as a failed request: the worker backs off as for a 5xx,
 keeps what it has to report, and logs once a minute
 
@@ -1473,6 +1682,92 @@ server answered 301 — rcmw does not follow redirects; set server to the final 
 ```
 
 The Python worker follows redirects, so a `server` URL behind a redirect works there.
+
+The two SSH keys `ssh_port` and `ssh_authorized_keys` are not refused: a paired Rust worker
+prepares SSH through its Python helper and reads both keys in the front end
+([SSH to workers](#ssh-to-workers)).
+
+### A paired Rust worker
+
+A worker whose `worker.toml` holds `pair_secret` (written by `rcm setup --pair`) can set
+`implementation = "rust"`; nothing else changes in the file. It then behaves like a paired Python
+worker:
+
+- With `server = "auto"` the front end looks for the coordinator on the network, keeps only a
+  server that proves it is the coordinator, and hands that address to `rcmw`. After **5
+  connection failures in a row** (then every 5th) `rcmw` looks again: it starts a small Python
+  helper process (it carries no token and no pairing secret), asks it for candidate addresses,
+  says hello to at most 8 of them, and moves only when exactly one proves itself. If none or
+  several do, an `auto` worker writes `discovery_none` or `discovery_ambiguous` to its state
+  file and keeps retrying; a worker with a fixed address leaves the file alone, and a fixed
+  loopback address (`127.0.0.1`) never looks. A helper that does not answer in 15 seconds is
+  ended, and it ends by itself when `rcmw` dies. `rcm worker --once` never starts the helper.
+- When the coordinator is replaced (`503 handed_over`), the worker says hello to the new address
+  and, if it proves itself, moves **without restarting**: the process, the session and the
+  running jobs stay, and the next request goes to the new coordinator. It writes
+  `<data_dir>/server-moved.json` (mode 0600) with the text from `worker.toml` as `from`. An
+  address that does not prove itself gets no token and is asked again after 5 seconds (60 seconds when it
+  did not answer at all, so one hello that waits for its 10 second limit never holds the heartbeat every beat).
+- The folder name under `worker-sessions/` is computed from the text in `worker.toml` (`auto`
+  for a found server), not from the address in use, so a worker that restarts after a move, or
+  switches between the Python and the Rust worker, still finds the results of its finished jobs.
+- `rcm worker` says hello to the coordinator **before** it asks for `rcmw`, for the version
+  follow and for anything else that carries the token. A server that cannot prove it is the
+  coordinator gets no token and no download request. The worker waits and tries again (5 → 60
+  seconds), and a coordinator that comes back is found without a restart. The same applies to
+  `rcm worker --check`: it shows `server identity` first and, when that fails, a `rust binary` row
+  of `FAIL — skipped: server not verified`.
+- A download that fails for a reason that may pass (the server is unreachable or not verified, 401,
+  5xx, a cut-off body) is tried again with the same 5 → 60 seconds back-off. One that waiting
+  cannot change (a 3xx, 403, a 404 without a code, a wrong sha256 or size) still ends with exit 2.
+  A 404 `no_worker_binary` still runs the Python worker with the same file.
+- `rcmw` itself sends its proof with every registration, judges refusals the way the Python
+  worker does (a token the coordinator rejects *and proves* ends the worker after the running jobs
+  finish and exits 0; the same answer without proof is retried), keeps the pairing state file
+  (see [Reading a paired worker's state file](#reading-a-paired-workers-state-file)) and, on a
+  restart through the installed `rcm`, writes `exited` before it hands over.
+- The `pair_secret` reaches `rcmw` over the unnamed file like the token. It is never in the
+  arguments, the environment, a job's environment, a log or the state file.
+- A paired Rust worker can be made the main like a paired Python worker. When the old main offers
+  the handover (`role: "target"` in the heartbeat answer), `rcmw` starts a Python helper that runs
+  the same runner (`HandoverRunner`): the check, the copy, the seal, the placing. `rcmw` keeps its
+  own part: it carries the runner's progress in the next heartbeats (only while the helper lives),
+  stops claiming when the runner says the jobs must finish, and lets the running jobs end. A
+  refused check or a cancelled offer ends with `stay`: nothing was stopped, the worker goes on in
+  the same process, and the runner removes `handover-run.json` itself. A rollback after the jobs
+  were told to finish ends with `restart`: once no job runs, `rcmw` restarts through the front end
+  in the same process. A helper that dies without an end is started again after 5, 10, … 60 seconds
+  and continues from `handover-run.json`. The helper works under
+  `helper-handover.lock` in the worker's `data_dir`, so two runners never run at once; the second
+  waits 30 seconds and then gives up without touching the run file.
+  Every HTTP answer of the old main counts as "reachable", a 503 too: `rcmw` passes it to the
+  helper, which keeps the old main's last-seen time current.
+- If the worker or the machine dies in the middle of a handover, the front end finds
+  `handover-run.json` and runs the **Python worker** until the handover ends, because the old main
+  no longer hands out `rcmw`: it logs `a coordinator handover is in progress — running the Python
+  worker until it ends`. After the rollback or the end the next start is Rust again.
+- A worker that was the old main's own worker cleans the old server up by itself: after its
+  registration at the new main succeeds (a heartbeat answered with 2xx) and `retired-server.json`
+  names that main, `rcmw` starts the helper `retired` (60 seconds), which removes the old server's
+  `pair.key`, database and copied files. Never before the registration succeeded.
+  If the cleanup did not finish (the helper answers not ok, or runs out of its 60 seconds), the
+  worker logs why and asks again a minute later, then after 2, 4, … minutes, never later than
+  every hour; a success starts the count over.
+- A paired Python worker keeps its token while it finishes for a handover, because the old main
+  must keep hearing the runner. A verified refusal (a revoked token, a wrong pool, a wrong proof)
+  or `rcm leave` that comes during the handover still closes the token and ends the worker as
+  usual. A stop signal (SIGTERM) ends the copy within one chunk of the file in flight and leaves
+  `handover-run.json`, so the next start continues.
+
+- Re-pairing keeps the choice. `rcm setup --pair` (or `--knock`) with `--force config` writes a new
+  `worker.toml` and keeps `implementation` and `rust_binary` from the old one when it parses as
+  TOML and both values pass the same checks as at start (`implementation` is `python` or `rust`,
+  `rust_binary` is empty or an absolute path). If the old file cannot be read as TOML or a value
+  fails its check, pairing still succeeds and the new file has the template's lines (no
+  `implementation`, so Python). A machine with no old file is set up as before.
+
+Not in this release for a paired Rust worker: checking a move announcement against the pairing
+key.
 
 ### Signing and the quarantine attribute
 
@@ -1512,6 +1807,57 @@ and `rcm machines` shows it `down`. Then allow `rcmw` in System Settings ▸ Pri
 Local Network and restart the worker. The prompt, the name the entry has in System Settings and
 the registration after you allow it need a person at the screen and have not been checked yet.
 `rcm doctor --role worker` keeps its `local network` reminder.
+
+## A worker's file cache
+
+A remote worker no longer downloads the whole tree again when it runs the same tree twice. It asks
+the server for the job's file list and downloads only the files it does not hold. Nothing needs to
+be set: the cache is on, up to 4 GiB, and the job runs the same way.
+
+| | |
+|---|---|
+| Where | `<data_dir>/tree-cache/aa/<sha256>`, one file per content, in the worker's own data folder. The folder is mode 0700 and the files 0600, so another user of that computer cannot read the sources. |
+| How much | `tree_cache_max_bytes` in `worker.toml`: 4 GiB by default, `0` turns the cache off, and any other value must be at least 64 MiB (otherwise the worker stops at start and names the key). There is no environment variable for it. |
+| What the server must offer | `snapshot_cache = true` and `snapshot_cache_scope = "global"`. A server in `token` scope does not offer it, so that worker keeps downloading the whole tar and leaves nothing of several tokens' files on its disk. A job uploaded as a tar (`rcm run --no-cache`) and a `git_ref` job have no file list and go the old way. |
+| The disk | The worker keeps 10 GiB free. Before each job it reads the free space; when what the cache may use (the setting, or cache plus free space minus 10 GiB, whichever is smaller) is under 64 MiB, it downloads the whole tar for that job and trims the cache down to that amount. When it cannot read the free space, it does the same. |
+| How long | A file nobody used for 7 days is removed when the worker starts and again after each job, also when this server does not offer the cache. When the cache grows past its limit the oldest files go first, down to 90% of it. A half-written file older than one hour is removed at start. With `tree_cache_max_bytes = 0` the worker removes the folder an earlier run left. |
+
+The worker does not trust what the server sends. It checks the file list the way the server does
+(no absolute path, no `..`, no `.git/`, no duplicate, no file that is also a folder) and refuses a
+link that leaves the workspace, also when the link goes through another link. Every file is
+checked against its SHA-256 when it arrives and again when it is copied from the cache into the
+workspace; a file that does not match is removed and downloaded once more. Something that is not a
+plain file where a cached file belongs (a folder, a link, a FIFO) is removed and the file is
+downloaded again; it never stops the worker. Whatever else goes wrong in this path, a full disk or
+a file another job just removed included, the worker deletes the workspace and downloads the whole
+tar once, as before: a job never fails because of the cache. A dropped connection is not a reason
+to retry the other way: the job ends `lost`, as it did, and so does an answer cut short.
+
+Both routes share a small number of transfer slots on the server (8), separate from the 32 request
+slots, so workers that stop reading cannot use up the server. When no slot is free the server
+answers 503 with `Retry-After`; the worker asks again after 0.5, 1 and 2 seconds and, if the slot
+is still taken, downloads the whole tar instead of failing. The file list is sent gzip-compressed
+to a worker that asks for it and uncompressed to an older one.
+
+What it costs and what it does not promise. A tree with many small files can cost more bytes on a
+cold cache than the tar (the list is JSON), up to two to four times as many, and a few hundred
+small files can take longer than one tar; the gain is on a warm cache and on large files. Changing
+one byte of a large incompressible file sends that file plus about 0.03% of framing, a little more
+than the file's size. Files in the workspace get the time of the copy, not the time of the file on
+the server; modes, empty files, names and links are the same as the tar gives. A link whose target
+is not written in its plain form (`./a/f`, `a/b/`, `a/b/../f`) makes the worker take the tar for
+that job, because the tar rewrites such a target.
+
+You can see it in two places. The worker's log says `file cache not used (<reason>) — downloading
+the whole tar` when it fell back. The server's log has one line per answer,
+`worker tree #N: X of Y bytes sent`, with the bytes of files sent and the size of the whole tree.
+Deleting `tree-cache/` is always safe; the next job fills it again. A Rust worker (see above) keeps
+the same cache in the same folder with the same checks, the same 0700 and 0600 modes, the same
+free-space floor and the same fall back to the whole tar, so changing `implementation` keeps the
+files. It asks for the file list uncompressed, and a file larger than 8 GiB takes the whole tar
+for that job. The Rust worker reads `tree_cache_max_bytes` from `worker.toml` like the Python one:
+4 GiB by default, and `0` turns its cache off (it then removes the folder an earlier run left and
+downloads the whole tar).
 
 ## When a worker cannot be reached
 
@@ -1634,6 +1980,16 @@ machine turns it into a config with a token and a `pair_secret`
 machine sends its token only to a server that proves it holds the coordinator's key
 ([a paired machine checks the server](configuration.md#a-paired-machine-checks-the-server-before-it-sends-its-token)).
 This section is what that means for whoever runs the coordinator.
+
+The identity key stays on the coordinator, with one exception: a handover to another machine
+([Moving the coordinator to another machine](#moving-the-coordinator-to-another-machine)). Then
+the key travels once, sealed in a box that only the chosen machine can open. The box key comes
+from that machine's own pairing secret mixed with a fresh key exchange made for this handover, so
+someone who watched the pairing, or who holds a copy of that secret, cannot open it. Both
+exchange values are signed with that secret, and the old coordinator refuses one that was swapped
+in on the way. Only an
+admin token starts a handover, and only the chosen machine's worker token can fetch the files and
+the boxes. A worker token that leaks, without an admin token, does not hand over the identity.
 
 ### Back up `pair.key` with the database
 
@@ -1958,17 +2314,103 @@ removed or has been quiet for 7 days. Use it when a token leaked and must stop w
 the device when you retire the machine.
 
 **After you remove a worker.** A paired worker that hears the coordinator prove the revocation
-[stops for good](#a-paired-worker-that-stopped-for-good). A worker with a token from
-`rcm token add --worker`, and every Rust worker, does not stop: it keeps asking and gets a 401 each
+[stops for good](#a-paired-worker-that-stopped-for-good). A worker with a
+hand-made token (`rcm token add --worker`) does not stop: it keeps asking and gets a 401 each
 time. It does not come back into the list, but stop the service on that machine too, with
 `launchctl bootout gui/<uid>/<label>` or `systemctl --user disable --now <unit>`.
+
+### A worker leaves: `rcm leave`
+
+`rcm leave` is the worker computer's own way out. It tells the coordinator that this worker is
+gone, waits until the coordinator has cancelled what this worker was running, and then removes this
+computer's worker settings and service. It reads the same `worker.toml` as `rcm worker`
+(`--config` picks another one) and never opens the coordinator's database.
+
+```sh
+rcm leave            # shows the jobs it cancels and asks [y/N]
+rcm leave --yes      # no question; for scripts
+rcm leave --yes --json
+```
+
+Before it asks it prints what the coordinator would cancel (running jobs with their requester,
+waiting jobs that name this computer, open holds with `rcm release-hold`, the jobs of the pool that
+stay) and that this computer's settings and service go. Answering no, Ctrl-C at the question, or no
+terminal without `--yes` exits 2 and changes nothing. Cancelled jobs do not come back. If the
+coordinator says a job appeared since it was shown (409 `device_changed`), a terminal shows the new
+list and asks again; with `--yes` the command exits 1 and does not send it again.
+
+| exit | `state` | meaning |
+|---|---|---|
+| 0 | `removed` · `removed_earlier` | the coordinator confirmed. `removed_earlier`: it had already removed this computer, or `left.json` says so |
+| 1 | `refused` · `failed` | the coordinator refused (`code` says why, for example `handing_over` while the coordinator role is being handed over), or `left.json` could not be written. Nothing here changed |
+| 2 | `declined` · `usage` | a usage error, no question possible, or "no". Nothing changed |
+| 3 | `leaving` | the coordinator could not be reached or did not answer after the request was sent. This computer has stopped its work and a notifier tells the coordinator when it answers |
+
+`--json` prints one line with the keys `v`, `name`, `server`, `state`, `proven`, `why`, `code`,
+`cancelled`, `keeps` and `notifier`, in every state. `proven` is `true` when a paired worker checked
+the coordinator's signature on its answer; an unpaired worker has none and says so. `keeps` lists
+what was left: a service file in a system place, the settings and data folder when a worker is
+still running there, the folders that could not be deleted, and this computer's `client.toml`,
+which stays, so `rcm run` keeps working. A token is never printed.
+
+**When the coordinator cannot be reached.** The command writes `left.json` in the worker's data
+folder (state `leaving`, the sha256 of the token, never the token), stops this computer's work and
+starts a notifier: the rcm service of this `worker.toml` when there is one (restarted if it is
+quiet), otherwise a background `rcm worker` that logs to `leave-notifier.log`. The notifier asks
+the coordinator once a minute and, when it answers, sends the same request and cleans up. It gives
+up after 30 days. The command waits up to 15 seconds for two heartbeats of `left.lock` and only
+then says that the coordinator will be told; if it sees none it exits 3 with `notifier` `null` and
+tells you to run `rcm leave` again. Jobs this computer was running end as `lost` after the
+disconnect grace, and an irreversible one leaves its group on hold until `rcm release-hold`. After
+a restart without a service, run `rcm leave` again.
+
+**What is removed.** The service of this `worker.toml` (a file in a system place needs an
+administrator and stays), the prepared copy of it under `service/` next to the `worker.toml`, then
+the data folder's contents the worker wrote (`workspaces`, `jobs`, `artifacts`, `mirrors`,
+`worker-sessions`, `pair-state`, `ssh`, `tree-cache`, `server-moved.json`, `leave-notifier.log`
+and two `helper-*.lock` files), and last `worker.toml` and `left.json`. Your own files in the data
+folder stay, and so do the follow caches under `~/.cache/rcm`.
+
+**Pairing again while it cleans up.** The cleanup moves the old data into a folder
+`.rcm-left-<32 hex digits>` inside the data folder under a lock `<worker.toml>.lock` and deletes
+only what it moved. A computer that is paired again during that time keeps its new settings: the
+cleanup compares the token again before every step and does nothing when it changed. The empty lock
+file stays. A folder that could not be deleted (another user's file, an I/O error) stays and is
+listed in `keeps`; nothing but pairing this computer again removes it, because the new worker
+deletes leftovers when it starts. An interrupted cleanup ends with `rcm left part of this computer's
+worker data — run rcm leave again to finish`.
+
+What stays on purpose: the installed program, caches, and whatever sshd files the install made.
+
+**A worker that is running when it leaves.** A running Python `rcm worker` looks at `left.json`
+at every heartbeat. When the marker says `leaving` and carries this worker's token, the worker stops
+taking jobs, stops the ones it runs the way a cancel does, sends the token only to the two leave
+routes, and goes on beating the notifier lock so `rcm leave` can see it. When the coordinator
+answers with a verified 401 (or the marker says `left`), the worker removes its own service and
+settings from inside, after the last job has ended, and exits 0. It does nothing when the settings
+hold another token, because the computer was paired again. `rcm worker --check` and
+`rcm doctor --role worker` report the marker (`left` or `leaving`) and send no request.
+
+**Pairing the computer again.** `rcm setup --role worker` and the install line treat a computer
+that has left (the `worker.toml` token matches a `left` marker) as free: they replace `worker.toml`
+and the prepared service file without `--force`, and the install line takes the old service down
+before it registers the new one. A `worker.toml` without a matching `left` marker still needs
+`--force`. Writing `worker.toml` (`rcm setup`, `rcm init worker`, the cleanup) takes the lock
+`<worker.toml>.lock`, so a new pairing never loses data to a cleanup that is still running. On macOS
+the start line of a worker also runs `launchctl enable gui/<uid>/<label>` first, because a service
+that removed itself leaves launchd's "disabled" mark on its label.
+
+On the coordinator, `GET /worker/device` returns the device row of the calling worker token and
+`POST /worker/leave` with `{"v": 1, "jobs": [...]}` starts the same removal as
+`POST /api/devices/remove`. Neither counts as hearing the worker, so a notifier that asks every
+minute does not keep a job from being closed by the disconnect grace.
 
 ### Opening the web page already signed in: login tickets
 
 A link that opens the coordinator's page in a browser without typing a token needs something the
 URL can carry that is not a token. That is a **login ticket**: `lt-` and 43 characters, one use,
-10 minutes. These three routes make and swap it. Nothing in this release prints a link yet; the
-installer and `rcm web` will.
+10 minutes. These three routes make and swap it. `rcm web` prints a link that carries one, and the
+[one-line install](usage.md#one-line-install-macos-and-linux) ends by printing the same link.
 
 | route | token | what it does |
 |---|---|---|
@@ -1998,9 +2440,242 @@ no ticket. A token made by pairing is never taken over by an exchange, even if i
 devices](#connected-devices-list-them-and-remove-one), except one whose parent has died: it
 answers 401, so it is not listed, and its own row is left as it was.
 
+`rcm web [--config PATH]` makes one on demand. With a `server.toml` it writes the ticket into that
+coordinator's database itself (an admin ticket for this computer, link on `127.0.0.1` unless
+`bind` names one address), so like `rcm token` it opens the database; on a worker or client it asks
+the coordinator with the config's token (`POST /worker/login-ticket` for a worker,
+`POST /api/login-tickets` otherwise). It prints one line,
+`open this computer's web page (one use, 10 minutes): <link>`, and never prints a token. A page
+that cannot use a link (used, older than 10 minutes, opened from another address, or no answer
+within 8 seconds) opens the token box and says to run `rcm web` again.
+
 The address check reads the connection's own source address, never a forwarded header. Behind a
 reverse proxy on the coordinator every browser arrives from loopback, so the check proves nothing
 there: do not put this route behind a proxy that sits on the coordinator itself.
+
+## SSH to workers
+
+A paired Python worker prepares SSH for the coordinator's account by itself, with no question. Once
+it has registered, the worker offers the coordinator a one-line key (`POST /worker/ssh`, signed
+with the pairing key). The coordinator makes a key pair for that device and writes its own files;
+the worker puts one line into its account's `authorized_keys`. Afterwards, on the coordinator:
+
+```sh
+ssh rcm-build-01        # the device name, with rcm- in front; the plain name too when it is free
+```
+
+**What the coordinator writes.** Everything is under `<data_dir>/ssh/`: `keys/<device>` (mode 0600),
+`config`, `known_hosts` and `state.json`. When `data_dir` is the default
+(`~/.local/share/rcm`) and the account's passwd home is this process's home, one marked block of
+three lines is put on top of `~/.ssh/config` (`# >>> rcm <data_dir> >>>`, an `Include` line,
+`# <<< rcm <data_dir> <<<`). Nothing else in that file changes, and the block goes away with the last
+device or when `[server] device_ssh = false`. A `data_dir` that is not the default, or a home that is
+not the account's, never touches `~/.ssh`; connect with
+`ssh -F <data_dir>/ssh/config rcm-build-01`. `GET /api/devices/ssh` (admin token) shows each device's
+state and why it is not prepared, and never a key.
+
+**What the worker writes.** One line in `~/.ssh/authorized_keys`, made by the worker itself (it
+never copies the options it is sent):
+
+```
+restrict,pty,expiry-time="YYYYMMDDHHMMSSZ" ssh-ed25519 AAAA… rcm-managed pair:<pair_id>
+```
+
+`restrict` turns off forwarding, agents, X11 and `~/.ssh/rc`; a shell and commands still work. The
+line is valid for 7 days. The worker looks once an hour: when less than 6 days are left and the
+coordinator answered a heartbeat within the last two heartbeat periods, it rewrites the line with
+7 more days. A coordinator that is gone for 7 days therefore closes the line; it opens again by
+itself. Before it offers, the worker proves that its own sshd takes a key: it reads `port` and
+`authorizedkeysfile` from `sshd -G`, looks for the sshd banner on `127.0.0.1`, and logs in with a
+temporary key (`rcm-selftest`, removed again, pass or fail). It says what it checked and no more:
+that this computer's sshd accepts the key, not that the coordinator can reach it.
+
+**It does not turn on or off, and it does not ask when it cannot.** The worker offers
+`not_prepared` with a reason instead: `sshd_off` (sshd is not running; run the install line again,
+it turns sshd on after one administrator password), `wsl`, `windows`, `home_mismatch`,
+`custom_data_dir` (a worker whose `data_dir` is not `~/.local/share/rcm-worker` and has no
+`ssh_authorized_keys`), `unsafe_ssh_path`, `no_ssh_keygen`, `self_test_failed`. `rcm doctor` has an
+`ssh` row on both sides and its exit code does not depend on it (a `warn` when the coordinator
+cannot add its `Include` block).
+
+**What removes the line.** `rcm leave` (and the cleanup a worker does when it ends on a verified 401)
+removes exactly the line the worker wrote, and nothing else in the file. A worker that ends for any
+other reason leaves it. On the coordinator, the janitor drops a device's key and config when its
+token is revoked, replaced or gone (every five seconds), and everything when `device_ssh = false`.
+
+**Settings.** `[server] device_ssh` (default `true`), and the worker keys `ssh_port` (default 22) and
+`ssh_authorized_keys` (a path), which only tests and unusual sshd setups need; the worker reads the
+real values from `sshd -G`. A paired Rust worker prepares SSH the same way, through its Python
+helper. An old coordinator that answers the offer with a 404 and no code is asked again after an
+hour, the same as `not_prepared`.
+
+## Two coordinators on one network
+
+A coordinator that advertises on the network looks for other rcm servers there once a minute and
+sends each a `POST /pair/hello` with its own first paired token. The answer says whether that
+server holds the same identity key (`coordinators_seen` in `/api/status`, a line in the band above
+the summary). Three things can follow.
+
+- **A different identity.** The band says another coordinator is on the network and gives an
+  admin **Merge this main into <name>**. The merge refuses to start while a scheduled job waits
+  here (`409 merge_has_scheduled`, with how many and the latest start time); new jobs are refused
+  (`409 handing_over`) while the jobs here finish, then this server knocks on the other one like
+  any new machine. When the other main's admin approves, this computer becomes its worker, the
+  server service stops and the page of this main says where it went. Cancel in the band, or
+  `DELETE /api/handover`, lifts the merge up to the approval. A coordinator with no jobs and no
+  paired machine knocks once, by itself, on every other coordinator it sees; if a scheduled job
+  appears while that knock waits, it stays a coordinator instead of stranding the job. The worker
+  service is taken down again when the merge fails after it started.
+- **The same identity** (a copied `data_dir`). A server that sees this at start refuses with exit
+  2 (`cannot start server: another server on this network proves this server's identity …`); one
+  that is running pauses itself (`paused.reason = identity_conflict`, by `rcm`). A pause an
+  operator set is never overwritten. Neither case resumes by itself, not even when the other copy
+  goes away: the band says so and gives **Resume** once you decided which copy stays. The old
+  coordinator of a handover that is under way is not a conflict.
+- **Unknown.** When the search itself is blocked (no Local Network permission on macOS, no
+  multicast), the band says so and the status document gives `servers: null` plus the error name.
+  Nothing is read as "no other coordinator".
+
+The start step list has one more step, `identity`, between `database` and `app`: `checked`,
+`skipped: advertise off`, `skipped: no paired tokens`, `skipped: pending` or `blocked: <errno>`.
+
+### When the coordinator is gone
+
+If the machine that held the identity is lost for good and you started another one from a copy of
+its `data_dir`, the copy pauses while both are visible. Once the lost machine is off, resume the
+copy from the band. If you would rather give the copy its own identity, follow
+[Resetting the server's identity](#resetting-the-servers-identity).
+
+## Moving the coordinator to another machine
+
+The coordinator can move to one of its paired workers: its queue, its history, its tokens, its
+identity key and its configuration all go along. This section has two halves: the old
+coordinator's, and the new machine's, which is its own worker (see
+[What the new machine does](#what-the-new-machine-does)). The buttons in the web page arrive with
+a later change, so today the admin routes below and `rcm become-coordinator` are the ways to
+start one.
+
+An admin token drives it: `POST /api/handover` with `{"target": "<worker token name>"}` offers the
+move to a paired worker, `POST /api/handover/start` starts the copy once that worker has checked
+that it can take the job over, `GET /api/handover` shows where it is, and `DELETE /api/handover`
+cancels it at any point before the old coordinator retires. `GET /api/handover/targets` lists the
+workers that can be chosen and says why one cannot (not paired, not answering, or busy with
+another handover). A worker token you made by hand cannot be chosen, because the identity key may
+only go to a machine that paired itself.
+
+What the old coordinator does, in order:
+
+1. **Copying.** The queue keeps running. The chosen worker copies the data folder (not the
+   workspaces, the git mirrors or the database) while the old coordinator works as usual. A
+   worker that stops answering for two minutes cancels the handover.
+2. **Draining.** The queue is paused with the reason `handover` (a pause you set yourself stays
+   exactly as you set it and is put back if the handover is cancelled). New jobs are refused with
+   409 `handing_over`; jobs that are running, cancelling or uploading, and bundles being
+   collected, finish first. Cancelling a job and releasing a hold still work.
+3. **Sealed.** When nothing is running the coordinator seals: it makes a verified copy of the
+   database and a token for its own machine, and from then on it answers workers with 503
+   `handing_over`. The new machine takes the database and the sealed key files. Once the database
+   has been handed out, the old coordinator does not turn back by itself, whatever the lease
+   says, because the new machine may already be the coordinator.
+4. **Retired.** The new machine proves it opened the key box and answers from its own address;
+   the old coordinator checks that address itself (an unreachable new coordinator answers 409
+   `handover_target_unreachable`, and nothing retires). Then it writes
+   `<data_dir>/handed-over.json`, becomes a worker of the new coordinator and serves only a
+   short page with a link to the new address; the API answers 503 `handed_over` with the new
+   address in `to_url`.
+
+While a handover is in progress, `GET /api/status` has a top-level `handover` object (`null`
+otherwise) with the state, the target, the progress and whether the target went silent, and
+`server.paused` carries a `reason`. `GET /api/health` has a `handover` key too. `rcm token`
+refuses (exit 2) while a handover is draining, sealed or pending, and on a machine that has
+retired, because it opens the database directly.
+
+If the handover is cancelled, or the old coordinator is killed before it retires, it comes back
+as the coordinator it was, with the pause put back. If it is stopped after it retired, it starts
+in the retired mode again, so a restart never brings two coordinators up.
+
+If you retired a coordinator by mistake and the new machine never became the coordinator, delete
+`<data_dir>/handed-over.json` on the old one and start it again: it removes the handover record
+and comes back. This does not remove the worker service it installed for the new coordinator;
+stop that yourself. Do this only when the new machine is really gone for good, because nothing
+checks that for you.
+
+### What the new machine does
+
+Nobody types anything on the new machine. Its `rcm worker` hears from the old coordinator that it
+was chosen and runs the whole move itself; the steps are written to `handover-run.json` in the
+worker's data folder, so a worker that stops or restarts picks up where it was.
+
+1. **Check.** It refuses, and says why, when it is Windows (`target_windows`), runs another version
+   (`target_version_differs`), has a clock more than an hour off (`target_clock_skew`), has too
+   little free disk (`target_disk_short`: the files, twice the database and `min_free_bytes`),
+   would overwrite another service on this machine (`target_would_overwrite_service`) or would
+   touch the folder a production service runs from (`target_production`). It chooses the port of
+   the old coordinator when that is free here, otherwise the first free one from 8787, and lists
+   the commands and paths the presets need that this machine lacks as `missing`; that does not
+   stop the move.
+2. **Copy.** While the old coordinator keeps working, the worker stops taking jobs, finishes the
+   ones it runs and copies the data folder into `.handover-<id>/` inside its own data folder. A
+   file that is already there with the same size and checksum is not fetched again, so a restart
+   continues. After the seal only what changed or is new is fetched again and what vanished is
+   removed, then the database and the four boxes (identity key, SSH keys, settings, secrets).
+3. **Place.** It writes `handover-in.json` first, moves anything it finds of an older server of
+   its own aside (`server.toml` to `<config dir>/handover-replaced-<id>/`, the whole data folder
+   to `<data_dir>.before-<id>`; nothing is deleted, and a restart in the middle finishes the move),
+   puts the database (0600) and the files in place without following a link that is already
+   there, writes `pair.key` (0600, never over an existing file) and writes the keys, the secrets,
+   the repository token files (`<config dir>/repo-tokens/<repo>.token`, 0600), the included files
+   (`<config dir>/included/<n>/<name>`, so two files of the same name both arrive) and a rewritten
+   `server.toml`. A `public_url` that points at the old machine is dropped and the run says so.
+4. **Start and confirm.** It installs and starts the server service, waits up to 60 seconds for
+   the server to say it is waiting (`handover.state` is `pending`), then sends the confirmation
+   and keeps the proof the old coordinator returns. The server goes live by itself from there. A
+   409 `handover_target_unreachable` is not a failure: the old coordinator could not reach this
+   machine's new address (a firewall often blocks incoming connections), so the worker asks again
+   every five seconds and writes a line about it once a minute. A server error (5xx) is treated
+   the same way: the confirmation was sent, the old coordinator may already have retired, and only
+   the answer "no handover" undoes the move. When no answer comes for 30 seconds (the old
+   coordinator's grace before it deletes its retire secret), or it answers 410, 403 or 400, the
+   worker stops asking, writes a line, keeps `handover-run.json` and leaves it to the new server
+   to decide by when it last saw the old coordinator.
+
+**When the old coordinator cannot be reached.** Before the seal, two minutes without an answer
+undo the move on the new machine. After it, the worker never turns back by itself and asks again
+every five seconds, because the old coordinator may already have handed its database over.
+
+**Undoing.** A failed step (a file whose checksum differs, a full disk, a box that does not open,
+a server that does not come up, a handover the old coordinator no longer knows) removes the
+server service, moves the new data folder to `<data_dir>.failed-<id>`, moves the settings it
+wrote to `<config dir>/handover-failed-<id>/`, puts back what it had set aside (the service of an
+old coordinator that this machine had retired comes back too), tells the old coordinator, and
+restarts the worker. An error the worker did not expect while placing, such as a read-only folder,
+undoes the move the same way (`runner_place_failed`). Before anything was set aside, only the
+copy in `.handover-<id>/` and `handover-in.json` are removed and the data folder stays where it
+was. The old coordinator is still the coordinator.
+
+**The old machine.** When the old coordinator's own worker has joined the new one, it deletes
+what no longer belongs there: `pair.key`, `ssh/`, the database, `handover/`, the copied job
+files, blobs, bundles, the shelf and the worker binaries (a folder outside the data folder only
+when it carries a `.rcm-shelf` mark) and `<config dir>/secrets/`. It keeps `handed-over.json`.
+Nothing is deleted when the new coordinator could not prove who it is.
+
+### `rcm become-coordinator`
+
+The same move from a terminal on the new machine, for when the web page is out of reach:
+
+```
+RCM_TOKEN=<admin token of the old coordinator> rcm become-coordinator --server http://old:8787
+```
+
+It reads the worker token from `worker.toml`, asks the old coordinator to offer the move to this
+machine, prints what the check found, asks `[y/N]` and then follows the progress every two
+seconds. `--yes` skips the question and is required without a terminal (exit 2 otherwise).
+`--cancel` cancels the move in progress. `--old-main-gone` starts this machine as the coordinator
+when the old one is gone for good; run it on the machine that shows `pending`, and only when the
+old coordinator will not come back. If this machine's worker is not running the check never
+arrives and the command says `the worker on this machine is not running — start it first`
+(exit 1). Exit codes: 0 done, 1 refused, cancelled or rolled back, 2 usage, 3 unknown, 130 after
+Ctrl-C (one cancel is sent first).
 
 ## Security notes
 
@@ -2018,7 +2693,7 @@ there: do not put this route behind a proxy that sits on the coordinator itself.
   Tokens have a kind: `client` (sessions), `admin` (cancel any job, pause, bump) and `worker`
   (remote workers — `/worker/*` only). A worker can report only on jobs it claimed itself; the
   log bytes and host samples it sends are treated as data, never parsed as commands.
-- Two writes take no token. `POST /pair/hello` changes nothing: the server proves who it is to a
+- A few writes take no token. `POST /pair/hello` changes nothing: the server proves who it is to a
   paired machine. `POST /pair/exchange` turns a one-time code into a token, and only inside a
   pairing window an admin opened with `rcm pair` (at most 60 minutes, five wrong codes close it).
   The new machine never sends the code, only a proof made from it; the token and `pair_secret` in
@@ -2027,6 +2702,11 @@ there: do not put this route behind a proxy that sits on the coordinator itself.
   `rcm pair` warns when that is plain text.
   Opening, listing and closing windows (`POST /pair`, `GET /pair`, `POST /pair/cancel`) need an
   admin token. See [pairing and the server's identity](#pairing-and-the-servers-identity).
+- `POST /pair/knock` and `POST /pair/knock/claim` take no token either: a nearby machine asks the
+  coordinator directly. They are limited per source address and in total before the body is read,
+  and a claim only reaches a window an admin opened for that machine's own secret, with a proof
+  made from the code the admin typed; five wrong proofs close the window. See
+  [nearby machines](#nearby-machines-the-nearby-tab-and-knock-windows).
 - `POST /api/login` takes no token either: a one-use [login ticket](#opening-the-web-page-already-signed-in-login-tickets)
   from the machine it was made for is the proof. The ticket is never a token, is stored only as a
   hash, and every refusal reads the same.

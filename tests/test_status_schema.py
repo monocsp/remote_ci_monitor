@@ -41,6 +41,7 @@ ROW_KEYS = {
     # M5t-a 결정 248 f — 시작한 잡이 돈 머신(원격 `worker`, 로컬은 이 머신 이름, 모르면 null)
     "ran_on",
     "superseded_by",  # M5o — 새 잡에 밀려 취소 중이면 그 잡(키 추가만)
+    "trial_of",  # M7 PR3 — 시운전 잡이면 기준 잡 번호, 아니면 null(키 추가만)
     "state",
     "reason",
     "lane",
@@ -69,6 +70,10 @@ ROW_KEYS = {
     "retry_of",
     "retried_as",
     "max_attempts",
+    # M7 §4.5 — 큐 계산이 놓은 레인 `{worker, lane}`(놓지 못했으면 null)과 어디로 보낼지의 판단
+    # (`any-capable` 행만, 아니면 null). 키 추가만 — schema_version 은 1 그대로
+    "expected_lane",
+    "routing_choice",
 }
 ESTIMATE_KEYS = {
     "confidence",
@@ -108,6 +113,7 @@ RECENT_KEYS = {
     # M5t-a 결정 248 f — 돈 머신의 이름. `worker` 의 null(로컬) 관례는 그대로(키 추가만)
     "ran_on",
     "superseded_by",  # M5o — 새 잡에 밀려 취소됐으면 그 잡(키 추가만)
+    "trial_of",  # M7 PR3 — 시운전 잡이면 기준 잡 번호, 아니면 null(키 추가만)
     "state",
     "exit_code",
     "job_seconds",
@@ -145,6 +151,9 @@ RECENT_KEYS = {
     "log_complete",
     # M11 — 다시 돌리지 않고 통과한 잡의 결과로 답한 잡이면 그 원본 `{job_id, …}`, 아니면 null
     "reused_from",
+    # M7 §4.5 — 끝난 행은 놓을 레인이 없다(null). 어디로 보냈을지의 기록은 있으면 싣는다
+    "expected_lane",
+    "routing_choice",
 }
 POOL_KEYS = {
     "name",
@@ -276,6 +285,8 @@ def test_status_is_json_serializable_with_expected_shape():
         "presets",
         "pools",
         "irreversible_holds",  # M5t-b §4.8 — 열린 그룹 홀드(없으면 []) · 키 추가만
+        "handover",  # M9 §4.3 13 — 교체 요약(없으면 null) · 키 추가만
+        "coordinators_seen",  # M9 PR6 §4.8 1 — 같은 망의 다른 메인(안 찾았으면 null) · 키 추가만
     }
     assert back["irreversible_holds"] == []
     assert set(back["server"]) == {
@@ -382,7 +393,11 @@ def test_paused_and_worker_down_are_visible_in_server():
     doc = status_json(
         model(queue=[], paused=Paused(by="macmini-admin", at=ago(minutes=2)), workers=wk)
     )
-    assert doc["server"]["paused"] == {"by": "macmini-admin", "at": iso(ago(minutes=2))}
+    assert doc["server"]["paused"] == {
+        "by": "macmini-admin",
+        "at": iso(ago(minutes=2)),
+        "reason": None,  # M9 §4.3 8 — 사람이 건 정지는 reason 이 null 이다
+    }
     assert doc["server"]["workers"][0]["state"] == "down"
     assert doc["server"]["workers"][0]["error"] == "ENOSPC"
 

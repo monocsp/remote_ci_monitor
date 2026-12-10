@@ -543,8 +543,10 @@ class ServerSearch:
     하나이고 이름 · 호스트 · 포트 순이다(같은 서버가 여러 인터페이스로 답하면 `ips` 를
     `KNOCK_SEARCH_ADDRS_MAX` 개까지 합친다). `error` 는 소켓을 못 열었거나 질의를 하나도 못
     보냈거나 받다가 소켓이 실패했을 때, 또는 루프백 질의만 나가고 같은 망 질의는 한 번도 못
-    나갔을 때의 errno 이름이다. 그때 `found` 를 「없음」으로 읽으면 안 된다(fail-open 금지):
-    없음은 `error is None` 이고 `found` 가 빈 것이다. `dropped` 는 `SEARCH_SERVERS_MAX` 에
+    나갔을 때의 errno 이름이다. 또 하나는 `UNLISTABLE_ERROR`(`EADDRNOTAVAIL`)다: rcm 서버의
+    응답을 보았는데 하나도 목록에 못 냈을 때(포트 0 · 쓸 수 없는 주소뿐) — 망이 막힌 것이 아니라
+    답한 서버의 주소를 쓸 수 없는 것이다. 그때 `found` 를 「없음」으로 읽으면 안 된다(fail-open
+    금지): 없음은 `error is None` 이고 `found` 가 빈 것이다. `dropped` 는 `SEARCH_SERVERS_MAX` 에
     걸려 담지 못한 서버 수다. 0 이 아니면 `found` 가 전부가 아니다. 기본값이 있어
     `ServerSearch(found, error)` 로 만들어도 된다(M9 이 그렇게 쓴다)."""
 

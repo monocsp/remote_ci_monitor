@@ -16,6 +16,7 @@ from remote_ci_monitor.core import artifacts as _art
 from remote_ci_monitor.core import shelf as _shelf
 from remote_ci_monitor.core.hostparse import stale as _stale
 from remote_ci_monitor.core.model import (
+    LOCAL_MACHINE_NAME,
     REASON_BLOCKED_BY_GROUP,
     Action,
     Estimate,
@@ -34,6 +35,7 @@ from remote_ci_monitor.core.model import (
 from remote_ci_monitor.core.queue import confidence
 from remote_ci_monitor.core.reuse import reused_from
 from remote_ci_monitor.core.supersede import successor_of
+from remote_ci_monitor.core.trial import trial_of
 
 
 def iso(dt: datetime | None) -> str | None:
@@ -298,6 +300,16 @@ def ran_on(job: Job, local: LocalMachine | None) -> str | None:
     return local.name
 
 
+def expected_lane_json(row: QueueRow) -> dict[str, Any] | None:
+    """큐 계산이 그 대기 잡에 놓은 레인 `{worker, lane}`(M7 §4.5). 로컬 레인의 워커는 `@local` 이다.
+    놓지 못했거나(정지 · 레인 없음 · 부하 · 그룹의 끝을 모름 · 홀드) 도는 행이면 None 이다.
+    예상 시각과 `ahead_job_id` 가 이미 이 레인으로 계산된 값이라 새 계산이 아니다."""
+    if row.chosen is None:
+        return None
+    worker, lane = row.chosen
+    return {"worker": worker or LOCAL_MACHINE_NAME, "lane": lane}
+
+
 def queue_row_json(
     row: QueueRow,
     *,
@@ -334,6 +346,8 @@ def queue_row_json(
         "cancel": _cancel(job),
         # 새 잡에 밀려 취소 중이면 그 새 잡(M5o). 키만 더한다 — schema_version 그대로
         "superseded_by": successor_of(job),
+        # M7 — 시운전 잡이면 기준 잡 번호(요청자 표시에서 읽는다), 아니면 null. 키 추가만
+        "trial_of": trial_of(job.requester.name, job.requester.label),
         "source": source_json(job.source),
         "created_at": iso(job.created_at),
         "queued_at": iso(job.queued_at),
@@ -371,6 +385,11 @@ def queue_row_json(
         "start_deadline": iso(job.start_deadline),
         # M5s — 반복 사슬(결정 211). 키 추가만
         **chain_json(job),
+        # M7 §4.5 — 큐 계산이 놓은 레인(모든 대기 행)과 어디로 보낼지의 판단(`any-capable` 행).
+        # 판단은 DB 와 시계를 보는 서버가 채운다 — 순수 층은 모른다. 키 추가만(schema_version
+        # 그대로)
+        "expected_lane": expected_lane_json(row),
+        "routing_choice": None,
     }
 
 
@@ -425,6 +444,8 @@ def recent_json(
         "cancelled_by": job.cancelled_by,
         # 같은 브랜치의 새 잡에 밀려 취소됐으면 그 잡의 id(M5o 결정 114). 아니면 null
         "superseded_by": successor_of(job),
+        # M7 — 시운전 잡이면 기준 잡 번호, 아니면 null. 키 추가만
+        "trial_of": trial_of(job.requester.name, job.requester.label),
         "timeout_seconds": job.timeout_seconds,
         "source": source_json(job.source),
         "transitions": [{"state": t.state, "at": iso(t.at)} for t in job.transitions],
@@ -451,6 +472,9 @@ def recent_json(
         # M11 — 통과한 잡의 결과로 답한 재사용 잡이면 그 원본 `{job_id, requester, ran_on,
         # finished_at}`, 아니면 null. 요약 인자에서 읽으므로 원본 행이 지워져도 남는다. 키 추가만
         "reused_from": reused_from(job),
+        # M7 §4.5 — 끝난 행은 놓을 레인이 없다(null). 어디로 보냈을지의 기록은 서버가 채운다
+        "expected_lane": None,
+        "routing_choice": None,
     }
 
 
@@ -543,7 +567,11 @@ def server_json(s: ServerInfo) -> dict[str, Any]:
         "version": s.version,
         "uptime_seconds": _num(s.uptime_seconds),
         "lanes": s.lanes,
-        "paused": {"by": s.paused.by, "at": iso(s.paused.at)} if s.paused else None,
+        "paused": (
+            {"by": s.paused.by, "at": iso(s.paused.at), "reason": s.paused.reason}
+            if s.paused
+            else None
+        ),
         "last_error": s.last_error,
         "last_error_code": s.last_error_code,
         "sse_connections": s.sse_connections,
@@ -786,4 +814,8 @@ def status_json(
             if model.irreversible_holds is None
             else [hold_item_json(h) for h in model.irreversible_holds]
         ),
+        # M9 §4.3 13 — 교체 · 합치기 요약. 늘 싣고 없으면 null(키를 뺐다 넣었다 하지 않는다, F81)
+        "handover": model.handover,
+        # M9 PR6 §4.8 1 — 같은 망에서 찾은 다른 메인. 안 찾았으면 null, 막혔으면 `servers` 가 null
+        "coordinators_seen": model.coordinators_seen,
     }

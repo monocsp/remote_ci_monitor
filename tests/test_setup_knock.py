@@ -281,7 +281,12 @@ def client(*extra: str, server: str | None = None) -> list[str]:
 def files_under(root: Path) -> list[str]:
     if not root.exists():
         return []
-    return sorted(str(p.relative_to(root)) for p in root.rglob("*") if p.is_file())
+    # 설정 잠금 파일(`worker.toml.lock`, M10 §13 22 행) 하나만 뺀다 — 비교는 그대로 정확하다
+    return sorted(
+        str(p.relative_to(root))
+        for p in root.rglob("*")
+        if p.is_file() and p.name != "worker.toml.lock"
+    )
 
 
 def found_at(*urls: str) -> list[Found]:
@@ -1627,3 +1632,20 @@ def test_p6_low2_a_failing_warning_line_is_not_called_a_closed_stdout(
     assert "stderr broke" in err, err
     assert srv.knocks == [] and announcer.made == []
     assert files_under(cfg) == []
+
+
+def test_rp163_a_knock_re_pair_keeps_implementation_and_rust_binary(servers, cfg):
+    """# RP163: `--knock --force config` 도 옛 `worker.toml` 의 `implementation` · `rust_binary` 를
+    새 파일에 옮긴다(`--pair` 와 같은 `_paired_config` 길)."""
+    cfg.mkdir(parents=True)
+    (cfg / "worker.toml").write_text(
+        'server = "http://x:1"\ntoken = "old"\n'
+        'implementation = "rust"\nrust_binary = "/opt/rcm-test/bin/helper-worker"\n'
+    )
+    fake = Fake()
+    srv = servers(fake, pool="lin")
+    assert go(fake, *worker("--force", "config", server=srv.url)) == 0, fake.text
+    doc = tomllib.loads((cfg / "worker.toml").read_text(encoding="utf-8"))
+    assert doc["implementation"] == "rust", doc
+    assert doc["rust_binary"] == "/opt/rcm-test/bin/helper-worker", doc
+    assert doc["token"] == srv.coord.token

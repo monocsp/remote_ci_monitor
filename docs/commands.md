@@ -27,7 +27,7 @@ The same page in Korean: [명령 안내](commands.ko.md).
 | `rcm version [--json]` | the installed version, and which server version it follows |
 | `rcm presets [--json]` | presets the server offers and their inputs |
 | `rcm discover [--json] [--timeout S]` | rcm servers on this network (mDNS); `rcm check` says `(found on this network)` when it used one |
-| `rcm machines [--json] [--machine ID]` | every machine that runs jobs: host, pool, lanes, its environment fingerprint (`xcode 27.2 · flutter 3.47.8`) and how many presets it can run, with the reasons for the rest. `--machine` shows one machine's verdict per preset and its checks ([machines](configuration.md#which-machine-runs-a-job)) |
+| `rcm machines [--json] [--machine ID] [--decisions [--days N]] [--repo-share NAME=on\|off]` | every machine that runs jobs: host, pool, lanes, its environment fingerprint (`xcode 27.2 · flutter 3.47.8`) and how many presets it can run, with the reasons for the rest. `--machine` shows one machine's verdict per preset and its checks ([machines](configuration.md#which-machine-runs-a-job)). `--decisions` prints, per preset, where its `any-capable` jobs would have gone if the fastest machine had been chosen: it is only a record, nothing is moved (`--days` 1 to 45, default 14; [where a job would go](configuration.md#where-a-job-would-go-recorded-not-applied)). `--repo-share app=on` (or `off`) is the one option that changes the server: it switches sending that repository's code to other machines (admin token; [presets with no placement written](configuration.md#presets-with-no-placement-written)) |
 | `rcm recheck MACHINE [CHECK…]` | run a machine's check presets again after you fixed it (admin) |
 | `rcm cancel N` · `rcm pause` · `rcm resume` | cancel (joiners only leave the join list) · pause/resume the queue (admin). `rcm cancel` uses the cancel token `rcm run` saved; `--cancel-token T` or `--submission-id ID` names another one |
 | `rcm reload [--dry-run] [--json]` | re-read the config file and its `include` files — presets and repos only, no restart (admin); `--dry-run` names what would change and applies nothing |
@@ -54,9 +54,12 @@ of [the server's version](#keeping-the-client-current). So does `rcm pair` below
 | `rcm setup --role ROLE [--yes\|-y]` | writes the config, and a service file for every role but `client`, then prints the lines to run. [Set a machine up](operating.md#set-a-machine-up-rcm-setup) has every option: `--bind` `--port` `--data-dir` `--reuse-data-dir` `--advertise` `--no-advertise` (coordinator roles), `--server` `--pair` `--knock` (worker and client), `--pool` `--lanes` (worker), `--by` (client), `--label` `--service-file` (every role but `client`), `--config` `--force` (every role) |
 | `rcm doctor [--role ROLE] [--json] [--offline] [--server URL] [--config PATH] [--service-file PATH] [--shell-path]` | what this machine can build and test, and what to install first ([rcm doctor](operating.md#check-a-machine-before-you-use-it-rcm-doctor)) |
 | `rcm pair --worker\|--client [--pool P] [--name N] [--replace] [--ttl MINUTES] [--cancel]` | on the coordinator, with an admin token: open a pairing window and print a one-time code |
-| `rcm token add NAME [--admin\|--worker]` · `rcm token list` · `rcm token revoke NAME` | on the server: make, list and end tokens. `--config PATH` or `--data-dir DIR` goes before `add`, `list` or `revoke` |
-| `rcm serve [--config PATH] [--data-dir DIR] [--bind ADDRESS] [--port N] [--debug]` | run the server in this terminal |
+| `rcm web [--config PATH]` | print a link that opens the coordinator's web page signed in as this computer: a one-time ticket good for 10 minutes, never a token. Run it on the computer whose browser you want signed in |
+| `rcm become-coordinator [--server URL] [--config PATH] [--yes] [--cancel] [--old-main-gone]` | on a paired worker's own machine: ask the coordinator to move here (admin token from `RCM_TOKEN` or a prompt), show the check, ask `[y/N]` and follow the progress. The coordinator's web page is the main way; this calls the same API. `--yes` skips the question and is required without a terminal (exit 2 otherwise), `--cancel` cancels the move, `--old-main-gone` starts this machine as the coordinator when the old one is gone for good. Exits 0 when done, 1 when refused, cancelled or rolled back, 2 for usage, 3 when unknown, 130 after Ctrl-C (it cancels once first) ([moving the coordinator](operating.md#moving-the-coordinator-to-another-machine)) |
+| `rcm token add NAME [--admin\|--worker]` · `rcm token list` · `rcm token revoke NAME` | on the server: make, list and end tokens. `--config PATH` or `--data-dir DIR` goes before `add`, `list` or `revoke`. It opens the database directly, so it exits **2** while a handover is draining, sealed or pending, and on a machine that already handed the coordinator over |
+| `rcm serve [--config PATH] [--data-dir DIR] [--bind ADDRESS] [--port N] [--debug]` | run the server in this terminal. On a machine whose coordinator moved away (it has `handed-over.json`) it serves only the moved page, and it exits 1 when it cannot become a worker of the new coordinator, so the service manager starts it again ([moving the coordinator](operating.md#moving-the-coordinator-to-another-machine)) |
 | `rcm worker [--server URL] [--pool P] [--lanes N] [--name NAME] [--config PATH] [--data DIR] [--check] [--once] [--no-follow]` | run a worker in this terminal. `--check` only verifies the server, the token, the pool and the repositories; `--once` stops after one job |
+| `rcm leave [--config PATH] [--yes] [--json]` | on a worker computer: leave the coordinator this worker is connected to and remove this computer's worker settings and service. It asks first and names the jobs it cancels (`--yes` skips the question; without a terminal and without `--yes` it asks nothing and exits 2). Exit **0** once the coordinator confirmed, **1** when the coordinator refused and nothing here changed, **2** for a usage error or "no", **3** when the coordinator could not be reached: this computer has already stopped and a notifier tells the coordinator when it answers. `--json` prints one line of ten keys. Details: [a worker leaves](operating.md#a-worker-leaves-rcm-leave) |
 | `rcm init server\|client\|worker [--path PATH] [--force]` | write a config file from the template and nothing else. `client` needs `--server URL`; `worker` takes `--server` `--pool` `--lanes` `--name`, and `--service-file` to write a service file instead |
 | `rcm skills list` · `rcm skills install --into DIR [--force]` | the Claude Code skills rcm ships for [connecting a project](usage.md#the-store-tab-connecting-a-project) |
 
@@ -84,6 +87,19 @@ Two options add to that list: with `--machine`, every 404 and 409 is 2, and with
 ref the server cannot resolve.
 `rcm wait` gives an unreachable server 60 s to come back (printing `reconnecting…`) before
 exiting 3; `rcm eta`, `rcm jobs` and `rcm top` fail fast with `cannot reach <url>` and exit 3.
+
+When the coordinator moves to another machine, the commands follow it
+([the rules](configuration.md#second-build-machine-remote-worker)). A command that gets
+`503 handed_over` from the old coordinator, or a paired client with a fixed non-loopback address
+that finds exactly one server proving its identity, prints `server moved: <old> → <new>` on stderr,
+sends the request again to the new address and writes `server-moved.json` next to `client.toml`.
+`rcm run` waits while the coordinator is handing over (`409 handing_over`): it asks again every
+5 seconds and prints `the coordinator is moving to another machine — waiting (Ctrl-C to stop)`
+once, then once a minute, instead of exiting 2; Ctrl-C exits 130. After a move `rcm wait`
+continues only when the same job number on the new coordinator has the preset and creation time
+it last saw; otherwise it exits 3 with `job N on <url> is not the job this command was waiting for`.
+`rcm worker --check` shows `using <new> (moved from <old> at <time>)` on its `server` row while
+the worker follows a move.
 
 ## Keeping the client current
 

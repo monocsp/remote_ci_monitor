@@ -56,15 +56,29 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from remote_ci_monitor import SCHEMA_VERSION, __version__, follow, submissions, worker_launch
+from remote_ci_monitor import (
+    SCHEMA_VERSION,
+    __version__,
+    config_lock,
+    follow,
+    leave_cli,
+    leave_marker,
+    leave_notifier,
+    submissions,
+    worker_launch,
+)
 from remote_ci_monitor import apply as apply_mod
 from remote_ci_monitor import setup as setup_cmd
 from remote_ci_monitor.client import (
     MAX_CHAIN_STEPS,
     PAIR_AFTER_SEND,  # 짝지은 클라이언트가 무엇인가 한 뒤 서버를 잃었을 때(V1-4)
+    SERVER_MOVED_FILE,
     Client,
     ClientError,
+    MoveFollower,
+    apply_moved_to_config,
     default_label,
+    is_loopback_url,
     make_snapshot,
     preset_from_json,
     upload_cached,
@@ -111,6 +125,7 @@ from remote_ci_monitor.core.render_text import (
     RUNS_NO_JOBS,
     artifact_notice,
     blocked_notes_text,
+    decisions_lines,
     failure_lines,
     fingerprint_summary,
     fmt_clock,
@@ -127,11 +142,13 @@ from remote_ci_monitor.core.render_text import (
     probe_token,
     ref_ident,
     render_gc,
+    routing_choice_text,
     shelf_line,
     shelf_none_text,
     shelf_row,
     source_ident,
     storage_row,
+    submission_reason_head,
     unknown_eta_reason,
     unreachable_cancel_text,
     unreachable_text,
@@ -167,6 +184,11 @@ NOTHING_TO_DELIVER_BY_DESIGN = frozenset({art_core.DISABLED, art_core.EMPTY})
 
 def _err(msg: str) -> None:
     print(f"rcm: {msg}", file=sys.stderr, flush=True)
+
+
+HANDOVER_PYTHON_LINE = (
+    "a coordinator handover is in progress — running the Python worker until it ends"
+)
 
 
 def _info(msg: str) -> None:
@@ -582,9 +604,36 @@ def _resolve_server(cfg: Any, *, timeout: float = 1.5) -> Any:
     )
 
 
+def _client_moved_path(cfg: Any) -> Path:
+    """`client.toml` 옆의 `server-moved.json`(§4.2 2) — 설정 파일이 없으면 사용자 설정 폴더다."""
+    path = getattr(cfg, "path", None)
+    return (Path(path).parent if path else user_config_dir()) / SERVER_MOVED_FILE
+
+
+def _prover(pair_secret: str) -> Any:
+    """짝지은 기기가 `to` 를 쓰기 전에 hello 로 다시 증명받는 함수(짝짓지 않았으면 None)."""
+    if not pair_secret:
+        return None
+    return lambda to: _pair_gate_for(to, pair_secret).hello_at(to).verdict == "ok"
+
+
+def _apply_moved_client(cfg: Any, args: Any = None) -> None:
+    """시작할 때의 규칙: 파일의 `from` 이 `server` 와 같으면 `to` 로 시작한다(HO88). `--server` ·
+    `RCM_SERVER` 로 한 번 준 주소는 설정의 글이 아니다 — 파일을 지우지도 쓰지도 않는다."""
+    outside = bool(getattr(args, "server", None)) or bool(os.environ.get("RCM_SERVER"))
+    apply_moved_to_config(
+        cfg,
+        _client_moved_path(cfg),
+        prove=_prover(getattr(cfg, "pair_secret", "") or ""),
+        skip=outside,  # mutcheck: m9-moved-flag-erases-file
+    )
+
+
 def _client(args: argparse.Namespace, *, need_token: bool = True) -> Client:
     try:
-        cfg = _resolve_server(_client_config(args))
+        cfg0 = _client_config(args)
+        _apply_moved_client(cfg0, args)
+        cfg = _resolve_server(cfg0)
     except ConfigError as e:
         raise SystemExit(_usage(str(e))) from e
     if not cfg.server:
@@ -599,7 +648,27 @@ def _client_for(cfg: Any, **kw: Any) -> Client:
     토큰을 싣기 전에 hello 로 서버를 확인한다(M5t-c §4.3)."""
     secret = getattr(cfg, "pair_secret", "") or ""
     gate = _pair_gate_for(cfg.server, secret) if secret and cfg.token else None
-    return Client(cfg.server, cfg.token or None, pair=gate, **kw)
+    client = Client(cfg.server, cfg.token or None, pair=gate, **kw)
+    client.follower = _client_follower(cfg, paired=gate is not None)
+    return client
+
+
+def _client_follower(cfg: Any, *, paired: bool) -> MoveFollower:
+    """메인이 옮겨 간 것을 따라가는 쪽(§4.2). 알림(503 `handed_over`)은 누구나 따른다. 알림을 놓친
+    짝지은 기기의 mDNS 대비는 루프백이 아닌 고정 주소만이다 — 서버를 찾아 쓰는(`auto`)
+    클라이언트는 명령마다 다시 찾고, 루프백 서버는 다른 기계로 옮겨 갈 수 없다."""
+    found = (
+        getattr(cfg, "discovered", None) is not None
+    )  # 찾아서 정한 서버 — 파일에 적을 `from` 이 없다
+    look = paired and not found and not is_loopback_url(cfg.server)
+    return MoveFollower(
+        configured=getattr(cfg, "configured_server", None) or cfg.server,
+        moved_path=None
+        if found or getattr(cfg, "moved_skipped", False)
+        else _client_moved_path(cfg),
+        candidates=(lambda: _paired_candidates()) if look else None,
+        say=_info,
+    )
 
 
 def _pair_client_fail(e: ClientError, *, after_send: bool | None = None) -> int | None:
@@ -1130,7 +1199,8 @@ def cmd_run(args: argparse.Namespace) -> int:
         }
         # ③ 제출 (합류면 업로드 생략)
         try:
-            resp = client.submit(
+            resp = _submit_waiting(
+                client.submit,
                 preset.name,
                 inputs,
                 source,
@@ -1266,6 +1336,42 @@ def cmd_run(args: argparse.Namespace) -> int:
     )
 
 
+#: 교체 중(409 `handing_over`)에 `rcm run` 이 제출을 다시 보내는 간격과 처음 · 1분마다 적는
+#: 줄(결정 588)
+HANDOVER_RETRY_SECONDS = 5.0
+HANDOVER_RUN_LINE = "the coordinator is moving to another machine — waiting (Ctrl-C to stop)"
+#: 시험이 갈아 끼우는 잠 — 진짜 잠은 이 한 곳이다
+_handover_sleep = time.sleep
+
+
+def _is_handing_over(e: ClientError) -> bool:
+    """서버가 교체 중이라 새 잡을 받지 않는다(409 `handing_over`) — 잡은 만들어지지 않았다."""
+    return e.status == 409 and isinstance(e.body, dict) and e.body.get("code") == "handing_over"
+
+
+def _submit_waiting(call: Any, *args: Any, **kwargs: Any) -> Any:
+    """제출을 보낸다. 서버가 교체 중이라 409 `handing_over` 면 거절로 끝내지 않고 5초마다 다시
+    보낸다 — 처음 한 번과 그 뒤 1분마다 한 줄. 상한은 없다(교체에는 끝이 있다). Ctrl-C 는 종료 130
+    이다."""
+    said: float | None = None
+    while True:
+        try:
+            return call(*args, **kwargs)
+        except ClientError as e:
+            if not _is_handing_over(e):  # mutcheck: m9-run-handing-over-refused
+                raise
+        except KeyboardInterrupt:
+            raise SystemExit(130) from None
+        now = time.monotonic()
+        if said is None or now - said >= 60.0:
+            said = now
+            _info(HANDOVER_RUN_LINE)
+        try:
+            _handover_sleep(HANDOVER_RETRY_SECONDS)
+        except KeyboardInterrupt:
+            raise SystemExit(130) from None
+
+
 def _submit_refused(args: argparse.Namespace) -> tuple[int, ...]:
     """잡이 안 생긴 것이 확실한 제출 거절 — usage 2. `--machine` 이면 404(없는 머신)·409(down)도
     그렇다(가정 C11): 결과를 모르는 3 이 아니다."""
@@ -1305,7 +1411,8 @@ def _run_git_ref(
 ) -> int:
     """git_ref 제출: 스냅샷·업로드 없이 ③ 제출 → ⑤ wait. 서버가 ref 를 sha 로 확정한다."""
     try:
-        resp = client.submit(
+        resp = _submit_waiting(
+            client.submit,
             preset.name,
             inputs,
             {"mode": "git_ref", "ref": ref},
@@ -3192,7 +3299,12 @@ def _machine_detail(m: dict[str, Any]) -> list[str]:
     for name, v in presets.items():
         v = v if isinstance(v, dict) else {}
         state = str(v.get("state") or DASH)
-        detail = "" if state == "eligible" else verdict_text(v.get("code"), v.get("detail"), state)
+        unproven = isinstance(v.get("detail"), dict) and bool(v["detail"].get("unproven"))
+        detail = (
+            ""
+            if state == "eligible" and not unproven
+            else verdict_text(v.get("code"), v.get("detail"), state)
+        )
         rows.append([str(name), state, str(v.get("code") or DASH), detail])
     out.extend("  " + ln for ln in _table(rows)) if presets else out.append(f"  {DASH}")
     fp = m.get("fingerprint") if isinstance(m.get("fingerprint"), dict) else {}
@@ -3231,9 +3343,55 @@ def _machine_detail(m: dict[str, Any]) -> list[str]:
     return out
 
 
+def _machines_decisions(client: Client, args: argparse.Namespace) -> int:
+    """`rcm machines --decisions` — `GET /api/routing` 을 읽어 프리셋마다 한 줄(M7 §4.2). 뒷길이다.
+    본선은 웹의 머신 절이다. 기록만 하므로 아무것도 바꾸지 않는다."""
+    days = args.days
+    try:
+        doc = client.get_json(f"/api/routing?days={days}")
+    except ClientError as e:
+        if e.status == 404:
+            return _usage(
+                f"machines: {client.server} has no /api/routing (older rcm) — upgrade the server"
+            )
+        return _client_fail(client, "machines", e)
+    if args.json:
+        _print_json(doc)
+        return 0
+    print("\n".join(decisions_lines(doc, days=days)))
+    return 0
+
+
+def _machines_repo_share(args: argparse.Namespace) -> int:
+    """`rcm machines --repo-share NAME=on|off` — 저장소 스위치를 켜고 끈다(admin, M7 §4.9).
+    웹의 버튼과 같은 길이다. 이 명령의 다른 모양과 달리 서버의 값을 바꾼다."""
+    from urllib.parse import quote
+
+    name, sep, value = str(args.repo_share).partition("=")
+    if not sep or not name or value not in ("on", "off"):
+        return _usage("--repo-share takes NAME=on or NAME=off, e.g. --repo-share app=on")
+    client = _client(args)
+    try:
+        resp = client.post_json(f"/repos/{quote(name, safe='')}/share", {"on": value == "on"})
+    except ClientError as e:
+        if e.status == 403:
+            return _usage(f"repo-share: {e.message} — it needs an admin token")
+        if e.status == 404:
+            return _usage(f"repo-share: unknown repo '{name}' (or an older server)")
+        return _client_fail(client, "machines", e)
+    state = "on" if (resp or {}).get("share") is True else "off"
+    print(f"{follow.clean(name)}: sending to other machines is {state}")
+    return 0
+
+
 def cmd_machines(args: argparse.Namespace) -> int:
-    """`rcm machines` — 워커마다 호스트 · 풀 · 레인 · 지문 · 프리셋 가능 수(§8.2). 읽기 전용."""
+    """`rcm machines` — 워커마다 호스트 · 풀 · 레인 · 지문 · 프리셋 가능 수(§8.2). 읽기 전용.
+    `--repo-share` 만 서버의 저장소 스위치를 바꾼다(admin)."""
+    if getattr(args, "repo_share", None) is not None:
+        return _machines_repo_share(args)
     client = _client(args, need_token=False)
+    if getattr(args, "decisions", False):
+        return _machines_decisions(client, args)
     try:
         doc = _machines_doc(client)
     except ClientError as e:
@@ -3461,15 +3619,20 @@ def _no_capable_line(preset: str, resp: dict[str, Any]) -> None:
         return
     if placement.get("eligible_now"):
         return
-    _err(f"{preset}: no capable machine — {blocked_notes_text(placement.get('blocked'))}")
+    # 큐의 이유와 같은 말이다(PK8) — 점검 실패 · 기다리면 풀리는 부하 · 갈 머신 없음
+    head = submission_reason_head(placement.get("blocked"))
+    _err(f"{preset}: {head} — {blocked_notes_text(placement.get('blocked'))}")
 
 
 def _jobs_placement_text(row: dict[str, Any]) -> str:
     """`rcm jobs` 행 끝의 배치 글자 — `rcm top` 의 이유 줄과 같은 글자(가정 C6)."""
     placed = placement_reason_text(row)
-    if placed is not None:
-        return placed
-    return placement_suffix(row).removeprefix(" · ")
+    text = placed if placed is not None else placement_suffix(row).removeprefix(" · ")
+    if row.get("state") in ("queued", "uploading"):
+        said = routing_choice_text(row.get("routing_choice"))  # M7 — 어디로 갈 것으로 보이나
+        if said:
+            return f"{text} · {said}" if text else said
+    return text
 
 
 def cmd_logs(args: argparse.Namespace) -> int:
@@ -3488,6 +3651,12 @@ def cmd_logs(args: argparse.Namespace) -> int:
         if isinstance(origin, dict) and isinstance(origin.get("job_id"), int):
             # 돌지 않은 재사용 잡 — 로그는 원본 잡의 것이다(M11 결정 634). 종료 코드는 「로그 없음」
             was = origin["job_id"]
+            # 원본 로그는 그 잡을 낸 사람과 admin 만 읽는다 — 직접 로그를 보려면 다시 돌린다
+            _err(
+                f"job #{was}'s log can be read by whoever submitted #{was} and by admins; "
+                "to get a log of your own, run it again with --no-reuse "
+                "(or press Run again on the web page)"
+            )
             _err(f"job #{args.job} reused #{was}'s result; its log is job #{was}'s")
             return USAGE_EXIT
         return _client_fail(client, "logs failed", e)
@@ -4194,10 +4363,12 @@ def cmd_init_worker(args: argparse.Namespace) -> int:
         not name.strip() or any(c in '"\\' or (c.isspace() and c != " ") for c in name)
     ):
         return _usage("--name must not be empty or contain quotes, backslashes or line breaks")
-    if path.exists() and not args.force:
-        return _usage(f"refusing to overwrite {path} (use --force)")
     try:
-        write_private(path, worker_template(server, pool, lanes, name), 0o600)
+        # 설정 잠금(M10 §13 4 행) — 끊은 뒤 치우는 쪽과 겹치지 않게 쓰는 길 하나만 쥔다
+        with config_lock.hold(path, say=_info, required=False):
+            if path.exists() and not args.force:
+                return _usage(f"refusing to overwrite {path} (use --force)")
+            write_private(path, worker_template(server, pool, lanes, name), 0o600)
     except OSError as e:
         return _usage(f"cannot write {path}: {e.strerror or e}")
     print(path, flush=True)
@@ -4922,6 +5093,7 @@ def cmd_check(args: argparse.Namespace) -> int:
             cfg = None
     elif cfg is not None:
         try:
+            _apply_moved_client(cfg, args)
             _resolve_server(cfg)  # 주소가 없으면 같은 네트워크에서 찾는다 — 결과는 server 행에
         except ConfigError as e:
             rows.append(("server", False, str(e)))
@@ -5107,7 +5279,7 @@ def _worker_config(args: argparse.Namespace):
             path = default
             _info(f"config: {default}")
     cfg = load_worker_config(path, overrides=overrides)
-    worker_launch.refuse_unsupported(cfg)  # mutcheck: m5u-gate-after-discovery
+    worker_launch.refuse_unsupported(cfg)
     if cfg.wants_discovery:
         if not cfg.pair_secret:
             # A1 · A3 — mDNS 질의 전에 거절한다(M5t-c 결정 283 · 315)
@@ -5277,6 +5449,7 @@ def cmd_worker(args: argparse.Namespace) -> int:
     돌다가 서버 버전이 바뀌면(③ heartbeat · ④ 레인 재등록 409) 드레인한 뒤 설치본 부트로더로
     같은 PID 에서 다시 실행한다(B2). `--check` 와 인자 목록으로 부른 `main(argv)`(결정 162)는
     따라가지 않는다."""
+    from remote_ci_monitor import become
     from remote_ci_monitor.client import WorkerClient
     from remote_ci_monitor.remote_worker import RemoteWorker, WorkerExit, WorkerFollow
 
@@ -5289,13 +5462,33 @@ def cmd_worker(args: argparse.Namespace) -> int:
             "no worker token: set RCM_WORKER_TOKEN (create one on the server with "
             "`rcm token add NAME --worker`)"
         )
+    # 끊기 표식(M10 §4.5) — `--check` · Rust 갈래 · 따라가기보다 앞이다. 자기 토큰과 맞을 때만 본다
+    data_path = getattr(cfg, "data_path", None)  # 줄인 설정 대역에는 없을 수 있다
+    marker = leave_marker.marker_for(data_path, cfg.token) if data_path is not None else None
+    if marker is not None:
+        if getattr(args, "check", False):
+            return _worker_left_check(marker)  # mutcheck: worker-check-ignores-leave-marker
+        return leave_notifier.startup(args, cfg, marker)  # mutcheck: worker-ignores-leave-marker
     paired = bool(cfg.pair_secret)
     discovered = bool(getattr(cfg, "discovered_server", False))
+    if hasattr(cfg, "data_path"):  # 시험의 가짜 설정에는 없다
+        apply_moved_to_config(
+            cfg,
+            cfg.data_path / SERVER_MOVED_FILE,
+            prove=_prover(cfg.pair_secret),
+            skip=bool(getattr(args, "server", None)),
+        )
     if getattr(args, "check", False):
         # M5u — Rust 구현이면 시작과 같은 바이너리 검사를 행 하나로 싣는다(P3 1라운드 #2). 서버를
-        # 고르지 못해 일찍 돌아가는 길에도 싣는다(P6 L4)
+        # 고르지 못해 일찍 돌아가는 길에도 싣는다(P6 L4). 짝지은 설정이 `rust_binary` 없이
+        # 서버가 내주는 `rcmw` 를 쓰면 행은 hello 가 통과한 뒤에 만든다(M13 PR2, §4.2) —
+        # 토큰은 그 앞에 나가지 않는다
         rust = getattr(cfg, "implementation", "python") == "rust"
-        binary = worker_launch.binary_row(cfg) if rust else None  # mutcheck: m5u-check-skips-rcmw
+        deferred = rust and paired and not cfg.rust_binary
+        eager = rust and not deferred
+        binary = worker_launch.binary_row(cfg) if eager else None  # mutcheck: m5u-check-skips-rcmw
+        if deferred:
+            binary = lambda: worker_launch.binary_row(cfg)  # noqa: E731
         if paired and cfg.wants_discovery:
             # A4 — 묻지 않는다. 후보 hello 가 J1 하나일 때만 그 서버로 점검한다
             url, how = _pick_proving(_paired_candidates(), cfg.pair_secret)
@@ -5311,7 +5504,42 @@ def cmd_worker(args: argparse.Namespace) -> int:
             pool=cfg.pool,  # mutcheck: worker-check-spec-pool-not-sent
         )
         return _worker_check(cfg, client, binary=binary)
-    if getattr(cfg, "implementation", "python") == "rust":
+    worker = None
+    # M13 PR5 — 메인 교체 도중에 죽었다 다시 뜬 짝지은 워커는 교체가 끝날 때까지 Python 워커로 돈다.
+    # 그때의 A 는 봉인됐거나 은퇴해서 `rcmw` 를 내주지 않고 프로토콜 확인에도 503 을 준다(M9 §4.3 7)
+    mid_handover = (
+        paired
+        and hasattr(cfg, "data_path")
+        and getattr(cfg, "implementation", "python") == "rust"
+        # mutcheck: m13-handover-run-file-ignored-at-start
+        and become.needs_resume(cfg.data_path)
+    )
+    if mid_handover:
+        _info(HANDOVER_PYTHON_LINE)
+    if getattr(cfg, "implementation", "python") == "rust" and not mid_handover:
+        if paired:
+            # M13 PR2 — 짝지은 설정은 같은 `RemoteWorker` 를 만들고 관문을 따라가기 ·
+            # 바이너리 받기보다 먼저 세운다(F3). 신호 처리기는 달지 않는다 — 받는 동안 온
+            # SIGTERM 이 앞단을 바로 끝낸다(F34)
+            auto = cfg.wants_discovery
+            worker = RemoteWorker(
+                cfg,
+                client=None if auto else _worker_client(cfg),
+                once=bool(getattr(args, "once", False)),
+                discover=(
+                    _worker_discover(cfg, paired=True, discovered=discovered) if auto else None
+                ),
+            )
+            if auto:
+                # M13 PR3 — 짝지은 `auto` 는 hello 를 통과한 서버를 앞단이 찾아 넘긴다(§4.2).
+                # 0개 · 둘 이상이면 물러서며 다시 — 토큰은 그 앞에 나가지 않는다
+                try:
+                    worker.find_paired_server()  # mutcheck: m13-rust-auto-skips-find
+                except WorkerExit as e:
+                    return e.code
+                cfg.server = worker.client.server
+            gate = getattr(worker, "pair", None)
+            follow.set_pair_gate(gate)  # mutcheck: rs-front-end-gate-after-follow
         # M5u — 따라가기 ① 뒤 같은 PID 로 `rcmw run`(결정 363). None 이면 Python 워커로
         # 돈다 — 서버가 그 바이너리가 없다고 답한 때뿐이다(Q4 (a), PR6). 다른 문제는 종료 2
         code = worker_launch.run_rust(
@@ -5320,16 +5548,22 @@ def cmd_worker(args: argparse.Namespace) -> int:
             follow_start=_worker_follow_start,
             follow_policy=_worker_follow_policy,
             err=_err,
+            worker=worker,
         )
         if code is not None:
-            return code
+            # 바이너리를 받기 전에 검증된 401(J6)을 받았으면 앞단도 같은 치우기를 한다(M13 §4.8)
+            ended = None
+            if worker is not None:  # mutcheck: m13-front-401-skips-the-cleanup
+                ended = _worker_leave_end(args, cfg, worker)
+            return code if ended is None else ended
     following = bool(getattr(args, "follow_enabled", False))
-    worker = RemoteWorker(
-        cfg,
-        client=None if cfg.wants_discovery else _worker_client(cfg),
-        once=bool(getattr(args, "once", False)),
-        discover=_paired_candidates if paired and discovered else None,
-    )
+    if worker is None:
+        worker = RemoteWorker(
+            cfg,
+            client=None if cfg.wants_discovery else _worker_client(cfg),
+            once=bool(getattr(args, "once", False)),
+            discover=_worker_discover(cfg, paired=paired, discovered=discovered),
+        )
     if paired and cfg.wants_discovery:
         # A2 — 따라가기 ① 앞에서 hello 를 통과한 서버를 찾는다. 0개 · 둘 이상이면 물러서며 다시
         try:
@@ -5360,27 +5594,49 @@ def cmd_worker(args: argparse.Namespace) -> int:
         _info(f"signal {signum}: stopping — running jobs are reported as lost")
         worker.stop()
 
-    signal.signal(signal.SIGINT, _stop)
-    signal.signal(signal.SIGTERM, _stop)
+    # 같은 프로세스에서 `cmd_worker` 가 돌아온 뒤에도 우리 처리기가 남지 않게 옛 것을 저장해 둔다
+    old_int = signal.signal(signal.SIGINT, _stop)
+    old_term = signal.signal(signal.SIGTERM, _stop)
     try:
-        code = worker.run()
-    except WorkerFollow as e:
-        if not following:
-            _err(e.message)
-            return e.code
-        return _worker_follow_409(args, cfg, worker, e)
-    except WorkerExit as e:
-        if e.message:
-            _err(e.message)
-        return e.code
-    if worker.restart_for is None or worker.signalled or not following:
-        return code
-    # 드레인이 끝났다 — 잡은 다 보고했다. 측정 프로브를 정리하고 설치본으로 다시 실행한다(§3.3 의 5)
-    worker.release_probes()
-    worker.log(
-        f"drained — restarting through the installed rcm for v{follow.clean(worker.restart_for)}"
-    )
-    return _worker_exec_installed(args, worker, code)
+        try:
+            code = worker.run()
+        except WorkerFollow as e:
+            if not following:
+                _err(e.message)
+                return e.code
+            return _worker_follow_409(args, cfg, worker, e)
+        except WorkerExit as e:
+            if e.message:
+                _err(e.message)
+            ended = _worker_leave_end(args, cfg, worker)
+            return e.code if ended is None else ended
+        ended = _worker_leave_end(args, cfg, worker)
+        if ended is not None:
+            return ended
+        if worker.restart_for is None or worker.signalled or not following:
+            return code
+        # 드레인이 끝났다 — 잡은 다 보고했다. 측정 프로브를 정리하고 설치본으로 다시
+        # 실행한다(§3.3 의 5)
+        worker.release_probes()
+        worker.log(
+            f"drained — restarting through the installed rcm for v{follow.clean(worker.restart_for)}"  # noqa: E501
+        )
+        return _worker_exec_installed(args, worker, code)
+    finally:
+        signal.signal(signal.SIGINT, old_int)  # mutcheck: worker-signal-handlers-not-restored
+        signal.signal(signal.SIGTERM, old_term)
+
+
+def _worker_discover(cfg: Any, *, paired: bool, discovered: bool) -> Any:
+    """알림을 놓친 짝지은 Python 워커의 mDNS 대비(§4.2 3). 짝짓지 않은 워커는 mDNS 로 찾지
+    않는다(증명 없이 토큰을 아무 응답자에게 보내게 된다). 고정 주소가 루프백이면 그 서버는 이
+    기계의 것이라 다른 기계로 옮겨 갈 수 없다 — 시험 서버는 모두 루프백이라 진짜 LAN 에 묻지
+    않는다."""
+    if not paired:
+        return None
+    if discovered or not is_loopback_url(cfg.server):  # mutcheck: m9-loopback-url-follows
+        return _paired_candidates
+    return None
 
 
 def _worker_client(cfg: Any) -> Any:
@@ -5494,6 +5750,14 @@ _A4_TEXT = {
 NOT_VERIFIED = "— skipped: server not verified"
 
 
+def _moved_tail(cfg: Any) -> str:
+    """`server-moved.json` 이 쓰이고 있으면 `server` 행에 붙는 글(§4.2 4)."""
+    moved = getattr(cfg, "server_moved", None)
+    if not moved:
+        return ""
+    return f" · using {moved['to']} (moved from {moved['from']} at {moved['at']})"
+
+
 def _worker_state_row(cfg: Any) -> tuple[str, bool | None, str]:
     """`worker state` 행 — 도는 워커가 남긴 상태 파일을 읽는 표(§4.3)로 본다."""
     from remote_ci_monitor import pair_state
@@ -5530,6 +5794,30 @@ def _impl_row(
     return (doctor.IMPL_ROW, True, got.facts)
 
 
+def _worker_leave_end(args: argparse.Namespace, cfg: Any, worker: Any) -> int | None:
+    """워커가 끝난 뒤의 끊기 갈래(M10 §4.4 · §4.5). 도는 잡은 이미 모두 끝났다.
+
+    - `leaving` 을 본 워커는 그 프로세스가 알리미가 된다.
+    - `left` 를 봤거나 검증된 401(J6)로 끝났으면 안에서 치운다(종료 0).
+    - 그 밖에는 None 이다 — 부르는 쪽이 종료 코드를 그대로 쓴다."""
+    state = getattr(worker, "leave_state", None)
+    if state == "leaving":
+        return leave_notifier.hand_over(args, cfg, worker)
+    if state == "left" or getattr(worker, "terminal_reason", None) == "token_rejected":
+        # mutcheck: leave-self-cleanup-skipped
+        return leave_notifier.clean_inside(args, cfg, worker)
+    return None
+
+
+def _worker_left_check(marker: dict[str, Any]) -> int:
+    """`rcm worker --check` 가 끊기 표식을 만났다 — 첫 행이 `left`(FAIL)이고 요청은 없다(LV81)."""
+    rows = [python_row(), ("left", False, leave_notifier.marker_sentence(marker))]
+    for name, ok, detail in rows:
+        mark = "ok " if ok else ("warn" if ok is None else "FAIL")
+        print(f"{mark}  {name:<13} {detail}")
+    return 1
+
+
 def _worker_check(
     cfg: Any,
     client: Any,
@@ -5545,7 +5833,8 @@ def _worker_check(
     from remote_ci_monitor.client import ClientError
 
     rows: list[tuple[str, bool | None, str]] = [python_row()]
-    if binary is not None:
+    deferred = callable(binary)  # 짝지은 설정의 서버가 내주는 `rcmw` — hello 가 통과한 뒤에 받는다
+    if binary is not None and not deferred:
         rows.append(binary)  # `implementation = "rust"` 의 바이너리 행(M5u PR4)
     verified = True
     if cfg.pair_secret:
@@ -5554,6 +5843,14 @@ def _worker_check(
         else:
             rows.append(_identity_row(client.pair))
         verified = rows[-1][1] is True
+        if deferred:
+            if verified:
+                follow.set_pair_gate(client.pair)
+                binary = binary()
+            else:
+                binary = (worker_launch.CHECK_ROW, False, "— skipped: server not verified")
+            rows.insert(1, binary)
+            deferred = False
         rows.append(_worker_state_row(cfg))
     else:
         rows.append(
@@ -5586,9 +5883,17 @@ def _worker_check(
             # 서버가 버전을 말하지 않으면 `vNone` 이 아니다(P3 4라운드 검증자 2 #3)
             known = isinstance(raw_v, str) and raw_v
             shown_v = f"v{follow.clean(raw_v)}" if known else "version unknown"
-            rows.append(("server", bool(health.get("ok")), f"{client.server} · {shown_v}"))
+            rows.append(
+                ("server", bool(health.get("ok")), f"{client.server} · {shown_v}{_moved_tail(cfg)}")
+            )
     except ClientError as e:
-        rows.append(("server", False, e.message if e.status else f"cannot reach {client.server}"))
+        rows.append(
+            (
+                "server",
+                False,
+                (e.message if e.status else f"cannot reach {client.server}") + _moved_tail(cfg),
+            )
+        )
     try:
         me = client.whoami()
         if not isinstance(me, dict):
@@ -5744,6 +6049,33 @@ def _worker_capability_rows(
     return rows, len(missing)
 
 
+def cmd_become_coordinator(args: argparse.Namespace) -> int:
+    """`rcm become-coordinator` — 메인 교체의 뒷길(M9 §4.5 12). 주 길은 옛 메인 웹의 「메인으로
+    바꾸기」다. 이 명령은 같은 API 를 부르고 지켜볼 뿐이고 실행은 이 기기의 워커가 한다."""
+    from remote_ci_monitor import become
+
+    # mutcheck: m9-tty-check-after-network
+    problem = become.confirmation_problem(args, sys.stdin.isatty())
+    if problem:  # 설정을 읽거나 옛 이전 표식을 증명하기(네트워크) 전에 묻는다
+        return _usage(problem)
+    try:
+        cfg = _worker_config(args)
+    except ConfigError as e:
+        return _usage(str(e))
+    server = getattr(args, "server", None) or ""
+    if hasattr(cfg, "data_path") and not server:
+        apply_moved_to_config(
+            cfg,
+            cfg.data_path / SERVER_MOVED_FILE,
+            prove=_prover(cfg.pair_secret),
+            skip=False,
+        )
+    server = server or cfg.server
+    if not server or str(server).strip().lower() == "auto":
+        return _usage("no coordinator to move from: pass --server URL")
+    return become.run_cli(args, server=server, worker_token=cfg.token)
+
+
 def cmd_doctor(args: argparse.Namespace) -> int:
     """`rcm doctor` — 이 머신에서 무엇을 빌드 · 시험할 수 있고 무엇을 깔아야 하는지(M5t-a 결정
     246). 판정과 출력은 `doctor` 모듈이 한다. 여기서는 바깥 세계를 넘긴다 — mDNS 찾기와
@@ -5766,6 +6098,12 @@ def cmd_token(args: argparse.Namespace) -> int:
         cfg = _server_config(args)
     except ConfigError as e:
         return _usage(f"config: {e}")
+    from remote_ci_monitor.handover import token_refusal
+
+    # 메인 교체(M9 §4.3 14) — 은퇴한 컴퓨터는 DB 가 없을 수 있어 열기 전에 표식부터 본다
+    why = token_refusal(cfg.data_dir, None)
+    if why:
+        return _usage(why)
     try:
         store = Store(cfg.data_dir / "rcm.sqlite3")  # 열면서 마이그레이션한다 — 거절도 여기서
     except OSError as e:
@@ -5773,6 +6111,14 @@ def cmd_token(args: argparse.Namespace) -> int:
         return _usage(str(e.strerror or e))
     except (StoreError, sqlite3.Error) as e:
         return _usage(str(e))
+    try:
+        why = token_refusal(cfg.data_dir, store)
+    except (StoreError, sqlite3.Error) as e:
+        store.close()
+        return _usage(str(e))
+    if why:  # mutcheck: m9-token-cmd-during-handover
+        store.close()
+        return _usage(why)
     now = datetime.now(UTC)
     try:
         if args.token_command == "add":
@@ -5795,8 +6141,12 @@ def cmd_token(args: argparse.Namespace) -> int:
             print(
                 f"{'name':<24} {'kind':<7} {'created':<11} {'revoked':<11} {'pool':<16} paired from"
             )
+            # 부모가 죽은 브라우저 토큰은 행이 폐기되지 않았어도 이미 401 이다
+            dead = store.dead_browser_tokens()
             for t in store.list_tokens():
                 revoked = f"{t.revoked_at:%Y-%m-%d}" if t.revoked_at else "—"
+                if t.revoked_at is None and t.name in dead:
+                    revoked = "parent-gone"  # mutcheck: token-list-dead-browser-live
                 pool = _pair_text(t.pool, 64) or "—"
                 print(
                     f"{t.name:<24} {t.kind:<7} {t.created_at:%Y-%m-%d}  {revoked:<11} {pool:<16} "
@@ -6295,6 +6645,13 @@ def _pair_cancel_only(client: Client, kind: str) -> int:
         return _usage(f"{_pair_not_json(client, '')} — is it the rcm server's URL?")
     _info(f"closed the {kind} pairing window")
     return 0
+
+
+def cmd_web_link(args: argparse.Namespace) -> int:
+    """`rcm web` — 이 컴퓨터로 로그인되는 웹 링크 하나(M8 §4.16). 종료 0 · 1."""
+    from remote_ci_monitor import install
+
+    return install.cmd_web_link(getattr(args, "config", None))
 
 
 def cmd_pair(args: argparse.Namespace) -> int:
@@ -6926,6 +7283,23 @@ def build_parser() -> argparse.ArgumentParser:
     machines.add_argument(
         "--machine", metavar="ID", help="every preset verdict of one machine (id or name)"
     )
+    machines.add_argument(
+        "--decisions",
+        action="store_true",
+        help="where jobs would have gone: one line per preset, recorded only (nothing is moved)",
+    )
+    machines.add_argument(
+        "--days",
+        type=int,
+        default=14,
+        metavar="N",
+        help="with --decisions: how many days back, 1 to 45 (default 14)",
+    )
+    machines.add_argument(
+        "--repo-share",
+        metavar="NAME=on|off",
+        help="send a repository's code to other machines too (admin token; the web switch)",
+    )
     machines.add_argument("--json", action="store_true", help="the server's document as is")
     client_opts(machines)
     machines.set_defaults(func=cmd_machines)
@@ -7049,6 +7423,22 @@ def build_parser() -> argparse.ArgumentParser:
     revoke.add_argument("name")
     token.set_defaults(func=cmd_token)
 
+    web = sub.add_parser(
+        "web",
+        help="print this computer's sign-in link for the coordinator's web page",
+        description=(
+            "Print a link that opens the coordinator's web page signed in as this computer. "
+            "The link carries a one-time ticket (10 minutes), never a token. Run it on the "
+            "computer whose browser you want signed in."
+        ),
+    )
+    web.add_argument(
+        "--config",
+        metavar="PATH",
+        help="the server.toml, worker.toml or client.toml to use (default: the one here)",
+    )
+    web.set_defaults(func=cmd_web_link)
+
     pair_cmd = sub.add_parser(
         "pair",
         help="open a pairing window on the coordinator and wait for its code to be used (admin)",
@@ -7122,6 +7512,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     worker.set_defaults(func=cmd_worker)
 
+    leave_cli.add_parser(sub)
+
     init = sub.add_parser("init", help="write a starter config file (server, client or worker)")
     isub = init.add_subparsers(dest="init_kind", required=True)
     iserver = isub.add_parser("server", help="~/.config/rcm/server.toml from the packaged example")
@@ -7172,6 +7564,21 @@ def build_parser() -> argparse.ArgumentParser:
     doc.add_argument("--shell-path", action="store_true")
     doc.add_argument("--service-file")
     doc.set_defaults(func=cmd_doctor)
+
+    bc = sub.add_parser(
+        "become-coordinator",
+        help="make this machine the coordinator (the web page of the old one is the main way)",
+    )
+    bc.add_argument("--server", help="the old coordinator (default: this machine's worker.toml)")
+    bc.add_argument("--config", help="path to worker.toml")
+    bc.add_argument("--yes", action="store_true", help="do not ask for a confirmation")
+    bc.add_argument("--cancel", action="store_true", help="cancel the handover in progress")
+    bc.add_argument(
+        "--old-main-gone",
+        action="store_true",
+        help="start this machine as the coordinator without the old one (run it on this machine)",
+    )
+    bc.set_defaults(func=cmd_become_coordinator)
 
     version = sub.add_parser("version", help="print the version (and Python/OS with --json)")
     version.add_argument("--json", action="store_true")
@@ -7236,6 +7643,7 @@ def _follow_first(execve: Any) -> int | None:
             # 주소가 없는 `check --config` 는 그 서버 설정의 서버를 점검한다 — 같은 망의 다른
             # 서버를 찾지도, 따라가지도 않는다(결정 2A, 2026-12-01). 명시한 auto 는 오늘대로 찾는다
             return None
+        _apply_moved_client(cfg, p)
         _resolve_server(cfg)
     except ConfigError:
         return None  # 명령이 오늘의 문장으로 말한다(§2.1 의 4)

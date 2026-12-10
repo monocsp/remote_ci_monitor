@@ -285,6 +285,18 @@ default = "default"
 # concurrency_group = "flutter-gate"
 # concurrency_scope = "host"        # one at a time per computer, in parallel across computers
 # timeout_seconds = 3600
+# [presets.needs]                  # optional (M7). The scripts in argv, the repository and the secrets
+#                                   # role are read by rcm itself, no line needed. The OS, disk, memory
+#                                   # and GPU are checked only when you write them here:
+# os = ["darwin"]                  # only machines whose OS is listed ("darwin" | "linux")
+# disk_gb = 20                     # free disk (GiB) where the job unpacks
+# memory_gb = 8                    # free memory (GiB) right now
+# gpu_max_percent = 50             # needs a GPU that is at most this busy
+# trial_runs = 10                  # optional. How many equal trial runs another computer must show before it
+#                                   # takes this any-capable preset's jobs (default 10; 0 = trust it without
+#                                   # proof). rcm runs the trials itself while that computer is idle.
+# machine_choice = "auto"          # optional. "auto" lets the server switch it on and off from the record; "fastest" or "first-free" is yours.
+# yield_seconds = 300              # optional. 0-3600: the longest a job waits for a faster computer (0 = never waits).
 #
 # Simulator QA only where sim-check passed with the machine's current fingerprint.
 # [[presets]]

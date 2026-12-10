@@ -681,6 +681,23 @@ table.q td.source .uncommitted { display: flex; width: max-content; max-width: 1
 .rrow .sm .smt { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
 .rrow .sm .rerun { display: block; max-width: 100%; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rdetail { overflow-wrap: anywhere; }
+/* M11 — 재사용으로 답한 잡: 원본 배지 · 「다시 돌리기」 · 원본 파일이 없을 때의 줄 · 로그 서랍의 안내.
+   배지는 칩 모양의 링크, 버튼은 한 줄 높이로 작게 — 요약 두 줄 아래에 줄바꿈으로 흐른다(가로 스크롤 없음) */
+.rrow .sm .reused-bits { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 3px; }
+.rrow .reused-bits .reused-badge { font: 600 11.5px var(--mono); color: var(--accent); background: none; border: 1px solid var(--line); border-radius: 4px; padding: 0 6px; cursor: pointer; max-width: 100%; }
+.rrow .reused-bits .reused-again { padding: 0 8px; font-size: 11.5px; line-height: 18px; max-width: 100%; }
+.rrow .reused-gone { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 2px 0 0 12px; font: 12px var(--sans); color: var(--bad); min-width: 0; word-break: keep-all; overflow-wrap: break-word; }
+.rrow .reused-gone .rerun { max-width: 100%; white-space: normal; word-break: break-all; text-align: left; }
+/* 휴대폰 너비에서는 눌리는 자리를 손가락만큼(44px) 키운다 — 버튼 안의 글은 그대로 가운데다 */
+@media (pointer: coarse), (max-width: 720px) {
+  .rrow .reused-bits .reused-again, .drawer-log .reused-note .btn { min-height: 44px; padding-left: 14px; padding-right: 14px; }
+  .rrow .reused-bits .reused-badge { min-height: 44px; }
+}
+.drawer-log .reused-note { white-space: normal; font: 13px/1.6 var(--sans); max-width: 62ch; word-break: keep-all; overflow-wrap: break-word; }
+.drawer-log .reused-note p { margin: 0 0 8px; }
+.drawer-log .reused-note .acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.drawer-log .reused-note .reused-gone { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; color: var(--bad); }
+.drawer-log .reused-note .reused-gone .rerun { max-width: 100%; white-space: normal; word-break: break-all; text-align: left; }
 .drawer-head h2 { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* ── 반응형 (항목 21) ── */
@@ -1278,3 +1295,134 @@ table.gh td.subj, table.gh td.meta { white-space: nowrap; overflow: hidden; text
 .dv-jobs { padding: 0; list-style: none; display: grid; gap: 4px; }
 .dv-warn { color: var(--warn); font-weight: 600; }
 #device-dialog h2, #device-dialog [data-device-status] { overflow-wrap: anywhere; min-width: 0; }
+/* 서브의 화면이 자기 컴퓨터를 끊는다(M10 §4.6) — 단추는 긴 이름표에도 폭 안에서 줄을 접고, 터치에서는 44px */
+[data-leave-computer] { max-width: 100%; min-height: 28px; white-space: normal; overflow-wrap: anywhere; text-align: left; touch-action: manipulation; }
+.dv-leave-row { display: grid; gap: 8px; min-width: 0; padding-top: 8px; border-top: 1px solid var(--line); }
+.dv-leave-row > * { min-width: 0; margin: 0; overflow-wrap: anywhere; }
+.dv-ssh { overflow-wrap: anywhere; min-width: 0; margin: 0; }
+@media (pointer: coarse), (max-width: 720px) { [data-leave-computer] { min-height: 44px; } }
+
+/* ── 워커 절 (M12 PR3 §4.7 · §4.10) ──
+   U1 좁은 폭부터(720 이하에서 카드는 접힌다: 머리 한 줄 + 한 줄) · U6/U7 표적 44×44(폰 · 터치) · 24×24(그 밖) · touch-action ·
+   U8 간격은 4 단위 · U9 굵기 600(이름) / 500(라벨) / 400(메타) · U10 숫자는 tabular-nums · U11 긴 이름은 가운데 말줄임 ·
+   U12 카드 테두리는 --line · U13 글리프는 CSS 로 그리고(모양 + 색) 낱말이 따로 있다 · U17 움직임 없음.
+   안내 문장(.board-note)은 잘리지 않게 짧게 쓰고, 상자를 재는 시험이 폭마다 그것을 본다. 줄 높이는 값이 바뀌어도 그대로다 —
+   `#id` 단추는 한 줄에 둘까지, 끊긴 카드의 안내는 두 줄을 미리 잡는다.
+   새 클래스는 모두 board- 로 시작한다 — 기존 .pool-h · .hostcard · .wk 는 쓰지 않는다. */
+.board { padding: 12px 16px 16px; }
+.board .s-h { gap: 8px; }
+.board-manage { margin-left: auto; display: inline-flex; align-items: center; min-width: 24px; min-height: 24px; font: 500 12.5px var(--sans); touch-action: manipulation; }
+.board-live { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+.board-alert { padding: 8px 12px; border-radius: 6px; background: var(--bad-soft); color: var(--bad); font-weight: 500; overflow-wrap: anywhere; }
+/* 풀마다 한 덩어리 — 워커가 풀마다 한 대면 덩어리가 옆으로 놓여 세로를 아낀다(--n 은 카드 수) */
+.board-groups { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 12px 8px; min-width: 0; }
+.board-group { flex: 1 1 calc(var(--n, 1) * 288px - 8px); display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; min-width: 0; max-width: 100%; }
+.board-pool, .board-foot { margin: 0; font: 500 12.5px/1.5 var(--sans); color: var(--muted); font-variant-numeric: tabular-nums; }
+.board-foot { padding-top: 4px; }
+.board-pool-main, .board-assigned { display: flex; flex-wrap: nowrap; align-items: center; gap: 0 8px; min-height: 24px; overflow: visible; white-space: nowrap; }
+.board-pool-hint { min-height: 18px; font: 400 12px/18px var(--sans); color: var(--muted); }
+.board-pool-bad .board-pool-hint { color: var(--bad); font-weight: 500; }
+/* 글은 모자라면 줄고, `#id` 단추는 줄지 않는다(잘리면 눌리지 않는다). 둘까지라 한 줄이다 */
+.board-t { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.board-ids { flex: none; display: inline-flex; align-items: center; gap: 0 8px; }
+.board-more { color: var(--muted); font: 500 12.5px var(--sans); }
+/* 바닥은 종류마다 한 줄. 문장이 길어도 줄을 바꿔 다 보인다 — 줄이 생기고 사라지는 것은 그 종류가 생기고 사라질 때뿐이다 */
+.board-foot-line { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; min-height: 24px; }
+.board-foot-line .board-t { overflow: visible; white-space: normal; overflow-wrap: anywhere; }
+.board-foot-bad { color: var(--warn); }
+.board-cards { display: grid; gap: 8px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr)); min-width: 0; }
+.board-card { display: grid; gap: 4px; align-content: start; min-width: 0; padding: 12px; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; }
+.board-head { display: flex; flex-wrap: nowrap; align-items: center; gap: 8px; min-height: 24px; min-width: 0; }
+.board-name { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 14px/1.4 var(--mono); }
+.board-state { flex: none; display: inline-flex; align-items: center; gap: 4px; font: 500 13px/1.4 var(--sans); white-space: nowrap; }
+.board-word { min-width: 0; }
+.board-chips { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
+.board-chips:empty { display: none; }
+.board-chip { display: inline-block; max-width: 100%; padding: 0 8px; border: 1px solid var(--line); border-radius: 4px; background: var(--surface-2); color: var(--muted); font: 500 12px/20px var(--sans); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.board-chip[data-chip="here"] { border-color: var(--accent); color: var(--accent); }
+.board-chip[data-chip="paused"] { border-color: var(--warn); color: var(--warn); }
+.board-tag { display: inline-block; vertical-align: middle; margin-right: 4px; padding: 0 8px; border: 1px solid var(--warn); border-radius: 4px; color: var(--warn); font: 500 12px/18px var(--sans); white-space: nowrap; }
+/* 상태 글리프: 모양(채움 · 고리 · 네모 · 마름모)과 색이 둘 다 말한다. 낱말이 옆에 있어 색에만 기대지 않는다 */
+.board-glyph { flex: none; display: inline-block; width: 10px; height: 10px; border-radius: 50%; background: currentColor; color: var(--queued); }
+.board-card[data-state="busy"] .board-glyph { color: var(--accent); }
+.board-card[data-state="idle"] .board-glyph { background: transparent; border: 2px solid currentColor; }
+.board-card[data-state="held"] .board-glyph { color: var(--warn); border-radius: 2px; }
+.board-card[data-state="down"] .board-glyph { color: var(--bad); border-radius: 0; transform: rotate(45deg) scale(0.85); }
+.board-card[data-state="down"] .board-word { color: var(--bad); }
+.board-card[data-state="held"] .board-word { color: var(--warn); }
+.board-body { display: grid; gap: 4px; min-width: 0; }
+.board-line { min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 400 12.5px/20px var(--sans); font-variant-numeric: tabular-nums; color: var(--ink); }
+.board-line.muted, .board-line .muted { color: var(--muted); }
+.board-line .ok { color: var(--ok); }
+.board-line .warn { color: var(--warn); }
+.board-down { color: var(--bad); }
+/* 부하 줄 밑의 한 칸은 늘 한 줄이다 — 비어 있어도 높이를 잡아 상태가 바뀔 때 카드가 움직이지 않는다 */
+.board-ph { min-height: 20px; }
+.board-k { font-weight: 500; color: var(--muted); }
+/* 접힌 카드의 둘째 줄: 도는 작업 하나(모자라면 이름이 줄고) · +N · 기다리는 수(줄지 않는다) */
+.board-folded { display: flex; align-items: center; gap: 4px; color: var(--muted); }
+.board-ft { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.board-fq { flex: none; white-space: nowrap; }
+.board-lane { line-height: 24px; }
+.board .jlink, .board-actions a { touch-action: manipulation; }
+.board .jlink { display: inline-flex; align-items: center; justify-content: center; min-width: 24px; min-height: 24px; padding: 0; font: 600 12.5px var(--mono); color: var(--accent); background: none; border: 0; cursor: pointer; text-decoration: underline dotted; }
+.board-actions { display: flex; flex-wrap: wrap; gap: 8px; min-width: 0; }
+.board-actions a { display: inline-flex; align-items: center; min-width: 24px; min-height: 24px; font: 500 12.5px var(--sans); }
+.board-expect { min-width: 0; }
+.board-toggle { flex: none; display: inline-flex; align-items: center; justify-content: center; min-width: 24px; min-height: 24px; padding: 0; background: none; border: 0; color: var(--muted); cursor: pointer; touch-action: manipulation; }
+.board-chev { width: 8px; height: 8px; border-right: 2px solid currentColor; border-bottom: 2px solid currentColor; transform: translateY(-2px) rotate(45deg); }
+.board-toggle[aria-expanded="true"] .board-chev { transform: translateY(2px) rotate(-135deg); }
+@media (hover: hover) { .board .jlink:hover, .board-actions a:hover, .board-manage:hover, .board-toggle:hover { text-decoration: underline; } }
+@media (max-width: 720px) {
+  .board { padding: 12px 12px 16px; }
+  .board-groups { display: grid; grid-template-columns: minmax(0, 1fr); }
+  .board-cards { grid-template-columns: minmax(0, 1fr); }
+  /* 접힌 카드는 낮다: 누를 자리 44px 는 머리 줄 밖으로 넘치게 두어(음수 여백) 줄 높이를 24px 로 지킨다 */
+  .board-card { padding: 8px 12px; }
+}
+/* 손가락이나 좁은 창에서는 누를 자리를 44×44 로 키운다. 이웃과의 간격은 8px 이상 — 좌우 4px 씩 */
+@media (pointer: coarse), (max-width: 720px) {
+  .board .jlink { min-width: 44px; min-height: 44px; margin: 0 4px; }
+  .board-ids { gap: 0; }
+  .board-pool-main, .board-assigned { min-height: 44px; gap: 0 8px; }
+  .board-lane { line-height: 44px; }
+  .board-body { gap: 8px; }
+  .board-actions a, .board-manage { min-width: 44px; min-height: 44px; padding: 0 8px; }
+  .board-toggle { min-width: 44px; min-height: 44px; margin: -10px -10px -10px 0; }
+}
+
+/* M7 PR5 — 어디로 보내나(docs/m7-workplan.md §4.5). 큐 행의 이유 줄 · 시운전 꼬리표 · 머신 절의 블록 · 머신 줄의 시운전 진행 ·
+   워커 카드의 「예상 대기」 한 줄. 새 클래스만 쓰고 M12 · M9 · M10 의 규칙은 건드리지 않는다. 글이 길어도 넘치지 않는다. */
+.routing-why { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; min-width: 0; }
+.chip.trial-tag { cursor: default; white-space: normal; overflow-wrap: anywhere; max-width: 100%; }
+.chip.trial-tag .jlink { font: inherit; }
+.route-list { padding-bottom: 6px; border-bottom: 1px dotted var(--line); margin-bottom: 4px; }
+.routing-block { margin-top: 12px; min-width: 0; }
+.routing-title { margin: 0 0 6px; font: 600 12px var(--sans); color: var(--muted); }
+.routing-list { list-style: none; margin: 0; padding: 0; }
+.routing-line { padding: 4px 0; border-bottom: 1px solid var(--line-2); font: 12.5px/1.45 var(--sans); overflow-wrap: anywhere; min-width: 0; }
+.routing-preset { margin-right: 6px; font: 600 12.5px var(--mono); }
+.routing-note { margin-top: 6px; overflow-wrap: anywhere; }
+.routing-repos { margin-top: 6px; }
+.routing-repos .share-toggle { margin-left: 6px; }
+table.mtab tr.mtrial-row td { padding-top: 0; border-bottom: 1px solid var(--line-2); }
+.mtrial-list { list-style: none; margin: 0; padding: 0 0 4px; font: 12.5px/1.45 var(--sans); color: var(--muted); }
+.mtrial-list li { overflow-wrap: anywhere; }
+.board-eid { display: inline-flex; align-items: center; flex: none; }
+.board-tag.board-etag { border-color: var(--line); color: var(--muted); }
+
+/* ── 메인 바꾸기(M9 §4.7) — 띠 · 대화상자 · 기기 줄의 까닭. 값은 글자로만 들어오고 긴 경로는 줄을 바꾼다 ── */
+.ho-band { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; min-width: 0; margin: 0 0 10px; padding: 8px 12px; border: 1px solid var(--warn); border-radius: 8px; background: var(--warn-soft); color: var(--ink); font: 13px var(--sans); }
+.ho-band[hidden] { display: none; }
+.ho-band .co-line-same { color: var(--bad, #b3261e); font-weight: 600; }
+#merge-dialog { max-width: min(92vw, 28rem); }
+.ho-line, .ho-act { min-width: 0; overflow-wrap: anywhere; }
+.ho-act { display: flex; flex-wrap: wrap; gap: 6px; }
+#handover-dialog h2, #handover-dialog [data-handover-status], #handover-confirm-dialog h2, .ho-ask { overflow-wrap: anywhere; min-width: 0; margin: 0; }
+.ho-body { overflow-x: hidden; }
+.ho-bar { width: 100%; height: 14px; }
+.ho-bar[hidden] { display: none; }
+.ho-actions { flex-wrap: wrap; }
+@media (max-width: 480px) {
+  .ho-band .btn, .ho-actions .btn { min-height: 44px; }
+}

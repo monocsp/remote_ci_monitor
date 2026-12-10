@@ -67,6 +67,7 @@ argv = ["{PY}", "-c", "print('Xc 1')"]
 PRESETS = f"""
 [[presets]]
 name = "ok"
+pool = "default"
 argv = ["sh", "-c", "echo ok"]
 
 [[presets]]
@@ -88,6 +89,7 @@ argv = ["sh", "-c", "echo anywhere"]
 
 [[presets]]
 name = "simcheck"
+pool = "default"
 source_modes = ["git_ref"]
 repo = "app"
 argv = ["sh", "-c", "echo check"]
@@ -100,7 +102,7 @@ requires = ["{FAKE_TOOL}"]
 argv = ["sh", "-c", "echo qa"]
 """
 #: reload 시나리오가 붙이는 프리셋 하나 — 파일이 실제로 바뀌어야 「다시 읽었다」가 확실하다
-LATE = '\n[[presets]]\nname = "late"\nargv = ["true"]\n'
+LATE = '\n[[presets]]\nname = "late"\npool = "default"\nargv = ["true"]\n'
 PRESET_NAMES = ["ok", "needtool", "capgate", "anywhere", "simcheck", "scenario"]
 #: `/worker/spec` 은 그 워커의 풀로 거른다(M5t-c 결정 294 · F9) — 그 풀 것과 any-capable 만
 MAC2_NAMES = ["needtool", "capgate", "anywhere", "scenario"]
@@ -187,6 +189,9 @@ class M5nServer(WorkerServer):
             "accept_any": accept_any,
             "fingerprint": probes if probes is not None else {"xc": ok_probe("Xc 1")},
             "presets": facts(**(presets or {})),
+            # M7(결정 521): 지금의 워커는 자기 `[[repos]]` 이름을 보고한다. 이 고정물의 워커는
+            # 저장소 `app` 을 가졌다 — 안 보내는 옛 워커는 `extra={"repos": None}` 로 흉내 낸다
+            "repos": ["app"],
             **(extra or {}),
         }
         return self.req("POST", "/worker/capabilities", token=worker, json_body=body)
@@ -222,6 +227,7 @@ class M5nServer(WorkerServer):
         machine: Any = None,
         git: bool | None = None,
         ref: str = GIT_SHA,
+        pool: str | None = None,
     ):
         """제출 한 번. git_ref 프리셋(simcheck)은 40 hex ref 로 — 원격을 안 부른다."""
         git = preset == "simcheck" if git is None else git
@@ -246,6 +252,8 @@ class M5nServer(WorkerServer):
         }
         if machine is not None:
             body["machine"] = machine
+        if pool is not None:  # `rcm run --pool` — any-capable 프리셋도 이 풀의 잡이 된다
+            body["pool"] = pool
         return self.req("POST", "/jobs", token=token, json_body=body)
 
     def queued(self, preset: str, **kw: Any) -> int:
@@ -347,6 +355,11 @@ def test_worker_spec_is_the_probes_and_the_preset_requirements(srv):
         "checks": [],
         "source_modes": ["tree"],
         "repo": None,
+        # M7(결정 521): 워커가 있는지 볼 절대 경로. 상대 경로 명령(`sh -c ...`)이라 빈 목록이다
+        "paths": [],
+        # M7 3라운드: 워커 doctor 가 「오지 않음」을 가리는 두 칸
+        "needs_os": [],
+        "role": False,
         "unreachable_checks": [],
     }
 
@@ -519,7 +532,14 @@ def test_a_reported_remote_machine_has_the_spec_shape(srv):
         "code": "tool_missing",
         "detail": {"tools": [FAKE_TOOL]},
     }
-    assert m["presets"]["anywhere"] == {"state": "eligible", "code": "ok", "detail": {}}
+    # M7 PR3: 사람이 `any-capable` 을 적은 `tree` 프리셋은 시운전할 수 없다(`git_ref` 가 아니다).
+    # 오늘처럼
+    # 받는다는 뜻으로 `ok` 에 까닭이 붙는다 — 증명 없이 받음(명세 §4.3 「증명할 수 없을 때」)
+    assert m["presets"]["anywhere"] == {
+        "state": "eligible",
+        "code": "ok",
+        "detail": {"unproven": "tree_only"},
+    }
     assert (m["presets"]["scenario"]["state"], m["presets"]["scenario"]["code"]) == (
         "unknown",
         "check_needed",
@@ -835,7 +855,8 @@ def test_a_pool_job_with_a_missing_tool_is_still_claimed_by_its_pool(srv):
 
 def test_a_pool_job_with_a_missing_tool_still_fails_tool_missing_on_a_local_lane(tmp_path):
     """edge 7 — 로컬 레인 쪽 회귀. 프로세스를 안 띄우고 `tool_missing` 으로 빨개진다."""
-    presets = PRESETS + f'\n[[presets]]\nname = "needlocal"\nrequires = ["{FAKE_TOOL}"]\n'
+    presets = PRESETS + '\n[[presets]]\nname = "needlocal"\npool = "default"\n'
+    presets += f'requires = ["{FAKE_TOOL}"]\n'
     presets += 'argv = ["sh", "-c", "echo never"]\n'
     s = M5nServer(tmp_path, workers=True, presets=presets)
     try:

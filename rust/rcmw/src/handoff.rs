@@ -12,18 +12,21 @@ use std::path::PathBuf;
 use crate::outbox::json::{self, Value};
 
 /// 넘기기 문서의 최상위 키(정렬). `worker_launch.HANDOFF_KEYS` ∪ `FRONT_STATE_KEYS`
-pub const KEYS: [&str; 18] = [
+pub const KEYS: [&str; 22] = [
     "accept_any",
+    "configured_server",
     "data_dir",
     "follow_tail",
     "following",
     "git_fetch_timeout_seconds",
     "grace_seconds",
+    "helper",
     "host",
     "keep_workspace_on_failure",
     "lanes",
     "name",
     "once",
+    "pair_secret",
     "pool",
     "python",
     "repos",
@@ -31,6 +34,7 @@ pub const KEYS: [&str; 18] = [
     "server",
     "server_name",
     "token",
+    "tree_cache_max_bytes",
 ];
 /// `[host]` 의 키(`config.HostSection` 의 필드 순서)
 pub const HOST_KEYS: [&str; 4] = ["interval_seconds", "gpu", "top_processes", "history_samples"];
@@ -38,6 +42,8 @@ pub const HOST_KEYS: [&str; 4] = ["interval_seconds", "gpu", "top_processes", "h
 pub const REPO_KEYS: [&str; 3] = ["name", "url", "token_file"];
 /// `restart` 의 키(결정 393)
 pub const RESTART_KEYS: [&str; 3] = ["argv", "drop_env", "stamp_env"];
+/// `helper` 의 키(M13 PR3, §4.6) — 도우미를 띄울 명령과 원래 `rcm worker` 인자 꼬리
+pub const HELPER_KEYS: [&str; 2] = ["argv", "tail"];
 /// 넘기기 문서의 크기 상한 — 앞단이 쓰는 문서는 수 KiB 다
 pub const MAX_BYTES: usize = 1 << 20;
 
@@ -65,6 +71,14 @@ pub struct Restart {
     pub stamp_env: String,
 }
 
+/// 도우미를 띄울 방법(M13 PR3, §4.6): `argv` 에 `[종류, "--", *tail]` 을 붙여 자식으로 띄운다.
+/// 토큰도 비밀도 없다
+#[derive(Debug, Clone, PartialEq)]
+pub struct Helper {
+    pub argv: Vec<String>,
+    pub tail: Vec<String>,
+}
+
 /// `Debug` 는 손으로 쓴다 — `{:?}`(패닉 · 로그)에 토큰이 찍히지 않게 `token: <redacted>` 로
 /// 둔다(P3 1라운드 #6)
 #[derive(Clone, PartialEq)]
@@ -90,6 +104,14 @@ pub struct Handoff {
     /// 따라가지 않는 이유 꼬리(고정 · installed 등)
     pub follow_tail: Option<String>,
     pub restart: Restart,
+    /// 파일 캐시(`<data_dir>/tree-cache`)의 상한 바이트 — `0` 은 캐시를 끈다(Python 쪽 설정과 같다)
+    pub tree_cache_max_bytes: u64,
+    /// 짝짓기 비밀(`<pair_id>.<hex>` 꼴). 짝짓지 않은 워커는 빈 문자열이다(M13 결정 683)
+    pub pair_secret: String,
+    /// 도우미를 띄울 명령(`argv`)과 그 뒤에 붙일 `rcm worker` 인자 꼬리(`tail`)
+    pub helper: Helper,
+    /// 설정의 글(§4.7) — 세션 폴더 주인과 `server-moved.json` 의 `from`. 찾은 서버면 `auto`
+    pub configured_server: String,
 }
 
 impl std::fmt::Debug for Handoff {
@@ -113,6 +135,10 @@ impl std::fmt::Debug for Handoff {
             .field("following", &self.following)
             .field("follow_tail", &self.follow_tail)
             .field("restart", &self.restart)
+            .field("tree_cache_max_bytes", &self.tree_cache_max_bytes)
+            .field("pair_secret", &format_args!("<redacted>")) // mutcheck: rs-handoff-debug-shows-pair-secret
+            .field("helper", &self.helper)
+            .field("configured_server", &self.configured_server)
             .finish()
     }
 }
@@ -203,6 +229,8 @@ pub fn parse(text: &str) -> Result<Handoff, String> {
     unknown_keys("host", host, &HOST_KEYS)?;
     let restart = field(&doc, "restart");
     unknown_keys("restart", restart, &RESTART_KEYS)?;
+    let helper = field(&doc, "helper");
+    unknown_keys("helper", helper, &HELPER_KEYS)?;
     let mut repos = Vec::new();
     let Value::Array(items) = field(&doc, "repos") else {
         return Err(String::from("handoff: repos must be a list"));
@@ -247,6 +275,10 @@ pub fn parse(text: &str) -> Result<Handoff, String> {
             drop_env: strings(restart, "drop_env")?,
             stamp_env: string(restart, "stamp_env")?,
         },
+        tree_cache_max_bytes: int(&doc, "tree_cache_max_bytes", 0, i64::MAX)? as u64,
+        pair_secret: string(&doc, "pair_secret")?,
+        helper: Helper { argv: strings(helper, "argv")?, tail: strings(helper, "tail")? },
+        configured_server: string(&doc, "configured_server")?,
     })
 }
 
@@ -288,15 +320,18 @@ mod tests {
 
     fn sample() -> String {
         concat!(
-            r#"{"accept_any": true, "data_dir": "/tmp/rcm-w", "follow_tail": null, "#,
+            r#"{"accept_any": true, "configured_server": "http://127.0.0.1:8790", "#,
+            r#""data_dir": "/tmp/rcm-w", "follow_tail": null, "#,
             r#""following": true, "git_fetch_timeout_seconds": 600, "grace_seconds": 10, "#,
+            r#""helper": {"argv": ["/py", "-P", "-c", "h", "/src"], "tail": ["worker"]}, "#,
             r#""host": {"gpu": "auto", "history_samples": 60, "interval_seconds": 5, "#,
             r#""top_processes": 5}, "keep_workspace_on_failure": true, "lanes": 2, "#,
-            r#""name": "build-02", "once": false, "pool": "mac", "python": "3.11.15", "#,
+            r#""name": "build-02", "once": false, "pair_secret": "", "pool": "mac", "python": "3.11.15", "#,
             r#""repos": [{"name": "app", "token_file": null, "url": "https://g/app.git"}], "#,
             r#""restart": {"argv": ["/py", "-P", "-c", "x", "worker"], "#,
             r#""drop_env": ["RCM_FOLLOWED"], "stamp_env": "RCM_WORKER_RESTARTED_AT"}, "#,
-            r#""server": "http://127.0.0.1:8790", "server_name": "", "token": "tké"}"#
+            r#""server": "http://127.0.0.1:8790", "server_name": "", "token": "tké", "#,
+            r#""tree_cache_max_bytes": 4294967296}"#
         )
         .to_string()
     }
@@ -312,12 +347,26 @@ mod tests {
     }
 
     #[test]
+    fn rp51_debug_never_prints_the_pair_secret_either() {
+        // RP51 — 토큰과 짝짓기 비밀 둘 다 `<redacted>` 로 찍힌다(값은 이 시험이 만든다)
+        let secret = format!("{}.{}", "ab".repeat(16), "0b".repeat(32));
+        let text = sample().replacen("\"pair_secret\": \"\"", &format!("\"pair_secret\": \"{secret}\""), 1);
+        let h = parse(&text).unwrap();
+        assert_eq!(h.pair_secret, secret);
+        let shown = format!("{h:?}");
+        assert!(!shown.contains(&secret) && !shown.contains(&"0b".repeat(32)), "{shown}");
+        assert_eq!(shown.matches("<redacted>").count(), 2, "{shown}");
+        assert!(shown.contains("pair_secret: <redacted>"), "{shown}");
+    }
+
+    #[test]
     fn rw32_d_the_key_lists_are_the_vectors() {
         let v = vector();
         assert_eq!(names(v.get("keys").unwrap()), KEYS);
         assert_eq!(names(v.get("host_keys").unwrap()), HOST_KEYS);
         assert_eq!(names(v.get("repo_keys").unwrap()), REPO_KEYS);
         assert_eq!(names(v.get("restart_keys").unwrap()), RESTART_KEYS);
+        assert_eq!(names(v.get("helper_keys").unwrap()), HELPER_KEYS);
     }
 
     #[test]
@@ -344,10 +393,29 @@ mod tests {
     }
 
     #[test]
+    fn sh50_the_handoff_carries_the_file_cache_limit_and_zero_means_off() {
+        // SH50 — 앞단이 넘긴 `tree_cache_max_bytes` 를 그대로 읽는다. `0` 은 끔이라 그대로 `0`
+        assert_eq!(parse(&sample()).unwrap().tree_cache_max_bytes, 4_294_967_296);
+        let off = sample().replacen("\"tree_cache_max_bytes\": 4294967296", "\"tree_cache_max_bytes\": 0", 1);
+        assert_eq!(parse(&off).unwrap().tree_cache_max_bytes, 0);
+        let small = sample().replacen("4294967296", "134217728", 1);
+        assert_eq!(parse(&small).unwrap().tree_cache_max_bytes, 134_217_728);
+    }
+
+    #[test]
+    fn sh50_a_negative_or_non_integer_cache_limit_is_refused() {
+        for bad in ["-1", "\"lots\"", "1.5", "null", "true"] {
+            let text = sample().replacen("\"tree_cache_max_bytes\": 4294967296", &format!("\"tree_cache_max_bytes\": {bad}"), 1);
+            let err = parse(&text).unwrap_err();
+            assert!(err.contains("tree_cache_max_bytes"), "{bad}: {err}");
+        }
+    }
+
+    #[test]
     fn rw32_d_an_unknown_key_is_refused_not_ignored() {
-        let text = sample().replacen("{\"accept_any\"", "{\"pair_secret\": \"x\", \"accept_any\"", 1);
+        let text = sample().replacen("{\"accept_any\"", "{\"not_a_key\": \"x\", \"accept_any\"", 1);
         let err = parse(&text).unwrap_err();
-        assert!(err.contains("pair_secret"), "{err}");
+        assert!(err.contains("not_a_key"), "{err}");
         // [host] · repos · restart 안의 모르는 키도
         let text = sample().replacen("\"gpu\": \"auto\"", "\"gpu\": \"auto\", \"fan\": 1", 1);
         assert!(parse(&text).unwrap_err().contains("fan"));

@@ -74,6 +74,8 @@ pipx install git+https://github.com/monocsp/remote_ci_monitor
 rcm version
 ```
 
+The [one-line installer](docs/usage.md#one-line-install-macos-and-linux) for a computer that joins a main computer asks for the administrator password once, and with it also turns on that computer's SSH server (keys only) when it is off, so the main computer can reach it with `ssh rcm-<name>`.
+
 <details>
 <summary>No <code>pipx</code> yet, or <code>rcm: command not found</code>?</summary>
 

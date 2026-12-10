@@ -502,6 +502,11 @@ unsafe fn errno_location() -> *mut libc::c_int {
     unsafe { libc::__errno_location() }
 }
 
+/// 프로세스를 띄우는 순간을 하나로 세운다(M13 PR3, F29) — 도우미(`helper`)가 파이프를 만들고 띄우는 동안
+/// 잡이 fork 하면 도우미의 fd 가 잡으로 샐 수 있다. macOS 에서 `pipe` 와 `FD_CLOEXEC` 는 두 번의 호출이다.
+/// 잡을 띄우는 쪽도 fd 목록을 찍는 데서 fork 까지 이 자물쇠를 쥔다
+pub static SPAWN_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// 띄운 프로세스와 그 파이프의 읽는 쪽
 struct Spawned {
     child: Child,
@@ -529,6 +534,7 @@ fn spawn(argv: &[String], env: &[(OsString, OsString)], cwd: &Path, shown: &str)
     let args = argv.iter().map(|a| cstring(a.as_bytes())).collect::<Result<Vec<_>, _>>().map_err(fail)?;
     let candidates =
         exec_candidates(argv0, env).iter().map(|c| cstring(c)).collect::<Result<Vec<_>, _>>().map_err(fail)?;
+    let _spawning = SPAWN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let (reader, writer) = io::pipe().map_err(|e| fail(launch_error(&e, shown)))?;
     let err_writer = writer.try_clone().map_err(|e| fail(launch_error(&e, shown)))?;
     // fd 목록은 파이프를 만든 뒤 · fork 바로 앞에서 찍는다(P6-1 LOW L5) — 그 사이에 다른 레인이 연 fd 가
@@ -544,6 +550,7 @@ fn spawn(argv: &[String], env: &[(OsString, OsString)], cwd: &Path, shown: &str)
         cmd.pre_exec(move || child_setup(&ptrs));
     }
     let spawned = cmd.spawn();
+    drop(_spawning);
     drop(cmd); // 부모 쪽 쓰는 끝을 닫는다 — 안 닫으면 EOF 가 오지 않는다
     match spawned {
         Ok(child) => Ok(Spawned { child, reader }),
@@ -1548,6 +1555,52 @@ mod tests {
             }
         }
         (fds, stdin)
+    }
+
+    #[test]
+    fn rp113_jobs_started_while_helpers_start_never_inherit_a_helper_pipe() {
+        // RP113 — 도우미가 파이프를 만들고 띄우는 동안 잡이 fork 해도 도우미의 fd 가 잡에 새지 않는다.
+        // 도우미를 스무 번 띄우는 스레드와 잡 스무 개를 겹쳐 돌리고 잡마다 3번 이상의 fd 가 없는지 본다
+        let helper = crate::handoff::Helper { argv: vec!["/bin/sh".into(), "-c".into(), "read x".into(), "dbl".into()], tail: vec![] };
+        let start = crate::helper::start_message("discover", &"0".repeat(32), "http://192.0.2.1:8787", "tok", 0, None);
+        let done = Arc::new(AtomicBool::new(false));
+        let spawner = {
+            let (done, helper, start) = (done.clone(), helper, start);
+            std::thread::spawn(move || {
+                for _ in 0..20 {
+                    // 도우미는 첫 줄을 읽고 끝난다 — 띄우기만 겹치면 된다
+                    let _ = crate::helper::run(&helper, "discover", &start, Duration::from_secs(5), &|| false);
+                }
+                done.store(true, Ordering::SeqCst);
+            })
+        };
+        let mut jobs = 0;
+        while jobs < 20 {
+            let dir = scratch("rp113");
+            let obs = Arc::new(Obs::default());
+            let seen = Arc::new(Mutex::new(None));
+            let probe = {
+                let (obs, seen) = (obs.clone(), seen.clone());
+                std::thread::spawn(move || {
+                    let pid = obs.wait_pid();
+                    let until = Instant::now() + Duration::from_secs(10);
+                    while !obs.text().contains("up\n") && Instant::now() < until {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    *seen.lock().unwrap() = Some(fds_of(pid).0);
+                    obs.cancel.store(true, Ordering::SeqCst);
+                })
+            };
+            let mut s = spec(&dir, &[]);
+            s.argv = sh("echo up; exec sleep 30");
+            s.grace_seconds = 1;
+            let _ = run(&s, &obs).unwrap();
+            probe.join().unwrap();
+            assert_eq!(seen.lock().unwrap().clone().unwrap(), Vec::<i32>::new(), "job {jobs} inherited a helper fd");
+            jobs += 1;
+        }
+        spawner.join().unwrap();
+        assert!(done.load(Ordering::SeqCst));
     }
 
     #[test]

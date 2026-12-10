@@ -25,11 +25,13 @@ Every machine that uses rcm has a role. `rcm setup` writes the files for one:
 | role | the machine | what `rcm setup` writes |
 |---|---|---|
 | `client` | sends jobs and reads the results — your laptop | `client.toml` |
-| `worker` | runs the jobs a coordinator hands it | `worker.toml` and a worker service file |
+| `worker` | a sub — runs the jobs the main hands it | `worker.toml` and a worker service file |
 | `coordinator` | keeps the queue and hands jobs to workers; runs none itself (`lanes = 0`) | `server.toml` and a server service file |
-| `coordinator-worker` | keeps the queue and runs jobs too — one machine does everything | `server.toml` (`lanes = 1`) and a server service file |
+| `coordinator-worker` | the main — hands out the work and also runs jobs on this machine | `server.toml` (`lanes = 1`) and a server service file |
 
-Start with `coordinator-worker` on the machine that builds, and make the same machine a `client`
+The first machine you set up on a network needs no choice: a plain `rcm setup` searches for a main,
+and when nobody answers it makes this machine the main. Start with `coordinator-worker` on the
+machine that builds (or let `rcm setup` do it), and make the same machine a `client`
 so you can send it a job. Add a `worker` for each further computer that should build, and a
 `client` for each one that only sends work. A machine may have several roles; rcm reads them back
 from the config files that exist, and writes no role anywhere.
@@ -37,8 +39,8 @@ from the config files that exist, and writes no role anywhere.
 ### On one machine
 
 1. **Write the config.** In a terminal on a machine with no rcm config yet, `rcm` with no
-   arguments asks `No rcm config on this machine yet. Set it up now? (y/n) [y]` and walks you
-   through `rcm setup`. Or give every answer at once:
+   arguments asks `No rcm config on this machine yet. Set it up now? (y/n) [y]` and runs
+   `rcm setup` (which searches the network first, see below). Or give every answer at once:
 
    ```sh
    rcm setup --role coordinator-worker --bind 127.0.0.1 --yes
@@ -152,7 +154,7 @@ a file of mode 600 and from there into the shell, so it never stands on a comman
 shell history:
 
 ```sh
-unset RCM_CONFIG RCM_SERVER RCM_TOKEN RCM_LABEL RCM_WORKER_TOKEN RCM_CLIENT_VERSION RCM_SERVER_DATA_DIR RCM_WORKER_DATA_DIR RCM_WORKER_IMPLEMENTATION RCM_WORKER_RUST_BINARY
+unset RCM_CONFIG RCM_SERVER RCM_TOKEN RCM_LABEL RCM_WORKER_TOKEN RCM_CLIENT_VERSION RCM_SERVER_DATA_DIR RCM_WORKER_DATA_DIR RCM_WORKER_IMPLEMENTATION RCM_WORKER_RUST_BINARY RCM_INSTALL_STANDALONE RCM_INSTALL_PY_VERSION RCM_INSTALL_PY_TARGET
 env | grep '^RCM_'                             # prints nothing
 rcm setup --role coordinator-worker --bind 127.0.0.1 --port 8790 --no-advertise --label com.example.rcm-test --config ~/rcm-test/server.toml --data-dir ~/rcm-test/data --yes
 rcm serve --config ~/rcm-test/server.toml      # in a terminal of its own; Ctrl-C stops it
@@ -195,6 +197,85 @@ it is, it unloads the service and deletes the installed service file (only when 
 setup wrote), then deletes the config and service files setup wrote. The `data_dir` with the
 database, job logs and workspaces stays until you delete it. `rcm token revoke NAME` ends one token.
 `pipx uninstall remote-ci-monitor` removes rcm itself.
+
+## One-line install (macOS and Linux)
+
+`examples/install/rcm-install.sh` installs rcm for one user and sets it up in one go. It is pinned to
+one release: it downloads that release's wheel, checks it against the digest GitHub reports for the
+asset, and only then hands it to the Python code inside. It never runs as root and never asks for a
+password itself. A step that needs administrator rights comes later and is asked once (see
+[Administrator steps](#administrator-steps-and-the-coordinators-tools)). Run it as the user who
+will use rcm:
+
+```sh
+curl --proto '=https' --tlsv1.2 -fsSL <the release's rcm-install.sh> | sh
+```
+
+What it does, in order: finds Python 3.11.4 or newer (the macOS Command Line Tools stub is never
+run; when there is none it downloads a standalone Python for this computer from
+python-build-standalone, checks it against the SHA-256 the release stamped into the script, and
+keeps its own copy under `~/.local/share/rcm-install/python/` — no password is involved),
+downloads and checks the wheel, builds a virtual environment under
+`~/.local/share/rcm-install/`, runs `rcm setup` with no role (so a coordinator on the network is
+found, and when nobody answers this computer becomes the main), registers the service,
+waits until the worker has registered, prints a sign-in link and puts `~/.local/bin` on your PATH in
+your shell's startup file (one line marked `# added by rcm-install`).
+
+- It does not take over a service it did not install: a coordinator service, a service that runs
+  from a source checkout, or several services stop it (exit 1 or 2) before anything is written. One
+  worker service installed with `pipx` under the standard label is taken over; its file is kept in
+  `~/.local/share/rcm-install/adopted-services/` and its config is reused as it is.
+- Running the line again is safe: it continues what stopped, and on a worker that is already
+  installed it leaves the service alone (the worker follows the coordinator's version by itself).
+  Only one install runs at a time; the lock is `~/.local/share/rcm-install.lock`.
+- The flags are `--role`, `--server`, `--pair`, `--pool`, `--lanes`, `--bind` and `--remove`;
+  the script itself also takes `--wheel FILE` for tests and offline installs (it skips the digest
+  check and says so). There is no flag for a code, a password or a token.
+- `--remove` stops and deletes the service, the `~/.local/bin/rcm` link, the PATH line and the
+  install folder. Configs and data stay. A coordinator with running jobs refuses; pause it first.
+  A file the installer replaced as administrator is not put back by `--remove`; it names the
+  kept copy (`the earlier file … is kept at …`) and leaves it for you.
+
+### Administrator steps and the coordinator's tools
+
+After pairing, the installer shows **one screen** and asks **one question**. The screen lists what
+rcm itself will do as administrator (for example `loginctl enable-linger` on Linux so the worker
+starts at boot, or letting the service's own Python through the macOS firewall when the firewall is
+on), then the install commands the coordinator sent for the tools this computer lacks or has in
+another version (`this machine needs, for the coordinator's presets:`), and the tools that do not
+apply here. The question is `Run the coordinator's commands above? [y/N]`; it is `[Y/n]` only when
+no command needs administrator rights.
+
+- You type your password once, to `sudo` itself, in that terminal. rcm never reads, passes or
+  stores it. Every administrator step after it runs as `sudo -n -- <absolute program> …` on the
+  same sudo ticket, never through a shell. rcm drops the ticket (`sudo -k`) before it runs any
+  command as you and when the install ends, however it ends. A computer whose sudo asks for the
+  password every time says so and asks at each step.
+- If you decline, or there is no terminal, nothing needing administrator rights runs. The worker is
+  still registered, and the summary says `not done (administrator rights declined): … — run this
+  line again to do them`. Commands for tools only run after you say yes; the text hint the
+  coordinator shows for a tool with no method is never run.
+- The coordinator only sends commands; the installer checks each one again here (no `sudo`, shell,
+  `env` or interpreter, no stray characters) and shows a refused one as refused.
+- A step stops at its first failure and undoes what it had done in that step, newest first
+  (`undone: …`). A step that failed does not change the exit code. Ctrl-C (or `SIGTERM` / `SIGHUP`)
+  during an administrator step lets the running action finish, undoes the step, drops the ticket
+  and exits with 128 plus the signal number.
+- When a step replaces a file that was already there, the earlier file is copied first to
+  `.<name>.rcm-install-before` next to it and kept (the line says where). A copy left by a run that
+  died stops the write instead of guessing; move it away and run the line again.
+- Tools that need no administrator rights run as you, in a new session without a terminal, after
+  the ticket is dropped. Folders such as `~/fvm/default/bin` go to the front of the worker
+  service's `PATH`, the worker is restarted once, and the installer measures again and prints
+  `same as coordinator`, `differs from coordinator: here X, coordinator Y` or `still missing` for
+  each tool. Versions the coordinator could not compare are listed with the reason; `nothing to
+  install for the coordinator's presets` appears only when nothing is missing and nothing is
+  unknown.
+
+The sign-in link looks like `http://<coordinator>:<port>/#/token/lt-…`. It carries a one-time ticket
+that works for 10 minutes from this computer only, never a token. Run `rcm web` on the computer
+whose browser you want signed in to print a new one. On a worker or client the browser gets a client
+token named `<this computer>-web`; it stops working when this computer's own token is revoked.
 
 ## 1. What you need
 
@@ -267,9 +348,10 @@ curl http://<build-machine>:8787/api/health
 - **Admin token.** `rcm token add ops --admin` makes a token that can pause and resume the queue,
   cancel any job, read any log and open a pairing window.
 - **What works without a token.** Reading the queue and the shelf, while `read_auth` is `"none"`.
-  Two writes take no token either: `POST /pair/hello`, where the server proves who it is and changes
-  nothing, and `POST /pair/exchange`, which turns a one-time code into a token only inside a window
-  an admin opened with `rcm pair`. More in the [security notes](operating.md#security-notes).
+  A few writes take no token either, for example `POST /pair/hello`, where the server proves who it
+  is and changes nothing, and `POST /pair/exchange`, which turns a one-time code into a token only
+  inside a window an admin opened with `rcm pair`. More of them are in the
+  [security notes](operating.md#security-notes).
 
 ## 3. Your machine
 
@@ -997,11 +1079,88 @@ matches, the line says so, and the numbers are the server's own, labelled with t
    lists what runs on that computer, and a line says that a token adds the jobs you submitted.
 4. **Host pressure** always names its owner (`Host pressure · build-01 · sampled 3s ago`). A computer
    with no sample yet, or one that is disconnected, says so; it never borrows the server's numbers.
-5. A `#/token/…` login link (the one the installer prints for opening the page on this computer) is
+5. A `#/token/…` login link (a link for opening the page on this computer; nothing prints one yet) is
    wiped from the address bar the moment the page opens. The page is ready to swap its one-use ticket
-   for this computer's token; the installer's link will use that.
+   for this computer's token; a link printed later will use that.
 
 A server with no remote workers looks exactly as before.
+
+### Disconnecting this computer
+
+On the computer of a paired worker, the end of that line has a button, **Disconnect this computer
+(build-01)**. It is there only when your token names the computer (a token paired on that computer,
+or a worker's own) and that computer has a worker. The computer found from the connection address,
+one you picked with **Change**, an admin token, and a computer with clients only get no button.
+When the connection address does not confirm the token's computer, the button reads **Disconnect
+build-01** and does not say "this computer".
+
+1. The button opens a dialog that reads the list from the server first; until it has, the
+   confirmation is off. The dialog says what happens, then lists the jobs of that computer's workers
+   that would be cancelled (the ones they run and the waiting ones only they may run), and the
+   confirmation reads **Cancel them all and disconnect**. Nothing is sent when you close it.
+2. The server decides whether the page is on that computer, not the page: the token and the
+   connection address must name the same worker. If they do not (a VPN, say), or the token does not
+   tell which computer this is, the dialog says so, keeps the confirmation off and points to
+   **Connected machines** on the coordinator's page and to `rcm leave` on this computer. A worker made
+   by hand (`rcm token add`) cannot clean up after itself, so the dialog names
+   `rcm leave` and keeps the confirmation off. While the coordinator is being replaced the server
+   refuses, and the dialog says to press again after it.
+3. If the machine changed meanwhile, the dialog shows the new row and asks again; it never sends by
+   itself. When the answer is lost, the page reads the list and says what it sees: still connected
+   (press again), being disconnected, or gone.
+4. When the server accepts, the computer is removed as in **Connected machines**: its jobs are
+   cancelled and it leaves the list when they have closed. The rcm worker on that computer then
+   erases its settings and service by itself (within 5 seconds, once its running jobs have ended).
+   The browser token of that computer dies with the worker's, so the page reports **This browser's
+   login ended too** — that is the normal end, not an error.
+
+### Workers
+
+When the build machine has remote workers, a **Workers** section sits between the summary and the
+queue. It answers one question for each worker: what is it running, and what is waiting for it. A
+server with no remote workers does not show it.
+
+![the Workers section: a card for the main computer and one for a remote worker, the jobs waiting for that worker, and the line that counts the jobs no worker is assigned to](images/ui/web-board.png)
+
+1. There is one card per worker. The main computer's own lanes are one card, marked **main**. A
+   card names its state in words: **working**, **idle**, **waiting (busy)** (the machine is too
+   loaded to take a job) or **disconnected** (with how long ago). Chips mark the card of
+   **this computer** (with **(guess)** when it was found only from the address you connect from),
+   a worker that runs on the same computer as the main one (`same computer: main-01`), and a
+   **paused** server.
+2. The state word is the first thing to read. A disconnected card says that the worker resumes by
+   itself when it is back; nothing needs doing. A waiting (busy) card shows the peak CPU that holds
+   it back. Both sentences sit in a line the card always keeps, so a card does not change height
+   when a worker drops or gets busy. When the queue cannot be read, a disconnected card does not
+   say it has no job: the jobs waiting out a disconnection are known only from the queue.
+3. Under it, a **load** line (`CPU 90% · Mem 40% · GPU —`) for that worker's own computer, or the
+   reason it has none (`Not measured yet`, `Measurement unreadable`), then one line per lane: the job
+   running there (`#812 gate · 1m 05s`, the number opens the job in the queue) or what the lane does
+   next (`idle — starts on next job`). A job whose worker dropped carries an `offline, waiting`
+   tag in front. A worker with several lanes labels them `lane 1`, `lane 2`.
+4. **N queued here** lists the jobs that were sent to that worker only, with the first two numbers.
+   When none were, the line says nothing is assigned here.
+5. Above the cards, a line per pool counts the **shared** jobs, the ones the first free worker takes.
+   A pool with waiting jobs and no worker able to take them (none, only a computer that runs no
+   jobs, or every worker disconnected) says that no worker is connected to it and that they start
+   once one connects; it does not promise that the first free worker will take them.
+6. Below the cards, one line per kind counts what no card owns. The line for jobs **for any worker**
+   says how many workers can run them. The lines for jobs that no worker can run yet, and for jobs
+   waiting for a worker that is not in the list, add up to three job numbers, because someone has
+   to look. Jobs **running on an unknown worker** are only counted. Every waiting job is counted
+   exactly once, so the numbers add up to the queue's own count.
+
+An open card has one more line under the queued-here line: **expected here**. It names the jobs
+for any worker that the server expects this worker to take (`expected here: 2 · expected #812
+expected #815 +1`, or `nothing expected here`). It is a forecast. A job for any worker is still
+counted once, in the line below the cards, and **N queued here** keeps counting only the jobs sent
+to this worker, so adding the forecast never changes a number you already read. A job that has
+yielded to another machine (see [Where jobs go](#where-jobs-go)) appears on that machine's card. A
+folded card on a phone has no such line.
+
+When the queue cannot be read, the cards stay and say that the counts are unknown; nothing is shown as
+zero. With an admin token, one **Manage in connected devices** link in the section head opens the
+Nearby tab. On a phone the cards fold; see [On a phone](#on-a-phone).
 
 ### The queue
 
@@ -1035,10 +1194,44 @@ A server with no remote workers looks exactly as before.
 8. **Another pool**, with its own workers and queue. The **Source** column shows the commit only;
    the repository it came from is in the expanded block, since every row usually repeats it.
 
+A waiting job for any machine says where the server expects it to go, and why, in a line under its
+reason: `going to linux-01 — done in ~8m, build-01 ~41m`. When the rule that sends a job to the
+machine finishing first is not switched on, the line says `would go to linux-01 (not applied)`
+instead, because nothing is moved yet. Open the row to see one line per machine with its expected
+time and CPU. A trial run, a job the server starts on another computer to prove that it gets the
+same result there, carries a `trial · compared with #812` tag; the number opens the job it is
+compared with. A server that does not send these fields draws the queue exactly as before.
+
 A name longer than its column is cut in the middle (`android-integration-test-s… name-that-goes`),
 so names that start the same still differ at the end. Tap or click a cut name — or Tab to it and
 press Enter — to read it in full, with a **Copy** button. Tap again, tap elsewhere or press Escape
 to close it. It needs no hover, so it works on a phone too.
+
+### Where jobs go
+
+The **Machines** section ends with a block named **Where jobs go**. There is one line per preset
+that any machine may take. Each line says the current mode, why it is in that mode, and the numbers
+behind it:
+
+- `recording — 31 of 50 runs, 8 of 20 moves`: the server only writes down where each job would have
+  gone. It turns the rule on by itself once 50 runs have finished, 20 of them would have moved, and
+  moving them would have saved time.
+- `sending to the fastest machine — turned on by itself on Dec 20: 21 of 52 runs would have saved
+  ~37m`: the server turned the rule on.
+- `first free machine — turned off by itself on Dec 24: 20 runs took ~9m longer`: the server turned
+  it off again because the runs got slower. When the gain cannot be measured it says `could not tell
+  over 20 runs whether it helped`.
+- `… — set by hand in the config`: `machine_choice` was written in the preset, so the server leaves
+  it alone.
+
+"Would have saved" is an estimate: how long a moved run really takes on the other machine is not
+known until it runs there. A number the server does not know is shown as `—`, never as 0. The block
+has no button; nothing in it can be changed from the page.
+
+Under a machine that is still being proven, a line per preset shows the progress and the last
+difference: `trial 4/10 · last difference: #821 succeeded → #904 failed at pytest`. A preset that
+cannot be proven is taken as written and says so (`taken without proof (irreversible work)`). A
+server without `GET /api/routing` has no block.
 
 ### Scheduled jobs, and a job that needs a person
 
@@ -1093,6 +1286,17 @@ to close it. It needs no hover, so it works on a phone too.
 4. Which **pool** it ran in.
 5. **Estimates** explains where the ETAs come from — how many samples, how old.
 
+A job that did not run because an earlier pass answered for it (see [answering from a job that
+already passed](configuration.md#answering-from-a-job-that-already-passed)) carries a **reused ·
+#409** badge. The badge is a link: it takes you to job #409, the one that really ran. Next to it,
+the person who submitted the reused job (and any admin) sees **Run again**. One click sends the
+same job again with reuse off, so it runs for real; the button stays disabled until the server
+answers, then a toast names the new job and the queue highlights it. If the files of the old job
+are no longer on the server, the page says so and shows the command to submit again from your work
+folder with `--no-reuse`. The log drawer of a reused job has no log of its own: it says which job's
+result it used and offers **Open job #409's log**. That log can be read by whoever submitted #409
+and by admins, so the way to see one of your own is **Run again**.
+
 ### The host card
 
 ![the host card with the sample age, CPU, memory and GPU meters, the top processes and the remote worker card](images/ui/web-host.png)
@@ -1112,6 +1316,21 @@ yours to do. Open or close it yourself and that choice is remembered.
    fails on a full disk long before it fails on a busy one.
 6. **The heaviest processes**, which is usually enough to see what else is competing for it.
 7. Each **remote worker** gets its own card under its pool.
+
+### SSH to a paired worker
+
+A worker you paired with a code prepares SSH for the main computer's account by itself, with no
+question and no command. On the main computer:
+
+```sh
+ssh rcm-build-01       # rcm- plus the worker's name; the plain name works too when no other host uses it
+```
+
+If it does not work, the worker says why in `rcm doctor` (`ssh` row, on both computers). The usual
+reason is `sshd_off`: sshd is not turned on there, and running the install line again turns it on
+(it asks for the administrator password once). `rcm leave` on the worker removes the one line it
+added to `~/.ssh/authorized_keys`. Turn the whole thing off with `device_ssh = false` in
+`server.toml`. Details: [SSH to workers](operating.md#ssh-to-workers).
 
 ### When a worker stops
 
@@ -1145,6 +1364,13 @@ What every screen shows, and why a job ends `lost`, is in
 
 1. Workers, 2. the summary, 3. a job as a card, 4. its steps and 5. the buttons — one column, same
    information, no horizontal scrolling.
+
+At 720 px and narrower, each worker card in the Workers section folds into two lines (a third only
+when a chip such as this computer applies): the name with its state and a button, then the job it
+is running with how many wait for it (`gate · 1m 05s · 5 queued`); a disconnected card says it
+reconnects by itself and still shows how many jobs wait for that worker. The button unfolds the card, and
+the cards you unfolded stay unfolded in this browser. Buttons and links are at least 44 px high on a
+phone.
 
 ### The Store tab: secrets, versions and drafts
 
@@ -1271,6 +1497,52 @@ The pictures below are drawn from sample data (an app called `app`, version 1.0.
 7. **Booked and running** lists what is booked for this version, with **Cancel**.
 8. The rule again, under the area.
 
+### Making another machine the main
+
+With an admin token, the **Connected machines** list of the Nearby tab can hand the coordinator
+over to a worker that was connected with a pairing code. Each worker row has one of two things.
+**Make this the main** starts the handover. A row without it says why: *this device cannot become
+the main* because it was not paired with a code (it uses a hand-made token, so it cannot receive
+the server's identity key), because its connection is down (you can pick it
+once it is back), or because another handover or merge is already under way. A read-only token
+sees none of this and the page asks the server nothing about it.
+
+- **The dialog** asks the machine whether it can take over (*waiting for … to check*), then shows
+  what it found: the size to move, the free space there, and — before the start button appears —
+  everything that cannot run on the new main (presets, notifications, probes with their paths,
+  and `public_url`). It says that the old main becomes a sub of the new one, that this main works
+  as usual while it copies, and that new work waits while the running jobs finish and the last
+  difference is moved. When scheduled jobs start within the hour it says they expire if the wait
+  passes their start deadline of 15 minutes. **Start the handover** is sent once, however often it
+  is pressed. **Close** before the start withdraws the offer. After the start the dialog shows
+  the step (copying, waiting for running jobs, sealed) and a progress bar read every two seconds.
+- **The band** above the summary is for everyone. While the main is being moved it says *Moving the
+  main to …*; on the new main it says *Becoming the new main* until the old main confirms. When
+  the old main cannot be reached, an admin also gets **Start without the old main**; it asks you to
+  confirm that the old computer is off or gone, because the old main becomes a sub by itself when it
+  sees this one running.
+- **Cancel the handover** shows once the old main has sealed its database and the new one has not
+  answered for over 120 seconds, or cannot be reached (often its firewall; press *Allow* on its
+  screen or open the port). It asks first: if the new main already started as the main, there are
+  two.
+- **After the move** the old address answers with a short page that links to the new one. A page
+  that was open on the old address says *The main moved to … — moving there* and goes there. The
+  admin token travels in the address after `#/moved/`, which the browser does not send to any
+  server, and the new page removes it from the address bar at once. It keeps the token this
+  browser already uses on the new main when that one still works, and takes the moved one only when
+  the browser has none or the new main refuses it.
+
+### Another coordinator on the network
+
+When the band above the summary says *Another coordinator, build-02, is on this network*, an admin
+can press **Merge this main into build-02**. The dialog explains that this main finishes its own
+queue first and joins the other one as a worker afterwards; new jobs are refused meanwhile, and
+a scheduled job stops the merge (wait until it ran or remove it). Press **Cancel merge** in the
+band to stop before the other main's admin approves. A red line means a server with this server's
+own identity is on the network (a copied folder): this server paused itself, and **Resume**
+appears once that server is gone. See [Two coordinators on one
+network](operating.md#two-coordinators-on-one-network).
+
 ### The Nearby tab
 
 With an admin token the header gains **Nearby** (`#/nearby`), even on a server with no Store and
@@ -1296,6 +1568,14 @@ before each next read, up to a minute for a list and 30 seconds for a window.
   are `—`, and its row shows the jobs it asked for. Admin tokens are not in the list; revoke one on
   the server with `rcm token revoke <name>`. When the list cannot be read there is one line that
   says so, with no old rows and no buttons; the search below goes on.
+- A worker row has one **SSH** line, read from the coordinator separately from the list, so a failed
+  read leaves the list as it is. It shows `ssh rcm-build-01` and says the key was checked on that
+  computer (whether the coordinator can reach it is known at the first connection), or why SSH is
+  not prepared there: the SSH server is off, it does not accept rcm's key (rcm does not change the
+  settings of an SSH server a person turned on), WSL or Windows, a data folder that is not the
+  default, an unconfirmed home folder, an unusable key path, no ssh tools, or an alias name that was
+  taken (then `ssh -F <data_dir>/ssh/config rcm-build-01`). A worker that was not paired has none.
+  When the state cannot be read the line says **Could not read the SSH state**, never "not prepared".
 - **Remove** opens a dialog that reads the list again first; until it has, it cannot be confirmed.
   It shows every job that would be cancelled — the ones the machine runs and the waiting ones that
   only this machine may run — and **Cancel them all and remove** cancels them, waits until they
@@ -1426,25 +1706,38 @@ network before it asks anything:
   that coordinator and to no other. The machine asks to be a worker; the Nearby tab still lets
   you choose worker or client. There are no other questions: the machine asks for one lane
   (`--lanes` still works) and the service gets its default name. A plain `rcm setup` in a
-  terminal takes the same path as `--knock`. Without `--knock` or `--pair` and without a terminal
-  (or with `--yes`) there is no one to hand a token to, so setup stops with exit 2 and sends
-  nothing, even for one coordinator. With `--knock` it also works without a terminal: the code
-  goes to stdout. `--pair` has no code to show, so without a terminal it reads the code the
-  coordinator printed (`rcm pair`) from stdin.
+  terminal takes the same path as `--knock`. Without a terminal (or with `--yes`) it takes that
+  path too: the code goes to stdout and the coordinator's web page connects the machine.
+  `--pair` has no code to show, so without a terminal it reads the code the coordinator printed
+  (`rcm pair`) from stdin.
 - **Several answer.** Setup lists them, one line each (`1) <name>  <address>  rcm <version>`), and
   asks `number, r to search again, or an address`. Nothing is sent to any of them until you answer.
   Two machines that share a name and port but not a host name are two lines. `r` searches again,
   and an address you type is used like `--server`. If more than 64 answered, a last line says how
   many are not listed. Without a terminal, or with `--yes`, there is no one to choose, so setup
   stops with exit 2 and sends nothing.
-- **Nobody answers, or the search is blocked** (on macOS, Local Network permission is missing).
-  Setup asks for the role, as it did before.
+- **Nobody answers.** When the search ran cleanly and nobody answered, this machine becomes the
+  main without a question, with or without a terminal. Setup writes what
+  `--role coordinator-worker --bind 0.0.0.0 --advertise` writes and says, once the files are
+  written, that a coordinator which is switched off, has `advertise = false`, listens only on
+  Tailscale, is on another subnet or is behind a VPN does not answer, and how to undo it. Setup
+  searches once more right before it writes; a coordinator that has shown up by then is used
+  instead and nothing is written.
+- **The search is blocked** (on macOS, Local Network permission is missing, or a coordinator
+  answered earlier and then did not). That is never read as nobody. Setup waits 10 seconds and
+  searches again, twice; if it is still blocked it says why and asks for the role, with no
+  default answer (with no terminal it stops with exit 2). A machine that already has settings,
+  inside WSL, on Windows and on any system but macOS and Linux also asks. A run with `--knock`
+  or `--pair` searches the same way but never becomes the main.
 
 A config file that is already there, or a Python without `hashlib.scrypt`, stops setup before it
 asks you to choose. Setup does not search at all when this machine is already a coordinator (a
 `server.toml` is in the default config folder, even one that cannot be read; `--config` does not
 change that) or when you gave a flag only a coordinator
-uses (`--port`, `--bind`, `--data-dir`, `--advertise`). A name or address that a computer on the
+uses (`--port`, `--bind`, `--data-dir`, `--advertise`). It never makes a machine the main on its
+own when the machine already has a worker or client config (also one that `--config` names, a
+broken link, or `RCM_TOKEN` and the like), has an rcm service installed, has port 8787 in use, or
+when you gave `--pool`, `--lanes` or `--by`. A name or address that a computer on the
 network sends is shown with control and invisible characters removed. An address that nobody can
 be reached at (`0.0.0.0`, a multicast or broadcast address, `localhost`, a loopback address from
 another computer) is ignored, whether it comes as an address record or as the server's host name.
@@ -1487,7 +1780,10 @@ A worker can also run on `rcmw`, an experimental worker written in Rust
 
 Which jobs it takes depends on the preset. A preset tied to a pool runs only there; a preset with
 `placement = "any-capable"` runs on any machine that has its tools
-([Which machine runs a job](configuration.md#which-machine-runs-a-job)). Two waiting reasons are
+([Which machine runs a job](configuration.md#which-machine-runs-a-job)). A preset with
+no placement written stays at home until you switch its repository on in the machines section
+("Send to other machines too"); then proven machines take it
+([details](configuration.md#presets-with-no-placement-written)). Two waiting reasons are
 new, and both are about a machine, not your code:
 
 - **`no capable machine — mbp: fvm missing · mac2-worker: down`** — no machine can run this preset

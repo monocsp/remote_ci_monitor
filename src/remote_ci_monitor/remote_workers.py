@@ -21,10 +21,13 @@ HTTP 핸들러는 얇게 여기를 부른다.
 from __future__ import annotations
 
 import hashlib
+import json
 import math
+import os
 import re
 import secrets
 import sqlite3
+import stat
 import tarfile
 import threading
 import time
@@ -40,6 +43,7 @@ from remote_ci_monitor.core import artifacts as art
 from remote_ci_monitor.core import outcome
 from remote_ci_monitor.core.artifacts import BundleFile
 from remote_ci_monitor.core.hostparse import sample_from_json
+from remote_ci_monitor.core.manifest import ManifestError, validate_manifest
 from remote_ci_monitor.core.model import (
     BUSY_STATES,
     CANCELLED,
@@ -66,7 +70,8 @@ from remote_ci_monitor.core.model import (
 from remote_ci_monitor.core.progress import parse_marker
 from remote_ci_monitor.core.reuse import definition_hash, ran_preset
 from remote_ci_monitor.core.status import iso, source_json
-from remote_ci_monitor.materialize import MaterializeError, assemble_tar_from_manifest
+from remote_ci_monitor.core.trial import TRIAL_ENV, TRIAL_REQUESTER
+from remote_ci_monitor.materialize import MaterializeError, assemble_tar_from_manifest, blob_path
 from remote_ci_monitor.release_secrets import MASK, mask_bytes
 from remote_ci_monitor.store import (
     RELEASE_WORKER,
@@ -76,6 +81,7 @@ from remote_ci_monitor.store import (
     TokenInfo,
     WorkerRow,
 )
+from remote_ci_monitor.tree_cache import WORKER_BLOBS_PER_REQUEST
 
 if TYPE_CHECKING:
     from remote_ci_monitor.config import ServerConfig
@@ -125,6 +131,30 @@ def _api_error(status: int, message: str, **extra: Any) -> Exception:
     from remote_ci_monitor.server import ApiError  # 순환 import 를 피한다
 
     return ApiError(status, message, **extra)
+
+
+#: 워커가 묻는 blob 해시의 모양 — `fullmatch` 로만 쓴다
+_BLOB_SHA_RE = re.compile(r"[0-9a-f]{64}")
+#: manifest.json 의 blob 접두어 — 토큰 이름 + `/` 이거나 빈 값. 저장소 밖(`..` · 절대 경로)은
+#: 못 가리킨다
+_BLOB_PREFIX_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}/")
+#: 읽어 둔 manifest 를 잠깐 들고 있는 잡의 수(큰 manifest 는 수십 MB 다)
+WORKER_MANIFESTS_KEPT = 4
+
+
+def _add_blob(tar: tarfile.TarFile, src: Path, name: str) -> int:
+    """blob 파일 하나를 멤버 이름 `name`(= 해시)으로 tar 에 넣는다. 일반 파일이 아니거나(링크 ·
+    장치) 열 수 없으면 OSError. 넣은 내용 바이트를 돌려준다."""
+    fd = os.open(src, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    with os.fdopen(fd, "rb") as fh:
+        st = os.fstat(fh.fileno())
+        if not stat.S_ISREG(st.st_mode):
+            raise OSError(f"{name[:12]} is not a plain file")
+        info = tarfile.TarInfo(name)
+        info.size = st.st_size
+        info.mode = 0o600
+        tar.addfile(info, fh)
+    return st.st_size
 
 
 #: SQLite 의 「지금 바쁘다」. 이것만 일시 오류(503)로 본다 — `no such table` 같은 영구 결함은
@@ -428,6 +458,10 @@ class RemoteWorkersMixin:
     def _remote_init(self) -> None:
         self._claim_slots = threading.BoundedSemaphore(CLAIM_WAIT_SLOTS)
         self._worker_samples: dict[str, HostSample] = {}
+        # M7(§4.1 끝의 「물은 시각」): 원격 레인마다, 곧 (워커, 레인)마다 마지막으로 물은 단조
+        # 시각. 메모리에만 두고 서버가 다시 뜨면 비어 있다. 한 칸을 쓰는 스레드는 그 레인의
+        # claim 하나뿐이고 읽는 쪽은 `get` 으로 한 칸을 읽으므로(GIL 아래 원자적) 잠그지 않는다
+        self._lane_asked: dict[tuple[str, int], float] = {}
         self._log_partial: dict[int, bytes] = {}
         self._remote_lock = threading.Lock()
         # M5t-b(결정 328 · 339-a · 339-g): 세션마다 서버가 마지막으로 들은 단조 시각 `heard` 와
@@ -950,6 +984,9 @@ class RemoteWorkersMixin:
                 f"worker {name} registered from {addr} — its previous registration came from "
                 f"{before}"
             )
+        hook = getattr(self, "ssh_addr_changed", None)  # M10 — managed `HostName` 을 맞춘다
+        if hook is not None:
+            hook(name, addr)
 
     def note_heard_addr(self, name: str, addr: str | None) -> None:
         """그 워커의 소식이 이 주소에서 왔다(등록 · heartbeat 가 성공했다). 주소는 읽을 때와 같은
@@ -1004,7 +1041,14 @@ class RemoteWorkersMixin:
             "worker_timeout_seconds": s.worker_timeout_seconds,
             "claim_wait_seconds": s.worker_claim_wait_seconds,
             "worker_protocol": WORKER_PROTOCOL,
+            # M11 §4.6 — 워커가 manifest 와 모자란 blob 만 받아도 되나. token 범위 서버는 워커
+            # 디스크에 여러 토큰의 내용이 오래 남지 않게 알리지 않는다
+            "tree_blobs": self._tree_blobs_offered(),
         }
+
+    def _tree_blobs_offered(self) -> bool:
+        s = self.config.server
+        return bool(s.snapshot_cache and s.snapshot_cache_scope == "global")
 
     def _hold_created(self, job_id: int) -> None:
         """홀드를 만든 커밋 뒤 · 잠금 밖에서 — 서버 로그 한 줄과 버스 사건(§4.12).
@@ -1058,6 +1102,10 @@ class RemoteWorkersMixin:
                 "source_modes": list(preset.source_modes),
                 "repo": preset.repo or None,
             }
+            if job.requester.name == TRIAL_REQUESTER:
+                # 시운전이다(M7 결정 530) — 스크립트가 바깥(커밋 상태 · 배포)에 아무것도 올리지
+                # 않게 보는 표식. 워커는 고치지 않는다: 워커는 프리셋의 `env` 를 그대로 얹는다
+                preset_doc["env"] = {**preset_doc["env"], TRIAL_ENV: "1"}
             self._record_definition(job, preset)
         # ⚠️ **얼린 산출물 정책을 반드시 실어야 한다.** 안 실으면 워커의 `_policy_from_claim` 이
         # None 을 돌려주고 **원격 풀에서는 산출물이 하나도 안 모인다** — 잡은 성공하고 화면도
@@ -1147,12 +1195,19 @@ class RemoteWorkersMixin:
             self._claim_slots.release()
         return None
 
+    def lane_asked_at(self, worker: str, lane: int) -> float | None:
+        """그 원격 레인이 마지막으로 잡을 달라고 물은 단조 시각(`mono_fn` 의 시계). 한 번도 안
+        물었거나 서버가 다시 뜬 뒤 아직 안 물었으면 None 이다. PR2 · PR3 이 「묻지 않는 레인」을
+        양보의 상대나 시운전 대상으로 치지 않으려고 읽는다."""
+        return self._lane_asked.get((worker, lane))
+
     def _try_claim(
         self, name: str, pool: str, lane: int, now: datetime, who: tuple[str, int, datetime]
     ):
         """(잡, 보류) — 둘 다 None 이면 큐가 빈 것이다. `who` 는 (세션, claim_seq, 인증한 토큰의
         `created_at`)."""
         session, claim_seq, token_at = who
+        self._lane_asked[(name, lane)] = self.mono_fn()  # type: ignore[attr-defined]
         try:
             if self.store.get_paused() is not None:
                 return None, None
@@ -1277,6 +1332,119 @@ class RemoteWorkersMixin:
                 raise _api_error(409, str(e)) from e
             return tar_path
         raise _api_error(404, "snapshot file is missing")
+
+    # ── 워커가 manifest 와 모자란 blob 만 받는 길(M11 §4.6) ─────────────────────
+    # 해시를 주면 파일 내용을 내주는 길이라 워커가 보낸 것은 모두 믿지 않는다: 세션 · 잡 소유(남의
+    # 것은 403), 해시의 모양 · 개수(512), 그 잡 manifest 에 있는 해시인지(서버에 그 파일이 있는지와
+    # 상관없이 같은 400 — 존재 오라클이 없다), manifest.json 의 blob 접두어와 blob 파일의 종류.
+
+    def _blob_job(
+        self, token: TokenInfo, job_id: int, session: str | None, body: Any = None
+    ) -> tuple[Job, Any, str, list[str]]:
+        """manifest 를 낼 수 있는 자기 활성 tree 잡과 그 manifest · blob 접두어 · 요청한 해시(`body`
+        를 줬을 때). 낼 수 없으면 404 `no_manifest`(tar 로 올린 잡 · `tree_blobs` 를 알리지 않는
+        서버). git_ref 잡의 404 는 지금의 `GET …/tree` 와 같은 문장이다. 요청의 개수 · 모양은 싼
+        검사라서 manifest 를 읽고 검증하기 전에 본다. 읽은 manifest 는 잡마다 잠깐 둔다(한 잡에
+        요청이 수십 번 온다)."""
+        job = self._owned_active(token, job_id, session)
+        if job.source.mode == MODE_GIT_REF:
+            raise _api_error(404, "git_ref jobs are fetched by the worker")
+        no_manifest = _api_error(404, "no manifest for this job", code="no_manifest")
+        if not self._tree_blobs_offered():
+            raise no_manifest
+        asked = self._blobs_asked(body) if body is not None else []
+        path = self.job_dir(job.id) / "manifest.json"
+        try:
+            st = path.stat()
+        except FileNotFoundError:
+            raise no_manifest from None
+        except OSError:
+            raise _api_error(409, "manifest unreadable") from None
+        stamp = (st.st_mtime_ns, st.st_size, st.st_ino)
+        with self._worker_manifests_lock:
+            kept = self._worker_manifests.get(job.id)
+        if kept is not None and kept[0] == stamp:
+            return job, kept[1], kept[2], asked
+        try:
+            doc = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            raise no_manifest from None
+        except (OSError, ValueError, RecursionError):
+            raise _api_error(409, "manifest unreadable") from None
+        try:
+            manifest = validate_manifest(doc, max_bytes=1 << 62)
+        except ManifestError:
+            raise _api_error(409, "manifest unreadable") from None
+        prefix = doc.get("blob_prefix") or ""
+        if not isinstance(prefix, str) or (prefix and not _BLOB_PREFIX_RE.fullmatch(prefix)):
+            raise no_manifest  # 저장소 밖을 가리킬 수 있는 접두어는 믿지 않는다
+        with self._worker_manifests_lock:
+            self._worker_manifests.pop(job.id, None)
+            self._worker_manifests[job.id] = (stamp, manifest, prefix)
+            while len(self._worker_manifests) > WORKER_MANIFESTS_KEPT:
+                self._worker_manifests.pop(next(iter(self._worker_manifests)))
+        return job, manifest, prefix, asked
+
+    def worker_manifest(self, token: TokenInfo, job_id: int, session: str | None) -> dict[str, Any]:
+        """`GET /worker/jobs/{id}/manifest` — `{files, links}`. 서버 안의 값(`missing` ·
+        `blob_prefix`)은 싣지 않는다."""
+        _job, manifest, _prefix, _asked = self._blob_job(token, job_id, session)
+        return {
+            "files": [
+                {"path": f.path, "mode": f.mode, "size": f.size, "sha256": f.sha256}
+                for f in manifest.files
+            ],
+            "links": [{"path": x.path, "target": x.target} for x in manifest.links],
+        }
+
+    @staticmethod
+    def _blobs_asked(body: Any) -> list[str]:
+        raw = body.get("sha256") if isinstance(body, dict) else None
+        if not isinstance(raw, list) or not raw or not all(isinstance(h, str) for h in raw):
+            raise _api_error(400, "sha256 must be a non-empty list of sha256 hashes")
+        asked = list(dict.fromkeys(raw))  # 중복은 한 번으로 센다
+        if len(asked) > WORKER_BLOBS_PER_REQUEST:
+            raise _api_error(
+                400,
+                f"at most {WORKER_BLOBS_PER_REQUEST} blobs per request",
+                code="too_many_blobs",
+            )
+        if not all(_BLOB_SHA_RE.fullmatch(h) for h in asked):
+            raise _api_error(400, "sha256 must be a non-empty list of sha256 hashes")
+        return asked
+
+    def worker_blobs(
+        self, token: TokenInfo, job_id: int, session: str | None, body: Any
+    ) -> tuple[Path, int, int]:
+        """`POST /worker/jobs/{id}/blobs` — 요청한 blob 을 멤버 이름 = 해시인 tar.gz 로 잡 폴더의
+        임시 파일에 쓴다. (임시 파일, 내용 바이트 합, manifest 합)을 돌려주고 보낸 뒤 지우는 것은
+        부르는 쪽이다(메모리에 올리지 않는다). 서버에 그 파일이 없으면 409 `blob_missing`."""
+        # JSON `null` 도 「목록이 아니다」다 — `None` 은 `_blob_job` 에서 「본문을 묻지 않음」이다
+        job, manifest, prefix, asked = self._blob_job(
+            token, job_id, session, body if body is not None else {}
+        )
+        inside = manifest.unique_hashes
+        if not all(h in inside for h in asked):
+            raise _api_error(
+                400, "a requested blob is not in this job's manifest", code="blob_not_in_manifest"
+            )
+        part = self.job_dir(job.id) / f".worker-blobs.{threading.get_ident()}.tar.gz.part"
+        blobs_dir = self.config.data_dir / "blobs"
+        sent = 0
+        try:
+            with tarfile.open(part, "w:gz") as tar:
+                for h in asked:
+                    sent += _add_blob(tar, blob_path(blobs_dir, prefix + h), h)
+        except (OSError, tarfile.TarError) as e:
+            part.unlink(missing_ok=True)
+            self.log(f"worker tree #{job.id}: blob unavailable ({type(e).__name__})")
+            raise _api_error(
+                409, "a requested blob is missing on the server", code="blob_missing"
+            ) from None
+        except BaseException:
+            part.unlink(missing_ok=True)
+            raise
+        return part, sent, manifest.total_bytes
 
     def worker_phase(self, token: TokenInfo, job_id: int, body: Any) -> dict[str, Any]:
         if not isinstance(body, dict):
@@ -1542,6 +1710,8 @@ class RemoteWorkersMixin:
             return self._worker_finish(token, job_id, body)
         finally:
             self._finish_body.value = None
+            with self._worker_manifests_lock:  # 끝난 잡의 manifest 를 메모리에 두지 않는다
+                self._worker_manifests.pop(job_id, None)
 
     def _worker_finish(self, token: TokenInfo, job_id: int, body: Any) -> dict[str, Any]:
         from remote_ci_monitor.worker import outcome_for
@@ -1911,7 +2081,7 @@ class RemoteWorkersMixin:
         if sample is not None:
             try:
                 parsed = sample_from_json(sample, name=token.name, source="worker", sampled_at=now)
-            except ValueError:
+            except (ValueError, OverflowError):
                 parsed = None  # 표본만 버린다 — heartbeat 자체는 유효하다
             if parsed is not None:
                 with self._remote_lock:

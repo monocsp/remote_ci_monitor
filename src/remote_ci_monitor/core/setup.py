@@ -162,6 +162,51 @@ def missing_for_yes(role: str, given: Mapping[str, Any]) -> list[str]:
     return [f"--{name}" for name in YES_REQUIRED.get(role, ()) if given.get(name) is None]
 
 
+# ── 역할 없는 setup 의 첫 판정(M9 §4.1 · 결정 581~585) ─────────────────────────
+
+#: `RoleProposal.kind` — 찾기 결과를 어떻게 읽었나
+PROPOSAL_BLOCKED = "blocked"  # 찾기가 막혔다: 「없다」고 말할 수 없다
+PROPOSAL_WSL_UNKNOWN = "wsl_unknown"  # WSL 안: 없어도 「없다」고 말할 수 없다(F49)
+PROPOSAL_NONE_SEEN = "none_seen"  # 오류 없이 0대: 이 컴퓨터가 메인
+PROPOSAL_WINDOWS_NONE = "windows_none"  # 0대인데 Windows: 메인이 될 수 없다(결정 585)
+PROPOSAL_OTHER_NONE = "other_none"  # 0대인데 darwin · linux 가 아닌 곳: 저절로 메인이 되지 않는다
+PROPOSAL_ONE = "one"  # 한 대: 그 메인에 신청(M8 의 한 대 길)
+PROPOSAL_SEVERAL = "several"  # 여러 대: 고른다(M8 의 고르기)
+
+
+#: 묻지 않고 메인이 되는 플랫폼은 이 둘뿐이다(`sys.platform`). 그 밖은 묻는다(M9 §4.1 2)
+AUTO_MAIN_PLATFORMS = ("darwin", "linux")
+#: 윈도우 계열의 `sys.platform` — 메인이 될 수 없다고 말한다(결정 585)
+WINDOWS_LIKE = ("win32", "cygwin", "msys")
+
+
+@dataclass(frozen=True)
+class RoleProposal:
+    """`first_role_proposal` 의 답. `role` 은 제안하는 역할이고 묻거나 막아야 하면 None 이다."""
+
+    role: str | None
+    kind: str
+
+
+def first_role_proposal(found: int, error: str | None, platform: str, in_wsl: bool) -> RoleProposal:
+    """`--role` 없는 setup 이 같은 망을 찾은 결과를 읽는다. `found` 는 목록에 낼 수 있는 서버 수
+    (여러 대는 2 이상)이고 `error` 는 찾기가 막혔다는 errno 이름이다. 오류가 있으면 찾은 것이
+    있어도 막힘이다 — 막힘을 0대로 읽으면 망에 메인이 둘이 된다(fail-open 금지)."""
+    if error is not None:  # mutcheck: m9-search-error-read-as-none
+        return RoleProposal(None, PROPOSAL_BLOCKED)
+    if found <= 0:
+        if platform in WINDOWS_LIKE or platform.startswith(("win", "cygwin", "msys")):
+            return RoleProposal(None, PROPOSAL_WINDOWS_NONE)
+        if in_wsl:  # mutcheck: m9-wsl-becomes-coordinator
+            return RoleProposal(None, PROPOSAL_WSL_UNKNOWN)
+        if platform not in AUTO_MAIN_PLATFORMS:  # mutcheck: m9-other-platform-becomes-main
+            return RoleProposal(None, PROPOSAL_OTHER_NONE)
+        return RoleProposal(dc.ROLE_COORDINATOR_WORKER, PROPOSAL_NONE_SEEN)
+    if found == 1:
+        return RoleProposal(dc.ROLE_WORKER, PROPOSAL_ONE)
+    return RoleProposal(dc.ROLE_WORKER, PROPOSAL_SEVERAL)
+
+
 # ── `--knock`(M5w §4.5) — 순수 판정 ─────────────────────────────────────────
 
 #: `Retry-After` 가 없거나 깨졌을 때 기다리는 초와 따르는 최대 초(§4.2 「… · 429」)
@@ -315,16 +360,78 @@ def set_value(text: str, key: str, literal: str, *, commented: bool = False) -> 
 
 
 def server_toml(
-    template: str, *, bind: str, port: int, data_dir: str, lanes: int, advertise: bool | None
+    template: str,
+    *,
+    bind: str,
+    port: int,
+    data_dir: str,
+    lanes: int,
+    advertise: bool | None,
+    worker_binaries_dir: str | None = None,
 ) -> str:
-    """서버 템플릿에서 bind · port · data_dir · lanes(· advertise)만 바꾼다. 줄 수는 그대로다."""
+    """서버 템플릿에서 bind · port · data_dir · lanes(· advertise · worker_binaries_dir)만 바꾼다.
+    줄 수는 그대로다. `worker_binaries_dir` 는 한 줄 설치가 `World` 로 줄 때만 쓴다(M8 §4.7)."""
     text = set_value(template, "bind", toml_str(bind))
     text = set_value(text, "port", str(port))
     text = set_value(text, "data_dir", toml_str(data_dir))
     text = set_value(text, "lanes", str(lanes))
     if advertise is not None:
         text = set_value(text, "advertise", "true" if advertise else "false", commented=True)
+    if worker_binaries_dir is not None:
+        text = set_value(text, "worker_binaries_dir", toml_str(worker_binaries_dir), commented=True)
     return text
+
+
+# ── 버전 프로브 켜기(M8 §4.7) ─────────────────────────────────────────────────
+
+_PROBE_HEAD = re.compile(r"^# \[\[probes\]\]\s*$")
+_PROBE_ARGV = re.compile(r'^# argv = \["([^"]+)"')
+_PROBE_NAME = re.compile(r'^# name = "([^"]+)"')
+_LIVE_PROBES = re.compile(r"^\[\[probes\]\]", re.M)
+
+
+def _probe_groups(lines: list[str]) -> list[tuple[int, int, str, str]]:
+    """템플릿 목록의 프로브 묶음 — (시작 줄, 끝 줄(포함하지 않음), 프로브 이름, 프로그램). 묶음은
+    `# [[probes]]` 에서 시작해 `#` 하나짜리 줄이 이어지는 동안이다 — `##` 설명 · 빈 `#` 줄 · 다음
+    `# [[probes]]` 가 끝이다. 그 묶음의 `# [[tools]]` 블록이 함께 든다."""
+    groups: list[tuple[int, int, str, str]] = []
+    i = 0
+    while i < len(lines):
+        if not _PROBE_HEAD.match(lines[i]):
+            i += 1
+            continue
+        end = i + 1
+        while (
+            end < len(lines) and lines[end].startswith("# ") and not _PROBE_HEAD.match(lines[end])
+        ):
+            end += 1
+        name = program = ""
+        for ln in lines[i:end]:
+            if not name and (m := _PROBE_NAME.match(ln)):
+                name = m.group(1)
+            if not program and (m := _PROBE_ARGV.match(ln)):
+                program = m.group(1)
+        groups.append((i, end, name, program))
+        i = end
+    return groups
+
+
+def enable_probes(text: str, found: Callable[[str], bool]) -> tuple[str, list[str]]:
+    """`server.toml` 의 목록에서 `found(프로그램)` 이 참인 프로브의 `[[probes]]` ·
+    `[[tools]]` 블록을 주석에서 꺼낸다 — `#` 하나짜리 줄의 `# ` 만 떼고 `##` 설명은 두며 줄 수는
+    그대로다. 이미 `[[probes]]`
+    가 하나라도 있으면(관리자가 쓴 목록) 아무것도 고치지 않는다. 켠 프로브의 이름을 함께 준다."""
+    if _LIVE_PROBES.search(text):  # mutcheck: m8-probes-overwrite-admin-list
+        return text, []
+    lines = text.splitlines(keepends=True)
+    enabled: list[str] = []
+    for start, end, name, program in _probe_groups(lines):
+        if not program or not found(program):
+            continue
+        for k in range(start, end):
+            lines[k] = lines[k][2:]
+        enabled.append(name)
+    return "".join(lines), enabled
 
 
 def template_value(template: str, key: str) -> str | None:
@@ -569,6 +676,7 @@ def install_commands(
     label: str,
     log: Path,
     uid: int | None = None,
+    worker: bool = False,
 ) -> list[str]:
     """사람이 칠 명령(⛔ Q9: setup 은 등록도 시작도 하지 않는다).
 
@@ -583,6 +691,8 @@ def install_commands(
     # 나온다 — 그래서 문장이 둘 다 말하고, 바꿔 끼우는 길도 가리킨다(P5 B-E2)
     if manager == LAUNCHD:
         start = f"launchctl bootstrap {gui_domain(uid)} {q(str(installed))}"
+        if worker:  # 안에서 치운 워커의 이름표에는 launchd 의 꺼짐 표시가 남는다(M10 §13 25 행)
+            start = f"launchctl enable {gui_domain(uid)}/{q(label)} && {start}"
         swap = "launchctl bootout, cp without -n, launchctl bootstrap"
     else:
         unit = installed.name
@@ -597,7 +707,13 @@ def install_commands(
 
 
 def replace_commands(
-    manager: str, *, staged: Path, installed: Path, label: str, uid: int | None = None
+    manager: str,
+    *,
+    staged: Path,
+    installed: Path,
+    label: str,
+    uid: int | None = None,
+    worker: bool = False,
 ) -> list[str]:
     """이미 올라간 서비스를 setup 이 쓴 파일로 바꿔 끼우는 순서(P5 B-E2) — 내리고, 덮어
     쓰고(`cp`, `-n` 없이), 다시 올린다. `--force service` 로 다시 썼을 때와 같은 라벨이 이미
@@ -606,9 +722,11 @@ def replace_commands(
     copy = f"cp {q(str(staged))} {q(str(installed))}"
     if manager == LAUNCHD:
         gui = gui_domain(uid)
+        enable = [f"launchctl enable {gui}/{q(label)}"] if worker else []
         return [
             f"launchctl bootout {gui}/{q(label)}",
             copy,
+            *enable,
             f"launchctl bootstrap {gui} {q(str(installed))}",
         ]
     unit = q(installed.name)
@@ -1007,6 +1125,10 @@ class RcmService:
     #: 읽지 못했지만 이름이 다른 프로그램의 것이라 건너뛴 파일의 경고 — 거절하지 않고 보고에 남긴다
     #: (batch 11 MED)
     warning: str | None = None
+    #: 서비스 자리에 있는 풀지 않은 경로(`file` 은 심링크를 푼 경로다) — 한 줄 설치의
+    #: `remove_service` 가 이 항목만 지운다. 링크인 항목은 링크만 없어지고 대상은 그대로다
+    #: (M8 §4.10, IN154)
+    entry: Path | None = None
 
 
 #: 운영 서비스에서 견주는 자리와 거절 문장의 이름
@@ -1043,6 +1165,7 @@ def production_refusal(
     force_service: bool,
     fold_case: bool,
     installed: Path | None = None,
+    left_config: Path | None = None,
 ) -> str | None:
     """setup 이 쓸 자리(`targets`: 플래그 이름 → 경로)가 이 머신의 rcm 서비스가 쓰는 것이면 그
     거절 문장, 아니면 None. 우회 플래그는 없다.
@@ -1079,9 +1202,24 @@ def production_refusal(
     def own(svc: RcmService) -> bool:
         return force_service and ours(svc)
 
+    def left(svc: RcmService) -> bool:
+        """끊은 설정을 읽는 setup 자신의 서비스 하나(M13 결정 706, M10 §13 24 행) — 읽는 설정의
+        진짜 경로가 이번에 쓸 `worker.toml` 과 같고(1), 나머지 셋은 `ours` 의 조건 그대로다.
+        (2) 끊은 설정이라는 판정은 부르는 쪽이 하고 `left_config` 로 넘긴다."""
+        return (
+            left_config is not None
+            and svc.config is not None
+            and same_or_inside(svc.config, left_config, fold_case=fold_case)
+            and same_or_inside(left_config, svc.config, fold_case=fold_case)
+            and ours(svc)
+        )
+
     for flag, target in targets.items():
         for svc in services:
             for attr, what in PRODUCTION_PIECES:
+                # 그 서비스의 설정 검사만 뺀다 — 서비스 파일 · data_dir · venv 는 그대로
+                if attr == "config" and left(svc):  # mutcheck: setup-left-config-exception-widens
+                    continue
                 value = getattr(svc, attr)
                 for root in value if isinstance(value, tuple) else (value,):
                     if root is not None and same_or_inside(target, root, fold_case=fold_case):
@@ -1093,7 +1231,7 @@ def production_refusal(
                             f"was written){hint}"
                         )
     for svc in services:
-        if mine.intersection(names(svc.names)) and not own(svc):
+        if mine.intersection(names(svc.names)) and not own(svc) and not left(svc):
             return (
                 f"--label {label}: this is {svc.name}'s label — refusing (nothing was written); "
                 f"{svc.file} is installed and is not a file this setup wrote. Pass another "

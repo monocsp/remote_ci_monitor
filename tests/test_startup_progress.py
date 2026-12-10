@@ -138,6 +138,7 @@ def test_the_declared_total_matches_what_the_server_actually_turns_on(tmp_path):
     # `serve()` 가 App 보다 먼저 찍는 셋
     progress.step("port")
     progress.step("database")
+    progress.step("identity")  # M9 PR6 — 같은 신원 검사(⑤)
     progress.step("presets")
     app = App(cfg, store)
     try:

@@ -688,6 +688,7 @@ AdminRun(argv: tuple[str, ...], undo: tuple[str, ...] | None = None, fallback: t
     # sudo -n -- <absolute fallback>, once. The action fails only when both fail.
 AdminWrite(path: str, content: bytes, mode: int, undo: Literal["remove", "restore"], undo_guard: AdminCheck | None = None)
     # content written by the user into the temp folder (0600), then sudo -n -- /usr/bin/install -m <mode> <tmp> <path>.
+    # (§13 26 행이 이긴다: 지어진 길은 root 만의 `mktemp -d /var/tmp/rcm-admin.XXXXXXXX` · `tee` · `install -o root` · `cmp` · `rm -rf` 다.)
     # "restore" (7th ed.): two names are read at plan time, like rule (다), with os.path.lexists in the user's rights.
     #   1. <dir>/.<name>.rcm-install-before exists: it is the original kept by an earlier run. No new copy.
     #      undo = sudo -n -- /bin/cp -p <before copy> <path>; if `install` fails, the action runs the same cp.
@@ -2087,3 +2088,49 @@ scenario-author 는 표에 없는 비회귀 소비자 넷을 따로 적었다. d
 | 23 | 명세에 없음 | (PR2) doctor: 프로브는 이 컴퓨터에 없는데 그 도구는 있을 때 | 정의 없음 | `versions_unknown` 에 `here_error` 로 올린다. 도구도 없으면 `to_install` 에만 올린다 | 프로브는 서비스의 환경으로 재고 도구는 프리셋의 환경으로 잰다. 견주지 못했는데 두 목록이 모두 비어 설치할 것이 없다고 읽혔다 |
 | 24 | 명세에 없음 | (PR2) doctor JSON 과 웹 제목의 나머지 | 정의 없음 | 없는 도구는 `differs` 로 또 올리지 않는다. 이 OS 의 안내나 단계가 없으면 `install` 과 `method` 는 null 이다. `docs` 는 없으면 빈 글이다. 서비스의 PATH 를 모르면 `applies` 는 null 이다. 워커가 아닌 역할에서는 두 목록이 비어 있다. 코디네이터의 값도 이 컴퓨터의 값처럼 홈 폴더를 가린다. 웹의 `probe.uncompared_old` 글은 두었지만 머신 표는 쓰지 않는다 | 명세가 비워 둔 작은 칸이다. 홈 폴더를 한쪽만 가리면 서버와 doctor 의 낱말이 달라진다. 옛 서버는 `coordinator_match` 를 보내지 않아 태그 자체가 없다 |
 | 25 | 명세와 다름 | (PR2) `/worker/spec` 의 `tools[]` 를 정확히 비교하던 시험 | §5.1 은 그런 잠금을 찾지 못했다고 적었다 | `tests/test_doctor_cli.py` 의 TD15 시험이 목록을 정확히 비교해 실패했다. 명세가 정한 새 키 다섯을 기대값에 더했고 비교는 느슨하게 하지 않았다 | §5.1 을 쓸 때의 검색이 이 시험을 놓쳤다 |
+| 26 | 명세와 다름 | (PR4) 관리자 쓰기 `AdminWrite` 가 파일을 놓는 길(§4.5 의 꼴 설명 · IN134 · IN163) | 사용자가 0600 임시 폴더에 내용을 쓰고 `sudo -n -- /usr/bin/install -m <모드> <임시> <경로>` 한 명령으로 놓는다. 시험이 잠근 기록 순서는 `install -m …` · R · C · U · `rm -f <경로>` 다 | 쓰기 하나가 같은 sudo 세션 안의 명령 다섯이다. `/usr/bin/mktemp -d /var/tmp/rcm-admin.XXXXXXXX`, `/usr/bin/tee <루트 임시>/content`(내용은 표준 입력), `/usr/bin/install -m <모드> -o root <루트 임시>/content <경로>`, `/usr/bin/cmp <루트 임시>/content <경로>`, `/bin/rm -rf <루트 임시>` 다. `install` 이 실패하면 `cmp` 는 부르지 않는다. 사용자 쪽 `rcm-admin-*` 임시 폴더는 없다. IN134 의 가 · 나 · 다와 IN163 이 이 정확한 목록을 잠그고 뒤 명령의 위치가 넷씩 밀렸다. 잠금을 느슨하게 하지 않았다. M10 의 `EXTRA_ADMIN_STEPS` 쓰기도 같은 길을 탄다 | 사용자만 쥔 임시 파일을 root 가 열면 같은 사용자의 다른 프로세스가 `install` 직전에 내용을 바꿔칠 수 있다(M10 PR4 검토 2라운드 HIGH). 처음에는 설치 뒤 사용자 권한으로 되읽어 견주려 했으나 읽을 수 있는 mode 의 파일에만 맞았다. root 의 `cmp` 는 모든 mode 에 맞는다. 메인 세션의 결정이고 오너 확인 전이다 |
+| 27 | 명세에 없음 | (PR4) `Spawn` 과 `Env` 의 새 칸 | `Spawn` 의 표준 입력은 `devnull` 이나 `tty` 다. `Env` 의 칸은 명세가 이름 붙인 것뿐이다 | `Spawn.input`(바이트)이 표준 입력으로 흐른다. `Env` 에 `read_bytes` · `listdir` · `resolve` 가 더해졌다. 처음 구현이 더한 `spawn` · `doctor` · `ask` · `interactive` · `lexists` · `read_file` · `trusted` · `user` · `uid` · `elevated` 도 명세에 없다. sudo 가 암호를 묻는 길은 그대로 `/dev/tty` 다 | 내용이 사용자 소유 파일을 거치지 않고 root 에게 가야 한다(26 행). 시험이 `subprocess` 를 가로채는 대신 `Spawn` 값의 깃발을 읽는다 |
+| 28 | 명세에 없음 | (PR4) 설치가 부르는 sudo 의 경로와 sudo 가 없을 때 | 정의 없음 | 설치는 `SAFE_ADMIN_PATH` 에서 찾은 sudo 의 절대 경로로 부른다. 없으면 거절한 것으로 세고 아무것도 띄우지 않는다. 요약은 `not done (sudo not found): …` 로 말하고 상태는 `no-sudo` 다. 관리자 단계 도구의 `argv[0]` 도 화면을 그리기 전에 같은 목록에서 절대 경로로 풀어, 화면과 실행이 같은 argv 다 | `PATH` 앞에 놓인 가짜 `sudo` 를 부르지 않게 한다. 관리자 암호를 거절한 것과 sudo 가 없는 것은 사람이 할 일이 다르다 |
+| 29 | 명세에 없음 | (PR4) `sudo -v` 를 기다리는 동안의 신호와 유지 스레드(§4.5 (바) · 약속 U ①) | 신호의 되돌림 규칙은 관리자 단계가 도는 동안만 정한다 | `sudo -v` 의 암호 질문 도중 SIGTERM 이나 SIGHUP 이 오면 `sudo -k` 뒤 128 + 신호 번호로 끝낸다. Ctrl-C 는 전과 같이 거절이다. 60초 sudo 유지 스레드는 `Event.wait(60)` 로 돌고 `sudo -k` 앞에서 멈춘다. 시험은 시작과 멈춤만 본다 | 암호를 묻는 도중의 끊김이 명세의 빈칸이었다. 주입한 시계는 그 스레드를 움직이지 못한다 |
+| 30 | 명세에 없음 | (PR4) `bin_dirs` 를 서비스에 적용하는 길과 도구의 범위(§4.2 의 14) | 자기 워커 서비스 파일을 다시 쓴다고만 적었다 | 서비스 파일이 바뀌면 준비된 사본에서 다시 등록하고 바뀌지 않았으면 `restart_service` 만 부른다. 어느 쪽이든 서비스 관리자 다시 읽기는 한 번이다. 도구는 역할 `worker` 에만 적용한다. 코디네이터의 방화벽은 PR4 가 최소판으로 짓고 PR5 가 다시 쓴다. 단계 실패 줄은 480자에서 자른다 | 다시 읽기가 둘이면 IN111 · IN141 이 깨진다. 처음의 160자는 IN168 의 「복사본이 막혔다」 문장을 잘랐다 |
+| 31 | 명세와 다름 | (PR3) `current` 의 `bin` 과 1단계가 휠을 넘기는 길(§4.1) | `current` 는 `versions/<판>` 을 가리키고 서비스는 `current/bin/rcm` 을 돌린다. 1단계는 새 환경 변수를 읽지 않는다 | `versions/<판>/bin` 이 `venv/bin` 으로 가는 상대 링크라서 `current/bin/rcm` 이 풀린다. sh 는 휠을 `sys.path` 에 올리고 `python -I -c` 로 `install.bootstrap` 을 부른다. sh 가 읽는 환경 변수는 WSL 확인을 시험하는 `RCM_INSTALL_PROC_VERSION` 하나다. PR4 가 내려받은 파이썬을 자식에게 넘기려 `RCM_INSTALL_STANDALONE` · `RCM_INSTALL_PY_VERSION` · `RCM_INSTALL_PY_TARGET` 셋을 더했다. sh 가 먼저 지워 바깥 값이 자식을 다른 폴더로 보내지 못한다 | 명세의 두 문장은 venv 가 `versions/<판>/venv` 에 있으면 함께 지킬 수 없다. 휠 경로를 1단계가 어떻게 아는지는 명세에 없었다. 새 이름은 `docs/usage.md` 의 잠금 시험이 읽는다 |
+| 32 | 명세에 없음 | (PR3) `setup.run` 의 `World` 와 코디네이터 역할의 설치(§4.2 의 9 · 12 · 13) | `World.on_written(plan)` 을 쓰고 안내 줄은 그대로 둔다. 코디네이터 설치와 `ready` 는 PR5 의 몫이다 | `World` 에 더하기만 한 칸 둘이 있다. `on_written` 은 쓴 뒤에 불리고 `report`(False 면 「다음 · 안내 · 지우는 법」 덩어리를 숨기고 경고와 짝지은 줄은 남긴다)다. 설치가 서비스를 직접 등록하므로 setup 이 찍는 복사 · bootstrap 줄은 틀리기 때문이다. PR3 은 코디네이터 서비스도 같은 길로 등록하고 `/api/health` 를 60초까지 기다린다. 설치된 코디네이터를 올리면 PR5 가 바꿀 때까지 종료 1 이다. 새 워커 설정은 `core.install.WORKER_IMPLEMENTATION`(`python`)과 견주는 검사이고 변이 `m8-install-default-rust` 는 그 상수를 뒤집는다 | `World.on_written` 이 PR1 의 공유 목록에 이름만 있고 기준 커밋에 없었다. 설치가 `implementation` 을 쓰지 않으므로 §7.2 의 「rust 를 적는 변이」 는 쓰기가 아니라 검사의 변이가 된다 |
+| 33 | 명세에 없음 | (PR3) 잠긴 시험과 닻(§5.1) | 표에 명령 참조 · 시작하기 · 변이 닻의 잠금이 없다 | `tests/test_docs_front_door.py` 의 「모든 명령과 옵션을 적는다」 시험은 `rcm web` 파서가 생겨 빨개져서 `docs/commands.md` 와 `docs/commands.ko.md` 에 `rcm web` 행을 더해 초록으로 했다. `tests/test_docs_m5t.py` 의 시작하기 세부 절 넷 잠금은 한 줄 설치 절을 1절 앞의 최상위 절로 두어 지켰다. 변이 `m5q-follow-serve-follows` 와 `setup-scan-unreadable-rcm-skipped` 는 줄이 옮겨져 같은 커밋에서 닻을 다시 달았다. PR4 에서 `m8-blocked-becomes-main` 과 `m8-tools-before-pairing` 도 `_setup_namespace(args, env)` 로 바뀐 줄에 다시 달았다 | §5.1 의 검색이 놓친 잠금이다. 시험 자체는 느슨하게 하지 않았다 |
+| 34 | 명세와 다름 | (PR5) 코디네이터를 올릴 때 토큰을 내는 명령의 인자 순서(§4.8) | `rcm token add <이름> --admin --config …` | `rcm token --config <server.toml> add <이름> --admin` 이다. 코드와 단위 대역이 실제 CLI 순서를 쓴다 | 명세의 순서는 `argparse` 가 거절한다. e2e 가 찾았다 |
+| 35 | 명세에 없음 | (PR5) 올리기의 일지 단계와 죽은 뒤 다시 실행하는 길(§4.8) | 일지 단계의 이름과 다시 실행의 길은 정의 없음 | 일지는 멈추기 전 `stopping`, `current` 를 옮긴 뒤 시작 전 `switched`, 시작 호출이 돌아온 뒤 `started` 를 쓴다. 되돌릴 때는 옛 판을 띄우기 앞에 `rolling-back` 을 쓰고, 다시 실행하면 실패한 판을 시작하지 않고 곧장 되돌린다. DB 복구가 실패하면 `started` 로 되쓴다. `rolling-back` 인데 DB 파일이 없으면 빈 DB 로 옛 판을 띄우지 않고 「Going back」 안내로 간다. `started` 에서 새 판이 이미 답하면 다시 시작하지 않는다. 같은 판을 다시 실행하고 일지가 없을 때 코디네이터가 이미 그 판으로 답하면 그렇다고 말하고 종료 0 이다 | 죽은 올리기를 다시 실행했을 때 옛 판과 새 판 가운데 어느 쪽을 믿을지가 명세에 없었다. 되돌리는 도중의 죽음이 빈 DB 위의 옛 판 기동으로 끝나면 안 된다 |
+| 36 | 명세에 없음 | (PR5) 올리는 도중의 SIGINT 와 되돌릴 때의 임시 토큰(§4.8) | 올리기의 신호 규칙과 임시 토큰 `rcm-install-upgrade-*` 의 폐기는 정의 없음 | 주 스레드에서 `stopping` 을 쓴 때부터 새 판이 답할 때까지, 그리고 DB 를 되돌린 때부터 옛 판이 답할 때까지 SIGINT 를 잡아 두었다가 종료 130 으로 끝내고 일지를 남긴다. 등록이 실패한 채 신호가 와도 시작 실패 처리를 거친다. 「Going back」 에서 DB 헤더가 그대로이면 임시 토큰은 옛 판과 함께 폐기하고 헤더가 올랐거나 못 읽으면 남기고 그렇다고 말한다. 서버 자신의 백업은 `backup/rcm.sqlite3.failed-<판>-<UTC>` 로 옮기고 지우지 않는다 | 오너 결정(검토 2라운드 LOW 4). 올라간 헤더 때문에 옛 판이 거절당하는 것을 막는다 |
+
+### 13.1 끊은 컴퓨터를 다시 연결할 때
+
+M13 명세(`docs/m13-workplan.md` §4.8 · 결정 691)가 끊은 뒤의 치우기를 바꾸면서 이 명세에서 달라지는 것이다. 아직 짓지 않았으므로 「만든 것」 칸에는 지을 것을 적었다. 본문(§0 ~ §12)과 다르면 §13 이 이긴다. 번호는 위의 표와 겹치지 않게 M13-1 부터 따로 매긴다.
+
+| # | 표시 | 무엇 | 명세 | 만든 것 | 까닭 |
+|---|---|---|---|---|---|
+| M13-1 | 명세와 다름 | `register_service` 의 launchd 쪽(§4.10) | 올라가 있으면 `bootout`, 그다음 `bootstrap` | `bootout`(올라가 있을 때) → **`launchctl enable gui/<uid>/<label>`** → `bootstrap`. PR3 이 짓는다 | 끊을 때 `remove_service(from_inside=True)` 가 `launchctl disable` 을 부른다. launchd 는 그 꺼짐을 서비스 파일과 따로 기억한다. 켜지 않으면 다시 연결할 때 `bootstrap` 이 실패할 수 있다(실기로 잰 값은 `—`, IN173 이 잰다) |
+| M13-2 | 명세와 다름 | `register_service` 의 systemd 쪽(§4.10) | `daemon-reload`, `enable --now` | `daemon-reload`, `enable`, **`restart`**. PR3 이 짓는다 | 끊은 워커가 아직 치우는 중이면 유닛이 돌고 있다. `enable --now` 는 도는 유닛을 다시 띄우지 않으므로 옛 프로세스가 종료 0 으로 끝난 뒤 새 워커가 없다. 멈춘 유닛에서 `restart` 는 시작과 같다 |
+| M13-3 | 명세와 다름 | 설치 단계 5 · 8 · 9 의 「이미 됐다」 판정과 12 의 등록(§4.2) | 서비스가 있으면 그대로 두고, 짝지은 설정이 있고 hello 가 ok 면 건너뛴다. 넘겨받는 서비스는 짝짓지 않고 다시 등록한다 | 토큰이 끊은 표식(`left.json`, `state: "left"`)과 맞는 `worker.toml` 은 「설치됨」으로도 「짝지었음」으로도 세지 않는다. 짝짓기를 하고, 등록 바로 앞에 옛 서비스를 치우고, 등록한다. editable 서비스와 서버 서비스의 거절(555 · 567)은 이 판정보다 먼저이고 그대로다. **M10 PR1 이 짓는다**(M10 §13 16, LV165). IN33 과 IN45 의 결과는 그대로다(표식이 없는 컴퓨터) 짝지은 뒤 등록 앞에서 끊긴 실행을 잇는 것은 M10 §13 16 행의 (3)이다. | M10 의 치우기가 `worker.toml` 을 마지막에 지우게 되어 치우는 동안 옛 설정이 남는다. hello 는 폐기된 `pair_id` 에도 통과한다. `register_service` 의 복사(`cp -n` 과 `cmp`)는 이미 있는 서비스 파일을 바꾸지 않는다 |
+| M13-4 | 명세에 없음 | 등록된 워커 서비스 파일과 준비된 사본의 바이트(§4.2 의 14 · §4.10 의 넘겨받기) | `bin_dirs` 를 넣을 때 자기 워커 서비스 파일을 다시 쓴다고만 적었다. 준비된 사본은 정의 없음 | 설치가 등록하거나 다시 쓰는 워커 서비스 파일은 늘 설정 폴더의 `service/<라벨 파일>`(`core.setup.staged_service_dir`)에 먼저 쓰고 같은 바이트를 서비스 자리에 둔다. 넘겨받은 서비스를 등록할 때는 PR3 이, `bin_dirs` 를 PATH 에 넣을 때는 PR4 가 그렇게 짓는다 | 끊은 뒤 치우는 동안 다시 연결하는 예외(M13 결정 706, M10 §13 24)는 바이트가 setup 의 것인 서비스에만 든다. 서비스 자리의 파일만 고치면 도구를 설치한 컴퓨터만 다시 연결이 거절된다 |
+
+### 13.2 더하는 행
+
+본문의 시나리오 표에 이어지는 행이다. 본문(§0 ~ §12)과 다르면 §13 이 이긴다.
+
+<!-- scenario-prefix: IN -->
+| ID | 시나리오 | 확인할 결과 | 어디서 | PR |
+|---|---|---|---|---|
+| IN171 | [꺼 둔 라벨을 다시 등록] 가짜 launchd 에서 라벨이 `disable` 된 상태다(`bootstrap` 은 꺼진 라벨에 실패한다) | `register_service` 가 `enable` 을 `bootstrap` 보다 먼저 부르고 로드된 잡이 하나다 | 단위(가짜 서비스 관리자) | PR3 |
+| IN172 | [도는 유닛을 다시 등록] 가짜 systemd 에서 같은 유닛이 옛 프로세스로 돌고 있다 | `register_service` 뒤 옛 프로세스가 멈춤을 받고 새 프로세스가 하나 돈다 | 단위(가짜 서비스 관리자) | PR3 |
+| IN173 | [끊고 바로 다시 연결 · 실기] 시험용 Mac 의 서브를 메인 화면에서 끊고 치우기가 끝나기 앞과 뒤에 한 번씩 설치 줄을 다시 실행한다 | 두 번 모두 새 서비스가 로드되고 `rcm machines` 에 그 컴퓨터가 보인다 (live) | 실기(시험용 Mac) | PR5 또는 M10 PR1 가운데 늦은 쪽 |
+| IN174 | [도구 폴더와 준비된 사본] 설치가 `bin_dirs` 를 워커 서비스의 PATH 에 넣는다 | 설정 폴더의 준비된 파일과 서비스 자리의 파일이 바이트까지 같고 PATH 맨 앞에 그 폴더가 있다 | 단위(임시 HOME · 가짜 서비스 관리자) | PR4 |
+| IN175 | [넘겨받은 서비스와 준비된 사본] 표지가 없고 표준 라벨의 pipx 워커 서비스 하나가 있으며 설정 폴더에 `service/` 가 없다. 설치가 그것을 넘겨받는다 | 설정 폴더의 `service/<라벨 파일>` 이 있고 서비스 자리의 파일과 바이트가 같다 | 단위(임시 HOME · 가짜 서비스 관리자) | PR3 |
+
+### 13.3 변이
+
+본문의 변이에 더한다. 본문(§0 ~ §12)과 다르면 §13 이 이긴다.
+
+| 이름 | 망가뜨리는 것 | 빨개지는 행 | PR |
+|---|---|---|---|
+| `m8-register-skips-enable` | `launchctl enable` 을 뺀다 | IN171 | PR3 |
+| `m8-register-leaves-the-old-process` | systemd 에서 `restart` 대신 `enable --now` 를 쓴다 | IN172 | PR3 |
+| `m8-tools-path-only-in-the-installed-file` | `bin_dirs` 를 서비스 자리의 파일에만 넣는다 | IN174 | PR4 |
+| `m8-adopted-service-without-a-prepared-copy` | 넘겨받은 서비스의 파일을 준비된 사본 없이 서비스 자리에 바로 쓴다 | IN175 | PR3 |

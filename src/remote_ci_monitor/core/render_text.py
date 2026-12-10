@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping
 from datetime import datetime, tzinfo
+from decimal import Decimal
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -544,6 +545,9 @@ def verdict_text(code: Any, detail: Any = None, state: Any = None) -> str:
     if state == "down" or code == "worker_down":
         return "down"
     if state == "eligible" or code == "ok":
+        # M7 PR3 — 증명할 수 없어 오늘처럼 받는 머신은 그 까닭을 함께 말한다
+        if d.get("unproven"):
+            return f"eligible, taken without proof ({d['unproven']})"
         return "eligible"
     tools = ", ".join(str(t) for t in (d.get("tools") or []))
     check = str(d.get("check") or "check")
@@ -573,13 +577,126 @@ def verdict_text(code: Any, detail: Any = None, state: Any = None) -> str:
         return "fingerprint unknown"
     if code == "no_local_lanes":  # 분배 전용 서버의 `@local`(M5t-a 결정 243)
         return "no local lanes (lanes = 0)"
+    # M7 — 돌 수 있나의 새 줄 여덟(결정 520~523). 숫자와 이름은 서버가 보낸 그대로, 없으면 `—`
+    if code == "os_mismatch":
+        need = ", ".join(str(x) for x in (d.get("need") or [])) or DASH
+        return f"needs {need}, is {d.get('have') or DASH}"
+    if code == "script_missing":
+        names = ", ".join(str(x) for x in (d.get("names") or [])) or DASH
+        return f"script {names} missing"
+    if code == "repo_not_on_machine":
+        return f"no {d.get('repo') or DASH} repo"
+    if code == "needs_secrets":
+        return "needs secrets (runs on the server only)"
+    if code == "memory_short" and d.get("exceeds_total"):
+        # 기다려도 풀리지 않는다 — 남은 양이 아니라 요구가 이 컴퓨터보다 크다는 것을 말한다
+        return f"memory needs {_num_unit(d.get('need_gb'))}, more than this machine has"
+    if code in ("disk_short", "memory_short"):
+        label = "disk" if code == "disk_short" else "memory"
+        return f"{label} {_num_unit(d.get('free_gb'))} free, needs {_num_unit(d.get('need_gb'))}"
+    if code == "gpu_busy":
+        if d.get("note") == "no_gpu" or d.get("util") is None:
+            return "no GPU"
+        return f"GPU {_num_unit(d.get('util'), '%')} busy (max {_num_unit(d.get('max'), '%')})"
+    if code == "facts_missing":
+        facts = ", ".join(str(x) for x in (d.get("facts") or [])) or DASH
+        return f"unknown: {facts}"
+    # M7 PR3 — 시운전. 횟수는 서버가 보낸 그대로이고 모르면 `—`(0 으로 짓지 않는다)
+    if code == "trial_needed":
+        done = d.get("equal") if isinstance(d.get("equal"), int) else DASH
+        need = d.get("need") if isinstance(d.get("need"), int) else DASH
+        return f"trial {done}/{need}{_trial_last_text(d.get('last'))}"
+    if code == "trial_unavailable":
+        return f"cannot be proven ({d.get('why') or DASH})"
     return str(code) if code else DASH
+
+
+def _trial_last_text(last: Any) -> str:
+    """마지막으로 달랐던 점 — ` · last: #821 succeeded, trial #904 failed at pytest`. 달랐던 적이
+    없거나 세지 않은 시운전(`void`)이면 빈 글이다."""
+    if not isinstance(last, Mapping) or last.get("result") != "different":
+        return ""
+
+    def got(side: Any) -> str:
+        side = side if isinstance(side, Mapping) else {}
+        text = str(side.get("state") or DASH)
+        if side.get("step"):
+            text += f" at {side['step']}"
+        elif side.get("exit") not in (None, 0):
+            text += f" (exit {side['exit']})"
+        return text
+
+    def number(key: str) -> str:
+        return str(last[key]) if last.get(key) is not None else DASH
+
+    return (
+        f" · last: #{number('base')} {got(last.get('base_got'))}, "
+        f"trial #{number('trial')} {got(last.get('trial_got'))}"
+    )
+
+
+def _num_unit(value: Any, unit: str = " GB") -> str:
+    """`7.5` → `7.5 GB`(`unit` 은 `%` 도 된다). 수가 아니면 `—`: 모르는 값을 0 으로 짓지 않는다.
+    이름이 `_gb`(메모리 바이트 → GiB)와 겹치면 안 된다: 겹쳐서 `rcm top` 의 메모리 줄이 깨졌다."""
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return DASH
+    # `+ 0.0` 은 음수 0(`-0`)을 0 으로 만든다. 판정이 쓴 자릿수를 그대로 지킨다 — `.1f` 로 자르면
+    # 50.04 % 가 「50% busy (max 50%)」, 0.04 GB 가 「0 GB」가 된다. `Decimal` 은 지수 없이 쓴다
+    text = format(Decimal(repr(value + 0.0)), "f")
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return text + unit
 
 
 def placement_note_text(note: Mapping[str, Any]) -> str:
     """배치 메모 하나 → `<이름>: <짧은 사유>`. 이름은 이름표, 없으면 워커 id(가정 C5)."""
     name = note.get("display_name") or note.get("worker") or "?"
     return f"{name}: {verdict_text(note.get('code'), note.get('detail'), note.get('state'))}"
+
+
+def machine_reasons_text(notes: Any) -> str:
+    """eligible 이 아닌 메모를 ` · ` 로 이은 글. 없으면 빈 글이다(`unknown` 을 지어내지 않는다)."""
+    parts = [
+        placement_note_text(n)
+        for n in (notes if isinstance(notes, list) else [])
+        if isinstance(n, Mapping) and n.get("state") != "eligible"
+    ]
+    return " · ".join(parts)
+
+
+def is_load_block(note: Mapping[str, Any]) -> bool:
+    """이 배치 메모가 저절로 풀리는 부하 이유인가 — 지금 모자란 메모리 · 바쁜 GPU. GPU 가 없음
+    · 그 컴퓨터의 전체보다 큰 메모리 요구는 아니다(서버의 `_frees_itself` 와 같은 규칙)."""
+    detail = note.get("detail")
+    d = detail if isinstance(detail, Mapping) else {}
+    if note.get("code") == "memory_short":
+        return not d.get("exceeds_total")
+    if note.get("code") == "gpu_busy":
+        return d.get("note") != "no_gpu"
+    return False
+
+
+def submission_reason_head(blocked: Any) -> str:
+    """제출 직후 한 줄의 머리말 — 큐의 이유(`_why_none`)와 같은 말이다(PK8). 사람이 할 일이 있는
+    점검 실패(`check_failed` · 스스로 안 다시 걸리는 `check_needed`)가 있고 그것이 전부이거나 스스로
+    풀리는 부하 이유가 함께 있으면 `check failed`, 부하 이유뿐이면 `held by load`, 아니면
+    `no capable machine`."""
+    notes = [
+        b
+        for b in (blocked if isinstance(blocked, list) else [])
+        if isinstance(b, Mapping) and b.get("code") != "worker_down"
+    ]
+
+    def failed(b: Mapping[str, Any]) -> bool:
+        d = b.get("detail")
+        return b.get("code") == "check_failed" or (
+            b.get("code") == "check_needed" and isinstance(d, Mapping) and bool(d.get("recheck"))
+        )
+
+    frees = any(is_load_block(b) for b in notes)
+    if any(failed(b) for b in notes) and (frees or all(failed(b) for b in notes)):
+        return "check failed"
+    return "held by load" if frees else "no capable machine"
 
 
 def blocked_notes_text(notes: Any) -> str:
@@ -656,6 +773,52 @@ def placement_reason_text(row: Mapping[str, Any]) -> str | None:
     return f"{head} — {blocked_notes_text(row.get('placement_detail'))}"
 
 
+def _approx(seconds: Any) -> str:
+    """`~45s` · `~8m` · `~1h 05m` — 예상이라 초를 다듬는다. 모름은 `—`."""
+    if isinstance(seconds, bool) or not isinstance(seconds, int | float):
+        return DASH
+    s = max(0, int(round(seconds)))
+    if s < 60:
+        return f"~{s}s"
+    m = int(round(s / 60))
+    if m < 60:
+        return f"~{m}m"
+    return f"~{m // 60}h {m % 60:02d}m"
+
+
+def routing_choice_text(choice: Any) -> str | None:
+    """대기 행의 `routing_choice`(M7 §4.5) → 한 줄. 말할 것이 없으면 None.
+
+    `first-free` 는 적용하지 않은 예상이라 「going to」라고 말하지 않는다(`would go to … (not
+    applied)`). 근거가 없으면 먼저 비는 머신이 맡는다고 말한다. 서버는 코드와 숫자만 보내고 글은
+    여기서
+    짓는다(결정 37)."""
+    if not isinstance(choice, Mapping):
+        return None
+    code, machine = choice.get("code"), choice.get("machine")
+    options = [o for o in choice.get("options") or [] if isinstance(o, Mapping)]
+    if code in ("would_yield", "yielded") and isinstance(machine, str):
+        target = next((o for o in options if o.get("machine") == machine), None)
+        rest = [
+            f"{o.get('machine')} {_approx(o.get('finish_in_seconds'))}"
+            for o in options
+            if o is not target and o.get("finish_in_seconds") is not None
+        ]
+        first = _approx(target.get("finish_in_seconds")) if target is not None else DASH
+        if code == "yielded":
+            head, lead = f"going to {machine}", f"done in {first}"
+        else:
+            head, lead = f"would go to {machine} (not applied)", first
+        return f"{head} — " + ", ".join([lead, *rest])
+    if code == "no_history":
+        lacking = [
+            str(o.get("machine")) for o in options if o.get("source") not in (None, "measured")
+        ]
+        names = ", ".join(lacking) if lacking else (machine if isinstance(machine, str) else "?")
+        return f"first free machine — no history on {names}"
+    return None
+
+
 def placement_suffix(row: Mapping[str, Any]) -> str:
     """대기 행 이유 뒤에 붙는 꼬리: 지정 잡은 ` · on <워커>`, any-capable 은 ` · any machine`."""
     if row.get("state") not in (QUEUED, UPLOADING) or row.get("reason") in _PLACEMENT_REASON_HEAD:
@@ -684,9 +847,14 @@ def _plain_reason_text(row: dict[str, Any], workers: list[dict[str, Any]] | None
     if reason == "waiting_for_lane":
         ahead = row.get("ahead_job_id")
         return f"waiting for lane · behind #{ahead}" if ahead else "waiting for lane"
+    if reason == "waiting_for_machine":
+        return "waiting for a faster machine"
     if reason == "held_by_load":
         _n, why = held_summary(workers)
-        return f"held by load · {why}" if why else "held by load"
+        # 레인의 CPU 부하와 그 잡이 기다리는 컴퓨터의 까닭(메모리 · GPU)은 둘 다 보인다 — 하나가
+        # 다른 하나를 가리면 다른 컴퓨터의 레인 이야기로 읽힌다
+        notes = machine_reasons_text(row.get("placement_detail"))
+        return " · ".join(["held by load", *(x for x in (why, notes) if x)])
     if reason == "overdue":
         over = (est.get("elapsed_seconds") or 0) - (est.get("expected_seconds") or 0)
         return (
@@ -1238,6 +1406,10 @@ def render_queue_row(
         f"{row.get('key', '?'):<16} {src:<28} ← {req:<18} {timing:<24} {eta}  ({conf_text})",
         f"        {_reason_text(row, workers)}",
     ]
+    if state in (QUEUED, UPLOADING):
+        said = routing_choice_text(row.get("routing_choice"))
+        if said:  # M7 — 어디로 갈 것으로 보이나(적용하지 않은 예상이면 그렇게 말한다)
+            lines.append(f"        {said}")
     prog = row.get("progress")
     if prog and prog.get("phase") == "executing":
         total = prog.get("steps_total")
@@ -1528,4 +1700,45 @@ def render_pool(
                         f"{t.get('comm')} {_pct(t.get('cpu'))} {t.get('rss_mb')}MB" for t in top
                     )
                 )
+    return out
+
+
+def _signed_duration(seconds: Any) -> str:
+    """`5m 10s` · `-5m 00s`. 모름은 `—`(0 이 아니다)."""
+    if isinstance(seconds, bool) or not isinstance(seconds, int | float):
+        return DASH
+    return ("-" if seconds < 0 else "") + fmt_duration(abs(seconds))
+
+
+def decisions_lines(doc: Any, *, days: int) -> list[str]:
+    """`GET /api/routing` → `rcm machines --decisions` 의 표(M7 §4.2). 프리셋 · 모드마다 한 줄.
+
+    `net` 은 예상으로 한 셈이다 — 옮긴 잡이 그 컴퓨터에서 정말 얼마나 걸렸을지는 돌려 보기 전에는
+    모른다. 그 말을 표 아래에 한 줄로 적는다."""
+    items = doc.get("presets") if isinstance(doc, Mapping) else None
+    rows = [x for x in items or [] if isinstance(x, Mapping)]
+    if not rows:
+        return [f"no routing records in the last {days} days"]
+    head = ["preset", "mode", "decided", "moved", "other", "error", "saved", "net", "ready"]
+    table = [head]
+    for x in rows:
+        table.append(
+            [
+                str(x.get("preset") or "?"),
+                str(x.get("mode") or "?"),
+                str(x.get("decided", DASH)),
+                str(x.get("moved", DASH)),
+                str(x.get("other", DASH)),
+                _signed_duration(x.get("error")),
+                _signed_duration(x.get("saved")),
+                _signed_duration(x.get("net")),
+                str(x.get("ready") or DASH),
+            ]
+        )
+    widths = [max(len(r[i]) for r in table) for i in range(len(head))]
+    out = ["  ".join(c.ljust(w) for c, w in zip(r, widths, strict=True)).rstrip() for r in table]
+    out.append(
+        "net is an estimate: how long a moved job would really take on the other machine "
+        "is unknown until it runs there"
+    )
     return out

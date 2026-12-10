@@ -1453,10 +1453,13 @@ def test_a_dialog_drawn_over_a_minute_ago_says_when_it_was_read_and_still_sends_
     """노트북이 잠들었다 깼다. 물은 줄은 그대로 두고(DV121) 언제 읽은 것인지 적는다. 5초 차례에
     목록을 읽었든, 읽지 못했든, 쉬었든 같다."""
     said = (
-        r"^이 내용은 (\d\d):(\d\d):(\d\d) 에 읽은 것입니다\. 닫고 다시 열면 지금 상태를 보여"
+        r"^이 내용은 (?:\w+ \d+ · )?(\d\d):(\d\d):(\d\d) 에 읽은 것입니다\. "
+        r"닫고 다시 열면 지금 상태를 보여"
         if lang == "ko"
-        else r"^This was read at (\d\d):(\d\d):(\d\d)\. Close it and open it again to see"
+        else r"^This was read at (?:\w+ \d+ · )?(\d\d):(\d\d):(\d\d)\. "
+        r"Close it and open it again to see"
     )
+    # 90초 뒤가 자정을 넘으면 읽은 날짜가 앞에 붙는다(rcm-ci 4950 이 23:59 에 돌았다)
     with Chrome(tmp_path / f"chrome-dv-old-{turn}", window="1200,900") as c:
         _open(c, srv, [_BUSY], lang=lang)
         _rows(c, 1)

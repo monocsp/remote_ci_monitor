@@ -120,6 +120,11 @@ REASON_CANCELLING = "cancelling"
 REASON_PAUSED = "paused"
 REASON_NOT_SCHEDULED = "not_scheduled"
 REASON_WORKER_DOWN = "worker_down"
+#: `any-capable` 잡이 더 빨리 끝낼 다른 컴퓨터를 기다리고 있다(M7 §4.4 · §4.5). 스스로 풀리므로
+#: **`ACTIONABLE_REASONS` 에는 안 올린다**(`held_by_load` 와 같은 종류, 결정 45 · F92). 이 값이
+#: 없으면
+#: 노는 레인이 10초 동안 집지 않은 잡이 `not_scheduled`(경보)로 보인다.
+REASON_WAITING_FOR_MACHINE = "waiting_for_machine"
 #: 도는 원격 잡의 워커와 연락이 끊겼다 — 레인은 `down` 이지만 잡은 끊김 유예(G) 동안 `running`
 #: 으로 남는다(M5t-b §4.8 · 결정 276). 행동 가능하고 `worker_down` 바로 뒤다. 끝날 시각은 모른다.
 REASON_WORKER_UNREACHABLE_GRACE = "worker_unreachable_grace"
@@ -196,6 +201,28 @@ class InputSpec:
 
 
 @dataclass(frozen=True)
+class Needs:
+    """`[presets.needs]` — 프리셋이 머신에 요구하는 것(M7 결정 520~523). 고급 선택이라 적지 않아도
+    된다. 적지 않은 칸은 요구가 없다(그 사실을 몰라도 판정은 `facts_missing` 이 되지 않는다)."""
+
+    #: 호스트 표본의 `os` 값(`darwin` · `linux`). 비면 요구 없음
+    os: tuple[str, ...] = ()
+    #: 워커가 잡을 푸는 파일 시스템의 빈 공간(GiB)
+    disk_gb: float | None = None
+    #: 지금 남은 메모리(GiB, `total − used`)
+    memory_gb: float | None = None
+    #: GPU 가 있어야 하고 사용률이 이 값 이하여야 한다(%)
+    gpu_max_percent: float | None = None
+
+    @property
+    def needs_sample(self) -> bool:
+        """호스트 표본(운영체제 · 디스크 · 메모리 · GPU)을 봐야 하는 요구가 하나라도 있나."""
+        return bool(self.os) or any(
+            v is not None for v in (self.disk_gb, self.memory_gb, self.gpu_max_percent)
+        )
+
+
+@dataclass(frozen=True)
 class Preset:
     """서버 설정의 `[[presets]]` 하나. 세션은 이름과 입력값만 보낸다."""
 
@@ -251,6 +278,23 @@ class Preset:
     #: M11 — 통과한 일을 다시 돌리지 않을지. None = 적지 않음(tree 제출만 기본으로 재사용),
     #: True = 기본으로 빠지는 둘(git_ref · 공유 자원 그룹)을 켠다, False = 늘 빠진다
     reuse: bool | None = None
+    #: M7 — 이 프리셋이 머신에 요구하는 것. 적지 않으면 빈 `Needs`(요구 없음)
+    needs: Needs = field(default_factory=Needs)
+    #: M7 PR3 — 시운전 횟수의 뒷길(결정 527 · 528). None = 적지 않음(기본 10번, 스스로 한다),
+    #: 1~100 = 그 횟수, 0 = 증명 없이 믿는다(명세 2판까지의 `any-capable` 동작)
+    trial_runs: int | None = None
+    #: M7 PR4 — 먼저 끝날 곳으로 보내기의 뒷길(결정 526 · 533). None = 적지 않음 = `auto`(서버가
+    #: 기록을 보고 스스로 켜고 끈다), `"fastest"` = 늘 먼저 끝날 곳으로, `"first-free"` = 늘 오늘
+    #: 방식
+    machine_choice: str | None = None
+    #: M7 PR4 — 더 빠른 컴퓨터를 기다리는 시간의 상한(초, 0~3600). None = 300. 0 = 기다리지 않는다
+    yield_seconds: int | None = None
+    #: M7 PR7(결정 548) — 사람이 `placement` · `pool` · `pools` 를 하나도 적지 않은 프리셋이다.
+    #: 설정을 읽을 때 정한다(`config.parse_preset`). `placement` 는 `capable` 이 되고
+    #: 판정 · 시운전 · 양보 · 기록에서 `any-capable` 과 같다. 다른 점은 둘이다: 증명할 수
+    #: 없으면 보내지 않고 (`trial_unavailable`) 저장소 스위치가 꺼졌으면 `git_ref` 잡을
+    #: 다른 컴퓨터로 보내지 않는다
+    auto: bool = False
 
     def input_spec(self, name: str) -> InputSpec | None:
         for spec in self.inputs:
@@ -614,6 +658,36 @@ class Estimate:
     step_expected_seconds: float | None = None
 
 
+#: 로컬 레인의 화면 이름. 원격 워커는 토큰 이름이다
+LOCAL_MACHINE_NAME = "@local"
+
+
+def lane_computer(host_key: str | None, worker: str | None) -> str:
+    """레인이 사는 컴퓨터. 모르는 워커는 그 워커 혼자 쓰는 컴퓨터로 쳐서 `worker:<이름>` 이다."""
+    return host_key or f"worker:{worker or LOCAL_MACHINE_NAME}"
+
+
+@dataclass(frozen=True)
+class RouteOption:
+    """대기 잡 하나를 **한 컴퓨터**가 가장 일찍 끝낼 수 있는 레인(M7 §4.2).
+
+    컴퓨터(`host`)마다 하나다. `host` 는 `host_key` 이고, 모르는 워커는 그 워커 혼자 쓰는 컴퓨터로
+    쳐서 `worker:<이름>`(로컬은 `worker:@local`)이다. `worker` 는 그 레인의 워커 id(로컬은
+    None). 레인이 막혀 끝을 모르면 `start` · `end` 가 None 이다(0 이 아니다). `trusted` 는 그 레인이
+    비는 시각을 믿을 수 있나다 — 앞에 예상을 넘긴 · 멈춘 · 연락이 끊긴 잡이 있으면 거짓이다.
+    """
+
+    host: str
+    worker: str | None
+    lane: int
+    start: datetime | None
+    end: datetime | None
+    expected_seconds: float | None
+    source: str
+    sample_count: int
+    trusted: bool = True
+
+
 @dataclass(frozen=True)
 class QueueRow:
     """큐 표의 한 행 = 잡 + 서버가 계산한 순번·이유·추정."""
@@ -630,6 +704,10 @@ class QueueRow:
     placement_detail: tuple[PlacementNote, ...] = ()
     #: 이 행의 「사람이 할 일」 표식(M5s). 도는 행은 그 잡의 마지막 표식이다
     action: Action | None = None
+    #: 대기 잡이 들어갈 수 있는 컴퓨터마다 가장 일찍 끝낼 레인(M7 §4.2). 가장 이른 순. 못 놓으면 빔
+    options: tuple[RouteOption, ...] = ()
+    #: 큐 계산이 이 대기 잡을 놓은 레인 `(워커 id | None, 레인 번호)`. 못 놓았으면 None(M7 §4.5)
+    chosen: tuple[str | None, int] | None = None
 
 
 @dataclass(frozen=True)
@@ -690,6 +768,9 @@ class WorkerInfo:
 class Paused:
     by: str
     at: datetime
+    #: `"handover"` · `"identity_conflict"` — 서버가 스스로 건 정지의 까닭(M9 §4.3 8). 사람이
+    #: 건 정지는 None 이다
+    reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -806,3 +887,8 @@ class StatusModel:
     #: 열린 그룹 홀드(M5t-b §4.8) — `/api/status` 의 `irreversible_holds`. 없으면 빈 튜플,
     #: 못 읽었으면 None(모름)
     irreversible_holds: tuple[OpenHold, ...] | None = ()
+    #: 교체 · 합치기 요약(M9 §4.3 13) — `/api/status` 의 `handover`. 없으면 None. 비밀은 없다
+    handover: dict[str, Any] | None = None
+    #: 같은 망에서 찾은 다른 메인(M9 PR6 §4.8 1) — `/api/status` 의 `coordinators_seen`
+    #: `{checked_at, error, servers}`. 한 번도 안 찾았으면 None, 막혔으면 `servers` 가 None(모름)
+    coordinators_seen: dict[str, Any] | None = None

@@ -26,7 +26,7 @@
 | `rcm version [--json]` | 설치된 판과, 따라가는 서버의 판 |
 | `rcm presets [--json]` | 서버가 제공하는 프리셋과 입력 |
 | `rcm discover [--json] [--timeout S]` | 이 네트워크의 rcm 서버들(mDNS). 발견으로 정해지면 `rcm check` 가 `(found on this network)` 를 붙인다 |
-| `rcm machines [--json] [--machine ID]` | 잡을 돌리는 머신 전부: 호스트 · 풀 · 레인 · 환경 지문(`xcode 27.2 · flutter 3.47.8`) · 돌릴 수 있는 프리셋 수와 나머지의 사유. `--machine` 은 한 머신의 프리셋별 판정과 점검([머신](configuration.md#which-machine-runs-a-job)) |
+| `rcm machines [--json] [--machine ID] [--decisions [--days N]] [--repo-share NAME=on\|off]` | 잡을 돌리는 머신 전부: 호스트 · 풀 · 레인 · 환경 지문(`xcode 27.2 · flutter 3.47.8`) · 돌릴 수 있는 프리셋 수와 나머지의 사유. `--machine` 은 한 머신의 프리셋별 판정과 점검([머신](configuration.md#which-machine-runs-a-job)). `--decisions` 는 프리셋마다 `any-capable` 잡이 가장 빨리 끝날 머신으로 갔다면 어디로 갔을지를 센다. 기록만 하고 아무것도 옮기지 않는다(`--days` 1~45, 기본 14, [어디로 보냈을지](configuration.md#where-a-job-would-go-recorded-not-applied)). `--repo-share app=on`(또는 `off`)만 서버의 값을 바꾼다: 그 저장소의 코드를 다른 컴퓨터에도 보낼지의 스위치다(관리자 토큰, [배치를 적지 않은 프리셋](configuration.md#presets-with-no-placement-written)) |
 | `rcm recheck MACHINE [CHECK…]` | 머신을 고친 뒤 그 머신의 점검 프리셋을 다시 건다(관리자) |
 | `rcm cancel N` · `rcm pause` · `rcm resume` | 취소(합류자는 합류만 취소된다) · 큐 일시정지·재개(관리자). `rcm cancel` 은 `rcm run` 이 저장해 둔 취소 토큰을 쓴다. `--cancel-token T` 나 `--submission-id ID` 로 다른 것을 고른다 |
 | `rcm reload [--dry-run] [--json]` | 설정 파일과 `include` 파일 다시 읽기 — 프리셋·저장소만, 재시작 없이(관리자). `--dry-run` 은 바뀔 것의 이름만 보이고 아무것도 안 바꾼다 |
@@ -53,9 +53,12 @@
 | `rcm setup --role ROLE [--yes\|-y]` | 설정 파일을 쓰고, `client` 가 아닌 역할이면 서비스 파일도 쓴 뒤 실행할 줄을 찍는다. 옵션은 모두 [머신 설정하기](operating.md#set-a-machine-up-rcm-setup)에 있다: `--bind` `--port` `--data-dir` `--reuse-data-dir` `--advertise` `--no-advertise`(코디네이터 역할), `--server` `--pair` `--knock`(워커와 클라이언트), `--pool` `--lanes`(워커), `--by`(클라이언트), `--label` `--service-file`(`client` 가 아닌 역할), `--config` `--force`(모든 역할) |
 | `rcm doctor [--role ROLE] [--json] [--offline] [--server URL] [--config PATH] [--service-file PATH] [--shell-path]` | 이 머신이 무엇을 빌드하고 시험할 수 있는지, 먼저 무엇을 깔아야 하는지([rcm doctor](operating.md#check-a-machine-before-you-use-it-rcm-doctor)) |
 | `rcm pair --worker\|--client [--pool P] [--name N] [--replace] [--ttl MINUTES] [--cancel]` | 코디네이터에서 관리자 토큰으로 짝짓기 창을 열고 한 번 쓰는 코드를 찍는다 |
-| `rcm token add NAME [--admin\|--worker]` · `rcm token list` · `rcm token revoke NAME` | 서버에서 토큰을 만들고, 보고, 폐기한다. `--config PATH` 나 `--data-dir DIR` 은 `add` · `list` · `revoke` 앞에 적는다 |
-| `rcm serve [--config PATH] [--data-dir DIR] [--bind ADDRESS] [--port N] [--debug]` | 이 터미널에서 서버를 돌린다 |
+| `rcm web [--config PATH]` | 코디네이터의 웹 화면을 이 컴퓨터로 로그인한 채 여는 링크를 찍는다. 링크에는 토큰이 아니라 10분 동안 한 번만 쓰이는 표가 실린다. 브라우저를 로그인시킬 컴퓨터에서 실행한다 |
+| `rcm become-coordinator [--server URL] [--config PATH] [--yes] [--cancel] [--old-main-gone]` | 짝지은 워커의 컴퓨터에서 메인이 이쪽으로 옮겨 오게 한다(관리자 토큰은 `RCM_TOKEN` 이나 입력창). 점검 결과를 보이고 `[y/N]` 을 물은 뒤 진행을 따라간다. 주된 길은 메인의 웹 화면이고 이 명령은 같은 API 를 부른다. `--yes` 는 묻지 않으며 터미널이 없으면 꼭 있어야 한다(없으면 2), `--cancel` 은 옮기기를 취소하고, `--old-main-gone` 은 옛 메인이 영영 없을 때 이 컴퓨터를 메인으로 시작한다. 끝나면 0, 거절 · 취소 · 되돌림이면 1, 사용법 오류면 2, 알 수 없으면 3, Ctrl-C 면 130(먼저 취소를 한 번 보낸다)([메인 옮기기](operating.md#moving-the-coordinator-to-another-machine)) |
+| `rcm token add NAME [--admin\|--worker]` · `rcm token list` · `rcm token revoke NAME` | 서버에서 토큰을 만들고, 보고, 폐기한다. `--config PATH` 나 `--data-dir DIR` 은 `add` · `list` · `revoke` 앞에 적는다. DB 를 직접 열기 때문에 메인 교체가 비우는 · 봉인된 · 대기 중인 동안과 메인을 이미 넘긴 컴퓨터에서는 **2** 로 끝난다 |
+| `rcm serve [--config PATH] [--data-dir DIR] [--bind ADDRESS] [--port N] [--debug]` | 이 터미널에서 서버를 돌린다. 메인이 다른 컴퓨터로 옮겨 간 컴퓨터(`handed-over.json` 이 있다)에서는 옮겨 갔다는 쪽만 보이고, 새 메인의 워커가 되지 못하면 서비스 관리자가 다시 띄우도록 1 로 끝난다([메인 옮기기](operating.md#moving-the-coordinator-to-another-machine)) |
 | `rcm worker [--server URL] [--pool P] [--lanes N] [--name NAME] [--config PATH] [--data DIR] [--check] [--once] [--no-follow]` | 이 터미널에서 워커를 돌린다. `--check` 는 서버 · 토큰 · 풀 · 저장소만 확인하고, `--once` 는 작업 하나만 하고 끝난다 |
+| `rcm leave [--config PATH] [--yes] [--json]` | 워커 컴퓨터에서: 이 워커가 연결된 코디네이터와의 연결을 끊고 이 컴퓨터의 워커 설정과 서비스를 지운다. 먼저 묻고, 취소할 작업을 이름으로 보여 준다(`--yes` 는 묻지 않는다. 터미널이 없고 `--yes` 도 없으면 묻지 못하므로 아무것도 하지 않고 종료 2). 종료 코드 **0** 은 코디네이터가 확인한 때, **1** 은 코디네이터가 거절해 이 컴퓨터에 바뀐 것이 없는 때, **2** 는 사용법 오류나 「아니오」, **3** 은 코디네이터에 닿지 못한 때다. 3 이면 이 컴퓨터는 이미 멈췄고, 코디네이터가 답할 때 알리미가 알린다. `--json` 은 키 열 개를 한 줄로 낸다. 자세한 것은 [워커가 떠날 때](operating.md#a-worker-leaves-rcm-leave) |
 | `rcm init server\|client\|worker [--path PATH] [--force]` | 틀에서 설정 파일만 쓴다. `client` 에는 `--server URL` 이 있어야 한다. `worker` 는 `--server` `--pool` `--lanes` `--name` 도 받고, `--service-file` 을 주면 설정 대신 서비스 파일을 쓴다 |
 | `rcm skills list` · `rcm skills install --into DIR [--force]` | [프로젝트를 연결](usage.ko.md#스토어-탭-프로젝트-연결)할 때 쓰는, rcm 이 싣고 있는 Claude Code 스킬 |
 
@@ -83,6 +86,17 @@
 주면 서버가 찾지 못하는 ref 도 2 다.
 `rcm wait` 은 서버가 안 닿으면 60초 동안 기다렸다가(`reconnecting…`) 3 으로 나간다. `rcm eta` ·
 `rcm jobs` · `rcm top` 은 곧바로 `cannot reach <url>` 과 함께 3 이다.
+
+메인이 다른 컴퓨터로 옮겨 가면 명령이 따라간다([규칙](configuration.md#second-build-machine-remote-worker)).
+옛 메인에게서 `503 handed_over` 를 받았을 때, 또는 루프백이 아닌 고정 주소의 짝지은 클라이언트가
+신원을 증명하는 서버를 정확히 하나 찾았을 때 stderr 에 `server moved: <옛 주소> → <새 주소>` 를
+적고, 같은 요청을 새 주소로 다시 보내며, `client.toml` 옆에 `server-moved.json` 을 쓴다.
+`rcm run` 은 메인이 교체 중이면(`409 handing_over`) 2 로 끝내지 않고 기다린다. 5초마다 다시 보내고
+`the coordinator is moving to another machine — waiting (Ctrl-C to stop)` 를 처음 한 번과 그 뒤
+1분마다 적는다. Ctrl-C 는 종료 130 이다. 옮긴 뒤의 `rcm wait` 은 새 메인의 같은 번호 잡이 마지막으로
+본 프리셋 · 만든 시각과 같을 때만 기다리기를 잇는다. 다르면 `job N on <url> is not the job this
+command was waiting for` 와 함께 3 으로 끝난다. 워커가 옮긴 곳을 따라가는 동안 `rcm worker --check`
+의 `server` 행에 `using <새 주소> (moved from <옛 주소> at <시각>)` 이 붙는다.
 
 ## 클라이언트를 최신으로
 

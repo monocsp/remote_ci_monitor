@@ -589,10 +589,21 @@ WORKER_ROUTES = [
     ("POST", "/worker/claim"),
     ("POST", "/worker/heartbeat"),
     ("GET", "/worker/jobs/1/tree"),
+    ("GET", "/worker/jobs/1/manifest"),  # M11 — 모자란 blob 만 받는 길
+    ("POST", "/worker/jobs/1/blobs"),
     ("POST", "/worker/jobs/1/phase"),
     ("POST", "/worker/jobs/1/log"),
     ("POST", "/worker/jobs/1/finish"),
     ("POST", "/worker/login-ticket"),  # M8 — 서브가 이 컴퓨터에서 웹을 여는 표를 청한다
+    ("GET", "/worker/handover/plan"),  # M9 §4.3 — 교체 대상의 아홉 길
+    ("GET", "/worker/handover/files"),
+    ("GET", "/worker/handover/file"),
+    ("GET", "/worker/handover/sum"),
+    ("GET", "/worker/handover/db"),
+    ("GET", "/worker/handover/boxes"),
+    ("POST", "/worker/handover/answer"),
+    ("POST", "/worker/handover/confirm"),
+    ("POST", "/worker/handover/abort"),
 ]
 
 
@@ -682,6 +693,7 @@ def test_register_new_worker_returns_the_protocol_parameters(srv):
         "claim_wait_seconds": CLAIM_WAIT,
         "worker_protocol": 2,  # M5t-b — 워커 프로토콜 판(키 추가만)
         "fenced_sessions": 0,  # M5t-b P6 GAP8 — 이 등록이 대신한 살아 있던 프로세스 수(키 추가만)
+        "tree_blobs": True,  # M11 — global 범위 서버는 워커가 모자란 blob 만 받아도 된다고 알린다
     }
     row = srv.store.get_worker("build-02")
     assert row is not None

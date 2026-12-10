@@ -39,11 +39,13 @@ from remote_ci_monitor.core.model import (
     SOURCE_MODES,
     TERMINAL_STATES,
     InputSpec,
+    Needs,
     Preset,
     RetryPolicy,
 )
 from remote_ci_monitor.core.notify import NOTIFY_ON_HOLD, NotifyRule
 from remote_ci_monitor.core.supersede import SUPERSEDE_MODES, SUPERSEDE_OFF
+from remote_ci_monitor.core.trial import MAX_TRIAL_RUNS, UNTRIALABLE_KEYS, untrialable
 
 ENV_PREFIX = "RCM"
 DEFAULT_DATA_DIR = "~/.local/share/rcm"
@@ -120,6 +122,8 @@ class ServerSection:
     sse_max_connections: int = 16
     sse_keepalive_seconds: int = 15
     public_url: str = ""
+    #: 짝지은 워커에 메인 계정이 쓰는 SSH 접속을 묻지 않고 준비한다(M10 결정 619). 끄는 뒷길
+    device_ssh: bool = True
     git_resolve_timeout_seconds: int = 20  # 제출 시 ls-remote 상한
     git_fetch_timeout_seconds: int = 600  # 자재화(fetch · clone) 상한
     retention_sweep_interval_seconds: int = 3600  # janitor 주기(하한 60)
@@ -568,6 +572,13 @@ class WorkerConfig:
     #: `implementation = "rust"` 일 때 띄울 `rcmw` 경로(env `RCM_WORKER_RUST_BINARY` 가 먼저).
     #: PATH 는 보지 않는다 — 서비스 PATH 에 따라 다른 파일이 뜨는 길을 막는다(§4.3)
     rust_binary: str = ""
+    #: 서버에서 받은 파일을 다시 받지 않으려고 두는 캐시의 한도(M11 §4.7). 기본은 4 GiB, 0 은 끔
+    #: (env 키는 없다). 0 이 아니면 `TREE_CACHE_MIN_BYTES`(64 MiB) 이상이어야 한다
+    tree_cache_max_bytes: int = 4 * 1024**3
+    #: SSH 준비의 뒷길(M10 §4.7). 시험 · 하네스가 대역 sshd 를 가리킬 때 쓴다. 설치도 워커도
+    #: `worker.toml` 에 적지 않는다 — 사람이 켠 sshd 의 값은 워커가 `sshd -G` 로 읽는다
+    ssh_port: int = 22
+    ssh_authorized_keys: str = ""
 
     @property
     def wants_discovery(self) -> bool:
@@ -727,7 +738,23 @@ _PRESET_KEYS = {
     "local_only",
     "irreversible",
     "reuse",
+    "needs",
+    "trial_runs",
+    "machine_choice",
+    "yield_seconds",
 }
+#: `machine_choice` 가 받는 세 낱말(M7 결정 526 · 533). 적지 않으면 `auto` 와 같다
+MACHINE_CHOICES = ("auto", "fastest", "first-free")
+#: `yield_seconds` 의 위 값(초) — 한 시간을 넘게 다른 컴퓨터를 기다리는 설정은 오타다
+MAX_YIELD_SECONDS = 3600
+#: `[presets.needs]` 의 키(M7 결정 520~523) — 프리셋이 머신에 요구하는 것. 모두 선택이다
+_NEEDS_KEYS = {"os", "disk_gb", "memory_gb", "gpu_max_percent"}
+#: `needs.disk_gb` · `needs.memory_gb` 의 위 값(GiB), 약 1 PiB. 한 컴퓨터가 가질 수 없는 크기라
+#: 오타이고, 판정의 `need_gb` 와 화면 글이 터무니없이 길어지지 않는다. TOML 의 `inf` · `1e400` 도
+#: 이 위 값에 걸린다(`Infinity` 는 JSON 이 아니다)
+NEEDS_MAX_GIB = 1_000_000
+#: `needs.os` 가 가질 수 있는 값 — 호스트 표본의 `os`(`darwin` · `linux`, M5y 가 들어오면 `windows`)
+_NEEDS_OS_VALUES = ("darwin", "linux", "windows")
 #: `[presets.retry]` 의 키(M5s 결정 210). 값을 안 적으면 요청서의 기본값이다(75 · 600 · 12)
 _RETRY_KEYS = {"on_exit", "interval_seconds", "max_attempts"}
 #: 시도 수 상한 — 실수로 큰 수를 적으면 사슬이 며칠을 돈다
@@ -958,6 +985,10 @@ def parse_preset(raw: Any) -> Preset:
     if collect_on != COLLECT_ALWAYS and not globs:
         # 글롭이 없으면 아무것도 안 모은다 — 조건만 적어 둔 설정은 「모으고 있다」는 오해다
         raise ConfigError(f"{where}: artifacts_on needs artifacts globs to collect")
+    # M7 PR7(결정 548): 배치를 하나도 적지 않았으면 rcm 이 고른다. 사람이 한 줄이라도 적었으면 그
+    # 선택이다(`pool = "default"` 도 선택이다). 판정은 아래 `local_only` · `irreversible` · 그룹까지
+    # 본 뒤에 한다
+    placement_written = any(k in raw for k in ("placement", "pool", "pools"))
     placement_raw = raw.get("placement", "pool")
     if not isinstance(placement_raw, str) or placement_raw not in _PLACEMENT_VALUES:
         raise ConfigError(
@@ -997,9 +1028,46 @@ def parse_preset(raw: Any) -> Preset:
     ):
         raise ConfigError(f"{where}: start_deadline_seconds must be a positive integer")
     retry = _parse_retry(where, raw.get("retry"), modes)
+    needs = _parse_needs(where, raw.get("needs"))
+    trial_runs = raw.get("trial_runs")
+    if trial_runs is not None and (
+        isinstance(trial_runs, bool)
+        or not isinstance(trial_runs, int)
+        or not 0 <= trial_runs <= MAX_TRIAL_RUNS
+    ):
+        raise ConfigError(
+            f"{where}: trial_runs must be a whole number from 0 to {MAX_TRIAL_RUNS} "
+            "(how many equal trial runs a computer needs; 0 = trust it without proof)"
+        )
     local_only = raw.get("local_only", False)
     if not isinstance(local_only, bool):
         raise ConfigError(f"{where}: local_only must be true or false")
+    machine_choice = raw.get("machine_choice")
+    if machine_choice is not None and machine_choice not in MACHINE_CHOICES:
+        raise ConfigError(
+            f'{where}: machine_choice must be "auto", "fastest" or "first-free", '
+            f"got {machine_choice!r}"
+        )
+    if machine_choice == "fastest" and _PLACEMENT_VALUES[placement_raw] != PLACEMENT_CAPABLE:
+        raise ConfigError(
+            f'{where}: machine_choice = "fastest" needs placement = "any-capable" — a pool '
+            "preset runs where it was sent"
+        )
+    if machine_choice == "fastest" and local_only:
+        raise ConfigError(
+            f'{where}: machine_choice = "fastest" conflicts with local_only — a local_only '
+            "preset has only the server's own computer to choose from"
+        )
+    yield_seconds = raw.get("yield_seconds")
+    if yield_seconds is not None and (
+        isinstance(yield_seconds, bool)
+        or not isinstance(yield_seconds, int)
+        or not 0 <= yield_seconds <= MAX_YIELD_SECONDS
+    ):
+        raise ConfigError(
+            f"{where}: yield_seconds must be a whole number from 0 to {MAX_YIELD_SECONDS} "
+            "(how long to wait for a faster computer; 0 = do not wait)"
+        )
     if local_only and _PLACEMENT_VALUES[placement_raw] == PLACEMENT_POOL and pool != DEFAULT_POOL:
         # 로컬 레인은 기본 풀만 집는다 — 다른 풀에 묶인 로컬 전용 프리셋은 아무도 못 돌린다
         # (M5t-a 결정 254). `pools` 의 다른 풀은 막지 않는다 — 그 풀로 낸 제출이 409 다
@@ -1024,6 +1092,16 @@ def parse_preset(raw: Any) -> Preset:
         # 홀드할 그룹이 없으면 안전이 설정의 빈칸에 기댄다 — rcm 이 고정 그룹을 채운다(결정 330 ·
         # 5차 (a)). 범위는 가장 넓은 global 이다. 다른 범위를 원하면 사람이 그룹을 적는다
         group, scope, synthetic = f"irreversible:{name}", SCOPE_GLOBAL, True
+    # 자동 프리셋(§4.9): 아무 배치도 적지 않았고, 로컬 전용도 되돌릴 수 없는 일도 아니고,
+    # 그룹이 없거나 그 범위가 `pool` 이 아니다. 범위 `pool` 그룹은 `any-capable` 이 되면
+    # 집은 쪽의 풀마다 따로 세어 하나씩 돌던 묶음이 겹친다(F80)
+    auto = (
+        not placement_written
+        and not local_only
+        and not irreversible
+        and (not group or scope != SCOPE_POOL)
+    )
+    placement = PLACEMENT_CAPABLE if auto else _PLACEMENT_VALUES[placement_raw]
     return Preset(
         name=name,
         argv=argv,
@@ -1043,7 +1121,8 @@ def parse_preset(raw: Any) -> Preset:
         env=dict(env),
         requires=requires,
         inputs=inputs,
-        placement=_PLACEMENT_VALUES[placement_raw],
+        placement=placement,
+        auto=auto,
         concurrency_scope=scope,
         checks=checks,
         check_ref=check_ref,
@@ -1056,6 +1135,58 @@ def parse_preset(raw: Any) -> Preset:
         irreversible=irreversible,
         group_synthetic=synthetic,
         reuse=reuse,
+        needs=needs,
+        trial_runs=trial_runs,
+        machine_choice=machine_choice,
+        yield_seconds=yield_seconds,
+    )
+
+
+def _parse_needs(where: str, raw: Any) -> Needs:
+    """`[presets.needs]` → `Needs`(M7 결정 520~523). 표가 없으면 빈 `Needs`(요구 없음). 적은 키는
+    모양을 엄격히 본다 — 문자열 `"50"` · 불리언 · 0 이하는 오타이고 조용히 「요구 없음」이 되면 거짓
+    통과다."""
+    if raw is None:
+        return Needs()
+    if not isinstance(raw, dict):
+        raise ConfigError(f"{where}: needs must be a table ([presets.needs])")
+    unknown = sorted(set(raw) - _NEEDS_KEYS)
+    if unknown:
+        raise ConfigError(f"{where}: needs: unknown key(s): {', '.join(unknown)}")
+    os_names: tuple[str, ...] = ()
+    if "os" in raw:
+        listed = raw["os"]
+        if (
+            not isinstance(listed, list)
+            or not listed
+            or not all(isinstance(v, str) and v in _NEEDS_OS_VALUES for v in listed)
+        ):
+            raise ConfigError(
+                f"{where}: needs.os must be a non-empty list from {', '.join(_NEEDS_OS_VALUES)}"
+            )
+        os_names = tuple(dict.fromkeys(listed))
+
+    def number(key: str, low: float, high: float | None, *, open_low: bool) -> float | None:
+        if key not in raw:
+            return None
+        value = raw[key]
+        ok = isinstance(value, int | float) and not isinstance(value, bool) and value == value
+        ok = ok and (value > low if open_low else value >= low)
+        ok = ok and (high is None or value <= high)
+        if not ok:
+            span = (
+                f"a number above {low:g}"
+                if open_low and high is None
+                else f"a number from {low:g} to {high:g}"
+            )
+            raise ConfigError(f"{where}: needs.{key} must be {span}")
+        return value  # type: ignore[no-any-return]
+
+    return Needs(
+        os=os_names,
+        disk_gb=number("disk_gb", 0, NEEDS_MAX_GIB, open_low=True),
+        memory_gb=number("memory_gb", 0, NEEDS_MAX_GIB, open_low=True),
+        gpu_max_percent=number("gpu_max_percent", 0, 100, open_low=False),
     )
 
 
@@ -1633,6 +1764,27 @@ def tool_warnings(cfg: ServerConfig) -> list[str]:
     ]
 
 
+def _validate_trial_runs(presets: tuple[Preset, ...], repos: tuple[RepoConfig, ...]) -> None:
+    """`trial_runs` 를 1 이상으로 적은 프리셋이 시운전을 하지 않는 프리셋이면 거절하고 부딪친
+    키를 댄다(M7 결정 528). 사람이 원한 것을 할 수 없다는 뜻이다 — `trial_runs = 0`(증명 없이
+    믿는다)과 적지 않은 것은 오류가 아니다. `[[probes]]` 가 없는 설정도 오류가 아니다(유지
+    시운전이 맡는다)."""
+    targets = frozenset(c for p in presets for c in p.checks)
+    roles = frozenset(
+        name for repo in repos if repo.release is not None for name in repo.release.presets.values()
+    )
+    for p in presets:
+        if not p.trial_runs:
+            continue
+        why = untrialable(p, check_targets=targets, role_names=roles)
+        if why is not None:
+            raise ConfigError(
+                f"preset '{p.name}': trial_runs = {p.trial_runs} conflicts with "
+                f"{UNTRIALABLE_KEYS[why]} ({why}) — a preset like that is never run as a trial. "
+                "Remove trial_runs, or set trial_runs = 0 to trust other computers without proof"
+            )
+
+
 def _validate_checks(presets: tuple[Preset, ...]) -> tuple[Preset, ...]:
     """`checks` 의 이름이 있고 git_ref 를 받고 순환이 없는지(결정 94). `sample` 기본값을 정한다.
 
@@ -2052,6 +2204,7 @@ def _validate_server(cfg: ServerConfig, *, check_tools: bool = True) -> None:
             elif cfg.repo(p.repo) is None:
                 raise ConfigError(f"preset '{p.name}': repo '{p.repo}' is not in [[repos]]")
         resolved.append(p)
+    _validate_trial_runs(tuple(resolved), cfg.repos)
     cfg.presets = _validate_checks(tuple(resolved))
     rule_names = [r.name for r in cfg.notify]
     if len(rule_names) != len(set(rule_names)):
@@ -2234,9 +2387,14 @@ _WORKER_KEYS = {
     "pair_secret",
     "implementation",
     "rust_binary",
+    "tree_cache_max_bytes",
+    "ssh_port",
+    "ssh_authorized_keys",
 }
 #: 워커 구현의 값(M5u 결정 362)
 WORKER_IMPLEMENTATIONS = ("python", "rust")
+#: 워커 캐시 한도의 하한(M11 §4.7, `tree_cache.TREE_CACHE_MIN_BYTES` 가 같은 값을 다시 내놓는다)
+TREE_CACHE_MIN_BYTES = 64 * 1024**2
 _WORKER_OVERRIDE_KEYS = {"server", "pool", "lanes", "name", "data_dir"}
 
 
@@ -2541,6 +2699,13 @@ def load_worker_config(
     _validate_repos(cfg.repos)
     if cfg.git_fetch_timeout_seconds < 1:
         raise ConfigError("worker git_fetch_timeout_seconds must be >= 1")
+    if not 1 <= cfg.ssh_port <= 65535:
+        raise ConfigError("worker ssh_port must be between 1 and 65535")
+    if cfg.tree_cache_max_bytes != 0 and cfg.tree_cache_max_bytes < TREE_CACHE_MIN_BYTES:
+        raise ConfigError(
+            "worker tree_cache_max_bytes must be 0 (off) or at least "
+            f"{TREE_CACHE_MIN_BYTES} (64 MiB)"
+        )
     h = cfg.host
     if h.interval_seconds < 2:
         raise ConfigError("[host] interval_seconds must be >= 2")

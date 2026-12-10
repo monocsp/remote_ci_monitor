@@ -1554,7 +1554,8 @@ and exit 1:
 | `<path> is a symbolic link to <target> — …; pass --config <target>` | the config path is a link (dotfiles, for example), refused before the code is read; with `--config <target>` setup replaces the file the link points to and the link keeps working |
 
 `rcm token list` shows each token's bound `pool` and where it was `paired from`
-(`<host> @ <address>`). `rcm setup --role client --pair` pairs a session machine the same way,
+(`<host> @ <address>`). A browser token (`<name>-web`) whose parent token was revoked shows
+`parent-gone` under `revoked`: its own row is not revoked, but it already answers 401. `rcm setup --role client --pair` pairs a session machine the same way,
 from `rcm pair --client`.
 
 **Without pairing.** `rcm token add mbp --worker` on the coordinator prints a worker token once;
@@ -1617,11 +1618,69 @@ worker sends no token and keeps looking. `server_name` does not choose among the
 After **5 consecutive connection failures** on register or heartbeat an `auto` worker
 looks again and moves only to a server that proves itself, so a server whose address changed
 (DHCP) is found without restarting the worker. A
-fixed `server = "http://…"` or `--server` is never looked up. `rcm worker --check` follows the same
+fixed `server = "http://…"` or `--server` is not looked up while the coordinator answers; the
+next paragraph says when it follows. `rcm worker --check` follows the same
 rules, and also prints two rows that never fail the check: `fingerprint` (what the
 [probes](#environment-fingerprint-probes) return here) and `presets` (how many presets this
 worker can run, and the top reasons for the rest), both measured on the spot in this process's
 `PATH`.
+
+**When the coordinator moves to another machine.** The old coordinator answers every request with
+`503 {"code": "handed_over", "to_url": "<new address>"}`. A worker, a client and `rcm wait` that
+get it move to the new address. A paired machine first asks the new address to prove it is the
+coordinator it paired with, and never sends its token to an address that does not; an unpaired
+machine takes the old coordinator's word. A retired coordinator also answers a paired machine's
+identity check (`POST /pair/hello`) with this 503, so a paired machine that starts, or whose last
+check is older than 10 minutes, takes the address as a hint and still asks it to prove itself.
+An address that is not `http(s)` (or not plain ASCII), carries a user name, a port 0, a query or a
+fragment, or points back at the server the machine is on is not followed, nor is an `http` address
+from a machine that cannot prove it and is on `https`. A machine follows at most 3 moves in a row
+without one request being answered, and forgets that count after 10 minutes. A request that may
+have left the machine and not been answered (a `POST /jobs` that timed out) is never sent again to
+the new address; reads and requests that never left are. The move is written to
+`server-moved.json` (`{"v": 1, "from", "to", "pair_id", "at", "chain"}`, mode 0600) in the worker's
+`data_dir`, or next to `client.toml` for a client; the config file is never rewritten. At the next
+start a machine whose `server` is the file's `from` starts at `to` (a paired one proves it again
+first); if `server` is something else you edited it, so the file is ignored and deleted. A
+`--server` flag or `RCM_SERVER` given for one run is not an edit: that run uses it and the file is
+neither read, deleted nor written (the Rust worker is told with the environment variable
+`RCM_WORKER_SERVER_ONE_TIME=1` and writes nothing either). `rcm check` and the automatic client
+update read the file too. The
+session folders of a worker that moved keep their owner, so a job that finished before the move
+still reports its result after the worker restarts. `rcm worker --check` shows
+`using <new> (moved from <old> at <time>)` on its `server` row.
+
+A paired Python worker or client with a fixed, non-loopback address that missed the
+announcement (the old coordinator is simply gone) looks on the network after 5 consecutive
+connection failures, as an `auto` worker does, and moves only when exactly one server proves
+itself; with several it moves nowhere and says so. `rcm wait` looks inside its 60 seconds,
+once per failed poll. A loopback address (`127.0.0.0/8`, `::1`, `localhost`) is that machine's own
+server and is never looked up, and an unpaired machine never looks (it would hand its token to
+whoever answers). A fixed-address worker no longer overwrites its status file with
+`discovery_none` when nobody proves itself: `rcm worker --check` keeps showing why it could not
+reach the server. After a move `rcm wait` goes on only when the same job number on the new
+coordinator has the `preset` and `created_at` it last saw; otherwise it exits 3 with
+`job N on <url> is not the job this command was waiting for`, and with no job seen yet it does not
+move.
+
+The Rust worker (`implementation = "rust"`) does not yet check an announcement against the pairing
+key, so it takes the announcement as an unpaired worker does: it writes the file, drains, and starts again through `rcm worker`, which
+reads the file and hands `rcmw` the new address; the front end that downloads `rcmw` from the
+coordinator waits and follows in the same way when that route answers 503. A move to the server
+the worker is already on is waited on, not followed, and a restart that follows another move
+within 5 minutes pauses 5 seconds first, so two servers pointing at each other do not make a hot
+loop. They also stop at the same limit of 3 moves in a row as the Python worker: the Rust worker
+and the front end restart for every move, so the count lives in the file (`chain`, one more than
+the move before it when that was less than 10 minutes ago, else 1); a fourth announcement within
+10 minutes is not followed and is said once (`not following the coordinator to <url>: it has moved
+3 times without an answer`). A move to the server the worker is already on says
+`<url> announced its own address as the new coordinator — waiting` once. While a coordinator is being replaced
+(`503 {"code": "handing_over"}`) a worker that is starting, Python or Rust, waits and asks again
+every 5 seconds instead of exiting 2, and says
+`the coordinator is being handed over — waiting` once, then once a minute. `rcm run` does the
+same on `409 handing_over` (`the coordinator is moving to another machine — waiting (Ctrl-C to
+stop)`) instead of refusing the job; Ctrl-C exits 130. Any other 5xx, 401 and 403 still end a
+starting worker with exit 2.
 
 The worker registers, measures and reports its environment, then claims queued jobs per lane,
 downloads the snapshot (or fetches the `git_ref` from its own `[[repos]]` — keep them in
@@ -1638,7 +1697,11 @@ reports its running jobs as `lost` (`worker stopped`). `worker.toml` keys: `serv
 `"auto"`), `server_name`, `token` (or the env var), `pair_secret` (written by `rcm setup --pair`),
 `pool`, `lanes`, `name`, `accept_any`,
 `data_dir`, `grace_seconds`, `keep_workspace_on_failure`, `implementation` and `rust_binary`
-(experimental, below), `[host]` (sampler) and `[[repos]]`. See
+(experimental, below), `tree_cache_max_bytes` (the files kept to skip re-downloads: 4 GiB by
+default, `0` turns it off, otherwise at least 64 MiB; see
+[A worker's file cache](operating.md#a-workers-file-cache)), `ssh_port` and `ssh_authorized_keys`
+(only for tests and unusual sshd setups: the paired worker reads the real values from `sshd -G`;
+see [SSH to workers](operating.md#ssh-to-workers)), `[host]` (sampler) and `[[repos]]`. See
 `examples/worker.toml`. `rcm worker --once` runs at most one job and exits (cron, tests).
 
 **The Rust worker (experimental).** `implementation = "rust"` (or `RCM_WORKER_IMPLEMENTATION=rust`)
@@ -1653,12 +1716,18 @@ must exist, be executable, be built for this machine and print the same version 
 the Python worker. `rcm worker --check` runs the same check and shows it as a `rust binary` row
 (`FAIL` with that line, so `--check` exits 1), and its `worker impl` row names the implementation
 and the binary (path, version, target, sha256) or says how to fix the binary; `rcm doctor --role
-worker` shows the same row. The worker configuration, token included, reaches
+worker` shows the same row. The worker configuration, token and `pair_secret` included, reaches
 `rcmw` over an unnamed file rather than the command line; a token given in `RCM_WORKER_TOKEN`
-stays in the worker's environment, as it does for the Python worker. The Rust worker does not
+stays in the worker's environment, as it does for the Python worker. A **paired** worker (its
+`worker.toml` holds `pair_secret`) can run on Rust: `rcmw` says hello to the coordinator and sends
+its pairing proof before any token, and a server that cannot prove it is the coordinator never
+sees the token, the same as for the Python worker (see
+[A paired Rust worker](operating.md#a-paired-rust-worker)). The Rust worker does not
 do everything yet, so `rcm worker` refuses, before it
-looks for a server, a configuration it cannot run: `server = "auto"` or an empty `server`,
-`pair_secret`, and an `https://` server — `rcm: server = "auto" is not supported by the Rust worker
+looks for a server, a configuration it cannot run: `server = "auto"` or an empty `server`
+on a worker that is not paired, and an `https://` server (a paired worker may use
+`server = "auto"`: the front end finds the coordinator and hands it over). The refusal reads
+`rcm: server = "auto" is not supported by the Rust worker
 yet — use implementation = "python"` and exit 2. It does not follow redirects either: a 3xx
 answer is retried like a 5xx and logged once a minute (`server answered 301 — rcmw does not
 follow redirects; set server to the final URL`). If one of
@@ -1798,6 +1867,11 @@ worker-binaries/
     SHA256SUMS                    # <sha256>  aarch64-apple-darwin/rcmw
     aarch64-apple-darwin/rcmw     # the release asset rcmw-aarch64-apple-darwin, chmod +x
 ```
+
+The one-line installer does this for a coordinator it sets up and upgrades: it writes
+`worker_binaries_dir` (`~/.local/share/rcm-install/worker-binaries`) when the key is missing and
+puts the release's `rcmw` and `SHA256SUMS` in the version folder
+([what it does](operating.md#the-coordinator-role-of-the-one-line-installer)).
 
 `shasum -a 256 -c SHA256SUMS`, run inside the version folder, checks the copy. A binary built
 with `cargo build --release --locked` in `rust/` works the same way, with its own `SHA256SUMS` line.
@@ -2214,6 +2288,15 @@ no probe it runs, no wheel it follows. It never follows a redirect.
   when unpaired), and the `pairing` row in `rcm_requirements` warns when this Python has no
   `hashlib.scrypt`, without changing the exit code.
 
+**SSH to workers (`[server] device_ssh`, default `true`).** A paired Python worker offers the
+coordinator a one-line key after it registers; the coordinator then writes a key pair, an SSH config
+and a `known_hosts` for that device under `<data_dir>/ssh/`, so that `ssh rcm-<device>` works from
+the coordinator's account. `device_ssh = false` is the way back: the server answers `409
+device_ssh_off` to offers and removes everything it wrote. The coordinator's `~/.ssh/config` gets
+its marked `Include` block only when `data_dir` is the default `~/.local/share/rcm`. The worker keys
+`ssh_port` and `ssh_authorized_keys` are for tests and unusual sshd setups. How it works, what is
+written, and what removes it: [SSH to workers](operating.md#ssh-to-workers).
+
 ## Which machine runs a job
 
 Every worker — the server's own lanes (shown as `@local`) and each `rcm worker` — measures its own
@@ -2277,8 +2360,9 @@ key. `rcm reload` re-reads `[[probes]]`; every worker then fetches the new list 
 
 | `placement` | who may take the job |
 |---|---|
-| `"pool"` (default) | the lanes of the preset's `pool` — exactly as before |
+| `"pool"` | the lanes of the preset's `pool` — exactly as before |
 | `"any-capable"` | any worker, in any pool, whose verdict for this preset is `eligible` |
+| (nothing written) | an *auto preset*: rcm picks, see [Presets with no placement written](#presets-with-no-placement-written) |
 
 ```toml
 [[presets]]
@@ -2297,6 +2381,27 @@ X` pins that one job to pool X — the person's choice wins. A worker missing a 
 sees an `any-capable` job. A `pool` job is unchanged: a worker of that pool still picks it up and
 it fails at once with `tool_missing`, because you tied it to that pool and a quick red beats a
 silent wait.
+
+#### Presets with no placement written
+
+A preset that writes none of `placement`, `pool` and `pools` is an *auto preset*. It still runs
+at home as before: the workers of its own pool (the default pool unless you wrote one) take its
+jobs, including a dedicated worker with `accept_any = false`. On top of that rcm may use another
+machine, but only one it has **proven**: the machine ran the preset on the same input and got the
+same result as at home (see the verdict `trial_needed`). A machine that cannot be proven (its
+tools differ, there is no earlier run to compare with) gets `trial_unavailable` and no jobs; an
+explicit `placement = "any-capable"` keeps taking such a machine without proof, because you wrote
+that line yourself. A preset that is `local_only`, `irreversible`, or in a `concurrency_group`
+whose scope is `pool` is never auto.
+
+Sending a repository's code to another machine is a switch per repository, **off by default**.
+Turn it on in the machines section of the web page (an admin sees the button), or with
+`rcm machines --repo-share NAME=on` (admin token). While it is off, a `git_ref` job of that
+repository's auto presets runs only at home and no trial run is made; a session's own working
+tree (`rcm run` from a checkout) still goes to proven machines, because you sent it. Turning the
+switch off cancels the repository's queued trial runs; one already running finishes. On a new
+install the first repository in the config starts switched on; on an upgrade nothing is
+switched on. To keep one auto preset at home for good, write `pool = "default"` on it.
 
 `any-capable` is for presets that need no secrets. The release profile's secret files live on the
 server under `<config dir>/secrets/<repo>/` and are never shipped to a worker, so a deploy, upload
@@ -2323,11 +2428,20 @@ The verdict, worker by worker — the first row that applies is the answer:
 | `report_stale` | unknown | the report predates the last server start or `rcm reload`, is older than 3 × `probe_interval_seconds`, or is dated more than a minute in the future (the server clock went back) |
 | `tool_missing` | ineligible | a `requires` tool is not found |
 | `workspace_tool` | unknown | the tool could only come from a relative `PATH` entry, which exists once a workspace does |
+| `os_mismatch` | ineligible | `needs.os` does not list the machine's OS (`{"need": ["darwin"], "have": "linux"}`) |
+| `script_missing` | ineligible | an absolute path in the command is not on that machine (`{"names": ["rcm-ci.sh"]}`, file names only) |
+| `repo_not_on_machine` | ineligible | a preset that only takes `git_ref` names a repository the worker's `worker.toml` does not have |
+| `needs_secrets` | ineligible | the machine is remote and the preset is a role in a repository's release profile |
+| `disk_short` | ineligible | the free disk is below `needs.disk_gb` (`{"need_gb": 20, "free_gb": 7.5}`) |
+| `memory_short` | ineligible | the free memory (total minus used) is below `needs.memory_gb` |
+| `gpu_busy` | ineligible | the GPU is busier than `needs.gpu_max_percent` (or a sample says plainly there is no GPU) |
+| `facts_missing` | unknown | a fact the preset needs is unknown: no recent sample, a worker too old to send the new report columns, a GPU sampler that failed (`{"facts": ["disk"]}`) |
 | `check_failed` | ineligible | a check preset failed on this worker with its current fingerprint |
 | `check_running` | unknown | that check is queued or running |
 | `check_needed` | unknown | no check has passed on this worker with its current fingerprint |
 | `fingerprint_unknown` | unknown | the preset has `checks` and the fingerprint is unknown |
-| `ok` | eligible | — |
+| `trial_needed` | unknown | another computer has not yet shown that it gives the same result as this server's own computer (`{"equal": 4, "need": 10, "last": …}`, see [trial runs](#proving-another-computer-trial-runs)) |
+| `ok` | eligible | — (an `any-capable` preset that cannot be proven comes with `{"unproven": "irreversible"}`: the machine takes it as before) |
 
 Two more codes come from `local_only` (below). `local_only` (ineligible) is shown first, before
 any row of this table, on a remote worker for a `local_only` preset. `check_local_only`
@@ -2354,6 +2468,157 @@ waits as usual and nothing is printed. While no worker can take it, the waiting 
 `no capable machine` with each worker's reason, its ETA is `—`, and the web page lists it under
 the jobs that need attention. The `POST /jobs` answer carries
 `placement: {mode, eligible_now, blocked}` for wrappers.
+
+### What a machine must have: scripts, repos, disk, memory, GPU
+
+Scripts, repositories and secrets need no setting: rcm reads them from what the preset already
+says, so a job that cannot run on a machine is not sent there — it used to be picked up and fail at
+once. The operating system, free disk, free memory and the GPU are checked only for a preset that
+writes them in `[presets.needs]`.
+
+| what rcm looks at | where it comes from | code |
+|---|---|---|
+| the OS | `needs.os` and the OS in the machine's host sample | `os_mismatch` |
+| absolute paths in the command | the command's first word, and every later absolute path that exists on the server; the worker answers which of them are missing | `script_missing` |
+| the repository of a `git_ref`-only preset | the names in the worker's `[[repos]]`, which the worker reports (no URL, no token) | `repo_not_on_machine` |
+| secrets | the preset is a role in a `[repos.release]` profile and the machine is remote (the secrets folder never leaves the server) | `needs_secrets` |
+| free disk, free memory, GPU | `needs.disk_gb` · `needs.memory_gb` · `needs.gpu_max_percent` against the machine's host sample | `disk_short` · `memory_short` · `gpu_busy` |
+
+```toml
+[[presets]]
+name = "ios-build"
+placement = "any-capable"
+argv = ["/bin/bash", "/Users/me/.config/rcm/scripts/ios-build.sh"]
+[presets.needs]                  # optional — an advanced choice, every key may be left out
+os = ["darwin"]                  # "darwin" | "linux"
+disk_gb = 20                     # free GiB on the file system where jobs unpack
+memory_gb = 8                    # free GiB right now (total minus used)
+gpu_max_percent = 50             # needs a GPU that is at most this busy
+```
+
+`disk_gb` and `memory_gb` take a number up to 1,000,000 (GiB, about a petabyte: no machine has
+more, so a larger number is a typo), `gpu_max_percent` a number from 0 to 100. Anything else, `inf`
+included, is refused with the preset and the key named. A build older than this release refuses the
+`needs` table, so remove it before rolling back.
+
+Only the first row of the verdict table that applies is shown, and a row that is certain wins
+over `facts_missing`. A fact is "missing" when the host sample is absent or older than the
+usual 3 × its interval, when an old worker does not send `repos` or `missing_paths`, or when the
+GPU sampler failed or was switched off (`[host] gpu = "off"`) or has no `nvidia-smi`; only a
+preset that needs that fact is affected. A number in a worker's sample that cannot be true (a
+negative size, a size beyond 2^63 bytes, a utilisation above 100) counts as unknown too and never
+breaks a page. A machine that merely has too little memory right now or a busy GPU is not a lost
+cause: a waiting job blocked only for that reason shows `held by load` with each machine's reason
+and goes when the machine frees up. A machine with less memory in total than the job needs never
+frees up: that stays `no capable machine`, and so does a job where another machine's failed check
+needs a person (`check failed` comes first; `rcm run` says the same). The samplers of today cannot
+say there is no GPU, only that GPU sampling is off or `nvidia-smi` is missing, so a machine without
+a GPU shows `unknown: gpu` and a job that needs a GPU waits as `no capable machine`.
+
+Paths in the verdict carry file names only (`rcm-ci.sh`, never the folder), because `/api/machines`
+can be read without a token, and anything a worker sends as text has its control characters
+removed. A `pool` preset sees the same rows after its `checks` and is never held back by them: a
+pool job is still picked up by its pool, as before. The same holds for a job of an `any-capable`
+preset that you sent to a pool with `rcm run --pool`: it is a pool job, so a failed check holds it
+and the new rows only inform. `rcm run --machine` jobs go where you pinned them and print no "no
+capable machine" line. For the same reason the `placement.mode` of the `POST /jobs` answer is
+`pool` for such jobs (it used to follow the preset's own `placement`).
+
+The worker's report gained two optional columns, `repos` and `missing_paths` per preset, and
+`GET /worker/spec` gained `paths`, `needs_os` and `role` per preset (`needs_os` is the list of
+`needs.os`, empty when there is none; `role` is true for a role of a release profile; a worker's
+`rcm doctor` reads them). The server sends the spec's columns; both workers (Python and Rust)
+send the report's two (`repos` and `missing_paths`). A worker
+that does not is treated as unknown, not as failing, and the server ignores names the spec never
+asked for, and a path that was added after the worker last answered counts as unknown until it
+reports again. The server looks the paths up on its own disk when it measures its own lanes (every
+`probe_interval_seconds`) and on `rcm reload`, not while it answers a request (a command that
+changed on `rcm reload` is looked up by the first request that needs it), so a hung network folder
+in a command cannot stall the queue. A path that newly appears in the command of an `any-capable`
+preset makes every machine measure again at its next heartbeat, at most once per
+`probe_interval_seconds`; a path that disappears changes nothing. `[presets.needs]` takes effect on `rcm reload`. On a
+worker, `rcm doctor` shows a preset whose script or repository is missing there, whose `needs.os`
+is another OS, or that is a release role (the secrets stay on the server) as "not coming".
+
+### Proving another computer: trial runs
+
+An `any-capable` preset can run on any machine that is `eligible`. A machine that has every tool
+can still give a different result — an older compiler, another library, a missing environment
+variable. So before a computer takes the real jobs of an `any-capable` preset, rcm lets it prove
+itself with **trial runs**: it runs a job that this server's own computer has already run, on the
+same commit, and compares the two. Nothing to write; the first ten trials are made by the server
+while that computer is idle. Until a computer has shown ten equal results in a row its verdict is
+`trial_needed` and it gets no real job of that preset (the server's own computer and the pool jobs
+keep running as before).
+
+```toml
+[[presets]]
+name = "rcm-ci-mutants"
+placement = "any-capable"
+# trial_runs = 10   # optional: 1–100 equal runs needed (default 10); 0 = trust other computers without proof
+```
+
+**What is equal.** The end state and the exit code, and for a failed run the step where it
+stopped. The log text, the time it took and the names of the failed tests are not compared. A
+run that was cancelled, lost, timed out or closed before it started (a missing tool, a commit it
+could not fetch) proves nothing and is not counted. Exit code 75 counts like any other code: a
+computer that cannot run the job says so and stays unproven until it is fixed. One different result
+sets the count back to 0, and so does a new fingerprint (`[[probes]]` output changed), a new
+server computer (the main was replaced) or a changed definition of the preset (`argv`, `env`,
+`env_passthrough`, `requires`, `timeout_seconds` or its repository): the proof was for the old
+tools, the old base or the old job. A trial that ended on another computer than the one the
+count is for, or whose base ran on another server computer, is not counted, and neither is a
+run that carried an old fingerprint over because a probe timed out.
+
+**What gets no proof.** The server's own computer, workers that run on it, and workers in the
+preset's own pool (`pool` and `pools`, `default` when you wrote none) — they take its jobs today.
+Jobs you sent to a pool with `rcm run --pool` or to a machine with `--machine` are not judged
+either. Some presets are never run as a trial, because a second run would do harm or cannot be
+repeated: one that takes only a work tree (`tree_only`), is `irreversible`, `local_only`,
+produces `artifacts` or `keep`s them, has `[presets.retry]`, has `sample = false`, is named in
+another preset's `checks` (`check_target`) or is a role in a release profile (`release_role`).
+When you wrote `placement = "any-capable"` yourself, such a preset is taken as before: the verdict
+is `ok` with `unproven` and the reason. The same holds when this server's own computer cannot run
+the preset at all (`no_base`: no machine to compare with): a tool, the operating system, the
+script or the repository is missing there, its check failed, it takes no `any-capable` job
+(`local_accept_any = false`, `lanes = 0`, a worker with `accept_any = false`) or no worker on it
+has been seen for 7 days. A worker whose state is not known keeps the proof required, and so does
+a worker that is only not alive for a while (a restart, a missed heartbeat). `trial_runs` on such a
+preset is a configuration error that names the key (`trial_runs = 0` is not).
+
+**What the server does.** About every `check_sweep_seconds` it makes at most one trial per
+computer, and only when a lane of that computer is idle and asked for a job in the last 10 seconds,
+the computer's CPU is below `cpu_max_percent`, nothing waits that the worker could take, no job of
+the preset's `concurrency_group` waits or runs, no other trial is waiting or running there, fewer
+than 10 trials were made for that computer and preset in 24 hours, the server is not paused and the
+computer is not being removed. The base is the newest job of the preset that this computer ran in
+the last 7 days with a real run (not a trial, not a reused result), a `succeeded` job or a failed
+job that knows its step, that ran the preset's current definition (the hash M11 records for a
+reused result; a job without it is no base), on a commit that is no longer the newest one of
+its branch (or of its input, when the job was started with a sha) — so a trial can never change
+what the head of a branch has. A commit whose trial ended differently, or could not be fetched
+(`commit_missing`), is not picked again for 24 hours, so one flaky or unreachable commit cannot
+use up the day's ten. A trial that proved nothing for another reason (another computer, a changed
+definition or fingerprint, a cancel to give way) leaves its base free. The trial is that job again: same repository, ref, commit and inputs (the ref is not
+resolved again), requester `rcm:trial` (`rcm (trial of #812)`), priority `low`, and the environment
+variable `RCM_TRIAL=1`. It sends no notification, is not part of the median times, does not join
+the failure history of the real jobs, and is never joined or reused. A real job that needs the lane
+or the `concurrency_group` cancels it (`cancelled_by` is `rcm:trial`), in the same way a person's
+cancel does. A lane that the load gate (`admission = "load"`) keeps shut does not count as
+free: the trial's own CPU use must not hold a real job back, so the trial gives way even when
+it cannot tell whose load it is. A trial still waiting for a worker that went away is
+cancelled too. `scripts/ci/rcm-ci.sh` posts no commit status when `RCM_TRIAL=1`; your own scripts
+should do the same for whatever they publish.
+
+A server without `[[probes]]` cannot notice a changed tool, so a proven computer is tried once more
+every day; a different result takes it back to 0.
+
+**Where to look.** `rcm machines --machine NAME` shows `trial 4/10` and, after a difference,
+`last: #821 succeeded, trial #904 failed at pytest`. A trial is a job like any other
+(`trial_of` in the job document is the number of its base). The count lives in the server's
+database (`server_state`, key `trial:<worker>:<preset>`) and survives a restart. The log of a
+trial is read with an admin token only: its requester is `rcm:trial`, not the person who ran
+the base.
 
 ### Proving a machine works: `checks`
 
@@ -2511,6 +2776,118 @@ machine is not called stuck. The queue ETA picks, for each waiting job, the open
 `sample = false` keeps a preset's jobs out of every median. Check presets default to `false` (a
 check that also warms caches is not a fair sample); everything else defaults to `true`.
 
+### Where a job would go: recorded, not applied
+
+When a worker takes an `any-capable` job, the server writes one record for it (an `events` row of
+kind `routing`, no new table): which machine took it, every machine that could have run it with
+how long each expected to need, the CPU it saw on each, and what a rule that sends a job to the
+machine that finishes first would have done. **This version only writes the record.** Nothing is
+moved: the lane that asks first still takes the job, as before. If the record cannot be computed or
+written, the claim and every status document come out unchanged and the server logs it once.
+Pool jobs, jobs pinned with `--machine` and jobs a pool submitted are not recorded.
+
+The rule would let a job wait for another computer only when all nine of these hold. The record
+carries the code of the first one that does not (two workers on one computer are one candidate, and
+the rule never yields between them):
+
+| code | what it says |
+|---|---|
+| `would_yield` | all nine hold: the rule would have waited for `best` |
+| `one_machine` | no other computer could take the job |
+| `no_history` | an estimate is not measured on its own computer from at least two runs (`measured_other` never counts) |
+| `cpu_unknown` | a CPU sample is missing, older than three sampling intervals, shorter than the window, blank or has a gap |
+| `target_busy` | the other computer's CPU is above `cpu_max_percent` |
+| `target_unsure` | the time its lane frees up cannot be trusted: a job ahead ran over, stalled or lost contact, or an idle remote lane has not asked for work in the last 10 seconds |
+| `target_late` | it would start more than 300 seconds from now |
+| `best_here` | the other computer would finish later |
+| `small_gain` | it would finish earlier, but by less than 60 seconds (any gain counts when the asking computer is busy) |
+| `group_queued` | another waiting job is in the same `concurrency_group` |
+| `not_planned` | the job was not in the plan: it arrived between the plan and the claim, or the plan could not be built |
+
+Unknown seconds are `null` in the record and in the documents, never `0`. `/api/status`, `GET /jobs/<id>`,
+`rcm top --json` and `rcm jobs --json` gain two keys (`schema_version` stays 1):
+
+- `expected_lane`: `{worker, lane}`, the lane the queue calculation put a waiting job on (`@local`
+  for the server's own lanes), or `null` when it could place none (paused, no lane, load, a group
+  whose end is unknown, a hold) and for rows that are running or finished.
+- `routing_choice`: only for `any-capable` jobs, otherwise `null`. A waiting row carries the
+  calculation as of now, a running or finished row the record it left. It holds `mode`
+  (`first-free`), `code`, `machine` (the worker the rule picked; it can differ from
+  `expected_lane.worker`), `until` and one entry per computer with `finish_in_seconds`, `source`,
+  `cpu` and `cpu_pct`.
+
+`rcm top` and `rcm jobs` add a line to such a waiting job: `would go to linux-01 (not applied) —
+~8m, build-01 ~41m` when the rule would yield, or `first free machine — no history on linux-01`.
+It never says `going to`, because nothing is applied.
+
+`GET /api/routing?days=N` (1 to 45, default 14; readable like `/api/machines`, a worker token gets
+403) and `rcm machines --decisions [--days N] [--json]` count the records per preset and mode:
+
+| column | meaning |
+|---|---|
+| `decided` | jobs with a record that ended `succeeded` or `failed`; cancelled, lost and timed-out jobs are counted apart (`other`) |
+| `moved` | jobs the rule would have waited for another computer for (`would_yield`) |
+| `error` | the median of how far off the estimate was: the actual end minus the end expected on the computer that took the job |
+| `saved` | for the moved jobs, the actual end minus the end expected on the best computer, summed |
+| `net` | `saved - moved × error`: the number that says whether moving helps; `null` when `error` could not be measured |
+| `ready` | `yes` when `decided` is at least 50, `moved` at least 20 and `net` above 0; `not enough runs` when short or `net` is `null`; otherwise `no` |
+
+`net` is computed from estimates: how long a moved job would really take on the other computer is
+unknown until it runs there. The count only fills once jobs placed with `placement = "any-capable"`
+run.
+
+### Sending a job where it finishes first
+
+The record above says what the rule would have done. Once the numbers show that following it
+helps, the server follows it by itself. Nothing to write: `machine_choice` defaults to `auto`.
+
+```toml
+[[presets]]
+name = "rcm-ci-mutants"
+placement = "any-capable"
+# machine_choice = "auto"   # optional: "auto" (default) | "fastest" | "first-free"
+# yield_seconds = 300       # optional: 0–3600; the longest a job waits for a faster computer (0 = never waits)
+```
+
+With the rule on, a lane that asks for an `any-capable` job does not take it when all nine
+conditions of the record hold: another computer would finish it sooner, its CPU is quiet, its lane
+frees up soon and nothing in the same `concurrency_group` waits. The job stays in the queue
+with the reason `waiting_for_machine` (it is not an alarm and not in "needs action") and the
+other computer takes it on its next ask. A job never waits more than `yield_seconds` in all: the
+clock starts at its first yield and a new partner, a new estimate or a joined submission does not
+restart it. After that the first free lane takes it as before and the record says `yield_expired`.
+When the computer the job waited for took it, the record says `yielded`. The first-yield time is
+kept in memory, so a restarted server counts from its start. Jobs sent with `--machine` or
+`--pool` are never held back, and neither is a preset that is not `any-capable`.
+
+**Who turns it on.** With `auto`, the server reviews each `any-capable` preset every 10 minutes
+and keeps its mode in `server_state` under `routing_mode:<preset>` (the database version does
+not change; the key survives a restart):
+
+| mode | the server switches to it when |
+|---|---|
+| `fastest` (reason `auto_on`) | the preset is `first-free`, at least 50 jobs are decided, at least 20 of them moved and `net` is above 0 |
+| `first-free` (reason `auto_off`) | the preset is `fastest` and at least 20 jobs have ended since it was switched on and `net` is below 0 or cannot be measured |
+
+Only jobs that ended after the switch (`since`) are counted for the next review, so a good record
+from before it does not switch it on again at once. Every switch is one log line, and the numbers
+are kept in the key. Without a key the mode is `first-free`, the behaviour before this
+section. Reading the key or computing the plan can fail: the server then holds nothing back
+and records the error once.
+
+**Taking over by hand.** `machine_choice = "fastest"` always sends the job where it finishes first
+and `machine_choice = "first-free"` never does; the server does not review a preset that has
+either value, and writing `auto` (or removing the key) hands it back. `yield_seconds = 0` equals
+`first-free`. Both are preset keys, so `rcm reload` picks them up and the next ask of a lane
+already follows them, for jobs waiting in the queue too. `machine_choice = "fastest"` on a preset
+that is not `any-capable` or is `local_only` is a configuration error that names the preset.
+
+`GET /api/routing` gains four keys on every line: `since` (when the server chose the mode, or
+`null`), `reason` (`auto_on`, `auto_off` or `null`), `override` (`fastest` or `first-free` when you
+wrote it, else `null`) and `current` (whether that line is the mode in force). The record's
+`mode` is `fastest` for a job taken under the rule. `routing_choice` of a waiting job then says
+`yielded` with `until`, the time its wait ends at the latest.
+
 ### Seeing it: `rcm machines`, `rcm check`, `rcm recheck`
 
 ```
@@ -2527,7 +2904,8 @@ shows the display name with the ID in brackets when they differ. `--machine`, `r
 and `rcm recheck` take either — the ID first, then the display name; a name that fits several
 machines is refused with their IDs. `--machine ID` prints that worker's
 verdict for every preset, each probe with its previous value, and its checks. `--json` is the
-`GET /api/machines` document as the server sends it.
+`GET /api/machines` document as the server sends it. `--decisions` prints the table of
+[where a job would go](#where-a-job-would-go-recorded-not-applied) instead.
 
 `rcm check` adds two rows. `machines`: how many machines, which changed environment in the last 24
 hours and which check failed — `3 machines · 1 environment changed (Mac mini: xcode 26.5 → 27.2) ·
@@ -2554,6 +2932,9 @@ pinned one `on <machine>`.
 | `[server]` | `probe_interval_seconds` · `auto_checks` · `local_accept_any` · `check_sweep_seconds` | `600` · `true` · `true` · `30` |
 | `[[presets]]` | `placement` · `concurrency_scope` · `checks` · `check_ref` · `sample` | `"pool"` · `"pool"` · `[]` · `"HEAD"` · `true` (`false` for a check preset) |
 | `[[presets]]` | `local_only` | `false` |
+| `[presets.needs]` | `os` · `disk_gb` · `memory_gb` · `gpu_max_percent` | none (no requirement) |
+| `[[presets]]` | `trial_runs` | `10` (`0` = trust another computer without proof) |
+| `[[presets]]` | `machine_choice` · `yield_seconds` | `"auto"` · `300` |
 | `worker.toml` | `server = "auto"` · `server_name` · `accept_any` | — · `""` · `true` |
 
 `rcm reload` picks up `[[probes]]` and the preset keys. The `[server]` keys need a restart, like
@@ -3005,7 +3386,8 @@ the same setting (and takes `--no-follow` too). Downloaded clients live in `$XDG
 `token` (or `RCM_WORKER_TOKEN`), `pool`, `lanes`, `name`,
 `accept_any` (take `any-capable` jobs, default `true`), `data_dir`, `grace_seconds`,
 `keep_workspace_on_failure`, `implementation` (`"python"`, the default, or `"rust"`,
-experimental) and `rust_binary` (the `rcmw` path for `"rust"`), `[host]` (the sampler) and
+experimental), `rust_binary` (the `rcmw` path for `"rust"`), `tree_cache_max_bytes` (4 GiB of
+files kept to skip re-downloads; `0` turns it off), `[host]` (the sampler) and
 `[[repos]]` (so the worker can fetch
 `git_ref` jobs itself). `rcm init worker` writes one; see `examples/worker.toml` and
 [Second build machine](#second-build-machine-remote-worker).

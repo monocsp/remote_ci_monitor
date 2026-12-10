@@ -25,7 +25,7 @@ import sys
 import threading
 import time
 import urllib.parse
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -33,7 +33,9 @@ from typing import Any
 
 from remote_ci_monitor.core import artifacts, outcome
 from remote_ci_monitor.core import devices as device_rules
+from remote_ci_monitor.core import handover as handover_rules
 from remote_ci_monitor.core import shelf as shelf_rules
+from remote_ci_monitor.core import trial as trial_rules
 from remote_ci_monitor.core.capability import CheckRecord
 from remote_ci_monitor.core.failures import FailureRow
 from remote_ci_monitor.core.model import (
@@ -46,6 +48,7 @@ from remote_ci_monitor.core.model import (
     EXPIRED,
     FAILED,
     LOST,
+    MODE_GIT_REF,
     PHASE_MATERIALIZING,
     PLACEMENT_CAPABLE,
     PLACEMENT_POOL,
@@ -86,8 +89,10 @@ from remote_ci_monitor.core.reuse import (
     VERDICT_STATES,
     Candidate,
 )
+from remote_ci_monitor.core.routing import RoutedJob
 from remote_ci_monitor.core.status import iso
 from remote_ci_monitor.core.supersede import SUPERSEDED, branch_of, repo_of, superseded_by
+from remote_ci_monitor.core.trial import TRIAL_REQUESTER, BaseCandidate
 
 #: 실패 대장 창(`failure_stats`)에서 빼는 요약 코드 — 프로세스가 뜨기 **전**에 서버가 닫은 잡
 #: (M5j G4 · `tool_missing`). 취소·유실처럼 스크립트에 대해 아무 말도 못 한 잡이다. M11 의
@@ -166,6 +171,27 @@ EVENT_SOURCE_VERIFIED = "source_verified"
 EVENT_ENV_STALE = "env_stale"
 #: 「쓸 수 있다」는 긍정 표지 `{}` — 사건이 없으면 재사용하지 않는다(fail-closed, 결정 637)
 EVENT_REUSE_ELIGIBLE = "reuse_eligible"
+#: M7 — `any-capable` 잡이 집힐 때 「어디로 보냈을지」의 판단과 후보 `{v, mode, took, code, best,
+#: options[]}`. 잡마다 하나다. 새 표도 새 열도 없다 — 잡을 지울 때 함께 지워진다
+EVENT_ROUTING = "routing"
+#: 서버가 정한 모드의 `server_state` 열쇠 접두어(M7 §4.4) — `core.routing.MODE_KEY_PREFIX` 와 같다
+ROUTING_MODE_PREFIX = "routing_mode:"
+#: 저장소 스위치의 `server_state` 열쇠 접두어(M7 §4.9) — `repo_share:<저장소 이름>`.
+#: 열쇠가 없으면 꺼짐
+REPO_SHARE_PREFIX = "repo_share:"
+#: 새로 설치한 서버의 첫 저장소를 한 번만 켜기 위한 표식의 열쇠(M7-11 (나), 확정)
+REPO_SHARE_SEED_KEY = "repo_share_seed"
+REPO_SHARE_SEED_FRESH = "fresh"
+REPO_SHARE_SEED_UPGRADE = "upgrade"
+REPO_SHARE_SEED_DONE = "done"
+#: `routing_rows` 의 질의. `CROSS JOIN` 은 SQLite 에 표의 차례를 고정한다 — 기간 안의 잡을
+#: `jobs_finished` 색인으로 먼저 찾고 그 잡마다 `events_job` 으로 사건을 찾는다. 그냥 `JOIN` 이면
+#: 계획이 `events` 전체를 훑는다(검증 1라운드 3). `tests/test_routing_m7.py` 가 계획을 잠근다
+ROUTING_ROWS_SQL = (
+    "SELECT j.id, j.preset, j.state, j.finished_at, e.at AS rec_at, e.id AS event_id, e.payload "
+    "FROM jobs j CROSS JOIN events e ON e.job_id = j.id AND e.kind = ? "
+    "WHERE j.finished_at >= ?"
+)
 #: 홀드를 푸는 쪽(M5t-b §4.9). `worker` 는 인증된 워커의 확인, `admin` 은 `rcm release-hold`
 RELEASE_WORKER = "worker"
 RELEASE_ADMIN = "admin"
@@ -991,6 +1017,31 @@ class Claimant:
     excluded: tuple[str, ...] = ()
     #: 이 지문이 시간 초과 프로브의 앞 값을 이어 쓴 것이다(M11). 집은 잡에 `env_stale` 을 남긴다
     fingerprint_stale: bool = False
+    #: M7 PR4 — 지금 모드가 `fastest` 인 프리셋(사람이 적은 것 · 서버가 켠 것). 그 프리셋의
+    #: `any-capable` 잡은 `open_ids` 에 든 것만 집는다
+    choosy: tuple[str, ...] = ()
+    #: M7 PR4 — 이 컴퓨터가 지금 집어도 되는 `fastest` 잡 번호(서버의 양보 계획이 낸다). 계획에
+    #: 없는 잡은 들지 않는다 — 그 회차에 아무도 집지 않는다
+    open_ids: tuple[int, ...] = ()
+    #: M7 PR7 — 이 워커의 풀이 제 풀인 자동 프리셋의 이름들(결정 548). `accept_any` 가 거짓인 워커는
+    #: `capable` 을 못 쓰는데, 그 워커가 오늘 받던 잡(배치를 적지 않은 프리셋)을 올린다고 잃으면
+    #: 안 된다. 그래서 `accept_any` 가 거짓일 때 빈 목록 대신 이 목록을 쓴다
+    home_capable: tuple[str, ...] = ()
+    #: M7 PR7 — 저장소 스위치가 꺼져 이 워커로 `git_ref` 잡을 보내지 않는 자동 프리셋의 이름들. 그
+    #: 이름의 프리셋은 `tree_hash` 열이 비지 않은 잡(세션이 보낸 작업 트리)만 집는다. 제 풀의 워커와
+    #: 분배기 컴퓨터의 워커는 빈 목록이다
+    unshared: tuple[str, ...] = ()
+
+    @property
+    def takes_capable(self) -> tuple[str, ...]:
+        """셋째 갈래(`capable` 잡)로 이 워커가 집을 수 있는 프리셋. 제 풀의 자동 프리셋은 오늘
+        풀 잡이었다 — 판정이 eligible 이 아니어도(보고가 없거나 도구가 없어도) 그 풀의 워커가
+        집어 바로 결과를 낸다. 그래서 `accept_any` 와 무관하게 더한다. `accept_any` 가 거짓이면
+        이것만 쓴다."""
+        home = tuple(self.home_capable)
+        if self.accept_any:
+            return tuple(dict.fromkeys((*self.capable, *home)))
+        return home
 
 
 @dataclass(frozen=True)
@@ -1377,6 +1428,74 @@ def _open_hold_sql(host_key: str | None, pool: str) -> tuple[str, list[Any]]:
     )
 
 
+class HandoverTx:
+    """`Store.handover_tx()` 가 주는 열린 트랜잭션의 손잡이 — 교체 행 · 정지 행 · 마지막 결과를
+    같은 트랜잭션에서 읽고 쓴다. `store` 의 다른 쓰기(토큰 행 등)도 같은 연결이라 함께 간다."""
+
+    def __init__(self, store: Store, conn: sqlite3.Connection):
+        self.store = store
+        self.conn = conn
+        self.row = store.handover_row()
+
+    def put(self, row: dict[str, Any]) -> None:
+        self.row = row
+        self.conn.execute(
+            "INSERT OR REPLACE INTO server_state (key, value) VALUES (?, ?)",
+            (handover_rules.KEY_HANDOVER, json.dumps(row, separators=(",", ":"))),
+        )
+
+    def clear(self) -> None:
+        self.row = None
+        self.conn.execute("DELETE FROM server_state WHERE key=?", (handover_rules.KEY_HANDOVER,))
+
+    def paused_raw(self) -> dict[str, Any] | None:
+        return self.store._state_doc("paused")
+
+    def put_paused_raw(self, doc: dict[str, Any] | None) -> None:
+        """정지 행을 통째로 되돌린다 — `None` 이면 지운다(교체 전에 정지가 아니었다)."""
+        if doc is None:
+            self.conn.execute("DELETE FROM server_state WHERE key='paused'")
+        else:
+            self.conn.execute(
+                "INSERT OR REPLACE INTO server_state (key, value) VALUES ('paused', ?)",
+                (json.dumps(doc),),
+            )
+
+    def put_last(self, doc: dict[str, Any]) -> None:
+        self.conn.execute(
+            "INSERT OR REPLACE INTO server_state (key, value) VALUES (?, ?)",
+            (handover_rules.KEY_HANDOVER_LAST, json.dumps(doc, separators=(",", ":"))),
+        )
+
+    def put_done(self, doc: dict[str, Any]) -> None:
+        self.conn.execute(
+            "INSERT OR REPLACE INTO server_state (key, value) VALUES (?, ?)",
+            (handover_rules.KEY_HANDOVER_DONE, json.dumps(doc, separators=(",", ":"))),
+        )
+
+    def forget_target_worker(self, name: str) -> None:
+        """교체 대상이 원격 워커로 있던 행을 지운다(HO28) — 이제 그 기기가 메인이다.
+
+        도는 잡이 그 이름에 붙어 있으면 남긴다(M5f 결정 49). 열린 홀드가 있어도 남긴다 —
+        `forget_workers` 와 같은 까닭이다(P6 GAP5). 세션 행은 워커 행과 함께 지운다."""
+        busy = ",".join("?" * len(BUSY_STATES))
+        held = self.conn.execute(
+            f"SELECT 1 FROM jobs WHERE worker_name=? AND state IN ({busy}) LIMIT 1",
+            (name, *sorted(BUSY_STATES)),
+        ).fetchone()
+        if held is not None:  # mutcheck: m9-forget-target-busy-guard
+            return
+        hold = self.conn.execute(
+            "SELECT 1 FROM jobs j JOIN irreversible_holds h ON h.job_id = j.id "
+            "WHERE j.worker_name=? AND h.released_at IS NULL LIMIT 1",
+            (name,),
+        ).fetchone()
+        if hold is not None:  # mutcheck: m9-forget-target-hold-guard
+            return
+        self.conn.execute("DELETE FROM workers WHERE name=?", (name,))
+        self.conn.execute("DELETE FROM worker_sessions WHERE worker_name=?", (name,))
+
+
 class Store:
     """SQLite 저장소. 한 프로세스 안에서 여러 스레드가 같이 쓴다."""
 
@@ -1450,6 +1569,9 @@ class Store:
                 for stmt in _SCHEMA_V1.split(";"):
                     if stmt.strip():
                         conn.execute(stmt)
+                # M7-11 (나): DB 파일을 처음 만드는 이 갈래만 새 설치다 — 첫 저장소를 켤 수 있다는
+                # 표식을 같은 트랜잭션에 남긴다. 이 행을 지우는 곳은 없다
+                self._write_seed(conn, REPO_SHARE_SEED_FRESH, None, datetime.now(UTC).isoformat())
                 conn.execute(f"PRAGMA user_version={DB_VERSION}")
                 conn.execute("COMMIT")
             except Exception:
@@ -1892,17 +2014,25 @@ class Store:
         states = (SUCCEEDED, FAILED, TIMED_OUT)
         marks = ",".join("?" * len(states))
         excluded = ",".join("?" * len(WINDOW_EXCLUDED_CODES))
-        ids = [
-            int(r[0])
-            for r in conn.execute(
-                f"SELECT id FROM jobs WHERE key=? AND state IN ({marks}) "
-                "AND finished_at IS NOT NULL "
-                f"AND (summary_code IS NULL OR summary_code NOT IN ({excluded})) "
-                "AND (finished_at < ? OR (finished_at = ? AND id <= ?)) "
-                "ORDER BY finished_at DESC, id DESC LIMIT ?",
-                (key, *states, *WINDOW_EXCLUDED_CODES, at, at, job_id, window),
-            ).fetchall()
-        ]
+        opener = conn.execute("SELECT requester_name FROM jobs WHERE id=?", (job_id,)).fetchone()
+        if opener is not None and opener["requester_name"] == TRIAL_REQUESTER:
+            # 시운전을 연 창은 그 잡 하나다(M7 결정 530) — 진짜 잡의 역사와 섞이지 않는다. 시운전의
+            # 실패 이름은 「1 중 1」로 보인다
+            ids = [job_id]
+        else:
+            ids = [
+                int(r[0])
+                for r in conn.execute(
+                    f"SELECT id FROM jobs WHERE key=? AND state IN ({marks}) "
+                    "AND finished_at IS NOT NULL "
+                    f"AND (summary_code IS NULL OR summary_code NOT IN ({excluded})) "
+                    # 시운전 잡은 진짜 잡의 창에 들지 않는다 — 「n 중 m」이 시운전 전과 같아야 한다
+                    "AND requester_name != ? "  # mutcheck: m7-trial-in-failure-window
+                    "AND (finished_at < ? OR (finished_at = ? AND id <= ?)) "
+                    "ORDER BY finished_at DESC, id DESC LIMIT ?",
+                    (key, *states, *WINDOW_EXCLUDED_CODES, TRIAL_REQUESTER, at, at, job_id, window),
+                ).fetchall()
+            ]
         if not ids:
             return [], 0, 0
         id_marks = ",".join("?" * len(ids))
@@ -2982,6 +3112,7 @@ class Store:
         issued: tuple[str, str] | None = None
         conn.execute("BEGIN IMMEDIATE")
         try:
+            self._refuse_if_handing_over(conn)  # M9 §4.3 7 — 스토어 관문
             # 부르는 쪽이 머신 목록을 읽은 뒤 ref 를 푸는 몇 초 사이에 그 기기가 지워졌을 수 있다.
             # 없는 기기를 지정한 잡은 아무도 집지 못하고 경보에도 안 든다(M5z). `@local` 은 뺀다
             remote = target_worker is not None and target_worker != LOCAL_WORKER_ID
@@ -3636,6 +3767,230 @@ class Store:
         )
         return row is not None
 
+    def record_routing(self, job_id: int, record: dict[str, Any], at: datetime) -> None:
+        """집힌 `any-capable` 잡의 판단 한 줄을 사건으로 남긴다(M7 §4.2). claim 이 커밋된 **뒤**에
+        따로 된 트랜잭션으로 쓴다 — 실패해도 claim 은 그대로이고 그 잡의 기록만 없다."""
+        conn = self._conn()
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            self._event(conn, job_id, EVENT_ROUTING, record, _ts(at))
+            conn.execute("COMMIT")
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+
+    def routing_records(self, job_ids: Iterable[int]) -> dict[int, tuple[datetime, dict[str, Any]]]:
+        """잡마다 가장 늦은 `routing` 기록 `(적은 시각, 기록)`. 기록이 없는 잡은 결과에 없다."""
+        ids = tuple(job_ids)
+        out: dict[int, tuple[datetime, dict[str, Any]]] = {}
+        for start in range(0, len(ids), 500):  # SQLite 의 변수 수 상한 아래로 나눠 읽는다
+            chunk = ids[start : start + 500]
+            marks = ",".join("?" * len(chunk))
+            for e in self._conn().execute(
+                f"SELECT job_id, at, payload FROM events WHERE kind=? AND job_id IN ({marks}) "
+                "ORDER BY id",
+                (EVENT_ROUTING, *chunk),
+            ):
+                try:
+                    payload = json.loads(e["payload"])
+                except (TypeError, ValueError):
+                    continue  # 깨진 줄 하나가 상태 문서를 막으면 안 된다
+                if isinstance(payload, dict):
+                    out[e["job_id"]] = (_dt(e["at"]), payload)
+        return out
+
+    def routing_mode_texts(self) -> dict[str, str]:
+        """`server_state` 의 열쇠 `routing_mode:<프리셋>` 전부 — 프리셋 이름 → 글(M7 §4.4)."""
+        prefix = ROUTING_MODE_PREFIX
+        rows = self._conn().execute(
+            "SELECT key, value FROM server_state WHERE substr(key, 1, ?) = ?", (len(prefix), prefix)
+        )
+        return {r["key"][len(prefix) :]: r["value"] for r in rows}
+
+    def set_routing_mode(self, preset: str, text: str) -> None:
+        """서버가 정한 모드를 한 열쇠에 둔다. DB 버전은 그대로이고 서버를 다시 띄워도 남는다."""
+        self._conn().execute(
+            "INSERT OR REPLACE INTO server_state (key, value) VALUES (?, ?)",
+            (ROUTING_MODE_PREFIX + preset, text),
+        )
+
+    # ── 저장소 스위치(M7 PR7, §4.9) ─────────────────────────────────────────
+
+    def repo_share_map(self) -> dict[str, bool]:
+        """`server_state` 의 열쇠 `repo_share:<저장소>` 전부 — 저장소 이름 → 켜짐. 열쇠가 없는
+        저장소는 이 표에 없고 **꺼짐**이다(기본). 값이 깨졌어도 꺼짐이다 — 못 읽은 허락은 허락이
+        아니다."""
+        prefix = REPO_SHARE_PREFIX
+        rows = self._conn().execute(
+            "SELECT key, value FROM server_state WHERE substr(key, 1, ?) = ?", (len(prefix), prefix)
+        )
+        out: dict[str, bool] = {}
+        for r in rows:
+            try:
+                doc = json.loads(r["value"])
+            except ValueError:
+                doc = None
+            out[r["key"][len(prefix) :]] = isinstance(doc, dict) and doc.get("on") is True
+        return out
+
+    def set_repo_share(
+        self,
+        repo: str,
+        on: bool,
+        *,
+        by: str,
+        now: datetime,
+        trial_presets: Collection[str] = (),
+    ) -> list[int]:
+        """저장소 스위치를 쓴다. 끌 때는 같은 트랜잭션에서 `trial_presets`(그 저장소의 자동
+        프리셋)의 시운전 가운데 아직 `queued` 인 것을 닫는다 — 시운전은 그 워커를 지정한 잡이라
+        claim 의 첫 갈래가 스위치를 보지 않고 집기 때문이다. 닫는 꼴은 `request_cancel` 의
+        대기 갈래와 같다
+        (`cancelled` · `cancelled_before_start` · `cancelled_by = rcm:trial`). 이미 집힌 시운전은
+        도는 잡이라 끝까지 돈다. 닫은 잡 번호를 돌려준다."""
+        conn = self._conn()
+        ts = _ts(now)
+        assert ts is not None
+        closed: list[int] = []
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            doc = {"v": 1, "on": bool(on), "by": by, "at": now.isoformat()}
+            conn.execute(
+                "INSERT OR REPLACE INTO server_state (key, value) VALUES (?, ?)",
+                (REPO_SHARE_PREFIX + repo, json.dumps(doc, separators=(",", ":"))),
+            )
+            names = tuple(trial_presets)
+            if not on and names:
+                rows = conn.execute(
+                    "SELECT id FROM jobs WHERE state=? AND requester_name=? "
+                    f"AND preset IN ({','.join('?' * len(names))}) ORDER BY id",
+                    (QUEUED, TRIAL_REQUESTER, *names),
+                ).fetchall()
+                for r in rows:
+                    self._set_state(
+                        conn,
+                        int(r["id"]),
+                        CANCELLED,
+                        ts,
+                        finished_at=ts,
+                        cancelled_by=TRIAL_REQUESTER,
+                        **_outcome("cancelled_before_start"),
+                    )
+                    closed.append(int(r["id"]))
+            conn.execute("COMMIT")
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+        return closed
+
+    def seed_repo_share(self, repos: Sequence[str], now: datetime) -> str | None:
+        """새로 설치한 서버의 첫 저장소만 켠 채로 시작한다(M7-11 (나), 확정). 한 트랜잭션이다.
+
+        1. 씨앗 열쇠(`repo_share_seed`)가 없으면 `upgrade` 로 쓴다 — PR7 앞의 빌드가 만든 DB 다.
+           `jobs` 표에 잡이 있든 없든 같고, 아무것도 켜지 않고 다시는 보지 않는다.
+        2. `fresh` 이고 `repos` 가 하나 이상이면 설정 파일의 첫 저장소를 `rcm:install` 이 켠
+           것으로 쓴다 (이미 열쇠가 있으면 건드리지 않는다). 그리고 `done` 으로 바꾼다.
+        3. `upgrade` · `done` 이면 아무것도 하지 않는다. 저장소를 나중에 더해도 켜지 않는다.
+
+        `fresh` 는 DB 파일을 처음 만들 때(`migrate` 의 새 DB 갈래)에만 생긴다. 켠 저장소 이름을
+        돌려주고, 아무것도 켜지 않았으면 None 이다."""
+        conn = self._conn()
+        at = now.isoformat()
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            row = conn.execute(
+                "SELECT value FROM server_state WHERE key=?", (REPO_SHARE_SEED_KEY,)
+            ).fetchone()
+            state = None
+            if row is not None:
+                try:
+                    doc = json.loads(row["value"])
+                    state = doc.get("state") if isinstance(doc, dict) else None
+                except ValueError:
+                    state = None
+            turned: str | None = None
+            if row is None or state not in (
+                REPO_SHARE_SEED_FRESH,
+                REPO_SHARE_SEED_UPGRADE,
+                REPO_SHARE_SEED_DONE,
+            ):
+                self._write_seed(conn, REPO_SHARE_SEED_UPGRADE, None, at)
+            elif state == REPO_SHARE_SEED_FRESH and repos:
+                first = repos[0]
+                key = REPO_SHARE_PREFIX + first
+                have = conn.execute("SELECT 1 FROM server_state WHERE key=?", (key,)).fetchone()
+                if have is None:
+                    on = {"v": 1, "on": True, "by": "rcm:install", "at": at}
+                    conn.execute(
+                        "INSERT INTO server_state (key, value) VALUES (?, ?)",
+                        (key, json.dumps(on, separators=(",", ":"))),
+                    )
+                    turned = first
+                self._write_seed(conn, REPO_SHARE_SEED_DONE, first, at)
+            conn.execute("COMMIT")
+            return turned
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+
+    @staticmethod
+    def _write_seed(conn: sqlite3.Connection, state: str, repo: str | None, at: str) -> None:
+        doc = {"v": 1, "state": state, "repo": repo, "at": at}
+        conn.execute(
+            "INSERT OR REPLACE INTO server_state (key, value) VALUES (?, ?)",
+            (REPO_SHARE_SEED_KEY, json.dumps(doc, separators=(",", ":"))),
+        )
+
+    def removing_workers(self) -> set[str]:
+        """지금 삭제 중인 워커(M5z) — 표시가 **지금 토큰의 것**인 이름들. 표시 읽기만 한다."""
+        out: set[str] = set()
+        for name, raw in self.removal_marks().items():
+            token = self.token_row(name)
+            if token is not None and device_rules.live_mark(raw, token.created_at) is not None:
+                out.add(name)
+        return out
+
+    def recent_worker_finishes(self, since: datetime) -> dict[str, datetime]:
+        """`since` 이후에 원격 워커가 마지막으로 잡을 끝낸 시각. 「방금 비었다」를 등록 시각이
+        아니라
+        이것으로 본다(M7 검증 4). 잡이 끝나면 `lane` 이 지워지므로 레인이 아니라 워커마다다 —
+        레인이 여럿이면 한 레인의 끝으로 다른 노는 레인도 방금 빈 것으로 본다. `jobs_finished`
+        색인으로
+        최근 몇 줄만 읽는다."""
+        rows = self._conn().execute(
+            "SELECT worker_name, MAX(finished_at) AS at FROM jobs "
+            "WHERE finished_at >= ? AND worker_name IS NOT NULL GROUP BY worker_name",
+            (_ts(since),),
+        )
+        return {r["worker_name"]: _dt(r["at"]) for r in rows}
+
+    def routing_rows(self, since: datetime) -> list[RoutedJob]:
+        """득실 숫자가 읽는 줄들(M7 §4.2). `finished_at` 이 `since` 이후인 잡을
+        색인(`jobs_finished`)
+        으로 먼저 고르고, 그 잡들의 `routing` 사건을 `job_id` 로 읽는다. 새 색인 · 표는 없다."""
+        # ORDER BY 를 질의에 두면 SQLite 가 정렬을 피하려고 `jobs` 를 id 순으로 훑는다 — 차례는
+        # 여기서
+        found = self._conn().execute(ROUTING_ROWS_SQL, (EVENT_ROUTING, _ts(since))).fetchall()
+        rows = sorted(found, key=lambda r: (r["id"], r["event_id"]))
+        out: list[RoutedJob] = []
+        for r in rows:
+            try:
+                payload = json.loads(r["payload"])
+            except (TypeError, ValueError):
+                continue
+            if isinstance(payload, dict):
+                out.append(
+                    RoutedJob(
+                        job_id=r["id"],
+                        preset=r["preset"],
+                        state=r["state"],
+                        finished_at=_dt(r["finished_at"]),
+                        recorded_at=_dt(r["rec_at"]),
+                        record=payload,
+                    )
+                )
+        return out
+
     def reuse_keys(self, job_id: int) -> tuple[str | None, str] | None:
         """`(join_key, 요청한 풀)` — 후보 질의가 쓴다. 풀은 기다리는 동안 보이는 풀
         (`display_pool`)이 있으면 그것이다. 없는 잡이면 None."""
@@ -3994,13 +4349,37 @@ class Store:
         gate_sql = f" AND preset NOT IN ({','.join('?' * len(gated))})" if gated else ""
         clauses.append(f"(target_worker IS NULL AND placement = ? AND pool = ?{gate_sql})")
         params += [PLACEMENT_POOL, c.pool, *gated]
-        capable = tuple(c.capable) if c.accept_any else ()
+        capable = c.takes_capable
         if capable:
+            # M7 PR4: `fastest` 프리셋의 잡은 서버의 양보 계획이 연 것만 집는다. 이 갈래에만 건다 —
+            # 지정 잡 · 풀 잡은 옮기지도 양보하지도 않는다(결정 536)
+            choosy = tuple(c.choosy)
+            open_sql = ""
+            open_params: list[Any] = []
+            if choosy:
+                open_sql = f" AND (preset NOT IN ({','.join('?' * len(choosy))})"
+                open_params += list(choosy)
+                if c.open_ids:
+                    open_sql += f" OR id IN ({','.join('?' * len(c.open_ids))})"
+                    open_params += list(c.open_ids)
+                open_sql += ")"
+            # M7 PR7: 스위치가 꺼진 저장소의 자동 프리셋은 `git_ref` 잡을 이 워커로 보내지 않는다.
+            # 세션이 보낸 작업 트리(`tree_hash` 가 채워진 잡)는 요청한 사람이 보낸 것이라
+            # 막지 않는다
+            unshared = tuple(c.unshared)
+            unshared_sql = ""
+            unshared_params: list[Any] = []
+            if unshared:
+                unshared_sql = (
+                    f" AND (preset NOT IN ({','.join('?' * len(unshared))}) "
+                    "OR tree_hash IS NOT NULL)"
+                )
+                unshared_params = list(unshared)
             clauses.append(
                 f"(target_worker IS NULL AND placement = ? AND preset IN "
-                f"({','.join('?' * len(capable))}))"
+                f"({','.join('?' * len(capable))}){open_sql}{unshared_sql})"
             )
-            params += [PLACEMENT_CAPABLE, *capable]
+            params += [PLACEMENT_CAPABLE, *capable, *open_params, *unshared_params]
         known = tuple(c.known)
         if known:
             clauses.append(
@@ -4362,6 +4741,7 @@ class Store:
         `(다음 id, 이 시도 번호, 상한, 다음 시각)` 을 돌려준다. 반복 정책이 없거나 상한에 닿았으면
         던진다 — 부르는 쪽(`outcome_for`)이 `exhausted` 로 골랐어야 할 잡이다.
         """
+        self._refuse_if_handing_over(conn)  # M9 §4.3 7 — 잡 행을 넣는 같은 트랜잭션에서 본다
         cols = ", ".join(self._CARRIED_COLUMNS)
         row = conn.execute(
             f"SELECT {cols}, attempt, pool, display_pool, fingerprint_hash FROM jobs WHERE id=?",
@@ -4747,6 +5127,15 @@ class Store:
             .fetchone()
         )
         return row is not None and hmac.compare_digest(row["sha256"], sha256)
+
+    def token_is_current(self, name: str, sha256: Any) -> bool:
+        """요청이 인증한 그 토큰이 지금도 살아 있는가 — 본문을 읽는 사이 폐기되거나 같은 이름에 새
+        비밀이 들었으면 거짓이다. 브라우저 토큰이면 그 부모도 아직 살아 있어야 한다 —
+        `verify_token` 과 같은 규칙이다(부모가 폐기돼도 브라우저 토큰의 행과 sha256 은 그대로다).
+        `TokenInfo.sha256` 을 넘긴다."""
+        if not self._token_is(name, sha256):
+            return False
+        return self._parent_alive(name)  # mutcheck: token-current-ignores-parent
 
     def _parent_alive(self, name: str, depth: int = 0) -> bool:
         """`login_parent:<name>` 행이 있으면 그 부모 **토큰**이(그 부모의 부모까지) 아직 그
@@ -5660,6 +6049,180 @@ class Store:
             (worker, preset, fingerprint_hash, job_id, _ts(now), 1 if auto else 0),
         )
 
+    # ── 시운전(M7 PR3) ──────────────────────────────────────────────────────
+
+    def trial_state_rows(self) -> dict[str, str]:
+        """`server_state` 의 시운전 셈 열쇠(`trial:<워커>:<프리셋>`) 전부 — 열쇠 → 원문(§4.3)."""
+        prefix = trial_rules.STATE_PREFIX
+        rows = self._conn().execute(
+            "SELECT key, value FROM server_state WHERE substr(key, 1, ?) = ?",
+            (len(prefix), prefix),
+        )
+        return {r["key"]: r["value"] for r in rows}
+
+    def write_trial_state(self, key: str, value: str) -> None:
+        """셈 열쇠 하나를 쓴다. 한 문장이라 `pending` 을 비우는 것과 셈이 한꺼번에 바뀐다."""
+        self._conn().execute(
+            "INSERT OR REPLACE INTO server_state (key, value) VALUES (?, ?)", (key, value)
+        )
+
+    def trial_base_candidates(
+        self, preset: str, *, base_host: str, since: datetime, limit: int = 80
+    ) -> list[BaseCandidate]:
+        """분배기 컴퓨터(`base_host`)에서 `since` 뒤에 끝난 그 프리셋의 `git_ref` 잡 — 시운전의 기준
+        후보(§4.3). 늦게 끝난 것부터 `limit` 개다. 성공이거나 실패인 것만 읽고, 어느 잡이 기준이
+        되는지는 순수 규칙(`core/trial.pick_base`)이 가른다.
+
+        `later` 는 그 잡보다 **뒤에 낸** 같은 프리셋의 모든 잡(어떤 상태 · 어떤 컴퓨터든, 시운전은
+        뺀다)이다 — 「맨 끝」인지는 같은 ref(이름 ref) 또는 같은 입력(sha ref)의 더 뒤 잡이 다른 sha
+        로 있는지로 가린다. 옛 행(`host_key` NULL)은 로컬 레인 잡(`worker_name` NULL)만 분배기
+        컴퓨터의 것으로 친다."""
+        conn = self._conn()
+        rows = conn.execute(
+            "SELECT * FROM jobs WHERE preset=? AND state IN (?, ?) AND finished_at IS NOT NULL "
+            "AND finished_at >= ? AND (host_key = ? OR (host_key IS NULL AND worker_name IS NULL)) "
+            "AND sha IS NOT NULL "  # `tree` 잡이 한도를 채워 `git_ref` 기준을 가리지 않게
+            "ORDER BY finished_at DESC, id DESC LIMIT ?",
+            (preset, SUCCEEDED, FAILED, _ts(since), base_host, int(limit)),
+        ).fetchall()
+        jobs = [
+            j for j in (self._row_to_job(conn, r) for r in rows) if j.source.mode == MODE_GIT_REF
+        ]
+        if not jobs:
+            return []
+        marks = ",".join("?" * len(jobs))
+        ids = [j.id for j in jobs]
+        stale = {
+            int(r["job_id"])
+            for r in conn.execute(
+                f"SELECT DISTINCT job_id FROM events WHERE kind=? AND job_id IN ({marks})",
+                (EVENT_ENV_STALE, *ids),
+            )
+        }
+        defined: dict[int, str | None] = {}
+        for r in conn.execute(
+            f"SELECT job_id, payload FROM events WHERE kind=? AND job_id IN ({marks}) ORDER BY id",
+            (EVENT_DEFINITION, *ids),
+        ):
+            if int(r["job_id"]) in defined:
+                continue  # 잡마다 첫 사건 하나가 정의다(`definition_of` 와 같다)
+            payload = json.loads(r["payload"])
+            value = payload.get("hash")
+            ok = isinstance(value, str) and not payload.get("conflict")
+            defined[int(r["job_id"])] = value if ok else None
+        low = min(ids)
+        later: list[tuple[int, str | None, str | None, dict[str, Any]]] = []
+        for r in conn.execute(
+            "SELECT id, sha, source_json, inputs_json FROM jobs WHERE preset=? AND id > ? "
+            "AND requester_name != ? ORDER BY id",
+            (preset, low, TRIAL_REQUESTER),
+        ):
+            try:
+                ref = json.loads(r["source_json"]).get("ref")
+                inputs = json.loads(r["inputs_json"])
+            except ValueError:
+                continue
+            later.append((int(r["id"]), r["sha"], ref, inputs if isinstance(inputs, dict) else {}))
+        return [
+            BaseCandidate(
+                job_id=j.id,
+                sha=j.source.sha,
+                ref=j.source.ref,
+                inputs=dict(j.inputs),
+                state=j.state,
+                failed_step=j.failed_step,
+                requester=j.requester.name,
+                summary_code=j.summary_code,
+                finished_at=j.finished_at,
+                definition=defined.get(j.id),
+                env_known=j.id not in stale,
+                later=tuple(x for x in later if x[0] > j.id),
+            )
+            for j in jobs
+        ]
+
+    def active_trial_jobs(self) -> list[Job]:
+        """기다리거나 도는 시운전 잡(요청자 `rcm:trial`) — 오래된 것부터."""
+        states = sorted(ACTIVE_STATES)
+        marks = ",".join("?" * len(states))
+        return self._jobs(
+            f"SELECT * FROM jobs WHERE requester_name=? AND state IN ({marks}) ORDER BY id",
+            (TRIAL_REQUESTER, *states),
+        )
+
+    def busy_lanes(self, worker: str) -> set[int]:
+        """그 원격 워커의 레인 가운데 지금 잡이 돌고 있는 것."""
+        marks = ",".join("?" * len(BUSY_STATES))
+        rows = self._conn().execute(
+            f"SELECT lane FROM jobs WHERE worker_name=? AND state IN ({marks}) "
+            "AND lane IS NOT NULL",
+            (worker, *sorted(BUSY_STATES)),
+        )
+        return {int(r["lane"]) for r in rows}
+
+    def waiting_for_worker(
+        self,
+        worker: str,
+        pool: str,
+        capable: Sequence[str],
+        *,
+        choosy: Sequence[str] = (),
+        open_ids: Sequence[int] = (),
+        unshared: Sequence[str] = (),
+    ) -> int:
+        """그 워커가 집을 수 있는 대기 잡(시운전은 뺀다)의 수 — 지정한 잡 · 그 풀의 풀 잡 · 그
+        워커가 지금 받을 수 있는 `any-capable` 프리셋의 잡(`capable`). 시운전이 이 수를 보고
+        비킨다. `unshared` 는 claim 과 같은 문이다 — 저장소 스위치가 꺼진 자동 프리셋의 `git_ref`
+        잡은 그 워커가 집지 못하므로 세지 않는다."""
+        names = tuple(capable)
+        sql = (
+            "SELECT count(*) AS n FROM jobs WHERE state = ? AND requester_name != ? AND ("
+            "target_worker = ? OR (target_worker IS NULL AND (placement = ? AND pool = ?"
+        )
+        params: list[Any] = [QUEUED, TRIAL_REQUESTER, worker, PLACEMENT_POOL, pool]
+        if names:
+            sql += f" OR (placement = ? AND preset IN ({','.join('?' * len(names))})"
+            params += [PLACEMENT_CAPABLE, *names]
+            if choosy:
+                # 그 컴퓨터가 양보하는 `fastest` 잡은 그 컴퓨터가 집을 일이 아니다(claim 과 같은 문)
+                sql += f" AND (preset NOT IN ({','.join('?' * len(choosy))})"
+                params += list(choosy)
+                if open_ids:
+                    sql += f" OR id IN ({','.join('?' * len(open_ids))})"
+                    params += list(open_ids)
+                sql += ")"
+            if unshared:
+                marks = ",".join("?" * len(unshared))
+                sql += f" AND (preset NOT IN ({marks}) OR tree_hash IS NOT NULL)"
+                params += list(unshared)
+            sql += ")"
+        sql += ")))"
+        return int(self._conn().execute(sql, params).fetchone()["n"])
+
+    def group_jobs(
+        self, group: str, *, waiting_only: bool = False, blocked_by: Job | None = None
+    ) -> int:
+        """그 `concurrency_group` 의 기다리는(`waiting_only`) 또는 기다리거나 도는 잡 수 — 시운전은
+        `waiting_only` 일 때 뺀다(진짜 잡이 시운전 때문에 막혔나).
+
+        `blocked_by` 가 `pool` 범위의 잡이면 그 잡이 실제로 막는 대기 잡만 센다: 같은 풀이거나 그
+        워커를 지정한 잡이다. 다른 범위의 대기 잡은 넓게 본다(좁게 봐서 놓치면 안 된다 —
+        `_open_hold_sql` 과 같은 방향)."""
+        states = sorted(WAITING_STATES if waiting_only else ACTIVE_STATES)
+        marks = ",".join("?" * len(states))
+        sql = f"SELECT count(*) AS n FROM jobs WHERE concurrency_group = ? AND state IN ({marks})"
+        params: list[Any] = [group, *states]
+        if waiting_only:
+            sql += " AND requester_name != ?"
+            params.append(TRIAL_REQUESTER)
+            if blocked_by is not None and blocked_by.concurrency_scope == SCOPE_POOL:
+                sql += (
+                    " AND (concurrency_scope IS NULL OR concurrency_scope != ? "
+                    "OR pool = ? OR target_worker = ?)"
+                )
+                params += [SCOPE_POOL, blocked_by.pool, blocked_by.target_worker]
+        return int(self._conn().execute(sql, params).fetchone()["n"])
+
     def forget_workers(self, cutoff: datetime) -> list[str]:
         """`cutoff` 이전에 마지막으로 보인 워커를 잊는다. 지운 이름을 돌려준다.
 
@@ -6512,10 +7075,13 @@ class Store:
 
     # ── 서버 상태 ────────────────────────────────────────────────────────────
 
-    def set_paused(self, by: str, now: datetime) -> None:
+    def set_paused(self, by: str, now: datetime, *, reason: str | None = None) -> None:
+        doc: dict[str, Any] = {"by": by, "at": _ts(now)}
+        if reason is not None:  # M9 §4.3 8 — 사람이 건 정지에는 `reason` 이 없다(읽으면 None)
+            doc["reason"] = reason
         self._conn().execute(
             "INSERT OR REPLACE INTO server_state (key, value) VALUES ('paused', ?)",
-            (json.dumps({"by": by, "at": _ts(now)}),),
+            (json.dumps(doc),),
         )
 
     def clear_paused(self) -> None:
@@ -6526,7 +7092,141 @@ class Store:
         if row is None:
             return None
         v = json.loads(row["value"])
-        return Paused(by=v["by"], at=_dt(v["at"]))
+        return Paused(by=v["by"], at=_dt(v["at"]), reason=v.get("reason"))
+
+    # ── 메인 교체 (M9 PR3, docs/m9-workplan.md §4.3) ─────────────────────────────
+
+    def handover_row(self) -> dict[str, Any] | None:
+        """`server_state` 의 키 `handover` — 교체 · 합치기의 상태 행. 없거나 읽히지 않으면 None."""
+        return self._state_doc(handover_rules.KEY_HANDOVER)
+
+    def _state_doc(self, key: str) -> dict[str, Any] | None:
+        row = self._conn().execute("SELECT value FROM server_state WHERE key=?", (key,)).fetchone()
+        if row is None:
+            return None
+        try:
+            doc = json.loads(row["value"])
+        except ValueError:
+            return None
+        return doc if isinstance(doc, dict) else None
+
+    def _refuse_if_handing_over(self, conn: sqlite3.Connection) -> None:
+        """봉인된 · 대기 중인 서버는 새 잡 행을 넣지 않는다 — 열린 트랜잭션 안에서 읽는다(§4.3 7).
+
+        HTTP 관문을 지나지 않는 길(점검 스위퍼 · 반복 시도)도 여기서 막힌다."""
+        row = conn.execute(
+            "SELECT value FROM server_state WHERE key=?", (handover_rules.KEY_HANDOVER,)
+        ).fetchone()
+        if row is None:
+            return
+        try:
+            state = json.loads(row["value"]).get("state")
+        except (ValueError, AttributeError):
+            return
+        gated = (handover_rules.SEALED, handover_rules.PENDING, handover_rules.RETIRED)
+        if state in gated:  # mutcheck: m9-store-allows-job-after-seal
+            raise StoreError("this coordinator is handing over — no new jobs")
+
+    @contextlib.contextmanager
+    def handover_tx(self) -> Iterator[HandoverTx]:
+        """`BEGIN IMMEDIATE` 하나 — 지금 행을 읽고 조건을 본 뒤에 쓴다(§4.3 머리). 안에서는
+        네트워크를 부르지 않는다. 리스 · `db_served_at` · 취소 · 봉인 · 은퇴가 모두 이 모양이다."""
+        with self._write() as conn:
+            yield HandoverTx(self, conn)
+
+    def handover_last(self) -> dict[str, Any] | None:
+        """가장 마지막에 끝난 교체의 `{id, outcome, code, at}` — `GET /api/handover` 의 `last`."""
+        return self._state_doc(handover_rules.KEY_HANDOVER_LAST)
+
+    def handover_done(self) -> dict[str, Any] | None:
+        """새 메인 B 가 live ② 에서 쓴 `{id, from_url, at}` — 봉인 상태의 옛 A 를 알아보는 표."""
+        return self._state_doc(handover_rules.KEY_HANDOVER_DONE)
+
+    def paired_token_ids(self) -> list[str]:
+        """폐기되지 않은 짝 토큰의 `pair_id` 전부(F36) — `active_paired_tokens` 는 수만 준다."""
+        rows = self._conn().execute(
+            "SELECT pair_id FROM tokens WHERE pair_id IS NOT NULL AND revoked_at IS NULL "
+            "ORDER BY created_at, name"
+        )
+        return [str(r["pair_id"]) for r in rows]
+
+    def merge_counts(self) -> dict[str, Any]:
+        """합치기(M9 PR6 §4.8)가 보는 이 메인의 일 — 잡 행 수 · 기다리는 잡 · 예약 잡 수와 가장 늦은
+        시작 시각(`latest_not_before`, epoch 초). 한 읽기로 읽는다."""
+        conn = self._conn()
+        jobs = conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0]
+        waiting = conn.execute(
+            "SELECT COUNT(*) FROM jobs WHERE state IN (?, ?)", (UPLOADING, QUEUED)
+        ).fetchone()[0]
+        sched = conn.execute(
+            "SELECT COUNT(*), MAX(not_before) FROM jobs WHERE state=?", (SCHEDULED,)
+        ).fetchone()
+        return {
+            "jobs": int(jobs),
+            "waiting": int(waiting),
+            "scheduled": int(sched[0]),
+            "latest_not_before": float(sched[1]) if sched[1] is not None else None,
+        }
+
+    def set_paused_unless_paused(self, by: str, now: datetime, *, reason: str) -> bool:
+        """정지가 없을 때만 `reason` 을 단 정지를 건다 — 사람이 건 정지는 덮지 않는다."""
+        with self._write() as conn:
+            held = conn.execute(_PAUSED_SQL).fetchone()
+            if held is not None:
+                return False
+            doc = {"by": by, "at": _ts(now), "reason": reason}
+            conn.execute(
+                "INSERT OR REPLACE INTO server_state (key, value) VALUES ('paused', ?)",
+                (json.dumps(doc),),
+            )
+        return True
+
+    def merge_knocked(self, url: str) -> bool:
+        """이 메인이 `url` 의 메인에 자동 노크를 이미 보냈는가(`merge_knocked:<url>` 행)."""
+        row = (
+            self._conn()
+            .execute("SELECT 1 FROM server_state WHERE key=?", (f"merge_knocked:{url}",))
+            .fetchone()
+        )
+        return row is not None
+
+    def mark_merge_knocked(self, url: str, now: datetime) -> None:
+        self._conn().execute(
+            "INSERT OR REPLACE INTO server_state (key, value) VALUES (?, ?)",
+            (f"merge_knocked:{url}", json.dumps({"at": _ts(now)})),
+        )
+
+    def delete_token_row(self, name: str) -> bool:
+        """토큰 행을 **지운다**(폐기가 아니다) — 취소된 교체의 자기 토큰 행이 이름을 쥐지 않게."""
+        return self._conn().execute("DELETE FROM tokens WHERE name=?", (name,)).rowcount == 1
+
+    def handover_busy(self) -> dict[str, int]:
+        """봉인 조건(§4.3 8) — 도는 · 취소 중인 잡, 업로드 중인 잡, 수집 · 업로드 중인 묶음의 수."""
+        conn = self._conn()
+        running = conn.execute(
+            "SELECT COUNT(*) FROM jobs WHERE state IN (?, ?)", (RUNNING, CANCELLING)
+        ).fetchone()[0]
+        uploading = conn.execute(
+            "SELECT COUNT(*) FROM jobs WHERE state=?", (UPLOADING,)
+        ).fetchone()[0]
+        bundles = conn.execute(
+            "SELECT COUNT(*) FROM job_artifacts WHERE state IN (?, ?)",
+            (artifacts.COLLECTING, artifacts.UPLOADING),
+        ).fetchone()[0]
+        return {"running": int(running), "uploading": int(uploading), "bundles": int(bundles)}
+
+    def scheduled_within(self, now: datetime, seconds: float) -> int:
+        """`seconds` 안에 시작할 예약 잡의 수(`plan` 의 `scheduled_soon`, F74)."""
+        row = (
+            self._conn()
+            .execute(
+                "SELECT COUNT(*) FROM jobs "
+                "WHERE state=? AND not_before IS NOT NULL AND not_before<=?",
+                (SCHEDULED, _ts(now) + seconds),
+            )
+            .fetchone()
+        )
+        return int(row[0])
 
     # ── 정리 ────────────────────────────────────────────────────────────────
 

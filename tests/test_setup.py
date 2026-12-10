@@ -20,7 +20,7 @@ from pathlib import Path
 
 import pytest
 
-from remote_ci_monitor import setup
+from remote_ci_monitor import mdns, setup
 from remote_ci_monitor.core import setup as core
 from remote_ci_monitor.store import DB_VERSION
 
@@ -29,6 +29,12 @@ LAN = "192.168.77.20"
 TAILNET = "100.101.102.103"
 SERVER_LABEL = "com.remote-ci-monitor.server"
 WORKER_LABEL = "com.remote-ci-monitor.worker"
+#: 역할 없이 `go(fake …)` 를 부르는 대화형 시험의 찾기 대역(M9 §5 L24): 막힘이라 역할 질문이 먼저
+#: 나오고, 잠은 하지 않는다 — 답 순서가 그대로 맞고 시험이 실제로 자지 않는다
+BLOCKED_SEARCH = {
+    "search": lambda: mdns.ServerSearch(found=(), error="EHOSTUNREACH"),
+    "sleep": lambda s: None,
+}
 
 
 @pytest.fixture
@@ -824,7 +830,7 @@ def test_tr24_setup_refuses_a_service_file_on_an_install_place(
 def test_tr22_a_digit_that_is_not_ascii_is_asked_again(cfg, home, tmp_path, odd):
     # P3 v2-3: `"²".isdigit()` 은 참인데 `int("²")` 는 ValueError 다 — 다시 묻는다
     answers = [odd, "coordinator-worker", odd, "1", odd, "", "", "", ""]
-    fake = Fake(answers=answers)
+    fake = Fake(answers=answers, **BLOCKED_SEARCH)
     assert go(fake) == 0, fake.text
     assert "Traceback" not in fake.text
     assert read_toml(cfg / "server.toml")["server"]["port"] == 8787
@@ -1501,7 +1507,7 @@ def test_s10_bind_takes_an_address_not_a_name(cfg, tmp_path, name):
 
 def test_s10_a_typed_name_is_asked_again(cfg, tmp_path):
     answers = ["coordinator-worker", "localhost", "127.0.0.1", "", "", "n", ""]
-    fake = Fake(answers=answers)
+    fake = Fake(answers=answers, **BLOCKED_SEARCH)
     assert go(fake, "--data-dir", str(tmp_path / "data"), "--label", "test.rcm.server") == 0
     assert "give an address, not a name" in fake.err.getvalue()
     assert read_toml(cfg / "server.toml")["server"]["bind"] == "127.0.0.1"
@@ -1662,7 +1668,7 @@ def test_b8_6_an_all_zero_ipv6_bind_is_written_as_the_all_address(cfg, tmp_path,
 
 def test_b8_6_a_typed_bracketed_address_is_asked_again(cfg, tmp_path):
     answers = ["coordinator-worker", "[::1]", "127.0.0.1", "", "", "n", ""]
-    fake = Fake(answers=answers)
+    fake = Fake(answers=answers, **BLOCKED_SEARCH)
     assert go(fake, "--data-dir", str(tmp_path / "data"), "--label", "test.rcm.server") == 0
     assert "without the brackets" in fake.err.getvalue()
     assert read_toml(cfg / "server.toml")["server"]["bind"] == "127.0.0.1"

@@ -44,10 +44,20 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from remote_ci_monitor import __version__, follow
+from remote_ci_monitor import (
+    __version__,
+    follow,
+    leave_cleanup,
+    leave_marker,
+    leave_notifier,
+    ssh_offer,
+)
 from remote_ci_monitor.client import (
+    MOVE_CHAIN_MAX,
+    MOVE_CHAIN_RESET_SECONDS,
     PAIR_HELLO_BACKOFF_MAX,
     PAIR_HELLO_BACKOFF_START,
+    SERVER_MOVED_FILE,
     WORKER_REQUEST_TIMEOUT_SECONDS,
     ClientError,
     Hello,
@@ -55,7 +65,13 @@ from remote_ci_monitor.client import (
     PairGate,
     PairUnverified,
     WorkerClient,
+    announced_target,
     hello_sentence,
+    moved_target,
+    redact_userinfo,
+    remember_move,
+    same_server,
+    waits_for_handover,
 )
 from remote_ci_monitor.collect import CollectResult, collect
 from remote_ci_monitor.config import WorkerConfig
@@ -81,6 +97,7 @@ from remote_ci_monitor.core.outcome import summary as outcome_summary
 from remote_ci_monitor.hostsample import HostSampler
 from remote_ci_monitor.materialize import MaterializeError, extract_tree, prepare_git_ref
 from remote_ci_monitor.runner import RequiredToolMissing, RunnerError, RunSpec, run_job
+from remote_ci_monitor.tree_cache import TREE_CACHE_DIR, CacheFallback, TreeCache
 from remote_ci_monitor.worker import format_limit
 
 REGISTER_RETRY_SECONDS = 5.0
@@ -284,6 +301,8 @@ def pair_sentence(kind: str, dialed: str, **kw: Any) -> str:
 
 #: 끝내는 중의 요지(되풀이 줄)
 _FINISHING_GIST = {
+    "leaving": "this computer is leaving its coordinator",
+    "left": "this worker left its coordinator",
     "token_rejected": "the coordinator rejected this worker's token",
     "proof_bad_mac": "the coordinator rejected this worker's pairing proof",
     "pool_mismatch": "this worker's token is bound to another pool",
@@ -568,7 +587,21 @@ class _JobSender:
 
     @property
     def client(self) -> Any:
-        return self._client if self._client is not None else self.proc.client
+        mine = self._client
+        if mine is None:
+            return self.proc.client
+        now = self.proc.client
+        moved_away = getattr(mine, "server", None) != getattr(now, "server", None)
+        if self.dead is not None and moved_away:  # mutcheck: m9-dead-queue-stays-on-old-server
+            # 프로세스가 서버를 옮겼다 — 죽은 세션의 보고도 새 서버로 간다(세션 id 는 그 세션의 것)
+            moved = copy.copy(now)
+            try:
+                moved.session_id = self.dead.session_id
+            except AttributeError:
+                pass
+            self._client = moved
+            return moved
+        return mine
 
     def start(self) -> _JobSender:
         self.thread.start()
@@ -1024,6 +1057,9 @@ class _JobSender:
                 self.halt.set()
                 return True
             return False
+        follow = getattr(proc, "_follow_notice", None)  # 시험의 가짜 프로세스에는 없다
+        if follow is not None:
+            follow(e)  # 옮겼으면 같은 항목을 새 메인에 다시 보낸다(아래 5xx 길의 백오프)
         # 죽은 세션 D 의 큐도 같은 판정을 지난다(343) — 검증되지 않은 409 `session_fenced` 가 D 의
         # 끝난 결과를 버리지 않는다(P3 1라운드 MED 4)
         if proc._pair_refused_running(e, what):  # mutcheck: dead-queue-skips-pair-verdict
@@ -1372,12 +1408,32 @@ def _read_json(path: Path) -> dict[str, Any] | None:
     return data if isinstance(data, dict) else None
 
 
-def owner_of(config: WorkerConfig, token_name: str) -> dict[str, str]:
+def owner_of(config: WorkerConfig, token_name: str, server: str | None = None) -> dict[str, str]:
     """`owner.json` — 설정의 `server`(auto 면 `auto`)와 광고 이름, 토큰 이름. 토큰 값은 적지 않는다
-    (결정 325). 해석한 주소로 해시하면 auto 가 주소를 바꿀 때 제 폴더를 남의 것으로 본다."""
-    server = "auto" if getattr(config, "discovered_server", False) else config.server
+    (결정 325). 설정의 글로 해시한다 — 해석한 주소나 옮겨 간 주소가 아니다(M9 PR2): auto 가 주소를
+    바꾸거나 메인이 옮겨 가도 제 폴더를 남의 것으로 보지 않는다. `server` 는 덮어쓰는 값이다."""
+    if server is None:
+        # mutcheck: m13-owner-from-the-moved-address
+        server = "auto" if getattr(config, "discovered_server", False) else _configured(config)
     key = f"{server.strip().rstrip('/')}\n{config.server_name}"
     return {"server_sha256": hashlib.sha256(key.encode()).hexdigest(), "token_name": token_name}
+
+
+def _configured(config: WorkerConfig) -> str:
+    """설정에 적힌 서버의 글 — `server-moved.json` 이 `server` 를 바꿔도 원래 글이다."""
+    return getattr(config, "configured_server", None) or config.server
+
+
+def owner_alternates(
+    config: WorkerConfig, token_name: str, primary: dict[str, str]
+) -> list[dict[str, str]]:
+    """옮긴 주소(`config.server`)로 셈해 이미 남은 폴더의 주인도 받아들인다 — 옮긴 서버로 시작한
+    앞선 프로세스가 남긴 것이다(M9 PR2)."""
+    if getattr(config, "discovered_server", False):
+        return []
+    other = owner_of(config, token_name, server=config.server)
+    # mutcheck: m13-owner-only-the-config-text
+    return [] if other == primary else [other]
 
 
 def try_lock(path: Path) -> int | None:
@@ -1621,6 +1677,11 @@ def _disposition(bundle: CollectResult | None) -> dict[str, Any] | None:
 class RemoteWorker:
     """워커 프로세스 본체. `run()` 이 블로킹으로 돈다."""
 
+    #: 서버가 마지막 등록 응답에서 `tree_blobs: true` 라고 했나(M11 §4.6 — 재등록마다 다시 읽는다)
+    tree_blobs = False
+    #: 파일 캐시(M11 §4.7). 처음 쓸 때 만든다 — `_tree_cache_get`
+    _tree_cache: TreeCache | None = None
+
     def __init__(
         self,
         config: WorkerConfig,
@@ -1640,12 +1701,30 @@ class RemoteWorker:
         pair_state: Any = None,
     ):
         self.config = config
+        #: 설정에 적힌 서버의 글 — 옮겨 가도 바뀌지 않는다(`server-moved.json` 의 `from` · 세션
+        #: 폴더의 주인). `cmd_worker` 가 이미 정했으면 그것이다(M9 PR2)
+        if not hasattr(config, "configured_server"):
+            config.configured_server = config.server  # type: ignore[attr-defined]
         # DHCP 로 서버 주소가 바뀐 경우 — auto 일 때만 cmd_worker 가 넘긴다(M5n §9)
         self.rediscover = rediscover
         #: 짝지은 `auto` 워커의 후보 URL 목록(M5t-c A2 · 310) — 후보마다 hello 해 J1 이 정확히
         #: 하나일 때만 그 서버로 간다. 짝짓지 않은 워커는 쓰지 않는다
         self.discover = discover
         self._conn_failures = 0
+        # M9 PR2 — 옛 메인의 알림을 따라간 횟수(2xx 가 지운다) · 교체 중 줄을 마지막으로 쓴 때 ·
+        # 봉인 뒤 알림으로 기억만 해 둔 주소
+        self._moves = 0
+        self._moved_at = 0.0
+        self._claim_shape_said = False
+        self._handover_said: float | None = None
+        self._announced_to: str | None = None
+        # M9 PR4 — 메인 교체의 대상일 때 도는 러너(`become.HandoverRunner`)와 시험 이음매
+        self._handover_runner: Any = None
+        self._handover_thread: threading.Thread | None = None
+        self._handover_ended: set[str] = set()  # 끝난 교체의 id — 같은 제안을 다시 띄우지 않는다
+        self.handover_deps: Any = None
+        self.handover_server_data: Path | None = None
+        self.handover_config_dir: Path | None = None
         # 짝지은 워커의 빈 `server` 는 `auto` 와 같다(A2) — 찾기 전의 자리표시. `find_paired_server`
         # 가 hello 를 통과한 서버로 옮긴다(P3 1라운드 MED 3)
         server = config.server
@@ -1666,10 +1745,14 @@ class RemoteWorker:
         self._host: dict[str, Any] | None = None  # 호스트 사실 — 처음 쓸 때 한 번 잰다
         self.once = once
         self.stopping = threading.Event()
+        # 멈춘 뒤 레인이 잡을 마무리하는 동안 감시 고리가 쉬는 자리 — 켜지지 않는 사건이라 정해진
+        # 시간을 다 기다린다. `stopping.wait` 는 켜진 뒤 바로 돌아와 고리가 CPU 를 다 썼다
+        self._idle_wait: Callable[[float], bool] = threading.Event().wait
         self.paused = False
         self.cancel_requested: set[int] = set()
         self.running: dict[int, int] = {}  # job_id → lane
         self._lock = threading.Lock()
+        self._tree_cache_lock = threading.Lock()
         self.heartbeat_seconds = 5
         self.claim_wait_seconds = 20
         self.timeout_seconds = 60
@@ -1771,6 +1854,10 @@ class RemoteWorker:
             self.pair_state = PairStateWriter(
                 config.data_path, config.pair_id, now_fn=now_fn, mono_fn=mono_fn, log=self.log
             )
+        # M10 PR2 — 짝지은 워커의 SSH 준비. 시험이 `ssh_env` 를 갈아 끼운다
+        self.ssh: ssh_offer.SshOffer | None = None
+        self.ssh_env: ssh_offer.Env | None = None
+        self._last_contact: datetime | None = None
         self._attach_pair(self._client)
 
     @property
@@ -1834,6 +1921,115 @@ class RemoteWorker:
         self._pair_warn((h.dialed, h.verdict), hello_sentence(h))
         self._pair_update(dialed=h.dialed, server_identity=identity, reason=reason)
 
+    # ── 메인이 옮겨 간 것을 따라간다 (M9 PR2, §4.2) ─────────────────────────────
+
+    def _auto_server(self) -> bool:
+        """설정의 `server` 가 비었거나 `auto` 다 — 서버를 찾는 워커는 옮긴 곳을 적지 않는다."""
+        text = getattr(self.config, "configured_server", None) or self.config.server
+        return str(text).strip().lower() in ("", "auto")
+
+    def _say_handing_over(self) -> None:
+        """교체 중의 줄 — 처음 한 번과 그 뒤 1분마다. 요청은 5초마다 다시 가도 줄은 드물다."""
+        now = self.mono_fn()
+        with self._pair_lock:
+            last = self._handover_said
+            if last is not None and now - last < 60.0:
+                return
+            self._handover_said = now
+        self.log("the coordinator is being handed over — waiting")
+
+    def _remember_move(self, cur: str, to: str) -> None:
+        if self._auto_server() or getattr(self.config, "moved_skipped", False):
+            return  # 찾는 워커는 시작할 때마다 다시 찾는다 · 플래그로 준 주소는 설정의 글이 아니다
+        path = self.config.data_path / SERVER_MOVED_FILE
+        try:
+            remember_move(
+                path,
+                configured=str(self.config.configured_server),
+                current=cur,
+                to=to,
+                pair_id=self.config.pair_id,
+                at=_iso(self.now_fn()),
+            )
+        except OSError as e:
+            self.log(f"cannot remember the move in {path}: {e.strerror or e}")
+
+    def _follow_notice(self, e: ClientError) -> bool:
+        """옛 메인의 알림(503 `handed_over` 의 `to_url`, 또는 짝지은 기기의 hello 가 받은 같은
+        503)을 힌트로 옮긴다(§4.2 2). 짝지은 워커는 그 주소가 같은 신원을 증명해야 하고(증명하지
+        못하면 토큰은 가지 않는다) 짝짓지 않은 워커는 알림을 믿는다. 참이면 옮겼다."""
+        to = announced_target(e)
+        if to is None:
+            return False
+        return self._follow_to(to)
+
+    def _follow_hello_hint(self) -> bool:
+        """등록이 hello 에서 막혔다 — 은퇴한 서버의 503 hello 가 알린 주소가 있으면 따라간다."""
+        last = self.pair.last if self.pair is not None else None
+        return (
+            last is not None
+            and last.moved_to is not None
+            and self._follow_notice(PairUnverified(last))
+        )
+
+    def _follow_to(self, to: str) -> bool:
+        cur = self.client.server.rstrip("/")
+        if same_server(to, cur):
+            return False  # 자기 자신을 가리킨다 — 옮김이 아니다
+        now = self.mono_fn()
+        if self._moves and now - self._moved_at > MOVE_CHAIN_RESET_SECONDS:
+            self._moves = (
+                0  # 오래된 사슬은 잊는다 — 임시로 서로를 가리킨 서버를 영영 못 따라가지 않게
+            )
+        if self._moves >= MOVE_CHAIN_MAX:
+            self._pair_warn(
+                ("moved", "chain"),
+                f"not following the coordinator to {redact_userinfo(to)}: it has moved"
+                f" {self._moves} times without an answer",
+            )
+            return False
+        if self.pair is None and cur.startswith("https://") and to.startswith("http://"):
+            self._pair_warn(
+                ("moved", to),
+                f"not following the coordinator from {cur} to the plain-text {redact_userinfo(to)}",
+            )
+            return False  # 증명할 수 없는 기기는 https 에서 http 로 내려가지 않는다
+        if self.pair is not None:
+            if self.pair.hello_at(to).verdict != "ok":  # mutcheck: m9-move-without-proof
+                self._pair_warn(
+                    ("moved", to),
+                    f"{redact_userinfo(to)} was announced as the new coordinator but does not prove"
+                    " its identity — not sending it the token",
+                )
+                return False
+        self.log(f"server moved: {cur} → {to}")
+        self._remember_move(cur, to)
+        self._move_to(to)
+        self._moves += 1
+        self._moved_at = now
+        return True
+
+    def _handover_503(self, e: ClientError) -> str | None:
+        """기동 요청의 503 이 교체의 답인가. `"moved"` 는 서버를 옮겼으니 지금 다시 보내고,
+        `"wait"` 는 5초 뒤 다시 보낸다(교체 중이거나 알림의 주소를 아직 증명하지 못한다). None
+        이면 그 밖의 답이다."""
+        if waits_for_handover(e):
+            self._say_handing_over()
+            return "wait"
+        if announced_target(e) is not None:
+            return "moved" if self._follow_notice(e) else "wait"
+        return None
+
+    def _handover_at_start(self, e: ClientError) -> bool:
+        """기동 요청(프로토콜 확인 · whoami · 등록)이 교체의 503 을 받았다. 참이면 처리했다 —
+        부르는 쪽은 같은 요청을 다시 보낸다. 멈춤 신호는 지금처럼 종료 0 이다."""
+        what = self._handover_503(e)
+        if what is None:
+            return False
+        if what == "wait" and self._wait(REGISTER_RETRY_SECONDS):
+            raise WorkerExit(0, "stopped before registering") from e
+        return True
+
     def _hello_wait(self) -> bool:
         """hello 물러섬이 끝날 때까지 기다린다(J2~J5). 참이면 멈추는 중이다."""
         nxt = self.pair.next_hello_at if self.pair is not None else None
@@ -1876,6 +2072,8 @@ class RemoteWorker:
     def _pair_terminal(self, reason: str, sentence: str) -> None:
         """검증된 종료 증거(J6 · J7 3번째 · J9). 그 순간 상태 파일에 `last_terminal` 을 쓴다."""
         self.terminal_reason = reason
+        if reason == "token_rejected":
+            self.ssh_remove()  # mutcheck: ssh-line-kept-after-revoked
         if self.pair_state is not None:
             self.pair_state.terminal(reason)
         self.log(sentence)
@@ -1883,11 +2081,22 @@ class RemoteWorker:
     def _begin_finishing(self, reason: str) -> None:
         """끝내는 중 — 새 claim 0, 토큰 0. 도는 잡은 끝까지 돈다(R19)."""
         with self._pair_lock:
-            if self.finishing is not None:
+            # 교체의 「끝내는 중」(토큰은 열어 둔다)은 종료 증거(J6 · J7 · J9 · 끊기)가 이어받는다
+            # mutcheck: m13-terminal-ignored-during-handover
+            if self.finishing is not None and self.finishing != "handover":
+                return
+            if self.finishing == reason:
                 return
             self.finishing = reason
         if self.pair is not None:
             self.pair.closed = _FINISHING_GIST.get(reason, reason)
+
+    def _begin_handover_finishing(self, reason: str) -> None:
+        """교체의 끝내는 중 — 새 claim 0. `_begin_finishing` 과 달리 토큰을 닫지 않는다 —
+        러너의 진행을 heartbeat 로 A 에 계속 알려야 하고, 닫으면 A 의 리스가 끊어진다(RP149)."""
+        with self._pair_lock:
+            if self.finishing is None:
+                self.finishing = reason
 
     def _pair_end(self, reason: str, sentence: str) -> None:
         """기동이면 바로 끝(0), 도는 중이면 끝내는 중."""
@@ -1984,7 +2193,7 @@ class RemoteWorker:
         act = self._pair_verdict(e, registering=False)
         d = self.pair.dialed
         if act == "J6":
-            if self.finishing is None:
+            if self.finishing in (None, "handover"):
                 self._pair_terminal("token_rejected", pair_sentence("J6", d))
                 self._begin_finishing("token_rejected")
             return True
@@ -1996,6 +2205,125 @@ class RemoteWorker:
                 self._pair_hold(kind)  # mutcheck: running-unproved-refusal-not-held
             return True
         return False
+
+    # ── 메인 교체(M9 PR4, `become.py`) ───────────────────────────────────────
+
+    def _handover_progress(self) -> dict[str, Any]:
+        """heartbeat 에 실을 러너의 진행(`handover=`) — 러너가 없으면 아무것도 싣지 않는다."""
+        runner = self._handover_runner
+        return {"handover": runner.progress()} if runner is not None else {}
+
+    def _handover_touch(self) -> None:
+        runner = self._handover_runner
+        if runner is not None:
+            runner.touch()
+
+    def _handover_heard(self, section: Any) -> None:
+        """heartbeat 응답의 `handover` 부분. 러너가 있으면 들려주고, 없고 `role` 이 `target` 이면
+        띄운다(한 번에 하나)."""
+        doc = section if isinstance(section, dict) else None
+        runner = self._handover_runner
+        if runner is not None:
+            runner.heard(doc)
+            return
+        if (
+            doc is not None
+            and doc.get("role") == "target"
+            and self.config.pair_secret
+            and doc.get("id") not in self._handover_ended
+        ):
+            self._start_handover_runner(doc)
+
+    def _make_handover_runner(self, section: dict[str, Any] | None) -> Any:
+        from remote_ci_monitor import become
+        from remote_ci_monitor.config import user_config_dir
+
+        host = become.RunnerHost(
+            # mutcheck: m13-handover-finishing-closes-the-pair
+            begin_finishing=self._begin_handover_finishing,
+            running_jobs=lambda: len(self.running),
+            progress=lambda doc: None,  # Python 워커는 heartbeat 때 러너에게서 직접 가져간다
+            restart=self._handover_restart,
+            stopped=self.stopping.is_set,
+        )
+        deps = host.bind(self.handover_deps or become.RunnerDeps())
+        deps.log = self.log
+        deps.wait = lambda seconds: self.stopping.wait(seconds)
+        config_dir = self.handover_config_dir or (
+            Path(self.config.path).parent if self.config.path else user_config_dir()
+        )
+        data = self.handover_server_data or Path("~/.local/share/rcm").expanduser()
+        return become.HandoverRunner(
+            self.client,
+            pair_secret=self.config.pair_secret,
+            worker_data=self.config.data_path,
+            config_dir=config_dir,
+            server_data_dir=data,
+            lanes=self.config.lanes,
+            handover=section,
+            deps=deps,
+        )
+
+    def _start_handover_runner(self, section: dict[str, Any] | None) -> None:
+        if self._handover_runner is not None:
+            return
+        self._handover_runner = self._make_handover_runner(section)
+        self._handover_thread = threading.Thread(
+            target=self._run_handover, name="rcm-handover-runner", daemon=True
+        )
+        self._handover_thread.start()
+
+    def _resume_handover_runner(self) -> None:
+        """워커가 다시 떴을 때 `handover-run.json` 이 있으면 러너를 이어 띄운다(§4.5 10)."""
+        from remote_ci_monitor import become
+
+        if self.config.pair_secret and become.needs_resume(self.config.data_path):
+            self._start_handover_runner(None)
+
+    def _busy(self) -> bool:
+        """바깥 고리가 계속 도나 — 레인이 살아 있거나 러너가 돈다."""
+        # mutcheck: m13-worker-leaves-a-running-handover
+        return any(t.is_alive() for t in self._threads) or self._handover_alive()
+
+    def _handover_alive(self) -> bool:
+        """러너의 스레드가 아직 돈다 — 그동안 워커는 레인이 다 빠져도 끝나지 않는다(RP149).
+        끝내는 중이라 레인이 먼저 빠진 워커가 러너(데몬 스레드)를 끊고 나가면 교체가 서지 못한다."""
+        t = self._handover_thread
+        return t is not None and t.is_alive()
+
+    def _run_handover(self) -> None:
+        runner = self._handover_runner
+        try:
+            result = runner.run()
+            if result == "committed":
+                runner.keep_fresh()
+        except Exception as e:  # noqa: BLE001 — 러너가 죽어도 워커는 평소대로 돈다
+            self.log(f"handover: the runner stopped ({type(e).__name__}: {e})")
+        finally:
+            self._handover_ended.add(runner.hid)
+            if self.finishing is None:
+                self._handover_runner = None  # 끝내는 중이면 되돌림 뒤 재시작이 곧 온다
+
+    def _handover_restart(self) -> None:
+        """되돌림이 끝났다 — 레인이 멈춘 워커를 평소대로 되돌리려고 비정상 종료로 다시 띄운다."""
+        self.log("handover: rolled back — restarting the worker")
+        self.exit_code = 1
+        self.stopping.set()
+
+    def _clean_retired_server(self) -> None:
+        """이 워커가 옛 메인의 것이고 옮긴 주소에 짝지은 등록을 마쳤다 — 옛 서버의 비밀을 지운다.
+        증명에 실패한 등록(`_pair_registered` 에 닿지 않는다)에서는 부르지 않는다(HO156)."""
+        from remote_ci_monitor import become
+        from remote_ci_monitor.client import same_server
+        from remote_ci_monitor.handover import RETIRED_SERVER_FILE, read_json_file
+
+        path = self.config.data_path / RETIRED_SERVER_FILE
+        doc = read_json_file(path)
+        if doc is None or doc.get("done") is True:
+            return
+        if not same_server(str(doc.get("to_url") or ""), str(self.client.server)):
+            return
+        become.clean_retired_server(path, self.log)
 
     def _pair_registered(self) -> None:
         self._registered = True
@@ -2127,6 +2455,8 @@ class RemoteWorker:
             try:
                 out = whoami() or {}
             except ClientError as e:
+                if self._handover_at_start(e):
+                    continue
                 if self._pair_refused_at_start(e, registering=False):
                     continue
                 if self._pair_waits(e):
@@ -2147,6 +2477,8 @@ class RemoteWorker:
         죽은 세션 D 를 잠가 고아를 판정한다. 등록은 `previous_sessions` · `unverified_sessions` 를
         싣는다."""
         owner = owner_of(self.config, self._token_name())
+        # 설정의 글로 셈한 주인과, 옮긴 주소로 셈해 이미 남은 폴더의 주인(M9 PR2)
+        owners = [owner, *owner_alternates(self.config, owner["token_name"], owner)]
         base = self.config.data_path / SESSIONS_DIR
         own = base / self.session_id
         own.mkdir(parents=True, exist_ok=True)
@@ -2163,7 +2495,7 @@ class RemoteWorker:
         for entry in sorted(base.iterdir()):
             if entry == own or not entry.is_dir() or not re.fullmatch(r"[0-9a-f]{32}", entry.name):
                 continue
-            if _read_json(entry / "owner.json") != owner:  # mutcheck: adopt-foreign-session
+            if _read_json(entry / "owner.json") not in owners:  # mutcheck: adopt-foreign-session
                 continue  # 남의 폴더 · 주인 없는 폴더는 잠가 보지도 않는다(W9 · 결정 325)
             dfd = try_lock(entry / "lock")
             if dfd is None:
@@ -2655,6 +2987,8 @@ class RemoteWorker:
                     return
                 version = (self.client.health() or {}).get("version")
             except ClientError as e:
+                if self._handover_at_start(e):
+                    continue
                 if self._pair_refused_at_start(e, registering=False):
                     continue
                 if self._pair_waits(e):
@@ -2700,11 +3034,14 @@ class RemoteWorker:
             # 매 회 본다 — 물러서는 동안 다른 스레드(heartbeat · 다른 레인 · 보고)가 검증된
             # J6 · J7 · J9 를 받아 끝내는 중이 될 수 있다(P6 G1). 그 뒤로는 hello 도 보내지 않는다
             self._end_if_finishing()  # mutcheck: register-loop-ignores-finishing
+            # mutcheck: m9-cleanup-before-proof
             proof: dict[str, str] | None = None
             if self.pair is not None:
                 # 등록마다 새 hello 와 그 챌린지로 증명한다(§4.3 상태 전이). J1 이 아니면 토큰 0
                 proof = self._pair_proof()
                 if proof is None:
+                    if self._follow_hello_hint():
+                        continue  # 은퇴한 서버의 503 hello 가 알린 주소로 옮겼다
                     if self._hello_wait():
                         raise WorkerExit(0, "stopped before registering")
                     continue
@@ -2731,6 +3068,8 @@ class RemoteWorker:
                     # 끝내는 중의 관문(hello 와 등록 사이에 다른 스레드가 끝내는 중이 됐다) —
                     # 연결 실패가 아니다(P6 G1)
                     self._end_if_finishing()
+                if self._handover_at_start(e):  # mutcheck: m9-register-503-exits
+                    continue
                 if self._pair_refused_at_start(e, registering=True):
                     continue
                 if self._pair_waits(e):
@@ -2755,15 +3094,19 @@ class RemoteWorker:
                     raise WorkerExit(0, "stopped before registering") from e
                 continue
             self._conn_failures = 0
+            self._moves = 0
             self.mark_ok(*sent)
             if self.pair is not None:
                 self._pair_registered()  # `last_terminal` 이 지워지는 유일한 때(340)
+                self._clean_retired_server()  # M9 §4.6 ⑦ — 옛 메인이었다면 비밀을 지운다
             # 첫 등록만 싣는다 — 받은 확인된 D 의 폴더는 지운다(P6 GAP1)
             self._settle_reported(sessions.get("previous_sessions", []))
             self.previous_sessions, self.unverified_sessions = [], []
             self.heartbeat_seconds = int(out.get("heartbeat_seconds") or 5)
             self.claim_wait_seconds = int(out.get("claim_wait_seconds") or 20)
             self.timeout_seconds = int(out.get("worker_timeout_seconds") or 60)
+            self.tree_blobs = out.get("tree_blobs") is True  # M11 — 재등록마다 다시 읽는다
+            self._tree_cache_tidy()  # 캐시 폴더의 낡은 것 · 끈 캐시가 남긴 것을 치운다
             self.name = str(out.get("name") or self.name)
             replaced = out.get("fenced_sessions")
             if "fenced_sessions" in out and replaced is None:
@@ -2824,6 +3167,8 @@ class RemoteWorker:
         return doc
 
     def heartbeat_once(self) -> bool:
+        if self.leave_state is not None:
+            return False  # 끊는 중 — 토큰을 싣는 요청은 없다(§4.5)
         if self._pair_held_for("heartbeat") > 0:
             return False  # J6′ · J12′ 의 물러섬 — hello 도 요청도 보내지 않는다(P6 G6)
         # 순번 · 목록 · 「끝난 claim 까지」는 한 잠금 구간에서 함께 찍는다(결정 339-a, R20)
@@ -2837,6 +3182,10 @@ class RemoteWorker:
         except _HeartbeatSkipped:
             return False
         except ClientError as e:
+            if e.status:
+                self._handover_touch()  # 어떤 답이든 A 가 닿는다는 뜻이다(M9 §4.5 10)
+            if self._follow_notice(e):
+                return False  # 다음 heartbeat 부터 새 메인으로 간다
             if self._pair_refused_running(e, "heartbeat", "heartbeat"):
                 return False
             if self._is_fenced(e):
@@ -2860,11 +3209,20 @@ class RemoteWorker:
                 self.log(f"heartbeat: server unreachable for {gone}s ({e.message})")
             return False
         self._pair_answered("heartbeat")  # mutcheck: heartbeat-2xx-keeps-hold
+        self._last_contact = self.now_fn()  # M10 — SSH 줄의 기한을 늘려도 되는 근거
         if self._hb_failures >= 3:
             self.log("heartbeat: server reachable again")
         self._hb_failures = 0
         self._hb_unregistered = 0
         self._conn_failures = 0
+        self._moves = 0
+        sealed = out.get("handover")
+        if isinstance(sealed, dict) and sealed.get("state") == "sealed":
+            # 아직 옛 메인이 메인이다 — 알림의 주소는 기억만 한다(옮기는 것은 503 `handed_over` 다)
+            self._announced_to = moved_target(
+                {"code": "handed_over", "to_url": sealed.get("to_url")}
+            )
+        self._handover_heard(sealed)  # M9 PR4 — 러너가 있으면 A 의 답을 들려준다 · 대상이면 띄운다
         timeout = out.get("timeout_seconds")
         if isinstance(timeout, int) and not isinstance(timeout, bool) and timeout > 0:
             self.timeout_seconds = timeout  # L 의 T(F62)
@@ -2917,7 +3275,9 @@ class RemoteWorker:
 
         def call() -> None:
             try:
-                box["out"] = self.client.heartbeat(jobs, host, seq=seq, claims_settled=settled)
+                box["out"] = self.client.heartbeat(
+                    jobs, host, seq=seq, claims_settled=settled, **self._handover_progress()
+                )
                 self.mark_ok(*sent)
             except BaseException as e:  # noqa: BLE001 — 부른 쪽이 다시 올린다
                 box["err"] = e
@@ -3083,11 +3443,18 @@ class RemoteWorker:
                 return
             url, how = self._pick_paired()
             if url is None:
-                self._pair_discovery_failed(how)
+                # 고정 URL 의 「증명하는 서버 없음」은 상태 파일을 덮지 않는다(F15 · HO34) —
+                # 상태는 hello 가 쓴 그대로다. 둘 이상이면 복사된 data_dir 이라 그대로 알린다(HO2)
+                if how != "none" or self._auto_server():  # mutcheck: m9-fixed-url-overwrites-state
+                    self._pair_discovery_failed(how)
                 return
             if url == self.client.server.rstrip("/"):
                 return
+            cur = self.client.server.rstrip("/")
+            if self.pair.hello_at(cur).verdict == "ok":  # mutcheck: m9-restart-recorded-as-move
+                return  # 같은 서버를 다른 꼴의 주소로 다시 찾았을 뿐이다 — 평범한 재시작이다
             self.log(f"server moved: {self.client.server} → {url}")
+            self._remember_move(cur, url)
             self._move_to(url)
             return
         self._conn_failures += 1
@@ -3149,6 +3516,13 @@ class RemoteWorker:
                 "missing_passthrough": list(
                     jobenv.missing_passthrough(passthrough, env, preset_env=fixed)
                 ),
+                # M7(결정 521): 서버가 명세에 실은 절대 경로 가운데 이 컴퓨터에 없는 것. 있는지만
+                # 보고 실행 권한은 보지 않는다(`/bin/bash 스크립트` 꼴은 권한이 없어도 된다)
+                "missing_paths": [
+                    x
+                    for x in (p.get("paths") if isinstance(p.get("paths"), list) else [])
+                    if isinstance(x, str) and not os.path.exists(x)
+                ],
             }
         return {
             "generation": spec.get("generation"),
@@ -3156,6 +3530,8 @@ class RemoteWorker:
             "accept_any": bool(getattr(self.config, "accept_any", True)),
             "fingerprint": fingerprint,
             "presets": presets,
+            # M7: 이 워커 설정의 `[[repos]]` 이름들. URL · 토큰은 선을 타지 않고 옛 서버는 무시한다
+            "repos": [str(r.name) for r in getattr(self.config, "repos", ())],
             # 서버 재시작 뒤에도 다음 보고가 호스트 사실을 다시 채운다(TD42). 옛 서버는 무시한다
             "host": self.host_facts(),
         }
@@ -3190,7 +3566,9 @@ class RemoteWorker:
     def _heartbeat_loop(self) -> None:
         while not self.stopping.wait(self.heartbeat_seconds):
             try:
+                self.leave_check()  # mutcheck: worker-ignores-leave-marker-running
                 self.heartbeat_once()
+                self.ssh_tick()
             except Exception as e:  # noqa: BLE001 — heartbeat 이 죽으면 서버가 lost 로 본다
                 self.log(f"heartbeat: {type(e).__name__}")
 
@@ -3252,6 +3630,8 @@ class RemoteWorker:
                 self.mark_ok(*sent)  # 잡 J 의 첫 ok_at 은 J 를 돌려준 claim 을 보낸 시각이다
                 self._pair_answered(f"claim {lane}")
             except ClientError as e:
+                if self._follow_notice(e):
+                    continue  # 새 메인에 바로 다시 묻는다
                 if self._pair_refused_running(e, f"lane {lane}", f"claim {lane}"):
                     # J6′ · J12′ 면 등록 재시도 물러섬(5 → 60초), 그 밖은 오늘의 2~4초(P6 G6)
                     held = self._pair_held_for(f"claim {lane}")
@@ -3300,6 +3680,16 @@ class RemoteWorker:
                         if isinstance(job_id, int):
                             self.running[job_id] = lane
                     self._open_claims.discard(claim_seq)
+            if claimed is not None and not (  # mutcheck: m9-claim-without-job-spins
+                isinstance(claimed, dict)
+                and isinstance(claimed.get("job"), dict)
+                and isinstance(claimed["job"].get("id"), int)
+            ):
+                if not self._claim_shape_said:
+                    self._claim_shape_said = True
+                    self.log(f"lane {lane}: claim: the server's answer has no job — asking again")
+                self.stopping.wait(self._backoff(RETRY_WAIT_SECONDS))
+                continue
             if claimed is None:
                 # 서버가 기다리지 않고 204 를 줬다(wait 0 · long-poll 슬롯 소진) — 뜨거운 루프 금지
                 if time.monotonic() - asked_at < CLAIM_MIN_INTERVAL:
@@ -3366,6 +3756,36 @@ class RemoteWorker:
         )
         return spec, model
 
+    def _tree_cache_tidy(self) -> None:
+        """등록할 때: 캐시를 끈 워커(`tree_cache_max_bytes = 0`)는 앞에 쓰던 캐시 폴더를 치운다(소스
+        조각이 남지 않게 — 심볼릭 링크면 링크만 지운다). 서버가 `tree_blobs` 를 알리지 않아 캐시를
+        안 쓰는 워커는 7일 넘게 안 쓴 blob 만 치운다. 켜서 쓰는 워커는 처음 한 번 만들며 치운다."""
+        root = self.config.data_path / TREE_CACHE_DIR
+        try:
+            if self.config.tree_cache_max_bytes <= 0:
+                if root.is_symlink():
+                    root.unlink()
+                elif root.is_dir():
+                    shutil.rmtree(root, ignore_errors=True)
+            elif not self.tree_blobs:
+                if root.is_dir() and not root.is_symlink():
+                    TreeCache(self.config.data_path, self.config.tree_cache_max_bytes).startup()
+            else:
+                self._tree_cache_get()
+        except OSError:
+            return  # 치우지 못해도 워커는 뜬다
+
+    def _tree_cache_get(self) -> TreeCache | None:
+        """이 워커의 파일 캐시. 서버가 `tree_blobs` 를 알리지 않았거나 설정이 0(끔)이면 None."""
+        if not self.tree_blobs or self.config.tree_cache_max_bytes <= 0:
+            return None
+        with self._tree_cache_lock:
+            if self._tree_cache is None:
+                cache = TreeCache(self.config.data_path, self.config.tree_cache_max_bytes)
+                cache.startup()
+                self._tree_cache = cache
+        return self._tree_cache
+
     def _materialize(self, spec: RunSpec, job: Job) -> None:
         if spec.workspace.exists():
             shutil.rmtree(spec.workspace, ignore_errors=True)
@@ -3395,6 +3815,18 @@ class RemoteWorker:
                 log=_log,
             )
             return
+        cache = self._tree_cache_get()
+        limit = cache.plan() if cache is not None else None
+        if cache is not None and limit is not None:
+            try:
+                cache.materialize(self.client, job.id, spec.workspace, limit)
+                return
+            except CacheFallback as e:
+                # 캐시는 최적화일 뿐이다 — 잡은 캐시 때문에 실패하지 않는다(M11 §4.7)
+                self.log(f"#{job.id}: file cache not used ({e.reason}) — downloading the whole tar")
+            except ClientError as e:
+                # 끊김(상태 0 · 503)은 되돌아가기보다 먼저 본다 — `lost`(결정 259)
+                raise SnapshotUnreachable(log=f"download failed: {e.message}") from e
         tar_path = self.config.data_path / "jobs" / str(job.id) / "tree.tar.gz"
         try:
             self.client.download_tree(job.id, tar_path)
@@ -3810,6 +4242,95 @@ class RemoteWorker:
 
     # ── 수명 ────────────────────────────────────────────────────────────────
 
+    # ── M10: 끊기 표식 · 남은 조각 ──────────────────────────────────────────
+
+    #: 이 프로세스가 본 끊기 표식의 상태 — `leaving` · `left` · None(없다)
+    leave_state: str | None = None
+    #: `leaving` 을 본 순간 잡은 알리미 잠금 — 알리미로 넘어갈 때 그대로 넘긴다
+    leave_lock: tuple[str, int | None] | None = None
+    _leave_halt: threading.Event | None = None
+
+    def leave_check(self) -> None:
+        """끊기 표식을 본다(§4.5). heartbeat 고리가 돌 때마다 한 번 — 파일 stat 한 번이다.
+
+        `leaving`: 새 claim 을 하지 않고, 도는 잡은 메인의 취소와 같은 길(SIGTERM · grace · KILL)로
+        멈추며, 토큰은 두 라우트 말고는 싣지 않는다. 박동은 잡을 멈추는 일을 기다리지 않는다.
+        `left`: 다른 프로세스가 메인의 확인을 받았다. 잡은 끝까지 두고 토큰만 막는다(F69 · F70)."""
+        if self.leave_state == "left":
+            return
+        doc = leave_marker.marker_for(self.config.data_path, self.config.token)
+        if doc is None or doc["state"] == self.leave_state:
+            return
+        if doc["state"] == "leaving":
+            self.leave_state = "leaving"
+            self._close_token("leaving")
+            self._start_leave_beat()
+            self._finish_for("leaving")
+            self.log(
+                f"this computer is leaving {doc['server']} — stopping; it tells it when it answers"
+            )
+            self.stopping.set()
+        else:
+            self.leave_state = "left"
+            self._close_token("left")
+            self._finish_for("left")
+            self.log("this worker left its coordinator — waiting for its jobs to end")
+
+    def _close_token(self, how: str) -> None:
+        try:
+            self.client.token_closed = how
+        except AttributeError:  # 시험의 가짜 클라이언트(slots 등)
+            pass
+
+    def _finish_for(self, reason: str) -> None:
+        """`_begin_finishing` 과 같되 짝지은 관문의 `closed` 말은 건드리지 않는다."""
+        with self._pair_lock:
+            if self.finishing is None:
+                self.finishing = reason
+
+    def _start_leave_beat(self) -> None:
+        path = Path(self.config.data_path) / leave_marker.LOCK_NAME
+        self.leave_lock = leave_marker.notifier_lock(path)
+        halt = threading.Event()
+        self._leave_halt = halt
+        beater = leave_notifier.Beater(path, log=self.log, beat=leave_marker.beat)
+        threading.Thread(
+            target=beater.run, args=(halt,), name="rcm-worker-leave-beat", daemon=True
+        ).start()
+
+    def release_leave(self) -> None:
+        """박동을 멈추고 잡은 잠금을 놓는다."""
+        if self._leave_halt is not None:
+            self._leave_halt.set()
+        lock, self.leave_lock = self.leave_lock, None
+        if lock is not None and lock[1] is not None:
+            with contextlib.suppress(OSError):
+                os.close(lock[1])
+
+    def start_sweep(self) -> threading.Thread:
+        """시작할 때 남은 조각 폴더를 스레드 하나로 지운다(§13 11). 표식과 토큰은 보지 않는다."""
+
+        def sweep() -> None:
+            try:
+                leave_cleanup.sweep_leftovers(
+                    Path(self.config.data_path), stop=self.stopping.is_set, log=self.log
+                )
+            except Exception as e:  # noqa: BLE001 — 등록 · heartbeat 를 막지 않는다
+                self.log(f"leftover sweep: {type(e).__name__}: {e}")
+
+        thread = threading.Thread(target=sweep, name="rcm-worker-leave-sweep", daemon=True)
+        thread.start()
+        return thread
+
+    def release_session_locks(self) -> None:
+        """이 프로세스가 쥔 죽은 세션 폴더의 잠금을 모두 놓는다(§13 12). 같은 프로세스가 다시
+        잠가도 `flock` 은 연 파일마다라 막히기 때문이다."""
+        for dead in self.dead_sessions:
+            if dead.fd >= 0:
+                with contextlib.suppress(OSError):
+                    os.close(dead.fd)
+                dead.fd = -1
+
     def stop(self) -> None:
         self.stopping.set()
 
@@ -3842,7 +4363,43 @@ class RemoteWorker:
             code = e.code
             raise
         finally:
+            self.ssh_close()  # 치우기보다 앞이다 — 쓰던 줄을 마저 쓴 뒤에야 지운다(M10 LV168)
             self.close_pair_state(code)
+
+    # ── SSH 준비(M10 §4.8 · §4.10) ──────────────────────────────────────────
+
+    def ssh_start(self) -> None:
+        """등록한 뒤 한 번 — 짝지은 워커만, 묻지 않고 스레드 하나로."""
+        cfg = self.config
+        if self.ssh is not None or not (cfg.pair_secret and cfg.pair_id):
+            return
+        self.ssh = ssh_offer.SshOffer(
+            data_path=cfg.data_path,
+            name=self.name,
+            pair_secret=cfg.pair_secret,
+            ssh_port=cfg.ssh_port,
+            ssh_authorized_keys=cfg.ssh_authorized_keys,
+            post=lambda body: self.client._post("/worker/ssh", body),
+            contact=lambda: self._last_contact,
+            heartbeat_seconds=float(self.heartbeat_seconds),
+            log=self.log,
+            env=self.ssh_env,
+        )
+        self.ssh.start()
+
+    def ssh_tick(self) -> None:
+        if self.ssh is not None:
+            self.ssh.tick()
+
+    def ssh_close(self) -> None:
+        if self.ssh is not None:
+            self.ssh.close()
+
+    def ssh_remove(self) -> None:
+        """J6 — 일을 마저 기다린 뒤 서브의 줄을 뺀다. J7 · J9 는 부르지 않는다(F37)."""
+        self.ssh_close()
+        with contextlib.suppress(OSError):
+            ssh_offer.remove_line(self.config.data_path)
 
     def open_pair_state(self) -> None:
         """상태 파일 스레드를 띄운다 — 프로세스마다 한 번(짝지은 `auto` 는 찾기 전, P6 G4)."""
@@ -3854,10 +4411,22 @@ class RemoteWorker:
         st.update(process_start=process_start(os.getpid()))
         st.start()
 
-    def close_pair_state(self, code: int) -> None:
-        """상태 파일 스레드를 멈추고 `exited` 를 한 번 쓴다. 띄우지 않았으면 아무것도 안 한다."""
+    def release_pair_state(self) -> None:
+        """`rcmw` 로 exec 하기 직전 — 스레드를 멈추되 `exited` 는 쓰지 않는다(M13 PR2).
+        띄우지 않았으면 아무것도 안 한다."""
         st = self.pair_state
         if st is None or not self._pair_state_open or self._pair_state_closed:
+            return
+        self._pair_state_closed = True
+        st.release()
+
+    def close_pair_state(self, code: int, *, after_release: bool = False) -> None:
+        """상태 파일 스레드를 멈추고 `exited` 를 한 번 쓴다. 띄우지 않았으면 아무것도 안 한다.
+        `after_release` 는 exec 앞에서 놓았는데 exec 가 돌아온 때다 — 그래도 `exited` 를 쓴다."""
+        st = self.pair_state
+        if st is None or not self._pair_state_open:
+            return
+        if self._pair_state_closed and not after_release:
             return
         self._pair_state_closed = True
         st.close(code, self._exit_reason(code))
@@ -3873,6 +4442,7 @@ class RemoteWorker:
         # 뒤에 만든다 — 재시작 루프가 빈 폴더를 쌓지 않게(V2-12)
         self.check_protocol()
         self.prepare_sessions()
+        self.start_sweep()
         # 죽은 세션 D 의 보고 큐를 D 의 id 로 먼저 보낸다(§4.4 의 7) — 등록은 그 뒤다
         self.send_dead_queues()
         try:
@@ -3886,6 +4456,7 @@ class RemoteWorker:
             f"rcm worker {self.name} · pool {out.get('pool')} · lanes {out.get('lanes')} · "
             f"server {self.client.server} · heartbeat {self.heartbeat_seconds}s"
         )
+        self.ssh_start()
         self.sampler = HostSampler(
             self.config.host,
             name=self.name,
@@ -3897,6 +4468,7 @@ class RemoteWorker:
         self.sampler.start()
         # 레인이 뜨기 **전에** 재서 보낸다 — 첫 claim 부터 이 워커가 무엇을 할 수 있는지 서버가 안다
         self.measure_and_report()
+        self._resume_handover_runner()
         self.heartbeat_once()
         hb = threading.Thread(target=self._heartbeat_loop, name="rcm-worker-heartbeat", daemon=True)
         hb.start()
@@ -3910,12 +4482,15 @@ class RemoteWorker:
         for t in self._threads:
             t.start()
         try:
-            while any(t.is_alive() for t in self._threads):
+            while self._busy():
                 if self._drained():
                     break
                 if self.finishing is not None:
                     self._say_finishing()
-                self.stopping.wait(0.2)
+                if self.stopping.is_set():
+                    self._idle_wait(0.2)  # mutcheck: stop-loop-spins-after-stopping
+                else:
+                    self.stopping.wait(0.2)
         finally:
             # 드레인이 끝났으면 여기서 처음 켠다 — 레인은 이미 잡 없이 기다리고 있다(§3.3 의 4)
             self.stopping.set()

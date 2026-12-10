@@ -193,6 +193,69 @@ def pairing_requirement() -> dict[str, Any]:
     return requirement("pairing", "warn", NO_SCRYPT, PAIRING_NEEDED_FOR)
 
 
+#: `ssh` 행(M10 §4.12) — 두 역할 모두 `rcm_requirements` 의 항목이다. 최상위 키는 그대로다
+SSH_NEEDED_FOR = "ssh to workers"
+#: 메인의 Include 를 쓸 수 없어 `rcm-<기기>` 별칭을 사용자 config 에서 못 쓰는 상태
+SSH_INCLUDE_BROKEN = ("home_mismatch", "unsafe_ssh_path")
+
+
+def _read_json(path: Path) -> dict[str, Any] | None:
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return doc if isinstance(doc, dict) else None
+
+
+def ssh_main_requirement(cfg: Any) -> dict[str, Any]:
+    """메인의 `ssh` 행 — 켜짐 · 꺼짐, 기기 수, Include 상태, `alias_taken` 수. 읽기만 하고
+    기기에 닿지 않는다(결정 404). Include 를 쓸 수 없으면 `warn`, 그 밖은 `info` 다."""
+    if not getattr(cfg.server, "device_ssh", True):
+        return requirement("ssh", "info", "off ([server] device_ssh = false)", SSH_NEEDED_FOR)
+    doc = _read_json(Path(cfg.data_dir) / "ssh" / "state.json") or {}
+    devices = doc.get("devices") if isinstance(doc.get("devices"), dict) else {}
+    include = str(doc.get("include") or "ok")
+    taken = sum(
+        1 for d in devices.values() if isinstance(d, dict) and d.get("why") == "alias_taken"
+    )
+    detail = f"on — {len(devices)} device(s), include {include}, alias_taken {taken}"
+    state = "warn" if include in SSH_INCLUDE_BROKEN else "info"
+    if state == "warn":
+        detail += " — the rcm-<device> names are not added to this account's ~/.ssh/config"
+    return requirement("ssh", state, detail, SSH_NEEDED_FOR)
+
+
+def ssh_worker_requirement(cfg: Any) -> dict[str, Any]:
+    """서브의 `ssh` 행 — 확인한 만큼만 말한다: 이 컴퓨터의 sshd 가 그 키를 받는다는 것까지다.
+    메인에서 이 컴퓨터에 닿는지는 재지 않는다(결정 404 · 618)."""
+    if not getattr(cfg, "pair_secret", ""):
+        return requirement("ssh", "info", "—", SSH_NEEDED_FOR)
+    doc = _read_json(Path(cfg.data_path) / "ssh" / "state.json")
+    if doc is None:
+        return requirement("ssh", "info", "not prepared (not offered yet)", SSH_NEEDED_FOR)
+    if doc.get("state") == "prepared":
+        user = doc.get("user") or "this account"
+        detail = (
+            f"ok — this computer's sshd accepts {redact_server(cfg)}'s key (checked here on "
+            f"127.0.0.1:{doc.get('port')} as {user}), key valid until {doc.get('expires_at')}; "
+            f"whether {redact_server(cfg)} can reach this computer is not checked"
+        )
+        return requirement("ssh", "info", detail, SSH_NEEDED_FOR)
+    why = doc.get("why") or "unknown"
+    detail = f"not prepared ({why})"
+    if why == "sshd_off":
+        detail += (
+            " — run the install line again to turn it on (asks for the administrator password once)"
+        )
+    return requirement("ssh", "info", detail, SSH_NEEDED_FOR)
+
+
+def redact_server(cfg: Any) -> str:
+    """주소에서 사용자 정보를 뺀 서버 이름."""
+    text = str(getattr(cfg, "server", "") or "the main computer")
+    return re.sub(r"//[^/@]*@", "//", text)
+
+
 #: hello 판정 → (`pairing.server_identity`, `pairing.reason`) — 값 집합은 상태 파일과 같다(§4.3)
 HELLO_STATE = {
     "ok": ("verified", None),
@@ -1347,6 +1410,9 @@ _PRESET = Shape(
         "checks": _NAMES,
         "source_modes": _NAMES,
         "repo": _NAME,
+        "paths": _STRS,
+        "needs_os": _STRS,
+        "role": _BOOL,
         "unreachable_checks": Shape(
             (list,), items=Shape((dict,), {"name": _req(_NAME), "code": _req(_NAME)})
         ),
@@ -1521,6 +1587,11 @@ class SpecPreset:
     unreachable: dict[str, str] | None
     source_modes: tuple[str, ...] | None
     repo: str | None
+    #: 서버가 명세에 실은 절대 경로(M7). 없으면 옛 서버다
+    paths: tuple[str, ...] | None = None
+    #: 요구하는 운영체제 · 비밀이 필요한 역할 프리셋인가(M7 3라운드). 없으면 옛 서버다
+    needs_os: tuple[str, ...] | None = None
+    role: bool | None = None
 
     def entry(self) -> dict[str, Any]:
         """`dc.classify_preset` 가 읽는 칸 — 모르는 칸은 null 그대로다."""
@@ -1531,6 +1602,11 @@ class SpecPreset:
             "pool": self.pool,
             "pools": None if self.pools is None else list(self.pools),
             "checks": None if self.checks is None else list(self.checks),
+            "source_modes": None if self.source_modes is None else list(self.source_modes),
+            "repo": self.repo,
+            "paths": None if self.paths is None else list(self.paths),
+            "needs_os": None if self.needs_os is None else list(self.needs_os),
+            "role": self.role,
         }
 
 
@@ -1682,6 +1758,9 @@ def parse_spec(answer: dict[str, Any]) -> Spec:
                 else {dc.clean_text(c["name"], 64): dc.clean_text(c["code"], 64) for c in far},
                 source_modes=_strs(p.get("source_modes")),
                 repo=p.get("repo"),
+                paths=_strs(p.get("paths")),
+                needs_os=_strs(p.get("needs_os")),
+                role=p.get("role"),
             )
         )
     tools = answer.get("tools")
@@ -2601,13 +2680,21 @@ class _Run:
             return
         self.pool = cfg.pool
         self.worker_requirements(cfg, env)
+        self.requirements.append(ssh_worker_requirement(cfg))
         self.worker_server(cfg, env)
         # 명세를 받았든 못 받았든 git 행은 그 뒤에 정한다(오는 git_ref 프리셋을 알아야 한다)
         self.git_requirements(cfg, env)
 
     def worker_server(self, cfg: Any, env: dict[str, str]) -> None:
+        from remote_ci_monitor import leave_marker, leave_notifier
         from remote_ci_monitor.client import WorkerClient
 
+        marker = leave_marker.marker_for(cfg.data_path, cfg.token) if cfg.token else None
+        if marker is not None:  # mutcheck: worker-check-ignores-leave-marker-doctor
+            # M10 §4.5 — 끊기 표식이 맞는 컴퓨터는 서버에 묻지 않는다. 요청은 0 이다
+            self.server_doc("—", "config", "not checked")
+            self.problems.append(leave_notifier.marker_sentence(marker))
+            return
         secret = getattr(cfg, "pair_secret", "") or ""
         self.pairing["paired"] = bool(secret)
         if secret:
@@ -2672,7 +2759,13 @@ class _Run:
         if not ok:
             return
         self.server["generation"] = spec.generation
-        self.measure(spec, env, pool=cfg.pool, accept_any=bool(cfg.accept_any))
+        self.measure(
+            spec,
+            env,
+            pool=cfg.pool,
+            accept_any=bool(cfg.accept_any),
+            repos=[r.name for r in cfg.repos],
+        )
 
     def git_requirements(self, cfg: Any, env: Mapping[str, str]) -> None:
         """git 은 이 머신에 오는 git_ref 프리셋이 있으면 잰다(위임 결정 6). 명세가 `source_modes`
@@ -2813,7 +2906,15 @@ class _Run:
             self.ctx.ls_remote(repo.url, git, gitops.git_env(env, credential=credential))
         )
 
-    def measure(self, spec: Spec, env: dict[str, str], *, pool: str, accept_any: bool) -> None:
+    def measure(
+        self,
+        spec: Spec,
+        env: dict[str, str],
+        *,
+        pool: str,
+        accept_any: bool,
+        repos: list[str] | None = None,
+    ) -> None:
         """명세대로 깨끗한 환경에서 잰다 — 잰 것을 서버에 보내지 않는다(TD12)."""
         if not self.path_known:
             # 서비스 PATH 를 모르면 프로브도 돌리지 않는다 — 빈 PATH 로 돌리면 「missing」을
@@ -2843,6 +2944,13 @@ class _Run:
                 self.probe_why[name] = "timed out" if r.state == "timeout" else "no answer"
         os_name = "darwin" if PLATFORM.startswith("darwin") else "linux"
         coming: list[tuple[SpecPreset, dc.PresetRow]] = []
+
+        def never_comes(p: SpecPreset, os_name: str) -> bool:
+            """이 컴퓨터에 영영 오지 않는 프리셋 — `needs.os` 가 다르거나 비밀이 필요한 역할이다.
+            그 도구를 설치해도 오지 않으므로 「설치할 것」에 들지 않는다(도구가 없어서 못 오는
+            것과 다르다)."""
+            return bool(p.needs_os and os_name not in p.needs_os) or p.role is True
+
         for p in spec.presets:
             job_env = jobenv.job_env(p.env_passthrough, p.env, env)
             missing, workspace = runner.measure_tools(p.requires, job_env)
@@ -2856,7 +2964,13 @@ class _Run:
             # 않는다(TD5)
             row = dc.classify_preset(
                 p.entry(),
-                {"missing_tools": missing, "workspace_tools": workspace},
+                {
+                    "missing_tools": missing,
+                    "workspace_tools": workspace,
+                    # M7: 서버가 물은 절대 경로 가운데 이 머신에 없는 것 · 이 워커의 저장소 이름들
+                    "missing_paths": [x for x in (p.paths or ()) if not os.path.exists(x)],
+                    "repos": None if repos is None else list(repos),
+                },
                 pool=pool,
                 accept_any=accept_any,
                 hints=spec.hints,
@@ -2879,7 +2993,7 @@ class _Run:
                     workspace,
                 )
             self.rows.append(row)
-            if row.applies != dc.APPLIES_OTHER_POOL:
+            if row.applies != dc.APPLIES_OTHER_POOL and not never_comes(p, os_name):
                 coming.append((p, row))
         self.judged = True
         self.version_facts(spec, coming)
@@ -2988,6 +3102,7 @@ class _Run:
             # 설정을 모르면 프리셋 · 포트를 모른다 — 서버에 묻지 않고 프리셋도 판정하지 않는다
             self.undecided.append(str(e))
             return
+        self.requirements.append(ssh_main_requirement(cfg))
         # 서버는 git_ref 제출의 ref 를 풀고 점검을 건다 — git_ref 프리셋이 있으면 git 을 잰다(위임
         # 결정 6). 프리셋의 저장소가 `[[repos]]` 에 있는지는 설정 검증이 이미 본다
         if any("git_ref" in p.source_modes for p in cfg.presets):

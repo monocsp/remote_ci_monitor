@@ -187,6 +187,10 @@ NEW_RECENT = frozenset(
         "ran_on",  # M5t-a 결정 248 f — 잡이 돈 머신(계산 값, 시작 전이면 null)
         "log_complete",  # M5t-b §4.6 — 로그를 빠짐없이 받았나(참 · 거짓 · 모름)
         "reused_from",  # M11 — 재사용 잡이면 원본 `{job_id, requester, ran_on, finished_at}`
+        # M7 §4.5 — 끝난 행은 놓을 레인이 없고(null) 어디로 보냈을지의 기록은 있으면 싣는다
+        "expected_lane",
+        "routing_choice",
+        "trial_of",  # M7 PR3 — 시운전 잡이면 기준 잡 번호, 아니면 null
     }
 )
 NEW_ROW = frozenset(
@@ -214,6 +218,10 @@ NEW_ROW = frozenset(
         "retried_as",
         "max_attempts",
         "ran_on",  # M5t-a 결정 248 f — 잡이 돈 머신(계산 값, 시작 전이면 null)
+        # M7 §4.5 — 큐 계산이 놓은 레인과 어디로 보낼지의 판단(`any-capable` 행만, 아니면 null)
+        "expected_lane",
+        "routing_choice",
+        "trial_of",  # M7 PR3 — 시운전 잡이면 기준 잡 번호, 아니면 null
     }
 )
 NEW_HOST = frozenset({"gpu_note_code", "disk"})  # `disk` 는 M5d-2 §4.6 (가)
@@ -359,8 +367,9 @@ def test_schema_version_is_still_one_and_the_document_still_serializes():
 
 def test_no_key_that_exists_today_disappears():
     doc = full_doc()
-    # 최상위는 줄지 않고 정해진 것만 는다 — M5t-b §4.8 의 `irreversible_holds`(키 추가만)
-    assert set(doc) == set(BASE_TOP) | {"irreversible_holds"}
+    # 최상위는 줄지 않고 정해진 것만 는다 — M5t-b §4.8 의 `irreversible_holds` · M9 §4.3 13 의
+    # `handover` · M9 PR6 §4.8 1 의 `coordinators_seen`(키 추가만)
+    assert set(doc) == set(BASE_TOP) | {"irreversible_holds", "handover", "coordinators_seen"}
     server = doc["server"]
     assert BASE_SERVER <= set(server)
     assert set(server) - BASE_SERVER <= NEW_SERVER

@@ -20,7 +20,7 @@ import socket
 import threading
 import time
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -36,9 +36,12 @@ from remote_ci_monitor.core.capability import (
 from remote_ci_monitor.core.model import (
     CANCELLING,
     DEFAULT_POOL,
+    MODE_GIT_REF,
     PLACEMENT_CAPABLE,
+    PLACEMENT_POOL,
     REASON_CHECK_FAILED,
     REASON_CHECK_PENDING,
+    REASON_HELD_BY_LOAD,
     REASON_NO_CAPABLE_MACHINE,
     RUNNING,
     Job,
@@ -54,10 +57,17 @@ LOCAL = cap.LOCAL_WORKER
 #: 자동 점검의 요청자(토큰이 아니다 — 이 이름의 토큰은 없다)
 CHECK_REQUESTER = "rcm:check"
 CHECK_LABEL = "rcm (machine check)"
+#: 한 워커가 보고하는 저장소 이름의 상한 — 이 위는 보고를 거절하지 않고 넘치는 이름을 버릴 뿐이다
+MAX_REPOS = 1024
 #: 보고 값 상한(§4.1) — 워커가 정규화했어도 서버가 다시 잰다
 PROBE_VALUE_MAX = cap.PROBE_VALUE_MAX
-#: 판정에서 「도구 문제」— pool 잡은 이것으로 막지 않는다(결정 98: 집어서 즉시 tool_missing)
-_TOOL_CODES = frozenset({cap.CODE_TOOL_MISSING, cap.CODE_WORKSPACE_TOOL})
+#: 판정에서 「도구 문제」— pool 잡은 이것으로 막지 않는다(결정 98: 집어서 즉시 tool_missing).
+#: M7 의 새 코드 여덟도 같은 대접이다(결정 520) — 새 이유는 any-capable 잡만 막고 pool 잡은 오늘처럼
+#: 집어서 돈다. 이 묶음에서 빠지면 pool 프리셋이 새 이유로 조용히 막힌다
+_TOOL_CODES = frozenset({cap.CODE_TOOL_MISSING, cap.CODE_WORKSPACE_TOOL, *cap.PLACEMENT_CODES})
+#: 증명이 모자라 아직 못 보내는 판정 — 저장소 스위치가 꺼졌으면 「기다리면 된다」가 아니라
+#: 「이 저장소는 안 보낸다」가 더 정직한 이유다(M7 PR7)
+_TRIAL_CODES = frozenset({"trial_needed", "trial_unavailable"})
 _CHECK_CODES_PENDING = frozenset({cap.CODE_CHECK_RUNNING, cap.CODE_CHECK_NEEDED})
 #: 점검 때문에 막힌 판정 — 그 점검이 그 머신에서 돌 수 없으면 `check_local_only` 로 바뀐다(P6 X1)
 _CHECK_CODES_GATED = frozenset({*_CHECK_CODES_PENDING, cap.CODE_CHECK_FAILED})
@@ -79,6 +89,9 @@ CODE_NO_LOCAL_LANES = "no_local_lanes"
 #: 원격 머신의 풀이 받지 않는 프리셋 — 머신 목록(`/api/machines`)에만 쓴다. 0.13 워커는 제 풀의
 #: spec 만 받아 그 프리셋을 보고하지 않는다. 「보고 없음」은 기다리면 올 것처럼 읽힌다(2026-11-29)
 CODE_OTHER_POOL = "other_pool"
+#: 저장소 스위치가 꺼져 그 워커로 자동 프리셋의 `git_ref` 잡을 보내지 않는다(M7 PR7). 판정이 아니라
+#: 잡마다의 메모(`placement_detail`)에만 쓴다 — 판정은 잡의 소스 모드를 모른다(F87)
+CODE_REPO_NOT_SHARED = "repo_not_shared"
 
 
 class MachineDown(Exception):
@@ -237,6 +250,18 @@ def _str_tuple(where: str, raw: Any) -> tuple[str, ...]:
     return tuple(cap.strip_control(x)[:200] for x in raw[:64])
 
 
+def _missing_paths(where: str, raw: Any, asked: frozenset[str] | None) -> tuple[str, ...] | None:
+    """프리셋 항목의 `missing_paths`(M7 결정 521). 키가 없으면 None(옛 워커 — 모름). 있으면 문자열
+    목록이어야 하고, 명세가 물은 경로(`asked`)가 아닌 이름은 버린다. 이름을 자르지 않고 글자 그대로
+    견준다 — 길다고 잘려 「없는데 안 없다」가 되지 않게."""
+    if raw is None:
+        return None
+    if not isinstance(raw, list) or not all(isinstance(x, str) for x in raw):
+        raise CapabilityError(400, f"{where} must be a list of strings")
+    kept = [x for x in raw if asked is None or x in asked]
+    return tuple(dict.fromkeys(kept))
+
+
 def report_from_json(
     worker: str,
     body: Any,
@@ -246,8 +271,12 @@ def report_from_json(
     probe_names: set[str],
     previous: Mapping[str, ProbeResult] | None,
     now: datetime,
+    script_paths: Mapping[str, frozenset[str]] | None = None,
 ) -> CapabilityReport:
-    """`POST /worker/capabilities` 본문 → 보고. 지문은 서버가 앞 값으로 굳힌다(timeout 은 잇는다)"""
+    """`POST /worker/capabilities` 본문 → 보고. 지문은 서버가 앞 값으로 굳힌다(timeout 은 잇는다)
+
+    `script_paths` 는 프리셋마다 명세가 실은 절대 경로(M7)다. 주면 워커가 `missing_paths` 에
+    보낸 이름 중 그 밖의 것을 버린다. 안 주면(시험) 거르지 않는다."""
     if not isinstance(body, dict):
         raise CapabilityError(400, "body must be a JSON object")
     gen = body.get("generation")
@@ -288,7 +317,24 @@ def report_from_json(
             missing_passthrough=_str_tuple(
                 f"presets '{name}' missing_passthrough", item.get("missing_passthrough")
             ),
+            missing_paths=_missing_paths(
+                f"presets '{name}' missing_paths",
+                item.get("missing_paths"),
+                None if script_paths is None else script_paths.get(name, frozenset()),
+            ),
+            asked_paths=(
+                None if script_paths is None else tuple(sorted(script_paths.get(name, frozenset())))
+            ),
         )
+    # M7: 워커의 `[[repos]]` 이름들. 키가 없으면 옛 워커라 None(모름)이다 — 빈 목록(저장소
+    # 없음)과 다르다
+    raw_repos = body.get("repos")
+    repos: tuple[str, ...] | None = None
+    if raw_repos is not None:
+        # 자르지 않는다 — 65번째 저장소가 거짓 `repo_not_on_machine` 이 되지 않게(이름은 짧다)
+        if not isinstance(raw_repos, list) or not all(isinstance(x, str) for x in raw_repos):
+            raise CapabilityError(400, "repos must be a list of strings")
+        repos = tuple(cap.strip_control(x)[:200] for x in raw_repos[:MAX_REPOS])
     return CapabilityReport(
         worker=worker,
         generation=generation,
@@ -297,6 +343,7 @@ def report_from_json(
         fingerprint=cap.settle_fingerprint(current, previous),
         presets=facts,
         measured_at=now,
+        repos=repos,
     )
 
 
@@ -324,6 +371,10 @@ class CapabilitiesMixin:
         # 읽는다 — 상태 요청마다 워커 수만큼 질의하지 않게)
         self._known_hosts: dict[str, str] | None = None
         self._check_errors: dict[tuple[str, str], str] = {}
+        # 프리셋마다 명세에 싣는 절대 경로(M7). 있음은 재는 루프(`measure_capabilities`)에서만 보고
+        # 값을 둔다 — 상태 · claim · 명세가 파일 시스템을 만지면 멈춘 네트워크 폴더가 그 요청들을
+        # 막는다. 열쇠는 (이름, argv)라 설정을 다시 읽어 명령이 바뀌면 저절로 다시 잰다
+        self._path_cache: dict[tuple[str, tuple[str, ...]], tuple[str, ...]] = {}
         # 코디네이터와 맞는지 가르는 두 입력(기준값 · 적용되는 프로브)을 못 구한 마지막 까닭 — 같은
         # 까닭을 요청마다 적지 않는다. 입력 이름 → (짧은 까닭, 자세한 까닭)
         self._match_errors: dict[str, tuple[str, str]] = {}
@@ -423,6 +474,13 @@ class CapabilitiesMixin:
                     "checks": list(p.checks),
                     "source_modes": list(p.source_modes),
                     "repo": p.repo or None,
+                    # M7(결정 521): 워커가 있는지 볼 절대 경로 — 명령의 `argv[0]` 과 분배기에 실제로
+                    # 있는 절대 경로 인자. 워커의 답은 없는 것의 목록 `missing_paths` 다
+                    "paths": list(self.preset_paths(p)),
+                    # M7 3라운드: 워커의 `rcm doctor` 가 스스로 아는 것으로 「오지 않음」을 가리게 —
+                    # 요구하는 운영체제와, 비밀이 필요한 역할 프리셋인지(원격에는 비밀이 안 간다)
+                    "needs_os": list(p.needs.os),
+                    "role": self._is_role_preset(p),
                     "unreachable_checks": [
                         {"name": c, "code": CODE_CHECK_LOCAL_ONLY}
                         for c in p.checks
@@ -450,13 +508,56 @@ class CapabilitiesMixin:
             ],
         }
 
+    def preset_paths(self, preset: Preset) -> tuple[str, ...]:
+        """그 프리셋의 명령에서 워커가 있는지 볼 절대 경로(`core.capability.script_paths`).
+        값은 `refresh_preset_paths` 가 둔 것이고, 아직 없는 프리셋만 지금 한 번 잰다."""
+        key = (preset.name, tuple(preset.argv))
+        got = self._path_cache.get(key)
+        if got is None:
+            got = cap.script_paths(preset.argv, os.path.exists)
+            self._path_cache[key] = got
+        return got
+
+    def refresh_preset_paths(self) -> None:
+        """모든 프리셋의 경로 목록을 분배기의 파일 시스템으로 다시 잰다(재는 루프가 부른다).
+
+        프리셋 목록은 **한 번만** 읽는다. 두 번 읽으면 그 사이에 reload 가 설정을 갈아 끼워 두
+        읽기가
+        다른 목록이 되고, 아래의 `fresh[key]` 가 KeyError 로 선다."""
+        presets = self.config.presets
+        fresh = {(p.name, tuple(p.argv)): cap.script_paths(p.argv, os.path.exists) for p in presets}
+        old = self._path_cache
+        self._path_cache = fresh
+        # 경로가 **늘었으면**(분배기에 스크립트가 생겼다) 세대를 올린다. 워커가 다음 heartbeat 에
+        # 다시 재고, 옛 목록의 답은 낡은 것이 된다. 줄기만 한 목록, 그대로인 목록, 처음 보는
+        # 프리셋(설정 다시 읽기가 세대를 이미 올린다)은 올리지 않는다 — 올리면 모든 워커의 보고가
+        # 낡아 재사용과 기준값이 잠깐 모름이 된다. 판정이 경로를 쓰는 것은 any-capable 프리셋뿐이다
+        # (풀 프리셋은 경로 줄을 점검 뒤 정보로만 본다)
+        for p in presets:
+            key = (p.name, tuple(p.argv))
+            if (
+                p.placement == PLACEMENT_CAPABLE
+                and key in old
+                and not set(fresh[key]) <= set(old[key])
+            ):
+                self.bump_generation()
+                break
+
     def local_references(self) -> dict[str, str]:
         """코디네이터가 `@local` 로 잰 프로브 값(상태 ok 만) — 서브가 견주는 기준이다. 로컬 레인이
-        없으면(분배 전용 서버) 서버가 재지 않으므로 비어 있다. 옛 보고가 남아 있어도 같다."""
+        없으면(분배 전용 서버) 서버가 재지 않으므로 비어 있다. 옛 보고가 남아 있어도 같다. 세대가
+        지난 보고도 비운다 — 설정을 바꾼 직후 옛 프로브로 잰 값은 새 설정의 기준이 아니다(화면은
+        다시 잴 때까지 잠깐 「비교하지 못함」이다)."""
         if not self._has_local_lanes():
             return {}
         report = self.report_of(LOCAL)
         if report is None:
+            return {}
+        # 새 설정을 꽂고 세대를 올리기 전의 틈에는 보고의 세대가 아직 같다 — 프로브는 이미 새 설정의
+        # 것이라 옛 값을 기준으로 내줄 수 없다(`_fingerprint_of` 와 같은 규칙)
+        if self._config_settling:  # mutcheck: local-ref-ignores-settling
+            return {}
+        if report.generation != self.generation:  # mutcheck: local-ref-ignores-generation
             return {}
         return {
             name: p.value
@@ -465,7 +566,7 @@ class CapabilitiesMixin:
             if p.state == cap.PROBE_OK and p.value and not p.stale
         }
 
-    def _guarded(self, what: str, compute: Any) -> Any:
+    def _guarded(self, what: str, compute: Any, label: str = "coordinator match") -> Any:
         """`compute()` 의 값. 실패하면 None 이고 까닭을 한 번 남긴다 — 정보 칸 하나가
         상태 · 머신 목록 · 워커 명세 문서 전체를 막으면 안 된다. 같은 까닭은 다시 적지 않고,
         나았다가 다시 깨지면 적는다(`health()` 의 `capacity` 와 같은 방식)."""
@@ -474,7 +575,7 @@ class CapabilitiesMixin:
         except Exception as e:  # noqa: BLE001 — 값은 모름이다
             from remote_ci_monitor.server import _safe  # 순환 import 를 피한다
 
-            err = (f"coordinator match {what}: {type(e).__name__}", _safe(str(e)))
+            err = (f"{label} {what}: {type(e).__name__}", _safe(str(e)))
             with self._cap_lock:
                 fresh = self._match_errors.get(what) != err
                 self._match_errors[what] = err
@@ -486,12 +587,35 @@ class CapabilitiesMixin:
                 self._match_errors.pop(what, None)
         return value
 
-    def _applying_probes(self, pool: str) -> frozenset[str]:
-        """그 풀의 컴퓨터에 **적용되는** 프로브(`core.capability.applying_probes`)."""
+    def _applying_probes(
+        self, pool: str, view: _MachineView | None = None, now: datetime | None = None
+    ) -> frozenset[str]:
+        """그 풀의 컴퓨터에 **적용되는** 프로브(`core.capability.applying_probes`).
+
+        이 컴퓨터에 올 수 없는 프리셋의 도구는 세지 않는다. 그 도구를 설치해도 그 프리셋은 오지
+        않기 때문이다: 비밀이 필요한 역할 프리셋(`any-capable` 이고 원격에는 비밀 폴더가 안 간다)과
+        `needs.os` 가 이 컴퓨터의 운영체제와 다른 프리셋. 컴퓨터를 주지 않았거나 운영체제를 모르면
+        오늘처럼 센다(모르는 것은 막지 않는다)."""
+        os_name: str | None = None
+        if view is not None and now is not None:
+            facts = self._sample_facts(view, now)
+            os_name = facts.os if facts is not None else None
+        presets = [
+            p
+            for p in self.spec_presets_for_pool(pool)
+            if not (view is not None and self._never_comes(p, os_name))
+        ]
         return cap.applying_probes(
-            [p.requires for p in self.spec_presets_for_pool(pool)],
-            {t.name: t.probe_name for t in self.config.tools},
+            [p.requires for p in presets], {t.name: t.probe_name for t in self.config.tools}
         )
+
+    def _never_comes(self, preset: Preset, os_name: str | None) -> bool:
+        """원격 컴퓨터에 영영 오지 않는 프리셋인가 — 비밀이 필요한 역할 프리셋 · `needs.os` 가
+        다르다."""
+        if preset.placement == PLACEMENT_CAPABLE and self._is_role_preset(preset):
+            return True
+        needs = preset.needs.os
+        return bool(needs) and os_name is not None and os_name not in needs
 
     # ── 보고 ────────────────────────────────────────────────────────────────
 
@@ -503,9 +627,10 @@ class CapabilitiesMixin:
         return self._local_host_key
 
     def measure_capabilities_later(self) -> None:
-        """reload 뒤의 다시 재기 — **뒤에서** 한다. reload 는 요청 스레드(SIGHUP 이면 연결을 받는
-        루프)에서 돌고, 프로브는 60초까지 걸린다. 그동안 로컬의 보고는 옛 세대라 `report_stale`
-        이다 — any-capable 을 안 받을 뿐이다(fail-closed, 결정 91)."""
+        """reload 뒤의 다시 재기 — **뒤에서** 한다. reload 는 요청 스레드(SIGHUP 이면 짧은
+        스레드)에서 돌고, 프로브는 60초까지 걸린다. 그동안 로컬의 보고는 옛 세대라 `report_stale`
+        이다 — any-capable 을 안 받을 뿐이다(fail-closed, 결정 91). 이 스레드가 연 DB 연결은
+        끝나면 닫는다 — 스레드가 죽어도 연결은 스스로 닫히지 않는다(`Store.close`)."""
 
         def run() -> None:
             try:
@@ -514,6 +639,8 @@ class CapabilitiesMixin:
                 from remote_ci_monitor.server import _safe
 
                 self.record_error(f"capabilities: {type(e).__name__}: {_safe(str(e))}")
+            finally:
+                self.store.close()  # mutcheck: measure-thread-keeps-connection
 
         threading.Thread(target=run, name="rcm-measure", daemon=True).start()
 
@@ -522,6 +649,7 @@ class CapabilitiesMixin:
 
         로컬 레인이 없으면(`lanes = 0`) 재지 않는다 — 아무 잡도 돌리지 않는 머신의 도구를 잴
         까닭이 없고, 잰 보고가 있으면 `@local` 이 「받을 수 있다」로 보인다(M5t-a §3 C6)."""
+        self.refresh_preset_paths()
         if not self._has_local_lanes():
             return
         with self._measure_lock:
@@ -551,7 +679,14 @@ class CapabilitiesMixin:
                 missing_passthrough=jobenv.missing_passthrough(
                     p.env_passthrough, env, preset_env=p.env
                 ),
+                # M7: 이 컴퓨터(분배기)에서도 같은 질문을 한다. 명령의 스크립트가 여기 없으면
+                # 로컬 레인도 `script_missing` 이다
+                missing_paths=tuple(
+                    path for path in self.preset_paths(p) if not os.path.exists(path)
+                ),
+                asked_paths=self.preset_paths(p),
             )
+        repos = tuple(r.name for r in config.repos)
         self._accept_report(
             LOCAL,
             lambda previous: CapabilityReport(
@@ -562,6 +697,7 @@ class CapabilitiesMixin:
                 fingerprint=cap.settle_fingerprint(current, previous),
                 presets=facts,
                 measured_at=self.now_fn(),
+                repos=repos,
             ),
             display_name=self.local_display_name(),
         )
@@ -600,6 +736,7 @@ class CapabilitiesMixin:
         """`POST /worker/capabilities` — 거절은 `CapabilityError`."""
         preset_names = {p.name for p in self.config.presets}
         probe_names = {p.name for p in self.config.probes}
+        asked = {p.name: frozenset(self.preset_paths(p)) for p in self.config.presets}
         self._accept_report(
             worker,
             lambda previous: report_from_json(
@@ -610,6 +747,7 @@ class CapabilitiesMixin:
                 probe_names=probe_names,
                 previous=previous,
                 now=self.now_fn(),
+                script_paths=asked,
             ),
             display_name=host_name or worker,
         )
@@ -676,11 +814,25 @@ class CapabilitiesMixin:
             return []
         return self.store.check_records(worker, checks, fingerprint_hash=fp)
 
-    def verdicts_for(self, worker: str, now: datetime) -> dict[str, Verdict]:
+    def verdicts_for(
+        self,
+        worker: str,
+        now: datetime,
+        placement: str | None = None,
+        only: frozenset[str] | None = None,
+        pool: str = DEFAULT_POOL,
+    ) -> dict[str, Verdict]:
+        """프리셋마다의 판정. `placement` 를 주면 프리셋의 배치가 아니라 그 배치의 차례로 본다.
+        `only` 를 주면 그 이름의 프리셋만 판정한다. `pool` 은 그 워커의 풀이다 — 시운전의 줄이
+        제 풀의 워커를 가린다(M7 PR3 · 결정 527)."""
         report = self.report_of(worker)
         records = self._records(worker, report)
-        view = _bare_view(worker)
-        return {p.name: self._verdict(p, view, report, records, now) for p in self.config.presets}
+        view = _bare_view(worker, pool)
+        return {
+            p.name: self._verdict(p, view, report, records, now, placement)
+            for p in self.config.presets
+            if only is None or p.name in only
+        }
 
     def _verdict(
         self,
@@ -689,8 +841,36 @@ class CapabilitiesMixin:
         report: CapabilityReport | None,
         records: list[Any],
         now: datetime,
+        placement: str | None = None,
+    ) -> Verdict:
+        """(프리셋, 머신) 판정 — 앞의 모든 줄(`_judged`) 뒤에 마지막 줄 하나를 얹는다. 시운전이다(M7
+        PR3 · `trials.py`): 제 풀 밖의 다른 컴퓨터가 `any-capable` 프리셋을 받으려면 같은 결과가
+        증명돼 있어야 한다. 새 줄이 실패해도 문서 전체를 막지 않는다 — 그 프리셋만 모름이다."""
+        v = self._judged(preset, view, report, records, now, placement)
+        out = self._guarded(
+            f"{view.id}/{preset.name}",
+            label="trial verdict",
+            compute=lambda: self._trial_line(  # type: ignore[attr-defined]
+                preset, view, report, now, v, placement
+            ),
+        )
+        if out is None:  # 새 줄이 실패했다 — 그 프리셋만 모름이고 문서는 나간다
+            return Verdict(cap.UNKNOWN, cap.CODE_REPORT_MISSING, {})
+        return out
+
+    def _judged(
+        self,
+        preset: Preset,
+        view: _MachineView,
+        report: CapabilityReport | None,
+        records: list[Any],
+        now: datetime,
+        placement: str | None = None,
     ) -> Verdict:
         """(프리셋, 머신) 판정 — `cap.verdict` 에 후보 함수의 답을 얹는다(결정 254).
+
+        `placement` 는 그 잡이 놓인 배치다. 풀로 놓인 잡(`rcm run --pool`)은 프리셋이 any-capable
+        이어도 풀의 차례로 판정한다: `checks` 가 새 코드보다 먼저다(결정 520). 안 주면 프리셋의 것.
 
         원격 머신이 그 프리셋의 후보가 아니면 `local_only` 다. 보고가 「다 있다」고 해도 그 머신은
         받지 않는다. 판정이 점검 때문에 막혔는데(`check_needed` · `check_running` ·
@@ -701,14 +881,26 @@ class CapabilitiesMixin:
         X1). 영영 안 오는 점검을 「점검 중」으로 부르면 잡이 조용히 기다린다."""
         if view.kind != "local" and not self.machines_for(preset, [view]):
             return Verdict(cap.INELIGIBLE, CODE_LOCAL_ONLY)
-        v = cap.verdict(
-            preset,
-            report,
-            generation=self.generation,
-            now=now,
-            max_age_seconds=self._max_age(),
-            check_records=records,
+        judged = preset
+        if placement is not None and placement != preset.placement:
+            judged = replace(preset, placement=placement)
+        v = self._guarded(
+            f"{view.id}/{preset.name}",
+            label="verdict",
+            compute=lambda: cap.verdict(
+                judged,
+                report,
+                generation=self.generation,
+                now=now,
+                max_age_seconds=self._max_age(),
+                check_records=records,
+                inputs=self._verdict_inputs(judged, view, now),
+            ),
         )
+        if v is None:
+            # 한 워커의 한 프리셋 판정이 실패했다 — 그 프리셋만 모름이고 문서는 나간다. 코드는
+            # `_TOOL_CODES` 밖이어야 한다: 점검이 실패한 머신이 판정 실패로 풀 잡을 집으면 안 된다
+            return Verdict(cap.UNKNOWN, cap.CODE_REPORT_MISSING)
         if v.code not in _CHECK_CODES_GATED or report is None:
             return v
         fp = report.fingerprint.hash
@@ -720,6 +912,42 @@ class CapabilitiesMixin:
                 continue
             return Verdict(cap.INELIGIBLE, CODE_CHECK_LOCAL_ONLY, {"check": name})
         return v
+
+    def _verdict_inputs(
+        self, preset: Preset, view: _MachineView, now: datetime
+    ) -> cap.VerdictInputs:
+        """판정의 새 줄(M7 §4.1)이 쓰는 바깥 사실을 한 곳에서 모은다 — 배치 · ETA · 제출 · 점검 ·
+        claim · 머신 목록이 모두 `_verdict` 를 거치므로 같은 답을 쓴다(F20)."""
+        sample = None
+        if preset.needs.needs_sample:
+            sample = self._sample_facts(view, now)
+        return cap.VerdictInputs(
+            sample=sample,
+            remote=view.kind != "local",
+            role_preset=self._is_role_preset(preset),
+            paths=self.preset_paths(preset),
+        )
+
+    def _sample_facts(self, view: _MachineView, now: datetime) -> cap.SampleFacts | None:
+        """그 머신의 마지막 호스트 표본에서 읽은 것. 없거나 낡았으면 None(「모른다」)이다. 낡음의
+        기준은 부하 게이트의 것 그대로다(F28, 새 문턱을 짓지 않는다): 로컬은 `3 × [host] interval`,
+        원격은 거기에 heartbeat 주기도 함께 본다."""
+        remote = view.kind != "local"
+        sample = self._machine_sample(view.id if remote else None)  # type: ignore[attr-defined]
+        if sample is None:
+            return None
+        stale = self.admission_config(remote=remote).stale_seconds  # type: ignore[attr-defined]
+        if (now - sample.sampled_at).total_seconds() > stale:
+            return None
+        return cap.sample_facts(sample)
+
+    def _is_role_preset(self, preset: Preset) -> bool:
+        """저장소 릴리스 프로파일의 역할에 적힌 프리셋인가(결정 524). 비밀이 필요한 프리셋이고
+        원격에는 비밀 폴더가 가지 않는다(F30)."""
+        return any(
+            repo.release is not None and preset.name in repo.release.presets.values()
+            for repo in self.config.repos
+        )
 
     # ── 후보 머신 (M5t-a 결정 254) ─────────────────────────────────────────
 
@@ -823,18 +1051,28 @@ class CapabilitiesMixin:
             )
         return None
 
-    def claimant_for(self, worker: str, pool: str, now: datetime) -> Claimant:
+    def claimant_for(self, worker: str, pool: str, now: datetime, *, gate: bool = True) -> Claimant:
         """claim 직전의 신원과 받을 수 있는 것(§5.2). 보고가 없으면 capable 은 비어 있다."""
         report = self.report_of(worker)
-        verdicts = self.verdicts_for(worker, now)
+        verdicts = self.verdicts_for(worker, now, pool=pool)
         presets = {p.name: p for p in self.config.presets}
+        # 풀로 놓인 잡의 점검 게이트는 풀의 차례로 본다. any-capable 프리셋도 `rcm run --pool` 로 낸
+        # 잡은 풀의 잡이고(결정 520), 새 코드가 `checks` 앞에 걸려 게이트를 비켜 가면 안 된다
+        capable_gates = frozenset(
+            n for n, p in presets.items() if p.checks and p.placement == PLACEMENT_CAPABLE
+        )
+        pool_verdicts = (
+            self.verdicts_for(worker, now, PLACEMENT_POOL, capable_gates, pool)
+            if capable_gates
+            else {}
+        )
         # 지금 설정의 placement 로 거르지 않는다 — 잡은 제출 때의 placement 를 지니고(SQL 이
         # `placement = 'capable'` 로 고른다), reload 로 any-capable 을 뗀 프리셋의 대기 잡도 어딘가
         # 에서는 집혀야 한다. 거르면 그 잡은 어느 갈래에도 안 걸려 영원히 선다(검증 2026-11-16)
         capable = tuple(name for name, v in verdicts.items() if v.state == cap.ELIGIBLE)
         gated = tuple(
             name
-            for name, v in verdicts.items()
+            for name, v in ((n, pool_verdicts.get(n, v0)) for n, v0 in verdicts.items())
             if presets[name].checks and v.state != cap.ELIGIBLE and v.code not in _TOOL_CODES
         )
         # 후보 함수가 이 워커를 뺀 프리셋 — 지정 · pool · capable · known 어느 갈래로도 안 집는다.
@@ -845,9 +1083,24 @@ class CapabilitiesMixin:
             if worker == LOCAL
             else tuple(name for name, p in presets.items() if not self.machines_for(p, [view]))
         )
+        # M7 PR4: 이 레인이 지금 집어도 되는 `fastest` 잡(양보 계획). 계산이 실패하면 빈 값이고 제한
+        # 없이 집는다 — 예외는 `routing_gate` 안에서 잡힌다(결정 538)
+        # `gate=False` 는 레인이 묻는 길이 아니다(시운전 점검): 같은 문을 읽기만 하고 양보 시계는
+        # 건드리지 않는다
+        door = getattr(self, "routing_gate", None)
+        choosy, open_ids = door(worker, now, observe=gate) if door is not None else ((), ())
+        # M7 PR7 — 제 풀의 전용 워커(`accept_any = false`)가 오늘 받던 자동 프리셋의 잡을 잃지 않게
+        # 하는 목록. 풀 잡의 점검 문(`gated`)은 오늘과 같이 지킨다
+        home_capable = tuple(
+            name
+            for name, p in presets.items()
+            if p.auto and p.pool == pool and name not in gated and name not in excluded
+        )
         return Claimant(
             worker=worker,
             pool=pool,
+            choosy=choosy,
+            open_ids=open_ids,
             host_key=self.host_of(worker, report),
             fingerprint_hash=report.fingerprint.hash if report else None,
             fingerprint_stale=bool(report and report.fingerprint.stale),
@@ -856,7 +1109,42 @@ class CapabilitiesMixin:
             accept_any=report.accept_any if report else False,
             known=tuple(presets),
             excluded=excluded,
+            home_capable=home_capable,
+            unshared=self.unshared_names(worker, pool),
         )
+
+    def unshared_names(
+        self, worker: str, pool: str, memo: dict[Any, Any] | None = None
+    ) -> tuple[str, ...]:
+        """저장소 스위치가 막는 자동 프리셋의 이름들(M7 §4.9) — 그 워커로는 `git_ref` 잡을 보내지
+        않는다. 제 풀의 워커와 분배기 컴퓨터의 워커는 빈 목록이다(증명 없이 오늘처럼 받는다). 열쇠가
+        없는 저장소는 꺼짐이다. `tree` 잡은 이 목록으로 막지 않는다 — 요청한 사람이 자기 작업 트리를
+        보낸 것이다(약속 I). 저장소가 없는 프리셋(`tree` 만 받는다)은 막을 것이 없다.
+
+        호스트를 모르는 워커는 분배기 컴퓨터가 아니라고 본다(막는 쪽)."""
+        presets = [p for p in self.config.presets if p.auto and p.repo]
+        if not presets:
+            return ()
+        host = self.host_of(worker)
+        if host is not None and host == self.local_host_key():
+            return ()
+        if memo is not None and ("repo_share",) in memo:
+            shares = memo[("repo_share",)]
+        else:
+            shares = self.store.repo_share_map()
+            if memo is not None:
+                memo[("repo_share",)] = shares
+        return tuple(
+            p.name
+            for p in presets
+            if p.pool != pool and MODE_GIT_REF in p.source_modes and not shares.get(p.repo, False)
+        )
+
+    def unshared_for(
+        self, view: _MachineView, memo: dict[Any, Any] | None = None
+    ) -> tuple[str, ...]:
+        """`unshared_names` 의 머신 판 — 큐 계산 · 양보 계획이 같이 쓴다."""
+        return self.unshared_names(view.id, view.pool, memo)
 
     def host_of(self, worker: str, report: CapabilityReport | None = None) -> str | None:
         """그 워커가 사는 호스트 — 보고 → `machines` 표가 기억하는 것 → (로컬이면) 이 컴퓨터.
@@ -980,7 +1268,9 @@ class CapabilitiesMixin:
         inputs: tuple[dict[str, str], frozenset[str]] | None = None
         if remote:
             refs = self._guarded("references", self.local_references)
-            applying = self._guarded("applicability", lambda: self._applying_probes(view.pool))
+            applying = self._guarded(
+                "applicability", lambda: self._applying_probes(view.pool, view, now)
+            )
             if refs is not None and applying is not None:
                 inputs = (refs, applying)
         references, applies = inputs if inputs is not None else ({}, frozenset())
@@ -1177,14 +1467,16 @@ class CapabilitiesMixin:
         views: list[_MachineView],
         now: datetime,
         memo: dict[Any, Any] | None = None,
+        placement: str | None = None,
     ) -> list[tuple[_MachineView, Verdict]]:
-        """(머신, 판정) 들. `memo` 를 주면 한 번의 계산 안에서 머신마다 점검 기록을 **한 번만**
+        """(머신, 판정) 들. `placement` 는 그 잡이 놓인 배치다(`_verdict`). `memo` 를 주면 한 번의
+        계산 안에서 머신마다 점검 기록을 **한 번만**
         읽고 (프리셋, 머신) 판정을 다시 쓴다 — 큐 계산은 대기 잡마다 이걸 부른다(대기 잡 × 머신만큼
         질의하던 것, 엣지 검증)."""
         memo = {} if memo is None else memo
         out = []
         for view in views:
-            vkey = ("verdict", preset.name, view.id)
+            vkey = ("verdict", preset.name, view.id, placement)
             v = memo.get(vkey)
             if v is None:
                 records: list[Any] = []
@@ -1193,7 +1485,7 @@ class CapabilitiesMixin:
                     if rkey not in memo:
                         memo[rkey] = self._records(view.id, view.report)
                     records = memo[rkey]
-                v = self._verdict(preset, view, view.report, records, now)
+                v = self._verdict(preset, view, view.report, records, now, placement)
                 # 스스로 안 풀리는 점검이면 표시를 단다 — (프리셋, 머신)마다 한 번(캐시 안에서)
                 v = self._flag_recheck(view, v)
                 memo[vkey] = v
@@ -1253,17 +1545,32 @@ class CapabilitiesMixin:
             # 안 집는다. pool 갈래로 떨어뜨리면 표시 풀의 레인에 시각을 지어낸다(fail-open)
             return Placement(workers=frozenset(), reason=REASON_NO_CAPABLE_MACHINE)
         if job.placement == PLACEMENT_CAPABLE and preset is not None:
-            judged = self._placement_notes(preset, views, now, memo)
+            judged = self._placement_notes(preset, views, now, memo, job.placement)
             stalled = self._stalled_checks(judged, memo)
             workers: set[str | None] = set()
             judged_notes: list[PlacementNote] = []
+            # 저장소 스위치가 꺼진 자동 프리셋의 `git_ref` 잡은 제 풀 밖의 컴퓨터로 가지 않는다 —
+            # 판정은 잡의 소스 모드를 모르므로 여기서 잡마다 건다(F87). 메모는 그 까닭을 말한다
+            gated_by_switch = job.source.mode == MODE_GIT_REF
             for view, v in judged:
-                accepts = (
-                    bool(self.config.server.local_accept_any)
-                    if view.kind == "local"
-                    else (view.report.accept_any if view.report else True)
-                )
-                if v.state == cap.ELIGIBLE and accepts:
+                accepts = self._accepts_any(view, preset)
+                if (
+                    (v.state == cap.ELIGIBLE or v.code in _TRIAL_CODES)
+                    and accepts
+                    and gated_by_switch
+                    and preset.name in self.unshared_for(view, memo)
+                ):
+                    judged_notes.append(
+                        PlacementNote(
+                            view.id,
+                            view.display_name,
+                            cap.INELIGIBLE,
+                            CODE_REPO_NOT_SHARED,
+                            {"repo": preset.repo},
+                        )
+                    )
+                    continue
+                if (v.state == cap.ELIGIBLE and accepts) or self._home_open(preset, view, v):
                     workers.add(key(view))
                 judged_notes.append(self._note(view, v, accepts=accepts))
             return Placement(
@@ -1275,7 +1582,7 @@ class CapabilitiesMixin:
         in_pool = [v for v in views if v.pool == job.pool]
         if preset is None or not preset.checks:
             return Placement(workers=frozenset(key(v) for v in in_pool))
-        judged = self._placement_notes(preset, in_pool, now, memo)
+        judged = self._placement_notes(preset, in_pool, now, memo, job.placement)
         stalled = self._stalled_checks(judged, memo)
         open_: set[str | None] = set()
         gated_notes: list[PlacementNote] = []
@@ -1334,6 +1641,14 @@ class CapabilitiesMixin:
         def pending(n: PlacementNote) -> bool:
             return n.code in _CHECK_CODES_PENDING and not blocked(n)
 
+        # 메모리나 GPU 가 지금 모자라 선 머신이 있으면 그것은 저절로 풀린다(결정 522 · 523). 그러나
+        # GPU 가 없음 · 필요한 메모리가 그 컴퓨터의 전체보다 큼은 풀리지 않는다. 사람이 할 일이 있는
+        # 다른 머신의 `check_failed` 가 있으면 그것이 앞선다
+        frees = any(_frees_itself(n) for n in live)
+        if frees and any(blocked(n) for n in live):
+            return REASON_CHECK_FAILED
+        if frees:
+            return REASON_HELD_BY_LOAD
         if live and all(blocked(n) for n in live):
             return REASON_CHECK_FAILED
         if any(pending(n) for n in live) and not any(blocked(n) for n in live):
@@ -1345,11 +1660,13 @@ class CapabilitiesMixin:
     def submission_placement(self, preset: Preset, job: Job | None) -> dict[str, Any]:
         """`POST /jobs` 응답의 `placement` — 지금 받을 수 있는 워커와 못 받는 워커의 이유."""
         now = self.now_fn()
-        mode = "any-capable" if preset.placement == PLACEMENT_CAPABLE else "pool"
+        # 잡이 실제로 놓인 배치다. `--pool` · `--machine` 으로 낸 any-capable 잡은 풀의 잡이다
+        placed = job.placement if job is not None else preset.placement
+        mode = "any-capable" if placed == PLACEMENT_CAPABLE else "pool"
         views = self.machine_views(now)
         if job is not None and job.target_worker is not None:
             views = [v for v in views if v.id == job.target_worker]
-        elif preset.placement != PLACEMENT_CAPABLE:
+        elif placed != PLACEMENT_CAPABLE:
             pool = job.pool if job is not None else preset.pool
             views = [v for v in views if v.pool == pool]
         if job is not None:
@@ -1360,15 +1677,11 @@ class CapabilitiesMixin:
             views = self.machines_for(preset, views)
         eligible: list[str] = []
         blocked: list[dict[str, Any]] = []
-        for view, v in self._placement_notes(preset, views, now):
-            accepts = (
-                bool(self.config.server.local_accept_any)
-                if view.kind == "local"
-                else (view.report.accept_any if view.report else True)
-            )
+        for view, v in self._placement_notes(preset, views, now, None, placed):
+            accepts = self._accepts_any(view, preset)
             ok_now = view.alive and (
-                (v.state == cap.ELIGIBLE and (accepts or preset.placement != PLACEMENT_CAPABLE))
-                or (preset.placement != PLACEMENT_CAPABLE and v.code in _TOOL_CODES)
+                (v.state == cap.ELIGIBLE and (accepts or placed != PLACEMENT_CAPABLE))
+                or (placed != PLACEMENT_CAPABLE and v.code in _TOOL_CODES)
             )
             if ok_now:
                 eligible.append(view.id)
@@ -1396,7 +1709,8 @@ class CapabilitiesMixin:
             return [
                 view.id
                 for view, v in self._placement_notes(preset, live, now, memo)
-                if v.state == cap.ELIGIBLE and self._accepts_any(view)
+                if (v.state == cap.ELIGIBLE and self._accepts_any(view, preset))
+                or self._home_open(preset, view, v)
             ]
         in_pool = [v for v in live if v.pool == preset.pool]
         if not preset.checks:
@@ -1407,7 +1721,22 @@ class CapabilitiesMixin:
             if v.state == cap.ELIGIBLE or v.code in _TOOL_CODES
         ]
 
-    def _accepts_any(self, view: _MachineView) -> bool:
+    def _home_open(self, preset: Preset, view: _MachineView, v: Verdict) -> bool:
+        """자동 프리셋(M7 §4.9)의 제 풀에 든 머신이 오늘 풀 잡처럼 그 잡을 받을 수 있나.
+        점검(`checks`)이 없으면 판정과 무관하게 받고(집어서 바로 결과를 낸다), 있으면 오늘 풀
+        잡의 규칙(eligible 이거나 도구 문제)을 따른다. 사람이 배치를 적은 프리셋과 제 풀 밖의
+        머신은 해당 없다."""
+        if not (preset.auto and view.pool == preset.pool):
+            return False
+        return not preset.checks or v.state == cap.ELIGIBLE or v.code in _TOOL_CODES
+
+    def _accepts_any(self, view: _MachineView, preset: Preset | None = None) -> bool:
+        """그 머신이 이 프리셋의 `any-capable` 잡을 받나. 자동 프리셋(M7 §4.9)은 예외 하나가 있다:
+        그 머신의 풀이 프리셋의 제 풀이면 `accept_any = false` 인 전용 워커도 받는다 — 오늘 그
+        프리셋은 풀 `default` 의 잡이었고 올린다고 받던 잡을 잃으면 안 된다(원칙 1). 사람이
+        `any-capable` 을 적은 프리셋과 제 풀 밖의 머신은 오늘과 같다."""
+        if preset is not None and preset.auto and view.pool == preset.pool:
+            return True
         if view.kind == "local":
             return bool(self.config.server.local_accept_any)
         return view.report.accept_any if view.report is not None else True
@@ -1435,6 +1764,10 @@ class CapabilitiesMixin:
         """
         if not self.config.server.auto_checks:
             return []
+        if (
+            self.store.handover_row() is not None
+        ):  # 교체 중에는 건너뛴다(M9 §4.3 7) — 잡을 새로 걸지 않는다
+            return []
         now = self.now_fn()
         submitted: list[int] = []
         for view in self.machine_views(now):
@@ -1445,7 +1778,7 @@ class CapabilitiesMixin:
                 continue
             wanted: list[str] = []
             presets = {p.name: p for p in self.config.presets}
-            for preset_name, v in self.verdicts_for(view.id, now).items():
+            for preset_name, v in self.verdicts_for(view.id, now, pool=view.pool).items():
                 preset = presets.get(preset_name)
                 # 그 프리셋의 잡을 **받을 수 있는** 워커에만 건다 — 못 받는 워커에서 점검을 돌리면
                 # 같은 컴퓨터의 둘째 워커가 시뮬레이터를 한 번 더 잡는다(계약 검증 N1)
@@ -1502,6 +1835,8 @@ class CapabilitiesMixin:
         if not self.machines_for(preset, [view]):
             return False
         if preset.placement == PLACEMENT_CAPABLE:
+            if preset.auto and view.pool == preset.pool:
+                return True  # 제 풀의 워커는 오늘도 이 프리셋의 잡을 받는다(PR7 앞에는 풀 배치였다)
             if view.kind == "local":
                 return bool(self.config.server.local_accept_any)
             return view.report.accept_any if view.report is not None else False
@@ -1617,6 +1952,26 @@ class CapabilitiesMixin:
                 from remote_ci_monitor.server import _safe
 
                 self.record_error(f"capabilities: {type(e).__name__}: {_safe(str(e))}")
+            try:
+                self.sweep_trials()  # type: ignore[attr-defined]
+            except Exception as e:  # noqa: BLE001 — 시운전이 멈춰도 점검은 계속 돈다
+                from remote_ci_monitor.server import _safe
+
+                self.record_error(f"trials: {type(e).__name__}: {_safe(str(e))}")
+            review = getattr(self, "review_routing_if_due", None)
+            if review is not None:
+                # 600초에 한 번 `auto` 프리셋의 모드를 검토한다(M7 §4.4). 예외는 안에서 잡힌다
+                review()
+
+
+def _frees_itself(note: PlacementNote) -> bool:
+    """이 판정이 기다리면 저절로 풀리나 — 지금 모자란 메모리 · 바쁜 GPU 뿐이다. GPU 가 없음
+    (`note = no_gpu`)과 그 컴퓨터의 전체보다 큰 메모리 요구(`exceeds_total`)는 아니다."""
+    if note.code == cap.CODE_MEMORY_SHORT:
+        return not note.detail.get("exceeds_total")
+    if note.code == cap.CODE_GPU_BUSY:
+        return note.detail.get("note") != "no_gpu"
+    return False
 
 
 def _record_holds(state: str, record: cap.CheckRecord | None) -> bool:
