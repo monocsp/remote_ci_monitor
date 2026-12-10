@@ -30337,6 +30337,15 @@ MUTANTS = (
         ),
     ),
     Mutant(
+        # 치우기 앞에 남은 보내는 스레드를 멈추지 않는다 — 그 쓰기가 worker-sessions 를 되살린다
+        name="rs-cleanup-races-the-report-threads",
+        path="rust/rcmw/src/worker.rs",
+        old="        self.end_senders(); // mutcheck: rs-cleanup-races-the-report-threads\n",
+        new="",
+        tests=("worker::tests::rp206_b_",),
+        runner="cargo",
+    ),
+    Mutant(
         # 못 지운 조각 하나가 쓸기를 패닉으로 끝낸다
         name="rs-leftovers-failure-ends-the-worker",
         path="rust/rcmw/src/leftovers.rs",
