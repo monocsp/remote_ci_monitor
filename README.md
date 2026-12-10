@@ -43,7 +43,7 @@ or just slow, did it pass? `rcm` answers that with one command and one web page.
 Build machines run macOS or Linux. Windows is out of scope as a build machine; on Windows you send
 jobs from [WSL](docs/usage.md#windows-wsl), which can also run them as a Linux worker.
 
-Status: **v0.16.0**. What changed is in the [changelog](CHANGELOG.md).
+Status: **v1.0.0**. What changed is in the [changelog](CHANGELOG.md).
 
 ## How it works
 
