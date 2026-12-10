@@ -65,8 +65,8 @@ To run every step anyway, give the preset its input:
 cd ~ && rcm run rcm-ci --source git_ref --ref <branch> -f plan=full --no-wait
 ```
 
-**The mutation check runs on its own.** Since 2026-12-10 `rcm/ci` does not run
-`scripts/mutcheck.py`: after the 1.0.0 bundles it took more than an hour by itself and pushed the job
+**The mutation check runs on its own.** `rcm/ci` does not run
+`scripts/mutcheck.py` any more (decided on 2026-12-10): after the 1.0.0 bundles it took more than an hour by itself and pushed the job
 past its 90-minute limit. The preset input `mutcheck` picks:
 
 | `mutcheck` | what the job does |
