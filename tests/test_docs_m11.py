@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+# 1.0.0 릴리스 뒤에는 이 항목이 `[Unreleased]` 가 아니라 `[1.0.0]` 절에 있다 — 그 절을 읽는다
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -51,6 +52,6 @@ def test_both_command_guides_name_the_no_reuse_option(path: Path):
 
 def test_the_changelog_unreleased_section_carries_the_reuse_entry():
     text = CHANGELOG.read_text(encoding="utf-8")
-    unreleased = text.split("## [Unreleased]", 1)[1].split("\n## [", 1)[0]
+    unreleased = text.split("## [1.0.0]", 1)[1].split("\n## [", 1)[0]
     assert "reuse" in unreleased.lower()
     assert "--no-reuse" in unreleased and "reused_from" in unreleased

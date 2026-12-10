@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+# 1.0.0 릴리스 뒤에는 이 항목이 `[Unreleased]` 가 아니라 `[1.0.0]` 절에 있다 — 그 절을 읽는다
 import re
 from pathlib import Path
 
@@ -78,6 +79,6 @@ def test_the_phone_section_says_the_cards_fold_into_two_lines():
 
 
 def test_the_changelog_lists_the_worker_board_and_the_late_401_fix_under_unreleased():
-    unreleased = section(read("CHANGELOG.md"), "## [Unreleased]")
+    unreleased = section(read("CHANGELOG.md"), "## [1.0.0]")
     assert "Workers" in unreleased and "worker card" in unreleased.lower()
     assert "another tab" in unreleased and "401" in unreleased

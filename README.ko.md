@@ -45,7 +45,7 @@
 빌드 머신으로는 macOS 와 Linux 를 씁니다. Windows 는 빌드 머신으로 지원하지 않습니다. Windows
 에서는 [WSL](docs/usage.ko.md#windows-wsl)로 작업을 보내고, WSL 안의 Linux 워커로 작업을 돌릴 수도 있습니다.
 
-Status: **v0.16.0**. 바뀐 내용은 [변경 이력](CHANGELOG.md)에 있습니다.
+Status: **v1.0.0**. 바뀐 내용은 [변경 이력](CHANGELOG.md)에 있습니다.
 
 ## 동작 방식
 
@@ -68,6 +68,27 @@ flowchart LR
    폴더는 작업마다 따로 씁니다.
 4. 진행 단계가 그때그때 보입니다. 작업이 끝나면 결과를 종료 코드로 받습니다.
 
+### 그림으로 보는 구조
+
+`rcm serve` 를 실행한 컴퓨터 한 대가 **메인**입니다. 메인은 큐를 SQLite 에 저장하고 웹 화면을
+보여 주며 같은 망에 자기를 알립니다. 노트북은 메인에 작업을 보내고, 메인과 짝지은 워커는 메인에서
+작업을 가져갑니다. 워커는 macOS, Linux, WSL 에서 돌며 Python 판(`rcm worker`)과 Rust 판(`rcmw`)이
+있습니다.
+
+![메인 컴퓨터가 rcm serve 로 HTTP API, 웹 화면, SQLite 저장소, mDNS 알림을 맡습니다. 노트북과 브라우저가 메인에 연결하고, 짝지은 워커가 메인에서 작업을 가져갑니다](https://raw.githubusercontent.com/monocsp/remote_ci_monitor/main/docs/images/architecture/overview.png)
+
+같은 프리셋이 같은 소스로 이미 통과했으면 작업은 큐에 들어가지 않습니다. 그렇지 않으면 메인이 어느
+컴퓨터가 먼저 끝낼지 정하고, 그 컴퓨터가 작업을 가져가 실행합니다.
+
+![작업은 rcm run 에서 시작해 업로드, 재사용 확인, 큐, 배치, 레인이나 워커의 가져가기, 실행을 거쳐 종료 코드 0, 1, 3 으로 끝납니다](https://raw.githubusercontent.com/monocsp/remote_ci_monitor/main/docs/images/architecture/job-life.png)
+
+새 컴퓨터는 한 줄 설치를 실행하고 메인의 웹 화면에 코드를 입력하면 합류합니다. 짝지은 워커는
+나중에 같은 화면에서 메인이 될 수 있습니다. 그러면 옛 메인은 워커가 됩니다.
+
+![새 컴퓨터가 설치하고 같은 망에서 메인을 찾아 코드로 짝을 짓습니다. 메인으로 바꾸기를 누르면 데이터가 새 메인으로 옮겨 가고, 옛 메인은 워커가 되며, 다른 기기는 새 주소를 따라갑니다](https://raw.githubusercontent.com/monocsp/remote_ci_monitor/main/docs/images/architecture/handover.png)
+
+그림은 코드로 그립니다. 다시 그리는 법은 [Diagrams](docs/documentation.md#diagrams)에 있습니다.
+
 ## 설치
 
 빌드 머신과 작업을 보낼 모든 컴퓨터에 같은 패키지를 설치합니다. Python **3.11.4 이상**과 git 이
@@ -78,7 +99,7 @@ pipx install git+https://github.com/monocsp/remote_ci_monitor
 rcm version
 ```
 
-메인에 합류하는 컴퓨터에서 [한 줄 설치](docs/usage.ko.md#한-줄-설치-macos--linux)를 쓰면 관리자 암호를 한 번 묻고, 그 김에 꺼져 있는 그 컴퓨터의 SSH 서버도 (키로만 받게) 켭니다. 그래서 메인에서 `ssh rcm-<이름>` 으로 들어갈 수 있습니다.
+메인에 합류하는 컴퓨터에서 [한 줄 설치](docs/usage.ko.md#한-줄-설치-macos--linux)를 쓰면 관리자 암호를 한 번 묻고, 그 컴퓨터의 SSH 서버가 꺼져 있으면 키로만 접속을 받도록 켭니다. 그래서 메인에서 `ssh rcm-<이름>` 으로 그 컴퓨터에 들어갈 수 있습니다.
 
 <details>
 <summary><code>pipx</code> 가 없거나 <code>rcm: command not found</code> 가 나올 때</summary>
@@ -97,8 +118,8 @@ rcm version
 
 ## 5분 만에 써 보기
 
-먼저 컴퓨터 한 대에서 써 보십시오. 터미널 두 개로 5분이면 됩니다. Ctrl-C 를 누르고 나면 계속 도는
-프로그램이 남지 않습니다.
+먼저 컴퓨터 한 대에서 써 보십시오. 터미널 두 개로 5분이면 됩니다. Ctrl-C 로 멈추면 뒤에서 계속 도는
+프로그램은 남지 않습니다.
 
 > [!WARNING]
 > **이 컴퓨터에서 rcm 이 이미 서비스로 돌고 있다면 아래 명령을 실행하지 마십시오.**
@@ -132,7 +153,7 @@ submitted job #1 · http://127.0.0.1:8787/#/jobs/1
 #1 succeeded
 ```
 
-그 뒤에는 스크립트에서 쓸 수 있도록 결과 전체를 JSON 한 줄로 출력합니다. 이제
+마지막으로 결과 전체를 스크립트가 읽을 수 있는 JSON 한 줄로 출력합니다. 이제
 <http://127.0.0.1:8787> 을 열면 브라우저에서도 같은 작업이 보입니다. 화면은 기본이 한국어이고 위쪽의
 **EN** 을 누르면 영어로 바뀝니다. 다음에는 [내 프리셋을 만들거나](#내-프리셋-만들기)
 [팀에서 쓰도록 설정](#팀에서-쓰도록-설정하기)해 보십시오.
@@ -140,12 +161,12 @@ submitted job #1 · http://127.0.0.1:8787/#/jobs/1
 ## 팀에서 쓰도록 설정하기
 
 `rcm setup` 은 머신의 역할에 맞는 설정 파일을 씁니다. `client` 가 아닌 역할이면 서비스 파일도 씁니다.
-스스로 띄우는 것은 없습니다. 직접 실행할 명령을 출력해 줍니다.
+프로그램을 스스로 띄우지는 않습니다. 대신 직접 실행할 명령을 출력합니다.
 
 > [!NOTE]
 > 「5분 만에 써 보기」를 해 본 컴퓨터라면 그때 띄운 `rcm serve` 를 멈추고 새 터미널을 연 다음,
 > `rcm setup` 줄에 `--force config` 를 덧붙이십시오. 이 옵션은 써 볼 때 만든 설정 파일을
-> 덮어쓰므로 직접 만든 프리셋은 먼저 복사해 두십시오. 빌드 머신에서는 `--reuse-data-dir` 도 덧붙입니다.
+> 덮어쓰므로 직접 만든 프리셋은 먼저 복사해 두십시오. 빌드 머신에서는 `--reuse-data-dir` 도 덧붙이십시오.
 
 **1. 빌드 머신.** 큐를 맡고 작업을 돌립니다.
 
@@ -154,7 +175,7 @@ rcm setup --role coordinator-worker --bind 0.0.0.0 --yes
 ```
 
 `next —` 아래에 출력된 줄을 실행하십시오. 그 줄이 서비스를 설치하고 띄웁니다. `--bind 0.0.0.0` 을
-주면 다른 컴퓨터가 접속할 수 있습니다. 그 네트워크에 있는 사람은 누구나 큐를 읽을 수도 있게 됩니다.
+주면 다른 컴퓨터가 접속할 수 있습니다. 그러면 그 네트워크의 누구나 큐를 읽을 수 있습니다.
 Tailscale 을 쓴다면 그 대신 이 머신의 Tailscale 주소를 주십시오. 아래 명령의 `127.0.0.1` 도 그 주소로
 바꿉니다.
 
@@ -287,8 +308,8 @@ push 한 브랜치로 배포하기, 돌려받을 파일, 우선순위, 알림을
 
 ## 종료 코드
 
-`rcm run` 과 `rcm wait` 은 작업의 결과를 종료 코드로 내므로 스크립트가 그 값에 따라 분기할 수
-있습니다.
+`rcm run` 과 `rcm wait` 은 작업의 결과를 종료 코드로 냅니다. 스크립트는 그 값을 보고 다음 일을
+정하면 됩니다.
 
 | 코드 | 뜻 | 할 일 |
 |---|---|---|
@@ -320,7 +341,7 @@ esac
 | `rcm check` 의 `FAIL  token` | 이 컴퓨터에 유효한 토큰이 없습니다. `rcm pair` 로 연결하거나([2단계](#팀에서-쓰도록-설정하기)) `RCM_TOKEN` 을 설정하십시오. |
 | `cannot reach http://…` | 서버가 꺼져 있거나 자기 머신 안에서만 접속을 받습니다. `server.toml` 에 `bind = "0.0.0.0"` 을 설정하고 서버를 다시 시작하십시오. macOS 에서는 방화벽에서 Python 을 허용하십시오. |
 | `rcm pair` 의 `this server listens on 127.0.0.1 only` | 원인은 바로 위와 같습니다. 다른 컴퓨터가 아직 서버에 접속할 수 없습니다. `bind` 를 먼저 설정하십시오. |
-| `rcm check` 의 `FAIL  storage` | 빌드 머신의 디스크 공간이 모자라고, rcm 이 스스로 충분히 비우지 못합니다. 이유는 그 행에 나옵니다. |
+| `rcm check` 의 `FAIL  storage` | 빌드 머신의 디스크 공간이 모자라는데 rcm 이 스스로 충분히 비우지 못했습니다. 이유는 그 행에 나옵니다. |
 | `several rcm servers on this network` | 서버 하나를 골라 그 주소를 `~/.config/rcm/client.toml` 에 `server = "http://…"` 로 적으십시오. |
 | 작업이 `no capable machine` 으로 기다림 | 그 프리셋을 돌릴 수 있는 머신이 없습니다. 도구가 없거나 점검에 실패한 것입니다. 어느 쪽인지는 `rcm machines` 가 알려 줍니다. |
 | rcm 이 스크립트를 실행할 때만 도구를 못 찾음 | 서비스는 짧은 `PATH` 로 시작합니다. 프리셋의 [`[presets.env]`](docs/configuration.md#required-tools)에 `PATH` 를 설정하십시오. |
