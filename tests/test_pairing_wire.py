@@ -356,6 +356,9 @@ def test_pi40_shape_check_refuses_every_malformed_exchange_body():
         assert not cp.exchange_request_ok(bad), bad
     with pytest.raises(ValueError):
         cp.loads_pair_body(b"[" * 1000)
+    # 3.12 의 C 재귀 한도는 만 단계쯤이라 위 본문은 깊이 초과가 아니다 — 어느 판에서나 넘는 깊이
+    with pytest.raises(ValueError):
+        cp.loads_pair_body(b"[" * 200_000)
     with pytest.raises(ValueError):
         cp.loads_pair_body(b"\xff\xfe")
 

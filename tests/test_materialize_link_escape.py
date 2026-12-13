@@ -3,11 +3,16 @@
 `filter="data"` 는 링크의 대상을 원래 글자(`a/../../../x`)로 realpath 해서 보고, 만들 때는
 `normpath` 한 글자(`../../x`)를 쓴다. 둘 사이에 심볼릭 링크가 끼면 거르기는 안이라 하고 만들기는
 밖에 닿는다 — Python 3.11 은 그렇게 풀고, 3.14 는 거절한다. 두 판에서 같은 단언이 지나야 한다.
+
+배포판은 새 거르기를 옛 판에도 넣는다(Ubuntu 24.04 의 3.12.3). 거기서는 표준 라이브러리가 먼저
+거절해 우리 검사가 없어도 초록이다. 그래서 모든 시험을 이 파이썬의 거르기와 3.11 의 거르기 위에서
+한 번씩 돈다.
 """
 
 from __future__ import annotations
 
 import io
+import os
 import tarfile
 from pathlib import Path
 
@@ -17,6 +22,32 @@ from remote_ci_monitor import cli
 from remote_ci_monitor.materialize import MaterializeError, extract_tree
 
 OUTSIDE = b"OUTSIDE\n"
+
+_STDLIB_DATA_FILTER = tarfile.data_filter
+
+
+def _data_filter_of_3_11(member: tarfile.TarInfo, dest_path: str) -> tarfile.TarInfo:
+    """3.11 의 `tarfile.data_filter` 가 링크에 하는 일 — 원래 글자로 안인지 보고 줄인 글자를 준다.
+    자기 경로가 대상 폴더인 링크는 보지 않는다. 링크가 아닌 멤버는 이 파이썬의 것 그대로다."""
+    if not (member.islnk() or member.issym()):
+        return _STDLIB_DATA_FILTER(member, dest_path)
+    dest = os.path.realpath(dest_path)
+    own = os.path.realpath(os.path.join(dest, member.name))
+    if os.path.commonpath([own, dest]) != dest:
+        raise tarfile.OutsideDestinationError(member, own)
+    if os.path.isabs(member.linkname):
+        raise tarfile.AbsoluteLinkError(member)
+    base = os.path.dirname(member.name) if member.issym() else ""
+    target = os.path.realpath(os.path.join(dest, base, member.linkname))
+    if os.path.commonpath([target, dest]) != dest:
+        raise tarfile.LinkOutsideDestinationError(member, target)
+    return member.replace(linkname=os.path.normpath(member.linkname), deep=False)
+
+
+@pytest.fixture(params=["this-python", "3.11"], autouse=True)
+def stdlib_filter(request, monkeypatch):
+    if request.param == "3.11":
+        monkeypatch.setattr(tarfile, "data_filter", _data_filter_of_3_11)
 
 
 def _dir(tf: tarfile.TarFile, name: str) -> None:

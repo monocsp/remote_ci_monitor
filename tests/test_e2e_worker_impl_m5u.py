@@ -41,6 +41,7 @@ import pytest
 
 import conftest
 import rust_tool
+import test_e2e_worker
 import worker_golden as wg
 from remote_ci_monitor import worker_launch
 from request_recorder import RequestRecorder
@@ -223,6 +224,21 @@ def test_rw26_c_the_real_rust_check_refuses_a_python_worker(request):
     with pytest.raises(AssertionError, match="without"):
         check_real_worker(os.getpid(), {WORKER_IMPL_ENV: "rust"}, wait=0)
     check_real_worker(os.getpid(), {})  # 고르지 않았으면 보지 않는다
+
+
+def test_rw26_c_the_lsof_answer_is_read_by_inode_on_every_platform(monkeypatch):
+    """RW26 (c) — 아래 시험은 macOS 에서만 `lsof` 갈래를 지난다(Linux 는 `/proc/<pid>/exe`). 그
+    갈래를 정해 둔 답으로 어디서나 읽는다: 이름이 없는 경로(`/rcmw`)여도 첫 파일의 장치 ·
+    inode 다."""
+    answer = "p7\nftxt\nD0x1000010\ni4242\nn/rcmw-gone\nftxt\nD0x1000011\ni5\nn/usr/lib/dyld\n"
+
+    def lsof(cmd, **_kw):
+        assert cmd[0] == "lsof", cmd
+        return subprocess.CompletedProcess(cmd, 0, answer, "")
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(test_e2e_worker.subprocess, "run", lsof)
+    assert test_e2e_worker.worker_executable_id(7) == (0x1000010, 4242)
 
 
 def test_rw26_c_the_real_rust_check_reads_the_inode_not_the_name_lsof_remembers(request):
