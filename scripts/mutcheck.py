@@ -327,7 +327,13 @@ cargo 의 대상 폴더(`CARGO_TARGET_DIR`)는 동시에 도는 자리(`-j` 의 
      `capabilities.py` 도). `devices.py` · `core/devices.py` · `store.py` ·
      `remote_workers.py` · `server.py` · `cli.py`, `tests/test_devices_m5z.py`
 
-사용: python scripts/mutcheck.py [--keep] [--only NAME] [--list] [-j N]
+사용: python scripts/mutcheck.py [--keep] [--only NAME] [--list] [-j N] [--changed-since REF]
+
+`--changed-since REF` 는 `git diff --name-only REF...HEAD` 에 든 파일에 걸린 변이만
+돌린다. 걸렸다는 것은 변이가 고치는 파일(`path`)이나 시험 파일(`tests` 의 `::` 앞,
+node 는 경로 그대로, cargo 는 필터의 첫 모듈 이름과 같은 `rust/…/src/<모듈>.rs`)이
+바뀌었다는 뜻이다. 이 파일이 바뀌었으면 기준 판과 견줘 새로 생기거나 바뀐 변이를
+더한다. diff 나 기준 판을 못 읽으면 전부 돈다. 하나도 안 걸리면 0 으로 끝난다.
 
 `-j N` 은 변이 N 개를 동시에 돌린다(기본 1 — 직렬, `0` 이면 CPU 수의 절반). 변이마다 이미 자기
 임시 사본에서 대조군과 변이 pytest 를 돌리므로 사본끼리는 부딪히지 않는다. cargo 대상 폴더는
@@ -32495,6 +32501,103 @@ def run_all(
     return [r[0] for r in results]  # type: ignore[index]
 
 
+# ── 바뀐 파일에 걸린 변이만 고르기(--changed-since, 2026-12-10 오너 결정) ──
+# rcm/ci 는 PR 이 바꾼 파일에 걸린 변이만 돌리고, 전부(수천 개 · 한 시간 넘게)는 mutcheck=only 판
+# (릴리스 · 매일)이 돌린다. 걸렸다는 것은 변이가 고치는 파일(`path`)이나 변이를 잡을 시험 파일이
+# 바뀌었다는 뜻이다. 모르는 것은 고르는 쪽으로 기운다 — diff 를 못 구하면 전부다.
+
+SELF = "scripts/mutcheck.py"
+
+
+def mutant_files(m: Mutant) -> set[str]:
+    """변이 하나가 걸린 파일. cargo 시험 필터는 파일이 아니라 `모듈::tests::이름` 이라
+    `rust/…/src/<모듈>.rs`(또는 `<모듈>/` 아래)와 맞춰 보도록 `rust-module:<모듈>` 로 적는다."""
+    files = {m.path}
+    for t in m.tests:
+        if m.runner == "cargo":
+            files.add("rust-module:" + t.split("::")[0])
+        else:
+            files.add(t.split("::")[0])
+    return files
+
+
+def _rust_module(name: str) -> str | None:
+    """`rust/rcmw/src/supervise.rs` → `supervise`, `rust/rcmw/src/http/mod.rs` → `http`."""
+    if not name.startswith("rust/") or "/src/" not in name:
+        return None
+    first = name.split("/src/", 1)[1].split("/", 1)[0]
+    return first[:-3] if first.endswith(".rs") else first
+
+
+def changed_entries(old_source: str, mutants: tuple[Mutant, ...]) -> set[str] | None:
+    """기준 판의 mutcheck.py 와 견줘 새로 생기거나 내용이 바뀐 변이의 이름. 기준 판을 읽지
+    못하면 None(호출자가 전부를 고른다)."""
+    import types
+
+    module = types.ModuleType("_mutcheck_base")
+    module.__file__ = str(ROOT / SELF)
+    sys.modules[module.__name__] = module  # dataclass 가 자기 모듈을 찾는다
+    try:
+        exec(compile(old_source, SELF, "exec"), module.__dict__)
+        old = {m.name: m for m in module.MUTANTS}
+    except Exception:
+        return None
+    finally:
+        sys.modules.pop(module.__name__, None)
+    fields = ("path", "old", "new", "tests", "runner", "needs_chrome")
+
+    def key(m: object) -> tuple:
+        return tuple(getattr(m, f, None) for f in fields)
+
+    return {m.name for m in mutants if m.name not in old or key(old[m.name]) != key(m)}
+
+
+def select_changed(
+    mutants: tuple[Mutant, ...], changed: set[str], old_self: str | None
+) -> tuple[list[Mutant], str]:
+    """바뀐 파일 목록으로 변이를 고른다. 돌려주는 글은 왜 골랐는지 한 줄."""
+    modules = {mod for f in changed if (mod := _rust_module(f))}
+    picked: set[str] = set()
+    for m in mutants:
+        for f in mutant_files(m):
+            if f.startswith("rust-module:"):
+                if f.split(":", 1)[1] in modules:
+                    picked.add(m.name)
+            elif f in changed:
+                picked.add(m.name)
+    by_files = len(picked)
+    reason = f"{len(changed)} changed files touch {by_files}"
+    if SELF in changed:
+        names = changed_entries(old_self, mutants) if old_self is not None else None
+        if names is None:
+            return list(mutants), f"{SELF} changed and its base copy could not be read: all"
+        picked |= names
+        reason += f"; {len(names)} entries new or changed in {SELF}"
+    return [m for m in mutants if m.name in picked], reason
+
+
+def _git(*args: str) -> str:
+    return subprocess.run(
+        ["git", *args], cwd=ROOT, capture_output=True, text=True, check=True, timeout=60
+    ).stdout
+
+
+def git_changed_since(ref: str) -> tuple[set[str], str | None] | None:
+    """`git diff --name-only <ref>...HEAD` 와 기준 판의 mutcheck.py. diff 를 못 구하면 None."""
+    try:
+        out = _git("diff", "--name-only", f"{ref}...HEAD")
+    except (OSError, subprocess.SubprocessError):
+        return None
+    changed = {line.strip() for line in out.splitlines() if line.strip()}
+    old_self = None
+    if SELF in changed:
+        try:
+            old_self = _git("show", f"{_git('merge-base', ref, 'HEAD').strip()}:{SELF}")
+        except (OSError, subprocess.SubprocessError):
+            old_self = None
+    return changed, old_self
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Check that tests catch known mutations.")
     ap.add_argument("--keep", action="store_true", help="keep the mutated copies")
@@ -32508,6 +32611,12 @@ def main(argv: list[str] | None = None) -> int:
         help="run N mutants at once (default 1; 0 = half the CPUs). Chrome mutants still run "
         "one at a time",
     )
+    ap.add_argument(
+        "--changed-since",
+        metavar="REF",
+        help="run only the mutants whose file or tests changed in `git diff REF...HEAD` "
+        "(all of them if the diff cannot be computed)",
+    )
     args = ap.parse_args(argv)
     if args.list:
         return list_mutants()
@@ -32518,6 +32627,23 @@ def main(argv: list[str] | None = None) -> int:
     if not mutants:
         print(f"no mutant named {args.only!r}", file=sys.stderr)
         return 2
+    if args.changed_since:
+        diff = git_changed_since(args.changed_since)
+        if diff is None:
+            print(
+                f"mutcheck: could not diff against {args.changed_since}: running all mutants",
+                flush=True,
+            )
+        else:
+            mutants, reason = select_changed(tuple(mutants), *diff)
+            print(
+                f"mutcheck: {len(mutants)} of {len(MUTANTS)} mutants selected "
+                f"since {args.changed_since} ({reason})",
+                flush=True,
+            )
+            if not mutants:
+                print("mutcheck: no mutant touches the changed files, nothing to run")
+                return 0
     jobs = min(resolve_jobs(args.jobs), len(mutants))
     if jobs > 1:
         print(f"mutcheck: {len(mutants)} mutants, {jobs} at a time", flush=True)
