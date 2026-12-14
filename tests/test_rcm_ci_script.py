@@ -1725,7 +1725,7 @@ DEV_UNSURE = {
 
 @pytest.mark.parametrize("case", DEV_UNSURE)
 def test_without_a_rust_run_on_dev_in_the_last_seven_days_the_rust_tests_run(ci: Checkout, case):
-    """건너뛴 상태가 시계를 새로 세면 Rust 가 영영 안 돈다. dev 끝의 시계가 늙거나 안 읽히면 돈다."""
+    """건너뛴 상태가 시계를 새로 세면 Rust 가 영영 안 돈다. dev 끝의 시계가 늙으면 돈다."""
     rust_auto(ci, dev=DEV_UNSURE[case])
     result = ci.run()
     assert result.code == 0, result.output
