@@ -45,7 +45,7 @@ the files:
 |---|---|---|
 | nothing — a merge into `dev` with the same files as the tested head | gitleaks | `same files as <sha> · …` |
 | only documents: `*.md` in the root, `LICENSE`, `docs/`, `*.md` under `.claude/`, `tests/test_docs_*.py` | ruff, the tests that read documents, the web tests, the wheel, the install smoke, gitleaks; not `scripts/mutcheck.py` | `documents only since <sha> · …` |
-| anything else, or anything it could not read | every step; `scripts/mutcheck.py` only for the changed files (below) | `rcm job <N> passed` |
+| anything else, or anything it could not read | every step; `scripts/mutcheck.py` only for the changed files, the Rust tests only when Rust changed (below) | `rcm job <N> passed`, with `· rust skipped: no rust change` and `· reran N flaky: <names>` when they apply |
 
 Seven days after the last run of every step, every step runs again: a short run never extends that
 limit. The decision is made by the copy of `tools/ci_plan.py` that is on `origin/dev`, so a pull
@@ -58,6 +58,25 @@ own `origin` is a mirror that holds only the job's ref, so its `dev` is missing 
 uses no token, never prompts, and gets 60 seconds, counted by the script (no `timeout` command; old
 macOS has none). When it fails or runs out of time, the script stops it and its children and goes on
 with the mirror's `dev`; without one, every step runs. A run forced with `plan=full` does not fetch.
+
+**The Rust tests run only when Rust changed** (decided on 2026-12-15). In a full run the job compares
+the commit with its merge base with `origin/dev`; when no changed file is in the `RUST_PATHS` list at
+the top of `scripts/ci/rcm-ci.sh`, it sets `RCM_SKIP_RUST=1` and the Rust test modules skip with
+their own reason (the status ends `· rust skipped: no rust change`). The list is `rust/`, the
+vectors and goldens under `tests/vectors/` and `tests/golden/`, the tests and helpers that import
+`tests/rust_tool.py`, `tests/conftest.py`, and the four Python files the Rust side embeds or mirrors
+(`job_supervisor.py`, `runner.py`, `remote_worker.py`, `worker_launch.py`);
+`tests/test_rcm_ci_script.py` fails when a file the Rust side reads is missing from it. Anything it
+cannot prove runs the Rust tests: no merge base, no readable diff, an empty diff, a commit that is
+already on `dev`, `-f plan=full`, or `RCM_CI_RUST=on`. `RCM_REQUIRE_RUST=1` stays on, so a machine
+without cargo still fails where Rust is needed, and the changed-file check of the mutation set
+(below) still runs its Rust mutants.
+
+**A failed test runs once more.** When pytest ends with exit code 1 and at most 5 tests failed
+(`RCM_CI_RERUN_MAX`), only those tests run again (`--lf --lfnf=none`; the cache is in the job's
+temporary folder). A green rerun keeps the step green, and the log and the status say which tests
+needed it (`· reran 2 flaky: test_a, test_b`), so a flaky test stays visible. A red rerun, more than
+5 failures, a collection or session error and a missing cache stay red.
 
 To run every step anyway, give the preset its input:
 

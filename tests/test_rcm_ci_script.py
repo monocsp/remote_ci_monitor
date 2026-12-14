@@ -47,6 +47,7 @@ line="${line//$PWD/REPO}"
 printf '%s\\n' "$line" >> "$STUB_LOG"
 printf '%s\\n' "$TMPDIR" >> "$STUB_LOG.tmpdir"
 printf '%s|%s\\n' "$line" "${RCM_REQUIRE_RUST:-}" >> "$STUB_LOG.rust"
+printf '%s|%s\\n' "$line" "${RCM_SKIP_RUST:-}" >> "$STUB_LOG.skip"
 [ -z "${GH_TOKEN:-}" ] || printf '%s\\n' "$line" >> "$STUB_LOG.token"
 case "$name" in */pytest) printf '%s\\n' "$@" > "$STUB_LOG.pytest" ;; esac
 if [ -n "$STUB_TERM" ] && [ "$line" = "$STUB_TERM" ]; then kill -TERM "$PPID"; sleep 0.3; fi
@@ -146,6 +147,27 @@ exit 0
 """
 )
 
+#: `.venv/bin/pytest` — 부를 때마다 `Checkout.pytest_plan` 의 줄 하나를 꺼내 쓴다.
+#: 줄은 `<종료 코드>|<실패한 노드;…>` 이고, 노드가 있으면 `-o cache_dir=` 이 가리킨 곳에
+#: pytest 의 `lastfailed` 를 적는다(진짜 pytest 가 하는 일). 줄이 없으면 0 으로 끝난다.
+PYTEST_STUB = (
+    STUB_HEAD
+    + """
+plan="$STUB_LOG.pytestplan"
+if [ -s "$plan" ]; then
+  row=$(head -n 1 "$plan"); tail -n +2 "$plan" > "$plan.next"; mv "$plan.next" "$plan"
+  for a in "$@"; do case "$a" in cache_dir=*) cache=${a#cache_dir=} ;; esac; done
+  if [ -n "${row#*|}" ] && [ -n "${cache:-}" ]; then
+    mkdir -p "$cache/v/cache"; json=""
+    IFS=';' read -ra ids <<<"${row#*|}"
+    for id in "${ids[@]}"; do json="$json${json:+, }\\"$id\\": true"; done
+    printf '{%s}\\n' "$json" > "$cache/v/cache/lastfailed"
+  fi
+  exit "${row%%|*}"
+fi
+"""
+)
+
 #: 커밋해 두는 계획 도구의 대역 — GitHub 을 읽을 수 있으면 시험이 적어 둔 바이트와 종료 코드를
 #: 그대로 낸다. 못 읽으면 진짜 도구처럼 full 이다.
 PLAN_TOOL = """import os, subprocess, sys
@@ -168,7 +190,10 @@ PREPARE = [
 PLAN_CALL = "python3.11 -I TMP/plan/ci_plan.py --repo REPO"
 RUFF = ".venv/bin/ruff check ."
 FORMAT = ".venv/bin/ruff format --check ."
-PYTEST = ".venv/bin/pytest -q -p no:cacheprovider -n 6"
+#: 캐시는 잡 임시 폴더에 둔다 — `--lf` 가 읽을 수 있고 작업 공간을 더럽히지 않는다
+PYTEST = ".venv/bin/pytest -q -o cache_dir=TMP/pytest-cache -n 6"
+#: 실패한 것만 다시 — 한 번이다. 지난 판에 실패가 없으면 하나도 고르지 않는다(`--lfnf=none`)
+RERUN = " --lf --lfnf=none"
 DOC_PYTEST = (
     f"{PYTEST} tests/test_docs_links.py tests/test_docs_usage.py"
     " tests/test_reads_readme.py tests/test_smoke_readme.py"
@@ -235,6 +260,8 @@ class Result:
     sha: str
     tmpdirs: set[str]
     rust: dict[str, str]
+    #: 부른 줄 → 그때의 `RCM_SKIP_RUST`
+    skip: dict[str, str]
     #: pytest 가 받은 인자 하나하나
     pytest_argv: list[str]
     #: 올라가 쌓인 상태 — GitHub 이 줄 모양 그대로
@@ -288,7 +315,12 @@ class Checkout:
     plan: bytes = b""
     plan_exit: int = 0
     #: 아래 시험들은 mutcheck=on 판(예전 full)을 본다. off · only 는 맨 끝에서 본다(2026-12-10)
-    env: dict[str, str] = field(default_factory=lambda: {"RCM_CI_MUTCHECK": "on"})
+    #: Rust 시험도 늘 돈다(`RCM_CI_RUST=on`) — 줄이는 판은 이 키를 지우고 본다(맨 끝)
+    env: dict[str, str] = field(
+        default_factory=lambda: {"RCM_CI_MUTCHECK": "on", "RCM_CI_RUST": "on"}
+    )
+    #: pytest 를 부를 때마다 하나씩 꺼내는 `<종료 코드>|<실패한 노드;…>` (PYTEST_STUB)
+    pytest_plan: list[str] = field(default_factory=list)
 
     #: 상태를 읽을 때마다 그 앞에 끼어드는 것 — (상태, 설명[, context]) 들이나 "fails" · "garbage"
     between: list = field(default_factory=list)
@@ -311,9 +343,13 @@ class Checkout:
     def run(self, *, fail: str = "", term: str = "", gh: str = "", script: Path = SCRIPT) -> Result:
         work = self.repo.parent
         log, plan = work / "calls", work / "plan"
-        for name in (log, *(work / f"calls.{x}" for x in ("tmpdir", "rust", "pytest", "token"))):
+        for name in (
+            log,
+            *(work / f"calls.{x}" for x in ("tmpdir", "rust", "skip", "pytest", "token")),
+        ):
             name.write_text("")
         (work / "calls.statuses").write_text("[]")
+        (work / "calls.pytestplan").write_text("".join(f"{row}\n" for row in self.pytest_plan))
         (work / "calls.between").write_text(json.dumps(self.between))
         (work / "calls.others").write_text(json.dumps(self.others))
         plan.write_bytes(self.plan)
@@ -361,6 +397,9 @@ class Checkout:
             sha=self.sha,
             tmpdirs=set((work / "calls.tmpdir").read_text().splitlines()),
             rust=rust,
+            skip=dict(
+                x.rsplit("|", 1) for x in (work / "calls.skip").read_text("utf-8").splitlines()
+            ),
             pytest_argv=(work / "calls.pytest").read_text("utf-8").splitlines(),
             statuses=json.loads((work / "calls.statuses").read_text()),
         )
@@ -415,8 +454,9 @@ def template(tmp_path_factory) -> tuple[Path, dict[str, str], str]:
         put(bindir / name, PYTHON, executable=True)
     put(bindir / "gh", GH, executable=True)
     put(bindir / "gh.py", GH_PY)
-    for name in ("node", "gitleaks", "venv/ruff", "venv/pytest"):
+    for name in ("node", "gitleaks", "venv/ruff"):
         put(bindir / name, STUB_HEAD, executable=True)
+    put(bindir / "venv/pytest", PYTEST_STUB, executable=True)
     put(bindir / "venv/python", VENV_PYTHON, executable=True)
     return root, green, git(repo, "rev-parse", "HEAD")
 
@@ -779,7 +819,11 @@ NODES = [
     "tests/test_reads_readme.py",
 ]
 DOC_FILES = ["tests/test_docs_links.py", "tests/test_docs_usage.py"]
-PYTEST_FLAGS = ["-q", "-p", "no:cacheprovider", "-n", "6"]
+
+
+def pytest_flags(result: Result) -> list[str]:
+    (tmpdir,) = result.tmpdirs
+    return ["-q", "-o", f"cache_dir={tmpdir}/pytest-cache", "-n", "6"]
 
 
 def test_cq12_a_listed_node_reaches_pytest_as_one_argument(ci: Checkout):
@@ -788,7 +832,7 @@ def test_cq12_a_listed_node_reaches_pytest_as_one_argument(ci: Checkout):
     list_on_both_sides(ci, "".join(f"{node}  # 까닭\n" for node in NODES).encode())
     ci.say("docs")
     result = ci.run()
-    assert result.pytest_argv == [*PYTEST_FLAGS, *DOC_FILES, *NODES]
+    assert result.pytest_argv == [*pytest_flags(result), *DOC_FILES, *NODES]
     assert result.summaries[0].startswith("DOCS ONLY GREEN ")
     assert result.code == 0
 
@@ -821,7 +865,7 @@ def test_cq12_the_list_of_this_repository_is_accepted_line_by_line(ci: Checkout)
     result = ci.run()
     documents = [name for name in names if name.startswith("tests/test_docs_")]
     got = result.pytest_argv
-    assert got[:5] == PYTEST_FLAGS
+    assert got[:5] == pytest_flags(result)
     assert sorted(got[5 : 5 + len(documents)]) == documents
     assert got[5 + len(documents) :] == lines
     assert result.code == 0
@@ -1392,3 +1436,404 @@ def test_a_red_mutcheck_only_run_never_touches_rcm_ci(ci: Checkout):
     assert result.code == 1
     assert {s["context"] for s in result.statuses} == {"rcm/mutcheck"}
     assert result.statuses[-1]["state"] == "failure"
+
+
+# ── Rust 시험은 Rust 가 바뀐 판에서만 (2026-12-15 오너 결정: CI 가 너무 많다) ─────────────
+
+RUST_SKIPPED = ("success", "rcm job 77 passed · rust skipped: no rust change")
+
+
+def rust_auto(ci: Checkout) -> None:
+    """Rust 를 줄이는 판 — 도구가 full 이라 했고 아무도 전부를 요구하지 않았다."""
+    del ci.env["RCM_CI_RUST"]
+    ci.say("full", reason="코드가 바뀌었다")
+
+
+def test_rust_tests_are_skipped_when_the_diff_touches_nothing_rust_related(ci: Checkout):
+    """origin/dev 와의 merge base 이후 바뀐 것은 README.md 뿐이다."""
+    rust_auto(ci)
+    result = ci.run()
+    assert result.code == 0, result.output
+    # 단계는 그대로이고, pytest 만 「Rust 는 건너뛴다」를 환경으로 받는다
+    assert result.steps_without_the_plan == FULL
+    assert result.skip[PYTEST] == "1"
+    # cargo 가 사라진 머신이 초록이 되지 못하게 하는 장치는 그대로 켜져 있다
+    assert result.rust[PYTEST] == "1"
+    # 변이 시험은 건너뛴 시험에 기대 죽이는 변이를 놓치면 안 되므로 Rust 를 건너뛰지 않는다
+    assert result.skip[MUTCHECK] == ""
+    assert result.posts == [PENDING, RUST_SKIPPED]
+    assert "rust skipped" in result.output and "README.md" not in result.output
+    short = git(ci.repo, "rev-parse", "--short", "HEAD")
+    assert result.summaries == [f"ALL GREEN {short} · rust skipped"]
+
+
+RUST_RELATED = [
+    "rust/rcmw/src/lib.rs",
+    "rust/Cargo.lock",
+    "rust/rust-toolchain.toml",
+    "tests/vectors/worker/host.json",
+    "tests/vectors/pairing/pairing.json",
+    "tests/golden/worker/disk/a.json",
+    "tests/rust_tool.py",
+    "tests/rust_pending.txt",
+    "tests/conftest.py",
+    "tests/pair_vectors.py",
+    "tests/test_rust_new_thing.py",
+    "tests/test_e2e_rust_new_thing.py",
+    "tests/test_e2e_worker_impl_m5u.py",
+    "tests/test_e2e_tree_cache_m11.py",
+    "tests/test_mutcheck_cargo_slots.py",
+    "tests/test_worker_owner_m13.py",
+    "tests/test_worker_pair_golden_m13.py",
+    "src/remote_ci_monitor/job_supervisor.py",
+    "src/remote_ci_monitor/runner.py",
+    "src/remote_ci_monitor/remote_worker.py",
+    "src/remote_ci_monitor/worker_launch.py",
+]
+
+
+@pytest.mark.parametrize("path", RUST_RELATED)
+def test_rust_tests_run_when_a_file_they_depend_on_changed(ci: Checkout, path):
+    rust_auto(ci)
+    put(ci.repo / path, "changed\n")
+    ci.commit()
+    result = ci.run()
+    assert result.code == 0, result.output
+    assert set(result.skip.values()) == {""}
+    assert result.posts == [PENDING, PASSED]
+    assert "rust skipped" not in result.output
+    assert "rust runs" in result.output
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "src/remote_ci_monitor/server.py",
+        "tests/test_store.py",
+        "tools/other.py",
+        "scripts/mutcheck.py",
+        "docs/usage.md",
+        "pyproject.toml",
+        "문서/메모 rust 노트.txt",
+        "notes/rust/readme.txt",
+    ],
+)
+def test_rust_tests_stay_skipped_for_files_they_do_not_depend_on(ci: Checkout, path):
+    rust_auto(ci)
+    # pyproject.toml 은 병렬 pytest 를 고르는 글을 들고 있어야 같은 줄이 남는다
+    put(ci.repo / path, 'dev = ["pytest-xdist>=3.6"]\n# changed\n')
+    ci.commit()
+    result = ci.run()
+    assert result.code == 0, result.output
+    assert result.skip[PYTEST] == "1"
+    assert result.posts == [PENDING, RUST_SKIPPED]
+
+
+def test_a_rust_file_that_was_renamed_away_still_counts(ci: Checkout):
+    """이름 바꾸기를 찾으면 새 이름만 보인다 — 옛 이름이 rust/ 였다는 것을 놓치면 안 된다."""
+    rust_auto(ci)
+    git(ci.repo, "update-ref", "refs/remotes/origin/dev", "HEAD")
+    git(ci.repo, "mv", "rust/Cargo.toml", "elsewhere.toml")
+    ci.commit()
+    result = ci.run()
+    assert result.code == 0, result.output
+    assert set(result.skip.values()) == {""}
+
+
+def test_without_origin_dev_the_rust_tests_run(ci: Checkout):
+    rust_auto(ci)
+    git(ci.repo, "update-ref", "-d", "refs/remotes/origin/dev")
+    result = ci.run()
+    assert result.code == 0, result.output
+    assert set(result.skip.values()) == {""}
+    assert result.posts == [PENDING, PASSED]
+    assert "rust runs" in result.output
+
+
+@pytest.mark.parametrize("broken", ["merge-base *", "diff-tree *"])
+def test_a_git_that_cannot_say_what_changed_runs_the_rust_tests(ci: Checkout, broken):
+    rust_auto(ci)
+    pattern = broken.replace(" ", "\\ ")
+    put(
+        ci.bin / "git",
+        f'#!/bin/bash\ncase "$*" in {pattern}) exit 128 ;; esac\nexec {shutil.which("git")} "$@"\n',
+        executable=True,
+    )
+    result = ci.run()
+    assert result.code == 0, result.output
+    assert set(result.skip.values()) == {""}
+    assert result.posts == [PENDING, PASSED]
+
+
+def test_an_empty_diff_is_not_proof_that_nothing_rust_changed(ci: Checkout):
+    """merge base 는 있는데 바뀐 파일이 하나도 안 읽히면 모르는 것이다."""
+    rust_auto(ci)
+    git(ci.repo, "update-ref", "refs/remotes/origin/dev", "HEAD")
+    ci.commit()  # 빈 커밋
+    result = ci.run()
+    assert result.code == 0, result.output
+    assert set(result.skip.values()) == {""}
+
+
+def test_a_commit_on_dev_itself_runs_the_rust_tests(ci: Checkout):
+    """dev 에 들어간 커밋 — 그 커밋이 Rust 를 바꿔 들어왔는지는 merge base 로 알 수 없다."""
+    rust_auto(ci)
+    git(ci.repo, "update-ref", "refs/remotes/origin/dev", "HEAD")
+    result = ci.run()
+    assert result.code == 0, result.output
+    assert set(result.skip.values()) == {""}
+    assert "rust runs" in result.output
+
+
+@pytest.mark.parametrize("name", ["RCM_CI_PLAN", "RCM_INPUT_PLAN"])
+def test_a_person_who_asks_for_everything_gets_the_rust_tests(ci: Checkout, name):
+    rust_auto(ci)
+    ci.env[name] = "full"
+    result = ci.run()
+    assert result.code == 0, result.output
+    assert set(result.skip.values()) == {""}
+    assert result.posts == [PENDING, PASSED]
+
+
+@pytest.mark.parametrize("value", ["on", "ON", "$(touch PWNED)", ""])
+def test_rust_on_means_run_and_anything_else_means_auto(ci: Checkout, value):
+    rust_auto(ci)
+    ci.env["RCM_CI_RUST"] = value
+    result = ci.run()
+    assert result.code == 0, result.output
+    assert not (ci.repo / "PWNED").exists()
+    if value == "on":
+        assert set(result.skip.values()) == {""}
+    else:
+        assert result.skip[PYTEST] == "1"
+
+
+@pytest.mark.parametrize("plan", ["docs", "reuse"])
+def test_short_plans_never_ask_for_the_rust_skip(ci: Checkout, plan):
+    del ci.env["RCM_CI_RUST"]
+    ci.say(plan)
+    result = ci.run()
+    assert result.code == 0, result.output
+    assert set(result.skip.values()) == {""}
+    assert "rust skipped" not in result.output and "rust runs" not in result.output
+
+
+def test_a_skip_in_the_environment_does_not_leak_into_a_run_that_needs_rust(ci: Checkout):
+    """잡 환경이 가진 값에 기대지 않는다 — 스크립트가 켜거나 지운다."""
+    rust_auto(ci)
+    put(ci.repo / "rust/rcmw/src/lib.rs", "changed\n")
+    ci.commit()
+    ci.env["RCM_SKIP_RUST"] = "1"
+    result = ci.run()
+    assert set(result.skip.values()) == {""}
+
+
+def test_a_skipped_run_that_fails_still_posts_a_failure(ci: Checkout):
+    rust_auto(ci)
+    result = ci.run(fail=NODE)
+    assert result.code == 1
+    assert result.posts == [PENDING, ("failure", "rcm job 77 failed at node")]
+
+
+def test_the_rust_paths_cover_what_the_rust_tests_read():
+    """Rust 쪽이 기대는 파일이 목록에 없으면 그 파일만 고친 PR 이 Rust 시험 없이 초록이 된다.
+
+    목록은 스크립트의 `RUST_PATHS` 한 곳에 있다. 여기서는 레포를 읽어 모자라지 않은지 본다."""
+    import fnmatch
+    import re
+
+    root = SCRIPT.parent.parent.parent
+    block = re.search(r"^RUST_PATHS=\(\n(.*?)^\)", SCRIPT.read_text("utf-8"), re.S | re.M)
+    assert block, "RUST_PATHS=( … ) 가 스크립트에 없다"
+    patterns = re.findall(r"^\s*'([^']+)'", block.group(1), re.M)
+    assert patterns
+
+    def covered(path: str) -> bool:
+        return any(fnmatch.fnmatchcase(path, pattern) for pattern in patterns)
+
+    missing: list[str] = []
+    # 1. rust_tool 을 들여오는 시험 파일과 그 도우미
+    for test in sorted((root / "tests").glob("*.py")):
+        if test.name.startswith("test_docs_"):  # 문서 시험은 읽지 않는다(짧은 판이 도는 것들이다)
+            continue
+        imported = re.search(r"^\s*(?:import|from) rust_tool\b", test.read_text("utf-8"), re.M)
+        if imported and not covered(f"tests/{test.name}"):
+            missing.append(f"tests/{test.name}")
+    # 2. Rust 소스가 이름을 대거나 include_str 로 읽는 파이썬 파일 · 벡터 · 골든
+    named = set()
+    for source in (root / "rust").rglob("*.rs"):
+        if "target" in source.parts:
+            continue
+        text = source.read_text("utf-8")
+        named |= set(re.findall(r"src/remote_ci_monitor/[A-Za-z_]+\.py", text))
+        named |= set(re.findall(r"(?:\.\./)+(tests/(?:vectors|golden)/[A-Za-z_/]+)", text))
+    assert named, "Rust 소스에서 아무 경로도 못 읽었다"
+    for path in sorted(named):
+        probe = path if path.endswith(".py") else path.rstrip("/") + "/x.json"
+        if not covered(probe):
+            missing.append(path)
+    assert not missing, f"RUST_PATHS 에 없다: {missing}"
+    # 3. 목록이 아무 파일이나 삼키지 않는다
+    for harmless in ("README.md", "src/remote_ci_monitor/server.py", "tests/test_store.py"):
+        assert not covered(harmless), harmless
+
+
+# ── 실패한 시험은 한 번만 다시 돈다 ────────────────────────────────────────────────────────────
+
+A = "tests/test_a.py::test_flaky"
+B = "tests/test_b.py::TestIt::test_other[x]"
+
+
+def flaky(ci: Checkout, *rows: str, plan: str = "full") -> None:
+    ci.say(plan)
+    ci.pytest_plan = list(rows)
+
+
+def test_a_single_flaky_failure_turns_green_on_the_rerun_and_the_status_names_it(ci: Checkout):
+    flaky(ci, f"1|{A}", "0|")
+    result = ci.run()
+    assert result.code == 0, result.output
+    # 실패한 것만, 같은 인자로 한 번 — 그 뒤 단계는 그대로 이어진다
+    want = [PYTEST + RERUN if s == PYTEST else s for s in FULL]
+    want.insert(want.index(PYTEST + RERUN), PYTEST)
+    assert result.steps_without_the_plan == want
+    assert result.posts == [PENDING, ("success", "rcm job 77 passed · reran 1 flaky: test_flaky")]
+    assert A in result.output  # 로그에는 노드 전체가 남는다
+    short = git(ci.repo, "rev-parse", "--short", "HEAD")
+    assert result.summaries == [f"ALL GREEN {short} · reran 1 flaky: test_flaky"]
+
+
+def test_two_flaky_failures_are_named_in_order(ci: Checkout):
+    flaky(ci, f"1|{B};{A}", "0|")
+    result = ci.run()
+    assert result.code == 0, result.output
+    said = "rcm job 77 passed · reran 2 flaky: test_flaky, test_other[x]"
+    assert result.posts[-1] == ("success", said)
+
+
+def test_a_failure_that_stays_red_on_the_rerun_stays_red(ci: Checkout):
+    flaky(ci, f"1|{A}", f"1|{A}")
+    result = ci.run()
+    assert result.code == 1
+    assert result.steps[-1] == PYTEST + RERUN
+    assert NODE not in result.steps
+    assert result.posts == [PENDING, ("failure", "rcm job 77 failed at pytest")]
+    assert result.summaries == ["FAIL at pytest"]
+
+
+def test_a_rerun_that_fails_on_another_test_stays_red(ci: Checkout):
+    flaky(ci, f"1|{A}", f"1|{B}")
+    result = ci.run()
+    assert result.code == 1
+    assert result.posts == [PENDING, ("failure", "rcm job 77 failed at pytest")]
+
+
+def test_a_rerun_that_runs_nothing_is_not_green(ci: Checkout):
+    """첫 판이 빨간 까닭이 시험이 아니면 `--lf` 는 고를 것이 없고 pytest 는 5 로 끝난다."""
+    flaky(ci, f"1|{A}", "5|")
+    result = ci.run()
+    assert result.code == 1
+    assert result.posts == [PENDING, ("failure", "rcm job 77 failed at pytest")]
+
+
+def many(count: int) -> str:
+    return ";".join(f"tests/test_m.py::test_{i}" for i in range(count))
+
+
+def test_more_than_five_failures_are_a_real_break_and_are_not_retried(ci: Checkout):
+    flaky(ci, f"1|{many(6)}", "0|")
+    result = ci.run()
+    assert result.code == 1
+    assert result.steps[-1] == PYTEST  # 다시 돌지 않았다
+    assert result.posts == [PENDING, ("failure", "rcm job 77 failed at pytest")]
+    assert "6" in result.output and "다시 돌리지 않는다" in result.output
+
+
+def test_five_failures_are_still_retried(ci: Checkout):
+    flaky(ci, f"1|{many(5)}", "0|")
+    result = ci.run()
+    assert result.code == 0, result.output
+    assert result.posts[-1][1].startswith("rcm job 77 passed · reran 5 flaky: test_0, test_1")
+
+
+def test_the_cap_can_be_changed_or_turned_off(ci: Checkout):
+    flaky(ci, f"1|{many(2)}", "0|")
+    ci.env["RCM_CI_RERUN_MAX"] = "1"
+    assert ci.run().code == 1
+    flaky(ci, f"1|{many(2)}", "0|")
+    ci.env["RCM_CI_RERUN_MAX"] = "0"
+    result = ci.run()
+    assert result.code == 1 and result.steps[-1] == PYTEST
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        pytest.param(f"2|{A}", id="interrupted (a collection error) with a failed node"),
+        pytest.param("2|tests/test_broken.py", id="a collection error"),
+        pytest.param("3|", id="an internal error"),
+        pytest.param("4|", id="a usage error"),
+        pytest.param("1|tests/test_broken.py", id="a collection error that kept going"),
+        pytest.param(f"1|{A};tests/test_broken.py", id="a failure next to one"),
+        pytest.param("1|", id="a session failure with no failed test"),
+    ],
+)
+def test_collection_and_session_errors_are_never_retried_into_green(ci: Checkout, row):
+    flaky(ci, row, "0|")
+    result = ci.run()
+    assert result.code == 1
+    assert result.steps[-1] == PYTEST
+    assert result.posts == [PENDING, ("failure", "rcm job 77 failed at pytest")]
+
+
+def test_no_cache_means_no_rerun(ci: Checkout):
+    """캐시를 끄는 인자(`-p no:cacheprovider`)를 받으면 `lastfailed` 가 없다 — 지난 대로 빨갛다."""
+    ci.say("full")
+    ci.env["RCM_CI_PYTEST_ARGS"] = "-q -p no:cacheprovider"
+    ci.pytest_plan = ["1|", "0|"]
+    result = ci.run()
+    assert result.code == 1
+    assert result.steps.count(".venv/bin/pytest -q -p no:cacheprovider -n 6") == 1
+
+
+def test_the_cache_lives_in_the_jobs_temp_folder_and_not_in_the_workspace(ci: Checkout):
+    flaky(ci, f"1|{A}", "0|")
+    result = ci.run()
+    assert result.code == 0, result.output
+    assert not list(ci.repo.rglob(".pytest_cache"))
+    assert f"cache_dir={next(iter(result.tmpdirs))}/pytest-cache" in result.pytest_argv
+
+
+def test_a_flaky_docs_run_is_named_in_its_status_too(ci: Checkout):
+    flaky(ci, f"1|{A}", "0|", plan="docs")
+    result = ci.run()
+    assert result.code == 0, result.output
+    assert result.steps == [
+        *DOCS[: DOCS.index(DOC_PYTEST)],
+        DOC_PYTEST,
+        DOC_PYTEST + RERUN,
+        *DOCS[DOCS.index(DOC_PYTEST) + 1 :],
+    ]
+    said = f"documents only since {ci.green['docs'][:8]} · full {SINCE} · rcm job 77"
+    assert result.posts == [PENDING, ("success", f"{said} · reran 1 flaky: test_flaky")]
+
+
+def test_a_flaky_rerun_and_a_rust_skip_are_both_said(ci: Checkout):
+    rust_auto(ci)
+    ci.pytest_plan = [f"1|{A}", "0|"]
+    result = ci.run()
+    assert result.code == 0, result.output
+    said = "rcm job 77 passed · rust skipped: no rust change · reran 1 flaky: test_flaky"
+    assert result.posts == [PENDING, ("success", said)]
+    # 다시 돌 때도 Rust 는 같은 이유로 건너뛴다
+    assert result.skip[PYTEST + RERUN] == "1"
+
+
+def test_a_rerun_status_that_is_too_long_is_cut_but_still_a_success(ci: Checkout):
+    names = ";".join(f"tests/test_long.py::test_{'x' * 40}{i}" for i in range(5))
+    flaky(ci, f"1|{names}", "0|")
+    result = ci.run()
+    assert result.code == 0, result.output
+    state, text = result.posts[-1]
+    assert state == "success" and text.startswith("rcm job 77 passed · reran 5 flaky: ")
+    assert len(text) <= 139

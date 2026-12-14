@@ -1209,15 +1209,30 @@ def _worker_impl_fixture() -> str:
 #: 모듈만의 수집 오류여야 한다(세션 전체가 아니라). 같은 글자인지는
 #: `tests/test_rust_build_m5u.py` 가 잠근다
 RUST_SKIP_MARK = "cargo is not on PATH"
+#: `RCM_SKIP_RUST=1` 로 건너뛴 시험의 이유 첫머리(`rust_tool.KNOB_SKIP_REASON`).
+#: rcm-ci 가 Rust 와 상관없는 변경에서 켠다 — 빨간 요약 구역이 아니라 한 줄로 알린다
+RUST_KNOB_MARK = "Rust tests skipped by RCM_SKIP_RUST"
 _RUST_SKIPPED: set[str] = set()
+_RUST_KNOB_SKIPPED: set[str] = set()
+
+
+def _skip_reason(report) -> str | None:
+    """skip 보고의 이유(`Skipped: ` 를 뗀 것). skip 보고가 아니면 None."""
+    if not report.skipped or not isinstance(report.longrepr, tuple):
+        return None
+    return str(report.longrepr[2]).removeprefix("Skipped: ")
 
 
 def rust_skip(report) -> bool:
     """cargo 가 없어 건너뛴 시험의 보고인가 — skip 보고의 이유가 `RUST_SKIP_MARK` 로 시작한다."""
-    if not report.skipped or not isinstance(report.longrepr, tuple):
-        return False
-    reason = str(report.longrepr[2]).removeprefix("Skipped: ")
-    return reason.startswith(RUST_SKIP_MARK)
+    reason = _skip_reason(report)
+    return reason is not None and reason.startswith(RUST_SKIP_MARK)
+
+
+def rust_knob_skip(report) -> bool:
+    """`RCM_SKIP_RUST=1` 로 건너뛴 시험의 보고인가 — 이유가 `RUST_KNOB_MARK` 로 시작한다."""
+    reason = _skip_reason(report)
+    return reason is not None and reason.startswith(RUST_KNOB_MARK)
 
 
 # 위의 `pytest_runtest_logreport` · `pytest_terminal_summary` 와 다른 함수다 — 같은 훅을
@@ -1226,6 +1241,20 @@ def rust_skip(report) -> bool:
 def pytest_runtest_logreport_rust_skips(report):
     if rust_skip(report):
         _RUST_SKIPPED.add(report.nodeid)
+    elif rust_knob_skip(report):
+        _RUST_KNOB_SKIPPED.add(report.nodeid)
+
+
+@pytest.hookimpl(specname="pytest_terminal_summary")
+def pytest_terminal_summary_rust_knob_skips(terminalreporter, exitstatus, config):
+    """손잡이로 건너뛴 시험 수를 한 줄로 — 잡 로그에서 Rust 가 빠진 판인 것이 보이게."""
+    if not _RUST_KNOB_SKIPPED:
+        return
+    count = len(_RUST_KNOB_SKIPPED)
+    terminalreporter.write_line(
+        f"{count} Rust test{'s' if count != 1 else ''} skipped by RCM_SKIP_RUST=1 — rcm-ci found "
+        "no change the Rust tests depend on"
+    )
 
 
 @pytest.hookimpl(specname="pytest_terminal_summary")

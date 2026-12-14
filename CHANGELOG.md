@@ -7,6 +7,9 @@ of a key bumps that number and is listed here.
 
 ## [Unreleased]
 
+### Changed
+- **`rcm/ci` runs the Rust tests only when Rust changed, and runs a failed test once more.** In a full run, when the files changed since the merge base with `origin/dev` are none of the paths listed in `RUST_PATHS` of `scripts/ci/rcm-ci.sh` (`rust/`, the vectors and goldens the cargo tests read, the tests and helpers that drive `rcmw`, `tests/conftest.py`, and the four Python files the Rust side embeds or mirrors), the job sets `RCM_SKIP_RUST=1` and `tests/rust_tool.py` skips the Rust test modules with its own reason (one summary line, not the red cargo-is-missing section). A missing or unreadable merge base, an empty diff, a commit that is already on `dev`, `-f plan=full`, `RCM_CI_PLAN`, and `RCM_CI_RUST=on` all run them, and `RCM_REQUIRE_RUST=1` stays on, so a machine without cargo still fails where Rust is needed. The commit status says `rust skipped: no rust change`. When pytest ends with 1 and at most 5 tests failed (`RCM_CI_RERUN_MAX`), only those run again once (`--lf --lfnf=none`, cache under the job's temporary folder); a green rerun keeps the step green and the status says `reran N flaky: <names>`, so flakes stay visible. Collection and session errors, a rerun that is red, and more than 5 failures are never turned green. `tools/ci_plan.py` reads both status tails as full runs. The build machine's installed copy of `scripts/ci/rcm-ci.sh` changes only when the owner reinstalls it (`CONTRIBUTING.md`, What `rcm/ci` runs).
+
 ## [1.0.0] - 2026-12-10
 
 rcm 1.0.0 needs less by hand. The first machine on a network becomes the main, `rcm setup` finds

@@ -720,6 +720,19 @@ NOT_A_RUN = {
     "words before": "not rcm job 4683 passed",
     "a newline after": "rcm job 4683 passed\n",
     "other digits": "rcm job ４６ passed",
+    "rust skipped without its reason": "rcm job 4683 passed · rust skipped",
+    "rust skipped for another reason": "rcm job 4683 passed · rust skipped: it was slow",
+    "rust skipped twice": ("rcm job 4683 passed" + " · rust skipped: no rust change" * 2),
+    "reran in front of rust": (
+        "rcm job 4683 passed · reran 1 flaky: a · rust skipped: no rust change"
+    ),
+    "reran without names": "rcm job 4683 passed · reran 1 flaky: ",
+    "reran with a word for the count": "rcm job 4683 passed · reran x flaky: a",
+    "reran with a separator in the names": "rcm job 4683 passed · reran 1 flaky: a · b",
+    "reran with a newline in the names": "rcm job 4683 passed · reran 2 flaky: a\nb",
+    "reran on a skipped run twice": (
+        f"same files as 0123abcd · full {T} · rcm job 4690 · reran 1 flaky: a · reran 1 flaky: a"
+    ),
     "skip without a time": "same files as 0123abcd · rcm job 4690",
     "skip without a job": f"same files as 0123abcd · full {T}",
     "skip with a short sha": f"same files as 0123abc · full {T} · rcm job 4690",
@@ -740,6 +753,32 @@ def test_cq5_a_success_that_does_not_say_which_run_is_not_green(repo, plan, case
     answers = Statuses({repo.base: [status(description=NOT_A_RUN[case])]})
     assert plan(answers).plan == "full"
     assert answers.asked == [repo.base]
+
+
+TAILS = {
+    "rust skipped": " · rust skipped: no rust change",
+    "reran": " · reran 2 flaky: test_a, test_b[x]",
+    "both": " · rust skipped: no rust change · reran 5 flaky: a, b, c, +2",
+}
+
+
+@pytest.mark.parametrize("tail", TAILS)
+def test_cq5_a_full_run_that_skipped_rust_or_reran_flaky_tests_is_still_a_full_run(
+    repo, plan, tail
+):
+    """스크립트가 상태 설명 뒤에 붙이는 말 — 붙어도 그 상태는 전체 실행의 초록이다."""
+    repo.commit()
+    said = status(age_days=3, description="rcm job 4683 passed" + TAILS[tail])
+    got = plan(Statuses({repo.base: [said]}))
+    assert (got.plan, got.since) == ("reuse", iso(3))
+
+
+@pytest.mark.parametrize("how", ["same files as", "documents only since"])
+def test_cq5_a_skipped_run_that_reran_flaky_tests_keeps_the_age_of_its_full_run(repo, plan, how):
+    repo.commit()
+    text = f"{how} 0123abcd · full {iso(2)} · rcm job 4690 · reran 1 flaky: test_a"
+    got = plan(Statuses({repo.base: [status(age_days=0.1, description=text)]}))
+    assert (got.plan, got.since) == ("reuse", iso(2))
 
 
 # ── CQ6: 최신 상태가 정한다 ───────────────────────────────────────────────────
