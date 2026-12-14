@@ -19886,17 +19886,6 @@ MUTANTS = (
         ),
     ),
     Mutant(
-        # 다른 풀도 받을 수 있는 작업을 이 풀이 잃는 작업으로 센다
-        name="device-pool-waiting-any-capable",
-        path="src/remote_ci_monitor/store.py",
-        old='            "AND placement != ? "  # mutcheck: pool-alarm-counts-any-capable\n',
-        new="            \"AND ? != '' \"\n",
-        tests=(
-            "tests/test_devices_m5z.py::"
-            "test_dv102_dv103_pool_waiting_counts_only_for_the_last_worker_of_the_pool",
-        ),
-    ),
-    Mutant(
         # 같은 풀에 다른 워커가 있어도 작업이 남겨진다고 한다
         name="device-pool-waiting-not-last",
         path="src/remote_ci_monitor/devices.py",
@@ -20146,6 +20135,7 @@ MUTANTS = (
     ),
     Mutant(
         # 다른 풀의 워커도 받을 수 있는 작업으로 경보가 울린다
+        # (device-pool-waiting-any-capable 을 합쳤다)
         name="pool-alarm-counts-any-capable",
         path="src/remote_ci_monitor/store.py",
         old='            "AND placement != ? "  # mutcheck: pool-alarm-counts-any-capable\n',
@@ -20153,6 +20143,8 @@ MUTANTS = (
         tests=(
             "tests/test_devices_m5z.py::"
             "test_dv99_dv100_jobs_that_do_not_wait_for_the_pool_are_not_in_the_alarm",
+            "tests/test_devices_m5z.py::"
+            "test_dv102_dv103_pool_waiting_counts_only_for_the_last_worker_of_the_pool",
         ),
     ),
     Mutant(
@@ -29365,7 +29357,7 @@ MUTANTS = (
         ),
     ),
     Mutant(
-        # 짝지은 설정의 일시 실패가 종료 2 가 된다
+        # 짝지은 설정의 일시 실패가 종료 2 가 된다(m13-retry-lost-in-find-binary 를 합쳤다)
         name="rs-paired-fetch-failure-exits-2",
         path="src/remote_ci_monitor/worker_launch.py",
         old=(
@@ -29374,16 +29366,18 @@ MUTANTS = (
         new=("        if False:\n"),
         tests=(
             "tests/test_launch_paired_m13.py::test_rp190_find_binary_lets_a_retryable_failure_through_only_for_a_paired_config",
+            "tests/test_launch_paired_m13.py::test_rp190_a_503_twice_then_the_binary_is_waited_for_not_exit_2",
         ),
     ),
     Mutant(
-        # 앞단이 hello 와 판정 없이 바이너리를 받으러 간다
+        # 앞단이 hello 와 판정 없이 바이너리를 받으러 간다(m13-follow-before-hello 를 합쳤다)
         name="rs-front-end-skips-the-gate",
         path="src/remote_ci_monitor/worker_launch.py",
         old=("                worker.check_protocol()  # mutcheck: rs-front-end-skips-the-gate\n"),
         new=("                pass\n"),
         tests=(
             "tests/test_launch_paired_m13.py::test_rp42_a_verified_401_before_the_download_ends_the_front_end_with_exit_0",
+            "tests/test_launch_paired_m13.py::test_rp36_an_impostor_that_announces_a_newer_version_is_not_followed",
         ),
     ),
     Mutant(
@@ -29524,16 +29518,6 @@ MUTANTS = (
         ),
     ),
     Mutant(
-        # 앞단의 Rust 갈래가 관문 없이 health 를 묻는다
-        name="m13-follow-before-hello",
-        path="src/remote_ci_monitor/worker_launch.py",
-        old=("                worker.check_protocol()  # mutcheck: rs-front-end-skips-the-gate\n"),
-        new=("                pass\n"),
-        tests=(
-            "tests/test_launch_paired_m13.py::test_rp36_an_impostor_that_announces_a_newer_version_is_not_followed",
-        ),
-    ),
-    Mutant(
         # 짝지은 설정의 앞단이 서버에 닿지 않으면 종료 2 로 끝난다
         name="m13-front-exits-when-server-is-down",
         path="src/remote_ci_monitor/remote_worker.py",
@@ -29630,18 +29614,6 @@ MUTANTS = (
         ),
         tests=(
             "tests/test_launch_paired_m13.py::test_rp48_b_the_exec_argv_and_environment_never_carry_the_pair_secret",
-        ),
-    ),
-    Mutant(
-        # `find_binary` 가 다시 해 볼 오류도 `LaunchError` 로 싼다
-        name="m13-retry-lost-in-find-binary",
-        path="src/remote_ci_monitor/worker_launch.py",
-        old=(
-            "        if e.retry and cfg.pair_secret:  # mutcheck: rs-paired-fetch-failure-exits-2\n"
-        ),
-        new=("        if False:\n"),
-        tests=(
-            "tests/test_launch_paired_m13.py::test_rp190_a_503_twice_then_the_binary_is_waited_for_not_exit_2",
         ),
     ),
     Mutant(
