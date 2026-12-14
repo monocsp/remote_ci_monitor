@@ -239,13 +239,36 @@ def _too_slow() -> list[tuple[float, str]]:
     )
 
 
+#: 세션 가드가 어긴 것을 적어 두는 파일의 환경 변수. 맥미니 검사 스크립트가 정하고, 첫 실행이 시험
+#: 실패로 끝나 가드가 종료 코드를 못 바꿀 때도 위반을 거기 남긴다 — 스크립트는 위반이 있으면 실패한
+#: 시험을 다시 돌려 초록으로 만들지 않는다(다시 돌린 실행은 그 시험만 봐서 가드를 못 본다).
+GUARD_FILE_ENV = "RCM_GUARD_FILE"
+
+
+def _record_guard_violations(kind: str, lines: list[str]) -> None:
+    """위반 줄을 `RCM_GUARD_FILE` 에 덧붙인다. 환경 변수가 없으면 아무것도 안 한다. 못 쓰면 조용히
+    넘어간다 — 못 쓴다고 시험을 실패시키지는 않는다(잡 임시 폴더라 못 쓸 일은 드물다)."""
+    path = os.environ.get(GUARD_FILE_ENV)
+    if not path or not lines:
+        return
+    try:
+        with open(path, "a", encoding="utf-8") as out:
+            for line in lines:
+                out.write(f"{kind}: {' '.join(line.split())}\n")
+    except OSError:
+        pass
+
+
 def pytest_sessionfinish(session, exitstatus):
     if hasattr(session.config, "workerinput"):  # xdist 워커 — 컨트롤러가 판정한다
         return
     unmarked = [(took, nodeid) for took, nodeid in _too_slow() if nodeid not in _MARKED_SLOW]
-    session.config.stash[_UNMARKED] = unmarked
-    if unmarked and session.exitstatus == pytest.ExitCode.OK:
-        session.exitstatus = pytest.ExitCode.TESTS_FAILED
+    # 종료 코드는 시험이 다 초록일 때만 바꾸지만, 위반은 실패한 실행에서도 적어 둔다
+    _record_guard_violations("slow-unmarked", [nodeid for _, nodeid in unmarked])
+    if session.exitstatus == pytest.ExitCode.OK:
+        session.config.stash[_UNMARKED] = unmarked
+        if unmarked:
+            session.exitstatus = pytest.ExitCode.TESTS_FAILED
 
 
 _UNMARKED = pytest.StashKey[list]()
@@ -830,8 +853,10 @@ def _stale_readers(config) -> list[str]:
 def pytest_sessionfinish_documents(session, exitstatus):
     if hasattr(session.config, "workerinput"):  # xdist 워커 — 컨트롤러가 판정한다
         return
+    stale = _stale_readers(session.config)
+    # 시험이 실패한 실행은 종료 코드 · 요약을 건드리지 않고 위반만 적어 둔다(`RCM_GUARD_FILE`)
+    _record_guard_violations("stale-doc-reader", stale)
     if session.exitstatus == pytest.ExitCode.OK:
-        stale = _stale_readers(session.config)
         session.config.stash[_STALE_READERS] = stale
         if stale:
             session.exitstatus = pytest.ExitCode.TESTS_FAILED

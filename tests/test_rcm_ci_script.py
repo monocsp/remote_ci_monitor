@@ -1994,8 +1994,14 @@ def test_flaky_param(n):
 BROKEN_PROJECT = FLAKY_PROJECT + "\n\ndef test_always_red():\n    raise AssertionError('real')\n"
 
 
-def real_run_pytest(tmp_path: Path, source: str) -> subprocess.CompletedProcess:
-    """스크립트의 `run_pytest` 를 떼어 와 진짜 pytest(-n 2)와 진짜 `lastfailed` 위에서 돌린다."""
+def real_run_pytest(
+    tmp_path: Path, source: str, *, guards: dict[str, str] | None = None
+) -> subprocess.CompletedProcess:
+    """스크립트의 `run_pytest` 를 떼어 와 진짜 pytest(-n 2)와 진짜 `lastfailed` 위에서 돌린다.
+
+    `guards` 를 주면 레포의 진짜 `tests/conftest.py`(세션 가드)를 플러그인으로 건
+    `project/tests/` 위에서 돈다. 값은 거기에 더 놓을 파일(`이름: 내용`)이다.
+    시험 하나의 시간 예산은 0.2 초로 낮춘다."""
     import re
 
     pytest_bin = Path(sys.executable).parent / "pytest"
@@ -2007,7 +2013,19 @@ def real_run_pytest(tmp_path: Path, source: str) -> subprocess.CompletedProcess:
     project = tmp_path / "project"
     (project / ".venv/bin").mkdir(parents=True)
     (project / ".venv/bin/pytest").symlink_to(pytest_bin)
-    put(project / "test_flaky.py", source)
+    run_args = ""
+    if guards is None:
+        put(project / "test_flaky.py", source)
+    else:
+        # 진짜 conftest 를 심볼릭 링크로 걸고 `-p` 로 읽는다 — 목록은 링크 옆의 doc_readers.txt 다
+        tests = project / "tests"
+        put(tests / "test_flaky.py", source)
+        (tests / "repo_conftest.py").symlink_to(Path(__file__).resolve().parent / "conftest.py")
+        put(project / "README.md", "# a document the tests may read\n")
+        put(tests / "doc_readers.txt", "")
+        for name, text in guards.items():
+            put(tests / name, text)
+        run_args = "-p repo_conftest tests"
     harness = tmp_path / "harness.sh"
     put(
         harness,
@@ -2016,17 +2034,22 @@ def real_run_pytest(tmp_path: Path, source: str) -> subprocess.CompletedProcess:
                 "set -uo pipefail",
                 f"PY='{sys.executable}'",
                 "PYTEST_ARGS='-q -n 2 -p no:randomly'",
+                f"export PYTHONPATH='{project / 'tests'}'",
                 f"PYTEST_CACHE='{tmp_path / 'cache dir'}'",
+                f"GUARD_FILE='{tmp_path / 'guard violations'}'",
                 "RERUN_MAX=5",
                 block.group(0),
                 f"cd '{project}'",
-                "run_pytest; code=$?",
+                f"run_pytest {run_args}; code=$?",
                 'echo "code=$code"',
                 "echo \"flaky=${FLAKY//$'\\n'/|}\"",
             ]
         ),
     )
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("RCM_", "PYTEST_"))}
+    skip = ("RCM_", "PYTEST_", "PYTHONPATH")
+    env = {k: v for k, v in os.environ.items() if not k.startswith(skip)}
+    if guards is not None:
+        env["RCM_TEST_SLOW_SECONDS"] = "0.2"
     return subprocess.run(
         ["/bin/bash", str(harness)],
         env=env,
@@ -2064,6 +2087,57 @@ def test_a_real_collection_error_is_not_retried(tmp_path):
     out = done.stdout
     assert "code=1" in out and "flaky=\n" in out, out[-3000:]
     assert "다시 돌리지 않는다" in out and "다시 돈다" not in out
+
+
+SLOW_TEST = "\n\nimport time\n\n\n{mark}def test_slow():\n    time.sleep(0.6)\n"
+READS_README = "\n\ndef test_reads_a_document():\n    open('README.md').read()\n"
+
+
+def guarded(tmp_path: Path, extra: str, **files: str) -> str:
+    done = real_run_pytest(tmp_path, FLAKY_PROJECT + extra, guards=files)
+    return done.stdout + done.stderr
+
+
+def test_a_flaky_failure_does_not_hide_an_unmarked_slow_test(tmp_path):
+    """첫 실행은 흔들리는 시험 때문에 1 로 끝나 가드가 종료 코드를 못 바꾼다. 다시 돈 실행은
+    그 시험만 봐서 느린 시험을 못 본다 — 그래도 이 단계는 초록이 되면 안 된다."""
+    out = guarded(tmp_path, SLOW_TEST.format(mark=""))
+    assert "code=1" in out, out[-3000:]
+    assert "flaky=\n" in out + "\n"
+    assert "세션 가드가 어겼다" in out and "slow-unmarked: " in out
+    assert "test_slow" in out.split("세션 가드가 어겼다")[1]
+    assert "다시 돈다" not in out
+
+
+def test_a_marked_slow_test_does_not_stop_the_rerun(tmp_path):
+    """같은 시험에 slow 표식이 있으면 위반이 아니다 — 가드가 거짓으로 막지 않는다."""
+    out = guarded(tmp_path, SLOW_TEST.format(mark="@pytest.mark.slow\n"))
+    assert "code=0" in out, out[-3000:]
+    assert "실패한 시험 2개만 한 번 다시 돈다" in out and "세션 가드" not in out
+
+
+def test_a_flaky_failure_does_not_hide_a_stale_doc_reader_line(tmp_path):
+    """doc_readers.txt 에 적혔는데 문서를 하나도 안 읽은 줄도 같다 — `--lf` 로 다시 돈 실행은
+    그 판정을 건너뛴다(`_stale_readers`)."""
+    out = guarded(tmp_path, "", **{"doc_readers.txt": "tests/test_flaky.py\n"})
+    assert "code=1" in out, out[-3000:]
+    assert "flaky=\n" in out + "\n"
+    assert "stale-doc-reader: tests/test_flaky.py" in out
+    assert "다시 돈다" not in out
+
+
+def test_a_doc_reader_line_that_reads_a_document_does_not_stop_the_rerun(tmp_path):
+    out = guarded(tmp_path, READS_README, **{"doc_readers.txt": "tests/test_flaky.py\n"})
+    assert "code=0" in out, out[-3000:]
+    assert "실패한 시험 2개만 한 번 다시 돈다" in out and "세션 가드" not in out
+
+
+def test_the_guards_still_turn_a_green_run_red(tmp_path):
+    """가드는 그대로다: 시험이 다 초록인 실행에서 종료 코드를 1 로 바꾼다(위반 기록과 따로)."""
+    green = FLAKY_PROJECT.replace('raise AssertionError("first time")', "pass")
+    done = real_run_pytest(tmp_path, green + SLOW_TEST.format(mark=""), guards={})
+    out = done.stdout + done.stderr
+    assert "code=1" in out and "without @pytest.mark.slow" in out, out[-3000:]
 
 
 def test_a_flaky_rerun_and_a_rust_skip_are_both_said(ci: Checkout):

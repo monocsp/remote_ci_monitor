@@ -28,7 +28,8 @@
 #
 # 실패한 시험은 한 번만 다시 돈다: pytest 가 1 로 끝났고(수집 오류는 보통 2 이상이고, xdist 에서 1 이면 `::` 없는 노드로 거른다) 실패한 시험이
 # RCM_CI_RERUN_MAX(기본 5)개 이하일 때, 그 시험만 `--lf` 로 다시 돌려 초록이면 초록이다. 상태 설명에
-# `reran N flaky: 이름` 이 남아 흔들리는 시험이 보인다. 다시 돌아도 빨가면 빨갛다.
+# `reran N flaky: 이름` 이 남아 흔들리는 시험이 보인다. 다시 돌아도 빨가면 빨갛다. 첫 실행에서 tests/conftest.py 의
+# 세션 가드(slow 표식 없는 느린 시험 · 쓸모없는 doc_readers 줄)가 어긴 것이 있으면 다시 돌지 않는다.
 set -uo pipefail
 REPO_SLUG="monocsp/remote_ci_monitor"
 CONTEXT="rcm/ci"
@@ -83,6 +84,10 @@ RUST_PATHS=(
 # 브랜치에 pytest-xdist 가 dev 의존성으로 들어 있으면(#240 부터) 병렬로, 아니면 직렬로 돈다.
 # 캐시는 잡 임시 폴더에 둔다: 실패한 시험만 다시 돌리는 `--lf` 가 읽어야 하고, 작업 공간을 더럽히면 안 된다
 PYTEST_CACHE="$TMPDIR/pytest-cache"
+# tests/conftest.py 의 세션 가드(느린데 slow 표식이 없는 시험 · 쓸모없는 doc_readers 줄)는 시험이 다 초록일 때만
+# 종료 코드를 바꾼다. 첫 실행이 시험 하나로 빨가면 가드가 말을 못 하고, 다시 돈 실행은 그 시험만 봐서 가드를
+# 못 본다. 그래서 첫 실행에서 가드가 어긴 것을 이 파일에 적게 하고, 있으면 다시 돌려 초록으로 만들지 않는다.
+GUARD_FILE="$TMPDIR/guard-violations"
 PYTEST_ARGS="${RCM_CI_PYTEST_ARGS:--q}"
 # 다시 돌 수 있는 실패의 상한 — 이보다 많이 빨가면 흔들리는 시험이 아니라 진짜 깨진 것이다
 RERUN_MAX="${RCM_CI_RERUN_MAX:-5}"
@@ -279,12 +284,13 @@ FLAKY=""   # 한 번 다시 돌아 초록이 된 노드들(한 줄에 하나)
 
 # pytest 를 돌린다. 실패가 시험 몇 개뿐이면 그것만 한 번 다시 돈다. 인자는 pytest 에 줄 시험 경로들이다.
 # 다시 돌지 않는 때(그대로 빨갛다): 종료 코드가 1 이 아니다(2 는 수집 오류 · 중단, 3 · 4 는 내부 · 사용법 오류),
-# 캐시를 못 읽는다, `::` 없는 실패(수집 오류)가 있다, 실패가 RERUN_MAX 개를 넘는다.
+# 캐시를 못 읽는다, `::` 없는 실패(수집 오류)가 있다, 실패가 RERUN_MAX 개를 넘는다, 첫 실행에서 세션 가드가 어겼다.
 # 다시 돌아서도 빨가면(--lfnf=none 이라 고를 것이 없어 5 로 끝나는 것도) 그 종료 코드가 이 단계의 것이다.
 run_pytest() {
   local code ids count
   # 캐시 경로는 따옴표로 한 낱말로 준다(PYTEST_ARGS 는 낱말로 나뉘지만 이 경로는 나뉘지 않는다)
-  .venv/bin/pytest $PYTEST_ARGS -o "cache_dir=$PYTEST_CACHE" "$@"; code=$?
+  rm -f "$GUARD_FILE"
+  RCM_GUARD_FILE="$GUARD_FILE" .venv/bin/pytest $PYTEST_ARGS -o "cache_dir=$PYTEST_CACHE" "$@"; code=$?
   [ "$code" -eq 0 ] && return 0
   if [ "$code" -ne 1 ]; then
     echo "rcm-ci: pytest 가 $code 로 끝났다 — 실패한 시험이 아니라 수집 · 세션 오류라 다시 돌리지 않는다"
@@ -292,6 +298,11 @@ run_pytest() {
   fi
   if ! ids=$("$PY" -I -X utf8 -c "$LASTFAILED" "$PYTEST_CACHE/v/cache/lastfailed" 2>/dev/null); then
     echo "rcm-ci: 실패한 시험을 캐시에서 읽지 못했거나 시험이 아닌 실패가 섞여 다시 돌리지 않는다"
+    return "$code"
+  fi
+  if [ -s "$GUARD_FILE" ]; then
+    echo "rcm-ci: 실패한 시험 말고도 세션 가드가 어겼다 — 다시 돌려 가리지 않고 그대로 빨갛다:"
+    head -n 10 "$GUARD_FILE" | sed 's/^/  /'
     return "$code"
   fi
   count=$(printf '%s\n' "$ids" | wc -l | tr -d ' ')
