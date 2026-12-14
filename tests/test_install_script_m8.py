@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -81,7 +82,11 @@ class Box:
             path.write_text(text)
             path.chmod(0o755)
         stamped = tmp_path / "rcm-install.sh"
-        stamped.write_text(script_text().replace("@RCM_VERSION@", VERSION))
+        # 릴리스 커밋은 자리표 대신 그 판을 찍는다(결정 575) —
+        # 찍힌 값이든 자리표든 시험의 판으로 바꾼다
+        stamped.write_text(
+            re.sub(r'(?m)^RCM_VERSION="[^"]*"$', f'RCM_VERSION="{VERSION}"', script_text())
+        )
         self.script = stamped
         self.env = {
             "PATH": f"{self.bin}:/usr/bin:/bin",
@@ -270,7 +275,10 @@ def test_wheel_flag_skips_the_download_and_says_so(box):
 
 def test_an_unstamped_copy_of_the_script_says_which_release_it_wants(box, tmp_path):
     raw = tmp_path / "raw.sh"
-    raw.write_text(script_text())
+    # 릴리스 뒤의 레포 사본에는 판이 찍혀 있다 — 찍지 않은 사본을 만들어 본다
+    raw.write_text(
+        re.sub(r'(?m)^RCM_VERSION="[^"]*"$', 'RCM_VERSION="@RCM_VERSION@"', script_text())
+    )
     done = subprocess.run(["sh", str(raw)], input=b"", env=box.env, capture_output=True, timeout=30)
     assert done.returncode == 1, text(done)
     assert "release" in text(done)

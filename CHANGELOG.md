@@ -7,6 +7,15 @@ of a key bumps that number and is listed here.
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-10
+
+rcm 1.0.0 needs less by hand. The first machine on a network becomes the main, `rcm setup` finds
+it, and a one-line installer sets up a worker or a coordinator. A paired worker, Python or Rust,
+can take over as the main, and workers, clients and the web page follow a main that moved. A
+worker can leave by itself (`rcm leave`) and prepares SSH for the main. Jobs go only to machines
+that can run them, a proven tree is not run again, and the page says where a job goes and why.
+The database does not change (v27).
+
 ### Added
 - **A paired Rust worker can be made the main, like a Python one ([#375](https://github.com/monocsp/remote_ci_monitor/pull/375)).** The Rust worker answers the old main's handover offer through a Python helper that runs the same runner (check, copy, seal, place), carries its progress in the heartbeat, stops claiming when the runner says the jobs must finish and restarts in the same process after a rollback. A worker that dies in the middle of a handover runs the Python worker until it ends (`handover-run.json`), a runner that refuses removes its own run file, two runners never run at once (`helper-handover.lock`), and the old main's worker removes the old server's secrets after it registered at the new main. See [A paired Rust worker](docs/operating.md#a-paired-rust-worker).
 - **A Rust worker follows `rcm leave` and prepares SSH like the Python worker ([#375](https://github.com/monocsp/remote_ci_monitor/pull/375)).** It reads the leave marker on every heartbeat and while it starts or retries to register (its own token only): `leaving` stops claims, cancels running jobs the usual way and hands the process over to the Python notifier; `left` blocks the token, waits for the jobs and cleans up. A paired Rust worker also runs a new helper `ssh` after registering and hourly, signed with the name the main registered it under. A helper process also no longer loses its start message to its parent watch (the cleanup helper sometimes hung). A verified 401 now ends a Rust worker with a cleanup of its computer too (start, dead queue, running; also in the front end before the binary is fetched), and `rcmw` sweeps the leftover `.rcm-left-<hex>` folders at start. `rcm leave` no longer treats a Rust worker specially: a beating process is the notifier. See [Leaving and SSH on a Rust worker](docs/operating.md#leaving-and-ssh-on-a-rust-worker).
@@ -3633,7 +3642,8 @@ Python 3.11+ standard library only — zero runtime dependencies. API schema: `s
 - No partial-upload resume: an interrupted snapshot upload ends as `cancelled`; run `rcm run` again.
 - Basic auth is clear text — use it only behind TLS (Tailscale HTTPS or a reverse proxy).
 
-[Unreleased]: https://github.com/monocsp/remote_ci_monitor/compare/v0.16.0...HEAD
+[Unreleased]: https://github.com/monocsp/remote_ci_monitor/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/monocsp/remote_ci_monitor/compare/v0.16.0...v1.0.0
 [0.16.0]: https://github.com/monocsp/remote_ci_monitor/compare/v0.15.1...v0.16.0
 [0.15.1]: https://github.com/monocsp/remote_ci_monitor/compare/v0.15.0...v0.15.1
 [0.15.0]: https://github.com/monocsp/remote_ci_monitor/compare/v0.14.2...v0.15.0

@@ -14,7 +14,7 @@
 # 받은 것을 `exec` 로 바꾸지 않는다: 그래야 trap 이 늘 임시 폴더를 지운다.
 # 출력은 영어다. 릴리스 커밋이 아래 RCM_VERSION 의 값을 찍는다(결정 575).
 
-RCM_VERSION="@RCM_VERSION@"
+RCM_VERSION="1.0.0"
 RCM_REPO="monocsp/remote_ci_monitor"
 RCM_API="https://api.github.com/repos/${RCM_REPO}/releases/tags"
 RCM_DOWNLOAD="https://github.com/${RCM_REPO}/releases/download"

@@ -99,7 +99,8 @@ def test_rp163_the_docs_say_re_pairing_keeps_the_worker_implementation():
 
 
 def test_rp162_the_changelog_names_the_lifted_limits():
-    unreleased = _read("CHANGELOG.md").split("\n## ", 2)[1]
+    # 1.0.0 릴리스 뒤에는 이 항목이 `[1.0.0]` 절에 있다
+    unreleased = _read("CHANGELOG.md").split("\n## [1.0.0]", 1)[1].split("\n## [", 1)[0]
     assert "Re-pairing keeps" in unreleased and "implementation" in unreleased
 
 

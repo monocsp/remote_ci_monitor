@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+# 1.0.0 릴리스 뒤에는 이 항목이 `[Unreleased]` 가 아니라 `[1.0.0]` 절에 있다 — 그 절을 읽는다
 import re
 from pathlib import Path
 
@@ -92,7 +93,7 @@ def test_lv110_both_guides_describe_the_ssh_line_and_never_say_not_prepared_for_
 
 def test_the_changelog_names_the_button_and_the_ssh_line_under_unreleased():
     text = read("CHANGELOG.md")
-    start = text.index("## [Unreleased]")
+    start = text.index("## [1.0.0]")
     unreleased = text[start : text.index("\n## [", start + 10)]
     line = next(
         entry

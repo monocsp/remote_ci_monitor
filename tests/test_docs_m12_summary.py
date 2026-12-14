@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+# 1.0.0 릴리스 뒤에는 이 항목이 `[Unreleased]` 가 아니라 `[1.0.0]` 절에 있다 — 그 절을 읽는다
 import re
 from pathlib import Path
 
@@ -63,6 +64,6 @@ def test_the_plan_api_table_has_the_here_route_and_the_real_whoami_shape():
 
 def test_the_changelog_lists_the_computer_following_summary_under_unreleased():
     log = read("CHANGELOG.md")
-    unreleased = section(log, "## [Unreleased]")
+    unreleased = section(log, "## [1.0.0]")
     assert "/api/here" in unreleased
     assert "summary" in unreleased.lower()

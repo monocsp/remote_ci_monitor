@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+# 1.0.0 릴리스 뒤에는 이 항목이 `[Unreleased]` 가 아니라 `[1.0.0]` 절에 있다 — 그 절을 읽는다
 import re
 from pathlib import Path
 
@@ -60,6 +61,6 @@ def test_lv97_operating_describes_what_leave_removes_and_what_stays():
 
 def test_lv84_the_changelog_names_the_command_under_unreleased():
     text = read("CHANGELOG.md")
-    unreleased = text[text.index("## [Unreleased]") :]
+    unreleased = text[text.index("## [1.0.0]") :]
     unreleased = unreleased[: unreleased.index("\n## [", 10)]
     assert "`rcm leave`" in unreleased

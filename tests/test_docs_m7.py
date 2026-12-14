@@ -7,6 +7,8 @@
 
 from __future__ import annotations
 
+# 릴리스 뒤에는 M7 항목이 `[Unreleased]` 가 아니라 그 판의 절(1.0.0)에 있다 — `[Unreleased]` 부터
+# M7 앞의 마지막 판 `[0.16.0]` 절 앞까지를 본다(test_docs_m5u 와 같은 방식)
 import re
 import tomllib
 from pathlib import Path
@@ -75,7 +77,7 @@ def test_uncommenting_the_needs_block_still_loads():
 
 def test_the_changelog_says_what_a_user_sees():
     text = CHANGELOG.read_text(encoding="utf-8")
-    unreleased = text[text.index("## [Unreleased]") :].split("\n## [", 1)[0]
+    unreleased = text[text.index("## [Unreleased]") :].split("\n## [0.16.0]", 1)[0]
     assert "A job is no longer sent to a machine that cannot run it" in unreleased
     assert "`[presets.needs]`" in unreleased
 
@@ -191,7 +193,7 @@ def test_the_routing_section_says_it_only_records_and_names_the_route_and_the_ke
 
 def test_the_changelog_and_the_plan_name_the_routing_route_and_the_new_keys():
     log = " ".join(CHANGELOG.read_text(encoding="utf-8").split())
-    unreleased = log[log.index("## [Unreleased]") :].split(" ## [", 1)[0]
+    unreleased = log[log.index("## [Unreleased]") :].split(" ## [0.16.0]", 1)[0]
     for name in ("`GET /api/routing?days=N`", "`rcm machines --decisions", "`expected_lane`"):
         assert name in unreleased, name
     plan = (ROOT / "PLAN.md").read_text(encoding="utf-8")
@@ -272,7 +274,7 @@ def test_uncommenting_the_trial_runs_line_still_loads():
 
 def test_the_changelog_says_what_a_user_sees_of_trial_runs():
     text = CHANGELOG.read_text(encoding="utf-8")
-    unreleased = text[text.index("## [Unreleased]") :].split("\n## [", 1)[0]
+    unreleased = text[text.index("## [Unreleased]") :].split("\n## [0.16.0]", 1)[0]
     flat = " ".join(unreleased.split())
     assert "Another computer proves itself before it takes the real jobs" in flat
     for phrase in ("`trial_needed`", "`trial_runs`", "`RCM_TRIAL=1`", "`trial_of`", "`rcm pause`"):
@@ -340,7 +342,7 @@ def test_plan_lists_the_new_routing_line_keys():
 
 def test_the_changelog_says_what_a_user_sees_of_the_fastest_machine_rule():
     text = CHANGELOG.read_text(encoding="utf-8")
-    unreleased = text[text.index("## [Unreleased]") :].split("\n## [", 1)[0]
+    unreleased = text[text.index("## [Unreleased]") :].split("\n## [0.16.0]", 1)[0]
     flat = " ".join(unreleased.split())
     assert "The server turns on sending jobs where they finish first by itself" in flat
     for phrase in ("`machine_choice`", "`yield_seconds`", "`waiting_for_machine`", "`rcm reload`"):
@@ -366,7 +368,7 @@ def test_the_docs_and_plan_say_what_an_unplaced_preset_and_the_repo_switch_do():
     flat = " ".join(
         CHANGELOG.read_text(encoding="utf-8")
         .split("## [Unreleased]", 1)[1]
-        .split("\n## [", 1)[0]
+        .split("\n## [0.16.0]", 1)[0]
         .split()
     )
     assert "--repo-share" in flat and "off by default" in flat

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+# 1.0.0 릴리스 뒤에는 이 항목이 `[Unreleased]` 가 아니라 `[1.0.0]` 절에 있다 — 그 절을 읽는다
 import re
 from pathlib import Path
 
@@ -81,7 +82,7 @@ def test_usage_guides_say_how_to_ssh_in_and_where_it_is_turned_off():
 
 def test_the_changelog_unreleased_names_the_feature():
     text = read("CHANGELOG.md")
-    unreleased = text[text.index("## [Unreleased]") :]
+    unreleased = text[text.index("## [1.0.0]") :]
     unreleased = unreleased[: unreleased.index("\n## [", 5)]
     assert "`ssh rcm-build-01`" in unreleased and "`POST /worker/ssh`" in unreleased
     assert "device_ssh = false" in unreleased
