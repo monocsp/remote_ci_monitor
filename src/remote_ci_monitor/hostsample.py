@@ -20,7 +20,7 @@ import time
 from collections import deque
 from collections.abc import Callable
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, NamedTuple
 
 from remote_ci_monitor.config import HostSection
 from remote_ci_monitor.core.hostparse import (
@@ -118,6 +118,28 @@ HOST_FACT_COMMANDS: dict[str, list[str]] = {
 }
 #: 있는지만 본다(실행하지 않는다) — 설치 안내를 고르는 데 쓴다
 PACKAGE_MANAGERS = ("brew", "apt-get", "dnf", "pacman")
+
+
+class PackageManagerNames(NamedTuple):
+    brew: str
+    apt: str
+    dnf: str
+    pacman: str
+
+
+def package_manager_names(managers: tuple[str, ...] = PACKAGE_MANAGERS) -> PackageManagerNames:
+    """허용 목록에서 패키지 관리자 이름을 이름으로 찾는다 — 순서에 기대지 않는다.
+
+    목록에 없는 이름이 있으면 KeyError 로 바로 터진다.
+    """
+    found = {}
+    for key, name in (("brew", "brew"), ("apt", "apt-get"), ("dnf", "dnf"), ("pacman", "pacman")):
+        if name not in managers:
+            raise KeyError(name)
+        found[key] = name
+    return PackageManagerNames(**found)
+
+
 #: 호스트 사실 명령에만 거는 로케일. 서버 · 워커의 `[[probes]]` 에는 걸지 않는다(TD54)
 HOST_FACT_ENV = {"LANG": "C", "LC_ALL": "C"}
 CONTAINER_MARKERS = ("/.dockerenv", "/run/.containerenv")

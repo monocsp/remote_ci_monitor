@@ -452,6 +452,15 @@ class PairStateWriter:
         self.update(registration="failed", reason=reason, reject_verified=True)
         self.write()
 
+    def release(self) -> None:
+        """exec 로 `rcmw` 에 넘기기 직전(M13 PR2) — 스레드를 멈추고 기다린 뒤 파일을 한 번 쓴다.
+        `exited` 는 쓰지 않는다. `rcmw` 는 pid 와 시작 시각이 같아 그 파일을 이어 쓴다."""
+        self._stop.set()
+        self._wake.set()
+        if self._thread is not None:
+            self._thread.join(timeout=5)
+        self.write()
+
     def close(self, code: int, reason: str) -> None:
         """스레드를 멈추고(join) `exited` 를 한 번 쓴다. `last_terminal` 은 건드리지 않는다 —
         멈춤 · 프로토콜 종료가 검증된 종료 증거를 덮지 않는다(340)."""

@@ -31,11 +31,23 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from remote_ci_monitor import __version__, follow, worker_binaries
+from remote_ci_monitor import __version__, follow, worker_binaries, worker_helper
+from remote_ci_monitor.client import (
+    MOVE_CHAIN_MAX,
+    MOVE_CHAIN_RESET_SECONDS,
+    SERVER_MOVED_FILE,
+    apply_moved_to_config,
+    move_chain_full,
+    moved_target,
+    redact_userinfo,
+    remember_move,
+    same_server,
+)
 from remote_ci_monitor.config import ConfigError, WorkerConfig
 
 #: 풀린 설정 가운데 Rust 에 넘기는 필드(F62). 토큰 · `server_name` 포함
@@ -52,17 +64,35 @@ HANDOFF_KEYS = frozenset(
         "git_fetch_timeout_seconds",
         "server_name",
         "accept_any",
+        "tree_cache_max_bytes",  # M11 PR2 — Rust 는 받기만 한다(캐시는 PR4)
         "host",
         "repos",
+        "pair_secret",  # M13 PR2 — 짝지은 워커의 비밀. Rust 가 관문을 연다(`Debug` 는 가린다)
     }
 )
 #: 앞단만 쓰는 필드 — 넘기지도 거절하지도 않는다
-FRONT_KEYS = frozenset({"implementation", "rust_binary", "path"})
-#: Rust 가 아직 모르는 필드 — 기본값이 아니면 관문이 거절한다(결정 390). `pair_secret` 은 M5t-c
-#: PR3 이 M5u PR4 보다 먼저 머지돼 PR4 가 넣었다(§4.10 표의 첫 줄)
-RUST_REFUSED_KEYS = frozenset({"pair_secret"})
+FRONT_KEYS = frozenset({"implementation", "rust_binary", "path", "ssh_port", "ssh_authorized_keys"})
+#: Rust 가 아직 모르는 필드 — 기본값이 아니면 관문이 거절한다(결정 390). M13 PR2 가 `pair_secret` 을
+#: 넘기기 키로 옮겨 지금은 비어 있다. 새 필드가 생기면 여기에 먼저 넣는다
+RUST_REFUSED_KEYS: frozenset[str] = frozenset()
 #: 넘기기 문서의 설정 밖 키 — 앞단이 잰 Python 버전, `--once`, 따라가기 상태, 다시 실행 방법
-FRONT_STATE_KEYS = ("python", "once", "following", "follow_tail", "restart")
+#: `helper`(M13 PR3)는 도우미를 띄울 명령(`{argv, tail}`)이고 `configured_server` 는 설정의 글이다 —
+#: 찾은 서버면 `auto`. 둘 다 `WorkerConfig` 의 필드가 아니라 앞단이 정해 싣는다
+FRONT_STATE_KEYS = (
+    "python",
+    "once",
+    "following",
+    "follow_tail",
+    "restart",
+    "helper",
+    "configured_server",
+)
+
+#: 앞단이 `--server` · 환경 변수로 한 번 준 주소로 바이너리를 띄울 때 싣는 env(값 `1`). 그 주소는
+#: 설정의 글이 아니라 바이너리도 `server-moved.json` 을 읽지도 쓰지도 않는다. 넘기기 문서의 키
+#: 목록은 벡터가 잠그므로 문서에 키를 더하지 않고 env 로 알린다(Rust 쪽의 같은 이름은
+#: `rust/rcmw/src/worker.rs`)
+ONE_TIME_SERVER_ENV = "RCM_WORKER_SERVER_ONE_TIME"
 #: `[[repos]]` 한 항목에서 넘기는 키(스토어 `release` 프로파일은 워커가 쓰지 않는다)
 REPO_KEYS = ("name", "url", "token_file")
 #: `restart` 의 키(결정 393)
@@ -75,6 +105,34 @@ VERSION_TIMEOUT_SECONDS = 10.0
 
 class LaunchError(Exception):
     """바이너리를 쓸 수 없다 — 부르는 쪽이 한 줄과 종료 2 로 끝낸다."""
+
+
+class HandingOver(LaunchError):
+    """서버가 교체 중이라(503 `handing_over`) 바이너리를 내주지 않는다 — 기다렸다가 다시 받는다."""
+
+
+class MovedAway(LaunchError):
+    """옛 메인이 새 메인으로 옮겨 갔다고 알렸다(503 `handed_over` + `to_url`)."""
+
+    def __init__(self, to: str):
+        super().__init__(f"the coordinator moved to {to}")
+        self.to = to
+
+
+#: 짝지은 설정이 바이너리를 못 받을 때의 물러섬(5 → 60초, §4.2 6)
+RETRY_START_SECONDS = 5.0
+RETRY_MAX_SECONDS = 60.0
+
+
+def _worker_exit_type() -> type[Exception]:
+    from remote_ci_monitor.remote_worker import WorkerExit
+
+    return WorkerExit
+
+
+#: 교체 중에 바이너리를 다시 받기까지(기동 요청과 같은 5초)와 그 잠 — 시험이 갈아 끼운다
+HANDOVER_WAIT_SECONDS = 5.0
+_launch_sleep = time.sleep
 
 
 def key_set_problems(cls: type = WorkerConfig) -> list[str]:
@@ -94,7 +152,9 @@ def refuse_unsupported(cfg: WorkerConfig) -> None:
     찾기 갈래보다 앞이라 mDNS 질의 · 부모가 넘긴 `RCM_SERVER` 읽기 · 요청이 0건이다."""
     if getattr(cfg, "implementation", "python") != "rust":  # mutcheck: m5u-paired-config-runs-rust
         return
-    if cfg.wants_discovery:
+    # 짝지은 `auto` 는 받는다(M13 PR3) — 앞단이 hello 를 통과한 서버를 찾아 넘긴다. 짝짓지 않은
+    # `auto` 는 증명 없이 토큰을 아무 응답자에게 보내게 되므로 지금처럼 거절한다
+    if cfg.wants_discovery and not cfg.pair_secret:  # mutcheck: m13-paired-auto-refused
         raise ConfigError(f'server = "{cfg.server}" {REFUSED_TAIL}')
     defaults = WorkerConfig()
     for name in sorted(RUST_REFUSED_KEYS):
@@ -271,6 +331,14 @@ def find_binary(cfg: WorkerConfig, *, state: Any = None, tail: str | None = None
     except worker_binaries.VersionMismatch as e:
         raise LaunchError(version_refused(follow.clean(e.served), state, tail)) from None
     except worker_binaries.FetchError as e:
+        if e.status == 503:  # mutcheck: m9-front-end-binary-503-exits
+            if e.body.get("code") == "handing_over":
+                raise HandingOver(str(e)) from None
+            to = moved_target(e.body)
+            if to is not None:
+                raise MovedAway(to) from None
+        if e.retry and cfg.pair_secret:  # mutcheck: rs-paired-fetch-failure-exits-2
+            raise  # 짝지은 설정은 물러서며 다시 한다 — `run_rust` · `binary_row` 가 받는다
         raise LaunchError(f"{NEEDS_BINARY} — cannot get it from {cfg.server}: {e}") from None
     return check_file(path, "rcmw", machine=None)
 
@@ -302,6 +370,11 @@ def binary_row(cfg: WorkerConfig) -> BinaryRow:
         path = find_binary(cfg)
     except LaunchError as e:
         return BinaryRow((CHECK_ROW, False, " · ".join(str(e).splitlines())))
+    except worker_binaries.FetchError as e:
+        # 짝지은 설정의 다시 해 볼 실패 — 시작은 물러서며 다시 하지만 점검은 FAIL 한 줄이다
+        return BinaryRow(
+            (CHECK_ROW, False, f"{NEEDS_BINARY} — cannot get it from {cfg.server}: {e}")
+        )
     except worker_binaries.NoServedBinary as e:
         # 시작은 Python 워커로 돈다(Q4 (a)) — 고른 구현이 돌지 않으니 점검에서는 실패로 말한다
         return BinaryRow(
@@ -332,6 +405,10 @@ def handoff(
     바뀌면 드레인하고 다시 실행하나」(`_worker_follow_policy` 의 첫 값)이고 `follow_tail` 은
     따라가지 않는 이유 꼬리다. `restart` 는 다시 실행할 방법이다(결정 393) — Rust 는 인터프리터
     경로도 `RESTART` 도 모르므로 앞단이 실어 준다."""
+    # 메인이 옮겨 갔으면 파일의 `to` 로 시작한다(M9 PR2, §4.2 8) — rcmw 는 그 파일로 `server` 를
+    # 정하지 않고 짝짓기도 하지 않으므로 앞단이 시작할 때의 규칙을 적용해 `server` 를 정해 넘긴다.
+    # `cmd_worker` 가 이미 적용했으면 같은 결과를 돌려주고 아무것도 다시 하지 않는다
+    apply_moved_to_config(cfg, cfg.data_path / SERVER_MOVED_FILE)
     doc: dict[str, Any] = {}
     for name in sorted(HANDOFF_KEYS - {"host", "repos", "data_dir"}):
         doc[name] = getattr(cfg, name)
@@ -347,7 +424,20 @@ def handoff(
         "drop_env": list(follow.BOOT_ENV),
         "stamp_env": follow.ENV_WORKER_RESTARTED_AT,
     }
+    # 도우미를 띄울 명령(§4.6) — `rcmw` 가 `+ [종류, "--", *꼬리]` 를 붙인다. 꼬리는 원래 인자라
+    # 토큰도 비밀도 없다(토큰은 플래그로 줄 수 없고 비밀은 설정 파일 · env 에서 다시 읽힌다)
+    doc["helper"] = {"argv": worker_helper.helper_argv(), "tail": list(follow_argv)}
+    doc["configured_server"] = configured_server_text(cfg)
     return doc
+
+
+def configured_server_text(cfg: WorkerConfig) -> str:
+    """세션 폴더의 주인과 `server-moved.json` 의 `from` 이 되는 설정의 글(§4.7). 찾은 서버(짝지은
+    `auto`)면 `auto` 이고 그 밖에는 설정에 적힌 글이다 — 찾거나 옮긴 주소가 아니다. `remote_worker.
+    owner_of` 와 같은 규칙이라 두 구현의 주인이 늘 같다."""
+    if getattr(cfg, "discovered_server", False):
+        return "auto"
+    return str(getattr(cfg, "configured_server", None) or cfg.server)
 
 
 def handoff_fd(doc: Mapping[str, Any]) -> int:
@@ -396,12 +486,66 @@ def run_rust(
     follow_start: Callable[[Any, Any], Any],
     follow_policy: Callable[[Any], tuple[bool, str | None]],
     err: Callable[[str], None],
+    worker: Any = None,
+    clock: Callable[[], float] = time.time,
+) -> int | None:
+    """`_run_rust` 를 감싼다 — 짝지은 설정이면 exec 로 넘기지 않고 끝나는 모든 길에서 상태 파일에
+    `exited` 를 쓴다(리뷰 4 MED 2). `None`(Python 워커로 계속)은 같은 상태 파일을 이어 쓰므로
+    닫지 않는다."""
+    if worker is None:
+        return _run_rust(
+            args,
+            cfg,
+            follow_start=follow_start,
+            follow_policy=follow_policy,
+            err=err,
+            worker=None,
+            clock=clock,
+        )
+    worker.open_pair_state()
+    code: int | None = 1  # 예외로 나가면 1
+    try:
+        code = _run_rust(
+            args,
+            cfg,
+            follow_start=follow_start,
+            follow_policy=follow_policy,
+            err=err,
+            worker=worker,
+            clock=clock,
+        )
+        return code
+    finally:
+        if code is not None:  # mutcheck: m13-front-exits-without-exited
+            worker.close_pair_state(code)
+
+
+def _run_rust(
+    args: Any,
+    cfg: WorkerConfig,
+    *,
+    follow_start: Callable[[Any, Any], Any],
+    follow_policy: Callable[[Any], tuple[bool, str | None]],
+    err: Callable[[str], None],
+    worker: Any = None,
+    clock: Callable[[], float] = time.time,
 ) -> int | None:
     """`cmd_worker` 의 Rust 갈래 — 따라가기 ① 뒤 바이너리 검사, 넘기기, exec. 돌아오면 종료 코드.
 
     None 은 「Python 워커로 돈다」이다. 서버가 그 버전의 바이너리가 없다고 404
     `no_worker_binary` 로 답한 때만이다(Q4 (a), 결정 365) — 한 줄을 남긴다. 그 밖의 바이너리
     문제는 종료 2 이고 물러나지 않는다(결정 362)."""
+    if worker is not None:
+        # 짝지은 설정(M13 PR2, §4.2 5) — 따라가기와 바이너리 받기는 토큰을 싣는다. 서버가
+        # 증명한 뒤에만 그 길로 간다. `check_protocol` 이 J2 ~ J13 을 판정하고, 물러서며
+        # 기다리고, 검증된 401 이면 종료 0
+        if getattr(args, "follow_enabled", False) or not cfg.rust_binary:
+            try:
+                worker.check_protocol()  # mutcheck: rs-front-end-skips-the-gate
+            except _worker_exit_type() as e:
+                if e.message:
+                    err(e.message)
+                return e.code
     state = None
     if getattr(args, "follow_enabled", False):
         try:
@@ -410,15 +554,94 @@ def run_rust(
             err(str(e))
             return 2
     following, tail = follow_policy(state)
-    try:
-        binary = find_binary(cfg, state=state, tail=tail)
-    except worker_binaries.NoServedBinary as e:
-        err(f"no rcmw {e.version} for {e.target} on the server — running the Python worker")
-        return None
-    except LaunchError as e:
-        for line in str(e).splitlines():
-            err(line)
-        return 2  # mutcheck: m5u-impl-falls-back-to-python
+    # 설정의 글을 먼저 붙잡는다 — 아래에서 `cfg.server` 를 옮긴 곳으로 바꿔도 넘기기가 그것을
+    # 「사람이 고친 server」로 읽어 파일을 지우지 않게(`cmd_worker` 가 이미 했으면 그대로다)
+    apply_moved_to_config(cfg, cfg.data_path / SERVER_MOVED_FILE)
+    skipped = bool(getattr(cfg, "moved_skipped", False))
+    hops = 0
+    hopped_at = 0.0
+    said = False
+    said_chain = False
+    retry_wait = RETRY_START_SECONDS
+    said_self = False
+    moved_path = cfg.data_path / SERVER_MOVED_FILE
+    while True:
+        try:
+            binary = find_binary(cfg, state=state, tail=tail)
+            break
+        except worker_binaries.FetchError as e:
+            # 짝지은 설정의 다시 해 볼 실패(find_binary 가 짝지은 설정만 올린다) — 5초부터 60초까지
+            err(f"cannot get the rcmw from {cfg.server}: {e} — retrying in {retry_wait:.0f}s")
+            _launch_sleep(retry_wait)
+            retry_wait = min(retry_wait * 2, RETRY_MAX_SECONDS)
+            if worker is not None:
+                worker.pair.invalidate()  # 다음 요청 앞에 hello 가 선다
+        except worker_binaries.NoServedBinary as e:
+            err(f"no rcmw {e.version} for {e.target} on the server — running the Python worker")
+            return None
+        except HandingOver:
+            # 교체 중이다 — 종료 2 가 아니라 기다렸다가 다시 받는다(M9 PR2, 서비스 밖의 워커도 산다)
+            if not said:
+                said = True
+                err("the coordinator is being handed over — waiting")
+            _launch_sleep(HANDOVER_WAIT_SECONDS)
+        except MovedAway as m:
+            if same_server(m.to, cfg.server):
+                if not said_self:
+                    said_self = True
+                    err(f"{cfg.server} announced its own address as the new coordinator — waiting")
+                _launch_sleep(HANDOVER_WAIT_SECONDS)  # 자기 자신을 가리킨다 — 옮김이 아니다
+                continue
+            # 짝지은 기기는 알림의 주소가 같은 신원을 증명해야 옮긴다(M9 결정 310). 아니면 토큰도
+            # 파일도 exec 도 없이 기다렸다가 다시 묻는다
+            proved = worker is None or worker.pair.hello_at(m.to).verdict == "ok"
+            if not proved:  # mutcheck: m13-front-follows-an-unproved-move
+                err(
+                    f"{redact_userinfo(m.to)} was announced as the new coordinator but does not"
+                    " prove its identity — not following it"
+                )
+                _launch_sleep(HANDOVER_WAIT_SECONDS)
+                continue
+            # 한 번 준 주소는 파일을 읽지도 쓰지도 않는다 — 사슬은 이 실행의 `hops` 만 센다. 아니면
+            # 파일의 `chain` 이 앞단이 다시 뜬 횟수를 건넨다(exec 마다 `hops` 는 0 에서 시작한다)
+            if m.to.startswith("https://"):
+                err(f"not following the coordinator to {m.to}")
+                return 2
+            if hops and clock() - hopped_at > MOVE_CHAIN_RESET_SECONDS:
+                hops = 0  # 오래된 사슬은 잊는다 — 임시로 서로를 가리킨 서버를 영영 못 따르지 않게
+            if hops >= MOVE_CHAIN_MAX or (not skipped and move_chain_full(moved_path, clock())):
+                # 방금 세 번 옮겼다 — 따르지 않는다. 종료 2 가 아니라 기다린다: 사슬이 오래되면
+                # 잊히고 서버가 다른 답을 줄 수도 있다(Rust 워커 · Python 워커와 같다). 줄은 한 번
+                if not said_chain:  # mutcheck: m13-front-exits-at-the-chain-limit
+                    said_chain = True
+                    times = hops or MOVE_CHAIN_MAX
+                    err(f"not following the coordinator to {m.to}: moved {times} times — waiting")
+                _launch_sleep(HANDOVER_WAIT_SECONDS)
+                continue
+            err(f"server moved: {cfg.server} → {m.to}")
+            if not skipped:
+                try:
+                    remember_move(
+                        moved_path,
+                        configured=getattr(cfg, "configured_server", None) or cfg.server,
+                        current=cfg.server,
+                        to=m.to,
+                        pair_id=None,
+                        at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(clock())),
+                    )
+                except OSError as oe:
+                    err(f"cannot remember the move: {oe.strerror or oe}")
+            cfg.server = m.to
+            if worker is not None:
+                # 클라이언트 · 관문 · 따라가기의 관문이 다 새 서버의 것이다 — 아니면 토큰 요청이
+                # `PairElsewhere` 로 막혀 못 받고, Python 워커로 이어 가도 옛 서버로 간다
+                worker._move_to(m.to)  # mutcheck: m13-front-keeps-the-old-gate-after-a-move
+            hops += 1
+            hopped_at = clock()
+        except LaunchError as e:
+            for line in str(e).splitlines():
+                err(line)
+            return 2  # mutcheck: m5u-impl-falls-back-to-python
     doc = handoff(
         cfg,
         once=bool(getattr(args, "once", False)),
@@ -426,9 +649,17 @@ def run_rust(
         follow_tail=tail,
         follow_argv=args.follow_argv,
     )
+    if worker is not None:
+        worker.release_pair_state()  # 스레드를 멈춘다 — `exited` 는 쓰지 않고 `rcmw` 가 이어 쓴다
     try:
-        exec_rust(binary, doc, args.follow_argv, environ=os.environ, execve=args.follow_execve)
+        # 부모에게 물려받은 표지는 지우고 이 실행이 한 번 준 주소일 때만 싣는다
+        environ = {k: v for k, v in os.environ.items() if k != ONE_TIME_SERVER_ENV}
+        if skipped:
+            environ[ONE_TIME_SERVER_ENV] = "1"
+        exec_rust(binary, doc, args.follow_argv, environ=environ, execve=args.follow_execve)
     except OSError as e:
         err(f"cannot start {binary}: {e.strerror or e}")
+        if worker is not None:
+            worker.close_pair_state(1, after_release=True)  # 넘기기 전에 놓았어도 `exited` 는 쓴다
         return 1
     return 0  # 가짜 execve 가 돌아온 경우(시험)

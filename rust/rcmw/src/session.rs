@@ -126,6 +126,21 @@ pub fn owner_of(server: &str, server_name: &str, token_name: &str) -> Value {
     ])
 }
 
+/// 새 폴더에 쓰는 주인(첫째)과 제 것으로 받아들이는 주인들(M13 PR3, 결정 691). 주인은 설정의 글
+/// (`configured`, 찾은 서버면 `auto`)로 센다. 설정이 `auto` 가 아니면 지금 붙은 주소(`server`)로 센
+/// 폴더도 받는다 — 옮긴 서버로 시작한 앞 프로세스가 남긴 것이다. Python `owner_of` ·
+/// `owner_alternates` 와 같고 `tests/vectors/pairing/owner.json` 이 두 쪽을 묶는다
+pub fn owners_for(configured: &str, server: &str, server_name: &str, token_name: &str) -> (Value, Vec<Value>) {
+    let configured = if py_strip(configured).is_empty() { "auto" } else { configured }; // mutcheck: rs-owner-ignores-configured-text
+    let primary = owner_of(configured, server_name, token_name);
+    if py_strip(configured) == "auto" {
+        return (primary, Vec::new());
+    }
+    let other = owner_of(server, server_name, token_name);
+    let alts = if other.same(&primary) { Vec::new() } else { vec![other] }; // mutcheck: rs-owner-only-the-config-text
+    (primary, alts)
+}
+
 // ── 락 ───────────────────────────────────────────────────────────────────────
 
 /// Python `try_lock`: `flock(LOCK_EX | LOCK_NB)` 로 잠가 본다. 잠그면 fd(놓으면 풀린다), 누가 쥐고
@@ -604,6 +619,17 @@ struct OkAt {
     written: f64,
 }
 
+/// 죽은 세션들의 잠금을 놓는다 — 놓은 수
+pub fn release_locks(dead: &mut [DeadSession]) -> usize {
+    let mut n = 0;
+    for d in dead {
+        if d.lock.take().is_some() { // mutcheck: rs-dead-locks-kept-over-cleanup
+            n += 1;
+        }
+    }
+    n
+}
+
 /// 이 프로세스의 세션 폴더 S 와 잠근 죽은 세션들(Python `RemoteWorker` 의 세션 부분)
 pub struct SessionDir {
     pub dir: PathBuf,
@@ -628,6 +654,19 @@ impl SessionDir {
         data_path: &Path,
         session_id: &str,
         owner: Value,
+        grace_seconds: f64,
+        notes: Arc<Notes>,
+    ) -> Result<SessionDir, String> {
+        Self::prepare_with(data_path, session_id, owner, &[], grace_seconds, notes)
+    }
+
+    /// `prepare` 와 같고, 이미 남은 폴더의 주인으로 `alt_owners` 도 받아들인다 — 옮긴 주소로 센 폴더(M9 PR2,
+    /// Python `owner_alternates`)
+    pub fn prepare_with(
+        data_path: &Path,
+        session_id: &str,
+        owner: Value,
+        alt_owners: &[Value],
         grace_seconds: f64,
         notes: Arc<Notes>,
     ) -> Result<SessionDir, String> {
@@ -662,7 +701,7 @@ impl SessionDir {
             if entry == own || !entry.is_dir() || !is_session_name(&name_of(&entry)) {
                 continue;
             }
-            if !outbox::read_json(&entry.join("owner.json")).is_some_and(|o| o.same(&owner)) { // mutcheck: rs-adopt-foreign-session
+            if !outbox::read_json(&entry.join("owner.json")).is_some_and(|o| o.same(&owner) || alt_owners.iter().any(|a| o.same(a))) { // mutcheck: rs-adopt-foreign-session
                 continue; // 남의 폴더 · 주인 없는 폴더는 잠가 보지도 않는다(W9 · 결정 325)
             }
             let Some(dlock) = try_lock(&entry.join("lock")) else {
@@ -736,6 +775,12 @@ impl SessionDir {
         }
         self.previous.clear();
         self.unverified.clear();
+    }
+
+    /// 죽은 세션 폴더의 잠금을 모두 놓는다(M13 PR4, F36) — 치우기 도우미(M10 의 3b)가 잠긴 폴더를 살아 있는
+    /// 워커로 읽고 멈추지 않게. 자기 세션의 잠금은 쥔 채로 둔다
+    pub fn release_dead_locks(&mut self) -> usize {
+        release_locks(&mut self.dead)
     }
 
     /// Python `_drop_own_session`: 등록하지 못한 시작의 제 폴더를 지운다(P6 GAP1)
@@ -929,6 +974,78 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn rp201_releasing_the_dead_locks_frees_the_flock_for_the_cleanup_helper() {
+        let dir = scratch("rp201-locks");
+        let lock = dir.join("lock");
+        let fd = try_lock(&lock).expect("the first lock");
+        let mut dead = vec![DeadSession { session_id: sid('b'), path: dir.clone(), lock: Some(fd), verdicts: vec![], unjudged: vec![] }];
+        assert!(try_lock(&lock).is_none(), "still held");
+        assert_eq!(release_locks(&mut dead), 1);
+        // 병렬로 도는 다른 시험이 그 사이에 fork 하면 자식이 exec 하기 전까지 fd 사본을 쥔다(O_CLOEXEC 는
+        // exec 때 닫힌다). 그 잠깐은 기다린다 — 정말로 놓지 않았다면 5초 안에도 풀리지 않는다
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut freed = try_lock(&lock).is_some();
+        while !freed && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            freed = try_lock(&lock).is_some();
+        }
+        assert!(freed, "the lock was kept");
+    }
+
+    fn texts(v: &Value, key: &str) -> Vec<String> {
+        match v.get(key) {
+            Some(Value::Array(items)) => items.iter().map(|i| i.as_str().unwrap().to_string()).collect(),
+            _ => panic!("no list {key}"),
+        }
+    }
+
+    #[test]
+    fn rp196_b_an_empty_configured_text_is_counted_as_auto() {
+        let (empty, _) = owners_for("", "http://192.0.2.20:8787", "main-mac", "w1");
+        let (auto, _) = owners_for("auto", "http://192.0.2.99:8787", "main-mac", "w1");
+        assert!(empty.same(&auto), "an empty text must give the same owner as auto");
+    }
+
+    #[test]
+    fn rp196_the_owner_is_the_configured_text_and_the_moved_address_is_also_taken() {
+        // RP196 — 같은 벡터를 Python(`tests/test_worker_owner_m13.py`)도 먹는다
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/vectors/pairing/owner.json");
+        let doc = json::parse(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let name = doc.get("token_name").and_then(Value::as_str).unwrap().to_string();
+        let server_name = doc.get("server_name").and_then(Value::as_str).unwrap().to_string();
+        let Some(Value::Array(cases)) = doc.get("cases") else { panic!("no cases") };
+        assert!(cases.len() >= 5);
+        for case in cases {
+            let id = case.get("id").and_then(Value::as_str).unwrap();
+            let configured = case.get("configured_server").and_then(Value::as_str).unwrap();
+            let server = case.get("server").and_then(Value::as_str).unwrap();
+            let (primary, alts) = owners_for(configured, server, &server_name, &name);
+            let mut want_write: Vec<Value> = Vec::new();
+            for t in texts(case, "write") {
+                let o = owner_of(&t, &server_name, &name);
+                if !want_write.iter().any(|w| w.same(&o)) {
+                    want_write.push(o);
+                }
+            }
+            assert_eq!(want_write.len(), 1, "{id}");
+            assert!(primary.same(&want_write[0]), "{id}: write");
+            let mut want_accept: Vec<Value> = Vec::new();
+            for t in texts(case, "accept") {
+                let o = owner_of(&t, &server_name, &name);
+                if !want_accept.iter().any(|w| w.same(&o)) {
+                    want_accept.push(o);
+                }
+            }
+            let mut got = vec![primary];
+            got.extend(alts);
+            assert_eq!(got.len(), want_accept.len(), "{id}: accept count");
+            for (g, w) in got.iter().zip(&want_accept) {
+                assert!(g.same(w), "{id}: accept");
+            }
+        }
     }
 
     fn vector(name: &str) -> Value {
@@ -1231,6 +1348,25 @@ mod tests {
         }
         assert_eq!(std::fs::read(&foreign_owner).unwrap(), before);
         kill_group(pid);
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn m9_a_folder_owned_by_the_moved_address_is_adopted_with_the_second_owner() {
+        // 옮긴 주소로 센 폴더도 받아들인다(Python `owner_alternates`) — 받아들이지 않으면 끝난 잡의 결과를 잃는다
+        let data = scratch("alt");
+        let moved = owner_of("http://127.0.0.1:9001", "", "build-02");
+        dead_folder(&data, &sid('f'), Some(&moved));
+        let (_, plain) = {
+            let (seen, n) = notes();
+            (seen, SessionDir::prepare(&data, &sid('a'), owner(), 1.0, n).unwrap())
+        };
+        assert!(plain.dead.iter().all(|d| d.session_id != sid('f')), "adopted a folder of another owner without being told");
+        drop(plain);
+        let (_, n) = notes();
+        let both = SessionDir::prepare_with(&data, &sid('b'), owner(), &[moved], 1.0, n).unwrap();
+        assert!(both.dead.iter().any(|d| d.session_id == sid('f')), "did not adopt the folder counted with the moved address");
+        drop(both);
         let _ = std::fs::remove_dir_all(&data);
     }
 

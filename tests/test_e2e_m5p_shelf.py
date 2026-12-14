@@ -20,6 +20,7 @@ from typing import Any
 
 import pytest
 
+from home_isolation import XDG_SUBDIRS, points_outside
 from remote_ci_monitor import cli as cli_mod
 from remote_ci_monitor import server as server_mod
 from remote_ci_monitor.cli import main
@@ -84,7 +85,10 @@ def env(monkeypatch, tmp_path):
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
-    for var in ("XDG_CONFIG_HOME", "RCM_LABEL", "RCM_CONFIG", "RCM_SERVER", "RCM_TOKEN"):
+    # 셸에 XDG 가 있어도 설정 · 상태 · 데이터 · 캐시가 진짜 홈으로 새지 않게 모두 이 홈 아래로
+    for var, sub in XDG_SUBDIRS:
+        monkeypatch.setenv(var, str(home / sub))
+    for var in ("RCM_LABEL", "RCM_CONFIG", "RCM_SERVER", "RCM_TOKEN"):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setattr(cli_mod, "SHELF_WAIT_SECONDS", 30)
 
@@ -123,6 +127,19 @@ def wait_active(s: Server, job_id: int, timeout: float = 30) -> dict[str, Any]:
             return body
         time.sleep(0.2)
     raise AssertionError(f"#{job_id} never became active")
+
+
+@pytest.fixture
+def shell_xdg(monkeypatch):
+    # 개발자 셸처럼 XDG 가 진짜 폴더를 가리킨다 — env 픽스처보다 먼저 깔린다
+    for var, _ in XDG_SUBDIRS:
+        monkeypatch.setenv(var, "/nonexistent-real-xdg/" + var)
+
+
+def test_the_env_fixture_keeps_home_and_xdg_under_tmp_path(shell_xdg, env, tmp_path):
+    import os
+
+    assert points_outside(dict(os.environ), tmp_path) == []
 
 
 def test_cb22_the_link_rcm_run_keep_prints_opens(live, env, tree, capsys):

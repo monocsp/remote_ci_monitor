@@ -133,7 +133,7 @@ def test_pi28_an_older_build_refuses_a_newer_database_and_does_not_change_it(tmp
 
 def test_pi28_the_guard_still_opens_the_database_only_for_rcm_token():
     text = (ROOT / "tools" / "guard_production.py").read_text()
-    assert 'DB_OPENING = frozenset({"token"})' in text
+    assert 'DB_OPENING = frozenset({"token", "web"})' in text
 
 
 # ── 토큰 칸 · token_pair_id(F2 · F65) ──────────────────────────────────────
@@ -1492,9 +1492,12 @@ EXTRA_BRANCHES = [
     "/jobs/1/priority",
     "/jobs/1/artifacts/archive",
     "/jobs/1/tree/manifest",
+    "/jobs/1/run-again",  # M11 PR3 — 익명 POST 는 401 이어야 한다
     "/worker/jobs/1/log",
     "/worker/jobs/1/artifacts",
     "/worker/jobs/1/tree",
+    "/worker/jobs/1/manifest",  # M11
+    "/worker/jobs/1/blobs",
     "/api/repos/app/release/versions",
     "/api/repos/app/release/versions/1",
     "/api/repos/app/release/versions/1/listing",

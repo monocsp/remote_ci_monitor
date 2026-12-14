@@ -196,16 +196,20 @@ def show(
     in_wsl: bool,
     out: Any,
     say: Callable[[str], None],
+    coordinator: str | None = None,
 ) -> None:
-    """② 기기 화면: stdout 에 기기 줄과 코드 줄을 한 번(코드는 이 두 줄에만 있다). LAN 모드이고
-    WSL 안이면 stderr 에 경고 한 줄을 「waiting」 줄보다 먼저 낸다(결정 424, F49)."""
+    """② 기기 화면: stdout 에 기기 줄과 코드 줄을 한 번(코드는 이 두 줄에만 있다). 역할 없는
+    setup 이 코디네이터를 찾아서 정했으면(`coordinator`, M8 §4.3) 그 줄이 코드 줄 앞에 하나 더
+    든다. LAN 모드이고 WSL 안이면 stderr 에 경고 한 줄을 「waiting」 줄보다 먼저 낸다(결정 424,
+    F49)."""
     from remote_ci_monitor import cli
 
     name = _name(device)
     lines = (
         f"this machine: {name} · {device.os_name} · rcm {device.version} · asks to be a "
         f"{device.role}\n"
-        f"code: {cpair.format_pair_code(device.code)}  — type it on the coordinator's web page "
+        + (f"{coordinator}\n" if coordinator else "")
+        + f"code: {cpair.format_pair_code(device.code)}  — type it on the coordinator's web page "
         f"(Nearby tab), next to {name} · {device.short}\n"
     )
     try:

@@ -45,18 +45,50 @@ the files:
 |---|---|---|
 | nothing — a merge into `dev` with the same files as the tested head | gitleaks | `same files as <sha> · …` |
 | only documents: `*.md` in the root, `LICENSE`, `docs/`, `*.md` under `.claude/`, `tests/test_docs_*.py` | ruff, the tests that read documents, the web tests, the wheel, the install smoke, gitleaks; not `scripts/mutcheck.py` | `documents only since <sha> · …` |
-| anything else, or anything it could not read | every step | `rcm job <N> passed` |
+| anything else, or anything it could not read | every step; `scripts/mutcheck.py` only for the changed files (below) | `rcm job <N> passed` |
 
 Seven days after the last run of every step, every step runs again: a short run never extends that
 limit. The decision is made by the copy of `tools/ci_plan.py` that is on `origin/dev`, so a pull
 request cannot judge itself. A docs test that `scripts/mutcheck.py` or another test file uses counts
 as code.
 
+Before it asks, the script fetches `dev` from the public repository
+(`https://github.com/monocsp/remote_ci_monitor.git`) into `refs/remotes/origin/dev`: the worker's
+own `origin` is a mirror that holds only the job's ref, so its `dev` is missing or old. The fetch
+uses no token, never prompts, and gets 60 seconds, counted by the script (no `timeout` command; old
+macOS has none). When it fails or runs out of time, the script stops it and its children and goes on
+with the mirror's `dev`; without one, every step runs. A run forced with `plan=full` does not fetch.
+
 To run every step anyway, give the preset its input:
 
 ```sh
 cd ~ && rcm run rcm-ci --source git_ref --ref <branch> -f plan=full --no-wait
 ```
+
+**The mutation check runs only what a pull request touches.** `rcm/ci` does not run every mutant of
+`scripts/mutcheck.py` any more (decided on 2026-12-10): after the 1.0.0 bundles the whole set took more than an hour by itself and pushed the job
+past its 90-minute limit. In a full run the job asks for the mutants whose mutated file, or a test file
+that should catch them, changed since the merge base with `origin/dev`
+(`scripts/mutcheck.py --changed-since <sha>`). A cargo mutant also counts when the Rust module its
+test filter names changed. When `scripts/mutcheck.py` itself changed, its new and edited entries
+run too. When the merge base or the diff cannot be read, every mutant runs; when nothing is touched,
+the step passes at once and says so. The preset input `mutcheck` picks:
+
+| `mutcheck` | what the job does |
+|---|---|
+| `changed` (default; any other value too) | the steps above, with the mutants of the changed files in a full run |
+| `off` | the steps above, without the mutation check |
+| `on` | the steps above, with every mutant in a full run |
+| `only` | the virtual environment, the dependencies and every mutant alone; it posts the commit status `rcm/mutcheck`, never `rcm/ci` |
+
+`rcm/mutcheck` is not a required check. Run it on `dev` after a merge that changes code, and on the
+release pull request before it merges into `main`:
+
+```sh
+cd ~ && rcm run rcm-ci --source git_ref --ref dev -f mutcheck=only --no-wait
+```
+
+A red `rcm/mutcheck` on `dev` stops the release just as a red `rcm/ci` does, until a fix is merged.
 
 **A test that reads a document belongs in `tests/test_docs_*.py` or in `tests/doc_readers.txt`**,
 because a documents-only pull request runs nothing else. `tests/conftest.py` fails a test that reads
@@ -78,8 +110,8 @@ D=~/.config/rcm/scripts && git fetch -q origin && git show origin/dev:scripts/ci
 
 The last step is a rename: bash reads a script while it runs, and a job that is running keeps the old
 file it has open. Never copy over `rcm-ci.sh` itself. To go back, `mv` the `.bak-` file the same way.
-The `rcm-ci` preset in the server's config needs two things with it, then `rcm reload --dry-run` and
-`rcm reload`: `sample = false`, so that short runs do not pull the estimate down, and the input above.
+The `rcm-ci` preset in the server's config needs these with it, then `rcm reload --dry-run` and
+`rcm reload`: `sample = false`, so that short runs do not pull the estimate down, and the two inputs `plan` and `mutcheck`.
 
 ```toml
 # in the [[presets]] table named "rcm-ci"
@@ -90,6 +122,12 @@ name = "plan"
 type = "choice"
 choices = ["auto", "full"]
 default = "auto"
+
+[[presets.inputs]]
+name = "mutcheck"
+type = "choice"
+choices = ["changed", "off", "on", "only"]
+default = "changed"
 ```
 
 ## The Linux check job
@@ -204,6 +242,11 @@ Releases come from `main`, and `main` only takes pull requests from `dev`:
    `git push origin :refs/tags/v0.1.0 && git tag -f v0.1.0 <main-sha> && git push origin v0.1.0`
    (a hand-pushed tag starts `Release` through `on: push: tags`). `git push origin v0.1.0` alone
    is a no-op once the tag exists — it prints `Everything up-to-date` and starts nothing.
+
+   The one-line installer `examples/install/rcm-install.sh` is pinned to one release: the release
+   commit replaces `@RCM_VERSION@` in it with `x.y.z`, so the line in the README downloads that
+   release's wheel and no other. `tests/test_docs_m8_install_version.py` fails when the stamp and
+   `__version__` differ, and accepts the unstamped placeholder on `dev`.
 
 The `Release` workflow checks that the tag is on `main` and equals `__version__`, builds the
 sdist and wheel, runs the install smoke on Ubuntu and macOS, and creates the GitHub Release with

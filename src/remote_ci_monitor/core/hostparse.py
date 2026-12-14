@@ -321,6 +321,36 @@ _NESTED_KEYS: dict[str, frozenset[str]] = {
     "history": frozenset({"at", "cpu_busy", "mem_used_bytes", "gpu_util_pct"}),
 }
 _NESTED_STR_KEYS = frozenset({"source", "name", "model", "comm", "at", "path"})
+#: 말이 되는 범위(M7 2라운드: 아주 큰 수 · 음수가 판정의 계산을 터뜨리지 않게). 바이트 수는
+#: 한 컴퓨터의 것이라 2**63 미만이고 사용률은 0~100 이다. 벗어난 칸만 모름(None)이고 표본
+#: 전체를 버리지 않는다
+_BYTE_KEYS = frozenset(
+    {
+        "total_bytes",
+        "used_bytes",
+        "compressed_bytes",
+        "free_bytes",
+        "mem_used_bytes",
+        "mem_total_bytes",
+    }
+)
+_PERCENT_KEYS = frozenset({"util_pct", "gpu_util_pct", "user", "sys", "idle", "busy", "cpu_busy"})
+#: 부하 평균 · 표본 주기 · 코어 수의 말이 되는 위 값. 벗어나면 모름(주기는 기본 5초)이다
+_MAX_LOAD = 1e6
+_MAX_INTERVAL_SECONDS = 86400.0
+_MAX_CORES = 100_000
+_MAX_BYTES = 2**63
+
+
+def _sensible(key: str, value: float | None) -> float | None:
+    """`value` 가 그 칸에서 말이 되면 그대로, 아니면 None(모름)."""
+    if value is None:
+        return None
+    if key in _BYTE_KEYS and not 0 <= value < _MAX_BYTES:
+        return None
+    if key in _PERCENT_KEYS and not 0 <= value <= 100:
+        return None
+    return value
 
 
 def _finite_number(v: Any) -> float | None:
@@ -353,7 +383,9 @@ def _known_dict(v: Any, what: str) -> dict[str, Any] | None:
     for key, val in v.items():
         if not isinstance(key, str) or key not in allowed:
             raise ValueError(f"unknown {what} key")
-        out[key] = _opt_text(val) if key in _NESTED_STR_KEYS else _finite_number(val)
+        out[key] = (
+            _opt_text(val) if key in _NESTED_STR_KEYS else _sensible(key, _finite_number(val))
+        )
     return out
 
 
@@ -368,11 +400,12 @@ def sample_from_json(doc: Any, *, name: str, source: str, sampled_at: datetime) 
     if not {k for k in doc if k in _SAMPLE_KEYS}:
         raise ValueError("host_sample has no known keys")
     interval = _finite_number(doc.get("interval_seconds"))
-    if interval is None or interval <= 0:
+    if interval is None or not 0 < interval <= _MAX_INTERVAL_SECONDS:
         interval = 5.0
     cores = doc.get("cores")
     if cores is not None:
-        cores = int(_finite_number(cores) or 0)
+        count = _finite_number(cores) or 0
+        cores = int(count) if 0 <= count <= _MAX_CORES else None
     load_raw = doc.get("load")
     load: tuple[float, float, float] | None = None
     if load_raw is not None:
@@ -381,7 +414,8 @@ def sample_from_json(doc: Any, *, name: str, source: str, sampled_at: datetime) 
         nums = [_finite_number(x) for x in load_raw]
         if any(x is None for x in nums):
             raise ValueError("load must be three numbers")
-        load = (float(nums[0]), float(nums[1]), float(nums[2]))  # type: ignore[arg-type]
+        if all(0 <= x < _MAX_LOAD for x in nums):  # type: ignore[operator]
+            load = (float(nums[0]), float(nums[1]), float(nums[2]))  # type: ignore[arg-type]
     top_raw = doc.get("top") or []
     hist_raw = doc.get("history") or []
     if not isinstance(top_raw, list) or not isinstance(hist_raw, list):

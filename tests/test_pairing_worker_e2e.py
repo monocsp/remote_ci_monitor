@@ -1352,6 +1352,34 @@ def test_pi41_a2_a_paired_worker_with_an_empty_server_looks_for_it_like_auto(
     assert rec.paths()[0] == "POST /pair/hello"
 
 
+def test_worker_restores_sigint_and_sigterm_handlers_when_it_returns(
+    home, rec, coord, mdns, capsys, monkeypatch
+):
+    """`rcm worker` 가 끝나고 돌아오면 SIGINT · SIGTERM 처리기는 들어올 때 그대로다 — 같은
+    프로세스의 다음 시험(`signal.default_int_handler` 를 보는 것)이 새 처리기를 물려받지 않는다."""
+    import signal
+
+    from remote_ci_monitor import follow
+
+    real(rec, coord)
+    mdns(found_at(rec))
+    monkeypatch.setattr(rw.RemoteWorker, "run", lambda self: 0)
+    monkeypatch.setattr(follow, "_PAIR_GATE", None)
+    # 시험이 끝나면 pytest 가 처리기를 되돌려 주지 않으니, 샌 처리기는 여기서 치운다
+    before = {n: signal.getsignal(n) for n in (signal.SIGINT, signal.SIGTERM)}
+    try:
+        cfg = worker_toml(home, coord, "auto")
+        code, _out, err = cli_run(
+            capsys, ["worker", "--config", str(cfg), "--data", str(home / "wd")]
+        )
+        after = {n: signal.getsignal(n) for n in before}
+    finally:
+        for n, old in before.items():
+            signal.signal(n, old)
+    assert code == 0, err
+    assert after == before
+
+
 def test_pi24_c_paired_client_against_an_impostor_exits_2_before_sending_anything(
     home, rec, coord, capsys
 ):

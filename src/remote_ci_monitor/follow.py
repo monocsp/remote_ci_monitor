@@ -81,7 +81,21 @@ HEALTH_BODY_MAX = 1024 * 1024
 #: (M5t-a 결정 171 행 · TR17). `setup` 은 이 머신에 설정을 쓴다 — 설정이 아직 없으니 따라갈 서버도
 #: 없고, `--server` 를 받아도 그 서버의 판으로 갈아타지 않는다(TR14)
 NO_FOLLOW_COMMANDS = frozenset(
-    {"serve", "worker", "token", "init", "discover", "version", "skills", "doctor", "setup", "pair"}
+    {
+        "serve",
+        "worker",
+        "token",
+        "init",
+        "discover",
+        "version",
+        "skills",
+        "doctor",
+        "setup",
+        "pair",
+        "web",
+        "become-coordinator",
+        "leave",
+    }
 )
 MARKER, LOCK, BAD = ".rcm-client.json", ".lock", ".bad"
 RECORD = "follow.json"

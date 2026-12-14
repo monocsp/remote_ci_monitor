@@ -1,0 +1,622 @@
+"""끊은 뒤의 치우기 (M10 §4.4 · §13 2 ~ 17 행).
+
+**원칙.** 살아 있는 데이터를 제자리에서 지우지 않는다. 워커 `data_path` 의 이름들은 그때
+`worker.toml` 에 있는 토큰의 것이고, 주인이 바뀌는 순간은 `worker.toml` 을 쓰는 순간 하나다. 그래서
+설정 잠금(`config_lock`) 안에서 이름들을 옆 폴더 `.rcm-left-<hex 32자>/` 로 옮기고(이름 바꾸기는
+크기와 상관없이 한 번의 호출이다), 잠금 없이 옮긴 것만 지운다. 서비스와 `worker.toml` 은 마지막이다.
+서비스가 남아 있는 동안은 어디서 꺼져도 다음 기동이 이어 간다.
+
+차례(안): ① 표식 `left` → ② 살아 있는 워커 · 남은 잡 확인(3b) → ③ 옮기기(잠금 안) → ④ 지우기(잠금
+없음) → ⑤ 마무리(잠금 안: 서비스 → 준비된 서비스 파일 → `worker.toml` → 표식). 밖(`rcm leave`)은
+① 뒤에 잠금을 쥐고 토큰을 견준 다음 서비스를 먼저 멈추고 해제한 뒤 같은 차례를 따른다.
+
+토큰 대조는 세 번이다(시작 · 옮기기 · 마무리, 마무리는 `worker.toml` 을 옆으로 옮긴 뒤 한 번 더).
+모두 `_still_ours` 가 설정을 새로 읽어 판정한다.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import errno
+import os
+import re
+import secrets
+import stat
+import sys
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from remote_ci_monitor import config_lock, install, leave_marker, ssh_offer
+from remote_ci_monitor import setup as rcm_setup
+from remote_ci_monitor.core import setup as core_setup
+
+#: 옮기는 이름들 — 열둘(§13 14 행). M13 이 같은 목록을 쓴다. 없는 이름은 건너뛴다
+TAKEN_NAMES: tuple[str, ...] = (
+    "workspaces",
+    "jobs",
+    "artifacts",
+    "mirrors",
+    "worker-sessions",
+    "pair-state",
+    "ssh",
+    "tree-cache",
+    "server-moved.json",
+    "leave-notifier.log",
+    "helper-retired.lock",
+    "helper-handover.lock",
+)
+ASIDE_RE = re.compile(r"^\.rcm-left-[0-9a-f]{32}$")
+SESSION_RE = re.compile(r"^[0-9a-f]{32}$")
+DEFAULT_GRACE_SECONDS = 10.0
+#: 조각 폴더를 지우기 앞에 두는 쉼(초) — 시험이 늦춘다. 0.2초마다 멈춤을 본다
+SWEEP_DELAY = 0.0
+NAP_SECONDS = 0.2
+
+
+@dataclass
+class CleanResult:
+    """치우기의 결과.
+
+    `state` 는 `done` · `other_token` · `live_worker` · `unknown_job` · `blocked` · `stopped` ·
+    `cannot_lock` 이다. `left` 는 지우지 못해 남은 조각 폴더, `blocked` 는 rcm 이 지울 수 없는
+    서비스 파일(시스템 자리), `kept` 는 멈추면서 그대로 둔 `worker.toml` 과 `data_path` 다."""
+
+    state: str
+    left: list[str] = field(default_factory=list)
+    blocked: list[str] = field(default_factory=list)
+    kept: list[str] = field(default_factory=list)
+
+
+class Hooks:
+    """시험이 바꿔 끼우는 자리. `at(point)` 는 차례의 이름 있는 지점에서 불린다."""
+
+    rename: Callable[[Any, Any], None] = staticmethod(os.rename)
+    unlink: Callable[[Any], None] = staticmethod(os.unlink)
+    mkdir: Callable[..., None] = staticmethod(os.mkdir)
+
+    @staticmethod
+    def at(point: str) -> None:
+        return None
+
+
+HOOKS = Hooks()
+
+
+def _say(line: str) -> None:
+    print(line, file=sys.stderr)
+
+
+def _never() -> bool:
+    return False
+
+
+def _now() -> str:
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+# ── 대조 ─────────────────────────────────────────────────────────────────────
+
+
+def _still_ours(config: Path, token_sha256: str) -> Path | None:
+    """설정을 새로 읽어 토큰이 아직 이 토큰이면 워커 `data_path`, 아니면 None(§13 7 행).
+
+    견주는 값은 파일의 `token` 이고, 파일에 없을 때만 env `RCM_WORKER_TOKEN` 이다."""
+    got = leave_marker.worker_file(config)
+    if got is None:
+        return None
+    token = got[0] or os.environ.get("RCM_WORKER_TOKEN") or None
+    if token is None or leave_marker.token_sha256(token) != token_sha256:
+        return None
+    return got[1]
+
+
+# ── 지우기(8 행) ─────────────────────────────────────────────────────────────
+
+
+def _fail(path: Path, e: OSError, failed: list[str], log: Callable[[str], None]) -> None:
+    failed.append(str(path))
+    log(f"cannot remove {path}: {e.strerror or type(e).__name__}")
+
+
+def _in_piece(path: Path) -> bool:
+    """`path` 가 조각 폴더(`.rcm-left-<hex 32자>`)이거나 그 안인가 — 모드는 거기서만 바꾼다."""
+    return any(ASIDE_RE.match(part) for part in path.parts)
+
+
+def _remove(
+    path: Path, stop: Callable[[], bool], log: Callable[[str], None], failed: list[str]
+) -> bool:
+    """`path` 를 지운다. 링크는 링크만, 폴더는 링크를 따라가지 않고 안을 지운다.
+
+    모드 때문에 못 지우면 그 폴더에 소유자 권한을 켜고 다시 지운다. 멈춤을 보면 지우던 파일까지만
+    하고 참을 돌려준다."""
+    if stop():
+        return True
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return False
+    except OSError as e:
+        _fail(path, e, failed, log)
+        return False
+    if stat.S_ISDIR(st.st_mode):
+        if (st.st_mode & 0o700) != 0o700 and st.st_uid == os.getuid() and _in_piece(path):
+            with contextlib.suppress(OSError):
+                os.chmod(path, st.st_mode | 0o700)
+        try:
+            names = os.listdir(path)
+        except FileNotFoundError:
+            return False
+        except OSError as e:
+            _fail(path, e, failed, log)
+            return False
+        inner = len(failed)
+        for name in names:
+            if _remove(path / name, stop, log, failed):
+                return True
+        if len(failed) != inner:
+            return False  # 안의 것이 남았다 — 폴더는 그대로 둔다
+        try:
+            os.rmdir(path)
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            if e.errno != errno.ENOTEMPTY:
+                _fail(path, e, failed, log)
+        return False
+    try:
+        HOOKS.unlink(path)
+    except FileNotFoundError:
+        pass
+    except PermissionError as e:
+        # 위 폴더가 쓸 수 없는 모드면 소유자 권한을 켜고 한 번 더 — 조각 폴더 안의 이 사용자 것만
+        try:
+            if not _in_piece(path.parent) or os.lstat(path.parent).st_uid != os.getuid():
+                raise e
+            os.chmod(path.parent, 0o700)
+            HOOKS.unlink(path)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            _fail(path, e, failed, log)
+    except OSError as e:
+        _fail(path, e, failed, log)
+    return False
+
+
+def _nap(seconds: float, stop: Callable[[], bool], sleep: Callable[[float], None]) -> bool:
+    """`seconds` 를 0.2초마다 멈춤을 보며 기다린다. 멈춤이면 참."""
+    waited = 0.0
+    while waited < seconds:
+        if stop():
+            return True
+        sleep(NAP_SECONDS)
+        waited += NAP_SECONDS
+    return False
+
+
+def _pieces(data_path: Path) -> list[Path]:
+    """`data_path` 바로 아래에서 이름이 맞고 링크가 아닌 폴더이고 주인이 이 사용자인 것(8 행)."""
+    out: list[Path] = []
+    try:
+        names = sorted(os.listdir(data_path))
+    except OSError:
+        return out
+    for name in names:
+        # mutcheck: leave-sweep-removes-any-folder
+        if not ASIDE_RE.match(name):
+            continue
+        path = data_path / name
+        try:
+            st = os.lstat(path)
+        except OSError:
+            continue
+        if stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid():
+            out.append(path)
+    return out
+
+
+def sweep_leftovers(
+    data_path: Path,
+    *,
+    stop: Callable[[], bool] = _never,
+    log: Callable[[str], None] = _say,
+    sleep: Callable[[float], None] = time.sleep,
+) -> tuple[bool, list[str]]:
+    """남은 조각 폴더를 지운다(8 행 · 11 행). 한 바퀴를 끝까지 돌았으면 `(True, 못 지운 폴더들)`,
+    멈춤 신호로 끊겼으면 `(False, …)`. 표식과 토큰은 보지 않는다 — 옮긴 것은 아무도 다시 쓰지
+    않으므로 누가 언제 지워도 되고 중간에 끊어도 된다."""
+    pieces = _pieces(Path(data_path))
+    if not pieces:
+        return True, []
+    if SWEEP_DELAY > 0 and _nap(SWEEP_DELAY, stop, sleep):
+        return False, [str(p) for p in pieces]
+    failed: list[str] = []
+    for piece in pieces:
+        if _remove(piece, stop, log, failed):
+            return False, [str(p) for p in _pieces(Path(data_path))]
+    return True, [str(p) for p in _pieces(Path(data_path))]
+
+
+# ── 옮기기(7 행) ─────────────────────────────────────────────────────────────
+
+
+def _fsync_dir(folder: Path) -> None:
+    with contextlib.suppress(OSError):
+        fd = os.open(folder, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
+def _new_aside(data: Path) -> Path | None:
+    aside = data / f".rcm-left-{secrets.token_hex(16)}"
+    try:
+        HOOKS.mkdir(aside, 0o700)
+        with contextlib.suppress(OSError):
+            os.chmod(aside, 0o700)
+    except OSError:
+        return None
+    return aside
+
+
+def _take(data: Path, stop: Callable[[], bool], log: Callable[[str], None]) -> None:
+    """이름들을 옆 폴더로 옮긴다(설정 잠금 안). 옮길 수 없는 이름은 잠금을 쥔 채 지운다."""
+    # M10 §4.4 의 2번 — `ssh/` 를 옮기기 전에 서브 `authorized_keys` 의 rcm 줄을 뺀다
+    with contextlib.suppress(OSError):
+        ssh_offer.remove_line(data)  # mutcheck: ssh-line-kept-after-leave
+    aside: Path | None = None
+    for name in TAKEN_NAMES:
+        src = data / name
+        if not os.path.lexists(src):
+            continue
+        moved = False
+        for _ in range(3):
+            if aside is None:
+                aside = _new_aside(data)
+            if aside is None:
+                break
+            try:
+                HOOKS.rename(src, aside / name)
+                moved = True
+                break
+            except FileNotFoundError:
+                if not os.path.lexists(src):
+                    moved = True  # 다른 쪽이 가져갔다
+                    break
+                aside = None  # 조각 폴더가 없어졌다 — 새 이름으로 다시 만들고 이어 간다
+            except OSError:
+                break
+        if not moved:
+            HOOKS.at("in-place-delete")
+            failed: list[str] = []
+            _remove(src, stop, log, failed)
+    if aside is not None:
+        _fsync_dir(aside)
+    _fsync_dir(data)
+
+
+# ── 표식(6 행 ①) ─────────────────────────────────────────────────────────────
+
+
+def _mark_left(
+    data: Path, token_sha256: str, *, server: str, name: str, proven: bool | None
+) -> OSError | None:
+    """표식 `left` 를 쓴다 — 이 토큰의 `left` 가 이미 있으면 그대로 둔다. 다른 토큰의 것이거나 읽을
+    수 없는 것이면 이 토큰의 것으로 바꿔 쓰고, 이 토큰의 `leaving` 이면 `left` 로 바꿔 쓴다."""
+    doc = leave_marker.read_marker(data)
+    if doc is not None and doc["token_sha256"] == token_sha256:
+        if doc["state"] == "left":
+            return None
+        server, name = doc["server"] or server, doc["name"] or name
+        at = doc["at"]
+        proven = doc["proven"] if doc["proven"] is not None else proven
+    else:
+        at = _now()
+    with contextlib.suppress(OSError):
+        data.mkdir(parents=True, exist_ok=True)
+    return leave_marker.write_marker(
+        data,
+        server=server,
+        name=name,
+        token_sha256=token_sha256,
+        at=at,
+        state="left",
+        proven=proven,
+    )
+
+
+def _set_blocked(data: Path, token_sha256: str, paths: list[str]) -> None:
+    doc = leave_marker.read_marker(data)
+    if doc is None or doc["token_sha256"] != token_sha256:
+        return
+    leave_marker.write_marker(
+        data,
+        server=doc["server"],
+        name=doc["name"],
+        token_sha256=token_sha256,
+        at=doc["at"],
+        state=doc["state"],
+        proven=doc["proven"],
+        blocked=paths,
+    )
+
+
+# ── 서비스(3번 · 9 행) ───────────────────────────────────────────────────────
+
+
+@dataclass
+class _Plan:
+    mine: list[Any] = field(default_factory=list)  # 이 `worker.toml` 을 쓰는 사용자 자리 서비스
+    retired: list[Any] = field(default_factory=list)  # 은퇴 모드 서버 서비스(사용자 자리)
+    system: list[str] = field(default_factory=list)  # 시스템 자리 — 건드리지 않는다
+
+
+def _service_plan(config: Path) -> _Plan:
+    plan = _Plan()
+    want = rcm_setup.real_path(config)
+    for svc in install.SYSTEM.scan():
+        if svc.problem is not None:
+            continue
+        reads_this = svc.config is not None and rcm_setup.real_path(svc.config) == want
+        retired = svc.data_dir is not None and (svc.data_dir / "handed-over.json").is_file()
+        if not (reads_this or retired):
+            continue
+        entry = svc.entry
+        if entry is not None and install._in_system_place(entry) is not None:
+            plan.system.append(str(entry))
+        elif reads_this:
+            plan.mine.append(svc)
+        else:
+            plan.retired.append(svc)
+    return plan
+
+
+def _remove_services(
+    plan: _Plan, *, inside: bool, platform: str, log: Callable[[str], None]
+) -> list[str]:
+    """서비스를 해제한다. 못 지운 것(시스템 자리 · 해제 실패 · 관리자 없음)의 경로를 돌려준다."""
+    stuck = list(plan.system)
+    manager = core_setup.manager_of(platform)
+    done: set[str] = set()
+    for svc in (*plan.mine, *plan.retired):
+        if svc.name in done:
+            continue
+        done.add(svc.name)
+        if manager is None:
+            stuck.append(str(svc.entry))
+            continue
+        try:
+            install.remove_service(
+                svc.name, manager=manager, from_inside=inside and svc in plan.mine
+            )
+        except install.ServiceError as e:
+            log(f"cannot remove the service {svc.name}: {e}")
+            stuck.append(str(svc.entry))
+    return stuck
+
+
+def _remove_staged(config: Path, log: Callable[[str], None]) -> None:
+    """`rcm setup` 이 설정 폴더의 `service/` 에 써 둔 사본 가운데 이 설정을 읽는 것만 지운다."""
+    folder = core_setup.staged_service_dir(config)
+    want = rcm_setup.real_path(config)
+    try:
+        entries = sorted(folder.iterdir())
+    except OSError:
+        return
+    for path in entries:
+        if path.suffix not in (".plist", ".service") or path.is_symlink():
+            continue
+        try:
+            svc = rcm_setup._rcm_service(path, home=install.SYSTEM.home(), root=False)
+        except Exception:  # noqa: BLE001 — 읽지 못하는 파일은 둔다
+            continue
+        if svc is None or svc.config is None or rcm_setup.real_path(svc.config) != want:
+            continue
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            log(f"cannot remove {path}: {e.strerror or type(e).__name__}")
+
+
+# ── 살아 있는 워커 · 남은 잡(3b) ─────────────────────────────────────────────
+
+
+def _check_workers(
+    data: Path, own_session: str | None, log: Callable[[str], None]
+) -> tuple[str | None, list[int]]:
+    """다른 세션의 잠금을 모두 잡고 죽은 세션의 잡을 판정한다. 멈출 까닭이 있으면 그 state, 아니면
+    None 이다. 잡은 잠금(fd)은 호출자가 ③ 이 끝날 때까지 쥔다."""
+    from remote_ci_monitor import remote_worker as rw
+
+    fds: list[int] = []
+    folder = data / rw.SESSIONS_DIR
+    try:
+        sessions = sorted(e for e in os.listdir(folder) if SESSION_RE.match(e) and e != own_session)
+    except OSError:
+        return None, fds
+    for session in sessions:
+        path = folder / session
+        if not path.is_dir():
+            continue
+        fd = rw.try_lock(path / "lock")
+        if fd is None:
+            for held in fds:
+                os.close(held)
+            log(
+                "a worker is still running on this computer; it removes its settings when "
+                "its jobs end"
+            )
+            return "live_worker", []
+        fds.append(fd)
+    for session in sessions:
+        jobs = folder / session / "jobs"
+        try:
+            names = sorted(os.listdir(jobs))
+        except OSError:
+            continue
+        for job in names:
+            if not job.isdigit():
+                continue
+            verdict = rw.judge_orphan(jobs / job, DEFAULT_GRACE_SECONDS, log)
+            if verdict != rw.CONFIRMED:
+                for held in fds:
+                    os.close(held)
+                log(
+                    f"job #{job}'s process could not be confirmed gone — rcm left this "
+                    "computer's worker data in place; run `rcm leave` again after it ends"
+                )
+                return "unknown_job", []
+    return None, fds
+
+
+# ── 마무리(9 행) ─────────────────────────────────────────────────────────────
+
+
+def _put_config_aside_and_remove(config: Path, token_sha256: str) -> None:
+    """`worker.toml` 을 같은 폴더의 `.worker.toml.rcm-left-<hex>` 로 옮긴 뒤 옮긴 것의 토큰을 보고
+    지운다. 다르면 하드 링크로 제자리에 되돌린다(그 자리에 이미 다른 파일이 있으면 그것을 두고 옮긴
+    것만 지운다)."""
+    aside = config.parent / f".{config.name}.rcm-left-{secrets.token_hex(16)}"
+    HOOKS.at("before-config-aside")
+    try:
+        os.rename(config, aside)
+    except FileNotFoundError:
+        return
+    got = leave_marker.worker_file(aside)
+    token = None if got is None else (got[0] or os.environ.get("RCM_WORKER_TOKEN") or None)
+    if token is not None and leave_marker.token_sha256(token) == token_sha256:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(aside)
+        return
+    with contextlib.suppress(FileExistsError):
+        os.link(aside, config, follow_symlinks=False)
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(aside)
+
+
+def _default_data_dir() -> Path | None:
+    home = rcm_setup.account_home()
+    return None if home is None else home / ".local" / "share" / "rcm-worker"
+
+
+def _finish(
+    config: Path,
+    data: Path,
+    token_sha256: str,
+    *,
+    inside: bool,
+    platform: str,
+    stop: Callable[[], bool],
+    log: Callable[[str], None],
+) -> CleanResult | None:
+    """마무리를 한다(설정 잠금 안). 끝났으면 None, 멈췄으면 그 결과."""
+    if _still_ours(config, token_sha256) is None:
+        return CleanResult("other_token")
+    plan = _service_plan(config)
+    if inside:
+        stuck = _remove_services(plan, inside=True, platform=platform, log=log)
+    else:  # 밖은 앞에서 이미 내렸다 — 시스템 자리에 남은 것만 막는다
+        stuck = list(plan.system)
+    if stuck:
+        _set_blocked(data, token_sha256, stuck)
+        return CleanResult("blocked", blocked=stuck)
+    _remove_staged(config, log)
+    _put_config_aside_and_remove(config, token_sha256)
+    leave_marker.remove_marker(data)
+    default = _default_data_dir()
+    if (
+        default is not None
+        and not data.is_symlink()
+        and rcm_setup.real_path(data) == rcm_setup.real_path(default)
+    ):
+        with contextlib.suppress(OSError):
+            os.rmdir(data)
+    return None
+
+
+# ── 진입 ─────────────────────────────────────────────────────────────────────
+
+
+def clean(
+    args: Any,
+    *,
+    token_sha256: str,
+    inside: bool,
+    own_session: str | None = None,
+    stop: Callable[[], bool] = _never,
+    log: Callable[[str], None] = _say,
+    platform: str | None = None,
+    server: str = "",
+    name: str = "",
+    proven: bool | None = None,
+    marker_optional: bool = False,
+) -> CleanResult:
+    """이 컴퓨터의 워커 설정 · 서비스 · 데이터를 치운다.
+
+    `inside` 는 지울 서비스 자신이 부르는 경우다. `own_session` 은 3b 에서 뺄 세션 id 다.
+    `marker_optional` 은 검증된 401(J6)로 부른 치우기가 표식을 쓰지 못해도 계속하게 한다(13 행)."""
+    platform = platform or sys.platform
+    config = Path(args.config).expanduser()
+    data = _still_ours(config, token_sha256)
+    if data is None:
+        return CleanResult("other_token")
+    override = getattr(args, "data", None)
+    if override:
+        data = Path(override).expanduser()
+    err = _mark_left(data, token_sha256, server=server, name=name, proven=proven)
+    HOOKS.at("marker")
+    if err is not None and not marker_optional:
+        log(f"cannot write {data / leave_marker.MARKER_NAME}: {err.strerror or err}")
+        return CleanResult("blocked", kept=[str(config), str(data)])
+    try:
+        if not inside:
+            with config_lock.hold(config, say=log, stop=stop):
+                if _still_ours(config, token_sha256) is None:
+                    return CleanResult("other_token")
+                plan = _service_plan(config)
+                stuck = _remove_services(plan, inside=False, platform=platform, log=log)
+                if stuck:
+                    _set_blocked(data, token_sha256, stuck)
+                    return CleanResult("blocked", blocked=stuck)
+        state, fds = _check_workers(data, own_session, log)
+        if state is not None:
+            return CleanResult(state, kept=[str(config), str(data)])
+        try:
+            with config_lock.hold(config, say=log, stop=stop):
+                if _still_ours(config, token_sha256) is None:
+                    return CleanResult("other_token")
+                _take(data, stop, log)
+        finally:
+            for fd in fds:
+                os.close(fd)
+    except config_lock.CannotLock as e:
+        log(f"cannot lock {e.path} ({e.errname}) — rcm left this computer's worker data in place")
+        return CleanResult("cannot_lock", kept=[str(config), str(data)])
+    except config_lock.Interrupted:
+        return CleanResult("stopped", kept=[str(config), str(data)])
+    HOOKS.at("taken")
+    done, left = sweep_leftovers(data, stop=stop, log=log)
+    if not done:
+        return CleanResult("stopped", left=left, kept=[str(config), str(data)])
+    try:
+        with config_lock.hold(config, say=log, stop=stop):
+            stopped = _finish(
+                config, data, token_sha256, inside=inside, platform=platform, stop=stop, log=log
+            )
+    except config_lock.CannotLock as e:
+        log(f"cannot lock {e.path} ({e.errname}) — rcm left this computer's worker data in place")
+        return CleanResult("cannot_lock", left=left, kept=[str(config), str(data)])
+    except config_lock.Interrupted:
+        return CleanResult("stopped", left=left, kept=[str(config), str(data)])
+    if stopped is not None:
+        stopped.left = left
+        return stopped
+    return CleanResult("done", left=left)

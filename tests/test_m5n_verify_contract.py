@@ -55,7 +55,7 @@ def test_a_capable_job_queued_before_a_reload_to_pool_is_still_claimed(srv):
     — 화면은 그 잡에 시각을 약속한다(fail-open)."""
     srv.reported("build-02")
     jid = srv.queued("anywhere")
-    srv.write(PROBES + PRESETS.replace(ANYWHERE, 'name = "anywhere"\n'))
+    srv.write(PROBES + PRESETS.replace(ANYWHERE, 'name = "anywhere"\npool = "default"\n'))
     status, body = srv.req("POST", "/reload", token="admin", json_body={})
     assert status == 200, body
     gen = srv.machines_doc()["generation"]

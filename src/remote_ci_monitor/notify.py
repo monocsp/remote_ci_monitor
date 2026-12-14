@@ -43,6 +43,7 @@ from remote_ci_monitor.core.notify import (
 )
 from remote_ci_monitor.core.queue import hold_note
 from remote_ci_monitor.core.status import iso, recent_json
+from remote_ci_monitor.core.trial import TRIAL_REQUESTER
 from remote_ci_monitor.events import (
     KIND_IRREVERSIBLE_HOLD,
     KIND_JOB_FINISHED,
@@ -245,7 +246,13 @@ class Notifier:
         return False
 
     def deliver(self, job: Job) -> int:
-        """잡 하나에 해당하는 규칙을 (claim 된 것만) 실행한다. 실행한 규칙 수를 돌려준다."""
+        """잡 하나에 해당하는 규칙을 (claim 된 것만) 실행한다. 실행한 규칙 수를 돌려준다.
+
+        시운전 잡(요청자 `rcm:trial`, M7 결정 530)은 알림을 부르지 않는다 — 사람이 낸 일이
+        아니고, 훅이 커밋 상태를 올리면 시운전이 머지 근거를 바꾼다. 알림 행도 만들지 않으므로
+        서버를 다시 띄운 뒤의 시작 스캔도 같은 길로 0 이다."""
+        if job.requester.name == TRIAL_REQUESTER:
+            return 0
         matched = rules_for(job.state, job.preset, self.rules)
         if not matched:
             return 0

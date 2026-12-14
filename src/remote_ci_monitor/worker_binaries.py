@@ -94,7 +94,25 @@ class Served:
 
 
 class FetchError(Exception):
-    """서버의 바이너리를 쓸 수 없다 — 한 줄과 종료 2(Python 으로 물러나지 않는다)."""
+    """서버의 바이너리를 쓸 수 없다 — 한 줄과 종료 2(Python 으로 물러나지 않는다). 서버가 503 으로
+    답했으면 `status` 와 읽은 본문(`body`)이 있다 — 교체 중(`handing_over`)이거나 옮겨 갔다
+    (`handed_over` + `to_url`)는 뜻이다(M9 PR2)."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        status: int = 0,
+        body: dict[str, Any] | None = None,
+        retry: bool = False,
+    ):
+        super().__init__(message)
+        self.status = status
+        self.body = body or {}
+        #: 짝지은 설정에서 물러서며 다시 해 볼 실패(M13 PR2, 결정 682): 닿지 않음 · 관문의 거절 ·
+        #: 401 · 5xx · 받다가 끊김 · 시한. 물러서도 달라지지 않는 것(3xx · 403 · 코드 없는 404 ·
+        #: sha256 · 크기)은 거짓이다
+        self.retry = retry
 
 
 class NoServedBinary(Exception):
@@ -389,15 +407,22 @@ def _opener() -> urllib.request.OpenerDirector:
 
 
 def _open(url: str, token: str | None, version: str, target: str) -> Any:
-    from remote_ci_monitor.follow import _headers
+    from remote_ci_monitor.follow import FollowError, _headers
 
-    req = urllib.request.Request(url, headers=_headers(token, "application/octet-stream", url))
+    try:
+        headers = _headers(token, "application/octet-stream", url)
+    except FollowError as e:
+        # 짝지은 관문이 서버를 확인하지 못했다 — 토큰은 나가지 않았다. 다시 해 볼 실패다
+        raise FetchError(
+            "cannot reach the server: it did not prove it is the coordinator", retry=True
+        ) from e
+    req = urllib.request.Request(url, headers=headers)
     try:
         return _opener().open(req, timeout=FETCH_SOCKET_SECONDS)
     except urllib.error.HTTPError as e:
         code = e.code
         try:
-            body = e.read(ERROR_BODY_MAX) if code == 404 else b""
+            body = e.read(ERROR_BODY_MAX) if code in (404, 503) else b""
         except (OSError, http.client.HTTPException):
             body = b""
         finally:
@@ -409,16 +434,30 @@ def _open(url: str, token: str | None, version: str, target: str) -> Any:
                 doc = None
             if isinstance(doc, dict) and doc.get("code") == NO_BINARY_CODE:
                 raise NoServedBinary(version, target) from None
+        if code == 503:
+            try:
+                answer = json.loads(body) if body else None
+            except ValueError:
+                answer = None
+            raise FetchError(
+                f"the server answered HTTP 503 for {ROUTE}{target}",
+                status=503,
+                body=answer if isinstance(answer, dict) else None,
+                retry=True,
+            ) from None
         if 300 <= code < 400:
             raise FetchError(
                 f"the server answered {code} — rcm does not follow redirects; set server to the "
                 "final URL"
             ) from None
-        raise FetchError(f"the server answered HTTP {code} for {ROUTE}{target}") from None
+        raise FetchError(
+            f"the server answered HTTP {code} for {ROUTE}{target}",
+            retry=code == 401 or code >= 500,  # mutcheck: rs-binary-403-retries
+        ) from None
     except (OSError, http.client.HTTPException, ValueError) as e:
         reason = getattr(e, "reason", None) or e
         text = getattr(reason, "strerror", None) or str(reason)
-        raise FetchError(f"cannot reach the server: {text}") from e
+        raise FetchError(f"cannot reach the server: {text}", retry=True) from e
 
 
 def _discard(tmp: Path) -> None:
@@ -448,7 +487,9 @@ def _download(resp: Any, dest_folder: Path, size: int, sha: str) -> Path:
                     got += len(e.partial)
                     chunk = b""
                 except (OSError, http.client.HTTPException) as e:
-                    raise FetchError(f"the download broke off after {got} bytes: {e}") from e
+                    raise FetchError(
+                        f"the download broke off after {got} bytes: {e}", retry=True
+                    ) from e
                 if not chunk:
                     break
                 got += len(chunk)
@@ -457,7 +498,7 @@ def _download(resp: Any, dest_folder: Path, size: int, sha: str) -> Path:
                 digest.update(chunk)
                 fh.write(chunk)
         if got < size:
-            raise FetchError(f"the download was truncated: got {got} of {size} bytes")
+            raise FetchError(f"the download was truncated: got {got} of {size} bytes", retry=True)
         actual = digest.hexdigest()
         if actual != sha:  # mutcheck: m5u-binary-sha-unchecked
             raise FetchError(  # mutcheck: m5u-fallback-on-bad-binary
@@ -612,5 +653,5 @@ def fetch(server: str, token: str | None, target: str, *, root: Path, version: s
         "rcm-rcmw-fetch",
     )
     if got is _TIMEOUT:
-        raise FetchError(f"the download took longer than {FETCH_TOTAL_SECONDS:.0f} s")
+        raise FetchError(f"the download took longer than {FETCH_TOTAL_SECONDS:.0f} s", retry=True)
     return got

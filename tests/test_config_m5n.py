@@ -149,8 +149,12 @@ def test_probes_must_be_an_array_of_tables(tmp_path):
 # ── 프리셋 `placement` (§5.1 · 결정 97) ─────────────────────────────────────────
 
 
-def test_placement_defaults_to_pool(tmp_path):
-    assert load(tmp_path, preset()).preset("gate").placement == model.PLACEMENT_POOL
+def test_placement_defaults_to_auto_and_a_written_pool_stays_a_pool(tmp_path):
+    """M7 PR7(결정 548): 배치를 하나도 안 적으면 자동 프리셋, 한 줄이라도 적으면 오늘과 같다."""
+    gate = load(tmp_path, preset()).preset("gate")
+    assert gate.placement == model.PLACEMENT_CAPABLE and gate.auto
+    written = load(tmp_path, preset(extra='pool = "default"')).preset("gate")
+    assert written.placement == model.PLACEMENT_POOL and not written.auto
 
 
 def test_placement_any_capable(tmp_path):

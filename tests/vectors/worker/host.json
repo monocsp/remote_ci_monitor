@@ -888,7 +888,7 @@
     ],
     "presets": []
    },
-   "expect": "{\"generation\": \"g7\", \"host_key\": \"63a6cc9f8a300095\", \"accept_any\": true, \"fingerprint\": {\"echo\": {\"state\": \"ok\", \"value\": \"v1.2 x\"}, \"lines\": {\"state\": \"ok\", \"value\": \"a \\u00b7 b\"}, \"stderr\": {\"state\": \"ok\", \"value\": \"only-err\"}, \"fails\": {\"state\": \"error\", \"value\": \"exit 3\"}, \"killed\": {\"state\": \"error\", \"value\": \"exit -9\"}, \"empty\": {\"state\": \"ok\", \"value\": \"\"}, \"nothere\": {\"state\": \"missing\", \"value\": null}, \"abs\": {\"state\": \"ok\", \"value\": \"abs\"}, \"absmissing\": {\"state\": \"missing\", \"value\": null}, \"env\": {\"state\": \"ok\", \"value\": \"/h|C|\"}, \"bytes\": {\"state\": \"ok\", \"value\": \"\\ufffdab \\u00e9z\"}, \"long\": {\"state\": \"ok\", \"value\": \"000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000\"}, \"slow\": {\"state\": \"timeout\", \"value\": null}, \"5\": {\"state\": \"ok\", \"value\": \"five\"}}, \"presets\": {}, \"host\": {\"os\": \"macos\", \"os_release\": \"27.2\", \"os_like\": null, \"arch\": \"arm64\", \"rosetta\": false, \"container\": null, \"root\": false, \"package_manager\": \"brew\", \"python\": \"3.11.9\"}}"
+   "expect": "{\"generation\": \"g7\", \"host_key\": \"63a6cc9f8a300095\", \"accept_any\": true, \"fingerprint\": {\"echo\": {\"state\": \"ok\", \"value\": \"v1.2 x\"}, \"lines\": {\"state\": \"ok\", \"value\": \"a \\u00b7 b\"}, \"stderr\": {\"state\": \"ok\", \"value\": \"only-err\"}, \"fails\": {\"state\": \"error\", \"value\": \"exit 3\"}, \"killed\": {\"state\": \"error\", \"value\": \"exit -9\"}, \"empty\": {\"state\": \"ok\", \"value\": \"\"}, \"nothere\": {\"state\": \"missing\", \"value\": null}, \"abs\": {\"state\": \"ok\", \"value\": \"abs\"}, \"absmissing\": {\"state\": \"missing\", \"value\": null}, \"env\": {\"state\": \"ok\", \"value\": \"/h|C|\"}, \"bytes\": {\"state\": \"ok\", \"value\": \"\\ufffdab \\u00e9z\"}, \"long\": {\"state\": \"ok\", \"value\": \"000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000\"}, \"slow\": {\"state\": \"timeout\", \"value\": null}, \"5\": {\"state\": \"ok\", \"value\": \"five\"}}, \"presets\": {}, \"repos\": [], \"host\": {\"os\": \"macos\", \"os_release\": \"27.2\", \"os_like\": null, \"arch\": \"arm64\", \"rosetta\": false, \"container\": null, \"root\": false, \"package_manager\": \"brew\", \"python\": \"3.11.9\"}}"
   },
   {
    "id": "presets",
@@ -1027,7 +1027,7 @@
      }
     ]
    },
-   "expect": "{\"generation\": \"g8\", \"host_key\": \"worker:build-02\", \"accept_any\": false, \"fingerprint\": {}, \"presets\": {\"a\": {\"missing_tools\": [\"no-such-second\"], \"workspace_tools\": [], \"missing_passthrough\": [\"ABSENT2\"]}, \"rel\": {\"missing_tools\": [\"/no/such/abs\"], \"workspace_tools\": [\"tool\"], \"missing_passthrough\": []}, \"emptyentry\": {\"missing_tools\": [], \"workspace_tools\": [\"tool\"], \"missing_passthrough\": []}, \"nopath\": {\"missing_tools\": [\"sh\"], \"workspace_tools\": [], \"missing_passthrough\": []}, \"fixedpath\": {\"missing_tools\": [\"sh\", \"env\"], \"workspace_tools\": [], \"missing_passthrough\": []}, \"values\": {\"missing_tools\": [], \"workspace_tools\": [], \"missing_passthrough\": [\"7\"]}, \"bare\": {\"missing_tools\": [], \"workspace_tools\": [], \"missing_passthrough\": []}, \"z-last\": {\"missing_tools\": [], \"workspace_tools\": [], \"missing_passthrough\": []}}, \"host\": {\"os\": \"linux\", \"os_release\": \"24.04\", \"os_like\": [\"debian\"], \"arch\": \"x86_64\", \"rosetta\": null, \"container\": \"docker\", \"root\": true, \"package_manager\": \"apt-get\", \"python\": null}}"
+   "expect": "{\"generation\": \"g8\", \"host_key\": \"worker:build-02\", \"accept_any\": false, \"fingerprint\": {}, \"presets\": {\"a\": {\"missing_tools\": [\"no-such-second\"], \"workspace_tools\": [], \"missing_passthrough\": [\"ABSENT2\"], \"missing_paths\": []}, \"rel\": {\"missing_tools\": [\"/no/such/abs\"], \"workspace_tools\": [\"tool\"], \"missing_passthrough\": [], \"missing_paths\": []}, \"emptyentry\": {\"missing_tools\": [], \"workspace_tools\": [\"tool\"], \"missing_passthrough\": [], \"missing_paths\": []}, \"nopath\": {\"missing_tools\": [\"sh\"], \"workspace_tools\": [], \"missing_passthrough\": [], \"missing_paths\": []}, \"fixedpath\": {\"missing_tools\": [\"sh\", \"env\"], \"workspace_tools\": [], \"missing_passthrough\": [], \"missing_paths\": []}, \"values\": {\"missing_tools\": [], \"workspace_tools\": [], \"missing_passthrough\": [\"7\"], \"missing_paths\": []}, \"bare\": {\"missing_tools\": [], \"workspace_tools\": [], \"missing_passthrough\": [], \"missing_paths\": []}, \"z-last\": {\"missing_tools\": [], \"workspace_tools\": [], \"missing_passthrough\": [], \"missing_paths\": []}}, \"repos\": [], \"host\": {\"os\": \"linux\", \"os_release\": \"24.04\", \"os_like\": [\"debian\"], \"arch\": \"x86_64\", \"rosetta\": null, \"container\": \"docker\", \"root\": true, \"package_manager\": \"apt-get\", \"python\": null}}"
   },
   {
    "id": "old_spec",
@@ -1048,7 +1048,58 @@
     "HOME": "/h"
    },
    "spec": {},
-   "expect": "{\"generation\": null, \"host_key\": \"87d625077a8a31b2\", \"accept_any\": true, \"fingerprint\": {}, \"presets\": {}, \"host\": {\"os\": null, \"os_release\": null, \"os_like\": null, \"arch\": null, \"rosetta\": null, \"container\": null, \"root\": null, \"package_manager\": null, \"python\": null}}"
+   "expect": "{\"generation\": null, \"host_key\": \"87d625077a8a31b2\", \"accept_any\": true, \"fingerprint\": {}, \"presets\": {}, \"repos\": [], \"host\": {\"os\": null, \"os_release\": null, \"os_like\": null, \"arch\": null, \"rosetta\": null, \"container\": null, \"root\": null, \"package_manager\": null, \"python\": null}}"
+  },
+  {
+   "id": "paths",
+   "accept_any": true,
+   "hardware_id": null,
+   "host": {
+    "os": null,
+    "os_release": null,
+    "os_like": null,
+    "arch": null,
+    "rosetta": null,
+    "container": null,
+    "root": null,
+    "package_manager": null,
+    "python": null
+   },
+   "env": {
+    "HOME": "/h"
+   },
+   "repos": [
+    "app",
+    "rcm"
+   ],
+   "spec": {
+    "generation": "g9",
+    "probes": [],
+    "presets": [
+     {
+      "name": "scripted",
+      "paths": [
+       "/bin/sh",
+       "/no/such/rcmw-script.sh",
+       7,
+       null,
+       "/no/such/rcmw-script.sh"
+      ]
+     },
+     {
+      "name": "nopaths",
+      "paths": []
+     },
+     {
+      "name": "badpaths",
+      "paths": "x"
+     },
+     {
+      "name": "nokey"
+     }
+    ]
+   },
+   "expect": "{\"generation\": \"g9\", \"host_key\": \"worker:build-02\", \"accept_any\": true, \"fingerprint\": {}, \"presets\": {\"scripted\": {\"missing_tools\": [], \"workspace_tools\": [], \"missing_passthrough\": [], \"missing_paths\": [\"/no/such/rcmw-script.sh\", \"/no/such/rcmw-script.sh\"]}, \"nopaths\": {\"missing_tools\": [], \"workspace_tools\": [], \"missing_passthrough\": [], \"missing_paths\": []}, \"badpaths\": {\"missing_tools\": [], \"workspace_tools\": [], \"missing_passthrough\": [], \"missing_paths\": []}, \"nokey\": {\"missing_tools\": [], \"workspace_tools\": [], \"missing_passthrough\": [], \"missing_paths\": []}}, \"repos\": [\"app\", \"rcm\"], \"host\": {\"os\": null, \"os_release\": null, \"os_like\": null, \"arch\": null, \"rosetta\": null, \"container\": null, \"root\": null, \"package_manager\": null, \"python\": null}}"
   }
  ]
 }

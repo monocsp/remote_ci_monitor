@@ -83,6 +83,27 @@ python tools/screenshots/build.py                 # red boxes and numbers → do
   guides.
 - Keep each image under 400 KB; `build.py` fails if one is bigger.
 
+## Diagrams
+
+The architecture pictures in both READMEs live in `docs/images/architecture/` and are drawn from
+code by `tools/diagrams/architecture.py`, with [Diagrams](https://github.com/mingrammer/diagrams)
+(diagram as code; Graphviz renders the PNG). It is not a dependency of rcm, so use a throwaway
+virtual environment:
+
+```sh
+brew install graphviz                             # Linux: apt install graphviz
+python3.11 -m venv /tmp/diagvenv && /tmp/diagvenv/bin/pip install diagrams
+/tmp/diagvenv/bin/python tools/diagrams/architecture.py   # → docs/images/architecture/*.png
+```
+
+- Change the picture by changing the code, and commit the script and the PNGs together.
+- Labels are English and use generic names (`build-01`, the main computer); never a real host
+  name, address or user name.
+- Attach an image with the standard Markdown syntax and alt text that says what it shows. The
+  READMEs use the full URL, as for screenshots:
+  `![The life of a job](https://raw.githubusercontent.com/monocsp/remote_ci_monitor/main/docs/images/architecture/job-life.png)`.
+  A document under `docs/` uses a relative path: `![The life of a job](images/architecture/job-life.png)`.
+
 ## What a pull request updates
 
 1. The changelog entry under `[Unreleased]`, with the pull request link.

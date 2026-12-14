@@ -1289,7 +1289,8 @@ def test_the_host_summary_counts_the_age_of_its_sample_every_second(tmp_path):
     """위쪽 요약의 「호스트 부하 · 2s 전 측정」은 초마다 센다. 새 문서가 올 때만 다시 쓰면 표본은
     늘 갓 온 나이로 그려져서, 값이 새로 와도 멈춘 것처럼 보인다(오너가 본 것, 2026-12-03)."""
     srv = Server(tmp_path, workers=True)
-    label = "document.querySelector('[data-host-lab]').textContent"
+    # 페이지가 아직 열리는 중이면 요소가 없다 — 준비 검사가 그 때문에 던지지 않게 널을 거른다
+    label = "((document.querySelector('[data-host-lab]') || {}).textContent || '')"
     try:
         srv.app.sampler = LoadSampler(age_seconds=2.0)
         status_until(srv, lambda d: bool(d["pools"][0]["hosts"]), timeout=5.0)

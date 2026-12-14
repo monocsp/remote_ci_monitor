@@ -14,8 +14,10 @@ import importlib.util
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
+import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -285,7 +287,8 @@ class Checkout:
     sha: str
     plan: bytes = b""
     plan_exit: int = 0
-    env: dict[str, str] = field(default_factory=dict)
+    #: 아래 시험들은 mutcheck=on 판(예전 full)을 본다. off · only 는 맨 끝에서 본다(2026-12-10)
+    env: dict[str, str] = field(default_factory=lambda: {"RCM_CI_MUTCHECK": "on"})
 
     #: 상태를 읽을 때마다 그 앞에 끼어드는 것 — (상태, 설명[, context]) 들이나 "fails" · "garbage"
     between: list = field(default_factory=list)
@@ -325,6 +328,12 @@ class Checkout:
             "RCM_CI_PYTHON": str(self.bin / "python3.11"),
             "RCM_CI_SMOKE_PYTHON": str(self.bin / "python3.14"),
             "RCM_CI_SETTLE_SECONDS": "0",
+            # 기본은 없는 경로 — 시험은 네트워크로 나가지 않는다(dev 받기는 실패해 미러의 것을 쓴다)
+            "RCM_CI_DEV_URL": str(work / "no-public-repo.git"),
+            # 눈금을 짧게 — 기본 1초면 받기가 끝나기를 기다리는 시험마다 1초씩 더 걸린다.
+            # 한도는 눈금 수를 늘려 그대로 60초(1200 × 0.05)로 둔다: 부하에서 느린 받기를 안 자르게
+            "RCM_CI_DEV_FETCH_TICK": "0.05",
+            "RCM_CI_DEV_FETCH_TICKS": "1200",
             "STUB_BIN": str(self.bin),
             "STUB_LOG": str(log),
             "STUB_PLAN": str(plan),
@@ -376,7 +385,7 @@ def template(tmp_path_factory) -> tuple[Path, dict[str, str], str]:
     put(repo / ".gitignore", ".venv/\ndist/\n")
     put(repo / "README.md", "one\n")
     put(repo / "pyproject.toml", 'dev = ["pytest-xdist>=3.6"]\n')
-    put(repo / "scripts/mutcheck.py", '"--jobs"\n')
+    put(repo / "scripts/mutcheck.py", '"--jobs" "--changed-since"\n')
     put(repo / "scripts/smoke_install.sh", STUB_HEAD, executable=True)
     put(
         repo / "tests/doc_readers.txt",
@@ -1084,3 +1093,302 @@ def test_the_script_keeps_the_build_machines_interpreters_as_defaults():
     assert "${RCM_CI_SMOKE_PYTHON:-/opt/homebrew/bin/python3.14}" in text
     assert '"${RCM_CI_SETTLE_SECONDS:-5}"' in text
     assert os.access(SCRIPT, os.X_OK)
+
+
+# ── dev 를 스스로 받는다 (M7 PR1b · 결정 543 · PK83 · PK84) ──────────────────
+
+DEV_REF = "refs/remotes/origin/dev"
+DEV_REFSPEC = f"+refs/heads/dev:{DEV_REF}"
+
+
+def publish_dev(ci: Checkout, sha: str) -> Path:
+    """공개 저장소의 대역 — `dev` 가 `sha` 인 빈 저장소. 스크립트가 이 주소를 받는다."""
+    public = ci.repo.parent / "public.git"
+    git(ci.repo.parent, "init", "-q", "--bare", str(public))
+    git(ci.repo, "push", "-q", str(public), f"{sha}:refs/heads/dev")
+    ci.env["RCM_CI_DEV_URL"] = str(public)
+    return public
+
+
+def fake_git(ci: Checkout, on_fetch: str) -> None:
+    """`fetch` 만 대역이다(`on_fetch` 는 bash 한 덩이). 나머지는 진짜 git."""
+    put(
+        ci.bin / "git",
+        f'#!/bin/bash\ncase "$*" in *" fetch "*) {on_fetch} ;; esac\n'
+        f'exec {shutil.which("git")} "$@"\n',
+        executable=True,
+    )
+
+
+def gone(pid: int) -> bool:
+    """죽은 프로세스를 init 이 거두기까지 잠깐 걸린다 — 시각이 아니라 횟수로 센다."""
+    for _ in range(500):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        time.sleep(0.01)
+    return False
+
+
+@pytest.mark.parametrize("mirror", ["missing", "stale"])
+def test_pk83_a_dev_the_mirror_lacks_or_has_old_is_fetched_before_the_plan_is_asked(
+    ci: Checkout, mirror
+):
+    """PK83: 미러에 `dev` 가 없거나 옛것이고 저장소의 `dev` 는 받을 수 있다 → 계획이 `docs` 다."""
+    ci.say("docs")
+    if mirror == "missing":
+        git(ci.repo, "update-ref", "-d", DEV_REF)
+    else:
+        git(ci.repo, "update-ref", DEV_REF, f"{DEV_REF}~1")  # 도구가 아직 없던 커밋
+    publish_dev(ci, ci.green["docs"])
+    result = ci.run()
+    assert result.steps == DOCS
+    assert result.plan_lines == [f"== plan docs · {REASON}"]
+    assert git(ci.repo, "rev-parse", DEV_REF) == ci.green["docs"]
+    assert result.posts[0] == PENDING and result.posts[-1][0] == "success"
+    assert result.code == 0
+
+
+def test_pk83_the_fetch_asks_the_public_url_for_dev_only_and_never_prompts(ci: Checkout):
+    """PK83: 물을 주소 · 받는 ref · 묻는 창 막기. 주소를 안 정하면 공개 저장소다."""
+    ci.say("full")
+    ci.env["RCM_CI_DEV_URL"] = ""
+    fake_git(ci, 'printf "%s|%s\\n" "$GIT_TERMINAL_PROMPT" "$*" >> "$STUB_LOG.fetch"; exit 128')
+    result = ci.run()
+    asked = ci.repo.parent / "calls.fetch"
+    assert asked.exists(), "the script never ran git fetch"
+    (line,) = asked.read_text("utf-8").splitlines()
+    prompt, _, argv = line.partition("|")
+    assert prompt == "0"
+    words = argv.split()
+    assert "https://github.com/monocsp/remote_ci_monitor.git" in words
+    assert words[-1] == DEV_REFSPEC
+    # 저장된 자격 증명은 아예 쓰지 않는다 — 빈 값이 앞의 도우미를 모두 지운다
+    assert ["-c", "credential.helper="] == words[words.index("credential.helper=") - 1 :][:2]
+    assert_everything_ran(ci, result)
+
+
+def test_pk83_a_person_who_asks_for_everything_does_not_fetch(ci: Checkout):
+    """PK83: 사람이 전부 돌리라고 했으면 계획을 안 묻는다 — 받을 까닭도 없다."""
+    ci.env["RCM_CI_PLAN"] = "full"
+    fake_git(ci, 'echo asked >> "$STUB_LOG.fetch"; exit 128')
+    assert_everything_ran(ci, ci.run())
+    assert not (ci.repo.parent / "calls.fetch").exists()
+
+
+@pytest.mark.parametrize("mirror", ["missing", "present"])
+@pytest.mark.parametrize("how", ["fails", "garbage address"])
+def test_pk84_a_fetch_that_fails_does_not_stop_the_job(ci: Checkout, mirror, how):
+    """PK84: 받기가 실패해도 잡은 멈추지 않는다 — 미러가 없으면 `full`, 있으면 그것으로."""
+    ci.say("docs")
+    if mirror == "missing":
+        git(ci.repo, "update-ref", "-d", DEV_REF)
+    if how == "fails":
+        fake_git(ci, "echo 'fatal: unable to access' >&2; exit 128")
+    result = ci.run()  # 주소는 없는 경로(기본)
+    if mirror == "missing":
+        assert PLAN_CALL not in result.steps
+        assert_everything_ran(ci, result)
+    else:
+        assert result.steps == DOCS
+        assert result.code == 0
+
+
+@pytest.mark.parametrize("stubborn", [False, True])
+def test_pk84_a_fetch_that_does_not_finish_is_killed_and_the_plan_is_full(ci: Checkout, stubborn):
+    """PK84: 시한 안에 안 끝난다 → 죽이고 `full`. 잠든 git 과 그 자식은 남지 않는다.
+
+    스크립트의 1초 눈금은 `sleep` 대역이 대신한다: 대역 git 이 자식을 띄웠다고 알린 뒤에야 눈금이
+    지나간다. 시계를 손으로 미는 셈이라 부하와 상관없이 같은 순서다."""
+    ci.say("reuse")
+    git(ci.repo, "update-ref", "-d", DEV_REF)
+    ci.env |= {"RCM_CI_DEV_FETCH_TICKS": "2", "RCM_CI_DEV_FETCH_TICK": "1"}
+    put(
+        ci.bin / "sleep",
+        '#!/bin/bash\nfor _ in $(seq 1 1000); do [ -e "$STUB_LOG.child" ] && exit 0; '
+        "/bin/sleep 0.01; done\n",
+        executable=True,
+    )
+    ignore = "trap '' TERM; " if stubborn else ""
+    fake_git(
+        ci,
+        f'{ignore}echo $$ > "$STUB_LOG.pid"; /bin/sleep 300 & echo $! > "$STUB_LOG.child"; wait',
+    )
+    result = ci.run()
+    assert PLAN_CALL not in result.steps
+    assert_everything_ran(ci, result)
+    for name in ("pid", "child"):
+        started = ci.repo.parent / f"calls.{name}"
+        assert started.exists(), "the script never ran git fetch"
+        pid = int(started.read_text().strip())
+        try:
+            assert gone(pid), f"{name} {pid} is still there"
+        finally:  # 빨개진 시험이 5분짜리 잠을 남기지 않게
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+
+def test_pk84_a_fetch_that_finishes_in_time_is_not_cut_off(ci: Checkout):
+    """시한은 기다리는 상한이다 — 끝나는 받기는 죽이지 않고 그 결과를 쓴다."""
+    ci.say("docs")
+    git(ci.repo, "update-ref", "-d", DEV_REF)
+    publish_dev(ci, ci.green["docs"])
+    ci.env |= {"RCM_CI_DEV_FETCH_TICKS": "600", "RCM_CI_DEV_FETCH_TICK": "0.1"}
+    assert ci.run().steps == DOCS
+
+
+def test_pk83_the_script_keeps_the_public_address_and_the_sixty_second_limit_as_defaults():
+    text = SCRIPT.read_text(encoding="utf-8")
+    assert "${RCM_CI_DEV_URL:-https://github.com/$REPO_SLUG.git}" in text
+    assert '"${RCM_CI_DEV_FETCH_TICKS:-60}"' in text
+    assert '"${RCM_CI_DEV_FETCH_TICK:-1}"' in text
+    assert "timeout " not in text  # F71: 옛 macOS 에는 없는 명령이다
+
+
+# ── M7 PR3: 시운전은 커밋 상태를 올리지 않는다(결정 530, 「바깥에 남기지 않는다」의 2) ──────────
+
+
+@pytest.mark.parametrize("plan", ["full", "docs", "reuse"])
+def test_pk112_a_trial_run_posts_no_commit_status_and_says_so(ci: Checkout, plan):
+    """PK112 — `RCM_TRIAL=1` 로 `rcm-ci.sh` 를 돌린다(가짜 `gh` · 가짜 `rcm`). 가짜 `gh` 의 상태
+    올리기가
+    0번이고 한 줄을 남긴다. 계획이 무엇이든(전부 · 문서만 · 같은 파일) 같다."""
+    ci.say(plan)
+    ci.env["RCM_TRIAL"] = "1"
+    result = ci.run()
+    assert result.code == 0
+    assert result.posts == [], "a trial run must never post a commit status"
+    assert result.statuses == []
+    said = [x for x in result.output.split("\n") if "RCM_TRIAL=1" in x]
+    assert said, "the script must leave one line that says why nothing was posted"
+    assert TOKEN not in result.output
+
+
+def test_pk112_the_same_commit_without_rcm_trial_posts_pending_and_success(ci: Checkout):
+    """PK112(뒤) — 같은 커밋을 `RCM_TRIAL` 없이 돌리면 오늘처럼 `pending` · `success` 를 올린다.
+    값이
+    `1` 이 아니면 시운전이 아니다."""
+    ci.say("full")
+    result = ci.run()
+    assert_everything_ran(ci, result)
+    for value in ("", "0", "no"):
+        ci.say("full")
+        ci.env["RCM_TRIAL"] = value
+        again = ci.run()
+        assert again.posts == [PENDING, PASSED], value
+
+
+def test_pk112_a_failing_trial_run_still_fails_but_posts_no_failure_status(ci: Checkout):
+    """시운전이 빨갛게 끝나도 종료 코드는 그대로 1 이고(견줄 결과다) 실패 상태를 올리지 않는다."""
+    ci.say("full")
+    ci.env["RCM_TRIAL"] = "1"
+    result = ci.run(fail=SMOKE)
+    assert result.code == 1
+    assert result.posts == []
+
+
+# ── 변이 시험을 rcm/ci 에서 뗐다(2026-12-10 오너 결정) ─────────────────────────
+
+
+def changed_mutcheck(ci: Checkout) -> str:
+    """기본(changed) 판의 mutcheck 줄 — origin/dev 와의 merge base 이후 바뀐 파일에 걸린 것만."""
+    base = git(ci.repo, "merge-base", "refs/remotes/origin/dev", "HEAD")
+    return f"{MUTCHECK} --changed-since {base}"
+
+
+def test_mutcheck_runs_only_the_changed_files_by_default(ci: Checkout):
+    del ci.env["RCM_CI_MUTCHECK"]
+    ci.env["RCM_CI_PLAN"] = "full"
+    result = ci.run()
+    assert result.code == 0, result.output
+    assert MUTCHECK not in result.steps
+    want = [changed_mutcheck(ci) if s == MUTCHECK else s for s in FULL]
+    assert result.steps_without_the_plan == want
+    assert {s["context"] for s in result.statuses} == {"rcm/ci"}
+    assert result.statuses[-1]["state"] == "success"
+
+
+def test_the_changed_mutcheck_also_runs_in_an_asked_full_plan(ci: Checkout):
+    del ci.env["RCM_CI_MUTCHECK"]
+    ci.say("full")
+    result = ci.run()
+    assert result.code == 0, result.output
+    assert changed_mutcheck(ci) in result.steps
+
+
+@pytest.mark.parametrize("plan", ["docs", "reuse"])
+def test_the_changed_mutcheck_stays_out_of_short_plans(ci: Checkout, plan):
+    del ci.env["RCM_CI_MUTCHECK"]
+    ci.say(plan)
+    result = ci.run()
+    assert result.code == 0, result.output
+    assert not [s for s in result.steps if "mutcheck" in s]
+
+
+def test_without_a_merge_base_the_changed_mode_runs_every_mutant(ci: Checkout):
+    del ci.env["RCM_CI_MUTCHECK"]
+    ci.env["RCM_CI_PLAN"] = "full"
+    git(ci.repo, "update-ref", "-d", "refs/remotes/origin/dev")
+    result = ci.run()
+    assert result.code == 0, result.output
+    assert MUTCHECK in result.steps
+    assert "merge base" in result.output
+
+
+def test_a_red_changed_mutcheck_fails_rcm_ci(ci: Checkout):
+    del ci.env["RCM_CI_MUTCHECK"]
+    ci.env["RCM_CI_PLAN"] = "full"
+    result = ci.run(fail=changed_mutcheck(ci))
+    assert result.code == 1
+    assert result.statuses[-1]["state"] == "failure"
+
+
+def test_mutcheck_off_leaves_it_out(ci: Checkout):
+    ci.env["RCM_CI_MUTCHECK"] = "off"
+    ci.env["RCM_CI_PLAN"] = "full"
+    result = ci.run()
+    assert result.code == 0, result.output
+    assert not [s for s in result.steps if "mutcheck" in s]
+    assert result.steps_without_the_plan == [s for s in FULL if s != MUTCHECK]
+
+
+@pytest.mark.parametrize("value", ["", "OFF", "all", "$(touch PWNED)"])
+def test_an_unknown_mutcheck_value_means_changed(ci: Checkout, value):
+    ci.env["RCM_CI_MUTCHECK"] = value
+    ci.env["RCM_CI_PLAN"] = "full"
+    result = ci.run()
+    assert result.code == 0, result.output
+    assert changed_mutcheck(ci) in result.steps
+    assert MUTCHECK not in result.steps
+    assert not (ci.repo / "PWNED").exists()
+
+
+def test_the_preset_input_mutcheck_on_puts_it_back(ci: Checkout):
+    del ci.env["RCM_CI_MUTCHECK"]
+    ci.env["RCM_INPUT_MUTCHECK"] = "on"
+    ci.env["RCM_CI_PLAN"] = "full"
+    result = ci.run()
+    assert result.code == 0, result.output
+    assert MUTCHECK in result.steps
+
+
+def test_mutcheck_only_runs_it_alone_and_posts_its_own_context(ci: Checkout):
+    del ci.env["RCM_CI_MUTCHECK"]
+    ci.env["RCM_INPUT_MUTCHECK"] = "only"
+    result = ci.run()
+    assert result.code == 0, result.output
+    assert result.steps == [*PREPARE, MUTCHECK]
+    assert {s["context"] for s in result.statuses} == {"rcm/mutcheck"}
+    assert result.statuses[-1]["state"] == "success"
+
+
+def test_a_red_mutcheck_only_run_never_touches_rcm_ci(ci: Checkout):
+    del ci.env["RCM_CI_MUTCHECK"]
+    ci.env["RCM_INPUT_MUTCHECK"] = "only"
+    result = ci.run(fail=MUTCHECK)
+    assert result.code == 1
+    assert {s["context"] for s in result.statuses} == {"rcm/mutcheck"}
+    assert result.statuses[-1]["state"] == "failure"

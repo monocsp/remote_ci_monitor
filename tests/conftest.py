@@ -48,6 +48,7 @@ rcm-ci 잡은 그 데이터 폴더 안(`workspaces/<id>`)에서 돌 수 있으�
 from __future__ import annotations
 
 import contextlib
+import errno
 import functools
 import os
 import re
@@ -126,6 +127,11 @@ def pytest_configure(config):
     config.addinivalue_line(
         "markers", "allow_reverse_dns: real socket.getfqdn / gethostbyaddr (tests/conftest.py)"
     )
+    config.addinivalue_line(
+        "markers",
+        "allow_lan_query: the real mdns._querier_socket — a real mDNS query on this "
+        "machine's network (tests/conftest.py)",
+    )
     socket.getfqdn = _getfqdn
     socket.gethostbyaddr = _gethostbyaddr
     _default_dist_to_loadgroup(config)
@@ -200,6 +206,24 @@ def _reverse_dns_marker(request):
     _DNS_ALLOWED[0] = False
 
 
+@pytest.fixture(autouse=True)
+def _no_lan_query(request, monkeypatch):
+    """시험은 실제 망에 mDNS 질의를 보내지 않는다(M8 §4.3 · IN148). `mdns._querier_socket` 은 질의
+    소켓을 만드는 하나뿐인 곳이라, 거기서 `ENETUNREACH` 를 내면 대역(`sock_factory`) 없이 부른
+    `search_servers` · `search_knocks` · `discover` 가 「막힘」 을 받는다. 진짜 질의가 필요한
+    시험은 `@pytest.mark.allow_lan_query`."""
+    if request.node.get_closest_marker("allow_lan_query") is not None:
+        return
+    from remote_ci_monitor import mdns
+
+    def no_lan_query() -> socket.socket:
+        raise OSError(errno.ENETUNREACH, "tests do not query the LAN (mark allow_lan_query)")
+
+    no_lan_query._rcm_test_stub = True  # type: ignore[attr-defined]
+    stub = no_lan_query
+    monkeypatch.setattr(mdns, "_querier_socket", stub)  # mutcheck: m8-search-asks-the-real-lan
+
+
 def pytest_runtest_logreport(report):
     if report.when not in ("setup", "call", "teardown"):
         return
@@ -270,6 +294,11 @@ def _follow_isolation(monkeypatch, tmp_path_factory):
         follow = None
     if follow is not None and hasattr(follow, "_STATE"):
         monkeypatch.setattr(follow, "_STATE", None)
+    # 짝지은 앞단·워커 시험이 `cli._main` 안에서 전역 관문을 세우고 치우지 않으면 뒤따르는 시험의
+    # 토큰 실은 요청이 「서버를 확인하지 못함」으로 막힌다(rcm-ci 4878 의 RP191 404).
+    # 그래서 시험마다 비운다
+    if follow is not None and hasattr(follow, "_PAIR_GATE"):
+        monkeypatch.setattr(follow, "_PAIR_GATE", None)
     # 워커가 exec 직전에 프로브를 닫는다(M5q B2). 한 시험이 닫은 것이 다른 시험의 프로브를 막지
     # 않게 시험마다 되돌린다
     from remote_ci_monitor import hostsample
