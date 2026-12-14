@@ -83,7 +83,8 @@ temporary folder). A green rerun keeps the step green, and the log and the statu
 needed it (`· reran 2 flaky: test_a, test_b`), so a flaky test stays visible. A red rerun, more than
 5 failures, a collection or session error and a missing cache stay red. So do the session guards of
 `tests/conftest.py` (a slow test without `@pytest.mark.slow`, a stale line in `tests/doc_readers.txt`):
-the first run records what they flag, and a rerun never turns a run green that they flagged.
+the first run records what they flag (and ends with a done line), and a rerun never turns a run green
+that they flagged, nor one whose branch has a `tests/conftest.py` that does not write the done line.
 
 To run every step anyway, give the preset its input:
 

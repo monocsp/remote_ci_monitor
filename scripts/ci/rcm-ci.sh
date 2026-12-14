@@ -87,7 +87,10 @@ PYTEST_CACHE="$TMPDIR/pytest-cache"
 # tests/conftest.py 의 세션 가드(느린데 slow 표식이 없는 시험 · 쓸모없는 doc_readers 줄)는 시험이 다 초록일 때만
 # 종료 코드를 바꾼다. 첫 실행이 시험 하나로 빨가면 가드가 말을 못 하고, 다시 돈 실행은 그 시험만 봐서 가드를
 # 못 본다. 그래서 첫 실행에서 가드가 어긴 것을 이 파일에 적게 하고, 있으면 다시 돌려 초록으로 만들지 않는다.
+# 가드가 다 판정하고 빠짐없이 적은 뒤 끝 표식 줄을 남기므로, 그 줄이 없으면(가드를 모르는 옛 conftest · 쓰기 실패)
+# 가드가 괜찮은지 모르는 것이라 역시 다시 돌지 않는다(안 닫히는 쪽이 아니라 닫히는 쪽).
 GUARD_FILE="$TMPDIR/guard-violations"
+GUARD_DONE="rcm-guard-done"
 PYTEST_ARGS="${RCM_CI_PYTEST_ARGS:--q}"
 # 다시 돌 수 있는 실패의 상한 — 이보다 많이 빨가면 흔들리는 시험이 아니라 진짜 깨진 것이다
 RERUN_MAX="${RCM_CI_RERUN_MAX:-5}"
@@ -284,12 +287,12 @@ FLAKY=""   # 한 번 다시 돌아 초록이 된 노드들(한 줄에 하나)
 
 # pytest 를 돌린다. 실패가 시험 몇 개뿐이면 그것만 한 번 다시 돈다. 인자는 pytest 에 줄 시험 경로들이다.
 # 다시 돌지 않는 때(그대로 빨갛다): 종료 코드가 1 이 아니다(2 는 수집 오류 · 중단, 3 · 4 는 내부 · 사용법 오류),
-# 캐시를 못 읽는다, `::` 없는 실패(수집 오류)가 있다, 실패가 RERUN_MAX 개를 넘는다, 첫 실행에서 세션 가드가 어겼다.
+# 캐시를 못 읽는다, `::` 없는 실패(수집 오류)가 있다, 실패가 RERUN_MAX 개를 넘는다, 첫 실행에서 세션 가드가 어겼거나 가드의 끝 표식이 없다.
 # 다시 돌아서도 빨가면(--lfnf=none 이라 고를 것이 없어 5 로 끝나는 것도) 그 종료 코드가 이 단계의 것이다.
 run_pytest() {
   local code ids count
   # 캐시 경로는 따옴표로 한 낱말로 준다(PYTEST_ARGS 는 낱말로 나뉘지만 이 경로는 나뉘지 않는다)
-  rm -f "$GUARD_FILE"
+  : > "$GUARD_FILE"   # 비어 있는 채로 남으면(끝 표식 없음) 가드를 믿지 않는다
   RCM_GUARD_FILE="$GUARD_FILE" .venv/bin/pytest $PYTEST_ARGS -o "cache_dir=$PYTEST_CACHE" "$@"; code=$?
   [ "$code" -eq 0 ] && return 0
   if [ "$code" -ne 1 ]; then
@@ -300,9 +303,13 @@ run_pytest() {
     echo "rcm-ci: 실패한 시험을 캐시에서 읽지 못했거나 시험이 아닌 실패가 섞여 다시 돌리지 않는다"
     return "$code"
   fi
-  if [ -s "$GUARD_FILE" ]; then
+  if ! grep -qx "$GUARD_DONE" "$GUARD_FILE" 2>/dev/null; then
+    echo "rcm-ci: 이 브랜치의 tests/conftest.py 가 세션 가드의 끝 표식을 남기지 않았다(옛 conftest 이거나 못 썼다) — 가드를 믿을 수 없어 다시 돌리지 않는다"
+    return "$code"
+  fi
+  if grep -vqx "$GUARD_DONE" "$GUARD_FILE"; then
     echo "rcm-ci: 실패한 시험 말고도 세션 가드가 어겼다 — 다시 돌려 가리지 않고 그대로 빨갛다:"
-    head -n 10 "$GUARD_FILE" | sed 's/^/  /'
+    grep -vx "$GUARD_DONE" "$GUARD_FILE" | head -n 10 | sed 's/^/  /'
     return "$code"
   fi
   count=$(printf '%s\n' "$ids" | wc -l | tr -d ' ')

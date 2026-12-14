@@ -239,36 +239,52 @@ def _too_slow() -> list[tuple[float, str]]:
     )
 
 
-#: 세션 가드가 어긴 것을 적어 두는 파일의 환경 변수. 맥미니 검사 스크립트가 정하고, 첫 실행이 시험
-#: 실패로 끝나 가드가 종료 코드를 못 바꿀 때도 위반을 거기 남긴다 — 스크립트는 위반이 있으면 실패한
-#: 시험을 다시 돌려 초록으로 만들지 않는다(다시 돌린 실행은 그 시험만 봐서 가드를 못 본다).
+#: 세션 가드가 어긴 것을 적어 두는 파일의 환경 변수. 맥미니 검사 스크립트가 정하고, 첫 실행이
+#: 시험 실패로 끝나 가드가 종료 코드를 못 바꿀 때도 위반을 거기 남긴다. 스크립트는 위반이 있거나
+#: 끝 표식이 없으면 실패한 시험을 다시 돌려 초록으로 만들지 않는다(다시 돌린 실행은 그 시험만 봐서
+#: 가드를 못 본다).
 GUARD_FILE_ENV = "RCM_GUARD_FILE"
+#: 컨트롤러가 가드를 다 판정하고 위반을 빠짐없이 적었을 때만 파일 끝에 남기는 줄. 이 줄이 없으면
+#: (이 기록을 모르는 옛 conftest · 쓰기 실패 · 가드가 중간에 죽음) 스크립트는 가드를 믿지 않는다.
+GUARD_DONE_LINE = "rcm-guard-done"
+_GUARD_WRITE_FAILED = [False]
 
 
-def _record_guard_violations(kind: str, lines: list[str]) -> None:
-    """위반 줄을 `RCM_GUARD_FILE` 에 덧붙인다. 환경 변수가 없으면 아무것도 안 한다. 못 쓰면 조용히
-    넘어간다 — 못 쓴다고 시험을 실패시키지는 않는다(잡 임시 폴더라 못 쓸 일은 드물다)."""
+def _write_guard_file(lines: list[str]) -> None:
     path = os.environ.get(GUARD_FILE_ENV)
     if not path or not lines:
         return
     try:
         with open(path, "a", encoding="utf-8") as out:
             for line in lines:
-                out.write(f"{kind}: {' '.join(line.split())}\n")
+                out.write(f"{line}\n")
     except OSError:
-        pass
+        _GUARD_WRITE_FAILED[0] = True
+
+
+def _record_guard_violations(kind: str, lines: list[str]) -> None:
+    """위반 줄을 `RCM_GUARD_FILE` 에 덧붙인다. 환경 변수가 없으면 아무것도 안 한다. 못 쓰면 시험을
+    실패시키지는 않고 끝 표식을 남기지 않는다 — 그러면 스크립트가 다시 돌지 않는다."""
+    _write_guard_file([f"{kind}: {' '.join(line.split())}" for line in lines])
+
+
+@pytest.hookimpl(trylast=True, specname="pytest_sessionfinish")
+def pytest_sessionfinish_guard_done(session, exitstatus):
+    """다른 가드의 sessionfinish 가 모두 끝난 뒤, 위반을 빠짐없이 적었으면 끝 표식을 남긴다."""
+    if hasattr(session.config, "workerinput") or _GUARD_WRITE_FAILED[0]:
+        return
+    _write_guard_file([GUARD_DONE_LINE])
 
 
 def pytest_sessionfinish(session, exitstatus):
     if hasattr(session.config, "workerinput"):  # xdist 워커 — 컨트롤러가 판정한다
         return
     unmarked = [(took, nodeid) for took, nodeid in _too_slow() if nodeid not in _MARKED_SLOW]
+    session.config.stash[_UNMARKED] = unmarked  # 요약은 시험이 실패한 실행에서도 보인다
     # 종료 코드는 시험이 다 초록일 때만 바꾸지만, 위반은 실패한 실행에서도 적어 둔다
     _record_guard_violations("slow-unmarked", [nodeid for _, nodeid in unmarked])
-    if session.exitstatus == pytest.ExitCode.OK:
-        session.config.stash[_UNMARKED] = unmarked
-        if unmarked:
-            session.exitstatus = pytest.ExitCode.TESTS_FAILED
+    if unmarked and session.exitstatus == pytest.ExitCode.OK:
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED
 
 
 _UNMARKED = pytest.StashKey[list]()
