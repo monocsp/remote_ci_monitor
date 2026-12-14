@@ -19,12 +19,14 @@
 #   only    venv · deps · 변이 전부만 돌리고 결과를 rcm/mutcheck 상태로 올린다 — rcm/ci 는 건드리지 않는다
 #
 # Rust 시험(cargo test · rcmw 를 부리는 pytest)은 Rust 가 바뀐 판에서만 돈다(2026-12-15 오너 결정: CI 가 너무 많다).
-# full 판에서 origin/dev 와의 merge base 이후 바뀐 파일이 RUST_PATHS(아래 한 곳)에 하나도 안 걸리면 건너뛴다.
-# 모르면 돈다 — merge base 나 바뀐 파일을 못 읽었거나, 이 커밋이 dev 에 이미 있거나, 사람이 전부 돌리라고 했거나
-# (plan=full · RCM_CI_PLAN · RCM_CI_RUST=on). 건너뛰어도 RCM_REQUIRE_RUST=1 은 그대로다 — cargo 없는 머신이
-# Rust 가 필요한 판에서 초록이 되지 못한다. 건너뛰었다는 말은 상태 설명에 남는다.
+# 계획이 「가까운 조상 뒤로 코드가 바뀌었다」인 full 판에서 origin/dev 와의 merge base 이후 바뀐 파일이
+# RUST_PATHS(아래 한 곳, src/ 전부 포함)에 하나도 안 걸리면 건너뛴다. 모르면 돈다 — full 의 까닭이 그것이 아니거나
+# (초록 조상의 만료 · 없음 · 도구의 「모름」), merge base 나 바뀐 파일을 못 읽었거나, 이 커밋이 dev 에 이미 있거나,
+# 사람이 전부 돌리라고 했거나(plan=full · RCM_CI_PLAN · RCM_CI_RUST=on), dev 끝에서 7일 안에 Rust 시험까지 돈
+# 전체 실행을 못 읽었을 때다. 건너뛴 상태는 그 전체 실행의 시각을 `rust last` 로 물려받아 7일 시계를 새로 세지
+# 못한다. 건너뛰어도 RCM_REQUIRE_RUST=1 은 그대로다 — cargo 없는 머신이 Rust 가 필요한 판에서 초록이 되지 못한다.
 #
-# 실패한 시험은 한 번만 다시 돈다: pytest 가 1 로 끝났고(수집 · 세션 오류는 2 이상이다) 실패한 시험이
+# 실패한 시험은 한 번만 다시 돈다: pytest 가 1 로 끝났고(수집 오류는 보통 2 이상이고, xdist 에서 1 이면 `::` 없는 노드로 거른다) 실패한 시험이
 # RCM_CI_RERUN_MAX(기본 5)개 이하일 때, 그 시험만 `--lf` 로 다시 돌려 초록이면 초록이다. 상태 설명에
 # `reran N flaky: 이름` 이 남아 흔들리는 시험이 보인다. 다시 돌아도 빨가면 빨갛다.
 set -uo pipefail
@@ -56,9 +58,13 @@ export RCM_REQUIRE_RUST=1
 unset RCM_SKIP_RUST
 # Rust 시험이 기대는 파일. 하나라도 바뀌었으면 Rust 시험이 돈다. 이 목록의 정본은 여기 한 곳이다
 # (tests/test_rcm_ci_script.py 가 레포를 읽어 모자라지 않은지 본다).
-#   rust/ 전부 · cargo 시험이 읽는 벡터와 골든 · cargo 시험이 include_str 로 넣거나 거울로 삼는 파이썬 파일 ·
-#   rust_tool 을 들여오는 시험과 그 도우미 · conftest(Rust 판 선택기와 요약)
+#   src/ 전부(Rust 종단 시험은 진짜 서버를 띄워 rcmw 를 붙이므로 서버 · 저장소 · 따라가기의 어느 변경이든
+#   프로토콜을 깰 수 있다 — 2026-12-15 오너 결정: 모르면 돈다) · rust/ 전부 · cargo 시험이 읽는 벡터와 골든 ·
+#   rust_tool 을 들여오는 시험과 그 도우미 · conftest(Rust 판 선택기와 요약).
+#   그래서 건너뛰는 것은 문서 · 시험 · tools · scripts · CI 설정만 바뀐 판이다
 RUST_PATHS=(
+  'src'
+  'src/*'
   'rust'
   'rust/*'
   'tests/vectors/*'
@@ -73,15 +79,11 @@ RUST_PATHS=(
   'tests/test_mutcheck_cargo_slots.py'
   'tests/test_worker_owner_m13.py'
   'tests/test_worker_pair_golden_m13.py'
-  'src/remote_ci_monitor/job_supervisor.py'
-  'src/remote_ci_monitor/runner.py'
-  'src/remote_ci_monitor/remote_worker.py'
-  'src/remote_ci_monitor/worker_launch.py'
 )
 # 브랜치에 pytest-xdist 가 dev 의존성으로 들어 있으면(#240 부터) 병렬로, 아니면 직렬로 돈다.
 # 캐시는 잡 임시 폴더에 둔다: 실패한 시험만 다시 돌리는 `--lf` 가 읽어야 하고, 작업 공간을 더럽히면 안 된다
 PYTEST_CACHE="$TMPDIR/pytest-cache"
-PYTEST_ARGS="${RCM_CI_PYTEST_ARGS:--q -o cache_dir=$PYTEST_CACHE}"
+PYTEST_ARGS="${RCM_CI_PYTEST_ARGS:--q}"
 # 다시 돌 수 있는 실패의 상한 — 이보다 많이 빨가면 흔들리는 시험이 아니라 진짜 깨진 것이다
 RERUN_MAX="${RCM_CI_RERUN_MAX:-5}"
 case "$RERUN_MAX" in ""|*[!0-9]*) RERUN_MAX=5 ;; esac
@@ -116,6 +118,9 @@ step() { STEP=$1; echo "== $STEP $(date +%H:%M:%S)"; shift; "$@" || fail; }
 PLAN=full
 FORCED=0   # 사람이 전부 돌리라고 했으면 1 — Rust 시험도 건너뛰지 않는다
 RUST_SKIPPED=0
+CODE_CHANGED=0   # 도구가 「가까운 조상 뒤로 코드가 바뀌었다」고 한 full 이면 1
+CODE_CHANGED_RE='^[0-9a-f]{8} 뒤로 코드가 바뀌었다: '
+RUST_LAST=""     # Rust 시험까지 돈 마지막 전체 실행의 시각(건너뛸 때만)
 GREEN=""
 SINCE=""
 REASON=""
@@ -181,7 +186,13 @@ ask_plan() {
   LC_ALL=C tr -d '\000-\011\013-\037\177' <"$dir/answer" | cmp -s - "$dir/answer" || return
   case "$third" in reason=?*) ;; *) return ;; esac
   case "$first" in
-    plan=full) [ "$second$fourth" = "green=since=" ] && REASON=${third#reason=}; return ;;
+    plan=full)
+      [ "$second$fourth" = "green=since=" ] || return
+      REASON=${third#reason=}
+      # Rust 시험을 건너뛰어도 되는 full 은 「코드가 바뀌었다」 하나뿐이다. 초록 조상이 만료됐거나 없거나
+      # 도구가 모른다고 한 full 은 그 밖의 까닭이고, 그때는 Rust 시험까지 돈다(tools/ci_plan.py 의 말투)
+      [[ $REASON =~ $CODE_CHANGED_RE ]] && CODE_CHANGED=1
+      return ;;
     plan=reuse) plan=reuse ;;
     plan=docs) plan=docs ;;
     *) return ;;
@@ -272,7 +283,8 @@ FLAKY=""   # 한 번 다시 돌아 초록이 된 노드들(한 줄에 하나)
 # 다시 돌아서도 빨가면(--lfnf=none 이라 고를 것이 없어 5 로 끝나는 것도) 그 종료 코드가 이 단계의 것이다.
 run_pytest() {
   local code ids count
-  .venv/bin/pytest $PYTEST_ARGS "$@"; code=$?
+  # 캐시 경로는 따옴표로 한 낱말로 준다(PYTEST_ARGS 는 낱말로 나뉘지만 이 경로는 나뉘지 않는다)
+  .venv/bin/pytest $PYTEST_ARGS -o "cache_dir=$PYTEST_CACHE" "$@"; code=$?
   [ "$code" -eq 0 ] && return 0
   if [ "$code" -ne 1 ]; then
     echo "rcm-ci: pytest 가 $code 로 끝났다 — 실패한 시험이 아니라 수집 · 세션 오류라 다시 돌리지 않는다"
@@ -289,7 +301,7 @@ run_pytest() {
   fi
   echo "rcm-ci: 실패한 시험 ${count}개만 한 번 다시 돈다:"
   printf '  %s\n' "$ids"
-  .venv/bin/pytest $PYTEST_ARGS "$@" --lf --lfnf=none || return $?
+  .venv/bin/pytest $PYTEST_ARGS -o "cache_dir=$PYTEST_CACHE" "$@" --lf --lfnf=none || return $?
   FLAKY=$ids
   echo "rcm-ci: 다시 돌아 초록이 된 시험(흔들리는 시험이다):"
   printf '  %s\n' "$ids"
@@ -313,10 +325,38 @@ flaky_said() {
 # RUST_REASON 에 까닭을 남긴다. 바뀐 파일은 `diff-tree` 로 읽는다: 설정으로 파일을 숨길 수 없고(claim_holds 와 같다),
 # `-z` 라 한글 · 공백 이름이 따옴표로 바뀌지 않고, `--no-renames` 라 rust/ 에서 옮겨 간 파일의 옛 이름도 보인다.
 RUST_REASON=""
+
+# dev 끝의 rcm/ci 초록이 기대는 「Rust 시험까지 돈 마지막 전체 실행」의 시각을 찍는다. 계획 도구(origin/dev 의 것)의
+# `verdict` 로 읽으므로 7일이 지났거나 초록이 아니거나 못 읽으면 1 이다. 그 도구가 새 꼬리(`rust last`)를 모르는
+# 옛것이면 건너뛴 상태를 초록으로 치지 않아 역시 1 이다 — 모르면 Rust 시험이 돈다.
+DEV_CLOCK='
+import json, sys
+from datetime import UTC, datetime
+sys.path.insert(0, sys.argv[1])
+import ci_plan
+verdict = ci_plan.verdict(
+    json.load(sys.stdin), context="rcm/ci", creator="monocsp", now=datetime.now(UTC), max_age_days=7
+)
+if verdict.since is None:
+    sys.exit(1)
+print(verdict.since.astimezone(UTC).strftime(ci_plan.TIME_FORMAT))
+'
+rust_clock() {
+  local dev tok body
+  dev=$(git rev-parse --verify -q "refs/remotes/origin/dev^{commit}" 2>/dev/null) || return 1
+  tok=$(token) || return 1
+  body=$(GH_TOKEN="$tok" gh api "repos/$REPO_SLUG/commits/$dev/statuses?per_page=100" 2>/dev/null) || return 1
+  RUST_LAST=$(printf '%s' "$body" | "$PY" -I -X utf8 -c "$DEV_CLOCK" "$TMPDIR/plan" 2>/dev/null) || return 1
+  [[ $RUST_LAST =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]
+}
+
 rust_untouched() {
   local base path pattern n=0 list="$TMPDIR/changed"
   if [ "$FORCED" = 1 ]; then RUST_REASON="사람이 전부 돌리라고 했다"; return 1; fi
   if [ "${RCM_CI_RUST:-}" = on ]; then RUST_REASON="RCM_CI_RUST=on"; return 1; fi
+  if [ "$CODE_CHANGED" != 1 ]; then
+    RUST_REASON="full 의 까닭이 「코드가 바뀌었다」가 아니다: $REASON"; return 1
+  fi
   if ! base=$(git merge-base refs/remotes/origin/dev "$SHA" 2>/dev/null) || [ -z "$base" ]; then
     RUST_REASON="origin/dev 와의 merge base 를 구하지 못했다"; return 1
   fi
@@ -334,7 +374,11 @@ rust_untouched() {
     done
   done <"$list"
   if [ "$n" -eq 0 ]; then RUST_REASON="바뀐 파일이 하나도 읽히지 않았다"; return 1; fi
-  RUST_REASON="바뀐 파일 ${n}개 가운데 Rust 시험이 기대는 것이 없다"
+  # 건너뛰기가 시계를 새로 세지 못하게: 7일 안에 Rust 시험까지 돈 전체 실행이 dev 끝에 있어야 건너뛴다
+  if ! rust_clock; then
+    RUST_REASON="dev 끝에서 7일 안에 Rust 시험까지 돈 전체 실행을 읽지 못했다"; return 1
+  fi
+  RUST_REASON="바뀐 파일 ${n}개 가운데 Rust 시험이 기대는 것이 없다(Rust 시험의 마지막 전체 실행 $RUST_LAST)"
 }
 
 # 짧은 판은 빌드 머신의 감시(watcher)가 자기 `queued · #N` · `running · #N` 을 아직 올리는 사이에 끝날 수 있다. 그러면
@@ -447,7 +491,7 @@ case "$PLAN" in
     post success "$DONE"; settle "$DONE" ;;
   *)
     SUMMARY_SAID=""; STATUS_SAID=""
-    if [ "$RUST_SKIPPED" = 1 ]; then SUMMARY_SAID=" · rust skipped"; STATUS_SAID=" · rust skipped: no rust change"; fi
+    if [ "$RUST_SKIPPED" = 1 ]; then SUMMARY_SAID=" · rust skipped"; STATUS_SAID=" · rust skipped: no rust change · rust last $RUST_LAST"; fi
     echo "::rcm::summary::ALL GREEN $(git rev-parse --short HEAD)$SUMMARY_SAID$FLAKY_SAID"
     post success "rcm job ${RCM_JOB_ID:-?} passed$STATUS_SAID$FLAKY_SAID" ;;
 esac

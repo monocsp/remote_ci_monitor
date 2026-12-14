@@ -62,15 +62,20 @@ with the mirror's `dev`; without one, every step runs. A run forced with `plan=f
 **The Rust tests run only when Rust changed** (decided on 2026-12-15). In a full run the job compares
 the commit with its merge base with `origin/dev`; when no changed file is in the `RUST_PATHS` list at
 the top of `scripts/ci/rcm-ci.sh`, it sets `RCM_SKIP_RUST=1` and the Rust test modules skip with
-their own reason (the status ends `· rust skipped: no rust change`). The list is `rust/`, the
-vectors and goldens under `tests/vectors/` and `tests/golden/`, the tests and helpers that import
-`tests/rust_tool.py`, `tests/conftest.py`, and the four Python files the Rust side embeds or mirrors
-(`job_supervisor.py`, `runner.py`, `remote_worker.py`, `worker_launch.py`);
-`tests/test_rcm_ci_script.py` fails when a file the Rust side reads is missing from it. Anything it
-cannot prove runs the Rust tests: no merge base, no readable diff, an empty diff, a commit that is
-already on `dev`, `-f plan=full`, or `RCM_CI_RUST=on`. `RCM_REQUIRE_RUST=1` stays on, so a machine
-without cargo still fails where Rust is needed, and the changed-file check of the mutation set
-(below) still runs its Rust mutants.
+their own reason. The list is all of `src/` (the Rust end-to-end tests start a real server and attach
+`rcmw`, so any server change can break the protocol), `rust/`, the vectors and goldens under
+`tests/vectors/` and `tests/golden/`, the tests and helpers that import `tests/rust_tool.py`, and
+`tests/conftest.py`. So the Rust tests are skipped only for a change to documents, tests, `tools/`,
+`scripts/` or CI settings. `tests/test_rcm_ci_script.py` fails when a file the Rust side reads is
+missing from the list. Anything the job cannot prove runs the Rust tests: a full run whose reason is
+not "code changed since the nearest ancestor" (an expired or missing green ancestor, a tool that
+did not know), no merge base, no readable diff, an empty diff, a commit that is already on `dev`,
+`-f plan=full`, `RCM_CI_RUST=on`, or no Rust run on `dev` in the last seven days. A skipped run
+cannot restart the seven-day clock: its status ends `· rust skipped: no rust change · rust last <time>`,
+where the time is the last full run that included the Rust tests (read from the tip of `dev`), and
+`tools/ci_plan.py` counts the seven days from that time. A status that says it skipped Rust without
+that time is not green. `RCM_REQUIRE_RUST=1` stays on, so a machine without cargo still fails where
+Rust is needed, and the changed-file check of the mutation set (below) still runs its Rust mutants.
 
 **A failed test runs once more.** When pytest ends with exit code 1 and at most 5 tests failed
 (`RCM_CI_RERUN_MAX`), only those tests run again (`--lf --lfnf=none`; the cache is in the job's

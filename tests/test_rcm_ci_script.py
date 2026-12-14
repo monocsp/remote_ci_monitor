@@ -169,9 +169,9 @@ fi
 )
 
 #: 커밋해 두는 계획 도구의 대역 — GitHub 을 읽을 수 있으면 시험이 적어 둔 바이트와 종료 코드를
-#: 그대로 낸다. 못 읽으면 진짜 도구처럼 full 이다.
-PLAN_TOOL = """import os, subprocess, sys
-if subprocess.run(["gh", "api", "rate_limit"]).returncode != 0:
+#: 그대로 낸다. 못 읽으면 진짜 도구처럼 full 이다. 파일은 진짜 도구 위에 실행부만 바꾼 것이다 —
+#: 스크립트가 같은 폴더에서 `import ci_plan` 해 `verdict` 로 dev 끝의 시계를 읽기 때문이다.
+_STUB_MAIN = """if subprocess.run(["gh", "api", "rate_limit"]).returncode != 0:
     print("plan=full\\ngreen=\\nreason=HTTP 401\\nsince=")
     sys.exit(0)
 sys.stdout.buffer.write(open(os.environ["STUB_PLAN"], "rb").read())
@@ -179,6 +179,14 @@ sys.stdout.flush()
 sys.stderr.write("ci_plan: stub\\n")
 sys.exit(int(os.environ["STUB_PLAN_EXIT"]))
 """
+_REAL_MAIN = 'if __name__ == "__main__":\n    raise SystemExit(main())\n'
+_REAL_SOURCE = REAL_TOOL.read_text(encoding="utf-8")
+assert _REAL_SOURCE.endswith(_REAL_MAIN)
+PLAN_TOOL = (
+    _REAL_SOURCE.removesuffix(_REAL_MAIN)
+    + '\nif __name__ == "__main__":\n    import os, subprocess, sys\n'
+    + "".join(f"    {line}\n" for line in _STUB_MAIN.splitlines())
+)
 
 # ── 단계 목록(오늘의 스크립트가 하던 그대로) ─────────────────────────────
 
@@ -191,7 +199,7 @@ PLAN_CALL = "python3.11 -I TMP/plan/ci_plan.py --repo REPO"
 RUFF = ".venv/bin/ruff check ."
 FORMAT = ".venv/bin/ruff format --check ."
 #: 캐시는 잡 임시 폴더에 둔다 — `--lf` 가 읽을 수 있고 작업 공간을 더럽히지 않는다
-PYTEST = ".venv/bin/pytest -q -o cache_dir=TMP/pytest-cache -n 6"
+PYTEST = ".venv/bin/pytest -q -n 6 -o cache_dir=TMP/pytest-cache"
 #: 실패한 것만 다시 — 한 번이다. 지난 판에 실패가 없으면 하나도 고르지 않는다(`--lfnf=none`)
 RERUN = " --lf --lfnf=none"
 DOC_PYTEST = (
@@ -314,11 +322,13 @@ class Checkout:
     sha: str
     plan: bytes = b""
     plan_exit: int = 0
-    #: 아래 시험들은 mutcheck=on 판(예전 full)을 본다. off · only 는 맨 끝에서 본다(2026-12-10)
+    #: 아래 시험들은 mutcheck=on 판(예전 full)을 본다. off · only 는 맨 끝에서 본다(2026-12-10).
     #: Rust 시험도 늘 돈다(`RCM_CI_RUST=on`) — 줄이는 판은 이 키를 지우고 본다(맨 끝)
     env: dict[str, str] = field(
         default_factory=lambda: {"RCM_CI_MUTCHECK": "on", "RCM_CI_RUST": "on"}
     )
+    #: dev 끝(`refs/remotes/origin/dev`)의 rcm/ci 상태 목록 — 읽을 때 그 커밋의 것으로 건넨다
+    dev_statuses: list | None = None
     #: pytest 를 부를 때마다 하나씩 꺼내는 `<종료 코드>|<실패한 노드;…>` (PYTEST_STUB)
     pytest_plan: list[str] = field(default_factory=list)
 
@@ -351,7 +361,15 @@ class Checkout:
         (work / "calls.statuses").write_text("[]")
         (work / "calls.pytestplan").write_text("".join(f"{row}\n" for row in self.pytest_plan))
         (work / "calls.between").write_text(json.dumps(self.between))
-        (work / "calls.others").write_text(json.dumps(self.others))
+        others = dict(self.others)
+        if self.dev_statuses is not None:
+            try:
+                others[git(self.repo, "rev-parse", "--verify", "refs/remotes/origin/dev")] = (
+                    self.dev_statuses
+                )
+            except subprocess.CalledProcessError:
+                pass  # dev 가 없는 시험
+        (work / "calls.others").write_text(json.dumps(others))
         plan.write_bytes(self.plan)
         home = work / "home"
         home.mkdir(exist_ok=True)
@@ -706,7 +724,7 @@ def test_cq11_an_older_checkout_runs_serial_pytest_and_mutcheck_as_today(ci: Che
     put(ci.repo / "pyproject.toml", "")
     put(ci.repo / "scripts/mutcheck.py", "")
     ci.say("full")
-    serial = {PYTEST: PYTEST.removesuffix(" -n 6"), MUTCHECK: MUTCHECK.removesuffix("-j 0")}
+    serial = {PYTEST: PYTEST.replace(" -n 6", ""), MUTCHECK: MUTCHECK.removesuffix("-j 0")}
     result = ci.run()
     assert [s.rstrip() for s in result.steps_without_the_plan] == [
         serial.get(s, s).rstrip() for s in FULL
@@ -823,7 +841,7 @@ DOC_FILES = ["tests/test_docs_links.py", "tests/test_docs_usage.py"]
 
 def pytest_flags(result: Result) -> list[str]:
     (tmpdir,) = result.tmpdirs
-    return ["-q", "-o", f"cache_dir={tmpdir}/pytest-cache", "-n", "6"]
+    return ["-q", "-n", "6", "-o", f"cache_dir={tmpdir}/pytest-cache"]
 
 
 def test_cq12_a_listed_node_reaches_pytest_as_one_argument(ci: Checkout):
@@ -1440,13 +1458,33 @@ def test_a_red_mutcheck_only_run_never_touches_rcm_ci(ci: Checkout):
 
 # ── Rust 시험은 Rust 가 바뀐 판에서만 (2026-12-15 오너 결정: CI 가 너무 많다) ─────────────
 
-RUST_SKIPPED = ("success", "rcm job 77 passed · rust skipped: no rust change")
+#: dev 끝의 초록이 기댄 전체 실행의 시각 — 건너뛴 상태가 물려받는 시계다(7일 안)
+DEV_RAN = (datetime.now(UTC) - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+RUST_SKIPPED = (
+    "success",
+    f"rcm job 77 passed · rust skipped: no rust change · rust last {DEV_RAN}",
+)
+CODE_CHANGED = "0123abcd 뒤로 코드가 바뀌었다: src/x.py"
 
 
-def rust_auto(ci: Checkout) -> None:
-    """Rust 를 줄이는 판 — 도구가 full 이라 했고 아무도 전부를 요구하지 않았다."""
+def dev_status(description: str = "rcm job 5 passed", state: str = "success", **extra) -> dict:
+    return {
+        "id": 1,
+        "created_at": DEV_RAN,
+        "state": state,
+        "context": "rcm/ci",
+        "description": description,
+        "creator": {"login": "monocsp"},
+        **extra,
+    }
+
+
+def rust_auto(ci: Checkout, reason: str = CODE_CHANGED, dev: list | None = None) -> None:
+    """Rust 를 줄이는 판 — 도구가 「코드가 바뀌었다」인 full 이라 했고 전부를 요구한 사람이 없으며
+    dev 끝에는 하루 전에 Rust 까지 돈 전체 실행의 초록이 있다."""
     del ci.env["RCM_CI_RUST"]
-    ci.say("full", reason="코드가 바뀌었다")
+    ci.say("full", reason=reason)
+    ci.dev_statuses = [dev_status()] if dev is None else dev
 
 
 def test_rust_tests_are_skipped_when_the_diff_touches_nothing_rust_related(ci: Checkout):
@@ -1485,10 +1523,14 @@ RUST_RELATED = [
     "tests/test_mutcheck_cargo_slots.py",
     "tests/test_worker_owner_m13.py",
     "tests/test_worker_pair_golden_m13.py",
-    "src/remote_ci_monitor/job_supervisor.py",
+    # src/ 는 어느 파일이든 — Rust 종단 시험이 진짜 서버를 띄워 rcmw 를 붙인다
+    "src/remote_ci_monitor/server.py",
+    "src/remote_ci_monitor/store.py",
+    "src/remote_ci_monitor/follow.py",
+    "src/remote_ci_monitor/worker_binaries.py",
     "src/remote_ci_monitor/runner.py",
-    "src/remote_ci_monitor/remote_worker.py",
-    "src/remote_ci_monitor/worker_launch.py",
+    "src/remote_ci_monitor/web/app.js",
+    "src/new_package/x.py",
 ]
 
 
@@ -1508,7 +1550,6 @@ def test_rust_tests_run_when_a_file_they_depend_on_changed(ci: Checkout, path):
 @pytest.mark.parametrize(
     "path",
     [
-        "src/remote_ci_monitor/server.py",
         "tests/test_store.py",
         "tools/other.py",
         "scripts/mutcheck.py",
@@ -1635,6 +1676,101 @@ def test_a_skipped_run_that_fails_still_posts_a_failure(ci: Checkout):
     assert result.posts == [PENDING, ("failure", "rcm job 77 failed at node")]
 
 
+def ago(days: float) -> str:
+    return (datetime.now(UTC) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "비교할 조상이 없다",
+        "파일이 같거나 문서만 다른 조상 가운데 초록이 없다: 0123abcd 전체 실행이 8.0일 전",
+        "파일이 같거나 문서만 다른 조상 가운데 초록이 없다: 0123abcd 상태 없음",
+        "모름: GitHub 이 답하지 않는다",
+        "origin/dev 에서 tools/ci_plan.py 를 꺼내지 못했다",
+        "계획 도구가 실패했다",
+        "0123abcd 뒤로 코드가 바뀌었다",  # 도구의 말투가 아니다(콜론 없음)
+        "코드가 바뀌었다: src/x.py",  # 조상이 없다
+    ],
+)
+def test_a_full_plan_for_any_other_reason_than_changed_code_runs_the_rust_tests(
+    ci: Checkout, reason
+):
+    """초록 조상이 만료됐거나 없거나 도구가 모른다고 한 full 은 Rust 시험까지 돈다."""
+    rust_auto(ci, reason)
+    result = ci.run()
+    assert result.code == 0, result.output
+    assert set(result.skip.values()) == {""}
+    assert result.posts == [PENDING, PASSED]
+    assert "rust runs" in result.output
+
+
+OLD, THREE = ago(8), ago(3)
+DEV_UNSURE = {
+    "no status at all": [],
+    "queued": [dev_status("queued · #5 · position 1", "pending")],
+    "failed": [dev_status(state="failure")],
+    "the watcher's text": [dev_status("passed · #5")],
+    "somebody else posted it": [dev_status(creator={"login": "kim"})],
+    "a full run eight days ago": [dev_status(created_at=OLD)],
+    "skipped without a clock": [dev_status("rcm job 5 passed · rust skipped: no rust change")],
+    "skipped with a clock eight days ago": [
+        dev_status(f"rcm job 5 passed · rust skipped: no rust change · rust last {OLD}")
+    ],
+    "a skipped run of eight days ago": [
+        dev_status(f"same files as 0123abcd · full {OLD} · rcm job 5")
+    ],
+}
+
+
+@pytest.mark.parametrize("case", DEV_UNSURE)
+def test_without_a_rust_run_on_dev_in_the_last_seven_days_the_rust_tests_run(ci: Checkout, case):
+    """건너뛴 상태가 시계를 새로 세면 Rust 가 영영 안 돈다. dev 끝의 시계가 늙거나 안 읽히면 돈다."""
+    rust_auto(ci, dev=DEV_UNSURE[case])
+    result = ci.run()
+    assert result.code == 0, result.output
+    assert set(result.skip.values()) == {""}
+    assert result.posts == [PENDING, PASSED]
+    assert "rust runs" in result.output
+
+
+@pytest.mark.parametrize(
+    "description",
+    [
+        f"rcm job 5 passed · rust skipped: no rust change · rust last {THREE}",
+        f"same files as 0123abcd · full {THREE} · rcm job 5",
+        f"documents only since 0123abcd · full {THREE} · rcm job 5 · reran 1 flaky: test_a",
+    ],
+)
+def test_a_skipped_run_passes_on_the_clock_of_the_last_rust_run_and_does_not_restart_it(
+    ci: Checkout, description
+):
+    rust_auto(ci, dev=[dev_status(description)])
+    result = ci.run()
+    assert result.code == 0, result.output
+    assert result.skip[PYTEST] == "1"
+    said = f"rcm job 77 passed · rust skipped: no rust change · rust last {THREE}"
+    assert result.posts == [PENDING, ("success", said)]
+
+
+def test_the_reason_the_script_waits_for_is_what_the_real_tool_says():
+    """스크립트는 계획 도구의 「뒤로 코드가 바뀌었다」 말투를 알아본다. 말이 바뀌면 빨개진다."""
+    import re
+
+    spec = importlib.util.spec_from_file_location("real_ci_plan", REAL_TOOL)
+    tool = importlib.util.module_from_spec(spec)
+    sys.modules["real_ci_plan"] = tool
+    spec.loader.exec_module(tool)
+    try:
+        candidate = tool.Candidate("a" * 40, "code", 2, (b"src/x.py", b"src/y.py"))
+        plan = tool.decide([candidate], lambda sha: tool.Verdict(None, "상태 없음"))
+    finally:
+        del sys.modules["real_ci_plan"]
+    assert plan.plan == "full"
+    pattern = re.search(r"^CODE_CHANGED_RE='([^']+)'", SCRIPT.read_text("utf-8"), re.M).group(1)
+    assert re.match(pattern, plan.reason), plan.reason
+
+
 def test_the_rust_paths_cover_what_the_rust_tests_read():
     """Rust 쪽이 기대는 파일이 목록에 없으면 그 파일만 고친 PR 이 Rust 시험 없이 초록이 된다.
 
@@ -1673,8 +1809,11 @@ def test_the_rust_paths_cover_what_the_rust_tests_read():
         if not covered(probe):
             missing.append(path)
     assert not missing, f"RUST_PATHS 에 없다: {missing}"
-    # 3. 목록이 아무 파일이나 삼키지 않는다
-    for harmless in ("README.md", "src/remote_ci_monitor/server.py", "tests/test_store.py"):
+    # 3. src/ 는 어느 파일이든 걸린다(Rust 종단 시험이 진짜 서버를 띄운다)
+    for source in sorted((root / "src").rglob("*.py")):
+        assert covered(source.relative_to(root).as_posix()), source
+    # 4. 목록이 문서 · 시험 · 도구까지 삼키지 않는다
+    for harmless in ("README.md", "docs/usage.md", "tests/test_store.py", "tools/ci_plan.py"):
         assert not covered(harmless), harmless
 
 
@@ -1793,7 +1932,7 @@ def test_no_cache_means_no_rerun(ci: Checkout):
     ci.pytest_plan = ["1|", "0|"]
     result = ci.run()
     assert result.code == 1
-    assert result.steps.count(".venv/bin/pytest -q -p no:cacheprovider -n 6") == 1
+    assert result.steps.count(f"{PYTEST.replace('-q', '-q -p no:cacheprovider', 1)}") == 1
 
 
 def test_the_cache_lives_in_the_jobs_temp_folder_and_not_in_the_workspace(ci: Checkout):
@@ -1818,12 +1957,121 @@ def test_a_flaky_docs_run_is_named_in_its_status_too(ci: Checkout):
     assert result.posts == [PENDING, ("success", f"{said} · reran 1 flaky: test_flaky")]
 
 
+FLAKY_PROJECT = '''\
+import pathlib
+
+import pytest
+
+HERE = pathlib.Path(__file__).parent
+
+
+def once(name):
+    """첫 부름에서만 실패한다 — 흔들리는 시험."""
+    seen = HERE / f"seen-{name}"
+    if not seen.exists():
+        seen.write_text("x")
+        raise AssertionError("first time")
+
+
+def test_fine():
+    pass
+
+
+@pytest.mark.parametrize("n", ["a b", "c"])
+def test_param(n):
+    pass
+
+
+def test_flaky():
+    once("plain")
+
+
+@pytest.mark.parametrize("n", ["x y", "z"])
+def test_flaky_param(n):
+    if n == "x y":
+        once("param")
+'''
+BROKEN_PROJECT = FLAKY_PROJECT + "\n\ndef test_always_red():\n    raise AssertionError('real')\n"
+
+
+def real_run_pytest(tmp_path: Path, source: str) -> subprocess.CompletedProcess:
+    """스크립트의 `run_pytest` 를 떼어 와 진짜 pytest(-n 2)와 진짜 `lastfailed` 위에서 돌린다."""
+    import re
+
+    pytest_bin = Path(sys.executable).parent / "pytest"
+    if not pytest_bin.exists():
+        pytest.skip("no pytest executable next to the interpreter")
+    text = SCRIPT.read_text("utf-8")
+    block = re.search(r"^LASTFAILED='.*?(?=^# 상태 설명 · 요약에 붙이는 말)", text, re.S | re.M)
+    assert block, "LASTFAILED · run_pytest 를 스크립트에서 못 찾았다"
+    project = tmp_path / "project"
+    (project / ".venv/bin").mkdir(parents=True)
+    (project / ".venv/bin/pytest").symlink_to(pytest_bin)
+    put(project / "test_flaky.py", source)
+    harness = tmp_path / "harness.sh"
+    put(
+        harness,
+        "\n".join(
+            [
+                "set -uo pipefail",
+                f"PY='{sys.executable}'",
+                "PYTEST_ARGS='-q -n 2 -p no:randomly'",
+                f"PYTEST_CACHE='{tmp_path / 'cache dir'}'",
+                "RERUN_MAX=5",
+                block.group(0),
+                f"cd '{project}'",
+                "run_pytest; code=$?",
+                'echo "code=$code"',
+                "echo \"flaky=${FLAKY//$'\\n'/|}\"",
+            ]
+        ),
+    )
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("RCM_", "PYTEST_"))}
+    return subprocess.run(
+        ["/bin/bash", str(harness)],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+
+
+def test_the_rerun_picks_exactly_the_failed_nodes_from_the_real_lastfailed(tmp_path):
+    """진짜 `lastfailed`(캐시 경로에 공백이 있다)에서 실패한 노드만 골라 다시 돌고 초록이 된다."""
+    done = real_run_pytest(tmp_path, FLAKY_PROJECT)
+    out = done.stdout
+    assert "code=0" in out, out[-3000:]
+    # 실패한 둘만: 괄호와 공백이 든 노드까지 그대로
+    assert "flaky=test_flaky.py::test_flaky|test_flaky.py::test_flaky_param[x y]" in out, out
+    assert "실패한 시험 2개만 한 번 다시 돈다" in out
+    rerun = out.split("실패한 시험 2개만 한 번 다시 돈다")[1]
+    assert "2 passed" in rerun and "failed" not in rerun, out
+
+
+def test_a_test_that_stays_red_in_the_real_rerun_keeps_the_step_red(tmp_path):
+    done = real_run_pytest(tmp_path, BROKEN_PROJECT)
+    out = done.stdout
+    assert "code=1" in out, out[-3000:]
+    assert "flaky=\n" in out + "\n"  # 초록이 된 것으로 치지 않는다
+    assert "3개만 한 번 다시 돈다" in out
+    assert "test_always_red" in out
+
+
+def test_a_real_collection_error_is_not_retried(tmp_path):
+    """xdist 에서는 수집 오류도 1 로 끝난다. `lastfailed` 에는 `::` 없는 파일만 남아 거른다."""
+    done = real_run_pytest(tmp_path, FLAKY_PROJECT + "\nimport no_such_module_anywhere\n")
+    out = done.stdout
+    assert "code=1" in out and "flaky=\n" in out, out[-3000:]
+    assert "다시 돌리지 않는다" in out and "다시 돈다" not in out
+
+
 def test_a_flaky_rerun_and_a_rust_skip_are_both_said(ci: Checkout):
     rust_auto(ci)
     ci.pytest_plan = [f"1|{A}", "0|"]
     result = ci.run()
     assert result.code == 0, result.output
-    said = "rcm job 77 passed · rust skipped: no rust change · reran 1 flaky: test_flaky"
+    said = f"{RUST_SKIPPED[1]} · reran 1 flaky: test_flaky"
     assert result.posts == [PENDING, ("success", said)]
     # 다시 돌 때도 Rust 는 같은 이유로 건너뛴다
     assert result.skip[PYTEST + RERUN] == "1"

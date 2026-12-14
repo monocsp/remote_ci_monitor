@@ -721,10 +721,27 @@ NOT_A_RUN = {
     "a newline after": "rcm job 4683 passed\n",
     "other digits": "rcm job ４６ passed",
     "rust skipped without its reason": "rcm job 4683 passed · rust skipped",
-    "rust skipped for another reason": "rcm job 4683 passed · rust skipped: it was slow",
-    "rust skipped twice": ("rcm job 4683 passed" + " · rust skipped: no rust change" * 2),
+    "rust skipped for another reason": (
+        f"rcm job 4683 passed · rust skipped: it was slow · rust last {T}"
+    ),
+    # 건너뛴 실행은 7일을 새로 세지 못한다: 마지막 Rust 실행의 때가 없으면 초록이 아니다
+    "rust skipped without the time of the last rust run": (
+        "rcm job 4683 passed · rust skipped: no rust change"
+    ),
+    "rust skipped with an empty time": (
+        "rcm job 4683 passed · rust skipped: no rust change · rust last "
+    ),
+    "rust skipped with a time without a zone": (
+        f"rcm job 4683 passed · rust skipped: no rust change · rust last {T[:-1]}"
+    ),
+    "rust skipped with month thirteen": (
+        "rcm job 4683 passed · rust skipped: no rust change · rust last 2026-13-01T00:00:00Z"
+    ),
+    "rust skipped twice": (
+        "rcm job 4683 passed" + f" · rust skipped: no rust change · rust last {T}" * 2
+    ),
     "reran in front of rust": (
-        "rcm job 4683 passed · reran 1 flaky: a · rust skipped: no rust change"
+        f"rcm job 4683 passed · reran 1 flaky: a · rust skipped: no rust change · rust last {T}"
     ),
     "reran without names": "rcm job 4683 passed · reran 1 flaky: ",
     "reran with a word for the count": "rcm job 4683 passed · reran x flaky: a",
@@ -755,22 +772,41 @@ def test_cq5_a_success_that_does_not_say_which_run_is_not_green(repo, plan, case
     assert answers.asked == [repo.base]
 
 
-TAILS = {
-    "rust skipped": " · rust skipped: no rust change",
-    "reran": " · reran 2 flaky: test_a, test_b[x]",
-    "both": " · rust skipped: no rust change · reran 5 flaky: a, b, c, +2",
-}
-
-
-@pytest.mark.parametrize("tail", TAILS)
-def test_cq5_a_full_run_that_skipped_rust_or_reran_flaky_tests_is_still_a_full_run(
-    repo, plan, tail
-):
+def test_cq5_a_full_run_that_reran_flaky_tests_is_still_a_full_run(repo, plan):
     """스크립트가 상태 설명 뒤에 붙이는 말 — 붙어도 그 상태는 전체 실행의 초록이다."""
     repo.commit()
-    said = status(age_days=3, description="rcm job 4683 passed" + TAILS[tail])
+    said = status(age_days=3, description="rcm job 4683 passed · reran 2 flaky: test_a, test_b[x]")
     got = plan(Statuses({repo.base: [said]}))
     assert (got.plan, got.since) == ("reuse", iso(3))
+
+
+RUST_SKIPPED_AT = f" · rust skipped: no rust change · rust last {iso(5)}"
+
+
+@pytest.mark.parametrize("tail", ["", " · reran 5 flaky: a, b, c, +2"])
+def test_cq5_a_run_that_skipped_rust_is_green_but_inherits_the_clock_of_the_last_rust_run(
+    repo, plan, tail
+):
+    """올라온 시각(3일 전)이 아니라 Rust 시험이 마지막으로 돈 때(5일 전)가 그 시계다."""
+    repo.commit()
+    said = status(age_days=3, description="rcm job 4683 passed" + RUST_SKIPPED_AT + tail)
+    got = plan(Statuses({repo.base: [said]}))
+    assert (got.plan, got.since) == ("reuse", iso(5))
+
+
+def test_cq5_a_chain_of_runs_that_skipped_rust_cannot_outlive_seven_days(repo, plan):
+    """방금 올라왔어도 Rust 시험이 7일 넘게 안 돌았으면 초록이 아니다 — 전체가 다시 돈다."""
+    repo.commit()
+    old = f"rcm job 4683 passed · rust skipped: no rust change · rust last {iso(7.5)}"
+    got = plan(Statuses({repo.base: [status(age_days=0.01, description=old)]}))
+    assert got.plan == "full"
+
+
+def test_cq5_a_skipped_short_run_on_top_of_a_rust_skip_keeps_the_same_clock(repo, plan):
+    repo.commit()
+    text = f"same files as 0123abcd · full {iso(5)} · rcm job 4690"
+    got = plan(Statuses({repo.base: [status(age_days=0.1, description=text)]}))
+    assert (got.plan, got.since) == ("reuse", iso(5))
 
 
 @pytest.mark.parametrize("how", ["same files as", "documents only since"])

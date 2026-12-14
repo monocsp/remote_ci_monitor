@@ -20,8 +20,10 @@ stdout 에 네 줄을 쓰고 0 으로 끝난다.
 
 7일은 G 의 초록이 아니라 마지막 **전체** 실행부터 잰다. 아니면 건너뛴 초록이 다음 건너뛰기의
 근거가 되어 전체 시험 없이 몇 주가 간다. 그 시각은 상태의 설명에서 읽는다(`full_run_at`).
-`rcm job N passed` 는 전체 실행이고 시각은 `created_at` 이다(뒤에 ` · rust skipped: no rust
-change` 나 ` · reran N flaky: 이름` 이 붙어도 같다). 건너뛴 실행의 설명에는
+`rcm job N passed` 는 전체 실행이고 시각은 `created_at` 이다(뒤에 ` · reran N flaky: 이름` 이
+붙어도 같다). Rust 시험을 건너뛴 전체 실행에는 ` · rust skipped: no rust change · rust last <시각>`
+이 붙고 7일은 그 시각부터 센다. 건너뛴 실행이 시계를 새로 세지 못하므로 Rust 시험은 늦어도 7일
+안에 한 번 돈다. 건너뛴 실행의 설명에는
 `· full <시각> ·` 이 들어 있다. 이 도구가 `since` 로 낸 값을 스크립트가 다음 상태에 옮겨 적은
 것이다. 다른 설명(서버가 올리는 `passed · #N`)은 무엇을 돌렸는지 말하지 않으므로 초록으로 치지
 않는다.
@@ -85,16 +87,24 @@ DOCS_TEST_RE = re.compile(rb"tests/(test_docs_[^/]*)\.py", re.S)
 DOCS_TEST_TEXT_RE = re.compile(r"(?:tests[/.])?(test_docs_\w+)(?:\.py)?(?:::.*)?", re.S)
 HTTP_RE = re.compile(r"HTTP (\d{3})")
 #: 스크립트(`scripts/ci/rcm-ci.sh`)가 올리는 성공의 설명 둘.
-#: 뒤에 붙는 꼬리는 full 판의 「Rust 시험을 건너뛰었다」와 다시 돌아 초록이 된 시험의
-#: 이름(한 줄)이다.
-#: 둘 다 그 실행이 어떤 전체 실행인지를 바꾸지 않는다(Rust 시험은 Rust 가 바뀐 판에서만 돈다).
-#: 이름에 ` · ` 가 있으면 다른 꼬리와 섞일 수 있어 알아보지 않는다 — 모르면 초록이 아니다
+#: 뒤에 붙는 꼬리는 다시 돌아 초록이 된 시험의 이름(한 줄)이다. 이름에 ` · ` 가 있으면
+#: 다른 꼬리와 섞일 수 있어 알아보지 않는다 — 모르면 초록이 아니다.
+#: full 판이 Rust 시험을 건너뛰었으면 ` · rust skipped: no rust change · rust last <시각>` 이
+#: 붙는다.
+#: 그 시각은 Rust 시험까지 돈 마지막 전체 실행이다(스크립트가 dev 끝의 초록에서 옮겨 적는다).
+#: 건너뛴 실행은 자기 `created_at` 으로 7일을 새로 세지 못하고 이 시각을 물려받는다.
+#: 그 시각이 없는 「rust skipped」 설명은 초록이 아니다
+TIME_RE = r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z"
 RERAN_TAIL = r"(?: · reran [0-9]+ flaky: (?:(?! · )[^\n])+)?"
-FULL_RUN_RE = re.compile(r"rcm job [0-9]+ passed(?: · rust skipped: no rust change)?" + RERAN_TAIL)
+FULL_RUN_RE = re.compile(
+    r"rcm job [0-9]+ passed(?: · rust skipped: no rust change · rust last ("
+    + TIME_RE
+    + r"))?"
+    + RERAN_TAIL
+)
 SKIPPED_RUN_RE = re.compile(
     r"(?:same files as|documents only since) [0-9a-f]{8}"
-    r" · full ([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z) · rcm job [0-9]+"
-    + RERAN_TAIL
+    r" · full (" + TIME_RE + r") · rcm job [0-9]+" + RERAN_TAIL
 )
 
 #: 다른 레포나 다른 객체를 보게 하는 환경 변수(`git rev-parse --local-env-vars` 의 목록과 이름공간).
@@ -291,13 +301,17 @@ def full_run_at(description: Any, posted: datetime) -> datetime | None:
     """성공 상태가 기대는 전체 실행의 시각. 설명이 정해진 두 모양이 아니면 None."""
     if not isinstance(description, str):
         return None
-    if FULL_RUN_RE.fullmatch(description):
-        return posted
+    full = FULL_RUN_RE.fullmatch(description)
+    if full:
+        # Rust 를 건너뛴 실행은 자기 시각이 아니라 Rust 까지 돈 마지막 전체 실행의 시각을 물려받는다
+        return _iso(full.group(1)) if full.group(1) else posted
     m = SKIPPED_RUN_RE.fullmatch(description)
-    if m is None:
-        return None
+    return None if m is None else _iso(m.group(1))
+
+
+def _iso(text: str) -> datetime | None:
     try:
-        return datetime.fromisoformat(m.group(1))
+        return datetime.fromisoformat(text)
     except ValueError:
         return None
 
