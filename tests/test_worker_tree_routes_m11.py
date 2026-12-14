@@ -21,6 +21,7 @@ import json
 import os
 import sqlite3
 import tarfile
+import time
 from typing import Any
 
 import pytest
@@ -301,6 +302,19 @@ def test_sh89_a_wrong_method_is_405_and_never_reaches_finish(srv):
     assert event_count(srv) == before_events
 
 
+def blob_leftovers(srv, jid, wait=5.0):
+    """서버는 응답 본문을 다 보낸 뒤에 임시 파일을 지운다. 클라이언트가 본문을 먼저 다 받을 수
+    있으니 지워질 때까지 잠깐 기다린다(부하 걸린 빌드 머신에서 #5076 이 그 틈을 봤다)."""
+    deadline = time.monotonic() + wait
+    while True:
+        left = [
+            p.name for p in srv.app.job_dir(jid).iterdir() if p.name.startswith(".worker-blobs.")
+        ]
+        if not left or time.monotonic() >= deadline:
+            return left
+        time.sleep(0.02)
+
+
 def test_sh89_the_blob_answer_has_a_content_length_and_leaves_no_temp_file(srv):
     # SH89 — 응답은 임시 파일에 쓴 뒤 `Content-Length` 와 함께 흘리고, 끝나면 지운다
     jid = started(srv)
@@ -309,17 +323,11 @@ def test_sh89_the_blob_answer_has_a_content_length_and_leaves_no_temp_file(srv):
     assert status == 200
     assert int(headers["Content-Length"]) == len(raw)
     assert len(tar_names(raw)) == 2
-    leftovers = [
-        p.name for p in srv.app.job_dir(jid).iterdir() if p.name.startswith(".worker-blobs.")
-    ]
-    assert leftovers == []
+    assert blob_leftovers(srv, jid) == []
     # 오류로 끝난 요청도 임시 파일을 남기지 않는다
     blob_path(srv.cfg.data_dir / "blobs", want[0]).unlink()
     assert post_blobs(srv, WORKER, jid, want)[0] == 409
-    leftovers = [
-        p.name for p in srv.app.job_dir(jid).iterdir() if p.name.startswith(".worker-blobs.")
-    ]
-    assert leftovers == []
+    assert blob_leftovers(srv, jid) == []
 
 
 def test_sh26_a_blob_prefix_that_leaves_the_blob_store_serves_nothing(srv):
