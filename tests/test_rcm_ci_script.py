@@ -2200,6 +2200,47 @@ def test_the_stub_run_without_a_clean_guard_record_is_not_rerun(ci: Checkout, ro
     assert result.posts == [PENDING, ("failure", "rcm job 77 failed at pytest")]
 
 
+CHILD_PYTEST_TEST = '''
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+
+@pytest.mark.slow
+def test_spawns_a_child_pytest_with_a_violation(tmp_path):
+    """시험이 띄운 자식 pytest 는 위반을 안고 끝난다 — 바깥의 위반 파일에 아무것도 쓰면 안 된다."""
+    assert "RCM_GUARD_FILE" not in os.environ
+    child = tmp_path / "child"
+    child.mkdir()
+    (child / "repo_conftest.py").symlink_to(Path(__file__).parent / "repo_conftest.py")
+    body = "import time\\n\\ndef test_slow():\\n    time.sleep(1.2)\\n"
+    (child / "test_child.py").write_text(body)
+    env = {**os.environ, "PYTHONPATH": str(child)}
+    done = subprocess.run(
+        [sys.executable, "-m", "pytest", "-p", "repo_conftest", "-o", "addopts=",
+         "-p", "no:randomly", "-q", str(child)],
+        capture_output=True, text=True, env=env, cwd=child, timeout=60,
+    )
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert "without @pytest.mark.slow" in done.stdout, done.stdout
+'''
+
+
+def test_a_child_pytest_cannot_write_into_the_outer_guard_file(tmp_path):
+    """바깥 실행이 위반 파일 경로를 환경에서 지우므로, 시험이 띄운 자식 pytest(자기도 이 conftest 를
+    쓴다)는 바깥 파일에 위반 줄도 끝 표식도 덧붙이지 못한다. 그러지 않으면 재실행이 늘 막히거나,
+    자식의 끝 표식이 바깥의 것을 대신한다. 바깥의 흔들리는 실패는 그대로 다시 돌아 초록이 된다."""
+    done = real_run_pytest(tmp_path, FLAKY_PROJECT + CHILD_PYTEST_TEST)
+    out = done.stdout + done.stderr
+    assert "code=0" in out, out[-3000:]
+    assert "실패한 시험 2개만 한 번 다시 돈다" in out
+    assert (tmp_path / "guard violations").read_text().splitlines() == ["rcm-guard-done"]
+
+
 def test_a_flaky_rerun_and_a_rust_skip_are_both_said(ci: Checkout):
     rust_auto(ci)
     ci.pytest_plan = [f"1|{A}", "0|"]

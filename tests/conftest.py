@@ -120,6 +120,7 @@ def _gethostbyaddr(address: str):
 
 def pytest_configure(config):
     global SLOW_SECONDS
+    _take_guard_file(config)
     SLOW_SECONDS = slow_budget(worker_count(config))
     config.addinivalue_line(
         "markers", f"slow: this test may take more than {SLOW_SECONDS:g}s (tests/conftest.py)"
@@ -248,10 +249,22 @@ GUARD_FILE_ENV = "RCM_GUARD_FILE"
 #: (이 기록을 모르는 옛 conftest · 쓰기 실패 · 가드가 중간에 죽음) 스크립트는 가드를 믿지 않는다.
 GUARD_DONE_LINE = "rcm-guard-done"
 _GUARD_WRITE_FAILED = [False]
+#: 컨트롤러가 시작할 때 읽어 둔 위반 파일 경로. 환경 변수는 그때 지운다 — 시험이 띄우는 자식 pytest
+#: (`test_conftest_hygiene` 따위)와 xdist 워커가 물려받아 바깥 파일에 제 위반 · 끝 표식을 덧붙이면
+#: 바깥 실행의 기록을 어지럽히기 때문이다.
+_GUARD_PATH: list[str | None] = [None]
+
+
+def _take_guard_file(config) -> None:
+    """`pytest_configure` 에서 부른다. 컨트롤러는 경로를 기억하고, 워커는 쓰지 않으니 지우기만 한다
+    (워커는 컨트롤러가 이 일을 한 뒤에 뜨므로 보통 이미 없다)."""
+    path = os.environ.pop(GUARD_FILE_ENV, None) or None
+    if not hasattr(config, "workerinput"):
+        _GUARD_PATH[0] = path
 
 
 def _write_guard_file(lines: list[str]) -> None:
-    path = os.environ.get(GUARD_FILE_ENV)
+    path = _GUARD_PATH[0]
     if not path or not lines:
         return
     try:
