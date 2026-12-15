@@ -9,6 +9,8 @@
 from __future__ import annotations
 
 import json
+import re
+import sys
 import tomllib
 
 import pytest
@@ -17,7 +19,8 @@ import rust_tool
 
 pytestmark = pytest.mark.skipif(not rust_tool.AVAILABLE, reason=rust_tool.SKIP_REASON)
 
-ALLOWED = frozenset({"libc", "serde", "serde_json", "sha2", "miniz_oxide"})
+# `windows-sys` 는 Windows 에서만 들어온다(`[target.'cfg(windows)'.dependencies]`, M14 결정 733)
+ALLOWED = frozenset({"libc", "serde", "serde_json", "sha2", "miniz_oxide", "windows-sys"})
 CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index"
 LOCK = rust_tool.RUST_DIR / "Cargo.lock"
 CRATE_MANIFEST = rust_tool.RUST_DIR / "rcmw" / "Cargo.toml"
@@ -38,6 +41,9 @@ def lock_problems(lock_text: str, manifest_text: str) -> list[str]:
     manifest = tomllib.loads(manifest_text)
     declared = set(manifest.get("dependencies", {})) | set(manifest.get("build-dependencies", {}))
     declared |= set(manifest.get("dev-dependencies", {}))
+    for table in manifest.get("target", {}).values():  # `[target.'cfg(…)'.dependencies]`
+        for kind in ("dependencies", "build-dependencies", "dev-dependencies"):
+            declared |= set(table.get(kind, {}))
     problems += [f"rcmw/Cargo.toml declares {n}" for n in sorted(declared - ALLOWED)]
     roots = by_name.get("rcmw", [])
     if len(roots) != 1:
@@ -65,19 +71,19 @@ def lock_problems(lock_text: str, manifest_text: str) -> list[str]:
 
 
 def test_rw27_rl52_the_lock_holds_only_allow_listed_crates():
-    assert lock_problems(LOCK.read_text(), CRATE_MANIFEST.read_text()) == []
+    assert lock_problems(LOCK.read_text(encoding="utf-8"), CRATE_MANIFEST.read_text(encoding="utf-8")) == []
 
 
 def test_rw27_a_crate_outside_the_allow_list_is_named():
     # rcmw 의 의존 목록 첫 줄(`libc`) 뒤에 끼운다 — 목록 끝 모양(`miniz_oxide` 가 더 있음)에 기대지
     # 않는다(M5u PR4 가 miniz_oxide 를 더했다)
-    lock = LOCK.read_text().replace(
+    lock = LOCK.read_text(encoding="utf-8").replace(
         'dependencies = [\n "libc",\n', 'dependencies = [\n "libc",\n "tar",\n', 1
     )
     lock += (
         f'\n[[package]]\nname = "tar"\nversion = "0.4.0"\nsource = "{CRATES_IO}"\nchecksum = "00"\n'
     )
-    manifest = CRATE_MANIFEST.read_text() + '\n[dev-dependencies]\nflate2 = "1"\n'
+    manifest = CRATE_MANIFEST.read_text(encoding="utf-8") + '\n[dev-dependencies]\nflate2 = "1"\n'
     assert lock_problems(lock, manifest) == [
         "rcmw/Cargo.toml declares flate2",
         "rcmw depends on tar",
@@ -92,7 +98,7 @@ def test_rw27_the_lock_is_what_cargo_resolves():
     assert done.returncode == 0, done.stderr[-2000:]
     meta = json.loads(done.stdout)
     resolved = {p["name"] for p in meta["packages"]}
-    locked = {p["name"] for p in tomllib.loads(LOCK.read_text())["package"]}
+    locked = {p["name"] for p in tomllib.loads(LOCK.read_text(encoding="utf-8"))["package"]}
     assert resolved == locked
 
 
@@ -131,3 +137,70 @@ def test_rw27_the_dependency_rule_names_the_worker_binary_everywhere():
     ]
     assert missing == []
     assert "**의존성 원칙**: 런타임 의존성 0(" not in (root / "PLAN.md").read_text(encoding="utf-8")
+
+
+# ── M14 R1: Windows 용 플랫폼 층(`rcmw::os`, 결정 733 · 738) ──────────────────────────────────
+
+SRC = rust_tool.RUST_DIR / "rcmw" / "src"
+OS_DIR = SRC / "os"
+windows_only = pytest.mark.skipif(sys.platform != "win32", reason="Windows 에서만 돈다")
+
+
+def _windows_sys_features_used() -> set[str]:
+    """소스가 `windows_sys::Win32::A::B` 로 쓰는 모듈마다의 기능 이름(`Win32_A_B`)."""
+    used: set[str] = set()
+    for path in SRC.rglob("*.rs"):
+        text = path.read_text(encoding="utf-8")
+        for m in re.finditer(r"windows_sys::((?:Win32)(?:::[A-Za-z0-9]+)+)", text):
+            parts = [p for p in m.group(1).split("::") if p[:1].isupper() and not p.isupper()]
+            # 맨 끝은 함수 · 상수 · 형이다 — 모듈은 소문자 없이 대문자로 시작하는 낱말만 센다
+            used.add("_".join(parts))
+        for m in re.finditer(r"windows_sys::Win32::([A-Za-z0-9:]+)::\{", text):
+            used.add("Win32_" + m.group(1).replace("::", "_"))
+    return used
+
+
+def test_wm72_windows_sys_enables_only_the_features_the_code_uses():
+    """`windows-sys` 의 기능은 쓰는 모듈에 필요한 것뿐이다 — 안 쓰는 기능을 켜 두지 않는다.
+    모듈 `A::B` 는 기능 `Win32_A_B` 가 켜고, 그 기능은 부모 `Win32_A` 도 함께 켠다."""
+    manifest = tomllib.loads(CRATE_MANIFEST.read_text(encoding="utf-8"))
+    dep = manifest["target"]["cfg(windows)"]["dependencies"]["windows-sys"]
+    assert dep.get("default-features") is False
+    declared = set(dep["features"])
+    used = _windows_sys_features_used()
+    assert used, "no windows_sys path found in rust/rcmw/src"
+    wanted = {"_".join(f.split("_")[:i]) for f in used for i in range(2, len(f.split("_")) + 1)}
+    unused = sorted(f for f in declared if f not in wanted)
+    assert unused == []
+    missing = sorted(f for f in used if f not in declared)
+    assert missing == []
+
+
+@windows_only
+@pytest.mark.slow
+def test_wm72_cargo_build_on_windows_has_no_errors():
+    """Windows 의 기본 대상(`x86_64-pc-windows-msvc`)에서 `cargo build --locked` 가 오류 0 이다.
+    아직 옮기지 않은 모듈은 `os::windows::not_yet` 자리표시로 컴파일만 된다."""
+    done = rust_tool.cargo("build", "--locked", "--message-format", "short")
+    errors = [line for line in (done.stdout + done.stderr).splitlines() if ": error" in line]
+    assert errors == [] and done.returncode == 0, "; ".join(errors[:10]) or done.stderr[-1500:]
+
+
+@pytest.mark.slow
+def test_wm72_wm73_the_platform_layer_unit_tests_pass_on_this_os(request):
+    """`cargo test os::` — 이 OS 의 플랫폼 층 단위 시험이 모두 초록이다. macOS · Linux 에서는 같은
+    이름의 `os::unix` 시험이 도는 것이 WM73(POSIX 동작 그대로)의 한 조각이다."""
+    passed, output = rust_tool.cargo_test("os::", request)
+    assert passed >= 8, output[-1500:]
+
+
+@pytest.mark.slow
+def test_wm78_the_session_lock_byte_is_shared_by_both_directions(request):
+    """Python 워커와 rcmw 가 같은 잠금 바이트를 다툰다: Rust 쪽 짝 시험(상수 자리 · 쥔 쪽이 있으면
+    다른 쪽은 「쥠」 · 풀면 잡힘)이 돈다. 상수는 시험 도구의 Python 쪽 값과 같다(결정 738)."""
+    text = (OS_DIR / "mod.rs").read_text(encoding="utf-8")
+    m = re.search(r"pub const LOCK_BYTE_OFFSET: u64 = 1 << (\d+);", text)
+    assert m is not None
+    assert 1 << int(m.group(1)) == rust_tool.WINDOWS_LOCK_OFFSET == 2**40
+    passed, output = rust_tool.cargo_test("os::tests::wm78", request)
+    assert passed >= 3, output[-1500:]
