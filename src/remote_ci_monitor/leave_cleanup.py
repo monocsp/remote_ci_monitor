@@ -30,7 +30,16 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from remote_ci_monitor import config_lock, install, leave_marker, paths, ssh_offer
+from remote_ci_monitor import (
+    config_lock,
+    install,
+    leave_marker,
+    leave_ssh_flag,
+    paths,
+    ssh_offer,
+    winapi,
+    winfiles,
+)
 from remote_ci_monitor import setup as rcm_setup
 from remote_ci_monitor.core import setup as core_setup
 
@@ -62,19 +71,32 @@ class CleanResult:
     """치우기의 결과.
 
     `state` 는 `done` · `other_token` · `live_worker` · `unknown_job` · `blocked` · `stopped` ·
-    `cannot_lock` 이다. `left` 는 지우지 못해 남은 조각 폴더, `blocked` 는 rcm 이 지울 수 없는
-    서비스 파일(시스템 자리), `kept` 는 멈추면서 그대로 둔 `worker.toml` 과 `data_path` 다."""
+    `cannot_lock` · `in_use` 이다. `left` 는 지우지 못해 남은 조각 폴더(`in_use` 에서는 Windows 에서
+    누가 쥐고 있어 옮기지 못한 이름도), `blocked` 는 rcm 이 지울 수 없는 서비스 파일(시스템 자리),
+    `kept` 는 멈추면서 그대로 둔 `worker.toml` 과 `data_path` 다. `in_use` 는 Windows 에서만 난다
+    (결정 716): 표식 `left` 를 남기고 다음 기동이나 다음 `rcm leave` 가 이어서 치운다.
+    `admin_key` 는 관리자 계정이라 관리자 키 파일의 rcm 줄이 다음 승격 실행 때까지 남는다는
+    뜻이다."""
 
     state: str
     left: list[str] = field(default_factory=list)
     blocked: list[str] = field(default_factory=list)
     kept: list[str] = field(default_factory=list)
+    admin_key: bool = False
+
+
+def _rename(src: Any, dst: Any) -> None:
+    """이름 바꾸기. Windows 는 누가 잠깐 쥔 것을 2초까지 다시 해 본다(결정 716)."""
+    if winapi.IS_WINDOWS:
+        winfiles.rename(src, dst)
+    else:
+        os.rename(src, dst)
 
 
 class Hooks:
     """시험이 바꿔 끼우는 자리. `at(point)` 는 차례의 이름 있는 지점에서 불린다."""
 
-    rename: Callable[[Any, Any], None] = staticmethod(os.rename)
+    rename: Callable[[Any, Any], None] = staticmethod(_rename)
     unlink: Callable[[Any], None] = staticmethod(os.unlink)
     mkdir: Callable[..., None] = staticmethod(os.mkdir)
 
@@ -127,6 +149,30 @@ def _in_piece(path: Path) -> bool:
     return any(ASIDE_RE.match(part) for part in path.parts)
 
 
+def _mine(path: Path, st: os.stat_result) -> bool:
+    """이 사용자의 것인가. POSIX 는 `st_uid`, Windows 는 소유자 SID(`st_uid` 는 늘 0)다.
+    Windows 에서 소유자를 읽지 못하면 거짓이다 — 거짓은 건너뜀이지 지움이 아니다(F10)."""
+    if winapi.IS_WINDOWS:
+        return winfiles.owned_by_me(path)
+    return st.st_uid == os.getuid()
+
+
+def _remove_link(path: Path, failed: list[str], log: Callable[[str], None]) -> None:
+    """정션 · 심링크는 링크 자신만 지운다. 가리키는 곳은 건드리지 않는다. 폴더 링크를 어느 쪽이
+    지우는지는 종류마다 다르다."""
+    error: OSError | None = None
+    for remove in (os.unlink, os.rmdir):
+        try:
+            remove(path)
+            return
+        except FileNotFoundError:
+            return
+        except OSError as e:
+            error = error or e
+    if error is not None:
+        _fail(path, error, failed, log)
+
+
 def _remove(
     path: Path, stop: Callable[[], bool], log: Callable[[str], None], failed: list[str]
 ) -> bool:
@@ -143,8 +189,16 @@ def _remove(
     except OSError as e:
         _fail(path, e, failed, log)
         return False
+    if winapi.IS_WINDOWS and winfiles.is_reparse(path):
+        _remove_link(path, failed, log)  # 정션 안으로 들어가지 않는다(WM28)
+        return False
     if stat.S_ISDIR(st.st_mode):
-        if (st.st_mode & 0o700) != 0o700 and st.st_uid == os.getuid() and _in_piece(path):
+        if (
+            not winapi.IS_WINDOWS
+            and (st.st_mode & 0o700) != 0o700
+            and st.st_uid == os.getuid()
+            and _in_piece(path)
+        ):
             with contextlib.suppress(OSError):
                 os.chmod(path, st.st_mode | 0o700)
         try:
@@ -173,11 +227,15 @@ def _remove(
     except FileNotFoundError:
         pass
     except PermissionError as e:
-        # 위 폴더가 쓸 수 없는 모드면 소유자 권한을 켜고 한 번 더 — 조각 폴더 안의 이 사용자 것만
+        # 위 폴더가 쓸 수 없는 모드면 소유자 권한을 켜고 한 번 더 — 조각 폴더 안의 이 사용자 것만.
+        # Windows 는 읽기 전용 속성을 풀고 한 번 더 한다
         try:
-            if not _in_piece(path.parent) or os.lstat(path.parent).st_uid != os.getuid():
-                raise e
-            os.chmod(path.parent, 0o700)
+            if winapi.IS_WINDOWS:
+                os.chmod(path, stat.S_IWRITE | stat.S_IREAD)
+            else:
+                if not _in_piece(path.parent) or os.lstat(path.parent).st_uid != os.getuid():
+                    raise e
+                os.chmod(path.parent, 0o700)
             HOOKS.unlink(path)
         except FileNotFoundError:
             pass
@@ -215,8 +273,11 @@ def _pieces(data_path: Path) -> list[Path]:
             st = os.lstat(path)
         except OSError:
             continue
-        if stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid():
-            out.append(path)
+        if not stat.S_ISDIR(st.st_mode) or not _mine(path, st):
+            continue
+        if winapi.IS_WINDOWS and winfiles.is_reparse(path):
+            continue  # 정션은 건드리지 않는다(WM28)
+        out.append(path)
     return out
 
 
@@ -246,6 +307,8 @@ def sweep_leftovers(
 
 
 def _fsync_dir(folder: Path) -> None:
+    if winapi.IS_WINDOWS:  # Windows 는 폴더를 fsync 할 수 없다
+        return
     with contextlib.suppress(OSError):
         fd = os.open(folder, os.O_RDONLY)
         try:
@@ -265,17 +328,33 @@ def _new_aside(data: Path) -> Path | None:
     return aside
 
 
-def _take(data: Path, stop: Callable[[], bool], log: Callable[[str], None]) -> None:
-    """이름들을 옆 폴더로 옮긴다(설정 잠금 안). 옮길 수 없는 이름은 잠금을 쥔 채 지운다."""
+def _note_admin_key(log: Callable[[str], None]) -> bool:
+    """관리자 계정이면 `ssh-admin-wanted` 표시를 남긴다(§4.4, 결정 746). 승격 없이는 관리자 키
+    파일의 rcm 줄을 뺄 수 없다 — 다음 승격 실행이 뺀다. 표시를 쓰지 못해도 떠나기는 계속한다."""
+    try:
+        return leave_ssh_flag.write_if_admin()
+    except OSError as e:
+        log(f"cannot write the ssh-admin-wanted flag: {e.strerror or type(e).__name__}")
+        return False
+
+
+def _take(
+    data: Path, stop: Callable[[], bool], log: Callable[[str], None]
+) -> list[tuple[Path, str]]:
+    """이름들을 옆 폴더로 옮긴다(설정 잠금 안). 옮길 수 없는 이름은 POSIX 에서는 잠금을 쥔 채
+    제자리에서 지운다. Windows 에서는 지우지 않고 `(이름, 까닭)` 으로 돌려준다(결정 716) — 옮기기가
+    막혔다는 것은 누가 핸들을 쥐고 있다는 뜻이고, 그 상태의 제자리 삭제도 반쯤 실패한다."""
     # M10 §4.4 의 2번 — `ssh/` 를 옮기기 전에 서브 `authorized_keys` 의 rcm 줄을 뺀다
     with contextlib.suppress(OSError):
         ssh_offer.remove_line(data)  # mutcheck: ssh-line-kept-after-leave
+    stuck: list[tuple[Path, str]] = []
     aside: Path | None = None
     for name in TAKEN_NAMES:
         src = data / name
         if not os.path.lexists(src):
             continue
         moved = False
+        reason = "no place to move it to"
         for _ in range(3):
             if aside is None:
                 aside = _new_aside(data)
@@ -290,15 +369,24 @@ def _take(data: Path, stop: Callable[[], bool], log: Callable[[str], None]) -> N
                     moved = True  # 다른 쪽이 가져갔다
                     break
                 aside = None  # 조각 폴더가 없어졌다 — 새 이름으로 다시 만들고 이어 간다
-            except OSError:
+            except OSError as e:
+                reason = e.strerror or type(e).__name__
                 break
         if not moved:
+            if winapi.IS_WINDOWS:  # mutcheck: win-leave-deletes-in-place
+                stuck.append((src, reason))
+                log(
+                    f"cannot move {src} aside: {reason} — rcm left it in place; the next start of "
+                    "the worker or the next `rcm leave` removes it"
+                )
+                continue
             HOOKS.at("in-place-delete")
             failed: list[str] = []
             _remove(src, stop, log, failed)
     if aside is not None:
         _fsync_dir(aside)
     _fsync_dir(data)
+    return stuck
 
 
 # ── 표식(6 행 ①) ─────────────────────────────────────────────────────────────
@@ -480,26 +568,44 @@ def _check_workers(
 # ── 마무리(9 행) ─────────────────────────────────────────────────────────────
 
 
-def _put_config_aside_and_remove(config: Path, token_sha256: str) -> None:
+def _put_config_aside_and_remove(config: Path, token_sha256: str) -> bool:
     """`worker.toml` 을 같은 폴더의 `.worker.toml.rcm-left-<hex>` 로 옮긴 뒤 옮긴 것의 토큰을 보고
     지운다. 다르면 하드 링크로 제자리에 되돌린다(그 자리에 이미 다른 파일이 있으면 그것을 두고 옮긴
-    것만 지운다)."""
+    것만 지운다). Windows 에서 옮기지 못하면(누가 쥐었다) 거짓이다 — 설정과 표식을 그대로 둔다."""
     aside = config.parent / f".{config.name}.rcm-left-{secrets.token_hex(16)}"
     HOOKS.at("before-config-aside")
     try:
-        os.rename(config, aside)
+        if winapi.IS_WINDOWS:
+            winfiles.rename(config, aside)
+        else:
+            os.rename(config, aside)
     except FileNotFoundError:
-        return
+        return True
+    except OSError:
+        if not winapi.IS_WINDOWS:
+            raise
+        return False
     got = leave_marker.worker_file(aside)
     token = None if got is None else (got[0] or os.environ.get("RCM_WORKER_TOKEN") or None)
     if token is not None and leave_marker.token_sha256(token) == token_sha256:
         with contextlib.suppress(FileNotFoundError):
-            os.unlink(aside)
-        return
+            _unlink_aside(aside)
+        return True
     with contextlib.suppress(FileExistsError):
         os.link(aside, config, follow_symlinks=False)
     with contextlib.suppress(FileNotFoundError):
+        _unlink_aside(aside)
+    return True
+
+
+def _unlink_aside(aside: Path) -> None:
+    """옮겨 둔 설정을 지운다. Windows 에서 지우지 못해도(백신이 읽는 중) 이어 간다 — 옮겨 둔 사본은
+    토큰이 든 이전 설정이지만 이 이름(`.worker.toml.rcm-left-<hex>`)은 아무도 읽지 않는다."""
+    try:
         os.unlink(aside)
+    except OSError:
+        if not winapi.IS_WINDOWS:
+            raise
 
 
 def _default_data_dir() -> Path | None:
@@ -529,7 +635,9 @@ def _finish(
         _set_blocked(data, token_sha256, stuck)
         return CleanResult("blocked", blocked=stuck)
     _remove_staged(config, log)
-    _put_config_aside_and_remove(config, token_sha256)
+    if not _put_config_aside_and_remove(config, token_sha256):
+        log(f"cannot move {config} aside — rcm left it in place; run `rcm leave` again")
+        return CleanResult("in_use", kept=[str(config), str(data)])
     leave_marker.remove_marker(data)
     default = _default_data_dir()
     if (
@@ -576,6 +684,8 @@ def clean(
     if err is not None and not marker_optional:
         log(f"cannot write {data / leave_marker.MARKER_NAME}: {err.strerror or err}")
         return CleanResult("blocked", kept=[str(config), str(data)])
+    unmoved: list[tuple[Path, str]] = []
+    admin_key = False
     try:
         if not inside:
             with config_lock.hold(config, say=log, stop=stop):
@@ -593,7 +703,8 @@ def clean(
             with config_lock.hold(config, say=log, stop=stop):
                 if _still_ours(config, token_sha256) is None:
                     return CleanResult("other_token")
-                _take(data, stop, log)
+                unmoved = _take(data, stop, log)
+                admin_key = _note_admin_key(log)
         finally:
             for fd in fds:
                 os.close(fd)
@@ -606,6 +717,11 @@ def clean(
     done, left = sweep_leftovers(data, stop=stop, log=log)
     if not done:
         return CleanResult("stopped", left=left, kept=[str(config), str(data)])
+    if winapi.IS_WINDOWS and (unmoved or left):
+        # 옮기지 못한 이름이나 지우지 못한 조각이 있으면 설정과 표식 `left` 를 남긴다 — 핸들을 놓은
+        # 뒤 다음 기동이나 다음 `rcm leave` 가 이어서 치운다(결정 716, WM27)
+        held = [*(str(p) for p, _why in unmoved), *left]
+        return CleanResult("in_use", left=held, kept=[str(config), str(data)], admin_key=admin_key)
     try:
         with config_lock.hold(config, say=log, stop=stop):
             stopped = _finish(
@@ -617,6 +733,8 @@ def clean(
     except config_lock.Interrupted:
         return CleanResult("stopped", left=left, kept=[str(config), str(data)])
     if stopped is not None:
-        stopped.left = left
+        if stopped.state != "in_use":
+            stopped.left = left
+        stopped.admin_key = admin_key
         return stopped
-    return CleanResult("done", left=left)
+    return CleanResult("done", left=left, admin_key=admin_key)

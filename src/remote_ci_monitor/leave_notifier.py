@@ -169,7 +169,9 @@ class _Stop:
         def hit(_signum: int, _frame: Any) -> None:
             self.event.set()
 
-        old = {sig: signal.signal(sig, hit) for sig in (signal.SIGINT, signal.SIGTERM)}
+        # Windows 의 Ctrl-Break 는 SIGTERM 과 같은 멈춤이다(M5y)
+        extra = (signal.SIGBREAK,) if hasattr(signal, "SIGBREAK") else ()
+        old = {sig: signal.signal(sig, hit) for sig in (signal.SIGINT, signal.SIGTERM, *extra)}
         try:
             yield
         finally:
@@ -376,6 +378,10 @@ class Notifier:
 
 def report_clean(result: Any, marker: dict[str, Any], log: Callable[[str], None]) -> None:
     """치우기가 다 하지 못했으면 한 줄로 말한다."""
+    if getattr(result, "admin_key", False):
+        from remote_ci_monitor.leave import ADMIN_KEY_LINE
+
+        log(ADMIN_KEY_LINE)
     if result.state == "done" or result.state == "other_token":
         return
     left = [*result.blocked, *result.kept, *result.left]
@@ -466,7 +472,7 @@ def left_start(args: Any, cfg: Any, marker: dict[str, Any], env: Env | None = No
         log(left_sentence(marker, list(result.blocked)))
     else:
         report_clean(result, marker, log)
-        if result.state not in ("live_worker",):
+        if result.state not in ("live_worker", "in_use"):
             log(left_sentence(marker, list(result.kept or result.left or [])))
     return 0
 

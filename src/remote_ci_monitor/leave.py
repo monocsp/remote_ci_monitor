@@ -27,7 +27,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from remote_ci_monitor import install, leave_cleanup, leave_marker
+from remote_ci_monitor import install, leave_cleanup, leave_marker, winapi
 from remote_ci_monitor.client import (
     SERVER_MOVED_FILE,
     Client,
@@ -71,6 +71,11 @@ NOTIFIER_QUIET_SECONDS = 10.0
 NOTIFIER_WINDOW_SECONDS = 15.0
 BEAT_GAP_SECONDS = 4.0
 SIGNAL_EXIT = 130
+#: 관리자 계정은 승격 없이 관리자 키 파일의 rcm 줄을 뺄 수 없다(`ssh-admin-wanted`, §4.4)
+ADMIN_KEY_LINE = (
+    "this account is an administrator: the rcm line in the administrators' SSH key file is "
+    "removed at the next elevated run (run the installer again as administrator)"
+)
 
 
 @dataclass
@@ -125,9 +130,23 @@ def _stat_mtime(path: Path) -> float | None:
 
 
 def _spawn(argv: list[str], log_path: Path) -> None:
-    """새 세션으로 띄운다 — stdin 은 /dev/null, 출력은 로그에 덧붙인다."""
+    """새 세션으로 띄운다 — stdin 은 /dev/null, 출력은 로그에 덧붙인다.
+
+    Windows 는 새 프로세스 그룹에 콘솔 없이 띄운다. `winproc.spawn` 의 Job Object 는
+    `KILL_ON_JOB_CLOSE` 라서 `rcm leave` 가 끝나면 커널이 그 안의 알리미도 끝낸다 — 알리미는
+    `rcm leave` 보다 오래 살아야 하므로 Job 에 넣지 않는다."""
     log_path.parent.mkdir(parents=True, exist_ok=True)
     with open(log_path, "ab") as log:
+        if winapi.IS_WINDOWS:
+            subprocess.Popen(  # noqa: S603 — 이 설치의 rcm 을 같은 인자로 다시 띄운다
+                argv,
+                stdin=subprocess.DEVNULL,
+                stdout=log,
+                stderr=log,
+                creationflags=winapi.CREATE_NEW_PROCESS_GROUP | winapi.CREATE_NO_WINDOW,
+                close_fds=True,
+            )
+            return
         subprocess.Popen(  # noqa: S603 — 이 설치의 rcm 을 같은 인자로 다시 띄운다
             argv,
             stdin=subprocess.DEVNULL,
@@ -201,12 +220,18 @@ class _Stopper:
         def hit(signum: int, _frame: Any) -> None:
             self.code = 128 + signum
 
-        old = {sig: signal.signal(sig, hit) for sig in (signal.SIGINT, signal.SIGTERM)}
+        # Windows 의 Ctrl-Break 는 SIGTERM 과 같은 멈춤이다(M5y)
+        sigs = (signal.SIGINT, signal.SIGTERM, *_ctrl_break())
+        old = {sig: signal.signal(sig, hit) for sig in sigs}
         try:
             yield
         finally:
             for sig, handler in old.items():
                 signal.signal(sig, handler)
+
+
+def _ctrl_break() -> tuple[int, ...]:
+    return (signal.SIGBREAK,) if hasattr(signal, "SIGBREAK") else ()
 
 
 def move_start(cfg: Any, data: Path) -> None:
@@ -763,6 +788,13 @@ class _Leaver:
             )
         if cleaned.state == "other_token":
             self.say("this computer was paired again — its new worker settings were left alone")
+        if cleaned.state == "in_use":
+            self.say(
+                "rcm left part of this computer's worker data in use by another program — "
+                "run `rcm leave` again after it ends, or restart the worker to finish"
+            )
+        if cleaned.admin_key:
+            self.say(ADMIN_KEY_LINE)
         signal_exit = (stopper.code or SIGNAL_EXIT) if cleaned.state == "stopped" else None
         if signal_exit is not None:
             self.say("rcm left part of this computer's worker data — run rcm leave again to finish")
