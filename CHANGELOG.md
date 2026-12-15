@@ -11,6 +11,9 @@ of a key bumps that number and is listed here.
 - **`rcm check --preset NAME` checks only what one preset needs.** A `FAIL` row that belongs only to other presets or other repositories (another pool without workers, another preset's missing tool or failed machine check, another repository's release profile) is printed as `warn` with ` · not needed by --preset NAME` at the end, and no longer makes the exit code 1. Rows every preset needs, and rows whose cause rcm cannot tell, stay `FAIL`; a name the server does not have adds a `FAIL` `preset` row. Repeat the flag for more presets. Without the flag the output, the exit code and the requests are unchanged. See [Checking for one preset, as JSON](docs/usage.md#checking-for-one-preset-as-json).
 - **`rcm check --json` prints the rows as one JSON document** (`check_version` 1: `ok`, `exit`, `presets`, `rows[]` with `name`, `state`, `detail`, `downgraded`), with the same rows, order and exit code as the text. A check that stops on an unexpected error still prints a document that ends in a `check` row with state `fail`, and exits 1. Both flags need a server that runs this release; an older client the installed `rcm` follows refuses them with exit code 2.
 
+### Fixed
+- **`rcm check` no longer fails `local preset tools` and `service preset tools` for a preset that runs only in another pool.** A preset whose `pool` is not `default` and whose `pools` does not list `default` (such as the `linux-checks` example on a coordinator without `cargo`) is listed with ` · pool <name>` and does not make the exit code 1, with or without flags; the server's own lanes never run it. When the server does not say a preset's pool, the rows grade it as before. See [configuration](docs/configuration.md).
+
 ## [1.0.0] - 2026-12-10
 
 rcm 1.0.0 needs less by hand. The first machine on a network becomes the main, `rcm setup` finds

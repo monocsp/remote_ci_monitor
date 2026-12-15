@@ -4696,6 +4696,37 @@ def _capacity_row(health: Any, *, has_presets: bool) -> tuple[str, bool | None, 
     return ("capacity", False if reachable == 0 else None, detail)
 
 
+def _runs_on_other_pool(placement: Any, pool: Any, pools: Any) -> bool:
+    """서버의 로컬 레인이 돌리지 않는 풀의 프리셋인가(M14 결정 718, doctor 의 `other_pool` 규칙).
+
+    `pool` 프리셋이고 그 `pool` 이 `default` 가 아니며 `pools` 에도 `default` 가 없을 때만 참이다.
+    값이 하나라도 없거나 꼴이 다르면 거짓이다 — 모르면 면제하지 않고 지금처럼 매긴다.
+    """
+    if placement != "pool" or not isinstance(pool, str):
+        return False
+    if not isinstance(pools, (list, tuple)):
+        return False
+    if pool == "default":  # mutcheck: m14-default-pool-tools-exempt
+        return False
+    if "default" in pools:  # mutcheck: m14-other-pool-extra-default-exempt
+        return False
+    return True  # mutcheck: m14-other-pool-tools-still-fail
+
+
+def _other_pool_of(status_presets: list[Any] | None) -> dict[str, str]:
+    """`/api/status` 의 프리셋 가운데 다른 풀에서만 도는 것 → 그 풀(결정 718).
+
+    답이 없거나 항목에 `pool` · `pools` · `placement` 가 하나라도 없으면 그 이름은 빠진다.
+    """
+    out: dict[str, str] = {}
+    for p in status_presets or []:
+        if isinstance(p, dict) and _runs_on_other_pool(
+            p.get("placement"), p.get("pool"), p.get("pools")
+        ):
+            out[str(p.get("name"))] = str(p["pool"])
+    return out
+
+
 def _local_preset_tools_row(cfg: Any) -> tuple[str, bool, str] | None:
     """`local preset tools` — `requires` 를 선언한 프리셋마다 **이 셸**에서 도구를 찾아 본다.
 
@@ -4725,6 +4756,10 @@ def _local_preset_tools_row(cfg: Any) -> tuple[str, bool, str] | None:
             # 도구가 있는 머신으로 간다 — 여기 없는 것은 정상이다. 판정은 `placement` 행이 한다
             parts.append(f"{preset.name} ({verdicts} · any machine)")
             continue
+        if _runs_on_other_pool(preset.placement, preset.pool, preset.pools):
+            # 서버의 로컬 레인이 돌리지 않는 풀이다 — 그 풀의 머신에 도구가 있으면 된다(결정 718)
+            parts.append(f"{preset.name} ({verdicts} · pool {preset.pool})")
+            continue
         all_ok = all_ok and not missing
         parts.append(f"{preset.name} ({verdicts})")
     if not parts:
@@ -4734,7 +4769,10 @@ def _local_preset_tools_row(cfg: Any) -> tuple[str, bool, str] | None:
 
 
 def _service_preset_env_row(
-    health: Any, capable: frozenset[str] = frozenset()
+    health: Any,
+    capable: frozenset[str] = frozenset(),
+    *,
+    other_pool_of: dict[str, str] | None = None,
 ) -> tuple[str, bool, str] | None:
     """`service preset tools` — **서버가 자기 환경으로 잰 것**을 그대로 읽는다(M5m).
 
@@ -4745,7 +4783,11 @@ def _service_preset_env_row(
 
     옛 서버는 이 키를 안 보낸다 — 그러면 줄을 아예 그리지 않는다(없는 것을 FAIL 로 그리면
     업그레이드가 안 된 서버가 고장으로 보인다).
+
+    `other_pool_of` 는 서버의 로컬 레인이 돌리지 않는 풀의 프리셋 이름 → 그 풀이다(`/api/status`
+    에서, M14 결정 718). 그 프리셋은 `· pool <name>` 을 붙여 적고 줄을 실패시키지 않는다.
     """
+    other_pool_of = other_pool_of or {}
     facts = health.get("preset_env") if isinstance(health, dict) else None
     if not isinstance(facts, dict) or not facts:
         return None
@@ -4763,6 +4805,11 @@ def _service_preset_env_row(
         if name in capable:
             # any-capable — 도구가 있는 머신으로 간다. 서버에 없는 것은 정상(`placement` 행이 판정)
             parts.append(f"{name} ({', '.join(notes) if notes else 'ok'} · any machine)")
+            continue
+        if name in other_pool_of:
+            # 다른 풀 — 서버의 로컬 레인이 돌리지 않는다(결정 718)
+            said = ", ".join(notes) if notes else "ok"
+            parts.append(f"{name} ({said} · pool {other_pool_of[name]})")
             continue
         all_ok = all_ok and not tools and not unset
         parts.append(f"{name} ({', '.join(notes) if notes else 'ok'})")
@@ -5246,8 +5293,9 @@ def _check_body(
             doc = client.status()
             names = ", ".join(p["name"] for p in doc.get("presets", [])) or "(none)"
             rows.append(("presets", bool(doc.get("presets")), names))
+            # 도구 줄 둘의 다른 풀 면제(결정 718)도 이 답을 읽는다 — 플래그가 없어도 받아 둔다
+            status_presets = list(doc.get("presets") or [])
             if named_presets:
-                status_presets = list(doc.get("presets") or [])
                 local_names = [p.name for p in server_cfg.presets] if server_cfg else []
                 rows.extend(
                     check_scope.unknown_preset_rows(
@@ -5313,7 +5361,9 @@ def _check_body(
                 rows.append(tools_row)
                 attribute(check_scope.KIND_TOOLS, _local_tools_missing(cfg))
             capable = frozenset(p.name for p in cfg.presets if p.placement == PLACEMENT_CAPABLE)
-            service_row = _service_preset_env_row(health_body, capable)
+            service_row = _service_preset_env_row(
+                health_body, capable, other_pool_of=_other_pool_of(status_presets)
+            )
             if service_row is not None:
                 rows.append(service_row)
                 attribute(
