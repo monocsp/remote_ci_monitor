@@ -67,9 +67,8 @@ from typing import Any, TextIO
 from remote_ci_monitor import winapi, winfiles
 from remote_ci_monitor.core import doctor as dc
 from remote_ci_monitor.core import pairing as cpair
-from remote_ci_monitor.core import pick
+from remote_ci_monitor.core import pick, winrules
 from remote_ci_monitor.core import setup as core
-from remote_ci_monitor.core import winrules
 
 #: sqlite 파일의 첫 16바이트 — 헤더만 읽고 연결하지 않는다
 SQLITE_MAGIC = b"SQLite format 3\x00"

@@ -5657,7 +5657,8 @@ def cmd_worker(args: argparse.Namespace) -> int:
     old_term = signal.signal(signal.SIGTERM, _stop)
     old_break = None
     if hasattr(signal, "SIGBREAK"):  # Windows 의 Ctrl-Break — SIGTERM 과 같은 멈춤이다
-        old_break = signal.signal(signal.SIGBREAK, _stop)  # mutcheck: win-ctrl-break-kills-the-worker
+        # mutcheck: win-ctrl-break-kills-the-worker
+        old_break = signal.signal(signal.SIGBREAK, _stop)
     try:
         try:
             code = worker.run()

@@ -20652,8 +20652,8 @@ MUTANTS = (
         name="win-ctrl-break-kills-the-worker",
         path="src/remote_ci_monitor/cli.py",
         old=(
-            "        old_break = signal.signal(signal.SIGBREAK, _stop)  "
-            "# mutcheck: win-ctrl-break-kills-the-worker\n"
+            "        # mutcheck: win-ctrl-break-kills-the-worker\n"
+            "        old_break = signal.signal(signal.SIGBREAK, _stop)\n"
         ),
         new="        pass\n",
         tests=("tests/test_win_commands.py::test_ctrl_break_stops_a_worker_like_sigterm",),
