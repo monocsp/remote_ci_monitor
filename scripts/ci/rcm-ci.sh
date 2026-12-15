@@ -309,7 +309,7 @@ run_pytest() {
   fi
   if grep -vqx "$GUARD_DONE" "$GUARD_FILE"; then
     echo "rcm-ci: 실패한 시험 말고도 세션 가드가 어겼다 — 다시 돌려 가리지 않고 그대로 빨갛다:"
-    grep -vx "$GUARD_DONE" "$GUARD_FILE" | head -n 10 | sed 's/^/  /'
+    grep -vx "$GUARD_DONE" "$GUARD_FILE" | sed -n '1,10s/^/  /p'
     return "$code"
   fi
   count=$(printf '%s\n' "$ids" | wc -l | tr -d ' ')
