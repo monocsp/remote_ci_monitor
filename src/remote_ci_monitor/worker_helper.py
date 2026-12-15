@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Any, TextIO
 
 import remote_ci_monitor
-from remote_ci_monitor import winapi, winfiles
+from remote_ci_monitor import paths, winapi, winfiles
 
 try:
     import fcntl
@@ -391,8 +391,10 @@ def _handover(
         pair_secret=cfg.pair_secret,
         worker_data=Path(cfg.data_path),
         config_dir=config_dir
-        or (Path(cfg.path).parent if getattr(cfg, "path", None) else user_config_dir()),
-        server_data_dir=server_data or Path("~/.local/share/rcm").expanduser(),
+        or (
+            Path(cfg.path).parent if getattr(cfg, "path", None) else user_config_dir("worker.toml")
+        ),
+        server_data_dir=server_data or paths.server_data_dir(),
         lanes=int(cfg.lanes),
         handover=section if isinstance(section, dict) else None,
         deps=deps,

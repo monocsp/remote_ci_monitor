@@ -26,6 +26,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from remote_ci_monitor import paths
 from remote_ci_monitor import setup as account_setup
 from remote_ci_monitor.core import devices as core_devices
 from remote_ci_monitor.core import pairing as pair_core
@@ -177,7 +178,7 @@ class DeviceSsh:
             return "home_mismatch", None
         data = self._data_dir()
         if account_setup.real_path(data) != account_setup.real_path(
-            home / ".local" / "share" / "rcm"
+            paths.server_data_dir(home=home)
         ):
             return "custom_data_dir", None
         ssh = home / ".ssh"

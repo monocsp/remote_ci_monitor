@@ -68,7 +68,7 @@ Below, `$presets_file` means the profile mode's presets file or, in standalone m
 |---|---|---|
 | Project path | current directory | where to look for the script |
 | Repo name (`[[repos]] name`) | from the `docs/rcm-connect.md` header; else the only `[[repos]]` entry | the preset's `repo =` and the profile table name |
-| `server.toml` path | from the header; asked in standalone mode (`~/.config/rcm/server.toml` on the build machine) | only for the candidate check in step 7 — never edited |
+| `server.toml` path | from the header; asked in standalone mode (`~/.config/rcm/server.toml` on the build machine, `%LOCALAPPDATA%\rcm\config\server.toml` on Windows) | only for the candidate check in step 7 — never edited |
 | Gate entry script | detected (step 1) — asked only if 0 or 2+ candidates | the file the markers go into |
 | May the script be edited? | yes | no → wrapper mode (step 2b) |
 | Preset name | `gate-<script basename without extension>` for a shell script; `gate-<target>` for a make target or npm script — these two rules win even in wrapper mode (a wrapper over `make ci` is `gate-ci`); `gate-<repo>` only when the entry is neither a script nor a named target | the name the profile's `gate =` line points at |

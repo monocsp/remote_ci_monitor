@@ -543,6 +543,17 @@ differs from its own are left as they are, and the script says what to do.
 Exit codes: 0 the worker was seen registered, 1 a step failed and running it again goes on from there,
 2 wrong options or not possible in this window or on this computer.
 
+**Where rcm keeps its files on Windows.** Under `%LOCALAPPDATA%\rcm`: `config` (`worker.toml` and `client.toml`,
+which hold the token), `data`, `worker` (the log and job folders), `state` (what you submitted, so that
+`rcm cancel` can find it), `cache` (the copies of the server's rcm) and `logs`. A computer set up before
+rcm 1.1.0 has them under `%USERPROFILE%\.config\rcm`, `%USERPROFILE%\.local\share\rcm-worker`, `%USERPROFILE%\.local\state\rcm` and
+`%USERPROFILE%\.cache\rcm`. rcm keeps using those, prints one line that says so, and moves nothing: moving is
+the installer's job and only the installer does it. When both places hold the same file, rcm uses the new place and
+prints one warning that names the old path it does not read. A place you name yourself (`--config`,
+`data_dir`, `XDG_CONFIG_HOME`, `XDG_STATE_HOME`, `XDG_CACHE_HOME`, an `RCM_*` variable) always wins. While the installer is moving the
+files, the other rcm commands print `rcm is moving its files to %LOCALAPPDATA%\rcm; run the Windows installer again to finish`
+and exit 1 without writing anything. `rcm doctor` prints the same line and goes on.
+
 **Take it out again.** In an administrator PowerShell window. The first line ends the worker and its
 jobs. These two lines have not been run against a real task yet.
 
@@ -551,9 +562,10 @@ schtasks /End /TN 'com.remote-ci-monitor.worker'
 schtasks /Delete /TN 'com.remote-ci-monitor.worker'
 ```
 
-Then delete `%LOCALAPPDATA%\Programs\rcm` (the program), `%USERPROFILE%\.local\share\rcm-worker` (the
-log and job folders) and `worker.toml` in `%USERPROFILE%\.config\rcm`, which holds the token. `%USERPROFILE%\.cache\rcm`
-holds copies of the server's rcm and can go too, unless you still send jobs from here. Take
+Then delete `%LOCALAPPDATA%\Programs\rcm` (the program) and `%LOCALAPPDATA%\rcm` (the log and job folders, the copies of the
+server's rcm, and `config\worker.toml`, which holds the token). A worker set up before 1.1.0 keeps these elsewhere: delete
+`%USERPROFILE%\.local\share\rcm-worker` (the log and job folders) and `worker.toml` in `%USERPROFILE%\.config\rcm`, which holds the token.
+`%USERPROFILE%\.cache\rcm` holds copies of the server's rcm and can go too, unless you still send jobs from here. Take
 `%LOCALAPPDATA%\Programs\rcm\bin` out of the account's `Path`. The token stays valid until you run
 `rcm token revoke <name>` on the coordinator. Python and Git stay.
 
@@ -605,7 +617,7 @@ This is the second way for a worker, and the way for a computer that only sends 
    without a stored password and without administrator rights. The task has not been tried for real yet
    (see "Not verified" below). setup also printed the lines that show, stop, start and
    remove it. Stopping the task kills the running jobs. The log is
-   `%USERPROFILE%\.local\share\rcm-worker\worker.log`.
+   `%LOCALAPPDATA%\rcm\logs\worker.log` (`%USERPROFILE%\.local\share\rcm-worker\worker.log` for a worker set up before 1.1.0).
 6. **A first job.** Add a preset to `server.toml` on the coordinator and run `rcm reload` there:
 
    ```toml

@@ -11,8 +11,9 @@
 - **`USERPROFILE` 이 비어 있으면 채운다.** 프로필 폴더를 모르면 로그를 쓸 곳도 없으므로 워커를
   띄우지 않고 종료 1 이다. 작업 스케줄러의 마지막 결과에 1 이 남는다.
 
-로그는 `~/.local/share/rcm-worker/worker.log` 이고 10 MB 에서 `worker.log.1` 로 넘긴다. 한 계정에서
-작업을 둘 돌리면 같은 로그에 쓴다.
+로그는 `~/.local/share/rcm-worker/worker.log` 이고 10 MB 에서 `worker.log.1` 로 넘긴다. Windows 의
+새 배치에서는 `%LOCALAPPDATA%` 아래 `rcm/logs/worker.log` 다(`paths.keeper_log`). 한 계정에서 작업을
+둘 돌리면 같은 로그에 쓴다.
 """
 
 from __future__ import annotations
@@ -28,7 +29,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import IO, Any
 
-from . import winapi, winproc
+from . import paths, winapi, winproc
 from .core import setup as core
 from .core import winrules
 
@@ -138,6 +139,14 @@ def _run_worker(argv: list[str], env: dict[str, str], spawn: Callable[..., Any],
             stdout.close()
 
 
+def _say_moving() -> None:
+    """옮기는 중 줄을 stderr 에 찍는다. 창 없는 `pythonw` 는 stderr 가 없을 수 있다."""
+    try:
+        print(paths.MOVING_LINE, file=sys.stderr, flush=True)
+    except (OSError, ValueError, AttributeError):
+        pass
+
+
 def run(
     config: str,
     *,
@@ -149,11 +158,15 @@ def run(
     python: str | None = None,
 ) -> int:
     """워커가 종료 0 으로 끝날 때까지 지킨다."""
+    source = os.environ if environ is None else environ
     try:
-        env, profile = _worker_env(os.environ if environ is None else environ, profile_dir)
+        env, profile = _worker_env(source, profile_dir)
+        log = Log(paths.keeper_log(environ=source, home=Path(profile)))
+    except paths.Moving:
+        _say_moving()  # 옮기는 중이면 설치기가 끝내 줄 때까지 뜨지 않는다
+        return 1
     except OSError:
         return 1  # 로그를 쓸 곳을 모른다
-    log = Log(core.keeper_log(Path(profile)))
     argv = [python or core.console_python(sys.executable), "-m", "remote_ci_monitor.cli"]
     argv += ["worker", "--config", config]
     wait = FIRST_WAIT

@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 from typing import Any
 
-from remote_ci_monitor import leave
+from remote_ci_monitor import leave, paths
 
 HELP = (
     "leave the coordinator this worker is connected to (cancels its jobs after asking) and "
@@ -16,9 +16,10 @@ HELP = (
 def add_parser(sub: Any) -> None:
     """`rcm leave [--config PATH] [--yes] [--json]` — 서버 버전을 따라가지 않는다."""
     p = sub.add_parser("leave", help=HELP)
+    default = paths.shown("config", "worker.toml").replace("%", "%%")  # argparse 서식 글자
     p.add_argument(
         "--config",
-        help="worker.toml path (default: ~/.config/rcm/worker.toml, the one `rcm worker` reads)",
+        help=(f"worker.toml path (default: {default}, the one `rcm worker` reads)"),
     )
     p.add_argument("--yes", action="store_true", help="do not ask — cancel the jobs and leave")
     p.add_argument(

@@ -33,12 +33,21 @@ from typing import Any
 import pytest
 
 from remote_ci_monitor import config as config_mod
+from remote_ci_monitor import paths, winapi
 from remote_ci_monitor.config import ConfigError, HostSection, RepoConfig
 
 needs_git = pytest.mark.skipif(shutil.which("git") is None, reason="git is not on PATH")
 
 TOKEN_ENV = "RCM_WORKER_TOKEN"
 DEFAULT_DATA_DIR = "~/.local/share/rcm-worker"
+
+
+def default_data_path() -> Path:
+    """기본 `data_dir`. Windows 는 새 배치의 `%LOCALAPPDATA%` 아래(M14 4.9), POSIX 는 그대로다."""
+    if winapi.IS_WINDOWS:
+        return paths.worker_data_dir()
+    return Path(DEFAULT_DATA_DIR).expanduser()
+
 
 MINIMAL = 'server = "http://build:8787"\n'
 
@@ -108,7 +117,7 @@ def test_minimal_file_gives_defaults(tmp_path, isolated_env):
     assert cfg.lanes == 1
     assert cfg.name == ""
     assert cfg.token == ""
-    assert cfg.data_path == Path(DEFAULT_DATA_DIR).expanduser()
+    assert cfg.data_path == default_data_path()
     assert cfg.data_dir == DEFAULT_DATA_DIR  # 파일 값 그대로(표시용)
     assert str(cfg.data_path).startswith(str(isolated_env))  # `~` 는 (격리한) HOME 으로 풀린다
     assert cfg.repos == ()
@@ -140,7 +149,7 @@ def test_no_file_needs_a_server_from_overrides(tmp_path):
     cfg = load(None, server="http://build:8787", pool="linux")
     assert cfg.server == "http://build:8787" and cfg.pool == "linux" and cfg.lanes == 1
     assert cfg.path is None
-    assert cfg.data_path == Path(DEFAULT_DATA_DIR).expanduser()
+    assert cfg.data_path == default_data_path()
 
 
 def test_missing_server_means_discovery_not_an_error(tmp_path):

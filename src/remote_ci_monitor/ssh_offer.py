@@ -33,8 +33,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from remote_ci_monitor import paths, winapi
 from remote_ci_monitor import setup as account_setup
-from remote_ci_monitor import winapi
 from remote_ci_monitor.core import pairing as pair_core
 from remote_ci_monitor.core import sshfiles as sf
 
@@ -402,7 +402,7 @@ class SshOffer:
             home = account_setup.account_home()
             if home is None or Path(os.path.realpath(home)) != Path(os.path.realpath(Path.home())):
                 return Plan(why="home_mismatch")
-            default = home / ".local" / "share" / "rcm-worker"
+            default = paths.worker_data_dir(home=home)
             if account_setup.real_path(self.data_path) != account_setup.real_path(default):
                 return Plan(why="custom_data_dir")
         if env.which("ssh-keygen") is None or env.which("ssh") is None:

@@ -42,6 +42,14 @@ of a key bumps that number and is listed here.
 ### Changed
 - A failed job shows its whole exit code up to 4294967295. Codes above 2147483647, which is how
   Windows reports a crash, were shown as `exit ?`. (M5y)
+- **On Windows, rcm's settings, data, state, cache and logs live under `%LOCALAPPDATA%\rcm`**
+  (`config`, `data`, `worker`, `state`, `cache`, `logs`) instead of `.config`, `.local` and `.cache` in
+  the user profile. A computer set up before this keeps using the old places, prints one line saying
+  so, and moves nothing. When both places hold the same file, the new one is used and one warning names
+  the old path. A place you name yourself (`--config`, `data_dir`, `XDG_*`, `RCM_*`) always wins. While
+  the installer moves the files, other rcm commands print `rcm is moving its files to
+  %LOCALAPPDATA%\rcm; run the Windows installer again to finish` and exit 1; `rcm doctor` prints it and
+  goes on. macOS and Linux keep their places. (M14)
 
 ### Fixed
 - **`rcm logs N` prints the whole log.** It stopped after the first 4 MiB with exit 0 and no notice.

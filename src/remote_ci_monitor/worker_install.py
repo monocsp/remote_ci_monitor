@@ -34,7 +34,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, TextIO
 
-from . import setup, winapi, winfiles
+from . import paths, setup, winapi, winfiles
 from .config import ConfigError, WorkerConfig, load_worker_config, user_config_dir
 from .core import doctor as dc
 from .core import setup as core
@@ -757,7 +757,7 @@ def wait_registered(world: World, cfg: WorkerConfig) -> None:
     while (state := world.worker_state(cfg)).state != "ok":
         if world.clock() >= deadline:
             # mutcheck: win-install-unregistered-is-ready
-            log = core.keeper_log(world.home())
+            log = paths.keeper_log(environ=world.environ, home=world.home())
             raise Stop(
                 f"the worker did not register within {REGISTERED_SECONDS:.0f} seconds: "
                 f"{state.text}",
@@ -773,7 +773,7 @@ def install(args: argparse.Namespace, world: World) -> None:
     if not os.path.isabs(root):
         raise Stop("LOCALAPPDATA is not set for this account")
     folder = Path(root) / "Programs" / "rcm"
-    config = user_config_dir() / "worker.toml"
+    config = user_config_dir("worker.toml") / "worker.toml"
     staged = core.staged_service_dir(config) / core.service_file_name(LABEL, core.TASK)
 
     world.step("Git")

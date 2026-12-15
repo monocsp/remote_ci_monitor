@@ -35,7 +35,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from remote_ci_monitor import __version__, hostsample, runner, winapi, winproc
+from remote_ci_monitor import __version__, hostsample, paths, runner, winapi, winproc
 from remote_ci_monitor.core import capability as capcore
 from remote_ci_monitor.core import doctor as dc
 from remote_ci_monitor.core import jobenv, winrules
@@ -1272,7 +1272,7 @@ def _default_config_dir(config: Path, home: Path, config_dir: Path) -> bool:
     here = setup_core.place_key(config.parent.resolve(), fold_case=fold)
     return any(
         here == setup_core.place_key(d.resolve(), fold_case=fold)
-        for d in (config_dir, home / ".config" / "rcm")
+        for d in (config_dir, paths.legacy_config_dir(home=home))
     )
 
 
@@ -1326,7 +1326,8 @@ def _pick_task_file(
         if not given.is_file():
             raise DoctorUsage(f"service file not found: {given.name}")
         return read_service_file(given)
-    configs = [config_dir / "worker.toml"]
+    # 옛 자리(`~/.config/rcm`)의 `service/` 도 마지막에 본다 — 이전에 깐 작업의 파일이 거기 있다
+    configs = [config_dir / "worker.toml", paths.legacy_config_dir(home=home) / "worker.toml"]
     if config_file is not None:
         configs.insert(0, config_file)
     for folder in dict.fromkeys(setup_core.staged_service_dir(c) for c in configs):
@@ -1466,7 +1467,9 @@ def infer_roles(environ: Mapping[str, str]) -> list[str]:
         lanes = section.get("lanes", 1)
         coordinator_only = isinstance(lanes, int) and lanes == 0
         roles.append(dc.ROLE_COORDINATOR if coordinator_only else dc.ROLE_COORDINATOR_WORKER)
-    if (user_config_dir() / "worker.toml").is_file() or environ.get("RCM_WORKER_TOKEN"):
+    if (user_config_dir("worker.toml") / "worker.toml").is_file() or environ.get(
+        "RCM_WORKER_TOKEN"
+    ):
         roles.append(dc.ROLE_WORKER)
     try:
         client = find_client_config(None)
@@ -2415,12 +2418,18 @@ class _Run:
 
     # ── 서비스 환경 ──
 
+    def default_worker_dir(self) -> Path:
+        """기본 설정 폴더. `--config` 를 줬으면 옛 자리 안내는 찍지 않는다."""
+        from remote_ci_monitor.config import user_config_dir
+
+        with paths.quiet() if self.opts.config else contextlib.nullcontext():
+            return user_config_dir("worker.toml")
+
     def windows_service_env(self) -> dict[str, str]:
         """부팅 작업이 받을 환경(§4.8) — 레지스트리의 시스템 PATH 와 사용자 PATH, Windows 가 늘 주는
         변수. 터미널의 PATH 로는 재지 않는다. 그 창에만 있는 값이 섞인다.
 
         작업 파일은 환경을 싣지 않으므로 파일을 못 읽어도 PATH 는 안다."""
-        from remote_ci_monitor.config import user_config_dir
 
         skipped: list[ServiceFileUnreadable] = []
         sf = None
@@ -2430,7 +2439,7 @@ class _Run:
                 self.opts.service_file,
                 self.role,
                 home=Path(self.home),
-                config_dir=user_config_dir(),
+                config_dir=self.default_worker_dir(),
                 unreadable=skipped,
                 config_file=config,
             )
@@ -2476,7 +2485,6 @@ class _Run:
     def service_env(self) -> dict[str, str]:
         if PLATFORM == "win32":
             return self.windows_service_env()
-        from remote_ci_monitor.config import user_config_dir
 
         skipped: list[ServiceFileUnreadable] = []
         broken: ServiceFileUnreadable | None = None
@@ -2485,7 +2493,7 @@ class _Run:
                 self.opts.service_file,
                 self.role,
                 home=Path(self.home),
-                config_dir=user_config_dir(),
+                config_dir=self.default_worker_dir(),
                 unreadable=skipped,
                 # 준 설정의 설치가 쓰는 서비스 파일을 먼저 본다(온보딩 시험 OB2)
                 config_file=(
@@ -2717,7 +2725,7 @@ class _Run:
                 f"install's config; {shown} was measured as given"
             )
 
-    def config_dirs(self, env: Mapping[str, str]) -> list[Path]:
+    def config_dirs(self, env: Mapping[str, str], name: str) -> list[Path]:
         """서비스가 설정을 찾는 폴더(`rcm` 의 `user_config_dir` 와 같은 규칙). 서비스 파일이 있으면
         그 서비스 환경의 `XDG_CONFIG_HOME`, 없으면 서비스 홈의 `.config` 다 — doctor 셸의
         `XDG_CONFIG_HOME` 이 아니다(검증 사이클 2 의 1라운드 HIGH 2). 서비스 파일이 없으면 `rcm
@@ -2725,8 +2733,8 @@ class _Run:
         from remote_ci_monitor.config import user_config_dir
 
         if self._service_file is None:
-            first = user_config_dir()
-            legacy = Path(self.home) / ".config" / "rcm"
+            first = user_config_dir(name)
+            legacy = paths.legacy_config_dir(home=Path(self.home))
         else:
             home = env.get("HOME") or ""
             if not home:
@@ -2740,7 +2748,7 @@ class _Run:
             xdg = env.get("XDG_CONFIG_HOME") or ""
             if xdg.startswith("~"):
                 xdg = home + xdg[1:]
-            legacy = Path(home) / ".config" / "rcm"
+            legacy = paths.legacy_config_dir(home=Path(home))
             first = Path(xdg) / "rcm" if xdg else legacy
             if not first.is_absolute():
                 raise ConfigUnknown(
@@ -2793,7 +2801,11 @@ class _Run:
     def standard_server_config(self, env: Mapping[str, str]) -> Path | None:
         """표준 자리의 `server.toml` — 서비스의 설정 폴더(`config_dirs`) 순서대로 처음 있는 것."""
         return next(
-            (d / "server.toml" for d in self.config_dirs(env) if (d / "server.toml").is_file()),
+            (
+                d / "server.toml"
+                for d in self.config_dirs(env, "server.toml")
+                if (d / "server.toml").is_file()
+            ),
             None,
         )
 
@@ -2809,7 +2821,7 @@ class _Run:
         from_service = False
         if path is None:
             launch = self.service_launch()
-            default = self.config_dirs(env)[0] / "worker.toml"
+            default = self.config_dirs(env, "worker.toml")[0] / "worker.toml"
             if launch is not None:
                 overrides = {k: launch.get(k) for k in ("server", "pool", "lanes")}
                 if launch.get("config"):

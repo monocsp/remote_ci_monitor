@@ -30,7 +30,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from remote_ci_monitor import config_lock, install, leave_marker, ssh_offer
+from remote_ci_monitor import config_lock, install, leave_marker, paths, ssh_offer
 from remote_ci_monitor import setup as rcm_setup
 from remote_ci_monitor.core import setup as core_setup
 
@@ -504,7 +504,7 @@ def _put_config_aside_and_remove(config: Path, token_sha256: str) -> None:
 
 def _default_data_dir() -> Path | None:
     home = rcm_setup.account_home()
-    return None if home is None else home / ".local" / "share" / "rcm-worker"
+    return None if home is None else paths.worker_data_dir(home=home)
 
 
 def _finish(

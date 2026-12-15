@@ -21679,7 +21679,7 @@ MUTANTS = (
         name="m8-config-flag-is-not-server-toml",
         path="src/remote_ci_monitor/setup.py",
         old=(
-            '    server_toml = user_config_dir() / "server.toml"'
+            '    server_toml = server_dir / "server.toml"'
             "  # mutcheck: m8-config-flag-is-not-server-toml\n"
         ),
         new=(
@@ -32162,7 +32162,7 @@ MUTANTS = (
         # 기본 자리 규칙을 뺀다 — 어떤 data_dir 도 사용자 config 에 묶는다(LV88)
         name="device-ssh-include-any-data-dir",
         path="src/remote_ci_monitor/device_ssh.py",
-        old='        if account_setup.real_path(data) != account_setup.real_path(\n            home / ".local" / "share" / "rcm"\n        ):\n',  # noqa: E501
+        old="        if account_setup.real_path(data) != account_setup.real_path(\n            paths.server_data_dir(home=home)\n        ):\n",  # noqa: E501
         new="        if False:\n",
         tests=(
             "tests/test_device_ssh_m10.py::test_lv88_a_data_dir_that_is_not_the_default_never_touches_the_user_config",
@@ -33366,6 +33366,177 @@ MUTANTS = (
         new="pub const LOCK_BYTE_OFFSET: u64 = 1 << 39;\n",
         tests=("os::tests::wm78_the_lock_byte_is_two_to_the_fortieth",),
         runner="cargo",
+    ),
+    Mutant(
+        # M14 PR3 — 옛 배치에만 있는 파일을 못 본 척하고 새 배치를 쓴다. 1.1.0 으로 따라간 워커가
+        # 설정과 데이터를 잃은 것처럼 보인다(WM107)
+        name="win-paths-old-layout-ignored",
+        path="src/remote_ci_monitor/paths.py",
+        old="    if old_has and not new_has:  # mutcheck: win-paths-old-layout-ignored\n",
+        new="    if False:  # mutcheck: win-paths-old-layout-ignored\n",
+        tests=(
+            "tests/test_m14_pr3_paths.py::"
+            "test_wm107_an_old_only_worker_keeps_running_on_the_old_places",
+            "tests/test_m14_pr3_paths.py::test_wm107_each_place_is_chosen_by_its_own_files",
+        ),
+    ),
+    Mutant(
+        # M14 PR3 — 사람이 준 자리(`XDG_*`)를 버리고 새 · 옛 배치의 판정으로 간다. 준 자리가
+        # 무시된다(WM70)
+        name="win-paths-explicit-config-overridden",
+        path="src/remote_ci_monitor/paths.py",
+        old="        return explicit  # mutcheck: win-paths-explicit-config-overridden\n",
+        new="        pass  # mutcheck: win-paths-explicit-config-overridden\n",
+        tests=(
+            "tests/test_m14_pr3_paths.py::"
+            "test_wm70_a_place_the_person_gave_wins_and_nothing_else_happens",
+            "tests/test_m14_pr3_paths.py::test_the_explicit_place_wins_even_while_moving",
+        ),
+    ),
+    Mutant(
+        # M14 PR3 — `.moving.json` 이 옮기는 중이어도 자리를 고른다. 옮기는 동안 다른 창의 명령이 옛
+        # 자리에 새 파일을 만든다(WM119)
+        name="win-moving-marker-ignored-by-runtime",
+        path="src/remote_ci_monitor/paths.py",
+        old=(
+            "    if state == PHASE_MOVING and not _ALLOWED:"
+            "  # mutcheck: win-moving-marker-ignored-by-runtime\n"
+        ),
+        new="    if False:  # mutcheck: win-moving-marker-ignored-by-runtime\n",
+        tests=(
+            "tests/test_m14_pr3_paths.py::test_wm119_while_moving_no_place_is_chosen",
+            "tests/test_m14_pr3_paths.py::test_wm151_a_marker_that_cannot_be_trusted_counts_as_moving",
+        ),
+    ),
+    Mutant(
+        # M14 PR3 — `phase: "enabling"` 도 옮기는 중으로 본다. 7 단계에서 뜬 워커가 막혀 종료 1 로
+        # 되풀이된다(WM171)
+        name="win-runtime-blocks-enabling-marker",
+        path="src/remote_ci_monitor/paths.py",
+        old=(
+            "    if state == PHASE_ENABLING:  # mutcheck: win-runtime-blocks-enabling-marker\n"
+            "        return new\n"
+        ),
+        new=(
+            "    if state == PHASE_ENABLING:  # mutcheck: win-runtime-blocks-enabling-marker\n"
+            "        raise Moving\n"
+        ),
+        tests=(
+            "tests/test_m14_pr3_paths.py::"
+            "test_wm171_an_enabling_marker_means_the_move_is_done_and_the_new_layout_runs",
+        ),
+    ),
+    Mutant(
+        # M14 PR3 — 설정 폴더를 파일 이름 없이 폴더째로 본다. 옛 worker.toml 과 새 client.toml 이
+        # 섞이면 한 파일이 없는 배치로 가서 `rcm leave` 가 없는 설정을 가리킨다(P3 1라운드 F1)
+        name="win-paths-config-file-name-ignored",
+        path="src/remote_ci_monitor/paths.py",
+        old=(
+            "        names = (name,) if name else _CONFIG_FILES"
+            "  # mutcheck: win-paths-config-file-name-ignored\n"
+        ),
+        new="        names = _CONFIG_FILES  # mutcheck: win-paths-config-file-name-ignored\n",
+        tests=(
+            "tests/test_m14_pr3_paths.py::test_wm68_a_mixed_layout_is_chosen_file_by_file",
+            "tests/test_m14_pr3_paths.py::test_wm68_leave_finds_the_worker_toml_where_it_is",
+        ),
+    ),
+    Mutant(
+        # M14 PR3 — 표지의 `names` 를 닫힌 목록과 견주지 않는다. 목록 밖의 이름이 든 표지를 믿는다
+        # (P3 2라운드 R2-3)
+        name="win-marker-names-not-closed",
+        path="src/remote_ci_monitor/paths.py",
+        old="        if any(n not in MOVE_NAMES for n in names):\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_m14_pr3_paths.py::"
+            "test_wm151_a_name_or_task_outside_the_closed_lists_is_not_trusted",
+        ),
+    ),
+    Mutant(
+        # M14 PR3 — 표지의 `tasks` 를 rcm 의 두 작업 이름과 bool 에 견주지 않는다
+        name="win-marker-tasks-not-closed",
+        path="src/remote_ci_monitor/paths.py",
+        old=(
+            "        if any(k not in TASK_NAMES or not isinstance(v, bool)"
+            " for k, v in tasks.items()):\n"
+        ),
+        new="        if False:\n",
+        tests=(
+            "tests/test_m14_pr3_paths.py::"
+            "test_wm151_a_name_or_task_outside_the_closed_lists_is_not_trusted",
+        ),
+    ),
+    Mutant(
+        # M14 PR3 — 서버 설정이 기본 data_dir 을 처음 고른 값으로 두지 않고 접근마다 다시 고른다.
+        # 도는 서버에 표지가 생기면 레인 스레드가 Moving 으로 끝난다
+        name="win-config-data-dir-not-remembered",
+        path="src/remote_ci_monitor/config.py",
+        old='            chosen = self.__dict__.get("_chosen_data_dir")\n',
+        new="            chosen = None\n",
+        tests=(
+            "tests/test_m14_pr3_paths.py::"
+            "test_wm119_a_config_object_keeps_the_place_it_chose_first",
+            "tests/test_m14_pr3_paths.py::"
+            "test_wm119_a_config_that_chose_before_the_marker_ignores_a_layout_change",
+        ),
+    ),
+    Mutant(
+        # M14 PR3 — 워커 설정이 기본 data_path 를 접근마다 다시 고른다
+        name="win-worker-data-path-not-remembered",
+        path="src/remote_ci_monitor/config.py",
+        old='            chosen = self.__dict__.get("_chosen_data_path")\n',
+        new="            chosen = None\n",
+        tests=(
+            "tests/test_m14_pr3_paths.py::"
+            "test_wm119_a_config_object_keeps_the_place_it_chose_first",
+        ),
+    ),
+    Mutant(
+        # M14 PR3 — golive 가 서버에 보내기 전에 제출 기록 자리를 정하지 않는다. 옮기는 중인
+        # 컴퓨터가 서버에 잡을 만든 뒤에야 멈춘다
+        name="win-golive-state-path-precheck-removed",
+        path="src/remote_ci_monitor/cli.py",
+        old=(
+            "    # 제출 기록 자리는 서버에 보내기 전에 정한다 — "
+            "옮기는 중이면 서버에 잡이 생기기 전에 멈춘다\n"
+            "    submissions.state_path()\n"
+            "    try:\n"
+            '        resp = client.post_json(f"/api/repos/{repo}/release/golive", body) or {}\n'
+        ),
+        new=(
+            "    try:\n"
+            '        resp = client.post_json(f"/api/repos/{repo}/release/golive", body) or {}\n'
+        ),
+        tests=(
+            "tests/test_m14_pr3_paths.py::"
+            "test_wm119_release_golive_refuses_before_a_server_job_exists",
+        ),
+    ),
+    Mutant(
+        # M14 PR3 — `rcm run` 이 서버에 보내기 전에 제출 기록 자리를 정하지 않는다. 옮기는 중인
+        # 컴퓨터가 서버에 잡을 만든 뒤에야 멈춘다(P3 3라운드 F4)
+        name="win-run-state-path-precheck-removed",
+        path="src/remote_ci_monitor/cli.py",
+        old="    submissions.state_path()\n    client = _client(args)\n",
+        new="    client = _client(args)\n",
+        tests=(
+            "tests/test_m14_pr3_paths.py::test_wm119_rcm_run_refuses_before_it_talks_to_the_server",
+        ),
+    ),
+    Mutant(
+        # M14 PR3 — 앞에 점이 붙은 임시 이름(`.<이름>.<hex8>` · `.<이름>.rcm-left-<hex32>`)을
+        # 임시로 보지 않는다. 설정을 쓰는 순간의 파일이 표지를 믿을 수 없게 만든다(P3 3라운드 F1)
+        name="win-transient-dot-temp-ignored",
+        path="src/remote_ci_monitor/paths.py",
+        old="        or TRANSIENT_DOT_TEMP.match(name) is not None\n",
+        new="        or False\n",
+        tests=(
+            "tests/test_m14_pr3_paths.py::"
+            "test_wm151_every_name_the_writers_put_in_a_place_is_listed_or_transient",
+            "tests/test_m14_pr3_paths.py::"
+            "test_wm151_the_temp_shapes_the_runtime_writes_are_transient",
+        ),
     ),
 )
 

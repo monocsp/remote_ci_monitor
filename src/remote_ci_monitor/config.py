@@ -20,7 +20,7 @@ from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any
 
-from remote_ci_monitor import winapi, winfiles
+from remote_ci_monitor import paths, winapi, winfiles
 from remote_ci_monitor.core.artifacts import (
     COLLECT_ALWAYS,
     COLLECT_ON,
@@ -51,27 +51,30 @@ from remote_ci_monitor.core.supersede import SUPERSEDE_MODES, SUPERSEDE_OFF
 from remote_ci_monitor.core.trial import MAX_TRIAL_RUNS, UNTRIALABLE_KEYS, untrialable
 
 ENV_PREFIX = "RCM"
-DEFAULT_DATA_DIR = "~/.local/share/rcm"
+#: 사람이 적지 않은 `data_dir` — 글자는 POSIX 의 기본이지만 Windows 에서는 `paths` 가 자리를 고른다
+#: (4.9). 사람이 같은 글자를 적으면 그것은 `DefaultPath` 가 아니라 그 글자 그대로의 자리다
+DEFAULT_DATA_DIR = paths.DefaultPath("~/.local/share/rcm")
+DEFAULT_WORKER_DATA_DIR = paths.DefaultPath("~/.local/share/rcm-worker")
 SERVER_CONFIG_CANDIDATES = ("./rcm.toml", "~/.config/rcm/server.toml")
 CLIENT_CONFIG_CANDIDATES = ("~/.config/rcm/client.toml",)
 LOOPBACK_BINDS = ("127.0.0.1", "localhost", "::1")  # 여기 묶이면 다른 머신은 못 붙는다
 
 
-def user_config_dir() -> Path:
-    """`$XDG_CONFIG_HOME/rcm` 또는 `~/.config/rcm` — `rcm init` 이 쓰고 탐색이 먼저 본다."""
-    xdg = os.environ.get("XDG_CONFIG_HOME")
-    base = Path(xdg).expanduser() if xdg else Path.home() / ".config"
-    return base / "rcm"
+def user_config_dir(name: str | None = None) -> Path:
+    """`$XDG_CONFIG_HOME/rcm` 또는 `~/.config/rcm` — `rcm init` 이 쓰고 탐색이 먼저 본다. Windows 는
+    `paths` 가 `%LOCALAPPDATA%` 아래의 새 배치와 옛 배치 가운데 고른다. `name` 은 그 폴더에서
+    찾을 파일 이름이다."""
+    return paths.config_dir(name=name)
 
 
 def _candidates(kind: str, static: tuple[str, ...]) -> list[Path]:
     """고정 후보 순서는 그대로, `~/.config/rcm` 바로 앞에 `$XDG_CONFIG_HOME/rcm` 을 끼운다.
 
     `./rcm.toml` 이 사용자 설정보다 앞서는 기존 순서(PLAN 「설정」)는 바뀌지 않는다. XDG 가 없거나
-    `~/.config` 이면 두 경로가 같아 한 번만 본다.
+    `~/.config` 이면 두 경로가 같아 한 번만 본다. Windows 는 그 자리에 `paths` 가 고른 폴더가 선다.
     """
     legacy = Path("~/.config/rcm").expanduser() / f"{kind}.toml"
-    xdg = user_config_dir() / f"{kind}.toml"
+    xdg = user_config_dir(f"{kind}.toml") / f"{kind}.toml"
     out: list[Path] = []
     for cand in static:
         p = Path(cand).expanduser()
@@ -357,7 +360,16 @@ class ServerConfig:
 
     @property
     def data_dir(self) -> Path:
-        return Path(self.server.data_dir).expanduser()
+        raw = self.server.data_dir
+        if isinstance(raw, paths.DefaultPath):
+            # 기본 `data_dir` 은 처음 쓸 때 한 번 고른다 — 도는 동안 표지가 생기거나 옛 자리에
+            # 파일이 생겨도 이 설정의 자리는 바뀌지 않고 레인 스레드가 `Moving` 으로 안 끝난다.
+            # 필드가 아니라 그냥 속성이다(필드 목록을 읽는 쪽 · 비교 · 복사에 끼지 않는다)
+            chosen = self.__dict__.get("_chosen_data_dir")
+            if chosen is None:
+                chosen = self.__dict__["_chosen_data_dir"] = paths.server_data_dir()
+            return chosen
+        return Path(raw).expanduser()
 
     @property
     def shelf_dir(self) -> Path:
@@ -556,7 +568,7 @@ class WorkerConfig:
     pool: str = DEFAULT_POOL
     lanes: int = 1
     name: str = ""  # 표시용. 서버가 아는 이름은 토큰 이름이다
-    data_dir: str = "~/.local/share/rcm-worker"
+    data_dir: str = DEFAULT_WORKER_DATA_DIR
     grace_seconds: int = 10
     keep_workspace_on_failure: bool = True
     git_fetch_timeout_seconds: int = 600
@@ -599,6 +611,12 @@ class WorkerConfig:
 
     @property
     def data_path(self) -> Path:
+        if isinstance(self.data_dir, paths.DefaultPath):
+            # 처음 쓸 때 한 번 고른다(ServerConfig.data_dir 과 같다). 필드가 아니라 속성이다
+            chosen = self.__dict__.get("_chosen_data_path")
+            if chosen is None:
+                chosen = self.__dict__["_chosen_data_path"] = paths.worker_data_dir()
+            return chosen
         return Path(self.data_dir).expanduser()
 
     def repo(self, name: str | None) -> RepoConfig | None:
@@ -654,8 +672,14 @@ def _coerce_scalar(where: str, value: Any, kind: type) -> Any:
 _OPTIONAL_INT_KEYS = frozenset({"disconnect_grace_seconds"})
 
 
+def _kind_of(default: Any) -> type:
+    """기본값의 타입. 기본 `data_dir` 의 `DefaultPath` 는 `str` 로 읽는다 — 사람이 적은 값은 기본이
+    아니다."""
+    return str if isinstance(default, str) else type(default)
+
+
 def _apply_section(section: Any, name: str, values: dict[str, Any], origin: str) -> None:
-    kinds = {f.name: type(getattr(section, f.name)) for f in fields(section)}
+    kinds = {f.name: _kind_of(getattr(section, f.name)) for f in fields(section)}
     for key, kind in list(kinds.items()):
         if kind is type(None):  # `bool | None`(advertise) — 값이 오면 bool 로 읽는다
             kinds[key] = int if key in _OPTIONAL_INT_KEYS else bool
@@ -2732,7 +2756,9 @@ def load_worker_config(
         if key not in _WORKER_OVERRIDE_KEYS:
             raise ConfigError(f"unknown worker override '{key}'")
         setattr(
-            cfg, key, _coerce_scalar(f"--{key.replace('_', '-')}", value, type(getattr(cfg, key)))
+            cfg,
+            key,
+            _coerce_scalar(f"--{key.replace('_', '-')}", value, _kind_of(getattr(cfg, key))),
         )
     cfg.server = cfg.server.rstrip("/")
     # 비었거나 "auto" 면 호출자(`rcm worker`)가 같은 망에서 찾는다 — 여기서는 막지 않는다(M5n §9)

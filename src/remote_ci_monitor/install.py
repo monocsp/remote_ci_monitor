@@ -2882,7 +2882,7 @@ def _default_config(environ: Mapping[str, str]) -> Path | None:
         found = find_server_config(None)
         if found is not None:
             return found
-        worker = user_config_dir() / "worker.toml"
+        worker = user_config_dir("worker.toml") / "worker.toml"
         if worker.is_file():
             return worker
         return find_client_config(None)

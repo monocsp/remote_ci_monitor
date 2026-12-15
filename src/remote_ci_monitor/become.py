@@ -25,7 +25,7 @@ from types import SimpleNamespace
 from typing import Any
 from urllib.parse import urlsplit
 
-from remote_ci_monitor import __version__, winapi, winfiles
+from remote_ci_monitor import __version__, paths, winapi, winfiles
 from remote_ci_monitor.client import ClientError
 from remote_ci_monitor.core import handover as ch
 from remote_ci_monitor.core import setup as core_setup
@@ -544,7 +544,8 @@ class HandoverRunner:
         except (OSError, ValueError):
             return None
         server = doc.get("server") if isinstance(doc.get("server"), dict) else {}
-        data = Path(str(server.get("data_dir") or "~/.local/share/rcm")).expanduser()
+        given = server.get("data_dir")
+        data = Path(str(given)).expanduser() if given else paths.server_data_dir()
         if not (data / MARKER_FILE).is_file():
             return None
         return {"data_dir": str(data), "port": int(server.get("port") or PORT_FIRST)}
@@ -994,7 +995,11 @@ class HandoverRunner:
             old = tomllib.loads(text).get("server") or {}
         except ValueError as e:
             raise _Rollback(CODE_PLACE) from e
-        a_data = Path(str(old.get("data_dir") or "~/.local/share/rcm")).expanduser()
+        a_data = (
+            Path(str(old["data_dir"])).expanduser()
+            if old.get("data_dir")
+            else paths.server_data_dir()
+        )
         binaries = old.get("worker_binaries_dir")
         new_bin: str | None = None
         if binaries:

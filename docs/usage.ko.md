@@ -514,6 +514,15 @@ Windows 컴퓨터에서 파일 하나를 실행한다. 사람은 물음에 답�
 종료 코드는 셋이다. 0 은 워커가 등록된 것을 보았다는 뜻이다. 1 은 어떤 단계가 실패한 것이고 다시
 실행하면 거기서 이어 간다. 2 는 옵션이 틀렸거나 이 창 또는 이 컴퓨터에서는 할 수 없다는 뜻이다.
 
+**Windows 에서 rcm 의 파일이 있는 곳.** `%LOCALAPPDATA%\rcm` 아래에 있다. `config`(토큰이 든 `worker.toml` 과 `client.toml`),
+`data`, `worker`(로그와 작업 폴더), `state`(보낸 작업의 기록이라 `rcm cancel` 이 찾는다), `cache`(서버에서 받은 rcm),
+`logs` 다. 1.1.0 이전에 깐 컴퓨터는 `%USERPROFILE%\.config\rcm`, `%USERPROFILE%\.local\share\rcm-worker`, `%USERPROFILE%\.local\state\rcm`,
+`%USERPROFILE%\.cache\rcm` 에 있다. rcm 은 그 자리를 그대로 쓰고, 그렇다는 한 줄을 찍고, 아무것도 옮기지 않는다. 옮기는 일은
+설치기만 한다. 같은 파일이 두 곳에 다 있으면 새 자리를 쓰고, 읽지 않는 옛 경로를 말하는 경고를 한 줄 찍는다.
+사람이 직접 준 자리(`--config`, `data_dir`, `XDG_CONFIG_HOME`, `XDG_STATE_HOME`, `XDG_CACHE_HOME`, `RCM_*` 변수)는 늘 이긴다. 설치기가 파일을
+옮기는 동안에는 다른 rcm 명령이 아무것도 쓰지 않고 `rcm is moving its files to %LOCALAPPDATA%\rcm; run the Windows installer again to finish` 한 줄과 종료 1 로 끝난다.
+`rcm doctor` 는 같은 줄을 찍고 계속한다.
+
 **지우기.** 관리자 PowerShell 창에서 아래 두 줄을 친다. 첫 줄이 워커와 돌던 작업을 끝낸다. 이 두 줄도
 진짜 예약 작업에는 아직 해 보지 않았다.
 
@@ -522,8 +531,9 @@ schtasks /End /TN 'com.remote-ci-monitor.worker'
 schtasks /Delete /TN 'com.remote-ci-monitor.worker'
 ```
 
-그다음 `%LOCALAPPDATA%\Programs\rcm`(프로그램)과 `%USERPROFILE%\.local\share\rcm-worker`(로그와 작업
-폴더), 그리고 `%USERPROFILE%\.config\rcm` 에서 토큰이 든 `worker.toml` 을 지운다.
+그다음 `%LOCALAPPDATA%\Programs\rcm`(프로그램)과 `%LOCALAPPDATA%\rcm`(로그와 작업 폴더, 서버에서 받은 rcm, 토큰이 든
+`config\worker.toml`)을 지운다. 1.1.0 이전에 깐 워커는 `%USERPROFILE%\.local\share\rcm-worker`(로그와 작업
+폴더)와 `%USERPROFILE%\.config\rcm` 의 토큰이 든 `worker.toml` 이 다른 곳에 있으니 그것을 지운다.
 `%USERPROFILE%\.cache\rcm` 에는 서버에서 받은 rcm 이 있다. 여기서 작업을 보내지 않는다면 함께 지운다. 계정의 `Path` 에서
 `%LOCALAPPDATA%\Programs\rcm\bin` 을 뺀다. 토큰은 코디네이터에서 `rcm token revoke <name>` 을 칠 때까지
 유효하다. Python 과 Git 은 남는다.
@@ -577,7 +587,7 @@ schtasks /Delete /TN 'com.remote-ci-monitor.worker'
    암호를 저장하지 않고, 관리자 권한도 쓰지 않는 설정이다. 예약 작업은 아직 시험하지 못했다(아래
    「확인하지 못했다」). 상태를 보고 멈추고 시작하고 지우는 줄도 setup 이 함께
    찍는다. 예약 작업을 멈추면 돌던 작업도 강제로 끝난다. 로그는
-   `%USERPROFILE%\.local\share\rcm-worker\worker.log` 에 있다.
+   `%LOCALAPPDATA%\rcm\logs\worker.log` 에 있다(1.1.0 이전에 깐 워커는 `%USERPROFILE%\.local\share\rcm-worker\worker.log`).
 6. **첫 작업.** 코디네이터의 `server.toml` 에 프리셋을 더하고 거기서 `rcm reload` 를 친다:
 
    ```toml

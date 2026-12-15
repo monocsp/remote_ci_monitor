@@ -817,7 +817,9 @@ def test_a_real_keeper_restarts_a_real_worker_and_leaves_nothing(tmp_path):
         assert argv[1:3] == ["-m", "remote_ci_monitor.cli"]
         return winproc.spawn([argv[0], str(script)], **kwargs)
 
-    environ = {**os.environ, "USERPROFILE": str(tmp_path)}
+    # LOCALAPPDATA 가 없으니 로그는 홈 아래 옛 자리에 쓰인다(`log_text`) — 다른 시험과 같다
+    environ = {k: v for k, v in os.environ.items() if k != "LOCALAPPDATA"}
+    environ["USERPROFILE"] = str(tmp_path)
     slept: list[float] = []
     code = worker_keeper.run("x", environ=environ, spawn=spawn, sleep=slept.append)
     assert (code, slept) == (0, [10.0])
