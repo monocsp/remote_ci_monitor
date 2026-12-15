@@ -39,6 +39,7 @@ from remote_ci_monitor import (
 )
 from remote_ci_monitor import config as config_mod
 from remote_ci_monitor.config import ConfigError, WorkerConfig
+from test_m14_pr1_locks import fake_windows
 
 SRC = Path(remote_ci_monitor.__file__).resolve().parents[1]
 windows_only = pytest.mark.skipif(sys.platform != "win32", reason="real Windows API")
@@ -482,6 +483,8 @@ def test_a_probe_does_not_take_the_wsl_launcher_for_bash(on_windows, monkeypatch
 
 
 def test_the_next_steps_of_init_name_no_posix_command(home, on_windows, monkeypatch, capsys):
+    # `init` 이 설정 잠금을 쥔다 — Windows 가 아닌 곳에서는 `msvcrt` 가 없으니 가짜 잠금을 끼운다
+    fake_windows(monkeypatch)
     monkeypatch.setattr(winfiles, "write_private", lambda path, data: None)
     where = ["--server", "http://192.0.2.10:8790"]
     code, _, err = run(capsys, ["init", "client", *where])
