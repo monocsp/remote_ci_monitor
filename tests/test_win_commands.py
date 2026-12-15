@@ -26,7 +26,6 @@ from fake_rcm_http import FakeRcm, RawReply
 from remote_ci_monitor import (
     __version__,
     cli,
-    doctor,
     follow,
     hostsample,
     mdns,
@@ -102,24 +101,14 @@ def files_under(root: Path) -> list[str]:
 # ── NW30 거절 ────────────────────────────────────────────────────────────────
 
 REFUSED = [
-    (["serve", "--config", "server.toml"], "rcm serve", ELSEWHERE),
-    (["token", "--config", "server.toml", "list"], "rcm token", ELSEWHERE),
-    (["token", "--config", "server.toml", "add", "me"], "rcm token", ELSEWHERE),
-    (["gc", "--dry-run", "--config", "server.toml"], "rcm gc --dry-run --config", ELSEWHERE),
-    (["check", "--config", "server.toml"], "rcm check --config", ELSEWHERE),
-    (["doctor", "--role", "coordinator"], "rcm doctor --role coordinator", ELSEWHERE),
-    (
-        ["doctor", "--role", "coordinator-worker"],
-        "rcm doctor --role coordinator-worker",
-        ELSEWHERE,
-    ),
+    # M14 PR4 가 코디네이터 명령(serve · token · init server · gc/check --config · doctor)을 열었다
+    # — `tests/test_m14_pr4_gate.py`. 남은 것은 PR7 이 여는 둘이다
     (["setup", "--role", "coordinator", "--yes"], "rcm setup --role coordinator", ELSEWHERE),
     (
         ["setup", "--role", "coordinator-worker", "--yes"],
         "rcm setup --role coordinator-worker",
         ELSEWHERE,
     ),
-    (["init", "server"], "rcm init server", ELSEWHERE),
     (
         ["init", "worker", "--service-file", "worker.xml"],
         "rcm init worker --service-file",
@@ -162,14 +151,6 @@ def test_nw30_the_commands_of_a_client_and_a_worker_are_not_refused(argv):
     assert cli._refused_on_windows(cli.build_parser().parse_args(argv)) is None
 
 
-def test_nw30_a_role_doctor_finds_by_itself_is_refused_too(home, on_windows, monkeypatch, capsys):
-    monkeypatch.setattr(doctor, "PLATFORM", "win32")
-    monkeypatch.setattr(doctor, "infer_roles", lambda environ: ["coordinator"])
-    code, out, err = run(capsys, ["doctor"])
-    assert (code, out) == (2, "")
-    assert sentence("rcm doctor --role coordinator") in err
-
-
 def test_nw30_a_role_chosen_at_the_prompt_is_refused_too(home, tmp_path):
     out, err = io.StringIO(), io.StringIO()
     world = setup.World(
@@ -198,27 +179,21 @@ def test_nw30_the_rust_worker_is_refused(on_windows):
     worker_launch.refuse_unsupported(WorkerConfig(server="http://192.0.2.10:8787"))
 
 
-def test_nw30_check_config_asks_no_server_before_it_refuses(
-    server, on_windows, monkeypatch, capsys
-):
-    """콘솔 스크립트는 명령을 보기 전에 따라갈 서버를 찾는다. 거절할 명령은 찾지 않는다."""
-    monkeypatch.setattr(follow, "install_kind", lambda: "wheel")
-    monkeypatch.setattr(sys, "argv", ["rcm", "check", "--config", "server.toml"])
-    assert cli.main() == 2
-    assert capsys.readouterr().err == sentence("rcm check --config")
-    assert server.requests == []
-
-
 @windows_only
 def test_nw30_the_console_script_refuses_on_a_real_windows(home, tmp_path):
     done = subprocess.run(
-        [sys.executable, "-m", "remote_ci_monitor.cli", "serve"],
+        [sys.executable, "-m", "remote_ci_monitor.cli", "init", "worker", "--service-file", "x"],
         env={**os.environ, "PYTHONPATH": str(SRC)},
         capture_output=True,
         timeout=60,
     )
     err = done.stderr.decode("utf-8").replace("\r\n", "\n")
-    assert (done.returncode, done.stdout, err) == (2, b"", sentence("rcm serve"))
+    instead = "use rcm setup --role worker, which writes the task that starts the worker at boot"
+    assert (done.returncode, done.stdout, err) == (
+        2,
+        b"",
+        sentence("rcm init worker --service-file", instead),
+    )
     assert files_under(tmp_path) == []
 
 

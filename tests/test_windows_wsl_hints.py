@@ -34,7 +34,8 @@ WSL_HINT = (
     "or WSL's mirrored networking"
 )
 NATIVE_WINDOWS_LINE = (
-    "rcm: 'rcm serve' is not supported on Windows — run it on macOS or Linux, or inside WSL "
+    "rcm: 'rcm setup --role coordinator' is not supported on Windows — run it on macOS or "
+    "Linux, or inside WSL "
     "(see docs/usage.md «Windows»)"
 )
 
@@ -106,10 +107,14 @@ sys.exit(main(sys.argv[1:]))
     ("argv", "code", "err"),
     [
         (["version", "--json"], 0, ""),
-        (["serve"], 2, NATIVE_WINDOWS_LINE + "\n"),
-        (["token", "list"], 2, NATIVE_WINDOWS_LINE.replace("serve", "token") + "\n"),
+        (["setup", "--role", "coordinator", "--yes"], 2, NATIVE_WINDOWS_LINE + "\n"),
+        (
+            ["setup", "--role", "coordinator-worker", "--yes"],
+            2,
+            NATIVE_WINDOWS_LINE.replace("coordinator'", "coordinator-worker'") + "\n",
+        ),
     ],
-    ids=["client command", "serve", "token"],
+    ids=["client command", "setup coordinator", "setup coordinator-worker"],
 )
 def test_ww1_native_windows_refuses_per_command_without_a_traceback(argv, code, err, home):
     """`sys.platform` 을 win32 로 두고 `fcntl` 을 막은 채 콘솔 스크립트가 하는 import 를 한다.

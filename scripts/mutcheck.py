@@ -20600,14 +20600,17 @@ MUTANTS = (
         tests=("tests/test_win_install.py::test_nw128_nw129_another_task_is_refused",),
     ),
     Mutant(
-        # 코디네이터 명령을 거절하지 않는다 — Windows 에서 `rcm serve` 가 데이터 폴더와 DB 를
-        # 만든다(NW30)
-        name="win-server-command-not-refused",
+        # M14 PR4 — 연 코디네이터 명령(`serve` · `token`)을 Windows 에서 다시 거절한다(WM11)
+        name="win-coordinator-command-refused-again",
         path="src/remote_ci_monitor/cli.py",
-        old='    if args.command in ("serve", "token"):',
-        new="    if args.command in ():",
+        old='    what = None\n    if args.command == "setup"',
+        new=(
+            '    what = f"rcm {args.command}" if args.command in ("serve", "token") else None\n'
+            '    if args.command == "setup"'
+        ),
         tests=(
-            "tests/test_win_commands.py::test_nw30_a_coordinator_command_is_refused_before_it_makes_a_file",
+            "tests/test_m14_pr4_gate.py::"
+            "test_wm11_the_windows_gate_lets_every_coordinator_command_through",
         ),
     ),
     Mutant(
@@ -20619,16 +20622,6 @@ MUTANTS = (
         tests=("tests/test_win_commands.py::test_nw30_a_role_chosen_at_the_prompt_is_refused_too",),
     ),
     Mutant(
-        # `rcm doctor` 가 스스로 찾은 코디네이터 역할을 거절하지 않는다(§4.10)
-        name="win-found-server-role-not-refused",
-        path="src/remote_ci_monitor/doctor.py",
-        old='        if PLATFORM == "win32" and role in (dc.ROLE_COORDINATOR,',
-        new="        if False and role in (dc.ROLE_COORDINATOR,",
-        tests=(
-            "tests/test_win_commands.py::test_nw30_a_role_doctor_finds_by_itself_is_refused_too",
-        ),
-    ),
-    Mutant(
         # `implementation = "rust"` 를 거절하지 않는다 — Windows 용이 없는 바이너리를
         # 찾는다(§4.10)
         name="win-rust-worker-not-refused",
@@ -20636,16 +20629,6 @@ MUTANTS = (
         old="    if winapi.IS_WINDOWS:  # mutcheck: win-rust-worker-not-refused\n",
         new="    if False:\n",
         tests=("tests/test_win_commands.py::test_nw30_the_rust_worker_is_refused",),
-    ),
-    Mutant(
-        # 거절할 `rcm check --config` 가 먼저 따라갈 서버를 찾는다
-        name="win-refused-check-asks-a-server",
-        path="src/remote_ci_monitor/cli.py",
-        old='    if winapi.IS_WINDOWS and p.command == "check" and p.check_config:\n',
-        new="    if False:\n",
-        tests=(
-            "tests/test_win_commands.py::test_nw30_check_config_asks_no_server_before_it_refuses",
-        ),
     ),
     Mutant(
         # Ctrl-Break 를 안 받는다 — 워커가 그 자리에서 끝나 도는 잡을 `lost` 로 보고하지 못한다
