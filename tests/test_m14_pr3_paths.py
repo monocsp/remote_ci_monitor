@@ -703,9 +703,8 @@ def test_wm119_a_config_object_keeps_the_place_it_chose_first(pc):
     put(pc.old_server / "x")
     put(pc.old_worker / "x")
     assert (server.data_dir, worker.data_path) == first  # 레인 스레드가 Moving 으로 끝나지 않는다
-    reread = config.load_server_config(toml, check_tools=False)
-    with pytest.raises(paths.Moving):
-        reread.data_dir  # noqa: B018 — 새로 읽은 설정은 새로 고른다
+    with pytest.raises(paths.Moving):  # 새로 읽는 설정은 새로 고른다
+        config.load_server_config(toml, check_tools=False)
 
 
 def test_wm119_a_config_that_chose_before_the_marker_ignores_a_layout_change(pc):
