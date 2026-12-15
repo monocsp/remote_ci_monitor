@@ -32162,7 +32162,7 @@ MUTANTS = (
         # 기본 자리 규칙을 뺀다 — 어떤 data_dir 도 사용자 config 에 묶는다(LV88)
         name="device-ssh-include-any-data-dir",
         path="src/remote_ci_monitor/device_ssh.py",
-        old='        if account_setup.real_path(data) != account_setup.real_path(\n            home / ".local" / "share" / "rcm"\n        ):\n',  # noqa: E501
+        old="        if account_setup.real_path(data) != account_setup.real_path(\n            paths.server_data_dir(home=home)\n        ):\n",  # noqa: E501
         new="        if False:\n",
         tests=(
             "tests/test_device_ssh_m10.py::test_lv88_a_data_dir_that_is_not_the_default_never_touches_the_user_config",
