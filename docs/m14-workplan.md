@@ -1,10 +1,10 @@
 # M14 작업 명세: Windows 가 메인이 된다
 
-> 이 문서는 M14 의 작업 명세 6판이다. 1판은 커밋하지 않은 글이다. 2판은 커밋 `eeb388f5` 이고 오너가 결정 페이지에 한 답(말 5)과 필수 항목 설치 요구(말 6)를 반영했다. 3판은 커밋 `57d93198` 이고 2판에 대한 1라운드 격리 반박(§12)을 반영했다. 4판은 커밋 `cb9246a2` 이고 3판에 대한 2라운드 격리 반박(§12)을 반영했다. 5판은 커밋 `d3e28c35` 이고 4판에 대한 3라운드 격리 반박(§12)과 오너가 결정 페이지의 두 질문에 한 답(말 7)을 반영했다. 6판은 5판에 대한 4라운드 격리 반박(§12)을 반영했다. 코드 핀은 `c82a360a` 다. 이 커밋은 통합 브랜치 `feat/windows-native-worker-together` 에 있다. 그 브랜치는 M5y 통합 브랜치에 origin/dev 의 `8d0857d9` 를 합친 것이다. `8d0857d9` 는 rcm 1.0.0 이다. 이 문서의 `파일:줄` 은 모두 이 커밋의 줄이다. 경로 `src/` 는 `src/remote_ci_monitor/` 를 줄여 쓴 것이다.
+> 이 문서는 M14 의 작업 명세 7판이다. 1판은 커밋하지 않은 글이다. 2판은 커밋 `eeb388f5` 이고 오너가 결정 페이지에 한 답(말 5)과 필수 항목 설치 요구(말 6)를 반영했다. 3판은 커밋 `57d93198` 이고 2판에 대한 1라운드 격리 반박(§12)을 반영했다. 4판은 커밋 `cb9246a2` 이고 3판에 대한 2라운드 격리 반박(§12)을 반영했다. 5판은 커밋 `d3e28c35` 이고 4판에 대한 3라운드 격리 반박(§12)과 오너가 결정 페이지의 두 질문에 한 답(말 7)을 반영했다. 6판은 커밋 `bd1d78c8` 이고 5판에 대한 4라운드 격리 반박(§12)을 반영했다. 7판은 6판에 대한 5라운드 격리 반박(§12)과 오너의 답(말 8)을 반영했다. 코드 핀은 `c82a360a` 다. 이 커밋은 통합 브랜치 `feat/windows-native-worker-together` 에 있다. 그 브랜치는 M5y 통합 브랜치에 origin/dev 의 `8d0857d9` 를 합친 것이다. `8d0857d9` 는 rcm 1.0.0 이다. 이 문서의 `파일:줄` 은 모두 이 커밋의 줄이다. 경로 `src/` 는 `src/remote_ci_monitor/` 를 줄여 쓴 것이다.
 >
 > 결정 번호는 710 부터 747 까지 쓴다. 724 는 731 로 바뀌어 비어 있다. 시나리오 접두어는 `WM` 이다. `tools/scenario_trace.py --prefix-usage WM` 은 이 접두어를 쓰는 시험이 0건이라고 답했다.
 >
-> 출처는 2026-12-15 에 오너가 한 말이다. 글자 그대로 옮긴다. 본문에서는 「말 1」부터 「말 7」까지로 부른다.
+> 출처는 2026-12-15 에 오너가 한 말이다. 글자 그대로 옮긴다. 본문에서는 「말 1」부터 「말 8」까지로 부른다.
 >
 > 1. 「이 윈도우까지 작업해서 맥과 윈도우 연결도 원활하게 되는게 목표거든」
 > 2. 「윈도우가 메인이 될 수 없다 라는 제한은 없는데?」
@@ -21,6 +21,7 @@
 > 7. 결정 페이지의 두 질문에 한 답(2026-12-15). 두 질문은 2라운드 뒤에 물었다.
 >    - Q7 = c 「설치 때 승격 파일에 한 번 — 설치기가 승격 단계에서 키를 administrators_authorized_keys에 한 번 넣습니다. 키 갱신과 제거는 다음 승격 실행 때 되므로 만료와 떠나기 정리가 늦습니다.」(결정 739)
 >    - Q8 = a 「이 PC에 설치해 재기 (Recommended) — 물결 4 앞에서 제가 UAC 창을 띄우면 오너가 승인합니다. 키 전용 설정, Include, expiry-time 을 sshd -T 로 재고 결과를 §13에 적습니다.」(sshd 측정)
+> 8. 결정 747 에 한 답(2026-12-15, 5라운드 뒤): Q9 = 「30일 (Recommended) — 한 달에 한 번 설치기를 다시 실행(UAC 한 번)하면 됩니다. 7일 전부터 doctor와 웹이 알려 줍니다. 떠난 뒤 남는 기간이 최대 30일입니다.」
 >
 > Q1 · Q5 · Q6 의 답은 계획의 기본값과 다르다. 그래서 경로(4.9), Rust 워커(4.10), 필수 항목 설치(4.11)를 더하고 §5 를 다시 썼다. §6 과 §11 의 표도 새 §5 에 맞게 바꿨다. 4.11 은 말 6 을 따른다. 말 7 의 Q7 답은 4판이 추천한 a 와 달라서 4.4 와 결정 739 를 고쳤다. Q8 답은 §6 의 18 에 반영했다.
 >
@@ -224,7 +225,9 @@ Windows 워커 쪽(`ssh_offer`, `sshd_setup`)은 OpenSSH 서버 기능(`OpenSSH.
 4. `Restart-Service sshd` 로 다시 띄우고 자동 시작으로 둔다.
 5. `sshd -T -C user=<계정>,host=x,addr=127.0.0.1` 로 `passwordauthentication no`, `kbdinteractiveauthentication no`, `pubkeyauthentication yes` 를 확인한다. 하나라도 아니면 `rcm.conf` 와 Include 줄을 되돌리고 요약에 실패를 말한다.
 
-sshd 설치 기록(RE3): 승격 단계는 기능 설치(1) 전에 `installed.json` 에 「rcm 이 sshd 를 설치하는 중」 을 적는다. 5 의 확인이 끝나면 그 기록을 「설치함」 으로 바꾼다. 다시 실행했을 때 기록이 「설치하는 중」 이면 sshd 가 있어도 rcm 이 설치한 것으로 보고 2 부터 잇는다(WM166).
+sshd 설치 기록(RE3): 승격 단계는 기능 설치(1) 전에 `installed.json` 에 「rcm 이 sshd 를 설치하는 중」 을 적는다. 5 의 확인이 끝나면 그 기록을 「설치함」 으로 바꾼다. 이 기록에는 설치 전에 본 기능 상태(있음 · 없음)도 같이 적는다. 다시 실행했을 때 기록이 「설치하는 중」 이고 설치 전 상태가 「없음」 이면 sshd 가 있어도 rcm 이 설치한 것으로 보고 2 부터 잇는다(WM166). 설치 전 상태가 「있음」 이면 사람의 sshd 로 보고 `rcm.conf` 를 쓰지 않는다(WM179).
+
+관리자 키 파일(RH6): 승격 단계는 `administrators_authorized_keys` 에 쓴 뒤 그 파일의 ACL 을 SYSTEM 과 Administrators 만 갖도록 상속을 끊어 다시 주고, 다시 읽어 rcm 줄이 들어 있고 ACL 이 그대로인지 확인한다. 확인이 어긋나면 요약에 실패를 말하고 종료 1 이다(WM176). `installed.json` 의 관리자 키 항목에는 지문과 함께 넣은 시각과 만료 시각을 적는다. doctor 는 이 파일(사용자도 읽을 수 있다)에서 만료를 읽는다(WM168).
 
 키 파일(결정 739, 2026-12-15 확정): Windows OpenSSH 는 Administrators 그룹 계정의 키를 `%ProgramData%\ssh\administrators_authorized_keys` 에서만 읽는다. 이 파일은 승격해야 고칠 수 있다. 사용자 파일로 돌리면 그 계정에서 승격 없이 도는 아무 프로세스나 키를 넣어 SSH 로 관리자 전체 토큰을 얻는다(UAC 우회). 오너는 「설치 때 승격 파일에 한 번」 을 골랐다(말 7).
 
@@ -263,10 +266,10 @@ rcm 은 sshd 를 지우지 않는다. 설치기의 `-Uninstall` 은 rcm 이 설�
 
 메인 역할을 내려놓을 때 하는 규칙 지우기와 범주 되돌리기에는 승격이 든다. 설치기의 `-Uninstall` 과 `rcm setup` 은 승격 안에서 한다(PR9 · PR7). 메인 교체의 은퇴는 승격 없이 도는 서버와 도우미가 하므로 그 자리에서는 하지 못한다. 그때는 `%LOCALAPPDATA%\rcm\state\revert-wanted` 에 내용 없는 표시만 남긴다. 은퇴 결과와 `rcm doctor` 는 「방화벽 규칙과 망 범주는 그대로다. 승격해서 `rcm setup --revert-network` 을 실행하거나 설치기를 다시 실행하면 되돌린다」 를 말한다. 되돌렸다고는 말하지 않는다(WM99). 다음 승격 실행(설치기, `rcm setup`)이 이 표시를 보고 `installed.json` 대로 되돌린다(WM126). 일은 셋으로 나뉜다(RC12). PR7 이 `installed.json` 의 모양과 읽는 쪽, `--revert-network`, `revert-wanted` 를 짓는다. PR8 은 은퇴 때 `become.py` 에서 `revert-wanted` 표시를 쓰기만 한다. PR9 의 설치기는 다시 실행될 때 이 표시를 보고 같은 승격 안에서 되돌린다(WM142).
 
-승격된 쪽이 따르는 기록은 `%ProgramData%\rcm\installed.json` 하나다(결정 746, RD1 · RC4). 승격된 단계만 이 파일을 쓴다. 폴더와 파일의 ACL 은 SYSTEM 과 Administrators 에게만 쓰기를 준다. 이 파일에는 rcm 이 만든 방화벽 규칙의 `-Name`, rcm 이 바꾼 망 범주(인터페이스 GUID · 프로필 이름 · 전후 범주), rcm 이 sshd 를 설치했는지, 관리자 키 파일에 넣은 rcm 줄의 지문을 적는다. 4판이 사용자 자리(`%LOCALAPPDATA%\rcm\state\`)에 두던 방화벽 기록과 망 범주 기록은 없앤다. 승격 없는 쪽(은퇴하는 서버와 도우미, 워커)은 `revert-wanted` 와 `ssh-admin-wanted` 같은 내용 없는 표시만 쓴다. 승격된 쪽은 표시가 있으면 `installed.json` 과 지금 시스템을 다시 읽어 할 일을 정한다. 기록의 규칙 이름은 와일드카드 없이 `rcm-tcp-<port>` 나 `rcm-mdns` 여야 한다. `<port>` 는 1~65535 정수인지 검증한다(WM170). 승격된 쪽은 규칙을 지우기 전에 `Get-NetFirewallRule -Name` 으로 그 규칙의 방향, 동작, 프로토콜, 포트, 표시 이름이 rcm 이 만든 것과 같은지 본다. 다르면 지우지 않고 한 줄을 말한다(WM138 · WM139). 승격 단계는 `%ProgramData%\rcm` 을 직접 만들고 보호된 DACL 을 준다. 쓰기는 SYSTEM 과 Administrators 에게만 주고 상속은 끊는다. 폴더가 이미 있으면 소유자가 SYSTEM 이나 Administrators 인지, 재분석 지점이 아닌지, 다른 쓰기 권한이 없는지 본다. 하나라도 아니면 그 폴더를 옆에 `rcm.untrusted-<시각>` 이라는 이름으로 옮겨 두고 새로 만든다(WM161). `installed.json` 은 임시 파일에 쓴 뒤 바꾼다.
+승격된 쪽이 따르는 기록은 `%ProgramData%\rcm\installed.json` 하나다(결정 746, RD1 · RC4). 승격된 단계만 이 파일을 쓴다. 폴더와 파일의 ACL 은 SYSTEM 과 Administrators 에게만 쓰기를 준다. 이 파일에는 rcm 이 만든 방화벽 규칙의 `-Name`, rcm 이 바꾼 망 범주(인터페이스 GUID · 프로필 이름 · 전후 범주), rcm 이 sshd 를 설치했는지, 관리자 키 파일에 넣은 rcm 줄의 지문을 적는다. 4판이 사용자 자리(`%LOCALAPPDATA%\rcm\state\`)에 두던 방화벽 기록과 망 범주 기록은 없앤다. 승격 없는 쪽(은퇴하는 서버와 도우미, 워커)은 `revert-wanted` 와 `ssh-admin-wanted` 같은 내용 없는 표시만 쓴다. 승격된 쪽은 표시가 있으면 `installed.json` 과 지금 시스템을 다시 읽어 할 일을 정한다. 사람이 직접 실행하는 `rcm setup --revert-network` 와 `--apply-ssh-key` 는 승격된 계정이 표시를 쓴 계정과 다르면(표준 사용자가 다른 관리자 자격으로 승격) 「run this from the account that runs the rcm worker」 를 찍고 종료 1 이다(WM178). 기록의 규칙 이름은 와일드카드 없이 `rcm-tcp-<port>` 나 `rcm-mdns` 여야 한다. `<port>` 는 1~65535 정수인지 검증한다(WM170). 승격된 쪽은 규칙을 지우기 전에 `Get-NetFirewallRule -Name` 으로 그 규칙의 방향, 동작, 프로토콜, 포트, 표시 이름이 rcm 이 만든 것과 같은지 본다. 다르면 지우지 않고 한 줄을 말한다(WM138 · WM139). 승격 단계는 `%ProgramData%\rcm` 을 직접 만들고 보호된 DACL 을 준다. 쓰기는 SYSTEM 과 Administrators 에게만 주고 상속은 끊는다. 폴더가 이미 있으면 소유자가 SYSTEM 이나 Administrators 인지, 재분석 지점이 아닌지, 다른 쓰기 권한이 없는지 본다. 하나라도 아니면 그 폴더를 옆에 `rcm.untrusted-<시각>` 이라는 이름으로 옮겨 두고 새로 만든다(WM161). 옆으로 옮기지 못하면 아무것도 쓰지 않고 종료 1 이다(WM176). `installed.json` 은 기계 전체 뮤텍스 `Global\rcm-programdata` 를 쥔 채 읽고 고치고, 임시 파일에 쓴 뒤 바꾼다. 다른 사용자의 설치기가 동시에 돌아도 고친 것을 잃지 않는다.
 
 - 「이미 있음」(RD11 · RC5): 규칙을 만들기 전에 `installed.json` 에 의도를 먼저 적는다. `New-NetFirewallRule` 이 같은 `-Name` 때문에 실패하면 그 규칙을 읽는다. rcm 이 만들 것과 속성이 같으면 받아들여 기록에 넣는다. 다르면 충돌로 말하고 바꾸지 않는다(WM153). 충돌이나 실패로 규칙을 만들지 않으면 먼저 적은 의도 항목을 지운다(WM170).
-- 승격된 단계의 순서와 실패(RD11): 작업, 방화벽, 망 범주, sshd, 관리자 키 순으로 하고 처음 실패에서 멈춘다. 한 일과 못 한 일을 요약에 적고 종료 1 로 끝난다. 다시 실행하면 이미 된 일은 건너뛰므로 결과가 같다(WM154).
+- 승격된 단계의 순서와 실패(RD11): `revert-wanted` 되돌리기, 작업, 방화벽, 망 범주, sshd, 관리자 키 순으로 하고 처음 실패에서 멈춘다. 한 일과 못 한 일을 요약에 적고 종료 1 로 끝난다. 다시 실행하면 이미 된 일은 건너뛰므로 결과가 같다(WM154).
 - 값 넘기기(RD2): 승격된 단계에 이름이나 경로 같은 값을 명령 줄 글로 넘기지 않는다. 스크립트와 데이터는 4.7 의 `-EncodedCommand` 안에 담아 넘기고 파일을 거치지 않는다. 승격된 쪽은 데이터의 꼴을 검증한다. 망 프로필은 승격된 쪽 안에서 인터페이스 GUID 로 `Get-NetConnectionProfile` 을 다시 읽어 찾는다. 찾은 프로필이 정확히 하나일 때만 바꾼다. 질문할 때 본 프로필과 바꿀 때의 프로필이 다르면(GUID 나 이름이 다름) 바꾸지 않는다. 프로필 이름은 Wi-Fi SSID 라서 주변 기기가 정할 수 있다. 그래서 비교에만 쓰고 명령에 끼워 넣지 않는다(WM140).
 
 워커 역할은 `rcm <port>` 와 `rcm mdns` 규칙을 만들지 않는다. 들어오는 연결이 없기 때문이다. sshd 의 규칙은 4.4 가 다룬다.
@@ -279,7 +282,7 @@ rcm 은 sshd 를 지우지 않는다. 설치기의 `-Uninstall` 은 rcm 이 설�
 
 1. 찾기가 오류 없이 끝났다. Windows 에서는 인터페이스마다 보낸 질의의 결과만 본다. `_send_query` 의 루프백 갈래(`legs["loopback"]`)가 실패해도 오류로 치지 않는다(WM163). 같은 PC 에서 이미 도는 rcm 서버는 4.1 의 배타 바인드 판정(8787)과 `/api/health` 로 따로 알아본다.
 2. 켜져 있고 IPv4 주소가 있으며 루프백이 아닌 인터페이스는 모두 「센다」 또는 「뺀다(이유)」 로 갈린다. 빼는 것은 InterfaceType 이 53(가상)이나 131(터널)인 것과 연결 프로필도 기본 게이트웨이도 없는 것(WSL 의 `vEthernet`, F61)이다. 기본 게이트웨이가 있는데 연결 프로필이 없는(아직 「식별 중」) 인터페이스가 하나라도 있으면 조건이 깨진다. 센 인터페이스가 하나 이상이고 모두 Private 이거나 Domain 이어야 한다. 센 인터페이스는 모두 찾기가 질의를 보낸 인터페이스여야 한다(`IP_MULTICAST_IF`, 4.1). 질의를 보낸 목록에 없는 센 인터페이스가 있으면 `windows_unsure` 다(WM163).
-3. 센 인터페이스의 프로필마다 (가)나 (나)가 맞다. (가) 방화벽이 꺼져 있다. (나) `AllowUnicastResponseToMulticast` 가 허용(`True` 또는 `NotConfigured`)이고 UDP 들어옴을 막는 켜진 차단 규칙 가운데 rcm 의 Python(`pythonw.exe` · `python.exe` 의 판 폴더 경로) · 모든 프로그램 · 그 프로필에 걸리는 것이 없다(F66 · F67). 값은 `-PolicyStore ActiveStore` 로 읽는다. 그룹 정책과 MDM 이 합쳐진 실제 값이다. 제3자 방화벽이 켜져 있거나(`Get-CimInstance -Namespace root/SecurityCenter2 FirewallProduct` 에 Windows 방화벽 밖의 제품이 있음) 값을 판단할 수 없으면 `windows_unsure` 다(WM162). 4판의 「제3자 방화벽 · 그룹 정책 때문에 판단할 수 없으면 `windows_unsure`」 를 되살린 것이다. 찾기의 답은 임시 포트로 오는 유니캐스트 응답이므로 5353 들어옴 규칙은 보지 않는다. Windows 기본 mDNS 규칙은 `dnscache` 서비스에 묶여 있어 Python 에 답을 들이지 않는다(F66).
+3. 센 인터페이스의 프로필마다 (가)나 (나)가 맞다. (가) 방화벽이 꺼져 있다. (나) `AllowInboundRules` 가 `False` 가 아니고(「들어오는 연결 모두 차단」 이 꺼짐), `AllowUnicastResponseToMulticast` 가 허용(`True` 또는 `NotConfigured`)이고 UDP 들어옴을 막는 켜진 차단 규칙 가운데 rcm 의 Python(`pythonw.exe` · `python.exe` 의 판 폴더 경로) · 모든 프로그램 · 그 프로필에 걸리는 것이 없다(F66 · F67). 값은 `-PolicyStore ActiveStore` 로 읽는다. 그룹 정책과 MDM 이 합쳐진 실제 값이다. 제3자 방화벽이 켜져 있거나(`Get-CimInstance -Namespace root/SecurityCenter2 FirewallProduct` 에 Windows 방화벽 밖의 제품이 있음) 값을 판단할 수 없으면 `windows_unsure` 다(WM162). 4판의 「제3자 방화벽 · 그룹 정책 때문에 판단할 수 없으면 `windows_unsure`」 를 되살린 것이다. 찾기의 답은 임시 포트로 오는 유니캐스트 응답이므로 5353 들어옴 규칙은 보지 않는다. Windows 기본 mDNS 규칙은 `dnscache` 서비스에 묶여 있어 Python 에 답을 들이지 않는다(F66).
 
 조회는 PowerShell 한 번으로 한다. `Get-NetAdapter` · `Get-NetIPConfiguration` · `Get-NetConnectionProfile` · `Get-NetFirewallProfile` 의 결과를 `InterfaceGuid` 로 묶는다. 묶은 결과는 `@(...)` 와 `ConvertTo-Json -Compress -Depth 4` 로 UTF-8 파일에 쓰고 Python 이 그 파일을 읽는다. `netsh` 가 찍는 지역화된 글은 읽지 않는다. 열거형은 정수로 올 수 있으니 정수와 이름을 둘 다 읽는다. 결과가 하나면 객체로, 없으면 빈 값으로 오는 것도 다룬다. 한국어 별칭(`이더넷`)을 담은 시험 자료를 둔다. 조회가 실패하거나 결과를 읽을 수 없거나 모르는 값이 오면 `windows_unsure` 다. 조건이 하나라도 맞지 않으면 새 종류 `windows_unsure` 를 돌려주고 묻는다. 기본 답은 「이 컴퓨터를 메인으로」다. 셋 다 맞으면 다른 OS 와 같이 `none_seen`, 곧 coordinator-worker 다. 4.5 의 Public 질문은 찾기 앞이 아니라 역할이 메인으로 정해진 뒤에 한다. `windows_none` 상수와 `WINDOWS_MAIN_LINE` 은 지운다. 8787 이 비었는지는 4.1 의 배타 바인드 위에서 판단한다.
 
@@ -295,18 +298,18 @@ PR8 은 PR7 이 합쳐진 뒤에 시작한다(물결 3b).
 
 승격은 한 번이다. 작업 등록과 방화벽을 하나의 승격된 단계에서 한다. 망 범주 바꾸기(4.5)도 같은 단계에 든다. Q2 = a 에 따라 sshd 설치와 `rcm.conf` 쓰기(4.4)도 같은 단계에 든다. 관리자 계정이면 `administrators_authorized_keys` 에 rcm 의 키 한 줄을 넣는 일(4.4)도 같은 단계에 든다. `revert-wanted` 표시가 있으면 같은 단계에서 되돌리고 표시를 지운다(4.5, WM142). 단계의 순서와 실패 처리는 4.5 를 따른다. rcm 의 UAC 창은 한 번 뜬다(WM92). 4.11 의 도구는 이 단계에 들지 않는다. VS 빌드 도구를 고르면 그 설치기가 스스로 UAC 를 하나 더 띄울 수 있다.
 
-설치기는 승격 없이 돌고 승격된 자식 하나(UAC 한 번)를 띄운다. 승격된 자식은 `powershell -EncodedCommand` 로 띄운다. 스크립트와 데이터(경로, 포트, 키, 인터페이스 GUID)는 그 인코딩된 명령 안에 담는다. 파일을 거치지 않으므로 동의와 실행 사이에 내용을 바꿔치기할 수 없다(WM159). 경로는 설치기가 승격 전에 푼 절대 경로를 넘긴다. 그래서 표준 사용자가 다른 관리자 계정의 자격으로 승격해도 옮기기와 작업은 설치기를 띄운 사용자의 프로필을 다룬다.
+설치기는 승격 없이 돌고 승격된 자식 하나(UAC 한 번)를 띄운다. 승격된 자식은 `powershell -EncodedCommand` 로 띄운다. 인코딩된 명령에는 짧은 시작 스크립트, 데이터(경로, 포트, 키, 인터페이스 GUID), 본 스크립트의 SHA-256 을 담는다. 본 스크립트는 판 폴더의 `elevated.ps1` 이고, 시작 스크립트는 그 파일을 메모리로 읽어 해시가 같을 때만 실행한다. 다르면 아무것도 하지 않고 종료 1 이다. 그래서 동의와 실행 사이에 내용을 바꿔치기할 수 없다(WM159). 설치기는 UAC 전에 인코딩된 명령의 길이를 재어 30,000 자를 넘으면 승격하지 않고 그 사실을 한 줄로 찍고 종료 1 이다(WM175). 자식은 결과(한 일, 못 한 일, 이유)를 `%ProgramData%\rcm\last-elevated.json` 에 쓰고 종료 코드로도 알린다. 설치기는 자식이 끝난 뒤 그 파일을 읽어 요약에 싣는다. 경로는 설치기가 승격 전에 푼 절대 경로를 넘긴다. 그래서 표준 사용자가 다른 관리자 계정의 자격으로 승격해도 옮기기와 작업은 설치기를 띄운 사용자의 프로필을 다룬다.
 
 | 순서 | 무엇 | 누가 | 쥐는 것 |
 |---|---|---|---|
-| 1 | 판 폴더 설치, 역할 정하기(4.6) | 설치기 | — |
-| 2 | 워커 역할이면 짝짓기와 SSH 준비 요청(메인 공개 키 받기). coordinator-worker 와 메인은 건너뜀 | 설치기 | — |
-| 3 | 설치기 전체 잠금 `Global\rcm-installer-<사용자 SID>`. 못 쥐면 「another rcm installer is running」 을 찍고 종료 1 | 설치기 | 뮤텍스(끝까지) |
-| 4 | 승격된 자식: 4.9 의 옮기기(필요하면) → 업그레이드면 큐 멈춤과 잡 기다림(4.7) → 작업 등록 → 방화벽 → 망 범주 → sshd → 관리자 키 → `revert-wanted` 되돌리기 | 승격된 자식 | 설정 잠금 · 세션 잠금(옮기기 동안, 자식이 직접 쥠) |
+| 1 | 설치기 전체 잠금 `Global\rcm-installer-<사용자 SID>`. 못 쥐면 「another rcm installer is running」 을 찍고 종료 1. 이 잠금을 쥔 뒤에야 무엇이든 쓴다 | 설치기 | 뮤텍스(끝까지) |
+| 2 | 판 폴더 설치, 역할 정하기(4.6) | 설치기 | 뮤텍스 |
+| 3 | 워커 역할이면 짝짓기와 SSH 준비 요청(메인 공개 키 받기). coordinator-worker 와 메인은 건너뜀. 새 뿌리에 `phase: "moving"` 인 `.moving.json` 이 있으면(옮기다 멈춘 PC) 짝짓기는 4 가 끝난 뒤로 미룬다. 짝짓기는 `rcm` CLI 를 거치지 않고 설치기의 함수로 한다 | 설치기 | 뮤텍스 |
+| 4 | 승격된 자식: 업그레이드면 큐 멈춤과 잡 기다림(아래 제자리 업그레이드) → 4.9 의 옮기기(필요하면) → `revert-wanted` 되돌리기 → 작업 등록 → 방화벽 → 망 범주 → sshd → 관리자 키 | 승격된 자식 | 설정 잠금 · 세션 잠금(옮기기 동안, 자식이 직접 쥠) |
 | 5 | 승격된 자식이 끝을 알리면 작업 시작 확인, `/api/health` | 설치기 | — |
 | 6 | 짝지은 뒤 도구 목록을 받아 승격 없이 설치(4.11) | 설치기 | — |
 
-4 에서 처음 실패하면 자식은 멈추고 한 일과 못 한 일을 설치기에 돌려준다. 다시 실행하면 이미 된 일은 건너뛴다. 업그레이드와 옮기기가 같은 실행에 있어도 UAC 는 한 번이다(WM92 를 업그레이드에도 적용한다). 짝짓기(2)는 옮기기보다 앞이므로 그 단계가 쓰는 설정과 토큰은 옛 자리에 쓰이고 옮기기가 함께 옮긴다. 옛 자리가 없는 새 PC 면 2 가 처음부터 새 자리에 쓴다.
+4 에서 처음 실패하면 자식은 멈추고 한 일과 못 한 일을 설치기에 돌려준다. 다시 실행하면 이미 된 일은 건너뛴다. 업그레이드와 옮기기가 같은 실행에 있어도 UAC 는 한 번이다(WM92 를 업그레이드에도 적용한다). 짝짓기(3)는 옮기기보다 앞이므로 그 단계가 쓰는 설정과 토큰은 옛 자리에 쓰이고 옮기기가 함께 옮긴다. 옛 자리가 없는 새 PC 면 3 이 처음부터 새 자리에 쓴다. 옮기다 멈춘 PC 에서 미룬 짝짓기는 4 뒤에 새 자리에 쓴다.
 
 판 폴더, 곧 판마다 따로 두는 폴더는 `%LOCALAPPDATA%\Programs\rcm\versions\<ver>\venv` 다. 작업 XML 은 그 판의 `pythonw.exe` 를 가리킨다. 심링크는 쓰지 않는다. 옛 단일 `venv` 설치는 첫 실행에서 판 폴더로 옮긴다. 판 폴더는 쓰는 판과 바로 앞 판만 남긴다(1.0.0 의 `prune_versions` 와 같다). 되돌리기 대상은 바로 앞 판이다.
 
@@ -346,13 +349,15 @@ PR10 이 문서를 고친다. 고칠 곳은 README 와 README.ko 의 「빌드 �
 
 0. 미리 본다. 옛 뿌리(`%USERPROFILE%`)와 새 뿌리(`%LOCALAPPDATA%`)가 다른 볼륨이면 옮기지 않는다. `winfiles.rename` 은 복사하지 않기 때문이다. 그때는 옛 배치를 그대로 쓰고 이유를 한 줄 찍는다. 설정 파일(`worker.toml`, `server.toml`, `client.toml`)에 사람이 적은 경로(`data_dir`, `worker_binaries_dir`, `token_file` 등)가 옛 뿌리 안을 가리키면 그 경로가 가리키는 이름은 옮기지 않고 키 이름을 한 줄로 말한다. 나머지는 옮긴다. 설정 내용은 고쳐 쓰지 않는다. 설치기 전체 잠금(뮤텍스)은 4.7 의 3 이 이미 쥐었다.
 1. `.moving.json` 이 이미 있으면 그 파일에 적힌 작업 상태를 쓴다. 지금 시스템에서 다시 적지 않는다. 없으면 작업의 지금 상태(켜짐 · 꺼짐), 옮길 이름 목록, `phase: "moving"` 을 적어 새 뿌리에 만든다. `.moving.json` 은 임시 파일에 쓴 뒤 `os.replace` 로 바꾼다. 이번 실행의 시작 때 작업 상태도 따로 기억한다. 이름은 닫힌 목록(설정 · 데이터 · 상태 · 캐시 · 로그의 정해진 이름)에서만 받고 작업 이름은 rcm 의 두 작업 이름에서만 받는다. 목록 밖의 값이나 `..`, 절대 경로가 있으면 그 파일을 믿지 않는다(아래 「읽을 수 없음」).
-2. 워커 작업과 서버 작업을 같은 승격 안에서 `schtasks /Change /DISABLE` 다음 `/End` 로 멈춘다.
+2. 워커 작업을 같은 승격 안에서 `schtasks /Change /DISABLE` 다음 `/End` 로 멈춘다. 1.0.x 의 Windows 는 워커만 있었으므로 옛 배치에는 서버 작업이 없다. 서버 작업이 있는 PC(1.1.0 이후)는 이미 새 배치라 옮기지 않는다. 업그레이드면 이 단계 전에 4.7 의 잡 기다림이 끝나 있다(WM172).
 3. 설정 잠금과 워커 세션 잠금을 쥔다. 쥔 채로 6 까지 간다. 못 쥐면 이번 실행이 1 에서 만든 `.moving.json` 만 지우고 작업을 이번 실행의 시작 때 상태로 되돌린 뒤 종료 1(다시 실행)로 끝난다. 이어 하는 실행이면 작업은 꺼진 채 그대로 둔다.
 4. 이름마다 이렇게 한다. 옛 자리에만 있으면 `winfiles.rename` 으로 옮긴다. 새 자리에만 있으면 이미 옮긴 것으로 친다. 둘 다 없으면 「없음」 으로 적고 넘어간다. 둘 다 있으면 둘을 말하고 종료 1 로 멈춘다. 한 이름을 처리할 때마다 `.moving.json` 을 원자적으로 줄인다. rename 이 재시도 뒤에도 실패하면 멈춘다. 이때는 작업을 꺼 둔 채로 둔다. 반쯤 옮긴 상태에서 워커가 뜨면 바로 종료 1 로 되풀이되기 때문이다. `.moving.json` 은 남기고 종료 1 로 끝난다. 요약과 `rcm doctor` 는 「설치기를 다시 실행하면 이어서 옮긴다」 를 말한다.
 5. 작업 XML 을 새 `--config` 로 바꿔 `<Enabled>false</Enabled>`, 곧 꺼진 채로 등록한다(4.5 의 rcm 작업 예외). 이 등록은 작업을 켜지 않는다. RegistrationTrigger 가 있어도 꺼진 작업은 뜨지 않는다.
 6. 옛 자리에 `MOVED-TO-LOCALAPPDATA.txt` 를 쓰고 `.moving.json` 의 `phase` 를 `"enabling"` 으로 원자적으로 바꾼다. 설정 잠금과 세션 잠금을 놓는다.
-7. `.moving.json` 에 적힌 대로 켜져 있던 작업만 켜고 `/Run` 한다.
+7. `.moving.json` 에 적힌 대로 켜져 있던 작업만 켜고, 이미 돌고 있지 않을 때만 `/Run` 한다.
 8. `.moving.json` 을 지운다.
+
+`phase` 가 `"enabling"` 인데 `.moving.json` 에 켜져 있었다고 적힌 작업이 지금 꺼져 있으면(6 과 7 사이에서 멈춤) `rcm doctor` 와 클라이언트 명령은 「run the Windows installer again to finish」 을 찍는다(WM174).
 
 런타임은 `phase` 가 `"enabling"` 인 `.moving.json` 을 「옮김이 끝남」 으로 보고 새 배치를 쓴다. `phase` 가 `"moving"` 이거나 읽을 수 없는 파일만 「옮기는 중」 으로 보고 종료 1 로 끝난다. 그래서 7 에서 뜬 워커는 막히지 않는다. 6 과 8 사이에서 설치기가 죽으면 다음 실행은 `phase: "enabling"` 을 보고 7 과 8 만 한다(WM116 · WM171).
 
@@ -458,7 +463,7 @@ rcm 은 winget 을 승격해서 실행하지 않는다(결정 741). VS 빌드 �
 | PR7 | `feat/win-coordinator-boot-task` | 4.5 | 물결 2 합침 | 3a | R3 | `install.py` 서비스 함수, `core/setup.py` `setup.py` `worker_keeper.py` `cli.py`(`--revert-network`) `winapi.py`, `installed.json` 을 다루는 새 모듈(이름은 PR7 이 정한다) | short |
 | R3 | `feat/rcmw-windows-binaries-and-release` | 4.10 의 R3 | R2 | 3a | PR7 | `.github/workflows/release.yml` `ci.yml` `core/install.py` `tests/golden/` | short |
 | PR8 | `feat/win-first-main-and-handover` | 4.6 | PR7 합침 | 3b | — | `core/setup.py`(4.6 의 판정) `setup.py` `become.py`(은퇴 갈래, `revert-wanted` 표시) `handover.py` `doctor.py` | short |
-| PR9 | `feat/win-installer-roles-and-upgrade` | 4.7 · 4.9 의 옮기기 · 4.11 · 4.4 의 sshd 설치 | 물결 3 합침 | 4 | — | `examples/windows/*` `worker_install.py` `install.py` `core/doctor.py` `config.py` `doctor.py` `capabilities.py` `core/install.py` `cli.py`(`--apply-ssh-key`) `examples/server.toml` `templates/server.toml` + 이름 바꾸기의 문서 · 시험 | short |
+| PR9 | `feat/win-installer-roles-and-upgrade` | 4.7 · 4.9 의 옮기기 · 4.11 · 4.4 의 sshd 설치 · `--apply-ssh-key` | 물결 3 합침 | 4 | — | `setup.py`(`--apply-ssh-key` 처리) · 관리자 키 파일을 쓰는 새 모듈 · `examples/windows/*` `worker_install.py` `install.py` `core/doctor.py` `config.py` `doctor.py` `capabilities.py` `core/install.py` `cli.py`(`--apply-ssh-key`) `examples/server.toml` `templates/server.toml` + 이름 바꾸기의 문서 · 시험 | short |
 | PR10 | `docs/win-main-guide-and-release` | 4.8 + PLAN.md 구조 목록 | PR9 | 5 | — | 문서 | short |
 
 PR2 는 없다. PR1 에 합쳤다. 문서를 읽는 시험이 걸린 동작은 그 동작을 바꾸는 PR 이 문단과 시험을 같이 고친다(F57).
@@ -620,7 +625,7 @@ build-lead 는 자기 PR 의 §7 행을 행 ID 를 이름에 단 시험으로 �
 | WM113 | 정상 | 새 PC, 센 인터페이스가 모두 Private, 방화벽은 기본값(`AllowUnicastResponseToMulticast` 가 `NotConfigured`), 찾은 메인 0대 | `none_seen` → 묻지 않고 coordinator-worker. 5353 들어옴 규칙은 보지 않는다 | 단위 | PR8 |
 | WM114 | 되돌릴 수 없음 | rcm 이 설치한 sshd, 워커 계정이 Administrators 그룹, 설치 뒤 메인이 키를 갱신하려 한다 | 설치 때 넣은 한 줄 말고는 키 파일이 바뀌지 않는다. 사용자 `authorized_keys` 에 0줄. 제안은 `not_prepared`, `why: admin_keys_need_elevation`, `ssh-admin-wanted` 표시가 생기고 웹 · doctor 가 다시 실행할 명령을 보인다 | 단위 · win | PR6 |
 | WM115 | 정상 | 설치기가 sshd 를 설치하고 `rcm.conf` 를 쓴다 | `rcm.conf` 는 전역 `PasswordAuthentication no` · `KbdInteractiveAuthentication no`(`Match` 없음), Include 줄은 첫 `Match` 앞, 쓴 뒤 `Restart-Service sshd` 를 부른다. `sshd -T` 가 `passwordauthentication no`, `kbdinteractiveauthentication no`, `pubkeyauthentication yes` | 단위 · (live) | PR9 |
-| WM116 | 되돌릴 수 없음 | 옮기기의 2(작업 끔) 뒤 · 4 도중 · 5 뒤 · 6 과 8 사이에 설치기를 죽이고 재부팅한 뒤 다시 실행 | 2 · 4 · 5 뒤라면 재부팅 동안 워커가 뜨지 않는다. 6 과 8 사이라면 `phase: "enabling"` 이라 런타임이 새 배치로 뜨고 다음 실행은 7 · 8 만 한다. 다시 실행하면 남은 이름을 잇고 작업이 1 에 적은 상태로 돌아온다. 잃은 파일 0. 4 의 rename 실패로 멈춘 경우 작업은 꺼진 채이고 doctor 가 다시 실행하라고 말한다 | 단위(가짜 schtasks · rename) · win | PR9 |
+| WM116 | 되돌릴 수 없음 | 옮기기의 2(작업 끔) 뒤 · 4 도중 · 5 뒤 · 7 과 8 사이에 설치기를 죽이고 재부팅한 뒤 다시 실행 | 2 · 4 · 5 뒤라면 재부팅 동안 워커가 뜨지 않는다. 7 과 8 사이라면 작업은 켜져 있고 `phase: "enabling"` 이라 런타임이 막지 않고 새 배치로 뜬다. 다음 실행은 8 만 한다(6 과 7 사이는 WM174). 다시 실행하면 남은 이름을 잇고 작업이 1 에 적은 상태로 돌아온다. 잃은 파일 0. 4 의 rename 실패로 멈춘 경우 작업은 꺼진 채이고 doctor 가 다시 실행하라고 말한다 | 단위(가짜 schtasks · rename) · win | PR9 |
 | WM117 | 엣지 | 옮기기의 3 에서 세션 잠금을 못 쥔다. 처음 실행 / 이어 하는 실행 | 처음 실행: 이번에 만든 `.moving.json` 이 지워지고 작업이 켜짐. 이어 하는 실행: `.moving.json` 그대로, 작업은 꺼진 채. 두 경우 모두 옮긴 이름 0, 종료 1 | 단위 | PR9 |
 | WM118 | 엣지 | 옮기기의 5 에서 작업을 새 XML 로 등록 | 등록된 작업이 `<Enabled>false</Enabled>`, 7 전에 `/Run` 이나 작업 시작 0 | 단위 | PR9 |
 | WM119 | 엣지 | 옮기는 동안(`.moving.json` 있음) 다른 창에서 `rcm submit` · `rcm token` | 「rcm is moving its files …」 줄, 종료 1, 옛 · 새 자리에 새 파일 0. `rcm doctor` 는 같은 줄 뒤 계속 | 단위 | PR3 |
@@ -663,7 +668,7 @@ build-lead 는 자기 PR 의 §7 행을 행 ID 를 이름에 단 시험으로 �
 | WM156 | 엣지 | rcm 이 설치하지 않은 sshd(`installed.json` 에 기록 없음) | `rcm.conf` · Include 를 쓰지 않는다 | 단위 | PR9 |
 | WM157 | 되돌릴 수 없음 | 관리자 계정 Windows 워커에서 `rcm leave` | 사용자 쪽 치우기는 끝나고, 관리자 키 파일의 rcm 줄은 남는다. 떠나기 결과 · doctor 가 「다음 승격 실행 때 지운다」 를 말한다. 설치기를 다시 실행하면 그 줄만 빠진다 | 단위 · (live) | PR6 · PR9 |
 | WM158 | 정상 | 메인이 `node` 를 요구, 설치기 콘솔에서 동의 | 동의 화면이 「이 설치기는 UAC 창을 띄울 수 있다」 를 말한다. 워커 · S4U 작업에서 설치 호출 0 | 단위 | PR9 |
-| WM159 | 엣지 | 승격된 자식을 띄우는 명령 | 스크립트와 데이터가 `-EncodedCommand` 안에 있고, 승격된 자식이 읽는 사용자 쓰기 가능 파일 0 | 단위(가짜 `run_elevated` 기록) | PR9 |
+| WM159 | 엣지 | 승격된 자식을 띄우는 명령 | 시작 스크립트 · 데이터 · 본 스크립트의 SHA-256 이 `-EncodedCommand` 안에 있고, 승격된 자식은 해시를 맞춘 `elevated.ps1` 말고는 사용자 쓰기 가능 파일을 읽지 않는다 | 단위(가짜 `run_elevated` 기록) | PR9 |
 | WM160 | 엣지 | 승격 전 데이터의 키가 `ssh-ed25519 AAAA… \nssh-rsa …` 이거나 `command="…"` 옵션을 담는다 | 관리자 키 파일에 쓰지 않고 거절 한 줄 | 단위 | PR9 |
 | WM161 | 엣지 | 첫 승격 전에 `%ProgramData%\rcm` 이 사용자 소유로 이미 있다 · 정션이다 | 옆으로 옮기고 새로 만든 폴더의 소유자가 Administrators, 다른 쓰기 권한 0 | 단위 · win | PR7 |
 | WM162 | 엣지 | `ActiveStore` 에 UDP 들어옴 차단 규칙(모든 프로그램)이 있다 · 그룹 정책이 `AllowUnicastResponseToMulticast` 를 `False` 로 · 제3자 방화벽이 켜져 있다 | 셋 다 `windows_unsure` | 단위 | PR8 |
@@ -676,6 +681,14 @@ build-lead 는 자기 PR 의 §7 행을 행 ID 를 이름에 단 시험으로 �
 | WM169 | 엣지 | 앞단이 Ctrl-Break 로 스스로 끝나는데 `rcmw` 의 잡이 아직 돈다 | Job 이 빈 뒤에 잠금이 풀린다. 남으면 로그에 이유 | 단위(가짜 Job) | R2 |
 | WM170 | 엣지 | 방화벽 규칙 이름 `rcm-tcp-70000` · 충돌로 만들지 못한 규칙의 의도 항목 | 앞: 검증에서 거절. 뒤: 의도 항목이 지워진다 | 단위 | PR7 |
 | WM171 | 엣지 | `.moving.json` 의 `phase` 가 `"enabling"` 이다 / `"moving"` 이다 | 앞: 런타임 명령이 새 배치로 돈다. 뒤: 「옮기는 중」 줄과 종료 1 | 단위 | PR3 |
+| WM172 | 되돌릴 수 없음 | 도는 잡과 `irreversible` 잡이 있는 PC 에서 옮기기가 든 업그레이드 | 큐 멈춤과 잡 끝남 보고 전에 `/End` · `/DISABLE` 0, 잡 손실 0 | 단위(가짜 서버 · schtasks) | PR9 |
+| WM173 | 엣지 | 은퇴해 `revert-wanted` 가 있는 PC 를 다시 메인으로 설치 | 되돌리기가 방화벽 단계보다 먼저 돌아, 새로 만든 `rcm-tcp-<port>` · `rcm-mdns` 규칙이 남는다 | 단위(가짜 승격) | PR9 |
+| WM174 | 엣지 | 옮기기의 6 과 7 사이에서 설치기가 죽는다(`phase: "enabling"`, 작업 꺼짐) | doctor 와 클라이언트 명령이 「run the Windows installer again to finish」. 다시 실행하면 7 · 8 만 하고, 이미 도는 작업에는 `/Run` 하지 않는다 | 단위 | PR9 |
+| WM175 | 엣지 | 인코딩된 명령이 30,000 자를 넘는다 · 판 폴더의 `elevated.ps1` 해시가 다르다 | 앞: UAC 전에 한 줄과 종료 1. 뒤: 자식이 아무것도 하지 않고 종료 1 | 단위 | PR9 |
+| WM176 | 엣지 | 관리자 키 파일에 쓴 뒤 ACL 이 상속된 채다 · `%ProgramData%\rcm` 을 옆으로 옮기지 못한다 | 앞: ACL 을 SYSTEM · Administrators 만으로 다시 주고 다시 읽어 확인. 뒤: 아무것도 쓰지 않고 종료 1 | 단위 · win | PR9 |
+| WM177 | 엣지 | 프로필의 `AllowInboundRules` 가 `False` · SecurityCenter2 를 읽을 수 없다 | 둘 다 `windows_unsure` | 단위 | PR8 |
+| WM178 | 엣지 | 다른 관리자 계정의 자격으로 승격해 `rcm setup --apply-ssh-key` · `--revert-network` | 「run this from the account that runs the rcm worker」, 종료 1, 바뀐 것 0 | 단위 | PR9 |
+| WM179 | 엣지 | sshd 를 설치하다 죽은 뒤 사람이 sshd 를 손으로 설치했다(기록의 설치 전 상태 「없음」 / 사람이 설치 전부터 있었음 「있음」) | 「없음」: 이어서 `rcm.conf` 를 쓴다. 「있음」: `rcm.conf` · Include 를 쓰지 않는다 | 단위 | PR9 |
 
 ### 7.1 변이 시험
 
@@ -729,6 +742,9 @@ build-lead 는 자기 PR 의 §7 행을 행 ID 를 이름에 단 시험으로 �
 | `win-programdata-folder-trusted-as-is` | PR7 | WM161 |
 | `win-first-main-ignores-block-rule` | PR8 | WM162 |
 | `win-runtime-blocks-enabling-marker` | PR3 | WM171 |
+| `win-move-before-drain` | PR9 | WM172 |
+| `win-revert-after-firewall` | PR9 | WM173 |
+| `win-elevated-script-hash-unchecked` | PR9 | WM175 |
 
 ## 8. 개인정보 점검
 
@@ -756,12 +772,12 @@ build-lead 는 자기 PR 의 §7 행을 행 ID 를 이름에 단 시험으로 �
 | 승격 없는 프로세스가 기록을 심어 승격된 실행이 남의 규칙 · 망을 바꿈 | 746: 승격된 쪽은 `%ProgramData%\rcm\installed.json` 만 따르고 이름을 검증 · 다시 읽음, WM138 · WM139 |
 | SSID 가 승격된 명령에 끼어 코드가 돎 | 값은 `-EncodedCommand` 안의 데이터로, 프로필은 GUID 로, WM140 |
 | 관리자 키가 떠난 뒤에도 남음 | 739(오너 답 c): `expiry-time` 과 다음 승격 실행, doctor 안내, WM157 |
-| 같은 사용자의 악성 프로그램이 승격 전에 설치기 · venv · 데이터를 바꿈 | 받아들임: rcm 이 막을 수 없는 범위(사용자 쓰기 가능 코드). 대신 승격된 단계는 파일을 읽지 않고(`-EncodedCommand`), 키 지문을 승격된 콘솔에서 확인받고, 승격 동의 없이 관리자 권한에 닿는 상시 경로를 만들지 않는다(739 · 746), WM159 · WM160 |
+| 같은 사용자의 악성 프로그램이 승격 전에 설치기 · venv · 데이터를 바꿈 | 받아들임: rcm 이 막을 수 없는 범위(사용자 쓰기 가능 코드). 대신 승격된 단계는 데이터를 `-EncodedCommand` 로 받고 본 스크립트는 해시를 맞춰서만 실행하며, 키 지문을 승격된 콘솔에서 확인받고, 승격 동의 없이 관리자 권한에 닿는 상시 경로를 만들지 않는다(739 · 746), WM159 · WM160 |
 | 관리자 SSH 가 만료로 조용히 닫힘 | 747: 30일, 7일 전부터 doctor 안내, WM168 |
 
 ## 11. 결정 표
 
-오너 확인 칸의 「확정」은 오너가 한 말이 있는 결정이다. 「추천」은 이 명세가 권하는 값이다. 결정 페이지의 여덟 질문에는 오너가 모두 답했다(§11.1). 요청과 다른가 칸에는 오너의 요청이나 계획의 기본값, POSIX 동작과 달라지는 곳을 적었다. 결정 739 는 2라운드 뒤 오너에게 물었고 2026-12-15 에 답을 받았다(Q7).
+오너 확인 칸의 「확정」은 오너가 한 말이 있는 결정이다. 「추천」은 이 명세가 권하는 값이다. 결정 페이지의 아홉 질문에는 오너가 모두 답했다(§11.1). 요청과 다른가 칸에는 오너의 요청이나 계획의 기본값, POSIX 동작과 달라지는 곳을 적었다. 결정 739 는 2라운드 뒤 오너에게 물었고 2026-12-15 에 답을 받았다(Q7).
 
 | # | 항목 | 정한 것 | 오너 확인 | 요청과 다른가 |
 |---|---|---|---|---|
@@ -802,11 +818,11 @@ build-lead 는 자기 PR 의 §7 행을 행 ID 를 이름에 단 시험으로 �
 | 744 | 경로 옮기기의 안전 | 작업 상태를 `.moving.json` 에 먼저 적고, 잠금을 쥔 채 옮기고, 잠금을 못 쥐면 작업을 되돌리고(rename 실패면 꺼 둔 채 안내), 새 작업은 꺼진 채 등록했다가 끝에 켠다. 다른 볼륨 · 사람이 적은 경로는 옮기지 않는다. `.moving.json` 의 `phase` 가 `moving` 이거나 읽을 수 없으면 런타임 명령은 종료 1. 설치기 뮤텍스, 이름 닫힌 목록, 원자적 쓰기, 이름마다 다시 해도 같은 결과, rename 실패 때는 작업을 꺼 둔 채 다시 실행을 안내, 끝에 `.moving.json` 을 지움. `phase`(`moving` · `enabling`)로 런타임이 켜진 작업을 막지 않음, 이어 하는 실행은 작업을 꺼 둔 채, 뮤텍스는 `Global\rcm-installer-<SID>` | 추천 | — |
 | 745 | Windows rcmw 의 세션 잠금 | 앞단이 잠금을 쥐고 rcmw 의 leaving · left 코드에서만 놓는다. 놓기 전에 Job 이 비기를 기다리고(안 비면 놓지 않음), 새 앞단은 옛 rcmw 의 pid + 생성 시각으로 기다린다. 판 맞춤은 기존 `check_file`(물러서지 않음). 인계 키는 Windows 에만, 벡터의 `windows_keys` | 추천 | — |
 | 746 | 승격된 쪽이 믿는 기록 | `%ProgramData%\rcm\installed.json`(승격 단계만 씀, Administrators 만 쓰기). 승격 없는 쪽은 내용 없는 표시만. 이름은 패턴으로 검증하고 실제 규칙을 다시 읽음. 값은 명령 줄 글로 끼우지 않는다. 승격된 자식은 `-EncodedCommand` 로 스크립트와 데이터를 받음, `%ProgramData%\rcm` 은 직접 만들고 검증 | 추천 | — |
-| 747 | 관리자 키 줄의 수명 | 30일(관리자가 아닌 계정은 7일 그대로). 7일 전부터 doctor 안내. `expiry-time` 을 받지 않으면 옵션 없이 쓰고 doctor 가 말한다 | 추천 | 739(Q7 = c)의 세부 |
+| 747 | 관리자 키 줄의 수명 | 30일(관리자가 아닌 계정은 7일 그대로). 7일 전부터 doctor 안내. `expiry-time` 을 받지 않으면 옵션 없이 쓰고 doctor 가 말한다. 떠난 뒤 남는 기간은 최대 30일 | 확정(2026-12-15, Q9) | 739(Q7 = c)의 세부 |
 
 ### 11.1 오너의 답
 
-결정 페이지 질문은 여덟이었다. 오너가 2026-12-15 에 모두 답했다. Q1 부터 Q6 까지는 말 5 이고 메모는 없다. Q7 · Q8 은 2라운드 뒤에 물었고 답은 말 7 이다. Q1 · Q5 · Q6 의 답은 1판이 적은 기본값과 다르고 Q7 의 답은 4판의 추천(a)과 다르다.
+결정 페이지 질문은 아홉이었다. 오너가 2026-12-15 에 모두 답했다. Q1 부터 Q6 까지는 말 5 이고 메모는 없다. Q9 는 5라운드 뒤에 물었고 답은 말 8 이다. Q7 · Q8 은 2라운드 뒤에 물었고 답은 말 7 이다. Q1 · Q5 · Q6 의 답은 1판이 적은 기본값과 다르고 Q7 의 답은 4판의 추천(a)과 다르다.
 
 | 질문 | 오너의 답(말 5 · 말 7) | 기본값과 | 반영한 곳 |
 |---|---|---|---|
@@ -818,6 +834,7 @@ build-lead 는 자기 PR 의 §7 행을 행 ID 를 이름에 단 시험으로 �
 | Q6 경로 | b 「Windows 관례대로 %LOCALAPPDATA% — %LOCALAPPDATA%\rcm 으로 옮긴다. 기존 Windows 워커를 옮기는 단계가 늘고 문서가 OS별로 갈린다.」 | 다름 | 결정 731 · 732, 4.9, PR3 · PR9 |
 | Q7 관리자 계정의 SSH 키 | c 「설치 때 승격 파일에 한 번」 | 추천(a)과 다름 | 결정 739, 4.4, PR6 · PR9 |
 | Q8 sshd 측정 | a 「이 PC에 설치해 재기」 | 같음 | §6 의 18. 오너의 답은 「물결 4 앞」 이었다. PR6 의 키 줄 옵션이 측정에 기대므로 물결 2 앞으로 당겼다(RE5). 2026-12-15 첫 UAC 요청은 승인되지 않아 측정은 아직이다. 다음 UAC 는 오너와 시간을 맞춘다 |
+| Q9 관리자 키 줄의 수명 | 「30일 (Recommended)」 | 같음 | 결정 747, 4.4 |
 
 ## 12. 격리 반박에서 바뀐 것
 
@@ -950,6 +967,23 @@ build-lead 는 자기 PR 의 §7 행을 행 ID 를 이름에 단 시험으로 �
 | RF8 앞단 스스로 끝남 | LOW | 빠짐 | 같은 규칙 | 745 |
 | RF9 뮤텍스 범위 | LOW | `Local\` | `Global\…-<SID>` | 744 |
 | RF10 의도 항목 · 포트 범위 | LOW | — | 지움 · 1~65535 | 746 |
+
+5라운드(2026-12-15): isolated-verifier 둘(sonnet), 6판 커밋 `bd1d78c8` 과 5판에서 바뀐 곳을 읽음. HIGH 1 · MED 9 · LOW 6. 모두 7판에 반영했다. RH5 는 오너에게 물어 30일로 확정했다(Q9).
+
+| 반박 | 등급 | 6판 | 7판 | 결정 |
+|---|---|---|---|---|
+| RG1 · RH4 옮기기가 잡 기다림보다 앞 | HIGH · MED | 옮기기 → 기다림 | 기다림 → 옮기기, 옛 배치에 서버 작업 없음 | 744 |
+| RG2 · RH1 · RG5 뮤텍스 앞의 짝짓기 | MED · LOW | 3 에서 뮤텍스 | 1 에서 뮤텍스, 옮기다 멈춘 PC 는 짝짓기를 뒤로 | 744 |
+| RG3 되돌리기가 새 규칙을 지움 | MED | 맨 끝 | 방화벽 앞 | 746 |
+| RG4 `--apply-ssh-key` 의 파일 | MED | `cli.py` 만 | `setup.py` · 새 모듈 | — |
+| RH2 · RG6 6 과 7 사이 | MED · LOW | 알림 없음 | doctor 줄, `/Run` 은 돌지 않을 때만, WM116 나눔 | 744 |
+| RH3 인코딩된 명령의 크기 · 결과 | MED | 스크립트 전부 | 시작 스크립트 + 해시, 길이 검사, `last-elevated.json` | 746 |
+| RH5 관리자 키 30일 | MED | 추천 | 오너 확정(Q9) | 747 |
+| RH6 키 파일 ACL · 옆으로 옮기기 실패 | MED | — | ACL 다시 주고 다시 읽음, 실패면 종료 1 | 739 · 746 |
+| RG7 만료의 출처 | LOW | 지문만 | 넣은 시각 · 만료 시각 | 747 |
+| RH7 들어오는 연결 모두 차단 | LOW | — | `AllowInboundRules`, SecurityCenter2 못 읽으면 unsure | 742 |
+| RH8 다른 관리자 계정 · `installed.json` 동시 고침 | LOW | — | 거절, `Global\rcm-programdata` | 746 |
+| RH9 사람이 나중에 설치한 sshd | LOW | — | 설치 전 상태를 적음 | 739 |
 
 ## 13. 구현하며 바뀐 것 (Changed while implementing)
 
