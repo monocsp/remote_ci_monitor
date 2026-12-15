@@ -21,11 +21,15 @@ import pytest
 from remote_ci_monitor import (
     cli,
     config,
+    doctor,
     follow,
+    leave,
     leave_marker,
     paths,
+    setup,
     submissions,
     winapi,
+    worker_keeper,
 )
 from remote_ci_monitor.core import setup as core_setup
 
@@ -379,10 +383,15 @@ def test_wm119_doctor_says_the_same_line_and_goes_on(pc, monkeypatch, capsys):
     monkeypatch.setenv("RCM_SERVER", "http://127.0.0.1:9")
     monkeypatch.setenv("RCM_TOKEN", "t")
     mark(pc, {"phase": "moving"})
+    before = snapshot(pc.home)
     code, out, err = run(capsys, ["doctor", "--role", "client"])
-    assert paths.MOVING_LINE in err + out
-    assert "rcm doctor" in out or "client" in out  # 보고가 이어졌다
-    assert code != 0 or out
+    assert paths.MOVING_LINE in err
+    assert out.startswith("rcm doctor · client")  # 보고가 이어졌다
+    rows = out.splitlines()
+    assert any(r.startswith("  ok  python") for r in rows), out
+    assert any(r.startswith("  ok  pairing") for r in rows), out
+    assert rows[-1] == f"exit {code}" and code == 3  # 서버에 닿지 못한 보고 — 막힌 것이 아니다
+    assert snapshot(pc.home) == before  # 어디에도 쓰지 않았다
 
 
 def test_wm151_a_marker_that_cannot_be_trusted_counts_as_moving(pc):
@@ -414,11 +423,49 @@ def test_wm151_a_marker_that_cannot_be_trusted_counts_as_moving(pc):
 
 
 def test_wm151_a_good_marker_is_read(pc):
+    doc = {
+        "names": ["worker.toml", "service", "rcm-worker", "worker.log"],
+        "tasks": {"com.remote-ci-monitor.worker": True, "com.remote-ci-monitor.server": False},
+    }
     for phase in ("waiting", "moving", "enabling"):
-        mark(pc, {"phase": phase, "names": ["worker.toml", "rcm-worker"], "tasks": {"a": True}})
+        mark(pc, {"phase": phase, **doc})
         assert paths.moving_state() == phase
     (pc.root / ".moving.json").unlink()
     assert paths.moving_state() == "none"
+
+
+def test_wm151_the_closed_lists_are_what_the_installer_may_write(pc):
+    # 설치기(PR9)도 이 목록을 쓴다 — 목록 밖의 이름은 `paths` 가 믿지 않는다
+    assert "worker.toml" in paths.MOVE_NAMES and "client-version" in paths.MOVE_NAMES
+    assert set(paths.TASK_NAMES) == {
+        "com.remote-ci-monitor.server",
+        "com.remote-ci-monitor.worker",
+    }
+    assert not [n for n in paths.MOVE_NAMES if "/" in n or "\\" in n or n in ("", ".", "..")]
+
+
+@pytest.mark.parametrize(
+    "doc",
+    [
+        {"names": ["notes.txt"]},  # 안전한 글자여도 닫힌 목록 밖이다
+        {"names": ["worker.toml", "Worker.toml"]},
+        {"names": ["worker.toml", 5]},
+        {"names": "worker.toml"},
+        {"tasks": ["com.remote-ci-monitor.worker"]},  # dict 가 아니다
+        {"tasks": "com.remote-ci-monitor.worker"},
+        {"tasks": {"com.example.other": True}},  # rcm 의 작업 이름이 아니다
+        {"tasks": {"com.remote-ci-monitor.worker": "yes"}},
+        {"tasks": {"com.remote-ci-monitor.worker": True, "..\\x": False}},
+        {"tasks": None},
+        {"names": None},
+    ],
+)
+def test_wm151_a_name_or_task_outside_the_closed_lists_is_not_trusted(pc, doc):
+    for phase in ("waiting", "moving", "enabling"):
+        mark(pc, {"phase": phase, **doc})
+        assert paths.moving_state() == "moving", (phase, doc)
+        with pytest.raises(paths.Moving):
+            paths.worker_data_dir()
 
 
 def test_wm171_an_enabling_marker_means_the_move_is_done_and_the_new_layout_runs(pc, capsys):
@@ -581,3 +628,164 @@ def test_wm66_setup_writes_the_chosen_data_dir_into_the_windows_server_template(
         template, bind="127.0.0.1", port=8787, data_dir=chosen, lanes=1, advertise=None
     )
     assert tomllib.loads(text)["server"]["data_dir"] == chosen
+
+
+# ── P3 1라운드: 파일마다 고르는 설정 폴더(F1) ─────────────────────────────────────
+
+
+@pytest.fixture
+def mixed(pc):
+    """옛 배치에는 worker.toml, 새 배치에는 client.toml 만 있다(`rcm init client` 뒤)."""
+    pc.old_worker_toml = put(pc.old_config / "worker.toml", 'server = "http://old:8787"\n')
+    pc.new_client_toml = put(pc.root / "config" / "client.toml", 'server = "http://new:8787"\n')
+    return pc
+
+
+def test_wm68_a_mixed_layout_is_chosen_file_by_file(mixed, capsys):
+    assert paths.config_dir(name="worker.toml") == mixed.old_config
+    assert paths.config_dir(name="client.toml") == mixed.root / "config"
+    assert paths.config_dir(name="server.toml") == mixed.root / "config"  # 어느 쪽에도 없다
+    assert config.user_config_dir("worker.toml") == mixed.old_config
+    assert "warning" not in capsys.readouterr().err  # 한 파일은 한쪽에만 있다
+
+
+def test_wm68_leave_finds_the_worker_toml_where_it_is(mixed):
+    assert leave._default_worker_toml() == mixed.old_worker_toml
+    assert leave._default_client_toml() == mixed.new_client_toml
+
+
+def test_wm68_setup_names_the_worker_toml_that_exists(mixed):
+    args = SimpleNamespace(config=None)
+    found = setup._why_not_main(args, None, [])
+    assert found is not None
+    assert str(mixed.old_worker_toml) in found[0]
+
+
+def test_wm68_doctor_looks_for_each_file_in_its_own_layout(mixed):
+    context = doctor.Context(
+        environ={},
+        discover=lambda s: [],
+        ls_remote=lambda u, g, e: None,
+        worker_service_path="",
+    )
+    run_ = doctor._Run(doctor.Options(role="worker"), context, "worker", str(mixed.home))
+    assert run_.config_dirs({}, "worker.toml")[0] == mixed.old_config
+    assert run_.config_dirs({}, "client.toml")[0] == mixed.root / "config"
+
+
+def test_wm68_no_call_site_asks_for_the_config_folder_without_a_file_name():
+    import ast
+
+    src = Path(config.__file__).parent
+    bare = []
+    for path in sorted(src.rglob("*.py")):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if not isinstance(node, ast.Call) or node.args or node.keywords:
+                continue
+            fn = node.func
+            called = fn.id if isinstance(fn, ast.Name) else getattr(fn, "attr", "")
+            if called in ("user_config_dir", "config_dir"):
+                bare.append(f"{path.name}:{node.lineno}")
+    assert bare == []
+
+
+# ── P3 1라운드: 한 번 고른 자리 · 사람이 준 설정 · 지킴이 · golive ─────────────────────
+
+
+def test_wm119_a_config_object_keeps_the_place_it_chose_first(pc):
+    toml = put(pc.home.parent / "work" / "server.toml", "[server]\n")
+    server = config.load_server_config(toml, check_tools=False)
+    wtoml = put(pc.home.parent / "work" / "worker.toml", 'server = "http://x:8787"\n')
+    worker = config.load_worker_config(wtoml)
+    first = (server.data_dir, worker.data_path)
+    assert first == (pc.root / "data", pc.root / "worker")
+    mark(pc, {"phase": "moving"})  # 도는 도중에 설치기가 표지를 둔다
+    put(pc.old_server / "x")
+    put(pc.old_worker / "x")
+    assert (server.data_dir, worker.data_path) == first  # 레인 스레드가 Moving 으로 끝나지 않는다
+    reread = config.load_server_config(toml, check_tools=False)
+    with pytest.raises(paths.Moving):
+        reread.data_dir  # noqa: B018 — 새로 읽은 설정은 새로 고른다
+
+
+def test_wm119_a_config_that_chose_before_the_marker_ignores_a_layout_change(pc):
+    toml = put(pc.home.parent / "work" / "server.toml", "[server]\n")
+    server = config.load_server_config(toml, check_tools=False)
+    assert server.data_dir == pc.root / "data"
+    put(pc.old_server / "x")  # 옛 자리에 파일이 생겨도 이 설정의 자리는 그대로다
+    assert server.data_dir == pc.root / "data"
+
+
+def test_wm70_explicit_settings_never_hint_warn_or_get_blocked(pc, capsys, monkeypatch):
+    put(pc.old_config / "worker.toml", 'server = "http://x:8787"\n')  # 옛 배치만 있다
+    mine = pc.home.parent / "mine"
+    args = SimpleNamespace(
+        config=str(mine / "worker.toml"), label=None, service_file=None, data_dir=str(mine / "d")
+    )
+    found = setup._where(args, setup.World(platform="win32"), "worker")
+    assert found.config == mine / "worker.toml"
+    assert capsys.readouterr().err == ""  # 옛 자리 안내도 경고도 없다
+    mark(pc, {"phase": "moving"})
+    setup._where(args, setup.World(platform="win32"), "worker")  # 막히지도 않는다
+    assert capsys.readouterr().err == ""
+
+
+def test_wm70_doctor_with_an_explicit_config_does_not_hint_about_the_default(
+    pc, capsys, monkeypatch
+):
+    put(pc.old_config / "worker.toml", 'server = "http://x:8787"\n')
+    monkeypatch.setattr(doctor, "PLATFORM", "win32")
+    monkeypatch.setattr(doctor, "registry_paths", lambda: ("", ""))
+    monkeypatch.setattr(doctor, "pick_service_file", lambda *a, **k: None)
+    context = doctor.Context(
+        environ=dict(os.environ),
+        discover=lambda s: [],
+        ls_remote=lambda u, g, e: None,
+        worker_service_path="",
+    )
+    mine = pc.home.parent / "mine" / "worker.toml"
+    for given, hint in ((str(mine), False), (None, True)):
+        paths.reset_notices()
+        run_ = doctor._Run(
+            doctor.Options(role="worker", config=given), context, "worker", str(pc.home)
+        )
+        run_.windows_service_env()
+        assert ("still using" in capsys.readouterr().err) is hint, given
+
+
+def test_wm119_the_keeper_says_the_moving_line_before_it_returns_1(pc, capsys):
+    mark(pc, {"phase": "moving"})
+    code = worker_keeper.run(
+        r"C:\cfg\worker.toml",
+        environ=dict(os.environ),
+        spawn=lambda *a, **k: pytest.fail("a moving PC must not start a worker"),
+        profile_dir=lambda: str(pc.home),
+    )
+    assert code == 1
+    assert capsys.readouterr().err.strip() == paths.MOVING_LINE
+
+
+def test_wm119_release_golive_refuses_before_a_server_job_exists(pc):
+    mark(pc, {"phase": "moving"})
+    posts: list[str] = []
+
+    class Client:
+        server = "http://127.0.0.1:9"
+        token = "t"
+
+        def post_json(self, path, body):
+            posts.append(path)
+            return {"job_id": 1, "submission": {"id": "s1", "cancel_token": "tok"}}
+
+    args = SimpleNamespace(
+        plan=False,
+        build_name="b",
+        platform="ios",
+        confirm_build_number=3,
+        at=None,
+        start_in=None,
+        json=True,
+    )
+    with pytest.raises(paths.Moving):
+        cli._release_golive(Client(), "demo", args)
+    assert posts == []
