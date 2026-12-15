@@ -378,7 +378,9 @@ def server_toml(
     줄 수는 그대로다. `worker_binaries_dir` 는 한 줄 설치가 `World` 로 줄 때만 쓴다(M8 §4.7)."""
     text = set_value(template, "bind", toml_str(bind))
     text = set_value(text, "port", str(port))
-    text = set_value(text, "data_dir", toml_str(data_dir))
+    # Windows 템플릿은 켜진 data_dir 줄이 주석이다(`paths.localize`) — 그 줄을 살려 쓴다
+    in_comment = re.search(r"^data_dir\s*=", text, re.M) is None
+    text = set_value(text, "data_dir", toml_str(data_dir), commented=in_comment)
     text = set_value(text, "lanes", str(lanes))
     if advertise is not None:
         text = set_value(text, "advertise", "true" if advertise else "false", commented=True)

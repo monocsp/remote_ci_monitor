@@ -571,3 +571,13 @@ def test_wm71_the_templates_are_the_packaged_bytes_on_posix(posix):
             importlib.resources.files("remote_ci_monitor") / "templates" / name
         ).read_bytes()
         assert cli.read_template(name) == packaged, name
+
+
+def test_wm66_setup_writes_the_chosen_data_dir_into_the_windows_server_template(pc):
+    template = cli.read_template("server.toml").decode("utf-8")
+    assert "\ndata_dir = " not in template  # 켜진 줄은 주석이 되어 있다
+    chosen = str(pc.root / "data")
+    text = core_setup.server_toml(
+        template, bind="127.0.0.1", port=8787, data_dir=chosen, lanes=1, advertise=None
+    )
+    assert tomllib.loads(text)["server"]["data_dir"] == chosen
