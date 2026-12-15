@@ -296,11 +296,15 @@ mod tests {
         let pid = i64::from(std::process::id());
         let first = process_start(pid).expect("this process has a start string");
         assert_eq!(process_start(pid).as_deref(), Some(first.as_str()));
+        // 신원은 시작 시각이라 두 프로세스가 같은 틱(리눅스 10ms)이나 같은 초(macOS `ps`)에 뜨면
+        // 값이 같다 — 서로 다르다고 단정하지 않는다. 살아 있는 동안 늘 같고, 끝나면 없다.
         let mut child = test_sleeper();
-        let other = process_start(i64::from(child.id())).expect("the child has one");
-        assert_ne!(other, first);
+        let child_pid = i64::from(child.id());
+        let alive = process_start(child_pid).expect("the child has one");
+        assert_eq!(process_start(child_pid).as_deref(), Some(alive.as_str()));
         let _ = child.kill();
         let _ = child.wait();
+        assert_eq!(process_start(child_pid), None, "no start string once it has ended");
     }
 
     /// 오래 자는 자식 하나(시험이 끝낸다)
