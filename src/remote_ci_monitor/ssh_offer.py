@@ -449,10 +449,9 @@ class SshOffer:
         port = self.ssh_port
         sshd_port: int | None = None
         files: list[str] = []
-        if (
-            port == 22 and not explicit and not windows
-        ):  # 둘 다 정하지 않았을 때만 sshd 가 알려 준다(§4.8 3a)
-            rc, out = env.run(["sshd", "-G"], timeout=SSHD_G_TIMEOUT)
+        if port == 22 and not explicit:  # 둘 다 정하지 않았을 때만 sshd 가 알려 준다(§4.8 3a)
+            # Windows 는 `sshd -G` 를 부르지 않는다 — 포트는 22, 키 파일은 사용자 파일이다
+            rc, out = (127, "") if windows else env.run(["sshd", "-G"], timeout=SSHD_G_TIMEOUT)
             sshd_port, files = _sshd_values(out) if rc == 0 else (None, [])
         if port == 22 and sshd_port is not None:
             port = sshd_port
