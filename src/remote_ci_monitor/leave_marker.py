@@ -175,11 +175,11 @@ def notifier_lock(path: Path) -> tuple[str, int | None]:
 def release_lock(fd: int) -> None:
     """`notifier_lock` 이 준 fd 를 놓는다. Windows 는 잠긴 채 닫으면 풀리는 때가 정해져 있지 않아
     `winfiles.unlock` 이 풀고 닫는다."""
-    if winapi.IS_WINDOWS:
-        winfiles.unlock(fd)
-        return
     with contextlib.suppress(OSError):
-        os.close(fd)
+        if winapi.IS_WINDOWS:
+            winfiles.unlock(fd)
+        else:
+            os.close(fd)
 
 
 def beat(path: Path) -> OSError | None:

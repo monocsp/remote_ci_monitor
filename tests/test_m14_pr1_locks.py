@@ -534,3 +534,12 @@ def test_pr1_the_notifier_gives_its_lock_back_by_unlocking_not_by_closing(locks,
     state, fd = leave_marker.notifier_lock(path)
     assert state == "mine"
     leave_marker.release_lock(fd)
+
+
+def test_pr1_a_failing_unlock_does_not_stop_the_notifier_from_ending(fake, monkeypatch):
+    # POSIX 의 `release_lock` 은 `os.close` 의 OSError 를 삼킨다 — Windows 도 같아야 끝이 안 터진다
+    def broken(fd: int) -> None:
+        raise OSError(errno.EBADF, "bad fd")
+
+    monkeypatch.setattr(winfiles, "unlock", broken)
+    leave_marker.release_lock(999)
