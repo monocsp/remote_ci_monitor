@@ -266,14 +266,14 @@ PR 마다 고치는 파일은 아래와 같다.
 
 | # | 할 일 | PR | 의존 | 상태 |
 |---|---|---|---|---|
-| 1 | 명세 PR 머지 · PLAN.md 의 v2.22 줄, M14 항목, 414 · 504 · 809 줄 | PR0 | — | 대기 |
-| 2 | 순수 모듈 `core/check_scope.py`(귀속, 다시 매기기, `preset` 줄)와 그 고정 데이터 시험 `tests/test_check_scope_m14.py`(PLAN.md 「fail-open 금지」). §7 의 행은 모두 `cmd_check` 를 거쳐 돌므로 이 할 일에는 행이 없다 | PR1 | 1 | 대기 |
-| 3 | 파서와 `cmd_check` 의 `--preset`, `status_presets`, `held_health` 와 `_pools_row` 의 `health`, `_machine_check_rows_with_list`, 모르는 이름, 글 출력의 덧붙임 (CJ1 · CJ2 · CJ3 · CJ4 · CJ5 · CJ6 · CJ7 · CJ8 · CJ9 · CJ10 · CJ11 · CJ12 · CJ13 · CJ23 · CJ24 · CJ26 · CJ34 · CJ35 · CJ36 · CJ37 · CJ38 · CJ39 · CJ40 · CJ43 · CJ45 · CJ46) | PR1 | 2 | 대기 |
-| 4 | `--json` 문서와 catch-all (CJ14 · CJ17 · CJ18 · CJ19 · CJ20 · CJ21 · CJ22 · CJ41) | PR1 | 3 | 대기 |
-| 5 | 회귀 없음: 플래그 없는 출력의 바이트, 글을 읽는 쪽, 읽기 전용 (CJ15 · CJ16 · CJ27) | PR1 | 4 | 대기 |
-| 6 | 두 언어 문서(명령 안내서, 사용 안내서의 키 표), 도움말, CHANGELOG, 변이 (CJ28 · CJ42) | PR1 | 5 | 대기 |
-| 7 | 시험 서버 실기 (CJ25 · CJ29) | PR1 | 6 | 대기 |
-| 8 | 도구 줄 둘의 다른 풀 면제, 문서, 변이 (CJ31 · CJ32 · CJ33 · CJ44). Q9 = 넣는다일 때만 | PR2 | PR1 머지 | 대기 |
+| 1 | 명세 PR 머지 · PLAN.md 의 v2.22 줄, M14 항목, 414 · 504 · 809 줄 | PR0 | — | 끝 (#382 · 이 PR) |
+| 2 | 순수 모듈 `core/check_scope.py`(귀속, 다시 매기기, `preset` 줄)와 그 고정 데이터 시험 `tests/test_check_scope_m14.py`(PLAN.md 「fail-open 금지」). §7 의 행은 모두 `cmd_check` 를 거쳐 돌므로 이 할 일에는 행이 없다 | PR1 | 1 | 끝 (#383) |
+| 3 | 파서와 `cmd_check` 의 `--preset`, `status_presets`, `held_health` 와 `_pools_row` 의 `health`, `_machine_check_rows_with_list`, 모르는 이름, 글 출력의 덧붙임 (CJ1 · CJ2 · CJ3 · CJ4 · CJ5 · CJ6 · CJ7 · CJ8 · CJ9 · CJ10 · CJ11 · CJ12 · CJ13 · CJ23 · CJ24 · CJ26 · CJ34 · CJ35 · CJ36 · CJ37 · CJ38 · CJ39 · CJ40 · CJ43 · CJ45 · CJ46) | PR1 | 2 | 끝 (#383) |
+| 4 | `--json` 문서와 catch-all (CJ14 · CJ17 · CJ18 · CJ19 · CJ20 · CJ21 · CJ22 · CJ41) | PR1 | 3 | 끝 (#383) |
+| 5 | 회귀 없음: 플래그 없는 출력의 바이트, 글을 읽는 쪽, 읽기 전용 (CJ15 · CJ16 · CJ27) | PR1 | 4 | 끝 (#383) |
+| 6 | 두 언어 문서(명령 안내서, 사용 안내서의 키 표), 도움말, CHANGELOG, 변이 (CJ28 · CJ42) | PR1 | 5 | 끝 (#383) |
+| 7 | 시험 서버 실기 (CJ25 · CJ29) | PR1 | 6 | 끝 (#383) |
+| 8 | 도구 줄 둘의 다른 풀 면제, 문서, 변이 (CJ31 · CJ32 · CJ33 · CJ44). Q9 = 넣는다일 때만 | PR2 | PR1 머지 | 끝 (#384) |
 
 ## 7. 시험 계획
 
@@ -528,4 +528,9 @@ PR1 이 릴리스되고 오너가 빌드 머신에 반영한 뒤에 하류 세�
 
 ## 13. 구현하며 바뀐 것 (Changed while implementing)
 
-비어 있다. 명세가 승인된 뒤 메인 세션만 이 절을 채운다.
+| PR | 바뀐 것 | 이유 |
+|---|---|---|
+| PR0 | 명세 PR(#382)이 `PLAN.md` 를 고치지 않았다. 머리 줄 v2.22, M14 항목, `rcm check` 항목, CLI 표, 결정 범위 줄은 이 기록 PR 이 고친다 | 명세 PR 에서 빠뜨렸다(§5 PR0 행) |
+| PR1 | 귀속(`attribute`)은 `--preset` 을 줄 때만 센다. 플래그 없는 점검에서는 귀속을 셈하지 않는다 | 엣지 감사 GAP-1: 꼴이 틀린 `capacity` 가 플래그 없는 점검을 traceback 으로 멈췄다. 플래그 없는 출력이 1.0.0 과 같아야 한다(§4) |
+| PR1 | CJ25(옛 클라이언트가 새 플래그를 거절)는 실기에서 판정하지 못했다 | 두 빌드가 모두 1.0.0 이라 클라이언트가 따라가지 않았다. 다음 판 올림 뒤에 다시 본다 |
+| PR2 | `_runs_on_other_pool` 의 조건을 `placement` 와 `pool` 두 줄로 나누고 변이 둘을 더했다. 동작은 같다 | P3 LOW: 값이 없을 때 면제하지 않는 것을 시험(CJ44 e · f)으로 잠갔다 |
