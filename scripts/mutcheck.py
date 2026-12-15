@@ -627,6 +627,14 @@ MUTANTS = (
         new='            "ok": True,\n',
         tests=("tests/test_cli_check_m14.py::" + "test_cj18_ok_and_exit_follow_the_exit_code",),
     ),
+    Mutant(
+        # 플래그 없는 점검도 귀속을 센다 — 귀속 함수가 불리고 PATH 를 두 번 찾는다(P6 GAP-1)
+        name="m14-attribution-plain-computes",
+        path="src/remote_ci_monitor/cli.py",
+        old="        if named_presets:  # mutcheck: m14-attribution-plain-computes\n",
+        new="        if True:\n",
+        tests=("tests/test_cli_check_m14.py::" + "test_gap1_plain_mode_computes_no_attribution",),
+    ),
     # ── M14 PR2 — 다른 풀 프리셋의 도구 줄 면제 (docs/m14-workplan.md §7.2, 결정 718) ──
     Mutant(
         # 다른 풀 프리셋도 도구 줄 둘을 실패시킨다(PR2 앞)

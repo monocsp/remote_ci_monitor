@@ -75,12 +75,15 @@ def pools_targets(health: Any) -> frozenset[str] | None:
     return _known(dead)
 
 
-def capacity_targets(health: Any) -> frozenset[str]:
+def capacity_targets(health: Any) -> frozenset[str] | None:
     """`capacity` 줄 — 돌 곳이 없는 프리셋. 이 줄은 낮추지 않고 Q3 a 로 올리기만 한다."""
     cap = health.get("capacity") if isinstance(health, dict) else None
     if not isinstance(cap, dict):
         return frozenset()
-    return frozenset(str(n) for n in cap.get("unreachable") or [])
+    gone = cap.get("unreachable") or []
+    if not isinstance(gone, list):
+        return None  # 꼴이 깨진 목록 — 줄은 「못 셌다」로 그려지고 귀속은 모름이다
+    return frozenset(str(n) for n in gone)
 
 
 def machines_targets(machines: Sequence[Any] | None) -> frozenset[str] | None:
