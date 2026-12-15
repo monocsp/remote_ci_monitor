@@ -30,6 +30,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from remote_ci_monitor import winapi, winfiles
 from remote_ci_monitor.config import ANY_BINDS, LOOPBACK_BINDS, advertise_enabled
 from remote_ci_monitor.core import pairing as cp
 from remote_ci_monitor.core.knock import (
@@ -88,28 +89,70 @@ def _reset_hint(path: Path) -> str:
     )
 
 
-def read_pair_key(path: Path) -> bytes:
-    """`O_RDONLY` · `O_NOFOLLOW` 로 열고 `fstat` 으로 본다: 보통 파일 · 그룹과 기타 비트 없음 ·
-    32바이트(§4.2 「키 읽기」). 없으면 `FileNotFoundError` 를 그대로 올린다(부르는 쪽이 판단)."""
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+def _open_windows(path: Path) -> int:
+    """Windows 의 키 읽기(M14 §4.1): 링크 · 정션이면 따라가지 않고 거절하고, 연 파일의 접근 목록이
+    나 · SYSTEM · Administrators 만 읽게 하는지 읽기 **전에** 본다. 고칠 `icacls` 줄도 말한다.
+    없으면 `FileNotFoundError` 를 그대로 올린다."""
     try:
-        fd = os.open(path, flags)
+        os.lstat(path)  # `is_reparse` 는 볼 수 없는 경로도 링크로 세므로 없는 키는 여기서 걸린다
     except FileNotFoundError:
         raise
     except OSError as e:
-        if e.errno == errno.ELOOP:
-            raise PairKeyError(
-                f"{path}: is a symbolic link — pair.key must be a regular file in data_dir; "
-                + _reset_hint(path)
-            ) from e
+        raise PairKeyError(
+            f"{path}: cannot open it ({errno.errorcode.get(e.errno, e.errno)})"
+        ) from e
+    if winfiles.is_reparse(path):
+        raise PairKeyError(
+            f"{path}: is a symbolic link or junction — pair.key must be a regular file in "
+            "data_dir; " + _reset_hint(path)
+        )
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_BINARY", 0))
+    except FileNotFoundError:
+        raise
+    except OSError as e:
         raise PairKeyError(
             f"{path}: cannot open it ({errno.errorcode.get(e.errno, e.errno)})"
         ) from e
     try:
+        problem = winfiles.private_problem(fd)  # mutcheck: win-pair-key-acl-unchecked
+        if problem is not None:
+            raise PairKeyError(
+                f"{path}: {problem} — the server identity must be readable by you, SYSTEM and "
+                f"Administrators only; fix it with: {winfiles.private_fix(path)}"
+            )
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def read_pair_key(path: Path) -> bytes:
+    """`O_RDONLY` · `O_NOFOLLOW` 로 열고 `fstat` 으로 본다: 보통 파일 · 그룹과 기타 비트 없음 ·
+    32바이트(§4.2 「키 읽기」). 없으면 `FileNotFoundError` 를 그대로 올린다(부르는 쪽이 판단)."""
+    if winapi.IS_WINDOWS:
+        fd = _open_windows(path)
+    else:
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+        try:
+            fd = os.open(path, flags)
+        except FileNotFoundError:
+            raise
+        except OSError as e:
+            if e.errno == errno.ELOOP:
+                raise PairKeyError(
+                    f"{path}: is a symbolic link — pair.key must be a regular file in data_dir; "
+                    + _reset_hint(path)
+                ) from e
+            raise PairKeyError(
+                f"{path}: cannot open it ({errno.errorcode.get(e.errno, e.errno)})"
+            ) from e
+    try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise PairKeyError(f"{path}: is not a regular file; " + _reset_hint(path))
-        mode = stat.S_IMODE(st.st_mode)
+        # Windows 의 모드 비트는 누가 읽는지 말하지 않는다 — `_open_windows` 가 접근 목록으로 봤다
+        mode = 0 if winapi.IS_WINDOWS else stat.S_IMODE(st.st_mode)
         if mode & 0o077:  # mutcheck: pair-key-mode-not-checked
             raise PairKeyError(
                 f"{path}: mode is {mode:04o} — other users could read the server identity; "
@@ -175,9 +218,14 @@ def load_or_create_pair_key(
         )
     tmp_name = f"{PAIR_KEY_FILE}.tmp-{os.getpid()}-{secrets.token_hex(4)}"
     tmp = data_dir / tmp_name  # mutcheck: pair-key-written-in-place
-    fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    if winapi.IS_WINDOWS:
+        # 나 · SYSTEM · Administrators 만 적힌 접근 목록으로 첫 바이트 전부터 비공개다(F13)
+        fd = winfiles.create_private(tmp)
+    else:
+        fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
     try:
-        os.fchmod(fd, 0o600)  # umask 가 느슨해도 처음부터 0600(PI17)
+        if not winapi.IS_WINDOWS:
+            os.fchmod(fd, 0o600)  # umask 가 느슨해도 처음부터 0600(PI17)
         if stage is not None:
             stage("opened")
         os.write(fd, secrets.token_bytes(PAIR_KEY_BYTES))

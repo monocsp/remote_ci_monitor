@@ -33521,6 +33521,23 @@ MUTANTS = (
             "test_wm151_the_temp_shapes_the_runtime_writes_are_transient",
         ),
     ),
+    Mutant(
+        # M14 PR4 — 서버 신원 키를 읽기 전에 접근 목록을 보지 않는다. 남에게 열린 pair.key 로
+        # 뜬다(WM13)
+        name="win-pair-key-acl-unchecked",
+        path="src/remote_ci_monitor/pairing.py",
+        old=(
+            "        problem = winfiles.private_problem(fd)"
+            "  # mutcheck: win-pair-key-acl-unchecked\n"
+        ),
+        new="        problem = None\n",
+        tests=(
+            "tests/test_m14_pr4_pairkey.py::"
+            "test_wm13_the_key_is_judged_even_when_its_mode_bits_look_private",
+            "tests/test_m14_pr4_pairkey.py::"
+            "test_wm13_a_key_other_accounts_can_read_stops_serve_with_the_icacls_line",
+        ),
+    ),
 )
 
 
