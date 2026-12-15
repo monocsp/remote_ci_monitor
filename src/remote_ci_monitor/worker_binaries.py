@@ -53,6 +53,8 @@ from typing import Any, BinaryIO
 #: `SHA256SUMS` 에 없다(RW30). 앞단은 이 목록 밖의 머신에서 서버에 묻지 않고 종료 2 다
 SERVED_TARGETS = ("aarch64-apple-darwin",)
 BINARY_NAME = "rcmw"
+#: Windows 판의 파일 이름(M14 R2) — 서버의 폴더 · `SHA256SUMS` · 캐시 모두 이 이름이다
+WINDOWS_BINARY_NAME = "rcmw.exe"
 SUMS_NAME = "SHA256SUMS"
 ROUTE = "/worker/binary/"
 NO_BINARY_CODE = "no_worker_binary"
@@ -81,6 +83,11 @@ _TRIPLES = {
     ("linux", "arm64"): "aarch64-unknown-linux-gnu",
     ("linux", "x86_64"): "x86_64-unknown-linux-gnu",
 }
+
+
+def binary_name(target: str) -> str:
+    """그 target 의 파일 이름."""
+    return BINARY_NAME
 
 
 @dataclass(frozen=True)

@@ -99,6 +99,14 @@ REPO_KEYS = ("name", "url", "token_file")
 #: `restart` 의 키(결정 393)
 RESTART_KEYS = ("argv", "drop_env", "stamp_env")
 
+#: Windows 앞단의 인계 문서에만 들어가는 키(M14 R2, 결정 745) — 벡터의 `windows_keys`
+WINDOWS_KEYS = ("session_lock_by_front",)
+#: Windows `rcmw` 가 앞단에 알리는 종료 코드(벡터의 `windows_exit_codes`) — 다른 종료 코드와
+#: 겹치지 않는다(0 · 1 · 2 · 3 · 125 · NTSTATUS 크래시 코드)
+FRONT_EXIT_RESTART = 70
+FRONT_EXIT_LEAVING = 71
+FRONT_EXIT_LEFT = 72
+
 REFUSED_TAIL = 'is not supported by the Rust worker yet — use implementation = "python"'
 #: `rcmw --version` 을 기다리는 시한
 VERSION_TIMEOUT_SECONDS = 10.0
@@ -176,6 +184,7 @@ _MACHO_64 = 0xFEEDFACF  # 작은 끝
 _MACHO_FAT = 0xCAFEBABE  # 큰 끝
 _MACHO_CPU = {0x0100000C: "arm64", 0x01000007: "x86_64"}
 _ELF_MACHINE = {183: "arm64", 62: "x86_64"}
+_PE_MACHINE = {0xAA64: "arm64", 0x8664: "x86_64"}
 
 
 def normalize_arch(machine: str) -> str:
@@ -184,14 +193,34 @@ def normalize_arch(machine: str) -> str:
     return {"aarch64": "arm64", "amd64": "x86_64", "x64": "x86_64"}.get(m, m)
 
 
+def macho_header_for(arch: str) -> bytes:
+    """Mach-O 64 비트 실행 파일 머리(시험용)."""
+    cpu = {v: k for k, v in _MACHO_CPU.items()}[normalize_arch(arch)]
+    return struct.pack("<IIII", _MACHO_64, cpu, 0, 2)
+
+
+def elf_header_for(arch: str) -> bytes:
+    """ELF 64 비트 실행 파일 머리(시험용)."""
+    machine = {v: k for k, v in _ELF_MACHINE.items()}[normalize_arch(arch)]
+    return b"\x7fELF" + bytes([2, 1, 1, 0]) + b"\0" * 8 + struct.pack("<HH", 2, machine)
+
+
+def pe_header_for(arch: str) -> bytes:
+    """PE(Windows) 실행 파일 머리(시험용): `MZ` · `e_lfanew` · `PE\0\0` · 기계 번호."""
+    machine = {v: k for k, v in _PE_MACHINE.items()}[normalize_arch(arch)]
+    head = bytearray(0x40)
+    head[:2] = b"MZ"
+    struct.pack_into("<I", head, 0x3C, 0x40)
+    return bytes(head) + b"PE\0\0" + struct.pack("<H", machine)
+
+
 def header_for(arch: str) -> bytes:
     """이 플랫폼의 실행 파일 머리(시험용 — 가짜 바이너리를 만든다)."""
-    arch = normalize_arch(arch)
     if sys.platform == "darwin":
-        cpu = {v: k for k, v in _MACHO_CPU.items()}[arch]
-        return struct.pack("<IIII", _MACHO_64, cpu, 0, 2)
-    machine = {v: k for k, v in _ELF_MACHINE.items()}[arch]
-    return b"\x7fELF" + bytes([2, 1, 1, 0]) + b"\0" * 8 + struct.pack("<HH", 2, machine)
+        return macho_header_for(arch)
+    if sys.platform == "win32":
+        return pe_header_for(arch)
+    return elf_header_for(arch)
 
 
 def binary_archs(path: Path) -> set[str]:
@@ -403,6 +432,7 @@ def handoff(
     following: bool,
     follow_tail: str | None,
     follow_argv: Sequence[str],
+    windows: bool | None = None,
 ) -> dict[str, Any]:
     """넘기기 문서. 키는 `HANDOFF_KEYS` ∪ `FRONT_STATE_KEYS` 와 같다.
 
@@ -668,3 +698,50 @@ def _run_rust(
             worker.close_pair_state(1, after_release=True)  # 넘기기 전에 놓았어도 `exited` 는 쓴다
         return 1
     return 0  # 가짜 execve 가 돌아온 경우(시험)
+
+
+# ── Windows 앞단 (M14 R2) ─────────────────────────────────────────────────────
+
+
+@dataclasses.dataclass
+class FrontOps:
+    """앞단이 OS 에 닿는 자리 — 시험이 가짜로 바꾼다."""
+
+    mkdir: Callable[[Path], None]
+    lock: Callable[[Path, float], Any]
+    unlock: Callable[[Any], None]
+    look_up: Callable[[int], Any]
+    spawn: Callable[..., Any]
+    read_state: Callable[[Path], dict[str, Any] | None]
+    write_state: Callable[[Path, dict[str, Any]], None]
+    remove_folder: Callable[[Path], None]
+    signals: Any
+    say: Callable[[str], None]
+    clock: Callable[[], float] = time.monotonic
+    sleep: Callable[[float], None] = time.sleep
+
+
+def front_folder(data_path: Path) -> Path:
+    return data_path
+
+
+def restart_env(
+    environ: Mapping[str, str], restart: Mapping[str, Any], now: float
+) -> dict[str, str]:
+    return {}
+
+
+def rcmw_argv(binary: Path, handle: int, follow_argv: Sequence[str]) -> list[str]:
+    return []
+
+
+def run_front(
+    binary: Path,
+    doc: Mapping[str, Any],
+    follow_argv: Sequence[str],
+    *,
+    environ: Mapping[str, str],
+    execve: Callable[..., Any],
+    ops: FrontOps | None = None,
+) -> int:
+    return -1
