@@ -30,7 +30,6 @@ from pathlib import Path
 from typing import Any
 
 from remote_ci_monitor import winapi
-from remote_ci_monitor.core.setup import STANDARD_LABELS
 
 #: 새 배치의 뿌리 폴더 이름
 ROOT_NAME = "rcm"
@@ -56,20 +55,38 @@ _CONFIG_FILES = ("server.toml", "worker.toml", "client.toml", "client-version")
 
 #: 옮길 수 있는 이름의 닫힌 목록(4.9 의 1) — 설정 · 데이터 · 상태 · 캐시 · 로그의 정해진 이름이다.
 #: `.moving.json` 의 `names` 는 이 안에서만 받는다. 설치기(PR9)도 같은 목록을 쓴다.
+#: 지킴이의 로그 파일 이름 — 넘어간 것은 뒤에 `.1` 이 붙는다
+KEEPER_LOG = "worker.log"
 MOVE_NAMES = (
+    # 설정 자리(`config`): 설정 파일과 따라가기 핀, 서버가 옮겨 갔다는 기록, 서비스 파일 폴더
     "server.toml",
     "worker.toml",
     "client.toml",
     "client-version",
+    "server-moved.json",
     "service",
+    # 상태 자리(`state`): 제출 기록
     "submissions.json",
+    # 캐시 자리(`cache`): 따라가기가 받은 클라이언트 · 그 기록, 서버가 내준 `rcmw` 바이너리
+    "clients",
+    "follow.json",
+    "workers",
+    # 데이터 자리(`server_data` · `worker_data`)는 폴더째 옮긴다 — 옛 폴더 이름만 적는다
     "rcm",
     "rcm-worker",
-    "worker.log",
-    "worker.log.1",
+    # 로그 자리(`logs`): 지킴이의 로그와 넘어간 로그
+    KEEPER_LOG,
+    KEEPER_LOG + ".1",
 )
-#: rcm 의 두 작업 이름 — `.moving.json` 의 `tasks` 는 이 이름을 키로 하고 값은 켜져 있었나(bool)다
-TASK_NAMES = tuple(STANDARD_LABELS.values())
+#: 옮기는 이름이 아닌 것 — 닫힌 목록에 넣지 않고 이름을 붙여 거른다. 잠금(`*.lock`: 설정의
+#: `<config>.lock`, `submissions.json.lock`, `helper-*.lock`, `left.lock`)과 임시 파일(`*.tmp`,
+#: `.tmp-*`, `.trash-*`)은 순간만 있고 옮길 내용이 없다. `handover-replaced-<hid>` ·
+#: `handover-failed-<hid>` 는 인계마다 이름이 달라 닫을 수 없는 동적 폴더라 접두사로 거른다.
+TRANSIENT_SUFFIXES = (".lock", ".tmp")
+TRANSIENT_PREFIXES = (".tmp-", ".trash-", "handover-replaced-", "handover-failed-")
+#: rcm 의 두 작업 이름 — `.moving.json` 의 `tasks` 는 이 이름을 키로 하고 값은 켜져 있었나(bool)다.
+#: `core.setup.STANDARD_LABELS` 와 같은 글자다(시험이 맞춘다). `core.setup` 은 끌어오지 않는다.
+TASK_NAMES = ("com.remote-ci-monitor.server", "com.remote-ci-monitor.worker")
 
 PHASE_WAITING, PHASE_MOVING, PHASE_ENABLING = "waiting", "moving", "enabling"
 _PHASES = (PHASE_WAITING, PHASE_MOVING, PHASE_ENABLING)
@@ -159,20 +176,25 @@ def new_root(environ: Mapping[str, str] | None = None) -> Path | None:
     return Path(raw) / ROOT_NAME if raw and os.path.isabs(raw) else None
 
 
+def is_transient(name: str) -> bool:
+    """잠금 · 임시 · 동적 이름 — 옮기는 이름의 닫힌 목록에 들지 않는 것(`TRANSIENT_*`)."""
+    return name.endswith(TRANSIENT_SUFFIXES) or name.startswith(TRANSIENT_PREFIXES)
+
+
 def _trusted(doc: dict[str, Any]) -> bool:
     """`names` 는 닫힌 목록(`MOVE_NAMES`)의 이름만, `tasks` 는 `TASK_NAMES` 가 키이고 값이 bool 인
     dict 만 믿는다. 목록 밖의 이름 · `..` · 절대 경로 · 다른 모양은 믿지 않는다(4.9)."""
     if "names" in doc:
         names = doc["names"]
-        if not isinstance(names, list) or not all(
-            isinstance(n, str) and n in MOVE_NAMES for n in names
-        ):
+        if not isinstance(names, list):
+            return False
+        if any(n not in MOVE_NAMES for n in names):
             return False
     if "tasks" in doc:
         tasks = doc["tasks"]
-        if not isinstance(tasks, dict) or not all(
-            k in TASK_NAMES and isinstance(v, bool) for k, v in tasks.items()
-        ):
+        if not isinstance(tasks, dict):
+            return False
+        if any(k not in TASK_NAMES or not isinstance(v, bool) for k, v in tasks.items()):
             return False
     return True
 
@@ -226,7 +248,7 @@ def _has(place: str, folder: Path, name: str | None) -> bool:
     if place == "state" and name:
         return os.path.lexists(folder / name)
     if place == "logs":
-        return os.path.lexists(folder / "worker.log")
+        return os.path.lexists(folder / KEEPER_LOG)
     return _nonempty(folder)
 
 
@@ -337,7 +359,7 @@ def logs_dir(*, environ: Mapping[str, str] | None = None, home: Path | None = No
 
 def keeper_log(*, environ: Mapping[str, str] | None = None, home: Path | None = None) -> Path:
     """지킴이의 로그 파일."""
-    return logs_dir(environ=environ, home=home) / "worker.log"
+    return logs_dir(environ=environ, home=home) / KEEPER_LOG
 
 
 _POSIX_SHOWN = {

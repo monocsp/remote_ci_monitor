@@ -2521,7 +2521,9 @@ def _server(
     if port is None:
         port = ask.number("port", default_port, 1, 65535) if ask is not None else default_port
     template_data = core.template_value(template, "data_dir") or core.DEFAULT_DATA_DIR
-    if winapi.IS_WINDOWS:  # 4.9 — 기본 자리는 템플릿의 POSIX 글자가 아니라 `paths` 가 고른다
+    if winapi.IS_WINDOWS and args.data_dir is None:
+        # 4.9 — 기본 자리는 템플릿의 POSIX 글자가 아니라 `paths` 가 고른다. `--data-dir` 을 줬으면
+        # 그 기본은 묻지 않는다(안내 · 경고 · 막힘 없음)
         template_data = str(paths.server_data_dir())
     raw = args.data_dir
     if raw is None and ask is not None:

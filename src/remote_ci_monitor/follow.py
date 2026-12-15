@@ -102,6 +102,8 @@ NO_FOLLOW_COMMANDS = frozenset(
 )
 MARKER, LOCK, BAD = ".rcm-client.json", ".lock", ".bad"
 RECORD = "follow.json"
+#: 캐시 자리 아래 따라가기가 받은 클라이언트 폴더 — `paths.MOVE_NAMES` 에 같은 이름이 있다
+CLIENTS_DIR = "clients"
 #: 따라가는 OS(`os.name`). 그 밖에서는 설치본으로 돈다(결정 172 를 477 이 좁혔다)
 FOLLOWING_OS = frozenset({"posix", "nt"})
 
@@ -962,7 +964,7 @@ def check_cache_safe(root: Path) -> None:
             raise FollowError("cache_unsafe", f"{parent}: {why}")
     if st is not None and st.st_mode & stat.S_IWOTH and not st.st_mode & stat.S_ISVTX:
         raise FollowError("cache_unsafe", f"{parent} is writable by others")
-    for d in (root, root / "clients"):
+    for d in (root, root / CLIENTS_DIR):
         try:
             if winapi.IS_WINDOWS:
                 _make_private(d)
@@ -1017,7 +1019,7 @@ def _entry_at(path: Path, *, include_bad: bool) -> CacheEntry | None:
 def scan_cache(root: Path, *, include_bad: bool = False) -> list[CacheEntry]:
     """표지가 있는 항목, 마지막 사용(표지 mtime)이 최근인 순. 버전은 폴더 이름이 아니라 표지에서
     읽는다(§14 A질문15)."""
-    clients = root / "clients"
+    clients = root / CLIENTS_DIR
     try:
         names = os.listdir(clients)
     except OSError:
@@ -1048,7 +1050,7 @@ def prune(root: Path, *, keep: int, protect: Path) -> list[Path]:
     잠긴 것 + 모르는 폴더 · 파일을 남긴다. 지울 것은 `.trash-*` 로 옮긴 뒤 지운다 — 반쯤 지운
     폴더가 완성본처럼 보이지 않게. 링크 항목은 링크만 지운다. 한 시간보다 오래된 `.tmp-*` ·
     `.trash-*` 도 지운다. 지운 원래 경로를 돌려준다."""
-    clients = root / "clients"
+    clients = root / CLIENTS_DIR
     removed: list[Path] = []
     now = time.time()
     try:
@@ -1311,7 +1313,7 @@ def fetch(
     if info.wheel_path is None or info.sha256 is None or info.bytes is None:
         raise FollowError("no_wheel", info.wheel_error or "unknown")
     check_cache_safe(root)
-    clients = root / "clients"
+    clients = root / CLIENTS_DIR
     try:
         tmp = Path(tempfile.mkdtemp(prefix=".tmp-", dir=clients))
     except OSError as e:
