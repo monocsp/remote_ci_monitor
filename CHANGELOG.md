@@ -50,6 +50,12 @@ of a key bumps that number and is listed here.
   the installer moves the files, other rcm commands print `rcm is moving its files to
   %LOCALAPPDATA%\rcm; run the Windows installer again to finish` and exit 1; `rcm doctor` prints it and
   goes on. macOS and Linux keep their places. (M14)
+- **`rcm leave` works on a Windows worker.** It removes the worker's settings and data under
+  `%LOCALAPPDATA%\rcm` like on macOS and Linux. A file that another program holds open is not deleted
+  in place: the result names it, the leave marker stays, and the next start of the worker or the next
+  `rcm leave` finishes the job. A folder that is a junction or belongs to another account is never
+  touched. On an administrator account the SSH key line in the administrators' key file cannot be
+  removed without elevation; rcm leaves an empty flag `state\ssh-admin-wanted` and says so. (M14)
 
 ### Fixed
 - **`rcm logs N` prints the whole log.** It stopped after the first 4 MiB with exit 0 and no notice.

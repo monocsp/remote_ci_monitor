@@ -2436,6 +2436,19 @@ worker data — run rcm leave again to finish`.
 
 What stays on purpose: the installed program, caches, and whatever sshd files the install made.
 
+**On Windows.** The same command works on a worker computer with Windows itself. It only touches the
+worker data folder (`%LOCALAPPDATA%\rcm\worker`, or the older worker folder of a computer set up
+before), never the coordinator's `data`. A name that another program holds open (a file inside
+`workspaces`, for example) cannot be moved aside. After two seconds of retries rcm does not delete it
+in place: it says which name and why, keeps `worker.toml` and `left.json`, and lists the name in
+`keeps`. Close the program, then run `rcm leave` again or restart the worker, and the cleanup goes on
+from there. A folder named `.rcm-left-<hex>` that is a junction or belongs to another account is never
+touched. When the notifier is needed, it starts in the background without a window and outlives the
+command. On an administrator account the SSH key line in
+`%ProgramData%\ssh\administrators_authorized_keys` cannot be removed without elevation: `rcm leave`
+leaves an empty flag file `%LOCALAPPDATA%\rcm\state\ssh-admin-wanted` and says that the line is
+removed at the next elevated run.
+
 **A worker that is running when it leaves.** A running Python `rcm worker` looks at `left.json`
 at every heartbeat. When the marker says `leaving` and carries this worker's token, the worker stops
 taking jobs, stops the ones it runs the way a cancel does, sends the token only to the two leave
