@@ -1052,12 +1052,15 @@ def _where(args: argparse.Namespace, world: World, role: str, **given: Any) -> c
     values.update(given)
     home = Path.home()
     fold = core.folds_case(world.platform)
-    if winapi.IS_WINDOWS and "config_folder" not in values:
-        # 4.9 — 설정 폴더는 `paths` 가 고른다(`XDG_CONFIG_HOME` 이 있으면 그것이 이긴다)
-        values["config_folder"] = paths.config_dir(
-            name=core.CONFIG_NAMES.get(role) if role in core.CONFIG_NAMES else None
-        )
-        values.setdefault("default_data_dir", str(paths.server_data_dir()))
+    if winapi.IS_WINDOWS:
+        # 4.9 — 기본 자리는 `paths` 가 고른다(`XDG_CONFIG_HOME` 이 있으면 그것이 이긴다). 사람이
+        # `--config` · `--data-dir` 로 자리를 줬으면 그 기본은 묻지 않는다(안내 · 경고 · 막힘 없음)
+        if not values.get("config") and "config_folder" not in values:
+            values["config_folder"] = paths.config_dir(
+                name=core.CONFIG_NAMES.get(role) if role in core.CONFIG_NAMES else None
+            )
+        if not values.get("data_dir") and "default_data_dir" not in values:
+            values["default_data_dir"] = str(paths.server_data_dir())
     try:
         found = core.where(
             role,

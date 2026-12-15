@@ -3989,6 +3989,8 @@ def _release_golive(client: Client, repo: str, args: argparse.Namespace) -> int:
                 body["start_in_seconds"] = parse_duration(args.start_in)
             except ValueError as e:
                 raise ReleaseUsage(f"--in: {e}") from None
+    # 제출 기록 자리는 서버에 보내기 전에 정한다 — 옮기는 중이면 서버에 잡이 생기기 전에 멈춘다
+    submissions.state_path()
     try:
         resp = client.post_json(f"/api/repos/{repo}/release/golive", body) or {}
     except ClientError as e:

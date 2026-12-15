@@ -139,6 +139,14 @@ def _run_worker(argv: list[str], env: dict[str, str], spawn: Callable[..., Any],
             stdout.close()
 
 
+def _say_moving() -> None:
+    """옮기는 중 줄을 stderr 에 찍는다. 창 없는 `pythonw` 는 stderr 가 없을 수 있다."""
+    try:
+        print(paths.MOVING_LINE, file=sys.stderr, flush=True)
+    except (OSError, ValueError, AttributeError):
+        pass
+
+
 def run(
     config: str,
     *,
@@ -154,8 +162,11 @@ def run(
     try:
         env, profile = _worker_env(source, profile_dir)
         log = Log(paths.keeper_log(environ=source, home=Path(profile)))
-    except (OSError, paths.Moving):
-        return 1  # 로그를 쓸 곳을 모른다. 옮기는 중이면 설치기가 끝내 줄 때까지 뜨지 않는다
+    except paths.Moving:
+        _say_moving()  # 옮기는 중이면 설치기가 끝내 줄 때까지 뜨지 않는다
+        return 1
+    except OSError:
+        return 1  # 로그를 쓸 곳을 모른다
     argv = [python or core.console_python(sys.executable), "-m", "remote_ci_monitor.cli"]
     argv += ["worker", "--config", config]
     wait = FIRST_WAIT

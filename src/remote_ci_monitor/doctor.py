@@ -2418,12 +2418,18 @@ class _Run:
 
     # ── 서비스 환경 ──
 
+    def default_worker_dir(self) -> Path:
+        """기본 설정 폴더. `--config` 를 줬으면 옛 자리 안내는 찍지 않는다."""
+        from remote_ci_monitor.config import user_config_dir
+
+        with paths.quiet() if self.opts.config else contextlib.nullcontext():
+            return user_config_dir("worker.toml")
+
     def windows_service_env(self) -> dict[str, str]:
         """부팅 작업이 받을 환경(§4.8) — 레지스트리의 시스템 PATH 와 사용자 PATH, Windows 가 늘 주는
         변수. 터미널의 PATH 로는 재지 않는다. 그 창에만 있는 값이 섞인다.
 
         작업 파일은 환경을 싣지 않으므로 파일을 못 읽어도 PATH 는 안다."""
-        from remote_ci_monitor.config import user_config_dir
 
         skipped: list[ServiceFileUnreadable] = []
         sf = None
@@ -2433,7 +2439,7 @@ class _Run:
                 self.opts.service_file,
                 self.role,
                 home=Path(self.home),
-                config_dir=user_config_dir("worker.toml"),
+                config_dir=self.default_worker_dir(),
                 unreadable=skipped,
                 config_file=config,
             )
@@ -2479,7 +2485,6 @@ class _Run:
     def service_env(self) -> dict[str, str]:
         if PLATFORM == "win32":
             return self.windows_service_env()
-        from remote_ci_monitor.config import user_config_dir
 
         skipped: list[ServiceFileUnreadable] = []
         broken: ServiceFileUnreadable | None = None
@@ -2488,7 +2493,7 @@ class _Run:
                 self.opts.service_file,
                 self.role,
                 home=Path(self.home),
-                config_dir=user_config_dir("worker.toml"),
+                config_dir=self.default_worker_dir(),
                 unreadable=skipped,
                 # 준 설정의 설치가 쓰는 서비스 파일을 먼저 본다(온보딩 시험 OB2)
                 config_file=(
