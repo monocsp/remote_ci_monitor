@@ -419,6 +419,214 @@ TC = "tests/test_tree_cache_m11.py::"
 HB = "tests/test_web_browser_handover.py::"
 
 MUTANTS = (
+    # ── M14 PR1 — rcm check --preset · --json (docs/m14-workplan.md §7.2) ──
+    Mutant(
+        # 귀속이 모름인 FAIL 줄이 낮추기 조건까지 간다
+        name="m14-scope-unknown-downgraded",
+        path="src/remote_ci_monitor/core/check_scope.py",
+        old="        if target.names is None:  # mutcheck: m14-scope-unknown-downgraded\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_cli_check_m14.py::" + "test_cj8_unknowns_are_never_downgraded",
+            "tests/test_cli_check_m14.py::" + "test_cj8d_unanswered_health_keeps_pools_failed",
+            "tests/test_cli_check_m14.py::" + "test_cj36a_a_check_without_a_preset_is_unknown",
+        ),
+    ),
+    Mutant(
+        # /api/status 를 못 읽었는데 argv 의 이름만으로 줄을 낮춘다
+        name="m14-scope-status-none-downgraded",
+        path="src/remote_ci_monitor/core/check_scope.py",
+        old="    if status_presets is None:  # mutcheck: m14-scope-status-none-downgraded\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_cli_check_m14.py::"
+            + "test_cj45_unreadable_status_keeps_every_scoped_row_failed",
+        ),
+    ),
+    Mutant(
+        # 지목한 프리셋의 풀을 pools 필요 대상에 넣지 않는다
+        name="m14-scope-named-pool-ignored",
+        path="src/remote_ci_monitor/core/check_scope.py",
+        old=(
+            "            out.update(str(p) for p in needed if p)  "
+            "# mutcheck: m14-scope-named-pool-ignored\n"
+        ),
+        new="            out.update(())\n",
+        tests=(
+            "tests/test_cli_check_m14.py::" + "test_cj1_named_preset_on_the_dead_pool_still_fails",
+            "tests/test_cli_check_m14.py::" + "test_cj10_only_the_presets_own_pool_is_needed",
+            "tests/test_cli_check_m14.py::" + "test_cj46_one_named_pool_keeps_the_whole_row",
+        ),
+    ),
+    Mutant(
+        # 덧붙은 pools 도 필요 대상으로 센다(Q6 와 다르다)
+        name="m14-scope-pool-extras-required",
+        path="src/remote_ci_monitor/core/check_scope.py",
+        old=(
+            '            needed = [entry.get("pool")]  # mutcheck: m14-scope-pool-extras-required\n'
+        ),
+        new='            needed = [entry.get("pool"), *(entry.get("pools") or [])]\n',
+        tests=("tests/test_cli_check_m14.py::" + "test_cj10_only_the_presets_own_pool_is_needed",),
+    ),
+    Mutant(
+        # 도구 줄이 지목한 프리셋의 도구 부족을 보지 않는다
+        name="m14-scope-named-tools-ignored",
+        path="src/remote_ci_monitor/core/check_scope.py",
+        old="    return bool(targets & set(named))  # mutcheck: m14-scope-named-tools-ignored\n",
+        new="    return False\n",
+        tests=(
+            "tests/test_cli_check_m14.py::"
+            + "test_cj4_a_healthy_named_preset_does_not_hide_a_broken_one",
+            "tests/test_cli_check_m14.py::" + "test_cj24_the_named_presets_own_failure_stays",
+        ),
+    ),
+    Mutant(
+        # 공통 줄을 지키는 조건이 사라진다
+        name="m14-scope-global-row-downgraded",
+        path="src/remote_ci_monitor/core/check_scope.py",
+        old="        if target is None:  # mutcheck: m14-scope-global-row-downgraded\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_cli_check_m14.py::" + "test_cj6_unreachable_server_downgrades_nothing",
+            "tests/test_cli_check_m14.py::" + "test_cj7_bad_token_stays_failed",
+            "tests/test_cli_check_m14.py::" + "test_cj12_common_failures_stay_failed",
+        ),
+    ),
+    Mutant(
+        # 프로필 역할에 지목한 프리셋을 적은 레포를 필요 대상에 넣지 않는다
+        name="m14-scope-release-own-repo-downgraded",
+        path="src/remote_ci_monitor/core/check_scope.py",
+        old="                repos.add(repo)  # mutcheck: m14-scope-release-own-repo-downgraded\n",
+        new="                pass\n",
+        tests=("tests/test_cli_check_m14.py::" + "test_cj24_the_named_presets_own_failure_stays",),
+    ),
+    Mutant(
+        # 지목한 프리셋의 repo 키를 필요 대상에 넣지 않는다
+        name="m14-scope-release-repo-key-ignored",
+        path="src/remote_ci_monitor/core/check_scope.py",
+        old=(
+            "                repos.add(str(repo))  # mutcheck: m14-scope-release-repo-key-ignored\n"
+        ),
+        new="                pass\n",
+        tests=("tests/test_cli_check_m14.py::" + "test_cj24_the_named_presets_own_failure_stays",),
+    ),
+    Mutant(
+        # 서버에 없는 이름에 preset 줄을 붙이지 않는다
+        name="m14-unknown-preset-no-row",
+        path="src/remote_ci_monitor/core/check_scope.py",
+        old=(
+            '        rows.append(("preset", False, detail))  '
+            "# mutcheck: m14-unknown-preset-no-row\n"
+        ),
+        new="        pass\n",
+        tests=(
+            "tests/test_cli_check_m14.py::" + "test_cj5_unknown_name_adds_a_failing_preset_row",
+            "tests/test_cli_check_m14.py::" + "test_cj26_flag_forms",
+        ),
+    ),
+    Mutant(
+        # 돌 곳이 없는 지목 프리셋의 capacity 가 warn 으로 남는다(Q3 a)
+        name="m14-capacity-named-unreachable-warn",
+        path="src/remote_ci_monitor/core/check_scope.py",
+        old="            if hit:  # mutcheck: m14-capacity-named-unreachable-warn\n",
+        new="            if False:\n",
+        tests=(
+            "tests/test_cli_check_m14.py::"
+            + "test_cj9_named_preset_with_nowhere_to_run_fails_capacity",
+            "tests/test_cli_check_m14.py::" + "test_cj40_a_pending_check_counts_as_nowhere_to_run",
+        ),
+    ),
+    Mutant(
+        # 지목한 프리셋의 checks 를 machines 필요 대상에 넣지 않는다
+        name="m14-scope-machines-checks-ignored",
+        path="src/remote_ci_monitor/core/check_scope.py",
+        old="            out.update(checks)  # mutcheck: m14-scope-machines-checks-ignored\n",
+        new="            out.update(())\n",
+        tests=("tests/test_cli_check_m14.py::" + "test_cj35_the_named_presets_own_check_fails",),
+    ),
+    Mutant(
+        # preset 이 없는 검사 항목을 건너뛰어 귀속이 알려진 것이 된다
+        name="m14-scope-machines-no-preset-downgraded",
+        path="src/remote_ci_monitor/core/check_scope.py",
+        old="                return None  # mutcheck: m14-scope-machines-no-preset-downgraded\n",
+        new="                continue\n",
+        tests=("tests/test_cli_check_m14.py::" + "test_cj36a_a_check_without_a_preset_is_unknown",),
+    ),
+    Mutant(
+        # status 항목에 키가 없어도 필요 대상을 아는 것으로 본다
+        name="m14-scope-required-unknown-downgraded",
+        path="src/remote_ci_monitor/core/check_scope.py",
+        old="            return None  # mutcheck: m14-scope-required-unknown-downgraded\n",
+        new="            pass\n",
+        tests=(
+            "tests/test_cli_check_m14.py::" + "test_cj36b_status_without_checks_is_unknown",
+            "tests/test_cli_check_m14.py::" + "test_cj39_status_without_pool_keys_is_unknown",
+        ),
+    ),
+    Mutant(
+        # 빠진 passthrough 를 service 줄의 귀속에 모으지 않는다
+        name="m14-scope-service-unset-ignored",
+        path="src/remote_ci_monitor/core/check_scope.py",
+        old="            names.add(str(name))  # mutcheck: m14-scope-service-unset-ignored\n",
+        new="            pass\n",
+        tests=(
+            "tests/test_cli_check_m14.py::" + "test_cj37_unset_passthrough_belongs_to_its_preset",
+        ),
+    ),
+    Mutant(
+        # --preset 의 pools 줄이 /api/health 를 다시 가져온다
+        name="m14-pools-attribution-refetch",
+        path="src/remote_ci_monitor/cli.py",
+        old=(
+            "                pools_health = held_health  "
+            "# mutcheck: m14-pools-attribution-refetch\n"
+        ),
+        new="                pools_health = None\n",
+        tests=("tests/test_cli_check_m14.py::" + "test_cj43_requests_per_mode",),
+    ),
+    Mutant(
+        # 답하지 않은 /api/health 가 빈 답으로 pools 줄에 들어간다
+        name="m14-pools-unanswered-health-as-empty",
+        path="src/remote_ci_monitor/cli.py",
+        old=(
+            "    held_health: dict[str, Any] | None = None  "
+            "# mutcheck: m14-pools-unanswered-health-as-empty\n"
+        ),
+        new="    held_health: dict[str, Any] | None = {}\n",
+        tests=("tests/test_cli_check_m14.py::" + "test_cj8d_unanswered_health_keeps_pools_failed",),
+    ),
+    Mutant(
+        # --json 이 새어 나온 오류를 받지 않아 stdout 이 빈다
+        name="m14-json-catchall-missing",
+        path="src/remote_ci_monitor/cli.py",
+        old="    except Exception as e:  # mutcheck: m14-json-catchall-missing\n",
+        new="    except () as e:\n",
+        tests=(
+            "tests/test_cli_check_m14.py::"
+            + "test_cj41a_leaked_error_becomes_a_check_row_with_json",
+            "tests/test_cli_check_m14.py::" + "test_cj41b_leaked_client_error",
+        ),
+    ),
+    Mutant(
+        # catch-all 이 문서를 찍고 0 으로 끝난다
+        name="m14-json-catchall-exit-zero",
+        path="src/remote_ci_monitor/cli.py",
+        old="        return 1  # mutcheck: m14-json-catchall-exit-zero\n",
+        new="        return 0\n",
+        tests=(
+            "tests/test_cli_check_m14.py::"
+            + "test_cj41a_leaked_error_becomes_a_check_row_with_json",
+            "tests/test_cli_check_m14.py::" + "test_cj41b_leaked_client_error",
+        ),
+    ),
+    Mutant(
+        # JSON 의 ok 가 FAIL 이 있어도 참이다
+        name="m14-json-ok-ignores-fail",
+        path="src/remote_ci_monitor/cli.py",
+        old='            "ok": code == 0,  # mutcheck: m14-json-ok-ignores-fail\n',
+        new='            "ok": True,\n',
+        tests=("tests/test_cli_check_m14.py::" + "test_cj18_ok_and_exit_follow_the_exit_code",),
+    ),
     # ── M11 PR1 — 통과한 일의 재사용 (docs/m11-workplan.md §7.2). 판정 · 정의 · 해시 ──
     Mutant(
         # 실패한 가장 새 판정을 통과로 본다 — 실패 위에 옛 통과로 답한다(결정 107 의 본)
