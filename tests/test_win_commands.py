@@ -253,6 +253,7 @@ def test_ctrl_break_stops_a_worker_like_sigterm(server, home, monkeypatch, capsy
     monkeypatch.setenv("RCM_WORKER_TOKEN", "a token")
     handlers = keep_signals(monkeypatch)
     stopped = []
+    installed: dict[str, object] = {}
 
     class Worker:
         restart_for = None
@@ -262,6 +263,9 @@ def test_ctrl_break_stops_a_worker_like_sigterm(server, home, monkeypatch, capsy
             pass
 
         def run(self) -> int:
+            # 1.0.0 부터 `cmd_worker` 는 돌아올 때 옛 처리기를 되돌린다 — 걸려 있는 동안 본다
+            installed["term"] = handlers[signal.SIGTERM]
+            installed["break"] = handlers[21]
             handlers[21](21, None)
             return 0
 
@@ -270,7 +274,8 @@ def test_ctrl_break_stops_a_worker_like_sigterm(server, home, monkeypatch, capsy
 
     monkeypatch.setattr(remote_worker, "RemoteWorker", Worker)
     assert run(capsys, ["worker", "--server", server.url])[0] == 0
-    assert stopped == [True] and handlers[21] is handlers[signal.SIGTERM]
+    assert stopped == [True]
+    assert callable(installed["break"]) and installed["break"] is installed["term"]
 
 
 @windows_only
