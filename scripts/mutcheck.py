@@ -655,8 +655,7 @@ MUTANTS = (
         old='    if placement != "pool":  # mutcheck: m14-other-pool-ignores-placement\n',
         new="    if False:\n",
         tests=(
-            "tests/test_check_pool_tools_m14.py::"
-            + "test_cj44_service_tools_graded_as_before[e]",
+            "tests/test_check_pool_tools_m14.py::" + "test_cj44_service_tools_graded_as_before[e]",
         ),
     ),
     Mutant(
@@ -666,8 +665,7 @@ MUTANTS = (
         old="    if not isinstance(pool, str):  # mutcheck: m14-other-pool-ignores-missing-pool\n",
         new="    if False:\n",
         tests=(
-            "tests/test_check_pool_tools_m14.py::"
-            + "test_cj44_service_tools_graded_as_before[f]",
+            "tests/test_check_pool_tools_m14.py::" + "test_cj44_service_tools_graded_as_before[f]",
         ),
     ),
     Mutant(
