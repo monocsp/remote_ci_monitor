@@ -20651,8 +20651,11 @@ MUTANTS = (
         # Ctrl-Break 를 안 받는다 — 워커가 그 자리에서 끝나 도는 잡을 `lost` 로 보고하지 못한다
         name="win-ctrl-break-kills-the-worker",
         path="src/remote_ci_monitor/cli.py",
-        old="        signal.signal(signal.SIGBREAK, _stop)",
-        new="        pass",
+        old=(
+            "        old_break = signal.signal(signal.SIGBREAK, _stop)  "
+            "# mutcheck: win-ctrl-break-kills-the-worker\n"
+        ),
+        new="        pass\n",
         tests=("tests/test_win_commands.py::test_ctrl_break_stops_a_worker_like_sigterm",),
     ),
     Mutant(
