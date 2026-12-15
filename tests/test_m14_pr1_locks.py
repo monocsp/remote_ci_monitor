@@ -523,3 +523,14 @@ def test_pr1_the_ssh_offer_user_on_windows_is_username(monkeypatch):
     monkeypatch.setenv("USERNAME", "alice")
     monkeypatch.delenv("USER", raising=False)
     assert ssh_offer.default_user() == "alice"
+
+
+def test_pr1_the_notifier_gives_its_lock_back_by_unlocking_not_by_closing(locks, tmp_path):
+    # Windows 는 잠긴 채 닫힌 파일의 잠금을 나중에 푼다 — `winfiles.unlock` 이 풀고 닫는다
+    path = tmp_path / leave_marker.LOCK_NAME
+    state, fd = leave_marker.notifier_lock(path)
+    assert state == "mine"
+    leave_marker.release_lock(fd)
+    state, fd = leave_marker.notifier_lock(path)
+    assert state == "mine"
+    leave_marker.release_lock(fd)

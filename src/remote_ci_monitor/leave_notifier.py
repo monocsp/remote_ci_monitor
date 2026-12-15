@@ -15,7 +15,6 @@ sleep 도 벽시계 시한도 쓰지 않는다.
 from __future__ import annotations
 
 import contextlib
-import os
 import signal
 import sys
 import threading
@@ -435,8 +434,7 @@ def run(
     finally:
         halt.set()
         if fd is not None:
-            with contextlib.suppress(OSError):
-                os.close(fd)
+            leave_marker.release_lock(fd)
 
 
 # ── `rcm worker` 의 기동 ─────────────────────────────────────────────────────
