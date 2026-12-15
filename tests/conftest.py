@@ -292,6 +292,9 @@ def _follow_isolation(monkeypatch, tmp_path_factory):
         (base / "home" / "AppData" / "Local").mkdir(parents=True)
         (base / "home" / "AppData" / "Roaming").mkdir()
         monkeypatch.setenv("USERPROFILE", str(base / "home"))
+        # 서버 · 워커 데이터와 로그의 기본 자리는 `%LOCALAPPDATA%\rcm` 아래다(M14 4.9). 진짜 계정의
+        # 폴더에 시험이 파일을 만들지 못하게 임시 홈 아래로 돌린다
+        monkeypatch.setenv("LOCALAPPDATA", str(base / "home" / "AppData" / "Local"))
         monkeypatch.setenv("PSModuleAnalysisCachePath", str(base.parent / "ps-module-cache"))
     for name in FOLLOW_ENV:
         monkeypatch.delenv(name, raising=False)

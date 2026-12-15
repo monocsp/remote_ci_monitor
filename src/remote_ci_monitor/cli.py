@@ -4148,8 +4148,14 @@ MIN_PYTHON = (3, 11, 4)  # tarfile data 필터
 
 
 def read_template(name: str) -> bytes:
-    """패키지 안 `templates/<name>` — `examples/` 와 바이트 단위로 같다(테스트가 잠근다)."""
-    return (importlib.resources.files("remote_ci_monitor") / "templates" / name).read_bytes()
+    """패키지 안 `templates/<name>` — `examples/` 와 바이트 단위로 같다(테스트가 잠근다).
+
+    Windows 는 POSIX 자리 글자를 그 컴퓨터의 자리로 바꿔 돌려준다(`paths.localize`, M14 4.9).
+    POSIX 는 그대로다."""
+    raw = (importlib.resources.files("remote_ci_monitor") / "templates" / name).read_bytes()
+    if winapi.IS_WINDOWS and name.endswith(".toml"):
+        return paths.localize(raw.decode("utf-8")).encode("utf-8")
+    return raw
 
 
 _SERVER_LINE_RE = re.compile(r'^server\s*=\s*"[^"]*"', re.M)

@@ -33367,6 +33367,65 @@ MUTANTS = (
         tests=("os::tests::wm78_the_lock_byte_is_two_to_the_fortieth",),
         runner="cargo",
     ),
+    Mutant(
+        # M14 PR3 — 옛 배치에만 있는 파일을 못 본 척하고 새 배치를 쓴다. 1.1.0 으로 따라간 워커가
+        # 설정과 데이터를 잃은 것처럼 보인다(WM107)
+        name="win-paths-old-layout-ignored",
+        path="src/remote_ci_monitor/paths.py",
+        old="    if old_has and not new_has:  # mutcheck: win-paths-old-layout-ignored\n",
+        new="    if False:  # mutcheck: win-paths-old-layout-ignored\n",
+        tests=(
+            "tests/test_m14_pr3_paths.py::"
+            "test_wm107_an_old_only_worker_keeps_running_on_the_old_places",
+            "tests/test_m14_pr3_paths.py::test_wm107_each_place_is_chosen_by_its_own_files",
+        ),
+    ),
+    Mutant(
+        # M14 PR3 — 사람이 준 자리(`XDG_*`)를 버리고 새 · 옛 배치의 판정으로 간다. 준 자리가
+        # 무시된다(WM70)
+        name="win-paths-explicit-config-overridden",
+        path="src/remote_ci_monitor/paths.py",
+        old="        return explicit  # mutcheck: win-paths-explicit-config-overridden\n",
+        new="        pass  # mutcheck: win-paths-explicit-config-overridden\n",
+        tests=(
+            "tests/test_m14_pr3_paths.py::"
+            "test_wm70_a_place_the_person_gave_wins_and_nothing_else_happens",
+            "tests/test_m14_pr3_paths.py::test_the_explicit_place_wins_even_while_moving",
+        ),
+    ),
+    Mutant(
+        # M14 PR3 — `.moving.json` 이 옮기는 중이어도 자리를 고른다. 옮기는 동안 다른 창의 명령이 옛
+        # 자리에 새 파일을 만든다(WM119)
+        name="win-moving-marker-ignored-by-runtime",
+        path="src/remote_ci_monitor/paths.py",
+        old=(
+            "    if state == PHASE_MOVING and not _ALLOWED:"
+            "  # mutcheck: win-moving-marker-ignored-by-runtime\n"
+        ),
+        new="    if False:  # mutcheck: win-moving-marker-ignored-by-runtime\n",
+        tests=(
+            "tests/test_m14_pr3_paths.py::test_wm119_while_moving_no_place_is_chosen",
+            "tests/test_m14_pr3_paths.py::test_wm151_a_marker_that_cannot_be_trusted_counts_as_moving",
+        ),
+    ),
+    Mutant(
+        # M14 PR3 — `phase: "enabling"` 도 옮기는 중으로 본다. 7 단계에서 뜬 워커가 막혀 종료 1 로
+        # 되풀이된다(WM171)
+        name="win-runtime-blocks-enabling-marker",
+        path="src/remote_ci_monitor/paths.py",
+        old=(
+            "    if state == PHASE_ENABLING:  # mutcheck: win-runtime-blocks-enabling-marker\n"
+            "        return new\n"
+        ),
+        new=(
+            "    if state == PHASE_ENABLING:  # mutcheck: win-runtime-blocks-enabling-marker\n"
+            "        raise Moving\n"
+        ),
+        tests=(
+            "tests/test_m14_pr3_paths.py::"
+            "test_wm171_an_enabling_marker_means_the_move_is_done_and_the_new_layout_runs",
+        ),
+    ),
 )
 
 
