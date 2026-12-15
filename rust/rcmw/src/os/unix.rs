@@ -142,6 +142,11 @@ pub fn open_private(path: &Path, o: &PrivateOpen) -> io::Result<File> {
     opts.open(path)
 }
 
+/// 폴더의 이름 바꾸기 기록을 디스크에 내린다(폴더를 열어 `fsync`)
+pub fn sync_dir_path(path: &Path) -> io::Result<()> {
+    File::open(path)?.sync_all()
+}
+
 /// 링크를 따라가지 않고 읽기로 연다(`O_NOFOLLOW`). 링크면 오류다
 pub fn open_nofollow(path: &Path) -> io::Result<File> {
     OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(path)

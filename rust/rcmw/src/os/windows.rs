@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use super::PrivateOpen;
 
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_LOCK_VIOLATION, ERROR_SUCCESS, FILETIME, HANDLE, INVALID_HANDLE_VALUE, LocalFree, WAIT_TIMEOUT,
+    CloseHandle, ERROR_LOCK_VIOLATION, ERROR_SUCCESS, FILETIME, HANDLE, INVALID_HANDLE_VALUE, LocalFree, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetNamedSecurityInfoW,
@@ -63,8 +63,19 @@ const SYNCHRONIZE: u32 = 0x0010_0000;
 const ERROR_ACCESS_DENIED: i32 = 5;
 const ERROR_INVALID_PARAMETER: i32 = 87;
 const STILL_ACTIVE: u32 = 259;
-/// `ACCESS_ALLOWED_ACE_TYPE` — 허용 항목의 종류 번호
+/// 접근 목록 항목의 종류 번호(`winnt.h`). Python `winrules` 의 `_ALLOW`(`A` `OA` `XA` `ZA`)와 `_DENY`
+/// (`D` `OD` `XD` `ZD`)와 같은 여덟 가지만 안다. 그 밖의 종류는 읽을 수 없는 목록이다
 const ACCESS_ALLOWED_ACE_TYPE: u8 = 0;
+const ACCESS_DENIED_ACE_TYPE: u8 = 1;
+const ACCESS_ALLOWED_OBJECT_ACE_TYPE: u8 = 5;
+const ACCESS_DENIED_OBJECT_ACE_TYPE: u8 = 6;
+const ACCESS_ALLOWED_CALLBACK_ACE_TYPE: u8 = 9;
+const ACCESS_DENIED_CALLBACK_ACE_TYPE: u8 = 10;
+const ACCESS_ALLOWED_CALLBACK_OBJECT_ACE_TYPE: u8 = 11;
+const ACCESS_DENIED_CALLBACK_OBJECT_ACE_TYPE: u8 = 12;
+/// 객체 항목의 `Flags` 비트 — 켜져 있으면 그 GUID 16바이트가 SID 앞에 든다
+const ACE_OBJECT_TYPE_PRESENT: u32 = 0x1;
+const ACE_INHERITED_OBJECT_TYPE_PRESENT: u32 = 0x2;
 /// 소유자 · SYSTEM · Administrators — `core/winrules.private_sddl` 의 세 주체
 const SYSTEM_SID: &str = "S-1-5-18";
 const ADMINISTRATORS_SID: &str = "S-1-5-32-544";
@@ -381,6 +392,13 @@ pub fn open_private(path: &Path, o: &PrivateOpen) -> io::Result<File> {
     Ok(file)
 }
 
+/// 폴더의 이름 바꾸기 기록을 내리는 자리 — Windows 는 폴더를 `File::open` 으로 열 수 없고(접근 거부),
+/// NTFS 는 이름 바꾸기를 저널에 먼저 적으므로 할 일이 없다
+pub fn sync_dir_path(path: &Path) -> io::Result<()> {
+    let _ = path;
+    Ok(())
+}
+
 /// 링크를 따라가지 않고 읽기로 연다. 링크면 오류다
 pub fn open_nofollow(path: &Path) -> io::Result<File> {
     let name = wide(path.as_os_str());
@@ -421,7 +439,18 @@ pub fn create_private_dir(path: &Path, recursive: bool) -> io::Result<()> {
 /// 있는 파일이나 폴더를 비공개로 바꾼다 — 접근 목록을 비공개 것으로 덮고 물려받기를 끊는다
 /// (POSIX 의 `chmod 600` · `700`)
 pub fn make_private(path: &Path, folder: bool) -> io::Result<()> {
-    let sd = descriptor(&sddl_for(&current_sid()?, folder))?;
+    apply_sddl(path, &sddl_for(&current_sid()?, folder))
+}
+
+/// 시험이 임의의 접근 목록을 얹는 자리
+#[cfg(test)]
+pub fn set_sddl_for_test(path: &Path, sddl: &str) -> io::Result<()> {
+    apply_sddl(path, sddl)
+}
+
+/// SDDL 의 소유자 · 접근 목록을 물려받기를 끊고 덮어쓴다
+fn apply_sddl(path: &Path, sddl: &str) -> io::Result<()> {
+    let sd = descriptor(sddl)?;
     let mut present = 0i32;
     let mut defaulted = 0i32;
     let mut dacl: *mut ACL = null_mut();
@@ -445,8 +474,9 @@ pub fn make_private(path: &Path, folder: bool) -> io::Result<()> {
     if code == ERROR_SUCCESS { Ok(()) } else { Err(io::Error::from_raw_os_error(code as i32)) }
 }
 
-/// 소유자와 접근 목록을 읽는다 — (소유자 SID 글자, 허용 항목의 (SID 글자, 접근 마스크))
-fn read_access(path: &Path) -> io::Result<(String, Vec<(String, u32)>)> {
+/// 소유자와 접근 목록을 읽는다 — (소유자 SID 글자, 허용 항목의 SID 글자). 허용 항목은 접근 마스크가
+/// 무엇이든 센다(Python `winrules` 도 그렇다). 모르는 종류의 항목이 있으면 오류다(fail-closed)
+fn read_access(path: &Path) -> io::Result<(String, Vec<String>)> {
     let name = wide(path.as_os_str());
     let mut owner: *mut c_void = null_mut();
     let mut dacl: *mut ACL = null_mut();
@@ -471,7 +501,7 @@ fn read_access(path: &Path) -> io::Result<(String, Vec<(String, u32)>)> {
     let owner = sid_text(owner)?;
     if dacl.is_null() {
         // 접근 목록이 없으면(NULL DACL) 모두에게 열려 있다
-        return Ok((owner, vec![(String::from("S-1-1-0"), u32::MAX)]));
+        return Ok((owner, vec![String::from("S-1-1-0")]));
     }
     // SAFETY: ACL_SIZE_INFORMATION 은 0 으로 채워도 유효하다
     let mut size: ACL_SIZE_INFORMATION = unsafe { std::mem::zeroed() };
@@ -496,13 +526,33 @@ fn read_access(path: &Path) -> io::Result<(String, Vec<(String, u32)>)> {
         }
         // SAFETY: GetAce 가 준 항목은 ACE_HEADER 로 시작한다
         let header = unsafe { std::ptr::read_unaligned(ace.cast::<ACE_HEADER>()) };
-        if header.AceType != ACCESS_ALLOWED_ACE_TYPE {
-            continue; // 거부 항목은 접근을 넓히지 않는다. 허용 말고는 읽지 않는다
-        }
-        // SAFETY: 허용 항목이다. SID 는 SidStart 자리부터 시작한다
-        let entry = unsafe { std::ptr::read_unaligned(ace.cast::<ACCESS_ALLOWED_ACE>()) };
-        let sid = unsafe { ace.cast::<u8>().add(std::mem::offset_of!(ACCESS_ALLOWED_ACE, SidStart)) };
-        allowed.push((sid_text(sid.cast())?, entry.Mask));
+        let sid_at = match header.AceType {
+            // 거부 항목은 접근을 넓히지 않는다
+            ACCESS_DENIED_ACE_TYPE
+            | ACCESS_DENIED_OBJECT_ACE_TYPE
+            | ACCESS_DENIED_CALLBACK_ACE_TYPE
+            | ACCESS_DENIED_CALLBACK_OBJECT_ACE_TYPE => continue,
+            // 허용 항목: 머리(4) + 마스크(4) 뒤에 SID 가 온다. 콜백 항목의 조건은 SID 뒤에 붙는다
+            ACCESS_ALLOWED_ACE_TYPE | ACCESS_ALLOWED_CALLBACK_ACE_TYPE => std::mem::offset_of!(ACCESS_ALLOWED_ACE, SidStart),
+            // 객체 항목: 마스크 뒤에 Flags(4)와 켜진 만큼의 GUID(16)가 먼저 온다
+            ACCESS_ALLOWED_OBJECT_ACE_TYPE | ACCESS_ALLOWED_CALLBACK_OBJECT_ACE_TYPE => {
+                // SAFETY: 객체 항목은 머리 · 마스크 · Flags 를 가진다
+                let flags = unsafe { std::ptr::read_unaligned(ace.cast::<u8>().add(8).cast::<u32>()) };
+                let mut at = 12;
+                if flags & ACE_OBJECT_TYPE_PRESENT != 0 {
+                    at += 16;
+                }
+                if flags & ACE_INHERITED_OBJECT_TYPE_PRESENT != 0 {
+                    at += 16;
+                }
+                at
+            }
+            // 모르는 종류를 건너뛰면 읽지 못한 접근을 비공개로 세게 된다 — 읽을 수 없는 목록이다
+            _ => return Err(io::Error::new(io::ErrorKind::InvalidData, "an access entry of an unknown kind")),
+        };
+        // SAFETY: GetAce 가 준 허용 항목이고 SID 는 위에서 센 자리에서 시작한다
+        let sid = unsafe { ace.cast::<u8>().add(sid_at) };
+        allowed.push(sid_text(sid.cast())?);
     }
     Ok((owner, allowed))
 }
@@ -525,8 +575,8 @@ pub fn private_problem(path: &Path) -> Option<String> {
     if owner != me && owner != ADMINISTRATORS_SID {
         strangers.push(owner);
     }
-    for (sid, mask) in allowed {
-        if mask != 0 && sid != me && sid != SYSTEM_SID && sid != ADMINISTRATORS_SID && !strangers.contains(&sid) {
+    for sid in allowed {
+        if sid != me && sid != SYSTEM_SID && sid != ADMINISTRATORS_SID && !strangers.contains(&sid) {
             strangers.push(sid);
         }
     }
@@ -558,7 +608,8 @@ fn open_process(pid: i64, access: u32) -> Result<Handle, i32> {
 }
 
 /// 그 pid 의 프로세스가 살아 있는가. 열 수 없으면 접근 거부는 「있다」, 없는 pid 는 「없다」, 그 밖의
-/// 오류는 모르므로 「있다」다(없다고 하면 도는 프로세스를 확인됨으로 닫는다)
+/// 오류는 모르므로 「있다」다(없다고 하면 도는 프로세스를 확인됨으로 닫는다). 열었어도 기다림이
+/// 끝남(`WAIT_OBJECT_0`)이 아니면(시간 초과 · `WAIT_FAILED` · 그 밖) 「있다」다
 pub fn pid_alive(pid: i64) -> bool {
     match open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE) {
         Err(ERROR_INVALID_PARAMETER) => false,
@@ -566,9 +617,14 @@ pub fn pid_alive(pid: i64) -> bool {
         Err(_) => true,
         Ok(handle) => {
             // SAFETY: 열린 핸들을 기다리지 않고 본다
-            (unsafe { WaitForSingleObject(handle.0, 0) }) == WAIT_TIMEOUT
+            alive_after_wait(unsafe { WaitForSingleObject(handle.0, 0) })
         }
     }
+}
+
+/// 핸들을 0 초 기다린 결과로 본 「살아 있나」
+pub fn alive_after_wait(wait: u32) -> bool {
+    wait != WAIT_OBJECT_0
 }
 
 /// POSIX 의 그룹 살아 있음에 해당하는 것 — 그룹은 Job Object 였고 리더가 남았으면 그룹도 남았다

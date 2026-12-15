@@ -108,7 +108,7 @@ pub fn write(data: &Path, m: &Marker) -> std::io::Result<()> {
         file.write_all(json::dumps_sorted(&doc).as_bytes())?;
         file.sync_all()?;
         fs::rename(&tmp, data.join(MARKER_NAME))?;
-        fs::File::open(data)?.sync_all()
+        crate::os::sync_dir_path(data)
     })();
     if result.is_err() {
         let _ = fs::remove_file(&tmp);
@@ -178,7 +178,6 @@ mod tests {
         let _ = fs::remove_dir_all(&base);
     }
 
-    #[cfg(unix)]
     #[test]
     fn rp208_a_written_marker_reads_back_and_is_private() {
         let dir = std::env::temp_dir().join(format!("rcmw-marker-w-{}", std::process::id()));

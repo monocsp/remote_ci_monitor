@@ -119,8 +119,9 @@ mod tests {
     }
 
     #[test]
-    fn wm78_the_lock_follows_the_file_not_the_handle_object() {
-        // 같은 프로세스의 두 번째 핸들이 거절되므로, 다른 프로세스(Python 워커)도 거절당한다
+    fn wm78_a_lock_held_on_one_handle_refuses_every_other_handle_to_the_same_file() {
+        // 한 프로세스 안의 핸들 여럿으로 본다. 다른 프로세스(Python `winfiles`)와의 짝 시험은 PR1 이
+        // 들어온 뒤에 거기서 더한다
         let dir = scratch("lock-twice");
         let path = dir.join("again.lock");
         let held = open_lock_file(&path);
@@ -175,6 +176,66 @@ mod tests {
         );
         assert_eq!(again.unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 남이 읽을 수 있게 바꾼다 — POSIX 는 `0644`, Windows 는 Everyone 읽기 항목을 더한다
+    #[cfg(unix)]
+    fn open_it_to_others(path: &std::path::Path) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
+
+    #[cfg(windows)]
+    fn open_it_to_others(path: &std::path::Path) {
+        let me = sys::current_sid().unwrap();
+        sys::set_sddl_for_test(path, &format!("O:{me}D:P(A;;FA;;;{me})(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;WD)")).unwrap();
+    }
+
+    // F7: 비공개 검사가 「문제 없음」만 돌려주는 거짓 초록이 아님을 본다
+    #[test]
+    fn os_a_file_opened_to_others_is_a_private_problem() {
+        let dir = scratch("opened");
+        let path = dir.join("shared.json");
+        open_private(&path, &PrivateOpen { write: true, create_new: true, mode: 0o600, ..PrivateOpen::default() })
+            .unwrap();
+        assert_eq!(private_problem(&path), None);
+        open_it_to_others(&path);
+        let problem = private_problem(&path).expect("a file others can read is not private");
+        assert!(!problem.contains(path.to_str().unwrap()), "the reason must not carry the path: {problem}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // 객체 허용 항목도 센다 — Python `winrules` 의 `OA` 와 같다. (권한 없는 `(A;;;;;WD)` 는 Windows 가
+    // 접근 목록을 얹을 때 떨어뜨리므로 만들 수 없다. 마스크 0 을 건너뛰던 줄은 지웠다)
+    #[cfg(windows)]
+    #[test]
+    fn os_every_allow_entry_counts_whatever_its_mask_or_kind() {
+        let dir = scratch("kinds");
+        let path = dir.join("odd.json");
+        std::fs::write(&path, b"{}").unwrap();
+        let me = sys::current_sid().unwrap();
+        let head = format!("O:{me}D:P(A;;FA;;;{me})(A;;FA;;;SY)(A;;FA;;;BA)");
+        for (why, entry) in [
+            ("an object allow entry", "(OA;;FA;00000000-0000-0000-0000-000000000001;;WD)"),
+            ("an object allow entry with both ids", "(OA;;FA;00000000-0000-0000-0000-000000000001;00000000-0000-0000-0000-000000000002;WD)"),
+        ] {
+            sys::set_sddl_for_test(&path, &format!("{head}{entry}")).unwrap();
+            assert!(private_problem(&path).is_some(), "{why} was not counted");
+        }
+        // 거부 항목은 접근을 넓히지 않는다
+        sys::set_sddl_for_test(&path, &format!("{head}(D;;FA;;;WD)")).unwrap();
+        assert_eq!(private_problem(&path), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // F3: 기다림이 끝났을 때(WAIT_OBJECT_0)만 「없다」이고, 실패나 그 밖은 모르므로 「있다」다
+    #[cfg(windows)]
+    #[test]
+    fn os_a_failed_wait_reads_as_alive() {
+        assert!(!alive_after_wait(0), "WAIT_OBJECT_0: the process ended");
+        assert!(alive_after_wait(0x102), "WAIT_TIMEOUT: still running");
+        assert!(alive_after_wait(0xFFFF_FFFF), "WAIT_FAILED: unknown, so alive");
+        assert!(alive_after_wait(0x80), "WAIT_ABANDONED_0: unknown, so alive");
     }
 
     #[test]
