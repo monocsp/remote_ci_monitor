@@ -33513,6 +33513,31 @@ MUTANTS = (
             "test_wm119_release_golive_refuses_before_a_server_job_exists",
         ),
     ),
+    Mutant(
+        # M14 PR3 — `rcm run` 이 서버에 보내기 전에 제출 기록 자리를 정하지 않는다. 옮기는 중인
+        # 컴퓨터가 서버에 잡을 만든 뒤에야 멈춘다(P3 3라운드 F4)
+        name="win-run-state-path-precheck-removed",
+        path="src/remote_ci_monitor/cli.py",
+        old="    submissions.state_path()\n    client = _client(args)\n",
+        new="    client = _client(args)\n",
+        tests=(
+            "tests/test_m14_pr3_paths.py::test_wm119_rcm_run_refuses_before_it_talks_to_the_server",
+        ),
+    ),
+    Mutant(
+        # M14 PR3 — 앞에 점이 붙은 임시 이름(`.<이름>.<hex8>` · `.<이름>.rcm-left-<hex32>`)을
+        # 임시로 보지 않는다. 설정을 쓰는 순간의 파일이 표지를 믿을 수 없게 만든다(P3 3라운드 F1)
+        name="win-transient-dot-temp-ignored",
+        path="src/remote_ci_monitor/paths.py",
+        old="        or TRANSIENT_DOT_TEMP.match(name) is not None\n",
+        new="        or False\n",
+        tests=(
+            "tests/test_m14_pr3_paths.py::"
+            "test_wm151_every_name_the_writers_put_in_a_place_is_listed_or_transient",
+            "tests/test_m14_pr3_paths.py::"
+            "test_wm151_the_temp_shapes_the_runtime_writes_are_transient",
+        ),
+    ),
 )
 
 
