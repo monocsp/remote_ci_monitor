@@ -383,7 +383,7 @@ def test_wm7_off_windows_every_lock_place_still_calls_flock_and_never_winfiles(
     def never(*args, **kwargs):
         raise AssertionError("the POSIX branch must not reach winfiles")
 
-    for name in ("try_lock", "wait_lock", "unlock", "lock_state"):
+    for name in ("try_lock", "wait_lock", "unlock", "lock_state", "lock_attempt"):
         monkeypatch.setattr(winfiles, name, never)
     wanted = FakeFcntl.LOCK_EX | FakeFcntl.LOCK_NB
 
