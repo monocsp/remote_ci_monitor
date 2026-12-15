@@ -20,9 +20,12 @@
 //! - 같은 미러를 두 레인이 동시에 fetch 하지 않게 프로세스 안에서 미러별로 직렬화한다.
 
 use std::collections::HashMap;
+#[cfg(unix)]
 use std::ffi::CString;
 use std::io::Read;
+#[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -176,7 +179,14 @@ enum Spawned {
     Failed(std::io::Error),
 }
 
+/// Windows 의 git 실행(PATHEXT 찾기 · Job Object 트리)은 R2 가 옮긴다 — 지금은 이유를 돌려준다
+#[cfg(windows)]
+fn spawn_git(_argv: &[String], _env: &[(String, String)], _cwd: Option<&Path>, _timeout: Duration) -> Spawned {
+    Spawned::Failed(crate::os::not_yet::error("git process"))
+}
+
 /// git 을 자기 세션 · 그룹의 리더로 돌린다. 시한을 넘기면 그룹째 SIGKILL(Python `_run_process`)
+#[cfg(unix)]
 fn spawn_git(argv: &[String], env: &[(String, String)], cwd: Option<&Path>, timeout: Duration) -> Spawned {
     let Some(exe) = tools::which("git", env_path(env)) else { return Spawned::Missing };
     let mut cmd = Command::new(exe);
@@ -246,6 +256,12 @@ fn spawn_git(argv: &[String], env: &[(String, String)], cwd: Option<&Path>, time
     }
 }
 
+#[cfg(windows)]
+fn readable(path: &Path) -> bool {
+    std::fs::File::open(path).is_ok()
+}
+
+#[cfg(unix)]
 fn readable(path: &Path) -> bool {
     CString::new(path.as_os_str().as_bytes())
         // SAFETY: NUL 로 끝나는 경로
@@ -447,20 +463,7 @@ pub fn expand_user(raw: &str, home: Option<&str>) -> PathBuf {
 }
 
 fn user_home(user: Option<&str>) -> Option<String> {
-    // SAFETY: getpw* 는 정적 버퍼를 돌려준다 — 곧바로 복사한다
-    unsafe {
-        let pw = match user {
-            None => libc::getpwuid(libc::geteuid()),
-            Some(u) => {
-                let c = CString::new(u).ok()?;
-                libc::getpwnam(c.as_ptr())
-            }
-        };
-        if pw.is_null() || (*pw).pw_dir.is_null() {
-            return None;
-        }
-        Some(std::ffi::CStr::from_ptr((*pw).pw_dir).to_string_lossy().into_owned())
-    }
+    crate::os::user_home(user)
 }
 
 /// git_ref 잡 하나의 입력
@@ -521,7 +524,8 @@ pub fn prepare_git_ref(job: &Job<'_>, workspace: &Path, g: &Git<'_>) -> Result<(
     }
 }
 
-#[cfg(test)]
+// POSIX 도구 · 모드 · 신호에 기댄 시험이다 — Windows 짝은 R2 가 더한다
+#[cfg(all(test, unix))]
 pub(crate) mod tests {
     use super::*;
 

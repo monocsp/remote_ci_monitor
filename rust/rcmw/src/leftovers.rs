@@ -8,7 +8,8 @@
 
 use std::fs;
 use std::io;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -26,7 +27,6 @@ pub fn name_matches(name: &str) -> bool {
 /// 쓸 폴더들 — 이름이 맞고 링크가 아닌 폴더이며 주인이 이 사용자다
 pub fn candidates(data: &Path) -> Vec<PathBuf> {
     let Ok(entries) = fs::read_dir(data) else { return Vec::new() };
-    let me = unsafe { libc::geteuid() };
     let mut out = Vec::new();
     for entry in entries.flatten() {
         let name = entry.file_name();
@@ -36,7 +36,7 @@ pub fn candidates(data: &Path) -> Vec<PathBuf> {
         }
         let path = entry.path();
         let Ok(meta) = fs::symlink_metadata(&path) else { continue }; // mutcheck: rs-leftovers-follow-links
-        if meta.file_type().is_symlink() || !meta.is_dir() || meta.uid() != me {
+        if meta.file_type().is_symlink() || !meta.is_dir() || !crate::os::owned_by_me(&path).unwrap_or(false) {
             continue;
         }
         out.push(path);
@@ -57,6 +57,7 @@ pub fn real_remove(path: &Path) -> io::Result<()> {
 }
 
 /// 모드 때문에 못 지우는 폴더에 소유자 권한을 켠다 — 폴더만, 링크는 건드리지 않는다
+#[cfg(unix)]
 fn open_up(path: &Path) {
     let Ok(meta) = fs::symlink_metadata(path) else { return };
     if meta.file_type().is_symlink() || !meta.is_dir() {
@@ -64,6 +65,23 @@ fn open_up(path: &Path) {
     }
     let mut perm = meta.permissions();
     perm.set_mode(perm.mode() | 0o700);
+    let _ = fs::set_permissions(path, perm);
+    if let Ok(entries) = fs::read_dir(path) {
+        for entry in entries.flatten() {
+            open_up(&entry.path());
+        }
+    }
+}
+
+/// Windows 는 읽기 전용 속성을 끈다 — 폴더만, 링크는 건드리지 않는다
+#[cfg(windows)]
+fn open_up(path: &Path) {
+    let Ok(meta) = fs::symlink_metadata(path) else { return };
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return;
+    }
+    let mut perm = meta.permissions();
+    perm.set_readonly(false);
     let _ = fs::set_permissions(path, perm);
     if let Ok(entries) = fs::read_dir(path) {
         for entry in entries.flatten() {
@@ -98,7 +116,8 @@ pub fn spawn(data: PathBuf, log: Arc<dyn Fn(&str) + Send + Sync>) {
     });
 }
 
-#[cfg(test)]
+// 심볼릭 링크와 파일 모드에 기댄 시험이다 — Windows 짝은 R2 가 더한다
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::sync::Mutex;

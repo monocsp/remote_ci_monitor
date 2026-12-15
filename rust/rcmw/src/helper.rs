@@ -14,10 +14,13 @@
 //!   파이프가 새지 않게 한다.
 
 use std::io::{BufRead, BufReader, Read, Write};
+#[cfg(unix)]
 use std::os::fd::AsRawFd;
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
+#[cfg(test)]
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -81,6 +84,13 @@ pub fn run(helper: &Helper, kind: &str, start: &Value, deadline: Duration, stop:
 }
 
 /// `run` 과 같고 도는 동안 줄을 주고받는다(§4.6 의 `handover`). stdin 은 여전히 도우미가 끝날 때까지 연다
+#[cfg(windows)]
+pub fn run_live(_helper: &Helper, _kind: &str, _start: &Value, _deadline: Duration, _stop: &dyn Fn() -> bool, _live: &mut dyn Live) -> Outcome {
+    // 도우미의 프로세스 트리(Job Object)와 stdin 쓰기 스레드는 R2 가 옮긴다
+    Outcome { error: Some(crate::os::not_yet::text("helper process")), ..Outcome::default() }
+}
+
+#[cfg(unix)]
 pub fn run_live(helper: &Helper, kind: &str, start: &Value, deadline: Duration, stop: &dyn Fn() -> bool, live: &mut dyn Live) -> Outcome {
     #[cfg(test)]
     LAST_DEADLINE.with(|c| c.set(Some(deadline)));
@@ -194,6 +204,7 @@ pub fn run_live(helper: &Helper, kind: &str, start: &Value, deadline: Duration, 
 }
 
 /// 파이프를 기다리지 않는 쓰기로 바꾼다
+#[cfg(unix)]
 fn set_nonblocking(fd: i32) {
     // SAFETY: 우리가 가진 파이프의 fd 에 플래그만 바꾼다
     unsafe {
@@ -205,6 +216,7 @@ fn set_nonblocking(fd: i32) {
 }
 
 /// 쌓아 둔 바이트를 막히지 않고 쓴다. 파이프가 차면 남기고 돌아온다. 닫힌 파이프 등은 오류다
+#[cfg(unix)]
 fn flush_pending(fd: i32, pending: &mut Vec<u8>) -> Result<(), ()> {
     while !pending.is_empty() {
         // SAFETY: `pending` 의 길이만큼만 읽는다
@@ -259,6 +271,7 @@ fn read_lines(stdout: impl Read, tx: &std::sync::mpsc::Sender<Result<Value, Stri
     }
 }
 
+#[cfg(unix)]
 fn signal_group(pgid: i32, sig: libc::c_int) {
     unsafe {
         libc::killpg(pgid, sig);
@@ -315,7 +328,12 @@ pub fn stop_all() {
     stop_groups(&groups);
 }
 
+/// Windows 는 아직 도우미를 띄우지 않으므로(`run_live`) 거둘 그룹이 없다
+#[cfg(windows)]
+pub fn stop_groups(_groups: &[i32]) {}
+
 /// `groups` 의 도우미를 SIGTERM, 5초 뒤 SIGKILL 하고 명부에서 빠질 때까지 기다린다(`stop_all` 의 몸)
+#[cfg(unix)]
 pub fn stop_groups(groups: &[i32]) {
     for g in groups {
         signal_group(*g, libc::SIGTERM); // mutcheck: rs-helper-left-at-stop
@@ -400,7 +418,8 @@ pub fn found_urls(lines: &[Value]) -> Option<Vec<String>> {
     None
 }
 
-#[cfg(test)]
+// POSIX 도구 · 모드 · 신호에 기댄 시험이다 — Windows 짝은 R2 가 더한다
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

@@ -6,9 +6,9 @@
 
 use std::fs;
 use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
+use crate::os::{PrivateOpen, open_private};
 use crate::outbox::json::{self, Value};
 
 pub const MARKER_NAME: &str = "left.json";
@@ -104,7 +104,7 @@ pub fn write(data: &Path, m: &Marker) -> std::io::Result<()> {
     ]);
     let tmp = data.join(format!(".left-{}.tmp", std::process::id()));
     let result = (|| {
-        let mut file = fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
+        let mut file = open_private(&tmp, &PrivateOpen { write: true, truncate: true, mode: 0o600, ..PrivateOpen::default() })?;
         file.write_all(json::dumps_sorted(&doc).as_bytes())?;
         file.sync_all()?;
         fs::rename(&tmp, data.join(MARKER_NAME))?;
@@ -127,15 +127,14 @@ pub const BEAT_SECONDS: f64 = 5.0;
 /// 알리미 잠금 — `left.lock` 에 `flock` 을 건다. 잡았으면 그 파일(놓으면 풀린다. exec 에서도 풀린다),
 /// 다른 쪽이 쥐었거나 열지 못하면 None. 잠금이 없어도 박동은 한다
 pub fn notifier_lock(data: &Path) -> Option<fs::File> {
-    use std::os::fd::AsRawFd;
-    let file = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).mode(0o600).open(lock_path(data)).ok()?;
-    // SAFETY: 열린 fd 에 flock(2) 만 부른다
-    (unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0).then_some(file)
+    let file = open_private(&lock_path(data), &PrivateOpen { read: true, write: true, mode: 0o600, ..PrivateOpen::default() }).ok()?;
+    // 잠금은 플랫폼 층이 건다(POSIX `flock`, Windows 는 데이터 밖 한 바이트 — Python 과 서로 보인다)
+    crate::os::try_lock(&file).ok()?.then_some(file)
 }
 
 /// 박동 — `left.lock` 을 만들고 mtime 을 지금으로 고친다(알리미의 `beat` 와 같다).
 pub fn beat(data: &Path) -> std::io::Result<()> {
-    let file = fs::OpenOptions::new().write(true).create(true).truncate(false).mode(0o600).open(lock_path(data))?;
+    let file = open_private(&lock_path(data), &PrivateOpen { write: true, mode: 0o600, ..PrivateOpen::default() })?;
     file.set_modified(std::time::SystemTime::now())
 }
 
@@ -164,7 +163,12 @@ mod tests {
             }
             if let Some(text) = row.get("symlink_to").and_then(Value::as_str) {
                 fs::write(dir.join("real.json"), text).unwrap();
+                #[cfg(unix)]
                 std::os::unix::fs::symlink(dir.join("real.json"), dir.join(MARKER_NAME)).unwrap();
+                #[cfg(windows)]
+                if std::os::windows::fs::symlink_file(dir.join("real.json"), dir.join(MARKER_NAME)).is_err() {
+                    continue; // 링크를 만들 권한이 없으면 이 행은 건너뛴다
+                }
             }
             let token = row.get("token_sha256").and_then(Value::as_str).unwrap();
             let got = for_token(&dir, token).map(|m| m.state.name().to_string());
@@ -174,6 +178,7 @@ mod tests {
         let _ = fs::remove_dir_all(&base);
     }
 
+    #[cfg(unix)]
     #[test]
     fn rp208_a_written_marker_reads_back_and_is_private() {
         let dir = std::env::temp_dir().join(format!("rcmw-marker-w-{}", std::process::id()));
@@ -189,8 +194,13 @@ mod tests {
         };
         write(&dir, &m).unwrap();
         assert_eq!(read(&dir), Some(m));
-        use std::os::unix::fs::PermissionsExt;
-        assert_eq!(fs::metadata(dir.join(MARKER_NAME)).unwrap().permissions().mode() & 0o777, 0o600);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::metadata(dir.join(MARKER_NAME)).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        #[cfg(windows)]
+        assert_eq!(crate::os::private_problem(&dir.join(MARKER_NAME)), None);
         let _ = fs::remove_dir_all(&dir);
     }
 }

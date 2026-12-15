@@ -11,9 +11,12 @@
 //! 주인 해시는 늘 명시 URL 로 계산한다 — Python `auto` 워커의 폴더는 남의 폴더다(m5u F20).
 
 use std::collections::BTreeSet;
-use std::fs::OpenOptions;
 use std::io;
+#[cfg(unix)]
+use std::fs::OpenOptions;
+#[cfg(unix)]
 use std::os::fd::{AsRawFd, OwnedFd};
+#[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -141,12 +144,25 @@ pub fn owners_for(configured: &str, server: &str, server_name: &str, token_name:
     (primary, alts)
 }
 
+/// 세션 잠금을 쥔 것 — 놓으면(닫으면) 풀린다. POSIX 는 fd, Windows 는 잠금 바이트를 쥔 파일이다
+#[cfg(unix)]
+pub type SessionLock = OwnedFd;
+#[cfg(windows)]
+pub type SessionLock = std::fs::File;
+
+/// 프로세스 번호의 형 — POSIX `pid_t`(i32), Windows 에는 이 이름이 없어 같은 폭으로 둔다
+#[cfg(unix)]
+type PidT = libc::pid_t;
+#[cfg(windows)]
+type PidT = i32;
+
 // ── 락 ───────────────────────────────────────────────────────────────────────
 
 /// Python `try_lock`: `flock(LOCK_EX | LOCK_NB)` 로 잠가 본다. 잠그면 fd(놓으면 풀린다), 누가 쥐고
 /// 있거나 판정할 수 없으면 None. fd 는 close-on-exec 다 — 잡의 자손이 락을 물려받아 영영 「산
 /// 세션」으로 남지 않는다(RW2 b)
-pub fn try_lock(path: &Path) -> Option<OwnedFd> {
+#[cfg(unix)]
+pub fn try_lock(path: &Path) -> Option<SessionLock> {
     // Python `os.open(path, O_RDWR | O_CREAT, 0o600)` — 모드는 새로 만들 때만. std 는 O_CLOEXEC 를 단다
     let file = OpenOptions::new().read(true).write(true).create(true).truncate(false).mode(0o600).open(path).ok()?;
     let fd = OwnedFd::from(file);
@@ -155,6 +171,18 @@ pub fn try_lock(path: &Path) -> Option<OwnedFd> {
         return None;
     }
     Some(fd)
+}
+
+/// Windows: 잠금은 데이터 밖의 한 바이트(`os::LOCK_BYTE_OFFSET`)다 — Python 워커도 같은 자리를 잠그므로
+/// 서로 「쥠」으로 본다(WM78). 파일 핸들은 상속되지 않는다(잡의 자손이 잠금을 물려받지 않는다)
+#[cfg(windows)]
+pub fn try_lock(path: &Path) -> Option<SessionLock> {
+    let file = crate::os::open_private(
+        path,
+        &crate::os::PrivateOpen { read: true, write: true, mode: 0o600, ..crate::os::PrivateOpen::default() },
+    )
+    .ok()?;
+    crate::os::try_lock(&file).ok()?.then_some(file)
 }
 
 // ── 고아 판정 ────────────────────────────────────────────────────────────────
@@ -166,6 +194,13 @@ fn class_of(e: &io::Error) -> &'static str {
 
 /// 그룹에 신호를 보낸다(`libc::killpg`). `judge_orphan` 과 `SessionDir::prepare` 가 이 이름을
 /// `judge_orphan_with` 의 `send_group` 으로 넘긴다 — 시험은 그 자리에 EPERM 을 준다(M5x 결정 433)
+#[cfg(windows)]
+fn killpg_send(_pgid: i64, _sig: i32) -> io::Result<()> {
+    // Windows 의 그룹은 Job Object 다 — 고아 그룹을 끝내는 길은 R2 가 옮긴다
+    Err(crate::os::not_yet::error("signal a process group"))
+}
+
+#[cfg(unix)]
 fn killpg_send(pgid: i64, sig: i32) -> io::Result<()> {
     if unsafe { libc::killpg(pgid as libc::pid_t, sig) } == 0 {
         Ok(())
@@ -258,7 +293,7 @@ fn judge_orphan_with(
     let Some(pgid) = proc.get("pgid").and_then(Value::as_strict_int) else {
         return Verdict::Unknown; // 띄우는 순간 죽었을 수 있다
     };
-    if pgid <= 1 || libc::pid_t::try_from(pgid).is_err() {
+    if pgid <= 1 || PidT::try_from(pgid).is_err() {
         return Verdict::Unknown;
     }
     let pgid = pgid as i64;
@@ -291,6 +326,7 @@ fn judge_orphan_with(
     if recorded.as_str() != now.as_deref() { // mutcheck: rs-orphan-kill-no-lstart
         return Verdict::Confirmed; // pid 가 재사용됐다 — 원래 그룹은 없다. 손대지 않는다
     }
+    #[cfg(unix)]
     let pg = pgid as libc::pid_t;
     if let Err(e) = send_group(pgid, libc::SIGTERM) {
         return match e.raw_os_error() {
@@ -316,6 +352,7 @@ fn judge_orphan_with(
     };
     wait_gone(grace_seconds);
     if ident::group_alive(pgid) {
+        #[cfg(unix)]
         unsafe { libc::killpg(pg, libc::SIGKILL) }; // mutcheck: rs-orphan-term-ignoring-group-left
     }
     wait_gone(GONE_WAIT_SECONDS);
@@ -468,7 +505,7 @@ pub fn parse_iso(text: &str) -> Option<f64> {
             tm.tm_min = mi as libc::c_int;
             tm.tm_sec = sec as libc::c_int;
             tm.tm_isdst = -1;
-            i64::from(unsafe { libc::mktime(&mut tm) })
+            crate::os::local_mktime(&mut tm)
         }
     };
     Some(((utc as i128 * 1_000_000 + i128::from(us)) as f64) / 1e6)
@@ -495,7 +532,7 @@ pub struct DeadSession {
     pub session_id: String,
     pub path: PathBuf,
     /// D 의 `lock`. 등록이 받을 때까지 쥔다
-    pub lock: Option<OwnedFd>,
+    pub lock: Option<SessionLock>,
     /// (잡 id, 판정) — 폴더 이름의 글자 순서
     pub verdicts: Vec<(u64, Verdict)>,
     /// 숫자로 보이는데 잡 id(u64)로 못 읽은 잡 폴더 이름 — 판정하지 못했다
@@ -633,7 +670,7 @@ pub fn release_locks(dead: &mut [DeadSession]) -> usize {
 /// 이 프로세스의 세션 폴더 S 와 잠근 죽은 세션들(Python `RemoteWorker` 의 세션 부분)
 pub struct SessionDir {
     pub dir: PathBuf,
-    lock: Option<OwnedFd>,
+    lock: Option<SessionLock>,
     pub owner: Value,
     pub dead: Vec<DeadSession>,
     /// 등록에 실을 확인된 D(오래된 것부터)
@@ -950,7 +987,8 @@ pub fn proc_record(pid: Option<i64>, start: Option<&str>) -> Value {
     ])
 }
 
-#[cfg(test)]
+// POSIX 도구 · 모드 · 신호에 기댄 시험이다 — Windows 짝은 R2 가 더한다
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::os::unix::process::CommandExt;

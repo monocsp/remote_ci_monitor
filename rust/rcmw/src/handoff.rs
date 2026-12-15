@@ -283,6 +283,7 @@ pub fn parse(text: &str) -> Result<Handoff, String> {
 }
 
 /// fd 를 끝까지 읽고 닫는다(성공이든 실패든 닫는다)
+#[cfg(unix)]
 pub fn read_fd(fd: i32) -> Result<String, String> {
     use std::io::Read;
     use std::os::fd::FromRawFd;
@@ -299,6 +300,12 @@ pub fn read_fd(fd: i32) -> Result<String, String> {
         return Err(String::from("handoff: the document is too large"));
     }
     String::from_utf8(out).map_err(|_| String::from("handoff: not UTF-8"))
+}
+
+/// Windows 는 인계 문서를 상속 핸들로 받는다(`--handoff-handle`, R2). 지금은 아직이다
+#[cfg(windows)]
+pub fn read_fd(_fd: i32) -> Result<String, String> {
+    Err(crate::os::not_yet::text("handoff by inherited handle"))
 }
 
 #[cfg(test)]
@@ -450,6 +457,7 @@ mod tests {
         assert!(parse_args(&[]).is_err());
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw23_the_fd_is_read_and_closed() {
         use std::io::{Seek, Write};

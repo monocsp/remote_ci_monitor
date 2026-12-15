@@ -23,7 +23,9 @@ use std::ffi::OsStr;
 use std::fmt;
 use std::fs;
 use std::io::{self, Read, Write};
+#[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
@@ -601,21 +603,25 @@ fn parse_pax(data: &[u8]) -> Option<Vec<(String, Vec<u8>)>> {
 // ── realpath(Python posixpath, strict=ALLOW_MISSING) ─────────────────────────
 
 /// 경로 조각 쪼개기 — `/` 로
+#[cfg(unix)]
 fn parts(p: &[u8]) -> impl Iterator<Item = &[u8]> {
     p.split(|b| *b == b'/')
 }
 
+#[cfg(unix)]
 fn join(base: &Path, name: &[u8]) -> PathBuf {
     base.join(OsStr::from_bytes(name))
 }
 
 /// 있는 링크는 따라가고 없는 이름은 글자로 잇는다. 링크 고리는 오류(ELOOP)
+#[cfg(unix)]
 pub fn realpath(path: &Path) -> io::Result<PathBuf> {
     let mut seen: HashMap<PathBuf, Option<PathBuf>> = HashMap::new();
     let abs = if path.is_absolute() { path.to_path_buf() } else { std::env::current_dir()?.join(path) };
     join_real(PathBuf::from("/"), abs.as_os_str().as_bytes(), &mut seen, 0)
 }
 
+#[cfg(unix)]
 fn join_real(mut path: PathBuf, rest: &[u8], seen: &mut HashMap<PathBuf, Option<PathBuf>>, depth: usize) -> io::Result<PathBuf> {
     if depth > 64 {
         return Err(io::Error::from_raw_os_error(libc::ELOOP));
@@ -663,11 +669,13 @@ fn join_real(mut path: PathBuf, rest: &[u8], seen: &mut HashMap<PathBuf, Option<
     Ok(path)
 }
 
+#[cfg(unix)]
 fn within(target: &Path, dest: &Path) -> bool {
     target == dest || target.starts_with(dest)
 }
 
 /// Python `os.path.normpath`(링크 대상 글자)
+#[cfg(unix)]
 fn normpath(p: &[u8]) -> Vec<u8> {
     if p.is_empty() {
         return b".".to_vec();
@@ -697,10 +705,12 @@ fn normpath(p: &[u8]) -> Vec<u8> {
 
 // ── 풀기 ─────────────────────────────────────────────────────────────────────
 
+#[cfg(unix)]
 fn reject(kind: &'static str, m: &Member, log: String) -> Rejected {
     Rejected { kind, member: Some(m.name_text()).filter(|s| !s.is_empty()), log }
 }
 
+#[cfg(unix)]
 fn class_text(e: &io::Error) -> String {
     let class = crate::runner::error_class(e.raw_os_error());
     let text = crate::outbox::strerror(e).unwrap_or_else(|| e.to_string());
@@ -708,6 +718,7 @@ fn class_text(e: &io::Error) -> String {
 }
 
 /// 읽기 · OS 오류 → 거절(Python `_reject_kind`). OS 오류는 멤버 이름을 싣지 않는다
+#[cfg(unix)]
 fn from_io(e: io::Error) -> Rejected {
     match issue_of(&e) {
         Some(Issue::NotGzip) | Some(Issue::Zlib) | Some(Issue::BadTar) => {
@@ -721,6 +732,7 @@ fn from_io(e: io::Error) -> Rejected {
 
 /// 거르기를 지난 멤버
 #[derive(Debug)]
+#[cfg(unix)]
 struct Passed {
     name: Vec<u8>,
     mode: Option<u32>,
@@ -731,6 +743,7 @@ struct Passed {
 /// data 필터의 판정(Python 3.14 `tarfile._get_filtered_attrs(for_data=True)`). 링크는 만들 때 쓰는
 /// 이름(normpath)으로 본다 — 3.11 처럼 이름 그대로를 보면 `a -> d1/d2/d3` 뒤의 `a/../../../x` 가
 /// 거르기에서는 안쪽(dest/x), 만들 때는 바깥(dest/../../x)이다(P3 1라운드 #4)
+#[cfg(unix)]
 fn filtered(m: &Member, dest: &Path) -> Result<Passed, Rejected> {
     let mut name = m.name.clone();
     while name.first() == Some(&b'/') {
@@ -788,6 +801,7 @@ fn filtered(m: &Member, dest: &Path) -> Result<Passed, Rejected> {
     Ok(Passed { name, mode, link_source: None })
 }
 
+#[cfg(unix)]
 fn set_mtime(path: &Path, mtime: f64) {
     let secs = mtime.floor();
     let nanos = ((mtime - secs) * 1e9) as libc::c_long;
@@ -800,6 +814,7 @@ fn set_mtime(path: &Path, mtime: f64) {
     }
 }
 
+#[cfg(unix)]
 fn copy_out(src: &mut TarStream, size: u64, to: &mut fs::File) -> io::Result<()> {
     let mut left = size;
     let mut buf = vec![0u8; 64 * 1024];
@@ -817,6 +832,7 @@ fn copy_out(src: &mut TarStream, size: u64, to: &mut fs::File) -> io::Result<()>
     Ok(())
 }
 
+#[cfg(unix)]
 fn make_parents(target: &Path) -> io::Result<()> {
     if let Some(parent) = target.parent() {
         if !parent.exists() {
@@ -826,6 +842,7 @@ fn make_parents(target: &Path) -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
 fn extract_one(src: &mut TarStream, m: &Member, passed: &Passed, dest: &Path) -> io::Result<()> {
     let mode = passed.mode;
     let mut trimmed = passed.name.clone();
@@ -873,8 +890,21 @@ fn extract_one(src: &mut TarStream, m: &Member, passed: &Passed, dest: &Path) ->
     Ok(())
 }
 
+/// Windows 의 풀기(재분석 지점을 따라가지 않는 열기 · 심링크 정책 · 수정 시각)는 R2 가 옮긴다
+#[cfg(windows)]
+pub fn extract_tree(_tar_path: &Path, _workspace: &Path) -> Result<usize, TreeError> {
+    Err(TreeError::Io(crate::os::not_yet::error("tree extraction")))
+}
+
+/// Windows 의 경로 풀이는 R2 가 옮긴다
+#[cfg(windows)]
+pub fn realpath(_path: &Path) -> io::Result<PathBuf> {
+    Err(crate::os::not_yet::error("realpath of a workspace"))
+}
+
 /// Python `materialize.extract_tree`: 워크스페이스를 비우고 만든 뒤 멤버마다 거르며 푼다. 푼 멤버
 /// 수. 거절이면 워크스페이스를 지운다
+#[cfg(unix)]
 pub fn extract_tree(tar_path: &Path, workspace: &Path) -> Result<usize, TreeError> {
     if fs::symlink_metadata(workspace).is_ok() {
         fs::remove_dir_all(workspace).map_err(TreeError::Io)?;
@@ -887,6 +917,7 @@ pub fn extract_tree(tar_path: &Path, workspace: &Path) -> Result<usize, TreeErro
     out.map_err(TreeError::Rejected)
 }
 
+#[cfg(unix)]
 fn extract_into(tar_path: &Path, workspace: &Path) -> Result<usize, Rejected> {
     let file = fs::File::open(tar_path).map_err(from_io)?;
     let mut gz = Gz::new(io::BufReader::new(file));
@@ -918,7 +949,8 @@ fn extract_into(tar_path: &Path, workspace: &Path) -> Result<usize, Rejected> {
     Ok(count)
 }
 
-#[cfg(test)]
+// POSIX 도구 · 모드 · 신호에 기댄 시험이다 — Windows 짝은 R2 가 더한다
+#[cfg(all(test, unix))]
 pub(crate) mod tests {
     use super::*;
     use crate::outbox::json::{self, Value};

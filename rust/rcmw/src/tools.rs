@@ -8,8 +8,10 @@
 //! 기준이다. shim 은 도구 이름 목록이 아니라 `/usr/bin/` 바로 아래의 `libxcselect` 바이트로 판별하고,
 //! CLT 가 없으면 「없음」이다(실행하면 설치 대화상자가 뜬다).
 
+#[cfg(unix)]
 use std::ffi::CString;
 use std::io::Read;
+#[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -51,12 +53,20 @@ impl Shim<'static> {
 }
 
 /// `access(path, X_OK)` 와 「있고 폴더가 아님」 — Python `shutil._access_check`
+#[cfg(unix)]
 fn access_check(path: &Path) -> bool {
     let Ok(c) = CString::new(path.as_os_str().as_bytes()) else {
         return false;
     };
     let ok = unsafe { libc::access(c.as_ptr(), libc::F_OK | libc::X_OK) } == 0;
     ok && std::fs::metadata(path).is_ok_and(|m| !m.is_dir())
+}
+
+/// Windows 의 도구 찾기(PATHEXT 순서 · `;` 로 나눈 PATH)는 아직이다 — R2 가 옮긴다. 그때까지 어떤
+/// 도구도 찾지 못한 것으로 답한다(틀린 파일을 실행하지 않는다)
+#[cfg(windows)]
+fn access_check(_path: &Path) -> bool {
+    false
 }
 
 /// Python `os.path.join(dir, name)`(name 에 `/` 가 없을 때)
@@ -302,7 +312,8 @@ pub fn preflight_lines(requires: &[String], missing: &[String]) -> Vec<String> {
     vec![format!("[rcm] required tools: {}", verdicts.join(" · "))]
 }
 
-#[cfg(test)]
+// POSIX 의 파일 모드와 macOS shim 벡터에 기댄 시험이다 — Windows 짝은 R2 가 PATHEXT 와 함께 더한다
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::outbox::json::{self, Value};

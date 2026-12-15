@@ -196,14 +196,7 @@ pub fn session_id() -> String {
 }
 
 fn fill_random(buf: &mut [u8]) {
-    use std::io::Read;
-    // getentropy(2) 는 macOS · Linux(glibc 2.25+) 둘 다 있다. 실패하면 /dev/urandom
-    // SAFETY: buf 는 256 바이트 이하의 쓸 수 있는 메모리다
-    if unsafe { libc::getentropy(buf.as_mut_ptr().cast(), buf.len()) } == 0 {
-        return;
-    }
-    let mut f = std::fs::File::open("/dev/urandom").expect("no CSPRNG on this machine");
-    f.read_exact(buf).expect("cannot read /dev/urandom");
+    crate::os::fill_random(buf);
 }
 
 /// `urllib.parse.quote(value, safe="")`

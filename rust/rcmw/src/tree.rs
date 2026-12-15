@@ -74,7 +74,8 @@ pub fn materialize_tree(client: &WorkerClient, data_dir: &Path, job_id: u64, wor
     }
 }
 
-#[cfg(test)]
+// POSIX 도구 · 모드 · 신호에 기댄 시험이다 — Windows 짝은 R2 가 더한다
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::http::testserver::{json as answer, start};

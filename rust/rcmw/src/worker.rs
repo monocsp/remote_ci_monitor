@@ -189,7 +189,6 @@ pub fn move_chain(data_dir: &Path, now: f64) -> u32 {
 /// `server-moved.json` 을 쓴다 — 0600, 임시 파일 → `fsync` → 이름 바꾸기(Python `write_server_moved`).
 /// `from` 은 설정의 글이다
 pub fn write_server_moved(h: &Handoff, to: &str, now: f64) -> std::io::Result<()> {
-    use std::os::unix::fs::OpenOptionsExt;
     std::fs::create_dir_all(&h.data_dir)?;
     let chain = move_chain(&h.data_dir, now) + 1; // 앞 옮김이 600초 안이면 하나 늘고 아니면 1
     let doc = Value::Object(vec![
@@ -203,7 +202,10 @@ pub fn write_server_moved(h: &Handoff, to: &str, now: f64) -> std::io::Result<()
     static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let seq = SEQ.fetch_add(1, Ordering::SeqCst);
     let tmp = h.data_dir.join(format!("{MOVED_FILE}.{}.{seq}.tmp", std::process::id()));
-    let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
+    let mut f = crate::os::open_private(
+        &tmp,
+        &crate::os::PrivateOpen { write: true, truncate: true, mode: 0o600, ..crate::os::PrivateOpen::default() },
+    )?;
     f.write_all(json::dumps_sorted(&doc).as_bytes())?;
     f.sync_all()?;
     drop(f);
@@ -3702,7 +3704,10 @@ extern "C" fn on_signal(sig: libc::c_int) {
         }
         // SAFETY: write(2) 와 _exit(2) 는 신호 처리기에서 부를 수 있다
         unsafe {
+            #[cfg(unix)]
             libc::write(2, buf.as_ptr().cast(), n);
+            #[cfg(windows)]
+            libc::write(2, buf.as_ptr().cast(), n as u32);
             libc::_exit(1);
         }
     }
@@ -3710,16 +3715,9 @@ extern "C" fn on_signal(sig: libc::c_int) {
 }
 
 fn install_signals() {
-    for sig in [libc::SIGTERM, libc::SIGINT] {
-        // SAFETY: 처리기는 위의 async-signal-safe 함수다
-        unsafe {
-            let mut sa: libc::sigaction = std::mem::zeroed();
-            sa.sa_sigaction = on_signal as *const () as usize;
-            sa.sa_flags = libc::SA_RESTART;
-            libc::sigemptyset(&mut sa.sa_mask);
-            libc::sigaction(sig, &sa, std::ptr::null_mut());
-        }
-    }
+    // 처리기는 위의 async-signal-safe 함수다. POSIX 는 SIGTERM · SIGINT, Windows 는 콘솔 신호(Ctrl-C ·
+    // Ctrl-Break · 닫기 · 로그오프 · 종료)를 같은 처리기로 보낸다 — 플랫폼 층이 건다
+    let _ = crate::os::install_shutdown_handler(on_signal);
 }
 
 /// 첫 신호는 도는 잡을 `lost` + `worker stopped` 로 보고하고 종료 0(RW23)
@@ -3742,13 +3740,9 @@ fn watch_signals(stopping: Arc<Worker>) {
 }
 
 fn short_hostname() -> String {
-    let mut buf = [0u8; 256];
-    // SAFETY: 버퍼 길이를 넘기지 않는다
-    if unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } != 0 {
+    let Some(name) = crate::os::hostname() else {
         return String::new();
-    }
-    let end = buf.iter().position(|b| *b == 0).unwrap_or(buf.len());
-    let name = String::from_utf8_lossy(&buf[..end]).to_string();
+    };
     name.split('.').next().unwrap_or("").to_string()
 }
 
@@ -3825,7 +3819,8 @@ pub fn main(args: &[String]) -> i32 {
     }
 }
 
-#[cfg(test)]
+// POSIX 도구 · 모드 · 신호에 기댄 시험이다 — Windows 짝은 R2 가 더한다
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::http::testserver::{json as answer, start};

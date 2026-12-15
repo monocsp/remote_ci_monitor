@@ -12,6 +12,7 @@
 //! 읽어 버린다. 모두 함께 돈다 — 가장 긴 시한 하나만 기다린다.
 
 use std::io::Read;
+#[cfg(unix)]
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
@@ -157,6 +158,7 @@ impl Live {
     pub fn kill_probes(&self) -> usize {
         let mut st = lock(&self.st);
         st.0 = true;
+        #[cfg(unix)]
         for g in &st.1 {
             // SAFETY: killpg 는 실패해도 해가 없다
             unsafe { libc::killpg(*g, libc::SIGKILL) };
@@ -165,6 +167,13 @@ impl Live {
     }
 }
 
+#[cfg(windows)]
+fn kill_group(child: &mut Child) {
+    // 프로브의 프로세스 트리(Job Object)는 R2 가 옮긴다 — 지금은 리더만 끝낸다
+    let _ = child.kill();
+}
+
+#[cfg(unix)]
 fn kill_group(child: &mut Child) {
     let pid = child.id() as i32;
     // SAFETY: 그 자식이 세션 리더라 pid = pgid 다
@@ -190,11 +199,25 @@ fn drain(mut r: impl Read + Send + 'static) -> std::thread::JoinHandle<Vec<u8>> 
     })
 }
 
+#[cfg(unix)]
 fn rc_of(status: std::process::ExitStatus) -> Option<i32> {
     status.code().or_else(|| status.signal().map(|s| -s))
 }
 
+#[cfg(windows)]
+fn rc_of(status: std::process::ExitStatus) -> Option<i32> {
+    status.code()
+}
+
+/// Windows 의 프로브 실행(PATHEXT 찾기 · Job Object 트리)은 R2 가 옮긴다 — 지금은 이유를 돌려준다
+#[cfg(windows)]
+pub fn run_probe(_probe: &Probe, _env: &[(String, String)], _shim: &Shim<'_>, _live: &Live) -> ProbeResult {
+    let why = crate::os::not_yet::text("probe process");
+    normalize(Some(why.as_bytes()), Some(1), false, false)
+}
+
 /// 프로브 하나(Python `_run_probe` · `_wait_probe`)
+#[cfg(unix)]
 pub fn run_probe(probe: &Probe, env: &[(String, String)], shim: &Shim<'_>, live: &Live) -> ProbeResult {
     let missing = || normalize(None, None, true, false);
     let path = env.iter().find(|(k, _)| k == "PATH").map(|(_, v)| v.as_str()).unwrap_or("");
@@ -245,6 +268,7 @@ pub fn run_probe(probe: &Probe, env: &[(String, String)], shim: &Shim<'_>, live:
 /// 우두머리가 끝났나 — 거두지 않고 본다(`waitid` + `WNOWAIT`). 끝난 우두머리는 좀비로 남아 pid(=
 /// pgid)를 쥔다. 그래서 끝낼 목록에서 뺀 뒤에 거두면 그사이 그 번호가 다른 그룹에 쓰이지 않는다
 /// (P6-1 T4). 못 보면(오류) 끝난 것으로 본다 — 거두는 `wait` 가 답을 준다
+#[cfg(unix)]
 pub(crate) fn leader_exited(pid: i32) -> bool {
     // SAFETY: siginfo_t 는 0 으로 채워도 되는 C 구조체다
     let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
@@ -254,6 +278,7 @@ pub(crate) fn leader_exited(pid: i32) -> bool {
 }
 
 /// 그 프로브를 끝낼 목록에서 빼고 나서 우두머리를 거둔다. 이 순서라야 kill_probes 가 거둔 pgid 를 못 본다
+#[cfg(unix)]
 fn reap(child: &mut Child, live: &Live) -> Option<std::process::ExitStatus> {
     let pid = child.id() as i32;
     lock(&live.st).1.retain(|g| *g != pid);
@@ -262,6 +287,7 @@ fn reap(child: &mut Child, live: &Live) -> Option<std::process::ExitStatus> {
     status
 }
 
+#[cfg(unix)]
 fn waited(child: &mut Child, probe: &Probe, live: &Live) -> ProbeResult {
     let pid = child.id() as i32;
     let timeout = Duration::from_secs(probe.timeout_seconds);
@@ -550,7 +576,8 @@ pub fn process_env() -> Vec<(String, String)> {
         .collect()
 }
 
-#[cfg(test)]
+// POSIX 도구 · 모드 · 신호에 기댄 시험이다 — Windows 짝은 R2 가 더한다
+#[cfg(all(test, unix))]
 pub(crate) mod tests {
     use super::*;
     use crate::http::testserver::{json as answer, start};

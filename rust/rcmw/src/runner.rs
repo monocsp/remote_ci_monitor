@@ -21,8 +21,9 @@
 use std::ffi::{CString, OsStr, OsString};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
+#[cfg(unix)]
 use std::os::fd::AsRawFd;
-use std::os::unix::ffi::OsStrExt;
+#[cfg(unix)]
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -30,8 +31,18 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
+#[cfg(windows)]
+use crate::os::OsStrBytes;
+#[cfg(unix)]
+use std::os::unix::ffi::OsStrExt;
 use crate::outbox::json::{self, Value};
 use crate::tools;
+
+/// 그룹을 끝내는 신호 — POSIX 는 SIGKILL, Windows 는 트리를 끝내는 자리표시(번호만 같다)
+#[cfg(unix)]
+const SIGKILL: libc::c_int = libc::SIGKILL;
+#[cfg(windows)]
+const SIGKILL: libc::c_int = 9;
 
 pub const READ_CHUNK: usize = 65536;
 pub const POLL_SECONDS: f64 = 1.0;
@@ -46,7 +57,14 @@ pub const PHASE_EXECUTING: &str = "executing";
 /// Python `os.defpath` — 잡 env 에 PATH 가 없을 때 `argv[0]` 을 찾는 자리
 const DEFPATH: &str = "/bin:/usr/bin";
 
+/// 러너의 단조 시계 — Python `time.monotonic()` 과 같은 것(Windows 는 플랫폼 층의 시계)
+#[cfg(windows)]
+pub fn monotonic() -> f64 {
+    crate::os::monotonic_ns() as f64 / 1e9
+}
+
 /// 러너의 단조 시계 — Python `time.monotonic()` 과 같은 것(macOS CLOCK_UPTIME_RAW, 그 밖 MONOTONIC)
+#[cfg(unix)]
 pub fn monotonic() -> f64 {
     #[cfg(target_os = "macos")]
     const CLOCK: libc::clockid_t = libc::CLOCK_UPTIME_RAW;
@@ -73,7 +91,10 @@ pub fn error_class(errno: Option<i32>) -> &'static str {
     match e {
         libc::EAGAIN | libc::EALREADY | libc::EINPROGRESS => "BlockingIOError",
         libc::ECHILD => "ChildProcessError",
+        #[cfg(unix)]
         libc::EPIPE | libc::ESHUTDOWN => "BrokenPipeError",
+        #[cfg(windows)]
+        libc::EPIPE => "BrokenPipeError",
         libc::ECONNABORTED => "ConnectionAbortedError",
         libc::ECONNREFUSED => "ConnectionRefusedError",
         libc::ECONNRESET => "ConnectionResetError",
@@ -394,6 +415,7 @@ impl Default for RunOptions<'_> {
 // ── 띄우기 ───────────────────────────────────────────────────────────────────
 
 /// 자식에서 쓸 미리 만든 C 문자열들(fork 뒤에는 할당하지 않는다)
+#[cfg(unix)]
 struct Exec {
     candidates: Vec<CString>,
     argv: Vec<CString>,
@@ -404,33 +426,40 @@ struct Exec {
 }
 
 /// 포인터 배열을 자식 클로저로 옮긴다 — `pre_exec` 는 fork 된 자식에서 한 번만 돈다
+#[cfg(unix)]
 struct ExecPtrs {
     exec: Exec,
     argv: Vec<*const libc::c_char>,
     envp: Vec<*const libc::c_char>,
 }
 
+#[cfg(unix)]
 unsafe impl Send for ExecPtrs {}
+#[cfg(unix)]
 unsafe impl Sync for ExecPtrs {}
 
+#[cfg(unix)]
 fn cstring(s: &[u8]) -> Result<CString, RunnerError> {
     // argv · env 의 NUL 은 Python Popen 의 ValueError 다 — 프로세스는 뜨지 않는다
     CString::new(s).map_err(|_| RunnerError::new("launch_failed", "embedded null byte".into()).arg("error", "ValueError")) // mutcheck: rs-popen-error-not-launch-failed
 }
 
 /// 이 프로세스의 열린 fd 가운데 3번 이상(목록을 못 읽으면 None)
+#[cfg(unix)]
 fn listed_fds() -> Option<Vec<libc::c_int>> {
     let dir = if cfg!(target_os = "linux") { "/proc/self/fd" } else { "/dev/fd" };
     let entries = std::fs::read_dir(dir).ok()?;
     Some(entries.filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok()).filter(|fd| *fd > 2).collect())
 }
 
+#[cfg(unix)]
 fn open_max() -> libc::c_int {
     let n = unsafe { libc::sysconf(libc::_SC_OPEN_MAX) };
     if n <= 0 || n > 1 << 20 { 1 << 20 } else { n as libc::c_int }
 }
 
 /// Python `os.get_exec_path(env)` 의 후보들 — `argv[0]` 에 `/` 가 있으면 그것 하나
+#[cfg(unix)]
 fn exec_candidates(argv0: &str, env: &[(OsString, OsString)]) -> Vec<Vec<u8>> {
     if argv0.contains('/') {
         return vec![argv0.as_bytes().to_vec()];
@@ -450,6 +479,7 @@ fn exec_candidates(argv0: &str, env: &[(OsString, OsString)]) -> Vec<Vec<u8>> {
 }
 
 /// 자식 쪽(fork 뒤 · exec 전). 비동기 신호 안전한 호출만 한다
+#[cfg(unix)]
 fn child_setup(p: &ExecPtrs) -> io::Result<()> {
     unsafe {
         if libc::setsid() < 0 {
@@ -497,7 +527,7 @@ unsafe fn errno_location() -> *mut libc::c_int {
     unsafe { libc::__error() }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 unsafe fn errno_location() -> *mut libc::c_int {
     unsafe { libc::__errno_location() }
 }
@@ -513,7 +543,17 @@ struct Spawned {
     reader: io::PipeReader,
 }
 
+/// Windows 의 잡 띄우기(Job Object 트리 · PATHEXT 찾기 · 상속 목록)는 R2 가 옮긴다 — 지금은 이유를
+/// 돌려준다
+#[cfg(windows)]
+fn spawn(_argv: &[String], _env: &[(OsString, OsString)], _cwd: &Path, shown: &str) -> Result<Spawned, RunFailure> {
+    let why = crate::os::not_yet::text("job process");
+    let e = RunnerError::new("launch_failed", format!("cannot start {}: {why}", py_repr(shown))).arg("error", "OSError");
+    Err(RunFailure::Runner(e.gone(Some(true))))
+}
+
 /// `shown` 은 잡 로그의 원문에 둘 `argv[0]` — 감독자로 감쌌어도 프리셋의 명령이다(Python 과 같다)
+#[cfg(unix)]
 fn spawn(argv: &[String], env: &[(OsString, OsString)], cwd: &Path, shown: &str) -> Result<Spawned, RunFailure> {
     let Some(argv0) = argv.first() else {
         // Python 은 `args[0]` 의 IndexError — 프로세스는 뜨지 않았다
@@ -561,12 +601,26 @@ fn spawn(argv: &[String], env: &[(OsString, OsString)], cwd: &Path, shown: &str)
     }
 }
 
+/// 종료 상태 → Python `returncode`
+#[cfg(windows)]
+fn returncode(status: ExitStatus) -> i32 {
+    status.code().unwrap_or(-1)
+}
+
 /// 종료 상태 → Python `returncode`(신호면 음수)
+#[cfg(unix)]
 fn returncode(status: ExitStatus) -> i32 {
     status.code().unwrap_or_else(|| -status.signal().unwrap_or(0))
 }
 
+/// Windows 는 신호가 없다 — 트리(Job Object)를 끝내는 일은 R2 가 옮기고, 지금은 리더만 끝낸다
+#[cfg(windows)]
+fn signal_group(child: &mut Child, _sig: libc::c_int) {
+    let _ = child.kill();
+}
+
 /// Python `signal_group`: 그룹 전체에(손자까지). 그룹에 못 보내면(EPERM) 아직 안 거둔 프로세스에만
+#[cfg(unix)]
 fn signal_group(child: &mut Child, sig: libc::c_int) {
     let pid = child.id() as libc::pid_t;
     if unsafe { libc::killpg(pid, sig) } == 0 {
@@ -772,7 +826,36 @@ impl Drop for StopReader {
     }
 }
 
+/// Windows 는 `poll` 이 없다 — 막히는 읽기로 EOF(프로세스가 끝나 파이프가 닫힘)까지 읽는다
+#[cfg(windows)]
+fn start_reader(mut reader: io::PipeReader, stop: Arc<AtomicBool>, job_id: i64) -> mpsc::Receiver<Option<Vec<u8>>> {
+    let (tx, rx) = mpsc::channel();
+    let spawned = std::thread::Builder::new().name(format!("rcm-reader-{job_id}")).spawn(move || {
+        let mut buf = vec![0u8; READ_CHUNK];
+        while !stop.load(Ordering::SeqCst) {
+            match reader.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if tx.send(Some(buf[..n].to_vec())).is_err() {
+                        break;
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            }
+        }
+        let _ = tx.send(None);
+    });
+    if spawned.is_err() {
+        let (tx2, rx2) = mpsc::channel();
+        let _ = tx2.send(None);
+        return rx2;
+    }
+    rx
+}
+
 /// 파이프를 읽어 조각을 넘기는 스레드. 멈춤 표지를 보거나 받는 쪽이 사라지면 파이프를 닫고 끝난다
+#[cfg(unix)]
 fn start_reader(mut reader: io::PipeReader, stop: Arc<AtomicBool>, job_id: i64) -> mpsc::Receiver<Option<Vec<u8>>> {
     let (tx, rx) = mpsc::channel();
     let fd = reader.as_raw_fd();
@@ -877,7 +960,7 @@ impl Pumping<'_> {
         }
         let kill_due = self.term_mono.is_some_and(|t0| !self.result.kill_sent && (self.mono)() - t0 >= self.grace); // mutcheck: rs-runner-grace-wall-clock
         if kill_due {
-            signal_group(child, libc::SIGKILL);
+            signal_group(child, SIGKILL);
             self.result.kill_sent = true;
         }
     }
@@ -970,7 +1053,7 @@ fn pump(
     let status = match wait_for(child, spec.grace_seconds as f64 + 5.0) {
         Some(s) => s,
         None => {
-            signal_group(child, libc::SIGKILL);
+            signal_group(child, SIGKILL);
             child.wait().map_err(|e| Broke::Observer(e.to_string()))?
         }
     };
@@ -1001,7 +1084,7 @@ fn reap_group(child: &mut Child, p: &mut Pumping<'_>) -> bool {
     let _ = leader_end;
     while group_alive(pgid) {
         if !p.result.kill_sent && (p.mono)() >= kill_at {
-            signal_group(child, libc::SIGKILL);
+            signal_group(child, SIGKILL);
             p.result.kill_sent = true;
         }
         if p.result.kill_sent && (p.mono)() >= kill_at + GROUP_GONE_WAIT_SECONDS {
@@ -1019,7 +1102,7 @@ fn abandon(child: &mut Child, spec: &RunSpec) -> bool {
     // mutcheck: rs-runner-abandon-leaves-group
     signal_group(child, libc::SIGTERM);
     let _ = wait_for(child, spec.grace_seconds as f64);
-    signal_group(child, libc::SIGKILL);
+    signal_group(child, SIGKILL);
     let reaped = wait_for(child, GROUP_GONE_WAIT_SECONDS).is_some();
     let until = Instant::now() + Duration::from_secs_f64(GROUP_GONE_WAIT_SECONDS);
     while group_alive(child.id()) && Instant::now() < until {
@@ -1073,7 +1156,8 @@ pub fn result_outcome(result: &RunResult, timeout_seconds: Option<u64>, self_sto
     Outcome { outcome, summary: None, summary_code: None, summary_args: None }
 }
 
-#[cfg(test)]
+// POSIX 도구 · 모드 · 신호에 기댄 시험이다 — Windows 짝은 R2 가 더한다
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, AtomicUsize};

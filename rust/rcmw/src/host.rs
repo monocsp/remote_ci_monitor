@@ -13,6 +13,7 @@
 
 use std::collections::VecDeque;
 use std::io::Read;
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -50,7 +51,7 @@ pub fn platform() -> &'static str {
 
 // ── 명령 ───────────────────────────────────────────────────────────────────
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 thread_local! {
     /// 시험 빌드에서만: 이 스레드의 `run_command` 가 killpg 를 부른 순간마다, 그 우두머리가 아직 거두지
     /// 않은 이 프로세스의 자식이었나(triage-1 L3). 거둔 뒤의 killpg 는 남의 그룹 번호일 수 있다
@@ -59,7 +60,7 @@ thread_local! {
 
 /// 시험 빌드에서만: killpg 직전에 우두머리 `pid` 가 아직 거두지 않은 자식인지 적는다. `waitid` 에
 /// `WNOWAIT` 를 주어 거두지 않고 본다 — 거뒀으면 ECHILD 로 -1 이다
-#[cfg(test)]
+#[cfg(all(test, unix))]
 fn note_killpg(pid: i32) {
     // SAFETY: siginfo_t 는 0 으로 채워도 되는 C 구조체다. WNOWAIT 라 거두지 않는다
     let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
@@ -67,12 +68,19 @@ fn note_killpg(pid: i32) {
     KILLPG_UNREAPED.with(|k| k.borrow_mut().push(rc == 0));
 }
 
-#[cfg(not(test))]
+#[cfg(all(not(test), unix))]
 #[inline(always)]
 fn note_killpg(_pid: i32) {}
 
+/// Windows 의 명령 실행(PATHEXT 찾기 · Job Object 트리)은 R2 가 옮긴다 — 지금은 못 띄운 것으로 답한다
+#[cfg(windows)]
+pub fn run_command(_argv: &[&str], _env: Option<&[(&str, &str)]>, _timeout: Duration) -> Option<(i32, String)> {
+    None
+}
+
 /// 명령 하나의 (종료 코드, stdout). 못 띄웠거나 시한을 넘겼으면 None. `env` 가 있으면 그것만
 /// 넘기고(실행 파일도 그 PATH 로 찾는다) 없으면 이 프로세스의 env 를 물려준다
+#[cfg(unix)]
 pub fn run_command(argv: &[&str], env: Option<&[(&str, &str)]>, timeout: Duration) -> Option<(i32, String)> {
     let (first, rest) = argv.split_first()?;
     let exe = match env {
@@ -137,6 +145,7 @@ pub fn run_command(argv: &[&str], env: Option<&[(&str, &str)]>, timeout: Duratio
 
 /// stdout 에 읽을 것이 있으면(많아야 10ms 기다린다) 읽어 `buf` 에 붙인다. 파이프가 닫혔으면(EOF ·
 /// 오류) 거짓이다
+#[cfg(unix)]
 fn read_ready(out: &mut std::process::ChildStdout, buf: &mut Vec<u8>) -> bool {
     use std::os::fd::AsRawFd;
     let mut fds = libc::pollfd { fd: out.as_raw_fd(), events: libc::POLLIN, revents: 0 };
@@ -309,8 +318,7 @@ pub fn host_facts(python: Option<&str>) -> Value {
             container = fact(&["systemd-detect-virt", "-c"]).map(|v| v != "none");
         }
     }
-    // SAFETY: geteuid 는 실패하지 않는다
-    let root = unsafe { libc::geteuid() } == 0;
+    let root = crate::os::is_root();
     let pm = PACKAGE_MANAGERS.iter().find(|n| crate::tools::which(n, FACT_PATH).is_some()).map(|n| n.to_string());
     let opt = |v: Option<bool>| v.map_or(Value::Null, Value::Bool);
     json::object(vec![
@@ -750,17 +758,7 @@ pub fn parse_nvidia_smi(text: &str) -> Option<Value> {
 
 /// 그 경로가 앉은 파일 시스템의 사용량(Python `shutil.disk_usage`)
 pub fn disk_usage(path: &std::path::Path) -> Option<Value> {
-    use std::os::unix::ffi::OsStrExt;
-    let c = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
-    // SAFETY: c 는 NUL 로 끝나고 st 는 쓸 수 있는 메모리다
-    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
-    if unsafe { libc::statvfs(c.as_ptr(), &mut st) } != 0 {
-        return None;
-    }
-    let frsize = st.f_frsize as i128;
-    let total = st.f_blocks as i128 * frsize;
-    let free = st.f_bavail as i128 * frsize;
-    let used = (st.f_blocks as i128 - st.f_bfree as i128) * frsize;
+    let (used, free, total) = crate::os::disk_usage(path)?;
     Some(json::object(vec![
         ("used_bytes", Value::Int(used)),
         ("free_bytes", Value::Int(free)),
@@ -770,16 +768,12 @@ pub fn disk_usage(path: &std::path::Path) -> Option<Value> {
 }
 
 fn loadavg() -> Option<[f64; 3]> {
-    let mut l = [0f64; 3];
-    // SAFETY: 세 칸 배열
-    let n = unsafe { libc::getloadavg(l.as_mut_ptr(), 3) };
-    (n == 3).then(|| [round_to(l[0], 2), round_to(l[1], 2), round_to(l[2], 2)])
+    let l = crate::os::loadavg()?;
+    Some([round_to(l[0], 2), round_to(l[1], 2), round_to(l[2], 2)])
 }
 
 fn cpu_count() -> Option<i128> {
-    // SAFETY: sysconf 는 실패하면 -1
-    let n = unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) };
-    (n > 0).then_some(n as i128)
+    crate::os::online_cpus().map(i128::from)
 }
 
 fn load_value(l: Option<[f64; 3]>) -> Value {
@@ -996,7 +990,8 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
     (if m <= 2 { y + 1 } else { y }, m, d)
 }
 
-#[cfg(test)]
+// POSIX 도구 · 모드 · 신호에 기댄 시험이다 — Windows 짝은 R2 가 더한다
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
