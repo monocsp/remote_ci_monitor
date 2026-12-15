@@ -29,6 +29,7 @@ from remote_ci_monitor import (
     setup,
     submissions,
     winapi,
+    worker_binaries,
     worker_keeper,
 )
 from remote_ci_monitor.core import setup as core_setup
@@ -680,11 +681,24 @@ def test_wm68_no_call_site_asks_for_the_config_folder_without_a_file_name():
     bare = []
     for path in sorted(src.rglob("*.py")):
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-            if not isinstance(node, ast.Call) or node.args or node.keywords:
+            if not isinstance(node, ast.Call):
                 continue
             fn = node.func
-            called = fn.id if isinstance(fn, ast.Name) else getattr(fn, "attr", "")
-            if called in ("user_config_dir", "config_dir"):
+            if isinstance(fn, ast.Name) and fn.id == "user_config_dir":
+                given = node.args[0] if node.args else None  # 첫 자리 인자가 이름이다
+            elif (
+                isinstance(fn, ast.Attribute)
+                and fn.attr == "config_dir"
+                and isinstance(fn.value, ast.Name)
+                and fn.value.id == "paths"
+            ):
+                given = None  # `paths.config_dir` 의 이름은 키워드로만 준다
+            else:
+                continue
+            for kw in node.keywords:
+                if kw.arg == "name":
+                    given = kw.value
+            if given is None or (isinstance(given, ast.Constant) and given.value is None):
                 bare.append(f"{path.name}:{node.lineno}")
     assert bare == []
 
@@ -788,3 +802,77 @@ def test_wm119_release_golive_refuses_before_a_server_job_exists(pc):
     with pytest.raises(paths.Moving):
         cli._release_golive(Client(), "demo", args)
     assert posts == []
+
+
+def test_wm70_a_server_setup_with_an_explicit_data_dir_never_hints(pc, capsys):
+    put(pc.old_server / "rcm.db")  # 옛 배치의 서버 데이터만 있다
+    mine = pc.home.parent / "mine"
+    args = SimpleNamespace(
+        config=str(mine / "server.toml"),
+        label=None,
+        service_file=None,
+        data_dir=str(mine / "data"),
+        bind="127.0.0.1",
+        port=8787,
+        lanes=1,
+        advertise=None,
+        reuse_data_dir=False,
+    )
+    plan = setup._server(args, None, setup.World(platform="win32"), "coordinator", [])
+    assert plan.config == mine / "server.toml"
+    assert capsys.readouterr().err == ""  # 옛 자리 안내도 경고도 없다
+    mark(pc, {"phase": "moving"})
+    setup._server(args, None, setup.World(platform="win32"), "coordinator", [])  # 막히지도 않는다
+    assert capsys.readouterr().err == ""
+
+
+# ── P3 2라운드: 런타임이 쓰는 이름은 모두 닫힌 목록 아니면 이름 붙은 제외 목록에 ─────────────────
+
+
+def test_wm151_the_closed_list_holds_the_files_the_runtime_writes_under_the_places():
+    from remote_ci_monitor import client, config_lock
+
+    wrote = {
+        "config": [
+            *core_setup.CONFIG_NAMES.values(),
+            client.SERVER_MOVED_FILE,
+            follow.PIN_FILE,
+            core_setup.staged_service_dir(Path("x") / "worker.toml").name,
+        ],
+        "state": [submissions.STATE_FILE],
+        "cache": [follow.RECORD, follow.CLIENTS_DIR, worker_binaries.CACHE_DIR],
+        "logs": [paths.KEEPER_LOG, paths.KEEPER_LOG + ".1"],
+        "data": ["rcm", "rcm-worker"],  # 데이터 폴더는 통째로 옮긴다 — 안의 이름은 따로 적지 않는다
+    }
+    missing = {
+        place: [n for n in names if n not in paths.MOVE_NAMES and not paths.is_transient(n)]
+        for place, names in wrote.items()
+    }
+    assert {k: v for k, v in missing.items() if v} == {}
+    # 같은 이름이 한 번에 두 목록에 있지 않다
+    assert not [n for n in paths.MOVE_NAMES if paths.is_transient(n)]
+    # 잠금 · 임시 · 동적 이름은 닫힌 목록에 넣지 않고 제외 목록이 이름을 붙여 거른다
+    transient = [
+        config_lock.lock_path(Path("worker.toml")).name,
+        submissions.STATE_FILE + ".lock",
+        "helper-handover.lock",
+        "helper-retired.lock",
+        "left.lock",
+        worker_binaries.TMP_PREFIX + "ab12",
+        worker_binaries.TRASH_PREFIX + "ab12",
+        "handover-replaced-0123abcd",
+        "handover-failed-0123abcd",
+    ]
+    assert [n for n in transient if not paths.is_transient(n)] == []
+    assert not paths.is_transient("worker.toml")
+
+
+def test_wm151_the_task_names_equal_the_ones_setup_registers():
+    assert set(paths.TASK_NAMES) == set(core_setup.STANDARD_LABELS.values())
+    import ast  # paths 가 core.setup 을 `import` 마다 끌어오지 않는다
+
+    tree = ast.parse(Path(paths.__file__).read_text(encoding="utf-8"))
+    imported = {
+        node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.module
+    }
+    assert not [m for m in imported if m.startswith("remote_ci_monitor.core")]
