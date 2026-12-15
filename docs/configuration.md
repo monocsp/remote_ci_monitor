@@ -966,6 +966,11 @@ A `placement = "any-capable"` preset is listed in both rows with `any machine` a
 them: it goes to a machine that has its tools, so a tool missing here is expected. Whether some
 machine can run it is the `placement` row's question.
 
+A preset whose `pool` is not `default` and whose `pools` does not list `default` is listed in both
+rows with `pool <name>` and never fails them either: the server's own lanes never run it, so a
+tool missing here is expected and the machines of that pool need it instead. A preset that lists
+`default` in `pools` can still run here and is checked as before.
+
 **The row below it does vouch for the service.** `service preset tools` is the same two questions
 asked by the server, in the environment the service actually has, and answered once when the
 server starts:

@@ -635,6 +635,62 @@ MUTANTS = (
         new="        if True:\n",
         tests=("tests/test_cli_check_m14.py::" + "test_gap1_plain_mode_computes_no_attribution",),
     ),
+    # ── M14 PR2 — 다른 풀 프리셋의 도구 줄 면제 (docs/m14-workplan.md §7.2, 결정 718) ──
+    Mutant(
+        # 다른 풀 프리셋도 도구 줄 둘을 실패시킨다(PR2 앞)
+        name="m14-other-pool-tools-still-fail",
+        path="src/remote_ci_monitor/cli.py",
+        old="    return True  # mutcheck: m14-other-pool-tools-still-fail\n",
+        new="    return False\n",
+        tests=(
+            "tests/test_check_pool_tools_m14.py::"
+            + "test_cj31_other_pool_service_tools_do_not_fail",
+            "tests/test_check_pool_tools_m14.py::" + "test_cj33_other_pool_local_tools_do_not_fail",
+        ),
+    ),
+    Mutant(
+        # `placement` 가 없는 항목도 다른 풀로 면제된다 — 모르는데 면제한다(P3 LOW 2)
+        name="m14-other-pool-ignores-placement",
+        path="src/remote_ci_monitor/cli.py",
+        old='    if placement != "pool":  # mutcheck: m14-other-pool-ignores-placement\n',
+        new="    if False:\n",
+        tests=(
+            "tests/test_check_pool_tools_m14.py::" + "test_cj44_service_tools_graded_as_before[e]",
+        ),
+    ),
+    Mutant(
+        # `pool` 이 없는 항목도 다른 풀로 본다 — 모르는데 면제하거나 터진다(P3 LOW 2)
+        name="m14-other-pool-ignores-missing-pool",
+        path="src/remote_ci_monitor/cli.py",
+        old="    if not isinstance(pool, str):  # mutcheck: m14-other-pool-ignores-missing-pool\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_check_pool_tools_m14.py::" + "test_cj44_service_tools_graded_as_before[f]",
+        ),
+    ),
+    Mutant(
+        # 기본 풀 프리셋도 면제된다 — 진짜로 없는 도구를 숨긴다
+        name="m14-default-pool-tools-exempt",
+        path="src/remote_ci_monitor/cli.py",
+        old='    if pool == "default":  # mutcheck: m14-default-pool-tools-exempt\n',
+        new="    if False:\n",
+        tests=(
+            "tests/test_check_pool_tools_m14.py::"
+            + "test_cj32_default_pool_service_tools_still_fail",
+        ),
+    ),
+    Mutant(
+        # pools 에 default 를 적은 프리셋도 면제된다 — 세션이 default 로 보낼 수 있는데
+        name="m14-other-pool-extra-default-exempt",
+        path="src/remote_ci_monitor/cli.py",
+        old='    if "default" in pools:  # mutcheck: m14-other-pool-extra-default-exempt\n',
+        new="    if False:\n",
+        tests=(
+            "tests/test_check_pool_tools_m14.py::" + "test_cj44_service_tools_graded_as_before",
+            "tests/test_check_pool_tools_m14.py::"
+            + "test_cj44d_local_tools_with_default_in_pools_still_fail",
+        ),
+    ),
     # ── M11 PR1 — 통과한 일의 재사용 (docs/m11-workplan.md §7.2). 판정 · 정의 · 해시 ──
     Mutant(
         # 실패한 가장 새 판정을 통과로 본다 — 실패 위에 옛 통과로 답한다(결정 107 의 본)
