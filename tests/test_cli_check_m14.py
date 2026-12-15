@@ -12,7 +12,6 @@ from __future__ import annotations
 import json
 import os
 import platform
-import re
 import subprocess
 import sys
 from pathlib import Path
@@ -60,16 +59,26 @@ def run(capsys, *argv: str) -> tuple[int, str, str]:
     return code, cap.out, cap.err
 
 
-LINE = re.compile(r"^(ok |warn|FAIL)  (.{13}) (.*)$")
+#: 13칸보다 긴 줄 이름 — 띄어쓰기가 들어 있어 첫 칸으로는 자를 수 없다
+LONG_NAMES = (
+    "service preset tools",
+    "local preset tools",
+    "local data dir",
+    "irreversible hold",
+    "server identity",
+)
 
 
 def rows(out: str) -> list[tuple[str, str, str]]:
     """글 출력 → (라벨, 이름, 설명) 목록. 13칸을 넘는 이름도 읽는다."""
     got: list[tuple[str, str, str]] = []
     for line in out.splitlines():
-        label, rest = line[:4].strip(), line[6:]
+        label = line[:4].strip()
+        rest = line[5:] if label == "ok" else line[6:]  # 라벨 "ok " 는 세 칸이다
         if len(rest) > 13 and rest[13] != " ":
-            name, _, detail = rest.partition(" ")
+            long = [n for n in LONG_NAMES if rest.startswith(n + " ")]
+            name = long[0] if long else rest.partition(" ")[0]
+            detail = rest[len(name) + 1 :]
         else:
             name, detail = rest[:13].rstrip(), rest[14:]
         got.append((label, name, detail))
@@ -559,7 +568,8 @@ def cj24_config(case: str) -> str:
         return APP_B_TOML + "\n" + OTHER_REPO_TOML.replace('upload = "oplan"', 'upload = "app"')
     if case == "b":
         app_repo = APP_B_TOML.replace(
-            'name = "app"\nargv = ["true"]', 'name = "app"\nargv = ["true"]\nrepo = "other"'
+            'name = "app"\nargv = ["true"]',
+            'name = "app"\nargv = ["true"]\nrepo = "other"\nsource_modes = ["git_ref"]',
         )
         return app_repo + "\n" + OTHER_REPO_TOML
     return APP_B_TOML.replace(
@@ -692,6 +702,7 @@ def test_cj19_json_rows_match_the_text_rows(fake, monkeypatch, capsys):
         assert got == want
     # --server auto 로 찾은 서버
     monkeypatch.setenv("RCM_SERVER", "auto")
+    monkeypatch.delenv("RCM_TOKEN")  # 찾은 서버에는 토큰을 보내지 않는다(A7)
     monkeypatch.setattr(
         cli, "discover", FakeDiscover((found("m", "127.0.0.1", fake.port, version=__version__),))
     )
