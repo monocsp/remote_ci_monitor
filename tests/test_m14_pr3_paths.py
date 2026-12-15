@@ -584,7 +584,7 @@ def test_shown_names_the_localappdata_spelling_on_windows(pc):
 # ── 템플릿 글 ─────────────────────────────────────────────────────────────────
 
 
-def toml_escaped(path: Path) -> str:
+def toml_escaped(path: Path | str) -> str:
     return str(path).replace("\\", "\\\\")
 
 
@@ -595,7 +595,8 @@ def test_wm66_the_server_template_on_windows_pins_nothing_and_names_localappdata
     server = tomllib.loads(text)["server"]
     assert "data_dir" not in server  # 기본 자리가 이긴다 — 새 배치와 옛 배치 가운데 paths 가 고른다
     assert toml_escaped(pc.root / "data") in text
-    assert toml_escaped(pc.root / "data" / "worker-binaries") in text
+    # 글자는 늘 Windows 모양(`\` 구분)이다 — 시험이 가짜 Windows 로 도는 POSIX 에서도 같다
+    assert toml_escaped(str(pc.root / "data") + "\\worker-binaries") in text
     assert "%LOCALAPPDATA%" in text
     assert config.load_server_config(None, check_tools=False).data_dir == pc.root / "data"
 
@@ -921,20 +922,54 @@ def test_wm151_the_task_names_equal_the_ones_setup_registers():
     assert set(paths.TASK_NAMES) == set(core_setup.STANDARD_LABELS.values())
 
 
-def test_wm151_paths_imports_nothing_from_core():
-    import ast  # paths 가 core 를 끌어오면 `paths` 를 부르는 모든 곳이 core.setup 을 들인다
+def core_imports(tree) -> list[str]:
+    """`remote_ci_monitor.core` 를 끌어오는 import — 절대 · 상대 · `from 패키지 import core`."""
+    import ast
 
-    tree = ast.parse(Path(paths.__file__).read_text(encoding="utf-8"))
     pulled = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             pulled += [a.name for a in node.names if a.name.startswith("remote_ci_monitor.core")]
-        elif isinstance(node, ast.ImportFrom) and node.module:
-            if node.module.startswith("remote_ci_monitor.core"):
-                pulled.append(node.module)
-            elif node.module == "remote_ci_monitor":
-                pulled += [a.name for a in node.names if a.name == "core"]
-    assert pulled == []
+        elif isinstance(node, ast.ImportFrom):
+            module = node.module or ""
+            if node.level:  # `from .core import x` · `from . import core`
+                inside = module == "core" or module.startswith("core.")
+                if inside or (not module and any(a.name == "core" for a in node.names)):
+                    pulled.append("." * node.level + module)
+            elif module.startswith("remote_ci_monitor.core"):
+                pulled.append(module)
+            elif module == "remote_ci_monitor" and any(a.name == "core" for a in node.names):
+                pulled.append(module)
+    return pulled
+
+
+@pytest.mark.parametrize(
+    ("code", "flagged"),
+    [
+        ("import remote_ci_monitor.core.setup", True),
+        ("from remote_ci_monitor.core.setup import X", True),
+        ("from remote_ci_monitor.core import setup", True),
+        ("from remote_ci_monitor import core", True),
+        ("from .core import setup", True),
+        ("from .core.setup import X", True),
+        ("from . import core", True),
+        ("from .. import core", True),
+        ("from . import winapi", False),
+        ("from remote_ci_monitor import winapi", False),
+        ("import os", False),
+    ],
+)
+def test_wm151_the_core_import_check_sees_every_spelling(code, flagged):
+    import ast
+
+    assert bool(core_imports(ast.parse(code))) is flagged, code
+
+
+def test_wm151_paths_imports_nothing_from_core():
+    import ast  # paths 가 core 를 끌어오면 `paths` 를 부르는 모든 곳이 core.setup 을 들인다
+
+    tree = ast.parse(Path(paths.__file__).read_text(encoding="utf-8"))
+    assert core_imports(tree) == []
 
 
 @pytest.fixture
@@ -944,6 +979,7 @@ def writers(pc, monkeypatch):
 
     seen: set[str] = set()
     real_replace, real_link, real_rename = os.replace, os.link, os.rename
+    real_open = os.open
 
     def create(path):
         seen.add(Path(path).name)
@@ -952,6 +988,13 @@ def writers(pc, monkeypatch):
     def replace(src, dst, **kw):
         seen.update((Path(src).name, Path(dst).name))
         return real_replace(src, dst)
+
+    def lock(path, *a, **kw):
+        seen.add(Path(path).name)
+        return real_open(path, os.O_RDWR | os.O_CREAT)
+
+    def make_folder(path):
+        Path(path).mkdir(parents=True)  # 이미 있으면 `FileExistsError` 다 — 진짜와 같다
 
     def link(src, dst, **kw):
         seen.update((Path(src).name, Path(dst).name))
@@ -963,13 +1006,22 @@ def writers(pc, monkeypatch):
 
     monkeypatch.setattr(winfiles, "create_private", create)
     monkeypatch.setattr(winfiles, "replace", replace)
+    monkeypatch.setattr(os, "replace", replace)  # 따라가기 기록의 `.follow-*.tmp` 도 모은다
+    # 진짜 Windows 에서만 되는 것들 — 가짜 Windows 로 도는 POSIX 에서도 같은 이름이 나오게 대신한다
+    monkeypatch.setattr(winfiles, "make_private_folder", make_folder)
+    monkeypatch.setattr(winfiles, "wait_lock", lock)
+    monkeypatch.setattr(winfiles, "unlock", os.close)
+    monkeypatch.setattr(
+        follow, "_make_private", lambda p: Path(p).mkdir(parents=True, exist_ok=True)
+    )
+    monkeypatch.setattr(submissions, "read_private", lambda p, *a: Path(p).read_bytes())
     monkeypatch.setattr(os, "link", link)
     monkeypatch.setattr(os, "rename", rename)
     return SimpleNamespace(seen=seen, config=pc.root / "config", state=pc.root / "state")
 
 
 def test_wm151_every_name_the_writers_put_in_a_place_is_listed_or_transient(writers, pc):
-    from remote_ci_monitor import follow, leave_cleanup, winfiles
+    from remote_ci_monitor import leave_cleanup, winfiles
 
     cfg = writers.config
     cfg.mkdir(parents=True)
@@ -979,13 +1031,22 @@ def test_wm151_every_name_the_writers_put_in_a_place_is_listed_or_transient(writ
     winfiles.write_private(cfg / "worker.toml", b"x")  # 설정 파일을 바꿔 쓴다
     setup.write_synced(cfg / "server.toml", b"x", 0o600)  # Windows 가지 — 덮어쓰기
     setup.write_synced(cfg / "client.toml", b"x", 0o600, exclusive=True)  # 「없을 때만」
-    submissions._write(writers.state / submissions.STATE_FILE, [{"id": "a"}])
+    submissions.remember(  # 잠금 · 읽기 · 쓰기를 모두 거친다
+        "http://x:8787",
+        1,
+        "s1",
+        "tok",
+        role=submissions.ROLE_CANCEL_JOB,
+        path=writers.state / submissions.STATE_FILE,
+    )
     follow.save_record(cache, None, server="http://x:8787", failed_at=1.0)
     # 설정 잠금 안의 마무리가 설정을 옆으로 옮겼다 지운다
     leave_cleanup._put_config_aside_and_remove(cfg / "worker.toml", "0" * 64)
     leftovers = {n for place in (cfg, writers.state, cache) for n in os.listdir(place)}
     names = writers.seen | leftovers
     assert {"worker.toml", "server.toml", "client.toml", "submissions.json", "follow.json"} <= names
+    assert "submissions.json.lock" in names  # 잠금 파일 이름도 나타난다
+    assert any(n.startswith(".follow-") and n.endswith(".tmp") for n in names)
     unknown = sorted(n for n in names if n not in paths.MOVE_NAMES and not paths.is_transient(n))
     assert unknown == []
 
