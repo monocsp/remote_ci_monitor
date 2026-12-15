@@ -990,9 +990,10 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
     (if m <= 2 { y + 1 } else { y }, m, d)
 }
 
-// POSIX 도구 · 모드 · 신호에 기댄 시험이다 — Windows 짝은 R2 가 더한다
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
+    // `#[cfg(unix)]` 가 붙은 시험 · 도우미는 POSIX 도구(sh · 신호 · 모드 · 심볼릭 링크)나 아직 안 옮긴 Windows
+    // 자리(`os::windows::not_yet`)에 기댄다 — Windows 짝은 R2 가 더한다. 나머지는 두 OS 에서 같이 돈다
     use super::*;
 
     fn vector() -> Value {
@@ -1062,11 +1063,13 @@ mod tests {
         assert_eq!(n, 46);
     }
 
+    #[cfg(unix)]
     fn alive(pid: i32) -> bool {
         // SAFETY: 신호 0 은 존재만 본다
         unsafe { libc::kill(pid, 0) == 0 }
     }
 
+    #[cfg(unix)]
     #[test]
     fn p6_t1_a_grandchild_holding_stdout_does_not_hold_the_command_past_its_timeout() {
         // P6-1 T1 — 명령은 바로 끝났는데 그 손자가 stdout 파이프를 쥐고 남는다. Python
@@ -1095,6 +1098,7 @@ mod tests {
         assert!(gone, "the grandchild {pid:?} outlived the timeout");
     }
 
+    #[cfg(unix)]
     #[test]
     fn triage1_l3_the_pipe_held_path_kills_the_group_before_it_reaps_the_leader() {
         // triage-1 L3 — 명령은 바로 끝났는데 손자가 stdout 을 쥐고 시한을 넘긴다. 그 갈래는 그룹을
@@ -1244,6 +1248,7 @@ mod tests {
         assert!(!Sampler::all_failed(&raw()));
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw19_d_the_sampler_thread_measures_this_machine_and_stops() {
         let s = sampler(2, 60);

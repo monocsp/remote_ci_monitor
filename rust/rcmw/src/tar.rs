@@ -949,11 +949,13 @@ fn extract_into(tar_path: &Path, workspace: &Path) -> Result<usize, Rejected> {
     Ok(count)
 }
 
-// POSIX 도구 · 모드 · 신호에 기댄 시험이다 — Windows 짝은 R2 가 더한다
-#[cfg(all(test, unix))]
+#[cfg(test)]
 pub(crate) mod tests {
+    // `#[cfg(unix)]` 가 붙은 시험 · 도우미는 POSIX 도구(sh · 신호 · 모드 · 심볼릭 링크)나 아직 안 옮긴 Windows
+    // 자리(`os::windows::not_yet`)에 기댄다 — Windows 짝은 R2 가 더한다. 나머지는 두 OS 에서 같이 돈다
     use super::*;
     use crate::outbox::json::{self, Value};
+    #[cfg(unix)]
     use std::os::unix::fs::MetadataExt;
 
     /// 시험용 tar 쓰개(ustar)
@@ -1037,6 +1039,7 @@ pub(crate) mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw16_the_tar_filter_vector() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/vectors/worker/tar_filter.json");
@@ -1074,6 +1077,7 @@ pub(crate) mod tests {
         (name.into(), b'0', mode, data.to_vec(), String::new())
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw16_modes_follow_the_data_filter() {
         let root = tmp("modes");
@@ -1091,6 +1095,7 @@ pub(crate) mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw16_a_member_written_through_an_earlier_link_is_judged_by_its_realpath() {
         let root = tmp("through");
@@ -1107,6 +1112,7 @@ pub(crate) mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw16_broken_archives_have_their_closed_kinds() {
         let root = tmp("broken");
@@ -1143,6 +1149,7 @@ pub(crate) mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw16_pax_and_long_names_are_read() {
         let root = tmp("pax");
@@ -1177,6 +1184,7 @@ pub(crate) mod tests {
         h
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw16_p3r1_5_a_size_past_u64_or_its_blocks_is_rejected_not_cut() {
         // P3 1라운드 #5 — 크기 칸의 i128 을 `as u64` 로 자르면 2^64 바이트 멤버가 0 바이트로
@@ -1219,6 +1227,7 @@ pub(crate) mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw16_p3r1_4_a_hard_link_to_an_inside_symlink_links_the_file_it_names() {
         // P3 1라운드 #4 — 거르기는 링크를 따라간 realpath 를 본다. 만들기도 그 경로로 만든다:
@@ -1235,6 +1244,7 @@ pub(crate) mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw16_p6_l5_a_hard_link_to_a_folder_is_refused_with_its_member_name() {
         // P6 L5 — 폴더를 가리키는 하드 링크는 만들 수 없다. 멤버 이름을 실은 `unreadable` 로 거절한다
@@ -1250,6 +1260,7 @@ pub(crate) mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw16_p6_l5_b_a_skipped_member_whose_blocks_pass_u64_is_not_a_tarball() {
         // P6 L5 — 데이터를 건너뛰는 멤버(모르는 형)의 블록 올림이 u64 를 넘으면 깨진 아카이브다.
@@ -1272,6 +1283,7 @@ pub(crate) mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw16_realpath_is_pythons() {
         let root = realpath(&tmp("real")).unwrap();

@@ -312,11 +312,13 @@ pub fn preflight_lines(requires: &[String], missing: &[String]) -> Vec<String> {
     vec![format!("[rcm] required tools: {}", verdicts.join(" · "))]
 }
 
-// POSIX 의 파일 모드와 macOS shim 벡터에 기댄 시험이다 — Windows 짝은 R2 가 PATHEXT 와 함께 더한다
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
+    // `#[cfg(unix)]` 가 붙은 시험 · 도우미는 POSIX 도구(sh · 신호 · 모드 · 심볼릭 링크)나 아직 안 옮긴 Windows
+    // 자리(`os::windows::not_yet`)에 기댄다 — Windows 짝은 R2 가 더한다. 나머지는 두 OS 에서 같이 돈다
     use super::*;
     use crate::outbox::json::{self, Value};
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -352,6 +354,7 @@ mod tests {
         s.replace(&*root.to_string_lossy(), "<root>")
     }
 
+    #[cfg(unix)]
     /// `{path, mode, bytes}`(bytes 는 latin-1 글자)를 만든다
     fn make_files(root: &Path, inp: &Value) {
         let Some(Value::Array(files)) = inp.get("files") else { return };
@@ -378,6 +381,7 @@ mod tests {
         inp.get("clt_installed") == Some(&Value::Bool(true))
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw28_find_tool_matches_the_vector() {
         for case in cases("find_tool") {
@@ -397,6 +401,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw28_missing_tools_matches_the_vector() {
         for case in cases("missing_tools") {
@@ -420,6 +425,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw28_the_clt_shim_rule_matches_the_vector() {
         let mut n = 0;
@@ -462,6 +468,7 @@ mod tests {
         assert!(n >= 8);
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw28_measure_and_notes_follow_the_python_rules() {
         let root = scratch();

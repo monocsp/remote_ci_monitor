@@ -684,12 +684,14 @@ impl PairStateWriter {
     }
 }
 
-// POSIX 도구 · 모드 · 신호에 기댄 시험이다 — Windows 짝은 R2 가 더한다
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
+    // `#[cfg(unix)]` 가 붙은 시험 · 도우미는 POSIX 도구(sh · 신호 · 모드 · 심볼릭 링크)나 아직 안 옮긴 Windows
+    // 자리(`os::windows::not_yet`)에 기댄다 — Windows 짝은 R2 가 더한다. 나머지는 두 OS 에서 같이 돈다
     use super::*;
     use crate::outbox::json::Value;
     use crate::pairing::testvec::{s, vector};
+    #[cfg(unix)]
     use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
     use std::sync::atomic::{AtomicI64, Ordering};
     use std::sync::Mutex;
@@ -718,7 +720,7 @@ mod tests {
             process_start: process_start.map(str::to_string),
             refresh: Duration::from_secs(3600),
             close_wait: Duration::from_secs(5),
-            euid: unsafe { libc::geteuid() },
+            euid: crate::os::euid(),
         }
     }
 
@@ -839,6 +841,7 @@ mod tests {
         assert!(text.contains("\"registration\":\"registered\"") && text.contains("\"server_identity\":\"verified\""), "{text}");
     }
 
+    #[cfg(unix)]
     #[test]
     fn rp21_a_new_folder_is_0700_and_the_file_0600_even_with_umask_022() {
         let data = scratch("rp21").join("data");
@@ -854,6 +857,7 @@ mod tests {
         assert_eq!(file.uid(), unsafe { libc::geteuid() });
     }
 
+    #[cfg(unix)]
     #[test]
     fn rp22_a_link_in_place_of_the_folder_is_not_written_through() {
         let base = scratch("rp22");
@@ -942,6 +946,7 @@ mod tests {
         assert!(r.lines.lock().unwrap()[0].starts_with("cannot write the pairing state file in "));
     }
 
+    #[cfg(unix)]
     #[test]
     fn rp23_b_a_hand_edited_file_is_read_like_python_reads_it() {
         // RP23 — `v` 는 `!= 1` 로 본다(1.0 · true 도 받는다), 같은 키는 뒤의 값, 알려진 reason 의

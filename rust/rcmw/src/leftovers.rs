@@ -116,9 +116,10 @@ pub fn spawn(data: PathBuf, log: Arc<dyn Fn(&str) + Send + Sync>) {
     });
 }
 
-// 심볼릭 링크와 파일 모드에 기댄 시험이다 — Windows 짝은 R2 가 더한다
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
+    // `#[cfg(unix)]` 가 붙은 시험 · 도우미는 POSIX 도구(sh · 신호 · 모드 · 심볼릭 링크)나 아직 안 옮긴 Windows
+    // 자리(`os::windows::not_yet`)에 기댄다 — Windows 짝은 R2 가 더한다. 나머지는 두 OS 에서 같이 돈다
     use super::*;
     use std::sync::Mutex;
 
@@ -132,6 +133,7 @@ mod tests {
     const HEX: &str = "0123456789abcdef0123456789abcdef";
     const UPPER: &str = "FEDCBA9876543210FEDCBA9876543210"; // 대소문자를 가리지 않는 볼륨에서도 다른 이름이다
 
+    #[cfg(unix)]
     #[test]
     fn rp227_only_the_exact_real_folder_is_swept_and_links_are_never_followed() {
         let d = scratch("rp227");
@@ -181,6 +183,7 @@ mod tests {
         started_rx.recv_timeout(std::time::Duration::from_secs(10)).expect("the sweep started");
     }
 
+    #[cfg(unix)]
     #[test]
     fn rp229_a_read_only_folder_is_opened_and_a_failing_one_is_one_log_line() {
         let d = scratch("rp229");

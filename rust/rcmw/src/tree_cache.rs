@@ -1341,9 +1341,10 @@ fn route(cache: &TreeCache, client: &WorkerClient, data_dir: &Path, job_id: u64,
     }
 }
 
-// POSIX 도구 · 모드 · 신호에 기댄 시험이다 — Windows 짝은 R2 가 더한다
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
+    // `#[cfg(unix)]` 가 붙은 시험 · 도우미는 POSIX 도구(sh · 신호 · 모드 · 심볼릭 링크)나 아직 안 옮긴 Windows
+    // 자리(`os::windows::not_yet`)에 기댄다 — Windows 짝은 R2 가 더한다. 나머지는 두 OS 에서 같이 돈다
     use super::*;
     use crate::outbox::json;
     use crate::session::sha256_hex;
@@ -1624,6 +1625,7 @@ mod tests {
 
     // ── SH56 · SH92 의 단위 쪽 ──
 
+    #[cfg(unix)]
     #[test]
     fn sh56_the_cache_path_builds_the_workspace_and_a_second_job_downloads_nothing() {
         let root = tmp("build");
@@ -1653,6 +1655,7 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    #[cfg(unix)]
     #[test]
     fn sh92_a_cache_blob_with_one_bit_flipped_is_downloaded_again_and_the_cache_mends() {
         let root = tmp("flip");
@@ -1673,6 +1676,7 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    #[cfg(unix)]
     #[test]
     fn sh92_a_blob_that_keeps_failing_its_hash_falls_back_instead_of_looping() {
         let root = tmp("keeps");
@@ -1918,6 +1922,7 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    #[cfg(unix)]
     #[test]
     fn sh51_a_busy_server_is_asked_again_shortly_and_the_cache_path_goes_on() {
         let root = tmp("busy");
@@ -1979,6 +1984,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn sh66_a_link_chain_that_leaves_the_workspace_is_refused_after_the_fact_too() {
         let root = tmp("chain");
@@ -2035,6 +2041,7 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    #[cfg(unix)]
     #[test]
     fn sh67_two_lanes_writing_the_same_blob_both_succeed_with_one_file_and_no_part() {
         let root = tmp("lanes");
@@ -2110,6 +2117,7 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    #[cfg(unix)]
     #[test]
     fn sh25_a_blob_place_taken_by_something_else_is_cleared_and_fetched_again() {
         for kind in ["fifo", "dir", "symlink"] {
@@ -2149,6 +2157,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn sh77_a_cache_folder_or_shard_that_is_a_link_is_not_followed_read_or_cleared() {
         // `tree-cache` 가 링크
@@ -2179,6 +2188,7 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    #[cfg(unix)]
     #[test]
     fn sh50_turning_the_cache_off_removes_the_folder_and_a_link_only_the_link() {
         let root = tmp("off");
@@ -2288,6 +2298,7 @@ mod tests {
         })
     }
 
+    #[cfg(unix)]
     #[test]
     fn sh56_over_http_the_first_job_asks_for_the_missing_blobs_and_the_second_for_nothing_but_the_manifest() {
         let root = tmp("wire");
@@ -2316,6 +2327,7 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    #[cfg(unix)]
     #[test]
     fn sh56_over_http_a_404_manifest_is_a_fallback_a_503_is_asked_again_and_an_unreachable_server_is_lost() {
         let root = tmp("wire2");

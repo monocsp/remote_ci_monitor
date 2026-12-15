@@ -418,9 +418,10 @@ pub fn found_urls(lines: &[Value]) -> Option<Vec<String>> {
     None
 }
 
-// POSIX 도구 · 모드 · 신호에 기댄 시험이다 — Windows 짝은 R2 가 더한다
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
+    // `#[cfg(unix)]` 가 붙은 시험 · 도우미는 POSIX 도구(sh · 신호 · 모드 · 심볼릭 링크)나 아직 안 옮긴 Windows
+    // 자리(`os::windows::not_yet`)에 기댄다 — Windows 짝은 R2 가 더한다. 나머지는 두 OS 에서 같이 돈다
     use super::*;
 
     fn helper_sh(script: &str) -> Helper {
@@ -440,6 +441,7 @@ mod tests {
         assert_eq!(start().get("v").and_then(Value::as_strict_int), Some(1));
     }
 
+    #[cfg(unix)]
     #[test]
     fn pr3_a_helper_that_answers_one_line_is_read_and_its_kind_and_tail_follow_the_command() {
         let script = r#"read first; echo "{\"v\":1,\"type\":\"found\",\"urls\":[\"http://192.0.2.20:8787\"]}"; echo "$1 $2 $3" >&2"#;
@@ -448,6 +450,7 @@ mod tests {
         assert!(!out.killed && out.error.is_none(), "{out:?}");
     }
 
+    #[cfg(unix)]
     #[test]
     fn rp130_a_cleanup_helper_that_works_past_every_deadline_is_never_signalled() {
         // 치우기는 시한이 없다 — 오래 일해도 신호를 받지 않고 끝난 뒤에야 돌아온다(300초는 시한 상수의 꼬리일 뿐
@@ -467,6 +470,7 @@ mod tests {
         assert!(out.error.is_some(), "{out:?}");
     }
 
+    #[cfg(unix)]
     #[test]
     fn rp109_a_helper_that_never_answers_is_ended_at_the_deadline_with_its_children() {
         // 시한을 짧게 둔 대역 — 진짜 15초는 e2e 가 잰다. `sleep` 자식도 그룹으로 함께 끝난다
@@ -486,6 +490,7 @@ mod tests {
         rx.recv_timeout(Duration::from_secs(secs)).ok()
     }
 
+    #[cfg(unix)]
     #[test]
     fn rp109_b_a_helper_that_ignores_sigterm_is_killed_five_seconds_later() {
         // SIGTERM 을 무시하는 도우미 — 5초 뒤의 SIGKILL 가지가 없으면 `run` 이 영영 돌아오지 않는다
@@ -527,6 +532,7 @@ mod tests {
         assert!(out.lines.len() < 4000, "kept {} lines", out.lines.len());
     }
 
+    #[cfg(unix)]
     #[test]
     fn pr3_a_stop_signal_ends_a_running_helper() {
         let stopped = AtomicBool::new(false);
@@ -543,6 +549,7 @@ mod tests {
         assert!(began.elapsed() < Duration::from_secs(5));
     }
 
+    #[cfg(unix)]
     #[test]
     fn rp112_stopping_ends_a_running_helper_and_its_children_before_it_returns() {
         // RP112 — 도는 도우미를 둔 채 멈추면 `stop_groups` 가 돌아온 때 도우미와 그 자식이 없다.
@@ -593,6 +600,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn r2_low7_a_helper_that_stops_reading_cannot_block_the_stop() {
         let _gate = TEST_GATE.read().unwrap_or_else(|e| e.into_inner());

@@ -576,9 +576,10 @@ pub fn process_env() -> Vec<(String, String)> {
         .collect()
 }
 
-// POSIX 도구 · 모드 · 신호에 기댄 시험이다 — Windows 짝은 R2 가 더한다
-#[cfg(all(test, unix))]
+#[cfg(test)]
 pub(crate) mod tests {
+    // `#[cfg(unix)]` 가 붙은 시험 · 도우미는 POSIX 도구(sh · 신호 · 모드 · 심볼릭 링크)나 아직 안 옮긴 Windows
+    // 자리(`os::windows::not_yet`)에 기댄다 — Windows 짝은 R2 가 더한다. 나머지는 두 OS 에서 같이 돈다
     use super::*;
     use crate::http::testserver::{json as answer, start};
 
@@ -640,6 +641,7 @@ pub(crate) mod tests {
         assert_eq!(got.value.as_deref(), Some("a".repeat(119).as_str()));
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw19_c_the_report_is_the_bytes_python_measures() {
         // RW19 (c) — 벡터 `capabilities` 의 행마다 Python `RemoteWorker.measure`(워커 이름 build-02, 행의
@@ -665,6 +667,7 @@ pub(crate) mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn pk80_the_paths_row_is_the_bytes_python_measures() {
         // PK80 — 벡터 `capabilities` 의 `paths` 행: 명세에 적힌 절대 경로 가운데 없는 것이
@@ -691,6 +694,7 @@ pub(crate) mod tests {
         Probe { name: name.into(), argv: argv.iter().map(|s| s.to_string()).collect(), timeout_seconds: timeout }
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw19_c_probes_run_without_a_shell_on_the_given_path() {
         let env = path_env();
@@ -722,6 +726,7 @@ pub(crate) mod tests {
         assert_eq!(none[0].1.state, PROBE_MISSING);
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw19_c_a_clt_shim_probe_is_missing_without_running_it() {
         // RW19 (c) · 결정 246 — CLT 가 없는 macOS 의 `/usr/bin` shim(실행 파일에 `libxcselect`)을 가리키는
@@ -750,11 +755,13 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    #[cfg(unix)]
     fn alive(pid: i32) -> bool {
         // SAFETY: 신호 0 은 존재만 본다
         unsafe { libc::kill(pid, 0) == 0 }
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw19_c_a_probe_past_its_timeout_is_killed_with_its_grandchildren() {
         let dir = std::env::temp_dir().join(format!("rcmw-probe-{}-{}", std::process::id(), crate::client::session_id()));
@@ -774,6 +781,7 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw19_c_measure_reports_the_presets_on_the_job_environment() {
         let spec = json::parse(
@@ -834,6 +842,7 @@ pub(crate) mod tests {
         assert!(logs.lock().unwrap().is_empty());
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw19_c_rw21_the_exec_ends_a_probe_still_running_after_grace() {
         // RW19 (c) · RW21 — 다시 실행 직전에 측정이 grace 를 넘겨 돌면 그 프로브 그룹을 끝내고, 그 뒤로는
@@ -856,6 +865,7 @@ pub(crate) mod tests {
         assert_eq!(after[0].1.state, PROBE_TIMEOUT, "a probe started after the exec was decided");
     }
 
+    #[cfg(unix)]
     #[test]
     fn p6_t4_a_probe_leaves_the_live_list_before_its_leader_is_reaped() {
         // P6-1 T4 — 우두머리를 거두면(pid 를 놓으면) 그 pgid 는 다시 쓰일 수 있다. 거둔 뒤에도 목록에

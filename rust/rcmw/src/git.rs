@@ -524,9 +524,10 @@ pub fn prepare_git_ref(job: &Job<'_>, workspace: &Path, g: &Git<'_>) -> Result<(
     }
 }
 
-// POSIX 도구 · 모드 · 신호에 기댄 시험이다 — Windows 짝은 R2 가 더한다
-#[cfg(all(test, unix))]
+#[cfg(test)]
 pub(crate) mod tests {
+    // `#[cfg(unix)]` 가 붙은 시험 · 도우미는 POSIX 도구(sh · 신호 · 모드 · 심볼릭 링크)나 아직 안 옮긴 Windows
+    // 자리(`os::windows::not_yet`)에 기댄다 — Windows 짝은 R2 가 더한다. 나머지는 두 OS 에서 같이 돈다
     use super::*;
 
     pub(crate) fn tmp(tag: &str) -> PathBuf {
@@ -577,6 +578,7 @@ pub(crate) mod tests {
         Git { base: env, shim, timeout: Duration::from_secs(60), log }
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw17_a_a_ref_is_fetched_into_the_mirror_and_the_submitted_sha_checked_out_detached() {
         let d = tmp("ref");
@@ -608,6 +610,7 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw17_a_an_existing_mirror_is_reused_without_a_new_init() {
         let d = tmp("reuse");
@@ -667,6 +670,7 @@ pub(crate) mod tests {
         std::fs::write(dir.join("rust-lines.json"), crate::client::dumps(&Value::Array(said))).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw17_b_a_force_pushed_away_commit_is_commit_missing_with_the_short_sha() {
         let d = tmp("gone");
@@ -688,6 +692,7 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw17_c_a_token_file_reaches_git_only_as_a_helper_path() {
         let d = tmp("cred");
@@ -734,6 +739,7 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw17_d_a_fetch_past_its_timeout_reaps_its_grandchildren() {
         // 가짜 git(PATH 맨 앞) — 손자를 남기고 멈춘다. 시한이 지나면 그룹째 끝나 손자도 없다.
@@ -795,6 +801,7 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw17_e_f_a_clt_shim_or_no_git_on_path_is_no_git_without_running_it() {
         let d = tmp("shim");

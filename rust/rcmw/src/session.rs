@@ -987,10 +987,12 @@ pub fn proc_record(pid: Option<i64>, start: Option<&str>) -> Value {
     ])
 }
 
-// POSIX 도구 · 모드 · 신호에 기댄 시험이다 — Windows 짝은 R2 가 더한다
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
+    // `#[cfg(unix)]` 가 붙은 시험 · 도우미는 POSIX 도구(sh · 신호 · 모드 · 심볼릭 링크)나 아직 안 옮긴 Windows
+    // 자리(`os::windows::not_yet`)에 기댄다 — Windows 짝은 R2 가 더한다. 나머지는 두 OS 에서 같이 돈다
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::process::CommandExt;
     use std::process::{Child, Command, Stdio};
     use std::sync::atomic::AtomicUsize;
@@ -1110,6 +1112,7 @@ mod tests {
         seen.lock().unwrap().clone()
     }
 
+    #[cfg(unix)]
     /// 새 세션 · 새 그룹의 리더로 띄운다. 리더가 끝나면 곧바로 거둔다(좀비가 그룹을 붙들지 않게)
     fn spawn_group(argv: &[&str]) -> i64 {
         let mut cmd = Command::new(argv[0]);
@@ -1128,6 +1131,7 @@ mod tests {
         pid
     }
 
+    #[cfg(unix)]
     fn kill_group(pgid: i64) {
         unsafe { libc::killpg(pgid as libc::pid_t, libc::SIGKILL) };
     }
@@ -1345,6 +1349,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw2_a_rust_held_lock_waits_for_python() {
         // pytest 래퍼가 Python 의 `fcntl.flock(LOCK_NB)` 으로 잡아 보는 동안 쥔다. `<path>.go` 가
@@ -1363,6 +1368,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn rl38_a_foreign_or_ownerless_folder_is_not_locked_judged_or_touched() {
         let data = scratch("foreign");
@@ -1425,6 +1431,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&data);
     }
 
+    #[cfg(unix)]
     #[test]
     fn rl38_the_sweep_deletes_only_old_and_lockable_folders() {
         let data = scratch("sweep");
@@ -1454,6 +1461,7 @@ mod tests {
 
     // ── 고아 판정(RW1 · RW31 · RL15 · RL31) ───────────────────────────────────
 
+    #[cfg(unix)]
     #[test]
     fn rl15_the_same_group_is_stopped_and_confirmed() {
         let root = scratch("same");
@@ -1470,6 +1478,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    #[cfg(unix)]
     #[test]
     fn rl15_a_reused_pid_is_left_alone_and_confirmed() {
         let root = scratch("reused");
@@ -1481,6 +1490,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    #[cfg(unix)]
     #[test]
     fn rl15_a_group_that_ignores_sigterm_gets_sigkill_after_the_grace() {
         // SIGTERM 무시를 건 뒤 `sleep` 으로 바뀐다(무시한 처분은 exec 를 지나 남는다). 표지 파일이
@@ -1508,6 +1518,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    #[cfg(unix)]
     #[test]
     fn rl31_a_live_group_whose_start_ps_cannot_read_is_unknown() {
         // `proc.json` 의 `start` 는 그 프로세스의 것이 맞는데 지금의 `ps`(또는 `/proc`)가 시작 시각을
@@ -1535,6 +1546,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    #[cfg(unix)]
     #[test]
     fn rl31_identity_unknown_cases_send_no_signal() {
         let root = scratch("unknown");
@@ -1562,6 +1574,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    #[cfg(unix)]
     #[test]
     fn rl31_a_proc_record_that_exists_but_cannot_be_read_is_unknown() {
         let root = scratch("broken");
@@ -1610,6 +1623,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    #[cfg(unix)]
     #[test]
     fn rl31_a_leaderless_group_is_unknown_and_left_alone() {
         let root = scratch("leaderless");
@@ -1692,6 +1706,7 @@ mod tests {
         std::fs::read_to_string(path).ok()?.trim().parse().ok()
     }
 
+    #[cfg(unix)]
     /// 산 리더(`exec` 한 뒤의 명령)와 같은 그룹의 산 멤버(`member`). (리더, 멤버)
     fn group_with_member(root: &Path, member: &str, leader_then: &str) -> (i64, i64) {
         let pidfile = root.join(format!("member-{}.pid", N_GROUP.fetch_add(1, Ordering::SeqCst)));
@@ -1703,6 +1718,7 @@ mod tests {
 
     static N_GROUP: AtomicUsize = AtomicUsize::new(0);
 
+    #[cfg(unix)]
     /// 리더(pid = pgid)는 끝나 거둬졌고 멤버만 남은 그룹(RL31 (b)). (pgid, 멤버)
     fn leaderless(root: &Path, member: &str) -> (i64, i64) {
         let (leader, m) = group_with_member(root, member, "exit 0");
@@ -1736,6 +1752,7 @@ mod tests {
         at
     }
 
+    #[cfg(unix)]
     fn leader_ends_then_none(pid: i64) -> Option<String> {
         unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
         assert!(gone(pid, 5.0), "the leader did not end");
@@ -1744,6 +1761,7 @@ mod tests {
 
     const XR_LEADER_GONE: &str = "orphan #5: leader gone but its group is alive — not touching it";
 
+    #[cfg(unix)]
     #[test]
     fn xr2_leader_gone_during_the_identity_read_with_a_live_member_is_unknown_after_the_wait() {
         let root = scratch("xr2");
@@ -1773,6 +1791,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    #[cfg(unix)]
     #[test]
     fn xr9_leader_gone_during_the_identity_read_and_the_group_empty_is_confirmed_at_once() {
         let root = scratch("xr9");
@@ -1807,6 +1826,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    #[cfg(unix)]
     #[test]
     fn xr4_a_live_group_whose_sigterm_is_refused_is_unknown_after_the_wait() {
         let root = scratch("xr4");
@@ -1836,6 +1856,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    #[cfg(unix)]
     #[test]
     fn xr36_a_leaderless_group_with_a_live_member_is_unknown_after_the_wait() {
         let root = scratch("xr36");
@@ -1862,6 +1883,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    #[cfg(unix)]
     #[test]
     fn xr35_ending_member_left_by_a_gone_leader_is_confirmed_once_it_ends() {
         // 「끝나 가는 멤버」 쌍둥이(OS 무관): 리더는 끝나 거둬졌고 멤버는 판정 시작 0.3 초 뒤 끝난다
@@ -1892,6 +1914,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    #[cfg(unix)]
     #[test]
     fn xr37_ending_member_left_by_a_leader_that_ends_during_the_read_is_confirmed() {
         // 「끝나 가는 멤버」 쌍둥이(OS 무관): 신원 읽기 안에서 리더가 끝나 거둬지고, 멤버는 읽기가
@@ -1932,6 +1955,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    #[cfg(unix)]
     #[test]
     fn xr38_three_dead_sessions_with_leaderless_live_groups_share_one_two_second_wait() {
         let data = scratch("xr38");
@@ -1966,6 +1990,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&data);
     }
 
+    #[cfg(unix)]
     #[test]
     fn xr38_a_spent_budget_looks_once_and_still_confirms_a_group_already_gone() {
         // 몫을 다 쓴 뒤의 잡은 기다리지 않고 한 번만 본다(§4.11). 그룹이 남으면 지금처럼 모름이고,
@@ -2012,6 +2037,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    #[cfg(unix)]
     #[test]
     fn xr38_the_recheck_after_registering_gets_a_fresh_two_second_wait() {
         // 재확인(`worker.rs` 의 recheck)은 `judge_orphan` 을 부른다 — 잡마다 새 2 초 몫(F35)
@@ -2299,6 +2325,7 @@ mod tests {
 
     // ── 등록 목록(RL14 · GAP1) ────────────────────────────────────────────────
 
+    #[cfg(unix)]
     #[test]
     fn rl14_dead_sessions_go_to_previous_or_unverified_in_the_first_register() {
         let data = scratch("lists");
@@ -2348,6 +2375,7 @@ mod tests {
 
     // ── 못 읽는 죽은 세션 · 못 쓰는 owner.json(M5u PR3 P6-1 G1 · G2) ───────────────
 
+    #[cfg(unix)]
     fn chmod(path: &Path, mode: u32) {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
@@ -2368,11 +2396,13 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     /// root 는 모드와 상관없이 읽는다 — 못 읽는 폴더를 만들 수 없다
     fn running_as_root() -> bool {
         unsafe { libc::geteuid() == 0 }
     }
 
+    #[cfg(unix)]
     #[test]
     fn g1_a_dead_session_whose_jobs_folder_cannot_be_listed_stops_the_start() {
         // G1: 못 읽은 `jobs/` 는 빈 판정이 아니다. 빈 판정이면 `verified()` 가 참이 되어 D 가
@@ -2550,6 +2580,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&data);
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw3_a_folder_that_cannot_be_synced_is_said_once_per_process() {
         let data = scratch("dirsync");
