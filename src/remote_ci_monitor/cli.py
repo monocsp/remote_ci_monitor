@@ -50,7 +50,7 @@ import time
 import urllib.error
 import urllib.parse
 import zipfile
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -4704,7 +4704,7 @@ def _local_preset_tools_row(cfg: Any) -> tuple[str, bool, str] | None:
     잡 시작 전 검사다(M5j G4 · Codex: 셸의 ok 가 서비스의 ok 로 읽히면 fail-open). PATH 값은
     찍지 않고, 절대경로로 선언한 항목도 잡 로그와 같은 규칙으로 basename 만 찍는다(M5l S3).
     """
-    from remote_ci_monitor.runner import missing_tools, public_tool_name
+    from remote_ci_monitor.runner import public_tool_name
 
     lanes = getattr(getattr(cfg, "server", None), "lanes", None)
     if lanes == 0 and any(p.requires for p in cfg.presets):
@@ -4712,16 +4712,11 @@ def _local_preset_tools_row(cfg: Any) -> tuple[str, bool, str] | None:
         return ("local preset tools", True, NO_LOCAL_LANES_TEXT)
     parts: list[str] = []
     all_ok = True
-    for preset in cfg.presets:
-        if not preset.requires:
-            continue
-        env = {k: os.environ[k] for k in preset.env_passthrough if k in os.environ}
-        env.update(preset.env)
-        missing = set(missing_tools(tuple(preset.requires), env))
+    for preset, missing in _local_tool_lookups(cfg):
         verdicts = " · ".join(
             f"{public_tool_name(n)} {'missing' if n in missing else 'ok'}" for n in preset.requires
         )
-        if preset.placement == PLACEMENT_CAPABLE:
+        if not _counts_locally(preset):
             # 도구가 있는 머신으로 간다 — 여기 없는 것은 정상이다. 판정은 `placement` 행이 한다
             parts.append(f"{preset.name} ({verdicts} · any machine)")
             continue
@@ -4731,6 +4726,26 @@ def _local_preset_tools_row(cfg: Any) -> tuple[str, bool, str] | None:
         return None
     detail = " · ".join(parts) + " — checked in this shell, not the service's environment"
     return ("local preset tools", all_ok, detail)
+
+
+def _local_tool_lookups(cfg: Any) -> list[tuple[Any, set[str]]]:
+    """`requires` 를 선언한 프리셋마다 이 셸에서 빠진 도구. `local preset tools` 줄과 그 귀속이
+    함께 쓰는 하나의 규칙이다(잡과 같은 환경 규칙, 환경은 이 프로세스의 것)."""
+    from remote_ci_monitor.runner import missing_tools
+
+    found: list[tuple[Any, set[str]]] = []
+    for preset in cfg.presets:
+        if not preset.requires:
+            continue
+        env = {k: os.environ[k] for k in preset.env_passthrough if k in os.environ}
+        env.update(preset.env)
+        found.append((preset, set(missing_tools(tuple(preset.requires), env))))
+    return found
+
+
+def _counts_locally(preset: Any) -> bool:
+    """any-capable 은 도구가 있는 머신으로 가므로 이 셸의 판정에 들지 않는다."""
+    return preset.placement != PLACEMENT_CAPABLE
 
 
 def _service_preset_env_row(
@@ -5133,9 +5148,10 @@ def _check_body(
     #: `--preset` 의 귀속(줄 번호 → 대상). 플래그가 없으면 셈하지 않는다(결정 716)
     targets: dict[int, check_scope.Target] = {}
 
-    def attribute(kind: str, names: frozenset[str] | None) -> None:
-        if named_presets:
-            targets[len(rows) - 1] = check_scope.Target(kind, names)
+    def attribute(kind: str, names: Callable[[], frozenset[str] | None]) -> None:
+        # 대상은 부를 때만 센다 — 플래그 없는 점검은 귀속 함수를 하나도 부르지 않는다(P6 GAP-1)
+        if named_presets:  # mutcheck: m14-attribution-plain-computes
+            targets[len(rows) - 1] = check_scope.Target(kind, names())
 
     #: `/api/status` 의 프리셋 — 읽지 못했으면 None(여섯 줄의 FAIL 이 그대로 남는다)
     status_presets: list[Any] | None = None
@@ -5261,19 +5277,25 @@ def _check_body(
                 )
                 pools_health = held_health  # mutcheck: m14-pools-attribution-refetch
                 rows.append(_pools_row(doc, client, health=pools_health))
-                attribute(check_scope.KIND_POOLS, check_scope.pools_targets(pools_health))
+                attribute(check_scope.KIND_POOLS, lambda: check_scope.pools_targets(pools_health))
             else:
                 rows.append(_pools_row(doc, client))
             capacity_row = _capacity_row(health_body, has_presets=bool(doc.get("presets")))
             if capacity_row is not None:
                 rows.append(capacity_row)
-                attribute(check_scope.KIND_CAPACITY, check_scope.capacity_targets(health_body))
+                attribute(
+                    check_scope.KIND_CAPACITY,
+                    lambda: check_scope.capacity_targets(health_body),
+                )
             rows.append(("timezone", True, doc.get("display_timezone") or "server local"))
             machine_rows, machine_list = _machine_check_rows_with_list(client, doc)
             for machine_row in machine_rows:
                 rows.append(machine_row)
                 if machine_row[0] == "machines":
-                    attribute(check_scope.KIND_MACHINES, check_scope.machines_targets(machine_list))
+                    attribute(
+                        check_scope.KIND_MACHINES,
+                        lambda: check_scope.machines_targets(machine_list),
+                    )
             storage = (doc.get("server") or {}).get("job_storage")
             row = storage_row(storage, now=doc.get("generated_at")) if storage else None
             if row is not None:  # 옛 서버엔 키가 없고, 갓 뜬 서버는 아직 잰 게 없다
@@ -5311,21 +5333,21 @@ def _check_body(
             tools_row = _local_preset_tools_row(cfg)
             if tools_row is not None:
                 rows.append(tools_row)
-                attribute(check_scope.KIND_TOOLS, _local_tools_missing(cfg))
+                attribute(check_scope.KIND_TOOLS, lambda: _local_tools_missing(cfg))
             capable = frozenset(p.name for p in cfg.presets if p.placement == PLACEMENT_CAPABLE)
             service_row = _service_preset_env_row(health_body, capable)
             if service_row is not None:
                 rows.append(service_row)
                 attribute(
                     check_scope.KIND_TOOLS,
-                    check_scope.service_tools_targets(health_body, capable),
+                    lambda: check_scope.service_tools_targets(health_body, capable),
                 )
             if cfg.repos:
                 rows.append(_git_tool_row()[0])
             for repo in cfg.repos:
                 if repo.release is not None:
                     rows.append(_release_row(cfg, repo.name, repo.release))
-                    attribute(check_scope.KIND_RELEASE, frozenset({repo.name}))
+                    attribute(check_scope.KIND_RELEASE, lambda n=repo.name: frozenset({n}))
     except ConfigError as e:
         rows.append(("server config", False, str(e)))
     if named_presets is None and not want_json:
@@ -5364,16 +5386,7 @@ def _check_body(
 def _local_tools_missing(cfg: Any) -> frozenset[str] | None:
     """`local preset tools` 줄의 귀속 — any-capable 이 아니고 이 셸에서 도구가 없는 프리셋.
     줄과 같은 규칙으로 다시 찾는다(요청은 없다). 하나도 없으면 모름이다."""
-    from remote_ci_monitor.runner import missing_tools
-
-    names: set[str] = set()
-    for preset in cfg.presets:
-        if not preset.requires or preset.placement == PLACEMENT_CAPABLE:
-            continue
-        env = {k: os.environ[k] for k in preset.env_passthrough if k in os.environ}
-        env.update(preset.env)
-        if missing_tools(tuple(preset.requires), env):
-            names.add(preset.name)
+    names = {p.name for p, missing in _local_tool_lookups(cfg) if missing and _counts_locally(p)}
     return frozenset(names) or None
 
 
