@@ -8,6 +8,16 @@ of a key bumps that number and is listed here.
 ## [Unreleased]
 
 ### Added
+- **SSH works on Windows, on both sides (M14).** A Windows worker prepares SSH like any other: the
+  line goes into the account's `.ssh\authorized_keys`, written as a private file, and the word
+  for a missing sshd is `sshd_off` (the old `windows` is still read). An account in the
+  Administrators group gets no line from the worker, because sshd reads its key only from
+  `administrators_authorized_keys`, which needs elevation: the worker says
+  `admin_keys_need_elevation`, `rcm doctor` and the Devices page say what to run, and a key file
+  that other accounts can write is left alone (`keys_file_shared`). A Windows coordinator writes
+  the key pair and its `Include` block in the form Windows' `ssh` reads, with a space in the path
+  too. Installing sshd and the administrator key line belong to the Windows installer, not yet in
+  this release.
 - **rcm runs on Windows 11 itself, as a client and as a worker, without WSL (M5y).** The coordinator
   stays on macOS or Linux: its commands, such as `rcm serve`, stop on Windows with one line and exit 2
   before they write anything. `rcm setup --role worker` writes a Task Scheduler file meant to start the
