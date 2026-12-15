@@ -28934,12 +28934,16 @@ MUTANTS = (
         path="src/remote_ci_monitor/become.py",
         old=(
             "            # mutcheck: m9-db-world-readable\n"
-            "            fd = os.open(dest, os.O_CREAT | os.O_EXCL | os.O_WRONLY | "
-            "os.O_NOFOLLOW, 0o600)\n"
+            "            fd = os.open(\n"
+            "                dest, os.O_CREAT | os.O_EXCL | os.O_WRONLY | "
+            'getattr(os, "O_NOFOLLOW", 0), 0o600\n'
+            "            )\n"
         ),
         new=(
-            "            fd = os.open(dest, os.O_CREAT | os.O_EXCL | os.O_WRONLY | "
-            "os.O_NOFOLLOW, 0o644)\n"
+            "            fd = os.open(\n"
+            "                dest, os.O_CREAT | os.O_EXCL | os.O_WRONLY | "
+            'getattr(os, "O_NOFOLLOW", 0), 0o644\n'
+            "            )\n"
         ),
         tests=("tests/test_e2e_handover.py::test_review1_the_received_database_is_0600",),
     ),
