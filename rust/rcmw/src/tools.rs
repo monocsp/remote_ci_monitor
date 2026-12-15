@@ -8,8 +8,10 @@
 //! 기준이다. shim 은 도구 이름 목록이 아니라 `/usr/bin/` 바로 아래의 `libxcselect` 바이트로 판별하고,
 //! CLT 가 없으면 「없음」이다(실행하면 설치 대화상자가 뜬다).
 
+#[cfg(unix)]
 use std::ffi::CString;
 use std::io::Read;
+#[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -51,12 +53,20 @@ impl Shim<'static> {
 }
 
 /// `access(path, X_OK)` 와 「있고 폴더가 아님」 — Python `shutil._access_check`
+#[cfg(unix)]
 fn access_check(path: &Path) -> bool {
     let Ok(c) = CString::new(path.as_os_str().as_bytes()) else {
         return false;
     };
     let ok = unsafe { libc::access(c.as_ptr(), libc::F_OK | libc::X_OK) } == 0;
     ok && std::fs::metadata(path).is_ok_and(|m| !m.is_dir())
+}
+
+/// Windows 의 도구 찾기(PATHEXT 순서 · `;` 로 나눈 PATH)는 아직이다 — R2 가 옮긴다. 그때까지 어떤
+/// 도구도 찾지 못한 것으로 답한다(틀린 파일을 실행하지 않는다)
+#[cfg(windows)]
+fn access_check(_path: &Path) -> bool {
+    false
 }
 
 /// Python `os.path.join(dir, name)`(name 에 `/` 가 없을 때)
@@ -304,8 +314,11 @@ pub fn preflight_lines(requires: &[String], missing: &[String]) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    // `#[cfg(unix)]` 가 붙은 시험 · 도우미는 POSIX 도구(sh · 신호 · 모드 · 심볼릭 링크)나 아직 안 옮긴 Windows
+    // 자리(`os::windows::not_yet`)에 기댄다 — Windows 짝은 R2 가 더한다. 나머지는 두 OS 에서 같이 돈다
     use super::*;
     use crate::outbox::json::{self, Value};
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -341,6 +354,7 @@ mod tests {
         s.replace(&*root.to_string_lossy(), "<root>")
     }
 
+    #[cfg(unix)]
     /// `{path, mode, bytes}`(bytes 는 latin-1 글자)를 만든다
     fn make_files(root: &Path, inp: &Value) {
         let Some(Value::Array(files)) = inp.get("files") else { return };
@@ -367,6 +381,7 @@ mod tests {
         inp.get("clt_installed") == Some(&Value::Bool(true))
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw28_find_tool_matches_the_vector() {
         for case in cases("find_tool") {
@@ -386,6 +401,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw28_missing_tools_matches_the_vector() {
         for case in cases("missing_tools") {
@@ -409,6 +425,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw28_the_clt_shim_rule_matches_the_vector() {
         let mut n = 0;
@@ -451,6 +468,7 @@ mod tests {
         assert!(n >= 8);
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw28_measure_and_notes_follow_the_python_rules() {
         let root = scratch();

@@ -76,6 +76,8 @@ pub fn materialize_tree(client: &WorkerClient, data_dir: &Path, job_id: u64, wor
 
 #[cfg(test)]
 mod tests {
+    // `#[cfg(unix)]` 가 붙은 시험 · 도우미는 POSIX 도구(sh · 신호 · 모드 · 심볼릭 링크)나 아직 안 옮긴 Windows
+    // 자리(`os::windows::not_yet`)에 기댄다 — Windows 짝은 R2 가 더한다. 나머지는 두 OS 에서 같이 돈다
     use super::*;
     use crate::http::testserver::{json as answer, start};
     use crate::tar::tests::{gzip, tar_bytes};
@@ -86,6 +88,7 @@ mod tests {
         d
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw12_b_the_snapshot_is_streamed_to_a_part_file_and_extracted() {
         let body = gzip(&tar_bytes(&[("a.txt".into(), b'0', 0o644, b"hi".to_vec(), String::new())]));
@@ -134,6 +137,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw16_a_rejected_snapshot_names_its_kind_and_member() {
         let body = gzip(&tar_bytes(&[("../x".into(), b'0', 0o644, b"x".to_vec(), String::new())]));

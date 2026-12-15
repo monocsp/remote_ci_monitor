@@ -14,10 +14,13 @@
 //!   파이프가 새지 않게 한다.
 
 use std::io::{BufRead, BufReader, Read, Write};
+#[cfg(unix)]
 use std::os::fd::AsRawFd;
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
+#[cfg(test)]
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -81,6 +84,13 @@ pub fn run(helper: &Helper, kind: &str, start: &Value, deadline: Duration, stop:
 }
 
 /// `run` 과 같고 도는 동안 줄을 주고받는다(§4.6 의 `handover`). stdin 은 여전히 도우미가 끝날 때까지 연다
+#[cfg(windows)]
+pub fn run_live(_helper: &Helper, _kind: &str, _start: &Value, _deadline: Duration, _stop: &dyn Fn() -> bool, _live: &mut dyn Live) -> Outcome {
+    // 도우미의 프로세스 트리(Job Object)와 stdin 쓰기 스레드는 R2 가 옮긴다
+    Outcome { error: Some(crate::os::not_yet::text("helper process")), ..Outcome::default() }
+}
+
+#[cfg(unix)]
 pub fn run_live(helper: &Helper, kind: &str, start: &Value, deadline: Duration, stop: &dyn Fn() -> bool, live: &mut dyn Live) -> Outcome {
     #[cfg(test)]
     LAST_DEADLINE.with(|c| c.set(Some(deadline)));
@@ -194,6 +204,7 @@ pub fn run_live(helper: &Helper, kind: &str, start: &Value, deadline: Duration, 
 }
 
 /// 파이프를 기다리지 않는 쓰기로 바꾼다
+#[cfg(unix)]
 fn set_nonblocking(fd: i32) {
     // SAFETY: 우리가 가진 파이프의 fd 에 플래그만 바꾼다
     unsafe {
@@ -205,6 +216,7 @@ fn set_nonblocking(fd: i32) {
 }
 
 /// 쌓아 둔 바이트를 막히지 않고 쓴다. 파이프가 차면 남기고 돌아온다. 닫힌 파이프 등은 오류다
+#[cfg(unix)]
 fn flush_pending(fd: i32, pending: &mut Vec<u8>) -> Result<(), ()> {
     while !pending.is_empty() {
         // SAFETY: `pending` 의 길이만큼만 읽는다
@@ -259,6 +271,7 @@ fn read_lines(stdout: impl Read, tx: &std::sync::mpsc::Sender<Result<Value, Stri
     }
 }
 
+#[cfg(unix)]
 fn signal_group(pgid: i32, sig: libc::c_int) {
     unsafe {
         libc::killpg(pgid, sig);
@@ -315,7 +328,12 @@ pub fn stop_all() {
     stop_groups(&groups);
 }
 
+/// Windows 는 아직 도우미를 띄우지 않으므로(`run_live`) 거둘 그룹이 없다
+#[cfg(windows)]
+pub fn stop_groups(_groups: &[i32]) {}
+
 /// `groups` 의 도우미를 SIGTERM, 5초 뒤 SIGKILL 하고 명부에서 빠질 때까지 기다린다(`stop_all` 의 몸)
+#[cfg(unix)]
 pub fn stop_groups(groups: &[i32]) {
     for g in groups {
         signal_group(*g, libc::SIGTERM); // mutcheck: rs-helper-left-at-stop
@@ -402,6 +420,8 @@ pub fn found_urls(lines: &[Value]) -> Option<Vec<String>> {
 
 #[cfg(test)]
 mod tests {
+    // `#[cfg(unix)]` 가 붙은 시험 · 도우미는 POSIX 도구(sh · 신호 · 모드 · 심볼릭 링크)나 아직 안 옮긴 Windows
+    // 자리(`os::windows::not_yet`)에 기댄다 — Windows 짝은 R2 가 더한다. 나머지는 두 OS 에서 같이 돈다
     use super::*;
 
     fn helper_sh(script: &str) -> Helper {
@@ -421,6 +441,7 @@ mod tests {
         assert_eq!(start().get("v").and_then(Value::as_strict_int), Some(1));
     }
 
+    #[cfg(unix)]
     #[test]
     fn pr3_a_helper_that_answers_one_line_is_read_and_its_kind_and_tail_follow_the_command() {
         let script = r#"read first; echo "{\"v\":1,\"type\":\"found\",\"urls\":[\"http://192.0.2.20:8787\"]}"; echo "$1 $2 $3" >&2"#;
@@ -429,6 +450,7 @@ mod tests {
         assert!(!out.killed && out.error.is_none(), "{out:?}");
     }
 
+    #[cfg(unix)]
     #[test]
     fn rp130_a_cleanup_helper_that_works_past_every_deadline_is_never_signalled() {
         // 치우기는 시한이 없다 — 오래 일해도 신호를 받지 않고 끝난 뒤에야 돌아온다(300초는 시한 상수의 꼬리일 뿐
@@ -448,6 +470,7 @@ mod tests {
         assert!(out.error.is_some(), "{out:?}");
     }
 
+    #[cfg(unix)]
     #[test]
     fn rp109_a_helper_that_never_answers_is_ended_at_the_deadline_with_its_children() {
         // 시한을 짧게 둔 대역 — 진짜 15초는 e2e 가 잰다. `sleep` 자식도 그룹으로 함께 끝난다
@@ -467,6 +490,7 @@ mod tests {
         rx.recv_timeout(Duration::from_secs(secs)).ok()
     }
 
+    #[cfg(unix)]
     #[test]
     fn rp109_b_a_helper_that_ignores_sigterm_is_killed_five_seconds_later() {
         // SIGTERM 을 무시하는 도우미 — 5초 뒤의 SIGKILL 가지가 없으면 `run` 이 영영 돌아오지 않는다
@@ -508,6 +532,7 @@ mod tests {
         assert!(out.lines.len() < 4000, "kept {} lines", out.lines.len());
     }
 
+    #[cfg(unix)]
     #[test]
     fn pr3_a_stop_signal_ends_a_running_helper() {
         let stopped = AtomicBool::new(false);
@@ -524,6 +549,7 @@ mod tests {
         assert!(began.elapsed() < Duration::from_secs(5));
     }
 
+    #[cfg(unix)]
     #[test]
     fn rp112_stopping_ends_a_running_helper_and_its_children_before_it_returns() {
         // RP112 — 도는 도우미를 둔 채 멈추면 `stop_groups` 가 돌아온 때 도우미와 그 자식이 없다.
@@ -574,6 +600,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn r2_low7_a_helper_that_stops_reading_cannot_block_the_stop() {
         let _gate = TEST_GATE.read().unwrap_or_else(|e| e.into_inner());

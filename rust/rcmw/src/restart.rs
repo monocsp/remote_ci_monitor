@@ -8,9 +8,9 @@
 
 use std::ffi::{CString, OsString};
 use std::io;
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
 
 use crate::handoff::Restart;
+use crate::os::{OsStrBytes, os_string_into_bytes};
 
 /// 다시 실행한 지 이 초 안이면 기동 409 에서 또 따라가지 않는다(Python `follow.RESTART_WINDOW_SECONDS`)
 pub const RESTART_WINDOW_SECONDS: f64 = 300.0;
@@ -64,9 +64,9 @@ pub fn exec(restart: &Restart, environ: &[(OsString, OsString)], now_epoch: u64,
         let argv = restart.argv.iter().map(|a| cstring(a.as_bytes())).collect::<io::Result<Vec<_>>>()?;
         let mut envp = Vec::new();
         for (k, v) in restart_env(environ, restart, now_epoch) {
-            let mut kv = k.into_vec();
+            let mut kv = os_string_into_bytes(k);
             kv.push(b'=');
-            kv.extend(v.into_vec());
+            kv.extend(os_string_into_bytes(v));
             envp.push(cstring(&kv)?);
         }
         Ok((argv, envp))
@@ -83,6 +83,7 @@ pub fn exec(restart: &Restart, environ: &[(OsString, OsString)], now_epoch: u64,
 }
 
 /// 진짜 `execve(2)`
+#[cfg(unix)]
 pub fn real_execve(path: &CString, argv: &[CString], env: &[CString]) -> io::Error {
     let mut av: Vec<*const libc::c_char> = argv.iter().map(|a| a.as_ptr()).collect();
     av.push(std::ptr::null());
@@ -91,6 +92,12 @@ pub fn real_execve(path: &CString, argv: &[CString], env: &[CString]) -> io::Err
     // SAFETY: 널로 끝나는 포인터 배열이고 CString 들은 이 호출 동안 산다
     unsafe { libc::execve(path.as_ptr(), av.as_ptr(), ev.as_ptr()) };
     io::Error::last_os_error()
+}
+
+/// Windows 는 제자리에서 바꾸지 않는다 — 앞단이 새 자식을 띄운다(결정 734, R2)
+#[cfg(windows)]
+pub fn real_execve(_path: &CString, _argv: &[CString], _env: &[CString]) -> io::Error {
+    crate::os::not_yet::error("restart by exec")
 }
 
 #[cfg(test)]

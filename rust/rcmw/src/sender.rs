@@ -1399,6 +1399,7 @@ pub(crate) mod tests {
         assert_eq!(logs.iter().filter(|l| l.ends_with("— dropped")).count(), 0, "{logs:?}");
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw27_local_error_is_never_set_so_the_unexpected_twins_stay_n_a() {
         // §7.5 의 n/a 일곱(rs-unexpected-* · rs-*-local-error-* · rs-safety-net-drops-the-result)의

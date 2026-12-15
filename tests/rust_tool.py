@@ -23,17 +23,28 @@ cargo 는 `PATH` 에서만 찾는다. 운영 프리셋 `rcm-ci` 는 cargo 가 �
 from __future__ import annotations
 
 import contextlib
-import fcntl
+import errno
 import os
 import re
 import shutil
 import signal
 import subprocess
+import sys
 import time
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
+
+if sys.platform == "win32":
+    import msvcrt
+else:
+    import fcntl
+
+IS_WINDOWS = sys.platform == "win32"
+#: Windows 의 빌드 잠금이 쥐는 한 바이트 자리 — 데이터 밖이라 잠금 파일을 읽고 쓰는 데 걸리지 않는다
+#: (`rcmw::os::LOCK_BYTE_OFFSET` 과 같은 값, M14 결정 738)
+WINDOWS_LOCK_OFFSET = 1 << 40
 
 ROOT = Path(__file__).resolve().parents[1]
 RUST_DIR = ROOT / "rust"
@@ -93,6 +104,8 @@ def cargo(*args: str, timeout: float = CARGO_TIMEOUT_SECONDS) -> subprocess.Comp
         env={**os.environ, "CARGO_TARGET_DIR": str(target_dir())},
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=timeout,
         check=False,
     )
@@ -191,6 +204,13 @@ class Tree:
     `SESSION_PIDS_ENV` 폴더에 pid 를 적고 거둔 뒤에 지운다(`SessionProc` 와 같다)."""
 
     def __init__(self, argv: list[str], *, cwd: Path, env: Mapping[str, str] | None = None):
+        if IS_WINDOWS:
+            self._win = _windows_tree(argv, cwd, env)
+            self.proc = self._win.proc
+            self.pgid = self.proc.pid
+            self._mark = None
+            return
+        self._win = None
         self.proc = subprocess.Popen(
             argv,
             cwd=cwd,
@@ -210,6 +230,8 @@ class Tree:
             self._mark.touch()
 
     def finish(self, timeout: float) -> TreeRun:
+        if self._win is not None:
+            return self._finish_windows(timeout)
         try:
             out, err = self.proc.communicate(timeout=timeout)
         except BaseException as e:
@@ -223,6 +245,28 @@ class Tree:
             return TreeRun(None, out, err, survivors)
         # communicate 가 자식을 거뒀다. 그 pid 는 이제 남의 것일 수 있다
         return TreeRun(self.proc.returncode, out, err, self._reap(self._kill(reaped=True)))
+
+    def _finish_windows(self, timeout: float) -> TreeRun:
+        """Windows: 자식은 Job Object(`KILL_ON_JOB_CLOSE`)의 트리다. 시한에 걸리면 트리 전체를
+        끝내고, 정상으로 끝나도 남은 자손은 끝낸다. `survivors` 는 끝낸 뒤에도 Job 에 남은 수다."""
+        tree = self._win
+        assert tree is not None
+        timed_out = False
+        try:
+            out, err = self.proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            tree.terminate()
+            out, err = self.proc.communicate()
+        except BaseException:
+            tree.terminate()
+            tree.close()
+            raise
+        tree.terminate()
+        emptied = tree.wait_empty(REAP_SECONDS)
+        left = [] if emptied else [f"{tree.pid} job still has {tree.active()} processes"]
+        tree.close()
+        return TreeRun(None if timed_out else self.proc.returncode, out, err, left)
 
     def _kill(self, *, reaped: bool) -> dict[int, int]:
         """자식의 그룹과 자손을 SIGKILL 하고 본 것(pid → pgid)을 돌려준다. 이 pytest 의 그룹은
@@ -255,6 +299,20 @@ class Tree:
             time.sleep(0.05)
 
 
+def _windows_tree(argv: list[str], cwd: Path, env: Mapping[str, str] | None):
+    """Windows 의 `Tree` 몫: 파이프를 쥔 자식을 `winproc.spawn`(Job Object)으로 띄운다."""
+    from remote_ci_monitor import winproc
+
+    return winproc.spawn(
+        argv,
+        cwd=cwd,
+        env=None if env is None else dict(env),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+
+
 def run_tree(
     argv: list[str], *, cwd: Path, timeout: float, env: Mapping[str, str] | None = None
 ) -> TreeRun:
@@ -285,8 +343,34 @@ def build_lock() -> Iterator[None]:
     folder = target_dir()
     folder.mkdir(parents=True, exist_ok=True)
     with open(folder / ".rcm-pytest.lock", "w") as lock:
+        if IS_WINDOWS:
+            with _windows_lock(lock.fileno()):
+                yield
+            return
         fcntl.flock(lock, fcntl.LOCK_EX)
         yield
+
+
+@contextmanager
+def _windows_lock(fd: int) -> Iterator[None]:
+    """`fd` 의 `WINDOWS_LOCK_OFFSET` 한 바이트를 잠근다. `msvcrt` 의 기다리는 잠금은 10 초 뒤
+    포기하므로 안 기다리는 잠금을 다시 해 본다(찬 잠금 — EACCES · EDEADLK — 일 때만). 프로세스가
+    죽으면 커널이 푼다."""
+    while True:
+        os.lseek(fd, WINDOWS_LOCK_OFFSET, os.SEEK_SET)
+        try:
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            break
+        except OSError as e:
+            if e.errno not in (errno.EACCES, errno.EDEADLK):
+                raise  # 잠금이 찬 것이 아니라 fd · 권한이 잘못이다 — 영원히 돌지 않는다
+            time.sleep(0.05)
+    try:
+        yield
+    finally:
+        os.lseek(fd, WINDOWS_LOCK_OFFSET, os.SEEK_SET)
+        with contextlib.suppress(OSError):
+            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
 
 
 def _checked(args: tuple[str, ...]) -> None:
@@ -320,6 +404,10 @@ def _once(key: str, args: tuple[str, ...], request: object | None) -> None:
 
 
 def _alive(pid: int) -> bool:
+    if IS_WINDOWS:  # `os.kill(pid, 0)` 은 Windows 에서 그 프로세스를 끝낸다 — 열어서 본다
+        from remote_ci_monitor import winproc
+
+        return winproc.look_up(pid).state != winproc.GONE
     try:
         os.kill(pid, 0)
     except ProcessLookupError:

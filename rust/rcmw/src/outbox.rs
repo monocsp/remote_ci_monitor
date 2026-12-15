@@ -13,6 +13,7 @@
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
+#[cfg(unix)]
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
@@ -505,6 +506,14 @@ pub mod json {
 // ── 파일 쓰기 · 읽기 ─────────────────────────────────────────────────────────
 
 /// `errno` 의 C 문구(Python `OSError.strerror` — `os.strerror(errno)` 와 같다)
+#[cfg(windows)]
+pub fn strerror(_e: &io::Error) -> Option<String> {
+    // Windows 의 오류 문장은 Python 워커의 Windows 문장과 같게 R3 의 골든이 맞춘다(F47)
+    None
+}
+
+/// `errno` 의 C 문구(Python `OSError.strerror` — `os.strerror(errno)` 와 같다)
+#[cfg(unix)]
 pub fn strerror(e: &io::Error) -> Option<String> {
     let n = e.raw_os_error()?;
     // `strerror` 는 정적 버퍼를 돌려줄 수 있어 스레드에 안전하지 않다 — 레인 · 보고 스레드가 함께
@@ -635,6 +644,12 @@ fn sync_dir(dir: &File) -> io::Result<()> {
             return Err(io::Error::from_raw_os_error(errno));
         }
     }
+    #[cfg(windows)]
+    {
+        let _ = dir; // 폴더는 열리지 않아 여기까지 오지 않는다 — NTFS 는 이름 바꾸기를 기록한다
+        Ok(())
+    }
+    #[cfg(unix)]
     match unsafe { libc::fsync(dir.as_raw_fd()) } {
         0 => Ok(()),
         _ => Err(io::Error::last_os_error()),
@@ -1053,6 +1068,7 @@ mod tests {
         assert_eq!(items[49_999], ("k49999".to_string(), Value::Null));
     }
 
+    #[cfg(unix)]
     #[test]
     fn l3_strerror_reads_the_c_text_into_its_own_buffer() {
         // P6-1 LOW L3: `strerror_r` 로 바꾼 뒤에도 Python `os.strerror` 와 같은 글이다
@@ -1145,6 +1161,7 @@ mod tests {
 
     // ── 쓰기 순서 · 실패(P6-1 G1 · G2 · batch-5 #5) ─────────────────────────────
 
+    #[cfg(unix)]
     #[test]
     fn rw3_the_outbox_is_synced_before_and_after_the_rename() {
         let dir = scratch("sync");
@@ -1157,6 +1174,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw3_a_failed_save_says_so_once_and_leaves_no_temp_file() {
         let dir = scratch("full");
@@ -1184,6 +1202,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw3_a_folder_that_cannot_be_synced_is_reported_not_swallowed() {
         let dir = scratch("dirsync");
@@ -1288,11 +1307,13 @@ mod tests {
         assert_eq!((s.acked, s.length, s.written, s.ended_at), (5, 10, 10, Some(1767571200.25)));
     }
 
+    #[cfg(unix)]
     fn close_on_exec(fd: std::os::fd::RawFd) -> bool {
         let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
         flags >= 0 && flags & libc::FD_CLOEXEC != 0
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw2_b_the_stream_log_fd_is_close_on_exec() {
         // 큐가 잡 내내 쥐는 `stream.log` 의 fd(RW2 (b) · RW7 의 「3번 이상 fd 0개」)
@@ -1307,6 +1328,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw2_b_the_outbox_json_fd_is_close_on_exec() {
         // `outbox.json` 과 세션 파일은 `write_json` 이 `create_file` 로 연 임시 파일에 쓴 뒤 이름을

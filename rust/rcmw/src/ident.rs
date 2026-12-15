@@ -123,12 +123,19 @@ fn py_strip(s: &str) -> &str {
 }
 
 /// 프로세스 신원 — 리눅스는 `/proc`, 그 밖은 `ps`. 못 읽으면 None(「모름」으로 간다)
+#[cfg(unix)]
 pub fn process_start(pid: i64) -> Option<String> {
     let root = Path::new(PROC_ROOT);
     if root.join("self").join("stat").exists() {
         return linux_start(pid, root);
     }
     ps_start(pid)
+}
+
+/// 프로세스 신원 — Windows 는 `win:<생성 FILETIME>`(`os::windows::process_start`)
+#[cfg(windows)]
+pub fn process_start(pid: i64) -> Option<String> {
+    crate::os::process_start(pid)
 }
 
 /// Python `_start_valid`: `linux:<숫자>` 이거나 `ps:<lstart 꼴>` 인 문자열
@@ -144,30 +151,19 @@ pub fn start_valid(value: &Value) -> bool {
 
 /// Python `_pid_alive`: `kill(pid, 0)` 이 ESRCH 가 아니면 산 것(EPERM 도 산 것)
 pub fn pid_alive(pid: i64) -> bool {
-    let Ok(pid) = libc::pid_t::try_from(pid) else {
-        return false;
-    };
-    if unsafe { libc::kill(pid, 0) } == 0 {
-        return true;
-    }
-    std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+    crate::os::pid_alive(pid)
 }
 
 /// Python `_group_alive`: `killpg(pgid, 0)` 이 ESRCH 가 아니면 그룹이 있다
 pub fn group_alive(pgid: i64) -> bool {
-    let Ok(pgid) = libc::pid_t::try_from(pgid) else {
-        return false;
-    };
-    if unsafe { libc::killpg(pgid, 0) } == 0 {
-        return true;
-    }
-    std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+    crate::os::group_alive(pgid)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::outbox::json;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
     fn vector(name: &str) -> Value {
@@ -217,6 +213,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
     fn fake_ps(dir: &Path, body: &str) -> std::path::PathBuf {
         std::fs::create_dir_all(dir).unwrap();
         let p = dir.join("ps");
@@ -225,6 +222,7 @@ mod tests {
         p
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw1_ps_is_read_in_the_c_locale_and_utc_and_a_locale_answer_is_unknown() {
         let dir = std::env::temp_dir().join(format!("rcmw-ps-{}", std::process::id()));
@@ -242,6 +240,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw1_the_real_ps_names_a_live_process() {
         let mut child = Command::new("sleep").arg("5").spawn().unwrap();

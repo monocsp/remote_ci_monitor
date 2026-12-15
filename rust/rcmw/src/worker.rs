@@ -189,7 +189,6 @@ pub fn move_chain(data_dir: &Path, now: f64) -> u32 {
 /// `server-moved.json` 을 쓴다 — 0600, 임시 파일 → `fsync` → 이름 바꾸기(Python `write_server_moved`).
 /// `from` 은 설정의 글이다
 pub fn write_server_moved(h: &Handoff, to: &str, now: f64) -> std::io::Result<()> {
-    use std::os::unix::fs::OpenOptionsExt;
     std::fs::create_dir_all(&h.data_dir)?;
     let chain = move_chain(&h.data_dir, now) + 1; // 앞 옮김이 600초 안이면 하나 늘고 아니면 1
     let doc = Value::Object(vec![
@@ -203,7 +202,10 @@ pub fn write_server_moved(h: &Handoff, to: &str, now: f64) -> std::io::Result<()
     static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let seq = SEQ.fetch_add(1, Ordering::SeqCst);
     let tmp = h.data_dir.join(format!("{MOVED_FILE}.{}.{seq}.tmp", std::process::id()));
-    let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
+    let mut f = crate::os::open_private(
+        &tmp,
+        &crate::os::PrivateOpen { write: true, truncate: true, mode: 0o600, ..crate::os::PrivateOpen::default() },
+    )?;
     f.write_all(json::dumps_sorted(&doc).as_bytes())?;
     f.sync_all()?;
     drop(f);
@@ -3702,7 +3704,10 @@ extern "C" fn on_signal(sig: libc::c_int) {
         }
         // SAFETY: write(2) 와 _exit(2) 는 신호 처리기에서 부를 수 있다
         unsafe {
+            #[cfg(unix)]
             libc::write(2, buf.as_ptr().cast(), n);
+            #[cfg(windows)]
+            libc::write(2, buf.as_ptr().cast(), n as u32);
             libc::_exit(1);
         }
     }
@@ -3710,16 +3715,9 @@ extern "C" fn on_signal(sig: libc::c_int) {
 }
 
 fn install_signals() {
-    for sig in [libc::SIGTERM, libc::SIGINT] {
-        // SAFETY: 처리기는 위의 async-signal-safe 함수다
-        unsafe {
-            let mut sa: libc::sigaction = std::mem::zeroed();
-            sa.sa_sigaction = on_signal as *const () as usize;
-            sa.sa_flags = libc::SA_RESTART;
-            libc::sigemptyset(&mut sa.sa_mask);
-            libc::sigaction(sig, &sa, std::ptr::null_mut());
-        }
-    }
+    // 처리기는 위의 async-signal-safe 함수다. POSIX 는 SIGTERM · SIGINT, Windows 는 콘솔 신호(Ctrl-C ·
+    // Ctrl-Break · 닫기 · 로그오프 · 종료)를 같은 처리기로 보낸다 — 플랫폼 층이 건다
+    let _ = crate::os::install_shutdown_handler(on_signal);
 }
 
 /// 첫 신호는 도는 잡을 `lost` + `worker stopped` 로 보고하고 종료 0(RW23)
@@ -3742,13 +3740,9 @@ fn watch_signals(stopping: Arc<Worker>) {
 }
 
 fn short_hostname() -> String {
-    let mut buf = [0u8; 256];
-    // SAFETY: 버퍼 길이를 넘기지 않는다
-    if unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } != 0 {
+    let Some(name) = crate::os::hostname() else {
         return String::new();
-    }
-    let end = buf.iter().position(|b| *b == 0).unwrap_or(buf.len());
-    let name = String::from_utf8_lossy(&buf[..end]).to_string();
+    };
     name.split('.').next().unwrap_or("").to_string()
 }
 
@@ -3827,6 +3821,8 @@ pub fn main(args: &[String]) -> i32 {
 
 #[cfg(test)]
 mod tests {
+    // `#[cfg(unix)]` 가 붙은 시험 · 도우미는 POSIX 도구(sh · 신호 · 모드 · 심볼릭 링크)나 아직 안 옮긴 Windows
+    // 자리(`os::windows::not_yet`)에 기댄다 — Windows 짝은 R2 가 더한다. 나머지는 두 OS 에서 같이 돈다
     use super::*;
     use crate::http::testserver::{json as answer, start};
     use crate::outbox::json;
@@ -4386,7 +4382,8 @@ mod tests {
                 r#""restart": {{"argv": ["/py"], "drop_env": [], "stamp_env": "RCM_WORKER_RESTARTED_AT"}}, "#,
                 r#""server": "{}", "server_name": "", "token": "tok", "tree_cache_max_bytes": 4294967296}}"#
             ),
-            data.display(),
+            // Windows 경로의 역슬래시는 JSON 에서 이스케이프해야 한다
+            data.display().to_string().replace('\\', "\\\\"),
             once,
             server
         );
@@ -4465,6 +4462,7 @@ mod tests {
             .collect()
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw10_rl14_a_tree_job_runs_end_to_end_in_pythons_request_order() {
         use crate::tar::tests::{gzip, tar_bytes};
@@ -4553,6 +4551,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&data);
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw16_a_rejected_snapshot_closes_failed_with_its_code_and_no_process() {
         use crate::tar::tests::{gzip, tar_bytes};
@@ -4610,6 +4609,7 @@ mod tests {
         })
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw4_c_an_irreversible_job_whose_proc_record_cannot_be_written_is_not_started() {
         let data = tmp("rw4c");
@@ -4632,6 +4632,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&data);
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw4_c_a_plain_job_whose_proc_record_cannot_be_written_still_runs() {
         let data = tmp("rw4plain");
@@ -4646,6 +4647,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&data);
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw4_d_a_missing_command_closes_with_its_launch_code() {
         let data = tmp("rw4d");
@@ -4981,6 +4983,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&data);
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw14_a_rw9_a_dead_queue_stuck_on_an_unreadable_spool_names_local_errors_too() {
         // RW14 (a) · RW9 (a) — D 의 스풀을 읽을 수 없다(로컬 오류)는 것도 300초 창에 들고, 상한의 줄은
@@ -5131,6 +5134,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(w.data());
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw4_p3r1_1_b_a_panic_after_the_run_sends_the_result_the_runner_had() {
         // P3 1라운드 #1 — 러너가 결과를 낸 뒤의 panic: Python 처럼 그 결과(성공 · 종료 코드 0)를
@@ -5144,6 +5148,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(w.data());
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw4_p3r1_1_c_a_panic_inside_finish_before_the_record_still_closes_the_job() {
         // P3 1라운드 #1 — finish 가 `finish_sent` 를 켠 뒤 기록을 큐에 적기 전에 panic: 기록이 없으니
@@ -5592,6 +5597,7 @@ mod tests {
         start_answer(path, 5).or_else(|| Some(answer(200, "{}")))
     }
 
+    #[cfg(unix)]
     #[test]
     fn rp94_five_lost_contacts_in_a_row_start_the_discover_helper_and_one_proved_address_is_followed() {
         let b = proving_server(registering);
@@ -5626,6 +5632,7 @@ mod tests {
         std::fs::read_to_string(starts).unwrap_or_default().lines().map(|l| l.replace(' ', "")).filter(|l| l.contains("\"kind\":\"ssh\"")).collect()
     }
 
+    #[cfg(unix)]
     #[test]
     fn rp132_the_ssh_helper_starts_once_after_the_registration_not_at_every_heartbeat() {
         // RP132 — 등록하고 heartbeat 를 열 번 보낸다(도우미 대역) → `ssh` 를 띄운 횟수가 1
@@ -5656,6 +5663,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn rp209_last_ok_is_the_last_heartbeat_the_main_computer_accepted_not_a_hello() {
         // RP209 — heartbeat 하나가 2xx 를 받은 뒤 3시간 동안 hello 만 통과하고 heartbeat 는 MAC 없는 401 을 받는다.
@@ -5693,6 +5701,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
     #[test]
     fn rp130_b_the_cleanup_call_site_gives_the_helper_no_deadline() {
         // RP130 — 치우기를 부르는 자리(`cleanup_now`)가 도우미에 주는 시한이 없다. 시한을 주는 줄이 고쳐지면
@@ -5705,6 +5714,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d.data);
     }
 
+    #[cfg(unix)]
     #[test]
     fn rp206_b_a_report_thread_still_retrying_does_not_bring_worker_sessions_back_after_the_cleanup() {
         // RP206 — 검증된 401 로 끝내는 중에는 레인이 큐를 기다리지 않아 잡의 보내는 스레드가 아직 돈다. 그
@@ -5738,6 +5748,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&data);
     }
 
+    #[cfg(unix)]
     #[test]
     fn rp140_c_a_helper_ended_because_the_worker_stops_is_not_logged_as_a_timeout() {
         let d = disc_rig_with("rp140c", "http://192.0.2.10:8787", "http://192.0.2.10:8787", &[], &[], Some("read s; sleep 30".to_string()));
@@ -5794,6 +5805,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn rp96_an_address_that_cannot_prove_itself_gets_no_token_and_the_worker_does_not_move() {
         // 잘못 구현해 위장 서버로 옮기면 그 서버와의 대화에서 멈출 수 있다 — 매달리지 않고 빨갛게 끝나게 안전망을 둔다
@@ -5830,6 +5842,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d.data);
     }
 
+    #[cfg(unix)]
     #[test]
     fn rp97_two_proving_servers_are_ambiguous_and_an_auto_worker_writes_why() {
         let a = start(|_, _| Some(answer(200, "{}")));
@@ -5856,6 +5869,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&none.data);
     }
 
+    #[cfg(unix)]
     #[test]
     fn rp98_at_most_eight_candidates_get_a_hello() {
         let a = start(|_, _| Some(answer(200, "{}")));
@@ -5879,6 +5893,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d.data);
     }
 
+    #[cfg(unix)]
     #[test]
     fn rp108_a_helper_that_never_answers_does_not_hold_the_heartbeat() {
         // RP108 — 다시 찾기는 따로 둔 스레드다: 도우미가 멈춰 있어도 heartbeat 는 곧 돌아온다. 돌아온 때
@@ -5912,6 +5927,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d.data);
     }
 
+    #[cfg(unix)]
     #[test]
     fn rp94_b_after_the_fifth_failure_it_looks_again_every_fifth() {
         let a = start(|_, _| Some(answer(200, "{}")));
@@ -5926,6 +5942,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d.data);
     }
 
+    #[cfg(unix)]
     #[test]
     fn rp100_a_proved_move_keeps_the_process_the_session_and_writes_the_file() {
         use std::os::unix::fs::PermissionsExt;
@@ -6271,6 +6288,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&data);
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw13_b5_1_ok_at_is_replaced_without_fsync_while_the_report_queue_is_synced() {
         // batch-5 #1 — heartbeat 마다 오르는 ok_at.json 은 fsync 없이 이름만 바꿔 넣는다(느린 디스크가
@@ -6342,6 +6360,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&data);
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw13_rl34_f_the_worker_hands_its_monotonic_clock_to_the_runner() {
         // RL34 (f) — 러너는 워커의 단조 시계로 유예를 잰다. 시험의 단조 시계는 부를 때마다 1000초씩
@@ -6426,6 +6445,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&data);
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw4_rl31_c_a_proc_record_that_cannot_be_written_after_spawn_is_logged_and_the_job_stays_watched() {
         // RW4 · RL31 (c) — 띄운 뒤 `proc.json` 의 둘째 쓰기(pid)가 실패해도 관찰자는 오류를 올리지
@@ -6702,6 +6722,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&data);
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw4_p6_l1_a_panic_after_the_finish_is_recorded_sends_it_once_and_leaves_running() {
         // P6 L1 — finish 를 큐에 적은 **뒤의** panic: 다시 닫지 않는다(finish 하나). 큐가 끝날 때 빼는
@@ -6836,6 +6857,7 @@ mod tests {
         })
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw21_drain_a_the_running_job_is_reported_then_the_worker_execs_restart() {
         // RW21 (a) — 잡이 도는 중 heartbeat 이 새 서버 버전을 알린다: 새 claim 0, 받은 잡은 끝까지 돌려
@@ -7251,6 +7273,7 @@ mod tests {
             .collect()
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw17_worker_a_a_git_ref_job_runs_on_the_submitted_sha_from_this_workers_repos() {
         // RW17 (a) — 서버는 저장소 이름만 준다. URL 은 이 워커의 `[[repos]]` 의 것이고, 제출 때 확정한
@@ -7292,6 +7315,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw17_worker_b_a_force_pushed_commit_and_a_failing_git_close_with_their_codes() {
         // RW17 (b) — 사라진 커밋은 commit_missing(짧은 sha). git 이 실패하면 git_failed 의 구조만 공개하고
@@ -7325,6 +7349,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw17_worker_c_a_token_file_never_reaches_the_server() {
         // RW17 (c) — `token_file` 의 토큰은 서버로 가지 않는다: 어느 요청 본문에도 그 값이 없다. 못 읽는
@@ -7391,6 +7416,7 @@ mod tests {
         (scanned, None)
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw17_worker_c_a_credential_in_the_url_never_leaves_git() {
         // RW17 (c) — `[[repos]]` 의 URL 에 박힌 자격(`scheme://user:password@host/…`)으로 git_ref 잡을
@@ -7474,6 +7500,7 @@ mod tests {
         entries.flatten().map(|e| e.path().join("bundle.tar")).filter(|p| p.is_file()).collect()
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw18_worker_a_the_bundle_is_collected_before_the_workspace_goes_and_never_reported_ready_unsent() {
         // RW18 (a)(b) · F50 — 잡이 끝나면 워크스페이스를 지우기 전에 글롭에 맞는 파일을 묶음으로 모은다.
@@ -7508,6 +7535,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&data);
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw18_worker_a_a_green_job_with_collect_on_failure_sends_no_disposition() {
         // RW18 (a) — `collect_on = "failure"` 면 성공한 잡은 모으지 않는다. 처분 키가 없으면 서버는
@@ -7531,6 +7559,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&data2);
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw18_worker_b_a_bundle_over_its_limit_is_dropped_with_the_counts() {
         // RW18 (b) — 상한을 넘긴 묶음은 통째로 버리고(`dropped` + `over_files`) 그 수치만 공개한다
@@ -7549,6 +7578,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&data);
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw18_worker_a_a_timed_out_or_cancelled_job_collects_within_the_cancel_budget() {
         // RW18 (a) — 취소 · 시간초과 잡은 `cancel_timeout_seconds`(기본 5초) 예산 안에서 모은다. 걷는
@@ -7582,6 +7612,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&data);
     }
 
+    #[cfg(unix)]
     #[test]
     fn p6_g5_a_death_between_the_bundle_and_the_finish_record_sends_neither_on_the_next_start() {
         // P6-1 G5 — 워커가 묶음을 모아 큐에 `pending` 으로 저장한 뒤, finish 기록을 큐에 적기 전에
@@ -7645,6 +7676,7 @@ mod tests {
         std::fs::File::open(path).unwrap().set_modified(t).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn p6_g4_the_start_sweep_ages_entries_by_the_injected_clock() {
         // P6-1 G4 — 시작 청소(Python `_sweep_workspaces`)는 주입 시계로 7일을 잰다. 바로 다음의
@@ -7863,6 +7895,7 @@ mod tests {
         (d, a)
     }
 
+    #[cfg(unix)]
     #[test]
     fn r2_med1_a_non_2xx_heartbeat_answer_is_forwarded_to_the_helper_as_a_touch() {
         let _gate = helper::hold_gate();
@@ -7897,6 +7930,7 @@ mod tests {
         format!("read start; n=$(cat {c} 2>/dev/null || echo 0); echo $((n+1)) > {c}; {body}", c = dir.join("count").display())
     }
 
+    #[cfg(unix)]
     #[test]
     fn r2_rp147_a_helper_that_dies_without_an_end_leaves_no_key_and_is_started_again_until_it_ends() {
         let _gate = helper::hold_gate();
@@ -7922,6 +7956,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
     #[test]
     fn r2_low3_a_helper_that_dies_after_finish_jobs_with_no_run_file_gives_the_claims_back_and_says_so() {
         let _gate = helper::hold_gate();
@@ -7944,6 +7979,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
     #[test]
     fn r2_low8_a_retired_helper_that_did_not_finish_is_logged_and_asked_again_after_a_minute() {
         let _gate = helper::hold_gate();
@@ -7974,6 +8010,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
     #[test]
     fn r3_low3_a_retired_cleanup_that_keeps_failing_is_asked_less_and_less_often() {
         // 리뷰 2 LOW 3 — 옛 서버의 표식이 영영 없으면 매분 도우미를 띄우지 않는다: 60 → 120 → 240초 …

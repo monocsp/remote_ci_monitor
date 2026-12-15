@@ -12,6 +12,7 @@
 //! 읽어 버린다. 모두 함께 돈다 — 가장 긴 시한 하나만 기다린다.
 
 use std::io::Read;
+#[cfg(unix)]
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
@@ -157,6 +158,7 @@ impl Live {
     pub fn kill_probes(&self) -> usize {
         let mut st = lock(&self.st);
         st.0 = true;
+        #[cfg(unix)]
         for g in &st.1 {
             // SAFETY: killpg 는 실패해도 해가 없다
             unsafe { libc::killpg(*g, libc::SIGKILL) };
@@ -165,6 +167,13 @@ impl Live {
     }
 }
 
+#[cfg(windows)]
+fn kill_group(child: &mut Child) {
+    // 프로브의 프로세스 트리(Job Object)는 R2 가 옮긴다 — 지금은 리더만 끝낸다
+    let _ = child.kill();
+}
+
+#[cfg(unix)]
 fn kill_group(child: &mut Child) {
     let pid = child.id() as i32;
     // SAFETY: 그 자식이 세션 리더라 pid = pgid 다
@@ -190,11 +199,25 @@ fn drain(mut r: impl Read + Send + 'static) -> std::thread::JoinHandle<Vec<u8>> 
     })
 }
 
+#[cfg(unix)]
 fn rc_of(status: std::process::ExitStatus) -> Option<i32> {
     status.code().or_else(|| status.signal().map(|s| -s))
 }
 
+#[cfg(windows)]
+fn rc_of(status: std::process::ExitStatus) -> Option<i32> {
+    status.code()
+}
+
+/// Windows 의 프로브 실행(PATHEXT 찾기 · Job Object 트리)은 R2 가 옮긴다 — 지금은 이유를 돌려준다
+#[cfg(windows)]
+pub fn run_probe(_probe: &Probe, _env: &[(String, String)], _shim: &Shim<'_>, _live: &Live) -> ProbeResult {
+    let why = crate::os::not_yet::text("probe process");
+    normalize(Some(why.as_bytes()), Some(1), false, false)
+}
+
 /// 프로브 하나(Python `_run_probe` · `_wait_probe`)
+#[cfg(unix)]
 pub fn run_probe(probe: &Probe, env: &[(String, String)], shim: &Shim<'_>, live: &Live) -> ProbeResult {
     let missing = || normalize(None, None, true, false);
     let path = env.iter().find(|(k, _)| k == "PATH").map(|(_, v)| v.as_str()).unwrap_or("");
@@ -245,6 +268,7 @@ pub fn run_probe(probe: &Probe, env: &[(String, String)], shim: &Shim<'_>, live:
 /// 우두머리가 끝났나 — 거두지 않고 본다(`waitid` + `WNOWAIT`). 끝난 우두머리는 좀비로 남아 pid(=
 /// pgid)를 쥔다. 그래서 끝낼 목록에서 뺀 뒤에 거두면 그사이 그 번호가 다른 그룹에 쓰이지 않는다
 /// (P6-1 T4). 못 보면(오류) 끝난 것으로 본다 — 거두는 `wait` 가 답을 준다
+#[cfg(unix)]
 pub(crate) fn leader_exited(pid: i32) -> bool {
     // SAFETY: siginfo_t 는 0 으로 채워도 되는 C 구조체다
     let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
@@ -254,6 +278,7 @@ pub(crate) fn leader_exited(pid: i32) -> bool {
 }
 
 /// 그 프로브를 끝낼 목록에서 빼고 나서 우두머리를 거둔다. 이 순서라야 kill_probes 가 거둔 pgid 를 못 본다
+#[cfg(unix)]
 fn reap(child: &mut Child, live: &Live) -> Option<std::process::ExitStatus> {
     let pid = child.id() as i32;
     lock(&live.st).1.retain(|g| *g != pid);
@@ -262,6 +287,7 @@ fn reap(child: &mut Child, live: &Live) -> Option<std::process::ExitStatus> {
     status
 }
 
+#[cfg(unix)]
 fn waited(child: &mut Child, probe: &Probe, live: &Live) -> ProbeResult {
     let pid = child.id() as i32;
     let timeout = Duration::from_secs(probe.timeout_seconds);
@@ -552,6 +578,8 @@ pub fn process_env() -> Vec<(String, String)> {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    // `#[cfg(unix)]` 가 붙은 시험 · 도우미는 POSIX 도구(sh · 신호 · 모드 · 심볼릭 링크)나 아직 안 옮긴 Windows
+    // 자리(`os::windows::not_yet`)에 기댄다 — Windows 짝은 R2 가 더한다. 나머지는 두 OS 에서 같이 돈다
     use super::*;
     use crate::http::testserver::{json as answer, start};
 
@@ -613,6 +641,7 @@ pub(crate) mod tests {
         assert_eq!(got.value.as_deref(), Some("a".repeat(119).as_str()));
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw19_c_the_report_is_the_bytes_python_measures() {
         // RW19 (c) — 벡터 `capabilities` 의 행마다 Python `RemoteWorker.measure`(워커 이름 build-02, 행의
@@ -638,6 +667,7 @@ pub(crate) mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn pk80_the_paths_row_is_the_bytes_python_measures() {
         // PK80 — 벡터 `capabilities` 의 `paths` 행: 명세에 적힌 절대 경로 가운데 없는 것이
@@ -664,6 +694,7 @@ pub(crate) mod tests {
         Probe { name: name.into(), argv: argv.iter().map(|s| s.to_string()).collect(), timeout_seconds: timeout }
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw19_c_probes_run_without_a_shell_on_the_given_path() {
         let env = path_env();
@@ -695,6 +726,7 @@ pub(crate) mod tests {
         assert_eq!(none[0].1.state, PROBE_MISSING);
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw19_c_a_clt_shim_probe_is_missing_without_running_it() {
         // RW19 (c) · 결정 246 — CLT 가 없는 macOS 의 `/usr/bin` shim(실행 파일에 `libxcselect`)을 가리키는
@@ -723,11 +755,13 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    #[cfg(unix)]
     fn alive(pid: i32) -> bool {
         // SAFETY: 신호 0 은 존재만 본다
         unsafe { libc::kill(pid, 0) == 0 }
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw19_c_a_probe_past_its_timeout_is_killed_with_its_grandchildren() {
         let dir = std::env::temp_dir().join(format!("rcmw-probe-{}-{}", std::process::id(), crate::client::session_id()));
@@ -747,6 +781,7 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw19_c_measure_reports_the_presets_on_the_job_environment() {
         let spec = json::parse(
@@ -807,6 +842,7 @@ pub(crate) mod tests {
         assert!(logs.lock().unwrap().is_empty());
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw19_c_rw21_the_exec_ends_a_probe_still_running_after_grace() {
         // RW19 (c) · RW21 — 다시 실행 직전에 측정이 grace 를 넘겨 돌면 그 프로브 그룹을 끝내고, 그 뒤로는
@@ -829,6 +865,7 @@ pub(crate) mod tests {
         assert_eq!(after[0].1.state, PROBE_TIMEOUT, "a probe started after the exec was decided");
     }
 
+    #[cfg(unix)]
     #[test]
     fn p6_t4_a_probe_leaves_the_live_list_before_its_leader_is_reaped() {
         // P6-1 T4 — 우두머리를 거두면(pid 를 놓으면) 그 pgid 는 다시 쓰일 수 있다. 거둔 뒤에도 목록에

@@ -1,3 +1,6 @@
 *.sh text eol=lf
 *.cmd text eol=crlf
 *.ps1 text eol=lf
+
+# Rust 시험이 바이트 그대로 읽는 고정물 — 체크아웃이 줄 끝을 CRLF 로 바꾸면 길이가 달라진다
+tests/golden/worker/disk/** -text

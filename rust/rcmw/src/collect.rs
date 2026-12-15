@@ -12,12 +12,33 @@
 //! 처분은 finish 에 싣는다. 묶음이 `ready` 면 보내는 스레드가 finish 앞에서 올리고, 못 올린 묶음은
 //! `failed` + `upload_failed` 로 바꿔 보낸다 — `ready` 로 위장하지 않는다(F50).
 
-use std::ffi::{CString, OsStr, OsString};
+#[cfg(unix)]
+use std::ffi::CString;
+use std::ffi::{OsStr, OsString};
 use std::io::{self, Read, Write};
+#[cfg(unix)]
 use std::os::fd::{FromRawFd, OwnedFd};
+#[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
+#[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+
+#[cfg(windows)]
+use crate::os::OsStrBytes;
+
+/// Windows 의 이름은 UTF-16 이라 바이트로 오가는 이름은 늘 UTF-8 이다 — `OsStr::from_bytes` 의 자리
+#[cfg(windows)]
+trait OsStrFromBytes {
+    fn from_bytes(b: &[u8]) -> &OsStr;
+}
+
+#[cfg(windows)]
+impl OsStrFromBytes for OsStr {
+    fn from_bytes(b: &[u8]) -> &OsStr {
+        OsStr::new(std::str::from_utf8(b).unwrap_or("?"))
+    }
+}
 
 use crate::outbox::json::{self, Value};
 
@@ -627,12 +648,14 @@ pub fn member_head(name: &str, mode: u32, size: u64) -> Vec<u8> {
 
 // ── 열기 (링크를 따르지 않고) ────────────────────────────────────────────────
 
+#[cfg(unix)]
 fn cstr(s: &str) -> io::Result<CString> {
     CString::new(s).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "NUL in a path"))
 }
 
 /// 워크스페이스 안의 일반 파일 하나를 링크를 따르지 않고 연다(Python `open_anchored`). 뿌리 fd 에서
 /// 조각마다 `openat(O_NOFOLLOW)` 로 내려간다 — 검사한 부모가 그사이 심볼릭 링크로 바뀌어도 못 나간다
+#[cfg(unix)]
 pub fn open_anchored(root: &Path, rel: &str) -> io::Result<std::fs::File> {
     check_path(rel).map_err(|m| io::Error::new(io::ErrorKind::InvalidInput, m))?;
     let root_c = CString::new(root.as_os_str().as_bytes()).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "NUL"))?;
@@ -664,6 +687,36 @@ pub fn open_anchored(root: &Path, rel: &str) -> io::Result<std::fs::File> {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "artifact is not a regular file"));
     }
     Ok(file)
+}
+
+/// 링크를 따르지 않고 연다 — Windows 짝은 아직 없다(뿌리에서 조각마다 내려가는 열기가 필요하다)
+#[cfg(windows)]
+pub fn open_anchored(root: &Path, rel: &str) -> io::Result<std::fs::File> {
+    check_path(rel).map_err(|m| io::Error::new(io::ErrorKind::InvalidInput, m))?;
+    let _ = root;
+    Err(crate::os::not_yet::error("anchored artifact open"))
+}
+
+/// tar 머리에 쓰는 모드 — 실행 비트가 하나라도 있으면 0o755. Windows 에는 그 비트가 없다
+#[cfg(unix)]
+fn file_mode(meta: &std::fs::Metadata) -> u32 {
+    if meta.permissions().mode() & 0o111 != 0 { 0o755 } else { 0o644 }
+}
+
+#[cfg(windows)]
+fn file_mode(_meta: &std::fs::Metadata) -> u32 {
+    0o644
+}
+
+/// 하드 링크 수. Windows 는 이 값을 싼 값으로 못 얻어 1 로 둔다(링크 거르기는 R2)
+#[cfg(unix)]
+fn link_count(m: &std::fs::Metadata) -> u64 {
+    m.nlink()
+}
+
+#[cfg(windows)]
+fn link_count(_m: &std::fs::Metadata) -> u64 {
+    1
 }
 
 // ── 수집 ─────────────────────────────────────────────────────────────────────
@@ -728,7 +781,7 @@ impl Walk for RealFs {
 
     fn lstat(&self, path: &Path) -> io::Result<(bool, u64, u64)> {
         let m = std::fs::symlink_metadata(path)?;
-        Ok((m.is_file(), m.nlink(), m.len()))
+        Ok((m.is_file(), link_count(&m), m.len()))
     }
 }
 
@@ -842,7 +895,7 @@ fn write_bundle(workspace: &Path, rels: &[Vec<u8>], dest: &Path) -> Result<(usiz
         let rel = member_name(raw)?;
         let mut f = open_anchored(workspace, rel)?;
         let meta = f.metadata()?;
-        let mode = if meta.permissions().mode() & 0o111 != 0 { 0o755 } else { 0o644 };
+        let mode = file_mode(&meta);
         let size = meta.len();
         let head = member_head(rel, mode, size);
         w.write_all(&head)?;
@@ -988,6 +1041,8 @@ pub fn staging_name(job_id: u64) -> String {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    // `#[cfg(unix)]` 가 붙은 시험 · 도우미는 POSIX 도구(sh · 신호 · 모드 · 심볼릭 링크)나 아직 안 옮긴 Windows
+    // 자리(`os::windows::not_yet`)에 기댄다 — Windows 짝은 R2 가 더한다. 나머지는 두 OS 에서 같이 돈다
     use super::*;
 
     pub(crate) fn tmp(tag: &str) -> PathBuf {
@@ -1012,6 +1067,7 @@ pub(crate) mod tests {
         (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw18_the_bundle_bytes_are_pythons_gnu_tar() {
         let doc = vector();
@@ -1096,6 +1152,7 @@ pub(crate) mod tests {
         std::fs::write(p, data).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw18_b_collect_skips_links_and_git_and_says_why() {
         let d = tmp("collect");
@@ -1234,6 +1291,7 @@ pub(crate) mod tests {
         assert!(reqs[0].body == data, "the body is not the bundle's bytes");
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw18_b_the_anchored_open_never_follows_a_link() {
         // RW18 (b) — 걷기와 열기 사이에 파일이나 부모가 링크로 바뀌어도 수집기는 워크스페이스 밖을 읽지
@@ -1459,6 +1517,7 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw18_d_a_missing_bundle_file_finishes_with_upload_failed() {
         // RW18 (d) · P6-1 G4 — 큐의 묶음 파일이 지워졌거나(없다) 폴더다. 보내는 스레드는 죽지 않고 한
@@ -1533,6 +1592,7 @@ pub(crate) mod tests {
         }
     }
 
+    #[cfg(unix)]
     /// 벡터 `dispositions` 의 `files` 대로 워크스페이스를 만든다(파일 · 심볼릭 링크 · 하드 링크)
     fn build_workspace(ws: &Path, files: &Value) {
         let Value::Array(items) = files else { return };
@@ -1552,6 +1612,7 @@ pub(crate) mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw18_f50_the_disposition_table_is_pythons() {
         // RW18 (a)(b) · F50 — 처분 표(벡터 `dispositions`, Python `RemoteWorker._collect_artifacts` +
@@ -1567,6 +1628,7 @@ pub(crate) mod tests {
         }
     }
 
+    #[cfg(unix)]
     /// 벡터 `dispositions` 의 행 하나: 진짜 파일로 워크스페이스를 만들어 `collect_for_job` 에 먹이고 처분
     /// (와이어 바이트 · 키 순서) · 큐에 실림 · 로그 줄이 Python 의 답과 같은지 본다
     fn check_disposition_row(row: &Value) {
@@ -1673,6 +1735,7 @@ pub(crate) mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn p6_g1_the_walk_vector_is_pythons() {
         // P6-1 G1 · RW18 (b) — 벡터 `walks`(Python `RemoteWorker._collect_artifacts` 가 같은 가짜 목록에서
@@ -1715,6 +1778,7 @@ pub(crate) mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn p6_g7_a_matched_name_that_breaks_check_path_fails_like_pythons_policy_error() {
         // P6-2 G7 — 맞은 이름이 `check_path` 를 어기면(역슬래시를 품은 이름, 폴더가 아닌 `.git` 파일,

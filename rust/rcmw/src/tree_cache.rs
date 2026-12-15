@@ -23,6 +23,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs;
 use std::io::{self, Read, Write};
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -111,6 +112,7 @@ fn errno_name(e: &io::Error) -> &'static str {
         Some(libc::ELOOP) => "ELOOP",
         Some(libc::EMFILE) => "EMFILE",
         Some(libc::ENAMETOOLONG) => "ENAMETOOLONG",
+        #[cfg(unix)]
         Some(libc::EDQUOT) => "EDQUOT",
         _ => "OSError",
     }
@@ -723,8 +725,14 @@ fn epoch_now() -> f64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
 }
 
+#[cfg(unix)]
 fn mtime_of(m: &fs::Metadata) -> f64 {
     m.mtime() as f64 + m.mtime_nsec() as f64 / 1e9
+}
+
+#[cfg(windows)]
+fn mtime_of(m: &fs::Metadata) -> f64 {
+    m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0.0, |d| d.as_secs_f64())
 }
 
 impl TreeCache {
@@ -786,7 +794,29 @@ impl TreeCache {
         self.lock.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// 비공개 폴더를 만든다(이미 있으면 접근 목록만 맞춘다). 링크면 따라가지 않고 되돌아간다. 파일이면 OSError
+    #[cfg(windows)]
+    fn private_dir(&self, path: &Path) -> Result<(), Fail> {
+        if fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
+            return fallback("the cache folder is a link");
+        }
+        match crate::os::create_private_dir(path, false) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                if !path.is_dir() {
+                    return Err(e.into());
+                }
+            }
+            Err(e) => return Err(e.into()),
+        }
+        if crate::os::private_problem(path).is_some() {
+            crate::os::make_private(path, true)?;
+        }
+        Ok(())
+    }
+
     /// 0700 인 폴더를 만든다(이미 있으면 모드만 맞춘다). 링크면 따라가지 않고 되돌아간다. 파일이면 OSError
+    #[cfg(unix)]
     fn private_dir(&self, path: &Path) -> Result<(), Fail> {
         if fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
             // 링크를 따라가 다른 폴더의 권한을 바꾸지 않는다(캐시는 이 폴더 자신이어야 한다)
@@ -1081,7 +1111,13 @@ impl TreeCache {
         self.private_dir(&dir)?;
         // 쓰는 쪽마다 다르다 — 레인 · 프로세스가 같은 blob 을 동시에 받아도 서로 덮지 않는다
         let part = dir.join(format!(".{sha}.{}.{}.part", std::process::id(), thread_tag()));
+        #[cfg(unix)]
         let out = fs::OpenOptions::new().write(true).create_new(true).custom_flags(libc::O_NOFOLLOW).mode(FILE_MODE).open(&part)?;
+        #[cfg(windows)]
+        let out = crate::os::open_private(
+            &part,
+            &crate::os::PrivateOpen { write: true, create_new: true, nofollow: true, mode: FILE_MODE, ..crate::os::PrivateOpen::default() },
+        )?;
         let done = self.fill_part(out, sha, src, size, &part, &dest);
         if done.is_err() {
             let _ = fs::remove_file(&part);
@@ -1090,6 +1126,7 @@ impl TreeCache {
     }
 
     fn fill_part(&self, mut out: fs::File, sha: &str, src: &mut dyn Read, size: u64, part: &Path, dest: &Path) -> Result<(), Fail> {
+        #[cfg(unix)]
         out.set_permissions(fs::Permissions::from_mode(FILE_MODE))?;
         let mut digest = Sha256::default();
         let mut written: u64 = 0;
@@ -1141,7 +1178,11 @@ impl TreeCache {
                     other => other?,
                 },
                 OpKind::Copy => self.copy(src, job_id, &op.sha, op.mode, &target, declared)?,
+                #[cfg(unix)]
                 OpKind::Symlink => std::os::unix::fs::symlink(&op.target, &target)?,
+                // 심링크는 Python 워커와 같은 정책(권한이 없으면 잡 실패와 경로)으로 R2 가 옮긴다
+                #[cfg(windows)]
+                OpKind::Symlink => return Err(crate::os::not_yet::error("symlinks in a materialized tree").into()),
             }
         }
         let links: Vec<&str> = manifest.links.iter().map(|l| l.path.as_str()).collect();
@@ -1169,11 +1210,20 @@ impl TreeCache {
     fn copy_checked(&self, sha: &str, mode: u32, target: &Path, size: u64) -> Result<bool, Fail> {
         // O_NONBLOCK: 그 자리가 FIFO 로 바뀌었어도 열기에서 막히지 않는다. 보통 파일이 아니면 지우고
         // 한 번 다시 받는다
+        #[cfg(unix)]
         let mut fin = fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW).open(self.blob_path(sha))?;
+        #[cfg(windows)]
+        let mut fin = crate::os::open_nofollow(&self.blob_path(sha))?;
         if !fin.metadata()?.file_type().is_file() {
             return Ok(false);
         }
+        #[cfg(unix)]
         let mut out = fs::OpenOptions::new().write(true).create_new(true).custom_flags(libc::O_NOFOLLOW).mode(0o600).open(target)?;
+        #[cfg(windows)]
+        let mut out = crate::os::open_private(
+            target,
+            &crate::os::PrivateOpen { write: true, create_new: true, nofollow: true, mode: 0o600, ..crate::os::PrivateOpen::default() },
+        )?;
         let mut digest = Sha256::default();
         let mut copied: u64 = 0;
         let mut buf = vec![0u8; CHUNK];
@@ -1199,6 +1249,7 @@ impl TreeCache {
         if copied != size || digest.hexdigest() != sha {
             return Ok(false);
         }
+        #[cfg(unix)]
         fs::set_permissions(target, fs::Permissions::from_mode(mode))?;
         // 쓴 blob 은 늦게 지워진다
         let stamp = UNIX_EPOCH + Duration::from_secs_f64((self.now)().max(0.0));
@@ -1292,6 +1343,8 @@ fn route(cache: &TreeCache, client: &WorkerClient, data_dir: &Path, job_id: u64,
 
 #[cfg(test)]
 mod tests {
+    // `#[cfg(unix)]` 가 붙은 시험 · 도우미는 POSIX 도구(sh · 신호 · 모드 · 심볼릭 링크)나 아직 안 옮긴 Windows
+    // 자리(`os::windows::not_yet`)에 기댄다 — Windows 짝은 R2 가 더한다. 나머지는 두 OS 에서 같이 돈다
     use super::*;
     use crate::outbox::json;
     use crate::session::sha256_hex;
@@ -1572,6 +1625,7 @@ mod tests {
 
     // ── SH56 · SH92 의 단위 쪽 ──
 
+    #[cfg(unix)]
     #[test]
     fn sh56_the_cache_path_builds_the_workspace_and_a_second_job_downloads_nothing() {
         let root = tmp("build");
@@ -1601,6 +1655,7 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    #[cfg(unix)]
     #[test]
     fn sh92_a_cache_blob_with_one_bit_flipped_is_downloaded_again_and_the_cache_mends() {
         let root = tmp("flip");
@@ -1621,6 +1676,7 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    #[cfg(unix)]
     #[test]
     fn sh92_a_blob_that_keeps_failing_its_hash_falls_back_instead_of_looping() {
         let root = tmp("keeps");
@@ -1866,6 +1922,7 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    #[cfg(unix)]
     #[test]
     fn sh51_a_busy_server_is_asked_again_shortly_and_the_cache_path_goes_on() {
         let root = tmp("busy");
@@ -1927,6 +1984,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn sh66_a_link_chain_that_leaves_the_workspace_is_refused_after_the_fact_too() {
         let root = tmp("chain");
@@ -1983,6 +2041,7 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    #[cfg(unix)]
     #[test]
     fn sh67_two_lanes_writing_the_same_blob_both_succeed_with_one_file_and_no_part() {
         let root = tmp("lanes");
@@ -2058,6 +2117,7 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    #[cfg(unix)]
     #[test]
     fn sh25_a_blob_place_taken_by_something_else_is_cleared_and_fetched_again() {
         for kind in ["fifo", "dir", "symlink"] {
@@ -2097,6 +2157,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn sh77_a_cache_folder_or_shard_that_is_a_link_is_not_followed_read_or_cleared() {
         // `tree-cache` 가 링크
@@ -2127,6 +2188,7 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    #[cfg(unix)]
     #[test]
     fn sh50_turning_the_cache_off_removes_the_folder_and_a_link_only_the_link() {
         let root = tmp("off");
@@ -2236,6 +2298,7 @@ mod tests {
         })
     }
 
+    #[cfg(unix)]
     #[test]
     fn sh56_over_http_the_first_job_asks_for_the_missing_blobs_and_the_second_for_nothing_but_the_manifest() {
         let root = tmp("wire");
@@ -2264,6 +2327,7 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    #[cfg(unix)]
     #[test]
     fn sh56_over_http_a_404_manifest_is_a_fallback_a_503_is_asked_again_and_an_unreachable_server_is_lost() {
         let root = tmp("wire2");

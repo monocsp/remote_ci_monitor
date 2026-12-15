@@ -17,7 +17,17 @@
 use crate::outbox::json::{self, Value};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+#[cfg(unix)]
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+#[cfg(windows)]
+use std::os::windows::fs::OpenOptionsExt;
+
+/// Windows 에는 `O_NOFOLLOW` 가 없다 — 같은 식(`custom_flags(libc::O_NOFOLLOW)`)이 재분석 지점을 열기만
+/// 하는 `FILE_FLAG_OPEN_REPARSE_POINT` 가 되게 이 이름만 덮는다. 새 파일(`create_new`)은 링크일 수 없다
+#[cfg(windows)]
+mod libc {
+    pub const O_NOFOLLOW: u32 = 0x0020_0000;
+}
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
@@ -205,7 +215,13 @@ pub fn read_pair_state(data: &Path, pair_id: &str, euid: u32) -> ReadState {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return ReadState::Missing,
         Err(_) => return ReadState::Unreadable,
     };
+    #[cfg(unix)]
     if !st.is_dir() || st.uid() != euid {
+        return ReadState::Unreadable;
+    }
+    // Windows: 비공개(소유자 · SYSTEM · Administrators 만)가 아니면 읽지 않는다 — `euid` 는 쓰지 않는다
+    #[cfg(windows)]
+    if !st.is_dir() || st.file_type().is_symlink() || crate::os::private_problem(&folder).is_some() {
         return ReadState::Unreadable;
     }
     let st = match fs::symlink_metadata(&path) {
@@ -213,11 +229,19 @@ pub fn read_pair_state(data: &Path, pair_id: &str, euid: u32) -> ReadState {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return ReadState::Missing,
         Err(_) => return ReadState::Unreadable,
     };
+    #[cfg(unix)]
     if !st.is_file() || st.uid() != euid || st.mode() & 0o7777 != 0o600 {
         return ReadState::Unreadable;
     }
+    #[cfg(windows)]
+    if !st.is_file() || st.file_type().is_symlink() || crate::os::private_problem(&path).is_some() {
+        return ReadState::Unreadable;
+    }
     let mut raw = Vec::new();
+    #[cfg(unix)]
     let read = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(&path).and_then(|f| f.take(MAX_BYTES as u64 + 1).read_to_end(&mut raw));
+    #[cfg(windows)]
+    let read = crate::os::open_nofollow(&path).and_then(|f| f.take(MAX_BYTES as u64 + 1).read_to_end(&mut raw));
     if read.is_err() || raw.len() > MAX_BYTES {
         return ReadState::Unreadable;
     }
@@ -261,7 +285,7 @@ impl StateOptions {
             process_start,
             refresh: Duration::from_secs_f64(REFRESH_SECONDS),
             close_wait: Duration::from_secs_f64(CLOSE_WAIT_SECONDS),
-            euid: unsafe { libc::geteuid() },
+            euid: crate::os::euid(),
         }
     }
 }
@@ -560,7 +584,7 @@ impl PairStateWriter {
     fn write_atomic(&self, data: &[u8]) -> Result<(), WriteError> {
         let folder = self.folder();
         fs::create_dir_all(&self.data)?;
-        match fs::DirBuilder::new().mode(0o700).create(&folder) {
+        match crate::os::create_private_dir(&folder, false) {
             Ok(()) => {}
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
             Err(e) => return Err(e.into()),
@@ -569,16 +593,24 @@ impl PairStateWriter {
         if st.file_type().is_symlink() || !st.is_dir() {
             return Err(WriteError::NotOurs("the folder is a link or not a folder"));
         }
+        #[cfg(unix)]
         if st.uid() != self.euid {
             return Err(WriteError::NotOurs("the folder belongs to another user"));
         }
+        #[cfg(unix)]
         if st.mode() & 0o077 != 0 {
             return Err(WriteError::NotOurs("the folder is readable by others — chmod 700 it"));
+        }
+        #[cfg(windows)]
+        if crate::os::private_problem(&folder).is_some() {
+            return Err(WriteError::NotOurs("the folder is open to other accounts — make it private"));
         }
         let name = format!("{}.json", self.pair_id);
         let mut opts = OpenOptions::new();
         let tmp = folder.join(format!(".{name}.tmp-{}-{}", std::process::id(), &crate::client::session_id()[..8])); // mutcheck: rs-pair-state-written-in-place
         opts.write(true).create_new(true).custom_flags(libc::O_NOFOLLOW);
+        // Windows: 폴더가 비공개로 확인됐으므로 새 파일은 그 접근 목록을 물려받는다(0600 에 해당)
+        #[cfg(unix)]
         opts.mode(0o600); // mutcheck: rs-pair-state-group-readable
         let written = (|| -> io::Result<()> {
             let mut f = opts.open(&tmp)?;
@@ -654,10 +686,13 @@ impl PairStateWriter {
 
 #[cfg(test)]
 mod tests {
+    // `#[cfg(unix)]` 가 붙은 시험 · 도우미는 POSIX 도구(sh · 신호 · 모드 · 심볼릭 링크)나 아직 안 옮긴 Windows
+    // 자리(`os::windows::not_yet`)에 기댄다 — Windows 짝은 R2 가 더한다. 나머지는 두 OS 에서 같이 돈다
     use super::*;
     use crate::outbox::json::Value;
     use crate::pairing::testvec::{s, vector};
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    #[cfg(unix)]
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
     use std::sync::atomic::{AtomicI64, Ordering};
     use std::sync::Mutex;
 
@@ -685,7 +720,7 @@ mod tests {
             process_start: process_start.map(str::to_string),
             refresh: Duration::from_secs(3600),
             close_wait: Duration::from_secs(5),
-            euid: unsafe { libc::geteuid() },
+            euid: crate::os::euid(),
         }
     }
 
@@ -806,6 +841,7 @@ mod tests {
         assert!(text.contains("\"registration\":\"registered\"") && text.contains("\"server_identity\":\"verified\""), "{text}");
     }
 
+    #[cfg(unix)]
     #[test]
     fn rp21_a_new_folder_is_0700_and_the_file_0600_even_with_umask_022() {
         let data = scratch("rp21").join("data");
@@ -821,6 +857,7 @@ mod tests {
         assert_eq!(file.uid(), unsafe { libc::geteuid() });
     }
 
+    #[cfg(unix)]
     #[test]
     fn rp22_a_link_in_place_of_the_folder_is_not_written_through() {
         let base = scratch("rp22");
@@ -909,6 +946,7 @@ mod tests {
         assert!(r.lines.lock().unwrap()[0].starts_with("cannot write the pairing state file in "));
     }
 
+    #[cfg(unix)]
     #[test]
     fn rp23_b_a_hand_edited_file_is_read_like_python_reads_it() {
         // RP23 — `v` 는 `!= 1` 로 본다(1.0 · true 도 받는다), 같은 키는 뒤의 값, 알려진 reason 의

@@ -21,8 +21,9 @@
 use std::ffi::{CString, OsStr, OsString};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
+#[cfg(unix)]
 use std::os::fd::AsRawFd;
-use std::os::unix::ffi::OsStrExt;
+#[cfg(unix)]
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -30,8 +31,18 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
+#[cfg(windows)]
+use crate::os::OsStrBytes;
+#[cfg(unix)]
+use std::os::unix::ffi::OsStrExt;
 use crate::outbox::json::{self, Value};
 use crate::tools;
+
+/// 그룹을 끝내는 신호 — POSIX 는 SIGKILL, Windows 는 트리를 끝내는 자리표시(번호만 같다)
+#[cfg(unix)]
+const SIGKILL: libc::c_int = libc::SIGKILL;
+#[cfg(windows)]
+const SIGKILL: libc::c_int = 9;
 
 pub const READ_CHUNK: usize = 65536;
 pub const POLL_SECONDS: f64 = 1.0;
@@ -46,7 +57,14 @@ pub const PHASE_EXECUTING: &str = "executing";
 /// Python `os.defpath` — 잡 env 에 PATH 가 없을 때 `argv[0]` 을 찾는 자리
 const DEFPATH: &str = "/bin:/usr/bin";
 
+/// 러너의 단조 시계 — Python `time.monotonic()` 과 같은 것(Windows 는 플랫폼 층의 시계)
+#[cfg(windows)]
+pub fn monotonic() -> f64 {
+    crate::os::monotonic_ns() as f64 / 1e9
+}
+
 /// 러너의 단조 시계 — Python `time.monotonic()` 과 같은 것(macOS CLOCK_UPTIME_RAW, 그 밖 MONOTONIC)
+#[cfg(unix)]
 pub fn monotonic() -> f64 {
     #[cfg(target_os = "macos")]
     const CLOCK: libc::clockid_t = libc::CLOCK_UPTIME_RAW;
@@ -73,7 +91,10 @@ pub fn error_class(errno: Option<i32>) -> &'static str {
     match e {
         libc::EAGAIN | libc::EALREADY | libc::EINPROGRESS => "BlockingIOError",
         libc::ECHILD => "ChildProcessError",
+        #[cfg(unix)]
         libc::EPIPE | libc::ESHUTDOWN => "BrokenPipeError",
+        #[cfg(windows)]
+        libc::EPIPE => "BrokenPipeError",
         libc::ECONNABORTED => "ConnectionAbortedError",
         libc::ECONNREFUSED => "ConnectionRefusedError",
         libc::ECONNRESET => "ConnectionResetError",
@@ -394,6 +415,7 @@ impl Default for RunOptions<'_> {
 // ── 띄우기 ───────────────────────────────────────────────────────────────────
 
 /// 자식에서 쓸 미리 만든 C 문자열들(fork 뒤에는 할당하지 않는다)
+#[cfg(unix)]
 struct Exec {
     candidates: Vec<CString>,
     argv: Vec<CString>,
@@ -404,33 +426,40 @@ struct Exec {
 }
 
 /// 포인터 배열을 자식 클로저로 옮긴다 — `pre_exec` 는 fork 된 자식에서 한 번만 돈다
+#[cfg(unix)]
 struct ExecPtrs {
     exec: Exec,
     argv: Vec<*const libc::c_char>,
     envp: Vec<*const libc::c_char>,
 }
 
+#[cfg(unix)]
 unsafe impl Send for ExecPtrs {}
+#[cfg(unix)]
 unsafe impl Sync for ExecPtrs {}
 
+#[cfg(unix)]
 fn cstring(s: &[u8]) -> Result<CString, RunnerError> {
     // argv · env 의 NUL 은 Python Popen 의 ValueError 다 — 프로세스는 뜨지 않는다
     CString::new(s).map_err(|_| RunnerError::new("launch_failed", "embedded null byte".into()).arg("error", "ValueError")) // mutcheck: rs-popen-error-not-launch-failed
 }
 
 /// 이 프로세스의 열린 fd 가운데 3번 이상(목록을 못 읽으면 None)
+#[cfg(unix)]
 fn listed_fds() -> Option<Vec<libc::c_int>> {
     let dir = if cfg!(target_os = "linux") { "/proc/self/fd" } else { "/dev/fd" };
     let entries = std::fs::read_dir(dir).ok()?;
     Some(entries.filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok()).filter(|fd| *fd > 2).collect())
 }
 
+#[cfg(unix)]
 fn open_max() -> libc::c_int {
     let n = unsafe { libc::sysconf(libc::_SC_OPEN_MAX) };
     if n <= 0 || n > 1 << 20 { 1 << 20 } else { n as libc::c_int }
 }
 
 /// Python `os.get_exec_path(env)` 의 후보들 — `argv[0]` 에 `/` 가 있으면 그것 하나
+#[cfg(unix)]
 fn exec_candidates(argv0: &str, env: &[(OsString, OsString)]) -> Vec<Vec<u8>> {
     if argv0.contains('/') {
         return vec![argv0.as_bytes().to_vec()];
@@ -450,6 +479,7 @@ fn exec_candidates(argv0: &str, env: &[(OsString, OsString)]) -> Vec<Vec<u8>> {
 }
 
 /// 자식 쪽(fork 뒤 · exec 전). 비동기 신호 안전한 호출만 한다
+#[cfg(unix)]
 fn child_setup(p: &ExecPtrs) -> io::Result<()> {
     unsafe {
         if libc::setsid() < 0 {
@@ -497,7 +527,7 @@ unsafe fn errno_location() -> *mut libc::c_int {
     unsafe { libc::__error() }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 unsafe fn errno_location() -> *mut libc::c_int {
     unsafe { libc::__errno_location() }
 }
@@ -513,7 +543,17 @@ struct Spawned {
     reader: io::PipeReader,
 }
 
+/// Windows 의 잡 띄우기(Job Object 트리 · PATHEXT 찾기 · 상속 목록)는 R2 가 옮긴다 — 지금은 이유를
+/// 돌려준다
+#[cfg(windows)]
+fn spawn(_argv: &[String], _env: &[(OsString, OsString)], _cwd: &Path, shown: &str) -> Result<Spawned, RunFailure> {
+    let why = crate::os::not_yet::text("job process");
+    let e = RunnerError::new("launch_failed", format!("cannot start {}: {why}", py_repr(shown))).arg("error", "OSError");
+    Err(RunFailure::Runner(e.gone(Some(true))))
+}
+
 /// `shown` 은 잡 로그의 원문에 둘 `argv[0]` — 감독자로 감쌌어도 프리셋의 명령이다(Python 과 같다)
+#[cfg(unix)]
 fn spawn(argv: &[String], env: &[(OsString, OsString)], cwd: &Path, shown: &str) -> Result<Spawned, RunFailure> {
     let Some(argv0) = argv.first() else {
         // Python 은 `args[0]` 의 IndexError — 프로세스는 뜨지 않았다
@@ -561,12 +601,26 @@ fn spawn(argv: &[String], env: &[(OsString, OsString)], cwd: &Path, shown: &str)
     }
 }
 
+/// 종료 상태 → Python `returncode`
+#[cfg(windows)]
+fn returncode(status: ExitStatus) -> i32 {
+    status.code().unwrap_or(-1)
+}
+
 /// 종료 상태 → Python `returncode`(신호면 음수)
+#[cfg(unix)]
 fn returncode(status: ExitStatus) -> i32 {
     status.code().unwrap_or_else(|| -status.signal().unwrap_or(0))
 }
 
+/// Windows 는 신호가 없다 — 트리(Job Object)를 끝내는 일은 R2 가 옮기고, 지금은 리더만 끝낸다
+#[cfg(windows)]
+fn signal_group(child: &mut Child, _sig: libc::c_int) {
+    let _ = child.kill();
+}
+
 /// Python `signal_group`: 그룹 전체에(손자까지). 그룹에 못 보내면(EPERM) 아직 안 거둔 프로세스에만
+#[cfg(unix)]
 fn signal_group(child: &mut Child, sig: libc::c_int) {
     let pid = child.id() as libc::pid_t;
     if unsafe { libc::killpg(pid, sig) } == 0 {
@@ -772,7 +826,36 @@ impl Drop for StopReader {
     }
 }
 
+/// Windows 는 `poll` 이 없다 — 막히는 읽기로 EOF(프로세스가 끝나 파이프가 닫힘)까지 읽는다
+#[cfg(windows)]
+fn start_reader(mut reader: io::PipeReader, stop: Arc<AtomicBool>, job_id: i64) -> mpsc::Receiver<Option<Vec<u8>>> {
+    let (tx, rx) = mpsc::channel();
+    let spawned = std::thread::Builder::new().name(format!("rcm-reader-{job_id}")).spawn(move || {
+        let mut buf = vec![0u8; READ_CHUNK];
+        while !stop.load(Ordering::SeqCst) {
+            match reader.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if tx.send(Some(buf[..n].to_vec())).is_err() {
+                        break;
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            }
+        }
+        let _ = tx.send(None);
+    });
+    if spawned.is_err() {
+        let (tx2, rx2) = mpsc::channel();
+        let _ = tx2.send(None);
+        return rx2;
+    }
+    rx
+}
+
 /// 파이프를 읽어 조각을 넘기는 스레드. 멈춤 표지를 보거나 받는 쪽이 사라지면 파이프를 닫고 끝난다
+#[cfg(unix)]
 fn start_reader(mut reader: io::PipeReader, stop: Arc<AtomicBool>, job_id: i64) -> mpsc::Receiver<Option<Vec<u8>>> {
     let (tx, rx) = mpsc::channel();
     let fd = reader.as_raw_fd();
@@ -877,7 +960,7 @@ impl Pumping<'_> {
         }
         let kill_due = self.term_mono.is_some_and(|t0| !self.result.kill_sent && (self.mono)() - t0 >= self.grace); // mutcheck: rs-runner-grace-wall-clock
         if kill_due {
-            signal_group(child, libc::SIGKILL);
+            signal_group(child, SIGKILL);
             self.result.kill_sent = true;
         }
     }
@@ -970,7 +1053,7 @@ fn pump(
     let status = match wait_for(child, spec.grace_seconds as f64 + 5.0) {
         Some(s) => s,
         None => {
-            signal_group(child, libc::SIGKILL);
+            signal_group(child, SIGKILL);
             child.wait().map_err(|e| Broke::Observer(e.to_string()))?
         }
     };
@@ -1001,7 +1084,7 @@ fn reap_group(child: &mut Child, p: &mut Pumping<'_>) -> bool {
     let _ = leader_end;
     while group_alive(pgid) {
         if !p.result.kill_sent && (p.mono)() >= kill_at {
-            signal_group(child, libc::SIGKILL);
+            signal_group(child, SIGKILL);
             p.result.kill_sent = true;
         }
         if p.result.kill_sent && (p.mono)() >= kill_at + GROUP_GONE_WAIT_SECONDS {
@@ -1019,7 +1102,7 @@ fn abandon(child: &mut Child, spec: &RunSpec) -> bool {
     // mutcheck: rs-runner-abandon-leaves-group
     signal_group(child, libc::SIGTERM);
     let _ = wait_for(child, spec.grace_seconds as f64);
-    signal_group(child, libc::SIGKILL);
+    signal_group(child, SIGKILL);
     let reaped = wait_for(child, GROUP_GONE_WAIT_SECONDS).is_some();
     let until = Instant::now() + Duration::from_secs_f64(GROUP_GONE_WAIT_SECONDS);
     while group_alive(child.id()) && Instant::now() < until {
@@ -1075,6 +1158,8 @@ pub fn result_outcome(result: &RunResult, timeout_seconds: Option<u64>, self_sto
 
 #[cfg(test)]
 mod tests {
+    // `#[cfg(unix)]` 가 붙은 시험 · 도우미는 POSIX 도구(sh · 신호 · 모드 · 심볼릭 링크)나 아직 안 옮긴 Windows
+    // 자리(`os::windows::not_yet`)에 기댄다 — Windows 짝은 R2 가 더한다. 나머지는 두 OS 에서 같이 돈다
     use super::*;
     use std::sync::atomic::{AtomicU64, AtomicUsize};
     use std::sync::{Mutex, OnceLock};
@@ -1236,6 +1321,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     fn kill_quietly(pid: i64) {
         unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
     }
@@ -1262,6 +1348,7 @@ mod tests {
         })
     }
 
+    #[cfg(unix)]
     #[test]
     fn fl3_an_actor_that_fails_ends_the_job_instead_of_hanging_the_test_binary() {
         // FL3 (rcm-ci 잡 4527 · 4566): 감독자 시험 셋은 SIGTERM 에만 끝나는 잡을 띄우고 행위
@@ -1298,6 +1385,7 @@ mod tests {
         assert!(r.cancelled, "{r:?}");
     }
 
+    #[cfg(unix)]
     /// `rcmw` 바이너리(감독자). 시험 바이너리는 `rcmw supervise` 가 아니므로 같은 작업 공간을 따로
     /// 빌드한다 — 시험 프로세스마다 한 번, 대상 폴더 `<target>/rcmw-runner-tests`.
     ///
@@ -1315,6 +1403,7 @@ mod tests {
         .clone()
     }
 
+    #[cfg(unix)]
     /// 다른 시험 프로세스의 `rcmw()` 가 하는 빌드 그대로 — 잠금(`rcmw-runner-tests.lock` 의 flock)을
     /// 잡고 빌드한 뒤 cargo 가 내놓은 자리와 그 잠금을 돌려준다. 잠금은 그 파일을 닫을 때 풀린다
     fn build_rcmw() -> (PathBuf, File) {
@@ -1361,6 +1450,7 @@ mod tests {
         path
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw6_the_supervisor_a_test_runs_is_not_replaced_by_another_test_processs_build() {
         // P2-3: cargo 는 아무것도 안 바뀐 빌드에서도 `debug/rcmw` 를 지우고 다시 놓는다. 공유
@@ -1374,6 +1464,7 @@ mod tests {
         assert_eq!(after.ok(), Some(before), "another build replaced the supervisor this process runs: {}", mine.display());
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw6_a_supervisor_gone_at_the_spawn_is_a_broken_install_not_a_missing_command() {
         // P2-3: 확인(`supervised_argv`)과 띄우기 사이에 감독자 파일이 사라지면 ENOENT 는 감독자의
@@ -1405,6 +1496,7 @@ mod tests {
         assert!(e.log.starts_with("cannot start 'touch': FileNotFoundError"), "{}", e.log);
     }
 
+    #[cfg(unix)]
     fn opts_with_rcmw() -> RunOptions<'static> {
         RunOptions { supervisor: Some(rcmw()), ..RunOptions::default() }
     }
@@ -1488,6 +1580,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw7_the_job_env_is_build_env_and_nothing_else() {
         // 워커는 토큰과 서비스 PATH 를 환경으로 받았고 프리셋은 PATH · HOME 만 넘긴다
@@ -1523,6 +1616,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw7_the_job_runs_in_the_workspace() {
         let dir = scratch("cwd");
@@ -1557,6 +1651,7 @@ mod tests {
         (fds, stdin)
     }
 
+    #[cfg(unix)]
     #[test]
     fn rp113_jobs_started_while_helpers_start_never_inherit_a_helper_pipe() {
         // RP113 — 도우미가 파이프를 만들고 띄우는 동안 잡이 fork 해도 도우미의 fd 가 잡에 새지 않는다.
@@ -1603,6 +1698,7 @@ mod tests {
         assert!(done.load(Ordering::SeqCst));
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw7_the_job_leads_its_own_session_with_dev_null_stdin_one_pipe_and_no_inherited_fds() {
         let dir = scratch("proc");
@@ -1650,6 +1746,7 @@ mod tests {
     /// `rw7_signals_and_the_mask_start_at_their_defaults` 의 몸을 도는 자식 시험 프로세스의 표지
     const SIGNAL_CHILD_ENV: &str = "RCM_TEST_SIGNAL_CHILD";
 
+    #[cfg(unix)]
     #[test]
     fn rw7_signals_and_the_mask_start_at_their_defaults() {
         // 워커가 SIGINT · SIGTERM 을 무시하고 SIGUSR1 을 막은 채(Rust 런타임은 SIGPIPE 를 무시한다)
@@ -1666,6 +1763,7 @@ mod tests {
         assert!(out.status.success() && text.contains("1 passed"), "{text}");
     }
 
+    #[cfg(unix)]
     #[test]
     #[ignore = "runs only as the child of rw7_signals_and_the_mask_start_at_their_defaults"]
     fn signal_defaults_child_entry() {
@@ -1753,6 +1851,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw8_exit_codes_and_signals_pass_through() {
         let dir = scratch("codes");
@@ -1771,6 +1870,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw8_a_timeout_follows_the_wall_clock_and_reaches_the_whole_group() {
         // 벽시계를 손으로 민다: 명령이 SIGTERM 무시를 걸고 손자를 적을 때까지 1000초, 그 뒤 1010초 —
@@ -1792,6 +1892,7 @@ mod tests {
         assert_eq!(result_outcome(&r, s.timeout_seconds, None).summary.as_deref(), Some("limit 5s"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw8_cancel_and_stop_end_the_job_and_stop_wins() {
         let dir = scratch("flags");
@@ -1815,6 +1916,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     /// 세션을 빠져나가 파이프를 쥐는 손자. `RCM_TEST_ESCAPE` 가 `leader` 면 자기를 새 세션으로 다시
     /// 띄우고 pid 를 적은 뒤 SIGTERM 을 무시하며 잔다. `child` 면 잔다
     #[test]
@@ -1858,6 +1960,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw6_rl49_a_descendant_that_left_the_session_is_not_seen() {
         // 명령이 `setsid` 로 세션을 빠져나간 자손을 남기고 끝난다. rcm 은 그 자손을 끊지 않는다(지금
@@ -1879,6 +1982,7 @@ mod tests {
         assert!(still, "the runner reached a descendant outside the session");
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw8_b_a_grandchild_holding_the_pipe_after_sigkill_does_not_hold_the_runner() {
         let dir = scratch("escape");
@@ -1912,6 +2016,7 @@ mod tests {
         assert!(took < Duration::from_secs(1 + 3), "waited for the pipe: {took:?}");
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw8_d_commands_that_cannot_start_say_why_with_a_code() {
         let dir = scratch("nostart");
@@ -1937,6 +2042,7 @@ mod tests {
         assert_eq!((noexec.code.as_str(), noexec.args.clone()), ("launch_failed", vec![("error".into(), "OSError".into())]));
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw8_argv0_is_looked_up_on_the_jobs_path_like_python() {
         // 앞 항목의 실행 권한 없는 같은 이름은 건너뛴다. PATH 가 없으면 /bin:/usr/bin 이다
@@ -1992,6 +2098,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw8_the_first_check_comes_right_after_the_spawn() {
         // 박자를 20초로 늘린다. 첫 점검이 곧바로가 아니면 멈춤이 그만큼 늦는다
@@ -2009,6 +2116,7 @@ mod tests {
         assert!(began.elapsed() < Duration::from_secs(1 + 4), "{:?}", began.elapsed());
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw8_sigkill_follows_the_monotonic_clock_when_the_wall_clock_goes_back() {
         // RL34 (f): SIGTERM 뒤 벽시계가 1시간 뒤로 가도 SIGKILL 은 단조 시계로 grace + 2초 안
@@ -2040,6 +2148,7 @@ mod tests {
         assert!(began.elapsed() < Duration::from_secs_f64(0.3 + 1.0 + 2.0 + 1.0), "{:?}", began.elapsed());
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw8_requires_is_checked_in_the_jobs_final_env() {
         let dir = scratch("requires");
@@ -2073,6 +2182,7 @@ mod tests {
         assert!(matches!(run_job(&s, &Obs::default(), &env("")), Err(RunFailure::ToolMissing { .. })));
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw8_c_a_job_stuck_after_output_without_a_newline_times_out_and_keeps_the_partial_line() {
         // RW8 (c): 개행 없이 찍고 읽기에서 멈춘 잡. 줄이 끝나지 않아도 러너는 점검을 거르지 않는다 —
@@ -2116,6 +2226,7 @@ mod tests {
 
     // ── RW9: 출력 바이트 ──────────────────────────────────────────────────────
 
+    #[cfg(unix)]
     #[test]
     fn rw9_bytes_pass_through_untouched_and_the_last_line_gets_a_newline() {
         let dir = scratch("bytes");
@@ -2127,6 +2238,7 @@ mod tests {
         assert_eq!(std::fs::read(&s.log_path).unwrap(), b"\xff\x00a\rb\nlast\n");
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw9_a_line_longer_than_max_line_bytes_is_delivered_without_waiting_for_eof() {
         let dir = scratch("long");
@@ -2149,6 +2261,7 @@ mod tests {
         assert!(first > MAX_LINE_BYTES && out[..first].iter().all(|b| *b == b'x'));
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw9_the_mask_runs_before_the_log_and_the_observer() {
         let dir = scratch("mask");
@@ -2163,6 +2276,7 @@ mod tests {
 
     // ── RW6: 감독자로 감싸는 러너 쪽 ─────────────────────────────────────────────
 
+    #[cfg(unix)]
     #[test]
     fn rw6_the_supervisor_wraps_only_an_irreversible_job() {
         let dir = scratch("wrap");
@@ -2174,6 +2288,7 @@ mod tests {
         assert_eq!(plain.text().trim().parse::<i32>().ok(), plain.pid());
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw6_d_exit_codes_through_the_supervisor_are_the_commands() {
         let dir = scratch("supcodes");
@@ -2183,6 +2298,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw6_c_commands_that_cannot_start_under_the_supervisor_keep_their_codes() {
         let dir = scratch("supnostart");
@@ -2207,6 +2323,7 @@ mod tests {
         assert_eq!((e.code.as_str(), e.args.clone()), ("launch_failed", vec![("error".into(), "SupervisorMissing".into())]));
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw6_b_a_killed_supervisor_is_reaped_by_the_runner() {
         // 감독자만 kill -9(워커는 산 채) — 러너가 리더 끝을 보고 S7 로 남은 그룹을 거둔다
@@ -2236,6 +2353,7 @@ mod tests {
         assert!(took < Duration::from_secs_f64(1.0 + 2.0 + 0.5 + 1.0), "{took:?}");
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw6_b_the_runner_reaps_from_its_first_sigterm_not_from_the_leader_end() {
         // RL51 (c): 취소의 SIGTERM 뒤 grace 를 거의 다 쓰고 리더가 끝났다. SIGKILL 시한은 첫 SIGTERM
@@ -2270,6 +2388,7 @@ mod tests {
         assert!(dead < Duration::from_secs_f64(grace as f64 + 1.5), "{dead:?}");
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw6_e_a_live_worker_cancel_sweeps_a_term_ignoring_child_from_the_first_sigterm() {
         let dir = scratch("sweep");
@@ -2296,6 +2415,7 @@ mod tests {
         assert!(dead < Duration::from_secs_f64(1.0 + 0.5 + 1.5), "{dead:?}");
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw6_c_a_supervisor_that_sees_the_wrong_parent_logs_the_marker_and_the_flag_wins() {
         let dir = scratch("wrongparent");
@@ -2322,6 +2442,7 @@ mod tests {
         assert!(!ran.exists());
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw6_an_observer_failing_right_after_the_spawn_does_not_abandon_the_job() {
         let dir = scratch("spawnedfail");
@@ -2334,6 +2455,7 @@ mod tests {
         assert!(std::fs::read_to_string(&s.log_path).unwrap().contains("[rcm] observer: spawned: RuntimeError\n"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw6_an_observer_failing_in_the_pump_ends_the_group_and_says_it_is_gone() {
         let dir = scratch("outputfail");
@@ -2371,6 +2493,7 @@ mod tests {
 
     // ── 쓰지 못하는 잡 로그(M5u PR3 P6-1 P1) ─────────────────────────────────
 
+    #[cfg(unix)]
     /// `log.txt` 자리에 FIFO 를 둔다. 읽는 쪽은 러너가 로그를 연 순간 닫히고 `closed` 표지를 남긴다 —
     /// 그 뒤의 쓰기는 모두 EPIPE 다(Rust 런타임은 SIGPIPE 를 무시한다). 가득 찬 장치와 같은 자리다
     fn unwritable_log(dir: &Path) -> (PathBuf, PathBuf) {
@@ -2387,6 +2510,7 @@ mod tests {
         (fifo, closed)
     }
 
+    #[cfg(unix)]
     #[test]
     fn p1_a_job_log_that_cannot_be_written_fails_the_job_and_ends_its_group() {
         // P1: 로그 쓰기 실패를 삼키면 디스크가 차도 잡이 succeeded 로 끝난다. Python `_pump` 는
@@ -2417,6 +2541,7 @@ mod tests {
         assert_eq!(obs.text(), "");
     }
 
+    #[cfg(unix)]
     #[test]
     fn p1_a_requires_line_that_cannot_be_logged_fails_before_the_spawn() {
         // P1: `requires` 판정 줄의 쓰기 실패도 같다(runner.py:436-438) — 띄우지 않는다. shim 규칙의
@@ -2456,6 +2581,7 @@ mod tests {
         assert_eq!(obs.text(), "");
     }
 
+    #[cfg(unix)]
     #[test]
     fn rw6_a_refused_spawning_starts_nothing() {
         // RL31 (c): 띄우기 직전 기록(`{pgid: null}`)이 실패한 표식 잡은 띄우지 않는다

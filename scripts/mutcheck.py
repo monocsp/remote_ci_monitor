@@ -33355,6 +33355,18 @@ MUTANTS = (
             "test_wm122_try_lock_and_unlock_leave_the_position_at_zero_and_the_size_alone",
         ),
     ),
+    Mutant(
+        # Windows 잠금 바이트를 다른 자리로 옮긴다 — Python `winfiles` 와 서로 못 본다(M14 R1, WM78)
+        name="rcmw-win-lock-not-shared-with-python",
+        path="rust/rcmw/src/os/mod.rs",
+        old=(
+            "pub const LOCK_BYTE_OFFSET: u64 = 1 << 40;"
+            " // mutcheck: rcmw-win-lock-not-shared-with-python\n"
+        ),
+        new="pub const LOCK_BYTE_OFFSET: u64 = 1 << 39;\n",
+        tests=("os::tests::wm78_the_lock_byte_is_two_to_the_fortieth",),
+        runner="cargo",
+    ),
 )
 
 
