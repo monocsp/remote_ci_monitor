@@ -1326,7 +1326,8 @@ def _pick_task_file(
         if not given.is_file():
             raise DoctorUsage(f"service file not found: {given.name}")
         return read_service_file(given)
-    configs = [config_dir / "worker.toml"]
+    # 옛 자리(`~/.config/rcm`)의 `service/` 도 마지막에 본다 — 이전에 깐 작업의 파일이 거기 있다
+    configs = [config_dir / "worker.toml", paths.legacy_config_dir(home=home) / "worker.toml"]
     if config_file is not None:
         configs.insert(0, config_file)
     for folder in dict.fromkeys(setup_core.staged_service_dir(c) for c in configs):
