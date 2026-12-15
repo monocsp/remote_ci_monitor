@@ -931,3 +931,101 @@ def test_cj16_the_candidate_script_still_reads_the_plain_rows(fake, tmp_path, ca
     code, out, _ = run(capsys, "--config", cfg)
     _shown, bad, release_seen = mod.classify_rows(out, "other")
     assert code == 1 and release_seen and bad == 1
+
+
+# ── P6 GAP-1 · GAP-2 ─────────────────────────────────────────────────────────
+
+#: 꼴이 깨진 capacity — `unreachable` 이 목록이 아니고 `total` · `reachable` 이 없다
+BROKEN_CAPACITY = {"unreachable": 5}
+
+
+def test_gap1_plain_check_with_broken_capacity_prints_the_baseline_row(fake, capsys):
+    # GAP-1 — 플래그 없는 점검은 귀속을 셈하지 않는다(결정 716). 기준 빌드는 이 답에
+    # 「could not count」 줄을 찍었다
+    fake.route("GET", "/api/health", health(lanes=1, capacity=BROKEN_CAPACITY))
+    code, out, err = run(capsys)
+    assert (code, err) == (0, ""), out + err
+    assert row(out, "capacity") == ("warn", cli.CAPACITY_UNKNOWN_TEXT), out
+    code, out, err = run(capsys, "--json")
+    doc = json.loads(out)
+    cap = [r for r in doc["rows"] if r["name"] == "capacity"]
+    want = {"state": "warn", "detail": cli.CAPACITY_UNKNOWN_TEXT, "downgraded": False}
+    assert cap == [{"name": "capacity", **want}], out
+    assert code == 0 and err == "", out + err
+
+
+def test_gap1_named_preset_with_broken_capacity_keeps_the_row(fake, capsys):
+    # GAP-1 — --preset 에서도 깨진 목록은 모름이다(새어 나온 오류가 아니다)
+    fake.route("GET", "/api/health", health(lanes=1, capacity=BROKEN_CAPACITY))
+    code, out, err = run(capsys, "--preset", "app")
+    assert err == "" and row(out, "capacity") == ("warn", cli.CAPACITY_UNKNOWN_TEXT), out + err
+    assert not has_row(out, "check"), out
+
+
+def test_gap1_plain_mode_computes_no_attribution(fake, tmp_path, monkeypatch, capsys):
+    # GAP-1 — 플래그 없으면 귀속 함수는 하나도 불리지 않는다(PATH 를 두 번 찾지 않는다)
+    from remote_ci_monitor.core import check_scope
+
+    called: list[str] = []
+
+    def spy(name: str):
+        def f(*a: Any, **k: Any) -> Any:
+            called.append(name)
+            raise AssertionError(name)
+
+        return f
+
+    for name in ("capacity_targets", "pools_targets", "machines_targets", "service_tools_targets"):
+        monkeypatch.setattr(check_scope, name, spy(name))
+    monkeypatch.setattr(cli, "_local_tools_missing", spy("_local_tools_missing"))
+    fake.route("GET", "/api/machines", {"machines": []})
+    fake.route(
+        "GET",
+        "/api/health",
+        health(
+            capacity={"total": 2, "reachable": 1, "unreachable": ["b"]},
+            preset_env={"b": {"missing_tools": [ABSENT]}},
+        ),
+    )
+    cfg = str(server_toml(tmp_path, fake, APP_B_TOML + "\n" + OTHER_REPO_TOML))
+    for argv in ((), ("--json",)):
+        run(capsys, "--config", cfg, *argv)
+    assert called == []
+
+
+def test_gap1_local_tools_row_and_its_attribution_agree(tmp_path):
+    # GAP-1 (P3 LOW 2) — `local preset tools` 줄과 그 귀속은 같은 규칙이다
+    from remote_ci_monitor.config import load_server_config
+
+    capable = '\n[[presets]]\nname = "c"\nargv = ["true"]\nplacement = "any-capable"\n'
+    capable += f'requires = ["{ABSENT}"]\n'
+    p = tmp_path / "s.toml"
+    p.write_text(f'[server]\ndata_dir = "{tmp_path / "d"}"\n\n{APP_B_TOML}{capable}')
+    cfg = load_server_config(str(p), check_tools=False)
+    got = cli._local_preset_tools_row(cfg)
+    assert got is not None and got[1] is False, got
+    assert cli._local_tools_missing(cfg) == frozenset({"b"})
+
+
+def test_cj14_a_paired_clients_secret_is_never_printed(fake, monkeypatch, capsys):
+    # CJ14 — 짝지은 클라이언트의 pair_secret 도 어느 상태 · 모드에서도 찍히지 않는다
+    from test_cli_discover import client_toml
+    from test_pairing_client import Coordinator, Recorder, impostor_hello
+
+    coord = Coordinator()
+    text = f'token = "{coord.token}"\npair_secret = "{coord.pair_secret}"\n'
+    client_toml(Path(os.environ["HOME"]), text).chmod(0o600)
+    monkeypatch.delenv("RCM_TOKEN")
+    rec = Recorder()
+    try:
+        monkeypatch.setenv("RCM_SERVER", rec.url)
+        for hello in (coord.hello_route(), impostor_hello):
+            rec.routes[("POST", "/pair/hello")] = hello
+            for argv in ((), ("--json",), ("--preset", "app"), ("--preset", "app", "--json")):
+                _, out, err = run(capsys, *argv)
+                assert "server identity" in out, out + err
+                for text in (out, err):
+                    assert coord.pair_secret not in text and coord.k.hex() not in text, argv
+                    assert coord.token not in text and "Bearer" not in text, argv
+    finally:
+        rec.close()
