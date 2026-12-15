@@ -1,6 +1,6 @@
 # M14 작업 명세: `rcm check` 의 `--preset` 과 `--json`
 
-> 이 문서는 M14 의 작업 명세 1판이다. 격리 검증은 아직 거치지 않았다(§12).
+> 이 문서는 M14 의 작업 명세 2판이다. 1라운드 격리 검증의 지적을 반영했다(§12).
 >
 > 문제는 하류 프로젝트의 세션이 알려 왔다. 이 레포는 공개 레포라서 그 프로젝트의 이름, 경로, 프리셋 이름은 옮기지 않는다(`workplan` §0). 일반화한 꼴은 이렇다. 하류 게이트는 잡을 내기 전에 `rcm check` 를 돌린다. 공유 서버에서는 다른 레포와 다른 풀에 속한 FAIL 줄이 종료 1 을 만들어 게이트를 막는다. 유일한 머신이 꺼진 `linux` 풀과, 머신에 `cargo` 가 없는 `linux-checks` 프리셋이 그런 줄을 냈다. 게이트는 사람이 읽는 글도 긁어서 읽는다.
 >
@@ -32,7 +32,7 @@
 
 `rcm check` 에 플래그 둘이 생긴다. `--preset NAME` 은 여러 번 줄 수 있다. 이 플래그를 주면 rcm 은 지목한 프리셋에 필요한 것만 따져 서버를 검사한다. 어떤 FAIL 줄의 원인이 모두 지목하지 않은 프리셋이나 레포에 속하면 그 줄은 `warn` 이 된다. 설명 글은 남기고 짧은 덧붙임을 단다. 그 줄은 이제 종료 1 을 만들지 않는다. rcm 이 원인을 가리지 못한 줄과 모든 프리셋이 필요로 하는 줄(python, server, token, presets, storage 등)은 FAIL 로 남는다.
 
-`--json` 은 같은 줄을 JSON 문서 하나로 찍고(`check_version` 1) 종료 코드도 같다. 플래그가 없으면 `rcm check` 는 지금과 똑같이 찍고 끝난다. 서버와 DB 와 와이어는 바뀌지 않는다. 둘째 PR 은 오너가 고를 선택지다(Q9). 그 PR 은 서버의 로컬 레인이 돌리지 않는 풀의 프리셋 때문에 `service preset tools` 와 `local preset tools` 가 실패하는 일을 없앤다.
+`--json` 은 같은 줄을 JSON 문서 하나로 찍고(`check_version` 1) 종료 코드도 같다. 플래그가 없으면 `rcm check` 가 찍는 글, 종료 코드, 보내는 요청이 모두 지금과 같다(PR1). 예외는 PR2(결정 718) 하나이고 오너가 Q9 에 「넣는다」고 답할 때만 생긴다. 그러면 플래그 없는 `rcm check` 도 서버의 로컬 레인이 돌리지 않는 풀의 프리셋 때문에 `local preset tools` 와 `service preset tools` 를 실패시키지 않는다. 서버와 DB 와 와이어는 바뀌지 않는다. 둘째 PR 은 오너가 고를 선택지다(Q9). 그 PR 은 서버의 로컬 레인이 돌리지 않는 풀의 프리셋 때문에 `service preset tools` 와 `local preset tools` 가 실패하는 일을 없앤다.
 
 ## 1. 출처와 오너 결정
 
@@ -72,18 +72,18 @@
 | 1 | 지금 `rcm check` 의 자기 옵션은 `--config` 하나다(`src/remote_ci_monitor/cli.py:7403-7406`). 여기에 클라이언트 공통 옵션 넷 `--server` · `--token` · `--client-config` · `--no-follow` 가 붙는다(`cli.py:6997-7010`) | `--preset` 과 `--json` 은 새 CLI 계약이다. 줄임 `--p` 는 `--preset` 으로, `--j` 는 `--json` 으로 하나씩만 풀린다. `--c` 는 이미 `--config` 와 `--client-config` 사이에서 모호하다 |
 | 2 | `cmd_check`(`cli.py:5063-5229`)는 `(name, ok, detail)` 줄을 모은다. `ok` 가 True 면 ok, False 면 FAIL, None 이면 warn 이다(`cli.py:5064-5065`). 모은 줄은 `f"{label}  {name:<13} {detail}"` 꼴로 찍는다. 라벨은 `"ok "` · `"warn"` · `"FAIL"` 이고 FAIL 줄이 하나라도 있으면 1 을 돌려준다(`cli.py:5225-5229`) | 범위를 좁히는 일은 다 만든 줄의 등급을 다시 매기는 일이다. 줄 목록과 이름과 차례는 그대로다. JSON 은 같은 목록을 찍는 둘째 출력이다 |
 | 3 | `--config` 가 없어도 `cmd_check` 는 `load_server_config(named, check_tools=False)` 로 서버 설정을 읽는다(`cli.py:5074`). `find_server_config(None)` 은 `$RCM_CONFIG`, `./rcm.toml`, `$XDG_CONFIG_HOME/rcm/server.toml`, `~/.config/rcm/server.toml` 로 물러나 찾는다(`src/remote_ci_monitor/config.py:688-705`). 그 설정에 경로가 있으면 로컬 줄을 찍는다. 로컬 줄은 `local data dir`, `public url`, `local presets`, `local shelf`, `local rcmw`, `local preset tools`, `service preset tools`, `git`, `release <repo>` 다(`cli.py:5197-5222`) | 빌드 머신의 세션은 플래그 없는 `rcm check` 에서도 서버의 로컬 줄을 받는다. 공유 머신의 하류 게이트는 이 길로 다른 레포의 `release <repo>` 줄과 다른 프리셋의 도구 줄을 본다. 범위를 좁히는 규칙은 이 줄들도 덮어야 한다 |
-| 4 | `pools` 줄(`cli.py:4573-4631`)은 `/api/health.pools_without_workers` 가 비어 있지 않으면 FAIL 이다(`cli.py:4627-4628`). 그 값이 목록이 아니어도 FAIL 이다. null 은 서버가 알 수 없었거나 health 가 실패했다는 뜻이다(`cli.py:4615-4621`, 닻 `mutcheck: check-pools-null-as-ok`). 서버는 등록된 워커가 모두 내려간 풀과, 등록된 워커 없이 잡이 기다리는 풀을 이 목록에 넣는다. 기본 풀은 서버에 로컬 레인이 없을 때만 넣는다(`src/remote_ci_monitor/remote_workers.py:745-766`) | 실패의 대상은 풀 이름이다. 지목한 프리셋의 필요 대상은 그 프리셋의 `pool` 이다. null 은 FAIL 로 남는다 |
+| 4 | `pools` 줄(`_pools_row`, `src/remote_ci_monitor/cli.py:4573-4631`)은 `/api/health.pools_without_workers` 가 비어 있지 않으면 FAIL 이다(`cli.py:4627-4628`). 그 값이 목록이 아니어도 FAIL 이다. null 은 서버가 알 수 없었거나 요청이 실패했다는 뜻이다(`cli.py:4615-4621`, 닻 `mutcheck: check-pools-null-as-ok` 는 `cli.py:4620`). `_pools_row` 는 `/api/health` 를 스스로 한 번 더 가져온다(`cli.py:4617`, `dead = client.health().get("pools_without_workers", [])`). `cmd_check` 가 먼저 받아 `health_body` 로 둔 답(`cli.py:5129-5130`)과는 따로다. 서버는 등록된 워커가 모두 내려간 풀과, 등록된 워커 없이 잡이 기다리는 풀을 이 목록에 넣는다. 기본 풀은 서버에 로컬 레인이 없을 때만 넣는다(`src/remote_ci_monitor/remote_workers.py:745-766`) | 실패의 대상은 풀 이름이고 null 은 FAIL 로 남는다. 귀속은 그 줄이 등급을 매긴 바로 그 답을 읽어야 한다. 그래서 `--preset` 모드에서는 받아 둔 답을 넘겨준다(§4.1, 결정 724) |
 | 5 | `capacity` 줄(`cli.py:4647-4681`)은 `reachable == 0` 이면 FAIL 이다. 머신이 없는 프리셋이 일부만 있으면 `capacity.unreachable` 을 적은 warn 이다. 값이 null 이거나 꼴이 틀리면 `lanes = 0` 에서는 FAIL 이고 그 밖에서는 warn 이다. 키가 없는 옛 서버에서는 줄이 없다. `capacity()` 는 지금 살아 있는 머신이 없는 프리셋을 모두 적는다(`src/remote_ci_monitor/capabilities.py:1744-1755`). `checks` 가 없는 `pool` 프리셋에게 이것은 그 풀에 살아 있는 머신이 없다는 뜻이다(`capabilities.py:1715-1717`) | `unreachable` 에 지목한 프리셋이 있으면 그것은 지목한 프리셋에 관한 사실이다(Q3) |
-| 6 | `machines` 줄(`cli.py:3455-3503`)은 어떤 머신의 검사가 `failed` 상태이거나 `needed` 검사에 `recheck_needed` 가 있으면 FAIL 이다(`cli.py:3479-3495`, `cli.py:3503`). 항목마다 검사 프리셋의 이름이 있다(`c.get('preset')`) | 대상은 검사 프리셋의 이름이다. 지목한 프리셋의 필요 대상은 그 프리셋 자신과 그 프리셋의 `checks` 목록이다 |
+| 6 | `machines` 줄(`_machines_check_row`, `cli.py:3454-3503`)은 어떤 머신의 검사가 `failed` 상태이거나 `needed` 검사에 `recheck_needed` 가 있으면 FAIL 이다(`cli.py:3479-3495`, `cli.py:3503`). 항목마다 `c.get('preset')` 으로 이름을 붙인다. 그 전에 `lanes = 0` 인 `@local` 을 뺀다(`cli.py:3461`). 목록은 `_machine_check_rows`(`cli.py:3506-3523`)가 안에서 `/api/machines` 를 가져와 만든다(`cli.py:3512`, `_machines_doc` 를 거친다, `cli.py:3224-3231`). 404 면 줄이 없고(`cli.py:3514-3515`) 그 밖의 오류면 `machines` warn 이다(`cli.py:3516`). `cmd_check` 는 그 목록을 받아 두지 않는다(`cli.py:5174`) | 대상은 검사 프리셋의 이름이다. 지목한 프리셋의 필요 대상은 그 프리셋 자신과 그 `checks` 다. 목록은 GET 을 한 번 더 하지 않고 귀속까지 가야 한다(§4.2, 결정 724) |
 | 7 | `placement` 줄(`cli.py:3529-3571`)은 FAIL 이 되지 않는다. capable 프리셋이나 checked 프리셋에 맞는 머신이 없으면 `None`, 곧 warn 이다(`cli.py:3571`). `irreversible hold` 줄은 늘 warn 이다(`cli.py:896-912`). `supersede`(`cli.py:877-889`)와 `notify`(`cli.py:4976-4993`)도 그렇다 | 낮추기는 FAIL 줄만 다시 매기므로 이 줄들은 건드리지 않는다. 예외는 Q3 이다 |
 | 8 | `local preset tools`(`cli.py:4684-4718`)와 `service preset tools`(`cli.py:4721-4756`)는 모든 프리셋을 한 줄에 담는다. `any-capable` 이 아닌 프리셋 하나라도 도구가 없으면 FAIL 이다. service 줄은 `env_passthrough` 이름이 없어도 FAIL 이다(`cli.py:4713`, `cli.py:4752`). `any-capable` 프리셋은 `· any machine` 을 붙여 적고 줄을 실패시키지 않는다(`cli.py:4709-4712`, `cli.py:4748-4751`). `lanes = 0` 이면 두 줄 모두 `NO_LOCAL_LANES_TEXT` 를 적고 ok 다(`cli.py:4695-4697`, `cli.py:4737-4739`) | 한 줄에 여러 프리셋이 섞이므로 `--preset` 모드에서는 줄을 통째로 매길 수 없다. 대상은 프리셋 이름이다 |
-| 9 | 서버는 `requires` 나 `env_passthrough` 를 선언한 모든 프리셋의 `preset_env` 를 잰다. 풀은 따지지 않는다(`src/remote_ci_monitor/server.py:6980-7014`). 그런데 서버의 로컬 레인은 기본 풀만 돌린다(`server.py:1719-1721`. `pool_lanes` 에서 로컬 레인은 `DEFAULT_POOL` 에만 센다). 이 레포의 예시 `examples/preset/linux-checks.toml:20-31` 은 `pool = "linux"` 이고 `requires` 에 `cargo` 가 들어 있다 | `lanes` 가 1 이상이고 `cargo` 가 없는 코디네이터에서는 플래그 없는 `rcm check` 가 `service preset tools` 를 실패시킨다. 그 프리셋의 잡은 거기서 돌지 않는다. 범위와 상관없는 거짓 FAIL 이다(Q9, PR2) |
+| 9 | 서버는 `requires` 나 `env_passthrough` 를 선언한 모든 프리셋의 `preset_env` 를 잰다. 풀은 따지지 않는다(`src/remote_ci_monitor/server.py:6980-7014`). 항목마다 `missing_passthrough`, `missing_tools`, `digest` 만 있고 풀은 없다(`server.py:7003-7013`). 서버의 로컬 레인은 기본 풀의 레인으로만 센다(`server.py:1719-1721`, `pool_lanes`). `/api/status` 의 프리셋은 `pool`, `pools`, `placement` 를 싣는다(`src/remote_ci_monitor/core/status.py:528-534`). `_service_preset_env_row` 가 건너뛰는 `capable` 집합은 로컬 서버 설정으로 만든다(`cli.py:5212-5215`). 이 레포의 예시 `examples/preset/linux-checks.toml:20-31` 은 `pool = "linux"` 이고 `requires` 에 `cargo` 가 들어 있다. `rcm doctor` 는 이미 `pool` 도 `pools` 도 그 머신의 풀과 맞지 않는 프리셋을 `other_pool` 로 분류한다. 서버가 `pool` 이나 `pools` 를 보내지 않으면 모름으로 분류한다(`src/remote_ci_monitor/core/doctor.py:407-417`) | `lanes` 가 1 이상이고 `cargo` 가 없는 코디네이터에서는 플래그 없는 `rcm check` 가 `service preset tools` 를 실패시킨다. 그 프리셋의 잡은 거기서 돌지 않는다(Q9, PR2). PR2 는 풀을 `/api/status` 의 답, 곧 서버가 보는 값에서 가져오고 doctor 의 규칙을 베낀다(§4.5) |
 | 10 | `release <repo>` 줄(`cli.py:4801-4887`)은 프로필에 문제가 있으면 FAIL 이다. 필수 역할이 없거나, 프리셋을 찾지 못했거나, 프리셋에 rcm 이 보내는 입력이 없거나, 기본 모드가 irreversible 인 경우 등이다. `RELEASE_ROLES` 에는 `gate` 가 있다(`config.py:247`) | 릴리스 줄은 레포에 속한다. 지목한 프리셋이 프로필의 역할에 있거나 그 프리셋의 `repo` 가 그 레포면 그 줄은 지목한 프리셋의 것이 된다(Q5) |
-| 11 | 프리셋 대상이 없는 줄은 이렇다. `python`(`cli.py:4527-4533`), `client config`(`cli.py:5081`), `server`(`cli.py:5092`, `5099`, `5107`, `5132-5138`, `5154`), `server identity`(`cli.py:695-706`), `client`(`min_client_version` 아래면 FAIL, `cli.py:846-849`), `token`(`cli.py:5155-5164`), `presets`(`cli.py:5166-5168`, `5191`), `timezone`, `storage`(`src/remote_ci_monitor/core/render_text.py:194-233`), `shelf`(`render_text.py:387-423`), `server config`(`cli.py:5034-5060`, `5224`), `local data dir`(`cli.py:5204`), `local shelf`, `local rcmw`(`src/remote_ci_monitor/worker_binaries.py:289-312`), `git`(`cli.py:5674-5692`) | 이 줄들은 어느 모드에서나 지금 등급을 지킨다(Q4) |
+| 11 | 프리셋이나 레포 대상이 없는 줄이다. §4.1 의 여섯 줄(`pools`, `capacity`, `machines`, `local preset tools`, `service preset tools`, `release <repo>`)을 뺀 `rcm check` 의 모든 줄이 여기에 든다. `python`(`cli.py:4527-4533`), `client config`(`cli.py:5081`), `server`(`cli.py:5092`, `5099`, `5107`, `5132-5138`, `5154`), `server identity`(`cli.py:695-706`), `token`(`cli.py:5155-5164`), `presets`(`cli.py:5166-5168`, `5191`), `client`(`min_client_version` 아래면 FAIL, `cli.py:846-856`), `cancel`(ok 만, `cli.py:859-874`), `supersede`(warn 만, `cli.py:877-890`), `irreversible hold`(warn 만, `cli.py:893-912`), `advertise`(warn 만, `cli.py:5149-5152`), `timezone`(`cli.py:5173`), `placement`(ok 나 warn 만, `cli.py:3529-3571`), `storage`(`src/remote_ci_monitor/core/render_text.py:194-258`), `notify`(warn 만, `cli.py:4976-4993`), `shelf`(`render_text.py:387-423`), `server config`(포트 줄은 warn, `_config_port_row`, `cli.py:5034-5060`, 붙이는 곳 `cli.py:5192-5193`. 설정 오류 줄은 FAIL, `cli.py:5223-5224`), `local data dir`(`cli.py:5204`), `public url`(ok 나 warn, `cli.py:4890-4896`), `local presets`(ok 나 warn, `cli.py:4899-4913`), `local shelf`(`cli.py:4940-4973`), `local rcmw`(`src/remote_ci_monitor/worker_binaries.py:289-312`), `git`(`cli.py:5674-5692`) | 이 줄들은 어느 모드에서나 지금 등급을 지킨다(Q4, 결정 709) |
 | 12 | `/api/status` 는 이미 프리셋마다 `repo`, `pool`, `pools`, `placement`(`"any-capable"` / `"pool"`), `checks` 를 싣는다(`src/remote_ci_monitor/core/status.py:521-535`). `/api/health` 는 `pools_without_workers`, `capacity`, `preset_env` 를 싣는다(`server.py:7096-7148`). `/api/machines` 는 머신마다 `preset` 이 든 `checks[]` 를 싣는다 | 서버에 새 필드가 필요 없다. 와이어, 스키마, DB 가 바뀌지 않는다 |
 | 13 | `rcm check` 는 서버의 판을 따라간다. `check` 는 `NO_FOLLOW_COMMANDS` 에 없고(`src/remote_ci_monitor/follow.py:83-99`) 「fresh」로 따라간다(`cli.py:7665-7676`). 따라간 프로세스는 같은 argv 를 서버의 클라이언트로 다시 실행한다 | M14 보다 옛 서버에서는 따라간 옛 클라이언트의 argparse 가 `--preset` 과 `--json` 을 종료 2(사용법)로 거절한다. 종료 0 이 되는 일은 없다(§4.6, Q7). `--no-follow` 나 `RCM_CLIENT_VERSION=installed` 를 주면 설치된 클라이언트가 돈다(`docs/commands.md:105-109`) |
 | 14 | `follow.prescan` 은 설치된 파서의 긴 옵션을 읽는다(`cli.py:7600-7609`, `follow.py:372-459`). 값을 받지 않는 옵션 가운데 추적하지 않는 것은 건너뛴다. 그 뒤의 값 토큰도 `--` 로 시작하지 않으면 건너뛴다 | `--preset NAME` 과 `--json` 을 더해도 따라가기에서 고칠 것이 없다 |
-| 15 | `_main` 은 밖으로 새어 나온 `ClientError` 를 stderr 출력과 종료 3 으로 바꾸고 `SystemExit` 는 그 코드로 바꾼다(`cli.py:7713-7725`) | `--json` 에서 오류가 새어 나오면 stdout 이 빈다. CJ17 은 그래도 문서 하나를 찍어야 하는 상태를 나열한다 |
+| 15 | `_main`(`cli.py:7713-7730`)은 밖으로 새어 나온 `ClientError` 를 stderr 출력과 종료 3 으로 바꾼다. 다만 짝지은 클라이언트의 신원 실패는 `_pair_client_fail`(`cli.py:674-692`)이 종료 2(아무것도 보내기 전)나 3(보낸 뒤)으로 바꾼다. `sqlite3.Error` 는 stderr 한 줄과 종료 3 이 되고 그 밖의 예외는 traceback 이다 | `--json` 에서 오류가 새어 나오면 stdout 이 빈다. 결정 725 가 새어 나온 오류를 받아 그래도 문서 하나를 찍는 처리(catch-all)를 더한다(§4.3, CJ41) |
 | 16 | JSON 의 집안 꼴은 이렇다. `_print_json` 은 `ensure_ascii=False` 로 압축한 JSON 을 찍는다(`cli.py:733-734`). `rcm doctor --json` 은 판 키 `doctor_version` = 1 과 `exit` 키를 쓰고 줄의 `state` 값은 소문자 `ok` `warn` `fail` 이다. 키는 늘 모두 싣고 모르는 값은 `null` 이며 「a later version only adds keys」라고 적었다(`src/remote_ci_monitor/doctor.py:2236-2252`, `src/remote_ci_monitor/core/doctor.py:26`, `docs/operating.md:621-627`) | Q1 의 기본값은 이 꼴을 따른다 |
 | 17 | 문서에 적힌 `rcm check` 의 종료 코드는 「any `FAIL` exits 1」이다(`docs/commands.md:26`, `docs/commands.ko.md:25`). 사용법 오류는 종료 2 다(`docs/commands.md:80`). `rcm eta` · `jobs` · `top` 은 서버에 닿지 않으면 종료 3 이다(`docs/commands.md:88-89`) | Q8 은 1 을 지킨다 |
 | 18 | 문서 잠금이 있다. 모든 명령의 모든 옵션이 `docs/commands.md` 와 `docs/commands.ko.md` 두 명령 표에 있어야 한다(`tests/test_docs_front_door.py:234-249`). 두 표의 첫 칸은 서로 같아야 한다(`tests/test_docs_front_door.py:159-171`) | PR1 은 같은 PR 에서 두 안내서의 `rcm check` 행을 고친다 |
@@ -91,6 +91,11 @@
 | 20 | 변이 도구 `scripts/mutcheck.py:32260` 은 `old` 글이 정확히 한 번 나오지 않는 변이를 거절한다. `cmd_check` 안의 닻(anchor)은 `check-config-discovers`(`cli.py:5085`, `scripts/mutcheck.py:17962-17964`)와 `check-config-port-row-silent`(`cli.py:5192`, `scripts/mutcheck.py:17988-17990`)다. `_pools_row` 에는 `check-pools-null-as-ok`(`cli.py:4620`, `scripts/mutcheck.py:20130-20132`)가 있고 `_capacity_row` 에는 `m5t-lanes-zero-capacity-null-hidden`(`scripts/mutcheck.py:5899-5912`)이 있다 | PR1 은 지금의 줄 만드는 함수와 그 줄들을 그대로 두고 귀속을 옆에 더한다(§4.2). `scripts/mutcheck.py` 에는 더하기만 한다 |
 | 21 | `rcm check` 는 읽기만 한다. GET 만 보내고(`health`, `whoami`, `status`, `/api/machines`) 로컬 DB 는 `mode=ro` 로 연다(`cli.py:4916-4937`, 결정 61 `PLAN.md:757`) | 새 플래그는 요청을 더하지 않는다. CJ22 와 CJ27 이 이것을 잠근다 |
 | 22 | §7 에서 뺀 경계를 역사에서 찾았다. `git log -i --grep="rcm check"`(커밋 110개)를 보았고 `CHANGELOG.md` 와 `docs/acceptance/reports/` 에서 `rcm check` 와 함께 나오는 reload · snapshot · read-only 를 grep 했다. 관련된 것은 0건이다 | — |
+| 23 | PR1 과 PR2 가 건드리는 코드에 있는 변이 닻을 찾았다. `scripts/mutcheck.py` 의 `MUTANTS` 가운데 경로가 `cli.py` 이고 `old` 글이 `cli.py:3224-3232`, `3454-3571`, `4572-4760`, `4801-4890`, `5034-5230`, `7400-7410` 안에 있는 항목을 모두 훑었다. 모듈을 import 해서 `old` 마다 자리를 찾는 스크립트를 썼다. 나온 것은 `m5t-lanes-zero-machines-row-counts-local`(`cli.py:3461-3462`), `check-pools-null-as-ok`(`cli.py:4620-4621`), `m5t-lanes-zero-capacity-null-hidden`(`cli.py:4667-4668`), `m5t-lanes-zero-capacity-malformed-hidden`(`cli.py:4675-4676`), `check-config-discovers`(`cli.py:5085-5086`), `check-config-port-row-silent`(`cli.py:5192-5193`), `hold-check-row-missing`(`cli.py:5148-5149`)이다. `_machine_check_rows`, `_local_preset_tools_row`, `_service_preset_env_row` 와 `cli.py:4617` 에는 닻이 없다 | `_pools_row` 에 키워드 전용 매개변수를 더하고 `_machine_check_rows` 를 나눠도(§4.2) 닻을 건드리지 않는다. `scripts/mutcheck.py` 에는 더하기만 한다 |
+| 24 | JSON 키를 적을 문서를 살폈다. `docs/commands.md` / `docs/commands.ko.md` 는 표가 잠겨 있다. `table_rows` 는 한 절의 `\|` 줄을 모두 표 하나로 읽는다(`tests/test_docs_front_door.py:63-66`). 네 `##` 머리는 고정이다(`tests/test_docs_m5.py:33-42`, `tests/test_docs_front_door.py:154-156`). 명령 표와 종료 코드 표는 칸마다 견준다(`tests/test_docs_front_door.py:159-171`). 그래서 거기에 표를 하나 더 두면 이 시험들이 깨진다. `docs/operating.md` 에는 doctor 의 키 표가 있지만(`docs/operating.md:621-641`) 한국어 짝이 없다(`ls docs/*.ko.md` 는 `commands.ko.md`, `usage.ko.md` 뿐이다). 게이트의 검사 단계는 `docs/usage.md:720-730`(«A gate from start to finish» 의 1단계 `rcm check`)이고 그 짝은 `docs/usage.ko.md:687-697`(«게이트 한 바퀴»)이다. 두 사용 안내서의 머리를 견주는 시험은 없다(`tests/test_docs_*.py` 에서 `USAGE`/`USAGE_KO` 의 머리 일치 잠금을 grep 했고 0건이다). `docs/usage.md` 는 이미 `####` 를 쓴다(`docs/usage.md:513`) | 키 표는 두 사용 안내서의 게이트 절 아래 `####` 소절에 둔다(PR1, §4.3, CJ42). 명령 안내서의 `rcm check` 행은 그 소절로 링크한다 |
+| 25 | 기다리는 검사는 닿을 수 없는 것으로 센다. `checks` 가 있는 `pool` 프리셋에서 `reachable_machines` 는 판정이 `eligible` 이거나 도구 코드인 머신만 남긴다(`capabilities.py:1715-1722`). 그래서 `check_needed` / `check_running` 이면 그 프리셋은 `capacity.unreachable` 에 남는다(`capabilities.py:1744-1755`) | Q3 a 에서는 X 의 검사가 기다리는 동안 `--preset X` 가 실패한다(CJ40) |
+| 26 | `PLAN.md` 는 플래그 없는 `rcm check` 를 두 곳에 적는다. `PLAN.md:414`(`rcm check` 항목)와 `PLAN.md:504`(CLI 표의 `… · rcm check · …` 행)다. 마일스톤마다의 결정 번호 범위는 `PLAN.md:809` 에 적는다 | PR0 이 세 곳을 고친다(§5) |
+| 27 | `status_presets`, `_machine_check_rows_with_list`, `check_scope` 와 §7.2 의 변이 이름은 새 이름이다. 명세 PR 의 head `bc159ba4`(코드는 기준 커밋과 같다)에서 `src tests scripts tools docs PLAN.md` 를 `git grep` 했다(`docs/m14-workplan.md` 는 뺐다). `_machine_check_rows_with_list`, `check_scope`, 모든 `m14-*` 변이 이름은 0건이다. `status_presets` 는 시험 함수 이름 둘 안에만 있고(`tests/test_cli_m5b.py:336`, `tests/test_server_m3.py:322`) `src/` 에는 없다 | PR2 의 키워드 이름은 `other_pool_of` 다(0건). `other_pool` 만으로는 이미 doctor 의 `applies` 값을 뜻하므로(`core/doctor.py:46`) Python 이름으로 다시 쓰지 않는다 |
 
 재지 않은 것도 적어 둔다. 운영의 수치는 재지 않았고 필요하지 않다. 하류의 `linux-checks` 실패가 어느 줄에서 났는지는 이 명세가 모른다. 후보는 사실 3 · 8 · 9 에 따른 `service preset tools` 와 사실 6 에 따른 `machines` 다. 메인 세션이 하류 게이트 로그에서 읽을 수 있다(E2). 설계는 두 경우를 다 덮는다.
 
@@ -113,29 +118,36 @@ check.add_argument("--json", action="store_true", help=…)
 
 낮춘 줄의 글은 지금의 설명 글에 덧붙임 ` · not needed by --preset <names>` 를 단 것이다. 이름은 준 그대로 쉼표로 잇는다. 글 출력의 라벨은 `warn` 이다. 버린 안은 셋이다. 줄을 지우면 실패가 숨는다(CJ2 의 「사라지는 줄이 없다」). 섞인 줄을 지목한 쪽과 다른 쪽으로 나누면 줄 수가 플래그 없는 출력과 달라진다(CJ20 의 대응). 레포마다 거는 플래그는 버렸다. 승인된 계획이 프리셋마다 하는 검사이기 때문이다.
 
-줄마다의 필요 대상은 결정 709 ~ 711 이다. 귀속은 새 순수 모듈이 셈한다. 이 모듈은 줄 만드는 함수가 읽는 것과 같은 문서를 읽는다. 줄 만드는 함수 자체는 고치지 않는다(사실 20).
+줄마다의 필요 대상은 결정 709 ~ 711 이다. 귀속이 무엇을 읽는지는 결정 716 과 724 가 정한다.
 
-| 줄 | FAIL 의 대상 | 지목한 프리셋의 필요 대상 | 모름이라서 FAIL 로 남는 때 |
-|---|---|---|---|
-| `pools` | `pools_without_workers` 의 이름 | `placement` 가 `"pool"` 인 지목한 프리셋마다 그 `pool`. 덧붙은 `pools` 는 필요 대상이 아니다(Q6). `any-capable` 인 지목한 프리셋은 `pools` 대신 `capacity` 로 판정한다(Q3 a) | `pools_without_workers` 가 목록이 아닐 때. 지목한 프리셋의 status 항목에 `pool` 이나 `placement` 가 없을 때 |
-| `capacity` | 낮추지 않는다. FAIL 은 `reachable == 0` 이거나 `lanes = 0` 에서 모를 때뿐이다. Q3 a: 지목한 프리셋이 `capacity.unreachable` 에 있으면 일부만 막힌 warn 이 FAIL 이 된다 | 지목한 프리셋 | — |
-| `machines` | `failed` 인 검사와 다시 검사가 필요한 검사의 검사 프리셋 이름 | 지목한 프리셋 각각과 그 `checks` 의 모든 이름 | `preset` 이 없는 항목이 있을 때 |
-| `local preset tools` | 이 셸에서 도구가 없는 프리셋(`any-capable` 이 아닌 것) | 지목한 프리셋 | — |
-| `service preset tools` | 도구가 없거나 `env_passthrough` 이름이 설정되지 않은 프리셋(`any-capable` 이 아닌 것) | 지목한 프리셋 | — |
-| `release <repo>` | 레포 이름 | 지목한 프리셋이 그 레포의 릴리스 프로필 역할(`profile.presets` 의 값, `config.py:247` 의 역할)에 있거나 지목한 프리셋의 `repo` 가 그 레포면 그 레포는 지목한 프리셋의 것이다(Q5) | — |
-| 그 밖의 모든 줄(사실 11) | 없음(공통 줄) | — | 늘 지금 그대로다(Q4) |
+- 귀속은 `--preset` 을 줄 때만 셈한다. 주지 않으면 귀속을 셈하지 않고 요청도 더하지 않으며 출력은 바이트까지 같다(결정 716).
+- 귀속은 저마다 자기 줄이 등급을 매긴 바로 그 답을 읽고 같은 것을 다시 가져오지 않는다(결정 724). `cmd_check` 는 `cli.py:5166` 에서 읽은 `/api/status` 의 프리셋을 `status_presets` 에 둔다. 값은 status 프리셋 객체의 목록이고 `/api/status` 를 읽지 못했으면 `None` 이다. `status_presets` 가 없으면 지목한 프리셋의 필요 대상을 알 수 없으므로 여섯 줄의 FAIL 은 모두 FAIL 로 남는다.
+- 요청은 늘지 않는다. 플래그 없는 `rcm check` 와 `--json` 만 준 실행은 지금과 똑같은 요청을 보낸다. `--preset` 모드는 `/api/health` 를 두 번이 아니라 한 번 보낸다. `pools` 줄이 받아 둔 답을 읽기 때문이다. `/api/machines` 는 지금처럼 한 번 보낸다. 더하는 요청은 없다(CJ43).
+
+| 줄 | FAIL 의 대상 | 읽는 것(그 줄이 등급을 매긴 답) | 지목한 프리셋의 필요 대상 | 모름이라서 FAIL 로 남는 때 |
+|---|---|---|---|---|
+| `pools` | `pools_without_workers` 의 이름 | `cmd_check` 가 이미 받아 둔 `/api/health` 답(`cli.py:5129-5130`). `--preset` 모드에서는 `_pools_row(doc, client, health=…)` 로 넘긴다. 첫 `/api/health` 가 답하지 않았으면 `_pools_row` 는 지금처럼 가져오고 귀속은 모름이다 | `status_presets` 항목의 `placement` 가 `"pool"` 인 지목한 프리셋마다 그 `pool`. 덧붙은 `pools` 는 필요 대상이 아니다(Q6). `any-capable` 인 지목한 프리셋은 `pools` 대신 `capacity` 로 판정한다(Q3 a) | `pools_without_workers` 가 목록이 아닐 때. 첫 `/api/health` 가 답하지 않았을 때. 지목한 프리셋의 status 항목에 `pool` 이나 `placement` 가 없을 때 |
+| `capacity` | 낮추지 않는다. FAIL 은 `reachable == 0` 이거나 `lanes = 0` 에서 모를 때뿐이다. Q3 a: 지목한 프리셋이 `capacity.unreachable` 에 있으면 일부만 막힌 warn 이 FAIL 이 된다. 기다리는 검사도 여기에 든다(사실 25, CJ40) | `_capacity_row` 가 읽는, 받아 둔 같은 `/api/health` 답의 `capacity`(`cli.py:5170`) | 지목한 프리셋 | — |
+| `machines` | `failed` 인 검사와 `recheck_needed` 가 있는 `needed` 검사의 `preset` 이름. `@local` 의 `lanes = 0` 거르기를 똑같이 거친 뒤다(`cli.py:3461`, `3479-3492`) | `/api/machines` 를 한 번 GET 한 목록. `_machine_check_rows_with_list(client, status)` 가 줄과 함께 돌려준다(§4.2) | 지목한 프리셋 각각과 그 `status_presets` 의 `checks` 에 있는 모든 이름 | 세는 항목에 `preset` 이 없을 때. 지목한 프리셋의 status 항목에 `checks` 가 없을 때 |
+| `local preset tools` | 서버 설정의 프리셋 가운데 `any-capable` 이 아니고 이 셸에서 도구가 없는 것 | 서버 설정의 `presets` 와 이 프로세스의 환경. `cli.py:4699-4716` 이 읽는 입력이다. 파일 시스템에서 `missing_tools` 를 한 번 더 찾지만 요청은 없다(§9) | 지목한 프리셋 | — |
+| `service preset tools` | `preset_env` 에서 `missing_tools` 나 `missing_passthrough`(설정되지 않은 `env_passthrough`)가 비어 있지 않은 이름. 줄이 건너뛰는 `capable` 이름은 뺀다(`cli.py:4743-4752`) | `_service_preset_env_row` 가 읽는, 받아 둔 같은 `/api/health` 답의 `preset_env`(`cli.py:5212-5215`) | 지목한 프리셋 | — |
+| `release <repo>` | 레포 이름 | 서버 설정의 `repos[].release.presets`(역할 → 프리셋 이름, `config.py:305`. 역할은 `config.py:247`). 그리고 서버 설정과 `status_presets` 에 있는 지목한 프리셋의 `repo` | 지목한 프리셋이 그 프로필에서 어느 역할의 프리셋이거나 지목한 프리셋의 `repo`(어느 출처든)가 그 레포와 같으면 그 레포는 지목한 프리셋의 것이다(Q5) | — |
+| 그 밖의 모든 줄(사실 11) | 없음(공통 줄) | — | — | 늘 지금 그대로다(Q4) |
 
 범위의 단위는 Q10 이 묻는다. 기본값에서 귀속은 프리셋 단위라서 같은 레포의 다른 프리셋이 낸 FAIL 도 낮춘다. 이것은 요청의 글(「다른 레포」)과 다르다.
 
 `lanes = 0` 인 서버는 잡을 나눠 주기만 한다. 이 서버에서는 기본 풀도 다른 풀처럼 `pools_without_workers` 에 오른다(사실 4). 그래서 살아 있는 기본 풀 워커가 없으면 기본 풀의 지목한 프리셋은 FAIL 로 남는다(CJ11).
 
-### 4.2 코드를 두는 곳(결정 717)
+### 4.2 코드를 두는 곳(결정 717 · 724)
 
-- 새 순수 모듈 `src/remote_ci_monitor/core/check_scope.py` 를 둔다. 이 모듈은 입출력을 하지 않고 시계도 읽지 않는다. 입력은 다 만든 줄, 줄마다의 귀속, 지목한 프리셋, status 의 프리셋 항목이다. 출력은 줄마다의 `state`(`ok`/`warn`/`fail`)와 `downgraded`, 그리고 더할 `preset` 줄이다. 순수 시험이 고정 데이터로 이 모듈을 돌린다. PLAN.md 「fail-open 금지」의 마지막 항목이 순수 모듈에 고정 데이터 시험을 두라고 한다.
-- `cmd_check` 는 지금처럼 `rows` 를 만들고 귀속 목록을 나란히 만든다. 이름이 겹칠 수 있으므로 둘은 번호로 짝짓는다(사실 7, CJ20). `--preset` 과 `--json` 이 없으면 `cli.py:5225-5229` 의 찍는 고리가 그대로 돈다(CJ15).
-- 지금의 줄 만드는 함수 `_pools_row`, `_capacity_row`, `_machines_check_row`, `_local_preset_tools_row`, `_service_preset_env_row`, `_release_row` 는 서명과 줄을 그대로 지킨다(변이 닻, 사실 20). 이 함수들이 대상을 함께 돌려주게 바꾸는 안은 버렸다. 지금의 직접 시험과 변이의 `old` 글이 모두 깨지기 때문이다.
+- 새 순수 모듈 `src/remote_ci_monitor/core/check_scope.py` 를 둔다. 이 모듈은 입출력을 하지 않고 시계도 읽지 않는다. 입력은 다 만든 줄, 줄마다의 귀속(대상이나 모름), 지목한 프리셋, `status_presets`, 그리고 `run rcm reload` 안내에 쓸 서버 설정의 프리셋 이름이다. 출력은 줄마다의 `state`(`ok`/`warn`/`fail`)와 `downgraded`, 그리고 모르는 이름에 더할 `preset` 줄이다. `preset` 줄은 이 모듈이 만들고 그 변이도 이 모듈에 건다(§7.2). 순수 시험이 고정 데이터로 이 모듈을 돌린다. PLAN.md 「fail-open 금지」의 마지막 항목이 순수 모듈에 고정 데이터 시험을 두라고 한다.
+- `cmd_check` 는 지금처럼 `rows` 를 만든다. `--preset` 을 줄 때만 귀속 목록을 나란히 만들고 둘은 번호로 짝짓는다. 이름이 겹칠 수 있기 때문이다(CJ20). `--preset` 과 `--json` 이 없으면 `cli.py:5225-5229` 의 찍는 고리가 그대로 돈다(CJ15).
+- 줄 만드는 함수 둘은 답을 얻는 길만 바꾸고 찍는 것은 바꾸지 않는다(결정 724).
+  - `_pools_row(doc, client, *, health=None)` 에 키워드 전용 매개변수를 더한다. `None` 이면 지금처럼 가져오고(`cli.py:4617`) dict 면 거기서 `pools_without_workers` 를 읽는다. 플래그 없는 모드는 지금처럼 부른다. `--preset` 모드는 `/api/health` 가 답했을 때 받아 둔 답을 넘긴다. 닻 줄 `cli.py:4620` 은 건드리지 않는다(사실 23).
+  - `_machine_check_rows_with_list(client, status) -> (rows, machines | None)` 를 새로 둔다. 본문은 지금의 `_machine_check_rows`(`cli.py:3506-3523`)이고 가져온 목록도 함께 돌려준다. 404 나 오류면 목록은 `None` 이다. `_machine_check_rows(client, status)` 는 줄만 돌려주는 감싸개로 남는다. `cmd_check` 는 두 모드 모두 새 함수를 부르므로 `/api/machines` GET 은 지금처럼 한 번이다. 목록은 `--preset` 에서만 쓴다.
+- 그 밖의 줄 만드는 함수 `_capacity_row`, `_machines_check_row`, `_placement_check_row`, `_local_preset_tools_row`, `_service_preset_env_row`, `_release_row` 는 PR1 에서 서명과 줄을 그대로 지킨다. 버린 안은 둘이다. 줄 만드는 함수가 대상을 함께 돌려주게 하면 지금의 직접 시험과 변이의 `old` 글이 모두 깨진다. 귀속을 위해 한 번 더 가져오면 줄과 귀속이 서로 다른 답을 읽을 수 있다. 두 `/api/health` 답 사이에 죽은 풀이 생기면 그 줄이 낮춰지는데 이것은 fail-open 이다.
 
-### 4.3 `--json`(결정 713 · 714, Q1)
+### 4.3 `--json`(결정 713 · 714 · 719 · 725, Q1)
 
 stdout 에는 `_print_json`(`cli.py:733-734`)으로 찍은 JSON 문서 하나만 나간다. 지금 stderr 로 가는 알림은 그대로 stderr 로 간다. `rcm: …`, `server moved: …`, 그리고 `_info` 가 찍는 망에서 찾았다는 줄(`cli.py:194-195`)이 그렇다.
 
@@ -151,21 +163,45 @@ stdout 에는 `_print_json`(`cli.py:733-734`)으로 찍은 JSON 문서 하나만
 - `rows` 는 차례가 있는 목록이다. 줄 이름이 겹치므로 이름을 키로 한 객체로 만들지 않는다. 줄과 차례와 설명 글은 글 출력과 같다. `state` 는 소문자 `ok` / `warn` / `fail` 이다. `downgraded` 는 §4.1 이 FAIL 을 warn 으로 바꾼 줄에서만 참이다.
 - 버린 안은 셋이다. 줄 이름을 키로 한 객체는 겹친 줄을 잃고 FAIL 을 뒤의 ok 로 덮어 숨길 수 있다(CJ20). 대문자 `FAIL` 은 doctor 가 소문자를 쓰기 때문에 버렸다(사실 16). 줄마다 참거짓 하나만 두면 warn 이 사라진다.
 
-종료 코드는 바뀌지 않는다(결정 714). 0 은 FAIL 없음이고 1 은 FAIL 이 하나 이상인 것이다. 서버에 닿지 않을 때, 401, 설정된 서버가 없을 때도 1 이다(Q8 의 기본값). 2 는 사용법 오류다. `--json` 은 종료 코드를 바꾸지 않는다.
+종료 코드는 바뀌지 않는다(결정 714). 0 은 FAIL 없음이고 1 은 FAIL 이 하나 이상인 것이다. 서버에 닿지 않을 때, 401, 설정된 서버가 없을 때도 1 이다(Q8 의 기본값). 2 는 사용법 오류다. `--json` 은 종료 코드를 바꾸지 않는다. 다만 `--json` 에서 예기치 않은 오류가 새어 나오면 3 대신 1 로 끝난다(결정 725).
 
 문서는 글 출력의 줄이 찍는 것만 싣는다. 토큰도, `pair_secret` 도 싣지 않고 argv 를 되풀이하지도 않는다(CJ14).
 
+`--json` 에서 오류가 새어 나올 때는 결정 725 가 정한다. `cmd_check` 가 줄을 만들다가 `Exception` 이 새어 나와도 stdout 을 비우지 않는다. 그때까지 만든 줄은 남기고 `{"name": "check", "state": "fail", "detail": …, "downgraded": false}` 줄 하나를 붙인 뒤 문서 하나를 찍고 종료 1 로 끝난다. `detail` 은 `ClientError` 면 `stopped early: <message>` 다. 이 메시지는 지금 `_main` 이 stderr 에 찍는 글이다(`cli.py:7724`). 그 밖의 예외면 `stopped early: internal error (<TypeName>)` 이고 traceback 은 stderr 로 간다. 다만 `_pair_client_fail` 이 종료 2 나 3 으로 바꾸는 `ClientError`(`cli.py:674-692`)는 지금 길을 따른다. stderr 에 그 문장을 찍고 그 종료 코드로 끝나며 stdout 은 비고 0 은 없다. `KeyboardInterrupt` 와 `SystemExit` 는 받지 않는다. `--json` 이 없으면 아무것도 바뀌지 않는다. `--preset` 을 주든 주지 않든 새어 나온 오류는 지금처럼 동작한다. 줄 이름 `check` 는 `rcm check` 의 어느 줄도 쓰지 않는다. `src/` 에서 `("check",` 를 grep 하면 `cli.py:7403` 의 하위 파서 `sub.add_parser("check", …)` 하나만 나온다.
+
+키는 언어마다 한 곳에 적는다(결정 719). `docs/usage.md` 의 «A gate from start to finish» 아래와 `docs/usage.ko.md` 의 «게이트 한 바퀴» 아래에 새 `####` 소절을 둔다(사실 24). 두 표의 첫 칸은 아래 차례 그대로 같다. 영어 안내서에는 아래 표를 글자 그대로 넣고 한국어 안내서는 둘째 칸만 한국어로 바꾼다.
+
+| key | what it holds |
+|---|---|
+| `check_version` | `1`; a later version only adds keys |
+| `ok` | `true` exactly when `exit` is `0` |
+| `exit` | the process exit code: `0` no `fail` row, `1` any `fail` row |
+| `presets` | the `--preset` names after folding duplicates, or `null` without `--preset` |
+| `rows` | the rows in the plain output's order, each an object with `name`, `state`, `detail`, `downgraded` |
+| `rows[].name` | the row name as printed (names repeat, e.g. `irreversible hold`) |
+| `rows[].state` | `ok`, `warn` or `fail` |
+| `rows[].detail` | the row text as printed, with ` · not needed by --preset <names>` on a downgraded row |
+| `rows[].downgraded` | `true` only for a `fail` row that `--preset` turned into `warn` |
+
+명령 안내서 두 곳(`docs/commands.md`, `docs/commands.ko.md`)의 `rcm check` 행은 두 플래그를 적고 그 소절로 링크한다. `tests/test_docs_check_m14.py` 는 대역에 진짜 `rcm check --json` 을 돌린다. 그리고 두 사용 안내서 표의 첫 칸이 그 명령이 내는 키와 같은지, `check_version` 이 `1` 인지 본다(CJ42).
+
 ### 4.4 글 출력(결정 716)
 
-플래그가 없으면 출력은 기준 커밋과 바이트까지 같다(CJ15). `--json` 없이 `--preset` 만 주면 줄은 같고 낮춘 줄만 라벨이 바뀌며 덧붙임이 붙는다. 더한 `preset` 줄은 `presets` 줄 뒤에 나온다. 머리 줄은 따로 없다.
+PR1 에서는 플래그가 없으면 출력이 기준 커밋과 바이트까지 같고 보내는 요청도 같다(CJ15, CJ43). `--json` 없이 `--preset` 만 주면 줄은 같고 낮춘 줄만 라벨이 바뀌며 덧붙임이 붙는다. 더한 `preset` 줄은 `presets` 줄 뒤에 나온다. 머리 줄은 따로 없다.
+
+PR2 는 Q9 의 답이 「넣는다」일 때만 짓고 플래그 없는 모드를 바꾸는 유일한 변경이다. `local preset tools` 와 `service preset tools` 는 다른 풀 프리셋에 `· pool <name>` 을 붙여 적고 그 프리셋 때문에 실패하지 않는다(§4.5). CJ15 의 고정 데이터에는 기본 풀 프리셋만 있으므로 PR2 뒤에도 CJ15 는 맞다.
 
 ### 4.5 도구 줄 둘의 다른 풀 프리셋(결정 718, Q9 · PR2)
 
 이 절은 오너가 Q9 에 「넣는다」고 답할 때만 PR2 로 짓는다.
 
-- `local preset tools` 와 `service preset tools` 는 `placement` 가 `pool` 이고 `pool` 이 `default` 가 아닌 프리셋을 `<name> (<verdicts> · pool <pool>)` 로 적고 줄을 실패시키지 않는다. `any-capable` 을 빼 주는 방식(`cli.py:4709-4712`, `cli.py:4748-4751`)과 똑같다. 기본 풀 프리셋은 지금처럼 매기고 `lanes = 0` 도 지금 그대로다. 플래그 없는 모드도 바뀐다. 다른 풀의 머신만 필요로 하는 도구가 없는 코디네이터는 더 이상 종료 1 로 끝나지 않는다(사실 9).
+- 규칙은 doctor 의 `other_pool`(`core/doctor.py:407-417`)을 베낀다. 프리셋의 placement 가 `pool` 이고 그 `pool` 이 `default` 가 아니며 `pools` 에 `default` 가 없으면 그 프리셋은 서버의 로컬 레인이 보기에 「다른 풀」이다. 다른 풀 프리셋은 `<name> (<verdicts> · pool <pool>)` 로 적고 줄을 실패시키지 않는다. `any-capable` 을 빼 주는 방식(`cli.py:4709-4712`, `cli.py:4748-4751`)과 같다. 그 밖의 프리셋은 지금처럼 매기고 `lanes = 0` 도 지금 그대로다(`NO_LOCAL_LANES_TEXT`).
+- 풀을 가져오는 곳은 줄마다 다르다.
+  - `service preset tools` 는 서버가 보는 값을 쓴다. 같은 이름의 `status_presets` 항목에 있는 `pool`, `pools`, `placement` 다(`/api/status`, `core/status.py:528-534`). `preset_env` 에는 풀이 없기 때문이다(사실 9). `cmd_check` 는 이름에서 풀로 가는 대응표를 `_service_preset_env_row` 의 새 키워드 `other_pool_of` 로 넘긴다. 다음 셋 가운데 하나면 면제하지 않고 지금처럼 매긴다. `status_presets` 가 `None` 일 때, 그 이름이 거기에 없을 때, 항목에 `pool` · `pools` · `placement` 가운데 하나라도 없을 때다. doctor 는 마지막 경우를 모름이라고 부른다.
+  - `local preset tools` 는 서버 설정의 `Preset.pool`, `Preset.pools`, `Preset.placement`(`core/model.py:236-237`, `core/model.py:251`)를 쓴다. 이 줄이 이미 읽는 객체다.
+- 플래그 없는 모드도 바뀐다(Q9). 다른 풀의 머신만 필요로 하는 도구가 없는 코디네이터는 이제 종료 1 로 끝나지 않는다(사실 9).
 - `docs/configuration.md:964-966` 의 문단에 다른 풀에 관해서도 같은 문장을 더한다.
-- 버린 안은 둘이다. 그대로 두면 그런 프리셋이 있는 코디네이터는 모두 `rcm check` 에서 영영 실패한다. 서버가 그 프리셋을 재지 않게 하는 안도 버렸다. `preset_env` 는 `rcm doctor` 도 읽고 와이어를 바꾸지 않는 쪽이 낫다.
+- 버린 안은 넷이다. 그대로 두면 그런 프리셋이 있는 코디네이터는 모두 `rcm check` 에서 영영 실패한다. 서버가 그 프리셋을 재지 않게 하는 안은 `preset_env` 를 `rcm doctor` 도 읽고 와이어를 바꾸지 않는 쪽이 나아서 버렸다. service 줄의 풀을 로컬 설정에서 가져오는 안도 버렸다. service 줄은 서버의 프리셋을 보고하는데 `rcm reload` 전까지는 그것이 로컬 파일과 다를 수 있다. `pool` 만 보고 면제하는 안도 버렸다. `pools` 가 `default` 를 적으면 세션이 `--pool` 로 그 프리셋을 `default` 에 보낼 수 있다.
 
 ### 4.6 판이 섞일 때(결정 715, Q7)
 
@@ -177,14 +213,15 @@ stdout 에는 `_print_json`(`cli.py:733-734`)으로 찍은 JSON 문서 하나만
 | 계약 | 바뀌는 것 |
 |---|---|
 | CLI | `rcm check --preset NAME`(여러 번)과 `rcm check --json` 을 더한다. 문서에 적는 출력은 낮춘 줄의 덧붙임 ` · not needed by --preset <names>` 와 `preset` 줄의 글이다 |
-| JSON 문서 | 새로 생긴다. `rcm check --json`, `check_version` 1, §4.3 의 키 |
+| JSON 문서 | 새로 생긴다. `rcm check --json`, `check_version` 1, §4.3 의 키. 키는 `docs/usage.md` 와 `docs/usage.ko.md` 의 키 표에 적고 CJ42 가 잠근다. catch-all 이 붙이는 `check` 줄(결정 725)도 여기에 든다 |
 | 종료 코드 | 그대로(0 / 1 / 2) |
 | `/api/status` `schema_version` | 그대로(1, `src/remote_ci_monitor/__init__.py:8`) |
 | DB 판 / 마이그레이션 | 그대로(27, `src/remote_ci_monitor/store.py:102`), 마이그레이션 없음 |
 | 와이어 / 워커 프로토콜 / health 키 | 그대로 |
 | 설정 키 | 그대로 |
-| 플래그 없는 `rcm check` | 그대로(바이트까지 같다) |
+| 플래그 없는 `rcm check` | PR1 에서는 그대로다(바이트까지 같고 요청도 같다). PR2(Q9 = 넣는다일 때만)는 다른 풀 프리셋을 두고 `local preset tools` / `service preset tools` 가 매기는 등급과 글을 바꾼다(§4.5). 결정 707 의 「플래그가 없으면 아무것도 바뀌지 않는다」에 대한 유일한 예외다 |
 | PR2 에만(Q9) | 다른 풀 프리셋을 두고 `local preset tools` / `service preset tools` 가 플래그 없는 모드에서 매기는 등급 |
+| 줄 만드는 함수의 서명(내부, 얼리지 않음) | `_pools_row` 에 키워드 전용 `health` 가 생기고 `_machine_check_rows_with_list` 를 더한다(PR1). `_service_preset_env_row` 에 키워드 `other_pool_of` 가 생긴다(PR2) |
 
 ## 5. 작업 분할과 병렬
 
@@ -192,19 +229,19 @@ stdout 에는 `_print_json`(`cli.py:733-734`)으로 찍은 JSON 문서 하나만
 
 | PR | 브랜치(제안) | 내용 | 시작 조건 | 물결 | 같이 도는 것 | 겹치는 파일과 머지 순서 | 검사 레인(추천 · 까닭) |
 |---|---|---|---|---|---|---|---|
-| PR0 | `docs/m14-check-json-preset-workplan`(이 명세 PR) | 이 명세 + `PLAN.md` 의 머리 줄 v2.22 와 M14 마일스톤 항목 | — | 0 | — | `PLAN.md` 를 열린 다른 명세 PR 과 → 늦게 머지하는 쪽이 dev 를 받는다 | —(명세 PR) |
-| PR1 | `feat/check-json-and-preset-scope` | §4.1 ~ §4.4 와 §4.6 의 문서: `--preset`, `--json`, `core/check_scope.py`, 명령 안내서 둘, CHANGELOG, 변이 | PR0 머지 | 1 | — | `src/remote_ci_monitor/cli.py` 를 `cmd_check` 나 파서를 고치는 열린 PR 과 → `rcm/ci` 초록과 격리 검증을 먼저 마친 쪽이 먼저 머지한다 | **full** · 이 PR 은 하류 게이트의 `rcm check` 가 언제 종료 0 인지를 정한다. 틀린 0 은 게이트를 통과시킨다. 이 결과는 `edge-scope.md` 의 되돌릴 수 없는 목록에 있다. CJ25 와 CJ29 는 실기가 필요하다. 다섯 조건 가운데 맞는 것은 없어서 「망설여지면 full」 규칙을 따랐다 |
-| PR2 | `fix/check-other-pool-tools-not-failed`(Q9 = 넣는다일 때만) | §4.5: `local preset tools` 와 `service preset tools` 의 다른 풀 면제, 문서 문단, CHANGELOG, 변이 | PR1 머지 | 2 | — | `cli.py`(`_local_preset_tools_row`, `_service_preset_env_row`, 둘을 부르는 곳)를 PR1 다음에 | **short** · `src/` 파일 하나의 함수 둘이다. 레인 조건에 걸리지 않고 실기 행이 없다 |
+| PR0 | `docs/m14-check-json-preset-workplan`(이 명세 PR) | 이 명세 + `PLAN.md`. 머리 줄 v2.22 와 M14 마일스톤 항목을 고친다. `PLAN.md:414` 의 `rcm check` 항목과 `PLAN.md:504` 의 CLI 표 칸에는 `[--preset NAME]… [--json]` 을 더한다. `PLAN.md:809` 의 결정 범위 줄에는 「707~725 는 M14 명세 `docs/m14-workplan.md` §11 에 있다」를 더한다 | — | 0 | — | `PLAN.md` 를 열린 다른 명세 PR 과 → 늦게 머지하는 쪽이 dev 를 받는다 | —(명세 PR) |
+| PR1 | `feat/check-json-and-preset-scope` | §4.1 ~ §4.4 와 §4.6 의 문서: `--preset`, `--json`, `core/check_scope.py`, `_pools_row` 의 `health` 키워드와 `_machine_check_rows_with_list`(§4.2), `--json` 의 catch-all, 두 사용 안내서의 키 표, 명령 안내서 둘, CHANGELOG, 변이 | PR0 머지 | 1 | — | `src/remote_ci_monitor/cli.py` 를 `cmd_check` 나 §4.2 의 줄 만드는 함수나 파서를 고치는 열린 PR 과 → `rcm/ci` 초록과 격리 검증을 먼저 마친 쪽이 먼저 머지한다. `docs/usage.md` · `docs/usage.ko.md` 도 같다 | **full** · 이 PR 은 하류 게이트의 `rcm check` 가 언제 종료 0 인지를 정한다. 틀린 0 은 게이트를 통과시킨다. 이 결과는 `edge-scope.md` 의 되돌릴 수 없는 목록에 있다. CJ25 와 CJ29 는 실기가 필요하다. 다섯 조건 가운데 맞는 것은 없어서 「망설여지면 full」 규칙을 따랐다 |
+| PR2 | `fix/check-other-pool-tools-not-failed`(Q9 = 넣는다일 때만) | §4.5: `local preset tools` 와 `service preset tools` 의 다른 풀 면제(service 줄의 풀은 `status_presets` 에서), 문서 문단, CHANGELOG, 변이 | PR1 머지 | 2 | — | `cli.py`(`_local_preset_tools_row`, `_service_preset_env_row`, `cli.py:5209-5216` 에서 둘을 부르는 곳, PR1 의 `status_presets`)를 PR1 다음에 | **short** · `src/` 파일 하나의 함수 둘과 부르는 곳 하나다. 레인 조건에 걸리지 않고 실기 행이 없다 |
 
 PR 마다 고치는 파일은 아래와 같다.
 
 | PR | owns | shared(더하기) |
 |---|---|---|
-| PR0 | `docs/m14-workplan.md`(새) | `PLAN.md` |
-| PR1 | `src/remote_ci_monitor/core/check_scope.py`(새) · `tests/test_check_scope_m14.py`(새) · `tests/test_cli_check_m14.py`(새) · `tests/test_docs_check_m14.py`(새) | `src/remote_ci_monitor/cli.py`(`check` 의 파서와 `cmd_check`. 지금의 줄 만드는 함수와 변이 닻 줄은 건드리지 않는다) · `docs/commands.md` · `docs/commands.ko.md` · `CHANGELOG.md` · `scripts/mutcheck.py` |
-| PR2 | `tests/test_check_pool_tools_m14.py`(새) | `src/remote_ci_monitor/cli.py`(`_local_preset_tools_row`, `_service_preset_env_row`, `cli.py:5212-5215` 에서 둘을 부르는 곳) · `docs/configuration.md` · `CHANGELOG.md` · `scripts/mutcheck.py` |
+| PR0 | `docs/m14-workplan.md`(새) | `PLAN.md`(머리 줄, M14 항목, 414 · 504 · 809 줄) |
+| PR1 | `src/remote_ci_monitor/core/check_scope.py`(새) · `tests/test_check_scope_m14.py`(새) · `tests/test_cli_check_m14.py`(새) · `tests/test_docs_check_m14.py`(새) | `src/remote_ci_monitor/cli.py`(`check` 의 파서, `cmd_check`, `_pools_row` 의 서명과 `cli.py:4617`, `_machine_check_rows` 나누기. 사실 23 의 변이 닻 줄은 건드리지 않는다) · `docs/usage.md` · `docs/usage.ko.md`(키 표 소절) · `docs/commands.md` · `docs/commands.ko.md` · `CHANGELOG.md` · `scripts/mutcheck.py` |
+| PR2 | `tests/test_check_pool_tools_m14.py`(새) | `src/remote_ci_monitor/cli.py`(`_local_preset_tools_row`, `_service_preset_env_row`, `cli.py:5209-5216` 에서 둘을 부르는 곳) · `docs/configuration.md` · `CHANGELOG.md` · `scripts/mutcheck.py` |
 
-머지 순서는 PR0, PR1, PR2 차례다. 한 줄로 이어지므로 이 명세의 PR 둘이 같은 파일을 동시에 고치는 일은 없다.
+`tests/test_docs_check_m14.py` 는 문서를 읽고 이름이 `tests/test_docs_*.py` 꼴이다. 그래서 `rcm/ci` 의 짧은 검사가 이 시험을 돌리고 `tests/doc_readers.txt` 에 적을 필요가 없다(CLAUDE.md). 머지 순서는 PR0, PR1, PR2 차례다. 한 줄로 이어지므로 이 명세의 PR 둘이 같은 파일을 동시에 고치는 일은 없다.
 
 ## 6. 진행 체크리스트
 
@@ -212,18 +249,18 @@ PR 마다 고치는 파일은 아래와 같다.
 
 | # | 할 일 | PR | 의존 | 상태 |
 |---|---|---|---|---|
-| 1 | 명세 PR 머지 · PLAN.md 의 v2.22 줄과 M14 항목 | PR0 | — | 대기 |
-| 2 | 순수 모듈 `core/check_scope.py`: 귀속, 다시 매기기, `preset` 줄 (CJ1 · CJ2 · CJ3 · CJ4 · CJ8 · CJ9 · CJ10 · CJ11 · CJ12 · CJ24) | PR1 | 1 | 대기 |
-| 3 | 파서와 `cmd_check` 의 `--preset`, 모르는 이름, 글 출력의 덧붙임 (CJ5 · CJ6 · CJ7 · CJ13 · CJ23 · CJ26) | PR1 | 2 | 대기 |
-| 4 | `--json` 문서 (CJ14 · CJ17 · CJ18 · CJ19 · CJ20 · CJ21 · CJ22) | PR1 | 3 | 대기 |
+| 1 | 명세 PR 머지 · PLAN.md 의 v2.22 줄, M14 항목, 414 · 504 · 809 줄 | PR0 | — | 대기 |
+| 2 | 순수 모듈 `core/check_scope.py`: 귀속, 다시 매기기, `preset` 줄 (CJ1 · CJ2 · CJ3 · CJ4 · CJ8 · CJ9 · CJ10 · CJ11 · CJ12 · CJ24 · CJ34 · CJ35 · CJ36 · CJ37 · CJ40) | PR1 | 1 | 대기 |
+| 3 | 파서와 `cmd_check` 의 `--preset`, `status_presets`, `_pools_row` 의 `health`, `_machine_check_rows_with_list`, 모르는 이름, 글 출력의 덧붙임 (CJ5 · CJ6 · CJ7 · CJ13 · CJ23 · CJ26 · CJ38 · CJ39 · CJ43) | PR1 | 2 | 대기 |
+| 4 | `--json` 문서와 catch-all (CJ14 · CJ17 · CJ18 · CJ19 · CJ20 · CJ21 · CJ22 · CJ41) | PR1 | 3 | 대기 |
 | 5 | 회귀 없음: 플래그 없는 출력의 바이트, 글을 읽는 쪽, 읽기 전용 (CJ15 · CJ16 · CJ27) | PR1 | 4 | 대기 |
-| 6 | 두 언어 문서, 도움말, CHANGELOG, 변이 (CJ28) | PR1 | 5 | 대기 |
+| 6 | 두 언어 문서(명령 안내서, 사용 안내서의 키 표), 도움말, CHANGELOG, 변이 (CJ28 · CJ42) | PR1 | 5 | 대기 |
 | 7 | 시험 서버 실기 (CJ25 · CJ29) | PR1 | 6 | 대기 |
-| 8 | 도구 줄 둘의 다른 풀 면제, 문서, 변이 (CJ31 · CJ32 · CJ33). Q9 = 넣는다일 때만 | PR2 | PR1 머지 | 대기 |
+| 8 | 도구 줄 둘의 다른 풀 면제, 문서, 변이 (CJ31 · CJ32 · CJ33 · CJ44). Q9 = 넣는다일 때만 | PR2 | PR1 머지 | 대기 |
 
 ## 7. 시험 계획
 
-이 표는 `scenario-author` 의 표(`.verify/handoff/m14/scenario-table.md`)로 만들었다. 작성자의 행에서 바꾼 것은 §12 에 있다. 하류 이름을 뺐고 Q 의 기본값을 결과에 채웠다. CJ3 · CJ4 · CJ23 · CJ29 는 기본 풀 프리셋을 쓴다. 그래야 행이 Q9 의 답에 기대지 않는다. CJ30 은 뺐고 PR2 를 위해 CJ31 ~ CJ33 을 더했다.
+이 표는 `scenario-author` 의 표(`.verify/handoff/m14/scenario-table.md`)로 만들었다. 작성자의 행에서 바꾼 것은 §12 에 있다. 하류 이름을 뺐고 Q 의 기본값을 결과에 채웠다. CJ3 · CJ4 · CJ23 · CJ29 는 기본 풀 프리셋을 쓴다. 그래야 행이 Q9 의 답에 기대지 않는다. CJ30 은 뺐고 PR2 를 위해 CJ31 ~ CJ33 을 더했다. 2판에서는 1라운드 검증의 지적에 따라 CJ13 을 멀쩡한 옛 서버 하나로 좁혔다. CJ15 에는 고정 데이터에 관한 메모를, CJ28 에는 키 표로 가는 링크를 넣었고 CJ31 은 지을 수 있는 고정 데이터로 고쳤다. CJ34 ~ CJ44 는 새로 더했다(§12 의 1라운드 표). CJ30 은 여전히 쓰지 않는다.
 
 「어디서」 칸의 「단위」는 pytest 단위 시험이다. 「대역」은 `/api/health` 같은 서버 응답을 흉내 내는 시험용 서버다. `(live)` 가 붙은 행은 pytest 가 아니라 실기로 증명한다.
 
@@ -242,9 +279,9 @@ PR 마다 고치는 파일은 아래와 같다.
 | CJ10 | 프리셋 `m` 은 `pool = "linux"` 이고 `pools = ["mac2"]` 다. 경우 A 는 `linux` 가 죽고 `mac2` 가 살아 있다. 경우 B 는 `mac2` 가 죽고 `linux` 가 살아 있다. `rcm check --preset m` 을 돌린다. | 경우 A: `pools` 가 `FAIL` 이고 종료 1. 경우 B: `pools` 가 덧붙임을 단 `warn` 이고 종료 0(Q6 의 기본값은 `pool` 만 판정한다). 플래그 없는 실행은 두 경우 모두 종료 1. | 단위 | PR1 |
 | CJ11 | 잡을 나눠 주기만 하는 서버(`lanes = 0`)다. `app` 은 기본 풀이고 살아 있는 원격 워커가 있다. 풀 `linux` 는 죽었다. 이어서 기본 풀 워커를 모두 내린다. | 첫 실행에서 `--preset app` 은 `pools` 가 `warn` 이고 종료 0 이다. 둘째 실행에서는 `default` 를 적은 `pools` `FAIL` 로 종료 1 이다. 플래그 없는 실행은 둘 다 종료 1. | 단위(`lanes = 0` 인 `/api/health` 대역) | PR1 |
 | CJ12 | 어느 프리셋의 것도 아닌 실패를 `--preset app` 으로 본다. (a) `/api/health` 503(`server` FAIL). (b) `storage` FAIL. (c) 클라이언트가 `min_client_version` 아래. (d) Python 이 3.11.4 보다 옛것. | 경우마다 종료 1 이고 줄은 `FAIL` 로 남으며 낮추지 않는다(Q4 의 기본값). | 단위 | PR1 |
-| CJ13 | `capacity`, `preset_env`, `irreversible_holds` 가 없고 `/api/machines` 가 404 인 옛 서버다. 멀쩡할 때와 풀 하나가 죽었을 때 `rcm check --preset app` 을 돌린다. | traceback 이 없다. 없는 기능의 줄은 지금처럼 없다. 멀쩡하면 종료 0 이다. 다른 프리셋의 풀이 죽었으면 `pools` 가 `warn` 이고 종료 0 이다. 지목한 프리셋의 status 항목에 `pool` 이 없으면 `pools` 는 `FAIL` 로 남는다. | 단위(옛 문서 꼴을 내주는 대역) | PR1 |
+| CJ13 | 멀쩡한 옛 서버다. status 프리셋은 `pool`, `pools`, `placement` 를 싣는다. `/api/health` 에는 `capacity`, `preset_env`, `irreversible_holds` 가 없고 `/api/machines` 는 404 다. `rcm check --preset app` 을 돌린다. | traceback 이 없다. `capacity`, `service preset tools`, `irreversible hold`, `machines`, `placement` 줄은 플래그 없는 출력처럼 없다. 종료 0. | 단위(옛 문서 꼴을 내주는 대역) | PR1 |
 | CJ14 | `--token <marker>` 를 준 `--json` 과, `pair_secret` 을 가진 짝지은 클라이언트의 `--json` 을 돌린다. 멀쩡한 서버, 401, 닿지 않음에서 돌린다. | 토큰 표지 글, `pair_secret`, 어떤 `Authorization` 글도 stdout 과 stderr 어디에도 나오지 않는다. | 단위(잡은 출력에 `grep -F`) | PR1 |
-| CJ15 | 새 플래그 없는 `rcm check` 를 멀쩡함, FAIL 하나, warn 만, 닿지 않음, 401 에서 돌린다. | 같은 고정 데이터에서 stdout 이 기준 빌드 `8d0857d9` 의 것과 바이트까지 같다. 종료 코드는 0, 1, 0, 1, 1 이다. stderr 에 새로 나오는 것이 없다. | 단위(기대 글은 기준 동작에서 잡은 것) | PR1 |
+| CJ15 | 새 플래그 없는 `rcm check` 를 멀쩡함, FAIL 하나, warn 만, 닿지 않음, 401 에서 돌린다. 고정 데이터의 프리셋은 모두 기본 풀이다. 그래서 PR2 뒤에도 이 행이 맞다. | 같은 고정 데이터에서 stdout 이 기준 빌드 `8d0857d9` 의 것과 바이트까지 같다. 종료 코드는 0, 1, 0, 1, 1 이다. stderr 에 새로 나오는 것이 없다. | 단위(기대 글은 기준 동작에서 잡은 것) | PR1 |
 | CJ16 | 글 출력을 쓰는 다른 쪽을 돌린다. `rcm_candidate.py --selftest` 와 `--check`, 릴리스 드라이버의 사전 점검 `rcm check >/dev/null`, `python` 과 `git` 줄을 함께 쓰는 `rcm worker --check` 다. | 모두 글과 종료 코드가 그대로다. 지금의 `tests/test_rcm_candidate.py` 와 `tests/test_release_driver.py` 가 고치지 않은 채 통과한다. | 단위(지금 있는 시험) | PR1 |
 | CJ17 | 모든 상태에서 `rcm check --json` 을 돌린다. 멀쩡함, FAIL 하나, warn 만, 닿지 않음, 설정된 서버 없음, 401, 모르는 프리셋, 옛 서버(CJ13 꼴), `--config` 를 준 경우다. | stdout 은 정확히 JSON 문서 하나다. 맨 위 키 집합(`check_version`, `ok`, `exit`, `presets`, `rows`)이 모든 상태에서 같다. `rows` 는 늘 목록이고 적어도 `python` 줄을 담는다. stderr 알림은 stderr 에 남는다. | 단위(`json.loads(stdout)`) | PR1 |
 | CJ18 | warn 만인 서버, FAIL 하나인 서버, 멀쩡한 서버에서 JSON 판정과 종료 코드를 견준다. | `ok` 는 종료 코드가 0 일 때만 참이고 `exit` 는 종료 코드와 같다. warn 줄의 `state` 는 `warn` 이고 `ok` 와도 `fail` 과도 구별된다. warn 만이면 종료 0, FAIL 하나면 종료 1 이다. | 단위 | PR1 |
@@ -257,16 +294,27 @@ PR 마다 고치는 파일은 아래와 같다.
 | CJ25 | 판이 섞인다. (a) 이 PR 의 클라이언트가 기준 빌드(v1.0.0)를 돌리는 시험 서버에 `rcm check --json --preset app` 을 돌린다. 클라이언트는 서버를 따라간다. (b) 기준 클라이언트가 이 PR 의 시험 서버에 `rcm check --preset app` 을 돌린다. | (a) stderr 에 argparse 메시지가 나오고 stdout 은 비며 종료 2 다(Q7 의 기본값). 종료 0 은 없다. `RCM_CLIENT_VERSION=installed` 를 주면 CJ13 처럼 돈다. (b) 기준 클라이언트가 이 판으로 따라가고 플래그가 돌며 멀쩡한 서버에서 종료 0 이다. (live) | 실기 · 시험 서버 둘, 기준 판과 이 PR 판의 wheel (live) | PR1 |
 | CJ26 | 플래그 처리를 본다. `--preset app --preset app`, `--preset=app`, 값 없는 `--preset`(`--json` 과 함께도), `--preset ""`, `--preset "a b"` 를 돌린다. | 겹친 이름은 하나만 준 것과 출력도 종료도 같다. `=` 꼴이 돈다. 값이 없으면 stderr 에 사용법이 나오고 stdout 은 비며 종료 2 다. 빈 이름이나 띄어쓰기가 든 이름은 CJ5 의 `preset` 줄과 종료 1 을 낸다. | 단위 | PR1 |
 | CJ27 | `rcm check --preset app --json` 이 읽기만 하는지 본다. | 잡이 생기지 않는다. `recheck` 도, GET 이 아닌 다른 요청도 서버에 닿지 않는다(대역이나 시험 서버의 요청 기록). | 단위(대역 서버의 요청 기록) | PR1 |
-| CJ28 | 도움말과 문서를 본다. `rcm check --help`, `docs/commands.md` 와 `docs/commands.ko.md` 의 `rcm check` 행, 문서 잠금 시험이다. | `--help` 가 `--json` 과 `--preset`(여러 번)을 적는다. 두 안내서는 두 플래그를 적는다. 또 `--preset` 이 다른 프리셋의 실패를 `warn` 으로 보여 준다는 것과 종료 코드가 그대로라는 것을 말한다. `tests/test_docs_front_door.py` 가 통과한다. | 단위(문서 시험) | PR1 |
+| CJ28 | 도움말과 문서를 본다. `rcm check --help`, `docs/commands.md` 와 `docs/commands.ko.md` 의 `rcm check` 행, 문서 잠금 시험이다. | `--help` 가 `--json` 과 `--preset`(여러 번)을 적는다. 두 안내서는 두 플래그를 적는다. 또 `--preset` 이 다른 프리셋의 실패를 `warn` 으로 보여 준다는 것과 종료 코드가 그대로라는 것을 말하고 CJ42 의 키 표로 링크한다. `tests/test_docs_front_door.py` 가 통과한다. | 단위(문서 시험) | PR1 |
 | CJ29 | 하류의 꼴을 처음부터 끝까지 돌린다. 시험 서버는 자기 설정과 포트와 `/tmp` 밖의 `data_dir` 을 쓴다. 풀 `linux` 의 진짜 `rcm worker` 를 `kill -9` 로 죽여 `down` 이 되게 한다. 서비스에 없는 `requires` 를 가진 기본 풀 프리셋 `b` 와 기본 풀 `gate` 를 둔다. `rcm check`, `--preset gate`, `--preset gate --json`, `--preset b` 를 돌린다. | 플래그 없음은 종료 1. `--preset gate` 는 `pools` 와 `service preset tools` 가 `warn` 이고 종료 0. `--json` 은 종료 0 과 올바른 문서 하나. `--preset b` 는 종료 1. (live) | 실기 · 시험 서버와 진짜 워커, kill -9 (live) | PR1 |
-| CJ31 | 서버는 `lanes ≥ 1` 이다. 프리셋 `lx` 는 `pool = "linux"`, placement pool, `requires = ["cargo"]` 이고 서비스 환경에 cargo 가 없다. 그 밖의 실패는 없다. 플래그 없는 `rcm check --config server.toml` 을 돌린다. | `service preset tools` 줄이 `lx (missing cargo · pool linux)` 를 적고 `ok` 다. 종료 0. | 단위(`preset_env` 대역) | PR2 |
+| CJ31 | 서버는 `lanes ≥ 1` 이다. `/api/status` 의 프리셋에 `{"name": "lx", "pool": "linux", "pools": [], "placement": "pool"}` 이 있다. `/api/health.preset_env` 에는 `lx: {"missing_tools": ["cargo"], "missing_passthrough": []}` 가 있다. 그 밖의 실패는 없다. 플래그 없는 `rcm check --config server.toml` 을 돌린다. 도구 줄은 서버 설정이 있어야 나온다(`cli.py:5197-5222`). | `service preset tools` 줄이 `lx (missing cargo · pool linux)` 를 적고 `ok` 다. 종료 0. | 단위(`/api/status` · `preset_env` 대역) | PR2 |
 | CJ32 | 같은 서버에서 기본 풀 프리셋 `b` 에 cargo 가 없다. | `service preset tools` 줄은 지금처럼 `FAIL` 이고 종료 1 이다. | 단위 | PR2 |
 | CJ33 | 프리셋 `lx`(`pool = "linux"`)의 도구가 이 셸에 없고 그 밖에 없는 것은 없을 때 `local preset tools` 를 본다. | 줄이 `lx (… missing · pool linux)` 를 적고 `ok` 다. 종료 0. | 단위 | PR2 |
+| CJ34 | `/api/machines` 에서 머신 `m1` 의 검사 `chk-x` 가 `failed` 상태다. `app` 은 검사 프리셋이 아니고 `checks` 가 비어 있다. `rcm check --preset app` 을 돌린다. | 종료 0. `machines` 줄은 `chk-x` 를 적은 `warn` 이고 ` · not needed by --preset app` 으로 끝난다. 플래그 없는 `rcm check` 는 그 줄을 `FAIL` 로 찍고 종료 1 이다. | 단위(`/api/machines` · `/api/status` 대역) | PR1 |
+| CJ35 | 실패한 검사가 지목한 프리셋의 것이다. (a) `app.checks = ["chk-x"]` 이고 `m1` 에서 `chk-x` 가 실패했다. (b) 검사 프리셋 자신을 `--preset chk-x` 로 지목했고 `chk-x` 가 실패했다. (c) `app.checks = ["chk-x"]` 이고 `chk-x` 가 `recheck_needed` 가 있는 `needed` 다. (a) 와 (c) 는 `--preset app` 으로, (b) 는 `--preset chk-x` 로 돌린다. | 모두 종료 1 이고 `machines` 줄은 낮추지 않은 `FAIL` 로 남는다. | 단위 | PR1 |
+| CJ36 | `machines` 줄이 FAIL 인데 rcm 이 누구의 것인지 가리지 못한다. (a) `failed` 검사 항목에 `preset` 키가 없다. (b) 검사가 실패했고 `app` 의 `/api/status` 항목에 `checks` 키가 없다. `rcm check --preset app` 을 돌린다. | 둘 다 종료 1 이고 `machines` 줄은 `FAIL` 로 남는다. 모름을 지킨다. | 단위 | PR1 |
+| CJ37 | `service preset tools` 가 설정되지 않은 passthrough 때문에만 FAIL 이다. `preset_env` 에 `b: {"missing_tools": [], "missing_passthrough": ["JAVA_HOME"]}` 가 있고 `app` 은 멀쩡하다. `--preset app` 을 돌리고 이어서 `--preset b` 를 돌린다. | `--preset app` 은 종료 0 이다. 줄은 `b (JAVA_HOME unset)` 을 보여 주고 덧붙임을 단 `warn` 이다. `--preset b` 는 종료 1 이고 줄은 `FAIL` 이다. | 단위(`preset_env` 대역) | PR1 |
+| CJ38 | CJ13 과 같은 옛 서버인데 풀 `linux` 가 죽었고(`pools_without_workers: ["linux"]`) `app` 은 기본 풀이다. `rcm check --preset app` 을 돌린다. | 종료 0. `pools` 는 덧붙임을 단 `warn` 이다. 플래그 없는 실행은 종료 1 이다. | 단위(옛 문서 꼴) | PR1 |
+| CJ39 | CJ38 과 같은 옛 서버인데 `app` 의 `/api/status` 항목에 `placement` 가 없거나(placement 이전의 서버) `pool` 이 없다. `rcm check --preset app` 을 돌린다. | 종료 1. 지목한 프리셋의 필요 대상이 모름이므로 `pools` 는 `FAIL` 로 남는다. | 단위(옛 문서 꼴) | PR1 |
+| CJ40 | 지목한 프리셋 `app` 은 `checks = ["chk"]` 다. 그 풀의 유일한 머신에서 `chk` 가 기다리는 중이다(`recheck_needed` 없는 `needed` 이거나 도는 중). 그래서 `capacity.unreachable` 에 `app` 이 있고 `reachable > 0` 이다. `rcm check --preset app` 을 돌리고 이어서 플래그 없이 돌린다. | `--preset app` 에서는 `capacity` 가 `app` 을 적은 `FAIL` 이고 종료 1 이다(Q3 의 기본값. 기다리는 검사도 센다, 사실 25). 플래그 없는 실행에서는 `capacity` 가 `warn`, `machines` 가 ok 이고 종료 0 이다. | 단위(`/api/health` · `/api/machines` 대역) | PR1 |
+| CJ41 | 줄을 만드는 중에 오류가 새어 나올 때 `--json` 을 본다. (a) `_pools_row` 가 `ClientError` 를 던진다. (b) `RuntimeError` 를 던진다. 이어서 같은 둘을 `--json` 없이 돌린다. | `--json` 에서는 stdout 이 문서 하나다. 오류 앞에 만든 줄은 남고 마지막 줄은 `check` `fail` 이다. 설명 글은 (a) `stopped early: <message>`, (b) `stopped early: internal error (RuntimeError)` 이고 종료 1 이다. `--json` 이 없으면 기준 빌드와 같다. (a) 는 stderr 에 메시지를 찍고 종료 3, (b) 는 traceback 이다. | 단위(monkeypatch 로 바꾼 줄 만드는 함수) | PR1 |
+| CJ42 | `docs/usage.md` 와 `docs/usage.ko.md` 의 게이트 절 아래 `####` 소절에 있는 키 표를 본다. | 두 표의 첫 칸이 진짜 `rcm check --json` 이 내는 키(맨 위와 `rows[]`)와 차례까지 같다. 두 표 모두 `check_version` 을 `1` 로 적는다. 두 표의 첫 칸은 서로 같다. | 단위(대역에 진짜 명령을 돌리는 문서 시험) | PR1 |
+| CJ43 | 한 대역에서 모드마다 보내는 요청을 본다. 플래그 없는 `rcm check`, `--json`, `--preset app`, `--preset app --json` 이다. | 플래그 없는 실행과 `--json` 은 기준 빌드 `8d0857d9` 와 같은 요청 차례를 보낸다. `--preset` 모드는 `/api/health` 를 한 번, `/api/machines` 를 한 번 보내고 플래그 없는 실행이 보내지 않는 경로는 보내지 않는다. | 단위(대역 서버의 요청 기록) | PR1 |
+| CJ44 | 다른 풀이 아니라서 지금처럼 매기는 경우다. (a) `lx2` 는 `pool = "linux"`, `pools = ["default"]` 이고 `preset_env` 에서 cargo 가 없다. (b) CJ31 의 `lx` 인데 `/api/health` 가 답한 뒤 `/api/status` 가 실패한다. (c) `lx` 의 status 항목에 `pools` 가 없다. (d) 서버 설정의 `lx2`(`pools = ["default"]`)가 `local preset tools` 에서 도구가 없다. | 도구 줄은 `· pool` 이 없는 `FAIL` 이고 종료 1 이다. 지금과 같다. | 단위 | PR2 |
 
 Excluded (rare): `rcm check` 가 차례로 보내는 요청 사이에 서버가 프리셋을 다시 읽어 health · status · machines 의 답이 서로 어긋남 · ② · `git log -i --grep="rcm check"`(커밋 110개), CHANGELOG, `docs/acceptance/reports/` 검색 0건
 Excluded (rare): 설정의 데이터 폴더가 읽기 전용 파일 시스템에 있고 서버에도 닿지 않을 때의 `--json --config` · ① · 같은 검색 0건
 
-P5 의 실기 줄(live lane)에 표시한 행은 없다. CJ25 와 CJ29 는 PR1 의 P4(`live-verify`) 행이다. `(live)` 행은 32개 가운데 2개다.
+P5 의 실기 줄(live lane)에 표시한 행은 없다. CJ25 와 CJ29 는 PR1 의 P4(`live-verify`) 행이다. `(live)` 행은 43개 가운데 2개다.
 
 ### 7.2 더할 변이(`scripts/mutcheck.py`)
 
@@ -274,16 +322,22 @@ P5 의 실기 줄(live lane)에 표시한 행은 없다. CJ25 와 CJ29 는 PR1 �
 
 | 이름 | 경로 | 망가뜨리는 것 | 빨개져야 하는 행 |
 |---|---|---|---|
-| `m14-scope-unknown-downgraded` | `src/remote_ci_monitor/core/check_scope.py` | 귀속이 모름인 줄을 FAIL 로 두지 않고 낮춘다 | CJ8, CJ13 |
+| `m14-scope-unknown-downgraded` | `src/remote_ci_monitor/core/check_scope.py` | 귀속이 모름인 줄을 FAIL 로 두지 않고 낮춘다 | CJ8, CJ36, CJ39 |
 | `m14-scope-named-pool-ignored` | `core/check_scope.py` | 지목한 프리셋의 풀 필요 대상이 빈다 | CJ1, CJ10 |
 | `m14-scope-named-tools-ignored` | `core/check_scope.py` | 도구 줄에서 지목한 대상을 필요 대상으로 보지 않는다 | CJ4, CJ24 |
 | `m14-scope-global-row-downgraded` | `core/check_scope.py` | 대상이 없는 줄을 낮춘다 | CJ6, CJ7, CJ12 |
 | `m14-scope-release-own-repo-downgraded` | `core/check_scope.py` | 레포 필요 대상을 셀 때 프로필 역할을 읽지 않는다 | CJ24 |
-| `m14-unknown-preset-no-row` | `src/remote_ci_monitor/cli.py` | 모르는 이름이 와도 `preset` 줄을 더하지 않는다 | CJ5, CJ26 |
-| `m14-capacity-named-unreachable-warn` | `core/check_scope.py` | `capacity.unreachable` 에 있는 지목한 프리셋이 warn 으로 남는다 | CJ9 |
+| `m14-unknown-preset-no-row` | `core/check_scope.py` | 모르는 이름이 와도 `preset` 줄을 더하지 않는다 | CJ5, CJ26 |
+| `m14-capacity-named-unreachable-warn` | `core/check_scope.py` | `capacity.unreachable` 에 있는 지목한 프리셋이 warn 으로 남는다 | CJ9, CJ40 |
+| `m14-scope-machines-checks-ignored` | `core/check_scope.py` | 지목한 프리셋의 `checks` 를 `machines` 필요 대상에 넣지 않는다 | CJ35 |
+| `m14-scope-machines-no-preset-downgraded` | `core/check_scope.py` | 세는 검사 항목에 `preset` 이 없으면 귀속을 모름으로 두지 않고 그 항목을 건너뛴다 | CJ36 |
+| `m14-scope-service-unset-ignored` | `core/check_scope.py` | `service preset tools` 의 대상을 모을 때 `missing_passthrough` 를 읽지 않는다 | CJ37 |
+| `m14-pools-attribution-refetch` | `src/remote_ci_monitor/cli.py` | `--preset` 모드에서 `_pools_row` 를 `health=` 없이 부른다 | CJ43 |
+| `m14-json-catchall-missing` | `src/remote_ci_monitor/cli.py` | `--json` 의 catch-all 이 오류를 다시 던진다 | CJ41 |
 | `m14-json-ok-ignores-fail` | `src/remote_ci_monitor/cli.py` | `ok` 를 warn 이 없는 줄만으로 셈하거나 늘 참으로 둔다 | CJ18 |
 | `m14-other-pool-tools-still-fail`(PR2) | `src/remote_ci_monitor/cli.py` | 다른 풀 면제를 뺀다 | CJ31, CJ33 |
 | `m14-default-pool-tools-exempt`(PR2) | `src/remote_ci_monitor/cli.py` | 면제가 기본 풀까지 덮는다 | CJ32 |
+| `m14-other-pool-extra-default-exempt`(PR2) | `src/remote_ci_monitor/cli.py` | `pools` 를 읽지 않아서 `pools` 에 `default` 가 있는 프리셋도 면제한다 | CJ44 |
 
 ## 8. 개인정보 점검
 
@@ -302,6 +356,10 @@ P5 의 실기 줄(live lane)에 표시한 행은 없다. CJ25 와 CJ29 는 PR1 �
 | PR1 이 변이 닻이 있는 `cmd_check` 를 고친다 | 줄 만드는 함수와 닻 줄은 그대로 둔다. `old` 글은 여전히 한 번만 나와야 한다(`scripts/mutcheck.py:32260`) |
 | `--json` 의 stdout 이 엉뚱한 print 로 더러워지거나 새어 나온 오류로 빈다 | CJ17 이 나열한 모든 상태를 `json.loads` 로 돌린다 |
 | PR2 가 진짜로 없는 도구를 숨긴다 | 로컬 레인이 돌리지 않는 풀의 프리셋만 면제한다(사실 9). CJ32 가 기본 풀의 FAIL 을 지킨다 |
+| 귀속이 자기 줄과 다른 답을 읽는다. 두 `/api/health` 답 사이에 풀이 죽으면 그 줄이 낮춰진다 | 답 하나를 넘겨주고 다시 가져오지 않는다(결정 724, §4.2). `--preset` 은 `/api/health` 를 한 번만 보낸다(CJ43, 변이 `m14-pools-attribution-refetch`) |
+| `local preset tools` 의 귀속이 파일 시스템 찾기를 한 번 더 한다 | 요청은 없다. 두 찾기가 낮추는 쪽으로 어긋나는 경우는 지목한 프리셋의 도구가 둘째 찾기에서 있을 때뿐이다. 그때 귀속은 지금의 셸 상태를 적는다. 이 위험은 받아들인다 |
+| `--json` 의 stdout 이 새어 나온 오류로 비어서 스크립트가 「답 없음」으로 읽는다 | catch-all 이 `check` `fail` 줄을 담은 문서 하나를 찍고 종료 1 로 끝난다(결정 725, CJ41). 짝지은 클라이언트의 2/3 길은 0 이 되지 않는다 |
+| PR2 가 세션이 아직 서버의 로컬 레인에 보낼 수 있는 프리셋을 면제한다 | doctor 의 규칙대로 `pool` 이 `default` 가 아니고 `pools` 에도 `default` 가 없어야 면제한다. 풀 정보를 모르면 면제하지 않는다(§4.5, CJ44) |
 
 ## 10. 요청서에 돌려줄 것
 
@@ -320,23 +378,25 @@ PR1 이 릴리스되고 오너가 빌드 머신에 반영한 뒤에 하류 세�
 
 | # | 항목 | 정한 것 | 오너 확인 | 요청과 다름 |
 |---|---|---|---|---|
-| 707 | 범위 | `rcm check --preset NAME`(여러 번)과 `rcm check --json`. 플래그가 없으면 아무것도 바뀌지 않는다. 서버, DB, 와이어도 바뀌지 않는다 | 추천(방향은 승인됨: 「그대로 가」) | — |
+| 707 | 범위 | `rcm check --preset NAME`(여러 번)과 `rcm check --json`. 플래그가 없으면 출력, 종료 코드, 요청 어느 것도 바뀌지 않는다. 예외는 결정 718(PR2) 하나이고 오너가 Q9 에 「넣는다」고 답할 때만이다. 서버, DB, 와이어는 바뀌지 않는다 | 추천(방향은 승인됨: 「그대로 가」). 예외는 ⛔ Q9 | — |
 | 708 | 다시 매기는 규칙 | 줄은 지금처럼 만든다. `--preset` 모드에서 FAIL 줄은 귀속을 알고 지목한 프리셋의 필요 대상을 담지 않을 때만 `warn` 이 된다. 글은 그대로 두고 ` · not needed by --preset <names>` 를 붙인다. 버린 안: 줄 지우기, 섞인 줄 나누기, `--repo` 플래그 | 추천 | 범위의 단위가 프리셋이다(Q10) |
-| 709 | 그대로 두는 줄 | 프리셋 대상이 없는 모든 줄(사실 11)은 어느 모드에서나 지금 등급을 지킨다 | ⛔ Q4 | — |
+| 709 | 그대로 두는 줄 | `pools`, `capacity`, `machines`, `local preset tools`, `service preset tools`, `release <repo>` 를 뺀 모든 줄은 어느 모드에서나 지금 등급을 지킨다(전체 목록은 사실 11) | ⛔ Q4 | — |
 | 710 | pools | `pool` placement 인 지목한 프리셋의 `pool` 이 필요 대상이다. 덧붙은 `pools` 는 아니다. `any-capable` 프리셋은 `capacity` 로 판정한다. null 은 FAIL 로 남는다 | ⛔ Q6 | — |
-| 711 | 돌 곳이 없는 지목 프리셋 | 지목한 프리셋이 `capacity.unreachable` 에 있으면 `capacity` 줄이 FAIL 이다. `placement` 줄은 warn 으로 남는다 | ⛔ Q3 | 플래그 없는 모드보다 엄하다 |
+| 711 | 돌 곳이 없는 지목 프리셋 | 지목한 프리셋이 `capacity.unreachable` 에 있으면 `capacity` 줄이 FAIL 이다. 기다리는 검사도 여기에 든다(사실 25, CJ40). `placement` 줄은 warn 으로 남는다 | ⛔ Q3 | 플래그 없는 모드보다 엄하다 |
 | 712 | 모르는 프리셋 이름 | 모르는 이름마다 서버의 프리셋을 나열한 `preset` FAIL 줄 하나, 종료 1. `/api/status` 를 읽지 못했으면 그 줄은 없다 | ⛔ Q2 | — |
 | 713 | JSON 꼴 | §4.3: `check_version` 1, `ok`, `exit`, `presets`, `rows[{name, state, detail, downgraded}]`, 소문자 state, 차례 있는 목록 | ⛔ Q1 | — |
-| 714 | 종료 코드 | 그대로 0 / 1 / 2. 닿지 않음, 401, 서버 없음은 `--json` 에서도 1 | ⛔ Q8 | — |
+| 714 | 종료 코드 | 그대로 0 / 1 / 2. 닿지 않음, 401, 서버 없음은 `--json` 에서도 1 이다. `--json` 에서 새어 나온 오류는 1 이다(725). 짝지은 클라이언트의 신원 실패는 2 / 3 을 지킨다(`cli.py:674-692`) | ⛔ Q8 | — |
 | 715 | 판이 섞일 때 | 코드는 고치지 않는다. 따라간 옛 클라이언트는 종료 2 다. 문서는 서버가 이 릴리스를 돌린 뒤에 플래그를 쓰거나 클라이언트를 고정하라고 말한다 | ⛔ Q7 | — |
-| 716 | 글 출력 | 플래그가 없으면 바이트까지 같다. `--preset` 에서는 낮춘 줄에 라벨과 덧붙임이 바뀌고 붙으며 `preset` 줄은 `presets` 뒤에 나온다 | 추천 | — |
-| 717 | 두는 곳 | 순수 모듈 `core/check_scope.py`. 지금의 줄 만드는 함수는 그대로다. 버린 안: 그 함수들이 대상을 돌려주게 하기 | 추천 | — |
-| 718 | 도구 줄 둘의 다른 풀 프리셋 | PR2: `· pool <name>` 을 붙여 적고 줄을 실패시키지 않는다(플래그 없는 모드도) | ⛔ Q9 | 요청에 없음 |
-| 719 | 얼린 계약 | §4.7 | 추천 | — |
+| 716 | 글 출력 | PR1: 플래그가 없으면 바이트까지 같고 요청도 같다. `--preset` 에서는 낮춘 줄의 라벨이 바뀌고 덧붙임이 붙으며 `preset` 줄은 `presets` 뒤에 나온다. PR2(Q9)가 플래그 없는 모드를 바꾸는 유일한 변경이다 | 추천 | — |
+| 717 | 두는 곳 | 순수 모듈 `core/check_scope.py`(귀속, 다시 매기기, `preset` 줄). `_pools_row` 에 키워드 전용 `health` 를 더하고 `_machine_check_rows_with_list` 를 새로 둔다. 그 밖의 줄 만드는 함수는 그대로다. 버린 안: 그 함수들이 대상을 돌려주게 하기, 귀속을 위해 한 번 더 가져오기 | 추천 | — |
+| 718 | 도구 줄 둘의 다른 풀 프리셋 | PR2: `pool` 프리셋의 `pool` 이 `default` 가 아니고 `pools` 에도 `default` 가 없으면 `· pool <name>` 을 붙여 적고 줄을 실패시키지 않는다(플래그 없는 모드도). service 줄은 풀 정보를 `/api/status`(`status_presets`)에서, local 줄은 서버 설정에서 가져온다. 풀 정보가 없으면 지금처럼 매긴다 | ⛔ Q9 | 요청에 없음 |
+| 719 | 얼린 계약 | §4.7. JSON 키는 `docs/usage.md` 와 `docs/usage.ko.md` 에 적고 CJ42 가 잠근다 | 추천 | — |
 | 720 | 릴리스 귀속 | 지목한 프리셋이 그 레포의 프로필 역할에 있거나 `repo = <repo>` 이면 `release <repo>` 줄은 지목한 프리셋의 것이다 | ⛔ Q5 | — |
 | 721 | 범위의 단위 | 프리셋 단위다. 같은 레포의 다른 프리셋도 「다른 것」이다 | ⛔ Q10 | 요청은 「다른 레포」라고 한다 |
 | 722 | PR 분할과 순서 | §5: PR0, PR1, PR2 차례(PR2 는 Q9 = 넣는다일 때만) | 추천 | — |
 | 723 | 검사 레인 | PR1 full, PR2 short | ⛔ 레인 질문 | — |
+| 724 | 귀속이 읽는 것 | `--preset` 을 줄 때만 셈하고 자기 줄이 등급을 매긴 답을 읽는다. `pools`, `capacity`, `service preset tools` 줄은 받아 둔 `/api/health` 를, `machines` 줄은 한 번 받은 `/api/machines` 목록을 읽는다. 그 밖에 `/api/status` 의 프리셋과 서버 설정을 읽는다. 요청을 더하지 않는다 | 추천 | — |
+| 725 | `--json` 에서 오류가 새어 나올 때 | 그때까지의 줄과 `check` `fail` 줄을 담은 문서 하나를 찍고 종료 1. 짝지은 클라이언트의 2/3 길은 그대로다. 플래그 없는 모드도 그대로다 | 추천 | — |
 
 ### 11.1 오너에게 물을 것
 
@@ -346,13 +406,13 @@ PR1 이 릴리스되고 오너가 빌드 머신에 반영한 뒤에 하류 세�
 |---|---|---|---|---|---|
 | Q1 | POLICY | `rcm check --json` 은 어떤 꼴을 찍나? | a: §4.3 의 꼴(`check_version`, `ok`, `exit`, `presets`, `name` `state` `detail` `downgraded` 로 된 차례 있는 `rows`, 소문자) · b: 같되 글 출력 라벨에 맞춘 대문자 `FAIL`/`OK`/`WARN` · c: 줄 이름을 키로 한 객체 | a | doctor 의 JSON 이 이미 `doctor_version`, `exit`, 소문자 state 를 쓴다(`docs/operating.md:621-627`). 줄 이름이 겹치므로(`irreversible hold`) c 는 줄을 잃는다. 머지 때 얼어붙는다 |
 | Q2 | POLICY | 모르는 `--preset` 이름의 종료 코드는? | a: `preset` FAIL 줄과 1 · b: 2(사용법) | a | rcm 은 서버에 물은 뒤에야 이름을 모른다는 것을 안다. 2 는 서버에 닿지도 않는 경우의 코드다(`docs/commands.md:80`). `check` 의 계약은 0/1 이다 |
-| Q3 | POLICY | `--preset` 모드에서 지금 돌릴 머신이 없는 지목 프리셋은 FAIL 인가? | a: 서버의 `capacity.unreachable` 이 그 이름을 적으면 FAIL(placement 줄은 warn 으로 남음) · b: 지금의 warn 을 지킨다 | a | 플래그 없는 모드에서는 다른 프리셋이 아직 돌 수 있어서 warn 으로 보인다(`cli.py:4680-4681`). 그 프리셋을 지목한 게이트에서 b 는 잡이 시작할 수 없는 프리셋을 통과시킨다. 참고: checked 프리셋에서는 아직 기다리는 검사도 unreachable 로 센다(`capabilities.py:1718-1722`) |
-| Q4 | POLICY | `--preset` 모드에서 지금 등급을 지키는 줄은? | a: 프리셋이나 레포 대상이 없는 모든 줄(python, client config, server, server identity, client, token, presets, timezone, storage, shelf, server config, local data dir, local presets, local shelf, local rcmw, git) · b: `storage` 와 `shelf` 도 낮춘다 | a | 모든 프리셋이 이 줄들을 필요로 한다. 요청은 다른 레포나 프리셋의 실패만 경고로 옮긴다 |
+| Q3 | POLICY | `--preset` 모드에서 지금 돌릴 머신이 없는 지목 프리셋은 FAIL 인가? | a: 서버의 `capacity.unreachable` 이 그 이름을 적으면 FAIL(placement 줄은 warn 으로 남음) · b: 지금의 warn 을 지킨다 | a | 플래그 없는 모드에서는 다른 프리셋이 아직 돌 수 있어서 warn 으로 보인다(`cli.py:4680-4681`). 그 프리셋을 지목한 게이트에서 b 는 잡이 시작할 수 없는 프리셋을 통과시킨다. a 를 고르면 지목한 프리셋의 검사가 아직 기다리는 동안에도 게이트가 실패한다. 서버가 기다리는 검사를 닿을 수 없는 것으로 세기 때문이다(`capabilities.py:1715-1722`, CJ40). 그동안 그 프리셋의 잡은 기다리기만 한다. 그때도 게이트가 통과해야 한다면 b 를 고른다 |
+| Q4 | POLICY | `--preset` 모드에서 지금 등급을 지키는 줄은? | a: `pools`, `capacity`, `machines`, `local preset tools`, `service preset tools`, `release <repo>` 를 뺀 모든 줄. 곧 python, client config, server, server identity, token, presets, client, cancel, supersede, irreversible hold, advertise, timezone, placement, storage, notify, shelf, server config(포트 줄과 설정 오류 줄), local data dir, public url, local presets, local shelf, local rcmw, git · b: `storage` 와 `shelf` 도 낮춘다 | a | 모든 프리셋이 이 줄들을 필요로 한다. 요청은 다른 레포나 프리셋의 실패만 경고로 옮긴다(사실 11) |
 | Q5 | POLICY | `release <repo>` 줄은 언제 지목한 프리셋의 것인가? | a: 지목한 프리셋이 그 레포의 릴리스 프로필 역할에 있거나 지목한 프리셋이 `repo = <repo>` 일 때 · b: `repo = <repo>` 일 때만 | a | 게이트 같은 트리 프리셋은 흔히 `repo` 가 없지만 프로필은 그 프리셋을 `gate` 역할에 적는다(`config.py:247`) |
 | Q6 | POLICY | `pool` 과 덧붙은 `pools` 가 있는 지목 프리셋은 어느 풀이 살아 있어야 하나? | a: `pool` 만(보통의 `rcm run` 이 쓰는 것). 죽은 덧붙은 풀은 warn 으로 보인다 · b: 모두 | a | `pools` 는 「extra pools a session may choose with --pool」이다(`docs/configuration.md:49`) |
 | Q7 | POLICY | 새 클라이언트가 옛 서버에 이 플래그를 쓰면 어떻게 되나? | a: 코드는 그대로다. 따라간 옛 클라이언트가 종료 2 로 끝난다. 문서는 서버가 이 릴리스를 돌린 뒤 플래그를 쓰거나 `--no-follow` / `RCM_CLIENT_VERSION=installed` 로 고정하라고 말한다 · b: 이 플래그를 준 `check` 는 서버를 따라가지 않는다 | a | b 는 명령 하나를 위해 따라가기 표(`follow.py:83-99`)를 바꾼다. 종료 2 는 통과로 잘못 읽히지 않는다 |
 | Q8 | POLICY | `--json` 에서도 닿지 않는 서버는 종료 1 인가? | a: 플래그 없는 `rcm check` 처럼 1 · b: `rcm eta`/`jobs`/`top` 처럼 3(모름) | a | `rcm check` 는 「any FAIL exits 1」을 문서에 적었다(`docs/commands.md:26`). b 는 한 모드를 위해 얼린 종료 코드를 바꾼다 |
-| Q9 | POLICY | 서버의 로컬 레인이 돌리지 않는 풀의 프리셋 때문에 `service preset tools` 와 `local preset tools` 가 실패하는 일을 없앨까(플래그 없는 모드도)? | a: PR2 로 넣는다(`· pool <name>` 을 붙여 적고 줄을 실패시키지 않음) · b: M14 에 넣지 않는다(후속 메모를 남김) | a | 서버는 모든 프리셋의 도구를 재지만(`server.py:6996-7013`) 로컬 레인은 기본 풀만 돌린다(`server.py:1719-1721`). 이 레포의 `linux-checks` 예시 때문에 `cargo` 가 없는 코디네이터는 모두 `rcm check` 에서 실패한다. 요청에 없고 플래그 없는 모드를 바꾼다 |
+| Q9 | POLICY | 서버의 로컬 레인이 돌리지 않는 풀의 프리셋 때문에 `service preset tools` 와 `local preset tools` 가 실패하는 일을 없앨까(플래그 없는 모드도)? | a: PR2 로 넣는다. `pool` 프리셋의 `pool` 이 `default` 가 아니고 `pools` 에도 `default` 가 없으면 `· pool <name>` 을 붙여 적고 줄을 실패시키지 않는다. service 줄의 풀 정보는 `/api/status` 에서, local 줄의 풀 정보는 서버 설정에서 가져온다. 풀 정보가 없으면 지금처럼 매긴다 · b: M14 에 넣지 않는다(후속 메모를 남김) | a | 서버는 모든 프리셋의 도구를 재지만(`server.py:6996-7013`) 로컬 레인은 기본 풀만 돌린다(`server.py:1719-1721`). doctor 는 이미 그런 프리셋을 `other_pool` 로 다룬다(`core/doctor.py:407-417`). 이 레포의 `linux-checks` 예시 때문에 `cargo` 가 없는 코디네이터는 모두 `rcm check` 에서 실패한다. 요청에 없고 플래그 없는 모드를 바꾸는 유일한 변경이다(결정 707) |
 | Q10 | POLICY | `--preset` 에서 같은 레포의 다른 프리셋은 「다른 것」인가? | a: 그렇다. 프리셋 단위 · b: 아니다. 다른 레포의 실패만 경고가 된다 | a | 오너는 프리셋마다 하는 검사를 요청했다. b 는 실패하는 모든 프리셋의 레포를 알아야 하는데 `repo` 는 선택 키라서 레포가 없는 프리셋이 많다 |
 | LANE | POLICY | PR 마다의 검사 레인 | PR1 full · PR2 short(§5 대로) | PR1 full, PR2 short | §5 의 검사 레인 칸 |
 | E1 | EXTERNAL | 오너가 「그대로 가」로 승인한 계획의 글 그대로. 머리말에 쓴다 | 메인 세션이 붙인다 | — | in 파일에는 영어 설명만 있다(10 ~ 11줄). 이 명세의 재료를 막지는 않는다 |
@@ -360,7 +420,7 @@ PR1 이 릴리스되고 오너가 빌드 머신에 반영한 뒤에 하류 세�
 
 ## 12. 격리 반박에서 바뀐 것
 
-1판이라서 검증 라운드는 아직 없다. 아래는 `scenario-author` 의 표(`.verify/handoff/m14/scenario-table.md`)에서 바꾼 행이다.
+첫 표는 `scenario-author` 의 표(`.verify/handoff/m14/scenario-table.md`)에서 바꾼 행이다. 둘째 표는 1라운드 격리 검증의 지적과 2판에서 바꾼 것이다.
 
 | 행 | 바꾼 것 | 까닭 |
 |---|---|---|
@@ -373,6 +433,24 @@ PR1 이 릴리스되고 오너가 빌드 머신에 반영한 뒤에 하류 세�
 | CJ31 ~ CJ33 | plan-lead 가 더했다 | PR2(Q9)에는 작성자의 행이 없다. Q9 는 작성자의 표가 나온 뒤에 사실 9 에서 나왔다 |
 
 뺀 경계의 줄에서는 작성자가 적은 「reports not searched」를 plan-lead 의 검색(사실 22)으로 바꿨다.
+
+1라운드에서 격리 검증 에이전트는 1판을 보고 high 0 건, medium 5 건, low 6 건을 지적했다(`P1-2-in.md`). 열한 건 모두 2판에 반영했고 그 밖에는 바꾸지 않았다.
+
+| id | 등급 | 1판 | 2판 | 결정 |
+|---|---|---|---|---|
+| R1-1 | MED | `machines` 필요 대상 규칙과 `service preset tools` 의 설정되지 않은 passthrough 갈래에 §7 행도 변이도 없었다 | CJ34(다른 프리셋의 실패한 검사 → warn), CJ35(자기 것 / `checks` / 재검사 → FAIL), CJ36(`preset` 이나 `checks` 가 없음 → FAIL), CJ37(설정되지 않은 passthrough). 변이 `m14-scope-machines-checks-ignored`, `m14-scope-machines-no-preset-downgraded`, `m14-scope-service-unset-ignored` | 708 · 709 |
+| R1-2 | MED | 귀속이 어떤 데이터를 읽는지 적지 않았다. `_machine_check_rows` 는 안에서 `/api/machines` 를 가져오고(`cli.py:3512`) `_pools_row` 는 `/api/health` 를 다시 가져온다(`cli.py:4617`) | 귀속은 `--preset` 에서만 셈하고 저마다 자기 줄이 등급을 매긴 답을 읽는다. 받아 둔 `/api/health` 는 `_pools_row(…, health=…)` 로 넘기고 목록은 `_machine_check_rows_with_list` 에서 받는다. 플래그 없는 모드는 요청을 지킨다. §4.1 표에 「읽는 것」 칸을 더했다. CJ43, 변이 `m14-pools-attribution-refetch` | 717 고침, 724 새로 |
+| R1-3 | MED | 707 은 「플래그가 없으면 바뀌지 않는다」고 했는데 PR2 는 플래그 없는 모드의 등급을 바꾼다 | 707 이 결정 718 을 유일한 예외로 적는다. Q9 가 「넣는다」일 때만이다. §0, §4.4, §4.7 도 같게 말한다 | 707 · 716 |
+| R1-4 | MED | PR2 가 service 줄에서 프리셋의 풀을 어디서 가져오는지 말하지 않았다. `preset_env` 에는 풀이 없다(`server.py:7003-7013`) | service 줄은 `/api/status` 프리셋의 `pool` / `pools` / `placement`(서버가 보는 값)를, local 줄은 서버 설정을 쓴다. 규칙은 doctor 것이다(`pool` 도 `pools` 도 `default` 를 담지 않음). 정보가 없으면 지금처럼 매긴다. CJ31 의 고정 데이터를 드러내 적었고 CJ44 와 변이 `m14-other-pool-extra-default-exempt` 를 더했다 | 718 |
+| R1-5 | MED | JSON 문서의 키를 잠그는 문서가 없었다 | `docs/usage.md` 와 `docs/usage.ko.md` 의 게이트 절 아래 `####` 소절에 키 표를 둔다. 명령 안내서는 표를 하나 더 받을 수 없다(사실 24). 두 파일을 PR1 의 겹치는 파일에 넣었다. CJ42 가 진짜 명령을 표에 대어 본다 | 719 |
+| R1-6 | LOW | `preset` 줄은 `core/check_scope.py` 가 만드는데 그 변이는 `cli.py` 를 가리켰다 | 변이 `m14-unknown-preset-no-row` 의 경로를 `core/check_scope.py` 로 바꿨다. §4.2 는 그 줄을 모듈이 만든다고 적는다 | 717 |
+| R1-7 | LOW | CJ13 이 결과가 다른 고정 데이터 셋을 한 행에 묶었다 | CJ13 은 멀쩡한 옛 서버(종료 0), CJ38 은 다른 프리셋의 풀이 죽은 옛 서버(종료 0), CJ39 는 지목한 항목에 `placement` / `pool` 이 없는 경우(종료 1)다 | — |
+| R1-8 | LOW | Q3 의 기본값에서는 검사가 기다리는 지목 프리셋이 FAIL 이 된다. 서버가 기다리는 검사를 닿을 수 없는 것으로 세기 때문이다 | 기본값은 지킨다. 경계 행 CJ40 이 그 결과를 적고 사실 25 를 더했다. Q3 의 까닭 칸에 그 결과를 적어 오너가 b 를 고를 수 있게 했다 | 711 |
+| R1-9 | LOW | 사실 11 과 Q4 가 서로 다른 줄을 나열했다 | 사실 11 이 여섯 줄 밖의 모든 줄을 나열하고 Q4 의 a 가 그 목록을 되풀이한다. `public url`, `advertise`, `cancel`, `supersede`, `irreversible hold`, `notify`, `placement`, `server config` 줄 둘을 더했다 | 709 |
+| R1-10 | LOW | `--json` 에서 `cmd_check` 밖으로 새어 나온 예외가 stdout 을 비우고 종료 3 으로 끝났다 | `--json` 의 catch-all 은 `check` `fail` 줄을 담은 문서 하나를 찍고 종료 1 로 끝난다. 짝지은 클라이언트의 2/3 길은 지킨다. CJ41, 변이 `m14-json-catchall-missing` | 714 · 725 새로 |
+| R1-11 | LOW | PR0 이 `PLAN.md:414` 와 `PLAN.md:504` 를 고치지 않았다 | PR0 이 둘 다 고치고 결정 범위 줄 `PLAN.md:809`(707~725)도 고친다 | 722 |
+
+고치지 않은 MED/LOW 지적은 없다.
 
 ## 13. 구현하며 바뀐 것 (Changed while implementing)
 
