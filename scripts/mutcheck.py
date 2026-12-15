@@ -33441,6 +33441,78 @@ MUTANTS = (
             "tests/test_m14_pr3_paths.py::test_wm68_leave_finds_the_worker_toml_where_it_is",
         ),
     ),
+    Mutant(
+        # M14 PR3 — 표지의 `names` 를 닫힌 목록과 견주지 않는다. 목록 밖의 이름이 든 표지를 믿는다
+        # (P3 2라운드 R2-3)
+        name="win-marker-names-not-closed",
+        path="src/remote_ci_monitor/paths.py",
+        old="        if any(n not in MOVE_NAMES for n in names):\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_m14_pr3_paths.py::"
+            "test_wm151_a_name_or_task_outside_the_closed_lists_is_not_trusted",
+        ),
+    ),
+    Mutant(
+        # M14 PR3 — 표지의 `tasks` 를 rcm 의 두 작업 이름과 bool 에 견주지 않는다
+        name="win-marker-tasks-not-closed",
+        path="src/remote_ci_monitor/paths.py",
+        old=(
+            "        if any(k not in TASK_NAMES or not isinstance(v, bool)"
+            " for k, v in tasks.items()):\n"
+        ),
+        new="        if False:\n",
+        tests=(
+            "tests/test_m14_pr3_paths.py::"
+            "test_wm151_a_name_or_task_outside_the_closed_lists_is_not_trusted",
+        ),
+    ),
+    Mutant(
+        # M14 PR3 — 서버 설정이 기본 data_dir 을 처음 고른 값으로 두지 않고 접근마다 다시 고른다.
+        # 도는 서버에 표지가 생기면 레인 스레드가 Moving 으로 끝난다
+        name="win-config-data-dir-not-remembered",
+        path="src/remote_ci_monitor/config.py",
+        old='            chosen = self.__dict__.get("_chosen_data_dir")\n',
+        new="            chosen = None\n",
+        tests=(
+            "tests/test_m14_pr3_paths.py::"
+            "test_wm119_a_config_object_keeps_the_place_it_chose_first",
+            "tests/test_m14_pr3_paths.py::"
+            "test_wm119_a_config_that_chose_before_the_marker_ignores_a_layout_change",
+        ),
+    ),
+    Mutant(
+        # M14 PR3 — 워커 설정이 기본 data_path 를 접근마다 다시 고른다
+        name="win-worker-data-path-not-remembered",
+        path="src/remote_ci_monitor/config.py",
+        old='            chosen = self.__dict__.get("_chosen_data_path")\n',
+        new="            chosen = None\n",
+        tests=(
+            "tests/test_m14_pr3_paths.py::"
+            "test_wm119_a_config_object_keeps_the_place_it_chose_first",
+        ),
+    ),
+    Mutant(
+        # M14 PR3 — golive 가 서버에 보내기 전에 제출 기록 자리를 정하지 않는다. 옮기는 중인
+        # 컴퓨터가 서버에 잡을 만든 뒤에야 멈춘다
+        name="win-golive-state-path-precheck-removed",
+        path="src/remote_ci_monitor/cli.py",
+        old=(
+            "    # 제출 기록 자리는 서버에 보내기 전에 정한다 — "
+            "옮기는 중이면 서버에 잡이 생기기 전에 멈춘다\n"
+            "    submissions.state_path()\n"
+            "    try:\n"
+            '        resp = client.post_json(f"/api/repos/{repo}/release/golive", body) or {}\n'
+        ),
+        new=(
+            "    try:\n"
+            '        resp = client.post_json(f"/api/repos/{repo}/release/golive", body) or {}\n'
+        ),
+        tests=(
+            "tests/test_m14_pr3_paths.py::"
+            "test_wm119_release_golive_refuses_before_a_server_job_exists",
+        ),
+    ),
 )
 
 
