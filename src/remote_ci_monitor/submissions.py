@@ -35,7 +35,7 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
-from remote_ci_monitor import winapi, winfiles
+from remote_ci_monitor import paths, winapi, winfiles
 from remote_ci_monitor.config import NotPrivateError, read_private
 
 try:
@@ -53,10 +53,9 @@ FinishedFn = Callable[[str, int], "bool | None"]
 
 
 def state_path() -> Path:
-    """`$XDG_STATE_HOME/rcm/submissions.json`, 없으면 `~/.local/state/rcm/submissions.json`."""
-    xdg = os.environ.get("XDG_STATE_HOME")
-    base = Path(xdg).expanduser() if xdg else Path.home() / ".local" / "state"
-    return base / "rcm" / STATE_FILE
+    """`$XDG_STATE_HOME/rcm/submissions.json`, 없으면 `~/.local/state/rcm/submissions.json`.
+    Windows 는 `%LOCALAPPDATA%` 아래 `rcm/state` 다(`paths`)."""
+    return paths.state_dir(name=STATE_FILE) / STATE_FILE
 
 
 def _normalize_server(server: str) -> str:

@@ -49,6 +49,7 @@ from remote_ci_monitor import (
     leave_cli,
     leave_marker,
     leave_notifier,
+    paths,
     submissions,
     winapi,
     winfiles,
@@ -596,7 +597,7 @@ def _resolve_server(cfg: Any, *, timeout: float = 1.5) -> Any:
 def _client_moved_path(cfg: Any) -> Path:
     """`client.toml` 옆의 `server-moved.json`(§4.2 2) — 설정 파일이 없으면 사용자 설정 폴더다."""
     path = getattr(cfg, "path", None)
-    return (Path(path).parent if path else user_config_dir()) / SERVER_MOVED_FILE
+    return (Path(path).parent if path else user_config_dir(SERVER_MOVED_FILE)) / SERVER_MOVED_FILE
 
 
 def _prover(pair_secret: str) -> Any:
@@ -1050,6 +1051,8 @@ def _shelf_url_of(doc: Any) -> str | None:
 
 
 def cmd_run(args: argparse.Namespace) -> int:
+    # 제출 기록 자리는 서버에 보내기 전에 정한다 — 옮기는 중이면 잡을 만들기 전에 멈춘다(M14 4.9)
+    submissions.state_path()
     client = _client(args)
     try:
         inputs_raw = parse_kv(args.f or [])
@@ -4363,11 +4366,12 @@ INIT_WORKER_WITHOUT_PAIRING = (
 
 
 def cmd_init_worker(args: argparse.Namespace) -> int:
-    """`rcm init worker` — 패키지 템플릿으로 `~/.config/rcm/worker.toml`(600)을 쓴다(§9)."""
+    """`rcm init worker` — 패키지 템플릿으로 설정 폴더의 `worker.toml`(600)을 쓴다(§9).
+    POSIX 는 `~/.config/rcm`, Windows 는 `%LOCALAPPDATA%` 아래 `rcm/config`(`paths`)다."""
     path = (
         Path(args.path).expanduser().absolute()
         if args.path
-        else user_config_dir().absolute() / "worker.toml"
+        else user_config_dir("worker.toml").absolute() / "worker.toml"
     )
     if args.service_file:
         return _init_worker_service(args, path)
@@ -4423,7 +4427,11 @@ def cmd_init(args: argparse.Namespace) -> int:
         # 깨지거나 엉뚱한 주소가 조용히 남으니 여기서 막는다.
         if any(c in '"\\' or c.isspace() for c in server):
             return _usage("--server must not contain quotes, backslashes or whitespace")
-    path = Path(args.path).expanduser() if args.path else user_config_dir() / f"{kind}.toml"
+    path = (
+        Path(args.path).expanduser()
+        if args.path
+        else user_config_dir(f"{kind}.toml") / f"{kind}.toml"
+    )
     if path.exists() and not args.force:
         return _usage(f"refusing to overwrite {path} (use --force)")
     data = client_template(server) if kind == "client" else read_template("server.toml")
@@ -4571,7 +4579,8 @@ def python_row() -> tuple[str, bool, str]:
 def _dir_writable(d: Path) -> bool:
     """`rcm check`·`rcm worker --check` 의 data dir 행 — 있으면 그 디렉터리, 없으면 **가장 가까운
     있는 조상**이 쓰기 가능한가(서버·워커가 `mkdir -p` 로 만든다). 부모만 보면 새 머신의 기본
-    `~/.local/share/rcm-worker` 는 `~/.local/share` 가 없어 거짓 FAIL 이 난다."""
+    `~/.local/share/rcm-worker`(Windows 는 `%LOCALAPPDATA%` 아래 `rcm/worker`)는 그 위 폴더가 없어
+    거짓 FAIL 이 난다."""
     p = d
     while not p.exists():
         if p.parent == p:
@@ -5309,7 +5318,7 @@ def _worker_config(args: argparse.Namespace):
         # 이 파일을 읽어야 맞는다. `--server` 를 준 긴 꼴은 플래그만 쓴다 — 그 파일의 repos ·
         # data_dir 이 몰래 섞이지 않게(실측 2026-11-16: 안 읽어서 풀이 default 로, 서버는 같은 망의
         # 다른 서버로 잡혔다)
-        default = user_config_dir() / "worker.toml"
+        default = user_config_dir("worker.toml") / "worker.toml"
         if default.is_file():
             path = default
             _info(f"config: {default}")
@@ -6149,7 +6158,12 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         ls_remote=lambda url, git, env: _ls_remote_problem(url, git=git, env=env),
         worker_service_path=WORKER_SERVICE_PATH,
     )
-    return doctor.main(args, ctx)
+    try:
+        paths.check_moving()
+    except paths.Moving as e:
+        _info(e.line)  # 같은 줄을 찍고 이어 간다 — doctor 는 읽기만 한다(M14 4.9)
+    with paths.allow_moving():
+        return doctor.main(args, ctx)
 
 
 def cmd_token(args: argparse.Namespace) -> int:
@@ -7034,9 +7048,15 @@ def cmd_skills(args: argparse.Namespace) -> int:
     return 0
 
 
+def _shown(place: str, name: str = "") -> str:
+    """도움말에 적는 기본 자리 — argparse 가 `%` 를 서식으로 읽으니 `%%` 로 쓴다."""
+    return paths.shown(place, name).replace("%", "%%")
+
+
 NO_FOLLOW_HELP = (
     "run this installed rcm instead of the server's version "
-    "(default: follow the server; RCM_CLIENT_VERSION or ~/.config/rcm/client-version pins it)"
+    f"(default: follow the server; RCM_CLIENT_VERSION or {_shown('config', 'client-version')} "
+    "pins it)"
 )
 
 
@@ -7059,7 +7079,8 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--server", help="server URL (default: RCM_SERVER or client.toml)")
         sp.add_argument("--token", help="bearer token (default: RCM_TOKEN or client.toml)")
         sp.add_argument(
-            "--client-config", help="client.toml path (default: ~/.config/rcm/client.toml)"
+            "--client-config",
+            help=f"client.toml path (default: {_shown('config', 'client.toml')})",
         )
         # 하위 파서 쪽은 SUPPRESS — 주지 않았을 때 최상위 값을 덮지 않는다(§2.2)
         sp.add_argument(
@@ -7280,7 +7301,7 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="TOKEN",
         help="the submission's cancel token (default: the newest one rcm run saved for this job "
         "with this token in $XDG_STATE_HOME/rcm/submissions.json or "
-        "~/.local/state/rcm/submissions.json)",
+        f"{_shown('state', 'submissions.json')})",
     )
     cancel.add_argument(
         "--submission-id",
@@ -7448,10 +7469,13 @@ def build_parser() -> argparse.ArgumentParser:
     def server_opts(sp: argparse.ArgumentParser) -> None:
         sp.add_argument(
             "--config",
-            help="server.toml (default: $RCM_CONFIG, ./rcm.toml, ~/.config/rcm/server.toml)",
+            help="server.toml (default: $RCM_CONFIG, ./rcm.toml, "
+            f"{_shown('config', 'server.toml')})",
         )
         sp.add_argument(
-            "--data-dir", dest="data_dir", help="data directory (default: ~/.local/share/rcm)"
+            "--data-dir",
+            dest="data_dir",
+            help=f"data directory (default: {_shown('server_data')})",
         )
 
     serve = sub.add_parser("serve", help="run the job server on the build machine")
@@ -7554,7 +7578,7 @@ def build_parser() -> argparse.ArgumentParser:
     worker.add_argument(
         "--config",
         help="worker.toml path (repos, host sampler, data_dir; default without --server: "
-        "~/.config/rcm/worker.toml if it exists)",
+        f"{_shown('config', 'worker.toml')} if it exists)",
     )
     worker.add_argument("--data", help="worker data dir (workspaces, logs)")
     worker.add_argument(
@@ -7577,11 +7601,16 @@ def build_parser() -> argparse.ArgumentParser:
 
     init = sub.add_parser("init", help="write a starter config file (server, client or worker)")
     isub = init.add_subparsers(dest="init_kind", required=True)
-    iserver = isub.add_parser("server", help="~/.config/rcm/server.toml from the packaged example")
-    iclient = isub.add_parser("client", help="~/.config/rcm/client.toml pointing at your server")
+    iserver = isub.add_parser(
+        "server", help=f"{_shown('config', 'server.toml')} from the packaged example"
+    )
+    iclient = isub.add_parser(
+        "client", help=f"{_shown('config', 'client.toml')} pointing at your server"
+    )
     iclient.add_argument("--server", required=True, metavar="URL", help="http://build-machine:8787")
     iworker = isub.add_parser(
-        "worker", help="~/.config/rcm/worker.toml for another computer that runs jobs"
+        "worker",
+        help=f"{_shown('config', 'worker.toml')} for another computer that runs jobs",
     )
     iworker.add_argument(
         "--server",
@@ -7791,6 +7820,7 @@ def _main(argv: list[str] | None, *, follow_enabled: bool, execve: Any = os.exec
     global _DISCOVERY, _FOUND_SAID
     _DISCOVERY, _FOUND_SAID = None, False
     _PAIR_GATES.clear()
+    paths.reset_notices()
     follow._set_state(None)
     follow.set_pair_gate(None)
     if follow_enabled:
@@ -7799,6 +7829,8 @@ def _main(argv: list[str] | None, *, follow_enabled: bool, execve: Any = os.exec
         except KeyboardInterrupt:
             _err("interrupted")
             return 130
+        except paths.Moving:
+            code = None  # 옮기는 중이면 따라가지 않는다 — 명령이 그 줄을 말하고 끝난다
         if code is not None:
             return code
     if not (sys.argv[1:] if argv is None else argv):
@@ -7820,6 +7852,10 @@ def _main(argv: list[str] | None, *, follow_enabled: bool, execve: Any = os.exec
     args.follow_argv = list(sys.argv[1:] if argv is None else argv)
     try:
         return int(args.func(args) or 0)
+    except paths.Moving as e:
+        # 옮기는 중이다 — 자리를 고르던 명령이 아무것도 쓰지 않고 이 줄과 종료 1 로 끝난다
+        print(e.line, file=sys.stderr, flush=True)
+        return 1
     except SystemExit as e:  # _usage 가 SystemExit(2) 로 나온다
         return int(e.code or 0)
     except KeyboardInterrupt:

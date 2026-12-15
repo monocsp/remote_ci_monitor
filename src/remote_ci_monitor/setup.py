@@ -64,12 +64,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, TextIO
 
-from remote_ci_monitor import winapi, winfiles
+from remote_ci_monitor import paths, winapi, winfiles
 from remote_ci_monitor.core import doctor as dc
 from remote_ci_monitor.core import pairing as cpair
-from remote_ci_monitor.core import pick
+from remote_ci_monitor.core import pick, winrules
 from remote_ci_monitor.core import setup as core
-from remote_ci_monitor.core import winrules
 
 #: sqlite 파일의 첫 16바이트 — 헤더만 읽고 연결하지 않는다
 SQLITE_MAGIC = b"SQLite format 3\x00"
@@ -812,7 +811,9 @@ def scan_roles(environ: Mapping[str, str]) -> tuple[list[str], str | None]:
         except ConfigError:
             raise e from None
         roles = []
-        if (user_config_dir() / "worker.toml").is_file() or environ.get("RCM_WORKER_TOKEN"):
+        if (user_config_dir("worker.toml") / "worker.toml").is_file() or environ.get(
+            "RCM_WORKER_TOKEN"
+        ):
             roles.append(dc.ROLE_WORKER)
         # 클라이언트도 doctor.infer_roles 와 같은 규칙으로 찾는다(P6 재확인 5 · v1-3)
         try:
@@ -1051,6 +1052,12 @@ def _where(args: argparse.Namespace, world: World, role: str, **given: Any) -> c
     values.update(given)
     home = Path.home()
     fold = core.folds_case(world.platform)
+    if winapi.IS_WINDOWS and "config_folder" not in values:
+        # 4.9 — 설정 폴더는 `paths` 가 고른다(`XDG_CONFIG_HOME` 이 있으면 그것이 이긴다)
+        values["config_folder"] = paths.config_dir(
+            name=core.CONFIG_NAMES.get(role) if role in core.CONFIG_NAMES else None
+        )
+        values.setdefault("default_data_dir", str(paths.server_data_dir()))
     try:
         found = core.where(
             role,
@@ -1382,7 +1389,7 @@ def _main_config_seen(server_toml: Path) -> Path:
         Path(named).expanduser() if named else None,
         Path.cwd() / "rcm.toml",
         server_toml,
-        Path("~/.config/rcm/server.toml").expanduser(),
+        paths.legacy_config_dir() / "server.toml",
     ]
     return next((c for c in candidates if c is not None and os.path.lexists(c)), server_toml)
 
@@ -2507,6 +2514,8 @@ def _server(
     if port is None:
         port = ask.number("port", default_port, 1, 65535) if ask is not None else default_port
     template_data = core.template_value(template, "data_dir") or core.DEFAULT_DATA_DIR
+    if winapi.IS_WINDOWS:  # 4.9 — 기본 자리는 템플릿의 POSIX 글자가 아니라 `paths` 가 고른다
+        template_data = str(paths.server_data_dir())
     raw = args.data_dir
     if raw is None and ask is not None:
         shown = _where(args, world, role, default_data_dir=template_data).data_dir
@@ -2585,7 +2594,7 @@ def _worker_next_door(config: Path, world: World) -> str:
     OB1, 2026-11-26)."""
     from remote_ci_monitor.config import user_config_dir
 
-    worker = user_config_dir() / "worker.toml"
+    worker = user_config_dir("worker.toml") / "worker.toml"
     fold = core.folds_case(world.platform)
     here = core.place_key(real_path(config.parent), fold_case=fold)
     if worker.is_file() and core.place_key(real_path(worker.parent), fold_case=fold) != here:
@@ -2648,7 +2657,7 @@ def _boot_task(args: argparse.Namespace, world: World, plan: Plan, staged: Path)
         raise SetupUsage(f"cannot write the boot task: {e}") from None
     plan.files.append(Planned(staged, data, 0o644, "service"))
     plan.manager, plan.service = core.TASK, staged
-    plan.log = core.keeper_log(Path.home())
+    plan.log = paths.keeper_log()
     loaded = world.service_loaded(core.TASK, label)
     plan.preloaded = bool(loaded)
     forced = set(args.force or ()) & {"service", "all"}

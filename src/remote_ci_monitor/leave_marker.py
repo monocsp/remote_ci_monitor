@@ -21,7 +21,7 @@ import tomllib
 from pathlib import Path
 from typing import Any
 
-from remote_ci_monitor import winapi, winfiles
+from remote_ci_monitor import paths, winapi, winfiles
 
 try:
     import fcntl
@@ -201,7 +201,7 @@ def worker_file(config: Path) -> tuple[str | None, Path] | None:
     token = doc.get("token")
     token = token if isinstance(token, str) and token else None
     raw = doc.get("data_dir")
-    data = Path(raw if isinstance(raw, str) and raw else DEFAULT_DATA_DIR).expanduser()
+    data = Path(raw).expanduser() if isinstance(raw, str) and raw else paths.worker_data_dir()
     return token, data
 
 

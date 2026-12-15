@@ -35,7 +35,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from remote_ci_monitor import __version__, hostsample, runner, winapi, winproc
+from remote_ci_monitor import __version__, hostsample, paths, runner, winapi, winproc
 from remote_ci_monitor.core import capability as capcore
 from remote_ci_monitor.core import doctor as dc
 from remote_ci_monitor.core import jobenv, winrules
@@ -1272,7 +1272,7 @@ def _default_config_dir(config: Path, home: Path, config_dir: Path) -> bool:
     here = setup_core.place_key(config.parent.resolve(), fold_case=fold)
     return any(
         here == setup_core.place_key(d.resolve(), fold_case=fold)
-        for d in (config_dir, home / ".config" / "rcm")
+        for d in (config_dir, paths.legacy_config_dir(home=home))
     )
 
 
@@ -1466,7 +1466,9 @@ def infer_roles(environ: Mapping[str, str]) -> list[str]:
         lanes = section.get("lanes", 1)
         coordinator_only = isinstance(lanes, int) and lanes == 0
         roles.append(dc.ROLE_COORDINATOR if coordinator_only else dc.ROLE_COORDINATOR_WORKER)
-    if (user_config_dir() / "worker.toml").is_file() or environ.get("RCM_WORKER_TOKEN"):
+    if (user_config_dir("worker.toml") / "worker.toml").is_file() or environ.get(
+        "RCM_WORKER_TOKEN"
+    ):
         roles.append(dc.ROLE_WORKER)
     try:
         client = find_client_config(None)
@@ -2726,7 +2728,7 @@ class _Run:
 
         if self._service_file is None:
             first = user_config_dir()
-            legacy = Path(self.home) / ".config" / "rcm"
+            legacy = paths.legacy_config_dir(home=Path(self.home))
         else:
             home = env.get("HOME") or ""
             if not home:
@@ -2740,7 +2742,7 @@ class _Run:
             xdg = env.get("XDG_CONFIG_HOME") or ""
             if xdg.startswith("~"):
                 xdg = home + xdg[1:]
-            legacy = Path(home) / ".config" / "rcm"
+            legacy = paths.legacy_config_dir(home=Path(home))
             first = Path(xdg) / "rcm" if xdg else legacy
             if not first.is_absolute():
                 raise ConfigUnknown(

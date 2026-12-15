@@ -43,7 +43,7 @@ from pathlib import Path
 from typing import IO, Any, NoReturn
 
 import remote_ci_monitor
-from remote_ci_monitor import winapi, winfiles
+from remote_ci_monitor import paths, winapi, winfiles
 from remote_ci_monitor.clientwheel import PACKAGE, dist_info_name, wheel_filename
 from remote_ci_monitor.config import ConfigError
 from remote_ci_monitor.core import winrules
@@ -507,7 +507,9 @@ def pin_file_paths(environ: Mapping[str, str]) -> list[Path]:
     xdg = environ.get("XDG_CONFIG_HOME") or ""
     if xdg and os.path.isabs(xdg):
         out.append(Path(xdg) / "rcm" / PIN_FILE)
-    legacy = _home(environ) / ".config" / "rcm" / PIN_FILE
+    legacy = (
+        paths.config_dir(environ=environ, home=_home(environ), name=PIN_FILE, xdg=False) / PIN_FILE
+    )
     if legacy not in out:
         out.append(legacy)
     return out
@@ -905,12 +907,10 @@ def server_info(
 
 
 def cache_root(environ: Mapping[str, str] | None = None) -> Path:
-    """`$XDG_CACHE_HOME/rcm`(절대 경로일 때만), 아니면 `~/.cache/rcm`. 실제 경로로 푼다 — 권한은
-    링크를 푼 자리에서 본다(결정 152 · 164)."""
+    """`$XDG_CACHE_HOME/rcm`(절대 경로일 때만), 아니면 `~/.cache/rcm`(Windows 는 `paths` 가 고른다).
+    실제 경로로 푼다 — 권한은 링크를 푼 자리에서 본다(결정 152 · 164)."""
     env = os.environ if environ is None else environ
-    xdg = env.get("XDG_CACHE_HOME") or ""
-    base = Path(xdg) if xdg and os.path.isabs(xdg) else _home(env) / ".cache"
-    return Path(os.path.realpath(base / "rcm"))
+    return Path(os.path.realpath(paths.cache_dir(environ=env, home=_home(env))))
 
 
 def _unsafe(path: Path) -> str | None:

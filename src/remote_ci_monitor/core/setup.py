@@ -1258,6 +1258,7 @@ def where(
     service_file: str | None = None,
     data_dir: str | None = None,
     default_data_dir: str = DEFAULT_DATA_DIR,
+    config_folder: Path | None = None,
     fold_case: bool,
     expand_user: ExpandUser,
     resolve: Callable[[Path], Path] | None = None,
@@ -1271,7 +1272,9 @@ def where(
 
     기계에서 읽는 것은 없다: 대소문자 규칙(`fold_case`, `folds_case(platform)`)과 `~user` 를 푸는
     함수(`expand_user`), 심볼릭 링크를 푸는 함수(`resolve`, 설치 자리 비교용)는 호출자가
-    준다(P3 3라운드 v1-5)."""
+    준다(P3 3라운드 v1-5). `config_folder` 는 호출자가 이미 고른 설정 폴더다 — Windows 는 `paths`
+    가 새 배치와 옛 배치 가운데 고른 것을 준다(M14 4.9). 없으면 `XDG_CONFIG_HOME` 과 `home` 으로
+    푼다."""
     if role not in CONFIG_NAMES:
         raise SetupValueError(f"--role must be one of {', '.join(ROLES)} (got {role!r})")
     given = {"config": config, "service_file": service_file, "data_dir": data_dir, "label": label}
@@ -1280,7 +1283,11 @@ def where(
         raise SetupValueError(f"{' '.join(blank)} must not be empty")
     if label is not None and (problem := label_problem(label)):
         raise SetupValueError(problem)
-    folder = config_dir(environ, home=home, cwd=cwd, expand_user=expand_user)
+    folder = (
+        config_folder
+        if config_folder is not None
+        else config_dir(environ, home=home, cwd=cwd, expand_user=expand_user)
+    )
     conf = (
         abs_path(config, home=home, cwd=cwd, expand_user=expand_user)
         if config is not None

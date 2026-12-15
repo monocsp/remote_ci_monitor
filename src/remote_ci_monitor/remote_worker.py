@@ -49,6 +49,7 @@ from remote_ci_monitor import (
     leave_cleanup,
     leave_marker,
     leave_notifier,
+    paths,
     ssh_offer,
     winapi,
     winfiles,
@@ -2337,7 +2338,7 @@ class RemoteWorker:
         config_dir = self.handover_config_dir or (
             Path(self.config.path).parent if self.config.path else user_config_dir()
         )
-        data = self.handover_server_data or Path("~/.local/share/rcm").expanduser()
+        data = self.handover_server_data or paths.server_data_dir()
         return become.HandoverRunner(
             self.client,
             pair_secret=self.config.pair_secret,
