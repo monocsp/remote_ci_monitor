@@ -36,7 +36,7 @@ only what detection (Step 1) could not answer, and state the default with each q
 | 1 | Repository name — the `name` of the `[[repos]]` entry in the rcm server's `server.toml` | the `repo = "…"` value of an existing rcm presets file in the project; else the project folder name |
 | 2 | Platforms shipped: `ios,android`, `ios` or `android` | `ios,android` when `ios/` and `android/` (or `*.xcodeproj` and `build.gradle*`) both exist; else the one that exists |
 | 3 | Name of the environment variable the jobs receive the secrets folder in (`^[A-Z][A-Z0-9_]*$`) | `<REPO>_SECRETS`, repo upper-cased, `-` → `_` |
-| 4 | Path of the rcm server's `server.toml` to verify against, or `skip` | `~/.config/rcm/server.toml` when it exists; else `skip` (the two TOML files are handed to the server owner) |
+| 4 | Path of the rcm server's `server.toml` to verify against, or `skip` | `~/.config/rcm/server.toml` (Windows: `%LOCALAPPDATA%\rcm\config\server.toml`) when it exists; else `skip` (the two TOML files are handed to the server owner) |
 
 `--force` in the request ("/rcm-store-connect --force") overwrites every file that differs;
 `FORCE_FILES="path1 path2"` overwrites only those. Files the skill itself wrote earlier are

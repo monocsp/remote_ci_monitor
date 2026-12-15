@@ -40,7 +40,7 @@ The contract is `docs/m5r-workplan.md` in remote_ci_monitor: §2 for the design,
 
 The scripts live under `~/.config/rcm/scripts/` on the build machine because launchd agents
 cannot read `~/Documents`. The three scripts import `rcm_ci_config.py` from their own folder;
-copy all of them together.
+copy all of them together. (On a Windows build machine `~/.config/rcm` is `%LOCALAPPDATA%\rcm\config`.)
 
 ## Inputs it asks for
 

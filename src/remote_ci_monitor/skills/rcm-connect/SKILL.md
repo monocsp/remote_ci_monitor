@@ -41,7 +41,7 @@ Tiers, so expectations are right from the first sentence:
    it is wired by the store skill (`release_version.sh`, the `release-version` preset and the
    `version = …` profile line) and recorded in the header as `version: yes|no`.
 5. **Server config path** — the build machine's `server.toml` used for the candidate check.
-   Default: `~/.config/rcm/server.toml` if it exists, else `skip` (the check then runs on a
+   Default: `~/.config/rcm/server.toml` (Windows: `%LOCALAPPDATA%\rcm\config\server.toml`) if it exists, else `skip` (the check then runs on a
    minimal candidate).
 6. **Secrets env var name** — the variable jobs receive the secrets folder in. Default:
    `<REPO>_SECRETS` upper-cased.

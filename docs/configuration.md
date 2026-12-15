@@ -3381,7 +3381,7 @@ otherwise: `follow`, `installed` (run this install) or a version such as `0.8.0`
 after `#` are ignored. `--no-follow` beats `RCM_CLIENT_VERSION`, which beats `client-version`.
 With none of them a wheel install follows and an editable install does not. `rcm worker` reads
 the same setting (and takes `--no-follow` too). Downloaded clients live in `$XDG_CACHE_HOME/rcm`
-(`~/.cache/rcm`, on Windows `%USERPROFILE%\.cache\rcm`). See
+(`~/.cache/rcm`, on Windows `%LOCALAPPDATA%\rcm\cache`, or `%USERPROFILE%\.cache\rcm` on a computer set up before 1.1.0). See
 [keeping clients on the server's version](operating.md#keeping-clients-on-the-servers-version).
 
 `worker.toml` keys: `server` (a URL, or `"auto"` to find it over mDNS, for a paired worker),
