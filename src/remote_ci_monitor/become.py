@@ -25,7 +25,7 @@ from types import SimpleNamespace
 from typing import Any
 from urllib.parse import urlsplit
 
-from remote_ci_monitor import __version__
+from remote_ci_monitor import __version__, winapi, winfiles
 from remote_ci_monitor.client import ClientError
 from remote_ci_monitor.core import handover as ch
 from remote_ci_monitor.core import setup as core_setup
@@ -261,6 +261,14 @@ def _unique(path: Path) -> Path:
     return out
 
 
+def _release(fd: int) -> None:
+    """`_take_lock` 이 쥔 잠금을 놓고 닫는다."""
+    if winapi.IS_WINDOWS:
+        winfiles.unlock(fd)
+    else:
+        os.close(fd)
+
+
 class HandoverRunner:
     """B 의 러너 — `run()` 이 블로킹으로 돈다. `heard()` 는 워커의 heartbeat 스레드가 부른다."""
 
@@ -427,26 +435,34 @@ class HandoverRunner:
         """`helper-handover.lock` 을 쥔다. 쥔 쪽이 있으면 30초까지 기다리고 안 되면 거짓이다 —
         그동안 `handover-run.json` 에는 손대지 않는다."""
         self.worker_data.mkdir(parents=True, exist_ok=True)
-        fd = os.open(
-            self.worker_data / LOCK_FILE,
-            os.O_RDWR | os.O_CREAT | getattr(os, "O_CLOEXEC", 0),
-            0o600,
-        )
+        path = self.worker_data / LOCK_FILE
+        if winapi.IS_WINDOWS:
+            fd = None  # 잠글 때마다 `winfiles` 가 연다
+        else:
+            fd = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, "O_CLOEXEC", 0), 0o600)
         began = self.deps.mono_fn()
         while True:
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except OSError:
+            if winapi.IS_WINDOWS:
+                fd = winfiles.try_lock(path)
+                locked = fd is not None
+            else:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    locked = True
+                except OSError:
+                    locked = False
+            if not locked:
                 if self.deps.mono_fn() - began >= LOCK_WAIT_SECONDS or self.deps.wait(1.0):
-                    os.close(fd)
+                    if fd is not None:
+                        os.close(fd)
                     return False
                 continue
             try:  # 기다리는 사이 앞 러너가 파일을 지웠다면 새 파일에서 다시 쥔다
-                same = os.fstat(fd).st_ino == os.stat(self.worker_data / LOCK_FILE).st_ino
+                same = os.fstat(fd).st_ino == os.stat(path).st_ino
             except OSError:
                 same = False
             if not same:
-                os.close(fd)
+                _release(fd)
                 return self._take_lock()
             self._lock_fd = fd
             return True
@@ -455,7 +471,7 @@ class HandoverRunner:
         if self._lock_fd is not None:
             if not self._run_path.exists():  # 남길 진행이 없으면 잠금 파일도 남기지 않는다
                 (self.worker_data / LOCK_FILE).unlink(missing_ok=True)
-            os.close(self._lock_fd)  # 닫으면 잠금도 풀린다
+            _release(self._lock_fd)  # 닫으면 잠금도 풀린다
             self._lock_fd = None
 
     def run(self) -> str:

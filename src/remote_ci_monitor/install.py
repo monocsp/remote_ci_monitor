@@ -29,7 +29,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, TextIO
 
-from remote_ci_monitor import __version__, leave_marker
+from remote_ci_monitor import __version__, leave_marker, winapi, winfiles
 from remote_ci_monitor import setup as rcm_setup
 from remote_ci_monitor.core import install as ci
 from remote_ci_monitor.core import setup as core_setup
@@ -1156,6 +1156,15 @@ def locked(env: Env) -> Iterator[None]:
     """설치 자리 밖의 잠금 — 기다리지 않는다(§4.1). 다른 실행이 쥐고 있으면 `Busy`."""
     path = env.lock_path
     path.parent.mkdir(parents=True, exist_ok=True)
+    if winapi.IS_WINDOWS:
+        held = winfiles.try_lock(path)
+        if held is None:
+            raise Busy(ci.ANOTHER_RUNNING)
+        try:
+            yield
+        finally:
+            winfiles.unlock(held)
+        return
     fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
     try:
         try:

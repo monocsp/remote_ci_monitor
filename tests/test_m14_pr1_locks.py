@@ -13,6 +13,7 @@ import errno
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -262,7 +263,12 @@ def test_wm4_a_notifier_in_another_process_holds_the_lock_until_it_dies(tmp_path
         finally:
             other.kill()
             other.wait(timeout=30)
-    state, fd = leave_marker.notifier_lock(path)  # 죽은 프로세스의 잠금은 풀린다
+    # 죽은 프로세스의 잠금은 풀린다. 언제 풀리는지는 Windows 가 정하므로 잠깐 다시 해 본다
+    for _ in range(500):
+        state, fd = leave_marker.notifier_lock(path)
+        if state != "held":
+            break
+        time.sleep(0.01)
     assert state == "mine"
     winfiles.unlock(fd)
 
@@ -403,6 +409,10 @@ def test_wm7_off_windows_every_lock_place_still_calls_flock_and_never_winfiles(
 
     seen = FakeFcntl()
     monkeypatch.setattr(become, "fcntl", seen)
+    (tmp_path / "wd").mkdir()
+    (tmp_path / "wd" / become.RUN_FILE).write_bytes(
+        b"{}"
+    )  # 진행이 남으면 잠금 파일을 지우지 않는다
     runner = runner_in(tmp_path, [0.0])
     assert runner._take_lock() is True and seen.calls == [wanted]
     runner._drop_lock()
@@ -435,7 +445,10 @@ def test_pr1_the_helper_lock_waits_its_seconds_then_gives_up(locks, tmp_path):
     assert second is None and waited == [1.0, 1.0, 1.0]
     third = worker_helper._flock(path, clock=lambda: 0.0, wait=lambda s: None, seconds=1.0)
     assert third is not None
-    winfiles.unlock(third)
+    worker_helper._release(third)  # 놓는다 — 다시 쥘 수 있다
+    fourth = winfiles.try_lock(path)
+    assert fourth is not None
+    winfiles.unlock(fourth)
 
 
 def test_pr1_the_installer_lock_does_not_wait_and_says_busy(locks, tmp_path):

@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Any, TextIO
 
 import remote_ci_monitor
+from remote_ci_monitor import winapi, winfiles
 
 try:
     import fcntl
@@ -273,6 +274,15 @@ def _flock(
 ) -> int | None:
     """`path` 에 배타 잠금을 건다. 쥔 쪽이 있으면 `seconds` 까지 기다리고 안 되면 None."""
     path.parent.mkdir(parents=True, exist_ok=True)
+    if winapi.IS_WINDOWS:
+        began = clock()
+        while True:
+            held = winfiles.try_lock(path)
+            if held is not None:
+                return held
+            if clock() - began >= seconds:
+                return None
+            wait(1.0)
     fd = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, "O_CLOEXEC", 0), 0o600)
     began = clock()
     while True:
@@ -284,6 +294,14 @@ def _flock(
                 os.close(fd)
                 return None
             wait(1.0)
+
+
+def _release(fd: int) -> None:
+    """`_flock` 의 잠금을 놓고 닫는다."""
+    if winapi.IS_WINDOWS:
+        winfiles.unlock(fd)
+    else:
+        os.close(fd)
 
 
 def _retired(
@@ -315,7 +333,7 @@ def _retired(
             return _done(emit, False, "retired: the cleanup did not finish — will try again")
         return _done(emit, True, "retired: cleaned")
     finally:
-        os.close(fd)
+        _release(fd)
 
 
 def _handover(
