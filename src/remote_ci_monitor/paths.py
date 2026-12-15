@@ -53,10 +53,10 @@ _NEW_NAMES = {
 #: 이름을 주지 않았을 때 설정 폴더에 「rcm 의 파일이 있다」고 보는 파일
 _CONFIG_FILES = ("server.toml", "worker.toml", "client.toml", "client-version")
 
-#: 옮길 수 있는 이름의 닫힌 목록(4.9 의 1) — 설정 · 데이터 · 상태 · 캐시 · 로그의 정해진 이름이다.
-#: `.moving.json` 의 `names` 는 이 안에서만 받는다. 설치기(PR9)도 같은 목록을 쓴다.
 #: 지킴이의 로그 파일 이름 — 넘어간 것은 뒤에 `.1` 이 붙는다
 KEEPER_LOG = "worker.log"
+#: 옮길 수 있는 이름의 닫힌 목록(4.9 의 1) — 설정 · 데이터 · 상태 · 캐시 · 로그의 정해진 이름이다.
+#: `.moving.json` 의 `names` 는 이 안에서만 받는다. 설치기(PR9)도 같은 목록을 쓴다.
 MOVE_NAMES = (
     # 설정 자리(`config`): 설정 파일과 따라가기 핀, 서버가 옮겨 갔다는 기록, 서비스 파일 폴더
     "server.toml",
@@ -79,11 +79,15 @@ MOVE_NAMES = (
     KEEPER_LOG + ".1",
 )
 #: 옮기는 이름이 아닌 것 — 닫힌 목록에 넣지 않고 이름을 붙여 거른다. 잠금(`*.lock`: 설정의
-#: `<config>.lock`, `submissions.json.lock`, `helper-*.lock`, `left.lock`)과 임시 파일(`*.tmp`,
-#: `.tmp-*`, `.trash-*`)은 순간만 있고 옮길 내용이 없다. `handover-replaced-<hid>` ·
-#: `handover-failed-<hid>` 는 인계마다 이름이 달라 닫을 수 없는 동적 폴더라 접두사로 거른다.
-TRANSIENT_SUFFIXES = (".lock", ".tmp")
+#: `<config>.lock`, `submissions.json.lock`, `helper-*.lock`, `left.lock`)과 임시 파일은 순간만
+#: 있고 옮길 내용이 없다. 임시 파일은 `*.tmp` · `*.new`(setup 의 「없을 때만」 쓰기), `.tmp-*` ·
+#: `.trash-*` 접두사, 그리고 앞에 점이 붙은 `TRANSIENT_DOT_TEMP` 모양이다. `handover-replaced-<hid>`
+#: · `handover-failed-<hid>` 는 인계마다 이름이 달라 닫을 수 없는 동적 폴더라 접두사로 거른다.
+TRANSIENT_SUFFIXES = (".lock", ".tmp", ".new")
 TRANSIENT_PREFIXES = (".tmp-", ".trash-", "handover-replaced-", "handover-failed-")
+#: 앞에 점이 붙은 임시 이름 — `winfiles.write_private` 의 `.<이름>.<hex8>`(그 이름이 또 임시
+#: 이름이면 점이 둘) 과 설정 잠금 안의 마무리가 옆으로 옮겨 둔 `.<이름>.rcm-left-<hex32>`
+TRANSIENT_DOT_TEMP = re.compile(r"^\.[^/\\]+\.(?:[0-9a-f]{8}|rcm-left-[0-9a-f]{32})$")
 #: rcm 의 두 작업 이름 — `.moving.json` 의 `tasks` 는 이 이름을 키로 하고 값은 켜져 있었나(bool)다.
 #: `core.setup.STANDARD_LABELS` 와 같은 글자다(시험이 맞춘다). `core.setup` 은 끌어오지 않는다.
 TASK_NAMES = ("com.remote-ci-monitor.server", "com.remote-ci-monitor.worker")
@@ -178,7 +182,11 @@ def new_root(environ: Mapping[str, str] | None = None) -> Path | None:
 
 def is_transient(name: str) -> bool:
     """잠금 · 임시 · 동적 이름 — 옮기는 이름의 닫힌 목록에 들지 않는 것(`TRANSIENT_*`)."""
-    return name.endswith(TRANSIENT_SUFFIXES) or name.startswith(TRANSIENT_PREFIXES)
+    return (
+        name.endswith(TRANSIENT_SUFFIXES)
+        or name.startswith(TRANSIENT_PREFIXES)
+        or TRANSIENT_DOT_TEMP.match(name) is not None
+    )
 
 
 def _trusted(doc: dict[str, Any]) -> bool:
