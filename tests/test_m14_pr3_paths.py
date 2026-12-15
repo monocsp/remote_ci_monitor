@@ -674,33 +674,83 @@ def test_wm68_doctor_looks_for_each_file_in_its_own_layout(mixed):
     assert run_.config_dirs({}, "client.toml")[0] == mixed.root / "config"
 
 
+def nameless_config_calls(tree) -> list[int]:
+    """`user_config_dir` · `config_dir` 를 파일 이름 없이 부른 줄. `user_config_dir(name)` 은 첫
+    자리 인자가 이름이고 `paths.config_dir(*, name=)` 은 키워드뿐이다. `None` 이어도 없는 것이다.
+    `core.setup` 의 순수 함수 `config_dir(environ, ...)` 는 다른 함수라 거른다."""
+    import ast
+
+    names = ("user_config_dir", "config_dir")
+    core_aliases = {
+        a.asname or a.name
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom)
+        for a in node.names
+        if node.module == "remote_ci_monitor.core.setup"
+        or (node.module == "remote_ci_monitor.core" and a.name == "setup")
+    }
+    lines = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        fn = node.func
+        if isinstance(fn, ast.Name) and fn.id in names:
+            called, owner = fn.id, None
+        elif isinstance(fn, ast.Attribute) and fn.attr in names:
+            called, owner = fn.attr, fn.value
+        else:
+            continue
+        if isinstance(owner, ast.Name) and owner.id in core_aliases:
+            continue
+        given = node.args[0] if node.args and called == "user_config_dir" else None
+        for kw in node.keywords:
+            if kw.arg == "name":
+                given = kw.value
+        if given is None or (isinstance(given, ast.Constant) and given.value is None):
+            lines.append(node.lineno)
+    return lines
+
+
 def test_wm68_no_call_site_asks_for_the_config_folder_without_a_file_name():
     import ast
 
     src = Path(config.__file__).parent
     bare = []
     for path in sorted(src.rglob("*.py")):
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-            if not isinstance(node, ast.Call):
-                continue
-            fn = node.func
-            if isinstance(fn, ast.Name) and fn.id == "user_config_dir":
-                given = node.args[0] if node.args else None  # 첫 자리 인자가 이름이다
-            elif (
-                isinstance(fn, ast.Attribute)
-                and fn.attr == "config_dir"
-                and isinstance(fn.value, ast.Name)
-                and fn.value.id == "paths"
-            ):
-                given = None  # `paths.config_dir` 의 이름은 키워드로만 준다
-            else:
-                continue
-            for kw in node.keywords:
-                if kw.arg == "name":
-                    given = kw.value
-            if given is None or (isinstance(given, ast.Constant) and given.value is None):
-                bare.append(f"{path.name}:{node.lineno}")
+        if path.name == "setup.py" and path.parent.name == "core":
+            continue  # 순수 함수 `config_dir(environ, ...)` 를 정의하는 모듈이다
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        bare += [f"{path.name}:{n}" for n in nameless_config_calls(tree)]
     assert bare == []
+
+
+@pytest.mark.parametrize(
+    ("code", "flagged"),
+    [
+        ("config.user_config_dir()", True),
+        ("p.config_dir()", True),
+        ("paths.config_dir(xdg=False)", True),
+        ("config.user_config_dir(name=None)", True),
+        ("user_config_dir(None)", True),
+        ("config.user_config_dir('worker.toml')", False),
+        ("paths.config_dir(name='worker.toml')", False),
+        ("core.config_dir(environ)", True),  # 이 줄의 `core` 는 들여온 적이 없는 이름이다
+    ],
+)
+def test_wm68_the_ast_check_sees_attribute_calls_too(code, flagged):
+    import ast
+
+    assert bool(nameless_config_calls(ast.parse(code))) is flagged, code
+
+
+def test_wm68_the_ast_check_skips_the_core_setup_module_only():
+    import ast
+
+    tree = ast.parse(
+        "from remote_ci_monitor.core import setup as core\ncore.config_dir(environ)\n"
+        "other.config_dir()\n"
+    )
+    assert nameless_config_calls(tree) == [3]
 
 
 # ── P3 1라운드: 한 번 고른 자리 · 사람이 준 설정 · 지킴이 · golive ─────────────────────
@@ -869,10 +919,111 @@ def test_wm151_the_closed_list_holds_the_files_the_runtime_writes_under_the_plac
 
 def test_wm151_the_task_names_equal_the_ones_setup_registers():
     assert set(paths.TASK_NAMES) == set(core_setup.STANDARD_LABELS.values())
-    import ast  # paths 가 core.setup 을 `import` 마다 끌어오지 않는다
+
+
+def test_wm151_paths_imports_nothing_from_core():
+    import ast  # paths 가 core 를 끌어오면 `paths` 를 부르는 모든 곳이 core.setup 을 들인다
 
     tree = ast.parse(Path(paths.__file__).read_text(encoding="utf-8"))
-    imported = {
-        node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.module
-    }
-    assert not [m for m in imported if m.startswith("remote_ci_monitor.core")]
+    pulled = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            pulled += [a.name for a in node.names if a.name.startswith("remote_ci_monitor.core")]
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            if node.module.startswith("remote_ci_monitor.core"):
+                pulled.append(node.module)
+            elif node.module == "remote_ci_monitor":
+                pulled += [a.name for a in node.names if a.name == "core"]
+    assert pulled == []
+
+
+@pytest.fixture
+def writers(pc, monkeypatch):
+    """진짜 쓰기 함수가 자리에 만드는 이름을 모은다 — 임시 파일 이름은 순간 나타났다 사라진다."""
+    from remote_ci_monitor import winfiles
+
+    seen: set[str] = set()
+    real_replace, real_link, real_rename = os.replace, os.link, os.rename
+
+    def create(path):
+        seen.add(Path(path).name)
+        return os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0))
+
+    def replace(src, dst, **kw):
+        seen.update((Path(src).name, Path(dst).name))
+        return real_replace(src, dst)
+
+    def link(src, dst, **kw):
+        seen.update((Path(src).name, Path(dst).name))
+        return real_link(src, dst, **kw)
+
+    def rename(src, dst, **kw):
+        seen.update((Path(src).name, Path(dst).name))
+        return real_rename(src, dst, **kw)
+
+    monkeypatch.setattr(winfiles, "create_private", create)
+    monkeypatch.setattr(winfiles, "replace", replace)
+    monkeypatch.setattr(os, "link", link)
+    monkeypatch.setattr(os, "rename", rename)
+    return SimpleNamespace(seen=seen, config=pc.root / "config", state=pc.root / "state")
+
+
+def test_wm151_every_name_the_writers_put_in_a_place_is_listed_or_transient(writers, pc):
+    from remote_ci_monitor import follow, leave_cleanup, winfiles
+
+    cfg = writers.config
+    cfg.mkdir(parents=True)
+    writers.state.mkdir(parents=True)
+    cache = pc.root / "cache"
+    cache.mkdir(parents=True)
+    winfiles.write_private(cfg / "worker.toml", b"x")  # 설정 파일을 바꿔 쓴다
+    setup.write_synced(cfg / "server.toml", b"x", 0o600)  # Windows 가지 — 덮어쓰기
+    setup.write_synced(cfg / "client.toml", b"x", 0o600, exclusive=True)  # 「없을 때만」
+    submissions._write(writers.state / submissions.STATE_FILE, [{"id": "a"}])
+    follow.save_record(cache, None, server="http://x:8787", failed_at=1.0)
+    # 설정 잠금 안의 마무리가 설정을 옆으로 옮겼다 지운다
+    leave_cleanup._put_config_aside_and_remove(cfg / "worker.toml", "0" * 64)
+    leftovers = {n for place in (cfg, writers.state, cache) for n in os.listdir(place)}
+    names = writers.seen | leftovers
+    assert {"worker.toml", "server.toml", "client.toml", "submissions.json", "follow.json"} <= names
+    unknown = sorted(n for n in names if n not in paths.MOVE_NAMES and not paths.is_transient(n))
+    assert unknown == []
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        ".worker.toml.1a2b3c4d",  # winfiles.write_private 의 임시 파일
+        ".client.toml.4242.1a2b3c4d.new",  # write_synced(exclusive) 의 임시 파일
+        "..client.toml.4242.1a2b3c4d.new.5e6f7a8b",  # 그 임시 파일을 write_private 로 쓴 임시 파일
+        ".worker.toml.rcm-left-" + "ab" * 16,  # 옮기다 만 설정
+        ".follow-x1y2z3.tmp",
+        "submissions.json.4242.tmp",
+    ],
+)
+def test_wm151_the_temp_shapes_the_runtime_writes_are_transient(name):
+    assert paths.is_transient(name)
+
+
+@pytest.mark.parametrize(
+    "name", [".gitignore", ".env", "notes.1a2b3c4d", "worker.toml", ".worker.toml.bak"]
+)
+def test_wm151_a_real_name_is_not_taken_for_a_temp_file(name):
+    assert not paths.is_transient(name)
+
+
+def test_wm119_rcm_run_refuses_before_it_talks_to_the_server(pc, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "_refused_on_windows", lambda args: None)  # PR4 가 서버 명령을 연다
+    mark(pc, {"phase": "moving"})
+    touched: list[str] = []
+
+    class Client:
+        def __getattr__(self, name):
+            touched.append(name)
+            raise AssertionError(f"a moving PC must not use the client ({name})")
+
+    monkeypatch.setattr(cli, "_client", lambda args: Client())
+    code, out, err = run(capsys, ["run", "demo"])
+    assert (code, out) == (1, "")
+    assert paths.MOVING_LINE in err
+    assert touched == []  # 서버에 아무것도 보내지 않았다
