@@ -913,3 +913,21 @@ def test_cj28_help_names_both_flags(capsys):
 
 def test_python_line_helper_matches_platform():
     assert platform.python_version() in python_line()
+
+
+def test_cj16_the_candidate_script_still_reads_the_plain_rows(fake, tmp_path, capsys):
+    # CJ16
+    import importlib.util
+
+    templates = Path(cli.__file__).parent / "skills" / "rcm-store-connect" / "templates"
+    spec = importlib.util.spec_from_file_location(
+        "rcm_candidate_m14", templates / "rcm_candidate.py"
+    )
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    fake.route("GET", "/api/status", status([preset("app"), preset("oplan")]))
+    cfg = str(server_toml(tmp_path, fake, OTHER_REPO_TOML))
+    code, out, _ = run(capsys, "--config", cfg)
+    _shown, bad, release_seen = mod.classify_rows(out, "other")
+    assert code == 1 and release_seen and bad == 1
