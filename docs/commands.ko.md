@@ -22,7 +22,7 @@
 | `rcm artifacts N [--fetch --output DIR] [--force] [--dry-run] [--resume]` | 작업이 만든 파일을 보고, 받는다. `rcm run --fetch-artifacts` 는 제출한 트리로 한 번에 가져온다 |
 | `rcm keep N [--json]` | 묶음이 남아 있는 작업을 [보관함](configuration.md#keeping-a-jobs-files-the-shelf)에 넣고 링크를 찍는다(도는 작업은 끝나면 들어간다) |
 | `rcm shelf [--state active\|stale\|all] [--preset P] [--json]` · `rcm shelf get N\|URL --output DIR` · `rcm shelf rm N` | 보관함 목록과 각 항목이 정리 대기로 넘어가는 날. `get` 은 보관한 파일을 어느 컴퓨터에서든 토큰 없이 다시 받는다(`--latest PRESET [--branch B]`, `--file PATH`). `rm` 은 그 자리에서 지운다(관리자) |
-| `rcm check [--config PATH]` | 서버, 이 컴퓨터의 토큰, 프리셋, 디스크가 준비됐는지 확인한다. 행마다 `ok` · `warn` · `FAIL` 이고 `FAIL` 이 하나라도 있으면 종료 코드 1 이다. `--config server.toml` 이면 그 서버의 데이터 폴더도 본다 |
+| `rcm check [--config PATH] [--preset NAME]… [--json]` | 서버, 이 컴퓨터의 토큰, 프리셋, 디스크가 준비됐는지 확인한다. 행마다 `ok` · `warn` · `FAIL` 이고 `FAIL` 이 하나라도 있으면 종료 코드 1 이다. `--config server.toml` 이면 그 서버의 데이터 폴더도 본다. `--preset NAME`(여러 번)은 그 프리셋이 필요로 하는 것만 따진다. 다른 프리셋이나 레포에만 속한 `FAIL` 은 `warn` 으로 보이고 종료 코드의 규칙은 그대로다. `--json` 은 줄을 문서 하나로 찍는다([키](usage.ko.md#프리셋-하나만-json-으로)) |
 | `rcm version [--json]` | 설치된 판과, 따라가는 서버의 판 |
 | `rcm presets [--json]` | 서버가 제공하는 프리셋과 입력 |
 | `rcm discover [--json] [--timeout S]` | 이 네트워크의 rcm 서버들(mDNS). 발견으로 정해지면 `rcm check` 가 `(found on this network)` 를 붙인다 |
