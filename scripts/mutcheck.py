@@ -649,6 +649,28 @@ MUTANTS = (
         ),
     ),
     Mutant(
+        # `placement` 가 없는 항목도 다른 풀로 면제된다 — 모르는데 면제한다(P3 LOW 2)
+        name="m14-other-pool-ignores-placement",
+        path="src/remote_ci_monitor/cli.py",
+        old='    if placement != "pool":  # mutcheck: m14-other-pool-ignores-placement\n',
+        new="    if False:\n",
+        tests=(
+            "tests/test_check_pool_tools_m14.py::"
+            + "test_cj44_service_tools_graded_as_before[e]",
+        ),
+    ),
+    Mutant(
+        # `pool` 이 없는 항목도 다른 풀로 본다 — 모르는데 면제하거나 터진다(P3 LOW 2)
+        name="m14-other-pool-ignores-missing-pool",
+        path="src/remote_ci_monitor/cli.py",
+        old="    if not isinstance(pool, str):  # mutcheck: m14-other-pool-ignores-missing-pool\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_check_pool_tools_m14.py::"
+            + "test_cj44_service_tools_graded_as_before[f]",
+        ),
+    ),
+    Mutant(
         # 기본 풀 프리셋도 면제된다 — 진짜로 없는 도구를 숨긴다
         name="m14-default-pool-tools-exempt",
         path="src/remote_ci_monitor/cli.py",

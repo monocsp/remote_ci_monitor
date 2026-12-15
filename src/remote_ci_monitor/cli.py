@@ -4702,7 +4702,9 @@ def _runs_on_other_pool(placement: Any, pool: Any, pools: Any) -> bool:
     `pool` 프리셋이고 그 `pool` 이 `default` 가 아니며 `pools` 에도 `default` 가 없을 때만 참이다.
     값이 하나라도 없거나 꼴이 다르면 거짓이다 — 모르면 면제하지 않고 지금처럼 매긴다.
     """
-    if placement != "pool" or not isinstance(pool, str):
+    if placement != "pool":  # mutcheck: m14-other-pool-ignores-placement
+        return False
+    if not isinstance(pool, str):  # mutcheck: m14-other-pool-ignores-missing-pool
         return False
     if not isinstance(pools, (list, tuple)):
         return False

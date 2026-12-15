@@ -85,15 +85,19 @@ def test_cj33_other_pool_local_tools_do_not_fail(fake, tmp_path, capsys):
     assert code == 0, out
 
 
-@pytest.mark.parametrize("case", ["a", "b", "c"])
+@pytest.mark.parametrize("case", ["a", "b", "c", "e", "f"])
 def test_cj44_service_tools_graded_as_before(fake, tmp_path, capsys, case):
     # CJ44
     if case == "a":
         name, entry = "lx2", preset("lx2", placement="pool", pool="linux", pools=["default"])
     elif case == "b":
         name, entry = "lx", preset("lx", **LINUX)
-    else:
+    elif case == "c":
         name, entry = "lx", {k: v for k, v in preset("lx", **LINUX).items() if k != "pools"}
+    else:
+        # (e) `placement` 없음 · (f) `pool` 없음 — 모르면 면제하지 않는다(P3 LOW 2)
+        gone = "placement" if case == "e" else "pool"
+        name, entry = "lx", {k: v for k, v in preset("lx", **LINUX).items() if k != gone}
     service_fake(fake, {name: CARGO_MISSING}, [preset("app"), entry])
     if case == "b":
         fake.route("GET", "/api/status", {"error": "boom"}, status=500)
