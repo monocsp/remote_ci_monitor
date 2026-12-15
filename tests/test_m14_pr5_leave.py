@@ -145,6 +145,7 @@ def fake_windows(monkeypatch) -> None:
     """Windows 에만 있는 부품을 어느 OS 에서나 도는 것으로 바꾼다."""
     monkeypatch.setattr(winapi, "IS_WINDOWS", True)
     monkeypatch.setattr(winfiles, "owned_by_me", lambda path: True)
+    monkeypatch.setattr(winfiles, "private_problem", lambda target: None)
 
     def write_private(path, data, **_kw):
         tmp = Path(f"{path}.tmp-private")
