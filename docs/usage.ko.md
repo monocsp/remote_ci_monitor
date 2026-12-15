@@ -725,6 +725,37 @@ WSL 안의 워커는 평범한 Linux 워커다. Windows 에서 더 할 일은 WS
     [keeping clients on the server's version](operating.md#keeping-clients-on-the-servers-version)을
     본다.
 
+#### 프리셋 하나만, JSON 으로
+
+공유 서버에서 게이트에 필요한 것은 모든 프리셋이 아니라 자기 프리셋이 멀쩡한 것이다.
+`rcm check --preset gate` 는 `gate` 가 필요로 하는 것만 따진다. 그 풀, 그 도구, 그 `checks`,
+그 레포의 릴리스 프로필이다. 다른 프리셋이나 다른 레포에만 속한 `FAIL` 줄은 글을 그대로 둔 채
+`warn` 으로 찍히고 끝에 ` · not needed by --preset gate` 가 붙는다. 그 줄은 종료 코드를 1 로
+만들지 않는다. 모든 프리셋이 필요로 하는 줄(`python`, `server`, `token`, `presets`, `storage`
+등)과 rcm 이 원인을 가리지 못한 줄은 `FAIL` 로 남는다. 서버에 없는 이름을 주면 `FAIL` 인
+`preset` 줄이 더해진다. 프리셋 여럿을 보려면 `--preset` 을 여러 번 준다.
+
+`rcm check --json` 은 같은 줄을 같은 차례로 stdout 에 JSON 문서 하나로 찍는다. `server moved`
+같은 알림은 stderr 에 남는다. 종료 코드는 `--json` 이 없을 때와 같다. `fail` 줄이 없으면 `0`,
+있으면 `1`, 사용법 오류는 `2` 다. 예상하지 못한 오류로 검사가 멈춰도 `--json` 은 마지막 줄이
+`fail` 상태의 `check` 인 문서를 찍고 1 로 끝난다.
+
+| 키 | 담는 것 |
+|---|---|
+| `check_version` | `1`. 다음 판은 키를 더하기만 한다 |
+| `ok` | `exit` 가 `0` 일 때만 `true` |
+| `exit` | 프로세스의 종료 코드. `fail` 줄이 없으면 `0`, 하나라도 있으면 `1` |
+| `presets` | 겹친 이름을 접은 `--preset` 이름 목록. `--preset` 이 없으면 `null` |
+| `rows` | 글 출력과 같은 차례의 줄 목록. 항목마다 `name`, `state`, `detail`, `downgraded` 가 있다 |
+| `rows[].name` | 찍힌 줄 이름(이름은 겹칠 수 있다. 예: `irreversible hold`) |
+| `rows[].state` | `ok`, `warn`, `fail` 가운데 하나 |
+| `rows[].detail` | 찍힌 줄의 글. 낮춘 줄에는 ` · not needed by --preset <names>` 가 붙는다 |
+| `rows[].downgraded` | `--preset` 이 `warn` 으로 바꾼 `fail` 줄에서만 `true` |
+
+두 플래그는 이 릴리스를 돌리는 서버에서만 쓴다. 설치한 `rcm` 은 서버 버전을 따라가고, 옛
+클라이언트는 두 플래그를 종료 코드 2(사용법 오류, 0 이 아니다)로 거절한다. 그보다 먼저 써야
+하면 `--no-follow` 나 `RCM_CLIENT_VERSION=installed` 로 클라이언트를 고정한다.
+
 ## 5. 기다리지 않기
 
 `--no-wait` 는 제출만 하고 바로 돌아온다. 나중에 아무 때나 다시 붙으면 된다.

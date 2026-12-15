@@ -762,6 +762,38 @@ terminal, a CI wrapper or an agent session.
     [3. Your machine](#3-your-machine) and
     [keeping clients on the server's version](operating.md#keeping-clients-on-the-servers-version).
 
+#### Checking for one preset, as JSON
+
+On a shared server a gate does not need every preset to be healthy, only its own. `rcm check
+--preset gate` checks what `gate` needs: its pool, its tools, its `checks` and the release
+profile of its repository. A `FAIL` row that belongs only to other presets or other repositories
+is printed as `warn`, with its text unchanged and ` · not needed by --preset gate` at the end, and
+it no longer makes the exit code 1. Rows that every preset needs (`python`, `server`, `token`,
+`presets`, `storage` and the like) and rows whose cause rcm cannot tell stay `FAIL`. A name the
+server does not have adds a `preset` row that is `FAIL`. Repeat `--preset` for more than one
+preset.
+
+`rcm check --json` prints the same rows, in the same order, as one JSON document on stdout; notes
+such as `server moved` stay on stderr. The exit code is the same as without `--json`: `0` when no
+row is `fail`, `1` when one is, `2` for a usage error. If the check stops on an unexpected error,
+`--json` still prints a document whose last row is `check` with state `fail`, and exits 1.
+
+| key | what it holds |
+|---|---|
+| `check_version` | `1`; a later version only adds keys |
+| `ok` | `true` exactly when `exit` is `0` |
+| `exit` | the process exit code: `0` no `fail` row, `1` any `fail` row |
+| `presets` | the `--preset` names after folding duplicates, or `null` without `--preset` |
+| `rows` | the rows in the plain output's order, each an object with `name`, `state`, `detail`, `downgraded` |
+| `rows[].name` | the row name as printed (names repeat, e.g. `irreversible hold`) |
+| `rows[].state` | `ok`, `warn` or `fail` |
+| `rows[].detail` | the row text as printed, with ` · not needed by --preset <names>` on a downgraded row |
+| `rows[].downgraded` | `true` only for a `fail` row that `--preset` turned into `warn` |
+
+Both flags need a server that runs this release. The installed `rcm` follows the server's
+version, and an older client refuses both flags with exit code 2 (a usage error, never 0). To use
+them earlier, pin the client with `--no-follow` or `RCM_CLIENT_VERSION=installed`.
+
 ## 5. Not waiting
 
 `--no-wait` submits and returns immediately. Come back to it whenever you like.

@@ -50,7 +50,7 @@ import time
 import urllib.error
 import urllib.parse
 import zipfile
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -97,6 +97,7 @@ from remote_ci_monitor.config import (
     user_config_dir,
 )
 from remote_ci_monitor.core import artifacts as art_core
+from remote_ci_monitor.core import check_scope
 from remote_ci_monitor.core import doctor as doctor_core
 from remote_ci_monitor.core import pairing as cpair
 from remote_ci_monitor.core import shelf as shelf_rules
@@ -3508,19 +3509,27 @@ def _machine_check_rows(
 ) -> list[tuple[str, bool | None, str]]:
     """`rcm check` 의 `machines` · `placement` 두 행. `/api/machines` 가 없는 옛 서버면 행도
     없다(FAIL 이 아니다)."""
+    return _machine_check_rows_with_list(client, status)[0]
+
+
+def _machine_check_rows_with_list(
+    client: Client, status: dict[str, Any]
+) -> tuple[list[tuple[str, bool | None, str]], list[dict[str, Any]] | None]:
+    """`_machine_check_rows` 와 같은 행에 가져온 머신 목록을 함께 — `--preset` 의 귀속이 같은
+    목록을 읽는다(M14 결정 724). 404 나 오류면 목록은 None 이다."""
     try:
         machines = [m for m in _machines_doc(client)["machines"] if isinstance(m, dict)]
     except ClientError as e:
         if e.status == 404:
-            return []
-        return [("machines", None, f"cannot read /api/machines: {e.message}")]
+            return [], None
+        return [("machines", None, f"cannot read /api/machines: {e.message}")], None
     rows: list[tuple[str, bool | None, str]] = [_machines_check_row(machines)]
     placed = _placement_check_row(
         [p for p in status.get("presets") or [] if isinstance(p, dict)], machines
     )
     if placed is not None:
         rows.append(placed)
-    return rows
+    return rows, machines
 
 
 _PENDING_CODES = ("check_running", "check_needed")
@@ -4570,7 +4579,9 @@ def _held_too_long(workers: list[dict[str, Any]], now: datetime | None) -> list[
 POOLS_UNKNOWN_TEXT = "could not tell which pools have no worker"
 
 
-def _pools_row(doc: dict[str, Any], client: Client) -> tuple[str, bool | None, str]:
+def _pools_row(
+    doc: dict[str, Any], client: Client, *, health: dict[str, Any] | None = None
+) -> tuple[str, bool | None, str]:
     """`rcm check` 의 pools 행(M5b-4): `default (1 lane) · linux (build-02/1 idle · build-03 down)`.
     받을 워커가 없는 풀이 있으면 FAIL(`/api/health.pools_without_workers`). 워커 행도 없는 풀은
     `linux (no workers)` 로 적는다(M5z 결정 511).
@@ -4580,7 +4591,10 @@ def _pools_row(doc: dict[str, Any], client: Client) -> tuple[str, bool | None, s
     거기서는 워커 행이 없는 풀이 보이지 않는다. 키가 없으면 옛 서버이고 빈 목록으로 본다.
 
     부하로 보류된 레인은 세어서 보이되 **FAIL 이 아니다**(의도된 동작). 다만 오래 막혀 있으면
-    경고한다 — 「게이트가 제 일을 하는 중」과 「누가 두 시간째 잡고 있음」은 다르다(M5f)."""
+    경고한다 — 「게이트가 제 일을 하는 중」과 「누가 두 시간째 잡고 있음」은 다르다(M5f).
+
+    `health` 를 주면(`--preset` 모드, M14 결정 724) 다시 가져오지 않고 그 답을 읽는다 — 귀속이
+    이 줄과 같은 답을 읽게 한다. None 이면 지금처럼 가져온다."""
     server = doc.get("server") or {}
     now = parse_iso(doc.get("generated_at"))
     lanes = server.get("lanes") or 0
@@ -4614,7 +4628,8 @@ def _pools_row(doc: dict[str, Any], client: Client) -> tuple[str, bool | None, s
         parts.append(f"{name} ({' · '.join(pills)})")
     dead: Any = None
     try:
-        dead = client.health().get("pools_without_workers", [])
+        answer = client.health() if health is None else health
+        dead = answer.get("pools_without_workers", [])
     except (ClientError, AttributeError, ValueError):
         pass  # 모름으로 남는다
     if not isinstance(dead, list):  # mutcheck: check-pools-null-as-ok
@@ -4689,7 +4704,7 @@ def _local_preset_tools_row(cfg: Any) -> tuple[str, bool, str] | None:
     잡 시작 전 검사다(M5j G4 · Codex: 셸의 ok 가 서비스의 ok 로 읽히면 fail-open). PATH 값은
     찍지 않고, 절대경로로 선언한 항목도 잡 로그와 같은 규칙으로 basename 만 찍는다(M5l S3).
     """
-    from remote_ci_monitor.runner import missing_tools, public_tool_name
+    from remote_ci_monitor.runner import public_tool_name
 
     lanes = getattr(getattr(cfg, "server", None), "lanes", None)
     if lanes == 0 and any(p.requires for p in cfg.presets):
@@ -4697,16 +4712,11 @@ def _local_preset_tools_row(cfg: Any) -> tuple[str, bool, str] | None:
         return ("local preset tools", True, NO_LOCAL_LANES_TEXT)
     parts: list[str] = []
     all_ok = True
-    for preset in cfg.presets:
-        if not preset.requires:
-            continue
-        env = {k: os.environ[k] for k in preset.env_passthrough if k in os.environ}
-        env.update(preset.env)
-        missing = set(missing_tools(tuple(preset.requires), env))
+    for preset, missing in _local_tool_lookups(cfg):
         verdicts = " · ".join(
             f"{public_tool_name(n)} {'missing' if n in missing else 'ok'}" for n in preset.requires
         )
-        if preset.placement == PLACEMENT_CAPABLE:
+        if not _counts_locally(preset):
             # 도구가 있는 머신으로 간다 — 여기 없는 것은 정상이다. 판정은 `placement` 행이 한다
             parts.append(f"{preset.name} ({verdicts} · any machine)")
             continue
@@ -4716,6 +4726,26 @@ def _local_preset_tools_row(cfg: Any) -> tuple[str, bool, str] | None:
         return None
     detail = " · ".join(parts) + " — checked in this shell, not the service's environment"
     return ("local preset tools", all_ok, detail)
+
+
+def _local_tool_lookups(cfg: Any) -> list[tuple[Any, set[str]]]:
+    """`requires` 를 선언한 프리셋마다 이 셸에서 빠진 도구. `local preset tools` 줄과 그 귀속이
+    함께 쓰는 하나의 규칙이다(잡과 같은 환경 규칙, 환경은 이 프로세스의 것)."""
+    from remote_ci_monitor.runner import missing_tools
+
+    found: list[tuple[Any, set[str]]] = []
+    for preset in cfg.presets:
+        if not preset.requires:
+            continue
+        env = {k: os.environ[k] for k in preset.env_passthrough if k in os.environ}
+        env.update(preset.env)
+        found.append((preset, set(missing_tools(tuple(preset.requires), env))))
+    return found
+
+
+def _counts_locally(preset: Any) -> bool:
+    """any-capable 은 도구가 있는 머신으로 가므로 이 셸의 판정에 들지 않는다."""
+    return preset.placement != PLACEMENT_CAPABLE
 
 
 def _service_preset_env_row(
@@ -5063,6 +5093,70 @@ def _config_port_row(
 def cmd_check(args: argparse.Namespace) -> int:
     # ok 는 True(ok) · False(FAIL, 종료 코드 1) · None(warn — 알려는 주되 실패는 아니다)
     rows: list[tuple[str, bool | None, str]] = [python_row()]
+    want_json = bool(getattr(args, "json", False))
+    try:
+        return _check_body(args, rows, want_json)
+    except Exception as e:  # mutcheck: m14-json-catchall-missing
+        # `--json` 만(M14 결정 725) — 새어 나온 오류도 문서 하나로 끝낸다. 그 밖에는 지금처럼
+        # `_main` 이 traceback · 3 · 130 으로 끝낸다
+        if not want_json:
+            raise
+        if isinstance(e, ClientError):
+            why = e.message
+        else:
+            import traceback
+
+            traceback.print_exc(file=sys.stderr)
+            why = f"internal error ({type(e).__name__})"
+        scoped = [check_scope.ScopedRow(n, check_scope.state_of(ok), d, False) for n, ok, d in rows]
+        scoped.append(
+            check_scope.ScopedRow("check", check_scope.STATE_FAIL, f"stopped early: {why}", False)
+        )
+        _print_check_json(scoped, _check_named(args), 1)
+        return 1  # mutcheck: m14-json-catchall-exit-zero
+
+
+def _check_named(args: argparse.Namespace) -> list[str] | None:
+    """`--preset` 이름을 겹친 것을 접어서 — 주지 않았으면 None."""
+    raw = getattr(args, "preset", None)
+    return check_scope.fold_names(raw) if raw else None
+
+
+def _print_check_json(
+    rows: list[check_scope.ScopedRow], named: list[str] | None, code: int
+) -> None:
+    """`rcm check --json` 의 문서 하나(M14 §4.3, `check_version` 1). 키는 더하기만 한다."""
+    _print_json(
+        {
+            "check_version": 1,
+            "ok": code == 0,  # mutcheck: m14-json-ok-ignores-fail
+            "exit": code,
+            "presets": named,
+            "rows": [
+                {"name": r.name, "state": r.state, "detail": r.detail, "downgraded": r.downgraded}
+                for r in rows
+            ],
+        }
+    )
+
+
+def _check_body(
+    args: argparse.Namespace, rows: list[tuple[str, bool | None, str]], want_json: bool
+) -> int:
+    """`cmd_check` 의 본문 — 줄을 `rows` 에 더해 가며 만든다(새어 나온 오류 뒤에도 남는다)."""
+    named_presets = _check_named(args)
+    #: `--preset` 의 귀속(줄 번호 → 대상). 플래그가 없으면 셈하지 않는다(결정 716)
+    targets: dict[int, check_scope.Target] = {}
+
+    def attribute(kind: str, names: Callable[[], frozenset[str] | None]) -> None:
+        # 대상은 부를 때만 센다 — 플래그 없는 점검은 귀속 함수를 하나도 부르지 않는다(P6 GAP-1)
+        if named_presets:  # mutcheck: m14-attribution-plain-computes
+            targets[len(rows) - 1] = check_scope.Target(kind, names())
+
+    #: `/api/status` 의 프리셋 — 읽지 못했으면 None(여섯 줄의 FAIL 이 그대로 남는다)
+    status_presets: list[Any] | None = None
+    #: 첫 `/api/health` 가 객체로 답했을 때만 그 답 — `pools` 줄과 그 귀속이 같은 답을 읽는다
+    held_health: dict[str, Any] | None = None  # mutcheck: m14-pools-unanswered-health-as-empty
     client = None
     cfg = None
     #: `--config` 로 이름 지은 서버 설정 — 주소가 없을 때 점검할 서버를 정한다(결정 2A).
@@ -5128,6 +5222,8 @@ def cmd_check(args: argparse.Namespace) -> int:
         try:
             h = client.health()  # 503 이어도 본문이 온다 — server 행은 FAIL, client 행은 그대로
             health_body = h if isinstance(h, dict) else {}
+            if isinstance(h, dict):
+                held_health = h
             unwell = "" if h.get("ok") else f" · {h.get('error') or 'not ok'}"
             rows.append(
                 (
@@ -5166,12 +5262,40 @@ def cmd_check(args: argparse.Namespace) -> int:
             doc = client.status()
             names = ", ".join(p["name"] for p in doc.get("presets", [])) or "(none)"
             rows.append(("presets", bool(doc.get("presets")), names))
-            rows.append(_pools_row(doc, client))
+            if named_presets:
+                status_presets = list(doc.get("presets") or [])
+                local_names = [p.name for p in server_cfg.presets] if server_cfg else []
+                rows.extend(
+                    check_scope.unknown_preset_rows(
+                        named_presets,
+                        [str(p.get("name")) for p in status_presets if isinstance(p, dict)],
+                        config_names=local_names,
+                        config_path=str(server_cfg.path)
+                        if server_cfg and server_cfg.path
+                        else None,
+                    )
+                )
+                pools_health = held_health  # mutcheck: m14-pools-attribution-refetch
+                rows.append(_pools_row(doc, client, health=pools_health))
+                attribute(check_scope.KIND_POOLS, lambda: check_scope.pools_targets(pools_health))
+            else:
+                rows.append(_pools_row(doc, client))
             capacity_row = _capacity_row(health_body, has_presets=bool(doc.get("presets")))
             if capacity_row is not None:
                 rows.append(capacity_row)
+                attribute(
+                    check_scope.KIND_CAPACITY,
+                    lambda: check_scope.capacity_targets(health_body),
+                )
             rows.append(("timezone", True, doc.get("display_timezone") or "server local"))
-            rows.extend(_machine_check_rows(client, doc))
+            machine_rows, machine_list = _machine_check_rows_with_list(client, doc)
+            for machine_row in machine_rows:
+                rows.append(machine_row)
+                if machine_row[0] == "machines":
+                    attribute(
+                        check_scope.KIND_MACHINES,
+                        lambda: check_scope.machines_targets(machine_list),
+                    )
             storage = (doc.get("server") or {}).get("job_storage")
             row = storage_row(storage, now=doc.get("generated_at")) if storage else None
             if row is not None:  # 옛 서버엔 키가 없고, 갓 뜬 서버는 아직 잰 게 없다
@@ -5209,24 +5333,61 @@ def cmd_check(args: argparse.Namespace) -> int:
             tools_row = _local_preset_tools_row(cfg)
             if tools_row is not None:
                 rows.append(tools_row)
-            service_row = _service_preset_env_row(
-                health_body,
-                frozenset(p.name for p in cfg.presets if p.placement == PLACEMENT_CAPABLE),
-            )
+                attribute(check_scope.KIND_TOOLS, lambda: _local_tools_missing(cfg))
+            capable = frozenset(p.name for p in cfg.presets if p.placement == PLACEMENT_CAPABLE)
+            service_row = _service_preset_env_row(health_body, capable)
             if service_row is not None:
                 rows.append(service_row)
+                attribute(
+                    check_scope.KIND_TOOLS,
+                    lambda: check_scope.service_tools_targets(health_body, capable),
+                )
             if cfg.repos:
                 rows.append(_git_tool_row()[0])
             for repo in cfg.repos:
                 if repo.release is not None:
                     rows.append(_release_row(cfg, repo.name, repo.release))
+                    attribute(check_scope.KIND_RELEASE, lambda n=repo.name: frozenset({n}))
     except ConfigError as e:
         rows.append(("server config", False, str(e)))
-    ok_all = all(ok is not False for _, ok, _ in rows)
-    for name, ok, detail in rows:
-        label = "ok " if ok else ("warn" if ok is None else "FAIL")
-        print(f"{label}  {name:<13} {detail}")
-    return 0 if ok_all else 1
+    if named_presets is None and not want_json:
+        # 플래그가 없으면 지금과 바이트까지 같다(결정 716, CJ15)
+        ok_all = all(ok is not False for _, ok, _ in rows)
+        for name, ok, detail in rows:
+            label = "ok " if ok else ("warn" if ok is None else "FAIL")
+            print(f"{label}  {name:<13} {detail}")
+        return 0 if ok_all else 1
+    if named_presets:
+        local = server_cfg if server_cfg is not None and server_cfg.path is not None else None
+        scoped = check_scope.rescope(
+            rows,
+            targets,
+            named_presets,
+            status_presets,
+            config_repo_of={p.name: p.repo for p in local.presets if p.repo} if local else {},
+            release_presets={
+                r.name: set(r.release.presets.values())
+                for r in (local.repos if local else ())
+                if r.release is not None
+            },
+        )
+    else:
+        scoped = [check_scope.ScopedRow(n, check_scope.state_of(ok), d, False) for n, ok, d in rows]
+    code = 1 if any(r.state == check_scope.STATE_FAIL for r in scoped) else 0
+    if want_json:
+        _print_check_json(scoped, named_presets, code)
+        return code
+    labels = {"ok": "ok ", "warn": "warn", "fail": "FAIL"}
+    for r in scoped:
+        print(f"{labels[r.state]}  {r.name:<13} {r.detail}")
+    return code
+
+
+def _local_tools_missing(cfg: Any) -> frozenset[str] | None:
+    """`local preset tools` 줄의 귀속 — any-capable 이 아니고 이 셸에서 도구가 없는 프리셋.
+    줄과 같은 규칙으로 다시 찾는다(요청은 없다). 하나도 없으면 모름이다."""
+    names = {p.name for p, missing in _local_tool_lookups(cfg) if missing and _counts_locally(p)}
+    return frozenset(names) or None
 
 
 def cmd_discover(args: argparse.Namespace) -> int:
@@ -7403,6 +7564,18 @@ def build_parser() -> argparse.ArgumentParser:
     check = sub.add_parser("check", help="verify server, token, presets, timezone and data dir")
     client_opts(check)
     check.add_argument("--config", help="server.toml to check the data dir of")
+    check.add_argument(
+        "--preset",
+        action="append",
+        metavar="NAME",
+        help="check only what this preset needs (repeat for more); a FAIL that belongs only to "
+        "other presets or repos is shown as warn and does not change the exit code",
+    )
+    check.add_argument(
+        "--json",
+        action="store_true",
+        help="print one JSON document (check_version 1) instead of text; same rows and exit code",
+    )
     check.set_defaults(func=cmd_check)
 
     token = sub.add_parser("token", help="manage client/worker tokens (run on the server)")
