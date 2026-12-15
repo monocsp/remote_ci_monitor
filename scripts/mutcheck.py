@@ -33538,6 +33538,33 @@ MUTANTS = (
             "test_wm151_the_temp_shapes_the_runtime_writes_are_transient",
         ),
     ),
+    Mutant(
+        # M14 PR6 — 관리자 그룹 계정도 키를 사용자 authorized_keys 에 쓴다. sshd 는 그 계정의
+        # 키를 관리자 키 파일에서만 읽으므로 조용히 안 되고, 승격 없이 도는 프로세스가 키를 넣을
+        # 길이 된다(결정 739, WM114 · WM103)
+        name="win-ssh-key-line-wrong-file",
+        path="src/remote_ci_monitor/ssh_offer.py",
+        old="        if windows and env.is_admin():  # mutcheck: win-ssh-key-line-wrong-file\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_m14_pr6_ssh.py::"
+            "test_wm114_after_the_install_a_key_refresh_leaves_every_key_file_alone",
+            "tests/test_m14_pr6_ssh.py::"
+            "test_wm103_an_administrator_account_gets_no_key_and_the_word_says_elevation",
+        ),
+    ),
+    Mutant(
+        # M14 PR6 — 관리자 판정이 승격 여부를 본다. 승격 없이 도는 관리자 계정은 걸러진 토큰의
+        # 거부 전용 Administrators 항목 때문에 관리자인데도 아니라고 읽힌다(F72 · F73, WM152)
+        name="win-admin-check-uses-elevation",
+        path="src/remote_ci_monitor/winapi.py",
+        old="        return ADMINISTRATORS_SID in _token_group_sids()\n",
+        new="        return is_elevated()\n",
+        tests=(
+            "tests/test_m14_pr6_ssh.py::"
+            "test_wm152_a_deny_only_administrators_entry_makes_the_account_an_administrator",
+        ),
+    ),
 )
 
 
