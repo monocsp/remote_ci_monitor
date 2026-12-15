@@ -184,6 +184,7 @@ def notify_env(
     seconds = job_row.get("job_seconds")
     source = job_row.get("source") if isinstance(job_row.get("source"), dict) else {}
     action = job_row.get("action") if isinstance(job_row.get("action"), dict) else {}
+    reused = job_row.get("reused_from") if isinstance(job_row.get("reused_from"), dict) else {}
     return {
         "RCM_JOB_ID": str(job_row.get("id") or ""),
         "RCM_STATE": sanitize_text(job_row.get("state")),
@@ -224,6 +225,8 @@ def notify_env(
         "RCM_HOLD": "1" if held else "0",
         "RCM_HOLD_GROUP": sanitize_text(hold.get("group")) if held else "",  # type: ignore[union-attr]
         "RCM_HOLD_NOTE": hold_note(int(job_row.get("id") or 0)) if held else "",
+        # 재사용 잡이면 원본 잡 번호(M11 결정 634). 재사용이 아니면 빈 값 — 키는 늘 있다
+        "RCM_REUSED_FROM": sanitize_text(reused.get("job_id")),
     }
 
 

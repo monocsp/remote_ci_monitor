@@ -168,11 +168,14 @@ SERVICE_WORDS = ("com.remote-ci-monitor", "rcm-server", "rcm-worker")
 DOCS = "docs/operating.md (Upgrade → From a git checkout)"
 #: 운영 데이터 디렉터리 안의 DB 를 **여는** rcm 하위 명령(M5i 결정 75). `token` 은 `list` 도
 #: Store 를 열어 마이그레이션하므로 전부 쓰기다. `gc --dry-run --config` 는 사본 위에서 돌아 허용.
-DB_OPENING = frozenset({"token"})
+DB_OPENING = frozenset({"token", "web"})
 #: 열면서 옛 DB 를 마이그레이션하는 하위 명령(사건 6f). `gc` 는 넣지 않는다 — `gc --dry-run
 #: --config` 는 임시 사본 위에서 돌고(결정 73), 나머지 `gc` 는 서버에 HTTP 로 부탁할 뿐 DB 를
 #: 열지 않는다(`cli.cmd_gc`).
-MIGRATING = frozenset({"serve", "worker", "token"})
+MIGRATING = frozenset({"serve", "worker", "token", "web"})
+#: 그 컴퓨터의 워커 설정 · 서비스 · 데이터를 **지우는** 하위 명령(M10). 운영 `worker.toml` 을 읽으면
+#: 운영 워커가 없어진다.
+LEAVING = frozenset({"leave"})
 #: 명령 앞에 붙이면 마이그레이션이 의도라는 뜻이다.
 ALLOW_MIGRATE = "RCM_ALLOW_MIGRATE"
 DB_FILE = "rcm.sqlite3"
@@ -1088,6 +1091,10 @@ def _bash_verdict(
     쓴다. 아니면 「cannot judge」 로 막고, 조각 판정도 막는 글이면 그 까닭을 덧붙인다. 조각
     판정은 그물 안이든 밖이든 모든 조각을 본다 — here-document 몸의 줄도 건너뛰지 않는다(P3
     5라운드)."""
+    if prod.known:
+        installer = _installer_verdict(command)
+        if installer is not None:
+            return installer
     net = prod.known and _rcmw_net(command)
     gate = _rcmw_plain(command) if net else None  # mutcheck: m5u-guard-rcmw-not-simple
     if prod.known and _setup_net(command):
@@ -1099,6 +1106,196 @@ def _bash_verdict(
     if gate is not None:
         return _rcmw_cannot_judge(gate, prod, verdict)
     return verdict
+
+
+#: 한 줄 설치 프로그램(M8 §4.12) — 운영 설치가 있는 컴퓨터에서 실행하는 명령을 막는다
+INSTALL_SCRIPT = "rcm-install.sh"
+INSTALL_MODULE = "remote_ci_monitor.install"
+INSTALL_SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh"})
+INSTALL_FETCHERS = frozenset({"curl", "wget"})
+
+
+def _module_words(words: list[str]) -> bool:
+    """`python` 의 `-m` 이 설치 프로그램 모듈을 받는 모든 철자: `-m <모듈>` · `-m<모듈>` ·
+    `-Im <모듈>`(짧은 플래그 묶음의 끝 `m` 이 모듈 이름을 받는다)."""
+    for at, word in enumerate(words):
+        if word == "--":
+            break
+        found = re.fullmatch(r"-([A-Za-z]*?)m(.*)", word)
+        if found is None:
+            continue
+        module = found.group(2) or (words[at + 1] if at + 1 < len(words) else "")
+        if module == INSTALL_MODULE:
+            return True
+    return False
+
+
+def _code_runs_installer(words: list[str]) -> bool:
+    """`python -c '<글>'` 이 설치 프로그램 모듈을 가져와 **부르는** 글인가. 가져오기만 하는 글
+    (`import remote_ci_monitor.install`)은 읽기라 통과한다 — 부르는 글에는 괄호가 있다."""
+    for at, word in enumerate(words):
+        if word == "--":
+            break
+        if re.fullmatch(r"-[A-Za-z]*c", word) and at + 1 < len(words):
+            text = words[at + 1]
+            names = INSTALL_MODULE in text or re.search(r"\bimport\s+install\b", text)
+            if names and "(" in text:
+                return True
+    return False
+
+
+def _curl_targets(words: list[str]) -> list[str]:
+    """`curl` 이 파일로 쓰는 곳들 — `-o X` · `-oX` · `-fsSLo X` · `--output X` · `--output=X`.
+    `-O` · `-J` · `--remote-name` 은 이름을 따로 정하지 않는 파일이라 `""` 로 센다. 하나도 없으면
+    빈 목록."""
+    out: list[str] = []
+    for at, w in enumerate(words):
+        nxt = words[at + 1] if at + 1 < len(words) else ""
+        if w == "--output":
+            out.append(nxt)
+        elif w.startswith("--output="):
+            out.append(w.split("=", 1)[1])
+        elif w.startswith("--remote-name"):
+            out.append("")
+        elif w.startswith("--") or not w.startswith("-"):
+            continue
+        elif re.fullmatch(r"-[A-Za-z]*o", w):
+            out.append(nxt)
+        elif re.fullmatch(r"-[A-Za-z]*o.+", w):
+            out.append(w.split("o", 1)[1])
+        elif re.fullmatch(r"-[A-Za-z]*[OJ][A-Za-z]*", w):
+            out.append("")
+    return out
+
+
+#: 표준 출력을 가리키는 이름들 — `-` 와 장치 파일 셋
+STDOUT_NAMES = frozenset({"-", "/dev/stdout", "/dev/fd/1", "/proc/self/fd/1"})
+
+
+def _wget_targets(words: list[str]) -> list[str]:
+    """`wget` 이 받은 글을 쓰는 곳들 — `-O X` · `-OX` · `-qO X` · `-qO-` · `--output-document X` ·
+    `--output-document=X`. `-O` 가 없으면 빈 목록이다(주소에서 딴 이름의 파일에 쓴다)."""
+    out: list[str] = []
+    for at, w in enumerate(words):
+        nxt = words[at + 1] if at + 1 < len(words) else ""
+        if w == "--output-document":
+            out.append(nxt)
+        elif w.startswith("--output-document="):
+            out.append(w.split("=", 1)[1])
+        elif w.startswith("--") or not w.startswith("-"):
+            continue
+        else:
+            found = re.fullmatch(r"-[A-Za-z]*O(.*)", w)
+            if found:
+                out.append(found.group(1) or nxt)
+    return out
+
+
+def _fetch_to_file(head: str, words: list[str]) -> bool:
+    """`curl` · `wget` 이 받은 것을 표준 출력이 아니라 파일로 쓰는가 — 그러면 셸에 파이프로 넘어가지
+    않는다. 출력 대상이 하나라도 표준 출력(`STDOUT_NAMES`)이면 아니다 — `curl` 은 주소와 `-o` 를
+    차례로 짝지어서 주소 여럿에 하나만 표준 출력일 수 있다."""
+    if head == "curl":
+        targets = _curl_targets(words)
+        return bool(targets) and not any(t in STDOUT_NAMES for t in targets)
+    if head == "wget":
+        return not any(t in STDOUT_NAMES for t in _wget_targets(words))
+    return False
+
+
+def _pipelines(command: str) -> list[list[list[str]]] | None:
+    """`|` 로 이어진 조각의 사슬들 — 사슬 하나는 조각마다의 낱말 목록이다. `&&` · `||` · `;` ·
+    `&` 에서 사슬이 끊어진다. 따옴표는 셸처럼 읽는다. 줄바꿈이 있거나 읽지 못하면 None(이어짐을
+    모른다 — 부르는 쪽이 넓게 막는다)."""
+    if "\n" in command:
+        return None
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    try:
+        tokens = list(lexer)
+    except ValueError:
+        return None
+    chains: list[list[list[str]]] = []
+    chain: list[list[str]] = []
+    current: list[str] = []
+    for token in tokens:
+        if token in ("|", "|&"):
+            if current:
+                chain.append(current)
+            current = []
+        elif token in ("&&", "||", ";", "&", ";;"):
+            if current:
+                chain.append(current)
+            if len(chain) > 1:
+                chains.append(chain)
+            chain, current = [], []
+        else:
+            current.append(token)
+    if current:
+        chain.append(current)
+    if len(chain) > 1:
+        chains.append(chain)
+    return chains
+
+
+def _installer_verdict(command: str) -> Verdict | None:
+    """설치 프로그램을 **실행하는** 명령: 셸이 `rcm-install.sh` 를 읽음(`-n` 하나뿐이면 문법
+    검사라 통과) · 그 경로가 명령 낱말 · `. rcm-install.sh` · `source rcm-install.sh` · 그 파일을
+    `|` 로 셸에 넘김(`curl … | sh`, `cat … | sh`) · `python -m` 으로 설치 모듈(모든 철자, `--remove`
+    포함) · 그 모듈을 가져와 부르는 `python -c`. 이름을 대거나 읽기만 하는 명령은 통과한다.
+    허용하는 길은 없다 — 에이전트는 이 컴퓨터에서 설치 프로그램을 실행하지 않는다."""
+    mentions = shell_waits = False
+    for segment in _split_segments(command):
+        argv = _argv(segment)
+        if not argv:
+            continue
+        head, words = _name(argv[0]), argv[1:]
+        if head.endswith(INSTALL_SCRIPT):
+            return _installer_deny("runs the installer script")
+        if argv[0] in (".", "source") and any(INSTALL_SCRIPT in w for w in words):
+            return _installer_deny("sources the installer script into a shell")
+        if head in INSTALL_SHELLS:
+            names = [w for w in words if INSTALL_SCRIPT in w]
+            options = [w for w in words if w.startswith("-") and INSTALL_SCRIPT not in w]
+            if names and options != ["-n"]:
+                return _installer_deny("hands the installer script to a shell")
+            if not names:
+                shell_waits = True
+        if any(INSTALL_SCRIPT in w for w in words) and not _fetch_to_file(head, words):
+            mentions = True
+        if head.startswith("python"):
+            if _module_words(words):
+                return _installer_deny("runs the installer module")
+            if _code_runs_installer(words):
+                return _installer_deny("runs the installer module from python -c")
+    chains = _pipelines(command)
+    if chains is None:  # 이어짐을 모르면 넓게 본다
+        if mentions and shell_waits:
+            return _installer_deny("pipes the installer script into a shell")
+        return None
+    for chain in chains:  # 셸로 끝나는 사슬 어디에서든 설치 프로그램을 읽으면 막는다
+        last = _argv(shlex.join(chain[-1]))
+        if not last or _name(last[0]) not in INSTALL_SHELLS:
+            continue
+        if any(INSTALL_SCRIPT in w for w in last[1:]):
+            continue
+        for stage in chain[:-1]:
+            argv = _argv(shlex.join(stage))
+            if not argv:
+                continue
+            head, words = _name(argv[0]), argv[1:]
+            if any(INSTALL_SCRIPT in w for w in words) and not _fetch_to_file(head, words):
+                return _installer_deny("pipes the installer script into a shell")
+    return None
+
+
+def _installer_deny(what: str) -> Verdict:
+    return Verdict(
+        "deny",
+        f"This {what}: the installer registers an rcm service and changes this computer's rcm "
+        "install, and this machine is the build machine that runs production. Agents never run "
+        f"the installer here (reading it is fine: cat, sh -n, shellcheck, git diff). See {DOCS}.",
+    )
 
 
 def _segments_verdict(
@@ -1221,7 +1418,7 @@ def _segment_verdict(
             )
 
     subcommand = _rcm_subcommand(argv)
-    if subcommand in DB_OPENING | MIGRATING and prod.known:
+    if subcommand in DB_OPENING | MIGRATING | LEAVING and prod.known:
         shaped = _shaped_option(argv)
         if shaped is not None:
             return Verdict(
@@ -1235,6 +1432,10 @@ def _segment_verdict(
         verdict = _server_verdict(argv, cwd, prod, subcommand, local_config, env)
         if verdict is None and subcommand == "serve" and prod.known:
             verdict = _port_verdict(argv, cwd, prod, local_config, env)
+        if verdict is not None:
+            return verdict
+    if subcommand in LEAVING and prod.known and not _wants_help(argv):
+        verdict = _leave_verdict(argv, cwd, prod, env)
         if verdict is not None:
             return verdict
     if subcommand in DB_OPENING and not _wants_help(argv):
@@ -2658,6 +2859,35 @@ def _server_verdict(
         f"`rcm {subcommand}` with no `--config` finds the production config in "
         f"{prod.config_dir}, so it would bind the production port and data directory. A test "
         f"server gets its own config file, `port` and `data_dir`. See {DOCS}.",
+    )
+
+
+def _leave_verdict(argv: list[str], cwd: Path, prod: Production, env: SegmentEnv) -> Verdict | None:
+    """`leave` 가 읽을 `worker.toml` 이 운영 설정 폴더 안이면 막는다. `--config` 를 주지 않으면
+    `rcm worker` 와 같은 기본 자리(`$XDG_CONFIG_HOME/rcm` 또는 `~/.config/rcm`)다. 자리를 모르면
+    (풀리지 않는 변수 · 알 수 없는 HOME) 운영 것으로 본다."""
+    config = _option_value(argv, ("--config",), "leave")
+    if config is not None:
+        resolved = os.path.expandvars(os.path.expanduser(config.strip().strip("'\"")))
+        # 풀리지 않는 변수 · 명령 치환은 어느 자리인지 모른다 — 운영 것으로 본다
+        target = None if any(c in resolved for c in "$`") else _as_path(config, cwd)
+        if target is None:
+            return _leave_denied()
+    else:
+        xdg, home = env.get("XDG_CONFIG_HOME"), env.get("HOME")
+        base = Path(xdg) if xdg else (Path(home) / ".config" if home else None)
+        target = None if base is None else base / "rcm"
+    if target is not None and not inside(target, prod.config_dir):
+        return None
+    return _leave_denied()
+
+
+def _leave_denied() -> Verdict:
+    return Verdict(
+        "deny",
+        "`rcm leave` here would read the production worker.toml and remove that worker's settings, "
+        "service and data. Point `--config` at a test worker.toml (its own `data_dir` and token), "
+        f"or run it from the service's own shell. See {DOCS}.",
     )
 
 

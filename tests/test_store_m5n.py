@@ -299,6 +299,8 @@ def test_the_migration_survives_columns_and_tables_that_are_already_there(tmp_pa
 
 def test_create_job_takes_the_new_columns_as_keywords(store):
     """가정 B-1: `create_job` 의 새 키워드 이름은 `Job` 필드 이름과 같다."""
+    # 등록한 워커만 지정할 수 있다(M5z)
+    store.register_worker("mbp", pool="mbp", lanes=1, host_name=None, version="x", now=NOW)
     job = store.create_job(
         preset="sim-check",
         inputs={},
@@ -339,9 +341,16 @@ def test_claimant_has_the_spec_fields_and_defaults():
         "accept_any",
         "known",  # 엣지 검증: 설정에 없는 프리셋의 any-capable 잡을 집어 바로 끝낸다
         "excluded",  # M5t-a 결정 254: 이 워커가 어느 갈래로도 못 집는 local_only 프리셋
+        "fingerprint_stale",  # M11: 이 지문이 시간 초과 프로브의 앞 값을 이어 쓴 것이다
+        "choosy",  # M7 PR4: 지금 모드가 fastest 인 프리셋
+        "open_ids",  # M7 PR4: 이 컴퓨터가 지금 집어도 되는 fastest 잡 번호
+        "home_capable",  # M7 PR7: 제 풀의 자동 프리셋 — accept_any 거짓인 전용 워커가 쓴다
+        "unshared",  # M7 PR7: 저장소 스위치가 꺼져 git_ref 잡을 못 받는 자동 프리셋
     ]
     c = Claimant(worker="mbp", pool="mbp", host_key=HOST_B, fingerprint_hash=FP_B)
     assert (c.capable, c.gated, c.accept_any, c.known, c.excluded) == ((), (), True, (), ())
+    assert c.fingerprint_stale is False
+    assert (c.choosy, c.open_ids) == ((), ())
     with pytest.raises(dataclasses.FrozenInstanceError):
         c.pool = "x"  # type: ignore[misc]
 

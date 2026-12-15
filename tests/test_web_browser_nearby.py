@@ -436,6 +436,7 @@ NEARBY_STUB_JS = r"""
       if (later === "gone") devices = devices.slice(1);
       return res(202, { v: 1, search: search() });
     },
+    devices: () => res(200, { v: 1, generated_at: iso(0), devices: [] }),
     open: (body) => {
       calls.push(["open", body.kind, body.knock_id, body.code === "KMNPQRS2TV",
         Object.keys(body).sort().join(",")]);

@@ -22,6 +22,7 @@ from pathlib import Path
 import pytest
 
 import worker_golden as wg
+from home_isolation import isolated_home_env, points_outside
 from remote_ci_monitor import __version__
 from remote_ci_monitor import remote_worker as rw
 from remote_ci_monitor.config import WorkerConfig
@@ -766,6 +767,21 @@ def test_the_worker_selector_is_python_by_default_and_takes_rust():
         conftest.worker_impl({"RCM_TEST_WORKER_IMPL": "go"})
 
 
+def selector_child_env(tmp_path: Path, binary: Path) -> dict[str, str]:
+    """고른 바이너리를 가리키는 자식 pytest 의 환경 — 진짜 홈 · XDG 폴더는 보지 않는다."""
+    return {
+        **isolated_home_env(tmp_path),
+        "RCM_TEST_WORKER_IMPL": "rust",
+        "RCM_WORKER_RUST_BINARY": str(binary),
+    }
+
+
+def test_the_selector_child_env_keeps_off_the_real_home(tmp_path):
+    env = selector_child_env(tmp_path, tmp_path / "rcmw")
+    assert points_outside(env, tmp_path) == []
+    assert env["RCM_TEST_WORKER_IMPL"] == "rust"
+
+
 @pytest.mark.parametrize("broken", ["missing", "not_executable", "wrong_arch"])
 def test_the_selector_ends_the_session_with_an_error_instead_of_skipping(tmp_path, broken):
     # RW26 (b) — 「Python 으로 몰래 물러나 통과」를 막는다. rust 를 골랐는데 바이너리가 없거나
@@ -776,7 +792,7 @@ def test_the_selector_ends_the_session_with_an_error_instead_of_skipping(tmp_pat
     elif broken == "wrong_arch":  # 셸 스크립트 — 어느 아키텍처의 실행 파일도 아니다
         binary.write_text("#!/bin/sh\necho 0.0.0\n")
         binary.chmod(0o755)
-    env = {**os.environ, "RCM_TEST_WORKER_IMPL": "rust", "RCM_WORKER_RUST_BINARY": str(binary)}
+    env = selector_child_env(tmp_path, binary)
     node = (
         "tests/test_request_recorder_m5u.py::"
         "test_rw12_b_bytes_after_the_body_are_counted_as_trailing"

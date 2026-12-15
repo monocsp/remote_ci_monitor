@@ -31,6 +31,9 @@ LABEL_REGISTER = "rcm-register-v1"
 LABEL_REQUEST = "rcm-pair-request-v1"
 LABEL_RESPONSE = "rcm-pair-response-v1"
 LABEL_REJECT = "rcm-pair-reject-v1"
+#: M10 — 서브의 SSH 제안 · 메인의 수락(`POST /worker/ssh`, 결정 618)
+LABEL_SSH_OFFER = "rcm-ssh-offer-v1"
+LABEL_SSH_ACCEPT = "rcm-ssh-accept-v1"
 
 #: 챌린지가 유효한 과거 쪽 초(`now − 120 ≤ t`)와 미래 쪽 여유(`t ≤ now + 5`)
 PAIR_CHALLENGE_SECONDS = 120

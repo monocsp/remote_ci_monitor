@@ -36,6 +36,7 @@ from pathlib import Path
 from typing import Any
 
 from remote_ci_monitor import __version__, hostsample, runner, winapi, winproc
+from remote_ci_monitor.core import capability as capcore
 from remote_ci_monitor.core import doctor as dc
 from remote_ci_monitor.core import jobenv, winrules
 from remote_ci_monitor.core import setup as setup_core
@@ -251,6 +252,69 @@ def pairing_requirement() -> dict[str, Any]:
     if cpair.scrypt_available():  # mutcheck: scrypt-missing-not-reported
         return requirement("pairing", "ok", "hashlib.scrypt", PAIRING_NEEDED_FOR)
     return requirement("pairing", "warn", NO_SCRYPT, PAIRING_NEEDED_FOR)
+
+
+#: `ssh` 행(M10 §4.12) — 두 역할 모두 `rcm_requirements` 의 항목이다. 최상위 키는 그대로다
+SSH_NEEDED_FOR = "ssh to workers"
+#: 메인의 Include 를 쓸 수 없어 `rcm-<기기>` 별칭을 사용자 config 에서 못 쓰는 상태
+SSH_INCLUDE_BROKEN = ("home_mismatch", "unsafe_ssh_path")
+
+
+def _read_json(path: Path) -> dict[str, Any] | None:
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return doc if isinstance(doc, dict) else None
+
+
+def ssh_main_requirement(cfg: Any) -> dict[str, Any]:
+    """메인의 `ssh` 행 — 켜짐 · 꺼짐, 기기 수, Include 상태, `alias_taken` 수. 읽기만 하고
+    기기에 닿지 않는다(결정 404). Include 를 쓸 수 없으면 `warn`, 그 밖은 `info` 다."""
+    if not getattr(cfg.server, "device_ssh", True):
+        return requirement("ssh", "info", "off ([server] device_ssh = false)", SSH_NEEDED_FOR)
+    doc = _read_json(Path(cfg.data_dir) / "ssh" / "state.json") or {}
+    devices = doc.get("devices") if isinstance(doc.get("devices"), dict) else {}
+    include = str(doc.get("include") or "ok")
+    taken = sum(
+        1 for d in devices.values() if isinstance(d, dict) and d.get("why") == "alias_taken"
+    )
+    detail = f"on — {len(devices)} device(s), include {include}, alias_taken {taken}"
+    state = "warn" if include in SSH_INCLUDE_BROKEN else "info"
+    if state == "warn":
+        detail += " — the rcm-<device> names are not added to this account's ~/.ssh/config"
+    return requirement("ssh", state, detail, SSH_NEEDED_FOR)
+
+
+def ssh_worker_requirement(cfg: Any) -> dict[str, Any]:
+    """서브의 `ssh` 행 — 확인한 만큼만 말한다: 이 컴퓨터의 sshd 가 그 키를 받는다는 것까지다.
+    메인에서 이 컴퓨터에 닿는지는 재지 않는다(결정 404 · 618)."""
+    if not getattr(cfg, "pair_secret", ""):
+        return requirement("ssh", "info", "—", SSH_NEEDED_FOR)
+    doc = _read_json(Path(cfg.data_path) / "ssh" / "state.json")
+    if doc is None:
+        return requirement("ssh", "info", "not prepared (not offered yet)", SSH_NEEDED_FOR)
+    if doc.get("state") == "prepared":
+        user = doc.get("user") or "this account"
+        detail = (
+            f"ok — this computer's sshd accepts {redact_server(cfg)}'s key (checked here on "
+            f"127.0.0.1:{doc.get('port')} as {user}), key valid until {doc.get('expires_at')}; "
+            f"whether {redact_server(cfg)} can reach this computer is not checked"
+        )
+        return requirement("ssh", "info", detail, SSH_NEEDED_FOR)
+    why = doc.get("why") or "unknown"
+    detail = f"not prepared ({why})"
+    if why == "sshd_off":
+        detail += (
+            " — run the install line again to turn it on (asks for the administrator password once)"
+        )
+    return requirement("ssh", "info", detail, SSH_NEEDED_FOR)
+
+
+def redact_server(cfg: Any) -> str:
+    """주소에서 사용자 정보를 뺀 서버 이름."""
+    text = str(getattr(cfg, "server", "") or "the main computer")
+    return re.sub(r"//[^/@]*@", "//", text)
 
 
 #: hello 판정 → (`pairing.server_identity`, `pairing.reason`) — 값 집합은 상태 파일과 같다(§4.3)
@@ -1501,6 +1565,9 @@ _PRESET = Shape(
         "checks": _NAMES,
         "source_modes": _NAMES,
         "repo": _NAME,
+        "paths": _STRS,
+        "needs_os": _STRS,
+        "role": _BOOL,
         "unreachable_checks": Shape(
             (list,), items=Shape((dict,), {"name": _req(_NAME), "code": _req(_NAME)})
         ),
@@ -1675,6 +1742,11 @@ class SpecPreset:
     unreachable: dict[str, str] | None
     source_modes: tuple[str, ...] | None
     repo: str | None
+    #: 서버가 명세에 실은 절대 경로(M7). 없으면 옛 서버다
+    paths: tuple[str, ...] | None = None
+    #: 요구하는 운영체제 · 비밀이 필요한 역할 프리셋인가(M7 3라운드). 없으면 옛 서버다
+    needs_os: tuple[str, ...] | None = None
+    role: bool | None = None
 
     def entry(self) -> dict[str, Any]:
         """`dc.classify_preset` 가 읽는 칸 — 모르는 칸은 null 그대로다."""
@@ -1685,6 +1757,11 @@ class SpecPreset:
             "pool": self.pool,
             "pools": None if self.pools is None else list(self.pools),
             "checks": None if self.checks is None else list(self.checks),
+            "source_modes": None if self.source_modes is None else list(self.source_modes),
+            "repo": self.repo,
+            "paths": None if self.paths is None else list(self.paths),
+            "needs_os": None if self.needs_os is None else list(self.needs_os),
+            "role": self.role,
         }
 
 
@@ -1694,6 +1771,11 @@ class Spec:
     probes: tuple[Any, ...]  # config.Probe
     presets: tuple[SpecPreset, ...]
     hints: dict[str, dict[str, Any]]
+    #: 프로브 이름 → 코디네이터의 기준값(M8). None 은 이 서버가 `reference` 를 아예 싣지 않는다 —
+    #: 옛 서버다. 키는 있는데 값이 null 이면 그 프로브의 기준값만 모르는 것이다
+    references: dict[str, str | None] | None = None
+    #: 도구 이름 → 한 명령으로 맞추는 방법(`dc.tool_methods`)
+    methods: dict[str, dict[str, Any]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -1831,15 +1913,31 @@ def parse_spec(answer: dict[str, Any]) -> Spec:
                 else {dc.clean_text(c["name"], 64): dc.clean_text(c["code"], 64) for c in far},
                 source_modes=_strs(p.get("source_modes")),
                 repo=p.get("repo"),
+                paths=_strs(p.get("paths")),
+                needs_os=_strs(p.get("needs_os")),
+                role=p.get("role"),
             )
         )
     tools = answer.get("tools")
+    # 코디네이터의 기준값(M8) — 어느 프로브도 `reference` 키가 없으면 옛 서버다
+    references: dict[str, str | None] | None = None
+    if raw_probes is not None and (not raw_probes or any("reference" in p for p in raw_probes)):
+        references = {
+            dc.clean_text(p["name"], 64): (
+                (dc.clean_text(p["reference"]) or None)
+                if isinstance(p.get("reference"), str)
+                else None
+            )
+            for p in raw_probes
+        }
     return Spec(
         generation=_generation(answer.get("generation")),
         probes=tuple(probes),
         presets=tuple(presets),
         # 설치 안내는 표시만 한다 — 칸이 없으면 안내가 없을 뿐이다
         hints=dc.tool_hints([] if tools is None else tools),
+        references=references,
+        methods=dc.tool_methods([] if tools is None else tools),
     )
 
 
@@ -1864,6 +1962,77 @@ def parse_machines(answer: dict[str, Any]) -> Machines:
             )
         )
     return Machines(_generation(answer.get("generation")), tuple(out))
+
+
+def plan_method(
+    info: Mapping[str, Any] | None,
+    reference: str | None,
+    platform: str,
+    described: frozenset[str],
+) -> tuple[dict[str, Any] | None, str | None]:
+    """도구 하나를 한 명령으로 맞추는 방법 — `(method, 거절한 까닭)`(M8 §4.4).
+
+    방법이 없으면(`[[tools]]` 에 없음 · 이 OS 의 단계가 없음) `(None, None)` 이다 — 지어내지 않는다.
+    있으면 `{version}` 을 코디네이터의 기준값에서 `version_capture` 로 뽑아 채운다(값은 꼴에 맞아야
+    한다). 채운 단계마다 `config.tool_argv_problem` 으로 **다시 검사한다** — 서버가 거절했어야 할
+    단계가 와도 실행 후보가 되지 않는다. 어긋나면 `(None, 까닭 한 줄)` 이다. 이 함수는 싣기만
+    한다. 돌리는 것은 서브의 관리자가 허락한 뒤의 설치 프로그램이다."""
+    from remote_ci_monitor.config import (
+        TOOL_STEPS_MAX,
+        TOOL_VERSION_RE,
+        VERSION_PLACEHOLDER,
+        bin_dir_problem,
+        tool_argv_problem,
+        version_capture_problem,
+    )
+
+    if info is None:
+        return None, None
+    keys = dc.os_keys(platform)
+    used = next((k for k in keys if info["install_argv"].get(k)), None)
+    if used is None:
+        return None, None
+    steps = info["install_argv"][used]
+    if not 1 <= len(steps) <= TOOL_STEPS_MAX:
+        return None, f"install_argv.{used} must be 1 to {TOOL_STEPS_MAX} steps"
+    dirs_key = next((k for k in keys if info["bin_dirs"].get(k)), None)
+    dirs = info["bin_dirs"][dirs_key] if dirs_key else []
+    texts = [w for s in steps if isinstance(s, list) for w in s if isinstance(w, str)]
+    texts += [d for d in dirs if isinstance(d, str)]
+    version = None
+    if any(VERSION_PLACEHOLDER in t for t in texts):
+        capture = info["version_capture"]
+        if capture is None:
+            return None, "the steps need a version but the tool has no version_capture"
+        if reference is None:
+            return None, "the steps need a version but the coordinator sent no value to read"
+        bad = version_capture_problem(capture)
+        if bad:  # 서버의 말만 믿지 않는다 — 서브가 받은 값도 같은 함수로 본다
+            return None, bad
+        # 프로브 값은 최대 120 자다 — 앞 120 자만 훑어 검색 비용에 상한을 둔다
+        found = re.search(capture, reference[: capcore.PROBE_VALUE_MAX])
+        version = found.group(1) if found is not None and found.re.groups == 1 else None
+        if version is None or not TOOL_VERSION_RE.match(version):
+            return None, "the version read from the coordinator's value is not a plain version"
+    fill = (lambda t: t.replace(VERSION_PLACEHOLDER, version)) if version else (lambda t: t)
+    filled = []
+    for n, step in enumerate(steps, 1):
+        if not isinstance(step, list):
+            return None, f"install_argv.{used} step {n} is not a list"
+        step = [fill(w) if isinstance(w, str) else w for w in step]
+        problem = tool_argv_problem(step, described)
+        if problem:
+            return None, f"install_argv.{used} step {n}: {problem}"
+        filled.append(step)
+    bins = []
+    for d in dirs:
+        d = fill(d) if isinstance(d, str) else d
+        problem = bin_dir_problem(d)
+        if problem:
+            return None, f"bin_dirs.{dirs_key} {d!r} {problem}"
+        bins.append(d)
+    admin = used in info["install_admin"]
+    return {"steps": filled, "admin": admin, "bin_dirs": bins}, None
 
 
 #: 라우트 → 모양이 맞은 답을 사실로 바꾸는 함수
@@ -1934,6 +2103,10 @@ class _Run:
         self.unknown: list[str] = []
         #: 모름(unknown)인 프로브 → 그 이유
         self.probe_why: dict[str, str] = {}
+        #: 「설치할 것」 — 이 컴퓨터에 없거나 코디네이터와 버전이 다른 도구(M8). 종료 코드에 안 든다
+        self.to_install: list[dict[str, Any]] = []
+        #: 코디네이터와 견주지 못한 프로브(M8). 종료 코드에 들지 않는다
+        self.versions_unknown: list[dict[str, str]] = []
         #: 어느 프리셋이 git_ref 인지 서버가 다 말하지 않았다(옛 서버 · 모르는 배치)
         self.unsure_git = False
         #: 시스템 서비스의 `User=` 를 이 머신이 모른다 — 그 이유 줄(모르면 None)
@@ -2233,6 +2406,10 @@ class _Run:
             "irreversible_holds": self.holds,
             # 짝짓기(M5t-c §4.6). 키만 더했다(doctor_version 1)
             "pairing": self.pairing,
+            # 한 명령으로 맞추기(M8 §4.4). 종료 코드에 들지 않는 두 목록이고 워커 역할만 채운다.
+            # 키만 더했다(doctor_version 1)
+            "to_install": self.to_install,
+            "versions_unknown": self.versions_unknown,
         }
         return doc
 
@@ -2714,13 +2891,21 @@ class _Run:
             return
         self.pool = cfg.pool
         self.worker_requirements(cfg, env)
+        self.requirements.append(ssh_worker_requirement(cfg))
         self.worker_server(cfg, env)
         # 명세를 받았든 못 받았든 git 행은 그 뒤에 정한다(오는 git_ref 프리셋을 알아야 한다)
         self.git_requirements(cfg, env)
 
     def worker_server(self, cfg: Any, env: dict[str, str]) -> None:
+        from remote_ci_monitor import leave_marker, leave_notifier
         from remote_ci_monitor.client import WorkerClient
 
+        marker = leave_marker.marker_for(cfg.data_path, cfg.token) if cfg.token else None
+        if marker is not None:  # mutcheck: worker-check-ignores-leave-marker-doctor
+            # M10 §4.5 — 끊기 표식이 맞는 컴퓨터는 서버에 묻지 않는다. 요청은 0 이다
+            self.server_doc("—", "config", "not checked")
+            self.problems.append(leave_notifier.marker_sentence(marker))
+            return
         secret = getattr(cfg, "pair_secret", "") or ""
         self.pairing["paired"] = bool(secret)
         if secret:
@@ -2785,7 +2970,13 @@ class _Run:
         if not ok:
             return
         self.server["generation"] = spec.generation
-        self.measure(spec, env, pool=cfg.pool, accept_any=bool(cfg.accept_any))
+        self.measure(
+            spec,
+            env,
+            pool=cfg.pool,
+            accept_any=bool(cfg.accept_any),
+            repos=[r.name for r in cfg.repos],
+        )
 
     def git_requirements(self, cfg: Any, env: Mapping[str, str]) -> None:
         """git 은 이 머신에 오는 git_ref 프리셋이 있으면 잰다(위임 결정 6). 명세가 `source_modes`
@@ -2926,14 +3117,27 @@ class _Run:
             self.ctx.ls_remote(repo.url, git, gitops.git_env(env, credential=credential))
         )
 
-    def measure(self, spec: Spec, env: dict[str, str], *, pool: str, accept_any: bool) -> None:
+    def measure(
+        self,
+        spec: Spec,
+        env: dict[str, str],
+        *,
+        pool: str,
+        accept_any: bool,
+        repos: list[str] | None = None,
+    ) -> None:
         """명세대로 깨끗한 환경에서 잰다 — 잰 것을 서버에 보내지 않는다(TD12)."""
         if not self.path_known:
             # 서비스 PATH 를 모르면 프로브도 돌리지 않는다 — 빈 PATH 로 돌리면 「missing」을
             # 지어낸다. 프리셋도 재지 않는다. 판정 못 함은 service_env 가 이미 적었다
             for probe in spec.probes:
                 name = dc.clean_text(probe.name, 64)
-                self.probes[name] = {"state": dc.TOOL_UNKNOWN, "value": None}
+                self.probes[name] = {
+                    "state": dc.TOOL_UNKNOWN,
+                    "value": None,
+                    "reference": self.mask_ref((spec.references or {}).get(name)),
+                    "applies": None,  # 프리셋도 재지 않았으니 적용 여부를 모른다
+                }
                 self.probe_why[name] = "not run — the service PATH is unknown"
             return
         for raw_name, r in hostsample.run_probes(list(spec.probes), env).items():
@@ -2949,6 +3153,15 @@ class _Run:
             self.probes[name] = {"state": state, "value": value}
             if state == dc.TOOL_UNKNOWN:
                 self.probe_why[name] = "timed out" if r.state == "timeout" else "no answer"
+        here_os = os_name(PLATFORM)
+        coming: list[tuple[SpecPreset, dc.PresetRow]] = []
+
+        def never_comes(p: SpecPreset, os_name: str) -> bool:
+            """이 컴퓨터에 영영 오지 않는 프리셋 — `needs.os` 가 다르거나 비밀이 필요한 역할이다.
+            그 도구를 설치해도 오지 않으므로 「설치할 것」에 들지 않는다(도구가 없어서 못 오는
+            것과 다르다)."""
+            return bool(p.needs_os and os_name not in p.needs_os) or p.role is True
+
         for p in spec.presets:
             job_env = jobenv.job_env(p.env_passthrough, p.env, env)
             missing, workspace = runner.measure_tools(p.requires, job_env)
@@ -2962,7 +3175,13 @@ class _Run:
             # 않는다(TD5)
             row = dc.classify_preset(
                 p.entry(),
-                {"missing_tools": missing, "workspace_tools": workspace},
+                {
+                    "missing_tools": missing,
+                    "workspace_tools": workspace,
+                    # M7: 서버가 물은 절대 경로 가운데 이 머신에 없는 것 · 이 워커의 저장소 이름들
+                    "missing_paths": [x for x in (p.paths or ()) if not os.path.exists(x)],
+                    "repos": None if repos is None else list(repos),
+                },
                 pool=pool,
                 accept_any=accept_any,
                 hints=spec.hints,
@@ -2985,10 +3204,95 @@ class _Run:
                     workspace,
                 )
             self.rows.append(row)
+            if row.applies != dc.APPLIES_OTHER_POOL and not never_comes(p, here_os):
+                coming.append((p, row))
         self.judged = True
+        self.version_facts(spec, coming)
         self.git_presets, unsure = git_ref_presets(spec.presets, self.rows)
         self.unknown += unsure
         self.unsure_git = bool(unsure) or any(r.applies == dc.APPLIES_UNKNOWN for r in self.rows)
+
+    def mask_ref(self, value: str | None) -> str | None:
+        """메인이 보낸 기준값 — 이 컴퓨터의 값처럼 홈 경로를 가린다. 빈 글은 값이 없다."""
+        return dc.hide_home(value, self.home) if value else None
+
+    def version_facts(self, spec: Spec, coming: list[tuple[SpecPreset, dc.PresetRow]]) -> None:
+        """코디네이터와 버전을 견주고 「설치할 것」 · 「견주지 못함」 을 채운다(M8 §4.4).
+
+        프로브마다 `reference`(코디네이터의 기준값) · `applies`(이 컴퓨터가 받을 프리셋이 그 도구를
+        요구하는가)를 문서에 적고, 낱말 하나는 `core/capability.probe_match` 가 낸다(서버의
+        `/api/machines` 와 같은 함수). 두 목록은 종료 코드에 안 든다 — 판정은 프리셋 행의 몫이다."""
+        from remote_ci_monitor.config import described_programs
+
+        # 메인의 값도 이 컴퓨터의 값처럼 홈 경로를 가린다. 같은 사용자 이름이면 서버와 같은
+        # 낱말이고 메인의 홈 경로가 출력에 나오지 않는다
+        refs = (
+            None
+            if spec.references is None
+            else {k: self.mask_ref(v) for k, v in spec.references.items()}
+        )
+        version_probe = {tool: info["version_probe"] for tool, info in spec.methods.items()}
+        wanted = {p.name: dc._names(p.requires) for p, _row in coming}
+        applying = capcore.applying_probes(wanted.values(), version_probe)
+        states = {
+            dc.TOOL_OK: capcore.PROBE_OK,
+            dc.TOOL_MISSING: capcore.PROBE_MISSING,
+            dc.TOOL_BROKEN: capcore.PROBE_ERROR,
+            dc.TOOL_UNKNOWN: capcore.PROBE_TIMEOUT,
+        }
+        matches: dict[str, str] = {}
+        for name, entry in self.probes.items():
+            ref = refs.get(name) if refs else None
+            entry["reference"], entry["applies"] = ref, name in applying
+            matches[name] = capcore.probe_match(
+                name in applying, ref, states[entry["state"]], entry["value"]
+            )
+            if matches[name] == capcore.MATCH_UNCOMPARED and name in applying:
+                why = "old_server" if refs is None else "no_coordinator_value"
+                if refs is not None and ref is not None:
+                    why = "here_error"
+                self.versions_unknown.append({"probe": name, "why": why})
+        described = described_programs(
+            list(spec.methods), [p.argv[0] for p in spec.probes if p.argv]
+        )
+        found: dict[tuple[str, str], list[str]] = {}
+        for p, row in coming:
+            for m in row.missing:
+                found.setdefault((m["tool"], "missing"), []).append(p.name)
+        gone = {tool for tool, _reason in found}  # 없는 도구는 「다르다」 로 또 올리지 않는다
+        for p, _row in coming:
+            for tool in wanted[p.name]:
+                if tool not in gone and (
+                    matches.get(version_probe.get(tool, tool)) == capcore.MATCH_DIFFERS
+                ):
+                    found.setdefault((tool, "differs"), []).append(p.name)
+        # 이 컴퓨터에 없는 프로브인데 그 도구는 있다(프로브는 서비스 환경으로, 도구는 프리셋의
+        # 환경으로 잰다). 견주지 못했으니 두 목록이 함께 비어 「설치할 것 없음」 으로 읽히면 안 된다
+        for name, word in matches.items():
+            if word != capcore.MATCH_MISSING or name not in applying:
+                continue
+            tools = [
+                t for names in wanted.values() for t in names if version_probe.get(t, t) == name
+            ]
+            if not any(t in gone for t in tools):
+                self.versions_unknown.append({"probe": name, "why": "here_error"})
+        for (tool, reason), presets in found.items():
+            probe = version_probe.get(tool, tool)
+            reference = refs.get(probe) if refs else None
+            method, refused = plan_method(spec.methods.get(tool), reference, PLATFORM, described)
+            got: dict[str, Any] = {
+                "tool": tool,
+                "reason": reason,
+                "presets": [dc.clean_text(n, 64) for n in dict.fromkeys(presets)],
+                "install": dc.install_text(tool, spec.hints, PLATFORM),
+                "docs": (spec.hints.get(tool) or {}).get("docs") or "",
+                "here": self.probes[probe]["value"] if reason == "differs" else None,
+                "coordinator": reference,
+                "method": method,
+            }
+            if refused:
+                got["method_refused"] = refused
+            self.to_install.append(got)
 
     # ── 역할: coordinator · coordinator-worker ──
 
@@ -3009,6 +3313,7 @@ class _Run:
             # 설정을 모르면 프리셋 · 포트를 모른다 — 서버에 묻지 않고 프리셋도 판정하지 않는다
             self.undecided.append(str(e))
             return
+        self.requirements.append(ssh_main_requirement(cfg))
         # 서버는 git_ref 제출의 ref 를 풀고 점검을 건다 — git_ref 프리셋이 있으면 git 을 잰다(위임
         # 결정 6). 프리셋의 저장소가 `[[repos]]` 에 있는지는 설정 검증이 이미 본다
         if any("git_ref" in p.source_modes for p in cfg.presets):

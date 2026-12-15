@@ -13,6 +13,7 @@ import re
 import stat
 import time
 import tomllib
+import unicodedata
 import zoneinfo
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, fields, replace
@@ -41,11 +42,13 @@ from remote_ci_monitor.core.model import (
     SOURCE_MODES,
     TERMINAL_STATES,
     InputSpec,
+    Needs,
     Preset,
     RetryPolicy,
 )
 from remote_ci_monitor.core.notify import NOTIFY_ON_HOLD, NotifyRule
 from remote_ci_monitor.core.supersede import SUPERSEDE_MODES, SUPERSEDE_OFF
+from remote_ci_monitor.core.trial import MAX_TRIAL_RUNS, UNTRIALABLE_KEYS, untrialable
 
 ENV_PREFIX = "RCM"
 DEFAULT_DATA_DIR = "~/.local/share/rcm"
@@ -122,6 +125,8 @@ class ServerSection:
     sse_max_connections: int = 16
     sse_keepalive_seconds: int = 15
     public_url: str = ""
+    #: 짝지은 워커에 메인 계정이 쓰는 SSH 접속을 묻지 않고 준비한다(M10 결정 619). 끄는 뒷길
+    device_ssh: bool = True
     git_resolve_timeout_seconds: int = 20  # 제출 시 ls-remote 상한
     git_fetch_timeout_seconds: int = 600  # 자재화(fetch · clone) 상한
     retention_sweep_interval_seconds: int = 3600  # janitor 주기(하한 60)
@@ -181,12 +186,30 @@ class Probe:
 
 @dataclass(frozen=True)
 class ToolHint:
-    """`[[tools]]` 하나 — 도구 이름에 묶인 설치 안내(M5t-a 결정 246). 표시 전용이라 rcm 은 이
-    문자열을 실행하지 않고 sudo 로 설치하지도 않는다. `install` 의 키는 `TOOL_OS_KEYS` 다."""
+    """`[[tools]]` 하나 — 도구 이름에 묶인 설치 안내(M5t-a 결정 246). `install` 은 표시 전용이라
+    rcm 은 이 문자열을 실행하지 않고 sudo 로 설치하지도 않는다. `install` 의 키는 `TOOL_OS_KEYS`
+    다.
+
+    M8(결정 563)이 한 명령으로 맞출 수 있는 도구에 한해 **단계의 목록**을 더했다. `install_argv`
+    는 셸 없이 argv 로만 돌고(결정 3 · F70), 돌리는 것은 서브의 관리자가 허락한 뒤 서브 자신이다 —
+    서버는 싣기만 한다. `install_admin` 에 든 OS 의 단계는 관리자 권한으로 돈다. `version_probe`
+    가 없으면 도구 이름이 프로브 이름이다(`probe_name`). `version_capture` 의 그룹 하나가 그
+    프로브의 기준값에서 `{version}` 을 뽑는다. `bin_dirs` 는 단계가 끝난 뒤 워커 서비스의 PATH
+    앞에 두는 폴더다."""
 
     name: str
     docs: str = ""
     install: dict[str, str] = field(default_factory=dict)
+    install_argv: dict[str, tuple[tuple[str, ...], ...]] = field(default_factory=dict)
+    install_admin: tuple[str, ...] = ()
+    version_probe: str | None = None
+    version_capture: str | None = None
+    bin_dirs: dict[str, tuple[str, ...]] = field(default_factory=dict)
+
+    @property
+    def probe_name(self) -> str:
+        """버전을 재는 프로브의 이름 — 정하지 않았으면 도구 이름이다."""
+        return self.version_probe or self.name
 
 
 @dataclass
@@ -552,6 +575,13 @@ class WorkerConfig:
     #: `implementation = "rust"` 일 때 띄울 `rcmw` 경로(env `RCM_WORKER_RUST_BINARY` 가 먼저).
     #: PATH 는 보지 않는다 — 서비스 PATH 에 따라 다른 파일이 뜨는 길을 막는다(§4.3)
     rust_binary: str = ""
+    #: 서버에서 받은 파일을 다시 받지 않으려고 두는 캐시의 한도(M11 §4.7). 기본은 4 GiB, 0 은 끔
+    #: (env 키는 없다). 0 이 아니면 `TREE_CACHE_MIN_BYTES`(64 MiB) 이상이어야 한다
+    tree_cache_max_bytes: int = 4 * 1024**3
+    #: SSH 준비의 뒷길(M10 §4.7). 시험 · 하네스가 대역 sshd 를 가리킬 때 쓴다. 설치도 워커도
+    #: `worker.toml` 에 적지 않는다 — 사람이 켠 sshd 의 값은 워커가 `sshd -G` 로 읽는다
+    ssh_port: int = 22
+    ssh_authorized_keys: str = ""
 
     @property
     def wants_discovery(self) -> bool:
@@ -710,7 +740,24 @@ _PRESET_KEYS = {
     "retry",
     "local_only",
     "irreversible",
+    "reuse",
+    "needs",
+    "trial_runs",
+    "machine_choice",
+    "yield_seconds",
 }
+#: `machine_choice` 가 받는 세 낱말(M7 결정 526 · 533). 적지 않으면 `auto` 와 같다
+MACHINE_CHOICES = ("auto", "fastest", "first-free")
+#: `yield_seconds` 의 위 값(초) — 한 시간을 넘게 다른 컴퓨터를 기다리는 설정은 오타다
+MAX_YIELD_SECONDS = 3600
+#: `[presets.needs]` 의 키(M7 결정 520~523) — 프리셋이 머신에 요구하는 것. 모두 선택이다
+_NEEDS_KEYS = {"os", "disk_gb", "memory_gb", "gpu_max_percent"}
+#: `needs.disk_gb` · `needs.memory_gb` 의 위 값(GiB), 약 1 PiB. 한 컴퓨터가 가질 수 없는 크기라
+#: 오타이고, 판정의 `need_gb` 와 화면 글이 터무니없이 길어지지 않는다. TOML 의 `inf` · `1e400` 도
+#: 이 위 값에 걸린다(`Infinity` 는 JSON 이 아니다)
+NEEDS_MAX_GIB = 1_000_000
+#: `needs.os` 가 가질 수 있는 값 — 호스트 표본의 `os`(`darwin` · `linux`, M5y 가 들어오면 `windows`)
+_NEEDS_OS_VALUES = ("darwin", "linux", "windows")
 #: `[presets.retry]` 의 키(M5s 결정 210). 값을 안 적으면 요청서의 기본값이다(75 · 600 · 12)
 _RETRY_KEYS = {"on_exit", "interval_seconds", "max_attempts"}
 #: 시도 수 상한 — 실수로 큰 수를 적으면 사슬이 며칠을 돈다
@@ -941,6 +988,10 @@ def parse_preset(raw: Any) -> Preset:
     if collect_on != COLLECT_ALWAYS and not globs:
         # 글롭이 없으면 아무것도 안 모은다 — 조건만 적어 둔 설정은 「모으고 있다」는 오해다
         raise ConfigError(f"{where}: artifacts_on needs artifacts globs to collect")
+    # M7 PR7(결정 548): 배치를 하나도 적지 않았으면 rcm 이 고른다. 사람이 한 줄이라도 적었으면 그
+    # 선택이다(`pool = "default"` 도 선택이다). 판정은 아래 `local_only` · `irreversible` · 그룹까지
+    # 본 뒤에 한다
+    placement_written = any(k in raw for k in ("placement", "pool", "pools"))
     placement_raw = raw.get("placement", "pool")
     if not isinstance(placement_raw, str) or placement_raw not in _PLACEMENT_VALUES:
         raise ConfigError(
@@ -980,9 +1031,46 @@ def parse_preset(raw: Any) -> Preset:
     ):
         raise ConfigError(f"{where}: start_deadline_seconds must be a positive integer")
     retry = _parse_retry(where, raw.get("retry"), modes)
+    needs = _parse_needs(where, raw.get("needs"))
+    trial_runs = raw.get("trial_runs")
+    if trial_runs is not None and (
+        isinstance(trial_runs, bool)
+        or not isinstance(trial_runs, int)
+        or not 0 <= trial_runs <= MAX_TRIAL_RUNS
+    ):
+        raise ConfigError(
+            f"{where}: trial_runs must be a whole number from 0 to {MAX_TRIAL_RUNS} "
+            "(how many equal trial runs a computer needs; 0 = trust it without proof)"
+        )
     local_only = raw.get("local_only", False)
     if not isinstance(local_only, bool):
         raise ConfigError(f"{where}: local_only must be true or false")
+    machine_choice = raw.get("machine_choice")
+    if machine_choice is not None and machine_choice not in MACHINE_CHOICES:
+        raise ConfigError(
+            f'{where}: machine_choice must be "auto", "fastest" or "first-free", '
+            f"got {machine_choice!r}"
+        )
+    if machine_choice == "fastest" and _PLACEMENT_VALUES[placement_raw] != PLACEMENT_CAPABLE:
+        raise ConfigError(
+            f'{where}: machine_choice = "fastest" needs placement = "any-capable" — a pool '
+            "preset runs where it was sent"
+        )
+    if machine_choice == "fastest" and local_only:
+        raise ConfigError(
+            f'{where}: machine_choice = "fastest" conflicts with local_only — a local_only '
+            "preset has only the server's own computer to choose from"
+        )
+    yield_seconds = raw.get("yield_seconds")
+    if yield_seconds is not None and (
+        isinstance(yield_seconds, bool)
+        or not isinstance(yield_seconds, int)
+        or not 0 <= yield_seconds <= MAX_YIELD_SECONDS
+    ):
+        raise ConfigError(
+            f"{where}: yield_seconds must be a whole number from 0 to {MAX_YIELD_SECONDS} "
+            "(how long to wait for a faster computer; 0 = do not wait)"
+        )
     if local_only and _PLACEMENT_VALUES[placement_raw] == PLACEMENT_POOL and pool != DEFAULT_POOL:
         # 로컬 레인은 기본 풀만 집는다 — 다른 풀에 묶인 로컬 전용 프리셋은 아무도 못 돌린다
         # (M5t-a 결정 254). `pools` 의 다른 풀은 막지 않는다 — 그 풀로 낸 제출이 409 다
@@ -990,6 +1078,9 @@ def parse_preset(raw: Any) -> Preset:
             f'{where}: local_only needs pool = "{DEFAULT_POOL}" — the server\'s local lanes take '
             f"only the {DEFAULT_POOL} pool, not {pool!r}"
         )
+    reuse = raw.get("reuse")
+    if reuse is not None and not isinstance(reuse, bool):
+        raise ConfigError(f"{where}: reuse must be true or false")
     irreversible = raw.get("irreversible", False)
     if not isinstance(irreversible, bool):
         raise ConfigError(f"{where}: irreversible must be true or false")
@@ -1004,6 +1095,16 @@ def parse_preset(raw: Any) -> Preset:
         # 홀드할 그룹이 없으면 안전이 설정의 빈칸에 기댄다 — rcm 이 고정 그룹을 채운다(결정 330 ·
         # 5차 (a)). 범위는 가장 넓은 global 이다. 다른 범위를 원하면 사람이 그룹을 적는다
         group, scope, synthetic = f"irreversible:{name}", SCOPE_GLOBAL, True
+    # 자동 프리셋(§4.9): 아무 배치도 적지 않았고, 로컬 전용도 되돌릴 수 없는 일도 아니고,
+    # 그룹이 없거나 그 범위가 `pool` 이 아니다. 범위 `pool` 그룹은 `any-capable` 이 되면
+    # 집은 쪽의 풀마다 따로 세어 하나씩 돌던 묶음이 겹친다(F80)
+    auto = (
+        not placement_written
+        and not local_only
+        and not irreversible
+        and (not group or scope != SCOPE_POOL)
+    )
+    placement = PLACEMENT_CAPABLE if auto else _PLACEMENT_VALUES[placement_raw]
     return Preset(
         name=name,
         argv=argv,
@@ -1023,7 +1124,8 @@ def parse_preset(raw: Any) -> Preset:
         env=dict(env),
         requires=requires,
         inputs=inputs,
-        placement=_PLACEMENT_VALUES[placement_raw],
+        placement=placement,
+        auto=auto,
         concurrency_scope=scope,
         checks=checks,
         check_ref=check_ref,
@@ -1035,6 +1137,59 @@ def parse_preset(raw: Any) -> Preset:
         local_only=local_only,
         irreversible=irreversible,
         group_synthetic=synthetic,
+        reuse=reuse,
+        needs=needs,
+        trial_runs=trial_runs,
+        machine_choice=machine_choice,
+        yield_seconds=yield_seconds,
+    )
+
+
+def _parse_needs(where: str, raw: Any) -> Needs:
+    """`[presets.needs]` → `Needs`(M7 결정 520~523). 표가 없으면 빈 `Needs`(요구 없음). 적은 키는
+    모양을 엄격히 본다 — 문자열 `"50"` · 불리언 · 0 이하는 오타이고 조용히 「요구 없음」이 되면 거짓
+    통과다."""
+    if raw is None:
+        return Needs()
+    if not isinstance(raw, dict):
+        raise ConfigError(f"{where}: needs must be a table ([presets.needs])")
+    unknown = sorted(set(raw) - _NEEDS_KEYS)
+    if unknown:
+        raise ConfigError(f"{where}: needs: unknown key(s): {', '.join(unknown)}")
+    os_names: tuple[str, ...] = ()
+    if "os" in raw:
+        listed = raw["os"]
+        if (
+            not isinstance(listed, list)
+            or not listed
+            or not all(isinstance(v, str) and v in _NEEDS_OS_VALUES for v in listed)
+        ):
+            raise ConfigError(
+                f"{where}: needs.os must be a non-empty list from {', '.join(_NEEDS_OS_VALUES)}"
+            )
+        os_names = tuple(dict.fromkeys(listed))
+
+    def number(key: str, low: float, high: float | None, *, open_low: bool) -> float | None:
+        if key not in raw:
+            return None
+        value = raw[key]
+        ok = isinstance(value, int | float) and not isinstance(value, bool) and value == value
+        ok = ok and (value > low if open_low else value >= low)
+        ok = ok and (high is None or value <= high)
+        if not ok:
+            span = (
+                f"a number above {low:g}"
+                if open_low and high is None
+                else f"a number from {low:g} to {high:g}"
+            )
+            raise ConfigError(f"{where}: needs.{key} must be {span}")
+        return value  # type: ignore[no-any-return]
+
+    return Needs(
+        os=os_names,
+        disk_gb=number("disk_gb", 0, NEEDS_MAX_GIB, open_low=True),
+        memory_gb=number("memory_gb", 0, NEEDS_MAX_GIB, open_low=True),
+        gpu_max_percent=number("gpu_max_percent", 0, 100, open_low=False),
     )
 
 
@@ -1120,8 +1275,85 @@ def parse_probes(raw: Any, origin: str = "config") -> tuple[Probe, ...]:
 
 #: `[tools.install]` 의 키 — OS 계열 둘과 대체값. 패키지 관리자별 키는 아직 두지 않는다(§4.5)
 TOOL_OS_KEYS = ("darwin", "linux", "any")
-_TOOL_KEYS = frozenset({"name", "docs", "install"})
+_TOOL_KEYS = frozenset(
+    {
+        "name",
+        "docs",
+        "install",
+        "install_argv",
+        "install_admin",
+        "version_probe",
+        "version_capture",
+        "bin_dirs",
+    }
+)
 TOOL_TEXT_MAX = 300
+#: 한 도구의 한 OS 에 둘 수 있는 단계 수와 한 단계의 낱말 수(M8 §4.4)
+TOOL_STEPS_MAX = 8
+TOOL_STEP_WORDS_MAX = 32
+VERSION_CAPTURE_MAX = 120
+#: 한 패턴이 가질 수 있는, 많이 도는 바뀌는 반복(`+` `*` `{m,n}`; `?` 는 아래에서 따로 센다)과
+#: 갈래의 수. 늘어서도 차수만큼 느려진다
+VERSION_CAPTURE_CHANGING_MAX = 3
+#: `?`(많아야 한 번)는 값싸서 따로 센다
+VERSION_CAPTURE_OPTIONAL_MAX = 3
+#: 끝이 있는 반복의 위 값. 겹친 고정 횟수는 곱이 이 값을 넘지 못한다
+VERSION_CAPTURE_REPEAT_MAX = 300
+#: `{version}` 자리에 들어갈 값의 꼴 — 맨 앞의 `-` 와 공백을 막는다(M8 §4.4, IN91)
+TOOL_VERSION_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z.+_-]{0,31}$")
+VERSION_PLACEHOLDER = "{version}"
+#: 한 단계의 맨 앞에 둘 수 없는 프로그램 — 권한 올리기 · 셸 · 환경을 바꿔 돌리기 · 스크립트 해석기.
+#: `python*` 도 같다. 설정이 기술하는 프로그램은 `described` 로 따로 막는다(F114)
+STEP_REFUSED_PROGRAMS = frozenset(
+    {
+        "sudo",
+        "su",
+        "doas",
+        "pkexec",
+        "sh",
+        "bash",
+        "zsh",
+        "dash",
+        "ksh",
+        "fish",
+        "csh",
+        "tcsh",
+        "env",
+        "osascript",
+        "perl",
+        "ruby",
+        # 다른 프로그램을 대신 띄우는 것 — 앞의 목록을 우회하는 길이다(검토 1라운드, 명세보다 넓다)
+        "busybox",
+        "nohup",
+        "nice",
+        "xargs",
+        "time",
+        "timeout",
+        "stdbuf",
+        "setsid",
+    }
+) | frozenset(
+    # 검토 2라운드(N12): 다른 프로그램을 띄우는 것 · 셸 · 해석기가 더 있다. 이름 목록으로 다 막지는
+    # 못한다 — 이 설정은 서버 주인이 쓰는 것이고 그 신뢰가 바탕이다(docs/configuration.md)
+    "arch xcrun caffeinate script ssh ash mksh pwsh php nodejs gtimeout gnice chroot ionice".split()
+)
+#: 판 번호가 붙은 `python*` · `pypy*` 는 앞부분만 보고 막는다
+STEP_REFUSED_PREFIXES = ("python", "pypy")
+#: `perl5.34` · `ruby3.2` · `php8.2` 는 이름과 숫자 판만 막는다(`ruby-build` · `perlbrew` 는 통과)
+STEP_VERSIONED_INTERPRETERS = re.compile(r"^(perl|ruby|php)[0-9.]*$")
+#: `tar` 가 다른 프로그램을 돌리게 하는 옵션
+STEP_TAR_PROGRAM_FLAGS = (
+    "--to-command",
+    "--use-compress-program",
+    "--checkpoint-action",
+    "--rsh-command",
+    "--info-script",
+    "--new-volume-script",
+)
+#: 명령줄에 준 코드를 바로 돌리는 플래그 — 설정이 기술하지 않는 해석기까지 막는다.
+#: `--eval=…` · `--command=…` 꼴도 같다
+STEP_CODE_FLAGS = frozenset({"-c", "-e", "-E", "--eval", "--command"})
+STEP_CODE_FLAG_PREFIXES = ("--eval=", "--command=")
 #: 도구 이름의 길이 상한 — doctor 가 서버가 준 이름을 자르는 길이와 같다
 TOOL_NAME_MAX = 64
 
@@ -1186,12 +1418,340 @@ def parse_tools(raw: Any, origin: str = "config") -> tuple[ToolHint, ...]:
                 f"{where}: unknown install key(s): {', '.join(bad)} (use {', '.join(TOOL_OS_KEYS)})"
             )
         texts = {k: _tool_text(f"{where} install.{k}", v) for k, v in install.items()}
-        out.append(ToolHint(name=name, docs=docs, install=texts))
+        out.append(
+            ToolHint(
+                name=name,
+                docs=docs,
+                install=texts,
+                install_argv=_parse_install_argv(where, item.get("install_argv", {})),
+                install_admin=_parse_install_admin(where, item.get("install_admin", [])),
+                version_probe=_parse_version_probe(where, item.get("version_probe")),
+                version_capture=_parse_version_capture(where, item.get("version_capture")),
+                bin_dirs=_parse_bin_dirs(where, item.get("bin_dirs", {})),
+            )
+        )
     names = [t.name for t in out]
     dupes = sorted({n for n in names if names.count(n) > 1})
     if dupes:
         raise ConfigError(f"[[tools]]: {', '.join(dupes)} named twice")
     return tuple(out)
+
+
+def reuse_warnings(cfg: ServerConfig) -> list[str]:
+    """`reuse = true` 를 적었는데 재사용에서 늘 빠지는 프리셋(M11 결정 631) — 기동 · reload 경고 줄.
+
+    적지 않은 프리셋에는 경고가 없다(빼기는 규칙이지 오타를 덮는 기본값이 아니다). `reuse = true`
+    가 「기본으로 빠짐」(git_ref · 공유 자원 그룹)을 켠 경우도 경고가 아니다 — 뜻대로 먹은 것이다.
+    """
+    from remote_ci_monitor.core.reuse import reuse_exclusion
+
+    out: list[str] = []
+    for p in cfg.presets:
+        if p.reuse is not True:
+            continue
+        word = reuse_exclusion(p, cfg, p.source_modes[0])
+        if word is not None:
+            out.append(f"preset '{p.name}': reuse = true has no effect ({word})")
+    return out
+
+
+def _step_text_problem(value: str) -> str | None:
+    """한 낱말의 글 규칙 — `_tool_text` 와 같고, 서식 글자(범주 Cf: bidi 표시 · 폭 없는 표시)도
+    막는다. 거절하는 이유 하나를 돌려준다."""
+    from remote_ci_monitor.core.progress import clean_line
+
+    edged = f"|{value}|"
+    if clean_line(edged) != edged or any(unicodedata.category(c) in ("Cc", "Cf") for c in value):
+        return "has a control character (one line of text, no escapes or bidi controls)"
+    if len(value) > TOOL_TEXT_MAX:
+        return f"is longer than {TOOL_TEXT_MAX} characters"
+    return None
+
+
+def described_programs(tool_names: Sequence[str], probe_programs: Sequence[str]) -> frozenset[str]:
+    """설정이 이미 기술하는 프로그램의 이름 — `[[tools]]` 의 이름들과 모든 `[[probes]]` 의
+    `argv[0]` 의 basename. 한 단계는 이 프로그램을 맨 앞에 둘 수 없다(F114). 서버는 자기 설정에서,
+    서브는 받은 `/worker/spec` 에서 같은 함수로 모은다."""
+    return frozenset(tool_names) | {os.path.basename(p) for p in probe_programs if p}
+
+
+def tool_argv_problem(argv: Any, described: frozenset[str]) -> str | None:
+    """한 단계(argv 하나)가 규칙을 어기면 그 이유 한 줄, 아니면 None(M8 §4.4 · IN94).
+
+    서버가 기동할 때, 서브가 받은 명세를 다시 볼 때, 그리고 `{version}` 을 채운 뒤에 같은 함수를
+    부른다. 규칙: 낱말 1~32 개 · 모두 한 줄 글(제어 · 서식 글자 없음) · 자리표는 `{version}` 뿐 ·
+    `argv[0]` 은 맨 이름이거나 절대 경로이고 그 basename 이 권한 올리기 · 셸 · `env` · 해석기가
+    아니며 `described` 에 없다 · `argv[1]` 이 명령줄 코드 플래그가 아니다."""
+    if not isinstance(argv, (list, tuple)) or not argv:
+        return "a step is a list of 1 to 32 strings"
+    if len(argv) > TOOL_STEP_WORDS_MAX:
+        return f"a step has at most {TOOL_STEP_WORDS_MAX} strings, got {len(argv)}"
+    for i, word in enumerate(argv):
+        if not isinstance(word, str):
+            return f"argv[{i}] is not a string"
+        problem = _step_text_problem(word)
+        if problem:
+            return f"argv[{i}] {problem}"
+        rest = word.replace(VERSION_PLACEHOLDER, "")
+        if "{" in rest or "}" in rest:
+            return f"argv[{i}] {word!r} holds a placeholder other than {VERSION_PLACEHOLDER}"
+    program = argv[0]
+    if not program.strip():
+        return "argv[0] is empty"
+    if "{" in program:
+        return f"argv[0] must not hold a placeholder, got {program!r}"
+    if "/" in program and not program.startswith("/"):
+        return f"argv[0] must be a bare name or an absolute path, got {program!r}"
+    name = os.path.basename(program)
+    if not name:
+        return f"argv[0] must name a program, got {program!r}"
+    # 대소문자를 가리지 않는다: macOS 의 볼륨은 보통 가리지 않아 `/bin/BASH` 도 진짜 bash 를 연다.
+    # `casefold` 라서 `ſudo`(U+017F)도 `sudo` 로 접힌다
+    folded = name.casefold()
+    if (
+        folded in STEP_REFUSED_PROGRAMS
+        or folded.startswith(STEP_REFUSED_PREFIXES)
+        or STEP_VERSIONED_INTERPRETERS.match(folded)
+    ):
+        return (
+            f"argv[0] {name!r} is a program a step may not run (privilege, shell, env, "
+            "wrapper or interpreter)"
+        )
+    if folded in {d.casefold() for d in described}:
+        return (
+            f"argv[0] {name!r} is a tool or probe program this config describes — a step may "
+            "not run it"
+        )
+    if folded == "tar" and any(w.casefold().startswith(STEP_TAR_PROGRAM_FLAGS) for w in argv[1:]):
+        return "a tar step may not run a program (--to-command and the like)"
+    if len(argv) > 1:
+        flag = argv[1].casefold()
+        if argv[1] in STEP_CODE_FLAGS or flag.startswith(STEP_CODE_FLAG_PREFIXES):
+            return f"argv[1] {argv[1]!r} runs code given on the command line"
+    return None
+
+
+def version_capture_problem(pattern: Any) -> str | None:
+    """`version_capture` 가 규칙을 어기면 그 이유 한 줄, 아니면 None. 서버가 기동할 때와 서브가 받은
+    값을 쓰기 전에 같은 함수를 부른다. 코디네이터가 보낸 글이 서브의 doctor 를 멈추게 하지 못하게
+    구조로 본다(시계로 재지 않는다). 규칙:
+
+    - 정규식 하나: 120 자 이하, 컴파일되고, 그룹이 정확히 하나.
+    - 아는 구문만: 글자 · 집합 · 묶음 · 갈래 · 반복 · 앵커 · 앞뒤 보기 · 원자 묶음. 조건 묶음과
+      되돌아보기를 비롯한 나머지는 거절한다.
+    - 어떤 반복 안에 바뀌는 반복(`?` 포함)이나 갈래가 있으면 거절한다(`(a+)+b` · `(aa?)+b`).
+    - 많이 도는 반복(`+` `*` `{m,n}`)과 갈래는 3 개까지, `?` 는 따로 3 개까지.
+    - 끝이 있는 반복의 위 값은 300 까지이고, 겹친 고정 횟수는 곱이 300 까지다.
+    - 이 파이썬이 파서 상수를 못 주면(이름이 바뀜) 이 키를 거절한다."""
+    if not isinstance(pattern, str) or not pattern or len(pattern) > VERSION_CAPTURE_MAX:
+        return (
+            f"version_capture must be a regular expression of 1 to {VERSION_CAPTURE_MAX} characters"
+        )
+    try:
+        from re import _constants as c
+        from re import _parser as p
+
+        # 아는 구문만 통과한다. 조건 묶음(`(?(1)…)`) · 되돌아보기를 비롯한 나머지는 거절하므로
+        # 파이썬에 새 구문이 생겨도 막힌 채다. 상수는 여기서 한꺼번에 읽어, 이름이 바뀐 파이썬에서는
+        # 이 키를 거절한다(설정 읽기가 터지지 않는다)
+        MAX_REPEAT, MIN_REPEAT, POSSESSIVE = c.MAX_REPEAT, c.MIN_REPEAT, c.POSSESSIVE_REPEAT
+        MAXREPEAT, BRANCH, SUBPATTERN = c.MAXREPEAT, c.BRANCH, c.SUBPATTERN
+        ASSERT, ASSERT_NOT, ATOMIC = c.ASSERT, c.ASSERT_NOT, c.ATOMIC_GROUP
+        repeats = (MAX_REPEAT, MIN_REPEAT, POSSESSIVE)
+        known = (
+            c.LITERAL, c.NOT_LITERAL, c.IN, c.ANY, c.CATEGORY, c.AT, SUBPATTERN, BRANCH,
+            ASSERT, ASSERT_NOT, ATOMIC, *repeats,
+        )  # fmt: skip
+        parse = p.parse
+    except (ImportError, AttributeError) as e:
+        return f"this Python cannot check version_capture ({e}); drop the key"
+
+    try:
+        compiled = re.compile(pattern)
+        tree = parse(pattern)
+    except (re.error, OverflowError, RecursionError) as e:
+        # 너무 큰 반복 횟수는 `re.error` 가 아니라 `OverflowError` 로 온다
+        return f"version_capture does not compile: {e}"
+    if compiled.groups != 1:
+        return f"version_capture must hold exactly one group, got {compiled.groups}"
+
+    heavy = 0  # 바뀌는 반복(`+` `*` `{m,n}`)과 갈래 — 많이 돈다
+    optional = 0  # `?`(많아야 한 번) — 값싸다
+    problems: list[str] = []
+
+    def walk(sub: Any, inside: bool, scale: int = 1) -> None:
+        """`inside`: 어떤 반복(`{40}` 도) 안이다. 그 안의 바뀌는 반복이나 갈래는 지수다. `scale`:
+        바깥의 끝이 있는 반복 횟수들의 곱 — 폭 없는 몸통은 글자를 쓰지 않아 곱만큼 돈다."""
+        nonlocal heavy, optional
+        for op, av in sub:
+            if op not in known:
+                problems.append(f"it uses syntax that is not allowed ({op})")
+                return
+            if op in repeats:
+                lo, hi, body = av
+                finite = hi != MAXREPEAT
+                inner = scale * hi if finite else scale
+                if finite and (
+                    hi > VERSION_CAPTURE_REPEAT_MAX or inner > VERSION_CAPTURE_REPEAT_MAX
+                ):
+                    problems.append(
+                        f"a repeat count above {VERSION_CAPTURE_REPEAT_MAX} "
+                        "(nested counts multiply)"
+                    )
+                varying = lo != hi
+                if lo == 0 and hi == 1:
+                    optional += 1
+                elif varying:
+                    heavy += 1
+                if inside and varying:
+                    problems.append("a changing repeat inside a repeat")
+                walk(body, inside or hi > 1, inner)
+            elif op is BRANCH:
+                heavy += 1
+                if inside:
+                    problems.append("a branch inside a repeat")
+                for branch in av[1]:
+                    walk(branch, inside, scale)
+            elif op is SUBPATTERN:
+                walk(av[3], inside, scale)
+            elif op in (ASSERT, ASSERT_NOT):
+                walk(av[1], inside, scale)
+            elif op is ATOMIC:
+                walk(av, inside, scale)
+
+    walk(tree, False)
+    # 어림: 프로브 값은 120 자이고 서브는 앞 120 자만 훑는다(`plan_method`). `re.search` 는 모든
+    # 시작 위치에서 다시 시도하므로 많이 도는 반복 3 개의 합은 C(124, 4), 약 940 만 걸음이다.
+    # `?` 3 개는 경로를 많아야 2^3 = 8 배로 늘려 약 7500 만 걸음 안쪽이다(몇 초). 반복 안의 `?`
+    # 는 지수라 따로 거절한다. 시계로 재지 않고 구조로 본다
+    if heavy > VERSION_CAPTURE_CHANGING_MAX:
+        problems.append(f"more than {VERSION_CAPTURE_CHANGING_MAX} changing repeats and branches")
+    if optional > VERSION_CAPTURE_OPTIONAL_MAX:
+        problems.append(f"more than {VERSION_CAPTURE_OPTIONAL_MAX} optional parts (?)")
+    if problems:
+        if any("not allowed" in x for x in problems):
+            return (
+                f"version_capture is refused: {problems[0]}; "
+                "use a flat pattern such as ([0-9][0-9.]*)"
+            )
+        return (
+            f"version_capture can backtrack without end ({'; '.join(dict.fromkeys(problems))}); "
+            "use a flat pattern such as ([0-9][0-9.]*)"
+        )
+    return None
+
+
+def bin_dir_problem(path: Any) -> str | None:
+    """`bin_dirs` 의 한 항목이 규칙을 어기면 그 이유(절대 경로 또는 `~/` 로 시작, `..` · 경로 구분자
+    `:` · `{version}` 밖의 자리표 없음). 서버와 서브가 같은 함수를 쓴다."""
+    if not isinstance(path, str):
+        return "is not a folder"
+    problem = _step_text_problem(path)
+    if problem:
+        return problem
+    if not (path.startswith("/") or path.startswith("~/")):
+        return "must be absolute or start with ~/"
+    if ".." in path.split("/"):
+        return "must not hold .."
+    if ":" in path:
+        return "must not hold ':' (it would add a second folder to PATH)"
+    rest = path.replace(VERSION_PLACEHOLDER, "")
+    if "{" in rest or "}" in rest:
+        return f"holds a placeholder other than {VERSION_PLACEHOLDER}"
+    return None
+
+
+def _os_key_table(where: str, key: str, raw: Any) -> dict[str, Any]:
+    if not isinstance(raw, dict):
+        raise ConfigError(f"{where}: {key} must be a table of {', '.join(TOOL_OS_KEYS)}")
+    bad = sorted(set(raw) - set(TOOL_OS_KEYS))
+    if bad:
+        raise ConfigError(
+            f"{where}: unknown {key} key(s): {', '.join(bad)} (use {', '.join(TOOL_OS_KEYS)})"
+        )
+    return raw
+
+
+def _parse_install_argv(where: str, raw: Any) -> dict[str, tuple[tuple[str, ...], ...]]:
+    out: dict[str, tuple[tuple[str, ...], ...]] = {}
+    for os_key, steps in _os_key_table(where, "install_argv", raw).items():
+        if not isinstance(steps, list) or not 1 <= len(steps) <= TOOL_STEPS_MAX:
+            raise ConfigError(
+                f"{where}: install_argv.{os_key} must be a list of 1 to {TOOL_STEPS_MAX} steps"
+            )
+        built = []
+        for n, step in enumerate(steps, 1):
+            if not isinstance(step, list):
+                raise ConfigError(
+                    f"{where}: install_argv.{os_key} step {n} must be a list of strings"
+                )
+            problem = tool_argv_problem(step, frozenset())
+            if problem:
+                raise ConfigError(f"{where}: install_argv.{os_key} step {n}: {problem}")
+            built.append(tuple(step))
+        out[os_key] = tuple(built)
+    return out
+
+
+def _parse_install_admin(where: str, raw: Any) -> tuple[str, ...]:
+    if not isinstance(raw, list) or any(not isinstance(k, str) for k in raw):
+        raise ConfigError(f"{where}: install_admin must be a list of {', '.join(TOOL_OS_KEYS)}")
+    bad = sorted(set(raw) - set(TOOL_OS_KEYS))
+    if bad:
+        raise ConfigError(
+            f"{where}: unknown install_admin os key(s): {', '.join(bad)} "
+            f"(use {', '.join(TOOL_OS_KEYS)})"
+        )
+    return tuple(dict.fromkeys(raw))
+
+
+def _parse_version_probe(where: str, raw: Any) -> str | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, str) or not raw.strip() or len(raw) > TOOL_NAME_MAX:
+        raise ConfigError(f"{where}: version_probe must be the name of a [[probes]] entry")
+    return raw
+
+
+def _parse_version_capture(where: str, raw: Any) -> str | None:
+    if raw is None:
+        return None
+    problem = version_capture_problem(raw)
+    if problem:
+        raise ConfigError(f"{where}: {problem}")
+    return str(raw)
+
+
+def _parse_bin_dirs(where: str, raw: Any) -> dict[str, tuple[str, ...]]:
+    out: dict[str, tuple[str, ...]] = {}
+    for os_key, dirs in _os_key_table(where, "bin_dirs", raw).items():
+        if not isinstance(dirs, list) or any(not isinstance(d, str) for d in dirs):
+            raise ConfigError(f"{where}: bin_dirs.{os_key} must be a list of folders")
+        for d in dirs:
+            problem = bin_dir_problem(d)
+            if problem:
+                raise ConfigError(f"{where}: bin_dirs.{os_key} {d!r} {problem}")
+        out[os_key] = tuple(dirs)
+    return out
+
+
+def check_tool_methods(tools: Sequence[ToolHint], probes: Sequence[Probe]) -> None:
+    """설정 한 벌을 다 읽은 뒤의 교차 검사 — `version_probe` 가 `[[probes]]` 의 이름이고, 단계의
+    프로그램이 이 설정이 기술하는 것(`described_programs`)이 아니다. 어긋나면 그 도구의 이름을
+    댄 `ConfigError` 다(IN94)."""
+    described = described_programs([t.name for t in tools], [p.argv[0] for p in probes if p.argv])
+    probe_names = {p.name for p in probes}
+    for tool in tools:
+        where = f"[[tools]] '{tool.name}'"
+        if tool.version_probe is not None and tool.version_probe not in probe_names:
+            raise ConfigError(
+                f"{where}: version_probe '{tool.version_probe}' is not a [[probes]] name"
+            )
+        for os_key, steps in tool.install_argv.items():
+            for n, step in enumerate(steps, 1):
+                problem = tool_argv_problem(step, described)
+                if problem:
+                    raise ConfigError(f"{where}: install_argv.{os_key} step {n}: {problem}")
 
 
 def tool_warnings(cfg: ServerConfig) -> list[str]:
@@ -1205,6 +1765,27 @@ def tool_warnings(cfg: ServerConfig) -> list[str]:
         for t in cfg.tools
         if t.name not in used
     ]
+
+
+def _validate_trial_runs(presets: tuple[Preset, ...], repos: tuple[RepoConfig, ...]) -> None:
+    """`trial_runs` 를 1 이상으로 적은 프리셋이 시운전을 하지 않는 프리셋이면 거절하고 부딪친
+    키를 댄다(M7 결정 528). 사람이 원한 것을 할 수 없다는 뜻이다 — `trial_runs = 0`(증명 없이
+    믿는다)과 적지 않은 것은 오류가 아니다. `[[probes]]` 가 없는 설정도 오류가 아니다(유지
+    시운전이 맡는다)."""
+    targets = frozenset(c for p in presets for c in p.checks)
+    roles = frozenset(
+        name for repo in repos if repo.release is not None for name in repo.release.presets.values()
+    )
+    for p in presets:
+        if not p.trial_runs:
+            continue
+        why = untrialable(p, check_targets=targets, role_names=roles)
+        if why is not None:
+            raise ConfigError(
+                f"preset '{p.name}': trial_runs = {p.trial_runs} conflicts with "
+                f"{UNTRIALABLE_KEYS[why]} ({why}) — a preset like that is never run as a trial. "
+                "Remove trial_runs, or set trial_runs = 0 to trust other computers without proof"
+            )
 
 
 def _validate_checks(presets: tuple[Preset, ...]) -> tuple[Preset, ...]:
@@ -1626,6 +2207,7 @@ def _validate_server(cfg: ServerConfig, *, check_tools: bool = True) -> None:
             elif cfg.repo(p.repo) is None:
                 raise ConfigError(f"preset '{p.name}': repo '{p.repo}' is not in [[repos]]")
         resolved.append(p)
+    _validate_trial_runs(tuple(resolved), cfg.repos)
     cfg.presets = _validate_checks(tuple(resolved))
     rule_names = [r.name for r in cfg.notify]
     if len(rule_names) != len(set(rule_names)):
@@ -1678,6 +2260,7 @@ def load_server_config(
         cfg.notify = tuple(parse_notify(n) for n in notify)
         cfg.probes = parse_probes(raw.get("probes", []), str(found))
         cfg.tools = parse_tools(raw.get("tools", []), str(found))
+        check_tool_methods(cfg.tools, cfg.probes)
         cfg.path = found
     saved = None
     if environ is not None:
@@ -1850,9 +2433,14 @@ _WORKER_KEYS = {
     "pair_secret",
     "implementation",
     "rust_binary",
+    "tree_cache_max_bytes",
+    "ssh_port",
+    "ssh_authorized_keys",
 }
 #: 워커 구현의 값(M5u 결정 362)
 WORKER_IMPLEMENTATIONS = ("python", "rust")
+#: 워커 캐시 한도의 하한(M11 §4.7, `tree_cache.TREE_CACHE_MIN_BYTES` 가 같은 값을 다시 내놓는다)
+TREE_CACHE_MIN_BYTES = 64 * 1024**2
 _WORKER_OVERRIDE_KEYS = {"server", "pool", "lanes", "name", "data_dir"}
 
 
@@ -2157,6 +2745,13 @@ def load_worker_config(
     _validate_repos(cfg.repos)
     if cfg.git_fetch_timeout_seconds < 1:
         raise ConfigError("worker git_fetch_timeout_seconds must be >= 1")
+    if not 1 <= cfg.ssh_port <= 65535:
+        raise ConfigError("worker ssh_port must be between 1 and 65535")
+    if cfg.tree_cache_max_bytes != 0 and cfg.tree_cache_max_bytes < TREE_CACHE_MIN_BYTES:
+        raise ConfigError(
+            "worker tree_cache_max_bytes must be 0 (off) or at least "
+            f"{TREE_CACHE_MIN_BYTES} (64 MiB)"
+        )
     h = cfg.host
     if h.interval_seconds < 2:
         raise ConfigError("[host] interval_seconds must be >= 2")

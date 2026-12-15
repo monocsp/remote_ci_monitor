@@ -642,7 +642,9 @@ def test_pi29_security_notes_name_the_two_anonymous_pair_writes():
     적는다."""
     body = flat(h2_section(OPERATING, "Security notes"))
     assert "`POST /pair/hello`" in body and "`POST /pair/exchange`" in body
-    assert "Two writes take no token." in body
+    # 익명 쓰기는 로그인 표 교환 · knock 이 더해져 둘이 아니다 — 수를 적지 않는다(batch-1 항목 6)
+    assert "A few writes take no token." in body
+    assert "Two writes take no token." not in body
 
 
 def test_pi29_a_korean_document_names_the_two_anonymous_pair_writes():

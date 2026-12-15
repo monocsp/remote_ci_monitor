@@ -92,6 +92,8 @@ ENV_KEYS = {
     "RCM_HOLD",
     "RCM_HOLD_GROUP",
     "RCM_HOLD_NOTE",
+    # M11 — 재사용 잡이면 원본 잡 번호(아니면 빈 값)
+    "RCM_REUSED_FROM",
 }
 
 

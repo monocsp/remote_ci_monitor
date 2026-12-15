@@ -278,7 +278,7 @@ def test_rw32_d_rcmw_run_exits_2_on_an_unknown_handoff_key_before_any_request(
     doc.update(
         server=f"http://127.0.0.1:{srv.server_port}",
         token="t",
-        pair_secret="x",
+        not_a_key="x",  # 본보기로 쓰지 않는 이름 — M13 PR2 부터 pair_secret 은 아는 키다(L3)
     )
     with tempfile.TemporaryFile() as fh:
         fh.write(json.dumps(doc).encode())
@@ -292,7 +292,7 @@ def test_rw32_d_rcmw_run_exits_2_on_an_unknown_handoff_key_before_any_request(
             check=False,
         )
     assert done.returncode == 2, done.stderr
-    assert b"pair_secret" in done.stderr
+    assert b"unknown key" in done.stderr and b"not_a_key" in done.stderr, done.stderr
     assert srv.seen == []
 
 

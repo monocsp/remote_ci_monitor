@@ -197,3 +197,17 @@ def string_constants(path: Path, *, skip_dict_keys: bool = False) -> list[tuple[
 @pytest.mark.parametrize("line", ['# name = "x"', "#", "## a note"])
 def test_uncomment_rule(line: str):
     assert uncomment(line) in ('name = "x"', "", "## a note")
+
+
+def test_packager_names_are_looked_up_by_name_not_position():
+    # 허용 목록의 순서가 바뀌어도 이름은 그대로 — 위치로 풀면 이름이 서로 바뀐다
+    base = hostsample.PACKAGE_MANAGERS
+    want = hostsample.package_manager_names(base)
+    for order in (tuple(reversed(base)), (*base[2:], *base[:2])):
+        assert hostsample.package_manager_names(order) == want
+    assert tuple(want) == ("brew", "apt-get", "dnf", "pacman")
+    with pytest.raises(KeyError):
+        hostsample.package_manager_names(("brew", "dnf", "pacman"))
+    from remote_ci_monitor import sshd_setup
+
+    assert sshd_setup.INSTALL_ARGV[sshd_setup._APT][0] == "apt-get"

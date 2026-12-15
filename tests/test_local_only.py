@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -45,6 +46,11 @@ REL_ENV = "kept-on-the-server"  # `rel` 의 env 값 — 원격 워커의 명세 
 
 def block(name: str, *lines: str) -> str:
     body = "\n".join(lines)
+    # M7 PR7: 배치를 하나도 안 적으면 자동 프리셋이다(결정 548). 이 시험들은 오늘의 풀 배치를
+    # 잠그므로 배치를 따로 적지 않은 블록에는 기본 풀을 적는다(`local_only` · `irreversible` 은
+    # 자동이 아니라서 그대로 둔다)
+    if not re.search(r"(?m)^(placement|pool|pools|local_only|irreversible)\b", body):
+        body = 'pool = "default"\n' + body
     return f'\n[[presets]]\nname = "{name}"\nargv = ["sh", "-c", "echo {name}"]\n{body}\n'
 
 
@@ -743,6 +749,8 @@ def test_to15_the_claim_sql_drops_excluded_presets_on_every_branch(tmp_path, bra
     # TO14 네 갈래(지정 · pool · capable · known) 모두, 거르기는 WHERE 전체에 걸린다
     store = Store(tmp_path / "rcm.sqlite3")
     try:
+        # 등록한 워커만 지정할 수 있다(M5z)
+        store.register_worker("w", pool="p", lanes=1, host_name=None, version="x", now=T0)
         cols: dict[str, Any] = {
             "target": {"placement": PLACEMENT_POOL, "pool": "p", "target_worker": "w"},
             "pool": {"placement": PLACEMENT_POOL, "pool": "p"},

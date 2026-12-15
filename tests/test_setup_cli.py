@@ -360,6 +360,9 @@ def bare(tmp_path, monkeypatch) -> Path:
 
 def bare_rcm(monkeypatch, *answers: str, stdin_tty=True, stderr_tty=True) -> tuple[int, str, str]:
     """`rcm` 을 인자 없이 부른다 — (종료 코드, stderr, 읽지 않고 남은 stdin)."""
+    # M9 PR1: 역할 없는 setup 은 찾기를 타고(시험의 고정물이 막는다) 막힘이면 10초 간격으로 다시
+    # 찾는다. 진짜 잠을 없앤다 — 답 순서는 막힘 뒤의 역할 질문에도 그대로 맞는다
+    monkeypatch.setattr("remote_ci_monitor.setup.SEARCH_RETRY_SECONDS", 0.0)
     inp = _Stream("".join(a + "\n" for a in answers), tty=stdin_tty)
     err = _Stream(tty=stderr_tty)
     monkeypatch.setattr(sys, "stdin", inp)

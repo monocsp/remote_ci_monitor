@@ -24,11 +24,13 @@ pub mod tools;
 // M5u PR4 — 워커 프로토콜 고리(`rcmw run`)
 pub mod client;
 pub mod handoff;
+pub mod helper;
 pub mod http;
 pub mod restart;
 pub mod sender;
 pub mod tar;
 pub mod tree;
+pub mod tree_cache;
 pub mod watchdog;
 pub mod worker;
 // M5u PR5 — 드레인 · git_ref · 산출물 · 호스트 사실 · 능력 보고
@@ -37,6 +39,13 @@ pub mod collect;
 pub mod git;
 pub mod host;
 pub mod probe;
+// M13 PR1 — 짝지은 워커의 신원 확인(순수 계산 · 관문 · 상태 파일). 아직 워커에 잇지 않는다
+pub mod gate;
+// M13 PR4 — 끊기 표식 `left.json` 과 알리미 박동
+pub mod leftovers;
+pub mod marker;
+pub mod pair_state;
+pub mod pairing;
 
 /// `rust/rcmw/Cargo.toml` 의 버전 — `__version__` 과 `rust/Cargo.lock` 의 `rcmw` 항목과 늘 같다
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

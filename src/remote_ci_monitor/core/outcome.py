@@ -220,6 +220,10 @@ CODES: dict[str, Renderer] = {
         f"worker {_s(a, 'name')} unreachable for {_s(a, 'seconds')}s; the job may still be "
         "running on that machine, check it"
     ),
+    # ── 재사용(M11 결정 634) ──────────────────────────────────────────────
+    # 같은 내용 · 정의 · 환경으로 이미 통과한 잡 `job_id` 의 결과로 답했다 — 돌지 않았다.
+    # 서버가 만드는 문장은 ASCII 다(`tests/test_outcome.py` 가 코드마다 본다)
+    "reused_result": lambda a: f"passed in job #{_s(a, 'job_id')}, not run again",
 }
 
 #: 오류 필드의 코드. 파이썬 예외 문자열은 닫힌 집합이 아니라서, 종류만 코드로 말하고

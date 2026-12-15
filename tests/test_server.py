@@ -20,7 +20,12 @@ TREE_HASH = "9f" * 32
 
 
 def sh(name, script, **extra):
-    return {"name": name, "argv": ["sh", "-c", script], "timeout_seconds": 60, **extra}
+    # M7 PR7: 배치를 하나도 안 적으면 자동 프리셋이다(결정 548). 이 고정 프리셋들은 오늘의 풀 배치를
+    # 잠그므로 풀을 적는다 — 풀이나 `placement` 를 따로 준 시험은 그 값이 이긴다
+    base: dict = {"name": name, "argv": ["sh", "-c", script], "timeout_seconds": 60}
+    if not {"placement", "pool", "pools"} & set(extra):
+        base["pool"] = "default"
+    return {**base, **extra}
 
 
 PRESETS = [

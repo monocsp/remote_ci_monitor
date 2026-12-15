@@ -55,7 +55,23 @@ describe("DV56 an idle worker in a pool without jobs", () => {
 
   test("a lane at work wins over the idle one and names its job", () => {
     const s = status([lane("build-01", "idle"), lane("build-01", "busy", { lane: 2, job_id: 812 })]);
-    assert.equal(text(s), "linux · build-01 진행 중 #812 · 작업 없음");
+    assert.equal(text(s), "linux · build-01 진행 중 #812");
+    assert.equal(text(s, "en"), "linux · build-01 busy #812");
+  });
+
+  // 큐는 최대 0.2초 전의 것이고 워커의 상태는 지금 것이다. 막 집은 작업이 큐에 아직 없을 수 있다.
+  test("no 「작업 없음」 while any worker of the pool holds a job, a folded one too", () => {
+    const two = [lane("build-01", "idle"), lane("build-02", "busy", { job_id: 812 })];
+    assert.equal(text(status(two)), "linux · build-01 대기 · build-02 진행 중 #812");
+    const many = ["1", "2", "3", "4", "5", "6"].map(function (n) {
+      return lane("build-0" + n, n === "6" ? "busy" : "idle", { job_id: n === "6" ? 812 : null });
+    });
+    assert.ok(text(status(many)).endsWith("build-05 대기 · +1"), text(status(many)));
+    // 번호를 모르는 작업도 작업이다
+    assert.equal(text(status([lane("build-01", "busy")])), "linux · build-01 진행 중");
+    // 다른 풀의 워커가 든 작업은 이 풀의 것이 아니다
+    const other = [lane("build-01", "idle"), lane("build-02", "busy", { pool: "gpu", job_id: 812 })];
+    assert.equal(text(status(other)), "linux · build-01 대기 · 작업 없음");
   });
 
   test("a worker of another pool is not in the line", () => {

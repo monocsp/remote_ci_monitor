@@ -18,7 +18,7 @@ import pytest
 from test_server import Server
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-WEB_FILES = ("index.html", "app.js", "i18n.js", "style.css")
+WEB_FILES = ("index.html", "app.js", "i18n.js", "style.css", "moved.js")
 # ETag 는 sha256 앞 16자. 따옴표는 있어도 없어도 되고, If-None-Match 는 받은 값 그대로 보낸다.
 ETAG_RE = re.compile(r'^"?([0-9a-f]{16})"?$')
 # `pip wheel .` 은 격리된 빌드 환경에 hatchling 을 내려받는다 — 오프라인이면 실패가 아니라 skip.

@@ -200,6 +200,8 @@ def test_a_newer_id_passed_by_mistake_is_never_taken(store):
 
 
 def test_targeted_job_is_never_taken(store):
+    # 등록한 워커만 지정할 수 있다(M5z)
+    store.register_worker("build-02", pool="default", lanes=1, host_name=None, version="x", now=NOW)
     o = enqueue(store, target="build-02")
     n = enqueue(store)
     assert store.supersede(n.id, [o.id], NOW, mode="all", grace_seconds=GRACE) == []

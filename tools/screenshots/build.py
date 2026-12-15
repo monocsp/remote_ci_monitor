@@ -180,6 +180,26 @@ def main() -> int:
         ],
         crop=(0, 0, 1280, 745),
     )
+    bd = rects("board")
+    worker_card = pick(bd, ".board-card", text="mac2")
+    # 워커 절 머리부터 바닥 줄까지(M12 PR3). 번호는 사용 안내의 「Workers」 와 짝이다
+    out(
+        "web-board.png",
+        "board",
+        [
+            (1, worker_card, "l"),
+            (2, pick(bd, ".board-state", idx=1), "l"),
+            (3, pick(bd, "[data-board-lane]", idx=1), "l"),
+            (4, pick(bd, "[data-board-assigned]", idx=1), "l"),
+            (5, pick(bd, ".board-foot"), "l"),
+        ],
+        crop=(
+            0,
+            int(pick(bd, "#board")[1]) - 12,
+            1280,
+            int(sum(pick(bd, "#board")[1::2])) + 12,
+        ),
+    )
     out(
         "web-header.png",
         "queue",
