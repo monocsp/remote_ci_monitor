@@ -25681,7 +25681,7 @@ MUTANTS = (
         name="m7-doctor-installs-for-a-preset-that-never-comes",
         path="src/remote_ci_monitor/doctor.py",
         old=(
-            "            if row.applies != dc.APPLIES_OTHER_POOL and not never_comes(p, os_name):\n"
+            "            if row.applies != dc.APPLIES_OTHER_POOL and not never_comes(p, here_os):\n"
         ),
         new="            if row.applies != dc.APPLIES_OTHER_POOL:\n",
         tests=(
@@ -29683,13 +29683,15 @@ MUTANTS = (
         name="leave-lock-file-removed",
         path="src/remote_ci_monitor/config_lock.py",
         old=(
-            "    finally:\n        for fd in reversed(fds):\n            with "
-            "contextlib.suppress(OSError):\n                fcntl.flock(fd, "
+            "    finally:\n        for fd in reversed(fds):\n            if winapi.IS_WINDOWS:\n"
+            "                winfiles.unlock(fd)  # 풀고 닫는다\n                continue\n"
+            "            with contextlib.suppress(OSError):\n                fcntl.flock(fd, "
             "fcntl.LOCK_UN)\n            os.close(fd)\n"
         ),
         new=(
-            "    finally:\n        for fd in reversed(fds):\n            with "
-            "contextlib.suppress(OSError):\n                fcntl.flock(fd, "
+            "    finally:\n        for fd in reversed(fds):\n            if winapi.IS_WINDOWS:\n"
+            "                winfiles.unlock(fd)  # 풀고 닫는다\n                continue\n"
+            "            with contextlib.suppress(OSError):\n                fcntl.flock(fd, "
             "fcntl.LOCK_UN)\n            os.close(fd)\n        with "
             "contextlib.suppress(OSError):\n            "
             "os.unlink(lock_path(config))\n"
