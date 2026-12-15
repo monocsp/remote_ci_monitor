@@ -17,7 +17,7 @@
 /// Windows 가 잠그는 한 바이트의 자리. 데이터 파일 안이 아니라 `2**40` 이라 그 바이트를 잠가도
 /// 다른 핸들이 데이터를 읽고 쓰는 데 걸리지 않고 파일 크기도 늘지 않는다(F60). Python 쪽
 /// `winfiles` 가 PR1 이후 같은 자리를 잠근다 — 이 값을 바꾸면 두 구현이 서로 보지 못한다.
-pub const LOCK_BYTE_OFFSET: u64 = 1 << 40;
+pub const LOCK_BYTE_OFFSET: u64 = 1 << 40; // mutcheck: rcmw-win-lock-not-shared-with-python
 
 #[cfg(unix)]
 pub mod unix;

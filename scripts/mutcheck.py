@@ -33290,6 +33290,15 @@ MUTANTS = (
             "tests/test_irreversible_hold_m5tb.py::test_ho28_d_an_open_hold_keeps_the_target_row",
         ),
     ),
+    Mutant(
+        # Windows 잠금 바이트를 다른 자리로 옮긴다 — Python `winfiles` 와 서로 못 본다(M14 R1, WM78)
+        name="rcmw-win-lock-not-shared-with-python",
+        path="rust/rcmw/src/os/mod.rs",
+        old="pub const LOCK_BYTE_OFFSET: u64 = 1 << 40; // mutcheck: rcmw-win-lock-not-shared-with-python\n",
+        new="pub const LOCK_BYTE_OFFSET: u64 = 1 << 39;\n",
+        tests=("os::tests::wm78_the_lock_byte_is_two_to_the_fortieth",),
+        runner="cargo",
+    ),
 )
 
 
