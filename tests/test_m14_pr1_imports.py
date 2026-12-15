@@ -53,3 +53,24 @@ def test_wm1_every_module_imports_on_windows():
 def test_wm1_every_module_imports_when_fcntl_does_not_exist():
     # `sys.modules` 에 None 을 두면 `import fcntl` 이 ImportError 다 — Windows 와 같은 모양이다
     assert import_all('sys.modules["fcntl"] = None') == []
+
+
+#: 문서를 읽는 시험(`test_docs_*`)은 뺀다 — 모으기만 해도 `doc_readers.txt` 의 규칙에 걸린다
+WINDOWS_TEST_FILES = ("test_win_*.py", "test_windows_wsl*.py")
+
+
+@windows_only
+def test_wm2_every_windows_test_file_collects_without_an_import_error():
+    # WM2 의 전체 실행은 이 PC 에서 PR 기록에 남긴다(F35). 여기서는 그 파일들이 모여지는지만 본다 —
+    # `fcntl` 이 없어 모으다 터지던 것이 WM2 가 빨갛던 첫 까닭이다
+    here = Path(__file__).parent
+    files = sorted(str(path) for pattern in WINDOWS_TEST_FILES for path in here.glob(pattern))
+    assert files
+    done = subprocess.run(
+        [sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider", *files],
+        env={**os.environ, "PYTHONUTF8": "1"},
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert done.returncode == 0, done.stdout[-2000:] + done.stderr[-2000:]
