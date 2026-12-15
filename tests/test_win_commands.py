@@ -29,6 +29,7 @@ from remote_ci_monitor import (
     doctor,
     follow,
     hostsample,
+    mdns,
     remote_worker,
     runner,
     setup,
@@ -177,6 +178,10 @@ def test_nw30_a_role_chosen_at_the_prompt_is_refused_too(home, tmp_path):
         stdout=out,
         stderr=err,
         interactive=lambda: True,
+        # 역할 없는 setup 은 묻기 전에 이 컴퓨터의 서비스를 훑고 망에서 코디네이터를 찾는다.
+        # 기본값은 진짜 홈(`~/.config/rcm`)과 진짜 mDNS 를 건드린다
+        services=lambda: [],
+        search=lambda: mdns.ServerSearch(found=(), error=None),
     )
     args = setup.build_parser().parse_args([])
     assert setup.run(args, world) == 2

@@ -42,6 +42,9 @@ from test_setup_pair import exchange_route, new_code
 BIDI, ZWSP = chr(0x202E), chr(0x200B)  # ruff 가 \u 이스케이프를 글자로 풀어 쓰므로 chr 로 만든다
 BAD_NAME = "bu\x1bild\n-01" + BIDI + ZWSP + "!"
 LIST_PROMPT = "number, r to search again, or an address"
+#: Windows 흉내 시험이 부팅 작업에 쓰는 `pythonw.exe` 와 계정(`test_win_autostart` 와 같은 값)
+PYTHONW = r"C:\Tools\rcm venv\Scripts\pythonw.exe"
+SID = "S-1-5-21-1-2-3-1001"
 
 
 # ── 도우미 ───────────────────────────────────────────────────────────────────
@@ -609,7 +612,9 @@ def test_in13_a_dirty_name_alone_is_clean_on_the_device_screen(servers):
 def test_in15_the_windows_flow_is_the_same_as_in1(servers, cfg):
     """IN15: `World.platform = "win32"`, TTY, 역할 없음, `--knock`, 한 대 — IN1 과 같은 결과다."""
     stdin = Stdin()
-    fake = tty(stdin=stdin, platform="win32")
+    # Windows 의 설정은 부팅 작업을 계획에 더한다 — 이 컴퓨터의 `pythonw.exe` 와 계정이 아니라
+    # 정해 준 값으로(Windows 가 아닌 컴퓨터에는 `pythonw.exe` 가 없다)
+    fake = tty(stdin=stdin, platform="win32", pythonw=lambda: PYTHONW, task_user=lambda: SID)
     srv = servers(fake)
     fake.world.search = Search(found(srv.url))
     assert go(fake, *knock_args()) == 0, fake.text
