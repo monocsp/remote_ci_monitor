@@ -1035,3 +1035,32 @@ build-lead 는 자기 PR 의 §7 행을 행 ID 를 이름에 단 시험으로 �
 ## 13. 구현하며 바뀐 것 (Changed while implementing)
 
 승인 때는 비어 있다. PR 마다 이 명세와 달라진 것을 여기에 적는다. PR4 의 build-lead 가 grep 으로 만드는 파일 바꾸기와 지우기 자리 목록(F17)과 §6 의 18 이 잰 sshd 결과(4.4)가 이 절에 들어간다.
+
+### 13.1 §6 의 18 — 이 PC 에서 잰 sshd (2026-12-15)
+
+Windows 11 Pro 10.0.26300 에 OpenSSH 서버를 기능으로 깔고 관리자 권한 PowerShell 에서 쟀다. 판은 `OpenSSH_9.5p2` 다. `sshd_config` 는 서비스를 처음 켤 때 생긴다.
+
+| 잰 것 | 결과 | 설계에 주는 것 |
+|---|---|---|
+| `Include C:/ProgramData/ssh/rcm.conf` 를 맨 앞에 두고 `sshd -T` | 비밀번호와 키보드 대화형 인증이 `yes` 로 남는다. 줄이 무시된다 | 드라이브 문자를 붙인 경로는 쓰지 않는다 |
+| `Include __PROGRAMDATA__/ssh/rcm.conf` | 위와 같이 무시된다 | 쓰지 않는다 |
+| `Include rcm.conf` | 둘 다 `no` 가 된다 | 설치기는 이 줄을 쓴다. 상대 경로는 `%ProgramData%\ssh` 를 기준으로 읽힌다 |
+| `Include /ProgramData/ssh/rcm.conf` | 둘 다 `no` 가 된다 | 쓸 수 있지만 위 줄을 고른다 |
+| `administrators_authorized_keys` 의 `restrict,pty` 키 | 로그인된다 | 4.4 그대로 |
+| 같은 키에 `expiry-time` 이 하루 뒤 | 로그인된다 | 결정 747 의 30일 줄이 그대로 돈다 |
+| 같은 키에 `expiry-time` 이 하루 전 | 거부된다 | 만료가 실제로 막는다 |
+
+잰 뒤에 `rcm.conf`, `Include` 줄, `administrators_authorized_keys` 를 지웠다. 오너 답대로 OpenSSH 서버 기능은 남겼다. 방화벽 규칙 `OpenSSH-Server-In-TCP` 는 개인과 도메인 프로필에만 열려 있다.
+
+### 13.2 PR1 (`fix/win-v1-modules-import-and-lock`, 머리 `7b4afeac`)
+
+| 표시 | 무엇 | 명세 | 만든 것 | 이유 |
+|---|---|---|---|---|
+| 명세에 없음 | `winfiles.lock_attempt(path)` | `lock_state` 만 있다 | `lock_state` 는 `lock_attempt` 를 감싼다. `config_lock` 과 `leave_marker` 는 `lock_attempt` 를 부른다 | 「잠글 수 없음 (EACCES)」 줄과 알리미 기록에 errno 이름을 싣는다 |
+| 명세에 없음 | `leave_marker.release_lock` | 잠금 자리 여섯 곳만 있다 | Windows 는 잠금을 풀고 닫는다. 닫다가 난 `OSError` 는 두 OS 모두 삼킨다 | Windows 는 잠긴 채 닫힌 핸들의 잠금을 언제 풀지 정해 두지 않았다 |
+| 명세와 다름 | WM2 시험 | Windows 전체 시험 실패 0 | 시험은 Windows 시험 파일이 모이는지만 본다. 전체 실행은 아래 기록으로 남긴다 | 전체 실행을 시험 안의 시험으로 둘 수 없다 |
+| 명세에 없음 | 낡은 변이 넷의 기준 줄 | 없음 | `m9-db-world-readable`, `win-ctrl-break-kills-the-worker`, `leave-lock-file-removed`, `m7-doctor-installs-for-a-preset-that-never-comes` 를 다시 맞췄다. 지키는 규칙은 같다 | 앞의 둘과 세 번째는 이 PR 이 줄을 옮겼다. 마지막 것은 이미 낡아 있었다 |
+| 명세에 없음 | `test_ctrl_break_stops_a_worker_like_sigterm` | 없음 | 워커가 도는 동안 처리기를 읽는다. 비교하는 사실은 같다 | 1.0.0 의 `cmd_worker` 는 끝날 때 처리기를 되돌린다. 그래서 이 시험은 cli 가 Windows 에서 import 되자마자 빨갰다 |
+| 명세에 없음 | `.gitattributes` 의 `*.ps1 text eol=lf` | 없음 | 더했다 | `core.autocrlf=true` 체크아웃에서 `test_nw108` 이 실패했다 |
+
+WM2 실행 기록(머리 `7b4afeac`, 이 PC): `pytest tests/test_win_*.py tests/test_windows_wsl*.py tests/test_docs_windows_*.py tests/test_m14_pr1_*.py -rs` 가 1327 통과, 1 실패, 23 건너뜀이다. 실패는 `test_nw134` 하나이고 원인은 `rcm-native-worker.ps1` 의 `$Version = '0.15.1'` 이다. F26 대로 PR9 가 고친다. 건너뜀 23 은 Linux 스크립트 18, 작업 스케줄러 환경 변수 2, POSIX 워커 1, Windows 밖 전용 1, 긴 경로 설정 1 이다.
