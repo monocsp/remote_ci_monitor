@@ -357,17 +357,18 @@ class ServerConfig:
     #: 프리셋 이름 → 그것을 정의한 파일. `Preset` 에 넣지 않는 이유: reload 는 프리셋을 `!=` 로
     #: 비교한다 — 같은 정의를 다른 파일로 옮긴 것이 「바뀜」으로 보이면 안 된다
     preset_sources: dict[str, Path] = field(default_factory=dict, compare=False)
-    #: 기본 `data_dir` 은 처음 쓸 때 한 번 고른다 — 도는 동안 표지가 생기거나 옛 자리에 파일이
-    #: 생겨도 이 설정의 자리는 바뀌지 않고 레인 스레드가 `Moving` 으로 끝나지도 않는다
-    _default_data_dir: Path | None = field(default=None, init=False, repr=False, compare=False)
 
     @property
     def data_dir(self) -> Path:
         raw = self.server.data_dir
         if isinstance(raw, paths.DefaultPath):
-            if self._default_data_dir is None:
-                self._default_data_dir = paths.server_data_dir()
-            return self._default_data_dir
+            # 기본 `data_dir` 은 처음 쓸 때 한 번 고른다 — 도는 동안 표지가 생기거나 옛 자리에
+            # 파일이 생겨도 이 설정의 자리는 바뀌지 않고 레인 스레드가 `Moving` 으로 안 끝난다.
+            # 필드가 아니라 그냥 속성이다(필드 목록을 읽는 쪽 · 비교 · 복사에 끼지 않는다)
+            chosen = self.__dict__.get("_chosen_data_dir")
+            if chosen is None:
+                chosen = self.__dict__["_chosen_data_dir"] = paths.server_data_dir()
+            return chosen
         return Path(raw).expanduser()
 
     @property
@@ -593,7 +594,6 @@ class WorkerConfig:
     #: `worker.toml` 에 적지 않는다 — 사람이 켠 sshd 의 값은 워커가 `sshd -G` 로 읽는다
     ssh_port: int = 22
     ssh_authorized_keys: str = ""
-    _default_data_path: Path | None = field(default=None, init=False, repr=False, compare=False)
 
     @property
     def wants_discovery(self) -> bool:
@@ -612,11 +612,11 @@ class WorkerConfig:
     @property
     def data_path(self) -> Path:
         if isinstance(self.data_dir, paths.DefaultPath):
-            if (
-                self._default_data_path is None
-            ):  # 처음 쓸 때 한 번 고른다(ServerConfig.data_dir 과 같다)
-                self._default_data_path = paths.worker_data_dir()
-            return self._default_data_path
+            # 처음 쓸 때 한 번 고른다(ServerConfig.data_dir 과 같다). 필드가 아니라 속성이다
+            chosen = self.__dict__.get("_chosen_data_path")
+            if chosen is None:
+                chosen = self.__dict__["_chosen_data_path"] = paths.worker_data_dir()
+            return chosen
         return Path(self.data_dir).expanduser()
 
     def repo(self, name: str | None) -> RepoConfig | None:
