@@ -207,3 +207,45 @@ def test_wm78_the_session_lock_byte_is_shared_by_both_directions(request):
     assert 1 << int(m.group(1)) == rust_tool.WINDOWS_LOCK_OFFSET == 2**40
     passed, output = rust_tool.cargo_test("os::tests::wm78", request)
     assert passed >= 3, output[-1500:]
+
+
+@windows_only
+def test_wm72_the_windows_build_lock_retries_only_a_busy_lock(monkeypatch):
+    """`_windows_lock` 은 잠금이 차 있을 때(EACCES · EDEADLK)만 다시 해 본다. 그 밖의 오류(잘못된
+    fd 등)를 삼키고 영원히 돌면 빌드 잠금이 조용히 멈춘다."""
+    import errno
+
+    calls: list[int] = []
+    sleeps: list[float] = []
+    plan = [OSError(errno.EACCES, "busy"), OSError(errno.EDEADLK, "busy"), None]
+
+    def locking(fd, mode, size):
+        calls.append(mode)
+        if mode == rust_tool.msvcrt.LK_NBLCK and plan:
+            step = plan.pop(0)
+            if step is not None:
+                raise step
+
+    monkeypatch.setattr(rust_tool.msvcrt, "locking", locking)
+    monkeypatch.setattr(rust_tool.os, "lseek", lambda fd, pos, how: pos)
+    monkeypatch.setattr(rust_tool.time, "sleep", sleeps.append)
+    with rust_tool._windows_lock(0):
+        pass
+    assert len(sleeps) == 2, "a busy lock is retried"
+
+    calls.clear()
+    sleeps.clear()
+
+    def broken(fd, mode, size):
+        calls.append(mode)
+        raise OSError(errno.EBADF, "bad file descriptor")
+
+    def no_retry(seconds):
+        raise AssertionError("a lock error that is not 'busy' was retried")
+
+    monkeypatch.setattr(rust_tool.msvcrt, "locking", broken)
+    monkeypatch.setattr(rust_tool.time, "sleep", no_retry)
+    with pytest.raises(OSError) as raised, rust_tool._windows_lock(0):
+        pass
+    assert raised.value.errno == errno.EBADF
+    assert len(calls) == 1

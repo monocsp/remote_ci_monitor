@@ -23,6 +23,7 @@ cargo 는 `PATH` 에서만 찾는다. 운영 프리셋 `rcm-ci` 는 cargo 가 �
 from __future__ import annotations
 
 import contextlib
+import errno
 import os
 import re
 import shutil
@@ -353,13 +354,16 @@ def build_lock() -> Iterator[None]:
 @contextmanager
 def _windows_lock(fd: int) -> Iterator[None]:
     """`fd` 의 `WINDOWS_LOCK_OFFSET` 한 바이트를 잠근다. `msvcrt` 의 기다리는 잠금은 10 초 뒤
-    포기하므로 안 기다리는 잠금을 다시 해 본다. 프로세스가 죽으면 커널이 푼다."""
+    포기하므로 안 기다리는 잠금을 다시 해 본다(찬 잠금 — EACCES · EDEADLK — 일 때만). 프로세스가
+    죽으면 커널이 푼다."""
     while True:
         os.lseek(fd, WINDOWS_LOCK_OFFSET, os.SEEK_SET)
         try:
             msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
             break
-        except OSError:
+        except OSError as e:
+            if e.errno not in (errno.EACCES, errno.EDEADLK):
+                raise  # 잠금이 찬 것이 아니라 fd · 권한이 잘못이다 — 영원히 돌지 않는다
             time.sleep(0.05)
     try:
         yield
