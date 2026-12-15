@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import fcntl
 import getpass
 import hashlib
 import json
@@ -35,6 +34,14 @@ from remote_ci_monitor import setup as rcm_setup
 from remote_ci_monitor.core import install as ci
 from remote_ci_monitor.core import setup as core_setup
 
+try:
+    import fcntl
+except ImportError:  # Windows — 잠금은 `winfiles` 가 한다(docs/m14-workplan.md §4.2)
+    fcntl = None  # type: ignore[assignment]
+
+#: Windows 에는 `os.getuid` 가 없어 -1 을 준다(그 값을 쓰는 길은 PR7 · PR9 가 Windows 갈래를 둔다)
+_getuid: Callable[[], int] = getattr(os, "getuid", lambda: -1)
+
 
 def _run_real(argv: Sequence[str]) -> tuple[int, str]:
     """서비스 관리자 · 사용자 도구를 돌린다 — (종료 코드, 출력). 못 찾으면 127."""
@@ -55,7 +62,7 @@ class System:
 
     run: Callable[[Sequence[str]], tuple[int, str]] = _run_real
     home: Callable[[], Path] = Path.home
-    uid: Callable[[], int] = os.getuid
+    uid: Callable[[], int] = _getuid
     scan: Callable[[], list[Any]] = rcm_setup.scan_services
 
 
@@ -1063,7 +1070,7 @@ class Env:
     resolve: Callable[[str], str | None] = _real_resolve
     trusted: Callable[[str], bool] = _trusted_admin_path
     user: Callable[[], str] = getpass.getuser
-    uid: Callable[[], int] = os.getuid
+    uid: Callable[[], int] = _getuid
     #: `sudo` 를 부른 적이 있다 — 끝나는 모든 길에서 `sudo -k` 를 다시 부른다(IN82)
     elevated: bool = False
 

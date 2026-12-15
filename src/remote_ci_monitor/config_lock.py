@@ -16,12 +16,16 @@ from __future__ import annotations
 
 import contextlib
 import errno
-import fcntl
 import os
 import re
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
+
+try:
+    import fcntl
+except ImportError:  # Windows — 잠금은 `winfiles` 가 한다(docs/m14-workplan.md §4.2)
+    fcntl = None  # type: ignore[assignment]
 
 #: 폴더에 쓸 권한이 없어 잠금 파일을 만들 수 없을 때 — 그 폴더에는 rcm 의 다른 쪽도 쓸 수 없다
 _NO_RIGHTS = (errno.EACCES, errno.EPERM, errno.EROFS)

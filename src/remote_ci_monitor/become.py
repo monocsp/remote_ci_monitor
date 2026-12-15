@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
-import fcntl
 import hashlib
 import json
 import os
@@ -42,6 +41,11 @@ from remote_ci_monitor.handover import (
     write_json_private,
     write_private,
 )
+
+try:
+    import fcntl
+except ImportError:  # Windows — 잠금은 `winfiles` 가 한다(docs/m14-workplan.md §4.2)
+    fcntl = None  # type: ignore[assignment]
 
 RUN_FILE = "handover-run.json"
 #: 러너가 도는 동안 쥐는 잠금 파일(워커 `data_dir`, 0600, 비어 있음) — 죽은 부모의 도우미와
@@ -423,7 +427,11 @@ class HandoverRunner:
         """`helper-handover.lock` 을 쥔다. 쥔 쪽이 있으면 30초까지 기다리고 안 되면 거짓이다 —
         그동안 `handover-run.json` 에는 손대지 않는다."""
         self.worker_data.mkdir(parents=True, exist_ok=True)
-        fd = os.open(self.worker_data / LOCK_FILE, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+        fd = os.open(
+            self.worker_data / LOCK_FILE,
+            os.O_RDWR | os.O_CREAT | getattr(os, "O_CLOEXEC", 0),
+            0o600,
+        )
         began = self.deps.mono_fn()
         while True:
             try:
@@ -887,7 +895,9 @@ class HandoverRunner:
             dest = data / "rcm.sqlite3"
             dest.unlink(missing_ok=True)  # 링크면 링크 자체를 지운다
             # mutcheck: m9-db-world-readable
-            fd = os.open(dest, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+            fd = os.open(
+                dest, os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0), 0o600
+            )
             with os.fdopen(fd, "wb") as out, db.open("rb") as src:
                 shutil.copyfileobj(src, out)
                 out.flush()
