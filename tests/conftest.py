@@ -120,6 +120,7 @@ def _gethostbyaddr(address: str):
 
 def pytest_configure(config):
     global SLOW_SECONDS
+    _take_guard_file(config)
     SLOW_SECONDS = slow_budget(worker_count(config))
     config.addinivalue_line(
         "markers", f"slow: this test may take more than {SLOW_SECONDS:g}s (tests/conftest.py)"
@@ -239,11 +240,62 @@ def _too_slow() -> list[tuple[float, str]]:
     )
 
 
+#: 세션 가드가 어긴 것을 적어 두는 파일의 환경 변수. 맥미니 검사 스크립트가 정하고, 첫 실행이
+#: 시험 실패로 끝나 가드가 종료 코드를 못 바꿀 때도 위반을 거기 남긴다. 스크립트는 위반이 있거나
+#: 끝 표식이 없으면 실패한 시험을 다시 돌려 초록으로 만들지 않는다(다시 돌린 실행은 그 시험만 봐서
+#: 가드를 못 본다).
+GUARD_FILE_ENV = "RCM_GUARD_FILE"
+#: 컨트롤러가 가드를 다 판정하고 위반을 빠짐없이 적었을 때만 파일 끝에 남기는 줄. 이 줄이 없으면
+#: (이 기록을 모르는 옛 conftest · 쓰기 실패 · 가드가 중간에 죽음) 스크립트는 가드를 믿지 않는다.
+GUARD_DONE_LINE = "rcm-guard-done"
+_GUARD_WRITE_FAILED = [False]
+#: 컨트롤러가 시작할 때 읽어 둔 위반 파일 경로. 환경 변수는 그때 지운다 — 시험이 띄우는 자식 pytest
+#: (`test_conftest_hygiene` 따위)와 xdist 워커가 물려받아 바깥 파일에 제 위반 · 끝 표식을 덧붙이면
+#: 바깥 실행의 기록을 어지럽히기 때문이다.
+_GUARD_PATH: list[str | None] = [None]
+
+
+def _take_guard_file(config) -> None:
+    """`pytest_configure` 에서 부른다. 컨트롤러는 경로를 기억하고, 워커는 쓰지 않으니 지우기만 한다
+    (워커는 컨트롤러가 이 일을 한 뒤에 뜨므로 보통 이미 없다)."""
+    path = os.environ.pop(GUARD_FILE_ENV, None) or None
+    if not hasattr(config, "workerinput"):
+        _GUARD_PATH[0] = path
+
+
+def _write_guard_file(lines: list[str]) -> None:
+    path = _GUARD_PATH[0]
+    if not path or not lines:
+        return
+    try:
+        with open(path, "a", encoding="utf-8") as out:
+            for line in lines:
+                out.write(f"{line}\n")
+    except OSError:
+        _GUARD_WRITE_FAILED[0] = True
+
+
+def _record_guard_violations(kind: str, lines: list[str]) -> None:
+    """위반 줄을 `RCM_GUARD_FILE` 에 덧붙인다. 환경 변수가 없으면 아무것도 안 한다. 못 쓰면 시험을
+    실패시키지는 않고 끝 표식을 남기지 않는다 — 그러면 스크립트가 다시 돌지 않는다."""
+    _write_guard_file([f"{kind}: {' '.join(line.split())}" for line in lines])
+
+
+@pytest.hookimpl(trylast=True, specname="pytest_sessionfinish")
+def pytest_sessionfinish_guard_done(session, exitstatus):
+    """다른 가드의 sessionfinish 가 모두 끝난 뒤, 위반을 빠짐없이 적었으면 끝 표식을 남긴다."""
+    if hasattr(session.config, "workerinput") or _GUARD_WRITE_FAILED[0]:
+        return
+    _write_guard_file([GUARD_DONE_LINE])
+
+
 def pytest_sessionfinish(session, exitstatus):
     if hasattr(session.config, "workerinput"):  # xdist 워커 — 컨트롤러가 판정한다
         return
     unmarked = [(took, nodeid) for took, nodeid in _too_slow() if nodeid not in _MARKED_SLOW]
-    session.config.stash[_UNMARKED] = unmarked
+    session.config.stash[_UNMARKED] = unmarked  # 요약은 시험이 실패한 실행에서도 보인다
+    # 종료 코드는 시험이 다 초록일 때만 바꾸지만, 위반은 실패한 실행에서도 적어 둔다
+    _record_guard_violations("slow-unmarked", [nodeid for _, nodeid in unmarked])
     if unmarked and session.exitstatus == pytest.ExitCode.OK:
         session.exitstatus = pytest.ExitCode.TESTS_FAILED
 
@@ -830,8 +882,10 @@ def _stale_readers(config) -> list[str]:
 def pytest_sessionfinish_documents(session, exitstatus):
     if hasattr(session.config, "workerinput"):  # xdist 워커 — 컨트롤러가 판정한다
         return
+    stale = _stale_readers(session.config)
+    # 시험이 실패한 실행은 종료 코드 · 요약을 건드리지 않고 위반만 적어 둔다(`RCM_GUARD_FILE`)
+    _record_guard_violations("stale-doc-reader", stale)
     if session.exitstatus == pytest.ExitCode.OK:
-        stale = _stale_readers(session.config)
         session.config.stash[_STALE_READERS] = stale
         if stale:
             session.exitstatus = pytest.ExitCode.TESTS_FAILED
@@ -1209,15 +1263,30 @@ def _worker_impl_fixture() -> str:
 #: 모듈만의 수집 오류여야 한다(세션 전체가 아니라). 같은 글자인지는
 #: `tests/test_rust_build_m5u.py` 가 잠근다
 RUST_SKIP_MARK = "cargo is not on PATH"
+#: `RCM_SKIP_RUST=1` 로 건너뛴 시험의 이유 첫머리(`rust_tool.KNOB_SKIP_REASON`).
+#: rcm-ci 가 Rust 와 상관없는 변경에서 켠다 — 빨간 요약 구역이 아니라 한 줄로 알린다
+RUST_KNOB_MARK = "Rust tests skipped by RCM_SKIP_RUST"
 _RUST_SKIPPED: set[str] = set()
+_RUST_KNOB_SKIPPED: set[str] = set()
+
+
+def _skip_reason(report) -> str | None:
+    """skip 보고의 이유(`Skipped: ` 를 뗀 것). skip 보고가 아니면 None."""
+    if not report.skipped or not isinstance(report.longrepr, tuple):
+        return None
+    return str(report.longrepr[2]).removeprefix("Skipped: ")
 
 
 def rust_skip(report) -> bool:
     """cargo 가 없어 건너뛴 시험의 보고인가 — skip 보고의 이유가 `RUST_SKIP_MARK` 로 시작한다."""
-    if not report.skipped or not isinstance(report.longrepr, tuple):
-        return False
-    reason = str(report.longrepr[2]).removeprefix("Skipped: ")
-    return reason.startswith(RUST_SKIP_MARK)
+    reason = _skip_reason(report)
+    return reason is not None and reason.startswith(RUST_SKIP_MARK)
+
+
+def rust_knob_skip(report) -> bool:
+    """`RCM_SKIP_RUST=1` 로 건너뛴 시험의 보고인가 — 이유가 `RUST_KNOB_MARK` 로 시작한다."""
+    reason = _skip_reason(report)
+    return reason is not None and reason.startswith(RUST_KNOB_MARK)
 
 
 # 위의 `pytest_runtest_logreport` · `pytest_terminal_summary` 와 다른 함수다 — 같은 훅을
@@ -1226,6 +1295,20 @@ def rust_skip(report) -> bool:
 def pytest_runtest_logreport_rust_skips(report):
     if rust_skip(report):
         _RUST_SKIPPED.add(report.nodeid)
+    elif rust_knob_skip(report):
+        _RUST_KNOB_SKIPPED.add(report.nodeid)
+
+
+@pytest.hookimpl(specname="pytest_terminal_summary")
+def pytest_terminal_summary_rust_knob_skips(terminalreporter, exitstatus, config):
+    """손잡이로 건너뛴 시험 수를 한 줄로 — 잡 로그에서 Rust 가 빠진 판인 것이 보이게."""
+    if not _RUST_KNOB_SKIPPED:
+        return
+    count = len(_RUST_KNOB_SKIPPED)
+    terminalreporter.write_line(
+        f"{count} Rust test{'s' if count != 1 else ''} skipped by RCM_SKIP_RUST=1 — rcm-ci found "
+        "no change the Rust tests depend on"
+    )
 
 
 @pytest.hookimpl(specname="pytest_terminal_summary")
