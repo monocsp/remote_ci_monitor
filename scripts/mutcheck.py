@@ -627,6 +627,14 @@ MUTANTS = (
         new='            "ok": True,\n',
         tests=("tests/test_cli_check_m14.py::" + "test_cj18_ok_and_exit_follow_the_exit_code",),
     ),
+    Mutant(
+        # 플래그 없는 점검도 귀속을 센다 — 귀속 함수가 불리고 PATH 를 두 번 찾는다(P6 GAP-1)
+        name="m14-attribution-plain-computes",
+        path="src/remote_ci_monitor/cli.py",
+        old="        if named_presets:  # mutcheck: m14-attribution-plain-computes\n",
+        new="        if True:\n",
+        tests=("tests/test_cli_check_m14.py::" + "test_gap1_plain_mode_computes_no_attribution",),
+    ),
     # ── M11 PR1 — 통과한 일의 재사용 (docs/m11-workplan.md §7.2). 판정 · 정의 · 해시 ──
     Mutant(
         # 실패한 가장 새 판정을 통과로 본다 — 실패 위에 옛 통과로 답한다(결정 107 의 본)
