@@ -49,6 +49,9 @@ of a key bumps that number and is listed here.
 - **The bars on the host cards fill up again.** The page's own content security policy dropped their
   widths, so CPU, memory, disk and GPU bars looked empty while the numbers beside them were right.
   The upload bar in the queue had the same fault.
+- **The 1.0.0 modules import on Windows.** `rcm` itself, the leave command and the worker helper failed
+  with `No module named 'fcntl'`. On Windows their locks now use a byte past the end of the lock file,
+  so another process can still read a locked file's contents. (M14)
 
 ## [1.0.0] - 2026-12-10
 

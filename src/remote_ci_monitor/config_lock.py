@@ -16,12 +16,18 @@ from __future__ import annotations
 
 import contextlib
 import errno
-import fcntl
 import os
 import re
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
+
+from remote_ci_monitor import winapi, winfiles
+
+try:
+    import fcntl
+except ImportError:  # Windows — 잠금은 `winfiles` 가 한다(docs/m14-workplan.md §4.2)
+    fcntl = None  # type: ignore[assignment]
 
 #: 폴더에 쓸 권한이 없어 잠금 파일을 만들 수 없을 때 — 그 폴더에는 rcm 의 다른 쪽도 쓸 수 없다
 _NO_RIGHTS = (errno.EACCES, errno.EPERM, errno.EROFS)
@@ -101,6 +107,10 @@ def _take_one(
     config: Path,
 ) -> int | None:
     """잠금 파일 하나를 쥐고 fd 를 돌려준다. 권한이 없어 만들 수 없으면 None(잠금 없이)."""
+    if winapi.IS_WINDOWS:
+        return _take_one_windows(
+            path, say=say, stop=stop, sleep=sleep, monotonic=monotonic, config=config
+        )
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
@@ -128,6 +138,43 @@ def _take_one(
     except BaseException:
         os.close(fd)
         raise
+
+
+def _errname(error: OSError | None) -> str:
+    return errno.errorcode.get(getattr(error, "errno", 0) or 0, "EIO")
+
+
+def _take_one_windows(
+    path: Path,
+    *,
+    say: Callable[[str], None],
+    stop: Callable[[], bool],
+    sleep: Callable[[float], None],
+    monotonic: Callable[[], float],
+    config: Path,
+) -> int | None:
+    """Windows 의 `_take_one`: `winfiles` 의 잠금(데이터 밖 한 바이트)이고 기다림은 같은 규칙이다.
+    열 수 없는 잠금 파일은 잠금 없이 계속하지 않고 `CannotLock` 이다(WM5)."""
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        raise CannotLock(path, _errname(e)) from e
+    began = monotonic()
+    said = -1
+    while True:
+        state, fd, error = winfiles.lock_attempt(path)
+        if fd is not None:
+            return fd
+        if state == "unknown":
+            # mutcheck: win-lock-falls-back-to-no-lock
+            raise CannotLock(path, _errname(error)) from error
+        if stop():
+            raise Interrupted()
+        minutes = int((monotonic() - began) // SAY_EVERY_SECONDS)
+        if minutes != said:
+            said = minutes
+            say(f"waiting for another rcm process that is changing {config}")
+        sleep(POLL_SECONDS)
 
 
 @contextlib.contextmanager
@@ -159,6 +206,9 @@ def hold(
         yield
     finally:
         for fd in reversed(fds):
+            if winapi.IS_WINDOWS:
+                winfiles.unlock(fd)  # 풀고 닫는다
+                continue
             with contextlib.suppress(OSError):
                 fcntl.flock(fd, fcntl.LOCK_UN)
             os.close(fd)

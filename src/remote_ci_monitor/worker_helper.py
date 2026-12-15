@@ -16,7 +16,6 @@ Rust 로 다시 짓지 않는다 — `rcmw` 가 이 모듈을 **자식 프로세
 
 from __future__ import annotations
 
-import fcntl
 import hashlib
 import json
 import os
@@ -31,6 +30,12 @@ from pathlib import Path
 from typing import Any, TextIO
 
 import remote_ci_monitor
+from remote_ci_monitor import winapi, winfiles
+
+try:
+    import fcntl
+except ImportError:  # Windows — 잠금은 `winfiles` 가 한다(docs/m14-workplan.md §4.2)
+    fcntl = None  # type: ignore[assignment]
 
 #: 도우미를 띄우는 `-c` 코드 — 네 줄. 앞단이 돈 패키지가 든 폴더를 `sys.path` 앞에 넣고 `main()` 을
 #: 부른다. `RESTART` 는 쓰지 않는다: 그 코드는 설치본을 부르고 따라가기를 다시 하는데 도우미는 도는
@@ -269,7 +274,16 @@ def _flock(
 ) -> int | None:
     """`path` 에 배타 잠금을 건다. 쥔 쪽이 있으면 `seconds` 까지 기다리고 안 되면 None."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+    if winapi.IS_WINDOWS:
+        began = clock()
+        while True:
+            held = winfiles.try_lock(path)
+            if held is not None:
+                return held
+            if clock() - began >= seconds:
+                return None
+            wait(1.0)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, "O_CLOEXEC", 0), 0o600)
     began = clock()
     while True:
         try:
@@ -280,6 +294,14 @@ def _flock(
                 os.close(fd)
                 return None
             wait(1.0)
+
+
+def _release(fd: int) -> None:
+    """`_flock` 의 잠금을 놓고 닫는다."""
+    if winapi.IS_WINDOWS:
+        winfiles.unlock(fd)
+    else:
+        os.close(fd)
 
 
 def _retired(
@@ -311,7 +333,7 @@ def _retired(
             return _done(emit, False, "retired: the cleanup did not finish — will try again")
         return _done(emit, True, "retired: cleaned")
     finally:
-        os.close(fd)
+        _release(fd)
 
 
 def _handover(

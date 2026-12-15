@@ -10,8 +10,8 @@
 
 from __future__ import annotations
 
+import contextlib
 import errno
-import fcntl
 import hashlib
 import json
 import os
@@ -20,6 +20,13 @@ import tempfile
 import tomllib
 from pathlib import Path
 from typing import Any
+
+from remote_ci_monitor import winapi, winfiles
+
+try:
+    import fcntl
+except ImportError:  # Windows — 잠금은 `winfiles` 가 한다(docs/m14-workplan.md §4.2)
+    fcntl = None  # type: ignore[assignment]
 
 MARKER_NAME = "left.json"
 LOCK_NAME = "left.lock"
@@ -144,6 +151,11 @@ def _remember(e: OSError) -> None:
 def notifier_lock(path: Path) -> tuple[str, int | None]:
     """알리미 잠금. `("mine", fd)` 잡음 · `("held", None)` 다른 알리미가 쥠(EWOULDBLOCK) ·
     `("unknown", None)` 판정할 수 없음(그 밖의 OSError). 알리미만 부른다."""
+    if winapi.IS_WINDOWS:
+        state, fd, error = winfiles.lock_attempt(path)
+        if error is not None:
+            _remember(error)
+        return (state, fd)
     try:
         fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
     except OSError as e:
@@ -158,6 +170,16 @@ def notifier_lock(path: Path) -> tuple[str, int | None]:
         _remember(e)
         return ("unknown", None)
     return ("mine", fd)
+
+
+def release_lock(fd: int) -> None:
+    """`notifier_lock` 이 준 fd 를 놓는다. Windows 는 잠긴 채 닫으면 풀리는 때가 정해져 있지 않아
+    `winfiles.unlock` 이 풀고 닫는다."""
+    with contextlib.suppress(OSError):
+        if winapi.IS_WINDOWS:
+            winfiles.unlock(fd)
+        else:
+            os.close(fd)
 
 
 def beat(path: Path) -> OSError | None:

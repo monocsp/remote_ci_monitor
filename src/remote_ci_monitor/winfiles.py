@@ -5,8 +5,9 @@ POSIX 에서 모드 0600, `flock`, `rename` 이 하던 일의 Windows 짝이다.
 
 - **비공개.** Windows 의 모드 비트는 누가 읽을 수 있는지를 말하지 않는다. 파일을 만들 때부터 나 ·
   SYSTEM · Administrators 만 적힌 접근 목록을 주고, 읽기 전에 그 목록을 본다.
-- **잠금.** 공유 삭제로 연 핸들의 첫 바이트를 잠근다. 쥔 프로세스가 죽으면 풀리고, 잠근 채로도 그
-  폴더를 지울 수 있다(M3a).
+- **잠금.** 공유 삭제로 연 핸들의 데이터 밖 한 바이트(자리 `LOCK_OFFSET`)를 잠근다. 쥔 프로세스가
+  죽으면 풀리고, 잠근 채로도 그 폴더를 지울 수 있다(M3a). 다른 핸들은 잠근 파일의 데이터를 읽고
+  쓴다(docs/m14-workplan.md §4.2 · 결정 738).
 - **다시 하기.** 누가 읽는 중인 파일은 바꾸거나 지울 수 없다(WinError 5 · 32). 잠깐인 일이라 20 ms
   간격으로 2 초까지 다시 한다.
 
@@ -30,6 +31,9 @@ from typing import Any
 from . import winapi
 from .core import winrules
 
+#: 잠그는 한 바이트의 자리. 데이터 밖이라 다른 핸들이 데이터를 읽고 쓰는 일을 막지 않고, 잠가도
+#: 파일은 늘지 않는다. Rust 워커의 `LockFileEx` 도 같은 자리를 쓴다(결정 738, F60)
+LOCK_OFFSET = 2**40
 #: 막힌 바꾸기와 지우기를 다시 해 보는 시간과 간격(초, 결정 454)
 RETRY_SECONDS = 2.0
 RETRY_STEP_SECONDS = 0.02
@@ -214,6 +218,19 @@ def private_problem(target: PathLike | int) -> str | None:
     return _problem(target, _openers, "other accounts can open it or own it: ")
 
 
+def owned_by_me(path: PathLike) -> bool:
+    """그 파일이나 폴더의 소유자가 이 프로세스의 계정인가. 소유자를 읽을 수 없거나 해석하지 못하면
+    거짓이다. POSIX 의 `st_uid == os.getuid()` 에 해당한다(Windows 의 `st_uid` 는 늘 0, F10)."""
+    try:
+        owner = winrules.parse_sddl(winapi.read_sddl(path)).owner
+        me = winapi.user_sid()
+    except (OSError, ValueError):
+        return False
+    with contextlib.suppress(OSError):  # 소유자도 줄임말(`BA`)로 적힐 수 있다
+        owner = winapi.full_sid(owner)
+    return owner == me
+
+
 def replace_problem(path: PathLike) -> str | None:
     """남이 이 폴더나 그 안의 이름을 바꿔치울 수 있으면 그 까닭, 아니면 None. 읽기만 되는 것은
     괜찮다. 접근 목록을 못 읽으면 문제다."""
@@ -269,11 +286,30 @@ def try_lock(path: PathLike) -> int | None:
     """잠가 본다. 잠그면 fd(`unlock` 에 준다), 누가 쥐고 있거나 판정할 수 없으면 None.
 
     `remote_worker.try_lock` 의 `flock` 과 같은 뜻이다. 파일이 없으면 만들고 폴더는 만들지 않는다.
-    잠금 파일은 비워 둔다 — 잠긴 바이트는 다른 핸들이 읽지도 못한다."""
+    잠금 파일은 비워 둔다. 돌려주는 fd 의 위치는 0 이다."""
     try:
         return _lock(path)
     except OSError:
         return None
+
+
+def lock_state(path: PathLike) -> tuple[str, int | None]:
+    """잠가 보고 셋 중 하나를 돌려준다: `("mine", fd)` 잠갔다(`unlock` 에 준다) · `("held", None)`
+    다른 핸들이 쥐고 있다 · `("unknown", None)` 열 수 없거나 판정할 수 없다. `leave_marker` 의
+    알리미 잠금이 쥠과 모름을 가른다."""
+    state, fd, _ = lock_attempt(path)
+    return state, fd
+
+
+def lock_attempt(path: PathLike) -> tuple[str, int | None, OSError | None]:
+    """`lock_state` 와 같되 모를 때의 `OSError` 도 준다(오류 이름을 적는 쪽이 쓴다)."""
+    try:
+        fd = _lock(path)
+    except OSError as e:
+        return "unknown", None, e
+    if fd is None:
+        return "held", None, None
+    return "mine", fd, None
 
 
 def wait_lock(
@@ -303,7 +339,10 @@ def _lock(path: PathLike) -> int | None:
 
     fd = winapi.open_shared(path)
     try:
+        # `msvcrt.locking` 은 지금 위치부터 잠근다 — 데이터 밖의 자리로 갔다가 0 으로 돌아온다
+        os.lseek(fd, LOCK_OFFSET, os.SEEK_SET)
         msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)  # type: ignore[attr-defined]
+        os.lseek(fd, 0, os.SEEK_SET)
     except OSError as e:
         os.close(fd)
         if e.errno in (errno.EACCES, errno.EDEADLK):
@@ -321,7 +360,7 @@ def unlock(fd: int) -> None:
 
     try:
         with contextlib.suppress(OSError):
-            os.lseek(fd, 0, os.SEEK_SET)
+            os.lseek(fd, LOCK_OFFSET, os.SEEK_SET)
             msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)  # type: ignore[attr-defined]
     finally:
         os.close(fd)

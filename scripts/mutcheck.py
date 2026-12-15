@@ -20651,8 +20651,11 @@ MUTANTS = (
         # Ctrl-Break 를 안 받는다 — 워커가 그 자리에서 끝나 도는 잡을 `lost` 로 보고하지 못한다
         name="win-ctrl-break-kills-the-worker",
         path="src/remote_ci_monitor/cli.py",
-        old="        signal.signal(signal.SIGBREAK, _stop)",
-        new="        pass",
+        old=(
+            "        old_break = signal.signal(signal.SIGBREAK, _stop)  "
+            "# mutcheck: win-ctrl-break-kills-the-worker\n"
+        ),
+        new="        pass\n",
         tests=("tests/test_win_commands.py::test_ctrl_break_stops_a_worker_like_sigterm",),
     ),
     Mutant(
@@ -25678,7 +25681,7 @@ MUTANTS = (
         name="m7-doctor-installs-for-a-preset-that-never-comes",
         path="src/remote_ci_monitor/doctor.py",
         old=(
-            "            if row.applies != dc.APPLIES_OTHER_POOL and not never_comes(p, os_name):\n"
+            "            if row.applies != dc.APPLIES_OTHER_POOL and not never_comes(p, here_os):\n"
         ),
         new="            if row.applies != dc.APPLIES_OTHER_POOL:\n",
         tests=(
@@ -28934,12 +28937,16 @@ MUTANTS = (
         path="src/remote_ci_monitor/become.py",
         old=(
             "            # mutcheck: m9-db-world-readable\n"
-            "            fd = os.open(dest, os.O_CREAT | os.O_EXCL | os.O_WRONLY | "
-            "os.O_NOFOLLOW, 0o600)\n"
+            "            fd = os.open(\n"
+            "                dest, os.O_CREAT | os.O_EXCL | os.O_WRONLY | "
+            'getattr(os, "O_NOFOLLOW", 0), 0o600\n'
+            "            )\n"
         ),
         new=(
-            "            fd = os.open(dest, os.O_CREAT | os.O_EXCL | os.O_WRONLY | "
-            "os.O_NOFOLLOW, 0o644)\n"
+            "            fd = os.open(\n"
+            "                dest, os.O_CREAT | os.O_EXCL | os.O_WRONLY | "
+            'getattr(os, "O_NOFOLLOW", 0), 0o644\n'
+            "            )\n"
         ),
         tests=("tests/test_e2e_handover.py::test_review1_the_received_database_is_0600",),
     ),
@@ -29676,13 +29683,15 @@ MUTANTS = (
         name="leave-lock-file-removed",
         path="src/remote_ci_monitor/config_lock.py",
         old=(
-            "    finally:\n        for fd in reversed(fds):\n            with "
-            "contextlib.suppress(OSError):\n                fcntl.flock(fd, "
+            "    finally:\n        for fd in reversed(fds):\n            if winapi.IS_WINDOWS:\n"
+            "                winfiles.unlock(fd)  # 풀고 닫는다\n                continue\n"
+            "            with contextlib.suppress(OSError):\n                fcntl.flock(fd, "
             "fcntl.LOCK_UN)\n            os.close(fd)\n"
         ),
         new=(
-            "    finally:\n        for fd in reversed(fds):\n            with "
-            "contextlib.suppress(OSError):\n                fcntl.flock(fd, "
+            "    finally:\n        for fd in reversed(fds):\n            if winapi.IS_WINDOWS:\n"
+            "                winfiles.unlock(fd)  # 풀고 닫는다\n                continue\n"
+            "            with contextlib.suppress(OSError):\n                fcntl.flock(fd, "
             "fcntl.LOCK_UN)\n            os.close(fd)\n        with "
             "contextlib.suppress(OSError):\n            "
             "os.unlink(lock_path(config))\n"
@@ -33288,6 +33297,62 @@ MUTANTS = (
         new="        if False:\n",
         tests=(
             "tests/test_irreversible_hold_m5tb.py::test_ho28_d_an_open_hold_keeps_the_target_row",
+        ),
+    ),
+    Mutant(
+        # M14 PR1 — 열 수 없는 잠금 파일을 「잠금 없이 계속」으로 읽는다(WM5)
+        name="win-lock-falls-back-to-no-lock",
+        path="src/remote_ci_monitor/config_lock.py",
+        old=(
+            "            # mutcheck: win-lock-falls-back-to-no-lock\n"
+            "            raise CannotLock(path, _errname(error)) from error\n"
+        ),
+        new="            return None\n",
+        tests=(
+            "tests/test_m14_pr1_locks.py::"
+            "test_wm5_a_lock_file_that_cannot_be_opened_is_cannot_lock_not_no_lock",
+        ),
+    ),
+    Mutant(
+        # M14 PR1 — 잠그는 바이트가 데이터 안(0 번)이라 다른 프로세스가 잠근 파일을 못 읽는다(WM95)
+        name="win-lock-byte-inside-data",
+        path="src/remote_ci_monitor/winfiles.py",
+        old="LOCK_OFFSET = 2**40\n",
+        new="LOCK_OFFSET = 0\n",
+        tests=(
+            "tests/test_m14_pr1_locks.py::"
+            "test_wm95_the_lock_byte_lies_outside_the_data_and_the_data_stays_readable",
+        ),
+    ),
+    Mutant(
+        # M14 PR1 — 소유자 검사가 늘 참이다. 남의 파일도 내 것으로 센다(WM8 의 단위 짝)
+        name="win-owner-check-always-true",
+        path="src/remote_ci_monitor/winfiles.py",
+        old="    return owner == me\n",
+        new="    return True\n",
+        tests=(
+            "tests/test_m14_pr1_locks.py::test_wm8_the_owner_is_compared_with_my_sid_not_assumed",
+        ),
+    ),
+    Mutant(
+        # M14 PR1 — 잠근 뒤 fd 의 위치가 잠금 바이트에 남는다. 그 fd 로 쓰면 파일이 1 TB 가 된다
+        # (WM122)
+        name="win-lock-fd-left-at-lock-byte",
+        path="src/remote_ci_monitor/winfiles.py",
+        old=(
+            "        os.lseek(fd, 0, os.SEEK_SET)\n"
+            "    except OSError as e:\n"
+            "        os.close(fd)\n"
+            "        if e.errno in (errno.EACCES, errno.EDEADLK):\n"
+        ),
+        new=(
+            "    except OSError as e:\n"
+            "        os.close(fd)\n"
+            "        if e.errno in (errno.EACCES, errno.EDEADLK):\n"
+        ),
+        tests=(
+            "tests/test_m14_pr1_locks.py::"
+            "test_wm122_try_lock_and_unlock_leave_the_position_at_zero_and_the_size_alone",
         ),
     ),
 )

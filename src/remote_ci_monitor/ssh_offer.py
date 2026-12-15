@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import Any
 
 from remote_ci_monitor import setup as account_setup
+from remote_ci_monitor import winapi
 from remote_ci_monitor.core import pairing as pair_core
 from remote_ci_monitor.core import sshfiles as sf
 
@@ -128,6 +129,8 @@ def default_is_wsl() -> bool:
 
 
 def default_user() -> str:
+    if winapi.IS_WINDOWS:
+        return os.environ.get("USERNAME", "")
     try:
         import pwd
 
