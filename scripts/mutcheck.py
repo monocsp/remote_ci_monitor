@@ -29249,9 +29249,9 @@ MUTANTS = (
         old=(
             "                if _still_ours(config, token_sha256) is None:\n     "
             '               return CleanResult("other_token")\n                '
-            "_take(data, stop, log)\n"
+            "unmoved = _take(data, stop, log)\n"
         ),
-        new="                _take(data, stop, log)\n",
+        new="                unmoved = _take(data, stop, log)\n",
         tests=(
             "tests/test_leave_cleanup_m10.py::test_lv151_a_config_changed_while_waiting_for_the_lock_changes_nothing",
         ),
@@ -29330,8 +29330,8 @@ MUTANTS = (
         # 옮길 수 없는 이름을 지우지 않고 넘어간다(LV159)
         name="leave-unmovable-name-skipped",
         path="src/remote_ci_monitor/leave_cleanup.py",
-        old='        if not moved:\n            HOOKS.at("in-place-delete")\n',
-        new='        if False:\n            HOOKS.at("in-place-delete")\n',
+        old='            HOOKS.at("in-place-delete")\n',
+        new='            continue\n            HOOKS.at("in-place-delete")\n',
         tests=(
             "tests/test_leave_cleanup_m10.py::test_lv159_a_name_that_cannot_be_moved_is_deleted_in_place_under_the_lock",
         ),
@@ -29515,8 +29515,8 @@ MUTANTS = (
         # 이름들을 옆 폴더로 옮기지 않고 제자리에서 지운다(LV149 · LV150)
         name="leave-deletes-the-fixed-names",
         path="src/remote_ci_monitor/leave_cleanup.py",
-        old="        moved = False\n        for _ in range(3):\n",
-        new="        moved = False\n        for _ in range(0):\n",
+        old='        reason = "no place to move it to"\n        for _ in range(3):\n',
+        new='        reason = "no place to move it to"\n        for _ in range(0):\n',
         tests=(
             "tests/test_leave_cleanup_m10.py::test_lv159_a_name_that_cannot_be_moved_is_deleted_in_place_under_the_lock",
         ),
@@ -29525,11 +29525,11 @@ MUTANTS = (
         # `worker.toml` 을 옮겨 보지 않고 바로 지운다(LV155)
         name="leave-config-unlinked-without-a-look",
         path="src/remote_ci_monitor/leave_cleanup.py",
-        old='    HOOKS.at("before-config-aside")\n    try:\n        os.rename(config, aside)\n',
+        old='    HOOKS.at("before-config-aside")\n    try:\n        if winapi.IS_WINDOWS:\n',
         new=(
             '    HOOKS.at("before-config-aside")\n    with '
             "contextlib.suppress(FileNotFoundError):\n        os.unlink(config)\n"
-            "    return\n    try:\n        os.rename(config, aside)\n"
+            "    return True\n    try:\n        if winapi.IS_WINDOWS:\n"
         ),
         tests=(
             "tests/test_leave_cleanup_m10.py::test_lv155_a_config_replaced_just_before_it_is_unlinked_is_put_back",
@@ -29564,13 +29564,11 @@ MUTANTS = (
         path="src/remote_ci_monitor/leave_cleanup.py",
         old=(
             "            st = os.lstat(path)\n        except OSError:\n          "
-            "  continue\n        if stat.S_ISDIR(st.st_mode) and st.st_uid == "
-            "os.getuid():\n"
+            "  continue\n        if not stat.S_ISDIR(st.st_mode) or not _mine(path, st):\n"
         ),
         new=(
             "            st = os.stat(path)\n        except OSError:\n           "
-            " continue\n        if stat.S_ISDIR(st.st_mode) and st.st_uid == "
-            "os.getuid():\n"
+            " continue\n        if not stat.S_ISDIR(st.st_mode) or not _mine(path, st):\n"
         ),
         tests=("tests/test_leave_cleanup_m10.py::test_lv157_only_a_real_piece_folder_is_swept",),
     ),
@@ -29594,10 +29592,10 @@ MUTANTS = (
         name="leave-read-only-folders-kept",
         path="src/remote_ci_monitor/leave_cleanup.py",
         old=(
-            "        if (st.st_mode & 0o700) != 0o700 and st.st_uid == os.getuid()"
-            " and _in_piece(path):\n"
+            "        if (\n            not winapi.IS_WINDOWS\n"
+            "            and (st.st_mode & 0o700) != 0o700\n"
         ),
-        new="        if False:\n",
+        new="        if (\n            False\n            and (st.st_mode & 0o700) != 0o700\n",
         tests=(
             "tests/test_leave_cleanup_m10.py::test_lv160_a_folder_without_any_rights_is_opened_before_it_is_deleted",
         ),
@@ -29608,11 +29606,12 @@ MUTANTS = (
         path="src/remote_ci_monitor/leave_cleanup.py",
         old=(
             '    if not done:\n        return CleanResult("stopped", left=left, '
-            "kept=[str(config), str(data)])\n    try:\n"
+            "kept=[str(config), str(data)])\n    if winapi.IS_WINDOWS and (unmoved or left):\n"
         ),
         new=(
             '    if not done or left:\n        return CleanResult("stopped", '
-            "left=left, kept=[str(config), str(data)])\n    try:\n"
+            "left=left, kept=[str(config), str(data)])\n    "
+            "if winapi.IS_WINDOWS and (unmoved or left):\n"
         ),
         tests=(
             "tests/test_leave_cleanup_m10.py::test_lv160_read_only_folders_go_and_a_file_that_cannot_go_keeps_its_piece",
@@ -29863,12 +29862,13 @@ MUTANTS = (
             "            with config_lock.hold(config, say=log, stop=stop):\n    "
             "            if _still_ours(config, token_sha256) is None:\n         "
             '           return CleanResult("other_token")\n                '
-            "_take(data, stop, log)\n        finally:\n"
+            "unmoved = _take(data, stop, log)\n                admin_key = _note_admin_key(log)\n"
+            "        finally:\n"
         ),
         new=(
             "            if _still_ours(config, token_sha256) is None:\n         "
-            '       return CleanResult("other_token")\n            _take(data, '
-            "stop, log)\n        finally:\n"
+            '       return CleanResult("other_token")\n            unmoved = _take(data, '
+            "stop, log)\n            admin_key = _note_admin_key(log)\n        finally:\n"
         ),
         tests=(
             "tests/test_leave_cleanup_m10.py::test_lv159_a_name_that_cannot_be_moved_is_deleted_in_place_under_the_lock",
@@ -33536,6 +33536,20 @@ MUTANTS = (
             "test_wm151_every_name_the_writers_put_in_a_place_is_listed_or_transient",
             "tests/test_m14_pr3_paths.py::"
             "test_wm151_the_temp_shapes_the_runtime_writes_are_transient",
+        ),
+    ),
+    Mutant(
+        # M14 PR5 — Windows 에서도 옮기지 못한 이름을 제자리에서 지운다. 누가 쥔 핸들 밑을 지우다
+        # 반쯤 실패하고 표식도 남지 않는다(결정 716, WM27 의 단위 짝)
+        name="win-leave-deletes-in-place",
+        path="src/remote_ci_monitor/leave_cleanup.py",
+        old="            if winapi.IS_WINDOWS:  # mutcheck: win-leave-deletes-in-place\n",
+        new="            if False:  # mutcheck: win-leave-deletes-in-place\n",
+        tests=(
+            "tests/test_m14_pr5_leave.py::"
+            "test_wm27_no_in_place_delete_is_tried_for_a_name_that_cannot_be_moved",
+            "tests/test_m14_pr5_leave.py::"
+            "test_wm27_a_name_that_cannot_be_moved_is_kept_and_the_marker_stays",
         ),
     ),
 )
