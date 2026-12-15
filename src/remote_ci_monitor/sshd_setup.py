@@ -222,7 +222,8 @@ def reason(facts: SshdFacts) -> str | None:
         return None
     if facts.sshd_state != "off":
         return None
-    return "sshd_off" if facts.platform in ("darwin", "linux") else None
+    # Windows: sshd 를 설치하는 것은 설치기의 승격 단계(PR9)다. 이 계획은 비어도 낱말은 같다(WM35)
+    return "sshd_off" if facts.platform in ("darwin", "linux", "win32") else None
 
 
 def _conf_write(facts: SshdFacts, guard: ci.AdminCheck) -> ci.AdminWrite:

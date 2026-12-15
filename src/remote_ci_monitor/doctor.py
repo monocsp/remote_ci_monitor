@@ -32,6 +32,7 @@ import tarfile
 import xml.parsers.expat
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -286,10 +287,92 @@ def ssh_main_requirement(cfg: Any) -> dict[str, Any]:
     return requirement("ssh", state, detail, SSH_NEEDED_FOR)
 
 
-def ssh_worker_requirement(cfg: Any) -> dict[str, Any]:
+#: 관리자 키 줄의 만료가 이 안으로 다가오면 doctor 가 먼저 말한다(WM168)
+ADMIN_KEY_WARN = timedelta(days=7)
+WINDOWS_INSTALLER = "run the Windows installer again"
+SSH_HINTS = {
+    "admin_keys_need_elevation": (
+        " — this account is an administrator, so its key lives in a file only an elevated process "
+        f"can change; {WINDOWS_INSTALLER} to change it, or run in an administrator window: "
+        "rcm setup --apply-ssh-key"
+    ),
+    "keys_file_shared": (
+        " — other accounts can write to this account's .ssh\\authorized_keys, so sshd ignores it; "
+        "limit its write access to you, SYSTEM and Administrators and rcm tries again within "
+        "the hour"
+    ),
+}
+
+
+def read_installed(*, windows: bool | None = None) -> dict[str, Any]:
+    """`%ProgramData%\\rcm\\installed.json`(승격된 단계가 쓰고 사용자도 읽는다, M14 §4.5).
+    Windows 가 아니거나 읽을 수 없으면 빈 사전이다."""
+    if not (winapi.IS_WINDOWS if windows is None else windows):
+        return {}
+    base = os.environ.get("ProgramData") or "C:/ProgramData"
+    return _read_json(Path(base) / "rcm" / "installed.json") or {}
+
+
+def _admin_key_expiry(installed: Mapping[str, Any]) -> datetime | None:
+    ssh = installed.get("ssh")
+    key = ssh.get("admin_key") if isinstance(ssh, dict) else None
+    text = key.get("expires_at") if isinstance(key, dict) else None
+    if not isinstance(text, str):
+        return None
+    try:
+        return datetime.fromisoformat(text.replace("Z", "+00:00")).astimezone(UTC)
+    except ValueError:
+        return None
+
+
+def _admin_key_note(installed: Mapping[str, Any], now: datetime) -> str:
+    """관리자 키 줄의 만료 7일 전부터 · 만료 뒤에 붙는 말(WM168). 줄은 승격해야 바꿀 수 있다."""
+    expires = _admin_key_expiry(installed)
+    if expires is None:
+        return ""
+    if now >= expires:
+        return f" — the administrator key has expired, so SSH is closed; {WINDOWS_INSTALLER}"
+    if expires - now <= ADMIN_KEY_WARN:
+        return (
+            f" — the administrator key expires {expires:%Y-%m-%d}; "
+            f"{WINDOWS_INSTALLER} to put in a new one"
+        )
+    return ""
+
+
+def _admin_wanted() -> bool:
+    try:
+        return (paths.state_dir() / "ssh-admin-wanted").exists()
+    except (OSError, paths.Moving):
+        return False
+
+
+def ssh_worker_requirement(
+    cfg: Any,
+    *,
+    windows: bool | None = None,
+    installed: Mapping[str, Any] | None = None,
+    now: datetime | None = None,
+    admin_wanted: bool | None = None,
+) -> dict[str, Any]:
     """서브의 `ssh` 행 — 확인한 만큼만 말한다: 이 컴퓨터의 sshd 가 그 키를 받는다는 것까지다.
-    메인에서 이 컴퓨터에 닿는지는 재지 않는다(결정 404 · 618)."""
+    메인에서 이 컴퓨터에 닿는지는 재지 않는다(결정 404 · 618). Windows(`windows`)면 sshd 를
+    설치하는 쪽과 관리자 키 줄의 만료도 말한다. 설치 기록 · 표시 · 시계는 시험이 넣는다."""
+    on_windows = winapi.IS_WINDOWS if windows is None else windows
+    when = now or datetime.now(UTC)
+    record = (read_installed(windows=on_windows) if installed is None else installed) or {}
+    note = _admin_key_note(record, when) if on_windows else ""
     if not getattr(cfg, "pair_secret", ""):
+        until = _admin_key_expiry(record) if on_windows else None
+        if until is not None and (_admin_wanted() if admin_wanted is None else admin_wanted):
+            return requirement(
+                "ssh",
+                "info",
+                "left — the rcm key line in administrators_authorized_keys is removed the next "
+                "time the installer runs elevated; until then it closes by itself "
+                f"({until:%Y-%m-%d})",
+                SSH_NEEDED_FOR,
+            )
         return requirement("ssh", "info", "—", SSH_NEEDED_FOR)
     doc = _read_json(Path(cfg.data_path) / "ssh" / "state.json")
     if doc is None:
@@ -301,14 +384,22 @@ def ssh_worker_requirement(cfg: Any) -> dict[str, Any]:
             f"127.0.0.1:{doc.get('port')} as {user}), key valid until {doc.get('expires_at')}; "
             f"whether {redact_server(cfg)} can reach this computer is not checked"
         )
-        return requirement("ssh", "info", detail, SSH_NEEDED_FOR)
+        return requirement("ssh", "info", detail + note, SSH_NEEDED_FOR)
     why = doc.get("why") or "unknown"
+    if why == "windows":  # 1.0.x 의 옛 낱말 — 지금은 sshd 가 없다는 같은 말이다
+        why = "sshd_off"
     detail = f"not prepared ({why})"
     if why == "sshd_off":
         detail += (
-            " — run the install line again to turn it on (asks for the administrator password once)"
+            f" — {WINDOWS_INSTALLER} to install and turn it on "
+            "(asks for administrator approval once)"
+            if on_windows
+            else " — run the install line again to turn it on "
+            "(asks for the administrator password once)"
         )
-    return requirement("ssh", "info", detail, SSH_NEEDED_FOR)
+    if on_windows:
+        detail += SSH_HINTS.get(why, "")
+    return requirement("ssh", "info", detail + note, SSH_NEEDED_FOR)
 
 
 def redact_server(cfg: Any) -> str:

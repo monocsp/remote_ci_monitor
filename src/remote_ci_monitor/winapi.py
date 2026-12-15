@@ -800,9 +800,9 @@ def _token_group_sids() -> set[str]:
 
 
 def is_admin_member() -> bool:
-    """이 계정이 Administrators 그룹의 구성원인가. 승격 여부(`is_elevated`)가 아니다 — 승격 없이 도는
-    관리자 계정의 걸러진 토큰에도 이 그룹이 거부 전용으로 든다. 판정이 실패하면 참이다: 키를 사용자
-    파일에 써서 조용히 안 되는 일을 막으려는 것이다."""
+    """이 계정이 Administrators 그룹의 구성원인가. 승격 여부(`is_elevated`)가 아니다 — 승격 없이
+    도는 관리자 계정의 걸러진 토큰에도 이 그룹이 거부 전용으로 든다. 판정이 실패하면 참이다:
+    키를 사용자 파일에 써서 조용히 안 되는 일을 막으려는 것이다."""
     try:
         return ADMINISTRATORS_SID in _token_group_sids()
     except (OSError, ValueError):

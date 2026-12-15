@@ -1,7 +1,7 @@
 """M14 PR6 — Windows 에서 SSH 양쪽(docs/m14-workplan.md §4.4, 결정 722 · 739).
 
-Windows 를 흉내 내는 시험이다. 가짜 `Env`(플랫폼 · 관리자 판정 · ACL 판정 · 표시)와 가짜 Windows 파일
-함수만 쓰므로 Linux 와 macOS 에서도 돈다. 진짜 Windows 에서만 도는 시험은 `skipif` 로 표시한다.
+Windows 를 흉내 내는 시험이다. 가짜 `Env`(플랫폼 · 관리자 판정 · ACL 판정 · 표시)와 가짜 Windows
+파일 함수만 쓰므로 Linux 와 macOS 에서도 돈다. 진짜 Windows 에서만 도는 시험은 `skipif` 로 표시한다.
 시계는 손으로 미는 가짜다.
 """
 
@@ -10,7 +10,6 @@ from __future__ import annotations
 import json
 import os
 import secrets
-import shutil
 import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
@@ -247,7 +246,11 @@ def test_wm114_after_the_install_a_key_refresh_leaves_every_key_file_alone(box, 
     assert not box.ak.exists()  # 사용자 authorized_keys 에 0줄
     assert box.wanted == [1]
     st = ssh_offer.read_state(box.data)
-    assert (st["state"], st["why"], st["line"]) == ("not_prepared", "admin_keys_need_elevation", None)
+    assert (st["state"], st["why"], st["line"]) == (
+        "not_prepared",
+        "admin_keys_need_elevation",
+        None,
+    )
 
 
 def test_wm114_without_sshd_an_administrator_is_told_sshd_off_first(box):
@@ -264,6 +267,20 @@ def test_wm114_the_default_mark_is_an_empty_file_in_the_state_folder(tmp_path, m
     ssh_offer.default_mark_admin_wanted()
     assert (state / ssh_offer.ADMIN_WANTED).read_bytes() == b""
     assert ssh_offer.ADMIN_WANTED == "ssh-admin-wanted"
+
+
+def test_wm35_the_install_output_word_for_a_windows_without_sshd_is_sshd_off():
+    from remote_ci_monitor import sshd_setup
+
+    facts = sshd_setup.SshdFacts(platform="win32", user="b", main_name="m", main_addr="")
+    assert sshd_setup.plan(facts) == []  # 이 순수 계획은 Windows 단계를 내지 않는다(PR9 의 몫)
+    assert sshd_setup.reason(facts) == "sshd_off"
+    assert (
+        sshd_setup.reason(
+            sshd_setup.SshdFacts(platform="plan9", user="b", main_name="m", main_addr="")
+        )
+        is None
+    )
 
 
 # ── 어휘 · 유선 ───────────────────────────────────────────────────────────────
@@ -387,8 +404,11 @@ def test_wm33_on_posix_the_paths_stay_as_they_were(monkeypatch):
     assert sf.fwd("a\\b") == "a\\b"
 
 
+WINDOWS_SSH = Path(os.environ.get("SystemRoot", "C:/Windows")) / "System32" / "OpenSSH" / "ssh.exe"
+
+
 @pytest.mark.skipif(
-    sys.platform != "win32" or shutil.which("ssh") is None, reason="needs Windows ssh.exe"
+    sys.platform != "win32" or not WINDOWS_SSH.exists(), reason="needs Windows OpenSSH's ssh.exe"
 )
 def test_wm33_ssh_g_reads_the_managed_file_through_a_path_with_a_space(tmp_path):
     data = tmp_path / "First Last" / "data"
@@ -397,11 +417,15 @@ def test_wm33_ssh_g_reads_the_managed_file_through_a_path_with_a_space(tmp_path)
         "w1", "2026-12-16T00:00:00Z", "10.0.0.5", "builder", 2222, ["rcm-w1"], [HOST_KEY],
         str(data / "ssh" / "keys" / "w1"),
     )  # fmt: skip
-    (data / "ssh" / "config").write_text(sf.managed_config([entry], data), encoding="utf-8")
+    # ssh.exe 는 설정 파일의 접근 목록도 본다 — 진짜 비공개 파일 길로 쓴다
+    sf.atomic_write(data / "ssh" / "config", sf.managed_config([entry], data).encode())
     user_config = tmp_path / "config"
-    user_config.write_text(sf.bundle_add("", data), encoding="utf-8")
+    sf.atomic_write(user_config, sf.bundle_add("", data).encode())
     out = subprocess.run(
-        ["ssh", "-F", str(user_config), "-G", "rcm-w1"], capture_output=True, text=True, check=True
+        [str(WINDOWS_SSH), "-F", str(user_config), "-G", "rcm-w1"],
+        capture_output=True,
+        text=True,
+        check=True,
     ).stdout.lower()
     assert "hostname 10.0.0.5" in out and "port 2222" in out and "user builder" in out
 
@@ -458,6 +482,7 @@ def test_wm114_the_doctor_row_shows_the_command_to_run_again(box):
 
 
 def test_wm38_the_doctor_row_says_which_file_others_can_write(box):
+    box.put_ak(OTHER_CRLF)
     box.acl_answer = "x"
     box.offer.prepare()
     row = doctor.ssh_worker_requirement(paired_cfg(box), windows=True, installed={}, now=T0)
@@ -489,9 +514,7 @@ def test_wm168_after_the_expiry_the_row_says_it_closed(box):
 def test_wm157_after_leaving_the_row_says_the_admin_line_goes_at_the_next_elevated_run(tmp_path):
     cfg = SimpleNamespace(data_path=tmp_path, pair_secret="", server="")
     doc = installed_doc(T0 + timedelta(days=20))
-    row = doctor.ssh_worker_requirement(
-        cfg, windows=True, installed=doc, now=T0, admin_wanted=True
-    )
+    row = doctor.ssh_worker_requirement(cfg, windows=True, installed=doc, now=T0, admin_wanted=True)
     assert "removed the next time the installer runs elevated" in row["detail"]
     assert "closes by itself" in row["detail"]
     row = doctor.ssh_worker_requirement(
@@ -503,7 +526,11 @@ def test_wm157_after_leaving_the_row_says_the_admin_line_goes_at_the_next_elevat
 def test_wm168_a_garbled_installed_file_adds_nothing(box):
     box.admin = True
     box.offer.prepare()
-    for junk in ({"ssh": "x"}, {"ssh": {"admin_key": []}}, {"ssh": {"admin_key": {"expires_at": 5}}}):
+    for junk in (
+        {"ssh": "x"},
+        {"ssh": {"admin_key": []}},
+        {"ssh": {"admin_key": {"expires_at": 5}}},
+    ):
         row = doctor.ssh_worker_requirement(paired_cfg(box), windows=True, installed=junk, now=T0)
         assert "expire" not in row["detail"]
 

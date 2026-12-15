@@ -227,8 +227,10 @@ def test_lv58_a_closed_sshd_port_is_offered_as_not_prepared_and_the_file_is_unto
     assert sub.state()["state"] == "not_prepared" and sub.state()["why"] == "sshd_off"
 
 
-@pytest.mark.parametrize("platform,wsl,why", [("win32", False, "windows"), ("linux", True, "wsl")])
-def test_lv59_wsl_and_native_windows_say_so_and_write_nothing(sub, platform, wsl, why):
+@pytest.mark.parametrize("platform,wsl,why", [("linux", True, "wsl")])
+def test_lv59_wsl_says_so_and_writes_nothing(sub, platform, wsl, why):
+    # 원래 이 시험은 맨 Windows 의 `windows` 도 함께 보았다. M14 PR6 부터 Windows 워커는 SSH 를
+    # 준비한다(`sshd_off` · `admin_keys_need_elevation` …) — 그쪽은 tests/test_m14_pr6_ssh.py 다
     sub.put_ak(OTHER)
     before = sub.ak_hash()
     sub.env.platform, sub.env.is_wsl = platform, lambda: wsl
