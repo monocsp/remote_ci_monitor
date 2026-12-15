@@ -10,10 +10,36 @@
 //! - `rcmw run --handoff-fd <n> -- <argv…>` — 원격 워커(PR4). `rcm worker` 가 검사한 설정을 넘기기
 //!   fd 로 받아 같은 PID 에서 돈다(`worker`). 지금은 기동 등록까지이고 잡 고리는 PR4 가 잇는다.
 
+// Windows 에서는 아직 안 이은 모듈이 「지원 안 함」 자리만 남기고 컴파일된다(`os::windows::not_yet`).
+// 그 자리 때문에 안 쓰이는 항목이 생기므로 R2 가 모듈을 이을 때까지 Windows 에서만 경고를 끈다 — R2 가 지운다
+#![cfg_attr(windows, allow(dead_code, unused_imports, unused_variables, unused_mut))]
+
 use std::ffi::OsString;
 use std::io::Write;
 
+// M14 R1 — 플랫폼 층(`os::unix` · `os::windows`). 위쪽 모듈은 OS 를 가르지 않고 이 층만 부른다
+pub mod os;
+// POSIX 의 감독자(프로세스 그룹 · `getppid` · SIGCHLD). 파일은 그대로다 — 변이 시험이 이 자리를 가리킨다
+#[cfg(unix)]
 pub mod supervise;
+// Windows 는 감독자 없이 Job Object 가 같은 일을 한다(`os::windows::ProcessTree`, F39). 러너가 읽는 세
+// 상수만 두 OS 가 같이 쓰고, `rcmw supervise` 는 「지원 안 함」으로 끝난다
+#[cfg(windows)]
+pub mod supervise {
+    pub const NOT_STARTED_EXIT: i32 = 125;
+    pub const POLL_SECONDS: f64 = 0.25;
+    pub const NOT_STARTED_MARKER: &str = "[rcm] supervisor: not started: ";
+
+    pub fn main(_args: &[std::ffi::OsString]) -> i32 {
+        use std::io::Write;
+        let _ = writeln!(
+            std::io::stderr(),
+            "{NOT_STARTED_MARKER}{}",
+            crate::os::not_yet::text("rcmw supervise (Windows uses a Job Object)")
+        );
+        NOT_STARTED_EXIT
+    }
+}
 // M5u PR3 — 러너 · 도구 찾기 · 신원 · 세션 폴더 · 보고 큐 · 로그 조각(라이브러리, `rcmw run` 은 PR4)
 pub mod chunk;
 pub mod ident;

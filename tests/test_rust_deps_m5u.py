@@ -71,7 +71,9 @@ def lock_problems(lock_text: str, manifest_text: str) -> list[str]:
 
 
 def test_rw27_rl52_the_lock_holds_only_allow_listed_crates():
-    assert lock_problems(LOCK.read_text(encoding="utf-8"), CRATE_MANIFEST.read_text(encoding="utf-8")) == []
+    lock = LOCK.read_text(encoding="utf-8")
+    manifest = CRATE_MANIFEST.read_text(encoding="utf-8")
+    assert lock_problems(lock, manifest) == []
 
 
 def test_rw27_a_crate_outside_the_allow_list_is_named():
@@ -151,12 +153,13 @@ def _windows_sys_features_used() -> set[str]:
     used: set[str] = set()
     for path in SRC.rglob("*.rs"):
         text = path.read_text(encoding="utf-8")
-        for m in re.finditer(r"windows_sys::((?:Win32)(?:::[A-Za-z0-9]+)+)", text):
-            parts = [p for p in m.group(1).split("::") if p[:1].isupper() and not p.isupper()]
-            # 맨 끝은 함수 · 상수 · 형이다 — 모듈은 소문자 없이 대문자로 시작하는 낱말만 센다
-            used.add("_".join(parts))
-        for m in re.finditer(r"windows_sys::Win32::([A-Za-z0-9:]+)::\{", text):
-            used.add("Win32_" + m.group(1).replace("::", "_"))
+        # `use windows_sys::Win32::A::B::{…};` 나 `…::B::이름;` 만 쓴다 — 경로를 인라인으로 쓰면
+        # 이 시험이 못 읽으므로 그 모양을 거절한다
+        found = list(re.finditer(r"windows_sys::Win32::((?:\w+::)+)(?:\{|\w+;)", text))
+        inline = f"{path.name}: write windows_sys paths as `use windows_sys::Win32::A::B::…;`"
+        assert len(found) == text.count("windows_sys::"), inline
+        for m in found:
+            used.add("Win32_" + "_".join(m.group(1).split("::")[:-1]))
     return used
 
 
