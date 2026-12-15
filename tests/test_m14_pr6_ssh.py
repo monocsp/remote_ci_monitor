@@ -152,10 +152,11 @@ def test_wm152_a_failed_check_counts_as_an_administrator(monkeypatch):
 
 @pytest.mark.skipif(sys.platform != "win32", reason="reads this process's real token")
 def test_wm152_the_real_token_agrees_with_whoami_groups():
+    whoami = os.path.join(os.environ["SystemRoot"], "System32", "whoami.exe")
     out = subprocess.run(
-        ["whoami", "/groups", "/fo", "csv", "/nh"], capture_output=True, text=True, check=True
+        [whoami, "/groups", "/fo", "csv", "/nh"], capture_output=True, check=True
     ).stdout
-    assert winapi.is_admin_member() is (ADMINS in out)
+    assert winapi.is_admin_member() is (ADMINS.encode() in out)
 
 
 # ── WM35 · WM36 · WM91 · WM37 · WM38 사용자 파일 쪽 ───────────────────────────

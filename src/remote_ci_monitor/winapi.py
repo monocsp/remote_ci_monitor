@@ -748,3 +748,62 @@ def announce_environment() -> None:
     )
     # 모든 창에 WM_SETTINGCHANGE 를. 멈춘 창은 기다리지 않는다(SMTO_ABORTIFHUNG)
     call(0xFFFF, 0x1A, 0, "Environment", 0x2, 1000, None)
+
+
+# ── 관리자 그룹 소속(M14 §4.4, F72 · F73) ─────────────────────────────────────
+
+ADMINISTRATORS_SID = "S-1-5-32-544"
+
+
+class _SidAndAttributes(ctypes.Structure):
+    _fields_ = [("Sid", c_void_p), ("Attributes", c_uint32)]
+
+
+def _groups_of(token: int) -> set[str]:
+    """그 토큰의 그룹 SID 모두 — 거부 전용 항목(`SE_GROUP_USE_FOR_DENY_ONLY`)도 센다."""
+    call = _advapi32(
+        "GetTokenInformation", c_int32, c_void_p, c_int32, c_void_p, c_uint32, POINTER(c_uint32)
+    )
+    size = c_uint32()
+    call(token, 2, None, 0, byref(size))  # TokenGroups — 필요한 크기를 묻는다
+    if not size.value:
+        raise _last_error()
+    buffer = ctypes.create_string_buffer(size.value)
+    if not call(token, 2, buffer, size, byref(size)):
+        raise _last_error()
+    count = c_uint32.from_buffer(buffer).value
+    # TOKEN_GROUPS: 개수 하나 뒤에 포인터 크기로 맞춘 자리에서 배열이 시작한다
+    entries = (_SidAndAttributes * count).from_buffer(buffer, ctypes.sizeof(c_void_p))
+    return {_sid_text(entry.Sid or 0) for entry in entries}
+
+
+def _token_group_sids() -> set[str]:
+    """이 프로세스 토큰과 거기에 연결된 토큰(`TokenLinkedToken`)의 그룹 SID. 연결된 토큰은 승격 없이
+    도는 관리자 계정에만 있고, 못 읽어도 이 토큰의 그룹이 이미 답한다."""
+    token = _token()
+    try:
+        found = _groups_of(token)
+        call = _advapi32(
+            "GetTokenInformation", c_int32, c_void_p, c_int32, c_void_p, c_uint32, POINTER(c_uint32)
+        )
+        linked, size = c_void_p(), c_uint32()
+        if call(token, 19, byref(linked), ctypes.sizeof(linked), byref(size)) and linked.value:
+            try:
+                found |= _groups_of(linked.value)
+            except OSError:
+                pass
+            finally:
+                close_handle(linked.value)
+        return found
+    finally:
+        close_handle(token)
+
+
+def is_admin_member() -> bool:
+    """이 계정이 Administrators 그룹의 구성원인가. 승격 여부(`is_elevated`)가 아니다 — 승격 없이 도는
+    관리자 계정의 걸러진 토큰에도 이 그룹이 거부 전용으로 든다. 판정이 실패하면 참이다: 키를 사용자
+    파일에 써서 조용히 안 되는 일을 막으려는 것이다."""
+    try:
+        return ADMINISTRATORS_SID in _token_group_sids()
+    except (OSError, ValueError):
+        return True
