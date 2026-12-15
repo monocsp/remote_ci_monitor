@@ -1257,7 +1257,8 @@ def _find_first(
     from remote_ci_monitor.config import user_config_dir
 
     roles_here, unreadable = scan_roles(os.environ)
-    server_toml = user_config_dir() / "server.toml"  # mutcheck: m8-config-flag-is-not-server-toml
+    server_dir = user_config_dir("server.toml")  # 파일 이름을 줘서 그 파일이 있는 배치를 본다
+    server_toml = server_dir / "server.toml"  # mutcheck: m8-config-flag-is-not-server-toml
     main_here = (
         bool(set(roles_here) & set(core.SERVER_ROLES))
         or unreadable is not None
@@ -1321,9 +1322,12 @@ def _why_not_main(
     None 이다. 단계는 따라 하면 통하는 것이다."""
     from remote_ci_monitor.config import user_config_dir
 
-    here = user_config_dir()
-    # 기본 자리의 워커 · 클라이언트 설정(끊어진 링크도 있는 것이다)
-    seen = [f for f in (here / n for n in ("worker.toml", "client.toml")) if os.path.lexists(f)]
+    # 기본 자리의 워커 · 클라이언트 설정(끊어진 링크도 있는 것이다). 파일마다 그 파일의 배치를 본다
+    seen = [
+        f
+        for f in (user_config_dir(n) / n for n in ("worker.toml", "client.toml"))
+        if os.path.lexists(f)
+    ]
     if seen:  # mutcheck: m9-default-config-becomes-main
         return f"this machine already has a worker or client config ({seen[0]})", _ANYWAY
     # 역할 읽기(`scan_roles`)가 찾은 것: `RCM_TOKEN` · `RCM_SERVER` · `RCM_WORKER_TOKEN` 같은

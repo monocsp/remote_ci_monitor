@@ -2336,7 +2336,7 @@ class RemoteWorker:
         deps.log = self.log
         deps.wait = lambda seconds: self.stopping.wait(seconds)
         config_dir = self.handover_config_dir or (
-            Path(self.config.path).parent if self.config.path else user_config_dir()
+            Path(self.config.path).parent if self.config.path else user_config_dir("worker.toml")
         )
         data = self.handover_server_data or paths.server_data_dir()
         return become.HandoverRunner(

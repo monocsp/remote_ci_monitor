@@ -147,8 +147,13 @@ def _worker_argv(config: Path) -> list[str]:
     return [sys.executable, "-c", code, "worker", "--config", str(config)]
 
 
+def _default_worker_toml() -> Path:
+    """`--config` 이 없을 때 워커가 읽는 설정 — 파일 이름을 줘서 그 파일이 있는 배치를 고른다."""
+    return user_config_dir("worker.toml") / "worker.toml"
+
+
 def _default_client_toml() -> Path | None:
-    path = user_config_dir() / "client.toml"
+    path = user_config_dir("client.toml") / "client.toml"
     return path if path.is_file() else None
 
 
@@ -289,7 +294,7 @@ class _Leaver:
                 "`rcm token add NAME --worker`)"
             )
         path = getattr(args, "config", None)
-        self.config = Path(path).expanduser() if path else user_config_dir() / "worker.toml"
+        self.config = Path(path).expanduser() if path else _default_worker_toml()
         self.data = Path(cfg.data_path)
         self.sha = leave_marker.token_sha256(cfg.token)
         self.name = (getattr(cfg, "name", "") or None) or None

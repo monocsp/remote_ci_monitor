@@ -27,8 +27,10 @@ import stat
 import sys
 from collections.abc import Iterator, Mapping
 from pathlib import Path
+from typing import Any
 
 from remote_ci_monitor import winapi
+from remote_ci_monitor.core.setup import STANDARD_LABELS
 
 #: 새 배치의 뿌리 폴더 이름
 ROOT_NAME = "rcm"
@@ -52,12 +54,30 @@ _NEW_NAMES = {
 #: 이름을 주지 않았을 때 설정 폴더에 「rcm 의 파일이 있다」고 보는 파일
 _CONFIG_FILES = ("server.toml", "worker.toml", "client.toml", "client-version")
 
+#: 옮길 수 있는 이름의 닫힌 목록(4.9 의 1) — 설정 · 데이터 · 상태 · 캐시 · 로그의 정해진 이름이다.
+#: `.moving.json` 의 `names` 는 이 안에서만 받는다. 설치기(PR9)도 같은 목록을 쓴다.
+MOVE_NAMES = (
+    "server.toml",
+    "worker.toml",
+    "client.toml",
+    "client-version",
+    "service",
+    "submissions.json",
+    "rcm",
+    "rcm-worker",
+    "worker.log",
+    "worker.log.1",
+)
+#: rcm 의 두 작업 이름 — `.moving.json` 의 `tasks` 는 이 이름을 키로 하고 값은 켜져 있었나(bool)다
+TASK_NAMES = tuple(STANDARD_LABELS.values())
+
 PHASE_WAITING, PHASE_MOVING, PHASE_ENABLING = "waiting", "moving", "enabling"
 _PHASES = (PHASE_WAITING, PHASE_MOVING, PHASE_ENABLING)
 #: 이보다 큰 표지는 믿지 않는다
 _MARKER_MAX_BYTES = 1 << 20
 
 _ALLOWED = 0
+_QUIET = 0
 _SAID: set[str] = set()
 
 
@@ -94,8 +114,19 @@ def allow_moving() -> Iterator[None]:
         _ALLOWED -= 1
 
 
+@contextlib.contextmanager
+def quiet() -> Iterator[None]:
+    """사람이 자리를 줬는데도 기본 자리를 알아봐야 하는 호출용 — 옛 자리 안내와 경고는 안 찍는다."""
+    global _QUIET
+    _QUIET += 1
+    try:
+        yield
+    finally:
+        _QUIET -= 1
+
+
 def _say(key: str, line: str) -> None:
-    if key in _SAID:
+    if _QUIET or key in _SAID:
         return
     _SAID.add(key)
     print(line, file=sys.stderr, flush=True)
@@ -128,13 +159,22 @@ def new_root(environ: Mapping[str, str] | None = None) -> Path | None:
     return Path(raw) / ROOT_NAME if raw and os.path.isabs(raw) else None
 
 
-def _safe_name(name: object) -> bool:
-    """표지에 적힌 이름 — 폴더 · 드라이브 · 상위로 빠지는 글자가 없는 한 마디."""
-    return (
-        isinstance(name, str)
-        and name not in ("", ".", "..")
-        and not any(c in name for c in "/\\:\0")
-    )
+def _trusted(doc: dict[str, Any]) -> bool:
+    """`names` 는 닫힌 목록(`MOVE_NAMES`)의 이름만, `tasks` 는 `TASK_NAMES` 가 키이고 값이 bool 인
+    dict 만 믿는다. 목록 밖의 이름 · `..` · 절대 경로 · 다른 모양은 믿지 않는다(4.9)."""
+    if "names" in doc:
+        names = doc["names"]
+        if not isinstance(names, list) or not all(
+            isinstance(n, str) and n in MOVE_NAMES for n in names
+        ):
+            return False
+    if "tasks" in doc:
+        tasks = doc["tasks"]
+        if not isinstance(tasks, dict) or not all(
+            k in TASK_NAMES and isinstance(v, bool) for k, v in tasks.items()
+        ):
+            return False
+    return True
 
 
 def _read_marker(root: Path) -> str:
@@ -153,10 +193,8 @@ def _read_marker(root: Path) -> str:
         return PHASE_MOVING
     if not isinstance(doc, dict) or doc.get("phase") not in _PHASES:
         return PHASE_MOVING
-    if "names" in doc:
-        names = doc["names"]
-        if not isinstance(names, list) or not all(_safe_name(n) for n in names):
-            return PHASE_MOVING
+    if not _trusted(doc):
+        return PHASE_MOVING
     return str(doc["phase"])
 
 
@@ -183,7 +221,7 @@ def _nonempty(folder: Path) -> bool:
 def _has(place: str, folder: Path, name: str | None) -> bool:
     """이 배치에 그 자리의 파일이 있나."""
     if place == "config":
-        names = (name,) if name else _CONFIG_FILES
+        names = (name,) if name else _CONFIG_FILES  # mutcheck: win-paths-config-file-name-ignored
         return any(os.path.lexists(folder / n) for n in names)
     if place == "state" and name:
         return os.path.lexists(folder / name)

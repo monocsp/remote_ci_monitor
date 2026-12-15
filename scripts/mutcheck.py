@@ -21679,7 +21679,7 @@ MUTANTS = (
         name="m8-config-flag-is-not-server-toml",
         path="src/remote_ci_monitor/setup.py",
         old=(
-            '    server_toml = user_config_dir() / "server.toml"'
+            '    server_toml = server_dir / "server.toml"'
             "  # mutcheck: m8-config-flag-is-not-server-toml\n"
         ),
         new=(
@@ -33424,6 +33424,21 @@ MUTANTS = (
         tests=(
             "tests/test_m14_pr3_paths.py::"
             "test_wm171_an_enabling_marker_means_the_move_is_done_and_the_new_layout_runs",
+        ),
+    ),
+    Mutant(
+        # M14 PR3 — 설정 폴더를 파일 이름 없이 폴더째로 본다. 옛 worker.toml 과 새 client.toml 이
+        # 섞이면 한 파일이 없는 배치로 가서 `rcm leave` 가 없는 설정을 가리킨다(P3 1라운드 F1)
+        name="win-paths-config-file-name-ignored",
+        path="src/remote_ci_monitor/paths.py",
+        old=(
+            "        names = (name,) if name else _CONFIG_FILES"
+            "  # mutcheck: win-paths-config-file-name-ignored\n"
+        ),
+        new="        names = _CONFIG_FILES  # mutcheck: win-paths-config-file-name-ignored\n",
+        tests=(
+            "tests/test_m14_pr3_paths.py::test_wm68_a_mixed_layout_is_chosen_file_by_file",
+            "tests/test_m14_pr3_paths.py::test_wm68_leave_finds_the_worker_toml_where_it_is",
         ),
     ),
 )

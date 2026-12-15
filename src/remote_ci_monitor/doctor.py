@@ -2433,7 +2433,7 @@ class _Run:
                 self.opts.service_file,
                 self.role,
                 home=Path(self.home),
-                config_dir=user_config_dir(),
+                config_dir=user_config_dir("worker.toml"),
                 unreadable=skipped,
                 config_file=config,
             )
@@ -2488,7 +2488,7 @@ class _Run:
                 self.opts.service_file,
                 self.role,
                 home=Path(self.home),
-                config_dir=user_config_dir(),
+                config_dir=user_config_dir("worker.toml"),
                 unreadable=skipped,
                 # 준 설정의 설치가 쓰는 서비스 파일을 먼저 본다(온보딩 시험 OB2)
                 config_file=(
@@ -2720,7 +2720,7 @@ class _Run:
                 f"install's config; {shown} was measured as given"
             )
 
-    def config_dirs(self, env: Mapping[str, str]) -> list[Path]:
+    def config_dirs(self, env: Mapping[str, str], name: str) -> list[Path]:
         """서비스가 설정을 찾는 폴더(`rcm` 의 `user_config_dir` 와 같은 규칙). 서비스 파일이 있으면
         그 서비스 환경의 `XDG_CONFIG_HOME`, 없으면 서비스 홈의 `.config` 다 — doctor 셸의
         `XDG_CONFIG_HOME` 이 아니다(검증 사이클 2 의 1라운드 HIGH 2). 서비스 파일이 없으면 `rcm
@@ -2728,7 +2728,7 @@ class _Run:
         from remote_ci_monitor.config import user_config_dir
 
         if self._service_file is None:
-            first = user_config_dir()
+            first = user_config_dir(name)
             legacy = paths.legacy_config_dir(home=Path(self.home))
         else:
             home = env.get("HOME") or ""
@@ -2796,7 +2796,11 @@ class _Run:
     def standard_server_config(self, env: Mapping[str, str]) -> Path | None:
         """표준 자리의 `server.toml` — 서비스의 설정 폴더(`config_dirs`) 순서대로 처음 있는 것."""
         return next(
-            (d / "server.toml" for d in self.config_dirs(env) if (d / "server.toml").is_file()),
+            (
+                d / "server.toml"
+                for d in self.config_dirs(env, "server.toml")
+                if (d / "server.toml").is_file()
+            ),
             None,
         )
 
@@ -2812,7 +2816,7 @@ class _Run:
         from_service = False
         if path is None:
             launch = self.service_launch()
-            default = self.config_dirs(env)[0] / "worker.toml"
+            default = self.config_dirs(env, "worker.toml")[0] / "worker.toml"
             if launch is not None:
                 overrides = {k: launch.get(k) for k in ("server", "pool", "lanes")}
                 if launch.get("config"):
