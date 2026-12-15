@@ -67,8 +67,11 @@ commit joins the first) — and say so in the PR. Once the owner has installed t
 preset input (`CONTRIBUTING.md`, What `rcm/ci` runs; until then every step runs each time and
 `-f plan=full` is refused), the job compares the commit with its latest green ancestor: the same
 files run gitleaks only, a change to documents only runs a short check, and anything else or any
-doubt runs every step (so does `-f plan=full` on that command). Seven days after the last run of
-every step, every step runs again; and the tool that decides, `tools/ci_plan.py`, is taken from
+doubt runs every step (so does `-f plan=full` on that command). Even then the Rust tests are skipped
+when the change touches no `src/`, `rust/` or Rust test file (never under `-f plan=full`, and never
+in a full run that was not caused by changed code), and a failed test runs once more; the status
+says both. A skipped Rust run carries the time of the last real Rust run, so seven days after the
+last run of every step, every step runs again; and the tool that decides, `tools/ci_plan.py`, is taken from
 `origin/dev`, so a pull request cannot judge itself. **A test that reads a document goes in
 `tests/test_docs_*.py` or gets a line in `tests/doc_readers.txt`**, or the short check would miss
 it; `tests/conftest.py` fails one that has neither. The table, what the guard cannot see and the
