@@ -1103,7 +1103,6 @@ mod tests {
 
     // ── 디스크 골든: Python 이 쓴 폴더를 읽고 같은 상태에서 같은 바이트(RW3) ─────────
 
-    #[cfg(unix)]
     #[test]
     fn rw3_the_python_outbox_reads_back_and_saves_the_same_bytes() {
         for state in ["running", "finish_queued"] {
