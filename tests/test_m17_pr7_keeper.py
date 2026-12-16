@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -168,3 +169,56 @@ def test_wm41_a_real_server_that_cannot_start_is_logged_and_tried_again(tmp_path
     assert ran == [10.0]
     text = (tmp_path / ".local" / "share" / "rcm-worker" / "server.log").read_text(encoding="utf-8")
     assert "starting the server" in text and "server exited with" in text
+
+
+#: 진짜 지킴이를 자기 프로세스로 띄워 자식(잠자는 파이썬 하나)을 시키는 작은 대본
+_DRIVER = """
+import os, sys
+from remote_ci_monitor import winproc, worker_keeper
+config, home = sys.argv[1], sys.argv[2]
+def spawn(argv, **kw):
+    tree = winproc.spawn([sys.executable, "-c", "import time; time.sleep(600)"], **kw)
+    print(tree.proc.pid, flush=True)
+    return tree
+env = dict(os.environ, USERPROFILE=home)
+worker_keeper.run(config, role="serve", environ=env, spawn=spawn)
+"""
+
+
+@windows_only
+def test_wm41_ending_the_keeper_like_schtasks_end_ends_its_child_through_the_job_object(tmp_path):
+    """`schtasks /End` 는 지킴이에 TerminateProcess 를 한다. 지킴이가 띄운 자식은 지킴이의 Job
+    Object 에 있어서 그때 함께 끝나야 한다(`rcm serve` 가 남아 포트를 쥐지 않는다). 진짜 작업
+    스케줄러는 건드리지 않고, 서버 대신 잠자는 파이썬이 자식이다."""
+    import signal
+    import threading
+    import time
+
+    source = str(Path(winproc.__file__).resolve().parent.parent)  # 시험이 읽는 바로 그 소스
+    keeper = subprocess.Popen(
+        [sys.executable, "-c", _DRIVER, str(tmp_path / "server.toml"), str(tmp_path)],
+        env={**os.environ, "PYTHONPATH": source},
+        stdout=subprocess.PIPE,
+        stdin=subprocess.DEVNULL,
+        text=True,
+    )
+    answer: list[str] = []
+    reader = threading.Thread(target=lambda: answer.append(keeper.stdout.readline()), daemon=True)
+    reader.start()
+    reader.join(30)
+    child = int(answer[0]) if answer and answer[0].strip().isdigit() else 0
+    try:
+        assert child, "the keeper did not start its child"
+        assert winproc.look_up(child).state == winproc.ALIVE
+        keeper.terminate()  # Windows 에서 TerminateProcess — `schtasks /End` 와 같다
+        keeper.wait(30)
+        deadline = time.monotonic() + 30  # 커널이 Job Object 를 닫아 자식을 끝내는 것을 기다린다
+        while winproc.look_up(child).state != winproc.GONE and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert winproc.look_up(child).state == winproc.GONE
+    finally:
+        if keeper.poll() is None:
+            keeper.kill()
+        if child and winproc.look_up(child).state != winproc.GONE:
+            os.kill(child, signal.SIGTERM)
+        keeper.stdout.close()

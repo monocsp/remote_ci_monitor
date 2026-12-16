@@ -39,6 +39,10 @@
 #     작업 스케줄러에 닿는다(승격된 쪽은 환경 변수를 믿지 않는다 — WM161). 그 항목은 거두는 단계
 #     (`rcm setup --revert-network` · 작업 지우기)가 되돌린다. 작업이 띄우는 서버의 server.log 는 진짜
 #     %LOCALAPPDATA%\rcm\logs 에 쓴다.
+#   - 시작 전 검사(종료 2): %ProgramData%\rcm\installed.json 에 방화벽 규칙 · 망 프로필이 적혀 있거나,
+#     rcm-* 방화벽 규칙이 있거나, 작업 com.remote-ci-monitor.server 가 있으면 아무것도 만들지 않고
+#     멈춘다. 거두는 단계가 이 실행이 만든 것만 되돌리게 하려는 것이다 — 거두기 앞에서도 적힌 규칙이
+#     이 실행의 이름(rcm-tcp-<포트> · rcm-mdns)이 아니면 되돌리지 않는다.
 #   - 신호는 이 하네스가 띄운 자식에게만 보낸다. 비밀(토큰)은 찍지 않는다.
 #
 # 판정 줄(out/summary.txt): `PASS|FAIL|UNKNOWN <ID> <글>`. 모르면 PASS 가 아니다. 종료 코드: FAIL 이
@@ -102,6 +106,41 @@ pick_port() {
 
 win_path() { if command -v cygpath >/dev/null 2>&1; then cygpath -w "$1"; else echo "$1"; fi; }
 
+PD=${PROGRAMDATA:-C:/ProgramData}
+
+# installed.json 에 적힌 방화벽 규칙 이름과 망 프로필 이름 — 한 줄에 하나. 읽을 수 없으면 `?`
+recorded_entries() {
+  "$PY" -c "
+import json, sys
+try:
+    doc = json.load(open(sys.argv[1] + '/rcm/installed.json', encoding='utf-8'))
+except FileNotFoundError:
+    sys.exit(0)
+except (OSError, ValueError):
+    print('?')
+    sys.exit(0)
+for r in (doc.get('firewall') or {}).get('rules', []):
+    print('rule ' + str(r.get('name', '')))
+for p in (doc.get('network') or {}).get('profiles', []):
+    print('network ' + str(p.get('name', '')))
+" "$PD" | tr -d '\r'
+}
+
+# 시작 전 검사 — 이 실행이 만든 것만 거두려면 시작할 때 아무것도 없어야 한다. 하나라도 있으면 아무것도
+# 만들지 않고 종료 2 다(운영 · 다른 시험이 이미 쓰는 규칙 · 기록 · 작업을 거두다 지우지 않는다)
+preflight() {
+  local found="" names entries
+  names=$(powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command \
+    "Get-NetFirewallRule -Name 'rcm-*' -ErrorAction SilentlyContinue | ForEach-Object { \$_.Name }; exit 0" \
+    2>/dev/null | tr -d '\r') || die "cannot read the firewall rules (nothing was made)"
+  [ -z "$names" ] || found="$found; rcm-* firewall rules exist ($(echo $names))"
+  entries=$(recorded_entries)
+  [ -z "$entries" ] || found="$found; installed.json lists $(echo $entries | tr '\n' ',')"
+  ! MSYS2_ARG_CONV_EXCL='*' schtasks /Query /TN com.remote-ci-monitor.server >/dev/null 2>&1 ||
+    found="$found; the task com.remote-ci-monitor.server exists"
+  [ -z "$found" ] || die "pre-flight: this machine already has rcm state${found} — this run reverts what it made, so it needs a machine without any (nothing was made)"
+}
+
 if [ -n "$AFTER" ]; then
   # shellcheck disable=SC1091
   . "$AFTER/state.env"
@@ -114,6 +153,7 @@ else
   case "$NAME" in *[!0-9a-z-]*) die "M17_NAME may hold only 0-9 a-z and -" ;; esac
   LABEL="com.example.rcm-test-m17pr7-$NAME"
   D="$HOME/.local/share/${PREFIX}${NAME}"
+  preflight
   if [ "${M17_DRY:-}" = 1 ]; then
     echo "dry run: would use port $PORT, folder $D, task $LABEL; nothing was made"
     exit 0
@@ -194,6 +234,19 @@ for r in rows:
 
 # 거두기 — 되돌리기(승인 창) · 작업 지우기 · 서버가 멈췄는지
 cleanup() {
+  # 이 실행이 만든 것만 거둔다. 시작 전 검사가 규칙 · 기록 · 서버 작업이 없음을 보였으니 지금 적힌 것은
+  # 이 실행의 것이다 — 그래도 이 실행의 규칙 이름이 아닌 것이 적혀 있으면 되돌리지 않는다
+  local stray="" entry
+  while IFS= read -r entry; do
+    case "$entry" in
+      "" | "rule rcm-tcp-$PORT" | "rule rcm-mdns" | "network "*) ;;
+      *) stray="$stray [$entry]" ;;
+    esac
+  done < <(recorded_entries)
+  if [ -n "$stray" ]; then
+    fail CLEANUP "installed.json lists entries this run did not make:$stray — nothing was reverted; look at it by hand"
+    return
+  fi
   rcmcmd setup --revert-network >"$OUT/revert.txt" 2>&1 || true
   "$PY" -c "
 from remote_ci_monitor import install
@@ -294,7 +347,6 @@ for want in "$tcp:TCP:$PORT:rcm $PORT" "rcm-mdns:UDP:5353:rcm mdns"; do
   case "$prof" in *Private*Domain* | *Domain*Private*) ;; *) bad="$bad $n:profile($prof)" ;; esac
   case "$prof" in *Public*) bad="$bad $n:public" ;; esac
 done
-PD=${PROGRAMDATA:-C:/ProgramData}
 recorded=$("$PY" -c "
 import json, sys
 try:

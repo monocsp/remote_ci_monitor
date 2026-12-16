@@ -273,7 +273,7 @@ def test_nw67_the_example_preset_loads_and_needs_no_unix_shell(path: Path, tmp_p
 
 
 @pytest.mark.parametrize("path", [COMMANDS, COMMANDS_KO], ids=["en", "ko"])
-def test_nw67_the_command_reference_lists_what_windows_refuses(path: Path):
+def test_nw67_the_command_reference_names_the_commands_that_are_open_on_windows(path: Path):
     """목록의 명령을 코드가 거절하지 않고 안내가 이름을 댄다. 절 이름 없이 문단 하나를 찾는다."""
     paras = [p for p in re.split(r"\n\s*\n", read(path)) if "`rcm gc --dry-run --config`" in p]
     assert len(paras) == 1, f"{path.name}: {len(paras)} paragraphs"
