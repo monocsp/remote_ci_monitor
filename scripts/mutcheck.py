@@ -35058,6 +35058,63 @@ MUTANTS = (
             "test_wm128_the_same_adapter_on_another_network_is_left_alone",
         ),
     ),
+    Mutant(
+        # 서버의 망을 모를 때 기록된 「바꾼」 망을 묻지도 않고 Public 으로 되돌린다(R2-3)
+        name="win-unknown-server-network-reverts-silently",
+        path="src/remote_ci_monitor/setup.py",
+        old='    names = _names(entries)\n    guids = [e["guid"] for e in entries]\n',
+        new='    return []\n    names = _names(entries)\n    guids = [e["guid"] for e in entries]\n',  # noqa: E501
+        tests=(
+            "tests/test_m17_pr7_setup.py::"
+            "test_r23_a_revert_with_an_unknown_server_network_asks_once_and_keeps_private",
+            "tests/test_m17_pr7_setup.py::"
+            "test_r23_with_yes_the_recorded_network_stays_private_and_a_line_says_so",
+        ),
+    ),
+    Mutant(
+        # 와일드카드 bind 의 기본 경로가 가상 · 터널(Tailscale)이어도 서버의 것으로 센다(R2-4)
+        name="win-virtual-default-route-is-the-server-network",
+        path="src/remote_ci_monitor/setup.py",
+        old="            if wildcard and one.kind in _NOT_COUNTED:",
+        new="            if False:",
+        tests=(
+            "tests/test_m17_pr7_setup.py::"
+            "test_r24_a_default_route_adapter_that_is_virtual_or_tunnel_counts_as_unknown",
+        ),
+    ),
+    Mutant(
+        # 세는 Public 인터페이스가 둘이어도 아무거나 서버의 것으로 고른다(R2-4)
+        name="win-counted-fallback-takes-the-first-of-several",
+        path="src/remote_ci_monitor/setup.py",
+        old="    return next(iter(here)) if len(here) == 1 else None\n",
+        new="    return next(iter(here)) if here else None\n",
+        tests=(
+            "tests/test_m17_pr7_setup.py::"
+            "test_r24_without_exactly_one_counted_public_adapter_the_wildcard_stays_unknown",
+        ),
+    ),
+    Mutant(
+        # 되돌리기는 끝났는데 뒤 단계가 실패하면 「다시 Public」 경고를 잃는다(R2-6)
+        name="win-warn-after-lost-when-a-later-step-fails",
+        path="src/remote_ci_monitor/setup.py",
+        old='    if "the revert" in outcome.finished and plan.warn_after:',
+        new="    if False:",
+        tests=(
+            "tests/test_m17_pr7_setup.py::"
+            "test_r26_the_warning_for_a_declined_keep_is_said_when_a_later_step_fails",
+        ),
+    ),
+    Mutant(
+        # 승격된 쪽이 끝낸 단계를 요약에 적지 않는다(R2-6)
+        name="win-finished-steps-not-listed",
+        path="src/remote_ci_monitor/elevated.py",
+        old="            self.out.finished.append(name)\n",
+        new="",
+        tests=(
+            "tests/test_m17_pr7_elevated.py::"
+            "test_r26_the_summary_lists_the_steps_that_ran_to_the_end",
+        ),
+    ),
 )
 
 

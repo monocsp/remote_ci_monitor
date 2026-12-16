@@ -91,6 +91,9 @@ class Win:
         self.recorded = kw.pop("recorded", [])
         self.carried = kw.pop("carried", 7)  # 서버의 bind 주소를 가진 인터페이스 색인
         self.bound: list[str] = []
+        self.counted = kw.pop(
+            "counted", []
+        )  # §4.6 이 세는 인터페이스 색인(와일드카드 bind 의 마지막 길)
         self.profile_list = [] if profiles is None else profiles
         self.xml = xml
         self.outcome = outcome or (
@@ -147,6 +150,7 @@ class Win:
             "clear_revert": clear,
             "bind_index": bind_index,
             "recorded_networks": lambda: list(self.recorded),
+            "counted_indexes": lambda: list(self.counted),
         }
         fields.update(kw)
         self.world = setup.World(**fields)
@@ -656,3 +660,208 @@ def test_s5_the_default_record_hook_reads_the_trusted_record(home, monkeypatch):
     assert seen == [{"ProgramData": r"C:\PD"}]
     monkeypatch.setattr(winapi, "IS_WINDOWS", False)
     assert setup._recorded_networks() == []
+
+
+# ── R2-3 · R2-4 · R2-6 ───────────────────────────────────────────────────────
+
+UNKNOWN_SERVER_NETWORK = [
+    pytest.param({"carried": None}, id="bind-index-none"),
+    pytest.param({"carried": OSError("GetAdaptersAddresses failed")}, id="bind-index-oserror"),
+    pytest.param({"profiles": []}, id="no-profiles"),
+]
+
+
+def unknown_win(tmp_path, case, **kw):
+    given = {"marked": True, "recorded": [MADE], "profiles": [profile("Private")], **case, **kw}
+    return Win(tmp_path, **given)
+
+
+@pytest.mark.parametrize("case", UNKNOWN_SERVER_NETWORK)
+def test_r23_a_revert_with_an_unknown_server_network_asks_once_and_keeps_private(
+    home, tmp_path, case
+):
+    win = unknown_win(tmp_path, case, answers=[""])  # 그냥 엔터 — 기본은 「Private 로 둔다」
+    assert win.setup(yes=False) == 0
+    (req,) = win.requests
+    assert req.revert is True and req.keep == (GUID,)
+    assert win.err.getvalue().count("(y/n)") == 1
+    assert "could not tell which network carries" in win.err_at_elevate
+
+
+@pytest.mark.parametrize("case", UNKNOWN_SERVER_NETWORK)
+def test_r23_with_yes_the_recorded_network_stays_private_and_a_line_says_so(home, tmp_path, case):
+    win = unknown_win(tmp_path, case)
+    assert win.setup() == 0
+    assert win.requests[0].keep == (GUID,)
+    text = win.err.getvalue()
+    assert "stays Private" in text and CAFE in text and "(y/n)" not in text
+
+
+@pytest.mark.parametrize("case", UNKNOWN_SERVER_NETWORK)
+def test_r23_answering_no_lets_the_revert_run_and_warns_afterwards(home, tmp_path, case):
+    win = unknown_win(tmp_path, case, answers=["n"])
+    assert win.setup(yes=False) == 0
+    assert win.requests[0].keep == ()
+    assert "Public again" in win.err.getvalue()
+    assert "Public again" not in win.err_at_elevate.split("(y/n)")[-1]
+
+
+def test_r23_an_unreadable_profile_list_is_unknown_too(home, tmp_path):
+    def broken():
+        raise OSError("PowerShell did not answer")
+
+    win = unknown_win(tmp_path, {}, answers=[""])
+    win.world.profiles = broken
+    assert win.setup(yes=False) == 0
+    assert win.requests[0].keep == (GUID,) and win.err.getvalue().count("(y/n)") == 1
+
+
+@pytest.mark.parametrize("case", UNKNOWN_SERVER_NETWORK)
+@pytest.mark.parametrize(
+    "kw",
+    [
+        pytest.param({"marked": False}, id="not-marked"),
+        pytest.param({"recorded": []}, id="no-record"),
+        pytest.param({"recorded": [{**MADE, "state": "intent"}]}, id="never-finished"),
+    ],
+)
+def test_r23_nothing_is_asked_when_nothing_would_be_reverted(home, tmp_path, case, kw):
+    win = unknown_win(tmp_path, case, answers=[], **kw)
+    assert win.setup(yes=False) == 0
+    assert win.requests[0].keep == () and "(y/n)" not in win.err.getvalue()
+
+
+def adapters(*rows):
+    return [winapi.Adapter(*row) for row in rows]
+
+
+def test_r24_a_default_route_adapter_that_is_virtual_or_tunnel_counts_as_unknown(monkeypatch):
+    monkeypatch.setattr(winapi, "IS_WINDOWS", True)
+    monkeypatch.setattr(setup, "_default_route_address", lambda: "100.64.0.9")
+    for kind in (53, 131, 24):
+        seen = adapters(
+            ("Tailscale", 5, kind, "100.64.0.9", True), ("Wi-Fi", 7, 71, "192.0.2.5", True)
+        )
+        monkeypatch.setattr(winapi, "ipv4_adapters", lambda seen=seen: seen)
+        assert setup._bind_index("0.0.0.0") is None
+        assert setup._bind_index("") is None
+    seen = adapters(("Ethernet", 5, 6, "100.64.0.9", True))
+    monkeypatch.setattr(winapi, "ipv4_adapters", lambda: seen)
+    assert setup._bind_index("0.0.0.0") == 5
+
+
+def test_r24_the_counted_adapters_are_up_and_neither_virtual_tunnel_loopback_nor_link_local(
+    monkeypatch,
+):
+    seen = adapters(
+        ("Wi-Fi", 7, 71, "192.0.2.5", True),
+        ("Ethernet", 8, 6, "192.0.2.6", True),
+        ("Ethernet", 8, 6, "192.0.2.7", True),
+        ("Tailscale", 5, 53, "100.64.0.9", True),
+        ("Tunnel", 6, 131, "198.51.100.2", True),
+        ("Loopback", 1, 24, "127.0.0.1", True),
+        ("Off", 11, 6, "192.0.2.99", False),
+        ("Linklocal", 12, 6, "169.254.3.4", True),
+    )
+    monkeypatch.setattr(winapi, "IS_WINDOWS", True)
+    monkeypatch.setattr(winapi, "ipv4_adapters", lambda: seen)
+    assert setup._counted_indexes() == [7, 8]
+    monkeypatch.setattr(winapi, "IS_WINDOWS", False)
+    assert setup._counted_indexes() == []
+
+
+def test_r24_with_a_wildcard_bind_the_one_counted_adapter_on_a_public_network_is_used(
+    home, tmp_path
+):
+    win = Win(tmp_path, answers=["y"], profiles=[profile(), HOTEL], carried=None, counted=[7])
+    assert win.setup("coordinator", "--bind", "0.0.0.0", yes=False) == 0
+    assert win.requests[0].network == (elevated.NetworkChange(guid=GUID, name=CAFE),)
+    assert win.err.getvalue().count("(y/n)") == 1
+
+
+@pytest.mark.parametrize(
+    "kw",
+    [
+        pytest.param({"counted": [7, 9]}, id="two-counted-adapters-on-public-networks"),
+        pytest.param({"counted": []}, id="none-counted"),
+        pytest.param({"counted": [8]}, id="the-counted-adapter-has-no-public-network"),
+    ],
+)
+def test_r24_without_exactly_one_counted_public_adapter_the_wildcard_stays_unknown(
+    home, tmp_path, kw
+):
+    win = Win(tmp_path, answers=[], profiles=[profile(), HOTEL], carried=None, **kw)
+    assert win.setup("coordinator", "--bind", "0.0.0.0", yes=False) == 0
+    assert win.requests[0].network == () and "(y/n)" not in win.err.getvalue()
+    assert "could not tell which network carries" in win.err.getvalue()
+
+
+def test_r24_an_explicit_bind_address_never_falls_back_to_the_counted_adapters(home, tmp_path):
+    win = Win(tmp_path, answers=[], profiles=[profile(), HOTEL], carried=None, counted=[7])
+    assert win.setup(yes=False) == 0  # --bind 127.0.0.1
+    assert win.requests[0].network == () and "(y/n)" not in win.err.getvalue()
+
+
+def test_r27_the_default_route_address_is_none_when_the_socket_cannot_connect(monkeypatch):
+    class Probe:
+        closed = False
+
+        def connect(self, target):
+            raise OSError("Network is unreachable")
+
+        def close(self):
+            Probe.closed = True
+
+    monkeypatch.setattr(setup.socket, "socket", lambda *a, **k: Probe())
+    assert setup._default_route_address() is None and Probe.closed
+
+
+def test_r27_an_ipv6_wildcard_or_a_host_name_names_no_interface(monkeypatch):
+    seen = adapters(("Wi-Fi", 7, 71, "192.0.2.5", True))
+    monkeypatch.setattr(winapi, "IS_WINDOWS", True)
+    monkeypatch.setattr(winapi, "ipv4_adapters", lambda: seen)
+    monkeypatch.setattr(setup, "_default_route_address", lambda: pytest.fail("asked the route"))
+    assert setup._bind_index("::") is None
+    assert setup._bind_index("build-machine.example") is None
+
+
+def test_r26_the_warning_for_a_declined_keep_is_said_when_a_later_step_fails(home, tmp_path):
+    def failed_after_the_revert(req):
+        return elevated.Outcome(
+            1,
+            ["network x is Private again", "the firewall service is stopped"],
+            ["network x is Private again"],
+            ["the firewall service is stopped"],
+            not_done=["the network category"],
+            finished=["the revert"],
+        )
+
+    win = Win(
+        tmp_path,
+        marked=True,
+        recorded=[MADE],
+        answers=["n"],
+        profiles=[profile("Private")],
+        outcome=failed_after_the_revert,
+    )
+    assert win.setup(yes=False) == 1
+    text = win.err.getvalue()
+    assert "the firewall service is stopped" in text and "Public again" in text
+
+
+def test_r26_a_failed_revert_does_not_say_the_network_is_public_again(home, tmp_path):
+    def failed_in_the_revert(req):
+        return elevated.Outcome(
+            1, ["cannot read the network profiles"], [], ["cannot read the network profiles"]
+        )
+
+    win = Win(
+        tmp_path,
+        marked=True,
+        recorded=[MADE],
+        answers=["n"],
+        profiles=[profile("Private")],
+        outcome=failed_in_the_revert,
+    )
+    assert win.setup(yes=False) == 1
+    assert "Public again" not in win.err.getvalue()

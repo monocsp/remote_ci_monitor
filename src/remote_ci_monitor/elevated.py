@@ -119,6 +119,9 @@ class Outcome:
     unknown: bool = False
     """승격된 단계가 돌았는지 몰라 결과를 모른다 — 아무것도 안 바뀌었다고 말할 수 없다(F1)."""
     not_done: list[str] = field(default_factory=list)
+    finished: list[str] = field(default_factory=list)
+    """끝까지 한 단계의 이름(`the revert` …). 되돌리기가 끝났으면 뒤 단계가 실패해도 그 경고를
+    말한다(R2-6)."""
 
 
 def encode(req: Request) -> str:
@@ -459,9 +462,10 @@ class _Run:
         todo = self.steps()
         self.pending = [name for name, _ in todo]
         self.account()
-        for _, call in todo:
+        for name, call in todo:
             self.pending.pop(0)
             call()
+            self.out.finished.append(name)
 
     # 계정(WM178)
 
@@ -799,6 +803,7 @@ def run(req: Request, world: Any, store: installed.Store) -> Outcome:
         "done": out.done,
         "failed": out.failed,
         "not_done": out.not_done,
+        "finished": out.finished,
         "lines": out.lines,
     }
     try:
@@ -999,7 +1004,14 @@ def launch(
         items = result.get(key)
         return [_clean(i) for i in items if isinstance(i, str)] if isinstance(items, list) else []
 
-    out = Outcome(0, texts("lines"), texts("done"), texts("failed"), not_done=texts("not_done"))
+    out = Outcome(
+        0,
+        texts("lines"),
+        texts("done"),
+        texts("failed"),
+        not_done=texts("not_done"),
+        finished=texts("finished"),
+    )
     if code != 0 or result.get("status") != "done" or out.failed:
         out.code = 1
         if code != 0:

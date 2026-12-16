@@ -745,6 +745,8 @@ class World:
     bind_index: Callable[[str], int | None] = field(default_factory=lambda: _bind_index)
     #: `installed.json` 에 기록된 망 프로필 목록(승격 없이 읽는다 — 믿을 수 없으면 비었다)
     recorded_networks: Callable[[], list[dict]] = field(default_factory=lambda: _recorded_networks)
+    #: §4.6 이 세는 인터페이스의 색인 — 와일드카드 bind 에서 기본 경로가 가상일 때의 마지막 길(R2-4)
+    counted_indexes: Callable[[], list[int]] = field(default_factory=lambda: _counted_indexes)
 
 
 #: 승격 없는 쪽이 남기는 「되돌릴 것이 있다」 표시(떠나기가 쓴다). 내용은 읽지 않는다
@@ -802,13 +804,37 @@ def _bind_index(host: str) -> int | None:
     경로의 인터페이스다. 찾지 못하면 None, 읽지 못하면 `OSError`."""
     if not winapi.IS_WINDOWS:
         return None
-    address = _default_route_address() if host in ("0.0.0.0", "") else host
+    wildcard = _wildcard(host)
+    address = _default_route_address() if wildcard else host
     if address is None:
         return None
     for one in winapi.ipv4_adapters():
         if one.up and one.address == address:
+            if wildcard and one.kind in _NOT_COUNTED:  # 가상 · 터널은 세지 않는다 — 모른다(R2-4)
+                return None
             return one.index
     return None
+
+
+#: §4.6 이 세지 않는 `IfType` — 루프백 · 가상 · 터널(예: Tailscale)
+_NOT_COUNTED = (winapi.IF_TYPE_LOOPBACK, 53, winapi.IF_TYPE_TUNNEL)
+
+
+def _wildcard(host: str | None) -> bool:
+    return host in ("0.0.0.0", "", None)
+
+
+def _counted_indexes() -> list[int]:
+    """§4.6 이 세는 인터페이스의 색인 — 켜져 있고, 루프백 · 가상 · 터널이 아니고, 링크 로컬 주소
+    (169.254/16)가 아닌 IPv4 주소를 가진 것. 읽지 못하면 `OSError`."""
+    if not winapi.IS_WINDOWS:
+        return []
+    found: list[int] = []
+    for one in winapi.ipv4_adapters():
+        counted = one.up and one.kind not in _NOT_COUNTED
+        if counted and not one.address.startswith("169.254.") and one.index not in found:
+            found.append(one.index)
+    return found
 
 
 def _recorded_networks() -> list[dict]:
@@ -2947,6 +2973,68 @@ def _revert_hits(world: World, carried: Sequence[dict]) -> list[dict]:
     return hits
 
 
+_REACH = (
+    "other computers may not reach this server on it — Windows blocks incoming connections "
+    "on a Public network, and the firewall rules setup makes are for Private and Domain "
+    "networks"
+)
+
+
+def _one_counted_public(world: World, public: Sequence[dict]) -> int | None:
+    """와일드카드 bind 인데 기본 경로가 가상 · 터널이라 서버의 인터페이스를 모를 때의 마지막 길:
+    §4.6 이 세는 인터페이스 가운데 Public 망에 있는 것이 정확히 하나면 그것이다(R2-4)."""
+    try:
+        counted = set(world.counted_indexes())
+    except OSError:
+        return None
+    here = {p.get("index") for p in public if p.get("index") in counted}
+    return next(iter(here)) if len(here) == 1 else None
+
+
+def _keep_unknown(ask: _Ask | None, world: World, plan: Plan, reverting: bool) -> list[str]:
+    """서버의 망을 알 수 없는데 되돌리기가 「바꾼」 망을 Public 으로 돌릴 때(R2-3): 말없이
+    돌리지 않는다. 한 번 묻고 기본은 Private 로 둔다. 물을 사람이 없으면(`--yes`) 두고 한 줄로
+    말한다. 돌려주는 것은 Private 로 둘 망의 GUID 다."""
+    if not reverting:
+        return []
+    try:
+        recorded = world.recorded_networks()
+    except OSError:
+        return []
+    entries = [
+        e
+        for e in recorded
+        if isinstance(e, dict)
+        and e.get("state") == "changed"
+        and e.get("before") == "Public"
+        and isinstance(e.get("name"), str)
+        and isinstance(e.get("guid"), str)
+        and installed.guid_problem(e["guid"]) is None
+    ]
+    if not entries:
+        return []
+    names = _names(entries)
+    guids = [e["guid"] for e in entries]
+    unsure = "setup could not tell which network carries this server"
+    if ask is None:
+        plan.warnings.append(
+            f"{unsure}, so the network {names} stays Private — an earlier setup changed it from "
+            "Public; `rcm setup --revert-network` undoes that later"
+        )
+        return guids
+    ask.say(
+        f"{unsure}, and the network {names} was changed from Public to Private by an earlier "
+        f"setup — rcm is about to undo that. If this server uses it, {_REACH}."
+    )
+    if ask.yes_no(f"Keep {names} Private", True):
+        return guids
+    plan.warn_after.append(
+        f"the network {names} is Public again — if this server uses it, other computers cannot "
+        "reach it until it is set to Private (Windows settings, or setup)"
+    )
+    return []
+
+
 def _network_plan(
     ask: _Ask | None, world: World, plan: Plan, reverting: bool
 ) -> tuple[list[elevated.NetworkChange], list[str]]:
@@ -2963,25 +3051,23 @@ def _network_plan(
             f"could not read the network profiles ({_one_line(e)}) — a Public network is "
             "not changed, and other computers may not reach this server on one"
         )
-        return [], []
+        return [], _keep_unknown(ask, world, plan, reverting)
     try:
         index = world.bind_index(plan.bind or "")
     except OSError:
         index = None
     public = [p for p in found if p.get("category") == "Public"]
-    reach = (
-        "other computers may not reach this server on it — Windows blocks incoming connections "
-        "on a Public network, and the firewall rules setup makes are for Private and Domain "
-        "networks"
-    )
-    if index is None:
-        if public:
+    if index is None and _wildcard(plan.bind):
+        index = _one_counted_public(world, public)
+    reach = _REACH
+    if index is None or not found:
+        if public and index is None:
             plan.warnings.append(
                 f"could not tell which network carries this server (--bind {plan.bind}) — the "
                 f"Public network {_names(public)} is not changed; {reach}; set it to Private in "
                 "Windows settings if it is the one"
             )
-        return [], []
+        return [], _keep_unknown(ask, world, plan, reverting)
     carried = [p for p in found if p.get("index") == index]
     others = [p for p in public if p not in carried]
     if others:
@@ -3131,6 +3217,8 @@ def _apply_boot(plan: Plan, world: World, written: list[tuple[Planned, bytes | N
         plan.warnings.extend(plan.warn_after)
         return
     lines = "\n".join(outcome.lines) or "the administrator step failed"
+    if "the revert" in outcome.finished and plan.warn_after:  # 되돌리기는 끝났다(R2-6)
+        lines += "\n" + "\n".join(plan.warn_after)
     if (
         outcome.unknown
     ):  # 돌았는지 모른다 — 작업 · 규칙이 이미 있을 수 있다. 파일을 되돌리지 않는다(F1)

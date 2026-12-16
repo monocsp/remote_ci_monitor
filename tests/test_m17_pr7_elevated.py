@@ -1533,3 +1533,30 @@ def test_f5_the_task_description_stays_on_one_line_and_the_worker_task_is_unchan
 
 
 _ = Path
+
+
+def test_r26_the_summary_lists_the_steps_that_ran_to_the_end(pd, sec):
+    world = FakeWorld()
+    world.profile_list = [profile()]
+    world.fail["firewall_new"] = OSError("the firewall service is stopped")
+    req = request(
+        tasks=(spec(),), port=8787, network=(elevated.NetworkChange(guid=GUID, name="Cafe"),)
+    )
+    out = go(pd, world, req)
+    assert out.code == 1 and out.finished == [f"the task {SERVER}"]
+    result = json.loads((pd.folder / "last-elevated.json").read_text(encoding="utf-8"))
+    assert result["finished"] == [f"the task {SERVER}"]
+    ok = go(pd, FakeWorld(), request(tasks=(spec(),), run_id="d" * 32))
+    assert ok.code == 0 and ok.finished == [f"the task {SERVER}"]
+
+
+def test_r26_the_installer_side_reads_the_finished_steps_from_the_summary(pd, sec):
+    world = FakeWorld()
+    world.fail["firewall_new"] = OSError("the firewall service is stopped")
+    out = elevated.launch(
+        request(tasks=(spec(),), port=8787),
+        run_elevated=Launcher(world=world, pd=pd),
+        python="py",
+        environ=pd.env,
+    )
+    assert out.code == 1 and out.finished == [f"the task {SERVER}"]
