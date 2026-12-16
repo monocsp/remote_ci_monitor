@@ -128,6 +128,46 @@ def test_d2_a_worker_gives_up_its_own_session_lock(tmp_path, monkeypatch):
     worker.release_own_session()  # 두 번 불러도 괜찮다
 
 
+def _worker_holding(monkeypatch, *, windows: bool):
+    released: list[int] = []
+    monkeypatch.setattr(rw, "_release", released.append)
+    monkeypatch.setattr(rw.winapi, "IS_WINDOWS", windows)
+    worker = rw.RemoteWorker.__new__(rw.RemoteWorker)
+    worker._session_fd = 7
+    return worker, released
+
+
+def test_b_f1_only_on_windows_a_worker_gives_up_its_own_session_lock(monkeypatch):
+    # POSIX 는 기준과 같아야 한다 — 거기서 이 잠금은 치우기 내내 「살아 있음」을 지킨다
+    worker, released = _worker_holding(monkeypatch, windows=False)
+    worker.release_own_session()
+    assert released == [] and worker._session_fd == 7
+    worker, released = _worker_holding(monkeypatch, windows=True)
+    worker.release_own_session()
+    assert released == [7] and worker._session_fd is None
+
+
+def test_b_f6_hand_over_never_gives_up_the_own_session_lock(monkeypatch):
+    # 레인이 아직 도는 길은 자기 세션이 「살아 있음」이어야 한다(LV128)
+    calls: list[str] = []
+
+    def boom():
+        calls.append("own")
+        raise AssertionError("hand_over must not release the own session lock")
+
+    worker = SimpleNamespace(
+        release_session_locks=lambda: calls.append("dead"),
+        release_own_session=boom,
+        _leave_halt=None,
+        leave_lock=None,
+        session_id="c" * 32,
+        _threads=(),
+    )
+    monkeypatch.setattr(leave_notifier, "run", lambda *a, **k: 0)
+    assert leave_notifier.hand_over(SimpleNamespace(), SimpleNamespace(), worker) == 0
+    assert calls == ["dead"]
+
+
 def test_d2_clean_inside_gives_up_the_own_session_lock_before_the_cleanup(tmp_path):
     order: list[str] = []
 
