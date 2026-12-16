@@ -329,13 +329,14 @@ def test_service_file_refuses_to_overwrite_without_force(home, monkeypatch, caps
     assert target.read_text() == "mine"
 
 
-def test_service_file_on_windows_points_at_setup(home, monkeypatch, capsys):
+def test_service_file_on_windows_is_no_longer_refused(home, monkeypatch, capsys):
+    # M17 PR7 이 Windows 의 `init worker --service-file` 을 열었다(작업 파일을 쓴다 — 쓰는 쪽은
+    # tests/test_m17_pr7_cli.py). 옛 거절 문장은 이제 나오지 않는다
     monkeypatch.setattr(winapi, "IS_WINDOWS", True)
     target = service_file(home, "worker.xml")
-    code, _, err = run(capsys, ["init", "worker", "--service-file", str(target)])
-    assert code == 2, err
-    assert "use rcm setup --role worker" in err and "not supported on Windows" in err, err
-    assert not target.exists()
+    _, _, err = run(capsys, ["init", "worker", "--service-file", str(target)])
+    assert "not supported on Windows" not in err, err
+    assert "use rcm setup --role worker" not in err, err
 
 
 def test_service_file_on_another_platform_is_a_usage_error(home, monkeypatch, capsys):
