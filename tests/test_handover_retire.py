@@ -153,7 +153,7 @@ def test_ho179_a_cancel_whose_folder_outlives_the_row_still_beats_the_confirm(sr
     # 꺼짐 · 지우기 실패) confirm 은 다시 읽은 행만 보고 409 를 내야 한다 — `retire.secret` 이
     # 사라졌다는 사실에 기대면 안 된다
     hid = srv.sealed_and_served()
-    monkeypatch.setattr(handover_mod.shutil, "rmtree", lambda *a, **k: None)
+    monkeypatch.setattr(handover_mod.fsops.shutil, "rmtree", lambda *a, **k: None)
 
     def cancel_now() -> None:
         status, _ = srv.api("DELETE", "/api/handover")
