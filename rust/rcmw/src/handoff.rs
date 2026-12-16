@@ -36,6 +36,14 @@ pub const KEYS: [&str; 22] = [
     "token",
     "tree_cache_max_bytes",
 ];
+/// Windows 앞단만 문서에 더하는 키(M14 R2, 결정 745) — 벡터의 `windows_keys`. POSIX rcmw 는 모르는
+/// 키로 거절한다
+pub const WINDOWS_KEYS: [&str; 1] = ["session_lock_by_front"];
+/// Windows rcmw 가 앞단에 알리는 종료 코드(벡터의 `windows_exit_codes`) — 다른 어느 종료 코드와도
+/// 겹치지 않는다. 앞단은 이 셋에서만 잠금을 놓는다
+pub const EXIT_RESTART: i32 = 70;
+pub const EXIT_LEAVING: i32 = 71;
+pub const EXIT_LEFT: i32 = 72;
 /// `[host]` 의 키(`config.HostSection` 의 필드 순서)
 pub const HOST_KEYS: [&str; 4] = ["interval_seconds", "gpu", "top_processes", "history_samples"];
 /// `[[repos]]` 한 항목의 키
@@ -112,6 +120,9 @@ pub struct Handoff {
     pub helper: Helper,
     /// 설정의 글(§4.7) — 세션 폴더 주인과 `server-moved.json` 의 `from`. 찾은 서버면 `auto`
     pub configured_server: String,
+    /// 세션 잠금을 Python 앞단이 쥔다(Windows, 결정 745). 참이면 rcmw 는 exec 하지 않고 종료 코드
+    /// (`EXIT_RESTART` · `EXIT_LEAVING` · `EXIT_LEFT`)로 앞단에 넘긴다
+    pub session_lock_by_front: bool,
 }
 
 impl std::fmt::Debug for Handoff {
@@ -139,6 +150,7 @@ impl std::fmt::Debug for Handoff {
             .field("pair_secret", &format_args!("<redacted>")) // mutcheck: rs-handoff-debug-shows-pair-secret
             .field("helper", &self.helper)
             .field("configured_server", &self.configured_server)
+            .field("session_lock_by_front", &self.session_lock_by_front)
             .finish()
     }
 }
@@ -156,6 +168,33 @@ pub fn parse_args(args: &[String]) -> Result<i32, String> {
     }
     match args.get(2).map(String::as_str) {
         None | Some("--") => Ok(fd),
+        Some(_) => Err(usage()),
+    }
+}
+
+/// 인계 문서를 어디서 읽나 — POSIX 는 fd, Windows 는 상속 핸들(M14 R2)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    Fd(i32),
+    Handle(u64),
+}
+
+/// `rcmw run --handoff-fd <n>`(POSIX) 또는 `--handoff-handle <n>`(Windows) `-- …`. 다른 OS 의
+/// 플래그는 거절한다
+pub fn parse_source(args: &[String], windows: bool) -> Result<Source, String> {
+    if !windows {
+        return parse_args(args).map(Source::Fd);
+    }
+    let usage = || String::from("usage: rcmw run --handoff-handle <n> -- <rcm worker argv…>");
+    if args.first().map(String::as_str) != Some("--handoff-handle") {
+        return Err(usage());
+    }
+    let handle: u64 = args.get(1).and_then(|s| s.parse().ok()).ok_or_else(usage)?;
+    if handle == 0 {
+        return Err(usage());
+    }
+    match args.get(2).map(String::as_str) {
+        None | Some("--") => Ok(Source::Handle(handle)),
         Some(_) => Err(usage()),
     }
 }
@@ -223,8 +262,17 @@ fn strings(v: &Value, key: &str) -> Result<Vec<String>, String> {
 
 /// 넘기기 문서를 읽는다. 모르는 키 · 빠진 키 · 틀린 타입은 `Err(한 줄)` — 부르는 쪽이 종료 2
 pub fn parse(text: &str) -> Result<Handoff, String> {
+    parse_for(text, cfg!(windows))
+}
+
+/// `parse` 의 OS 를 고른 꼴 — 시험이 두 OS 의 문서를 같은 곳에서 읽는다
+pub fn parse_for(text: &str, windows: bool) -> Result<Handoff, String> {
     let doc = json::parse(text).ok_or_else(|| String::from("handoff: not a JSON document"))?;
-    unknown_keys("the handoff", &doc, &KEYS)?;
+    let mut known: Vec<&str> = KEYS.to_vec();
+    if windows {
+        known.extend(WINDOWS_KEYS);
+    }
+    unknown_keys("the handoff", &doc, &known)?;
     let host = field(&doc, "host");
     unknown_keys("host", host, &HOST_KEYS)?;
     let restart = field(&doc, "restart");
@@ -279,38 +327,75 @@ pub fn parse(text: &str) -> Result<Handoff, String> {
         pair_secret: string(&doc, "pair_secret")?,
         helper: Helper { argv: strings(helper, "argv")?, tail: strings(helper, "tail")? },
         configured_server: string(&doc, "configured_server")?,
+        session_lock_by_front: if windows { boolean(&doc, "session_lock_by_front")? } else { false },
     })
 }
 
-/// fd 를 끝까지 읽고 닫는다(성공이든 실패든 닫는다)
-#[cfg(unix)]
-pub fn read_fd(fd: i32) -> Result<String, String> {
+/// 읽을 것을 끝까지 읽고 닫는다 — 성공이든 실패든 `reader` 는 이 함수가 가져가 닫는다. 닫지 않으면
+/// rcmw 가 띄우는 잡이 그 핸들을 물려받는다(Windows 의 `CreateProcess` 는 상속 가능한 핸들을 모두
+/// 넘긴다, WM79). POSIX fd 와 Windows 핸들이 같은 길이다
+pub fn read_document<R: std::io::Read>(reader: R, what: &str) -> Result<String, String> {
     use std::io::Read;
-    use std::os::fd::FromRawFd;
-    if unsafe { libc::fcntl(fd, libc::F_GETFD) } == -1 {
-        return Err(format!("handoff: fd {fd} is not open"));
-    }
-    // SAFETY: 앞단이 이 프로세스에 넘긴 fd 이고 여기서만 쓴다. File 이 닫는다
-    let mut file = unsafe { std::fs::File::from_raw_fd(fd) };
+    let mut reader = reader;
     let mut out = Vec::new();
-    let read = (&mut file).take(MAX_BYTES as u64 + 1).read_to_end(&mut out);
-    drop(file);
-    read.map_err(|e| format!("handoff: cannot read fd {fd}: {e}"))?;
+    let read = (&mut reader).take(MAX_BYTES as u64 + 1).read_to_end(&mut out);
+    drop(reader); // mutcheck: rcmw-win-handoff-handle-leaks
+    read.map_err(|e| format!("handoff: cannot read {what}: {e}"))?;
     if out.len() > MAX_BYTES {
         return Err(String::from("handoff: the document is too large"));
     }
     String::from_utf8(out).map_err(|_| String::from("handoff: not UTF-8"))
 }
 
-/// Windows 는 인계 문서를 상속 핸들로 받는다(`--handoff-handle`, R2). 지금은 아직이다
+/// fd 를 끝까지 읽고 닫는다(성공이든 실패든 닫는다)
+#[cfg(unix)]
+pub fn read_fd(fd: i32) -> Result<String, String> {
+    use std::os::fd::FromRawFd;
+    if unsafe { libc::fcntl(fd, libc::F_GETFD) } == -1 {
+        return Err(format!("handoff: fd {fd} is not open"));
+    }
+    // SAFETY: 앞단이 이 프로세스에 넘긴 fd 이고 여기서만 쓴다. File 이 닫는다
+    let file = unsafe { std::fs::File::from_raw_fd(fd) };
+    read_document(file, &format!("fd {fd}"))
+}
+
+/// Windows 는 인계 문서를 상속 핸들로 받는다(`--handoff-handle`, R2). 앞단이 이 프로세스에 넘긴
+/// 핸들이고 여기서만 쓴다 — `File` 이 닫는다. 열려 있지 않은 값이면 이유와 함께 거절한다
 #[cfg(windows)]
-pub fn read_fd(_fd: i32) -> Result<String, String> {
-    Err(crate::os::not_yet::text("handoff by inherited handle"))
+pub fn read_handle(handle: u64) -> Result<String, String> {
+    use std::os::windows::io::FromRawHandle;
+    use windows_sys::Win32::Foundation::{GetHandleInformation, HANDLE};
+    let raw = handle as usize as HANDLE;
+    let mut flags = 0u32;
+    // SAFETY: 값만 보는 호출이다 — 열려 있지 않은 핸들이면 0
+    if unsafe { GetHandleInformation(raw, &mut flags) } == 0 {
+        return Err(format!("handoff: handle {handle} is not open"));
+    }
+    // SAFETY: 앞단이 넘긴, 이 프로세스만 쓰는 핸들이다. 이 `File` 이 읽은 뒤 닫는다
+    let file = unsafe { std::fs::File::from_raw_handle(raw as *mut std::ffi::c_void) };
+    read_document(file, &format!("handle {handle}"))
+}
+
+/// `Source` 에서 읽는다
+pub fn read_source(source: Source) -> Result<String, String> {
+    match source {
+        #[cfg(unix)]
+        Source::Fd(fd) => read_fd(fd),
+        #[cfg(windows)]
+        Source::Handle(h) => read_handle(h),
+        #[allow(unreachable_patterns)]
+        other => Err(format!("handoff: {other:?} is not a source on this OS")),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 이 모듈의 시험 문서는 POSIX 꼴이다(`sample`) — Windows 꼴은 `sample_windows` 와 `parse_for`
+    fn parse(text: &str) -> Result<Handoff, String> {
+        parse_for(text, false)
+    }
 
     fn vector() -> Value {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -472,5 +557,126 @@ mod tests {
         let fd = std::fs::File::open(&path).unwrap().into_raw_fd();
         assert_eq!(read_fd(fd).unwrap(), sample());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn sample_windows() -> String {
+        sample().replacen("{\"accept_any\"", "{\"session_lock_by_front\": true, \"accept_any\"", 1)
+    }
+
+    #[test]
+    fn wm125_the_windows_document_carries_the_front_lock_key_and_a_posix_one_refuses_it() {
+        // WM125 — Windows 문서만 `session_lock_by_front` 를 가진다(벡터의 windows_keys)
+        let h = parse_for(&sample_windows(), true).unwrap();
+        assert!(h.session_lock_by_front);
+        assert!(!parse_for(&sample(), false).unwrap().session_lock_by_front);
+        let err = parse_for(&sample_windows(), false).unwrap_err();
+        assert!(err.contains("session_lock_by_front"), "{err}");
+        let err = parse_for(&sample(), true).unwrap_err();
+        assert!(err.contains("session_lock_by_front"), "{err}");
+        let wrong = sample_windows().replacen("\"session_lock_by_front\": true", "\"session_lock_by_front\": 1", 1);
+        assert!(parse_for(&wrong, true).unwrap_err().contains("session_lock_by_front"));
+    }
+
+    #[test]
+    fn wm125_the_vector_lists_the_windows_keys_and_the_exit_codes() {
+        let v = vector();
+        assert_eq!(names(v.get("windows_keys").unwrap()), WINDOWS_KEYS);
+        let codes = v.get("windows_exit_codes").unwrap();
+        let code = |k: &str| codes.get(k).unwrap().as_strict_int().unwrap() as i32;
+        assert_eq!((code("restart"), code("leaving"), code("left")), (EXIT_RESTART, EXIT_LEAVING, EXIT_LEFT));
+        assert_eq!((EXIT_RESTART, EXIT_LEAVING, EXIT_LEFT), (70, 71, 72));
+    }
+
+    #[test]
+    fn wm79_the_argv_names_the_fd_on_posix_and_the_handle_on_windows() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<String>>();
+        assert_eq!(parse_source(&a(&["--handoff-fd", "7", "--", "worker"]), false), Ok(Source::Fd(7)));
+        assert_eq!(parse_source(&a(&["--handoff-handle", "1234", "--", "worker", "--server", "x"]), true), Ok(Source::Handle(1234)));
+        // 다른 OS 의 플래그 · 빠진 값 · 0 · 숫자 아님은 거절
+        assert!(parse_source(&a(&["--handoff-handle", "1234"]), false).is_err());
+        assert!(parse_source(&a(&["--handoff-fd", "7"]), true).is_err());
+        assert!(parse_source(&a(&["--handoff-handle"]), true).is_err());
+        assert!(parse_source(&a(&["--handoff-handle", "0"]), true).is_err());
+        assert!(parse_source(&a(&["--handoff-handle", "-3"]), true).is_err());
+        assert!(parse_source(&a(&["--handoff-handle", "x"]), true).is_err());
+        assert!(parse_source(&a(&["--handoff-handle", "9", "extra"]), true).is_err());
+        assert!(parse_source(&[], true).is_err());
+    }
+
+    struct Probe {
+        inner: std::io::Cursor<Vec<u8>>,
+        closed: std::rc::Rc<std::cell::Cell<bool>>,
+    }
+
+    impl std::io::Read for Probe {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.inner.read(buf)
+        }
+    }
+
+    impl Drop for Probe {
+        fn drop(&mut self) {
+            self.closed.set(true);
+        }
+    }
+
+    fn probe(bytes: &[u8]) -> (Probe, std::rc::Rc<std::cell::Cell<bool>>) {
+        let closed = std::rc::Rc::new(std::cell::Cell::new(false));
+        (Probe { inner: std::io::Cursor::new(bytes.to_vec()), closed: closed.clone() }, closed)
+    }
+
+    #[test]
+    fn wm79_the_document_is_read_and_its_handle_closed_so_no_job_inherits_it() {
+        // WM79 — 읽은 뒤 핸들을 닫는다(성공 · 너무 큼 · UTF-8 아님 · 읽기 실패 모두). 닫지 않으면
+        // rcmw 가 띄우는 잡이 그 핸들을 상속 목록에 받는다
+        let (p, closed) = probe(sample().as_bytes());
+        assert_eq!(read_document(p, "handle 4").unwrap(), sample());
+        assert!(closed.get(), "the reader was not closed");
+        let (p, closed) = probe(&vec![b'x'; MAX_BYTES + 1]);
+        assert!(read_document(p, "handle 4").unwrap_err().contains("too large"));
+        assert!(closed.get());
+        let (p, closed) = probe(&[0xff, 0xfe]);
+        assert!(read_document(p, "handle 4").unwrap_err().contains("UTF-8"));
+        assert!(closed.get());
+    }
+
+    #[test]
+    fn wm79_a_document_of_exactly_the_limit_is_read() {
+        let (p, _) = probe(&vec![b'x'; MAX_BYTES]);
+        assert_eq!(read_document(p, "fd 3").unwrap().len(), MAX_BYTES);
+    }
+
+    #[cfg(windows)]
+    fn handle_is_open(handle: u64) -> bool {
+        use windows_sys::Win32::Foundation::HANDLE;
+        use windows_sys::Win32::Foundation::GetHandleInformation;
+        let mut flags = 0u32;
+        // SAFETY: 값만 보는 호출이다 — 닫힌 핸들이면 0 을 돌려준다
+        unsafe { GetHandleInformation(handle as usize as HANDLE, &mut flags) != 0 }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn wm79_the_inherited_handle_is_read_and_closed_on_windows() {
+        use std::io::{Seek, Write};
+        use std::os::windows::io::IntoRawHandle;
+        let dir = std::env::temp_dir().join(format!("rcmw-handoff-handle-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("doc");
+        let mut f = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(true).open(&path).unwrap();
+        f.write_all(sample_windows().as_bytes()).unwrap();
+        f.rewind().unwrap();
+        let handle = f.into_raw_handle() as usize as u64;
+        assert!(handle_is_open(handle));
+        assert_eq!(read_handle(handle).unwrap(), sample_windows());
+        assert!(!handle_is_open(handle), "the handle is still open — a job would inherit it");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn wm79_a_handle_that_is_not_open_is_refused_with_a_reason() {
+        let err = read_handle(0xdead_0000).unwrap_err();
+        assert!(err.contains("handoff") && err.contains("handle"), "{err}");
     }
 }

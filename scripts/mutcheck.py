@@ -14202,12 +14202,13 @@ MUTANTS = (
         name="rs-m5q-worker-follow-not-a-worker-exit",
         path="rust/rcmw/src/worker.rs",
         old=(
-            "    let err = restart::exec(&h.restart, &env.environ, env.now as u64, env.execve);"
-            " // mutcheck: rs-m5q-worker-follow-not-a-worker-exit"
+            "    match restart::again(h, handoff::EXIT_RESTART, &env.environ, env.now as u64,"
+            " env.execve) { // mutcheck: rs-m5q-worker-follow-not-a-worker-exit\n"
         ),
         new=(
-            '    let err = std::io::Error::other("not followed");\n'
-            "    return Exit::new(2, e.message.clone());"
+            "    if true { return Exit::new(2, e.message.clone()); }\n"
+            "    match restart::again(h, handoff::EXIT_RESTART, &env.environ, env.now as u64,"
+            " env.execve) {\n"
         ),
         tests=("worker::tests::rl13_version_409_while_following_execs_the_restart",),
         runner="cargo",
@@ -31390,8 +31391,8 @@ MUTANTS = (
         # 잡이 사라져도 알리미로 넘어가지 않는다
         name="rs-leaving-never-hands-over",
         path="rust/rcmw/src/worker.rs",
-        old="        let err = restart::exec(&self.h.restart, &env.environ, self.epoch() as u64, env.execve); // mutcheck: rs-leaving-never-hands-over\n",  # noqa: E501
-        new='        let err = std::io::Error::other("skipped");\n',
+        old="        self.restart_or_code(handoff::EXIT_LEAVING, self.epoch() as u64, env) // mutcheck: rs-leaving-never-hands-over\n",  # noqa: E501
+        new="        let _ = env;\n        1\n",
         tests=(
             "tests/test_rust_leave_m13.py::test_rp117_the_same_process_becomes_the_python_notifier_once_the_job_is_gone",
         ),

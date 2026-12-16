@@ -9,7 +9,7 @@
 use std::ffi::{CString, OsString};
 use std::io;
 
-use crate::handoff::Restart;
+use crate::handoff::{Handoff, Restart};
 use crate::os::{OsStrBytes, os_string_into_bytes};
 
 /// 다시 실행한 지 이 초 안이면 기동 409 에서 또 따라가지 않는다(Python `follow.RESTART_WINDOW_SECONDS`)
@@ -82,6 +82,15 @@ pub fn exec(restart: &Restart, environ: &[(OsString, OsString)], now_epoch: u64,
     execve(&path, &argv, &envp)
 }
 
+/// 다시 실행하는 한 길. 앞단이 세션 잠금을 쥔 모드(Windows)면 exec 하지 않고 `code` 를 돌려준다 —
+/// 앞단이 Job 이 빈 것을 보고 잠금을 놓은 뒤 설치본을 다시 띄운다. 아니면 exec 한다(돌아오면 그 이유)
+pub fn again(h: &Handoff, code: i32, environ: &[(OsString, OsString)], now_epoch: u64, execve: Execve) -> Result<i32, io::Error> {
+    if h.session_lock_by_front {
+        return Ok(code);
+    }
+    Err(exec(&h.restart, environ, now_epoch, execve))
+}
+
 /// 진짜 `execve(2)`
 #[cfg(unix)]
 pub fn real_execve(path: &CString, argv: &[CString], env: &[CString]) -> io::Error {
@@ -94,10 +103,11 @@ pub fn real_execve(path: &CString, argv: &[CString], env: &[CString]) -> io::Err
     io::Error::last_os_error()
 }
 
-/// Windows 는 제자리에서 바꾸지 않는다 — 앞단이 새 자식을 띄운다(결정 734, R2)
+/// Windows 는 제자리에서 바꾸지 않는다 — 앞단(Python)이 새 자식을 띄운다(결정 734). 앞단이 잠금을
+/// 쥐는 문서는 `again` 이 exec 하지 않고 종료 코드로 끝나므로 여기에 오지 않는다. 오면 실패다
 #[cfg(windows)]
 pub fn real_execve(_path: &CString, _argv: &[CString], _env: &[CString]) -> io::Error {
-    crate::os::not_yet::error("restart by exec")
+    io::Error::new(io::ErrorKind::Unsupported, "Windows restarts through its front end, not by exec")
 }
 
 #[cfg(test)]

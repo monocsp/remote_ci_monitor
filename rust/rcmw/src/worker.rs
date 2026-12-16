@@ -358,9 +358,13 @@ fn follow_409(h: &Handoff, pair: Option<&Pair>, e: &ClientError, version: &str, 
     }
     (env.log)(&format!("register: server runs v{version} — following"));
     release_pair(pair);
-    let err = restart::exec(&h.restart, &env.environ, env.now as u64, env.execve); // mutcheck: rs-m5q-worker-follow-not-a-worker-exit
-    (env.log)(&format!("restart failed: {}", strerror(&err)));
-    Exit::new(1, "")
+    match restart::again(h, handoff::EXIT_RESTART, &env.environ, env.now as u64, env.execve) { // mutcheck: rs-m5q-worker-follow-not-a-worker-exit
+        Ok(code) => Exit::new(code, ""), // 앞단이 잠금을 쥔 모드 — 앞단이 새 판을 띄운다
+        Err(err) => {
+            (env.log)(&format!("restart failed: {}", strerror(&err)));
+            Exit::new(1, "")
+        }
+    }
 }
 
 /// exec 직전 — 짝지은 워커는 상태 파일 스레드를 멈추고 `exited` 를 쓴다(Python 과 같다). 다시 실행하는
@@ -397,9 +401,13 @@ fn moved_409(h: &Handoff, pair: Option<&Pair>, to: &str, env: &mut StartEnv) -> 
         }
     }
     release_pair(pair);
-    let err = restart::exec(&h.restart, &env.environ, env.now as u64, env.execve);
-    (env.log)(&format!("restart failed: {}", strerror(&err)));
-    Exit::new(1, "")
+    match restart::again(h, handoff::EXIT_RESTART, &env.environ, env.now as u64, env.execve) {
+        Ok(code) => Exit::new(code, ""),
+        Err(err) => {
+            (env.log)(&format!("restart failed: {}", strerror(&err)));
+            Exit::new(1, "")
+        }
+    }
 }
 
 /// Python `OSError.strerror` 꼴(`No such file or directory`)
@@ -3019,9 +3027,19 @@ impl Worker {
         self.log(&format!("drained — restarting through the installed rcm for the coordinator at {to}"));
         self.release_pair_state();
         let stamp = self.epoch() as u64; // 다시 실행 표지 — 300초 창은 버전 따라가기가 본다
-        let err = restart::exec(&self.h.restart, &env.environ, stamp, env.execve);
-        self.log(&format!("restart failed: {}", strerror(&err)));
-        1
+        self.restart_or_code(handoff::EXIT_RESTART, stamp, env)
+    }
+
+    /// 다시 실행하는 한 길 — 앞단이 세션 잠금을 쥔 문서면 exec 하지 않고 `code` 로 끝난다(앞단이 Job 이
+    /// 빈 것을 보고 잠금을 놓은 뒤 설치본을 띄운다, 결정 745). 아니면 exec — 돌아오면 실패라 로그 한 줄과 1
+    fn restart_or_code(&self, code: i32, stamp: u64, env: &mut StartEnv) -> i32 {
+        match restart::again(&self.h, code, &env.environ, stamp, env.execve) {
+            Ok(code) => code,
+            Err(err) => {
+                self.log(&format!("restart failed: {}", strerror(&err)));
+                1
+            }
+        }
     }
 
     /// `GET /api/whoami` 의 `name`(F64). 401 · 403 은 「— set RCM_WORKER_TOKEN」
@@ -3460,9 +3478,7 @@ impl Worker {
         self.release_probes();
         self.log(&format!("{}{}", drain::DRAINED, drain::clean(version)));
         self.release_pair_state();
-        let err = restart::exec(&self.h.restart, &env.environ, self.epoch() as u64, env.execve);
-        self.log(&format!("restart failed: {}", strerror(&err)));
-        1
+        self.restart_or_code(handoff::EXIT_RESTART, self.epoch() as u64, env)
     }
 
     /// 메인 교체가 되돌려졌다 — 잡은 모두 끝났다. 넘기기 문서의 `restart` 로 같은 pid 에서 앞단을 다시 부른다.
@@ -3472,9 +3488,7 @@ impl Worker {
         self.log("handover: rolled back — restarting the worker");
         self.release_pair_state();
         let stamp = self.epoch() as u64;
-        let err = restart::exec(&self.h.restart, &env.environ, stamp, env.execve);
-        self.log(&format!("restart failed: {}", strerror(&err)));
-        1
+        self.restart_or_code(handoff::EXIT_RESTART, stamp, env)
     }
 
     /// `leaving` 의 끝 — 잡이 0 이다. 앞단으로 다시 실행하면 표식을 먼저 보고 Python 알리미가 된다(M10 §4.5).
@@ -3483,9 +3497,7 @@ impl Worker {
         self.release_probes();
         self.log("stopped — restarting through the installed rcm to tell the coordinator");
         self.release_pair_state();
-        let err = restart::exec(&self.h.restart, &env.environ, self.epoch() as u64, env.execve); // mutcheck: rs-leaving-never-hands-over
-        self.log(&format!("restart failed: {}", strerror(&err)));
-        1
+        self.restart_or_code(handoff::EXIT_LEAVING, self.epoch() as u64, env) // mutcheck: rs-leaving-never-hands-over
     }
 
     /// 이 컴퓨터를 치운다(§4.8) — `left` 표식을 보았거나 검증된 401(J6)을 받았다. 잡은 모두 끝났다.
@@ -3529,6 +3541,12 @@ impl Worker {
             if let Err(e) = crate::marker::write(self.data(), &m) {
                 self.log(&format!("cannot write {}: {} — cleaning anyway", marker_path.display(), strerror(&e)));
             }
+        }
+        if self.h.session_lock_by_front {
+            // 앞단이 잠금과 자기 폴더를 쥐고 있어 `worker-sessions` 를 옮길 수 없다 — 표식은 남겼다.
+            // 앞단이 Job 이 빈 것을 보고 놓은 뒤 설치본이 `left` 표식을 보고 치운다
+            self.log("this computer left its coordinator — the installed rcm removes its worker data");
+            return handoff::EXIT_LEFT;
         }
         let last_ok = self.ok_at().map_or(0, |(wall, _)| wall as i64);
         let start = helper::start_message("cleanup", self.session_id(), &self.current_server(), &self.h.token, last_ok, Some(reason));
@@ -3768,14 +3786,15 @@ fn build_client(h: &Handoff) -> Result<WorkerClient, String> {
     Ok(client)
 }
 
-/// `rcmw run --handoff-fd <n> -- <앞단 argv…>` 의 몸통. 종료 코드를 돌려준다
+/// `rcmw run --handoff-fd <n> -- <앞단 argv…>`(Windows 는 `--handoff-handle <n>`)의 몸통. 종료 코드를
+/// 돌려준다
 pub fn main(args: &[String]) -> i32 {
-    let fd = match handoff::parse_args(args) {
-        Ok(fd) => fd,
+    let source = match handoff::parse_source(args, cfg!(windows)) {
+        Ok(source) => source,
         Err(e) => return finish(Exit::new(2, e)),
     };
-    // 읽고 곧바로 닫는다 — 잡 프로세스가 이 fd 를 물려받지 않는다(RW7)
-    let h = match handoff::read_fd(fd).and_then(|t| handoff::parse(&t)) {
+    // 읽고 곧바로 닫는다 — 잡 프로세스가 이 fd · 핸들을 물려받지 않는다(RW7 · WM79)
+    let h = match handoff::read_source(source).and_then(|t| handoff::parse(&t)) {
         Ok(h) => h,
         Err(e) => return finish(Exit::new(2, e)),
     };
@@ -3857,7 +3876,7 @@ mod tests {
             ),
             dir.display().to_string(), following, server
         );
-        let mut h = handoff::parse(&text).unwrap();
+        let mut h = handoff::parse_for(&text, false).unwrap(); // 시험의 문서는 POSIX 꼴이다
         h.configured_server = server.to_string();
         h
     }
@@ -4387,7 +4406,7 @@ mod tests {
             once,
             server
         );
-        let mut h = handoff::parse(&text).unwrap();
+        let mut h = handoff::parse_for(&text, false).unwrap(); // 시험의 문서는 POSIX 꼴이다
         h.configured_server = server.to_string();
         h
     }
@@ -8046,5 +8065,106 @@ mod tests {
         assert_eq!(helper::retired_wait(40), 3600);
         let _ = std::fs::remove_dir_all(&d.data);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ── 앞단이 세션 잠금을 쥔 모드(Windows, M14 R2) ────────────────────────────────
+
+    /// 앞단이 잠금을 쥔 넘기기 문서로 만든 워커 — exec 가 아니라 종료 코드로 앞단에 넘긴다
+    fn front_worker(tag: &str, front: bool) -> (Arc<Worker>, Logs, std::path::PathBuf) {
+        let data = tmp(tag);
+        let url = "http://192.0.2.10:8787";
+        let mut h = loop_handoff(url, &data, false);
+        h.session_lock_by_front = front;
+        let logs: Logs = Arc::new(Mutex::new(Vec::new()));
+        let l2 = logs.clone();
+        let w = Worker::new(h, WorkerClient::new(url, "tok").unwrap(), "build-02".into(), Arc::new(move |m: &str| l2.lock().unwrap().push(m.to_string())), Clock::default());
+        (w, logs, data)
+    }
+
+    /// `f` 를 가짜 execve 와 함께 부르고 execve 가 불린 횟수를 돌려준다
+    fn counting<T>(f: impl FnOnce(&mut StartEnv) -> T) -> (T, usize) {
+        let calls = std::cell::Cell::new(0usize);
+        let mut log = |_: &str| {};
+        let mut execve = |_: &CString, _: &[CString], _: &[CString]| {
+            calls.set(calls.get() + 1);
+            io::Error::other("fake exec returned")
+        };
+        let mut wait = |_: Duration| false;
+        let mut env = StartEnv { restarted_at: None, now: 1_000_000.0, environ: Vec::new(), execve: &mut execve, log: &mut log, wait: &mut wait };
+        let out = f(&mut env);
+        drop(env);
+        (out, calls.get())
+    }
+
+    #[test]
+    fn wm80_a_drain_for_a_new_server_version_ends_with_the_restart_code_when_the_front_holds_the_lock() {
+        // WM80 — 드레인이 끝나면 exec 하지 않고 종료 코드 `restart`(70)로 앞단에 넘긴다. 앞단이 새 판을 띄운다
+        let (w, logs, data) = front_worker("wm80-drain", true);
+        let (code, execs) = counting(|env| w.restart_after_drain("9.9.9", env));
+        assert_eq!((code, execs), (handoff::EXIT_RESTART, 0), "{:?}", logs.lock().unwrap());
+        assert!(logs.lock().unwrap().iter().any(|l| l == "drained — restarting through the installed rcm for v9.9.9"));
+        assert!(!logs.lock().unwrap().iter().any(|l| l.starts_with("restart failed")), "{:?}", logs.lock().unwrap());
+        // 앞단이 잠금을 쥐지 않은 문서는 그대로 exec 한다(POSIX 와 같다)
+        let (w, _, data2) = front_worker("wm80-drain-posix", false);
+        let (code, execs) = counting(|env| w.restart_after_drain("9.9.9", env));
+        assert_eq!((code, execs), (1, 1));
+        let _ = std::fs::remove_dir_all(&data);
+        let _ = std::fs::remove_dir_all(&data2);
+    }
+
+    #[test]
+    fn wm80_a_rolled_back_handover_and_a_moved_server_restart_through_the_front_too() {
+        let (w, _, data) = front_worker("wm80-handover", true);
+        let (code, execs) = counting(|env| w.restart_after_handover(env));
+        assert_eq!((code, execs), (handoff::EXIT_RESTART, 0));
+        let (code, execs) = counting(|env| w.restart_after_move(env));
+        assert_eq!((code, execs), (handoff::EXIT_RESTART, 0));
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn wm80_a_409_for_a_new_version_at_the_start_ends_with_the_restart_code_when_the_front_holds_the_lock() {
+        let srv = start(|_, _| Some(answer(409, r#"{"error": "server runs 9.9.9", "server_version": "9.9.9"}"#)));
+        let mut h = handoff(&srv.url(), true);
+        h.session_lock_by_front = true;
+        let got = run_start_in(&h, vec![("HOME".into(), "/h".into())], 1);
+        assert!(got.execs.is_empty(), "{:?}", got.execs);
+        assert_eq!(got.exit.unwrap_err().code, handoff::EXIT_RESTART);
+        assert!(!got.logs.iter().any(|l| l.starts_with("restart failed")), "{:?}", got.logs);
+        // 옮겨 간 서버도 같다
+        let dir = tmp("wm80-moved");
+        let srv = moved_server("http://127.0.0.1:9");
+        let mut h = handoff_in(&srv.url(), &dir);
+        h.session_lock_by_front = true;
+        let got = run_start_in(&h, vec![("HOME".into(), "/h".into())], 3);
+        assert!(got.execs.is_empty(), "{:?}", got.execs);
+        assert_eq!(got.exit.unwrap_err().code, handoff::EXIT_RESTART);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wm123_leaving_ends_with_the_leaving_code_so_the_front_releases_the_lock_after_the_job_is_empty() {
+        // WM123 — 잡이 0 이 된 `leaving` 은 exec 하지 않고 종료 코드 `leaving`(71)로 끝난다
+        let (w, logs, data) = front_worker("wm123-leaving", true);
+        let (code, execs) = counting(|env| w.exec_notifier(env));
+        assert_eq!((code, execs), (handoff::EXIT_LEAVING, 0), "{:?}", logs.lock().unwrap());
+        assert!(logs.lock().unwrap().iter().any(|l| l.starts_with("stopped — ")), "{:?}", logs.lock().unwrap());
+        let (w, _, data2) = front_worker("wm123-leaving-posix", false);
+        assert_eq!(counting(|env| w.exec_notifier(env)), (1, 1));
+        let _ = std::fs::remove_dir_all(&data);
+        let _ = std::fs::remove_dir_all(&data2);
+    }
+
+    #[test]
+    fn wm123_a_left_marker_ends_with_the_left_code_and_the_worker_does_not_clean_up_under_the_front() {
+        // WM123 — 치우기는 앞단이 잠금과 자기 폴더를 놓은 뒤 설치본이 한다. rcmw 는 `left` 표식만 남기고
+        // 도우미를 부르지 않고 종료 코드 `left`(72)로 끝난다
+        let (w, logs, data) = front_worker("wm123-left", true);
+        assert_eq!(w.cleanup_now("left"), handoff::EXIT_LEFT, "{:?}", logs.lock().unwrap());
+        assert!(data.join(crate::marker::MARKER_NAME).exists(), "no left marker");
+        let said = logs.lock().unwrap().clone();
+        assert!(!said.iter().any(|l| l.starts_with("helper cleanup")), "{said:?}");
+        assert!(said.iter().any(|l| l.contains("the installed rcm removes")), "{said:?}");
+        let _ = std::fs::remove_dir_all(&data);
     }
 }
