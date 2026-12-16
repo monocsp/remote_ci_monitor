@@ -55,10 +55,10 @@ from remote_ci_monitor import winapi
 #: `SHA256SUMS` 에 없다(RW30). 앞단은 이 목록 밖의 머신에서 서버에 묻지 않고 종료 2 다
 SERVED_TARGETS = ("aarch64-apple-darwin", "x86_64-pc-windows-msvc")
 #: `rcm check --config` 의 `local rcmw` 행이 모두 있어야 하는 target. 릴리스가 Windows 판을 싣기
-#: 전(M14 R3)에는 macOS 하나다 — 서버가 Windows 판이 없다고 새 warn 을 내지 않게 한다
+#: 전(M17 R3)에는 macOS 하나다 — 서버가 Windows 판이 없다고 새 warn 을 내지 않게 한다
 CHECK_TARGETS = ("aarch64-apple-darwin",)
 BINARY_NAME = "rcmw"
-#: Windows 판의 파일 이름(M14 R2) — 서버의 폴더 · `SHA256SUMS` · 캐시 모두 이 이름이다
+#: Windows 판의 파일 이름(M17 R2) — 서버의 폴더 · `SHA256SUMS` · 캐시 모두 이 이름이다
 WINDOWS_BINARY_NAME = "rcmw.exe"
 SUMS_NAME = "SHA256SUMS"
 ROUTE = "/worker/binary/"

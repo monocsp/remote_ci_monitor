@@ -135,7 +135,7 @@ def test_running_it_again_and_taking_it_out(path: Path):
     said = flat(text)
     for place in (
         r"%LOCALAPPDATA%\Programs\rcm",
-        r"%LOCALAPPDATA%\rcm",  # 1.1.0 부터의 새 배치(M14 4.9) — 옛 배치는 아래 둘이 그대로 말한다
+        r"%LOCALAPPDATA%\rcm",  # 1.1.0 부터의 새 배치(M17 4.9) — 옛 배치는 아래 둘이 그대로 말한다
         r"%USERPROFILE%\.config\rcm",
         r"%USERPROFILE%\.local\share\rcm-worker",
         "rcm token revoke",

@@ -1089,7 +1089,7 @@ def prune(root: Path, *, keep: int, protect: Path) -> list[Path]:
                 pass
             continue
         if fcntl is None:
-            # Windows: 쓰는 중이면 열린 `.lock` 때문에 이름이 안 바뀐다(M14). 여기서 `.lock` 을
+            # Windows: 쓰는 중이면 열린 `.lock` 때문에 이름이 안 바뀐다(M17). 여기서 `.lock` 을
             # 열면 우리가 막으므로 열지 않는다
             trash = clients / f".trash-{secrets.token_hex(6)}"
             try:

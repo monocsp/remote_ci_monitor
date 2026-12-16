@@ -1645,7 +1645,7 @@ pub(crate) mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
-    // ── Windows 의 풀기(M14 R2) — 이름 규칙은 순수 계산이라 어느 OS 에서나 본다 ──────
+    // ── Windows 의 풀기(M17 R2) — 이름 규칙은 순수 계산이라 어느 OS 에서나 본다 ──────
 
     #[test]
     fn wm74_names_windows_cannot_make_are_named_with_their_reason() {

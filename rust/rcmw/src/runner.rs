@@ -1558,7 +1558,7 @@ mod tests {
         }
     }
 
-    // ── Windows 의 잡 트리(M14 R2) ───────────────────────────────────────────────
+    // ── Windows 의 잡 트리(M17 R2) ───────────────────────────────────────────────
 
     #[test]
     fn wm75_sigkill_ends_the_whole_tree_and_sigterm_only_asks() {

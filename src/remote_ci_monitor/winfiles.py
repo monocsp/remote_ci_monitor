@@ -7,7 +7,7 @@ POSIX 에서 모드 0600, `flock`, `rename` 이 하던 일의 Windows 짝이다.
   SYSTEM · Administrators 만 적힌 접근 목록을 주고, 읽기 전에 그 목록을 본다.
 - **잠금.** 공유 삭제로 연 핸들의 데이터 밖 한 바이트(자리 `LOCK_OFFSET`)를 잠근다. 쥔 프로세스가
   죽으면 풀리고, 잠근 채로도 그 폴더를 지울 수 있다(M3a). 다른 핸들은 잠근 파일의 데이터를 읽고
-  쓴다(docs/m14-workplan.md §4.2 · 결정 738).
+  쓴다(docs/m17-workplan.md §4.2 · 결정 776).
 - **다시 하기.** 누가 읽는 중인 파일은 바꾸거나 지울 수 없다(WinError 5 · 32). 잠깐인 일이라 20 ms
   간격으로 2 초까지 다시 한다.
 
@@ -32,7 +32,7 @@ from . import winapi
 from .core import winrules
 
 #: 잠그는 한 바이트의 자리. 데이터 밖이라 다른 핸들이 데이터를 읽고 쓰는 일을 막지 않고, 잠가도
-#: 파일은 늘지 않는다. Rust 워커의 `LockFileEx` 도 같은 자리를 쓴다(결정 738, F60)
+#: 파일은 늘지 않는다. Rust 워커의 `LockFileEx` 도 같은 자리를 쓴다(결정 776, F60)
 LOCK_OFFSET = 2**40
 #: 막힌 바꾸기와 지우기를 다시 해 보는 시간과 간격(초, 결정 454)
 RETRY_SECONDS = 2.0

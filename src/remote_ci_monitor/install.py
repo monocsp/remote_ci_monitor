@@ -36,7 +36,7 @@ from remote_ci_monitor.core import setup as core_setup
 
 try:
     import fcntl
-except ImportError:  # Windows — 잠금은 `winfiles` 가 한다(docs/m14-workplan.md §4.2)
+except ImportError:  # Windows — 잠금은 `winfiles` 가 한다(docs/m17-workplan.md §4.2)
     fcntl = None  # type: ignore[assignment]
 
 #: Windows 에는 `os.getuid` 가 없어 -1 을 준다(그 값을 쓰는 길은 PR7 · PR9 가 Windows 갈래를 둔다)

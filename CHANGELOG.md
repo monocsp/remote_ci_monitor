@@ -13,7 +13,7 @@ of a key bumps that number and is listed here.
   2 before it writes anything; running the coordinator itself is described in the entry "The
   coordinator runs on Windows 11" below. `rcm setup --role worker` writes a Task Scheduler file meant
   to start the worker with Windows, and prints the line that registers it in an administrator window. Starting
-- **SSH works on Windows, on both sides (M14).** A Windows worker prepares SSH like any other: the
+- **SSH works on Windows, on both sides (M17).** A Windows worker prepares SSH like any other: the
   line goes into the account's `.ssh\authorized_keys`, written as a private file, and the word
   for a missing sshd is `sshd_off` (the old `windows` is still read). An account in the
   Administrators group gets no line from the worker, because sshd reads its key only from
@@ -66,7 +66,7 @@ of a key bumps that number and is listed here.
   the old path. A place you name yourself (`--config`, `data_dir`, `XDG_*`, `RCM_*`) always wins. While
   the installer moves the files, other rcm commands print `rcm is moving its files to
   %LOCALAPPDATA%\rcm; run the Windows installer again to finish` and exit 1; `rcm doctor` prints it and
-  goes on. macOS and Linux keep their places. (M14)
+  goes on. macOS and Linux keep their places. (M17)
 - **The coordinator runs on Windows 11.** `rcm init server`, `rcm token`, `rcm serve` and the other
   coordinator commands no longer stop with "not supported on Windows"; only `rcm setup --role
   coordinator` and the service-file writers still do until the installer lands. The server takes its
@@ -78,7 +78,7 @@ of a key bumps that number and is listed here.
   account by their access list, not by mode bits. Moving or deleting a file another program holds
   open is retried for two seconds instead of failing, in every module of the server. mDNS advertises
   and searches on every IPv4 interface, because the default route on a Windows PC is often
-  Tailscale. The service logs of a Windows worker go to `%LOCALAPPDATA%\rcm\logs`. (M14)
+  Tailscale. The service logs of a Windows worker go to `%LOCALAPPDATA%\rcm\logs`. (M17)
 - **`rcm leave` works on a Windows worker.** It removes the worker's settings and data under
   `%LOCALAPPDATA%\rcm` like on macOS and Linux. A file that another program holds open is not deleted
   in place: the result names it, the leave marker stays, and the next start of the worker or the next
@@ -87,7 +87,7 @@ of a key bumps that number and is listed here.
   removed without elevation; rcm leaves an empty flag `state\ssh-admin-wanted` and says so. When the
   worker data folder is the coordinator's `data_dir` (default place, `RCM_SERVER_DATA_DIR` or
   `server.toml`), lies inside it, or is a link, `rcm leave` writes nothing and ends in the state
-  `failed` with `why` `data_dir_refused` (exit 1). (M14)
+  `failed` with `why` `data_dir_refused` (exit 1). (M17)
 - **`rcm worker` can run the Rust worker on Windows.** `rcm worker` stays as a small front end that
   starts `rcmw.exe` inside a Job Object, so closing the front end ends the worker and every job it
   started. It hands the configuration over through an inherited handle, holds the worker's session
@@ -95,7 +95,7 @@ of a key bumps that number and is listed here.
   server now publishes `x86_64-pc-windows-msvc/rcmw.exe` next to the macOS file, and a file that is not
   a Windows executable is refused. Jobs get the same base environment (`SystemRoot`, `TEMP`, ...) as
   under the Python worker, and the worker's configuration travels in a private file that disappears once
-  `rcmw.exe` has read it. (M14)
+  `rcmw.exe` has read it. (M17)
 
 ### Fixed
 - **`rcm logs N` prints the whole log.** It stopped after the first 4 MiB with exit 0 and no notice.
@@ -105,7 +105,7 @@ of a key bumps that number and is listed here.
   The upload bar in the queue had the same fault.
 - **The 1.0.0 modules import on Windows.** `rcm` itself, the leave command and the worker helper failed
   with `No module named 'fcntl'`. On Windows their locks now use a byte past the end of the lock file,
-  so another process can still read a locked file's contents. (M14)
+  so another process can still read a locked file's contents. (M17)
 
 ## [1.0.0] - 2026-12-10
 

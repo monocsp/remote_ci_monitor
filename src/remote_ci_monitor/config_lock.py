@@ -26,7 +26,7 @@ from remote_ci_monitor import fsops, winapi, winfiles
 
 try:
     import fcntl
-except ImportError:  # Windows — 잠금은 `winfiles` 가 한다(docs/m14-workplan.md §4.2)
+except ImportError:  # Windows — 잠금은 `winfiles` 가 한다(docs/m17-workplan.md §4.2)
     fcntl = None  # type: ignore[assignment]
 
 #: 폴더에 쓸 권한이 없어 잠금 파일을 만들 수 없을 때 — 그 폴더에는 rcm 의 다른 쪽도 쓸 수 없다

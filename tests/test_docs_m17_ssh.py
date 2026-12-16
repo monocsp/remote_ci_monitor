@@ -1,4 +1,4 @@
-"""M14 PR6 — 문서와 어휘의 잠금: Windows 에서 SSH 양쪽(docs/m14-workplan.md §4.4 · F62)."""
+"""M17 PR6 — 문서와 어휘의 잠금: Windows 에서 SSH 양쪽(docs/m17-workplan.md §4.4 · F62)."""
 
 from __future__ import annotations
 
@@ -61,4 +61,4 @@ def test_wm114_the_changelog_names_the_windows_ssh_line():
     text = read("CHANGELOG.md")
     unreleased = text[text.index("## [Unreleased]") :]
     unreleased = unreleased[: unreleased.index("\n## [", 5)]
-    assert "(M14)" in unreleased and "administrators_authorized_keys" in unreleased
+    assert "(M17)" in unreleased and "administrators_authorized_keys" in unreleased

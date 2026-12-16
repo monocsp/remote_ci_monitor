@@ -1,4 +1,4 @@
-"""M14 PR3 — Windows 의 기본 자리가 `%LOCALAPPDATA%\\rcm` 이다 (`docs/m14-workplan.md` §4.9).
+"""M17 PR3 — Windows 의 기본 자리가 `%LOCALAPPDATA%\\rcm` 이다 (`docs/m17-workplan.md` §4.9).
 
 `pc` 픽스처는 `winapi.IS_WINDOWS` 만 켜고 임시 `USERPROFILE` 과 `LOCALAPPDATA` 를 준다.
 어느 OS 에서나 돌고 진짜 Windows API 를 부르지 않는다. `windows_only` 가 붙은 시험은 진짜

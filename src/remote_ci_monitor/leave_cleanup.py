@@ -77,7 +77,7 @@ class CleanResult:
     `cannot_lock` · `in_use` 이다. `left` 는 지우지 못해 남은 조각 폴더(`in_use` 에서는 Windows 에서
     누가 쥐고 있어 옮기지 못한 이름도), `blocked` 는 rcm 이 지울 수 없는 서비스 파일(시스템 자리),
     `kept` 는 멈추면서 그대로 둔 `worker.toml` 과 `data_path` 다. `in_use` 는 Windows 에서만 난다
-    (결정 716): 표식 `left` 를 남기고 다음 기동이나 다음 `rcm leave` 가 이어서 치운다.
+    (결정 754): 표식 `left` 를 남기고 다음 기동이나 다음 `rcm leave` 가 이어서 치운다.
     `admin_key` 는 관리자 계정이라 관리자 키 파일의 rcm 줄이 다음 승격 실행 때까지 남는다는
     뜻이다: `admin`(관리자다) · `unknown`(판정하지 못해 관리자로 본다) · 빈 글자."""
 
@@ -91,7 +91,7 @@ class CleanResult:
 
 
 def _rename(src: Any, dst: Any) -> None:
-    """이름 바꾸기. Windows 는 누가 잠깐 쥔 것을 2초까지 다시 해 본다(결정 716)."""
+    """이름 바꾸기. Windows 는 누가 잠깐 쥔 것을 2초까지 다시 해 본다(결정 754)."""
     if winapi.IS_WINDOWS:
         winfiles.rename(src, dst)
     else:
@@ -384,7 +384,7 @@ def _new_aside(data: Path) -> Path | None:
 
 def _note_admin_key(log: Callable[[str], None], note: list[str]) -> None:
     """관리자(일 수 있는) 계정이면 `ssh-admin-wanted` 표시를 남기고 `note` 에 `admin` 이나
-    `unknown` 을 담는다(§4.4, 결정 746). 승격 없이는 관리자 키 파일의 rcm 줄을 뺄 수 없다 — 다음
+    `unknown` 을 담는다(§4.4, 결정 784). 승격 없이는 관리자 키 파일의 rcm 줄을 뺄 수 없다 — 다음
     승격 실행이 뺀다. 표시를 쓰지 못하거나 설치기가 옮기는 중이어도 떠나기는 계속한다."""
     try:
         kind = leave_ssh_flag.write_flag()
@@ -405,7 +405,7 @@ def _take(
     made: list[Path] | None = None,
 ) -> list[tuple[Path, str]]:
     """이름들을 옆 폴더로 옮긴다(설정 잠금 안). 옮길 수 없는 이름은 POSIX 에서는 잠금을 쥔 채
-    제자리에서 지운다. Windows 에서는 지우지 않고 `(이름, 까닭)` 으로 돌려준다(결정 716) — 옮기기가
+    제자리에서 지운다. Windows 에서는 지우지 않고 `(이름, 까닭)` 으로 돌려준다(결정 754) — 옮기기가
     막혔다는 것은 누가 핸들을 쥐고 있다는 뜻이고, 그 상태의 제자리 삭제도 반쯤 실패한다. 이번에 만든
     조각 폴더는 `made` 에 담는다."""
     # M10 §4.4 의 2번 — `ssh/` 를 옮기기 전에 서브 `authorized_keys` 의 rcm 줄을 뺀다
@@ -896,7 +896,7 @@ def _clean(
         return CleanResult("stopped", left=left, kept=[str(config), str(data)])
     if winapi.IS_WINDOWS and (unmoved or left):
         # 옮기지 못한 이름이나 지우지 못한 조각이 있으면 설정과 표식 `left` 를 남긴다 — 핸들을 놓은
-        # 뒤 다음 기동이나 다음 `rcm leave` 가 이어서 치운다(결정 716, WM27)
+        # 뒤 다음 기동이나 다음 `rcm leave` 가 이어서 치운다(결정 754, WM27)
         held = [*(str(p) for p, _why in unmoved), *left]
         return CleanResult("in_use", left=held, kept=[str(config), str(data)], skipped=skipped)
     try:

@@ -1,4 +1,4 @@
-"""M14 PR4 — 릴리스 비밀 저장소는 Windows 에서 접근 목록으로 비공개다 (`docs/m14-workplan.md`
+"""M17 PR4 — 릴리스 비밀 저장소는 Windows 에서 접근 목록으로 비공개다 (`docs/m17-workplan.md`
 §4.1, F10 · 1 차 검토 제안 (a)).
 
 `os.fchmod` 는 Windows 에 없다 — 없는 함수를 부르면 비밀을 저장하는 순간 `AttributeError` 로 서버의

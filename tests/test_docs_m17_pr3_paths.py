@@ -1,4 +1,4 @@
-"""문서 잠금 — Windows 에서 rcm 의 파일이 있는 곳 (docs/m14-workplan.md §4.9, WM66 · WM107 · WM119).
+"""문서 잠금 — Windows 에서 rcm 의 파일이 있는 곳 (docs/m17-workplan.md §4.9, WM66 · WM107 · WM119).
 
 사용 안내의 Windows 절이 새 배치와 옛 배치를 모두 말하고, 코드가 찍는 「옮기는 중」 줄을 그대로
 인용하는지 본다. 코드의 문장이 바뀌면 이 시험이 빨개진다.

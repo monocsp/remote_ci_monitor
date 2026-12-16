@@ -1051,7 +1051,7 @@ def _shelf_url_of(doc: Any) -> str | None:
 
 
 def cmd_run(args: argparse.Namespace) -> int:
-    # 제출 기록 자리는 서버에 보내기 전에 정한다 — 옮기는 중이면 잡을 만들기 전에 멈춘다(M14 4.9)
+    # 제출 기록 자리는 서버에 보내기 전에 정한다 — 옮기는 중이면 잡을 만들기 전에 멈춘다(M17 4.9)
     submissions.state_path()
     client = _client(args)
     try:
@@ -4152,7 +4152,7 @@ MIN_PYTHON = (3, 11, 4)  # tarfile data 필터
 def read_template(name: str) -> bytes:
     """패키지 안 `templates/<name>` — `examples/` 와 바이트 단위로 같다(테스트가 잠근다).
 
-    Windows 는 POSIX 자리 글자를 그 컴퓨터의 자리로 바꿔 돌려준다(`paths.localize`, M14 4.9).
+    Windows 는 POSIX 자리 글자를 그 컴퓨터의 자리로 바꿔 돌려준다(`paths.localize`, M17 4.9).
     POSIX 는 그대로다."""
     raw = (importlib.resources.files("remote_ci_monitor") / "templates" / name).read_bytes()
     if winapi.IS_WINDOWS and name.endswith(".toml"):
@@ -6170,7 +6170,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     try:
         paths.check_moving()
     except paths.Moving as e:
-        _info(e.line)  # 같은 줄을 찍고 이어 간다 — doctor 는 읽기만 한다(M14 4.9)
+        _info(e.line)  # 같은 줄을 찍고 이어 간다 — doctor 는 읽기만 한다(M17 4.9)
     with paths.allow_moving():
         return doctor.main(args, ctx)
 
@@ -7783,7 +7783,7 @@ def _follow_first(execve: Any) -> int | None:
 
 
 def _refused_on_windows(args: argparse.Namespace) -> str | None:
-    """Windows 에서 아직 안 하는 명령이면 그 문장(M5y §4.10 → M14 §4.1). 코디네이터 명령은 PR4 가
+    """Windows 에서 아직 안 하는 명령이면 그 문장(M5y §4.10 → M17 §4.1). 코디네이터 명령은 PR4 가
     열었다: `serve` · `token` · `init server` · `gc --dry-run --config` · `check --config` ·
     서버 역할의 `doctor`. 남는 것은 서버 역할의 `setup` 과 `init worker --service-file` 이고 PR7 이
     마저 뺀다. 데이터 폴더 · DB · 키 · 서비스 파일을 만들기 전에 부른다."""

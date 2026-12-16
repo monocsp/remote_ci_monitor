@@ -19,7 +19,7 @@ import rust_tool
 
 pytestmark = pytest.mark.skipif(not rust_tool.AVAILABLE, reason=rust_tool.SKIP_REASON)
 
-# `windows-sys` 는 Windows 에서만 들어온다(`[target.'cfg(windows)'.dependencies]`, M14 결정 733)
+# `windows-sys` 는 Windows 에서만 들어온다(`[target.'cfg(windows)'.dependencies]`, M17 결정 771)
 ALLOWED = frozenset({"libc", "serde", "serde_json", "sha2", "miniz_oxide", "windows-sys"})
 CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index"
 LOCK = rust_tool.RUST_DIR / "Cargo.lock"
@@ -141,7 +141,7 @@ def test_rw27_the_dependency_rule_names_the_worker_binary_everywhere():
     assert "**의존성 원칙**: 런타임 의존성 0(" not in (root / "PLAN.md").read_text(encoding="utf-8")
 
 
-# ── M14 R1: Windows 용 플랫폼 층(`rcmw::os`, 결정 733 · 738) ──────────────────────────────────
+# ── M17 R1: Windows 용 플랫폼 층(`rcmw::os`, 결정 771 · 776) ──────────────────────────────────
 
 SRC = rust_tool.RUST_DIR / "rcmw" / "src"
 OS_DIR = SRC / "os"
@@ -200,7 +200,7 @@ def test_wm72_wm73_the_platform_layer_unit_tests_pass_on_this_os(request):
 @pytest.mark.slow
 def test_wm78_the_session_lock_byte_is_shared_by_both_directions(request):
     """Python 워커와 rcmw 가 같은 잠금 바이트를 다툰다: Rust 쪽 짝 시험(상수 자리 · 쥔 쪽이 있으면
-    다른 쪽은 「쥠」 · 풀면 잡힘)이 돈다. 상수는 시험 도구의 Python 쪽 값과 같다(결정 738)."""
+    다른 쪽은 「쥠」 · 풀면 잡힘)이 돈다. 상수는 시험 도구의 Python 쪽 값과 같다(결정 776)."""
     text = (OS_DIR / "mod.rs").read_text(encoding="utf-8")
     m = re.search(r"pub const LOCK_BYTE_OFFSET: u64 = 1 << (\d+);", text)
     assert m is not None

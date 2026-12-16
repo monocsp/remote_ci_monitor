@@ -1,4 +1,4 @@
-//! Windows 플랫폼 층(M14 R1, 결정 733). `windows-sys` 로 `os::unix` 와 같은 이름의 함수를 낸다.
+//! Windows 플랫폼 층(M17 R1, 결정 771). `windows-sys` 로 `os::unix` 와 같은 이름의 함수를 낸다.
 //!
 //! 규칙은 Python 쪽 `winfiles` · `winproc` · `winapi` 와 같다: 비공개 접근 목록은 소유자 · SYSTEM ·
 //! Administrators 만(`core/winrules.private_sddl`), 프로세스 신원은 `win:<생성 FILETIME>`, 잠금은

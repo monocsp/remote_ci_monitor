@@ -1,7 +1,7 @@
-"""M14 PR1 — flock 여섯 자리가 Windows 에서 `winfiles` 의 잠금을 쓴다 (`docs/m14-workplan.md` §4.2).
+"""M17 PR1 — flock 여섯 자리가 Windows 에서 `winfiles` 의 잠금을 쓴다 (`docs/m17-workplan.md` §4.2).
 
 잠금은 데이터 밖의 한 바이트(자리 `2**40`)이고 `msvcrt.locking` 은 파일의 지금 위치부터 잠그므로,
-잠그기 전에 그 자리로 가고 잠근 뒤에 0 으로 돌아온다(결정 738, F60).
+잠그기 전에 그 자리로 가고 잠근 뒤에 0 으로 돌아온다(결정 776, F60).
 
 `locks` 는 두 가지로 돈다. `fake` 는 `msvcrt` 와 `winapi.open_shared` 를 바꿔 끼워 어느 OS 에서나
 돌고(`rcm/ci` 의 변이가 이 짝을 쓴다), `real` 은 진짜 Windows API 를 써서 Windows 에서만 돈다.

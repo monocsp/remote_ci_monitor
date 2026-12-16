@@ -695,7 +695,7 @@ def capsys_text(_monkeypatch) -> str:
     return _CAPTURED["capsys"].readouterr().err  # type: ignore[union-attr]
 
 
-# ── M14 R2 — Windows: 관문 · PE · rcmw.exe · 앞단(Job · 인계 핸들 · 세션 잠금) ─────────────────
+# ── M17 R2 — Windows: 관문 · PE · rcmw.exe · 앞단(Job · 인계 핸들 · 세션 잠금) ─────────────────
 
 import subprocess as _subprocess  # noqa: E402
 import types as _types  # noqa: E402

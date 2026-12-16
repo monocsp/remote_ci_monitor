@@ -28,7 +28,7 @@ libc = "0.2"
 # 스냅샷 tar.gz 의 inflate(M5u PR4 tar.rs). 적의 있는 입력을 받는 자리라 직접 짜지 않는다
 miniz_oxide = { version = "0.8.9", default-features = false, features = ["with-alloc"] }
 
-# Windows 플랫폼 층(`rcmw::os::windows`, M14 R1 결정 733)에만 들어가는 의존. 쓰는 기능만 켠다
+# Windows 플랫폼 층(`rcmw::os::windows`, M17 R1 결정 771)에만 들어가는 의존. 쓰는 기능만 켠다
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", default-features = false, features = [
     "Win32_Foundation",

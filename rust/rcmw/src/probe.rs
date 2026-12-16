@@ -975,7 +975,7 @@ pub(crate) mod tests {
         assert_eq!(*logs.lock().unwrap(), vec!["capabilities: server does not take reports (older rcm)".to_string()]);
     }
 
-    // ── Windows 의 프로브(M14 R2) ───────────────────────────────────────────────
+    // ── Windows 의 프로브(M17 R2) ───────────────────────────────────────────────
 
     #[cfg(windows)]
     fn win_env() -> Vec<(String, String)> {

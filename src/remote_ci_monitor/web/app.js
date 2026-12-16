@@ -4673,7 +4673,7 @@
 
   var SSH_WHY_KEYS = {
     sshd_off: "sshd_off", self_test_failed: "self_test_failed", wsl: "not_supported",
-    // 1.0.x 서브가 보내는 옛 낱말 `windows` 는 새 서브의 `sshd_off` 와 같이 보인다(M14 §4.4)
+    // 1.0.x 서브가 보내는 옛 낱말 `windows` 는 새 서브의 `sshd_off` 와 같이 보인다(M17 §4.4)
     windows: "sshd_off", admin_keys_need_elevation: "admin_keys_need_elevation", keys_file_shared: "keys_file_shared",
     custom_data_dir: "custom_data_dir", home_mismatch: "home_mismatch", unsafe_ssh_path: "unsafe_ssh_path", no_ssh_keygen: "no_ssh_keygen"
   };

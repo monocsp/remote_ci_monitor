@@ -25,7 +25,7 @@ from remote_ci_monitor import paths, winapi, winfiles
 
 try:
     import fcntl
-except ImportError:  # Windows — 잠금은 `winfiles` 가 한다(docs/m14-workplan.md §4.2)
+except ImportError:  # Windows — 잠금은 `winfiles` 가 한다(docs/m17-workplan.md §4.2)
     fcntl = None  # type: ignore[assignment]
 
 MARKER_NAME = "left.json"

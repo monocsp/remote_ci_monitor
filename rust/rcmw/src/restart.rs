@@ -103,7 +103,7 @@ pub fn real_execve(path: &CString, argv: &[CString], env: &[CString]) -> io::Err
     io::Error::last_os_error()
 }
 
-/// Windows 는 제자리에서 바꾸지 않는다 — 앞단(Python)이 새 자식을 띄운다(결정 734). 앞단이 잠금을
+/// Windows 는 제자리에서 바꾸지 않는다 — 앞단(Python)이 새 자식을 띄운다(결정 772). 앞단이 잠금을
 /// 쥐는 문서는 `again` 이 exec 하지 않고 종료 코드로 끝나므로 여기에 오지 않는다. 오면 실패다
 #[cfg(windows)]
 pub fn real_execve(_path: &CString, _argv: &[CString], _env: &[CString]) -> io::Error {

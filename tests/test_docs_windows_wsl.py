@@ -148,7 +148,7 @@ OLD_CLAIM = re.compile(
     r"|Windows 자체에서는 돌지 않|네이티브 Windows 는 (지원하지 않|안 된)",
     re.I,
 )
-#: Windows 가 아직 거절하는 명령 — 명령 안내의 목록과 코드가 같아야 한다(M14 PR4 가 코디네이터
+#: Windows 가 아직 거절하는 명령 — 명령 안내의 목록과 코드가 같아야 한다(M17 PR4 가 코디네이터
 #: 명령을 열었다. 남은 둘은 PR7 이 뺀다)
 REFUSED = {
     "rcm setup": (["setup", "--role", "coordinator", "--yes"], "rcm setup --role coordinator"),

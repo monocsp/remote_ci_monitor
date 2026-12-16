@@ -280,7 +280,7 @@ class DeviceSsh:
                 raise OSError("ssh-keygen made a key of an unexpected shape")
             if winapi.IS_WINDOWS:
                 # 모드 비트가 뜻이 없다 — 만든 키를 읽어 나 · SYSTEM · Administrators 만 여는 파일로
-                # 다시 쓴다(M14 §4.4). 공개 키도 같은 접근 목록이어도 sshd · ssh 는 읽는다
+                # 다시 쓴다(M17 §4.4). 공개 키도 같은 접근 목록이어도 sshd · ssh 는 읽는다
                 sf.atomic_write(keys / name, tmp.read_bytes())
                 sf.atomic_write(keys / f"{name}.pub", Path(f"{tmp}.pub").read_bytes())
             else:

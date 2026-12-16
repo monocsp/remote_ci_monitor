@@ -3031,7 +3031,7 @@ impl Worker {
     }
 
     /// 다시 실행하는 한 길 — 앞단이 세션 잠금을 쥔 문서면 exec 하지 않고 `code` 로 끝난다(앞단이 Job 이
-    /// 빈 것을 보고 잠금을 놓은 뒤 설치본을 띄운다, 결정 745). 아니면 exec — 돌아오면 실패라 로그 한 줄과 1
+    /// 빈 것을 보고 잠금을 놓은 뒤 설치본을 띄운다, 결정 783). 아니면 exec — 돌아오면 실패라 로그 한 줄과 1
     fn restart_or_code(&self, code: i32, stamp: u64, env: &mut StartEnv) -> i32 {
         match restart::again(&self.h, code, &env.environ, stamp, env.execve) {
             Ok(code) => code,
@@ -8068,7 +8068,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    // ── 앞단이 세션 잠금을 쥔 모드(Windows, M14 R2) ────────────────────────────────
+    // ── 앞단이 세션 잠금을 쥔 모드(Windows, M17 R2) ────────────────────────────────
 
     /// 앞단이 잠금을 쥔 넘기기 문서로 만든 워커 — exec 가 아니라 종료 코드로 앞단에 넘긴다
     fn front_worker(tag: &str, front: bool) -> (Arc<Worker>, Logs, std::path::PathBuf) {
