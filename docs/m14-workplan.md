@@ -480,15 +480,15 @@ build-lead 는 자기 PR 의 §7 행을 행 ID 를 이름에 단 시험으로 �
 
 ## 6. 진행 체크리스트
 
-진행 상황은 표의 상태 칸에 적는다. 지금은 1번이 진행 중이다.
+진행 상황은 표의 상태 칸에 적는다. 지금은 6번이 진행 중이다.
 
 | # | 할 일 | PR | 기대는 것 | 상태 |
 |---|---|---|---|---|
-| 1 | 명세 격리 반박 라운드 · 승인 | — | — | 7라운드에서 HIGH 0, 9판 |
-| 2 | 물결 1a 짓기(병렬) · 격리 검증 · 합침 | PR1 R1 | 1 | |
-| 3 | 물결 1b 짓기 · 검증 · 합침 | PR3 | 2 | |
-| 4 | 물결 1 확인: Windows 전체 시험, Linux 전체 시험(WSL), 맥미니 `rcm run rcm-ci --source git_ref --ref feat/windows-native-worker-together -f plan=full --no-wait`(macOS cargo · 골든 · 변이) | — | 2 3 | |
-| 5 | 물결 2 짓기(병렬) · 검증 · 합침(PR4 → PR5 → PR6 → R2) | PR4 PR5 PR6 R2 | 4 18 | |
+| 1 | 명세 격리 반박 라운드 · 승인 | — | — | 7라운드에서 HIGH 0, 9판. 통합 브랜치에 `9e98f4ed`(머리 `d9e42149`)로 합쳤다. |
+| 2 | 물결 1a 짓기(병렬) · 격리 검증 · 합침 | PR1 R1 | 1 | 마쳤다. PR1 은 `6f7f3f15`(머리 `7b4afeac`), R1 은 `ea813a8d`(머리 `1bba4a42`)로 합쳤다. 둘 다 격리 검증을 두 라운드씩 거쳤다. 자세한 것은 13.2 와 13.3 에 있다. |
+| 3 | 물결 1b 짓기 · 검증 · 합침 | PR3 | 2 | 마쳤다. PR3 은 `7f380117`(머리 `5c4dd166`)로 합쳤고 검증은 다섯 라운드였다. 자세한 것은 13.4 에 있다. |
+| 4 | 물결 1 확인: Windows 전체 시험, Linux 전체 시험(WSL), 맥미니 `rcm run rcm-ci --source git_ref --ref feat/windows-native-worker-together -f plan=full --no-wait`(macOS cargo · 골든 · 변이) | — | 2 3 | 마친 것으로 세고 실패를 적는다. Windows 전체 시험(`ea813a8d`)은 `nw134` 하나만 실패했다(F26, PR9). Linux(WSL) 전체 시험(`ea813a8d`)은 바탕과 같은 실패 103 개에 새 실패 2 개였고 새것은 `d358e337` 이 고쳤다. 맥에서만 나던 실패는 `551df3dd` 가 고쳤다. 맥미니 `rcm-ci` plan=full 은 #5172 가 ruff 에서(고침), #5174 가 pytest 에서(`551df3dd` 로 고침), #5178 이 pytest 에서 실패했다. #5178 의 실패는 dev 의 CSP, `nw134`, Rust 시간 초과 `r2_rp147` 이고 `r2_rp147` 은 #5182 에서 통과했다. #5182 는 `7f380117` 에서 돌았고 실패는 알려진 둘, `test_the_page_has_no_inline_style_its_csp_refuses`(dev 쪽 결함이고 다른 세션이 고친다)와 `test_nw134`(PR9 가 고친다)뿐이었다. cargo 시험은 518 개 통과했다. 같은 잡에서 `sh24`·`sh25` 가 끝정리 때 「worker processes leaked」를 냈는데 WSL 에서 세 번 모두 통과해서 맥의 부하 흔들림으로 봤다. 이 잡들은 `rcm/ci` 의 변이와 골든 단계까지 가지 못했다. 맥 plan=full 이 초록으로 끝난 기록은 재료에 없음. 물결 1 확인은 마친 것으로 세고 물결 2 에서 다시 확인한다. |
+| 5 | 물결 2 짓기(병렬) · 검증 · 합침(PR4 → PR5 → PR6 → R2) | PR4 PR5 PR6 R2 | 4 18 | 마쳤다. PR4 `6c53b9ed`(머리 `b1b32046`), PR5 `01ba4388`(머리 `160075b4`), PR6 `b4d8ae89`(머리 `8e0e333b`), R2 `bc85fe00`(머리 `7418ee4c`) 순서로 합쳤다. 격리 검증은 PR4 셋, PR5 셋, PR6 둘, R2 둘이다. 자세한 것은 13.5~13.8 에 있다. |
 | 6 | 물결 2 확인(4 와 같은 셋) | — | 5 | |
 | 7 | 물결 3a 짓기(병렬) · 검증 · 합침 | PR7 R3 | 6 | |
 | 8 | 물결 3b 짓기 · 검증 · 합침 | PR8 | 7 | |
@@ -1064,3 +1064,242 @@ Windows 11 Pro 10.0.26300 에 OpenSSH 서버를 기능으로 깔고 관리자 �
 | 명세에 없음 | `.gitattributes` 의 `*.ps1 text eol=lf` | 없음 | 더했다 | `core.autocrlf=true` 체크아웃에서 `test_nw108` 이 실패했다 |
 
 WM2 실행 기록(머리 `7b4afeac`, 이 PC): `pytest tests/test_win_*.py tests/test_windows_wsl*.py tests/test_docs_windows_*.py tests/test_m14_pr1_*.py -rs` 가 1327 통과, 1 실패, 23 건너뜀이다. 실패는 `test_nw134` 하나이고 원인은 `rcm-native-worker.ps1` 의 `$Version = '0.15.1'` 이다. F26 대로 PR9 가 고친다. 건너뜀 23 은 Linux 스크립트 18, 작업 스케줄러 환경 변수 2, POSIX 워커 1, Windows 밖 전용 1, 긴 경로 설정 1 이다.
+
+### 13.3 R1 (`feat/rcmw-windows-platform-layer`, 머리 `1bba4a42`)
+
+통합 브랜치에는 `ea813a8d` 로 합쳤다. 1라운드 머리는 `e6da4681` 이고 2라운드가 그 위에 고침을 더했다. 커밋은 아홉 개다. R1 의 검증 결과 파일(out.json)은 남아 있지 않다. 그래서 아래 행은 커밋 메시지와 진행 기록에서 옮겼고 행마다 커밋을 달았다. 검토 diff(`.scratch/verify-r1/r1.diff`, `r2.diff`)는 줄 단위로 읽지 않았다.
+
+| 표시 | 무엇 | 명세 | 만든 것 | 이유 |
+|---|---|---|---|---|
+| 명세와 다름 | POSIX 에서만 도는 Rust 시험 모듈 | §4.10 마지막 문단: POSIX 전용 Rust 단위 시험에 `#[cfg(unix)]` 를 달고 Windows 짝 시험을 더한다 | 첫 커밋 `e6da4681` 은 시험 모듈 전체를 `cfg(all(test, unix))` 로 막았다. 고침 `0efe1814` 가 모듈 단위의 막음을 걷어 냈다. 대신 시험 하나하나와 도우미에 `#[cfg(unix)]` 를 달았다(모듈 14개). Windows `cargo test --locked` 의 통과가 139 에서 333 으로 늘었다(실패 0, 무시 2). Windows 짝 시험은 아직 R2 몫이다 | 모듈을 통째로 막으면 두 OS 에서 결과가 같아야 하는 시험까지 빠진다 (`0efe1814`) |
+| 명세에 없음 | 시험 도우미 `pair_state` | 없음 | 도우미가 `geteuid` 를 바로 불러서 시험 열두 개가 막혀 있었다. `os::euid` 로 바꿨고 그 가운데 열 개가 Windows 에서 돈다 (`0efe1814`) | Windows 에는 `geteuid` 가 없다 |
+| 명세에 없음 | 워커 시험의 핸드오프 JSON | 없음 | Windows 경로의 역슬래시를 이스케이프하지 않고 핸드오프 JSON 에 써서 시험 백 개 가까이가 해석에 실패했다. 시험 코드에서 고쳤다 (`0efe1814`) | Windows 의 경로 구분자 때문이다 |
+| 명세에 없음 | `.gitattributes` 에 `tests/golden/worker/disk/*/jobs/1/stream.log` 의 `-text` | 없음 | 더했다. 시험 `rw3_the_python_outbox_reads_back_and_saves_the_same_bytes` 는 고치기 전에 길이가 7 이 아니라 8 로 나와 빨갰다 (`4969883a`) | `autocrlf` 체크아웃은 LF 를 CRLF 로 바꾸는데 이 시험은 파일을 바이트로 읽는다 |
+| 명세에 없음 | Windows 의 `supervise` | §4.10 은 플랫폼 층이 맡을 일만 적는다(Job Object, `LockFileEx`, 비공개 파일, 재분석 지점을 따라가지 않는 열기, 난수, 사용자와 홈, 시계, 호스트 표본, 콘솔 신호). `supervise` 는 적지 않았다 | `supervise` 는 POSIX 파일 그대로 둔다. Windows 에는 상수 셋과 「not supported」로 끝나는 `main` 만 있는 인라인 모듈을 뒀다 (`33ded6b3`) | 컴파일만 되게 둔 자리 채움이다. R2 가 완성한다 |
+| 명세에 없음 | `windows-sys` 허용 목록 시험이 `[target.…]` 의존성과 실제로 쓰는 기능을 읽는다 | §4.10: 허용 목록 시험 `tests/test_rust_deps_m5u.py` 가 `windows-sys` 를 받아들이게 고친다 | 시험은 이제 소스가 쓰는 모듈과 켠 기능을 맞대 본다. `tests/rust_tool.py` 를 Windows 에서 import 할 수 있다. cargo 출력은 UTF-8 로 읽는다. 기본값 cp949 로 읽으면 한국어 오류 문구에서 깨졌다 (`aa0ab1b9`, `33ded6b3`) | WM72·WM73·WM78 을 먼저 빨갛게 만들려면 필요했다 |
+| 명세에 없음 | `windows-sys` 판 | 「필요한 기능만 켠 windows-sys」 | `windows-sys` 0.61 이다 (`33ded6b3`) | 사실 기록이다 |
+| 명세에 없음 | 변이 `rcmw-win-lock-not-shared-with-python` | §7.1 에 있다(R1, 「WM78 Rust 단위 쌍둥이」) | `LOCK_BYTE_OFFSET` 을 `1 << 40` 에서 `1 << 39` 로 바꾸는 변이로 더했다. 상수 줄에 `// mutcheck:` 표시를 달았고 `os::tests::wm78_the_lock_byte_is_two_to_the_fortieth` 가 잡는다. 둘째 커밋은 ruff E501 을 넘지 않게 `old` 문자열을 줄였다. 기준 문구는 그대로다 (`ff402dc5`, `1bba4a42`) | WM78 |
+| 명세에 없음 | `rcmw::os::windows::read_access` | §4.10 은 이 층이 비공개 파일(ACL)을 맡는다고만 적는다 | 객체 허용 항목과 콜백 허용 항목(`OA`, `XA`, `ZA`)도 SID 자리로 센다. 모르는 항목 종류는 건너뛰어 비공개로 치지 않고 오류(읽을 수 없는 목록)로 본다. 마스크가 0 인 항목을 건너뛰던 줄은 지웠다 (`bdafa79c`) | Python `winrules` 는 허용 항목을 모두 센다. 닫힌 쪽으로 읽는다(P3 1라운드 F2) |
+| 명세에 없음 | `rcmw::os::windows::pid_alive` | 없음 | `WAIT_OBJECT_0` 일 때만 「살아 있지 않음」이다. `WAIT_FAILED` 와 그 밖의 값은 살아 있는 것으로 본다 (`bdafa79c`) | 함수 자신의 문서와 맞춘다. 닫힌 쪽이다(P3 F3) |
+| 명세에 없음 | Windows 의 `marker::write` | 없음 | 폴더를 `File::open` 으로 열어서 이름 바꾸기가 끝난 뒤에 접근 거부가 났다. 이제 `os::sync_dir_path` 를 쓴다. 막혀 있던 `rp208` 쓰기 시험이 Windows 에서 돈다 (`bdafa79c`) | P3 1라운드에서 찾았다 |
+| 명세에 없음 | 남에게 열린 파일의 음성 시험 | 없음 | `private_problem` 이 남에게 열린 파일(POSIX `0644`, Windows Everyone 읽기)을 걸러 내는지 보는 시험을 더했다 (`bdafa79c`) | 닫힌 쪽을 확인한다 |
+| 명세에 없음 | 프로세스 안 핸들 시험의 이름 | 없음 | 다른 프로세스를 보는 것처럼 들리지 않게 이름을 고쳤다. 프로세스를 넘는 짝 시험은 PR1 뒤의 일이라 거기서 더했다 (`bdafa79c`) | 이름이 하는 일과 맞지 않았다 |
+| 명세에 없음 | Windows 에서 `tests/rust_tool.py` 의 빌드 잠금 | 없음 | `_windows_lock` 은 `OSError` 면 무엇이든 다시 시도했다. 이제 잠금이 바쁠 때(EACCES, EDEADLK)만 다시 시도한다. 시험 `test_wm72_the_windows_build_lock_retries_only_a_busy_lock` 은 고치기 전에 빨갰다 (`97355775`) | 잘못된 fd 가 오면 끝없이 돌게 되어 있었다 |
+| 명세에 없음 | 라이브러리 맨 위의 Windows `allow(dead_code …)` | §4.10: R2 가 자리 채움을 모두 갈아 끼워서 끝에는 `not_yet` 이 0 개다 | R2 가 모듈을 이을 때까지 둔다 (`e6da4681`) | R2 가 지운다 |
+| 명세에 없음 | 아직 옮기지 않은 곳 | §4.10: `os::windows::not_yet` 자리 채움. 예는 `collect::open_anchored`, `tar` 풀기, `runner::spawn` 이다 | 명세대로 「unsupported」를 돌려준다 (`e6da4681`) | R2 몫이다. 명세와 맞지만 §13 이 정확한 자리를 적도록 넣었다 |
+
+R1 을 마칠 때 기록한 조건은 다음과 같다. Windows `cargo build --locked` 는 오류 0 이고 Windows `cargo test --locked` 는 333 통과다. linux-gnu 와 aarch64-apple-darwin 에서 `cargo check --all-targets` 가 깨끗하다. 변이 기준 418 개는 저마다 한 번씩만 찾아진다. PR1 과 R1 을 합친 시험 42 개가 cargo 와 함께 통과한다(`0efe1814`, `ff402dc5`).
+
+진행 기록은 뒤처리 둘을 남겼다. `test_rust_build_m5u` 가 `fcntl` 을 import 하는 것과 Windows 에서 `test_mutcheck_anchors` 의 `win-ctrl-break` 가 걸리는 것이다. 둘은 뒤에 `d358e337` 과 `551df3dd` 가 처리했다. 검토자가 낸 발견(F1 에서 F9)의 원문 파일은 재료에 없음. 위 행은 커밋 메시지와 진행 기록이 적은 것만 옮겼다.
+
+### 13.4 PR3 (`feat/win-paths-under-localappdata`, 머리 `5c4dd166`)
+
+통합 브랜치에는 `7f380117` 로 합쳤다. 짓는 쪽의 첫 머리는 `2a6915d8` 이다. 검증 결과 파일은 없고 짓는 쪽의 진행 파일만 남았다. 아래 행은 그 진행 파일과 커밋 메시지에서 옮겼다.
+
+| 표시 | 무엇 | 명세 | 만든 것 | 이유 |
+|---|---|---|---|---|
+| 명세에 없음 | 표시 타입 `DefaultPath` | §4.9: `paths.py` 가 자리를 고르고 사람이 준 자리가 이긴다 | 기본 `data_dir` 는 `str` 의 하위 타입 `DefaultPath` 다. 그래서 사람이 똑같은 문자열을 쳐 넣어도 둘을 가를 수 있다 (`478e3328`) | 「사람이 준 자리가 이긴다」를 시험하려면 필요했다 |
+| 명세에 없음 | 일의 순서 | PR 하나 | 첫 커밋은 순수 리팩터다. 16 개 파일의 기본 자리를 값을 바꾸지 않고(Windows 에서도) `paths.py` 로 옮겼다. 다음이 빨간 시험이고 그다음이 Windows 배치다 (`478e3328`) | POSIX 를 바이트 단위로 같게 지킨다 |
+| 명세에 없음 | 「옮기는 중」을 처리하는 고리 | §4.9: 명령은 한 줄을 찍고 1 로 끝난다 | `paths.Moving` 은 `SystemExit` 의 하위 클래스다. `cli._main`, `rcm doctor`, 제출 앞의 `rcm run` 에 처리기가 있다 (`478e3328`, `be486903`) | `except Exception` 이 이것을 삼키면 안 된다 |
+| 명세에 없음 | 어떤 `.moving.json` 을 믿나 | §4.9: 읽을 수 없거나 믿을 수 없는 파일은 「옮기는 중」으로 본다. 이름은 닫힌 목록과 작업 이름으로 적는다 | 다음 경우에도 옮기는 중으로 본다: JSON 이 아님, 모르는 `phase`, `..` 나 경로 구분자가 든 이름, 폴더나 링크, 1 MiB 초과. `enabling` 은 끝났다는 뜻이고 새 배치를 쓴다(WM171). `waiting` 은 옮기는 중이 아니다(WM188). `names` 는 `paths.MOVE_NAMES` 에 있는 것만 받는다. `tasks` 는 rcm 작업 이름 둘(`paths.TASK_NAMES`)을 키로 하고 값이 bool 인 것만 받는다 (`be486903`, `1f1ed545`) | 명세는 생각만 적었다. 정확히 무엇을 거부할지는 짓는 쪽이 정했다 |
+| 명세에 없음 | `MOVE_NAMES` 가 빠짐없나 | 「닫힌 목록(설정, 데이터, 상태, 캐시, 로그의 정해진 이름)」 | 목록에 `server-moved.json`(설정), `clients`, `follow.json`, `workers`(캐시)가 들어 있다. 잠금 `*.lock`, 임시 파일(`*.tmp`, `.tmp-*`, `.trash-*`, `.<name>.<hex8>`, `.<name>.<pid>.<hex>.new`, `.<name>.rcm-left-<hex32>`), 넘김마다 생기는 `handover-replaced-<hid>` 와 `handover-failed-<hid>` 는 `is_transient()` 가 이름으로 뺀다. 런타임이 쓰는 파일 이름을 모두 모아서 어느 목록에도 없는 이름이 있으면 실패하는 시험이 있다 (`8a8d113d`, `a197e8de`, `f01e0822`, `aa8428db`) | 검토 R2-1 과 3라운드에서 나왔다 |
+| 명세에 없음 | 설정 폴더를 파일마다 고른다 | 「설정 폴더」 | `user_config_dir()` 에 파일 이름을 넘긴다. 옛 `worker.toml` 과 새 `client.toml` 이 섞인 배치에서는 파일마다 자기 배치를 고른다. 부르는 곳(leave, setup, doctor, remote_worker, worker_helper, install)은 모두 이름을 넘긴다. 이름 없이 부르면 AST 시험이 실패한다 (`1f1ed545`, `891356e5`, `f01e0822`) | 1라운드 HIGH F1: `rcm leave` 가 없는 새 `worker.toml` 을 가리켜서 토큰이 든 옛 파일을 남겼다 |
+| 명세에 없음 | 설정 객체는 처음 고른 자리를 기억한다 | 없음 | `ServerConfig.data_dir` 와 `WorkerConfig.data_path` 는 객체마다 기본 자리를 한 번만 고른다. 값은 dataclass 필드가 아니라 인스턴스 속성에 둔다 (`5cc360b1`, `c9ccd526`) | 도는 서버나 워커에 표지 파일이 생기면 레인 스레드 안에서 `Moving` 이 올라와 레인이 소리 없이 끝났다 |
+| 명세에 없음 | 사람이 자리를 줬으면 조용하다 | 「사람이 준 자리가 이기고 아무것도 옮기지 않는다」 | `setup` 에 `--config` 나 `--data-dir` 를 줬거나 `data_dir` 를 물어서 받았으면 기본 자리를 고르지 않는다. 안내도 경고도 찍지 않는다. 서버 `setup` 의 `--data-dir` 도 같다. `doctor --config` 도 안내를 찍지 않는다(`paths.quiet`) (`40312fbb`, `8a8d113d`) | 검토 F3 과 R2-2 |
+| 명세에 없음 | 옮기는 중이면 keeper 와 `release golive` 가 일찍 멈춘다 | 「읽거나 쓰는 명령은 … 한 줄을 찍고 1 로 끝난다」 | keeper 는 옮기는 중이라는 줄을 stderr 에 찍고 1 로 끝난다. stderr 가 없으면(pythonw 등) 줄만 건너뛴다. `rcm release golive` 는 서버에 무엇이든 보내기 전에 제출 기록의 자리를 고른다 (`40312fbb`) | F4·F5: golive 가 서버 잡을 만든 뒤에야 멈췄다 |
+| 명세에 없음 | Windows 서버 템플릿 | 없음 | Windows 에서 `read_template` 은 POSIX 자리 문자열을 그 PC 의 절대 경로로 바꾼다. 켜져 있는 `data_dir` 줄은 주석으로 돌려서 기본 자리가 이기게 한다. 켜진 줄이 없으면 `setup.server_toml` 이 주석 처리된 줄을 되살린다. 이것이 없으면 `test_setup_first_install` 시험 36 개가 깨졌다 (`be486903`, `2a6915d8`) | 전체 시험을 바탕과 견줘서 찾았다 |
+| 명세에 없음 | `doctor` 가 옛 자리도 본다 | §4.9: 옛 배치와 호환한다 | Windows 에서 `doctor` 는 새 배치를 골랐어도 마지막에 옛 `~/.config/rcm/service` 의 잡 파일까지 찾는다 (`a74fb60e`) | 1.1.0 전에 설치한 잡이 있다 |
+| 명세에 없음 | `rcm leave --help` | 없음 | `--config` 도움말이 `paths.shown` 으로 OS 마다 기본 자리를 적는다 (`f6814249`) | Windows 에서도 도움말이 `~/.config/rcm/worker.toml` 이라고 했다 |
+| 명세에 없음 | 일부러 POSIX 문자열로 남긴 곳(F56 grep 목록) | §4.9: PR3 가 Python 파일 16 개와 텍스트 파일 10 개의 옛 경로 문자열을 바꾼다 | 이제 `paths.*` 를 쓰는 Python 호출 자리는 become, cli, config, core/setup(staged, legacy), device_ssh, doctor, follow, leave_cleanup, leave_marker, leave_cli(도움말), remote_worker, setup, ssh_offer, submissions, worker_helper, worker_install, worker_keeper 다. POSIX 문자열로 남긴 곳은 `install.py`(`.local/share` 뿌리 이름, `.local/bin`), `setup._DATA_DIRS`, `core/setup` 의 `DEFAULT_DATA_DIR`·`log_dir`·`keeper_log`(순수 함수), `config.py` 의 `DEFAULT_*` 표시, `core/install.py` 의 fish conf.d, systemd 사용자 유닛 폴더, `doctor` 의 user_dir, 쓰지 않는 `leave_marker.DEFAULT_DATA_DIR` 이다. 텍스트 쪽은 SKILL.md 넷의 문구를 OS 마다 나눴다. 템플릿은 쓸 때 `paths.localize` 가 그 PC 에 맞춘다. `.plist`, `rcm_ci_job.sh`, `rcm_ci_watch.py`, `rcm_ci_status.py`, `ci-watch.toml`·`presets.ci.toml` 은 POSIX 로 남는다. launchd 와 sh 로 도는 빌드 머신 파일이다 | 범위를 정한 결과다 |
+| 명세에 없음 | 변이(처음 넷과 그 뒤) | §7.1 의 PR3 변이 | 짓는 쪽이 처음 넣은 넷은 `win-paths-old-layout-ignored`, `win-paths-explicit-config-overridden`, `win-moving-marker-ignored-by-runtime`, `win-runtime-blocks-enabling-marker` 다. 뒤에 `win-paths-config-file-name-ignored`, `win-marker-names-not-closed`, `win-marker-tasks-not-closed`, `win-config-data-dir-not-remembered`, `win-worker-data-path-not-remembered`, `win-golive-state-path-precheck-removed`, `win-run-state-path-precheck-removed`, `win-transient-dot-temp-ignored` 를 더했다. `device-ssh-include-any-data-dir` 와 `m8-config-flag-is-not-server-toml` 은 기준 줄을 다시 맞췄다 (`c1923167`, `1f1ed545`, `5d8502b8`, `c2c440d3`) | 검토 라운드마다 더했다 |
+| 명세에 없음 | WM70·WM71 은 지킴 시험이라 바탕에서도 초록이다 | 「시험은 먼저 빨갛게」 | WM70(사람이 준 자리가 이긴다)과 WM71(POSIX 값이 같다)은 바탕에서 빨갛게 만들 수 없다. WM70 은 변이로 증명한다. WM71 은 바탕에 있던 문자열과 견준다 | 시험의 성질이 그렇다 |
+| 명세에 없음 | Windows 에서만 짓는 쪽은 POSIX 실패를 놓친다 | 없음 | 4라운드에서 Linux 시험 2 개가 실패한 뒤 규칙을 더했다. 짓는 쪽은 바꾼 시험을 WSL `~/rcm-m14` 에서도 돌린다. writer 가 이끄는 시험은 이제 `follow.save_record` 를 거쳐 Windows DLL 을 부르지 않는다. 서버 템플릿 시험은 기대 문자열을 Windows 꼴로 만든다 (`5c4dd166`) | 진행 기록에 교훈으로 남겼다 |
+| 명세에 없음 | 문서 | §4.9: OS 마다 문서를 쓴다 | usage.md(한국어판 포함)와 configuration.md 가 폴더 여섯, 옛 자리, 둘 다 있을 때의 경고, 사람이 준 자리가 이긴다는 것을 적는다. 시험은 `tests/test_docs_m14_pr3_paths.py` 이고 코드가 찍는 「옮기는 중」 줄을 그대로 인용한다 (`6048cd06`) | 명세와 맞는다. 기록으로 남긴다 |
+
+PR3 가 다른 PR 로 넘긴 것이 있다. `rcm run` 경고가 상태 파일 경로를 보여 주는 일(`e.strerror`)과 `rcm cancel` 이 SID 를 찍는 일은 PR7 이 `cli.py` 에서 정한다. `submissions.refusal()` 호출도 PR7 몫이다. `core.log_dir(TASK)` 는 PR4 로 넘겼다. PR9 로 넘긴 것은 13.9 에 모았다.
+
+Windows 호스트에서만 `in63` 이 실패한다. Linux 에서는 `in5` 와 `in7` 만 실패하며 둘 다 WSL 에서만 나고 PR3 전부터 있었다.
+
+### 13.5 PR4 (`feat/win-coordinator-serves`, 머리 `b1b32046`)
+
+통합 브랜치에는 `6c53b9ed` 로 합쳤다. 검증 결과 파일은 2라운드 것이고 머리 `c87b9890` 을 가리킨다. 그 뒤로 커밋 여섯이 더 들어갔다. 「메인」이라고 적은 것은 메인 세션이 정했다.
+
+| 표시 | 무엇 | 명세 | 만든 것 | 이유 |
+|---|---|---|---|---|
+| 명세와 다름 | 파일 바꾸기를 맡는 모듈(F1, F17) | §4.1: 서버의 자리 약 61 곳이 `winfiles.replace`, `rename`, `remove_tree` 를 거친다 | 명세에 없는 새 모듈 `src/remote_ci_monitor/fsops.py` 를 만들었다. POSIX 에서는 예전과 같은 호출을 그대로 한다. 서버 쪽 모듈 17 개의 날 `os.replace`·`os.rename`·`shutil.rmtree`·`Path.unlink`·`os.unlink` 는 모두 이 모듈을 거친다. 자리 수는 61 이 아니라 2라운드 뒤 약 8 + 85 다. 목록은 표 아래에 있다 | 시험이 구문 트리로 확인할 수 있는 길목을 하나로 둔다 |
+| 명세에 없음 | 길목을 지키는 시험 | 없음 | `tests/test_m14_pr4_chokepoint.py` 가 서버 쪽 모듈 17 개를 구문 트리로 검사한다. 허용 목록은 처음에 비어 있었다. 합친 머리에는 `release_secrets` 의 `<path>.rmdir` 와 `become` 의 `<path>.rmdir` 두 항목이 있다. 둘 다 빈 폴더를 지우는 자리이고 이유를 달았다. 항목마다 이유가 있어야 하고 낡은 항목이 남으면 시험이 실패한다. 검사기는 `rmdir` 과 `from os import replace` 로 들여온 이름도 센다 (`2df5ae08`) | 3라운드가 검사기를 넓혔다. 검증 결과 파일의 「ALLOWLIST: empty」 문장은 합친 머리에서는 낡았다 |
+| 명세에 없음 | 지킴 밖(클라이언트, 워커, 설치기 쪽) | 없음 | `client.py`, `cli.py`, `follow.py`, `install.py`, `leave_*.py`, `setup.py`, `apply.py`, `collect.py`, `worker*.py`, `remote_worker.py`, `ssh_offer.py`, `worker_binaries.py`, `worker_install.py`, `worker_keeper.py` 는 지킴 밖이다. 일부러 날 호출로 남긴 것은 `release_secrets._rmdir` 의 `Path.rmdir` 와 `become` 의 data.rmdir 이다 | 이쪽은 PR1 에서 PR3 까지가 `winfiles` 로 다뤘거나 범위 밖이다 |
+| 명세에 없음 | Windows 에서 폴더에 부른 `fsops.unlink` | 「2초 동안 다시 시도한다」 | 폴더면 WinError 5 를 바로 내고 2초 동안 다시 시도하지 않는다 (`045a9c9c`). `fsops.unlink` 는 읽기 전용 처리를 약속하지 않는다. `rmtree` 는 `PermissionError('could not remove it')` 를 낸다 | 폴더를 다시 시도하면 옛 호출보다 느려지기만 했다 |
+| 명세에 없음 | `tests/test_handover_retire.py` | 없음 | monkeypatch 대상 하나를 `handover_mod.shutil` 에서 `handover_mod.fsops.shutil` 로 바꿨다 (`a1b3cfd9`) | `handover` 가 이제 `shutil` 을 import 하지 않는다 |
+| 명세에 없음 | 맡은 파일 목록(in-file) 밖의 파일 | 없음 | 2라운드가 `config_lock.py`, `device_ssh.py`, `materialize.py`, `pair_state.py`, `release_driver.py`, `release_secrets.py`, `remote_workers.py`, `shelf_copier.py`, `submissions.py`, `become.py`, `coordinators.py`, `handover.py`, `cli.py`(`cmd_token`), `pairing.py`(힌트)를 고쳤다. 그 앞에 `doctor.py`, `setup.py`, `tests/test_win_commands.py`, `tests/test_docs_windows_wsl.py`, `tests/test_windows_wsl_hints.py`, `tests/test_mdns_*.py` 도 고쳤다 | F1 이 서버 쪽 모듈 전부를 요구했다 |
+| 명세와 다름 | WM16 e2e 는 `rcm workers` 가 아니라 `rcm machines` 를 쓴다(F3, 메인) | WM16: 워커 셋이 가까운 기기(Nearby) 탭과 `rcm workers` 에 보이고 WSL 워커도 들어간다 | `rcm workers` 는 없는 명령이다. CLI 는 얼려 두어서 새 명령을 넣지 않는다. e2e 는 Windows `rcm worker` 프로세스 셋(풀 pa, pb, pc)을 띄우고 `rcm machines --json` 을 확인한다. 원격 기기가 셋이라는 것, 기기마다 풀 하나만 맡아 그 풀의 프리셋만 받을 수 있다는 것, 호스트 OS 가 windows 라는 것을 본다. WSL 쪽과 가까운 기기 탭은 마지막 실기로 넘겼다 (`e39fd710`) | WM16 의 문구가 레포에 없는 명령을 적었다 |
+| 명세에 없음 | Windows `setup --role coordinator` 는 아직 거부한다(F9, 메인) | §4.1: 「남은 것은 `init worker --service-file` 하나이고 PR7 이 지운다」 | `rcm setup --role coordinator` 와 `coordinator-worker` 는 설치기(PR9)가 나올 때까지 Windows 에서 한 줄을 찍고 2 로 끝난다. 명세의 목록에서도 `init worker --service-file` 만 남는다. M5y CHANGELOG 항목은 코디네이터가 macOS·Linux 에 남는다고 적었는데 서비스 설치 명령만 멈춘다고 고쳤다 (`9785a306`) | 서비스 설치는 설치기의 일이다 |
+| 명세와 다름 | 「PATHEXT 나 해석기」(F10, 결정 726) | §4.1, F20: Windows 에서 릴리스 드라이버를 실행할 수 있게 한다(결정 726) | PATHEXT 쪽만 지었다. `release_driver` 는 아직 `/bin/sh` 로 드라이버를 띄우므로 Windows 에서는 릴리스 드라이버가 돌지 않는다. 뒤의 PR 몫이다. 종료 파일을 지우는 한 곳은 `fsops` 가 맡는다 | 끝내 PR4 에 맡기지 않았다. 잊지 않게 적는다 |
+| 명세에 없음 | 독점 바인드를 못 하면 시작하지 않는다(메인) | §4.1: `SO_EXCLUSIVEADDRUSE` 로 바인드한다. 둘째 `rcm serve` 는 「port in use」로 끝난다 | `server_bind` 가 `winapi.exclusive_bind` 를 부른다. 옵션이 없으면 오류를 낸다. 서버는 보통 바인드로 물러서지 않고 「cannot start server」로 멈춘다. 다른 OS 에서 Windows 를 흉내 내는 시험은 `winapi.exclusive_bind` 를 막는다. 변이는 `win-http-bind-not-exclusive` 다 (`4a34cda6`, `c87b9890`, `b22d8030`) | 보통 바인드로 물러서면 둘째 서버가 포트를 같이 쓸 수 있다. 앞 커밋 `c87b9890` 은 소켓 모듈에 옵션이 없으면 바인드를 건너뛰었고 `4a34cda6` 이 그 길을 바꿨다 |
+| 명세에 없음 | WSAEACCES 로 거부된 포트(F8) | §4.1: 「address in use」면 `/api/health` 에 묻는다. 답이 오면 바로 「port in use」다. 답이 없으면 0.5초 간격으로 15초 동안 다시 시도한다 | 바인드가 15초 동안 WSAEACCES 나 EACCES 로 계속 실패하고 아무도 답하지 않으면 오류는 `<system text> — port N may be in a range Windows has reserved (netsh int ipv4 show excludedportrange protocol=tcp) or held by another program` 이고 errno 는 EACCES 다. rcm 이 답하면 「Address already in use」 그대로다. 15초 기다림은 바뀌지 않았다 (`919979b9`) | WSAEACCES 는 바쁜 포트가 아니라 예약된 범위를 뜻한다 |
+| 명세에 없음 | Windows 의 릴리스 비밀값(a) | §4.1 은 `release_secrets` 를 적지 않는다. 적은 것은 `tree_cache`, 설정 include, 릴리스 드라이버다 | Windows 에는 `os.fchmod` 가 없어서 비밀값을 저장하면 요청이 죽었다. 이제 Windows 는 임시 파일을 `winfiles.create_private` 로 만들어 첫 바이트부터 비공개로 둔다. 폴더와 하위 폴더는 `make_private_folder` 로 만든다. 이미 있는 폴더가 비공개가 아니면 503 「the secrets folder is not private」를 낸다. 서버 로그에는 폴더와 `winfiles.private_fix` 의 icacls 줄을 남긴다. 응답 문구에는 경로를 싣지 않는다. 변이는 `win-secret-write-calls-fchmod` 다 (`45df333c`, `f2f8bca6`) | 첫 검토에서 찾았다 |
+| 명세에 없음 | 하드 링크를 못 쓸 때의 문구(b) | 없음 | Windows 에서는 `data_dir` 를 로컬 NTFS 디스크로 옮기라고 한다. POSIX 문구는 바이트까지 같다. 옛 문구는 Windows 에 없는 `umask 077; head -c 32 /dev/urandom` 을 권했다 (`d049b625`) | 첫 검토에서 찾았다 |
+| 명세에 없음 | `rcm token` 이 없는 `data_dir` 를 비공개로 만든다(c) | 없음 | Windows 에서 `cmd_token` 은 Store 를 열기 전에 없는 `data_dir` 를 `server.make_data_dir`(비공개 ACL)로 만든다. POSIX 는 그대로다 (`edf85a34`) | 그러지 않으면 Store 의 `mkdir -p` 가 열린 폴더를 만들고 뒤의 `serve` 도 그 ACL 을 고치지 않았다 |
+| 명세에 없음 | mDNS 작별 알림(F7) | §4.1: IPv4 인터페이스마다(`IP_MULTICAST_IF`) 알리고 찾는다 | 작별 알림(TTL 0)도 인터페이스마다 보낸다. 인터페이스마다 먼저 설정하고 그다음 보내는 순서를 시험으로 고정했다. 인터페이스별 보내기는 보내는 동안 내내 잠금을 건다. `stop()` 은 스레드를 먼저 끝낸 뒤에 작별 알림을 보낸다. 그러지 않으면 패킷이 다른 인터페이스로 나갈 수 있었다. 변이는 `win-mdns-sends-before-setting-the-interface` 다 (`72e7ce7f`, `925bd994`) | Wi-Fi 쪽 상대가 알림이 사라진 것을 늦게 알았다 |
+| 명세에 없음 | 로그 경로를 고르는 함수는 `paths` 가 아니라 `setup.service_log_dir` 다(WM151) | 없음 | `paths` 에서 `setup` 으로 옮겼다 (`06f53626`) | `paths` 가 `core` 를 끌어오면 안 된다 |
+| 명세에 없음 | WM11 e2e 는 자기 `server.toml` 을 쓴다 | `rcm init server` 템플릿 | 시험은 `rcm init server` 뒤에 자기 `server.toml` 을 쓴다. 템플릿의 포트는 8787 이다 | 시험을 격리한다 |
+| 명세에 없음 | WM22 는 진짜 `os.symlink` 실패를 쓴다 | WM22: 심볼릭 링크가 든 스냅숏, 개발자 모드가 없는 Windows 메인 | 흉내 낸 `_extract_one_on_windows` 를 지웠다. `os.symlink` 가 `OSError(1, …, None, 1314)` 를 낸다. 로컬 레인이 심볼릭 링크가 든 tar 를 받으면 잡은 `failed` 로 끝나고 `summary_code` 는 `snapshot_rejected` 다. 로그에 `latest` 와 `symbolic link` 가 찍히고 `/api/health` 는 ok 로 남는다. 동작이 이미 있었으므로 빨간 단계는 없다. Windows 에서는 링크를 풀려고 하지 않는다. 심볼릭 링크가 든 스냅숏은 tar 전체를 쓰는 길로 돌아간다 (`3ee70e43`) | 흉내 내지 않은 시험이 더 강하다 |
+| 명세에 없음 | 실기 스크립트(WM15, WM20) | 없음 | `scripts/acceptance/m14_pr4_live.sh` 는 XDG 넷, `HOME`, `USERPROFILE`, `LOCALAPPDATA` 를 모두 시험 폴더의 `home` 안으로 돌린다. 그래서 진짜 `%LOCALAPPDATA%\rcm` 을 건드리지 않는다. 토큰은 argv 가 아니라 환경 변수(`M14_JOB_TOKEN`)로 python 에 넘긴다. 시험 삼아 돌린 증거 폴더 둘을 레포 밖에 남겼다 (`7a57e5c5`) | 1라운드 F2, F11 |
+| 명세에 없음 | 변이 목록 | §4.1: `win-server-command-not-refused` 를 `win-coordinator-command-refused-again` 으로 바꾼다 | 바꿨다. `win-found-server-role-not-refused` 와 `win-refused-check-asks-a-server` 도 지웠다. 기준 줄을 다시 맞춘 것은 `serve-store-before-bind`, `md-responder-skips-the-loopback-join`(둘째 시험으로 `test_wm20` 을 더함), `tar-upload-after-manifest`, `manifest-tmp-kept-on-refusal`, `pair-state-written-in-place`, `m13-refused-handover-leaves-the-run-file` 이다. 새 변이는 `win-pair-key-acl-unchecked`, `win-http-bind-not-exclusive`, `win-server-file-op-skips-fsops`, `win-secret-write-calls-fchmod`, `win-mdns-sends-before-setting-the-interface` 다 (`467a70e6`) | 명세는 하나만 적었다 |
+| 명세에 없음 | Windows 에서 「대조 시험 초록」을 보일 수 없는 변이 | 없음 | 기준 줄을 다시 맞춘 변이 가운데 넷과 `serve-store-before-bind` 는 대조 시험이 POSIX 전용이다. 어느 넷인지는 재료에 없음. 이 변이들은 맥과 Linux 의 `rcm/ci` 가 확인한다 | 이 호스트의 한계다 |
+| 명세에 없음 | CHANGELOG | 없음 | M14 항목 하나를 두었다. 뒤에 포트 거부 문구, 비밀값 폴더, `fsops` 의 범위를 더했다 (`e0fd0e99`, `36d9bc36`, `b1b32046`) | 재료에 없음 |
+
+PR4 가 넘긴 것도 있다. `retired._Server` 의 독점 바인드는 PR8 몫이다. 진행 기록과 검증 결과 파일이 이 일을 가리키기만 해서 코드 쪽 기록은 재료에 없음. PLAN.md 와 README 는 아직 코디네이터가 macOS·Linux 전용이라고 적는다. 이 문구는 PR10 이 고친다.
+
+시험 빚이 하나 남았다. `tests/test_m14_pr4_bind.py` 의 `test_wm10_two_real_servers_on_*` 가 진짜 `rcm serve` 프로세스를 살려 둔 채 끝나서 손으로 죽였다. `finally` 에서 죽이는 정리는 뒤 물결에서 한다.
+
+F17 의 파일 바꾸기와 지우기 자리 목록은 검증 결과 파일에서 옮겼다. 1라운드는 `server.py` 8 곳(workspace `rmtree` 둘, artifacts `rmtree`, manifest `replace` 둘, `tmp.replace(final)`, `part.replace(final)`)을 바꿨다. 같은 라운드에 `store.py`(backup replace·unlink, prune unlink, staging rmtree·unlink, orphan rmtree), `janitor.py`(`remove_under_root` 의 unlink·rmtree, `_clear` unlink, `_remove_tree` unlink, blob unlink), `tree_cache.py`(`_clear`, 시작 때 unlink, materialize rmtree, `.part` unlink, replace, assemble rmtree, copy unlink)도 바꿨다. 1라운드 기록에는 store, janitor, tree_cache 의 개수가 없다. 2라운드는 모듈 14 개에서 날 호출 85 개를 바꿨다(F1 문구).
+
+| 모듈 | 자리 | 줄과 무엇 |
+|---|---|---|
+| `server.py` | 2라운드 12 (1라운드 8 은 따로) | 3379 stamp unlink, 5827 manifest tmp unlink, 5969-5996 upload tmp·part unlink, 6357-6400 final·part unlink, 6579 manifest tmp unlink, 8235 part unlink |
+| `handover.py` | 9 | 101 `os.replace`, 103·149 tmp unlink, 169 marker `os.replace`, 383 `os.replace(target, aside)`, 890·1008·1135 rmtree, 1652 in-file unlink |
+| `coordinators.py` | 3 | 830 aside 로 replace, 852 unlink, 855 되돌리는 replace |
+| `shelf_copier.py` | 5 | 294 rename, 298 rmtree, 320 replace, 324 rmtree, 465 rmtree |
+| `release_secrets.py` | 2 | 335 replace, 368 unlink |
+| `release_driver.py` | 1 | 273 exit 파일 unlink |
+| `pair_state.py` | 2 | 576 replace, 579 tmp unlink |
+| `submissions.py` | 2 | 144 replace, 147 tmp unlink |
+| `remote_workers.py` | 5 | 1439·1445·1682·1686 part unlink, 1681 `part.replace` |
+| `pairing.py` | 1 | 261 key unlink |
+| `materialize.py` | 11 | workspace rmtree 8, 460 part replace, 462·465 part unlink |
+| `device_ssh.py` | 5 | 274·288·295 unlink, 283·284 key replace |
+| `config_lock.py` | 2 | 88·95 aside unlink |
+| `become.py` | 25 | run 파일·잠금·staging unlink, 891-1206 data·before 를 옮기는 `os.replace`, staging 과 secrets 의 rmtree |
+
+2라운드 열을 더하면 85 다. 지키는 모듈은 위의 14 개에 `store`, `janitor`, `tree_cache` 를 더한 17 개다. 명세는 「약 61」이라고 적었다. 합친 머리의 허용 목록에는 위 표에서 본 `rmdir` 두 항목이 있다.
+
+### 13.6 PR5 (`feat/win-leave-and-cleanup`, 머리 `160075b4`)
+
+통합 브랜치에는 `01ba4388` 로 합쳤다. 검증 결과 파일은 남아 있지 않다. 아래 행은 커밋 메시지와 진행 기록에서 옮겼다.
+
+| 표시 | 무엇 | 명세 | 만든 것 | 이유 |
+|---|---|---|---|---|
+| 명세에 없음 | 이름을 옮기지 못했을 때의 결과 상태 | §4.3: 「남은 이름과 까닭은 `leave` 결과와 로그에 적고 `left` 표지를 남긴다」. 상태 낱말은 정하지 않았다 | 결과 상태는 `in_use` 다. 다음 워커 시작이나 다음 `rcm leave` 가 일을 마친다(결정 716, WM27) (`25f49bea`) | 명세가 비워 둔 상태 낱말을 정했다 |
+| 명세에 없음 | 알리미를 leave 명령의 Job 밖에서 띄운다 | §4.3: 알리미는 `winproc.spawn` 으로 띄운다(F12). Ctrl-Break 멈춤 규칙이 있다 | 알리미는 콘솔 없이 새 프로세스 그룹에서 시작한다. 부모가 Job 안에 있으면 먼저 `CREATE_BREAKAWAY_FROM_JOB` 으로 띄워 본다. 허락되지 않으면 그 플래그 없이 띄운다. `_spawn` 은 프로세스를 돌려준다. `winproc.spawn` 의 Job 은 `KILL_ON_JOB_CLOSE` 라서 Job 에 남은 알리미는 `rcm leave` 와 함께 죽는다 (`25f49bea`, `65cf5691`) | 1라운드 F7 |
+| 명세에 없음 | 알리미 로그를 지우기 공유로 연다(N/F1) | 없음 | `winapi.open_shared` 가 `leave-notifier.log` 를 연다. 그래서 알리미가 파일을 열어 둔 동안에도 정리가 그 파일을 옮길 수 있다. 로그는 남은 조각을 쓸어 지우는 단계(sweep)가 치운다. 진짜 Windows 에서 재현하니 옮기기가 막혔다 (`ae9717e0`, `65cf5691`) | 1라운드 MED F1 |
+| 명세에 없음 | 이번 실행이 만든 조각은 소유자와 상관없이 쓸어 지운다 | §4.3, F10: `owned_by_me` 가 정한다. 「소유자를 읽지 못하면 닫힌 쪽 = 건너뜀」 | 이번 실행이 만든 폴더는 소유자를 보지 않고 쓸어 지운다. 승격된 셸에서는 Administrators 가 그 폴더의 소유자다. 링크는 따라가지 않는다 (`65cf5691`) | 1라운드 MED F2 |
+| 명세에 없음 | 앞서 승격해 돌린 실행이 남긴 Administrators 소유 조각(N/R2-2) | 없음 | 관리자 그룹 계정이 다음에 돌리면 Administrators 소유로 남은 조각을 자기 것으로 보고 쓸어 지운다. 그룹을 정하지 못한 경우도 같다. 링크 확인이 언제나 먼저다. 관리자가 아닌 계정에는 「another account」가 아니라 「the Administrators group」이라고 알린다 (`c1c95dc5`, `f2d1a66b`) | 그러지 않으면 조각이 아무 말 없이 남아 영영 지워지지 않는다 |
+| 명세에 없음 | 건너뛴 조각은 지우지 못한 것으로 센다 | §4.3: WM28 「지운 파일 0」 | 다른 소유자나 링크 때문에 건너뛴 조각은 보고하고 지우지 못한 폴더로 센다. 그래서 결과가 `done` 이 되지 않는다. 건너뛴 조각만 남으면 문구는 「run again」 대신 「clean them by hand」다. 조각 이름 아래에 심볼릭 링크나 폴더가 아닌 것이 있어도 보고한다. WM28 의 기대값을 이에 맞춰 고쳤다 (`65cf5691`, `c1c95dc5`, `ae9717e0`) | 닫힌 쪽으로 실패한다 |
+| 명세와 다름 | 서버 `data\` 지킴(N2, 새 `why` 값 `data_dir_refused`) | §4.3: 「정리는 워커 데이터 폴더만 다루고 서버 `data\` 는 건드리지 않는다」. 규칙만 있고 거부 상태는 없다 | `leave_cleanup.data_problem` 을 공개 함수로 두었다. `rcm leave` 는 `self.data` 를 정하자마자 이 함수를 부른다. 표지 읽기, 알리미 로그, 설정 쓰기보다 앞이다. 워커 데이터 폴더가 코디네이터의 `data` 이거나 그 안에 있거나 링크면 `rcm leave` 는 아무것도 쓰지 않는다. 결과는 `failed`, `why` 는 `data_dir_refused` 이고 종료 코드는 1 이다. 설치기가 파일을 옮기는 중에도 거부한다. CHANGELOG 에 적었다 (`65cf5691`, `c1c95dc5`, `160075b4`) | 사용자가 데이터 폴더를 따로 정했을 때 명세의 규칙을 지키게 하는 코드가 없었다 |
+| 명세에 없음 | 지킴이 견주는 것(N3) | 없음 | 견주는 곳은 기본 서버 자리, `RCM_SERVER_DATA_DIR`, 이 컴퓨터 `server.toml` 의 `data_dir` 셋이다. `--config` 와 `$RCM_CONFIG` 는 견주지 않는다. 이 한계는 문서에 적었다. `server.toml` 이 있는데 읽거나 해석하지 못하면 「could not read the server settings, so that data_dir was not compared」 한 줄을 찍고 leave 는 이어 간다. 파일이 없으면 조용하다. leave 와 정리가 같은 줄을 찍는다 (`c1c95dc5`, `1fd0b0dc`, `160075b4`, `ebdd8ff8`) | 일부러 고른 한계이고 operating.md 에 적었다 |
+| 명세에 없음 | 관리자 계정 표시와 아직 없던 관리자 판정 | §4.4: PR6 이 `winapi.is_admin_member()` 를 더하고 PR5 의 leave 가 그 표시를 쓴다 | PR5 는 `is_admin_member` 가 생기기 전에 지었다. `leave_ssh_flag.admin_kind()` 는 그 함수를 `getattr` 로 읽는다. 함수가 없으면 결과는 UNKNOWN 이고 표시 파일 `%LOCALAPPDATA%\rcm\state\ssh-admin-wanted` 를 늘 쓴다. 판정에 실패하면 관리자로 센다는 규칙(F72)이다. PR6 을 합친 뒤에는 `winapi.py` 에 `is_admin_member` 가 있으므로 PR5 의 파일을 고치지 않아도 판정이 돈다 (`src/remote_ci_monitor/leave_ssh_flag.py:28-37`) | 합친 순서가 PR4, PR5, PR6 이었다 |
+| 명세에 없음 | 표시 파일 자리는 `XDG_STATE_HOME` 을 따르지 않는다 | §4.4: `%LOCALAPPDATA%\rcm\state\ssh-admin-wanted` | `paths.state_dir(xdg=False, name=...)` 를 쓴다. 옛 배치에 있는 표시 파일도 찾는다. 설치기가 옮기는 중이면 leave 는 그렇다고 알리고 이어 간다. 관리자 표시는 모든 결과 종류에 실린다 (`65cf5691`, `leave_ssh_flag.py:20-23`) | 승격된 쪽은 새 상태 폴더만 읽는다 |
+| 명세에 없음 | 표지와 설정 사본 | §4.3: NTFS 에서 표지와 설정을 `os.rename` 과 `os.link` 로 옆에 둔다 | 표지는 `winfiles.write_private` 로 쓴다(`fchmod` 없음, 폴더 fsync 없음). 링크는 `winfiles` 로 지우며 읽기 전용 속성을 푼다. 링크가 남으면 보고한다. 지우지 못한 설정 사본은 보고하고 `kept` 에 넣는다 (`25f49bea`, `65cf5691`) | 재료에 없음 |
+| 명세에 없음 | 변이 | §7.1 | 새 변이는 `win-leave-deletes-in-place`, `win-leave-reparse-followed`, `win-leave-owner-unchecked`, `win-leave-own-piece-owner-checked`, `win-leave-admins-owner-ignored`, `win-leave-link-piece-forgotten`, `win-leave-skipped-only-still-says-run-again`, `win-leave-coordinator-default-only`, `win-leave-data-guard`, `win-leave-notifier-log-plain-open`, `win-leave-notifier-no-breakaway` 다. 기준 줄을 다시 맞춘 것은 `leave-take-not-compared-in-the-lock`, `leave-unmovable-name-skipped`, `leave-deletes-the-fixed-names`, `leave-config-unlinked-without-a-look`, `leave-leftovers-follow-links`, `leave-read-only-folders-kept`, `leave-undeletable-blocks-the-finish`, `leave-in-place-delete-unlocked`, `leave-leftovers-never-swept` 이다. 첫 번째 맞추기에서 여덟, 두 번째에서 넷을 맞췄다 (`53b3f946`, `8169f1b4`, `b9faf6e3`, `68d255aa`) | 재료에 없음 |
+| 명세에 없음 | 시험 픽스처의 꼴 | 없음 | `pc` 픽스처는 `fake`(어느 OS 에서나 Windows 부분을 갈아 끼운다)와 `real`(진짜 Windows) 둘로 돈다. U1(정리하는 동안 알리미가 자기 로그를 열어 둔 경우)은 지킴 시험이라 고치기 전에 이미 `done` 이었다 (`16868b32`, `af23ccf7`) | 재료에 없음 |
+| 명세에 없음 | 문서와 CHANGELOG | 없음 | operating.md 는 다섯 가지를 적는다. 다른 프로그램이 열어 둔 항목은 `keeps` 에 남는다. 정션과 다른 계정의 폴더는 건드리지 않는다. 관리자 계정은 `ssh-admin-wanted` 를 남긴다. 서버 `data` 이거나 링크인 데이터 폴더는 거부한다. 건너뛴 조각이 있으면 결과가 끝나지 않는다. CHANGELOG 에는 M14 줄을 더했다 (`907fa46c`, `01746e4f`, `160075b4`) | 재료에 없음 |
+
+### 13.7 PR6 (`feat/win-ssh-both-sides`, 머리 `8e0e333b`)
+
+통합 브랜치에는 `b4d8ae89` 로 합쳤다. 검증 결과 파일은 1라운드 고침 뒤의 것이고 머리 `cf31c52b` 를 가리킨다. `8e0e333b` 는 그 위에 변이 둘을 더했다. 「메인」이라고 적은 것은 메인 세션이 정했다. PR9 가 지킬 것은 13.9 에 따로 모았다.
+
+| 표시 | 무엇 | 명세 | 만든 것 | 이유 |
+|---|---|---|---|---|
+| 명세와 다름 | 관리자 계정의 제안(메인, §4.4 의 「not_prepared」를 글자대로 따르지 않는다) | §4.4, WM103, WM114: 관리자 계정의 제안은 언제나 `not_prepared` 이고 `why: admin_keys_need_elevation` 이다 | `SshOffer.fetch_main_key()` 는 보통의 `prepared` 주고받기를 한다. 본문과 MAC 확인도 같다. 다만 키 파일 쓰기와 자체 시험은 건너뛴다. 상태는 지문과 함께 `admin_pending` 으로 적는다. 돌려주는 값은 `AdminKey(public_key, fingerprint, server, user, port, pair_id)` 이고 설치기가 이것을 승격 단계에 넘긴다. 관리자 계정의 주기 제안은 `installed.json` 의 `ssh.admin_key` 를 읽는다. 아래 행의 조건에 맞으면 제안을 보내지 않는다. 상태는 `admin_installed` 이고 표시 파일도 쓰지 않는다. 맞지 않으면 예전처럼 `admin_keys_need_elevation` 을 단 `not_prepared` 를 보내고 `ssh-admin-wanted` 표시를 쓴다. `sf.key_fingerprint()` 와 `SshOffer(server=…)` 를 더했다 (`ed0f94f4`) | 코디네이터는 `prepared` 제안마다 새 키 쌍을 만들고 `not_prepared` 를 받으면 기기의 키 파일을 버린다. 그래서 글자대로 따르면 설치기가 줄을 쓴 한 시간 뒤에 메인 컴퓨터의 개인 키가 지워진다(짓는 쪽이 적은 위험 1) |
+| 명세와 다름 | 조용한 길의 조건과 하루 유예(`admin_pending`) | 없음. 결정 라운드의 문구는 「`installed.json` 이 마지막으로 받은 지문을 갖고 있고 만료되지 않은 동안 조용하다」였다 | 조용한 길(`admin_installed`, 제안 없음, 표시 없음)은 네 조건을 모두 만족할 때만 탄다. 상태 파일의 `pair_id` 가 이 짝이다. 상태가 지문을 가진 `admin_pending` 이나 `admin_installed` 다. `installed.json` 의 `ssh.admin_key` 에 그 지문과 이 `pair_id` 가 있다. 만료가 유효하다(13.9). `plan()` 이 어떤 로컬 사유(sshd_off, 배너 불일치 등)를 찾았어도 조용하다. 사유는 `state.why` 에 남고 doctor 가 보여 준다. 받아 온 뒤 하루 동안(`admin_pending` 이고 `at` 이 하루가 안 됐을 때)은 아무것도 보내지 않고 상태 파일도 다시 쓰지 않는다. 그래서 `at` 은 받아 온 시각을 그대로 갖는다. 유예가 지났을 때, 기록이 없거나 만료됐거나 다른 키나 짝의 것이거나 믿을 수 없을 때는 `not_prepared` 와 표시를 낸다. `not_prepared` 는 상태에서 `fingerprint` 를 빼고 `last_fingerprint` 로 남긴다. `last_fingerprint` 는 doctor 만 읽는다. 조용한 길은 `fingerprint` 만 읽으므로 메인 컴퓨터가 버린 키를 되살릴 수 없다 (`b9360be5`) | 검토 F1 에서 F5 |
+| 명세와 다름 | `installed.json` 의 `ssh.admin_key` 약속 | §4.4: `installed.json` 은 지문, 넣은 시각, 만료를 적는다. 필드 이름은 PR7·PR9 에 맡겼다 | 파일 자리, 필드, 읽는 규칙을 정했다. 13.9 에 그대로 옮겼다 | F1: 다시 짝지은 메인 컴퓨터가 옛 짝의 줄 때문에 조용해지면 안 된다. F5: 읽을 수 없거나 말이 안 되는 만료가 워커를 영영 조용하게 두면 안 된다. F7: 필드 이름은 하나여야 한다 |
+| 명세에 없음 | 한 번의 승격 안에서 PR9 가 따를 순서 | §4.4 RD10 의 순서: 기능 설치, `sshd` 한 번 시작, `rcm.conf` 쓰기, 재시작, `sshd -T` 확인. 키는 승격 전에 받아 온다(「워커 역할의 설치기는 … 승격 단계 앞에 한다」) | `fetch_main_key` 는 같은 사용자의 승격 단계 안에서도 돈다. 순서와 조건은 13.9 에 적었다. 승격된 프로세스는 호스트 키 파일을 직접 읽고 루프백 `ssh-keyscan` 결과와 견준다. 워커 상태의 파일과 폴더는 모두 사용자 SID 를 소유자로 만든다. ACL 은 사용자, SYSTEM, Administrators 에게 준다. `core/sshfiles.make_folder` 는 이제 없는 부모 폴더도 같은 방식으로 만든다. 실제 승격 실행은 여기서 시험할 수 없었다. 소유자를 흉내 낸 시험이 모든 생성 호출에 `O:<user sid>` 가 실리는지 본다. Windows 전용 시험은 `winfiles.owned_by_me` 를 보고 승격 실행의 부모 폴더를 `mkdir` 로 만들면 빨갛다 (`c67af315`) | F6: 승격된 프로세스가 `mkdir` 로 만든 부모 폴더는 Administrators 소유라서 승격하지 않은 워커가 뒤에 쓸 수 없다 |
+| 명세에 없음 | Windows 의 호스트 키(ssh-keyscan 대체) | §4.4 는 말하지 않는다. `ssh_offer` 는 POSIX 처럼 호스트 키 폴더에서 키를 읽는다 | Windows 는 `%ProgramData%/ssh/ssh_host_*_key.pub` 를 읽는다. 읽을 수 없으면 루프백 `ssh-keyscan -T 5 -p <port> 127.0.0.1` 을 돌려 꼴이 맞는 키 줄을 셋까지 받는다. `.pub` 파일을 읽을 수 있어도 견주려고 스캔을 돌린다. 거부(`self_test_failed`, 로그에 남김)는 스캔에 파일에 없는 키가 보일 때만 한다. 스캔의 키가 더 적거나 스캔이 비면 받아들이고 파일의 키를 제안한다. sshd 가 일부 호스트 키만 올리는 경우가 있다. 둘 다 안 되면 `self_test_failed` 다. 키 파일 폴더의 ACL 도 본다 (`24709845`, `b9360be5`) | 이 PC 에서 쟀더니 승격하지 않은 계정은 `.pub` 파일에 접근이 거부됐다. 그대로 두면 표준 Windows 워커가 모두 `self_test_failed` 로 답한다(F9, F13) |
+| 명세에 없음 | Windows 사용자 이름을 소문자로 바꾼다 | 없음 | 제안 전에 Windows 사용자 이름을 소문자로 바꾼다. 그래도 `sf.USER_RE` 에 맞지 않는 이름(공백, 도메인 꼴)은 `self_test_failed` 다 | 코디네이터는 `[a-z_][a-z0-9._-]{0,31}` 만 받는다. 이 PC 의 계정은 `FM_` 이다. Windows 이름은 대소문자를 가리지 않는다 |
+| 명세에 없음 | `AdminKey.server` 에서 사용자 정보를 지운다(N1) | 없음 | `fetch_main_key` 는 `AdminKey.server` 를 돌려주기 전에 `redact_userinfo` 로 주소에서 `user:pass@` 를 지운다. 부르는 곳 두 군데가 모두 이 길을 거친다 (`3ad02e6b`) | userinfo 가 든 주소가 승격된 쪽의 화면이나 로그에 나갈 수 있었다 |
+| 명세에 없음 | 메인 컴퓨터 주소가 없으면 `fetch_main_key` 가 거부한다(F8) | 없음 | `SshOffer.server` 가 비면 아무것도 보내기 전에 `None` 을 돌려주고 로그를 남긴다. `remote_worker.ssh_start` 는 `str(self.client.server)` 를 넘긴다. `worker_helper._ssh` 는 `str(start.get('server') or cfg.server)` 를 넘긴다. 둘 다 맡은 파일 목록 밖에 한 줄씩 더했다 (`d85ef043`) | 설치기에 보이는 주소가 비어 있었다 |
+| 명세에 없음 | `admin_installed` 의 doctor 문구(N2) | §4.4, WM168: doctor 가 만료를 읽는다 | 행은 `ok` 가 아니라 `info` 로 시작하고 「per the installer's record」라고 적는다. 워커가 확인한 것이 아니라 설치기의 기록이기 때문이다. operating.md 는 기록이 맞는 동안 워커는 메인 컴퓨터가 키를 버렸는지 알 수 없다고 한 문장으로 적는다. doctor 는 `admin_pending`(「waiting … run the Windows installer again」)과 `admin_installed` 를 따로 적는다. 만료 문구는 지문이 같을 때만 보인다 (`0acfde8d`, `b9360be5`) | 하지 않은 확인을 한 것처럼 적으면 안 된다 |
+| 명세에 없음 | doctor 가 읽는 `installed.json`(WM168, WM157) | 필드 이름은 PR7·PR9 에 맡겼다 | `doctor.read_installed()` 는 `%ProgramData%/rcm/installed.json` 을 읽고 `ssh.admin_key.expires_at` 만 쓴다. 다른 것은 무시한다. PR9 는 이 이름으로 써야 하고 그러지 않으려면 `doctor._admin_key_expiry` 를 고쳐야 한다 | 가정한 스키마였는데 위의 약속 행이 고정했다 |
+| 명세에 없음 | `rcm setup --apply-ssh-key` | §4.4 RE2: PR9 가 이 명령을 짓는다 | 웹 페이지 문구(영어와 한국어 `devices.ssh.admin_keys_need_elevation`), doctor, 문서가 이 명령을 적는다(「run the Windows installer again, or run `rcm setup --apply-ssh-key` as administrator」). 명령은 `src` 에 없다. PR9 는 정확히 이 명령을 더하거나 이 문구를 모두 고쳐야 한다 (`src/remote_ci_monitor/doctor.py:297`, `web/i18n.js`) | 명령보다 문구를 먼저 썼다 |
+| 명세에 없음 | `ssh-admin-wanted` 자리 | §4.4: `%LOCALAPPDATA%\rcm\state\ssh-admin-wanted`, 빈 파일 | `paths.state_dir() / "ssh-admin-wanted"` 를 `sf.atomic_write` 로 비워서 쓴다. `ssh_offer.ADMIN_WANTED` 가 PR5 와 PR9 를 위해 이 이름을 담는다 | `state_dir` 는 이미 옛 배치와 새 배치, 옮김 표지를 안다 |
+| 명세에 없음 | `sshd_setup` | F30: `sshd_setup` 은 POSIX 전용이고 PR6 이 이 파일을 맡는다 | 한 줄만 바꿨다. `reason()` 이 `win32` 에서도 `sshd_off` 를 돌려준다(빈 계획, 같은 낱말). Windows 계획은 없다. sshd 설치는 PR9 몫이다 | 설치 출력의 낱말을 하나로 맞춘다 |
+| 명세에 없음 | Windows 에서는 `sshd -G` 를 돌리지 않는다 | 없음 | 포트는 22 나 `ssh_port` 다. 표준 계정이면 키 파일은 언제나 사용자의 파일이다(짓는 쪽이 적은 위험 4) | 재료에 없음 |
+| 명세에 없음 | `core/sshfiles.py` 가 `winapi` 를 import 한다 | 없음 | `core/jobenv.py` 와 같은 방식이다 | 재료에 없음 |
+| 명세에 없음 | 상태와 키 파일을 `winfiles.write_private` 로 쓴다 | §4.4: `write_private` 와 `make_private_folder` | Windows 의 `state.json` 과 키 파일은 `winfiles.write_private` 로 쓴다. `.ssh` 폴더는 없을 때만 `make_private_folder` 로 만든다 (`2e51e003`) | 재료에 없음 |
+| 명세에 없음 | 웹 사유 문구 둘과 옛 낱말 | §4.4 F62: 새 낱말 `admin_keys_need_elevation` 과 `keys_file_shared` 를 쓰고 `windows` 는 보내지 않는다. 메인은 `windows` 를 계속 받아 `sshd_off` 로 보여 준다 | 명세대로다. `web/app.js` 의 대응표와 영어·한국어 문구를 더했다. `not_supported` 는 이제 WSL 전용 문구다. 문서 낱말 시험을 더했다 (`16168983`, `1c284abf`) | 명세와 맞는다. 기록으로 남긴다 |
+| 명세에 없음 | 기존 시험을 바꿨다(F9) | 없음 | `tests/test_m14_pr6_ssh.py` 의 `test_wm91_a_readable_host_key_folder_needs_no_keyscan_and_none_at_all_is_not_prepared` 를 `…_is_what_is_sent_…` 로 이름을 바꿨다. 이제 견주려고 스캔을 돌리므로 「ssh-keyscan 을 돌리지 않았다」는 단언을 뺐다 | F9 가 견주기를 요구한다 |
+| 명세에 없음 | 시험은 System32 의 `ssh.exe` 를 지정해 쓴다 | 없음 | Windows OpenSSH 의 `ssh.exe` 는 포함할 파일의 ACL 이 비공개일 때만 `Include "C:/…/ssh/config"` 를 읽는다. OWNER RIGHTS 가 있으면 거부한다. Git Bash 에서 PATH 맨 앞에 오는 Git 의 `/usr/bin/ssh` 는 그 Include 꼴을 읽지 않는다. 그래서 WM33 시험은 `C:/Windows/System32/OpenSSH/ssh.exe` 를 돌린다 | 이 PC 에서 쟀다 |
+| 명세에 없음 | `is_admin_member` | §4.4 F72 | `winapi.py` 에 지었다. 이 토큰의 연결 토큰이나 그룹 목록에 `S-1-5-32-544` 가 있으면 거부 전용이어도 참이다. 판정에 실패해도 참이다(WM152). 이 PC 의 계정은 참이고 `whoami /groups` 와 맞춰 봤다 (`5f3bcba8`) | 명세와 맞는다 |
+| 명세에 없음 | 변이 | §7.1 | 먼저 `win-ssh-key-line-wrong-file` 과 `win-admin-check-uses-elevation` 을 넣었다. 다음에 넷을 넣었다. 언제나 설치된 것으로 보기, `pair_id` 를 보지 않기, 만료 상한을 보지 않기, 키를 받아 오면서 줄을 쓰기다. `ssh-admin-record-pair-id` 가 이 넷 가운데 있다. 마지막으로 `_admin_pending_fresh` 를 언제나 거짓으로 두기와 호스트 키 견주기를 언제나 통과시키기를 넣었다 (`f3f1c017`, `22755337`, `8e0e333b`, `3ad02e6b`) | N6, F12 |
+
+§4.4 의 「제안은 `not_prepared`, `why: admin_keys_need_elevation` 이 된다」는 이제 유효한 설치기 기록이 없을 때만 맞다. 실기 확인은 하나도 하지 않았다. WM32 와 WM91·WM157 의 실기 부분은 PR9 와 마지막 실기가 맡는다.
+
+### 13.8 R2 (`feat/rcmw-windows-jobs-and-handoff`, 머리 `7418ee4c`)
+
+통합 브랜치에는 `bc85fe00` 로 합쳤다. 바탕은 `7f380117` 이고 커밋은 13 개다. 아래 행은 2차 검증 뒤의 검증 결과 파일(`verify-r2r2/P2-1-out-final.json`)에서 옮겼다. 그 파일은 모든 행을 「명세와 다름」으로 적었다. 여기서는 명세가 정하지 않은 행을 앞 절들처럼 「명세에 없음」으로 적었다. 「메인」이라고 적은 것은 메인 세션이 정했다. 앞단(front)은 `rcm worker` 가 rcmw 를 띄우고 잠금을 잡는 Python 쪽 과정이다.
+
+| 표시 | 무엇 | 명세 | 만든 것 | 이유 |
+|---|---|---|---|---|
+| 명세와 다름 | Windows 세션 잠금을 누가 잡나(F12 문구 고침) | 앞단이 rcmw 세션 잠금을 잡는다 | 앞단은 `data_dir` 마다 정해지는 폴더 잠금 `<data>/worker-sessions/<sha256 of realpath(data_dir)[:32]>/lock` 을 잡는다. 상태는 `<folder>/rcmw.json` 에 {pid, start} 로 둔다. rcmw 는 POSIX 와 똑같이 세션마다 자기 폴더 `worker-sessions/<session>/` 를 만들고 잠근다. `session_lock_by_front` 가 참이면 앞단의 폴더 잠금만 잡지 않는다. 두 폴더는 부딪히지 않는다. 앞단 폴더에는 owner 파일이 없다. owner 파일이 없는 폴더는 다른 워커가 넘겨받을 세션을 찾을 때 건너뛰므로 앞단 폴더는 넘겨지지 않는다 | rcmw 세션 id 는 rcmw 안에서 정해지는데 앞단은 그보다 먼저 잠금이 필요하다. 폴더가 고정돼 있으면 재시작 앞뒤의 rcmw 와 정리가 같은 잠금을 본다. 앞의 문구는 rcmw 가 세션 잠금을 전혀 잡지 않는다고 적었는데 틀렸다 |
+| 명세에 없음 | 종료 코드 | 명세 본문은 restart, leaving, left 의 코드를 정하지 않았다 | 70 은 restart, 71 은 leaving, 72 는 left 다. `tests/vectors/worker/handoff_keys.json` 의 `windows_exit_codes` 에 고정하고 두 쪽이 함께 쓴다 | 벡터 하나로 Python 과 Rust 를 같게 둔다. 다른 코드(69, 73 포함)는 모두 잠금을 잡은 채 그대로 넘긴다 |
+| 명세와 다름 | 앞단 아래의 left 코드 | left 는 정리다 | rcmw 는 표지를 쓰고 정리 도우미를 돌리지 않은 채 72 를 돌려준다. 앞단이 잠금을 풀고 설치된 rcm 을 다시 실행하면 그 rcm 이 정리한다 | 잠긴 앞단 폴더는 옮길 수 없다 |
+| 명세와 다름 | Windows 의 rcm check | `CHECK_TARGETS` 가 `SERVED_TARGETS` 를 따른다 | `CHECK_TARGETS` 는 POSIX 대상을 그대로 둔다. 그래서 POSIX 의 `rcm check --config` 출력이 R3 까지 바이트 단위로 같다 | R2 는 POSIX 동작을 바꾸면 안 된다 |
+| 명세와 다름 | 재시작 때 잠금이 풀리는 틈(F5, 메인) | 앞단이 재시작 내내 잠금을 잡고 있다 | 다시 실행(re-exec)하면 잠금을 잡은 프로세스가 끝나므로 잠금이 잠깐 풀린다. 메인 세션은 1차 검증 F5 에서 이 틈을 앞단 폴더의 `restarting` 표식으로 막기로 정했다. 옛 앞단은 재시작 코드(70)일 때만 잠금을 풀기 전에 `<front folder>/restarting` 에 {pid, at, exec} 표식을 쓰고 폴더를 남긴다. `at` 은 벽시계 시각이다. 다시 실행된 앞단은 환경의 재시작 stamp 변수(`restart.stamp_env`)로 자기를 알아보고 잠금을 잡은 뒤 표식을 지운다. `rcm leave` 의 정리(`leave_cleanup._check_workers`)는 60초가 안 된 표식을 살아 있는 워커로 보고 「a worker is still running on this computer; it removes its settings when its jobs end」로 멈춘다. 정리는 잠금을 먼저 잡고 잡은 뒤에 표식을 본다(2차 검증 N1). 앞단은 잠금을 풀기 전에 표식을 쓰므로 두 단계 사이에 넘김이 일어나도 놓치지 않는다. stamp 변수가 없는 둘째 `rcm worker` 앞단은 새 표식을 잠금처럼 기다린다(`FRONT_LOCK_SECONDS`). 그때까지 표식이 남아 있으면 1 로 끝난다. 60초 이상 됐거나 60초 넘게 미래인 표식은 무시하고 지운다. leaving(71)과 left(72)는 표식을 남기지 않는다. 남기면 다시 실행이 시작하는 정리가 자기 자신을 거부한다. 새 앞단은 옛 rcmw pid 를 여전히 10초까지 기다린다(WM124). 표식 쓰기에 실패하면 「cannot write the restart mark」를 로그에 남기고 재시작은 이어 간다(2차 검증 N4) | WM96: 정리나 둘째 워커가 데이터를 비었다고 보는 틈이 없어야 한다. 두 앞단은 다른 프로세스라서 표식은 벽시계를 쓴다. 그 틈 안에서 시계를 60초 넘게 되돌리면 새 표식이 미래 것으로 보여 정리와 둘째 앞단이 모두 무시한다. 드물지만 틈이 다시 열리는 경우다 |
+| 명세와 다름 | 표식의 pid 가 사라진 경우(2차 검증 N3, 요청과 다르게 고침) | N3 의 요청: pid 가 사라지면 표식을 죽은 것으로 본다 | pid 가 사라졌을 때(`winproc.look_up` 이 GONE) 죽은 것으로 보고 지우는 표식은 `exec: true` 가 없는 것뿐이다. 앞단은 `execve` 바로 앞에 표식을 `exec: true` 로 다시 쓴다. 다시 실행에 실패하면 표식을 지운다. Windows 밖에서는 `look_up` 을 넘기지 않으면 `restart_in_progress` 가 pid 를 보지 않는다. 개발 에이전트가 이렇게 바꿨고 메인 세션이 받아들였다 | Windows 의 `os.execve` 는 새 프로세스를 띄우고 옛 프로세스를 끝낸다. 이 PC 에서 쟀을 때 pid 가 24248 에서 21536 으로 바뀌었다. 그래서 성공한 재시작마다 표식의 pid 가 사라지고 pid 만 보면 F5 가 막은 틈이 다시 열린다. pid 확인이 쓰이는 곳은 표식을 쓴 뒤 exec 표시를 쓰기 전에 앞단이 죽은 아주 짧은 경우뿐이다. 그래서 N3 의 실제 보호는 다시 실행에 실패했을 때 표식을 지우는 일이다 |
+| 명세와 다름 | 핸드오프 문서를 넘기는 방법(F7) | 상속한 핸들 | 앞단 폴더(`data_dir` 안, 비공개)에 `winfiles.write_private` 로 비공개 파일 `handoff-<random>.json` 을 쓰고 `O_TEMPORARY` 로 연다. 상속되는 핸들은 이것 하나뿐이다(STARTUPINFO handle_list). rcmw 가 읽고 닫는다. 부모도 자기 사본을 닫으면 마지막 핸들과 함께 파일이 사라진다. 새로 쓰기 전에 폴더에 남은 `handoff-*` 와 `.handoff-*`(`write_private` 의 임시 이름)를 쓸어 지운다(2차 검증 N2). `%TEMP%` 에는 아무것도 쓰지 않는다. 진짜 자식 프로세스가 상속한 핸들로 문서를 읽고 아무것도 남기지 않는 것을 확인했다 | 문서에 워커 토큰이 들어 있다. `data_dir` 는 비공개지만 `%TEMP%` 는 비공개라고 할 수 없다. WM79 는 여전히 argv 에 핸들 번호만 실리는지 고정한다 |
+| 명세와 다름 | Windows 실행의 Job 수명 | POSIX 와 같다 | 러너의 Job 은 `run_job` 이 돌아올 때 닫힌다. 그래서 잡이 뒤에 남긴 프로세스는 잡이 끝날 때 함께 끝난다. POSIX 는 그런 프로세스를 남겨 둔다. Windows 에서는 supervisor 로 감싸지 않는다. Job 이 그 일을 한다. Windows 의 `rcmw supervise` 는 쓰지 않는다고 알리고 125 로 끝난다 | `KILL_ON_JOB_CLOSE` 가 정리를 보장한다(F39). `wm75_a_job_that_leaves_a_process_behind_is_ended_with_its_job` 이 이 동작을 고정한다 |
+| 명세와 다름 | Windows 의 tar 풀기와 커밋 이름(F2, F3) | Python winrules 를 옮긴다 | 예약 이름, 못 쓰는 글자, 끝의 점과 공백, 대소문자 충돌을 거부한다. 심볼릭 링크는 맨 나중에 만들고 링크 권한이 없어 실패하면 멤버 이름과 사유를 알린다. 충돌 키는 글자마다 lower, upper, lower 로 접어서 Python `str.casefold` 가 접는 것을 따른다. dotless ı(U+0131)는 Python 이 접지 않으므로 rcmw 도 접지 않는다. 검토는 I 와 dotless ı 가 충돌한다고 적었으나 Python 에서는 충돌하지 않는다. NFC 와 체로키 소문자는 따르지 않는다. Python 의 too_long 검사는 뺐다(std 가 verbatim 경로를 쓴다). git_ref 체크아웃 전에는 커밋의 ls-tree 에 같은 이름 규칙을 돌린다(`check_windows_commit`, `_check_windows_commit` 의 이식). 체크아웃 뒤에는 `ls-files --deleted` 를 본다. 거부하면 `snapshot_rejected`, kind `unreadable`, 멤버 이름을 내고 작업 공간을 비운다. 미뤄 둔 심볼릭 링크는 만들 때 놓이는 자리에서 다시 확인한다. 실제 부모 폴더와 실제 대상이 작업 공간 안에 없으면 `link_outside` 다. rw16 tar 필터 벡터는 unix 전용으로 남는다. Windows 충돌 규칙이 그 벡터의 `a` 와 `a/evil` 을 일부러 거부하기 때문이다 | 의존성 없는 crate 에는 std 밖의 유니코드 표를 넣지 않는다. dotless ı 를 접지 않는 것은 Python 의 casefold 와 같게 하려는 것이다. git 은 그런 두 이름을 한 파일로 접고도 0 으로 끝나므로 체크아웃 전에 본다 |
+| 명세에 없음 | Windows 의 캐시 경로 | 정하지 않았다 | `tree_cache` 의 심볼릭 링크는 `symlink_file` 을 쓴다. 권한이 없으면(1314) Python 의 `OSError` 처럼 tar 길로 물러난다. blob mtime 을 건드릴 때는 `FILE_WRITE_ATTRIBUTES` 로 연다(`os::open_nofollow_touch`). 이것으로 R1 의 숨은 결함을 고쳤다. R1 은 blob mtime 을 읽기 전용 핸들로 건드려서 Windows 의 캐시 경로가 늘 EIO 를 내고 tar 로 물러났다 | `sh56_windows_a_link_is_made_when_the_account_may_and_else_the_cache_path_gives_way` 가 찾았다 |
+| 명세와 다름 | Windows 잡 환경(F6) | `windows_job_env` 와 같다 | Windows 의 `build_env` 는 `jobenv.windows_job_env` 의 이식이다. 기본 이름 19 개(SYSTEMROOT, TEMP, USERPROFILE 등)를 워커 환경에서 대소문자를 가리지 않고 찾는다. 다음에 env_passthrough(HOME 이 없으면 USERPROFILE), 이름마다 표기 하나로 맞춘 프리셋 env, `RCM_*` 와 `RCM_INPUT_*` 를 차례로 더한다. 마지막으로 소문자 쌍둥이를 지운다. 그래서 프리셋의 `rcm_job_id` 가 `RCM_JOB_ID` 를 이길 수 없다. 벡터 `tests/vectors/worker/windows_job_env.json` 을 Python 과 Rust 가 함께 읽는다. 유효한 유니코드가 아닌 값은 Windows 에서 손실을 감수하고 넘긴다 | rcmw 잡과 Python 워커 잡이 같은 환경을 받는다(결정 457) |
+| 명세와 다름 | `cfg(unix)` 시험 풀기 | 자리 채움에 기대던 시험을 푼다 | unix 로 막힌 시험 170 개를 모두 Windows 에서 돌려 봤다. 4 개는 통과해서 풀어 두었다. 166 개는 sh, 신호, 모드, POSIX 자식이 필요해서 다시 막았다. 막힌 시험 수는 170 에서 167 이 됐다 | 이 시험들을 막은 이유는 자리 채움이 아니었다 |
+| 명세와 다름 | e2e(win) 행(메인) | 실제 Windows rcmw 와 서버로 e2e 를 한다 | WM74·75·76·77·79·80·96 은 단위 시험까지만 했다. cargo 의 wmNN 시험을 감싼 Python 시험(`tests/test_rust_worker_m5u.py`), 앞단 순서 시험(WM96, WM123, WM77), 진짜 Windows Job 시험(WM76)이 그것이다. 실제 `rcmw.exe` 를 서버에 붙이는 확인은 마지막 실기가 맡는다 | `scenario_trace` 는 pytest 만 읽는다. 실기 부분은 메인 세션 몫이다 |
+| 명세에 없음 | 옛 rcmw 를 기다릴 때의 접근 거부(F10) | 정하지 않았다 | `winproc.look_up` 은 ERROR_ACCESS_DENIED 를 시작 시각을 모르는 ALIVE 로 알린다. `_wait_old_rcmw` 는 시작 시각을 모르는 살아 있는 프로세스와 기록된 시작 시각이 없는 프로세스를 모두 같은 프로세스로 본다. 앞단은 10초 기다린 뒤 둘째 rcmw 를 띄우지 않고 1 로 끝난다. 앞단이 이어 가는 것은 양쪽 시작 시각을 다 알고 서로 다를 때나 pid 가 사라졌을 때뿐이다 | rcmw 둘이 함께 사는 것이 시작을 거부하는 것보다 나쁘다. 거부 문구는 pid 와 초를 적는다 |
+| 명세에 없음 | `data_dir` 하나에 앞단 하나(F8) | 정하지 않았다 | 앞단 폴더 이름은 `data_dir` 의 실제 경로에서 나온다. 그래서 같은 폴더를 가리키는 링크나 정션은 같은 잠금을 가리킨다. 이미 있는 앞단 폴더는 재분석 지점이 아닌 진짜 폴더여야 하고 지금 계정이 소유해야 한다. 아니면 앞단이 시작하지 않는다. `docs/configuration.md` 는 `data_dir` 하나에 `rcm worker` 하나라고 적는다 | 잠금 폴더가 다른 앞단 둘이 한 `data_dir` 에 붙으면 같은 데이터에서 워커 둘이 돈다 |
+| 명세와 다름 | 1차 검증 F9 | 1차 검증 F9 | 코드를 바꾸지 않고 받아들였다 | 그 라운드의 입력 파일에는 「accepted, record it in workplan_diff」라는 판정만 있었다. F9 의 내용은 재료에 없음 |
+
+1차 검증은 HIGH 1 이었다. Ctrl-Break 가드(F1)다. 이제 `ask_tree_to_stop` 은 순수 규칙 `os::ask_to_stop_with` 를 거친다. 트리가 우리 것이고 리더가 살아 있으며 그 pid 가 `GetConsoleProcessList` 에 있어야 참이다. 오류가 나면 거짓이다(`winproc.Tree.ask_to_stop` 과 같다). 고치기 전에 진짜 API 로 재 보니 가드 없는 호출이 우리 콘솔 목록에 없는 리더에도 참을 돌려줬다. 변이는 `rcmw-win-ctrl-break-unguarded` 와 2차에서 더한 `rcmw-win-ctrl-break-ignores-console-list` 다. 표에 없는 1차 고침은 둘이다. F4 는 `git.rs` 와 `probe.rs` 의 프로세스 띄우기를 `SPAWN_LOCK` 으로 줄 세웠다. `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` 는 더하지 않았다. 검토가 둘 중 하나를 허락했고 잠금이 더 싸다. F11 은 `os::open_nofollow_held` 가 `FILE_SHARE_READ | FILE_SHARE_WRITE` 로만 열게 했다. `collect.rs` 의 `open_anchored` 가 내려가며 열어 두는 폴더에 이 함수를 쓴다.
+
+2차 검증은 HIGH 0 이었다. N1 에서 N3 은 표에 적었다. N4 는 표식 쓰기 실패 문구와 wm96 시험들을 더했다. N5 는 부모가 자기 사본을 닫은 뒤에도 진짜 자식이 문서를 읽는지 보는 지킴 시험이다. 이미 되던 동작이라 처음부터 초록이었다.
+
+시험 결과는 다음과 같다. Windows `cargo test --locked -p rcmw --lib` 는 393 통과, 0 실패, 2 무시다(바탕 333). Linux(WSL 사본)는 534 통과, 0 실패, 5 무시다. 새 변이와 다시 맞춘 변이는 Windows 와 Linux 에서 모두 대조 초록, 변이 빨강이었다. `rcmw-win-restart-gap-ignored` 는 `fcntl` 이 필요해서 Linux 에서만 돈다. 바탕에서도 실패하던 시험은 그대로 실패한다. `test_jobenv.py` 의 rw23·rw32 시험 15 개와 서버 시험 10 개(역슬래시가 든 TOML 경로), POSIX 시험 수를 세는 Rust 감싸기 시험(handoff rw, tar rw16, tree rw, worker rw4), 이 Windows 호스트의 `test_examples.py` 감싸기 시험이 그렇다. 정리할 것으로 `stash@{0}` 이 남았다. 내용은 앞 라운드에서 되살렸고 메인 세션이 지울 수 있다.
+
+### 13.9 PR9 가 지킬 약속
+
+PR4 에서 PR6 까지는 이미 합쳤고 아래 여섯은 그 코드와 문구가 PR9 에 기대는 것이다. 여섯째는 PR1 의 WM2 기록(13.2)에서 왔다.
+
+**`installed.json` 의 `ssh.admin_key` 형식.** 파일은 `%ProgramData%\rcm\installed.json` 이고 꼴은 다음과 같다.
+
+```
+{"v": 1, "ssh": {"admin_key": {"fingerprint": "SHA256:<base64 without padding, as ssh-keygen -l prints; equals AdminKey.fingerprint>", "pair_id": "<AdminKey.pair_id, 32 hex>", "inserted_at": "<ISO-8601 UTC with Z>", "expires_at": "<ISO-8601 UTC with Z>"}}}
+```
+
+`ssh_offer` 는 `fingerprint`, `pair_id`, `expires_at` 을 읽는다. `inserted_at` 은 사람과 PR9 가 보는 값이다. `expires_at` 은 시간대가 붙은 문자열이어야 한다. 시간대가 없거나 문자열이 아니면 설치되지 않은 것으로 본다. 값은 미래여야 하고 지금부터 31일 안이어야 한다. 31일은 결정 747 의 30일 줄에 하루를 더했다. 파일과 `%ProgramData%\rcm` 은 링크가 아니어야 하고 `winfiles.replace_problem` 을 통과해야 한다. 곧 소유자, SYSTEM, Administrators 만 바꿀 수 있어야 한다. 그렇지 않으면 `ssh_offer` 는 「installed.json is not trusted (...)」를 로그에 남기고 설치되지 않은 것으로 본다. doctor 의 `doctor.read_installed()` 는 `ssh.admin_key.expires_at` 만 쓴다. PR9 가 다른 이름으로 쓰려면 `doctor._admin_key_expiry` 를 함께 고쳐야 한다.
+
+**한 번의 승격 안에서의 순서.** sshd 를 설치하고 시작한다. 그다음 `fetch_main_key` 를 부른다. 마지막으로 키 줄과 `installed.json` 을 쓴다. 이 셋을 UAC 창 한 번으로 한다. 승격된 프로세스는 같은 사용자(같은 SID)여야 한다. 다른 관리자 계정이면 소유하는 폴더가 달라진다. `fetch_main_key` 는 워커 상태의 파일과 폴더를 사용자 SID 소유로 만든다. 실제 승격 실행으로는 아직 시험하지 않았다.
+
+**`fetch_main_key` 는 sshd 를 먼저 요구한다.** 포트에서 sshd 가 배너로 답해야 하므로 sshd 를 시작한 뒤에 부른다. sshd 가 없으면 `None` 을 돌려주고 「cannot ask the main computer for a key yet (sshd_off)」를 로그에 남긴다. `SshOffer.server` 가 비어 있어도 아무것도 보내기 전에 `None` 을 돌려준다. Windows 에서 sshd 를 설치하는 계획은 `sshd_setup` 에 없고 PR9 가 맡는다.
+
+**`rcm setup --apply-ssh-key` 이름.** 웹 페이지 문구(영어와 한국어 `devices.ssh.admin_keys_need_elevation`), doctor(`src/remote_ci_monitor/doctor.py:297`), 문서가 이미 이 명령을 적는다. 명령은 `src` 에 없다. PR9 는 정확히 이 이름으로 명령을 더하거나 이 문구를 모두 고쳐야 한다.
+
+**`state.json` 잠금.** 설치기와 워커가 모두 `ssh/state.json` 을 쓰는데 두 프로세스 사이에 잠금이 없다. PR9 는 잠금을 잡거나 워커를 거쳐 써야 한다.
+
+**`rcm-native-worker.ps1` 의 판.** 이 스크립트의 `$Version = '0.15.1'` 때문에 `test_nw134` 가 실패한다. F26 대로 PR9 가 고친다.
+
+다른 절에서 PR9 로 넘긴 것도 있다.
+
+- `.moving.json` 의 `tasks` 꼴은 `{label: bool}` 이다(13.4).
+- `remote_worker.py:2341` 와 `become.py:548` 는 부를 때마다 자리를 고른다. 레인 스레드에서 오르는 `Moving` 과 어떻게 맞출지가 PR9 에 넘어갔다(13.4).
+- `rcm.exe.new`·`rcm.exe.old`, `data.before-<hid>`·`data.failed-<hid>` 는 여섯 폴더 밖에 있다. 자리는 PR9 가 정한다(13.4).
+- Windows 에서 `rcm setup --role coordinator` 와 `coordinator-worker` 는 설치기가 나올 때까지 거부한다(13.5).
+- `ssh_offer.ADMIN_WANTED` 가 표시 파일 이름을 PR5 와 PR9 에 준다(13.7).
+- WM32 와 WM91·WM157 의 실기 부분은 PR9 와 마지막 실기가 맡는다(13.7).
+
+### 13.10 이 PC 에서만 실패하는 1.1.0 전부터의 시험
+
+M14 를 짓는 동안 기록한 실패 가운데 1.1.0 작업 전부터 있었거나 이 PC 의 환경 때문에 나는 것을 모았다. 같은 기록에 WSL 과 맥의 알려진 실패도 함께 적혀 있어서 그것도 옮겼다.
+
+| 어디서 | 시험 | 기록 |
+|---|---|---|
+| Windows(이 PC, 바탕 `7f380117`) | `tests/test_doctor.py` 60 개, `tests/test_worker_helper_m13.py` 5 개, `tests/test_docs_m5p` 1 개, `tests/test_docs_m5u` 1 개 | 마지막 두 파일은 경로 구분자 때문이다. 진행 기록은 「마지막 확인 전에 고치거나 막는다」고 적었다 |
+| Windows(이 PC, 같은 바탕) | `test_cli_serve_refusal` 수집 실패(`os.geteuid`), `test_local_only`(도우미 TOML 의 역슬래시 경로), mdns errno 이름 시험 넷, `test_release_secrets` 와 `test_pairing_server` 의 POSIX 모드 시험(0600, 0644) | PR4 검증 결과 파일이 적었다. 대조 시험이 POSIX 전용인 변이는 이 호스트에서 대조 초록을 보일 수 없다 |
+| Windows(이 PC) | M10 ssh 시험 모듈 | 바탕과 머리 모두에서 모이지 않는다(`pwd`). PR6 검증 결과 파일이 적었다 |
+| Linux(PR6 검증) | 8 개 | 바탕과 같은 실패다 |
+| Windows(이 PC) | `test_nw134` | rcmw 의 ps1 이 `$Version = '0.15.1'` 이다. F26 대로 PR9 가 고친다 |
+| Windows(이 PC) | `in63` | Windows 호스트에서만 실패한다 |
+| WSL(이 PC) | `test_nw30` | 끝정리 오류가 이 WSL 에서만 난다. 진짜 `~/.config/rcm/worker.toml` 때문이다 |
+| Windows(이 PC) | mutcheck | `PYTHONUTF8=1` 이 있어야 돈다 |
+| Windows | `nw79` 흔들림 | 시험 빚은 옛 M5y 줄에 있었고 M14 것이 아니다 |
+| WSL(바탕) | `test_setup_first_install` 30 개, `test_e2e_handover` 6 개, `test_handover_retire` 3 개, `test_coordinators_merge` 3 개, `test_setup_pick_m8` 2 개, `test_win_install` 의 `nw134`, `test_redgreen`, `test_leave_notifier_m10` | PR4 검증 결과 파일이 적었다. install_*_m8, install_sshd, web 파일은 그 실행에서 뺐다. 가장 큰 파일 8 개의 바탕 실패 86 개는 `origin/dev` `8d0857d9` 에서도 똑같이 실패한다. 물결 1 에서 바탕과 같은 실패는 103 개였다 |
+| WSL, 맥 | `test_web_browser::test_the_page_has_no_inline_style_its_csp_refuses` | `origin/dev` 에서도 실패한다. 다른 세션이 `fix/web-usage-bars-fill-under-csp` 에서 고친다 |
+| 맥(`rcm-ci`) | CSP 시험, `nw134`, `sh24`·`sh25` | `sh24`·`sh25` 는 끝정리에서 흔들린다 |
