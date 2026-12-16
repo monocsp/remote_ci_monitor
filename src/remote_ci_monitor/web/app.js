@@ -7358,6 +7358,10 @@
     var summaries = machineSummaries();
     // 표 문서가 아직 없으면 요약으로 센다 — 접힌 한 줄이 문서가 올 때 바뀌지 않게
     var count = rows.length || summaries.length;
+    // 같은 컴퓨터(host_key)의 줄은 붙여 그리고 머리 글도 컴퓨터를 센다(M15 §4.7). 요약에는 host_key 가 없어
+    // 문서가 오기 전에는 열쇠 없이 센다 — 컴퓨터 수 = 워커 수 = 요약 수
+    var grouped = rows.length ? groupMachineRows(rows, machineList()) : { rows: [], computers: summaries.length, workers: summaries.length };
+    rows = grouped.rows;
     if (!state.machines && summaries.length) {
       failed = summaries.filter(function (m) {
         return (m && Array.isArray(m.problems) ? m.problems : []).some(function (p) { return p && p.code === "check_failed"; });
@@ -7365,7 +7369,7 @@
     }
     var digest = $("[data-machines-digest]");
     if (digest) {
-      digest.textContent = count ? tr("machines.count", { n: count }) + (failed ? " · " + tr("machines.failed_count", { n: failed }) : "") : "";
+      digest.textContent = count ? tr("machines.computers", { n: grouped.computers }) + (grouped.workers > grouped.computers ? " · " + tr("machines.workers", { n: grouped.workers }) : "") + (failed ? " · " + tr("machines.failed_count", { n: failed }) : "") : "";
       digest.className = "n" + (failed ? " warn" : "");
     }
     if (!rows.length) { body.innerHTML = ""; return; }
@@ -7380,7 +7384,7 @@
       var m = findMachine(r.id);
       var red = machineChecks(m).some(function (c) { return c && c.state === "failed"; });
       h += '<tr data-machine="' + esc(r.id) + '"' + (r.alive === false ? ' class="down"' : "") + ">"
-        + '<td class="mname"><div class="mcell"><span class="mono mn" data-cut="mn" title="' + esc(r.name) + '">' + midHtml(r.name) + "</span>" + (r.alive === false ? '<span class="mdown">' + esc(tr("machines.down")) + "</span>" : "") + (r.noJobs ? '<span class="mrole">' + esc(tr("machines.no_lanes")) + "</span>" : "")
+        + '<td class="mname"><div class="mcell"><span class="mono mn" data-cut="mn" title="' + esc(r.name) + '">' + midHtml(r.name) + "</span>" + (r.alive === false ? '<span class="mdown">' + esc(tr("machines.down")) + "</span>" : "") + (r.noJobs ? '<span class="mrole">' + esc(tr("machines.no_lanes")) + "</span>" : "") + (r.sameComputer ? '<span class="msame">' + esc(tr("machines.same_computer")) + "</span>" : "")
         + (r.name !== r.id ? '<span class="sub mono mid" data-cut="mid" title="' + esc(r.id) + '">' + midHtml(r.id) + "</span>" : "") + "</div></td>"
         + '<td class="mhost mono" title="' + esc(r.host) + '"><span class="mhv" data-cut="mhost" title="' + esc(r.host) + '">' + midHtml(r.host) + "</span></td>"
         + '<td class="mfp mono"><div class="clamp" data-cut="mfp" title="' + esc(r.fingerprint) + '">' + fingerprintHtml(r) + "</div></td>"
