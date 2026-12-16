@@ -1096,6 +1096,13 @@ def add_arguments(p: argparse.ArgumentParser) -> None:
     )
     p.add_argument("--port", type=int, metavar="N", help="server port (coordinator roles)")
     p.add_argument(
+        "--revert-network",
+        dest="revert_network",
+        action="store_true",
+        help="Windows: undo what setup did to the firewall and the network category "
+        "(asks for administrator rights once)",
+    )
+    p.add_argument(
         "--data-dir", dest="data_dir", metavar="PATH", help="server data_dir (coordinator roles)"
     )
     p.add_argument(

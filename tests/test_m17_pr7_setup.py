@@ -1,0 +1,458 @@
+"""M17 PR7 — `rcm setup --role coordinator|coordinator-worker` 가 Windows 에서 서비스를 올린다
+(`docs/m17-workplan.md` §4.5, WM39 · WM42 · WM43 · WM44 · WM45 · WM90 · WM126 · WM138).
+
+바깥 세계는 가짜다: 승격(`world.elevate`)은 요청을 모으고 정해 둔 결과를 돌려준다. 진짜 UAC ·
+작업 스케줄러 · 방화벽 · 망 범주는 건드리지 않고, 모든 자리(HOME · USERPROFILE · LOCALAPPDATA ·
+APPDATA · ProgramData · XDG)는 임시 폴더다.
+"""
+
+from __future__ import annotations
+
+import io
+import re
+import subprocess
+import tomllib
+from pathlib import Path
+
+import pytest
+
+from remote_ci_monitor import elevated, setup, winapi
+from remote_ci_monitor.core import setup as core
+
+SID = "S-1-5-21-1-2-3-1001"
+OTHER = "S-1-5-21-9-9-9-2002"
+PYTHONW = r"C:\Tools\rcm venv\Scripts\pythonw.exe"
+LABEL = "com.example.rcm-server-test"
+GUID = "{1A2B3C4D-5E6F-7081-92A3-B4C5D6E7F801}"
+CAFE = "Cafe 한글"
+PORT = 18790
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch) -> Path:
+    h = tmp_path / "home"
+    h.mkdir()
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(h))
+    for name, sub in (
+        ("XDG_CONFIG_HOME", "xdg-config"),
+        ("XDG_DATA_HOME", "xdg-data"),
+        ("XDG_STATE_HOME", "xdg-state"),
+        ("XDG_CACHE_HOME", "xdg-cache"),
+        ("LOCALAPPDATA", "local"),
+        ("APPDATA", "roaming"),
+        ("ProgramData", "programdata"),
+    ):
+        monkeypatch.setenv(name, str(tmp_path / sub))
+    for name in (
+        "RCM_CONFIG",
+        "RCM_SERVER",
+        "RCM_TOKEN",
+        "RCM_WORKER_TOKEN",
+        "RCM_SERVER_DATA_DIR",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.chdir(tmp_path)
+    return h
+
+
+@pytest.fixture
+def no_commands(monkeypatch) -> list:
+    """setup 이 띄우려 한 프로그램. 하나도 띄우지 않는다."""
+    ran: list = []
+
+    def refuse(argv, *a, **k):
+        ran.append(argv)
+        raise AssertionError(f"setup started {argv}")
+
+    monkeypatch.setattr(subprocess, "run", refuse)
+    monkeypatch.setattr(subprocess, "Popen", refuse)
+    return ran
+
+
+def profile(category="Public", name=CAFE, guid=GUID, index=7) -> dict:
+    return {"guid": guid, "name": name, "category": category, "index": index}
+
+
+class Win:
+    """Windows 인 척하는 바깥 세계. 승격 요청은 `requests` 에, 일어난 일의 차례는 `events` 에."""
+
+    def __init__(
+        self, tmp_path: Path, *, answers=None, profiles=None, xml=None, outcome=None, **kw
+    ):
+        self.out, self.err = io.StringIO(), io.StringIO()
+        self.requests: list[elevated.Request] = []
+        self.events: list[str] = []
+        self.cleared = 0
+        self.root = tmp_path
+        self.config = tmp_path / "cfg" / "server.toml"
+        self.service = tmp_path / "cfg" / "service" / f"{LABEL}.xml"
+        self.marked = kw.pop("marked", False)
+        self.profile_list = [] if profiles is None else profiles
+        self.xml = xml
+        self.outcome = outcome or (
+            lambda req: elevated.Outcome(
+                0,
+                ["registered the task", "made the firewall rule rcm-tcp-18790"],
+                ["registered the task", "made the firewall rule rcm-tcp-18790"],
+            )
+        )
+
+        def elevate(req):
+            self.events.append("elevate")
+            self.err_at_elevate = self.err.getvalue()
+            self.requests.append(req)
+            return self.outcome(req)
+
+        def read_profiles():
+            self.events.append("profiles")
+            return list(self.profile_list)
+
+        def task_xml(label):
+            self.events.append("task_xml")
+            return self.xml
+
+        def clear():
+            self.cleared += 1
+
+        fields = {
+            "platform": "win32",
+            "stdin": io.StringIO("" if answers is None else "\n".join(answers) + "\n"),
+            "stdout": self.out,
+            "stderr": self.err,
+            "interactive": lambda: answers is not None,
+            "addresses": lambda: ["192.0.2.5"],
+            "is_local_address": lambda a: True,
+            "port_in_use": lambda host, port: False,
+            "service_loaded": lambda manager, label: False,
+            "host_facts": lambda: {"os": "windows", "arch": "x86_64", "root": False},
+            "find_rcm": lambda: (Path(r"C:\Tools\rcm venv\Scripts\rcm.exe"), False),
+            "services": lambda: [],
+            "base_prefix": r"C:\Program Files\Python312",
+            "task_user": lambda: SID,
+            "pythonw": lambda: PYTHONW,
+            "elevate": elevate,
+            "profiles": read_profiles,
+            "task_xml": task_xml,
+            "revert_wanted": lambda: self.marked,
+            "clear_revert": clear,
+        }
+        fields.update(kw)
+        self.world = setup.World(**fields)
+
+    def argv(self, role="coordinator-worker", *extra: str) -> list[str]:
+        return [
+            "--role",
+            role,
+            "--bind",
+            "127.0.0.1",
+            "--port",
+            str(PORT),
+            "--data-dir",
+            str(self.root / "data"),
+            "--config",
+            str(self.config),
+            "--service-file",
+            str(self.service),
+            "--label",
+            LABEL,
+            "--no-advertise",
+            *extra,
+        ]
+
+    def setup(self, role="coordinator-worker", *extra: str, yes=True) -> int:
+        argv = self.argv(role, *extra)
+        if yes:
+            argv.append("--yes")
+        return setup.run(setup.build_parser().parse_args(argv), self.world)
+
+    @property
+    def text(self) -> str:
+        return self.out.getvalue() + self.err.getvalue()
+
+
+def the_xml(**kw) -> bytes:
+    args = dict(
+        command=PYTHONW,
+        arguments=core.keeper_arguments(r"C:\cfg\server.toml", "serve"),
+        user=SID,
+        label=LABEL,
+        role="server",
+    )
+    args.update(kw)
+    return core.task_xml(**args)
+
+
+# ── 한 번의 승격 (WM39 · WM43) ───────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("role", ["coordinator", "coordinator-worker"])
+def test_wm39_a_server_role_hands_one_request_to_one_administrator_step(
+    home, tmp_path, no_commands, role
+):
+    win = Win(tmp_path)
+    assert win.setup(role) == 0, win.err.getvalue()
+    (req,) = win.requests
+    assert req.mode == "setup" and re.fullmatch(r"[0-9a-f]{32}", req.run_id)
+    assert req.user_sid == SID and req.port == PORT and req.revert is False
+    (spec,) = req.tasks
+    assert (spec.label, spec.role, spec.user, spec.command) == (LABEL, "server", SID, PYTHONW)
+    assert spec.arguments == tuple(core.keeper_arguments(win.config, "serve"))
+    assert elevated.problem(req) is None
+    assert no_commands == []
+
+
+def test_wm39_a_coordinator_worker_is_one_config_with_lanes_and_one_task(home, tmp_path):
+    win = Win(tmp_path)
+    assert win.setup("coordinator-worker") == 0
+    lanes = tomllib.loads(win.config.read_text(encoding="utf-8"))["server"]["lanes"]
+    assert lanes >= 1
+    assert len(win.requests[0].tasks) == 1
+    win = Win(tmp_path / "second")
+    (tmp_path / "second").mkdir()
+    assert win.setup("coordinator") == 0
+    assert tomllib.loads(win.config.read_text(encoding="utf-8"))["server"]["lanes"] == 0
+
+
+def test_wm39_the_staged_task_file_starts_the_keeper_as_a_server(home, tmp_path):
+    win = Win(tmp_path)
+    assert win.setup() == 0
+    facts = core.task_facts(win.service.read_bytes())
+    assert facts.command == PYTHONW and facts.user == SID
+    assert facts.arguments == tuple(core.keeper_arguments(win.config, "serve"))
+    assert (facts.logon, facts.run_level) == ("S4U", "LeastPrivilege")
+    assert b"remote_ci_monitor server" in win.service.read_bytes().replace(b"\x00", b"")
+
+
+def test_wm43_the_firewall_port_is_the_port_of_the_config(home, tmp_path):
+    win = Win(tmp_path)
+    assert win.setup("coordinator", "--port", "9001") == 0
+    assert win.requests[0].port == 9001
+    assert tomllib.loads(win.config.read_text(encoding="utf-8"))["server"]["port"] == 9001
+
+
+def test_wm39_the_summary_names_what_the_step_did_and_the_next_steps(home, tmp_path):
+    win = Win(tmp_path)
+    assert win.setup() == 0
+    text = win.text
+    assert "registered the task" in text and "made the firewall rule rcm-tcp-18790" in text
+    assert "token" in text and "doctor" in text
+    assert "setup registers nothing" not in text  # 승격 단계가 등록했다
+    assert f"schtasks /Query /TN '{LABEL}'" in text  # 나중에 보는 줄
+
+
+def test_wm39_a_worker_role_never_asks_for_the_administrator_step(home, tmp_path, no_commands):
+    win = Win(tmp_path)
+    argv = ["--role", "worker", "--yes", "--server", "http://192.0.2.10:8790", "--pool", "win"]
+    argv += ["--lanes", "1", "--label", LABEL, "--config", str(tmp_path / "w" / "worker.toml")]
+    argv += ["--service-file", str(tmp_path / "w" / "task.xml")]
+    assert setup.run(setup.build_parser().parse_args(argv), win.world) == 0
+    assert win.requests == [] and "profiles" not in win.events
+
+
+def test_wm39_other_platforms_are_unchanged(home, tmp_path):
+    win = Win(tmp_path, platform="darwin", elevate=lambda req: pytest.fail("no elevation here"))
+    assert win.setup() == 0
+    assert win.requests == []
+
+
+def test_a_store_python_writes_nothing_for_a_server_either(home, tmp_path):
+    win = Win(
+        tmp_path, base_prefix=r"C:\Program Files\WindowsApps\PythonSoftwareFoundation.Python.3.12"
+    )
+    assert win.setup() == 1
+    assert not win.config.exists() and win.requests == []
+
+
+def test_without_pythonw_a_server_setup_writes_nothing(home, tmp_path):
+    win = Win(tmp_path, pythonw=lambda: None)
+    assert win.setup() == 1
+    assert not win.config.exists() and win.requests == []
+
+
+# ── 망 범주(WM44 · WM90) ─────────────────────────────────────────────────────
+
+
+def test_wm44_a_public_network_is_asked_about_before_anything_is_changed(home, tmp_path):
+    win = Win(tmp_path, answers=["y"], profiles=[profile()])
+    assert win.setup(yes=False) == 0, win.err.getvalue()
+    assert "Public" in win.err_at_elevate and CAFE in win.err_at_elevate  # 답한 뒤에야 승격
+    (req,) = win.requests
+    assert req.network == (elevated.NetworkChange(guid=GUID, name=CAFE),)
+
+
+def test_wm90_no_leaves_the_category_and_warns_that_others_may_not_reach_the_server(home, tmp_path):
+    win = Win(tmp_path, answers=["n"], profiles=[profile()])
+    assert win.setup(yes=False) == 0
+    assert win.requests[0].network == ()
+    assert "may not reach" in win.text and CAFE in win.text
+
+
+def test_wm44_the_default_answer_is_no(home, tmp_path):
+    win = Win(tmp_path, answers=[""], profiles=[profile()])
+    assert win.setup(yes=False) == 0
+    assert win.requests[0].network == ()
+
+
+def test_wm44_yes_flag_never_asks_and_says_the_network_stays_public(home, tmp_path):
+    win = Win(tmp_path, profiles=[profile()])
+    assert win.setup() == 0
+    assert win.requests[0].network == ()
+    assert "Public" in win.err.getvalue() and "not changed" in win.err.getvalue()
+    assert win.world.stdin.read() == ""  # 아무것도 읽지 않았다
+
+
+def test_wm44_the_question_comes_once_for_all_public_networks(home, tmp_path):
+    two = [profile(), profile(name="Hotel", guid="{00000000-0000-0000-0000-000000000009}", index=9)]
+    win = Win(tmp_path, answers=["y"], profiles=two)
+    assert win.setup(yes=False) == 0
+    assert len(win.requests[0].network) == 2
+    assert win.err.getvalue().count("(y/n)") == 1
+
+
+def test_wm44_a_private_or_domain_network_is_not_asked_about(home, tmp_path):
+    win = Win(tmp_path, answers=[], profiles=[profile("Private"), profile("DomainAuthenticated")])
+    assert win.setup(yes=False) == 0
+    assert win.requests[0].network == () and "(y/n)" not in win.err.getvalue()
+
+
+def test_wm44_a_network_that_cannot_be_read_is_left_and_said(home, tmp_path):
+    def broken():
+        raise OSError("PowerShell did not answer")
+
+    win = Win(tmp_path)
+    win.world.profiles = broken
+    assert win.setup() == 0
+    assert win.requests[0].network == () and "PowerShell did not answer" in win.err.getvalue()
+
+
+def test_wm44_a_network_name_with_control_characters_is_shown_clean(home, tmp_path):
+    win = Win(tmp_path, answers=["n"], profiles=[profile(name="Evil\x1b[2J\nname")])
+    assert win.setup(yes=False) == 0
+    assert "\x1b" not in win.err.getvalue()
+
+
+# ── 승격이 안 될 때(WM45 · WM154) ─────────────────────────────────────────────
+
+
+def test_wm45_a_no_at_the_prompt_writes_nothing_and_exits_1(home, tmp_path):
+    def refused(req):
+        line = "the administrator rights were refused, so nothing was changed"
+        return elevated.Outcome(1, [line], refused=True)
+
+    win = Win(tmp_path, outcome=refused)
+    assert win.setup() == 1
+    assert not win.config.exists() and not win.service.exists()
+    assert "refused" in win.err.getvalue() and "nothing was changed" in win.err.getvalue()
+
+
+def test_wm45_a_step_that_changed_nothing_leaves_the_files_as_they_were(home, tmp_path):
+    win = Win(tmp_path)
+    win.config.parent.mkdir(parents=True)
+    win.config.write_text("# mine\n", encoding="utf-8")
+
+    def failed(req):
+        return elevated.Outcome(1, ["cannot make the firewall rule"], failed=["x"])
+
+    win.outcome = failed
+    assert win.setup("coordinator-worker", "--force", "config") == 1
+    assert win.config.read_text(encoding="utf-8") == "# mine\n"
+    assert not win.service.exists()
+
+
+def test_wm154_a_step_that_stopped_part_way_keeps_the_files_and_says_so(home, tmp_path):
+    def part(req):
+        stopped = "cannot make the firewall rule rcm-tcp-18790 (stopped)"
+        return elevated.Outcome(
+            1, ["registered the task", stopped], ["registered the task"], [stopped]
+        )
+
+    win = Win(tmp_path, outcome=part)
+    assert win.setup() == 1
+    assert win.config.exists() and win.service.exists()  # 등록된 작업이 이 설정을 가리킨다
+    text = win.err.getvalue()
+    assert "registered the task" in text and "stopped" in text and "--force" in text
+
+
+# ── 같은 이름의 다른 작업(WM42) ───────────────────────────────────────────────
+
+
+def test_wm42_a_task_of_that_name_with_another_program_stops_before_anything_is_written(
+    home, tmp_path
+):
+    win = Win(tmp_path, xml=the_xml(command=r"C:\Evil\pythonw.exe"))
+    assert win.setup() == 1
+    assert win.requests == [] and not win.config.exists() and not win.service.exists()
+    text = win.err.getvalue()
+    assert f"schtasks /Delete /TN {LABEL}" in text and f"schtasks /End /TN {LABEL}" in text
+    assert "program" in text
+
+
+def test_wm42_a_task_of_another_account_stops_too(home, tmp_path):
+    win = Win(tmp_path, xml=the_xml(user=OTHER))
+    assert win.setup() == 1
+    assert win.requests == [] and "account" in win.err.getvalue()
+
+
+def test_wm42_the_same_task_is_not_a_conflict(home, tmp_path):
+    win = Win(tmp_path)
+    win.xml = core.task_xml(
+        command=PYTHONW,
+        arguments=core.keeper_arguments(win.config, "serve"),
+        user=SID,
+        label=LABEL,
+        role="server",
+    )
+    assert win.setup() == 0
+    assert len(win.requests) == 1
+
+
+def test_wm42_a_task_that_cannot_be_read_is_left_to_the_administrator_step(home, tmp_path):
+    def unreadable(label):
+        raise OSError("access denied")
+
+    win = Win(tmp_path, task_xml=unreadable)
+    assert win.setup() == 0
+    assert len(win.requests) == 1
+
+
+# ── 되돌리기 표시(WM126 · WM138) ──────────────────────────────────────────────
+
+
+def test_wm126_the_revert_mark_asks_the_step_to_revert_and_is_cleared_after_success(home, tmp_path):
+    win = Win(tmp_path, marked=True)
+    assert win.setup() == 0
+    assert win.requests[0].revert is True and win.cleared == 1
+
+
+def test_wm126_the_mark_stays_when_the_step_fails(home, tmp_path):
+    win = Win(tmp_path, marked=True, outcome=lambda req: elevated.Outcome(1, ["no"], failed=["no"]))
+    assert win.setup() == 1
+    assert win.cleared == 0
+
+
+def test_wm126_without_a_mark_nothing_is_reverted_or_cleared(home, tmp_path):
+    win = Win(tmp_path)
+    assert win.setup() == 0
+    assert win.requests[0].revert is False and win.cleared == 0
+
+
+def test_wm138_the_mark_is_a_yes_or_no_never_content(home, tmp_path, monkeypatch):
+    state = Path(setup.paths.state_dir(xdg=False, name="revert-wanted"))
+    assert setup.revert_wanted() is False
+    state.mkdir(parents=True, exist_ok=True)
+    (state / "revert-wanted").write_text(
+        '{"rules": ["*"], "profile": {"guid": "x"}}', encoding="utf-8"
+    )
+    assert setup.revert_wanted() is True
+    setup.clear_revert()
+    assert not (state / "revert-wanted").exists()
+    setup.clear_revert()  # 없어도 조용하다
+
+
+def test_wm138_the_default_hooks_do_not_touch_this_machine_when_not_windows(monkeypatch):
+    monkeypatch.setattr(winapi, "IS_WINDOWS", False)
+    assert setup._profiles() == []
+    assert setup._task_xml("x") is None
+    out = setup._elevate(elevated.Request(run_id="a" * 32, user_sid=SID))
+    assert out.code == 1 and "Windows" in "\n".join(out.lines)

@@ -233,6 +233,17 @@ class Real:
             raise ValueError("not a plain rule name")
         return parse_rule(self._ps(_rule_get(name)))
 
+    def task_xml(self, label: str) -> bytes | None:
+        """등록된 작업의 XML. 없으면 None, 못 읽으면 `OSError`. 라벨은 평범한 이름이어야 한다."""
+        if _SAFE_NAME.fullmatch(label) is None:
+            raise ValueError("not a plain task name")
+        text = self._ps(
+            PREAMBLE + f"$t = Get-ScheduledTask -TaskPath '\\' -TaskName '{label}'"
+            " -ErrorAction SilentlyContinue\n"
+            "if ($t) { Export-ScheduledTask -InputObject $t }\n"
+        )
+        return text.encode("utf-8") if text.strip() else None
+
     def firewall_new(
         self, name: str, display: str, protocol: str, port: int, program: str = "Any"
     ) -> tuple[bool, str]:

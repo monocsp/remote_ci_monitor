@@ -4407,6 +4407,8 @@ def _init_worker_service(args: argparse.Namespace, config: Path) -> int:
     """`--service-file PATH` — 서비스 파일**만** 쓴다. worker.toml 은 안 건드린다(이미 있어도 된다).
     `launchctl` · `systemctl` 은 부르지 않고 다음에 칠 명령을 찍는다."""
     target = Path(args.service_file).expanduser().absolute()
+    if winapi.IS_WINDOWS:
+        return _init_worker_task(args, config, target)
     if sys.platform == "darwin":
         kind = "launchd"
     elif sys.platform.startswith("linux"):
@@ -4450,6 +4452,50 @@ def _init_worker_service(args: argparse.Namespace, config: Path) -> int:
             f"next: put it in ~/.config/systemd/user/, then "
             f"systemctl --user enable --now {target.name}"
         )
+    return 0
+
+
+def _init_worker_task(args: argparse.Namespace, config: Path, target: Path) -> int:
+    """Windows 의 `--service-file PATH` — 부팅 작업 XML **만** 쓴다(M17 §4.5). 등록은 하지 않는다:
+    사람이 관리자 PowerShell 에 칠 `schtasks` 줄을 찍는다. `rcm setup --role worker` 가 쓰는 것과
+    같은 파일이다."""
+    core = setup_cmd.core
+    if target.exists() and not args.force:
+        return _usage(f"refusing to overwrite {target} (use --force)")
+    if core.store_python(sys.base_prefix):
+        return _usage(setup_cmd.STORE_PYTHON)
+    pythonw = setup_cmd.find_pythonw()
+    if pythonw is None:
+        return _usage(
+            "there is no pythonw.exe next to this Python, and the boot task starts the worker "
+            "with it — run rcm from a Python that has one"
+        )
+    try:
+        user = winapi.user_sid()
+    except OSError as e:
+        return _usage(f"cannot tell which account the boot task would run as: {e.strerror or e}")
+    try:
+        data = core.task_xml(
+            command=pythonw,
+            arguments=core.keeper_arguments(config),
+            user=user,
+            label=WORKER_SERVICE_LABEL,
+        )
+    except ValueError as e:
+        return _usage(f"cannot write the boot task: {e}")
+    try:
+        write_private(target, data, 0o644)
+    except OSError as e:
+        return _usage(f"cannot write {target}: {e.strerror or e}")
+    print(target, flush=True)
+    task = core.task_lines(WORKER_SERVICE_LABEL, target)
+    _info(
+        f'the task reads its token from {config} (token = "…") — '
+        "your shell's RCM_WORKER_TOKEN does not reach it"
+    )
+    _info("next — register it yourself (rcm registers nothing), in an administrator PowerShell:")
+    _info(f"  {task['register']}")
+    _info(f"  status: {task['status']}   stop: {task['end']}   start: {task['start']}")
     return 0
 
 
@@ -8096,18 +8142,11 @@ def _follow_first(execve: Any) -> int | None:
 
 def _refused_on_windows(args: argparse.Namespace) -> str | None:
     """Windows 에서 아직 안 하는 명령이면 그 문장(M5y §4.10 → M17 §4.1). 코디네이터 명령은 PR4 가
-    열었다: `serve` · `token` · `init server` · `gc --dry-run --config` · `check --config` ·
-    서버 역할의 `doctor`. 남는 것은 서버 역할의 `setup` 과 `init worker --service-file` 이고 PR7 이
-    마저 뺀다. 데이터 폴더 · DB · 키 · 서비스 파일을 만들기 전에 부른다."""
-    what = None
-    if args.command == "setup" and args.role in setup_cmd.core.SERVER_ROLES:
-        what = f"rcm setup --role {args.role}"
-    elif args.command == "init" and args.init_kind == "worker" and args.service_file:
-        return winrules.not_supported(
-            "rcm init worker --service-file",
-            "use rcm setup --role worker, which writes the task that starts the worker at boot",
-        )
-    return winrules.not_supported(what) if what else None
+    열었고(`serve` · `token` · `init server` · `gc --dry-run --config` · `check --config` · 서버
+    역할의 `doctor`), 남은 둘 — 서버 역할의 `setup` 과 `init worker --service-file` — 은 PR7 이 열어
+    지금은 거절하는 명령이 없다. 거절이 다시 필요하면 이 자리에 `winrules.not_supported` 로 쓴다.
+    데이터 폴더 · DB · 키 · 서비스 파일을 만들기 전에 부른다."""
+    return None
 
 
 def _windows_output() -> None:

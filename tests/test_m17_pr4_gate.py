@@ -10,7 +10,7 @@ import pytest
 
 from remote_ci_monitor import cli, doctor, winapi
 
-#: PR4 가 여는 명령 — 예전에는 모두 종료 2 로 거절했다
+#: PR4 와 PR7 이 여는 명령 — 예전에는 모두 종료 2 로 거절했다
 OPENED = [
     ["serve", "--config", "server.toml"],
     ["token", "--config", "server.toml", "list"],
@@ -20,12 +20,10 @@ OPENED = [
     ["doctor", "--role", "coordinator"],
     ["doctor", "--role", "coordinator-worker"],
     ["init", "server"],
-]
-#: 남는 거절 — `init worker --service-file` 은 PR7, 서버 역할의 `setup` 도 PR7 이 연다
-STILL_REFUSED = [
-    (["init", "worker", "--service-file", "worker.xml"], "rcm init worker --service-file"),
-    (["setup", "--role", "coordinator", "--yes"], "rcm setup --role coordinator"),
-    (["setup", "--role", "coordinator-worker", "--yes"], "rcm setup --role coordinator-worker"),
+    # PR7 이 마저 연다 — 서버 역할의 setup 과 init worker --service-file
+    ["setup", "--role", "coordinator", "--yes"],
+    ["setup", "--role", "coordinator-worker", "--yes"],
+    ["init", "worker", "--service-file", "worker.xml"],
 ]
 
 
@@ -38,12 +36,6 @@ def on_windows(monkeypatch) -> None:
 def test_wm11_the_windows_gate_lets_every_coordinator_command_through(argv, on_windows):
     # WM11 의 단위 짝 — 연 명령이 다시 거절되면 변이 win-coordinator-command-refused-again 이 잡힌다
     assert cli._refused_on_windows(cli.build_parser().parse_args(argv)) is None
-
-
-@pytest.mark.parametrize(("argv", "what"), STILL_REFUSED, ids=[w for _, w in STILL_REFUSED])
-def test_wm11_the_windows_gate_still_refuses_what_pr7_opens(argv, what, on_windows):
-    refused = cli._refused_on_windows(cli.build_parser().parse_args(argv))
-    assert (refused or "").startswith(f"'{what}'")
 
 
 def test_wm11_main_runs_serve_on_windows_instead_of_refusing(on_windows, monkeypatch, capsys):

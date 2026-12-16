@@ -307,6 +307,34 @@ def rule_differences(name: str, rule: Mapping[str, Any]) -> list[str]:
     ]
 
 
+def task_differences(
+    found: core.TaskFacts, wanted: core.TaskFacts, account_sid: Callable[[str], str]
+) -> list[str]:
+    """등록된 작업과 등록하려는 작업의 다른 점(`account` · `logon` · `rights` · `program`). 비면
+    같은 작업이다. 스케줄러는 계정을 이름으로 답할 수 있어 SID 로 풀어 견준다. 못 풀면 다른
+    계정이다. `program` 은 프로그램 경로와 인자를 함께 본다."""
+
+    def sid_of(user: str) -> str:
+        if _SID.fullmatch(user):
+            return user
+        try:
+            return account_sid(user)
+        except OSError:
+            return ""
+
+    words = []
+    if not found.user or not _same_sid(sid_of(found.user), sid_of(wanted.user)):
+        words.append("account")
+    if found.logon.casefold() != wanted.logon.casefold():
+        words.append("logon")
+    if found.run_level.casefold() != wanted.run_level.casefold():
+        words.append("rights")
+    line = [(f.command.strip(), *(a.strip() for a in f.arguments)) for f in (found, wanted)]
+    if [w.casefold() for w in line[0]] != [w.casefold() for w in line[1]]:
+        words.append("program")
+    return words
+
+
 class _Run:
     def __init__(self, req: Request, world: Any, store: installed.Store, out: Outcome) -> None:
         self.req, self.world, self.store, self.out = req, world, store, out
@@ -502,17 +530,7 @@ class _Run:
             return ""
 
     def differences(self, found: core.TaskFacts, wanted: core.TaskFacts) -> list[str]:
-        words = []
-        if not _same_sid(self.sid_of(found.user), self.sid_of(wanted.user)) or not found.user:
-            words.append("account")
-        if found.logon.casefold() != wanted.logon.casefold():
-            words.append("logon")
-        if found.run_level.casefold() != wanted.run_level.casefold():
-            words.append("rights")
-        line = [(f.command.strip(), *(a.strip() for a in f.arguments)) for f in (found, wanted)]
-        if [w.casefold() for w in line[0]] != [w.casefold() for w in line[1]]:
-            words.append("program")
-        return words
+        return task_differences(found, wanted, self.world.account_sid)
 
     # 방화벽(WM43 · WM108 · WM127 · WM153)
 
@@ -678,17 +696,6 @@ class RealWorld(winnet.Real):
             )
         except subprocess.SubprocessError as e:
             raise OSError(f"schtasks could not be run ({e})") from None
-
-    def task_xml(self, label: str) -> bytes | None:
-        """등록된 작업의 XML. 없으면 None, 못 읽으면 `OSError`. 라벨은 검사를 거쳤다."""
-        if _LABEL.fullmatch(label) is None:
-            raise ValueError("not a plain task name")
-        text = self._ps(
-            winnet.PREAMBLE + f"$t = Get-ScheduledTask -TaskPath '\\' -TaskName '{label}'"
-            " -ErrorAction SilentlyContinue\n"
-            "if ($t) { Export-ScheduledTask -InputObject $t }\n"
-        )
-        return text.encode("utf-8") if text.strip() else None
 
     def task_create(self, label: str, xml: bytes) -> None:
         staged = self.store.stage(xml, ".xml")
