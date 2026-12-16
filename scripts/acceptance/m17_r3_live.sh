@@ -89,6 +89,7 @@ D="$HOME/.local/share/${PREFIX}${NAME}"
 [ ! -e "$D" ] || die "$D exists — pick another M17_NAME (this script never deletes a folder)"
 mkdir -p "$(dirname "$D")" && mkdir "$D" && mkdir "$D/home" "$D/out" || die "cannot make $D"
 mkdir -p "$D/home/.config" "$D/home/.local/share" "$D/home/.cache" "$D/home/.local/state" "$D/home/local"
+mkdir -p "$D/home/roaming" "$D/home/programdata" "$D/temp"
 win_path() { if command -v cygpath >/dev/null 2>&1; then cygpath -w "$1"; else echo "$1"; fi; }
 ISO=(
   "HOME=$D/home"
@@ -98,6 +99,11 @@ ISO=(
   "XDG_STATE_HOME=$D/home/.local/state"
   "USERPROFILE=$(win_path "$D/home")"
   "LOCALAPPDATA=$(win_path "$D/home/local")"
+  "APPDATA=$(win_path "$D/home/roaming")"
+  "ProgramData=$(win_path "$D/home/programdata")"
+  "ALLUSERSPROFILE=$(win_path "$D/home/programdata")"
+  "TEMP=$(win_path "$D/temp")"
+  "TMP=$(win_path "$D/temp")"
 )
 OUT="$D/out"
 SUMMARY="$OUT/summary.txt"
@@ -155,6 +161,9 @@ rcmcmd() { env "${ISO[@]}" "${RCM[@]}" "$@"; }
 rcmcmd token --config "$D/server.toml" add verifier >"$D/client.token" 2>"$OUT/token.err" || die "token add failed"
 rcmcmd token --config "$D/server.toml" add --worker m17-py >"$D/py.token" 2>>"$OUT/token.err" || die "worker token add failed"
 rcmcmd token --config "$D/server.toml" add --worker m17-rs >"$D/rs.token" 2>>"$OUT/token.err" || die "worker token add failed"
+private "$D/client.token"
+private "$D/py.token"
+private "$D/rs.token"
 
 env "${ISO[@]}" "${RCM[@]}" serve --config "$D/server.toml" >"$OUT/server.log" 2>&1 &
 PIDS+=("$!")
