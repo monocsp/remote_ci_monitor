@@ -105,3 +105,9 @@ command was waiting for` 와 함께 3 으로 끝난다. 워커가 옮긴 곳을 
 `RCM_CLIENT_VERSION=installed` 를 두면 따라가지 않는다. 처음 설치할 때와 설치한 `rcm` 자체를
 올릴 때는 `examples/session/update-client.sh` 를 쓴다
 ([클라이언트를 서버 판에 맞추기](operating.md#keeping-clients-on-the-servers-version)).
+
+`rcm check` 의 `client` 줄은 클라이언트가 서버의 `min_client_version` 밑일 때만 실패한다. 그
+값은 와이어 계약이 깨질 때만 오른다. 그래서 여러 판 뒤처졌어도 하한 위면 실패가 아니라 `warn` 이고,
+하한은 그 자리에 둔다. 실패한 줄은 서버가 클라이언트보다 새로우면 `older` 를, 아니면
+`below min client v<F>`(`<F>` 는 하한)를 말한다. 판을 고정하지 않은(`RCM_CLIENT_VERSION` 이
+`installed` 가 아닌) `rcm` 은 서버 판을 따라가고, 줄의 꼬리가 따라갔는지 말한다.

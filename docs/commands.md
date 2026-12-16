@@ -108,3 +108,10 @@ server runs another version, the next command downloads the server's own client,
 sha256 and runs it (`RCM_CLIENT_VERSION=installed` turns that off). Use
 `examples/session/update-client.sh` for the first install and to upgrade the installed `rcm`
 itself ([keeping clients on the server's version](operating.md#keeping-clients-on-the-servers-version)).
+
+`rcm check` fails its `client` row only when the client is below the server's `min_client_version`.
+That number rises only when the wire contract breaks, so a client that is many versions behind but
+above it is a `warn`, not a failure, and the floor stays where it is. A failing row says
+`older` when the server is newer than the client, and `below min client v<F>` otherwise (`<F>`
+is the floor). An `rcm` that does not pin its version (`RCM_CLIENT_VERSION` is not `installed`)
+follows the server's version, and the tail of the row says whether it did.
