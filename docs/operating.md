@@ -2570,8 +2570,12 @@ the account:
   the user file. Before the installer elevates, the worker asks the coordinator for its key with
   the usual offer and only keeps the key's fingerprint; the installer puts one rcm line with that
   key into the file (valid 30 days) and records it in `%ProgramData%\rcm\installed.json`.
-  While that record holds the key it last received and has not expired, the worker sends no offer
-  at all, so the coordinator keeps the key. Otherwise it says `admin_keys_need_elevation` and
+  While that record holds the key it last received, names this pairing, has not expired and is
+  not more than 31 days ahead, the worker sends no offer at all, so the coordinator keeps the
+  key; a local problem such as `sshd_off` is then only shown by `rcm doctor`. The record is
+  trusted only while other accounts cannot replace it or its folder. For one day after the
+  worker received the key it also sends nothing, so the installer has time to put the line in.
+  Otherwise it says `admin_keys_need_elevation` and
   leaves an empty mark, `ssh-admin-wanted`, in its state folder; the installer changes or removes
   the line when it runs elevated again, or run `rcm setup --apply-ssh-key` in an administrator
   window. `rcm leave` leaves that line; it closes by itself when it expires. `rcm doctor` says so,
