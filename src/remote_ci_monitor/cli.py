@@ -86,6 +86,10 @@ from remote_ci_monitor.client import (
     wait_for_job,
 )
 from remote_ci_monitor.config import (
+    _INPUT_KEYS,
+    _NEEDS_KEYS,
+    _PRESET_KEYS,
+    _RETRY_KEYS,
     RELEASE_REQUIRED_ROLES,
     RELEASE_ROLES,
     ConfigError,
@@ -110,6 +114,7 @@ from remote_ci_monitor.core.model import (
     CANCELLING,
     EXIT_CODE_BY_STATE,
     EXIT_UNKNOWN,
+    INPUT_TYPES,
     PLACEMENT_CAPABLE,
     REASON_WORKER_UNREACHABLE_GRACE,
     RETRIED,
@@ -3766,8 +3771,51 @@ def cmd_logs(args: argparse.Namespace) -> int:
     return 0
 
 
+def _presets_keys(client: Client) -> int:
+    """`rcm presets --keys` — 이 rcm 이 받는 설정 키를 JSON 문서 하나로 찍는다(M15 §4.3).
+
+    서버 판과 다르거나 개발 설치(editable · source)면 거절한다 — 그 목록은 서버가 읽는 목록이
+    아닐 수 있다. 서버에는 `/api/health` 하나만 묻는다.
+    """
+    try:
+        h = client.health()
+    except ClientError as e:
+        return _client_fail(client, "presets --keys failed", e)
+    raw = h.get("version") if isinstance(h, dict) else None
+    server_v = raw if isinstance(raw, str) and raw else None
+    if server_v != __version__:  # mutcheck: m15-keys-version-mismatch-passes
+        shown_v = f"v{follow.clean(server_v)}" if server_v else "an unknown version"
+        _err(
+            f"presets --keys: this rcm is v{__version__} and the server runs {shown_v}"
+            " — the list would be this build's; run it without --no-follow"
+        )
+        return USAGE_EXIT
+    st = follow.current_state()
+    released = (st is not None and st.followed) or follow.install_kind() == "wheel"
+    if not released:  # mutcheck: m15-keys-dev-install-passes
+        _err(
+            f"presets --keys: this rcm is a {follow.install_kind()} install of v{__version__};"
+            f" a development tree can carry keys the server's v{server_v} does not"
+            f" — use a release install of v{server_v}"
+        )
+        return USAGE_EXIT
+    doc = {
+        "keys_version": 1,
+        "rcm_version": __version__,
+        "preset_keys": sorted(_PRESET_KEYS),
+        "input_keys": sorted(_INPUT_KEYS),
+        "input_types": list(INPUT_TYPES),
+        "needs_keys": sorted(_NEEDS_KEYS),
+        "retry_keys": sorted(_RETRY_KEYS),
+    }
+    print(json.dumps(doc, sort_keys=True, separators=(",", ":"), ensure_ascii=False), flush=True)
+    return 0
+
+
 def cmd_presets(args: argparse.Namespace) -> int:
     client = _client(args, need_token=False)
+    if args.keys:
+        return _presets_keys(client)
     try:
         doc = client.status()
     except ClientError as e:
@@ -7621,7 +7669,16 @@ def build_parser() -> argparse.ArgumentParser:
     logs.set_defaults(func=cmd_logs)
 
     presets = sub.add_parser("presets", help="list presets and their inputs")
-    presets.add_argument("--json", action="store_true")
+    presets_fmt = presets.add_mutually_exclusive_group()
+    presets_fmt.add_argument("--json", action="store_true")
+    presets_fmt.add_argument(
+        "--keys",
+        action="store_true",
+        help=(
+            "print the config keys this rcm accepts, as one JSON document "
+            "(refused unless this rcm is the server's release)"
+        ),
+    )
     client_opts(presets)
     presets.set_defaults(func=cmd_presets)
 
