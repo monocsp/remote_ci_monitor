@@ -1651,3 +1651,119 @@ def test_cw1_the_hello_fits_in_what_is_left_of_the_round(monkeypatch):
     unbounded = watchmod.ServerCheck("http://127.0.0.1:8787", "s", "/py", clock=clock)
     unbounded.ensure()  # `--check` 에는 바퀴가 없다
     assert seen[-1] == watchmod.HELLO_TIMEOUT
+
+
+# ── M15 PR2: 감시기의 취소 — `--any-requester` · 종료 코드 · 다음 바퀴에 다시 (RQ68 · RQ72) ──
+
+ANY = "--any-requester"
+DENIED = (
+    "rcm: cancel: job #12 is not this session's (RCM_LABEL=a; submitted by b) "
+    "and this machine has no record that this session submitted or joined it"
+)
+
+
+def events(rig) -> list[str]:
+    """로그 줄 `<시각> <repo> <사건>` 의 사건 부분."""
+    return [line.split(" ", 2)[2] for line in rig.log().splitlines() if line.count(" ") >= 2]
+
+
+def taken_over_ready(rig) -> None:
+    """h11 의 준비 — 큐의 잡 #12 가 걸려 있고 GitHub Actions 가 같은 커밋을 가로챘다."""
+    rig.add_pr(7, S1, "feat/x")
+    rig.exe.set(run={"stdout": submitted(12, S1)})
+    rig.job(12, state="queued", reason=None)
+    rig.run()
+    rig.clock.advance(1800)
+    rig.gh.add_status(
+        S1,
+        Status(
+            "error",
+            "taken-over · GitHub Actions run 1",
+            creator="github-actions[bot]",
+            at=rig.clock.now,
+        ),
+    )
+
+
+@pytest.mark.parametrize("case", ["a", "b", "c", "d", "e", "f"])
+def test_rq68_the_watcher_cancels_with_any_requester_and_reads_the_exit_code(
+    rig, monkeypatch, case
+):
+    taken_over_ready(rig)
+    old_rcm = "rcm: error: unrecognized arguments: --any-requester"
+    plans = {
+        "a": {"stdout": {"job_id": 12, "state": "cancelling"}},
+        "b": {"rc": 2, "stderr": DENIED},
+        "c": [{"rc": 2, "stderr": old_rcm}, {"rc": 0}],
+        "d": {"stdout": {"job_id": 12, "left": True}},
+        "e": {"sleep": 5},
+        "f": {},
+    }
+    rig.exe.set(cancel=plans[case])
+    if case == "e":
+        monkeypatch.setattr(watchmod, "RCM_TIMEOUT", 0.5)
+    if case == "f":  # 잡을 낸 뒤 설정의 rcm 경로가 없는 파일이 된다
+        rig.config.write_text(
+            rig.config.read_text().replace(str(rig.exe.path), str(rig.tmp / "gone" / "rcm"))
+        )
+    rig.run()
+    ev = events(rig)
+    ok = "cancel #12 taken-over"
+    failed = [e for e in ev if e.startswith("cancel #12 failed")]
+    flagged = ["cancel", "12", ANY]
+    if case in ("a", "b", "d"):
+        assert rig.exe.argvs("cancel") == [flagged]
+    if case == "a":
+        assert ev.count(ok) == 1 and failed == []
+    if case == "b":
+        assert ev.count("cancel #12 failed (exit 2) taken-over") == 1 and ok not in ev
+    if case == "c":
+        assert rig.exe.argvs("cancel") == [flagged, ["cancel", "12"]]
+        assert ev.count(ok) == 1 and failed == []
+    if case == "d":
+        assert ev.count("left join of #12 (job keeps running) taken-over") == 1
+        assert not [e for e in ev if e.startswith("cancel #12")]
+    if case in ("e", "f"):
+        stem = "rcm cancel timeout after" if case == "e" else "rcm cancel could not start"
+        cause = next(i for i, e in enumerate(ev) if e.startswith(stem))
+        line = "cancel #12 failed (no answer from rcm) taken-over"
+        assert ev.count(line) == 1 and ev.index(line) > cause and ok not in ev
+
+
+@pytest.mark.parametrize("case", ["a", "b", "c", "d", "e"])
+def test_rq72_a_failed_cancel_is_tried_again_on_the_next_round(rig, case):
+    rig.exe.set(cancel=[{"rc": 2, "stderr": DENIED}, {"rc": 0}])
+    flagged = ["cancel", "12", ANY]
+    if case in ("a", "d"):
+        taken_over_ready(rig)
+        rig.run()
+    elif case == "b":
+        rig.add_pr(7, S1, "feat/x")
+        rig.exe.set(run={"stdout": submitted(12, S1)})
+        rig.job(12, state="queued", reason="worker_down")
+        rig.run()
+        rig.clock.advance(110)
+        rig.run()
+        rig.clock.advance(11)  # 막힌 지 120초를 넘겼다
+        rig.run()
+    else:  # c · e — 닫힌 PR 의 큐 잡. 두 번째 바퀴에서 취소가 한 번 실패한다
+        close_pr_after_queued(rig)
+    first = [e for e in events(rig) if e.startswith("cancel #12")]
+    assert len(first) == 1 and first[0].startswith("cancel #12 failed (exit 2)"), first
+    if case == "d":
+        rig.job(12, state="cancelled", reason=None, finished_at=iso(rig.clock.now))
+    if case == "e":
+        rig.job(12, **ours(state="running", reason=None))
+    rig.clock.advance(61)
+    rig.run()
+    if case in ("d", "e"):  # 끝났거나 돌기 시작한 잡은 다시 취소하지 않는다
+        assert rig.exe.argvs("cancel") == [flagged]
+        return
+    assert rig.exe.argvs("cancel") == [flagged, flagged]
+    assert sum(e.startswith("cancel #12 failed") for e in events(rig)) == 1
+    rig.clock.advance(61)
+    rig.run()
+    assert len(rig.exe.argvs("cancel")) == 2  # 성공한 뒤에는 다시 부르지 않는다
+    if case == "b":
+        errors = [p for p in rig.posts(S1) if p["description"] == "unavailable · #12 · worker_down"]
+        assert len(errors) == 1
