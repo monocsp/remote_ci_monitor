@@ -762,8 +762,12 @@ def test_wm128_the_same_adapter_on_another_network_is_left_alone(pd, sec):
     recorded_state(pd, sec)
     world = FakeWorld()
     world.profile_list = [profile(name="Home", category="Private")]
-    go(pd, world, revert_request())
+    out = go(pd, world, revert_request())
     assert not world.ops("set_category")
+    # R2-2: 연결돼 있지 않은 것과 같다 — 기록을 두고 실패로 말한다(붙어 있는 망의 이름이 다르다)
+    assert out.code == 1 and len(record(pd)["network"]["profiles"]) == 1
+    text = " ".join(out.lines)
+    assert "not reverted" in text and "Home" in text and SSID in text
 
 
 def test_wm128_a_category_the_user_changed_since_is_left_alone(pd, sec):

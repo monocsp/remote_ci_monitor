@@ -558,9 +558,14 @@ class _Run:
                 "`rcm setup --revert-network` again"
             )
             return  # mutcheck: win-not-connected-network-forgotten
-        if found[0]["name"] != name:
-            self.say(f"network {guid} is not the one rcm changed; it was left as it is")
-        elif found[0]["category"] != after:
+        if found[0]["name"] != name:  # 같은 어댑터에 다른 망 — 연결 안 된 것과 같이 센다(R2-2)
+            self.soft(
+                f"network {_clean(name)} {guid} not reverted: the adapter is on "
+                f"{_clean(found[0]['name'])} now; connect to the recorded network and run "
+                "`rcm setup --revert-network` again"
+            )
+            return  # mutcheck: win-renamed-network-forgotten
+        if found[0]["category"] != after:
             self.say(f"network {_clean(name)} is no longer {after}; it was left as it is")
         else:
             index = found[0]["index"]

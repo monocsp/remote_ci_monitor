@@ -35047,6 +35047,17 @@ MUTANTS = (
             "test_s4_the_cleanup_does_not_revert_entries_this_run_did_not_make",
         ),
     ),
+    Mutant(
+        # 같은 어댑터의 다른 망을 「이미 되돌렸다」로 세고 기록을 지운다(R2-2)
+        name="win-renamed-network-forgotten",
+        path="src/remote_ci_monitor/elevated.py",
+        old="            return  # mutcheck: win-renamed-network-forgotten\n",
+        new="",
+        tests=(
+            "tests/test_m17_pr7_elevated.py::"
+            "test_wm128_the_same_adapter_on_another_network_is_left_alone",
+        ),
+    ),
 )
 
 
