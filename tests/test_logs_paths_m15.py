@@ -452,7 +452,14 @@ def test_rq65_logs_stops_when_the_offset_header_is_missing(
     """(a) 머리글 없는 서버 — 요청한 offset 이 돌아오므로 한 번 읽고 끝난다. 오늘도 1번이라 기준
     커밋에서 초록이다."""
 
+    served: set[str] = set()
+
     def route(path: str) -> Reply:
+        # 한 번 답한 경로(+offset)를 또 읽으면 500 — 멈춤 조건이 빠진 변이는 종료 2 로 끝난다
+        if path.startswith("/jobs/7/log"):
+            if path in served:
+                return jreply({"error": "boom"}, 500)
+            served.add(path)
         if path == "/jobs/7/log?offset=0":
             return chunk(b"chunk-1\n", None)
         if path.startswith("/jobs/7/log"):
@@ -477,7 +484,13 @@ def test_rq65_logs_stops_when_the_next_offset_does_not_move(
     """(b) 첫 응답은 바르고 둘째 응답의 다음 offset 이 요청한 offset(8)과 같다 — 둘째 조각을 찍고
     멈춘다. 셋째 요청(500)에 닿으면 안 된다."""
 
+    served: set[str] = set()
+
     def route(path: str) -> Reply:
+        if path.startswith("/jobs/7/log"):
+            if path in served:
+                return jreply({"error": "boom"}, 500)
+            served.add(path)
         if path == "/jobs/7/log?offset=0":
             return chunk(b"chunk-1\n", 8)
         if path == "/jobs/7/log?offset=8":
@@ -635,6 +648,46 @@ def test_rq66_python_worker_sends_no_repo_secret_with_the_materialize_lines(make
                     assert needle not in text, f"{needle} is in {path}"
     finally:
         proxy.close()
+
+
+@needs_git
+@pytest.mark.slow
+def test_rq66_failing_fetch_with_credentials_in_the_url_leaks_nothing_to_the_server_log(
+    make_stack, tmp_path
+):
+    """URL 에 비밀이 든 저장소의 가져오기가 실패해도 `[git] <stderr>` 줄이 서버 잡 로그와
+    `rcm logs` 스트림에 비밀을 싣지 않는다."""
+    remote = build_remote(tmp_path)
+    st = make_stack(repo_url=remote.url)
+    cfg = st.server.config
+    cfg.write_text(cfg.read_text() + APP2.format(url=remote.url))
+    secret = "pass" + "word-in-the-failing-url-q"
+    user = "x-access-token"
+    bad_url = f"file://{user}:{secret}@localhost{tmp_path}/no-such-repo.git"
+    worker_toml = tmp_path / "worker.toml"
+    worker_toml.write_text(
+        f'[[repos]]\nname = "app"\nurl = "{remote.url}"\n'
+        f'\n[[repos]]\nname = "app2"\nurl = "{bad_url}"\n'
+    )
+    st.start(worker_config=worker_toml)
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    out = rcm(*("run", "deploy2", "--ref", "main", "--no-wait", "--no-join"), env=st.env, cwd=cwd)
+    assert out.returncode == 0, (out.stdout, out.stderr)
+    jid = int(last_json(out.stdout)["job_id"])
+    done = st.wait_terminal(jid, 60)
+    assert done["state"] != "succeeded", done
+    text = server_log(st, jid)
+    assert "[rcm] fetching main from app2\n" in text, text[:400]
+    streamed = rcm("logs", str(jid), env=st.env, cwd=cwd)
+    for needle in (secret, user):
+        assert needle not in text, f"{needle} is in the server job log:\n{text[:800]}"
+        assert needle not in streamed.stdout, f"{needle} is in the log stream"
+    for path in (st.server.data_dir / "jobs").rglob("*"):
+        if path.is_file():
+            body = path.read_bytes().decode("utf-8", "replace")
+            for needle in (secret, user):
+                assert needle not in body, f"{needle} is in {path}"
 
 
 # ── RQ67 — Rust 자격 시험 둘이 자재화 줄 전송 뒤에도 통과한다 ─────────────────────────────────────

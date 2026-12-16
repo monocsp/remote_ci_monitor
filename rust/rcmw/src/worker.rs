@@ -7300,7 +7300,7 @@ mod tests {
         let at = log.find(&checked).unwrap_or_else(|| panic!("no checkout line in {log:?}"));
         assert_eq!(log.matches(&checked).count(), 1, "{log:?}");
         let out = log.find("one\n").unwrap_or_else(|| panic!("no script output in {log:?}"));
-        assert!(at < out, "the checkout line comes after the script output: {log:?}");
+        assert!(at < out, "the checkout line must come before the script output: {log:?}");
         let local = std::fs::read_to_string(data.join("jobs/1/log.txt")).unwrap();
         assert!(local.starts_with("[rcm] fetching main from app\n"), "{local}");
         let _ = std::fs::remove_dir_all(&d);
