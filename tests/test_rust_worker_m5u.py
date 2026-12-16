@@ -407,12 +407,14 @@ def test_wm123_leaving_and_left_end_with_their_codes_under_the_front(request):
 
 
 @pytest.mark.slow
-def test_wm106_no_placeholder_is_left_and_the_cargo_tests_pass_on_this_os(request):
-    """WM106 — R2 끝: `not_yet` 자리표시 0건, 크레이트 전체의 Windows 허용 경고 0건, 이 OS 의
-    cargo 시험 모두 초록(Windows 는 370 개 이상)."""
+def test_wm106_no_placeholder_is_left_and_the_windows_cargo_tests_pass(request):
+    """WM106 — R2 끝: `not_yet` 자리표시 0건, 크레이트 전체의 Windows 허용 경고 0건(어느 OS 에서나
+    소스로 본다), Windows 에서는 cargo 시험 모두 초록(370 개 이상). POSIX 의 전체 cargo 시험은
+    `rcm-ci` 의 cargo 단계가 돈다."""
     src = rust_tool.RUST_DIR / "rcmw" / "src"
     left = [p.name for p in src.rglob("*.rs") if "not_yet" in p.read_text(encoding="utf-8")]
     assert left == []
     lib = (src / "lib.rs").read_text(encoding="utf-8")
     assert "#![cfg_attr(windows" not in lib
-    ran(request, "", 370 if ON_WINDOWS else 500)
+    if ON_WINDOWS:
+        ran(request, "", 370)
