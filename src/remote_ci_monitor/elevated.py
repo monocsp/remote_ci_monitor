@@ -1,7 +1,7 @@
 """승격된 단계 — 작업 등록 · 방화벽 · 망 범주 · 되돌리기(M17 §4.5, 결정 755 · 756 · 778 · 784).
 
 `rcm setup` 은 관리자 권한이 필요한 일을 **한 번의 승인(UAC)** 으로 모아 한다. 승격 없는
-쪽(`launch`)이 요청 하나를 `python -I -X utf8 -m remote_ci_monitor.elevated <요청>` 으로 넘기고,
+쪽(`launch`)이 요청 하나를 `python -I -S -B -X utf8 -c <부트스트랩> <요청>` 으로 넘기고,
 승격된 쪽(`main`)이 `run` 으로 일하고 요약(`last-elevated.json`)을 남긴다. 승격 없는 쪽은
 그 요약을 실행 id 로 맞춰 읽는다.
 
@@ -23,12 +23,13 @@ import base64
 import binascii
 import dataclasses
 import hashlib
+import hmac
 import json
 import os
 import re
 import subprocess
 import sys
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, NoReturn
@@ -50,8 +51,6 @@ _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 _PYTHON = re.compile(r'[A-Za-z]:\\(?:[^\\/:*?"<>|\x00-\x1f]+\\)*pythonw?\.exe', re.IGNORECASE)
 _CONFIG = re.compile(r"[A-Za-z]:[\\/]")
 _DIGEST = re.compile(r"[0-9a-f]{64}")
-#: 승격된 쪽이 실제로 일하는 이 꾸러미의 파일 — 승인(UAC) 때와 실행 때 같은 파일인지 견준다
-DIGEST_FILES = ("elevated.py", "winnet.py", "installed.py", "winapi.py", "core/setup.py")
 #: 승격된 쪽이 사용자에게 보이는 글자 하나의 길이 상한
 _TEXT = 256
 FIREWALL_MDNS = ("rcm-mdns", "rcm mdns", "UDP", winnet.MDNS_PORT)
@@ -850,34 +849,91 @@ class RealWorld(winnet.Real):
             return False
 
 
-# ── 승인과 실행 사이의 쪽지(F2) ──────────────────────────────────────────────────
+# ── 승인과 실행 사이의 쪽지(F2 · R2-1) ────────────────────────────────────────────
 #
-# 승격된 프로그램은 사용자가 쓸 수 있는 venv 의 코드다(§9 가 받아들인 범위). 승인을 받은 뒤
-# 그 파일이 바뀌면 승인한 일과 다른 일을 할 수 있다 — 그 틈을 좁히려 승인 전에 본 파일의
-# SHA-256 을 요청에 싣고 승격된 쪽이 자기 파일과 견준다. 이 두 함수(`package_digest` ·
-# `files_problem`)만 지우면 없어진다.
+# 승격된 프로그램은 사용자가 쓸 수 있는 venv 의 코드다(§9 가 받아들인 범위). 승인을 받은 뒤 그
+# 파일이 바뀌면 승인한 일과 다른 일을 할 수 있다. 그 틈을 막으려고 승인 창이 보여 주는 **명령
+# 줄 자체**가 검사를 한다: `python -I -S -B -X utf8 -c "<부트스트랩>" <요청>`. 부트스트랩은 표준
+# 라이브러리만 쓰고, rcm 의 어떤 파일도 가져오기 전에 꾸러미 전체(하위 폴더까지)의 SHA-256 을
+# 요청이 싣고 온 것과 견준다. 맞지 않으면 아무것도 가져오지 않고 종료 2 다. 견주고 나서야
+# `remote_ci_monitor.elevated` 를 가져와 `main` 을 부른다. `-S` 라 `.pth` · `sitecustomize` 도
+# 돌지 않고, 바이트코드는 새 폴더(`pycache_prefix`)로만 오가서 사용자의 `__pycache__` 에 심은
+# `.pyc` 는 읽히지 않는다. 덮지 못하는 것: 파이썬 설치 자체(표준 라이브러리).
+#
+# 승격 없는 쪽(`package_digest`)과 부트스트랩이 **같은 코드**(`TREE_DIGEST`)로 쪽지를 만든다.
+# 다른 승격된 진입점(PR9)은 `bootstrap_arguments` 로 같은 길을 쓴다.
+
+#: 쪽지를 만드는 식 하나. 부트스트랩에 글자 그대로 들어가고 `package_digest` 가 같은 글을 계산한다.
+#: 이름과 길이와 내용을 차례로 먹인다 — 파일 경계를 속일 수 없다. 가져올 수 있는 파일만 센다
+#: (탐색기가 만드는 `desktop.ini` 같은 것에 걸려 헛되이 거절하지 않는다).
+TREE_DIGEST = (
+    "lambda r:hashlib.sha256(b''.join(q.encode()+b'\\0'+str(len(b)).encode()+b'\\0'+b "
+    "for q in sorted(os.path.relpath(os.path.join(a,f),r).replace(os.sep,'/') "
+    "for a,_,fs in os.walk(r) "  # mutcheck: win-digest-not-recursive
+    "for f in fs if f.lower().endswith(('.py','.pyw','.pyc','.pyd','.so'))) "
+    "if '__pycache__' not in q.split('/') "
+    "for b in [open(os.path.join(r,q),'rb').read()])).hexdigest()"
+)
+_tree_digest = eval(TREE_DIGEST, {"hashlib": hashlib, "os": os})  # noqa: S307  (우리 글)
+LINE_CHANGED = "the rcm files changed between the prompt and the run; nothing was done"
+#: 부트스트랩 — 한 줄, 큰따옴표 없음(명령 줄 해석이 모호하지 않게). 줄마다 한 가지 일을 한다.
+_BOOTSTRAP = (
+    "import sys,os,re,json,base64,hashlib,hmac,tempfile;"
+    "die=lambda m:(print(m,file=sys.stderr,flush=True),"
+    "sys.stdin is not None and sys.stdin.isatty() and (print('Press Enter to close this window.',"
+    "file=sys.stderr,flush=True),sys.stdin.readline()),"
+    "os._exit(2));"
+    "sys.excepthook=lambda *a:die('the rcm files could not be checked ('+a[0].__name__+"
+    "'); nothing was done');"
+    "D=" + TREE_DIGEST + ";"
+    "q=sys.argv[1];"  # mutcheck: win-bootstrap-imports-before-check
+    "d=json.loads(base64.urlsafe_b64decode(q+'='*(-len(q)%4)))['digest'];"
+    "re.fullmatch('[0-9a-f]{64}',d if type(d) is str else '') "
+    "and hmac.compare_digest(d,D(os.path.join(R,'remote_ci_monitor'))) "  # mutcheck: win-bootstrap-digest-not-compared  # noqa: E501
+    "or die('" + LINE_CHANGED + "');"
+    "sys.excepthook=sys.__excepthook__;"
+    "sys.dont_write_bytecode=True;"
+    "sys.pycache_prefix=tempfile.mkdtemp(prefix='rcm-');"  # mutcheck: win-pycache-prefix-not-set
+    "sys.path.insert(0,R);"
+    "import remote_ci_monitor.elevated as e;"
+    "sys.exit(e.main(sys.argv[1:]))"
+)
 
 
-def package_digest(root: Path | None = None, names: Sequence[str] = DIGEST_FILES) -> str:
-    """이 꾸러미의 `names` 파일 내용으로 만든 SHA-256(16진). 못 읽으면 `OSError`."""
+def bootstrap_source(root: Path) -> str:
+    """`-c` 에 줄 부트스트랩 글. `root` 는 `remote_ci_monitor` 폴더가 들어 있는 폴더(절대 경로)다.
+    명령 줄에 안전하게 실을 수 없는 경로(따옴표 · 제어 문자)면 `ValueError`."""
+    text = str(root)
+    if '"' in text or "'" in text or _CONTROL.search(text):
+        raise ValueError("the folder of the rcm package has a quote or a control character")
+    return f"R={text!r};" + _BOOTSTRAP
+
+
+def bootstrap_arguments(request_text: str) -> str:
+    """승격된 파이썬에 줄 명령 줄 — 부트스트랩이 검사하고 나서 `elevated.main` 이 요청을 한다."""
+    root = Path(__file__).resolve().parent.parent
+    return f'-I -S -B -X utf8 -c "{bootstrap_source(root)}" {request_text}'
+
+
+def package_digest(root: Path | None = None) -> str:
+    """이 꾸러미(`root`, 기본은 이 파일이 든 폴더)의 쪽지 — 부트스트랩이 계산하는 것과 같다.
+    못 읽으면 `OSError`."""
     base = Path(__file__).resolve().parent if root is None else Path(root)
-    digest = hashlib.sha256()
-    for name in names:
-        digest.update(name.encode("utf-8") + b"\0")
-        digest.update((base / name).read_bytes() + b"\0")
-    return digest.hexdigest()
+    return str(_tree_digest(str(base)))
 
 
-def files_problem(digest: str) -> str | None:
+def files_problem(digest: str, root: Path | None = None) -> str | None:
     """요청이 싣고 온 쪽지(`digest`)가 지금 이 꾸러미의 파일과 맞는가. 맞으면 None, 아니면 까닭 한
-    줄 — 승격된 진입점이 일하기 전에 한 번 부른다. 승격된 다른 진입점(PR9)도 이 함수를 쓴다."""
+    줄. 부트스트랩이 이미 같은 일을 했지만 `-m` 으로 곧바로 뜬 경우를 위해 `main` 이 한 번 더
+    부른다."""
     try:
-        same = bool(digest) and digest == package_digest()  # mutcheck: win-digest-not-checked
-    except OSError as e:
-        return f"the rcm files cannot be read ({e.strerror or e}); nothing was done"
-    if same:
-        return None
-    return "the rcm files changed between the prompt and the run; nothing was done"
+        same = bool(digest) and hmac.compare_digest(  # mutcheck: win-digest-not-checked
+            digest, package_digest(root)
+        )
+    except (OSError, TypeError) as e:
+        why = getattr(e, "strerror", None) or e
+        return f"the rcm files cannot be read ({why}); nothing was done"
+    return None if same else LINE_CHANGED
 
 
 # ── 승격 없는 쪽 ─────────────────────────────────────────────────────────────
@@ -904,7 +960,10 @@ def launch(
             1,
             [f"the rcm files cannot be read ({e.strerror or e}); nothing was changed"],
         )
-    arguments = f"-I -X utf8 -m remote_ci_monitor.elevated {encode(req)}"
+    try:
+        arguments = bootstrap_arguments(encode(req))
+    except ValueError as e:
+        return Outcome(1, [f"{e}; nothing was changed"])
     if len(arguments) > REQUEST_LIMIT:
         return Outcome(
             1, ["the request is too long to pass on a command line; nothing was changed"]
@@ -944,7 +1003,7 @@ def launch(
 
 
 def main(argv: list[str] | None = None) -> int:
-    """`python -I -X utf8 -m remote_ci_monitor.elevated <요청>` — 승격된 쪽의 진입점."""
+    """승격된 쪽의 진입점 — 부트스트랩이 쪽지를 본 뒤에 부른다(`python -m` 으로도 뜬다)."""
     args = sys.argv[1:] if argv is None else argv
     if len(args) != 1:
         print("usage: python -m remote_ci_monitor.elevated <request>", file=sys.stderr)
@@ -969,7 +1028,10 @@ def main(argv: list[str] | None = None) -> int:
 
 def _pause() -> None:
     if sys.stdin is not None and sys.stdin.isatty():
-        input("Press Enter to close this window. ")  # 창이 닫히면 읽을 사이도 없다
+        try:
+            input("Press Enter to close this window. ")  # 창이 닫히면 읽을 사이도 없다
+        except (EOFError, OSError):  # Windows 는 NUL 도 터미널이라 답한다
+            pass
 
 
 if __name__ == "__main__":

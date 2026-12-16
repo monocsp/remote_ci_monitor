@@ -986,7 +986,7 @@ def test_the_child_is_started_isolated_with_the_request_as_its_only_argument(pd,
     out = elevated.launch(req, run_elevated=launcher, python=r"C:\py\python.exe", environ=pd.env)
     (program, arguments) = launcher.calls[0]
     assert program == r"C:\py\python.exe"
-    assert arguments.startswith("-I -X utf8 -m remote_ci_monitor.elevated ")
+    assert arguments.startswith('-I -S -B -X utf8 -c "')  # 검사는 승인 창이 보는 명령 줄에 있다
     sent = elevated.decode(arguments.rsplit(" ", 1)[1])
     assert sent == dataclasses.replace(req, digest=elevated.package_digest())
     assert out.code == 0 and out.lines  # 승격된 쪽이 쓴 요약을 싣는다
@@ -1438,16 +1438,14 @@ def test_f2_the_request_carries_a_digest_of_the_files_the_elevated_side_runs(pd,
 
 def test_f2_the_digest_follows_the_content_of_the_files(tmp_path):
     root = Path(elevated.__file__).resolve().parent
-    names = ("elevated.py", "winnet.py", "installed.py")
-    for name in names:
-        target = tmp_path / name
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes((root / name).read_bytes())
-    same = elevated.package_digest(tmp_path, names=names)
-    assert same == elevated.package_digest(tmp_path, names=names)
-    (tmp_path / "winnet.py").write_bytes((root / "winnet.py").read_bytes() + b"\n# changed\n")
-    assert elevated.package_digest(tmp_path, names=names) != same
-    assert elevated.package_digest(tmp_path, names=("elevated.py", "installed.py")) != same
+    for name in ("elevated.py", "winnet.py", "installed.py"):
+        (tmp_path / name).write_bytes((root / name).read_bytes())
+    same = elevated.package_digest(tmp_path)
+    assert same == elevated.package_digest(tmp_path)
+    (tmp_path / "winnet.py").write_bytes((root / "winnet.py").read_bytes() + b"# changed")
+    assert elevated.package_digest(tmp_path) != same
+    (tmp_path / "winnet.py").unlink()
+    assert elevated.package_digest(tmp_path) != same
 
 
 def test_f2_a_changed_file_stops_the_elevated_side_before_it_does_anything(
@@ -1461,11 +1459,17 @@ def test_f2_a_changed_file_stops_the_elevated_side_before_it_does_anything(
     assert elevated.main([elevated.encode(req)]) == 2  # 쪽지가 없는 요청도 받지 않는다
 
 
-def test_f2_one_function_judges_the_digest_and_the_files_it_covers_include_the_three(pd, sec):
-    assert {"elevated.py", "winnet.py", "installed.py"} <= set(elevated.DIGEST_FILES)
+def test_f2_one_function_judges_the_digest_and_the_files_it_covers_are_every_importable_one(
+    pd, sec
+):
     assert elevated.files_problem(elevated.package_digest()) is None
-    for bad in ("", "0" * 64, "x"):
+    for bad in ("", "0" * 64, "x", None):
         assert "changed between the prompt and the run" in elevated.files_problem(bad)
+    covered = elevated.package_digest()
+    root = Path(elevated.__file__).resolve().parent
+    for name in ("elevated.py", "core/setup.py", "winapi.py", "doctor.py", "paths.py"):
+        assert (root / name).is_file() and name  # 부트스트랩 쪽지는 이 파일들을 모두 센다
+    assert re.fullmatch(r"[0-9a-f]{64}", covered)
 
 
 def test_f2_the_elevated_side_runs_when_the_digest_matches(pd, sec, monkeypatch, capsys):

@@ -20051,6 +20051,8 @@ MUTANTS = (
         tests=(
             "tests/test_win_primitives.py::"
             "test_nw32_the_job_kills_on_close_before_anything_is_assigned",
+            "tests/test_m17_pr7_keeper.py::"
+            "test_wm41_ending_the_keeper_like_schtasks_end_ends_its_child_through_the_job_object",
         ),
     ),
     Mutant(
@@ -34778,14 +34780,68 @@ MUTANTS = (
         # 승격된 쪽이 쪽지(SHA-256)를 견주지 않는다 — 승인 뒤 바뀐 파일로도 일한다(F2)
         name="win-digest-not-checked",
         path="src/remote_ci_monitor/elevated.py",
-        old="        same = bool(digest) and digest == package_digest()  # mutcheck: win-digest-not-checked\n",  # noqa: E501
+        old=(
+            "        same = bool(digest) and hmac.compare_digest(  # mutcheck: win-digest-not-checked\n"  # noqa: E501
+            "            digest, package_digest(root)\n"
+            "        )\n"
+        ),
         new="        same = True\n",
         tests=(
             "tests/test_m17_pr7_elevated.py::"
             "test_f2_a_changed_file_stops_the_elevated_side_before_it_does_anything",
             "tests/test_m17_pr7_elevated.py::"
-            "test_f2_one_function_judges_the_digest_and_the_files_it_covers_include_the_three",
+            "test_f2_one_function_judges_the_digest_and_the_files_it_covers_are_every_importable_one",
         ),
+    ),
+    Mutant(
+        # 부트스트랩이 쪽지를 견주고도 결과를 안 쓴다 — 바뀐 꾸러미를 가져온다(R2-1)
+        name="win-bootstrap-digest-not-compared",
+        path="src/remote_ci_monitor/elevated.py",
+        old=(
+            "    \"and hmac.compare_digest(d,D(os.path.join(R,'remote_ci_monitor'))) \""
+            "  # mutcheck: win-bootstrap-digest-not-compared  # noqa: E501\n"
+        ),
+        new='    "and True "\n',
+        tests=(
+            "tests/test_m17_pr7_bootstrap.py::"
+            "test_r21_a_swapped_imported_module_is_refused_and_its_import_never_runs",
+            "tests/test_m17_pr7_bootstrap.py::test_r21_a_changed_elevated_file_is_refused",
+        ),
+    ),
+    Mutant(
+        # 쪽지를 견주기 전에 rcm 을 가져온다 — 바뀐 모듈의 가져오기 부작용이 승격된 채로 돈다(R2-1)
+        name="win-bootstrap-imports-before-check",
+        path="src/remote_ci_monitor/elevated.py",
+        old='    "q=sys.argv[1];"  # mutcheck: win-bootstrap-imports-before-check\n',
+        new='    "sys.path.insert(0,R);import remote_ci_monitor.elevated as e;q=sys.argv[1];"\n',
+        tests=(
+            "tests/test_m17_pr7_bootstrap.py::"
+            "test_r21_a_swapped_imported_module_is_refused_and_its_import_never_runs",
+        ),
+    ),
+    Mutant(
+        # 쪽지가 하위 폴더를 세지 않는다 — `core/` 같은 곳의 파일을 바꿔도 모른다(R2-1)
+        name="win-digest-not-recursive",
+        path="src/remote_ci_monitor/elevated.py",
+        old='    "for a,_,fs in os.walk(r) "  # mutcheck: win-digest-not-recursive\n',
+        new='    "for a,_,fs in list(os.walk(r))[:1] "\n',
+        tests=(
+            "tests/test_m17_pr7_bootstrap.py::"
+            "test_r21_a_file_added_in_a_subfolder_changes_the_digest_and_is_refused",
+            "tests/test_m17_pr7_bootstrap.py::"
+            "test_r21_a_changed_file_in_a_subfolder_changes_the_digest",
+        ),
+    ),
+    Mutant(
+        # `pycache_prefix` 를 안 정한다 — 사용자의 `__pycache__` 에 심은 .pyc 가 읽힌다(R2-1)
+        name="win-pycache-prefix-not-set",
+        path="src/remote_ci_monitor/elevated.py",
+        old=(
+            "    \"sys.pycache_prefix=tempfile.mkdtemp(prefix='rcm-');\""
+            "  # mutcheck: win-pycache-prefix-not-set\n"
+        ),
+        new="",
+        tests=("tests/test_m17_pr7_bootstrap.py::test_r21_a_planted_pyc_is_never_run",),
     ),
     Mutant(
         # 연결돼 있지 않은 기록된 망을 성공으로 말한다 — 되돌렸다고 믿게 한다(F3)
@@ -34965,17 +35021,6 @@ MUTANTS = (
         tests=(
             "tests/test_m17_pr7_elevated.py::"
             "test_f5_the_task_description_stays_on_one_line_and_the_worker_task_is_unchanged",
-        ),
-    ),
-    Mutant(
-        # 지킴이를 「닫히면 끝낸다」 없이 띄운다 — `schtasks /End` 뒤 서버가 남는다(F4)
-        name="win-keeper-job-not-kill-on-close",
-        path="src/remote_ci_monitor/winproc.py",
-        old="        winapi.set_kill_on_close(job)  # mutcheck: win-job-without-kill-on-close\n",
-        new="",
-        tests=(
-            "tests/test_m17_pr7_keeper.py::"
-            "test_wm41_ending_the_keeper_like_schtasks_end_ends_its_child_through_the_job_object",
         ),
     ),
     Mutant(
