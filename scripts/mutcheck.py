@@ -33629,6 +33629,36 @@ MUTANTS = (
             "test_wm114_fetch_main_key_gets_the_key_and_writes_no_key_file",
         ),
     ),
+    Mutant(
+        # M14 PR6 리뷰 F3 — 키를 받은 뒤 하루의 기다림이 없다. 설치기가 줄을 넣는 사이에 도는
+        # 한 시간 주기가 not_prepared 를 보내 메인이 방금 준 키를 버린다
+        name="ssh-admin-grace",
+        path="src/remote_ci_monitor/ssh_offer.py",
+        old=(
+            "        return timedelta(0) <= age < ADMIN_PENDING_GRACE"
+            "  # mutcheck: ssh-admin-grace\n"
+        ),
+        new="        return False\n",
+        tests=(
+            "tests/test_m14_pr6_ssh.py::"
+            "test_wm114_f3_between_the_fetch_and_the_install_nothing_is_sent_for_a_day",
+        ),
+    ),
+    Mutant(
+        # M14 PR6 리뷰 F9 — 호스트 키 파일과 루프백 스캔이 달라도 제안한다. 그 포트에서
+        # 다른 것이 대답해도 파일의 키를 알려 주어 메인이 접속하지 못한다
+        name="ssh-scan-compare",
+        path="src/remote_ci_monitor/ssh_offer.py",
+        old=(
+            "            if keys and scanned and not set(scanned) <= set(keys):"
+            "  # mutcheck: ssh-scan-compare\n"
+        ),
+        new="            if False:\n",
+        tests=(
+            "tests/test_m14_pr6_ssh.py::"
+            "test_wm91_f9_host_keys_that_the_files_and_the_scan_disagree_on_are_not_offered",
+        ),
+    ),
 )
 
 
