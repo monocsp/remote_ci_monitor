@@ -20629,13 +20629,21 @@ MUTANTS = (
         ),
     ),
     Mutant(
-        # `implementation = "rust"` 를 거절하지 않는다 — Windows 용이 없는 바이너리를
-        # 찾는다(§4.10)
-        name="win-rust-worker-not-refused",
+        # M14 R2 — Windows 용 rcmw 가 생겼으니 관문은 거절하지 않는다. 다시 거절하면
+        # `implementation = "rust"` 인 Windows 워커가 바이너리를 찾기 전에 멈춘다(WM63, 옛
+        # `win-rust-worker-not-refused`)
+        name="win-rust-worker-refused-again",
         path="src/remote_ci_monitor/worker_launch.py",
-        old="    if winapi.IS_WINDOWS:  # mutcheck: win-rust-worker-not-refused\n",
-        new="    if False:\n",
-        tests=("tests/test_win_commands.py::test_nw30_the_rust_worker_is_refused",),
+        old="    defaults = WorkerConfig()  # mutcheck: win-rust-worker-refused-again\n",
+        new=(
+            "    if winapi.IS_WINDOWS:\n"
+            '        raise ConfigError("implementation = rust is not supported on Windows")\n'
+            "    defaults = WorkerConfig()\n"
+        ),
+        tests=(
+            "tests/test_worker_launch_m5u.py::test_wm63_the_gate_lets_a_windows_rust_worker_through",
+            "tests/test_win_commands.py::test_nw30_the_rust_worker_is_not_refused_any_more",
+        ),
     ),
     Mutant(
         # 거절할 `rcm check --config` 가 먼저 따라갈 서버를 찾는다
@@ -33537,6 +33545,60 @@ MUTANTS = (
             "tests/test_m14_pr3_paths.py::"
             "test_wm151_the_temp_shapes_the_runtime_writes_are_transient",
         ),
+    ),
+    Mutant(
+        # M14 R2 — Windows 에서 PE 가 아닌 파일(ELF · Mach-O)을 바이너리로 받는다. 같은 아키텍처의
+        # 다른 OS 파일이 `rcmw.exe` 자리에서 통과한다(WM82)
+        name="rcmw-win-pe-header-unchecked",
+        path="src/remote_ci_monitor/worker_launch.py",
+        old=(
+            "    if winapi.IS_WINDOWS and not is_pe_file(path):"
+            "  # mutcheck: rcmw-win-pe-header-unchecked\n"
+        ),
+        new="    if False:\n",
+        tests=("tests/test_worker_launch_m5u.py::test_wm82_a_windows_binary_must_be_a_pe_file",),
+    ),
+    Mutant(
+        # M14 R2 — Windows 앞단이 인계 문서에 `session_lock_by_front` 를 싣지 않는다. rcmw 가
+        # 앞단이 잠금을 쥔 것을 모르고 POSIX 처럼 exec 하려 한다(WM125)
+        name="rcmw-win-front-omits-lock-key",
+        path="src/remote_ci_monitor/worker_launch.py",
+        old=(
+            '        doc["session_lock_by_front"] = True'
+            "  # mutcheck: rcmw-win-front-omits-lock-key\n"
+        ),
+        new="        pass\n",
+        tests=(
+            "tests/test_worker_launch_m5u.py::"
+            "test_wm125_a_windows_handoff_has_the_lock_key_and_a_posix_one_does_not",
+        ),
+    ),
+    Mutant(
+        # M14 R2 — 앞단이 충돌 · 강제 종료 코드에서도 잠금을 놓고 설치본을 다시 띄운다. 죽은
+        # 워커의 잡이 남은 채 치우기가 돈다(WM148)
+        name="rcmw-win-front-releases-on-crash-code",
+        path="src/remote_ci_monitor/worker_launch.py",
+        old=(
+            "    if code not in RELEASE_CODES:  # mutcheck: rcmw-win-front-releases-on-crash-code\n"
+        ),
+        new="    if False:\n",
+        tests=(
+            "tests/test_worker_launch_m5u.py::"
+            "test_wm148_every_other_code_keeps_the_lock_and_ends_with_the_same_code",
+        ),
+    ),
+    Mutant(
+        # M14 R2 — 세션 파일의 pid 를 다른 프로세스가 재사용했어도(생성 시각이 다름) 10초
+        # 기다린다. 새 앞단이 멀쩡한데 늦게 뜨거나 종료 1 로 멈춘다(WM147)
+        name="rcmw-win-front-waits-on-reused-pid",
+        path="src/remote_ci_monitor/worker_launch.py",
+        old=(
+            "        # mutcheck: rcmw-win-front-waits-on-reused-pid\n"
+            "        if seen.start is not None and seen.start != start:\n"
+            "            return None\n"
+        ),
+        new="        pass\n",
+        tests=("tests/test_worker_launch_m5u.py::test_wm147_a_reused_pid_is_not_waited_for",),
     ),
 )
 

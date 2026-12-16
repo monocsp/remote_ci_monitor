@@ -823,6 +823,7 @@ def test_wm63_the_cache_folder_on_windows_is_judged_by_the_acl(on_windows, monke
 
 def _write(path: Path, head: bytes) -> Path:
     path.write_bytes(head + b"\0" * 64)
+    path.chmod(0o755)
     return path
 
 
@@ -843,6 +844,7 @@ def test_wm82_a_windows_binary_must_be_a_pe_file(on_windows, monkeypatch, tmp_pa
 
 
 def test_wm82_a_pe_file_is_not_a_posix_binary(monkeypatch, tmp_path):
+    monkeypatch.setattr(winapi, "IS_WINDOWS", False)
     monkeypatch.setattr(worker_launch, "binary_version", lambda p: __version__)
     pe = _write(tmp_path / "ok", worker_launch.pe_header_for("x86_64"))
     pe.chmod(0o755)
@@ -1034,6 +1036,7 @@ class Rig:
             say=self.said.append,
             clock=self.clock,
             sleep=self.clock.sleep,
+            start_of=lambda pid: "win:555",
         )
 
     def run(self, tmp_path, *, environ=None):
@@ -1094,7 +1097,8 @@ def test_wm146_a_job_that_will_not_empty_keeps_the_lock_and_starts_nothing(tmp_p
     assert rig.run(tmp_path) == 1
     waits = [e for e in rig.log if e[0] == "wait_empty"]
     assert waits == [("wait_empty", 10.0), ("wait_empty", 5.0)]
-    assert rig.names().index("terminate") < rig.names().index("wait_empty", 3)
+    first, second = [i for i, n in enumerate(rig.names()) if n == "wait_empty"]
+    assert first < rig.names().index("terminate") < second
     assert "unlock" not in rig.names() and "execve" not in rig.names()
     assert any("still" in line and "lock" in line for line in rig.said), rig.said
 

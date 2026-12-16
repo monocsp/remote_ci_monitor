@@ -49,9 +49,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, BinaryIO
 
+from remote_ci_monitor import winapi
+
 #: 내주는 target(Q8 (d) — 증거가 있는 macOS arm64 하나). 증거가 없는 target 은 이 목록과
 #: `SHA256SUMS` 에 없다(RW30). 앞단은 이 목록 밖의 머신에서 서버에 묻지 않고 종료 2 다
-SERVED_TARGETS = ("aarch64-apple-darwin",)
+SERVED_TARGETS = ("aarch64-apple-darwin", "x86_64-pc-windows-msvc")
+#: `rcm check --config` 의 `local rcmw` 행이 모두 있어야 하는 target. 릴리스가 Windows 판을 싣기
+#: 전(M14 R3)에는 macOS 하나다 — 서버가 Windows 판이 없다고 새 warn 을 내지 않게 한다
+CHECK_TARGETS = ("aarch64-apple-darwin",)
 BINARY_NAME = "rcmw"
 #: Windows 판의 파일 이름(M14 R2) — 서버의 폴더 · `SHA256SUMS` · 캐시 모두 이 이름이다
 WINDOWS_BINARY_NAME = "rcmw.exe"
@@ -82,12 +87,13 @@ _TRIPLES = {
     ("darwin", "x86_64"): "x86_64-apple-darwin",
     ("linux", "arm64"): "aarch64-unknown-linux-gnu",
     ("linux", "x86_64"): "x86_64-unknown-linux-gnu",
+    ("win32", "x86_64"): "x86_64-pc-windows-msvc",
 }
 
 
 def binary_name(target: str) -> str:
-    """그 target 의 파일 이름."""
-    return BINARY_NAME
+    """그 target 의 파일 이름 — Windows 판은 `rcmw.exe` 다."""
+    return WINDOWS_BINARY_NAME if target.endswith("-windows-msvc") else BINARY_NAME
 
 
 @dataclass(frozen=True)
@@ -171,7 +177,8 @@ def _expand(raw: Any) -> Path | None:
 
 def _no_block(path: str, flags: int) -> int:
     # 그 자리에 FIFO 가 있어도 여는 데서 멈추지 않는다 — 보통 파일인지는 연 fd 로 본다
-    return os.open(path, flags | os.O_NONBLOCK)
+    # Windows 에는 FIFO 도 `O_NONBLOCK` 도 없다
+    return os.open(path, flags | getattr(os, "O_NONBLOCK", 0))
 
 
 #: 「없다」 로 보는 errno — 그 밖의 OSError 는 있는데 못 여는 것이라 까닭을 말한다(triage-1 L1)
@@ -215,7 +222,8 @@ def judge(
     if root is None:
         return None, None
     base = root / version
-    path = base / target / BINARY_NAME
+    name = binary_name(target)
+    path = base / target / name
     try:
         fh = open(path, "rb", opener=_no_block)  # noqa: SIM115 — 아래에서 닫거나 넘긴다
     except OSError as e:  # mutcheck: m5u-binary-served-unopenable
@@ -231,7 +239,7 @@ def judge(
     except OSError as e:
         fh.close()
         return None, _unopenable(sums_path, e)
-    sha = sums.get(f"{target}/{BINARY_NAME}")
+    sha = sums.get(f"{target}/{name}")
     if not sha or not keep_open:
         fh.close()
     if not sha:
@@ -303,7 +311,7 @@ def local_rcmw_row(cfg: Any) -> tuple[str, bool | None, str] | None:
     if not raw:
         return None
     folder = _expand(raw) or Path(raw)
-    judged = [(t, judge(folder, __version__, t)) for t in SERVED_TARGETS]
+    judged = [(t, judge(folder, __version__, t)) for t in CHECK_TARGETS]
     missing = [(t, why) for t, (got, why) in judged if got is None]
     if missing:  # mutcheck: m5u-check-row-ignores-missing-rcmw
         target, why = missing[0]
@@ -316,7 +324,7 @@ def local_rcmw_row(cfg: Any) -> tuple[str, bool | None, str] | None:
             None,
             f"no rcmw {__version__} for {target}{where} — Rust workers will run the Python worker",
         )
-    return (CHECK_ROW, True, f"{__version__} · {' · '.join(SERVED_TARGETS)} · {folder}")
+    return (CHECK_ROW, True, f"{__version__} · {' · '.join(CHECK_TARGETS)} · {folder}")
 
 
 # ── 앞단 쪽 ───────────────────────────────────────────────────────────────────
@@ -364,7 +372,11 @@ def host_target() -> str | None:
 
 
 def _strict_dir(path: Path) -> None:
-    """내 소유 · 0700 인 폴더만 쓴다(없으면 0700 으로 만든다). 아니면 `FetchError`."""
+    """내 소유 · 0700 인 폴더만 쓴다(없으면 0700 으로 만든다). 아니면 `FetchError`. Windows 는
+    이 계정만 여는 접근 목록의 폴더만 쓴다 — 소유자 SID 가 나이고 `private_problem` 이 없다."""
+    if winapi.IS_WINDOWS:
+        _strict_dir_windows(path)
+        return
     try:
         if not os.path.isdir(path):
             os.makedirs(path, mode=0o700, exist_ok=True)
@@ -378,6 +390,28 @@ def _strict_dir(path: Path) -> None:
         raise FetchError(f"{path} belongs to another user")
     if stat.S_IMODE(st.st_mode) != 0o700:  # mutcheck: m5u-binary-cache-mode-unchecked
         raise FetchError(f"{path} is not 0700 (mode {stat.S_IMODE(st.st_mode):o})")
+
+
+def _strict_dir_windows(path: Path) -> None:
+    from remote_ci_monitor import winfiles
+
+    try:
+        if not os.path.isdir(path):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                winfiles.make_private_folder(path)
+            except FileExistsError:
+                pass
+        st = os.lstat(path)
+    except OSError as e:
+        raise FetchError(f"cannot use {path}: {e.strerror or e}") from e
+    if not stat.S_ISDIR(st.st_mode) or winfiles.is_reparse(path):
+        raise FetchError(f"{path} is not a folder")
+    if not winfiles.owned_by_me(path):
+        raise FetchError(f"{path} belongs to another user")
+    why = winfiles.private_problem(path)
+    if why:
+        raise FetchError(f"{path} is not private: {why}")
 
 
 def _cache_folder(root: Path) -> Path:
@@ -631,7 +665,7 @@ def _fetch(server: str, token: str | None, target: str, root: Path, version: str
         if size <= 0:
             raise FetchError("the server's rcmw is empty")
         dest_folder = folder / sha[:16]
-        dest = dest_folder / BINARY_NAME
+        dest = dest_folder / binary_name(target)
         _strict_dir(dest_folder)
         _touch(dest_folder)  # 받는 중에도 가장 최근 — 다른 앞단의 정리가 이 폴더를 옮기지 않는다
         tmp: Path | None = None

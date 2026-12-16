@@ -1750,6 +1750,17 @@ set `implementation = "python"` (or remove the variable) and restart the worker;
 `data_dir`. Switching, going back, signing and Local Network are in
 [the Rust worker](operating.md#the-rust-worker-experimental).
 
+**On Windows** the worker is `rcmw.exe` (`x86_64-pc-windows-msvc`). It does not replace the
+`rcm worker` process: that process stays as a small front end, starts `rcmw.exe` inside a Job Object
+and hands it the configuration through one inherited handle (`--handoff-handle`, never the command
+line). If the front end dies, Windows ends `rcmw.exe` and its jobs with it. The front end holds the
+worker's session lock for as long as it runs, also while `rcmw.exe` restarts for a new version. It
+lets go of the lock only when `rcmw.exe` ends with the code for a restart (70), for `leaving` (71)
+or for `left` (72), and only after every process of the job has ended (it waits 10 seconds, ends
+the rest and waits 5 more; if one stays, the lock is kept and the front end exits with 1). Any other
+exit code, a crash included, is passed on with the lock held. `rcm worker` refuses a file that is
+not a Windows executable.
+
 ### Letting the coordinator connect this machine: `--knock`
 
 `rcm pair` needs someone at the coordinator to read a code out and someone at the new machine to
@@ -1882,7 +1893,9 @@ The server serves only its own version, at `GET /worker/binary/aarch64-apple-dar
 tokens; the answer carries the sha256 from `SHA256SUMS`. With no file, a file the server cannot
 open (check its mode and owner), no `SHA256SUMS` line or no `worker_binaries_dir`, it answers
 `404` with the code `no_worker_binary`. Only macOS on Apple
-silicon (`aarch64-apple-darwin`) is published; on any other machine `implementation = "rust"`
+silicon (`aarch64-apple-darwin`, the file `rcmw`) and Windows on x64 (`x86_64-pc-windows-msvc`, the
+file `rcmw.exe`, whose `SHA256SUMS` line is `<sha256>  x86_64-pc-windows-msvc/rcmw.exe`) are
+published; on any other machine `implementation = "rust"`
 needs `rust_binary`, and without it the worker stops with exit 2.
 
 The worker (the `rcm worker` that hands over to `rcmw`) keeps the file in
