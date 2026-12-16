@@ -94,7 +94,9 @@ def make_folder(path: Path | str) -> None:
         return
     if folder.exists():
         return
-    folder.parent.mkdir(parents=True, exist_ok=True)
+    # 없는 부모도 같은 식으로 만든다 — 승격된 프로세스가 `mkdir` 로 만들면 소유자가
+    # Administrators 가 될 수 있어 승격 없는 워커가 나중에 못 쓴다(M14 PR9 의 한 번 승격)
+    make_folder(folder.parent)
     from remote_ci_monitor import winfiles
 
     try:
