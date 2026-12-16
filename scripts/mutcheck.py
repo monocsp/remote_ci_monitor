@@ -32789,6 +32789,57 @@ MUTANTS = (
             "test_rq71_abort_cancels_both_cached_jobs_and_keeps_the_cache_when_one_fails",
         ),
     ),
+    # ── M15 PR4 — 어느 워커에서 돌든 서버 로그가 같은 바이트 ──
+    Mutant(
+        # rcm logs 가 한 조각만 읽고 끝낸다 — 4 MiB 를 넘는 로그가 잘린다
+        name="m15-logs-single-read",
+        path="src/remote_ci_monitor/cli.py",
+        old="                if not data:  # mutcheck: m15-logs-single-read\n",
+        new="                if True:\n",
+        tests=(
+            "tests/test_logs_paths_m15.py::test_rq31_logs_reads_a_finished_log_past_4_mib_to_the_end",
+        ),
+    ),
+    Mutant(
+        # 앞으로 가지 않는 다음 offset 에서 멈추지 않는다 — 같은 조각을 되풀이해 읽는다
+        name="m15-logs-no-progress-loops",
+        path="src/remote_ci_monitor/cli.py",
+        old="                if nxt <= offset:  # mutcheck: m15-logs-no-progress-loops\n",
+        new="                if False:\n",
+        tests=(
+            "tests/test_logs_paths_m15.py::test_rq65_logs_stops_when_the_next_offset_does_not_move",
+            "tests/test_logs_paths_m15.py::test_rq65_logs_stops_when_the_offset_header_is_missing",
+        ),
+    ),
+    Mutant(
+        # Python 원격 워커가 자재화 줄을 자기 로그 파일에만 쓰고 서버 로그로 보내지 않는다
+        name="m15-remote-materialize-lines-local-only",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old=(
+            "                    observer.output(data)"
+            "  # mutcheck: m15-remote-materialize-lines-local-only\n"
+        ),
+        new="                    pass\n",
+        tests=(
+            "tests/test_logs_paths_m15.py::"
+            "test_rq32_python_worker_sends_the_materialize_lines_to_the_server",
+        ),
+    ),
+    Mutant(
+        # Rust 워커가 git 이 남기는 줄을 자기 로그 파일에만 쓰고 서버 로그로 보내지 않는다
+        name="rs-m15-git-lines-local-only",
+        path="rust/rcmw/src/worker.rs",
+        old=(
+            "            let _ = ob.output(bytes.as_bytes());"
+            " // mutcheck: rs-m15-git-lines-local-only\n"
+        ),
+        new="            let _ = &ob;\n",
+        tests=(
+            "worker::tests::rq32_worker_git_ref_lines_reach_the_server",
+            "worker::tests::rw17_worker_c_a_token_file_never_reaches_the_server",
+        ),
+        runner="cargo",
+    ),
 )
 
 
