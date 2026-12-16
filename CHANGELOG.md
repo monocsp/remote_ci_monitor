@@ -123,6 +123,18 @@ of a key bumps that number and is listed here.
 - **The 1.0.0 modules import on Windows.** `rcm` itself, the leave command and the worker helper failed
   with `No module named 'fcntl'`. On Windows their locks now use a byte past the end of the lock file,
   so another process can still read a locked file's contents. (M17)
+- **On Windows, a worker that leaves its coordinator removes its `worker-sessions` folder.** The cleanup
+  kept its own lock files open while it moved the folder aside, and Windows refuses to move a folder with
+  an open file in it (`access denied`), so the folder stayed and the leave ended with a list of kept
+  files. The cleanup now closes those locks first (the worker's own session lock and the locks of dead
+  sessions); if another program opens a file in that moment, the folder is still not deleted in place:
+  the result names it, the marker stays, and the next start or `rcm leave` finishes. (M17)
+- **On Windows, `rcmw.exe` reports the same host facts and host sample as the Python worker.** The
+  registration and the capability report carry the Windows release (`11`, `10`, `2022Server`), the
+  architecture (`x86_64`, `arm64`) and `null` for Rosetta, container, package manager and `os_like`;
+  the heartbeat carries the host sample (memory, CPU from the second sample on, `nvidia-smi` when it is
+  there; no load average, as before). Its host key is the machine's own id (`MachineGuid`), the same as
+  the Python worker's, so one machine is one host whichever worker runs. (M17)
 - **`rcm check` no longer fails `local preset tools` and `service preset tools` for a preset that runs only in another pool.** A preset whose `pool` is not `default` and whose `pools` does not list `default` (such as the `linux-checks` example on a coordinator without `cargo`) is listed with ` · pool <name>` and does not make the exit code 1, with or without flags; the server's own lanes never run it. When the server does not say a preset's pool, the rows grade it as before. See [configuration](docs/configuration.md). ([#384](https://github.com/monocsp/remote_ci_monitor/pull/384))
 
 ## [1.0.0] - 2026-12-10
