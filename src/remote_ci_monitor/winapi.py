@@ -12,6 +12,7 @@ macOS 와 Linux 에서도 들여올 수 있다. DLL 은 함수를 부를 때 `op
 from __future__ import annotations
 
 import ctypes
+import dataclasses
 import functools
 import os
 import sys
@@ -764,3 +765,112 @@ def exclusive_bind(sock: Any) -> None:
     if option is None:
         raise OSError("SO_EXCLUSIVEADDRUSE is only on Windows")
     sock.setsockopt(socket.SOL_SOCKET, option, 1)
+
+
+# ── 네트워크 인터페이스 ───────────────────────────────────────────────────────
+
+_AF_INET = 2
+#: GAA_FLAG_SKIP_ANYCAST | SKIP_MULTICAST | SKIP_DNS_SERVER — 주소와 종류와 색인만 읽는다
+_GAA_SKIP = 0x2 | 0x4 | 0x8
+_ERROR_BUFFER_OVERFLOW = 111
+_IF_OPER_STATUS_UP = 1
+#: `IfType` — 4.6 의 「가상 · 터널은 세지 않는다」 판정이 쓴다
+IF_TYPE_LOOPBACK = 24
+IF_TYPE_TUNNEL = 131
+
+
+class _UnicastAddress(ctypes.Structure):
+    pass
+
+
+_UnicastAddress._fields_ = [
+    ("Length", c_uint32),
+    ("Flags", c_uint32),
+    ("Next", POINTER(_UnicastAddress)),
+    ("Sockaddr", c_void_p),
+    ("SockaddrLength", c_int32),
+]
+
+
+class _AdapterAddresses(ctypes.Structure):
+    pass
+
+
+_AdapterAddresses._fields_ = [
+    ("Length", c_uint32),
+    ("IfIndex", c_uint32),
+    ("Next", POINTER(_AdapterAddresses)),
+    ("AdapterName", c_void_p),
+    ("FirstUnicast", POINTER(_UnicastAddress)),
+    ("FirstAnycast", c_void_p),
+    ("FirstMulticast", c_void_p),
+    ("FirstDnsServer", c_void_p),
+    ("DnsSuffix", c_void_p),
+    ("Description", c_void_p),
+    ("FriendlyName", c_wchar_p),
+    ("PhysicalAddress", ctypes.c_ubyte * 8),
+    ("PhysicalAddressLength", c_uint32),
+    ("Flags", c_uint32),
+    ("Mtu", c_uint32),
+    ("IfType", c_uint32),
+    ("OperStatus", c_uint32),
+    ("Ipv6IfIndex", c_uint32),
+]
+
+
+@dataclasses.dataclass(frozen=True)
+class Adapter:
+    """한 인터페이스의 IPv4 주소 하나. 주소가 여럿이면 `Adapter` 도 여럿이다."""
+
+    name: str
+    index: int
+    kind: int  #: `IfType` — 6 이더넷 · 71 Wi-Fi · 24 루프백 · 53 가상 · 131 터널
+    address: str
+    up: bool
+
+
+def ipv4_adapters() -> list[Adapter]:
+    """이 컴퓨터의 인터페이스마다 IPv4 주소(`GetAdaptersAddresses`, 표준 라이브러리 밖의 패키지
+    없이). 못 읽으면 `OSError`. Windows 에서만 부른다."""
+    call = _function(
+        "iphlpapi",
+        "GetAdaptersAddresses",
+        c_uint32,
+        c_uint32,
+        c_uint32,
+        c_void_p,
+        c_void_p,
+        POINTER(c_uint32),
+    )
+    size = c_uint32(16 * 1024)
+    for _ in range(4):  # 목록이 그사이 커질 수 있다
+        buffer = ctypes.create_string_buffer(size.value)
+        code = call(_AF_INET, _GAA_SKIP, None, buffer, byref(size))
+        if code == 0:
+            break
+        if code != _ERROR_BUFFER_OVERFLOW:
+            raise _error(code)
+    else:
+        raise _error(_ERROR_BUFFER_OVERFLOW)
+    found: list[Adapter] = []
+    adapter = ctypes.cast(buffer, POINTER(_AdapterAddresses))
+    while adapter:
+        one = adapter.contents
+        address = one.FirstUnicast
+        while address:
+            sock = address.contents
+            if sock.Sockaddr and sock.SockaddrLength >= 8:
+                raw = ctypes.string_at(sock.Sockaddr, 8)
+                if int.from_bytes(raw[:2], "little") == _AF_INET:
+                    found.append(
+                        Adapter(
+                            name=one.FriendlyName or "",
+                            index=one.IfIndex,
+                            kind=one.IfType,
+                            address=".".join(str(part) for part in raw[4:8]),
+                            up=one.OperStatus == _IF_OPER_STATUS_UP,
+                        )
+                    )
+            address = sock.Next
+        adapter = one.Next
+    return found

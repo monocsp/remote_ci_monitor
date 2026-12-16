@@ -1,0 +1,208 @@
+"""M14 PR4 — Windows 의 mDNS 광고와 찾기는 IPv4 인터페이스마다 따로 보낸다
+(`docs/m14-workplan.md` §4.1, F29 · F53, 결정 719). WM20 의 단위 쪽.
+
+이 PC 에서 잰 값이 근거다: 기본 경로 인터페이스가 Tailscale 이라 `224.0.0.251` 로 보낸 질의가
+Wi-Fi 로는 나가지 않았다. 그래서 Windows 는 인터페이스마다 `IP_MULTICAST_IF` 를 바꿔 가며
+보낸다. 목록은 표준 라이브러리 밖의 패키지 없이 `winapi.ipv4_adapters`
+(ctypes `GetAdaptersAddresses`)가 읽는다.
+
+`pc` 는 `winapi.IS_WINDOWS` 를 켜고 인터페이스 목록을 가짜로 둔다. 어느 OS 에서나 돈다.
+`windows_only` 가 붙은 시험은 진짜 `GetAdaptersAddresses` 를 부른다. 망에 패킷을 내보내지 않는다.
+"""
+
+from __future__ import annotations
+
+import ipaddress
+import socket
+import sys
+from types import SimpleNamespace
+
+import pytest
+
+from remote_ci_monitor import mdns, winapi
+from remote_ci_monitor.core.mdns import MDNS_GROUP, MDNS_PORT
+
+windows_only = pytest.mark.skipif(sys.platform != "win32", reason="real Windows API")
+WIFI, TAILSCALE = "192.0.2.10", "100.64.0.5"
+GROUP = (MDNS_GROUP, MDNS_PORT)
+
+
+def adapter(address: str, *, kind: int = 6, up: bool = True, index: int = 1) -> winapi.Adapter:
+    return winapi.Adapter(name=f"if{index}", index=index, kind=kind, address=address, up=up)
+
+
+class FakeSocket:
+    """보낸 것과 멀티캐스트 인터페이스를 적는 소켓."""
+
+    def __init__(self, interface: str = "0.0.0.0", fail_on: set[str] | None = None) -> None:
+        self.interface = interface
+        self.fail_on = fail_on or set()
+        self.sent: list[tuple[str, bytes, tuple[str, int]]] = []
+        self.options: list[str] = []
+
+    def setsockopt(self, level: int, option: int, value: bytes) -> None:
+        assert (level, option) == (socket.IPPROTO_IP, socket.IP_MULTICAST_IF)
+        self.interface = socket.inet_ntoa(value)
+        self.options.append(self.interface)
+
+    def getsockopt(self, level: int, option: int, size: int) -> bytes:
+        return socket.inet_aton(self.interface)
+
+    def sendto(self, payload: bytes, dest: tuple[str, int]) -> int:
+        if self.interface in self.fail_on:
+            raise OSError(10051, "unreachable")
+        self.sent.append((self.interface, payload, dest))
+        return len(payload)
+
+
+@pytest.fixture
+def pc(monkeypatch) -> SimpleNamespace:
+    seen = SimpleNamespace(adapters=[adapter(WIFI, kind=71, index=3), adapter(TAILSCALE, kind=53)])
+    monkeypatch.setattr(winapi, "IS_WINDOWS", True)
+    monkeypatch.setattr(winapi, "ipv4_adapters", lambda: list(seen.adapters))
+    return seen
+
+
+# ── 인터페이스 목록 ──────────────────────────────────────────────────────────
+
+
+def test_wm20_the_interfaces_to_send_on_are_the_up_ones_with_a_usable_address(pc):
+    pc.adapters = [
+        adapter(WIFI, kind=71),
+        adapter(TAILSCALE, kind=53),
+        adapter("127.0.0.1", kind=24),  # 루프백은 따로 다룬다
+        adapter("169.254.9.9", kind=6),  # 링크 로컬 — 어디에도 닿지 않는다
+        adapter("198.51.100.4", kind=6, up=False),  # 내려 있다
+        adapter(WIFI, kind=6),  # 같은 주소가 두 번 — 한 번만
+    ]
+    assert mdns.interface_ips() == [WIFI, TAILSCALE]
+
+
+def test_wm20_off_windows_there_is_no_per_interface_list(monkeypatch):
+    monkeypatch.setattr(winapi, "IS_WINDOWS", False)
+    monkeypatch.setattr(winapi, "ipv4_adapters", lambda: pytest.fail("windows"))
+    assert mdns.interface_ips() == []
+
+
+def test_wm20_a_list_that_cannot_be_read_is_empty_and_the_default_route_stays(pc, monkeypatch):
+    def broken():
+        raise OSError("no")
+
+    monkeypatch.setattr(winapi, "ipv4_adapters", broken)
+    assert mdns.interface_ips() == []
+
+
+# ── 광고 ─────────────────────────────────────────────────────────────────────
+
+
+def responder(sock: FakeSocket) -> mdns.Responder:
+    one = mdns.Responder("rcm-test", "host.local", 8787, ips_fn=lambda: [WIFI])
+    one._sock = sock  # type: ignore[assignment]
+    return one
+
+
+def test_wm20_windows_advertises_on_every_interface_one_after_another(pc):
+    sock = FakeSocket()
+    responder(sock)._send(b"announce")
+    assert sock.sent == [(WIFI, b"announce", GROUP), (TAILSCALE, b"announce", GROUP)]
+    assert sock.interface == "0.0.0.0"  # 기본으로 되돌려 둔다
+
+
+def test_wm20_an_answer_to_a_unicast_asker_is_sent_once_to_that_address(pc):
+    sock = FakeSocket()
+    responder(sock)._send(b"answer", ("192.0.2.77", 51234))
+    assert sock.sent == [("0.0.0.0", b"answer", ("192.0.2.77", 51234))] and sock.options == []
+
+
+def test_wm20_one_interface_failing_does_not_stop_the_others_or_the_advertising(pc):
+    sock = FakeSocket(fail_on={WIFI})
+    one = responder(sock)
+    one._send(b"announce")
+    assert sock.sent == [(TAILSCALE, b"announce", GROUP)]
+    assert one.send_failures == 0 and one.error is None  # 하나는 나갔다
+
+
+def test_wm20_every_interface_failing_counts_as_a_failed_send(pc):
+    sock = FakeSocket(fail_on={WIFI, TAILSCALE})
+    one = responder(sock)
+    one._send(b"a")
+    one._send(b"b")
+    assert one.send_failures == 2 and one.error and "cannot send on this network" in one.error
+
+
+def test_wm20_posix_advertises_with_one_send_on_the_default_route(monkeypatch):
+    monkeypatch.setattr(winapi, "IS_WINDOWS", False)
+    sock = FakeSocket()
+    responder(sock)._send(b"announce")
+    assert sock.sent == [("0.0.0.0", b"announce", GROUP)] and sock.options == []
+
+
+def test_wm20_the_group_is_joined_on_every_windows_interface(pc, monkeypatch):
+    monkeypatch.setattr(mdns, "local_ipv4s", lambda: [WIFI])
+    assert mdns.join_addresses() == ["0.0.0.0", WIFI, TAILSCALE, mdns.LOOPBACK_IF]
+    monkeypatch.setattr(winapi, "IS_WINDOWS", False)
+    assert mdns.join_addresses() == ["0.0.0.0", WIFI, mdns.LOOPBACK_IF]
+
+
+# ── 찾기 ─────────────────────────────────────────────────────────────────────
+
+
+def test_wm20_a_search_asks_on_every_interface_then_on_loopback(pc):
+    sock = FakeSocket()
+    legs: dict[str, OSError | None] = {}
+    assert mdns._send_query(sock, b"query", GROUP, legs) is True
+    assert [s[0] for s in sock.sent] == ["0.0.0.0", WIFI, TAILSCALE, "127.0.0.1"]
+    assert sock.interface == "0.0.0.0" and legs == {"lan": None, "loopback": None}
+
+
+def test_wm20_a_search_whose_default_route_fails_still_asks_on_the_interfaces(pc):
+    sock = FakeSocket(fail_on={"0.0.0.0"})
+    legs: dict[str, OSError | None] = {}
+    assert mdns._send_query(sock, b"query", GROUP, legs) is True
+    assert [s[0] for s in sock.sent] == [WIFI, TAILSCALE, "127.0.0.1"]
+    assert legs["lan"] is None  # 같은 망에 물었다 — 기본 경로만 막힌 것이다
+
+
+def test_wm20_a_search_that_reaches_no_interface_reports_the_lan_error(pc):
+    sock = FakeSocket(fail_on={"0.0.0.0", WIFI, TAILSCALE})
+    legs: dict[str, OSError | None] = {}
+    assert mdns._send_query(sock, b"query", GROUP, legs) is True  # 루프백은 나갔다
+    assert isinstance(legs["lan"], OSError) and legs["loopback"] is None
+
+
+def test_wm20_posix_search_is_the_default_route_then_loopback(monkeypatch):
+    monkeypatch.setattr(winapi, "IS_WINDOWS", False)
+    sock = FakeSocket()
+    mdns._send_query(sock, b"query", GROUP)
+    assert [s[0] for s in sock.sent] == ["0.0.0.0", "127.0.0.1"]
+
+
+# ── 진짜 Windows ─────────────────────────────────────────────────────────────
+
+
+@windows_only
+def test_wm20_the_real_adapter_list_has_addresses_kinds_and_indexes():
+    found = winapi.ipv4_adapters()
+    assert found, "this PC has at least a loopback interface"
+    for one in found:
+        ipaddress.IPv4Address(one.address)  # 읽을 수 있는 주소다
+        assert one.index > 0 and isinstance(one.kind, int) and isinstance(one.up, bool)
+    assert any(one.address == "127.0.0.1" and one.kind == 24 for one in found)
+    ips = mdns.interface_ips()
+    assert all(not ip.startswith(("127.", "169.254.")) for ip in ips)
+    assert len(ips) == len(set(ips))
+
+
+@windows_only
+def test_wm20_a_real_udp_socket_can_take_each_interface_as_its_multicast_source():
+    ips = mdns.interface_ips()
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
+    try:
+        for ip in ips:
+            sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(ip))
+            assert (
+                socket.inet_ntoa(sock.getsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, 4))
+                == ip
+            )
+    finally:
+        sock.close()

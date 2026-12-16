@@ -20,6 +20,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import socket
 import struct
@@ -30,6 +31,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from typing import Any
 
+from remote_ci_monitor import winapi
 from remote_ci_monitor.core import pick
 from remote_ci_monitor.core.knock import knock_instance_label, knock_txt
 from remote_ci_monitor.core.mdns import (
@@ -103,7 +105,7 @@ def _multicast_socket(port: int, *, bind_ip: str = "0.0.0.0", loop: bool = True)
         # 기본 경로 없음) 루프백만 되어도 광고는 꺼진 것으로 올린다(`start()` False + `error`).
         joined = 0
         failure: OSError | None = None
-        for iface in ("0.0.0.0", *local_ipv4s(), LOOPBACK_IF):
+        for iface in join_addresses():
             mreq = struct.pack("4s4s", socket.inet_aton(MDNS_GROUP), socket.inet_aton(iface))
             try:
                 s.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, mreq)
@@ -120,6 +122,34 @@ def _multicast_socket(port: int, *, bind_ip: str = "0.0.0.0", loop: bool = True)
         s.close()
         raise
     return s
+
+
+def interface_ips() -> list[str]:
+    """Windows 에서 멀티캐스트를 따로 보낼 IPv4 인터페이스의 주소들(M14 결정 719). 올라와 있고
+    루프백도 링크 로컬(169.254/16)도 아닌 것만이다. 같은 주소는 한 번이다. POSIX 와 목록을
+    못 읽을 때는 빈 목록이고, 그때는 기본 경로 한 번이다."""
+    if not winapi.IS_WINDOWS:
+        return []
+    try:
+        adapters = winapi.ipv4_adapters()
+    except OSError:
+        return []
+    found: list[str] = []
+    for one in adapters:
+        usable = one.up and one.kind != winapi.IF_TYPE_LOOPBACK
+        if usable and not one.address.startswith(("127.", "169.254.")) and one.address not in found:
+            found.append(one.address)
+    return found
+
+
+def join_addresses() -> list[str]:
+    """그룹에 가입할 인터페이스 주소들: 기본 · 이 컴퓨터의 주소들 · (Windows 는 인터페이스마다) ·
+    루프백. 같은 주소는 한 번이다."""
+    found: list[str] = []
+    for address in ("0.0.0.0", *local_ipv4s(), *interface_ips(), LOOPBACK_IF):
+        if address not in found:
+            found.append(address)
+    return found
 
 
 def _source_ipv4_for(peer_ip: str, port: int = MDNS_PORT) -> str | None:
@@ -267,7 +297,10 @@ class Responder:
         if self._sock is None:
             return
         try:
-            self._sock.sendto(payload, addr or (MDNS_GROUP, self.mdns_port))
+            if addr is None and winapi.IS_WINDOWS:
+                self._send_on_every_interface(payload)
+            else:
+                self._sock.sendto(payload, addr or (MDNS_GROUP, self.mdns_port))
         except OSError as e:
             self._send_failed(e)
             return
@@ -275,6 +308,32 @@ class Responder:
         self._last_send_code = None
         if self.error is not None and self.error.startswith(SEND_ERROR):
             self.error = None
+
+    def _send_on_every_interface(self, payload: bytes) -> None:
+        """Windows: 기본 경로가 Tailscale 같은 가상 인터페이스라 멀티캐스트가 Wi-Fi 로 나가지
+        않는다(F53). 인터페이스마다 `IP_MULTICAST_IF` 를 바꿔 가며 보내고 기본으로 되돌린다.
+        하나라도 나갔으면 보낸 것이다. 목록이 비면 기본 경로 한 번이다. 다 실패하면 처음 오류를
+        올린다."""
+        sock = self._sock
+        assert sock is not None
+        group = (MDNS_GROUP, self.mdns_port)
+        ips = interface_ips()
+        if not ips:
+            sock.sendto(payload, group)
+            return
+        sent = False
+        first: OSError | None = None
+        for ip in ips:
+            try:
+                sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(ip))
+                sock.sendto(payload, group)
+                sent = True
+            except OSError as e:
+                first = first or e
+        with contextlib.suppress(OSError):
+            sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton("0.0.0.0"))
+        if not sent and first is not None:
+            raise first
 
     def _send_failed(self, e: OSError) -> None:
         code = errno.errorcode.get(e.errno or 0, str(e.errno))
@@ -760,6 +819,18 @@ def _send_query(
         if legs is not None:
             legs["lan"] = first
         return sent
+    if winapi.IS_WINDOWS and before != loopback:
+        # Windows 는 기본 경로 인터페이스(Tailscale 등)로만 나가므로 인터페이스마다 묻는다(F53).
+        # 하나라도 나가면 같은 망에 물은 것이다
+        for ip in interface_ips():
+            try:
+                sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(ip))
+                sock.sendto(query, dest)
+                sent, first = True, None
+            except OSError:
+                pass
+        with contextlib.suppress(OSError):
+            sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, before)
     if legs is not None:
         legs["loopback" if before == loopback else "lan"] = first
     if before == loopback:
