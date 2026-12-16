@@ -396,7 +396,10 @@ class Responder:
         self._stop.set()
         if self._sock is not None:
             try:
-                self._sock.sendto(self.goodbye(), (MDNS_GROUP, self.mdns_port))
+                if winapi.IS_WINDOWS:  # 광고와 같은 길 — 인터페이스마다(F53)
+                    self._send_on_every_interface(self.goodbye())
+                else:
+                    self._sock.sendto(self.goodbye(), (MDNS_GROUP, self.mdns_port))
             except OSError:
                 pass
         if self._thread is not None:

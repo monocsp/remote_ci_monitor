@@ -48,6 +48,9 @@ class FakeSocket:
     def getsockopt(self, level: int, option: int, size: int) -> bytes:
         return socket.inet_aton(self.interface)
 
+    def close(self) -> None:
+        pass
+
     def sendto(self, payload: bytes, dest: tuple[str, int]) -> int:
         if self.interface in self.fail_on:
             raise OSError(10051, "unreachable")
@@ -206,3 +209,38 @@ def test_wm20_a_real_udp_socket_can_take_each_interface_as_its_multicast_source(
             )
     finally:
         sock.close()
+
+
+def test_wm20_the_goodbye_goes_out_on_every_interface_like_the_announce(pc):
+    # F7: 끝낼 때의 goodbye(TTL 0)가 기본 경로(Tailscale) 하나로만 나가면 Wi-Fi 쪽 기기는 광고가
+    # 사라진 것을 TTL 이 다 될 때까지 모른다
+    sock = FakeSocket()
+    one = responder(sock)
+    one.stop()
+    goodbye = one.goodbye()
+    assert sock.sent == [(WIFI, goodbye, GROUP), (TAILSCALE, goodbye, GROUP)]
+    assert sock.interface == "0.0.0.0"
+
+
+def test_wm20_each_send_is_made_on_the_interface_set_just_before_it(pc):
+    # F7: `IP_MULTICAST_IF` 를 먼저 맞추고 그 위로 보낸다. 보낸 뒤에 맞추면 둘째 인터페이스가 첫째
+    # 인터페이스의 길로 나간다
+    order: list[str] = []
+
+    class Ordered(FakeSocket):
+        def setsockopt(self, level, option, value):
+            order.append(f"set {socket.inet_ntoa(value)}")
+            super().setsockopt(level, option, value)
+
+        def sendto(self, payload, dest):
+            order.append(f"send on {self.interface}")
+            return super().sendto(payload, dest)
+
+    responder(Ordered())._send(b"announce")
+    assert order == [
+        f"set {WIFI}",
+        f"send on {WIFI}",
+        f"set {TAILSCALE}",
+        f"send on {TAILSCALE}",
+        "set 0.0.0.0",
+    ]
