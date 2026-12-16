@@ -71,7 +71,7 @@ of [the server's version](#keeping-the-client-current). So does `rcm pair` below
 {"input_keys":["choices","default","description","max_length","name","pattern","type"],"input_types":["string","choice","bool","int"],"keys_version":1,"needs_keys":["disk_gb","gpu_max_percent","memory_gb","os"],"preset_keys":["argv","artifacts","artifacts_on","check_ref","checks","…"],"rcm_version":"1.0.0","retry_keys":["interval_seconds","max_attempts","on_exit"]}
 ```
 
-`preset_keys` are the keys of a `[[presets]]` table, `input_keys` those of a `[[presets.inputs]]` table (`input_types` are the values its `type` takes), `needs_keys` those of `[presets.needs]` and `retry_keys` those of `[presets.retry]`. The lists are sorted, and `keys_version` is 1.
+`preset_keys` are the keys of a `[[presets]]` table, `input_keys` those of a `[[presets.inputs]]` table (`input_types` are the values its `type` takes), `needs_keys` those of `[presets.needs]` and `retry_keys` those of `[presets.retry]`. The key lists are sorted, and `keys_version` is 1.
 
 The list is only worth anything when it is the list the server reads, so the command asks the server's `/api/health` for its version (nothing else) and refuses, with exit code 2 and nothing on stdout, when:
 
@@ -92,7 +92,7 @@ Besides the files under `.claude/skills/`, `rcm skills install --into DIR` looks
 
 - The old bytes go to `scripts/rcm/rcm_candidate.py.bak`. An existing `.bak` is never overwritten: the next free name `.bak.1`, `.bak.2` … is used, and the line names it.
 - The new file keeps the old file's permission bits (the `0o777` part; setuid, setgid and sticky are not carried). It is written to a temporary file next to it and moved into place, so a failure leaves the old file as it was and exit code 2.
-- Paths are not followed. A `symlink` at `scripts/rcm/rcm_candidate.py`, a `symlink` for `scripts` or `scripts/rcm`, or a folder where the file should be is left as is, even with `--force`; the last line on stderr is `rcm: skills: N path(s) are not regular files — left as is; --force does not write through them`.
+- Paths are not followed. A `symlink` at `scripts/rcm/rcm_candidate.py`, a `symlink` or a regular file for `scripts` or `scripts/rcm`, or a folder where the file should be is left as is, even with `--force`; the last line on stderr is `rcm: skills: N path(s) are not regular files — left as is; --force does not write through them`.
 - Deleting the marker line protects a copy you changed on purpose: it is `skipped` until you pass `--force`.
 - The copies under `.claude/skills/` work as before: `written`, `kept`, or `skipped` without `--force`.
 

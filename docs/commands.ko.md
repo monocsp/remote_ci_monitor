@@ -70,7 +70,7 @@
 {"input_keys":["choices","default","description","max_length","name","pattern","type"],"input_types":["string","choice","bool","int"],"keys_version":1,"needs_keys":["disk_gb","gpu_max_percent","memory_gb","os"],"preset_keys":["argv","artifacts","artifacts_on","check_ref","checks","…"],"rcm_version":"1.0.0","retry_keys":["interval_seconds","max_attempts","on_exit"]}
 ```
 
-`preset_keys` 는 `[[presets]]` 표의 키, `input_keys` 는 `[[presets.inputs]]` 표의 키(`input_types` 는 그 `type` 이 받는 값), `needs_keys` 는 `[presets.needs]` 의 키, `retry_keys` 는 `[presets.retry]` 의 키다. 목록은 정렬되어 있고 `keys_version` 은 1 이다.
+`preset_keys` 는 `[[presets]]` 표의 키, `input_keys` 는 `[[presets.inputs]]` 표의 키(`input_types` 는 그 `type` 이 받는 값), `needs_keys` 는 `[presets.needs]` 의 키, `retry_keys` 는 `[presets.retry]` 의 키다. 키 목록은 정렬되어 있고 `keys_version` 은 1 이다.
 
 이 목록은 서버가 읽는 목록일 때만 쓸모가 있다. 그래서 서버의 `/api/health` 에서 판만 물어보고(다른 것은 묻지 않는다), 아래 경우에는 종료 코드 2 로 거절하며 표준 출력에는 아무것도 내지 않는다.
 
@@ -91,7 +91,7 @@
 
 - 옛 바이트는 `scripts/rcm/rcm_candidate.py.bak` 에 둔다. 이미 있는 `.bak` 은 덮어쓰지 않고 다음 빈 이름 `.bak.1`, `.bak.2` … 를 쓰며, 그 이름이 줄에 나온다.
 - 새 파일은 옛 파일의 권한 비트(`0o777` 부분)를 이어받는다. setuid · setgid · sticky 는 잇지 않는다. 옆에 임시 파일로 쓴 뒤 옮겨 놓으므로 쓰기가 실패하면 옛 파일은 그대로 남고 종료 코드는 2 다.
-- 경로는 따라가지 않는다. `scripts/rcm/rcm_candidate.py` 가 심볼릭 링크(`symlink`)이거나 `scripts` · `scripts/rcm` 가 `symlink` 이거나 파일 자리에 폴더가 있으면 `--force` 로도 쓰지 않고 그대로 둔다. 이때 표준 오류의 마지막 줄은 `rcm: skills: N path(s) are not regular files — left as is; --force does not write through them` 이다.
+- 경로는 따라가지 않는다. `scripts/rcm/rcm_candidate.py` 가 심볼릭 링크(`symlink`)이거나 `scripts` · `scripts/rcm` 가 `symlink` 이거나 보통 파일이거나 파일 자리에 폴더가 있으면 `--force` 로도 쓰지 않고 그대로 둔다. 이때 표준 오류의 마지막 줄은 `rcm: skills: N path(s) are not regular files — left as is; --force does not write through them` 이다.
 - 표식 줄을 지우면 그 사본은 지켜진다. `--force` 를 줄 때까지 `skipped` 로 남는다.
 - `.claude/skills/` 아래 복사는 전과 같다. `written` · `kept`, `--force` 없이 다르면 `skipped` 다.
 
