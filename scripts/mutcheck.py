@@ -33635,6 +33635,58 @@ MUTANTS = (
             "test_pr5_f7_a_job_that_forbids_breakaway_falls_back_to_a_plain_start",
         ),
     ),
+    Mutant(
+        # M14 PR5 — 소유자가 Administrators 인 조각을 관리자 계정도 남의 것으로 본다. 승격된 앞
+        # 실행이 남긴 조각이 영영 안 치워진다(R2-2)
+        name="win-leave-admins-owner-ignored",
+        path="src/remote_ci_monitor/leave_cleanup.py",
+        old="    if _owner_is_admins(path):\n",
+        new="    if False:  # mutcheck: win-leave-admins-owner-ignored\n",
+        tests=(
+            "tests/test_m14_pr5_leave.py::"
+            "test_pr5_r22_a_piece_an_earlier_elevated_run_left_is_swept_by_an_admin_account",
+        ),
+    ),
+    Mutant(
+        # M14 PR5 — 조각 이름의 심링크 · 폴더 아닌 것을 건너뛴 목록에 올리지 않는다. 말없이 잊힌다
+        # (R2-3)
+        name="win-leave-link-piece-forgotten",
+        path="src/remote_ci_monitor/leave_cleanup.py",
+        old="        if winapi.IS_WINDOWS and not stat.S_ISREG(st.st_mode):\n",
+        new="        if winapi.IS_WINDOWS and stat.S_ISDIR(st.st_mode):\n",
+        tests=(
+            "tests/test_m14_pr5_leave.py::"
+            "test_pr5_r23_a_symlink_named_like_a_piece_is_reported_not_forgotten",
+        ),
+    ),
+    Mutant(
+        # M14 PR5 — 건너뛴 조각뿐이어도 「끝난 뒤 rcm leave 를 다시 돌리라」 고 말한다(R2-4)
+        name="win-leave-skipped-only-still-says-run-again",
+        path="src/remote_ci_monitor/leave.py",
+        old="cleaned.left and set(cleaned.left) <= set(cleaned.skipped):\n",
+        new="cleaned.left and False:  # mutcheck: win-leave-skipped-only-still-says-run-again\n",
+        tests=(
+            "tests/test_m14_pr5_leave.py::"
+            "test_pr5_r24_a_skipped_piece_is_not_a_reason_to_run_leave_again",
+        ),
+    ),
+    Mutant(
+        # M14 PR5 — 서버 data 거절이 기본 자리만 견준다. server.toml 과 RCM_SERVER_DATA_DIR 의
+        # 자리는 거절되지 않는다(R2-1)
+        name="win-leave-coordinator-default-only",
+        path="src/remote_ci_monitor/leave_cleanup.py",
+        old="    out = [paths.server_data_dir()]\n",
+        new=(
+            "    out = [paths.server_data_dir()]\n"
+            "    return out  # mutcheck: win-leave-coordinator-default-only\n"
+        ),
+        tests=(
+            "tests/test_m14_pr5_leave.py::"
+            "test_wm28_r21_leaving_refuses_a_data_folder_that_is_the_coordinators",
+            "tests/test_m14_pr5_leave.py::"
+            "test_wm28_r21_the_cleanup_compares_with_the_configured_coordinator_data",
+        ),
+    ),
 )
 
 
