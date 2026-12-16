@@ -569,6 +569,7 @@ def test_f21_a_real_included_file_in_my_own_folder_is_accepted(tmp_path):
 
 def test_f7_a_windows_main_logs_under_the_windows_logs_place(pc, monkeypatch, tmp_path):
     from remote_ci_monitor import paths
+    from remote_ci_monitor import setup as rcm_setup
     from remote_ci_monitor.core import setup as core_setup
 
     home = tmp_path / "profile"
@@ -579,21 +580,21 @@ def test_f7_a_windows_main_logs_under_the_windows_logs_place(pc, monkeypatch, tm
     monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.setenv("LOCALAPPDATA", str(local))
     paths.reset_notices()
-    where = paths.service_log_dir(core_setup.TASK, home)
+    where = rcm_setup.service_log_dir(core_setup.TASK, home)
     assert where == paths.logs_dir(home=home) and "AppData" in str(where)
     # 다른 서비스 관리자는 그대로다
-    assert paths.service_log_dir(core_setup.LAUNCHD, home) == core_setup.log_dir(
+    assert rcm_setup.service_log_dir(core_setup.LAUNCHD, home) == core_setup.log_dir(
         core_setup.LAUNCHD, home
     )
 
 
 def test_f7_posix_log_dirs_are_what_core_says(monkeypatch, tmp_path):
-    from remote_ci_monitor import paths
+    from remote_ci_monitor import setup as rcm_setup
     from remote_ci_monitor.core import setup as core_setup
 
     monkeypatch.setattr(winapi, "IS_WINDOWS", False)
     for manager in (core_setup.LAUNCHD, core_setup.SYSTEMD, core_setup.TASK):
-        assert paths.service_log_dir(manager, tmp_path) == core_setup.log_dir(manager, tmp_path)
+        assert rcm_setup.service_log_dir(manager, tmp_path) == core_setup.log_dir(manager, tmp_path)
 
 
 def test_f7_the_service_callers_use_the_routed_place():
@@ -601,4 +602,4 @@ def test_f7_the_service_callers_use_the_routed_place():
     for name in ("become.py", "coordinators.py", "handover.py"):
         text = (root / name).read_text(encoding="utf-8")
         assert "core_setup.log_dir(" not in text, name
-        assert "paths.service_log_dir(" in text, name
+        assert "rcm_setup.service_log_dir(" in text, name

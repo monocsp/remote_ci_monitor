@@ -342,7 +342,7 @@ def become_sub(
     여러 번 해도 결과가 같다: 이미 같은 `worker.toml` 이 있으면 다시 쓰지 않고, 다른 것이면
     `worker.toml.before-<id>` 로 옮겨 둔다. 서비스는 M8 PR3 의 `register_service` 다 — 이미 있으면
     시작만 한다. 하나라도 실패하면 예외 — `rcm serve` 가 1 로 끝나 서비스 관리자가 다시 띄운다."""
-    from remote_ci_monitor import install, paths
+    from remote_ci_monitor import install
     from remote_ci_monitor import setup as rcm_setup
     from remote_ci_monitor.core import setup as core_setup
 
@@ -403,7 +403,7 @@ def become_sub(
     label = worker_service_label()
     rcm, _ = rcm_setup.find_rcm()
     home = install.SYSTEM.home()
-    log_file = paths.service_log_dir(manager, home) / core_setup.log_file_name(label)
+    log_file = rcm_setup.service_log_dir(manager, home) / core_setup.log_file_name(label)
     plan = SimpleNamespace(role="worker", config=target)
     data = rcm_setup._render_service(
         plan,

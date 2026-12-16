@@ -1037,7 +1037,7 @@ class HandoverRunner:
         cfg = self.config_dir / "server.toml"
         rcm, _ = rcm_setup.find_rcm()
         home = install.SYSTEM.home()
-        log_file = paths.service_log_dir(manager, home) / core_setup.log_file_name(label)
+        log_file = rcm_setup.service_log_dir(manager, home) / core_setup.log_file_name(label)
         data = rcm_setup._render_service(
             SimpleNamespace(role="coordinator", config=cfg),
             manager,
