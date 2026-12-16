@@ -21,6 +21,7 @@
 
 from __future__ import annotations
 
+import ntpath
 import os
 import subprocess
 import sys
@@ -29,6 +30,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, TextIO
 
 from remote_ci_monitor import winapi
+from remote_ci_monitor.core import doctor as core_doctor
 from remote_ci_monitor.core import install as ci
 from remote_ci_monitor.core import wintools
 
@@ -72,16 +74,31 @@ def _run(argv: Sequence[str], env: Mapping[str, str], cwd: str | None) -> int | 
         return None
 
 
+def _env(environ: Mapping[str, str], name: str) -> str:
+    """환경 변수 하나. Windows 의 변수 이름은 대소문자를 가리지 않는다."""
+    for key, value in environ.items():
+        if key.upper() == name.upper():
+            return value
+    return ""
+
+
 def _has_rustup(environ: Mapping[str, str]) -> bool:
-    home = environ.get("USERPROFILE", "")
-    return bool(home) and os.path.isfile(os.path.join(home, ".cargo", "bin", "rustup.exe"))
+    """`%USERPROFILE%` 가 절대 경로일 때만 본다 — 상대 경로면 지금 폴더 밑을 보게 된다."""
+    home = _env(environ, "USERPROFILE")
+    if not wintools._absolute(home):
+        return False
+    return os.path.isfile(ntpath.join(home, ".cargo", "bin", "rustup.exe"))
 
 
 def _has_vs_build_tools(environ: Mapping[str, str]) -> bool:
-    """`vswhere` 가 C++ 도구가 든 설치를 찾는가. vswhere 는 고정된 자리의 것만 쓴다."""
-    base = environ.get("ProgramFiles(x86)", "")
-    vswhere = os.path.join(base, "Microsoft Visual Studio", "Installer", "vswhere.exe")
-    if not base or not os.path.isfile(vswhere):
+    """`vswhere` 가 C++ 도구가 든 설치를 찾는가. vswhere 는 고정된 자리의 것만 쓰고, 그 자리와
+    돌리는 폴더(`%SystemRoot%`)가 절대 경로가 아니면 돌리지 않는다."""
+    base = _env(environ, "ProgramFiles(x86)")
+    root = _env(environ, "SystemRoot")
+    if not (wintools._absolute(base) and wintools._absolute(root)):
+        return False
+    vswhere = ntpath.join(base, "Microsoft Visual Studio", "Installer", "vswhere.exe")
+    if not os.path.isfile(vswhere):
         return False
     try:
         done = subprocess.run(
@@ -99,6 +116,7 @@ def _has_vs_build_tools(environ: Mapping[str, str]) -> bool:
             text=True,
             timeout=60,
             check=False,
+            cwd=root,  # mutcheck: win-tools-vswhere-from-cwd
         )
     except (OSError, subprocess.SubprocessError):
         return False
@@ -139,8 +157,10 @@ class ToolsWorld:
 class Outcome:
     """흐름이 한 일. 설치기는 `summary` 를 자기 요약에 싣는다."""
 
-    #: 설치했다(winget 이 0 으로 끝났다)
+    #: 설치했다(winget 이 0 으로 끝났고 설치 뒤 다시 봐도 있다 — 볼 수 없는 도구는 0 만으로)
     installed: list[str] = field(default_factory=list)
+    #: winget 이 「이미 설치됨」 이라 했다 — 아무것도 바꾸지 않았다
+    already: list[str] = field(default_factory=list)
     #: 사용자가 아니라고 했다
     declined: list[str] = field(default_factory=list)
     #: winget 이 실패했거나 못 띄웠다
@@ -287,9 +307,23 @@ def install_prerequisites(
     return out
 
 
+def _why(exc: BaseException) -> str:
+    """예외의 글을 한 줄로. 비면 이름만."""
+    return core_doctor.clean_text(exc, 120) or type(exc).__name__
+
+
 def _blocked(world: ToolsWorld) -> str | None:
     """콘솔이 없거나 승격된 창이면 설치하지 않는 까닭. 아니면 None."""
-    if world.elevated():  # mutcheck: win-tools-install-from-elevated-window
+    try:
+        elevated = world.elevated()  # mutcheck: win-tools-install-from-elevated-window
+    except OSError as exc:  # mutcheck: win-tools-elevation-unknown-installs
+        # 승격됐는지 모르면 승격된 창일 수 있다 — 설치하지 않고 칠 명령만 보인다
+        return (
+            f"could not tell whether this window runs as administrator ({_why(exc)}) — "
+            "nothing was installed; type the commands yourself, or run the installer again "
+            "in a normal window"
+        )
+    if elevated:
         return (
             "this window runs as administrator, and rcm never installs tools from one — "
             "run the installer again in a normal window"
@@ -332,7 +366,8 @@ def _install(world: ToolsWorld, out: Outcome, pick: _Pick, program: str) -> None
     """한 도구의 단계를 차례로 돈다. 하나가 실패하면 그 도구는 거기서 멈추고 다음 도구로 간다."""
     tool = pick.item.tool
     env = child_env(world.environ)
-    cwd = world.environ.get("SystemRoot") or None
+    cwd = _env(world.environ, "SystemRoot") or None
+    already = False
     for step in pick.steps:
         argv = wintools.run_argv(step, program)
         if argv is None:
@@ -345,15 +380,41 @@ def _install(world: ToolsWorld, out: Outcome, pick: _Pick, program: str) -> None
                 f"not installed: {tool} — could not start winget — type: {wintools.win_join(step)}"
             )
             return
-        if code != 0 and code not in ALREADY_INSTALLED:
+        if code in ALREADY_INSTALLED:
+            already = True  # mutcheck: win-tools-already-installed-counted
+            continue
+        if code != 0:
             shown = code & 0xFFFFFFFF if code < 0 else code
             out.failed.append(tool)
             out.summary.append(
                 f"not installed: {tool} — winget exit {shown} — type: {wintools.win_join(step)}"
             )
             return
+    if already:
+        # 아무것도 바꾸지 않았다 — 「설치했다」 도 PATH 에 더하기도 아니다
+        (out.left_differs if pick.differs else out.already).append(tool)
+        return
+    if _present(world, pick) is False:
+        out.failed.append(tool)
+        out.summary.append(
+            f"not installed: {tool} — winget ended without an error, but {tool} was not found "
+            f"afterwards — type: {'; '.join(wintools.win_join(s) for s in pick.steps)}"
+        )
+        return
     out.installed.append(tool)
     _put_on_path(world, pick)
+
+
+def _present(world: ToolsWorld, pick: _Pick) -> bool | None:
+    """설치 뒤 다시 본다. 이 흐름이 볼 수 있는 것은 rustup 과 VS 빌드 도구뿐이고, 그 밖의 도구는
+    모른다(None) — 모르는 것을 없다고 하지 않는다."""
+    ids = {i for s in pick.steps if (i := _step_id(s)) is not None}
+    seen = []
+    if wintools.RUSTUP_ID in ids:
+        seen.append(world.rustup_there())
+    if wintools.VS_BUILD_TOOLS_ID in ids:
+        seen.append(world.vs_there())
+    return all(seen) if seen else None
 
 
 def _put_on_path(world: ToolsWorld, pick: _Pick) -> None:
@@ -379,6 +440,11 @@ def _summary(
             "open a new terminal to use them; a worker that is running sees them after its "
             "next start"
         )
+    if out.already:
+        lines.append(
+            f"already there, not changed: {', '.join(out.already)} — winget says they are "
+            "installed; open a new terminal, and if rcm doctor still lists them, check PATH"
+        )
     if declined:
         lines.append(
             f"not installed (not approved): {', '.join(p.item.tool for p in declined)} — "
@@ -392,7 +458,7 @@ def _summary(
                 f"(here {pick.item.here or '?'}, main {pick.item.coordinator or '?'})"
             )
     lines += [f"not installed by rcm: {_hand_line(i).strip()}" for i in hand]
-    if out.failed or out.by_hand or declined or out.left_differs:
+    if out.failed or out.by_hand or declined or out.left_differs or out.already:
         lines.append("rcm doctor lists what is still missing")
     out.summary = [*lines, *out.summary]
 

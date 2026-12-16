@@ -41,8 +41,9 @@ def _tail(winget_id: str, *more: str) -> tuple[str, ...]:
 
 
 #: 허용 표 — winget id → winget 뒤에 오는 argv. `--scope user` 는 사용자 범위 설치기가 있다고
-#: 확인된 id 에만 둔다. 이 PC 의 `winget show --scope user` 로 잰 결과는 docs/m17-workplan.md §13 에
-#: 있다. 표를 바꾸면 `may_raise_uac` 가 동의 화면의 경고를 스스로 따라간다
+#: 확인된 id 에만 둔다(Git · Python · gh · jq · gitleaks). 이 PC 의 `winget show` 로 잰 결과는
+#: docs/m17-workplan.md §13 에 있다. rustup · VS 빌드 도구 · Node.js 는 사용자 범위 설치기가
+#: 없다. 표를 바꾸면 `may_raise_uac` 가 동의 화면의 경고를 스스로 따라간다
 ALLOWED: Mapping[str, tuple[str, ...]] = MappingProxyType(
     {
         RUSTUP_ID: _tail(RUSTUP_ID),
@@ -50,9 +51,9 @@ ALLOWED: Mapping[str, tuple[str, ...]] = MappingProxyType(
         "Git.Git": _tail("Git.Git", "--scope", "user"),
         "Python.Python.3.12": _tail("Python.Python.3.12", "--scope", "user"),
         "OpenJS.NodeJS.LTS": _tail("OpenJS.NodeJS.LTS"),
-        "GitHub.cli": _tail("GitHub.cli"),
-        "jqlang.jq": _tail("jqlang.jq"),
-        "Gitleaks.Gitleaks": _tail("Gitleaks.Gitleaks"),
+        "GitHub.cli": _tail("GitHub.cli", "--scope", "user"),
+        "jqlang.jq": _tail("jqlang.jq", "--scope", "user"),
+        "Gitleaks.Gitleaks": _tail("Gitleaks.Gitleaks", "--scope", "user"),
     }
 )
 
@@ -123,13 +124,29 @@ def hand_command(steps: Sequence[Any]) -> str:
     return "; ".join(win_join(s) for s in words)
 
 
+#: 잘렸다는 표시
+CUT = "…"
+#: 설명이 이 글자 수보다 좁게 남으면 설명을 버리고 명령을 자르는 쪽으로 간다
+_MIN_LEAD = 24
+_TYPE = "To install it yourself, type: "
+
+
 def refusal(steps: Sequence[Any], number: int, why: str | None) -> str:
-    """거절의 까닭과 직접 칠 명령 한 줄. 표시용이라 제어 글자를 지운다."""
-    text = (
-        f"step {number}: {why}; rcm runs only the winget commands of its own list here. "
-        f"To install it yourself, type: {hand_command(steps)}"
+    """거절의 까닭과 직접 칠 명령 한 줄. 표시용이라 제어 글자를 지우고 `SHOWN_MAX` 를 넘지 않는다.
+
+    넘치면 설명만 자르고(`…`) 칠 명령은 온전히 둔다. 명령 자체가 들어가지 않으면 그 명령을 `…`
+    로 끝내고 잘렸다고, 원래 몇 글자였는지와 함께 말한다."""
+    command = core_doctor.clean_text(hand_command(steps), 100_000)
+    lead = core_doctor.clean_text(
+        f"step {number}: {why}; rcm runs only the winget commands of its own list here. ", 2000
     )
-    return core_doctor.clean_text(text, SHOWN_MAX)
+    room = SHOWN_MAX - len(_TYPE) - len(command)
+    if room >= len(lead):
+        return lead + _TYPE + command
+    if room >= _MIN_LEAD:
+        return lead[: room - len(CUT) - 1].rstrip() + CUT + " " + _TYPE + command
+    head = f"step {number}: the command is {len(command)} characters and is cut here: "
+    return head + command[: SHOWN_MAX - len(head) - len(CUT)] + CUT
 
 
 def gate_steps(steps: Sequence[Any]) -> tuple[list[list[str]] | None, str | None]:
@@ -183,14 +200,15 @@ def run_argv(step: Sequence[str], program: str) -> list[str] | None:
 # ── bin_dirs ─────────────────────────────────────────────────────────────────
 
 _ROOT_VARS = "LOCALAPPDATA|USERPROFILE|APPDATA|ProgramFiles|ProgramData"
-_BIN_DIR = re.compile(rf"(?:[A-Za-z]:|%(?:{_ROOT_VARS})%)(?:\\[^\\/:*?\"<>|;%{{}}]+)+\\?")
+_BIN_DIR = re.compile(rf"%(?:{_ROOT_VARS})%(?:\\[^\\/:*?\"<>|;%{{}}]+)+\\?")
 _PLACEHOLDER = "{version}"
 
 
 def bin_dir_problem(path: Any) -> str | None:
-    """Windows 의 `bin_dirs` 한 항목이 규칙을 어기면 그 이유. 드라이브 문자 또는 `%LOCALAPPDATA%`
-    같은 알려진 변수로 시작하는 절대 경로이고 `..` · `;` · 다른 변수 · `{version}` 밖의 자리표가
-    없다."""
+    """Windows 의 `bin_dirs` 한 항목이 규칙을 어기면 그 이유. 알려진 변수 다섯(`%LOCALAPPDATA%` ·
+    `%USERPROFILE%` · `%APPDATA%` · `%ProgramFiles%` · `%ProgramData%`) 중 하나로 시작하고 그 아래
+    폴더가 하나 이상 있어야 한다. 임의의 `X:\\...` 는 받지 않는다 — 이 폴더는 설치 뒤 사용자 PATH 에
+    쓰이기 때문이다. `..` · `;` · 다른 변수 · `{version}` 밖의 자리표도 없다."""
     if not isinstance(path, str):
         return "is not a folder"
     if len(path) > 300:
@@ -200,8 +218,9 @@ def bin_dir_problem(path: Any) -> str | None:
     plain = path.replace(_PLACEHOLDER, "x")
     if not _BIN_DIR.fullmatch(plain):
         return (
-            "must be an absolute Windows folder (C:\\... or %LOCALAPPDATA%\\...) with no ';' "
-            "and no variable but the first"
+            "must be an absolute Windows folder under %LOCALAPPDATA%, %USERPROFILE%, %APPDATA%, "
+            "%ProgramFiles% or %ProgramData% (a drive path like C:\\... is not taken), with no ';' "
+            "and no other variable"
         )
     if ".." in plain.split("\\"):
         return "must not hold .."

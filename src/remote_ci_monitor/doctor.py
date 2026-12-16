@@ -198,8 +198,9 @@ def join_paths(*paths: str, sep: str = os.pathsep) -> str:
 
 
 def os_name(platform: str) -> str:
-    """`[[tools]] install` 의 OS 키로 찾을 이름. 그 설정에 `windows` 키는 없으므로 Windows 는 `any`
-    만 보게 된다(결정 470)."""
+    """`[[tools]] install` 의 OS 키로 찾을 이름. Windows 는 `windows` 키를 먼저 읽고 그 줄이
+    없을 때만 `any` 를 읽는다(`hint_for` 가 `any` 로 넘어간다 — M17 결정 775 가 M5y 결정 470 을
+    넓혔다)."""
     if platform == "win32":
         return "windows"  # mutcheck: win-doctor-linux-hint
     return "darwin" if platform.startswith("darwin") else "linux"
