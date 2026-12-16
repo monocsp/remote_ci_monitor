@@ -1204,7 +1204,9 @@ fn extract_one(src: &mut TarStream, m: &Member, passed: &Passed, dest: &Path) ->
         return Ok(());
     }
     if m.is_lnk() {
-        let Some(source) = passed.link_source.as_deref().filter(|s| within(s, dest)) else {
+        // (유닛 변이 시험이 POSIX 쪽 같은 줄을 가리키므로 줄을 다르게 쓴다)
+        let inside = passed.link_source.as_deref().filter(|s| within(s, dest));
+        let Some(source) = inside else {
             return Err(io::Error::from_raw_os_error(libc::EXDEV));
         };
         if fs::hard_link(source, &target).is_err() {
@@ -1268,6 +1270,7 @@ fn extract_into(tar_path: &Path, workspace: &Path) -> Result<usize, Rejected> {
 }
 
 #[cfg(test)]
+#[cfg_attr(windows, allow(dead_code))] // POSIX 만의 시험이 쓰는 도우미가 Windows 에서는 안 쓰인다
 pub(crate) mod tests {
     // `#[cfg(unix)]` 가 붙은 시험 · 도우미는 POSIX 도구(sh · 신호 · 모드 · 심볼릭 링크)에 기댄다. 그 시험이
     // 지키는 규칙의 Windows 짝은 `#[cfg(windows)]` 시험이 따로 지킨다. 나머지는 두 OS 에서 같이 돈다
@@ -1432,7 +1435,6 @@ pub(crate) mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
-    #[cfg(unix)]
     #[test]
     fn rw16_broken_archives_have_their_closed_kinds() {
         let root = tmp("broken");
@@ -1469,7 +1471,6 @@ pub(crate) mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
-    #[cfg(unix)]
     #[test]
     fn rw16_pax_and_long_names_are_read() {
         let root = tmp("pax");
@@ -1504,7 +1505,6 @@ pub(crate) mod tests {
         h
     }
 
-    #[cfg(unix)]
     #[test]
     fn rw16_p3r1_5_a_size_past_u64_or_its_blocks_is_rejected_not_cut() {
         // P3 1라운드 #5 — 크기 칸의 i128 을 `as u64` 로 자르면 2^64 바이트 멤버가 0 바이트로

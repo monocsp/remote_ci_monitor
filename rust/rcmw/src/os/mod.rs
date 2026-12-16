@@ -119,8 +119,8 @@ mod tests {
 
     #[test]
     fn wm78_a_lock_held_on_one_handle_refuses_every_other_handle_to_the_same_file() {
-        // 한 프로세스 안의 핸들 여럿으로 본다. 다른 프로세스(Python `winfiles`)와의 짝 시험은 PR1 이
-        // 들어온 뒤에 거기서 더한다
+        // 한 프로세스 안의 핸들 여럿으로 본다. 다른 프로세스(Python `winfiles`)와의 짝은 아래
+        // `wm78_python_winfiles_and_rcmw_see_each_others_session_lock` 이 본다
         let dir = scratch("lock-twice");
         let path = dir.join("again.lock");
         let held = open_lock_file(&path);
@@ -129,6 +129,68 @@ mod tests {
             let other = open_lock_file(&path);
             assert!(!try_lock(&other).unwrap());
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 이 체크아웃의 가상환경 파이썬(Python `winfiles` 를 쓰는 짝 시험용). 없으면 시험은 말하고 넘어간다
+    #[cfg(windows)]
+    fn repo_python() -> Option<std::path::PathBuf> {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let py = root.join(".venv/Scripts/python.exe");
+        py.is_file().then_some(py)
+    }
+
+    #[cfg(windows)]
+    fn winfiles_child(py: &std::path::Path, mode: &str, path: &std::path::Path) -> std::process::Child {
+        let script = [
+            "import sys",
+            "from remote_ci_monitor import winfiles",
+            "fd = winfiles.try_lock(sys.argv[2])",
+            "print('held' if fd is not None else 'busy', flush=True)",
+            "if sys.argv[1] == 'hold':",
+            "    sys.stdin.read()",
+        ]
+        .join("\n");
+        std::process::Command::new(py)
+            .args(["-c", &script, mode])
+            .arg(path)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap()
+    }
+
+    #[cfg(windows)]
+    fn first_line(child: &mut std::process::Child) -> String {
+        use std::io::BufRead;
+        let mut line = String::new();
+        std::io::BufReader::new(child.stdout.as_mut().unwrap()).read_line(&mut line).unwrap();
+        line.trim().to_string()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn wm78_python_winfiles_and_rcmw_see_each_others_session_lock() {
+        // 두 프로세스가 같은 바이트(2**40)를 다툰다 — Python `winfiles` 가 쥐면 rcmw 가 「쥠」으로 보고, 놓으면
+        // 잡힌다. 거꾸로 rcmw 가 쥐면 Python 이 「쥠」으로 본다
+        let Some(py) = repo_python() else {
+            eprintln!("wm78 pair test skipped: no .venv/Scripts/python.exe in this checkout");
+            return;
+        };
+        let dir = scratch("lock-pair");
+        let path = dir.join("session.lock");
+        let mut holder = winfiles_child(&py, "hold", &path);
+        assert_eq!(first_line(&mut holder), "held", "Python did not take the lock");
+        let mine = open_lock_file(&path);
+        assert!(!try_lock(&mine).unwrap(), "rcmw took a lock that Python holds");
+        drop(holder.stdin.take()); // 파이썬이 읽기를 마치고 끝난다 — 프로세스가 끝나면 OS 가 푼다
+        let _ = holder.wait();
+        assert!(try_lock(&mine).unwrap(), "the lock was not free after Python ended");
+        let mut probe = winfiles_child(&py, "probe", &path);
+        assert_eq!(first_line(&mut probe), "busy", "Python took a lock that rcmw holds");
+        let _ = probe.wait();
+        unlock(&mine).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 

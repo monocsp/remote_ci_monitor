@@ -3478,7 +3478,7 @@ impl Worker {
         self.release_probes();
         self.log(&format!("{}{}", drain::DRAINED, drain::clean(version)));
         self.release_pair_state();
-        self.restart_or_code(handoff::EXIT_RESTART, self.epoch() as u64, env)
+        self.restart_or_code(handoff::EXIT_RESTART, self.epoch() as u64, env) // mutcheck: rs-drain-restart-stamp-not-now
     }
 
     /// 메인 교체가 되돌려졌다 — 잡은 모두 끝났다. 넘기기 문서의 `restart` 로 같은 pid 에서 앞단을 다시 부른다.
@@ -3839,6 +3839,7 @@ pub fn main(args: &[String]) -> i32 {
 }
 
 #[cfg(test)]
+#[cfg_attr(windows, allow(dead_code))] // POSIX 만의 시험이 쓰는 도우미가 Windows 에서는 안 쓰인다
 mod tests {
     // `#[cfg(unix)]` 가 붙은 시험 · 도우미는 POSIX 도구(sh · 신호 · 모드 · 심볼릭 링크)에 기댄다. 그 시험이
     // 지키는 규칙의 Windows 짝은 `#[cfg(windows)]` 시험이 따로 지킨다. 나머지는 두 OS 에서 같이 돈다

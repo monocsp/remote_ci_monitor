@@ -1345,6 +1345,7 @@ fn route(cache: &TreeCache, client: &WorkerClient, data_dir: &Path, job_id: u64,
 }
 
 #[cfg(test)]
+#[cfg_attr(windows, allow(dead_code))] // POSIX 만의 시험이 쓰는 도우미가 Windows 에서는 안 쓰인다
 mod tests {
     // `#[cfg(unix)]` 가 붙은 시험 · 도우미는 POSIX 도구(sh · 신호 · 모드 · 심볼릭 링크)에 기댄다. 그 시험이
     // 지키는 규칙의 Windows 짝은 `#[cfg(windows)]` 시험이 따로 지킨다. 나머지는 두 OS 에서 같이 돈다
@@ -2355,7 +2356,6 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
-    #[cfg(unix)]
     #[test]
     fn sh56_over_http_a_404_manifest_is_a_fallback_a_503_is_asked_again_and_an_unreachable_server_is_lost() {
         let root = tmp("wire2");
