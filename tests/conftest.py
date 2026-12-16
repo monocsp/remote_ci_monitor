@@ -338,6 +338,8 @@ def _follow_isolation(monkeypatch, tmp_path_factory):
     monkeypatch.setenv("XDG_STATE_HOME", str(base / "state"))
     for name in FOLLOW_ENV:
         monkeypatch.delenv(name, raising=False)
+    # 세션 이름표(M15 결정 731): 개발자 셸의 RCM_LABEL 이 `--mine` · `cancel` 을 좁히지 않게 한다
+    monkeypatch.delenv("RCM_LABEL", raising=False)
     if hasattr(remote_ci_monitor, "_follow_boot"):
         monkeypatch.delattr(remote_ci_monitor, "_follow_boot")
     try:

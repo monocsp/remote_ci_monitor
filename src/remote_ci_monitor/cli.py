@@ -398,6 +398,31 @@ def _no_wait_json(
     return body
 
 
+def _session_label() -> str | None:
+    """세션 이름표 `L`(M15 결정 731) — 프로세스 환경 `RCM_LABEL` 을 **받은 그대로** 쓴다(자르지
+    않는다). 없음과 빈 문자열은 「설정 안 함」이다. client.toml 의 `label` 이나 `user@host` 기본값은
+    이름표가 아니다."""
+    raw = os.environ.get("RCM_LABEL")  # mutcheck: m15-session-label-stripped
+    return raw if raw else None  # mutcheck: m15-session-label-blank-set
+
+
+def _is_session_job(row: dict[str, Any], label: str, ids: set[int]) -> bool:
+    """이 잡이 이름표 `label` 세션의 것인가 — (a) 요청자 · 합류자의 라벨이 그 이름표이거나
+    (b) 이 머신의 상태 파일이 그 세션이 낸 · 합류한 잡으로 적었다(`ids`; 반복 사슬은 뿌리 id).
+    `rcm jobs --mine` 과 `rcm cancel` 이 같이 쓴다."""
+    labels = [(row.get("requester") or {}).get("label")]
+    labels += [j.get("label") for j in row.get("joiners") or [] if isinstance(j, dict)]
+    by_label = label in labels
+    chain = row.get("chain_id")
+    in_record = row.get("id") in ids or chain in ids  # mutcheck: m15-session-record-ignored
+    return by_label or in_record
+
+
+def _session_rows(rows: list[dict[str, Any]], label: str, ids: set[int]) -> list[dict[str, Any]]:
+    """`rcm jobs --mine` 을 이 세션의 잡으로 좁힌다."""
+    return [r for r in rows if _is_session_job(r, label, ids)]  # mutcheck: m15-mine-label-ignored
+
+
 def _keep_submission(client: Client, job_id: int, resp: dict[str, Any]) -> str | None:
     """제출 응답의 `submission` 을 상태 파일에 둔다(M5j G5) — 나중의 `rcm cancel N` 이 쓴다.
 
@@ -440,6 +465,7 @@ def _keep_submission(client: Client, job_id: int, resp: dict[str, Any]) -> str |
             tok,
             role=role,
             token_fingerprint=submissions.fingerprint(client.token),
+            session_label=_session_label(),  # mutcheck: m15-run-session-label-not-saved
             finished=finished,
         )
     except OSError as e:
@@ -2024,15 +2050,60 @@ def _chain_root(client: Client, job_id: int) -> int | None:
     return root if isinstance(root, int) and not isinstance(root, bool) else None
 
 
+def _cancel_owner_check(client: Client, job_id: int, label: str) -> int | None:
+    """`rcm cancel N` 앞의 주인 확인(M15 §4.2) — 이 세션의 잡이면 None(계속), 아니면 종료 코드.
+    잡 문서를 **먼저** 읽는다. 읽지 못하면 취소를 보내지 않는다: 404 면 지워진 잡이니 오늘처럼
+    보내고(None), 그 밖의 4xx 는 2, 닿지 않음 · 5xx 는 3 이다(모르는 것은 성공이 아니다)."""
+    try:
+        doc = client.job(job_id, timeout=5)
+    except ClientError as e:
+        paired = _pair_client_fail(e, after_send=False)
+        if paired is not None:  # mutcheck: m15-cancel-guard-pair-verdict-skipped
+            return paired
+        if e.status == 404:
+            return None
+        why = f"HTTP {e.status}: {e.message}" if e.status else e.message
+        _err(f"cancel: could not check who owns job #{job_id} ({why}) — nothing was sent")
+        refusal = 400 <= (e.status or 0) < 500
+        code = USAGE_EXIT if refusal else EXIT_UNKNOWN  # mutcheck: m15-cancel-auth-refusal-exits-3
+        return code  # mutcheck: m15-cancel-unread-sends
+    ids = submissions.session_job_ids(client.server, submissions.fingerprint(client.token), label)
+    if not _is_session_job(doc, label, ids):  # mutcheck: m15-cancel-guard-skipped
+        who = (doc.get("requester") or {}).get("label") or "?"
+        _err(
+            f"cancel: job #{job_id} is not this session's (RCM_LABEL={label}; submitted by "
+            f"{who}) and this machine has no record that this session submitted or joined it "
+            "— pass --any-requester to cancel it anyway"
+        )
+        return USAGE_EXIT
+    return None
+
+
 def cmd_cancel(args: argparse.Namespace) -> int:
     """`rcm cancel N [--cancel-token T | --submission-id S]` — 비밀은 플래그 > 상태 파일 순.
     상태 파일에서는 **이 토큰**으로 낸 그 잡의 가장 최근 제출(`--submission-id` 로 특정)이다
     (M5l S5 — 다른 세션의 항목으로 넘어가는 폴백은 없다). 둘 다 없으면
     어느 쪽이 없는지 말하고 **그래도 보낸다**(키가 꺼진 서버·admin 토큰은 오늘처럼 받는다).
-    비밀 자체도 상태 파일의 경로도 어디에도 찍지 않는다."""
+    비밀 자체도 상태 파일의 경로도 어디에도 찍지 않는다.
+
+    `RCM_LABEL`(세션 이름표)이 있으면 번호로 부른 잡이 이 세션의 것인지 먼저 서버에 읽어 확인한다
+    (M15 결정 731) — 아니면 아무것도 보내지 않고 종료 2, `--any-requester` 가 그 확인을 건너뛴다.
+    `--cancel-token` · `--submission-id` 로 비밀을 직접 주면 확인이 없다. 확인을 못 하면(닿지
+    않음 · 5xx 는 3, 404 밖의 4xx 는 2) 보내지 않는다. 비밀은 이 세션의 항목을 먼저 고른다."""
     client = _client(args)
     cancel_token = getattr(args, "cancel_token", None) or None
     submission_id = getattr(args, "submission_id", None) or None
+    label = _session_label()
+    explicit = bool(cancel_token or submission_id)
+    guard = label is not None
+    if getattr(args, "any_requester", False):  # mutcheck: m15-any-requester-ignored
+        guard = False
+    if explicit:  # mutcheck: m15-cancel-explicit-secret-guarded
+        guard = False
+    if guard and label is not None:
+        refused = _cancel_owner_check(client, args.job, label)
+        if refused is not None:
+            return refused
     entry: dict[str, Any] | None = None
     if not cancel_token:
         entry = submissions.find(
@@ -2040,6 +2111,7 @@ def cmd_cancel(args: argparse.Namespace) -> int:
             args.job,
             submission_id=submission_id,
             token_fingerprint=submissions.fingerprint(client.token),
+            session_label=label,
         )
         if entry is None:
             # 반복 사슬(M5s 결정 228) — 비밀은 뿌리 잡으로 받았다. 뒤 시도 id 로 부르면
@@ -2051,6 +2123,7 @@ def cmd_cancel(args: argparse.Namespace) -> int:
                     root,
                     submission_id=submission_id,
                     token_fingerprint=submissions.fingerprint(client.token),
+                    session_label=label,
                 )
         cancel_token = (entry or {}).get("cancel_token")
     if not cancel_token:
@@ -3164,11 +3237,20 @@ def cmd_jobs(args: argparse.Namespace) -> int:
             if (r.get("requester") or {}).get("name") == me
             or any(j.get("name") == me for j in r.get("joiners") or [])
         ]
+        # `RCM_LABEL` 이 있으면 `--mine` 은 그 세션의 잡이다(M15 결정 731) — 같은 토큰을 나눠 쓰는
+        # 세션들이 서로의 잡을 보지 않는다. 없으면 위 뜻 그대로다
+        session = _session_label()
+        if session is not None:
+            ids = submissions.session_job_ids(
+                client.server, submissions.fingerprint(client.token), session
+            )
+            rows = _session_rows(rows, session, ids)
     if args.state:
         rows = [r for r in rows if r.get("state") == args.state]
     if getattr(args, "ref", None):
         # 한 기계의 세션들이 토큰을 나눠 쓰면 `--mine` 은 「이 기계의 잡」이다. 브랜치·ref 는
-        # 세션이 자기 잡을 알아보는 가장 가까운 칸이다(M5h §4.3).
+        # 세션이 자기 잡을 알아보는 가장 가까운 칸이다(M5h §4.3). `RCM_LABEL` 이 있으면 `--mine` 은
+        # 그 세션의 잡이다(M15 결정 731). 없으면 위 뜻 그대로다.
         want = args.ref
         rows = [r for r in rows if want in _row_ref(r)]
     if args.json:
@@ -3207,9 +3289,10 @@ def cmd_jobs(args: argparse.Namespace) -> int:
             summary = f"{summary}  {placed}" if summary else placed
         jid = f"#{r.get('id')}"
         key = str(r.get("key") or "?")
+        ident = source_ident(r.get("source"), limit=None)  # mutcheck: m15-jobs-ident-cut
         print(
             f"{jid:<6} {state:<10} {_cut(key, 16):<16} {label:<20} "
-            f"{source_ident(r.get('source')):<{MAX_IDENT}} {pos}{timing:<16} "
+            f"{ident:<{MAX_IDENT}} {pos}{timing:<16} "
             f"{fmt_clock(when, tz)}  {summary}".rstrip()
         )
     return 0
@@ -7439,6 +7522,11 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="ID",
         help="use the saved cancel token of this submission (the id from the --no-wait JSON) "
         "when two sessions of this user are on the same job",
+    )
+    cancel.add_argument(
+        "--any-requester",
+        action="store_true",
+        help="cancel even when RCM_LABEL is set and the job is not this session's",
     )
     client_opts(cancel)
     cancel.set_defaults(func=cmd_cancel)

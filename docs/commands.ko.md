@@ -17,7 +17,7 @@
 | `rcm wait --job N [--timeout S] [--poll] [--return-on-action] [--notify]` | 이벤트 스트림으로 따라간다. 스트림이 막히면 2초 폴링. `--return-on-action` 은 작업에 사람의 손이 필요해지면 종료 코드 4 로 돌아오고, `--notify` 는 기다림이 끝날 때 데스크톱 알림을 띄운다 |
 | `rcm eta PRESET [-f k=v] [--priority P] [--pool NAME] [--json]` / `rcm eta --job N` | 대기 순번 · 앞 작업 수 · 대기 시간 · 예상 소요 · 끝나는 시각 · 그 추정의 confidence. 이미 도는 작업은 대기 대신 상태와 경과 |
 | `rcm top [--watch N] [--json]` | 한 화면: 이유와 ETA 가 붙은 큐 · 최근 결과 · 중앙값 · 호스트 부하(CPU · 메모리 · 디스크 · GPU · top 프로세스) |
-| `rcm jobs [--mine] [--state S] [--pool NAME] [--ref REF] [--json]` | 대기 · 실행 · 최근 작업. `--mine` 은 토큰이 필요하고 합류한 작업도 포함한다 |
+| `rcm jobs [--mine] [--state S] [--pool NAME] [--ref REF] [--json]` | 대기 · 실행 · 최근 작업. `--mine` 은 토큰이 필요하고 합류한 작업도 포함한다. `RCM_LABEL` 이 있으면 `--mine` 은 이 세션의 작업만 보인다: 요청자나 합류자의 라벨이 그 이름이거나, 이 머신의 상태 파일이 그 세션이 냈거나 합류했다고 적은 작업이다. 브랜치나 ref 는 자르지 않고 다 찍는다(`rcm top` 은 여전히 32자에서 자른다) |
 | `rcm logs N [--follow]` | 작업 로그(내 작업 · 내가 합류한 작업, 관리자 토큰이면 아무 작업) |
 | `rcm artifacts N [--fetch --output DIR] [--force] [--dry-run] [--resume]` | 작업이 만든 파일을 보고, 받는다. `rcm run --fetch-artifacts` 는 제출한 트리로 한 번에 가져온다 |
 | `rcm keep N [--json]` | 묶음이 남아 있는 작업을 [보관함](configuration.md#keeping-a-jobs-files-the-shelf)에 넣고 링크를 찍는다(도는 작업은 끝나면 들어간다) |
@@ -28,7 +28,7 @@
 | `rcm discover [--json] [--timeout S]` | 이 네트워크의 rcm 서버들(mDNS). 발견으로 정해지면 `rcm check` 가 `(found on this network)` 를 붙인다 |
 | `rcm machines [--json] [--machine ID] [--decisions [--days N]] [--repo-share NAME=on\|off]` | 잡을 돌리는 머신 전부: 호스트 · 풀 · 레인 · 환경 지문(`xcode 27.2 · flutter 3.47.8`) · 돌릴 수 있는 프리셋 수와 나머지의 사유. `--machine` 은 한 머신의 프리셋별 판정과 점검([머신](configuration.md#which-machine-runs-a-job)). `--decisions` 는 프리셋마다 `any-capable` 잡이 가장 빨리 끝날 머신으로 갔다면 어디로 갔을지를 센다. 기록만 하고 아무것도 옮기지 않는다(`--days` 1~45, 기본 14, [어디로 보냈을지](configuration.md#where-a-job-would-go-recorded-not-applied)). `--repo-share app=on`(또는 `off`)만 서버의 값을 바꾼다: 그 저장소의 코드를 다른 컴퓨터에도 보낼지의 스위치다(관리자 토큰, [배치를 적지 않은 프리셋](configuration.md#presets-with-no-placement-written)) |
 | `rcm recheck MACHINE [CHECK…]` | 머신을 고친 뒤 그 머신의 점검 프리셋을 다시 건다(관리자) |
-| `rcm cancel N` · `rcm pause` · `rcm resume` | 취소(합류자는 합류만 취소된다) · 큐 일시정지·재개(관리자). `rcm cancel` 은 `rcm run` 이 저장해 둔 취소 토큰을 쓴다. `--cancel-token T` 나 `--submission-id ID` 로 다른 것을 고른다 |
+| `rcm cancel N [--any-requester]` · `rcm pause` · `rcm resume` | 취소(합류자는 합류만 취소된다) · 큐 일시정지·재개(관리자). `rcm cancel` 은 `rcm run` 이 저장해 둔 취소 토큰을 쓴다. `--cancel-token T` 나 `--submission-id ID` 로 다른 것을 고른다. `RCM_LABEL`(세션 이름, 받은 그대로 쓴다. 라벨이 120 글자를 넘는 제출은 서버가 거절한다)이 있으면 `rcm cancel N` 은 먼저 그 작업을 읽어, 이 세션의 작업이 아니면 아무것도 보내지 않고 종료 코드 2 로 끝난다. 이 머신의 상태 파일이 그 세션이 냈거나 합류했다고 적은 작업은 예외다. `--any-requester` 는 그 확인을 건너뛰고, `--cancel-token` 이나 `--submission-id` 로 비밀을 직접 주면 확인을 거치지 않는다. 확인 자체가 실패하면 아무것도 보내지 않는다: 서버가 거절하면(401 · 403 등 404 를 뺀 4xx) 종료 코드 2, 서버에 닿지 않거나 5xx 면 종료 코드 3 이다. 한 번 취소한 작업은 상태 파일에서 지워지므로 다시 보내려면 `--any-requester` 가 필요하다. 저장된 취소 토큰은 이 세션의 항목을 먼저 고른다. `RCM_LABEL` 이 없으면 아무것도 달라지지 않는다 |
 | `rcm reload [--dry-run] [--json]` | 설정 파일과 `include` 파일 다시 읽기 — 프리셋·저장소만, 재시작 없이(관리자). `--dry-run` 은 바뀔 것의 이름만 보이고 아무것도 안 바꾼다 |
 | `rcm gc [--dry-run] [--json] [--timeout S] [--config PATH]` | 서버의 디스크 공간을 지금 비운다(관리자). `--dry-run` 은 지울 것만 보인다. `--config server.toml` 을 함께 주면 서버가 돌지 않아도 된다 |
 | `rcm bump N [--priority high]` | 대기 중인 작업의 우선순위 변경(관리자) |
