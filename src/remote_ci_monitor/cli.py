@@ -3735,9 +3735,19 @@ def cmd_logs(args: argparse.Namespace) -> int:
                 sys.stdout.buffer.write(chunk)
                 sys.stdout.buffer.flush()
         else:
-            data, _, _ = client.log(args.job, 0)
-            sys.stdout.buffer.write(data)
-            sys.stdout.buffer.flush()
+            # 서버가 더 줄 게 없을 때까지 읽는다 — 4 MiB 한 조각에서 끊지 않는다(M15 §4.5).
+            # 멈춤은 둘뿐: 빈 읽기, 앞으로 가지 않는 다음 offset
+            offset = 0
+            while True:
+                data, nxt, _ = client.log(args.job, offset)
+                if data:
+                    sys.stdout.buffer.write(data)
+                    sys.stdout.buffer.flush()
+                if not data:  # mutcheck: m15-logs-single-read
+                    break
+                if nxt <= offset:  # mutcheck: m15-logs-no-progress-loops
+                    break
+                offset = nxt
     except ClientError as e:
         origin = e.body.get("reused_from") if e.body.get("code") == "log_reused" else None
         if isinstance(origin, dict) and isinstance(origin.get("job_id"), int):
