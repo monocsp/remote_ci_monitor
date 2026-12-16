@@ -40,6 +40,12 @@ def test_wm91_operating_says_where_the_windows_key_goes_and_how_the_include_is_w
         "30 days",
         "sends no offer",
         "key it last received",
+        "names this pairing",
+        "31 days",
+        "cannot replace it or its folder",
+        "For one day after the worker received the key",
+        "cannot tell whether the coordinator dropped its key",
+        "run the installer again or wait for the expiry",
     ):
         assert word in body, word
 

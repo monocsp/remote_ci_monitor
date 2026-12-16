@@ -551,7 +551,8 @@ def test_wm114_f2_a_local_reason_with_a_valid_record_tells_the_main_nothing(box)
     row = doctor.ssh_worker_requirement(
         paired_cfg(box), windows=True, installed=box.installed, now=box.now
     )
-    assert "sshd_off" in row["detail"]
+    assert "sshd_off" in row["detail"] and not row["detail"].startswith("ok")
+    assert row["detail"].startswith("info — ")
     box.banner_ok = True
     box.now += timedelta(hours=2)
     box.offer.periodic()
@@ -634,6 +635,27 @@ def test_wm114_f6_a_state_file_written_here_is_owned_by_this_account(tmp_path):
     for path in (state, state.parent, data, data.parent):
         assert winfiles.owned_by_me(path), path
     assert winfiles.private_problem(state) is None
+
+
+def test_wm114_n1_the_address_given_to_the_installer_has_no_user_info(box):
+    box.admin = True
+    box.offer.server = "http://alice:secret@main.local:8787"
+    key = box.offer.fetch_main_key()
+    assert key is not None
+    assert key.server == "http://***@main.local:8787"
+    assert "secret" not in repr(key) and "alice" not in repr(key)
+
+
+def test_wm114_n4_a_root_that_does_not_exist_stops_with_file_not_found(tmp_path, monkeypatch):
+    monkeypatch.setattr(winapi, "IS_WINDOWS", True)
+
+    class Nowhere(type(Path())):  # 어느 드라이브도 없다
+        def exists(self) -> bool:
+            return False
+
+    monkeypatch.setattr(sf, "Path", Nowhere)
+    with pytest.raises(FileNotFoundError):
+        sf.make_folder(tmp_path / "a" / "b")
 
 
 def test_wm114_f8_without_the_main_address_there_is_no_key_to_show(box):
@@ -724,7 +746,9 @@ def test_wm168_the_doctor_row_knows_the_two_administrator_states(box):
     row = doctor.ssh_worker_requirement(
         paired_cfg(box), windows=True, installed=box.installed, now=T0
     )
-    assert row["detail"].startswith("ok — the administrator key file holds rcm's key")
+    # 설치기의 기록이 말하는 것이지 이 워커가 확인한 것이 아니다 — `ok` 로 시작하지 않는다(N2)
+    assert row["detail"].startswith("info — per the installer's record (installed.json)")
+    assert "the administrator key file holds rcm's key" in row["detail"]
     assert "2027-01-14" in row["detail"]
 
 
