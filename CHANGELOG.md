@@ -7,6 +7,15 @@ of a key bumps that number and is listed here.
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-16
+
+rcm 1.0.1 serves what projects that use rcm asked for. A string input can declare `max_length`
+and the notify hook receives the whole inputs JSON. `RCM_LABEL` names a session, so `rcm jobs --mine`
+and `rcm cancel` keep to that session's jobs. `rcm check --preset NAME --json` checks only what one
+preset needs, `rcm presets --keys` prints the keys this rcm accepts, and `rcm skills install --into`
+refreshes the generated candidate helper. `rcm logs` prints a whole log, a git_ref job's log is the
+same wherever it ran, and the web page counts computers. The database does not change (v27).
+
 ### Added
 - **`RCM_LABEL` names a session: `rcm jobs --mine` shows only that session's jobs and `rcm cancel N` refuses another session's job.** With `RCM_LABEL` set, a job is the session's when its requester or a joiner carries that label, or when this machine's rcm state file says the session submitted or joined it (`rcm run` now saves the label with each entry, so jobs sent with `--by` and jobs joined with the same token count). `rcm cancel N` reads the job first and, for a job that is not the session's, sends nothing and exits 2; a failed check exits 2 for a refusal (401, 403) and 3 when the server cannot be reached or answers 5xx. `--any-requester` skips the check, and `--cancel-token` or `--submission-id` never goes through it. With `RCM_LABEL` set, `rcm cancel` also picks this session's saved cancel token before one another session of the same token saved. Without `RCM_LABEL` nothing changes. See [commands](docs/commands.md). ([#387](https://github.com/monocsp/remote_ci_monitor/pull/387))
 - **`rcm check --preset NAME` checks only what one preset needs.** A `FAIL` row that belongs only to other presets or other repositories (another pool without workers, another preset's missing tool or failed machine check, another repository's release profile) is printed as `warn` with ` · not needed by --preset NAME` at the end, and no longer makes the exit code 1. Rows every preset needs, and rows whose cause rcm cannot tell, stay `FAIL`; a name the server does not have adds a `FAIL` `preset` row. Repeat the flag for more presets. Without the flag the output, the exit code and the requests are unchanged. See [Checking for one preset, as JSON](docs/usage.md#checking-for-one-preset-as-json). ([#383](https://github.com/monocsp/remote_ci_monitor/pull/383))
@@ -3664,7 +3673,8 @@ Python 3.11+ standard library only — zero runtime dependencies. API schema: `s
 - No partial-upload resume: an interrupted snapshot upload ends as `cancelled`; run `rcm run` again.
 - Basic auth is clear text — use it only behind TLS (Tailscale HTTPS or a reverse proxy).
 
-[Unreleased]: https://github.com/monocsp/remote_ci_monitor/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/monocsp/remote_ci_monitor/compare/v1.0.1...HEAD
+[1.0.1]: https://github.com/monocsp/remote_ci_monitor/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/monocsp/remote_ci_monitor/compare/v0.16.0...v1.0.0
 [0.16.0]: https://github.com/monocsp/remote_ci_monitor/compare/v0.15.1...v0.16.0
 [0.15.1]: https://github.com/monocsp/remote_ci_monitor/compare/v0.15.0...v0.15.1
