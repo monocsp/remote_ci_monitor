@@ -60,9 +60,9 @@ of a key bumps that number and is listed here.
   protocol=tcp` instead of claiming the port is in use. The pairing key, the tree cache, the release
   secrets, the data folder `rcm token` creates and an included preset file are private to your
   account by their access list, not by mode bits. Moving or deleting a file another program holds
-  open is retried for two seconds instead of failing, in every module of the server. mDNS advertises and searches on every IPv4 interface, because the
-  default route on a Windows PC is often Tailscale. The service logs of a Windows worker go to
-  `%LOCALAPPDATA%\rcm\logs`. (M14)
+  open is retried for two seconds instead of failing, in every module of the server. mDNS advertises
+  and searches on every IPv4 interface, because the default route on a Windows PC is often
+  Tailscale. The service logs of a Windows worker go to `%LOCALAPPDATA%\rcm\logs`. (M14)
 
 ### Fixed
 - **`rcm logs N` prints the whole log.** It stopped after the first 4 MiB with exit 0 and no notice.
