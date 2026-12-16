@@ -29249,9 +29249,9 @@ MUTANTS = (
         old=(
             "                if _still_ours(config, token_sha256) is None:\n     "
             '               return CleanResult("other_token")\n                '
-            "unmoved = _take(data, stop, log)\n"
+            "unmoved = _take(data, stop, log, made)\n"
         ),
-        new="                unmoved = _take(data, stop, log)\n",
+        new="                unmoved = _take(data, stop, log, made)\n",
         tests=(
             "tests/test_leave_cleanup_m10.py::test_lv151_a_config_changed_while_waiting_for_the_lock_changes_nothing",
         ),
@@ -29276,10 +29276,8 @@ MUTANTS = (
         # 남은 조각 폴더를 지우지 않는다(LV157)
         name="leave-leftovers-never-swept",
         path="src/remote_ci_monitor/leave_cleanup.py",
-        old=(
-            "    pieces = _pieces(Path(data_path))\n    if not pieces:\n        return True, []\n"
-        ),
-        new="    return True, []\n    pieces = _pieces(Path(data_path))\n",
+        old="    pieces = _pieces(Path(data_path), trusted, skipped)\n",
+        new="    return True, []\n    pieces = _pieces(Path(data_path), trusted, skipped)\n",
         tests=("tests/test_leave_cleanup_m10.py::test_lv157_only_a_real_piece_folder_is_swept",),
     ),
     Mutant(
@@ -29564,11 +29562,11 @@ MUTANTS = (
         path="src/remote_ci_monitor/leave_cleanup.py",
         old=(
             "            st = os.lstat(path)\n        except OSError:\n          "
-            "  continue\n        if not stat.S_ISDIR(st.st_mode) or not _mine(path, st):\n"
+            "  continue\n        if winapi.IS_WINDOWS and stat.S_ISDIR(st.st_mode):\n"
         ),
         new=(
             "            st = os.stat(path)\n        except OSError:\n           "
-            " continue\n        if not stat.S_ISDIR(st.st_mode) or not _mine(path, st):\n"
+            " continue\n        if winapi.IS_WINDOWS and stat.S_ISDIR(st.st_mode):\n"
         ),
         tests=("tests/test_leave_cleanup_m10.py::test_lv157_only_a_real_piece_folder_is_swept",),
     ),
@@ -29862,13 +29860,13 @@ MUTANTS = (
             "            with config_lock.hold(config, say=log, stop=stop):\n    "
             "            if _still_ours(config, token_sha256) is None:\n         "
             '           return CleanResult("other_token")\n                '
-            "unmoved = _take(data, stop, log)\n                admin_key = _note_admin_key(log)\n"
+            "unmoved = _take(data, stop, log, made)\n                _note_admin_key(log, note)\n"
             "        finally:\n"
         ),
         new=(
             "            if _still_ours(config, token_sha256) is None:\n         "
             '       return CleanResult("other_token")\n            unmoved = _take(data, '
-            "stop, log)\n            admin_key = _note_admin_key(log)\n        finally:\n"
+            "stop, log, made)\n            _note_admin_key(log, note)\n        finally:\n"
         ),
         tests=(
             "tests/test_leave_cleanup_m10.py::test_lv159_a_name_that_cannot_be_moved_is_deleted_in_place_under_the_lock",
@@ -33550,6 +33548,50 @@ MUTANTS = (
             "test_wm27_no_in_place_delete_is_tried_for_a_name_that_cannot_be_moved",
             "tests/test_m14_pr5_leave.py::"
             "test_wm27_a_name_that_cannot_be_moved_is_kept_and_the_marker_stays",
+        ),
+    ),
+    Mutant(
+        # M14 PR5 — Windows 에서 지우다 만난 정션 · 심링크 안으로 들어가 가리키는 곳의 파일을 지운다
+        # (WM28 의 단위 짝)
+        name="win-leave-reparse-followed",
+        path="src/remote_ci_monitor/leave_cleanup.py",
+        old=(
+            "    if winapi.IS_WINDOWS and winfiles.is_reparse(path):"
+            "  # mutcheck: win-leave-reparse-followed\n"
+        ),
+        new="    if False:  # mutcheck: win-leave-reparse-followed\n",
+        tests=(
+            "tests/test_m14_pr5_leave.py::"
+            "test_wm28_a_reparse_point_inside_a_piece_is_unlinked_and_never_followed",
+        ),
+    ),
+    Mutant(
+        # M14 PR5 — Windows 에서 소유자를 보지 않고 남의 계정 소유 조각도 쓸어 낸다(WM28 의 단위 짝)
+        name="win-leave-owner-unchecked",
+        path="src/remote_ci_monitor/leave_cleanup.py",
+        old=(
+            "    owned = path in trusted or winfiles.owned_by_me(path)"
+            "  # mutcheck: win-leave-owner-unchecked\n"
+        ),
+        new="    owned = True  # mutcheck: win-leave-owner-unchecked\n",
+        tests=(
+            "tests/test_m14_pr5_leave.py::test_wm28_a_piece_owned_by_someone_else_is_not_touched",
+            "tests/test_m14_pr5_leave.py::"
+            "test_pr5_f2_a_foreign_piece_is_logged_and_keeps_the_result_from_done",
+        ),
+    ),
+    Mutant(
+        # M14 PR5 — 이번 실행이 만든 조각에도 소유자 검사를 한다. 승격된 셸이 만든 조각이
+        # 건너뛰어져 데이터가 남는다(F2)
+        name="win-leave-own-piece-owner-checked",
+        path="src/remote_ci_monitor/leave_cleanup.py",
+        old=(
+            "    owned = path in trusted or winfiles.owned_by_me(path)"
+            "  # mutcheck: win-leave-owner-unchecked\n"
+        ),
+        new="    owned = winfiles.owned_by_me(path)  # mutcheck: win-leave-owner-unchecked\n",
+        tests=(
+            "tests/test_m14_pr5_leave.py::test_pr5_f2_an_elevated_run_sweeps_the_pieces_it_made_itself",
         ),
     ),
 )
