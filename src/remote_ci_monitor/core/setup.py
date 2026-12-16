@@ -925,7 +925,9 @@ def _task_text(value: str) -> str:
     return escape(value)
 
 
-def task_xml(*, command: str, arguments: Sequence[str], user: str, label: str) -> bytes:
+def task_xml(
+    *, command: str, arguments: Sequence[str], user: str, label: str, role: str = "worker"
+) -> bytes:
     """부팅 작업 XML(§4.8 의 표). 암호 없이(`S4U`) 관리자 권한 없이(`LeastPrivilege`) 돈다.
 
     `WorkingDirectory` 는 쓰지 않는다. `python -m` 은 작업 폴더에서 먼저 모듈을 찾으므로, 일반
@@ -935,7 +937,8 @@ def task_xml(*, command: str, arguments: Sequence[str], user: str, label: str) -
     text = f"""<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="{TASK_NS}">
   <RegistrationInfo>
-    <Description>remote_ci_monitor worker ({_task_text(label)}), written by rcm setup</Description>
+    <Description>remote_ci_monitor {_task_text(role)} ({_task_text(label)}), written by rcm setup
+    </Description>
   </RegistrationInfo>
   <Triggers>
     <BootTrigger>

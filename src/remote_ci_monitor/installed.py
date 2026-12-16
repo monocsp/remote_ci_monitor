@@ -79,7 +79,7 @@ def rule_problem(name: object) -> str | None:
     if found is None:
         return f"{name!r} is not a rule name rcm makes (rcm-tcp-<port> or rcm-mdns)"
     if found.group(1) and int(found.group(1)) > 65535:
-        return f"{name!r} has a port above 65535"
+        return f"{name!r} is not a rule name rcm makes: its port is above 65535"
     return None
 
 
@@ -164,11 +164,12 @@ def _reader_folder(environ: Mapping[str, str] | None) -> Path:
         return Path("C:/ProgramData") / FOLDER_NAME
 
 
-def trust_problem(environ: Mapping[str, str] | None = None) -> str | None:
-    """승격 없는 쪽이 `installed.json` 을 믿어도 되는가 — 그 파일과 폴더가 링크가 아니고 남이
-    바꿔치울 수 없으면 None, 아니면 까닭 한 줄. 없는 것은 읽을 것도 없으니 문제가 아니다."""
+def trust_problem(environ: Mapping[str, str] | None = None, name: str = FILE_NAME) -> str | None:
+    """승격 없는 쪽이 `installed.json`(또는 `name` 의 파일)을 믿어도 되는가 — 그 파일과 폴더가
+    링크가 아니고 남이 바꿔치울 수 없으면 None, 아니면 까닭 한 줄. 없는 것은 읽을 것도 없으니
+    문제가 아니다."""
     base = _reader_folder(environ)
-    for path in (base, base / FILE_NAME):
+    for path in (base, base / name):
         if not os.path.lexists(path):
             continue
         if winfiles.is_reparse(path):
@@ -183,12 +184,12 @@ def _read_text(path: Path) -> str:
     return Path(path).read_text(encoding="utf-8")
 
 
-def read(environ: Mapping[str, str] | None = None) -> dict[str, Any]:
-    """`installed.json` 의 내용. 없거나 믿을 수 없거나 읽을 수 없으면 `{}` 다. 뮤텍스는 쥐지
-    않는다 — 바꾸는 중에 읽혀 실패하면 한 번 다시 읽는다."""
-    if trust_problem(environ) is not None:
+def read(environ: Mapping[str, str] | None = None, name: str = FILE_NAME) -> dict[str, Any]:
+    """`installed.json`(또는 `name` 의 파일)의 내용. 없거나 믿을 수 없거나 읽을 수 없으면 `{}` 다.
+    뮤텍스는 쥐지 않는다 — 바꾸는 중에 읽혀 실패하면 한 번 다시 읽는다."""
+    if trust_problem(environ, name) is not None:
         return {}
-    path = _reader_folder(environ) / FILE_NAME
+    path = _reader_folder(environ) / name
     for attempt in (0, 1):
         try:
             doc = json.loads(_read_text(path))
@@ -298,10 +299,11 @@ class Store:
     # 뮤텍스
 
     @contextlib.contextmanager
-    def mutex(self) -> Iterator[str]:
+    def mutex(self, seconds: float | None = None) -> Iterator[str]:
         """기계 전체 뮤텍스를 쥔다. `abandoned` 면 쥐던 프로세스가 놓지 않고 죽은 것이다 — 쥔
-        것이니 부른 쪽은 파일을 다시 읽는다."""
+        것이니 부른 쪽은 파일을 다시 읽는다. `seconds` 는 기다릴 시간(기본은 `mutex_seconds`)."""
         name = self.mutex_name
+        seconds = self.mutex_seconds if seconds is None else seconds
         try:
             handle = winapi.open_mutex(name, MUTEX_SDDL)
         except OSError as e:
@@ -310,13 +312,13 @@ class Store:
             ) from e
         try:
             try:
-                state = winapi.wait_mutex(handle, self.mutex_seconds)
+                state = winapi.wait_mutex(handle, seconds)
             except OSError as e:
                 raise Refused(f"cannot wait for {name} ({e.strerror or e})") from e
             if state == "timeout":
                 raise Refused(
                     f"another program holds the machine-wide lock {name}; it was not free within "
-                    f"{self.mutex_seconds:g} seconds, so nothing was changed"
+                    f"{seconds:g} seconds, so nothing was changed"
                 )
             try:
                 yield state
@@ -374,9 +376,52 @@ class Store:
             self._write(self.file, doc)
             return doc
 
-    def write_result(self, doc: Mapping[str, Any]) -> None:
-        """`last-elevated.json` 을 쓴다(설치기가 실행 id 로 맞춰 본다)."""
+    def snapshot(self) -> dict[str, Any]:
+        """`installed.json` 을 읽기만 한다(뮤텍스를 쥔 채). 폴더도 파일도 없으면 `{}` 이고 아무것도
+        만들지 않는다 — 되돌릴 것을 찾으려고 폴더를 짓지 않는다."""
+        base = self.folder
+        if not os.path.lexists(base):
+            return {}
+        with self.mutex():
+            problem = self._problem(base)
+            if problem is None and not base.is_dir():
+                problem = "it is not a folder"
+            if problem is not None:
+                raise Refused(f"{base} cannot be trusted ({problem}); nothing was changed")
+            self._prepared = True
+            if not os.path.lexists(self.file):
+                return {}
+            return self._load()
+
+    def stage(self, data: bytes, suffix: str) -> Path:
+        """`data` 를 이 폴더 안의 새 파일에 쓴다 — 관리자만 바꿀 수 있는 자리다. 승격된 프로그램이
+        읽는 파일(작업 XML)이 쓴 뒤에 바뀔 수 없다. 쓴 파일은 `unstage` 로 치운다."""
         with self.mutex():
             if not self._prepared:
                 self.prepare()
+            path = self.folder / f"stage-{secrets.token_hex(6)}{suffix}"
+            fd = winapi.create_file(path, file_sddl(self.owner))
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(data)
+                fh.flush()
+                os.fsync(fh.fileno())
+            return path
+
+    def unstage(self, path: Path) -> None:
+        with contextlib.suppress(OSError):
+            os.unlink(path)
+
+    def write_result(self, doc: Mapping[str, Any], *, wait: float | None = None) -> None:
+        """`last-elevated.json` 을 쓴다(설치기가 실행 id 로 맞춰 본다). `wait` 는 뮤텍스를 기다릴
+        시간."""
+        with self.mutex(wait):
+            if not self._prepared:
+                self.prepare()
             self._write(self.result, doc)
+
+
+def read_result(environ: Mapping[str, str] | None, run_id: str) -> dict[str, Any] | None:
+    """`last-elevated.json` — **이 실행 id 의** 요약만. 다른 실행이 남긴 것이거나 믿을 수 없으면
+    None 이다(옛 결과를 이번 것으로 싣지 않는다)."""
+    doc = read(environ, RESULT_NAME)
+    return doc if doc and doc.get("run_id") == run_id else None
