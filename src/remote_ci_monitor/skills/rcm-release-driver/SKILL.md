@@ -93,7 +93,9 @@ Failure path: gate or qa red → PR closed, label `release-blocked`, a comment w
 job number, branch kept, default branch untouched, exit 1. `--retry` reopens the PR, drops the
 label, refreshes the release branch from the default branch, clears the cache and resumes.
 `--abort` closes an open PR, cancels the cached jobs, deletes the cache — never touches the
-default branch. `--status` is **read-only**: it never creates a branch, a PR or a job; it prints
+default branch. A job that already finished counts as cancelled. If a cancel fails, the cache is
+kept, the job is named and the exit code is 3 (result unknown — the release screen reads it as
+"reconcile on the build machine"). `--status` is **read-only**: it never creates a branch, a PR or a job; it prints
 `stage <S>` and — always, with `--version-id`, with `--build-name` and with neither — one
 `stages:` line naming the stages this driver knows. rcm reads that line to learn whether it may
 pass `--version-id`.
