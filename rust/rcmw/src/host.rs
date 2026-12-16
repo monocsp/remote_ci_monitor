@@ -12,9 +12,11 @@
 //! 파서는 순수 함수다. 값이 없으면 `None`(0 이 아니다) — 화면은 「모름」을 「0」과 다르게 그린다.
 
 use std::collections::VecDeque;
+#[cfg(unix)]
 use std::io::Read;
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
+#[cfg(unix)]
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -992,8 +994,8 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
 
 #[cfg(test)]
 mod tests {
-    // `#[cfg(unix)]` 가 붙은 시험 · 도우미는 POSIX 도구(sh · 신호 · 모드 · 심볼릭 링크)나 아직 안 옮긴 Windows
-    // 자리(`os::windows::not_yet`)에 기댄다 — Windows 짝은 R2 가 더한다. 나머지는 두 OS 에서 같이 돈다
+    // `#[cfg(unix)]` 가 붙은 시험 · 도우미는 POSIX 도구(sh · 신호 · 모드 · 심볼릭 링크)에 기댄다. 그 시험이
+    // 지키는 규칙의 Windows 짝은 `#[cfg(windows)]` 시험이 따로 지킨다. 나머지는 두 OS 에서 같이 돈다
     use super::*;
 
     fn vector() -> Value {
@@ -1178,7 +1180,7 @@ mod tests {
         if platform() == "darwin" {
             // 이 맥에서 `ioreg` 가 UUID 줄을 내면 대체값(`worker:<이름>`)은 받지 않는다 — Python
             // `hostsample.hardware_id` 와의 같음은 `tests/test_rust_extras_m5u.py` 의 RW19 e2e 가 본다
-            let out = Command::new("/usr/sbin/ioreg").args(["-rd1", "-c", "IOPlatformExpertDevice"]).output();
+            let out = std::process::Command::new("/usr/sbin/ioreg").args(["-rd1", "-c", "IOPlatformExpertDevice"]).output();
             if out.is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("\"IOPlatformUUID\"")) {
                 assert!(raw.is_some(), "ioreg answers on this Mac but hardware_id is None");
             }

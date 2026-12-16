@@ -18,7 +18,9 @@
 //!   거둔다(S7, 결정 339-c). 감독자의 미시작 표지 + 125 는 그 코드로 읽는다.
 //! - 종료 코드로 실패를 내지 않는다. 시작 실패는 `RunnerError` — 문구가 아니라 코드다.
 
-use std::ffi::{CString, OsStr, OsString};
+use std::ffi::OsString;
+#[cfg(unix)]
+use std::ffi::{CString, OsStr};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 #[cfg(unix)]
@@ -55,6 +57,7 @@ pub const GROUP_GONE_WAIT_SECONDS: f64 = 2.0;
 /// 잡이 도는 단계의 이름(`core/model.py` 의 `PHASE_EXECUTING`)
 pub const PHASE_EXECUTING: &str = "executing";
 /// Python `os.defpath` — 잡 env 에 PATH 가 없을 때 `argv[0]` 을 찾는 자리
+#[cfg(unix)]
 const DEFPATH: &str = "/bin:/usr/bin";
 
 /// 러너의 단조 시계 — Python `time.monotonic()` 과 같은 것(Windows 는 플랫폼 층의 시계)
@@ -169,6 +172,11 @@ pub fn env_for_inputs(inputs: &[(String, Value)]) -> Vec<(String, String)> {
     out
 }
 
+/// 환경 변수 이름이 같은가 — Windows 의 이름은 대소문자를 가리지 않는다(`Path` 와 `PATH` 는 하나다)
+fn env_name_eq(a: &[u8], b: &[u8]) -> bool {
+    if cfg!(windows) { a.eq_ignore_ascii_case(b) } else { a == b }
+}
+
 /// 순서 있는 사전의 `d[k] = v` — 있으면 그 자리의 값만 바꾼다(Python `dict`)
 fn set<K: PartialEq, V>(map: &mut Vec<(K, V)>, key: K, value: V) {
     match map.iter_mut().find(|(k, _)| *k == key) {
@@ -182,7 +190,7 @@ fn set<K: PartialEq, V>(map: &mut Vec<(K, V)>, key: K, value: V) {
 pub fn build_env(spec: &RunSpec, environ: &[(OsString, OsString)]) -> Vec<(OsString, OsString)> {
     let mut env: Vec<(OsString, OsString)> = Vec::new();
     for key in &spec.env_passthrough {
-        if let Some((_, v)) = environ.iter().find(|(k, _)| k.as_bytes() == key.as_bytes()) {
+        if let Some((_, v)) = environ.iter().find(|(k, _)| env_name_eq(&k.as_bytes(), key.as_bytes())) {
             set(&mut env, OsString::from(key), v.clone());
         }
     }
@@ -311,7 +319,14 @@ pub fn launch_error(e: &io::Error, argv0: &str) -> RunnerError {
     let log = format!("cannot start {}: {}", py_repr(argv0), safe_error(class, &io_text(e)));
     match e.raw_os_error() {
         Some(libc::ENOENT) => RunnerError::new("launch_executable_missing", log),
+        // Win32: ERROR_PATH_NOT_FOUND · ERROR_ACCESS_DENIED
+        #[cfg(windows)]
+        Some(3) => RunnerError::new("launch_executable_missing", log),
+        #[cfg(windows)]
+        Some(5) => RunnerError::new("launch_permission_denied", log),
         Some(libc::EACCES) | Some(libc::EPERM) => RunnerError::new("launch_permission_denied", log),
+        // std 가 프로그램을 못 찾았다고만 하고 OS 번호를 주지 않는 경우(Windows 의 `Command`)
+        None if e.kind() == io::ErrorKind::NotFound => RunnerError::new("launch_executable_missing", log),
         _ => RunnerError::new("launch_failed", log).arg("error", class),
     }
 }
@@ -541,15 +556,118 @@ pub static SPAWN_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 struct Spawned {
     child: Child,
     reader: io::PipeReader,
+    /// Windows 의 잡 트리(Job Object)의 수명 — `run_job` 이 끝나면 놓는다. POSIX 는 비어 있다
+    _tree: TreeGuard,
 }
 
-/// Windows 의 잡 띄우기(Job Object 트리 · PATHEXT 찾기 · 상속 목록)는 R2 가 옮긴다 — 지금은 이유를
-/// 돌려준다
+/// 잡 하나의 Job Object 를 쥔다 — 놓으면(`run_job` 의 끝) 남은 프로세스가 `KILL_ON_JOB_CLOSE` 로 끝난다.
+/// POSIX 의 그룹은 놓는 일이 없다
+#[derive(Default)]
+struct TreeGuard {
+    #[cfg(windows)]
+    pid: u32,
+}
+
+impl TreeGuard {
+    #[cfg(windows)]
+    fn of(pid: u32) -> TreeGuard {
+        TreeGuard { pid }
+    }
+}
+
+impl Drop for TreeGuard {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        crate::os::forget_tree(self.pid);
+    }
+}
+
+/// 그룹에 보내는 신호가 트리에 하는 일(Windows) — 번호 둘만 안다. SIGKILL 은 트리 전체를 바로 끝내고
+/// 그 밖(SIGTERM)은 공손한 멈춤을 청한다. 두 OS 가 같이 컴파일해 어디서나 시험한다
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TreeAction {
+    AskToStop,
+    Terminate,
+}
+
+pub fn tree_action(sig: libc::c_int) -> TreeAction {
+    if sig == SIGKILL { TreeAction::Terminate } else { TreeAction::AskToStop } // mutcheck: rcmw-win-job-tree-not-killed
+}
+
+/// Windows 에서 `argv[0]` 을 찾는 후보 — 경로가 있으면(`\` · `/` · `:`) 그것 하나(+ 확장자 붙인 것),
+/// 없으면 `PATH` 의 칸마다(상대 칸은 `cwd` 기준) 이름 그대로와 `PATHEXT` 의 확장자를 붙인 것 순서로.
+/// 이름에 이미 확장자가 있으면 그대로가 먼저다. 순수 계산이라 어느 OS 에서나 시험한다
+pub fn windows_candidates(argv0: &str, path: Option<&str>, pathext: Option<&str>, cwd: &Path) -> Vec<PathBuf> {
+    let exts: Vec<&str> = pathext.unwrap_or(".COM;.EXE;.BAT;.CMD").split(';').filter(|e| e.starts_with('.')).collect();
+    let with_exts = |base: PathBuf| -> Vec<PathBuf> {
+        let mut out = vec![base.clone()];
+        let name = base.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        out.extend(exts.iter().map(|e| base.with_file_name(format!("{name}{e}"))));
+        out
+    };
+    if argv0.contains(['\\', '/', ':']) {
+        return with_exts(PathBuf::from(argv0));
+    }
+    let mut out = Vec::new();
+    for dir in path.unwrap_or("").split(';').filter(|d| !d.is_empty()) {
+        let dir = dir.trim_matches('"');
+        let dir = if Path::new(dir).is_absolute() || dir.contains(':') { PathBuf::from(dir) } else { cwd.join(dir) };
+        out.extend(with_exts(dir.join(argv0)));
+    }
+    out
+}
+
+/// Windows 의 잡 띄우기 — `argv[0]` 은 잡의 `PATH` · `PATHEXT` 로 찾고, 새 Job Object(`KILL_ON_JOB_CLOSE`)
+/// 안에서 멈춘 채 만들어 넣은 뒤 재개한다(손자까지 같은 Job). 잡 env 는 비우고 `build_env` 만 준다.
+/// 자식이 물려받는 핸들은 표준 입출력 셋뿐이다(std 의 파이프 · 파일은 상속 불가로 열린다)
 #[cfg(windows)]
-fn spawn(_argv: &[String], _env: &[(OsString, OsString)], _cwd: &Path, shown: &str) -> Result<Spawned, RunFailure> {
-    let why = crate::os::not_yet::text("job process");
-    let e = RunnerError::new("launch_failed", format!("cannot start {}: {why}", py_repr(shown))).arg("error", "OSError");
-    Err(RunFailure::Runner(e.gone(Some(true))))
+fn spawn(argv: &[String], env: &[(OsString, OsString)], cwd: &Path, shown: &str) -> Result<Spawned, RunFailure> {
+    let Some(argv0) = argv.first() else {
+        let e = RunnerError::new("launch_failed", "cannot start: empty argv".into()).arg("error", "IndexError");
+        return Err(e.gone(Some(true)).into());
+    };
+    let fail = |e: RunnerError| RunFailure::Runner(e.gone(Some(true)));
+    let nul = |what: &str| fail(RunnerError::new("launch_failed", format!("{what}")).arg("error", "ValueError"));
+    for (k, v) in env {
+        let (k, v) = (k.to_string_lossy(), v.to_string_lossy());
+        if k.contains('=') || k.is_empty() {
+            return Err(nul("illegal environment variable name"));
+        }
+        if k.contains('\0') || v.contains('\0') {
+            return Err(nul("embedded null byte"));
+        }
+    }
+    if argv.iter().any(|a| a.contains('\0')) {
+        return Err(nul("embedded null byte"));
+    }
+    let var = |name: &str| env.iter().find(|(k, _)| k.to_string_lossy().eq_ignore_ascii_case(name)).map(|(_, v)| v.to_string_lossy().into_owned());
+    let path = var("PATH").or_else(|| std::env::var("PATH").ok());
+    let pathext = var("PATHEXT").or_else(|| std::env::var("PATHEXT").ok());
+    let program = windows_candidates(argv0, path.as_deref(), pathext.as_deref(), cwd)
+        .into_iter()
+        .find(|c| c.is_file())
+        .unwrap_or_else(|| PathBuf::from(argv0));
+    let _spawning = SPAWN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (reader, writer) = io::pipe().map_err(|e| fail(launch_error(&e, shown)))?;
+    let err_writer = writer.try_clone().map_err(|e| fail(launch_error(&e, shown)))?;
+    let mut cmd = Command::new(&program);
+    cmd.args(&argv[1..]).env_clear().current_dir(cwd).stdin(Stdio::null()).stdout(writer).stderr(err_writer);
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    let spawned = crate::os::spawn_tracked(&mut cmd);
+    drop(_spawning);
+    drop(cmd); // 부모 쪽 쓰는 끝을 닫는다 — 안 닫으면 EOF 가 오지 않는다
+    match spawned {
+        Ok(child) => {
+            let tree = TreeGuard::of(child.id());
+            Ok(Spawned { child, reader, _tree: tree })
+        }
+        Err(e) if e.raw_os_error().is_some() || e.kind() == io::ErrorKind::NotFound => Err(fail(launch_error(&e, shown))),
+        Err(e) => Err(fail(
+            RunnerError::new("launch_failed", format!("cannot start {}: {e}", py_repr(shown))).arg("error", "OSError"),
+        )),
+    }
 }
 
 /// `shown` 은 잡 로그의 원문에 둘 `argv[0]` — 감독자로 감쌌어도 프리셋의 명령이다(Python 과 같다)
@@ -593,7 +711,7 @@ fn spawn(argv: &[String], env: &[(OsString, OsString)], cwd: &Path, shown: &str)
     drop(_spawning);
     drop(cmd); // 부모 쪽 쓰는 끝을 닫는다 — 안 닫으면 EOF 가 오지 않는다
     match spawned {
-        Ok(child) => Ok(Spawned { child, reader }),
+        Ok(child) => Ok(Spawned { child, reader, _tree: TreeGuard::default() }),
         Err(e) if e.raw_os_error().is_some() => Err(fail(launch_error(&e, shown))),
         Err(e) => Err(fail(
             RunnerError::new("launch_failed", format!("cannot start {}: {e}", py_repr(shown))).arg("error", "OSError"),
@@ -613,10 +731,18 @@ fn returncode(status: ExitStatus) -> i32 {
     status.code().unwrap_or_else(|| -status.signal().unwrap_or(0))
 }
 
-/// Windows 는 신호가 없다 — 트리(Job Object)를 끝내는 일은 R2 가 옮기고, 지금은 리더만 끝낸다
+/// Windows 는 신호가 없다 — 그룹 전체는 Job Object 다. SIGTERM 은 프로세스 그룹에 Ctrl-Break 를 청하고(콘솔이
+/// 없어 못 보내면 바로 끝낸다), SIGKILL 은 Job 의 모든 프로세스를 `TerminateJobObject` 로 끝낸다(손자까지).
+/// 기록한 트리가 없으면 리더만 끝낸다
 #[cfg(windows)]
-fn signal_group(child: &mut Child, _sig: libc::c_int) {
-    let _ = child.kill();
+fn signal_group(child: &mut Child, sig: libc::c_int) {
+    let pid = child.id();
+    if tree_action(sig) == TreeAction::AskToStop && crate::os::ask_tree_to_stop(pid) {
+        return;
+    }
+    if !crate::os::terminate_tree(pid) {
+        let _ = child.kill();
+    }
 }
 
 /// Python `signal_group`: 그룹 전체에(손자까지). 그룹에 못 보내면(EPERM) 아직 안 거둔 프로세스에만
@@ -766,7 +892,11 @@ pub fn run_job(spec: &RunSpec, observer: &dyn Observer, opts: &RunOptions<'_>) -
         r.group_gone = Some(true);
         return Ok(r);
     }
+    #[cfg(unix)]
     let argv = if spec.irreversible { supervised_argv(spec, opts)? } else { spec.argv.clone() }; // mutcheck: rs-m5tb-no-supervisor-wrap
+    // Windows 에는 감독자가 없다 — Job Object 가 그 일을 한다(F39): 표식 잡도 프리셋의 명령을 바로 띄운다
+    #[cfg(windows)]
+    let argv = spec.argv.clone();
     match observer.spawning() {
         Ok(()) => {}
         Err(SpawnRefused::Runner(e)) => return Err(e.gone(Some(true)).into()), // 띄우기 전이다
@@ -776,7 +906,7 @@ pub fn run_job(spec: &RunSpec, observer: &dyn Observer, opts: &RunOptions<'_>) -
         }
     }
     let shown = spec.argv.first().map(String::as_str).unwrap_or("");
-    let Spawned { mut child, reader } = match spawn(&argv, &env, &spec.workspace, shown) {
+    let Spawned { mut child, reader, _tree } = match spawn(&argv, &env, &spec.workspace, shown) {
         // 표식 잡이 띄우는 것은 감독자다 — 확인 뒤에 그 파일이 사라졌으면 ENOENT 는 프리셋의 명령이
         // 아니라 감독자의 것이다(명령의 ENOENT 는 감독자가 표지로 알린다). 확인에서 없을 때와 같은
         // 깨진 설치로 닫는다. 워크스페이스가 없는 ENOENT 는 감독자가 있으므로 명령의 이름으로 남는다
@@ -1158,11 +1288,15 @@ pub fn result_outcome(result: &RunResult, timeout_seconds: Option<u64>, self_sto
 
 #[cfg(test)]
 mod tests {
-    // `#[cfg(unix)]` 가 붙은 시험 · 도우미는 POSIX 도구(sh · 신호 · 모드 · 심볼릭 링크)나 아직 안 옮긴 Windows
-    // 자리(`os::windows::not_yet`)에 기댄다 — Windows 짝은 R2 가 더한다. 나머지는 두 OS 에서 같이 돈다
+    // `#[cfg(unix)]` 가 붙은 시험 · 도우미는 POSIX 도구(sh · 신호 · 모드 · 심볼릭 링크)에 기댄다. 그 시험이
+    // 지키는 규칙의 Windows 짝은 `#[cfg(windows)]` 시험이 따로 지킨다. 나머지는 두 OS 에서 같이 돈다
     use super::*;
-    use std::sync::atomic::{AtomicU64, AtomicUsize};
-    use std::sync::{Mutex, OnceLock};
+    #[cfg(unix)]
+    use std::sync::OnceLock;
+    #[cfg(unix)]
+    use std::sync::atomic::AtomicU64;
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::Mutex;
 
     // ── 도우미 ───────────────────────────────────────────────────────────────
 
@@ -1319,6 +1453,152 @@ mod tests {
             assert!(Instant::now() < until, "no pid in {}", path.display());
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    // ── Windows 의 잡 트리(M14 R2) ───────────────────────────────────────────────
+
+    #[test]
+    fn wm75_sigkill_ends_the_whole_tree_and_sigterm_only_asks() {
+        // WM75 의 단위 짝 — 두 OS 가 같이 본다. SIGKILL 이 트리를 끝내는 일로 이어지지 않으면 취소해도
+        // 손자가 남는다
+        assert_eq!(tree_action(SIGKILL), TreeAction::Terminate);
+        assert_eq!(tree_action(libc::SIGTERM), TreeAction::AskToStop);
+    }
+
+    #[test]
+    fn wm74_the_program_is_looked_for_in_path_then_with_each_pathext() {
+        let cwd = Path::new("work");
+        let names = |v: Vec<PathBuf>| -> Vec<String> {
+            v.iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect()
+        };
+        let got = windows_candidates("npm", Some("C:\\a;rel"), Some(".EXE;.CMD"), cwd);
+        assert_eq!(names(got.clone()), ["npm", "npm.EXE", "npm.CMD", "npm", "npm.EXE", "npm.CMD"]);
+        // 상대 칸은 잡의 작업 폴더 기준이다
+        assert!(got[3].starts_with("work"), "{:?}", got[3]);
+        // 이름에 경로가 있으면 PATH 를 보지 않는다
+        let got = windows_candidates("tools\\run", Some("C:\\a"), Some(".CMD"), cwd);
+        assert_eq!(got.len(), 2, "{got:?}");
+        // PATHEXT 가 없으면 기본 넷
+        assert_eq!(windows_candidates("x", Some("C:\\a"), None, cwd).len(), 5);
+        // PATH 가 없거나 비면 후보가 없다 — 그때는 이름 그대로 OS 가 찾는다
+        assert!(windows_candidates("x", None, None, cwd).is_empty());
+    }
+
+    #[test]
+    fn wm74_environment_names_match_without_case_on_windows_only() {
+        assert!(env_name_eq(b"PATH", b"PATH"));
+        assert_eq!(env_name_eq(b"Path", b"PATH"), cfg!(windows));
+    }
+
+    #[cfg(windows)]
+    fn cmd(script: &str) -> Vec<String> {
+        vec!["cmd".into(), "/c".into(), script.into()]
+    }
+
+    #[cfg(windows)]
+    fn win_spec(dir: &Path, argv: Vec<String>) -> RunSpec {
+        let mut s = spec(dir, &[]);
+        s.argv = argv;
+        s.env_passthrough = vec!["PATH".into(), "SystemRoot".into(), "ComSpec".into(), "PATHEXT".into()];
+        s.grace_seconds = 1;
+        s
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn wm74_a_job_runs_in_a_job_object_and_its_output_reaches_the_log() {
+        let dir = scratch("win-run");
+        let obs = Obs::default();
+        let r = run(&win_spec(&dir, cmd("echo hello from the job")), &obs).unwrap();
+        assert_eq!(r.rc, Some(0), "{}", obs.text());
+        assert!(obs.text().contains("hello from the job"), "{}", obs.text());
+        assert!(std::fs::read_to_string(dir.join("log.txt")).unwrap().contains("hello from the job"));
+        let pid = obs.pid().unwrap();
+        assert!(obs.phases.lock().unwrap().iter().any(|p| p == PHASE_EXECUTING));
+        assert!(crate::os::tree_pids(pid as u32).is_empty(), "the tree is let go after the job");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn wm74_a_program_that_is_not_there_is_launch_executable_missing() {
+        let dir = scratch("win-missing");
+        let obs = Obs::default();
+        let e = runner_err(run(&win_spec(&dir, vec!["no-such-program-rcmw".into()]), &obs));
+        assert_eq!(e.code, "launch_executable_missing", "{e:?}");
+        assert!(obs.pid().is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn wm74_a_cmd_script_is_found_through_pathext_in_the_jobs_path() {
+        let dir = scratch("win-pathext");
+        std::fs::write(dir.join("ws").join("tool.cmd"), "@echo off\r\necho from the script\r\n").unwrap();
+        let mut s = win_spec(&dir, vec!["tool".into()]);
+        s.env = vec![("PATH".into(), format!("{};{}", dir.join("ws").display(), std::env::var("PATH").unwrap_or_default()))];
+        let obs = Obs::default();
+        let r = run(&s, &obs).unwrap();
+        assert_eq!(r.rc, Some(0), "{}", obs.text());
+        assert!(obs.text().contains("from the script"), "{}", obs.text());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn wm75_cancelling_a_job_ends_its_grandchild_too() {
+        // WM75 — 잡이 손자 프로세스(`ping`)를 띄워 둔다. 취소하면 트리 전체가 끝나고 상태는 cancelled 다
+        let dir = scratch("win-cancel");
+        let obs = Arc::new(Obs::default());
+        let s = win_spec(&dir, cmd("ping -n 60 127.0.0.1 > nul"));
+        let o2 = obs.clone();
+        let runner = std::thread::spawn(move || run(&s, &o2));
+        let leader = obs.wait_pid() as u32;
+        let began = Instant::now();
+        let mut members = crate::os::tree_pids(leader);
+        while members.len() < 2 && began.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(20));
+            members = crate::os::tree_pids(leader);
+        }
+        assert!(members.len() >= 2, "the shell and its ping run in the job: {members:?}");
+        obs.cancel.store(true, Ordering::SeqCst);
+        let r = runner.join().unwrap().unwrap();
+        assert!(r.cancelled, "{r:?}");
+        let until = Instant::now() + Duration::from_secs(10);
+        while members.iter().any(|p| crate::os::pid_alive(i64::from(*p))) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let left: Vec<u32> = members.iter().copied().filter(|p| crate::os::pid_alive(i64::from(*p))).collect();
+        assert!(left.is_empty(), "processes of the cancelled job still run: {left:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn wm75_a_job_that_leaves_a_process_behind_is_ended_with_its_job() {
+        // 리더가 끝나도 `start /b` 로 띄운 `ping` 이 Job 에 남는다 — 일이 끝나 Job 을 놓으면 그것도 끝난다
+        let dir = scratch("win-leftover");
+        let obs = Arc::new(Obs::default());
+        let s = win_spec(&dir, cmd("start /b ping -n 60 127.0.0.1 > nul"));
+        let o2 = obs.clone();
+        let runner = std::thread::spawn(move || run(&s, &o2));
+        let leader = obs.wait_pid() as u32;
+        let mut members = Vec::new();
+        let began = Instant::now();
+        while !members.iter().any(|p| *p != leader) && began.elapsed() < Duration::from_secs(10) {
+            members = crate::os::tree_pids(leader);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(members.iter().any(|p| *p != leader), "the ping is in the job: {members:?}");
+        // 펌프는 파이프가 닫히기를 기다린다 — `ping` 이 stdout 을 쥐고 있으니 취소해 끝낸다
+        obs.cancel.store(true, Ordering::SeqCst);
+        let _ = runner.join().unwrap();
+        let until = Instant::now() + Duration::from_secs(10);
+        while members.iter().any(|p| crate::os::pid_alive(i64::from(*p))) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(members.iter().all(|p| !crate::os::pid_alive(i64::from(*p))), "{members:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]
@@ -2315,6 +2595,8 @@ mod tests {
         assert_eq!((nul.code.as_str(), nul.group_gone), ("launch_failed", Some(true)));
     }
 
+    // 감독자 감싸기는 POSIX 만의 길이다(Windows 는 Job Object, F39)
+    #[cfg(unix)]
     #[test]
     fn rw6_a_missing_supervisor_is_a_broken_install() {
         let dir = scratch("nosup");

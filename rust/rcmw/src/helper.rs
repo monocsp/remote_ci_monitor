@@ -20,7 +20,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -83,11 +83,133 @@ pub fn run(helper: &Helper, kind: &str, start: &Value, deadline: Duration, stop:
     run_live(helper, kind, start, deadline, stop, &mut Quiet)
 }
 
-/// `run` 과 같고 도는 동안 줄을 주고받는다(§4.6 의 `handover`). stdin 은 여전히 도우미가 끝날 때까지 연다
+/// `run` 과 같고 도는 동안 줄을 주고받는다(§4.6 의 `handover`). stdin 은 여전히 도우미가 끝날 때까지 연다.
+/// Windows: 도우미는 새 Job Object 안에서 돈다(그 손자까지 한 트리). 시작 줄 뒤의 쓰기는 따로 둔 스레드가
+/// 한다 — Windows 의 파이프는 기다리지 않는 쓰기가 없어, 도우미가 읽지 않아도 거두는 길이 막히지 않게 한다
 #[cfg(windows)]
-pub fn run_live(_helper: &Helper, _kind: &str, _start: &Value, _deadline: Duration, _stop: &dyn Fn() -> bool, _live: &mut dyn Live) -> Outcome {
-    // 도우미의 프로세스 트리(Job Object)와 stdin 쓰기 스레드는 R2 가 옮긴다
-    Outcome { error: Some(crate::os::not_yet::text("helper process")), ..Outcome::default() }
+pub fn run_live(helper: &Helper, kind: &str, start: &Value, deadline: Duration, stop: &dyn Fn() -> bool, live: &mut dyn Live) -> Outcome {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    #[cfg(test)]
+    LAST_DEADLINE.with(|c| c.set(Some(deadline)));
+    let mut out = Outcome::default();
+    let Some(program) = helper.argv.first() else {
+        out.error = Some(String::from("the helper command is empty"));
+        return out;
+    };
+    let mut cmd = Command::new(program);
+    cmd.args(&helper.argv[1..]).arg(kind).arg("--").args(&helper.tail);
+    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit());
+    let spawned = {
+        let _spawning = crate::runner::SPAWN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        crate::os::spawn_tracked(&mut cmd)
+    };
+    let mut child = match spawned {
+        Ok(c) => c,
+        Err(e) => {
+            out.error = Some(format!("cannot start: {}", crate::outbox::strerror(&e).unwrap_or_else(|| e.to_string())));
+            return out;
+        }
+    };
+    let pid = child.id();
+    lock(&RUNNING).push(pid as i32);
+    let mut stdin = child.stdin.take();
+    let stdout = child.stdout.take();
+    // 시작 메시지 한 줄 — 도우미가 읽기 전에 죽었으면 쓰기가 실패한다(그냥 둔다)
+    let mut line = json::dumps_sorted(start);
+    line.push('\n');
+    if let Some(w) = stdin.as_mut() {
+        let _ = w.write_all(line.as_bytes()).and_then(|_| w.flush());
+    }
+    // 시작 줄 뒤의 쓰기: 쌓아 두는 곳과 그것을 비우는 스레드. 막힌 쓰기는 도우미가 끝나 파이프가 깨지면 풀린다
+    let pending: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+    let closed = Arc::new(AtomicBool::new(false));
+    let done = Arc::new(AtomicBool::new(false));
+    if let Some(mut w) = stdin.take() {
+        let (queue, gone, finished) = (pending.clone(), closed.clone(), done.clone());
+        let writer = std::thread::Builder::new().name("rcm-helper-write".into()).spawn(move || {
+            while !finished.load(Ordering::SeqCst) {
+                let chunk: Vec<u8> = std::mem::take(&mut *lock(&queue));
+                if !chunk.is_empty() && w.write_all(&chunk).and_then(|_| w.flush()).is_err() {
+                    gone.store(true, Ordering::SeqCst); // 도우미가 stdin 을 닫았다 — 더 쓰지 않는다
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+        if writer.is_err() {
+            closed.store(true, Ordering::SeqCst);
+        }
+    }
+    let (tx, rx) = std::sync::mpsc::channel::<Result<Value, String>>();
+    let reader = stdout.map(|so| {
+        std::thread::Builder::new().name("rcm-helper-read".into()).spawn(move || read_lines(so, &tx)).ok()
+    });
+    let began = Instant::now();
+    let mut term_at: Option<Instant> = None;
+    loop {
+        while let Ok(item) = rx.try_recv() {
+            match item {
+                Ok(v) => {
+                    live.line(&v);
+                    out.lines.push(v);
+                }
+                Err(why) => {
+                    out.error.get_or_insert(why);
+                    if term_at.is_none() {
+                        term_at = Some(Instant::now());
+                        win_signal(pid, false);
+                        out.killed = true;
+                    }
+                }
+            }
+        }
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => {}
+            Err(_) => break,
+        }
+        while let Some(msg) = live.outgoing() {
+            let mut text = json::dumps_sorted(&msg);
+            text.push('\n');
+            let mut queued = lock(&pending);
+            if !closed.load(Ordering::SeqCst) && queued.len() + text.len() <= PENDING_MAX {
+                queued.extend_from_slice(text.as_bytes());
+            } // 넘치거나 닫혔으면 버린다 — 읽지 않는 도우미에게 더 쌓지 않는다
+        }
+        let over = began.elapsed() >= deadline;
+        if term_at.is_none() && (over || stop()) {
+            term_at = Some(Instant::now());
+            out.killed = true;
+            out.stopped = !over;
+            win_signal(pid, false);
+        }
+        if term_at.is_some_and(|t| t.elapsed() >= KILL_AFTER) {
+            win_signal(pid, true);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // Job 에 남은 자손도 거둔다 — 도우미가 부른 프로세스가 남지 않게
+    win_signal(pid, true);
+    let _ = child.wait();
+    done.store(true, Ordering::SeqCst);
+    if let Some(Some(r)) = reader {
+        let _ = r.join();
+    }
+    while let Ok(item) = rx.try_recv() {
+        match item {
+            Ok(v) => {
+                live.line(&v);
+                out.lines.push(v);
+            }
+            Err(why) => {
+                out.error.get_or_insert(why);
+            }
+        }
+    }
+    crate::os::forget_tree(pid);
+    lock(&RUNNING).retain(|p| *p != pid as i32);
+    out
 }
 
 #[cfg(unix)]
@@ -328,9 +450,34 @@ pub fn stop_all() {
     stop_groups(&groups);
 }
 
-/// Windows 는 아직 도우미를 띄우지 않으므로(`run_live`) 거둘 그룹이 없다
+/// `groups`(Windows 는 도우미 트리의 리더 pid)의 도우미를 공손한 멈춤(Ctrl-Break, 못 보내면 바로 끝냄)으로
+/// 청하고, 5초 뒤에도 남았으면 Job 째 끝낸다. 명부에서 빠질 때까지 기다린다(`stop_all` 의 몸)
 #[cfg(windows)]
-pub fn stop_groups(_groups: &[i32]) {}
+pub fn stop_groups(groups: &[i32]) {
+    for g in groups {
+        win_signal(*g as u32, false);
+    }
+    let began = Instant::now();
+    while lock(&RUNNING).iter().any(|g| groups.contains(g)) {
+        if began.elapsed() >= KILL_AFTER + Duration::from_secs(1) {
+            for g in groups {
+                win_signal(*g as u32, true);
+            }
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Windows 의 그룹 신호 — `kill` 이면 Job 의 모든 프로세스를 끝내고, 아니면 Ctrl-Break 를 청한다(못 보내면
+/// 바로 끝낸다)
+#[cfg(windows)]
+fn win_signal(pid: u32, kill: bool) {
+    if !kill && crate::os::ask_tree_to_stop(pid) {
+        return;
+    }
+    crate::os::terminate_tree(pid);
+}
 
 /// `groups` 의 도우미를 SIGTERM, 5초 뒤 SIGKILL 하고 명부에서 빠질 때까지 기다린다(`stop_all` 의 몸)
 #[cfg(unix)]
@@ -420,8 +567,8 @@ pub fn found_urls(lines: &[Value]) -> Option<Vec<String>> {
 
 #[cfg(test)]
 mod tests {
-    // `#[cfg(unix)]` 가 붙은 시험 · 도우미는 POSIX 도구(sh · 신호 · 모드 · 심볼릭 링크)나 아직 안 옮긴 Windows
-    // 자리(`os::windows::not_yet`)에 기댄다 — Windows 짝은 R2 가 더한다. 나머지는 두 OS 에서 같이 돈다
+    // `#[cfg(unix)]` 가 붙은 시험 · 도우미는 POSIX 도구(sh · 신호 · 모드 · 심볼릭 링크)에 기댄다. 그 시험이
+    // 지키는 규칙의 Windows 짝은 `#[cfg(windows)]` 시험이 따로 지킨다. 나머지는 두 OS 에서 같이 돈다
     use super::*;
 
     fn helper_sh(script: &str) -> Helper {
@@ -617,5 +764,95 @@ mod tests {
         stopped.store(true, Ordering::SeqCst);
         let out = done.expect("run_live stayed blocked in a write to a helper that stopped reading");
         assert!(out.killed, "{out:?}");
+    }
+
+    // ── Windows 의 도우미(M14 R2) ───────────────────────────────────────────────
+
+    /// PowerShell 스크립트 하나를 도우미로 — `<script> <종류> -- <꼬리>` 가 `$args` 로 온다
+    #[cfg(windows)]
+    fn helper_ps(tag: &str, script: &str) -> Helper {
+        let dir = std::env::temp_dir().join(format!("rcmw-helper-{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("helper.ps1");
+        std::fs::write(&file, script).unwrap();
+        Helper {
+            argv: vec![
+                "powershell.exe".into(),
+                "-NoProfile".into(),
+                "-NonInteractive".into(),
+                "-ExecutionPolicy".into(),
+                "Bypass".into(),
+                "-File".into(),
+                file.display().to_string(),
+            ],
+            tail: vec!["worker".into()],
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn wm74_a_windows_helper_answers_a_line_and_its_kind_and_tail_follow_the_command() {
+        let script = "$first = [Console]::In.ReadLine()
+$k = $args -join ' '
+[Console]::Out.WriteLine('{\"v\":1,\"type\":\"found\",\"urls\":[\"http://192.0.2.20:8787\"],\"args\":\"' + $k + '\"}')
+";
+        let out = run(&helper_ps("answers", script), "discover", &start(), Duration::from_secs(30), &|| false);
+        assert_eq!(found_urls(&out.lines), Some(vec!["http://192.0.2.20:8787".to_string()]), "{out:?}");
+        assert_eq!(out.lines[0].get("args").and_then(Value::as_str), Some("discover -- worker"), "{out:?}");
+        assert!(!out.killed && out.error.is_none(), "{out:?}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn wm74_a_windows_helper_past_its_deadline_is_ended_with_its_children() {
+        // 도우미가 `ping` 을 자식으로 두고 오래 잔다 — 시한이 되면 Job 째 끝난다
+        let script = "Start-Process -NoNewWindow ping -ArgumentList '-n','60','127.0.0.1' | Out-Null
+Start-Sleep -Seconds 60
+";
+        let began = Instant::now();
+        let out = bounded(30, move || run(&helper_ps("deadline", script), "discover", &start(), Duration::from_secs(3), &|| false))
+            .expect("run stayed blocked past the deadline");
+        assert!(out.killed && out.lines.is_empty(), "{out:?}");
+        assert!(!out.stopped, "{out:?}");
+        assert!(began.elapsed() < Duration::from_secs(25), "{:?}", began.elapsed());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn wm74_a_windows_helper_gets_the_lines_the_worker_writes_while_it_runs() {
+        struct Ping(bool);
+        impl Live for Ping {
+            fn outgoing(&mut self) -> Option<Value> {
+                if self.0 {
+                    return None;
+                }
+                self.0 = true;
+                Some(json::object(vec![("v", Value::Int(1)), ("type", Value::Str("ping".into()))]))
+            }
+        }
+        let script = "$first = [Console]::In.ReadLine()
+$next = [Console]::In.ReadLine()
+if ($next -like '*ping*') { [Console]::Out.WriteLine('{\"v\":1,\"type\":\"done\",\"ok\":true,\"line\":\"pong\"}') }
+";
+        let out = run_live(&helper_ps("live", script), "handover", &start(), Duration::from_secs(30), &|| false, &mut Ping(false));
+        let last = out.lines.last().and_then(|l| l.get("line")).and_then(Value::as_str);
+        assert_eq!(last, Some("pong"), "{out:?}");
+        assert!(!out.killed, "{out:?}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn wm74_a_windows_helper_that_stops_reading_cannot_block_the_stop() {
+        let _gate = TEST_GATE.read().unwrap_or_else(|e| e.into_inner());
+        let script = "Start-Sleep -Seconds 60
+";
+        let done = bounded(30, move || {
+            let began = Instant::now();
+            let stop = move || began.elapsed() >= Duration::from_millis(1500);
+            let mut live = Flood { sent: false };
+            run_live(&helper_ps("flood", script), "handover", &start(), Duration::from_secs(120), &stop, &mut live)
+        });
+        let out = done.expect("run_live stayed blocked in a write to a helper that stopped reading");
+        assert!(out.killed && out.stopped, "{out:?}");
     }
 }

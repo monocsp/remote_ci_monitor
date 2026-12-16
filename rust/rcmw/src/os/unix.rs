@@ -152,6 +152,11 @@ pub fn open_nofollow(path: &Path) -> io::Result<File> {
     OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(path)
 }
 
+/// 시각을 바꿀 fd 로 연다 — POSIX 는 읽기 fd 로도 `futimens` 가 되므로 `open_nofollow` 와 같다
+pub fn open_nofollow_touch(path: &Path) -> io::Result<File> {
+    open_nofollow(path)
+}
+
 /// 비공개 폴더(0700)를 만든다. 이미 있으면 `AlreadyExists`
 pub fn create_private_dir(path: &Path, recursive: bool) -> io::Result<()> {
     DirBuilder::new().recursive(recursive).mode(0o700).create(path)

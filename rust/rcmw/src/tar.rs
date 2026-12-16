@@ -19,6 +19,7 @@
 //! inflate 는 직접 짜지 않는다 — 허용 목록(Q6 (a))의 `miniz_oxide` 를 쓴다.
 
 use std::collections::HashMap;
+#[cfg(unix)]
 use std::ffi::OsStr;
 use std::fmt;
 use std::fs;
@@ -603,7 +604,6 @@ fn parse_pax(data: &[u8]) -> Option<Vec<(String, Vec<u8>)>> {
 // ── realpath(Python posixpath, strict=ALLOW_MISSING) ─────────────────────────
 
 /// 경로 조각 쪼개기 — `/` 로
-#[cfg(unix)]
 fn parts(p: &[u8]) -> impl Iterator<Item = &[u8]> {
     p.split(|b| *b == b'/')
 }
@@ -611,6 +611,12 @@ fn parts(p: &[u8]) -> impl Iterator<Item = &[u8]> {
 #[cfg(unix)]
 fn join(base: &Path, name: &[u8]) -> PathBuf {
     base.join(OsStr::from_bytes(name))
+}
+
+/// Windows 의 이름은 UTF-16 이다 — tar 의 바이트는 UTF-8 로 읽는다(아니면 `\u{fffd}` 가 들어 이름 검사에서 걸린다)
+#[cfg(windows)]
+fn join(base: &Path, name: &[u8]) -> PathBuf {
+    base.join(String::from_utf8_lossy(name).as_ref())
 }
 
 /// 있는 링크는 따라가고 없는 이름은 글자로 잇는다. 링크 고리는 오류(ELOOP)
@@ -669,13 +675,11 @@ fn join_real(mut path: PathBuf, rest: &[u8], seen: &mut HashMap<PathBuf, Option<
     Ok(path)
 }
 
-#[cfg(unix)]
 fn within(target: &Path, dest: &Path) -> bool {
     target == dest || target.starts_with(dest)
 }
 
 /// Python `os.path.normpath`(링크 대상 글자)
-#[cfg(unix)]
 fn normpath(p: &[u8]) -> Vec<u8> {
     if p.is_empty() {
         return b".".to_vec();
@@ -705,12 +709,10 @@ fn normpath(p: &[u8]) -> Vec<u8> {
 
 // ── 풀기 ─────────────────────────────────────────────────────────────────────
 
-#[cfg(unix)]
 fn reject(kind: &'static str, m: &Member, log: String) -> Rejected {
     Rejected { kind, member: Some(m.name_text()).filter(|s| !s.is_empty()), log }
 }
 
-#[cfg(unix)]
 fn class_text(e: &io::Error) -> String {
     let class = crate::runner::error_class(e.raw_os_error());
     let text = crate::outbox::strerror(e).unwrap_or_else(|| e.to_string());
@@ -718,7 +720,6 @@ fn class_text(e: &io::Error) -> String {
 }
 
 /// 읽기 · OS 오류 → 거절(Python `_reject_kind`). OS 오류는 멤버 이름을 싣지 않는다
-#[cfg(unix)]
 fn from_io(e: io::Error) -> Rejected {
     match issue_of(&e) {
         Some(Issue::NotGzip) | Some(Issue::Zlib) | Some(Issue::BadTar) => {
@@ -732,9 +733,9 @@ fn from_io(e: io::Error) -> Rejected {
 
 /// 거르기를 지난 멤버
 #[derive(Debug)]
-#[cfg(unix)]
 struct Passed {
     name: Vec<u8>,
+    #[cfg_attr(windows, allow(dead_code))] // Windows 는 모드 비트를 쓰지 않는다
     mode: Option<u32>,
     /// 하드 링크가 가리키는 파일 — 거르기가 dest 안인지 본 바로 그 경로(realpath)다
     link_source: Option<PathBuf>,
@@ -743,7 +744,6 @@ struct Passed {
 /// data 필터의 판정(Python 3.14 `tarfile._get_filtered_attrs(for_data=True)`). 링크는 만들 때 쓰는
 /// 이름(normpath)으로 본다 — 3.11 처럼 이름 그대로를 보면 `a -> d1/d2/d3` 뒤의 `a/../../../x` 가
 /// 거르기에서는 안쪽(dest/x), 만들 때는 바깥(dest/../../x)이다(P3 1라운드 #4)
-#[cfg(unix)]
 fn filtered(m: &Member, dest: &Path) -> Result<Passed, Rejected> {
     let mut name = m.name.clone();
     while name.first() == Some(&b'/') {
@@ -814,7 +814,6 @@ fn set_mtime(path: &Path, mtime: f64) {
     }
 }
 
-#[cfg(unix)]
 fn copy_out(src: &mut TarStream, size: u64, to: &mut fs::File) -> io::Result<()> {
     let mut left = size;
     let mut buf = vec![0u8; 64 * 1024];
@@ -832,7 +831,6 @@ fn copy_out(src: &mut TarStream, size: u64, to: &mut fs::File) -> io::Result<()>
     Ok(())
 }
 
-#[cfg(unix)]
 fn make_parents(target: &Path) -> io::Result<()> {
     if let Some(parent) = target.parent() {
         if !parent.exists() {
@@ -840,6 +838,19 @@ fn make_parents(target: &Path) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Windows: 수정 시각(실패는 무시한다). 폴더는 백업 의미로 연다
+#[cfg(windows)]
+fn set_mtime(path: &Path, mtime: f64) {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_WRITE_ATTRIBUTES: u32 = 0x100;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    let Ok(file) = fs::OpenOptions::new().access_mode(FILE_WRITE_ATTRIBUTES).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(path) else {
+        return;
+    };
+    let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs_f64(mtime.max(0.0));
+    let _ = file.set_times(fs::FileTimes::new().set_modified(at));
 }
 
 #[cfg(unix)]
@@ -890,16 +901,323 @@ fn extract_one(src: &mut TarStream, m: &Member, passed: &Passed, dest: &Path) ->
     Ok(())
 }
 
-/// Windows 의 풀기(재분석 지점을 따라가지 않는 열기 · 심링크 정책 · 수정 시각)는 R2 가 옮긴다
+/// Windows 의 경로 풀이 — 있는 앞부분은 `canonicalize`(링크 · 정션을 따라가고 `\\?\` 머리는 뗀다)로,
+/// 없는 이름은 글자로 잇는다(Python `os.path.realpath(strict=ALLOW_MISSING)`)
 #[cfg(windows)]
-pub fn extract_tree(_tar_path: &Path, _workspace: &Path) -> Result<usize, TreeError> {
-    Err(TreeError::Io(crate::os::not_yet::error("tree extraction")))
+pub fn realpath(path: &Path) -> io::Result<PathBuf> {
+    let abs = if path.is_absolute() { path.to_path_buf() } else { std::env::current_dir()?.join(path) };
+    let mut head = abs;
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    loop {
+        match fs::canonicalize(&head) {
+            Ok(real) => {
+                let mut out = strip_verbatim(real);
+                for name in tail.iter().rev() {
+                    out.push(name);
+                }
+                return Ok(out);
+            }
+            Err(e) if matches!(e.kind(), io::ErrorKind::NotFound) => {
+                let Some(name) = head.file_name().map(std::ffi::OsStr::to_os_string) else { return Err(e) };
+                let Some(parent) = head.parent().map(Path::to_path_buf) else { return Err(e) };
+                tail.push(name);
+                head = parent;
+            }
+            Err(e) => return Err(e),
+        }
+    }
 }
 
-/// Windows 의 경로 풀이는 R2 가 옮긴다
+/// `\\?\C:\x` → `C:\x`, `\\?\UNC\h\s` → `\\h\s`
 #[cfg(windows)]
-pub fn realpath(_path: &Path) -> io::Result<PathBuf> {
-    Err(crate::os::not_yet::error("realpath of a workspace"))
+fn strip_verbatim(path: PathBuf) -> PathBuf {
+    let text = path.to_string_lossy().into_owned();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{rest}"));
+    }
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
+        _ => path,
+    }
+}
+
+/// Windows 의 풀기(Python `_extract_on_windows` 와 같은 순서): 목록을 끝까지 읽어 모든 이름을 본 뒤(첫 바이트를
+/// 쓰기 전에) 풀고, 심볼릭 링크는 맨 뒤에 만든다. 이 계정이 심볼릭 링크를 못 만들면(개발자 모드 꺼짐) 그 멤버
+/// 이름과 이유를 로그에 남기고 `unreadable` 로 거절한다
+#[cfg(windows)]
+pub fn extract_tree(tar_path: &Path, workspace: &Path) -> Result<usize, TreeError> {
+    if fs::symlink_metadata(workspace).is_ok() {
+        remove_tree_windows(workspace).map_err(TreeError::Io)?;
+    }
+    fs::create_dir_all(workspace).map_err(TreeError::Io)?;
+    let out = extract_into_windows(tar_path, workspace);
+    if out.is_err() {
+        let _ = remove_tree_windows(workspace);
+    }
+    out.map_err(TreeError::Rejected)
+}
+
+/// 읽기 전용 파일(git 의 객체)도 지운다 — `remove_dir_all` 은 그것을 못 지우고 멈춘다
+#[cfg(windows)]
+fn remove_tree_windows(path: &Path) -> io::Result<()> {
+    match fs::remove_dir_all(path) {
+        Ok(()) => Ok(()),
+        Err(first) => {
+            clear_read_only(path);
+            fs::remove_dir_all(path).map_err(|_| first)
+        }
+    }
+}
+
+#[cfg(windows)]
+fn clear_read_only(path: &Path) {
+    let Ok(meta) = fs::symlink_metadata(path) else { return };
+    if meta.file_type().is_symlink() {
+        return; // 링크는 따라가지 않는다
+    }
+    let mut perm = meta.permissions();
+    if perm.readonly() {
+        #[allow(clippy::permissions_set_readonly_false)]
+        perm.set_readonly(false);
+        let _ = fs::set_permissions(path, perm);
+    }
+    if meta.is_dir() {
+        if let Ok(entries) = fs::read_dir(path) {
+            for e in entries.flatten() {
+                clear_read_only(&e.path());
+            }
+        }
+    }
+}
+
+/// Windows 가 그 이름 그대로 만들 수 없는 경로 조각의 까닭(Python `winrules.name_problem`)
+pub fn win_name_problem(name: &str) -> Option<&'static str> {
+    const BAD: &str = "<>:\"|?*\u{5c}/";
+    const RESERVED: [&str; 6] = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"];
+    if name.is_empty() {
+        return Some("empty name");
+    }
+    if name.chars().any(|c| BAD.contains(c) || (c as u32) < 32) {
+        return Some("character not allowed on Windows");
+    }
+    if name.ends_with(['.', ' ']) {
+        return Some("name ends with a dot or a space");
+    }
+    let stem = name.split('.').next().unwrap_or("").trim_end_matches(' ').to_uppercase();
+    let device = |prefix: &str| {
+        stem.strip_prefix(prefix).is_some_and(|d| {
+            let mut it = d.chars();
+            matches!(it.next(), Some('1'..='9' | '\u{b9}' | '\u{b2}' | '\u{b3}')) && it.next().is_none()
+        })
+    };
+    if RESERVED.contains(&stem.as_str()) || device("COM") || device("LPT") {
+        return Some("name reserved by Windows");
+    }
+    None
+}
+
+/// `/` 로 이은 상대 경로의 첫 문제(Python `winrules.path_problem`)
+pub fn win_path_problem(path: &str) -> Option<&'static str> {
+    path.split('/').find_map(win_name_problem)
+}
+
+/// 접는 파일 시스템이 같다고 볼 형태. Python 은 NFC 로 모은 뒤 casefold — 여기는 의존 없이 소문자로 접는다
+pub fn win_collision_key(path: &str) -> String {
+    path.to_lowercase()
+}
+
+/// 접었을 때 한 이름이 되는 짝 하나(정렬한 둘). 같은 이름과, 파일 `A` 와 `a/b`
+pub fn win_first_collision(paths: &[String]) -> Option<(String, String)> {
+    let pair = |a: &String, b: &String| if a <= b { (a.clone(), b.clone()) } else { (b.clone(), a.clone()) };
+    let mut seen: HashMap<String, &String> = HashMap::new();
+    for path in paths {
+        let key = win_collision_key(path);
+        if let Some(other) = seen.get(&key) {
+            return Some(pair(other, path));
+        }
+        seen.insert(key, path);
+    }
+    for path in paths {
+        let key = win_collision_key(path);
+        for (at, _) in key.match_indices('/') {
+            if let Some(other) = seen.get(&key[..at]) {
+                return Some(pair(other, path));
+            }
+        }
+    }
+    None
+}
+
+/// 이름 · 링크 대상 하나를 Windows 가 글자 그대로 읽는가(Python `_check_windows_name`). 밖으로 나가는 것은 다른
+/// OS 와 같은 거절이고, 그 밖의 문제는 `unreadable`(까닭은 로그에만)이다. 대상을 여는 일은 없다
+#[cfg(windows)]
+fn check_windows_name(m: &Member) -> Result<(), Rejected> {
+    let name = String::from_utf8_lossy(&m.name).into_owned();
+    let parts: Vec<&str> = name.split('/').filter(|p| !p.is_empty() && *p != ".").collect();
+    let joined = parts.join("/");
+    if normpath(joined.as_bytes()).starts_with(b"..") && normpath(joined.as_bytes()).get(2).is_none_or(|b| *b == b'/') {
+        return Err(reject("escapes_workspace", m, format!("OutsideDestinationError: {} would be extracted to {}, which is outside the destination", m.name_text(), m.name_text())));
+    }
+    let mut problem = if parts.is_empty() { None } else { win_path_problem(&joined) };
+    if m.is_lnk() || m.is_sym() {
+        if m.linkname.starts_with(b"/") {
+            return Err(reject("absolute_link", m, format!("AbsoluteLinkError: {} is a link to an absolute path", m.name_text())));
+        }
+        let target = String::from_utf8_lossy(&m.linkname).into_owned();
+        let kept: Vec<&str> = target.split('/').filter(|p| !p.is_empty() && *p != "." && *p != "..").collect();
+        if problem.is_none() && !kept.is_empty() {
+            problem = win_path_problem(&kept.join("/"));
+        }
+    }
+    match problem {
+        Some(why) => Err(Rejected { kind: "unreadable", member: Some(m.name_text()).filter(|s| !s.is_empty()), log: format!("WindowsPathError: '{}': {why}", m.name_text()) }),
+        None => Ok(()),
+    }
+}
+
+/// Windows 의 풀기 몸 — 목록을 읽어 이름 · 접힘 짝을 모두 본 뒤 푼다
+#[cfg(windows)]
+fn extract_into_windows(tar_path: &Path, workspace: &Path) -> Result<usize, Rejected> {
+    let dest = realpath(workspace).map_err(from_io)?;
+    // 1) 목록 — 아무것도 쓰지 않는다
+    let members = {
+        let file = fs::File::open(tar_path).map_err(from_io)?;
+        let mut gz = Gz::new(io::BufReader::new(file));
+        let mut stream = TarStream { src: &mut gz, offset: 0, skip: 0, globals: HashMap::new() };
+        let mut all = Vec::new();
+        while let Some(m) = stream.next().map_err(from_io)? {
+            check_windows_name(&m)?;
+            all.push(m);
+        }
+        all
+    };
+    let mut files: Vec<String> = Vec::new();
+    let mut folders: Vec<String> = Vec::new();
+    for m in &members {
+        let name = String::from_utf8_lossy(&m.name).into_owned();
+        let path = name.split('/').filter(|p| !p.is_empty() && *p != ".").collect::<Vec<_>>().join("/");
+        if path.is_empty() {
+            continue;
+        }
+        if m.is_dir() { folders.push(format!("{path}/")) } else { files.push(path) }
+    }
+    let all: Vec<String> = files.iter().cloned().chain(folders.iter().cloned()).collect();
+    if let Some((a, b)) = win_first_collision(&all) {
+        let (a, b) = (a.trim_end_matches('/').to_string(), b.trim_end_matches('/').to_string());
+        return Err(Rejected { kind: "unreadable", member: Some(a.clone()), log: format!("WindowsPathError: '{a}': the same name as '{b}' on Windows") });
+    }
+    // 2) 풀기 — 심볼릭 링크는 뒤로 미룬다
+    let file = fs::File::open(tar_path).map_err(from_io)?;
+    let mut gz = Gz::new(io::BufReader::new(file));
+    let mut stream = TarStream { src: &mut gz, offset: 0, skip: 0, globals: HashMap::new() };
+    let mut count = 0;
+    let mut links: Vec<(Member, Passed)> = Vec::new();
+    while let Some(m) = stream.next().map_err(from_io)? {
+        count += 1;
+        let passed = filtered(&m, &dest)?;
+        if m.kind == b'S' {
+            return Err(Rejected { kind: "unreadable", member: Some(m.name_text()), log: "GNU sparse members are not supported".into() });
+        }
+        if passed.link_source.as_deref().is_some_and(|s| fs::symlink_metadata(s).is_err()) {
+            let log = format!("LinkTargetMissingError: '{}': link target is not in the archive", m.name_text());
+            return Err(Rejected { kind: "unreadable", member: Some(m.name_text()).filter(|t| !t.is_empty()), log });
+        }
+        if passed.link_source.as_deref().is_some_and(|s| fs::symlink_metadata(s).is_ok_and(|md| md.is_dir())) {
+            let log = format!("IsADirectoryError: '{}': hard link to a folder", m.name_text());
+            return Err(Rejected { kind: "unreadable", member: Some(m.name_text()).filter(|t| !t.is_empty()), log });
+        }
+        if m.is_sym() {
+            links.push((m, passed));
+            continue;
+        }
+        extract_one(&mut stream, &m, &passed, &dest).map_err(from_io)?;
+    }
+    // 3) 심볼릭 링크 — 대상이 이미 있는 것부터(파일용과 폴더용이 따로다)
+    while !links.is_empty() {
+        let ready: Vec<usize> = (0..links.len()).filter(|i| link_target_exists(&dest, &links[*i].0)).collect();
+        let take: Vec<usize> = if ready.is_empty() { (0..links.len()).collect() } else { ready };
+        let mut rest = Vec::new();
+        for (i, (m, passed)) in std::mem::take(&mut links).into_iter().enumerate() {
+            if take.contains(&i) {
+                make_symlink(&dest, &m, &passed)?;
+            } else {
+                rest.push((m, passed));
+            }
+        }
+        links = rest;
+    }
+    Ok(count)
+}
+
+#[cfg(windows)]
+fn link_target_exists(dest: &Path, m: &Member) -> bool {
+    let mut at = String::from_utf8_lossy(&m.name).into_owned();
+    while at.ends_with('/') {
+        at.pop();
+    }
+    let dir = at.rsplit_once('/').map_or("", |(d, _)| d).to_string();
+    join(&join(dest, dir.as_bytes()), &m.linkname).exists()
+}
+
+/// 심볼릭 링크 하나 — 대상이 폴더면 폴더용으로. 못 만들면(권한 1314 …) 이름과 이유를 말하고 거절한다
+#[cfg(windows)]
+fn make_symlink(dest: &Path, m: &Member, passed: &Passed) -> Result<(), Rejected> {
+    let mut trimmed = passed.name.clone();
+    while trimmed.ends_with(b"/") {
+        trimmed.pop();
+    }
+    let target = join(dest, &trimmed);
+    let value = String::from_utf8_lossy(&normpath(&m.linkname)).replace('/', "\\");
+    let dir = {
+        let mut at = String::from_utf8_lossy(&trimmed).into_owned();
+        at = at.rsplit_once('/').map_or(String::new(), |(d, _)| d.to_string());
+        join(&join(dest, at.as_bytes()), &m.linkname).is_dir()
+    };
+    make_parents(&target).map_err(from_io)?;
+    if fs::symlink_metadata(&target).is_ok() {
+        let _ = fs::remove_file(&target);
+    }
+    let made = if dir { std::os::windows::fs::symlink_dir(&value, &target) } else { std::os::windows::fs::symlink_file(&value, &target) };
+    made.map_err(|e| Rejected {
+        kind: "unreadable",
+        member: Some(m.name_text()).filter(|s| !s.is_empty()),
+        log: format!("WindowsPathError: '{}': this account cannot create symbolic links on Windows ({})", m.name_text(), class_text(&e)),
+    })
+}
+
+/// Windows 의 풀기 한 멤버 — 폴더 · 정규 파일 · 하드 링크(실패하면 복사). 심볼릭 링크는 `make_symlink`
+#[cfg(windows)]
+fn extract_one(src: &mut TarStream, m: &Member, passed: &Passed, dest: &Path) -> io::Result<()> {
+    let mut trimmed = passed.name.clone();
+    while trimmed.ends_with(b"/") {
+        trimmed.pop();
+    }
+    let target = join(dest, &trimmed);
+    make_parents(&target)?;
+    if m.is_dir() {
+        match fs::create_dir(&target) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && target.is_dir() => {}
+            Err(e) => return Err(e),
+        }
+        set_mtime(&target, m.mtime);
+        return Ok(());
+    }
+    if m.is_lnk() {
+        let Some(source) = passed.link_source.as_deref().filter(|s| within(s, dest)) else {
+            return Err(io::Error::from_raw_os_error(libc::EXDEV));
+        };
+        if fs::hard_link(source, &target).is_err() {
+            let mut from = fs::File::open(source)?;
+            let mut to = fs::File::create(&target)?;
+            io::copy(&mut from, &mut to)?;
+        }
+    } else {
+        let mut f = fs::File::create(&target)?;
+        copy_out(src, m.size, &mut f)?;
+    }
+    set_mtime(&target, m.mtime);
+    Ok(())
 }
 
 /// Python `materialize.extract_tree`: 워크스페이스를 비우고 만든 뒤 멤버마다 거르며 푼다. 푼 멤버
@@ -951,10 +1269,12 @@ fn extract_into(tar_path: &Path, workspace: &Path) -> Result<usize, Rejected> {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    // `#[cfg(unix)]` 가 붙은 시험 · 도우미는 POSIX 도구(sh · 신호 · 모드 · 심볼릭 링크)나 아직 안 옮긴 Windows
-    // 자리(`os::windows::not_yet`)에 기댄다 — Windows 짝은 R2 가 더한다. 나머지는 두 OS 에서 같이 돈다
+    // `#[cfg(unix)]` 가 붙은 시험 · 도우미는 POSIX 도구(sh · 신호 · 모드 · 심볼릭 링크)에 기댄다. 그 시험이
+    // 지키는 규칙의 Windows 짝은 `#[cfg(windows)]` 시험이 따로 지킨다. 나머지는 두 OS 에서 같이 돈다
     use super::*;
-    use crate::outbox::json::{self, Value};
+    #[cfg(unix)]
+    use crate::outbox::json;
+    use crate::outbox::json::Value;
     #[cfg(unix)]
     use std::os::unix::fs::MetadataExt;
 
@@ -1296,6 +1616,148 @@ pub(crate) mod tests {
         assert_eq!(realpath(&root.join("loop1")).unwrap_err().raw_os_error(), Some(libc::ELOOP));
         assert_eq!(normpath(b"a/./b/../c"), b"a/c");
         assert_eq!(normpath(b"../a"), b"../a");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    // ── Windows 의 풀기(M14 R2) — 이름 규칙은 순수 계산이라 어느 OS 에서나 본다 ──────
+
+    #[test]
+    fn wm74_names_windows_cannot_make_are_named_with_their_reason() {
+        for (name, why) in [
+            ("a:b", "character not allowed on Windows"),
+            ("what?", "character not allowed on Windows"),
+            ("tab\there", "character not allowed on Windows"),
+            ("trail.", "name ends with a dot or a space"),
+            ("trail ", "name ends with a dot or a space"),
+            ("con", "name reserved by Windows"),
+            ("NUL.txt", "name reserved by Windows"),
+            ("com1", "name reserved by Windows"),
+            ("lpt9.log", "name reserved by Windows"),
+            ("COM\u{b9}", "name reserved by Windows"),
+            ("", "empty name"),
+        ] {
+            assert_eq!(win_name_problem(name), Some(why), "{name:?}");
+        }
+        for ok in ["src", "readme.md", "com10", "console", "a b", ".gitignore", "x.y.z"] {
+            assert_eq!(win_name_problem(ok), None, "{ok}");
+        }
+        assert_eq!(win_path_problem("src/ok/aux.c"), Some("name reserved by Windows"));
+        assert_eq!(win_path_problem("src/ok/main.c"), None);
+    }
+
+    #[test]
+    fn wm74_names_that_fold_to_one_name_are_a_collision() {
+        let paths = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(win_first_collision(&paths(&["Readme.md", "src/a", "readme.MD"])), Some(("Readme.md".into(), "readme.MD".into())));
+        // 파일 `A` 와 `a/b`
+        assert_eq!(win_first_collision(&paths(&["A", "a/b"])), Some(("A".into(), "a/b".into())));
+        assert_eq!(win_first_collision(&paths(&["a", "b/c", "d/e"])), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn wm74_a_tree_is_extracted_on_windows_with_its_folders_files_and_times() {
+        let root = tmp("win-ok");
+        let got = run(
+            &[
+                ("src/".into(), b'5', 0o755, Vec::new(), String::new()),
+                file("src/main.txt", 0o644, b"hello"),
+                file("top.txt", 0o644, b"top"),
+                ("empty/".into(), b'5', 0o755, Vec::new(), String::new()),
+            ],
+            &root,
+        );
+        assert_eq!(got, Ok(4));
+        assert_eq!(fs::read(root.join("ws").join("src").join("main.txt")).unwrap(), b"hello");
+        assert_eq!(fs::read(root.join("ws").join("top.txt")).unwrap(), b"top");
+        assert!(root.join("ws").join("empty").is_dir());
+        let secs = fs::metadata(root.join("ws").join("top.txt")).unwrap().modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        assert_eq!(secs, 1_700_000_000, "the member's modification time is kept");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn wm74_an_old_workspace_with_a_read_only_file_is_cleared_first() {
+        let root = tmp("win-clear");
+        fs::create_dir_all(root.join("ws").join("old")).unwrap();
+        let ro = root.join("ws").join("old").join("obj");
+        fs::write(&ro, b"x").unwrap();
+        let mut perm = fs::metadata(&ro).unwrap().permissions();
+        perm.set_readonly(true);
+        fs::set_permissions(&ro, perm).unwrap();
+        assert_eq!(run(&[file("new.txt", 0o644, b"n")], &root), Ok(1));
+        assert!(!root.join("ws").join("old").exists());
+        assert!(root.join("ws").join("new.txt").is_file());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn wm74_names_windows_cannot_make_are_refused_before_a_byte_is_written() {
+        for (case, members, kind, text) in [
+            ("stream", vec![file("ok.txt", 0o644, b"x"), file("a:b", 0o644, b"y")], "unreadable", "character not allowed on Windows"),
+            ("trail", vec![file("trail.", 0o644, b"y")], "unreadable", "name ends with a dot or a space"),
+            ("device", vec![file("sub/con.txt", 0o644, b"y")], "unreadable", "name reserved by Windows"),
+            ("case", vec![file("Readme.md", 0o644, b"1"), file("readme.md", 0o644, b"2")], "unreadable", "the same name as"),
+            ("backslash", vec![file("a\\b", 0o644, b"y")], "unreadable", "character not allowed on Windows"),
+            ("up", vec![file("../x", 0o644, b"y")], "escapes_workspace", "OutsideDestinationError"),
+            (
+                "absolute-link",
+                vec![("l".into(), b'2', 0o777, Vec::new(), "/etc/passwd".into())],
+                "absolute_link",
+                "AbsoluteLinkError",
+            ),
+            (
+                "link-target-device",
+                vec![("l".into(), b'2', 0o777, Vec::new(), "x/nul".into())],
+                "unreadable",
+                "name reserved by Windows",
+            ),
+        ] {
+            let root = tmp(&format!("win-{case}"));
+            let got = run(&members, &root);
+            let r = got.expect_err(case);
+            assert_eq!(r.kind, kind, "{case}: {r:?}");
+            assert!(r.log.contains(text), "{case}: {r:?}");
+            assert!(!root.join("ws").exists(), "{case}: the workspace is removed");
+            let _ = fs::remove_dir_all(&root);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn wm22_a_symbolic_link_is_made_last_or_the_member_and_the_reason_are_named() {
+        // 개발자 모드가 켜진 컴퓨터는 만든다. 꺼진 컴퓨터는 잡이 실패하고 로그가 그 멤버 · 「symbolic link」 이유를 말한다
+        let root = tmp("win-symlink");
+        let members = vec![
+            ("link.txt".into(), b'2', 0o777, Vec::new(), "real.txt".to_string()),
+            file("real.txt", 0o644, b"data"),
+        ];
+        match run(&members, &root) {
+            Ok(n) => {
+                assert_eq!(n, 2);
+                assert!(fs::symlink_metadata(root.join("ws").join("link.txt")).unwrap().file_type().is_symlink());
+                assert_eq!(fs::read(root.join("ws").join("link.txt")).unwrap(), b"data");
+            }
+            Err(r) => {
+                assert_eq!(r.kind, "unreadable", "{r:?}");
+                assert_eq!(r.member.as_deref(), Some("link.txt"), "{r:?}");
+                assert!(r.log.contains("symbolic links"), "{r:?}");
+                assert!(!root.join("ws").exists());
+            }
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn wm74_realpath_follows_what_exists_and_appends_what_does_not() {
+        let root = tmp("win-realpath");
+        let real = realpath(&root).unwrap();
+        assert!(!real.to_string_lossy().starts_with(r"\\?\"), "{real:?}");
+        let later = realpath(&root.join("a").join("b")).unwrap();
+        assert_eq!(later, real.join("a").join("b"));
         let _ = fs::remove_dir_all(&root);
     }
 }

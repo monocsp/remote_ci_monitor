@@ -11,8 +11,7 @@
 //! - 링크를 따라가지 않는 열기, 난수, 사용자와 홈, 단조 시계, 호스트 표본, 프로세스 신원과 살아 있음,
 //!   프로세스 트리(Job Object / 프로세스 그룹), 종료 신호.
 //!
-//! Windows 에서 아직 옮기지 않은 모듈은 `windows::not_yet` 의 오류를 돌려주는 자리표시로 컴파일만
-//! 된다. R2 가 그 자리표시를 모두 실제 구현으로 바꾼다(끝에 `not_yet` 은 0건).
+//! Windows 의 모든 모듈이 실제 구현을 가진다(M14 R2 가 R1 의 자리표시를 모두 바꿨다).
 
 /// Windows 가 잠그는 한 바이트의 자리. 데이터 파일 안이 아니라 `2**40` 이라 그 바이트를 잠가도
 /// 다른 핸들이 데이터를 읽고 쓰는 데 걸리지 않고 파일 크기도 늘지 않는다(F60). Python 쪽
@@ -356,6 +355,112 @@ mod tests {
         let _ = child.wait();
         assert!(tree.wait_empty(std::time::Duration::from_secs(10)), "nothing is left in the tree");
         assert_eq!(tree.active().unwrap(), 0);
+    }
+
+    /// 셸 하나가 `ping` 을 띄우고 끝난다 — 리더(셸)가 끝난 뒤에도 `ping` 은 Job 안에서 돈다
+    #[cfg(windows)]
+    fn spawn_leader_that_leaves_a_grandchild() -> std::process::Child {
+        let mut cmd = std::process::Command::new("cmd");
+        cmd.args(["/c", "start /b ping -n 30 127.0.0.1 > nul"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        spawn_tracked(&mut cmd).unwrap()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn wm75_group_alive_follows_the_job_not_the_leader() {
+        // F5 — 리더가 끝나도 Job 에 프로세스가 남아 있으면 그룹은 산다. 끝낸 뒤에는 죽었다
+        let mut leader = spawn_leader_that_leaves_a_grandchild();
+        let pid = leader.id();
+        let _ = leader.wait();
+        let began = std::time::Instant::now();
+        while tree_pids(pid).is_empty() && began.elapsed() < std::time::Duration::from_secs(10) {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(!pid_alive(i64::from(pid)), "the leader has ended");
+        assert!(group_alive(i64::from(pid)), "a grandchild still runs in the job");
+        assert!(terminate_tree(pid));
+        let began = std::time::Instant::now();
+        while group_alive(i64::from(pid)) && began.elapsed() < std::time::Duration::from_secs(10) {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(!group_alive(i64::from(pid)), "the job is empty after terminate_tree");
+        forget_tree(pid);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn wm75_a_pid_that_is_not_a_tree_is_judged_by_that_process_alone() {
+        let mut child = test_sleeper();
+        let pid = i64::from(child.id());
+        assert!(group_alive(pid));
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(!group_alive(pid));
+        assert!(!terminate_tree(child.id()), "no tree is recorded for a plain child");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn wm76_a_tree_dropped_without_terminate_ends_its_processes() {
+        // F8 — KILL_ON_JOB_CLOSE: 앞단 · rcmw 가 어떻게 죽든 Job 핸들이 닫히면 트리가 끝난다
+        let tree = ProcessTree::new().unwrap();
+        let mut cmd = std::process::Command::new("cmd");
+        cmd.args(["/c", "ping -n 30 127.0.0.1 > nul"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        let mut child = tree.spawn(&mut cmd).unwrap();
+        let began = std::time::Instant::now();
+        let mut members = tree.pids().unwrap();
+        while members.len() < 2 && began.elapsed() < std::time::Duration::from_secs(10) {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            members = tree.pids().unwrap();
+        }
+        assert!(members.len() >= 2, "the shell and its ping are in the tree: {members:?}");
+        drop(tree); // terminate 를 부르지 않는다
+        let began = std::time::Instant::now();
+        while members.iter().any(|p| pid_alive(i64::from(*p))) && began.elapsed() < std::time::Duration::from_secs(10) {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(members.iter().all(|p| !pid_alive(i64::from(*p))), "processes survived the job handle: {members:?}");
+        let _ = child.wait();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn wm75_ctrl_break_reaches_a_tracked_tree_or_says_it_could_not() {
+        // 콘솔이 없으면 못 보낸다(거짓) — 그때 러너는 트리를 바로 끝낸다. 있으면 참이고 자식이 끝난다
+        let mut cmd = std::process::Command::new("ping");
+        cmd.args(["-n", "30", "127.0.0.1"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        let mut child = spawn_tracked(&mut cmd).unwrap();
+        let pid = child.id();
+        assert!(!ask_tree_to_stop(pid + 1), "no tree is recorded under another pid");
+        let _ = ask_tree_to_stop(pid);
+        assert!(terminate_tree(pid));
+        let _ = child.wait();
+        forget_tree(pid);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn wm76_a_group_left_by_a_dead_session_is_ended_by_its_leader_pid() {
+        // 죽은 세션의 `proc.json` 이 남긴 리더 — 이 프로세스의 트리가 아니다. pid 로 끝내고, 없는 pid 는 ESRCH
+        let mut child = test_sleeper();
+        let pid = i64::from(child.id());
+        assert!(send_group(pid, 15).is_ok());
+        let _ = child.wait();
+        drop(child);
+        // 끝난 pid 를 다시 부르지 않는다 — Windows 는 pid 를 곧바로 다시 쓰므로 병렬로 도는 다른 시험의
+        // 프로세스를 맞힐 수 있다. 없는 pid(범위 밖)가 ESRCH 다
+        let gone = send_group(i64::from(u32::MAX - 3), 15).unwrap_err();
+        assert_eq!(gone.raw_os_error(), Some(libc::ESRCH), "{gone:?}");
+        assert_eq!(send_group(-5, 15).unwrap_err().raw_os_error(), Some(libc::ESRCH));
     }
 
     #[cfg(windows)]

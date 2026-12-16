@@ -689,12 +689,29 @@ pub fn open_anchored(root: &Path, rel: &str) -> io::Result<std::fs::File> {
     Ok(file)
 }
 
-/// 링크를 따르지 않고 연다 — Windows 짝은 아직 없다(뿌리에서 조각마다 내려가는 열기가 필요하다)
+/// 링크를 따르지 않고 연다(Windows 짝). 뿌리에서 조각마다 내려가며 앞 조각의 핸들을 쥔 채 다음 조각을 연다 —
+/// 조각마다 재분석 지점(심볼릭 링크 · 정션)이면 거절한다(`os::open_nofollow`). 끝은 일반 파일이어야 한다
 #[cfg(windows)]
 pub fn open_anchored(root: &Path, rel: &str) -> io::Result<std::fs::File> {
     check_path(rel).map_err(|m| io::Error::new(io::ErrorKind::InvalidInput, m))?;
-    let _ = root;
-    Err(crate::os::not_yet::error("anchored artifact open"))
+    let mut held = vec![crate::os::open_nofollow(root)?];
+    let mut path = root.to_path_buf();
+    let parts: Vec<&str> = rel.split('/').collect();
+    for (i, part) in parts.iter().enumerate() {
+        path.push(part);
+        let file = crate::os::open_nofollow(&path)?; // mutcheck: rs-artifact-open-follows-links-windows
+        if i + 1 == parts.len() {
+            if !file.metadata()?.is_file() {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, "artifact is not a regular file"));
+            }
+            return Ok(file);
+        }
+        if !file.metadata()?.is_dir() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "a parent of the artifact is not a folder"));
+        }
+        held.push(file);
+    }
+    Err(io::Error::new(io::ErrorKind::InvalidInput, "empty artifact path"))
 }
 
 /// tar 머리에 쓰는 모드 — 실행 비트가 하나라도 있으면 0o755. Windows 에는 그 비트가 없다
@@ -1041,8 +1058,8 @@ pub fn staging_name(job_id: u64) -> String {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    // `#[cfg(unix)]` 가 붙은 시험 · 도우미는 POSIX 도구(sh · 신호 · 모드 · 심볼릭 링크)나 아직 안 옮긴 Windows
-    // 자리(`os::windows::not_yet`)에 기댄다 — Windows 짝은 R2 가 더한다. 나머지는 두 OS 에서 같이 돈다
+    // `#[cfg(unix)]` 가 붙은 시험 · 도우미는 POSIX 도구(sh · 신호 · 모드 · 심볼릭 링크)에 기댄다. 그 시험이
+    // 지키는 규칙의 Windows 짝은 `#[cfg(windows)]` 시험이 따로 지킨다. 나머지는 두 OS 에서 같이 돈다
     use super::*;
 
     pub(crate) fn tmp(tag: &str) -> PathBuf {
@@ -1312,6 +1329,35 @@ pub(crate) mod tests {
         // SAFETY: NUL 로 끝나는 경로
         assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o644) }, 0);
         assert!(open_anchored(&ws, "real/pipe").is_err(), "a FIFO was opened as an artifact");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn rw18_c_the_anchored_open_refuses_a_junction_and_a_folder() {
+        // RW18 (b) 의 Windows 짝 — 정션(권한 없이 만든다)을 지나거나 마지막이 정션이면 따르지 않고, 폴더는
+        // 일반 파일이 아니라고 거절한다
+        let d = tmp("anchored-win");
+        let ws = d.join("ws");
+        put(&ws, "real/a.txt", b"in");
+        put(&d, "outside/a.txt", b"secret");
+        let made = std::process::Command::new("cmd")
+            .arg("/C")
+            .arg("mklink")
+            .arg("/J")
+            .arg(ws.join("dirlink"))
+            .arg(d.join("outside"))
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "mklink /J failed: {}", String::from_utf8_lossy(&made.stdout));
+        let mut s = String::new();
+        open_anchored(&ws, "real/a.txt").unwrap().read_to_string(&mut s).unwrap();
+        assert_eq!(s, "in");
+        assert!(open_anchored(&ws, "dirlink/a.txt").is_err(), "a parent junction was followed");
+        assert!(open_anchored(&ws, "dirlink").is_err(), "a junction was opened as an artifact");
+        assert!(open_anchored(&ws, "real").is_err(), "a folder was opened as an artifact");
+        assert!(open_anchored(&ws, "real/../real/a.txt").is_err());
+        assert!(open_anchored(&ws, "real/missing.txt").is_err());
         let _ = std::fs::remove_dir_all(&d);
     }
 

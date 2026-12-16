@@ -195,9 +195,10 @@ fn class_of(e: &io::Error) -> &'static str {
 /// 그룹에 신호를 보낸다(`libc::killpg`). `judge_orphan` 과 `SessionDir::prepare` 가 이 이름을
 /// `judge_orphan_with` 의 `send_group` 으로 넘긴다 — 시험은 그 자리에 EPERM 을 준다(M5x 결정 433)
 #[cfg(windows)]
-fn killpg_send(_pgid: i64, _sig: i32) -> io::Result<()> {
-    // Windows 의 그룹은 Job Object 다 — 고아 그룹을 끝내는 길은 R2 가 옮긴다
-    Err(crate::os::not_yet::error("signal a process group"))
+fn killpg_send(pgid: i64, sig: i32) -> io::Result<()> {
+    // Windows 의 그룹은 Job Object 다 — 죽은 rcmw 의 Job 은 핸들이 닫히며 이미 끝났다. 남은 리더가 있으면
+    // 그 프로세스를 pid 로 끝낸다(`os::send_group`)
+    crate::os::send_group(pgid, sig)
 }
 
 #[cfg(unix)]
@@ -989,8 +990,8 @@ pub fn proc_record(pid: Option<i64>, start: Option<&str>) -> Value {
 
 #[cfg(test)]
 mod tests {
-    // `#[cfg(unix)]` 가 붙은 시험 · 도우미는 POSIX 도구(sh · 신호 · 모드 · 심볼릭 링크)나 아직 안 옮긴 Windows
-    // 자리(`os::windows::not_yet`)에 기댄다 — Windows 짝은 R2 가 더한다. 나머지는 두 OS 에서 같이 돈다
+    // `#[cfg(unix)]` 가 붙은 시험 · 도우미는 POSIX 도구(sh · 신호 · 모드 · 심볼릭 링크)에 기댄다. 그 시험이
+    // 지키는 규칙의 Windows 짝은 `#[cfg(windows)]` 시험이 따로 지킨다. 나머지는 두 OS 에서 같이 돈다
     use super::*;
     #[cfg(unix)]
     use std::os::unix::process::CommandExt;

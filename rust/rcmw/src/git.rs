@@ -40,6 +40,10 @@ use crate::tools::{self, Shim};
 pub const STDERR_TAIL_LINES: usize = 20;
 /// 미러 안 읽기 전용 질의의 시한(Python `has_commit` 의 30초)
 pub const QUERY_TIMEOUT: Duration = Duration::from_secs(30);
+/// Windows 에서 더 넘기는 이름 — git 이 홈 · 임시 폴더 · 셸 · 실행 파일 확장자를 찾는다
+#[cfg(windows)]
+const WINDOWS_PASSTHROUGH_ENV: [&str; 9] =
+    ["SystemRoot", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "PATHEXT"];
 const PASSTHROUGH_ENV: [&str; 6] = ["PATH", "HOME", "SSH_AUTH_SOCK", "GIT_SSH_COMMAND", "XDG_CONFIG_HOME", "TMPDIR"];
 const FULL_REFSPECS: [&str; 2] = ["+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*"];
 
@@ -141,8 +145,16 @@ pub fn credential_helper(token_file: &Path) -> String {
 
 /// git 자식 프로세스 env(Python `git_env`) — `base` 는 워커 프로세스의 env
 pub fn git_env(base: &[(String, String)], credential: Option<&Path>) -> Vec<(String, String)> {
+    let same = |a: &str, b: &str| if cfg!(windows) { a.eq_ignore_ascii_case(b) } else { a == b };
     let mut env: Vec<(String, String)> =
-        PASSTHROUGH_ENV.iter().filter_map(|k| base.iter().find(|(n, _)| n == k).cloned()).collect();
+        PASSTHROUGH_ENV.iter().filter_map(|k| base.iter().find(|(n, _)| same(n, k)).map(|(_, v)| ((*k).to_string(), v.clone()))).collect();
+    // Windows 의 git 은 이것들이 없으면 홈 · 임시 폴더 · 셸을 못 찾는다
+    #[cfg(windows)]
+    for k in WINDOWS_PASSTHROUGH_ENV {
+        if let Some((_, v)) = base.iter().find(|(n, _)| same(n, k)) {
+            env.push((k.to_string(), v.clone()));
+        }
+    }
     env.push(("GIT_TERMINAL_PROMPT".into(), "0".into())); // mutcheck: rs-git-may-prompt
     env.push(("LC_ALL".into(), "C".into()));
     if let Some(c) = credential {
@@ -179,10 +191,84 @@ enum Spawned {
     Failed(std::io::Error),
 }
 
-/// Windows 의 git 실행(PATHEXT 찾기 · Job Object 트리)은 R2 가 옮긴다 — 지금은 이유를 돌려준다
+/// Windows 의 git 실행 — `git` 은 잡 env 의 `PATH` · `PATHEXT` 로 찾고, 새 Job Object 안에서 돌린다. 시한을
+/// 넘기면 Job 째 끝낸다(ssh · 자격 헬퍼 같은 손자까지, Python `_run_process`)
 #[cfg(windows)]
-fn spawn_git(_argv: &[String], _env: &[(String, String)], _cwd: Option<&Path>, _timeout: Duration) -> Spawned {
-    Spawned::Failed(crate::os::not_yet::error("git process"))
+fn spawn_git(argv: &[String], env: &[(String, String)], cwd: Option<&Path>, timeout: Duration) -> Spawned {
+    let var = |name: &str| env.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.clone());
+    let path = var("PATH");
+    let pathext = var("PATHEXT");
+    let here = cwd.map(Path::to_path_buf).or_else(|| std::env::current_dir().ok()).unwrap_or_default();
+    let found = crate::runner::windows_candidates("git", path.as_deref(), pathext.as_deref(), &here)
+        .into_iter()
+        .find(|c| c.is_file());
+    let Some(exe) = found else { return Spawned::Missing };
+    let mut cmd = Command::new(exe);
+    cmd.args(argv).env_clear().stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    if let Some(d) = cwd {
+        cmd.current_dir(d);
+    }
+    let mut child = match crate::os::spawn_tracked(&mut cmd) {
+        Ok(c) => c,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Spawned::Missing,
+        Err(e) => return Spawned::Failed(e),
+    };
+    let pid = child.id();
+    // 이 함수를 떠날 때 트리를 놓는다 — 남은 프로세스는 Job 이 닫히며 끝난다
+    struct Forget(u32);
+    impl Drop for Forget {
+        fn drop(&mut self) {
+            crate::os::forget_tree(self.0);
+        }
+    }
+    let _tree = Forget(pid);
+    let end_tree = |child: &mut std::process::Child| {
+        if !crate::os::terminate_tree(pid) {
+            let _ = child.kill();
+        }
+    };
+    let read = |mut r: Box<dyn Read + Send>| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = r.read_to_end(&mut buf);
+            String::from_utf8_lossy(&buf).into_owned()
+        })
+    };
+    let out = child.stdout.take().map(|s| read(Box::new(s)));
+    let err = child.stderr.take().map(|s| read(Box::new(s)));
+    let until = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break s,
+            Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(10)),
+            _ => {
+                end_tree(&mut child);
+                let _ = child.wait();
+                return Spawned::TimedOut;
+            }
+        }
+    };
+    // Job 의 손자가 파이프를 쥐고 남을 수 있다 — 시한까지만 기다린다(Python `communicate`)
+    let joined = |h: Option<std::thread::JoinHandle<String>>| -> Option<String> {
+        let h = h?;
+        while !h.is_finished() {
+            if Instant::now() >= until {
+                crate::os::terminate_tree(pid);
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        h.join().ok()
+    };
+    let stdout = joined(out);
+    let stderr = joined(err);
+    match (stdout, stderr) {
+        (Some(stdout), Some(stderr)) => Spawned::Done(Ran { code: status.code().unwrap_or(-1), stdout, stderr }),
+        _ => Spawned::TimedOut,
+    }
 }
 
 /// git 을 자기 세션 · 그룹의 리더로 돌린다. 시한을 넘기면 그룹째 SIGKILL(Python `_run_process`)
@@ -526,8 +612,8 @@ pub fn prepare_git_ref(job: &Job<'_>, workspace: &Path, g: &Git<'_>) -> Result<(
 
 #[cfg(test)]
 pub(crate) mod tests {
-    // `#[cfg(unix)]` 가 붙은 시험 · 도우미는 POSIX 도구(sh · 신호 · 모드 · 심볼릭 링크)나 아직 안 옮긴 Windows
-    // 자리(`os::windows::not_yet`)에 기댄다 — Windows 짝은 R2 가 더한다. 나머지는 두 OS 에서 같이 돈다
+    // `#[cfg(unix)]` 가 붙은 시험 · 도우미는 POSIX 도구(sh · 신호 · 모드 · 심볼릭 링크)에 기댄다. 그 시험이
+    // 지키는 규칙의 Windows 짝은 `#[cfg(windows)]` 시험이 따로 지킨다. 나머지는 두 OS 에서 같이 돈다
     use super::*;
 
     pub(crate) fn tmp(tag: &str) -> PathBuf {
@@ -835,5 +921,102 @@ pub(crate) mod tests {
         assert_eq!(shell_quote(""), "''");
         assert!(is_full_sha("ABCDEF0123456789abcdef0123456789abcdef01"));
         assert!(!is_full_sha("abc"));
+    }
+
+    // ── Windows 의 git(M14 R2) ──────────────────────────────────────────────────
+
+    /// `git <args>` 를 `dir` 에서 돌려 출력을 돌려준다(시험이 저장소를 만들 때 — 셸 없이)
+    #[cfg(windows)]
+    fn gitc(dir: &Path, args: &[&str]) -> String {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@example.invalid")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@example.invalid")
+            .env("GIT_CONFIG_GLOBAL", "NUL")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    #[cfg(windows)]
+    fn git_is_installed() -> bool {
+        Command::new("git").arg("--version").output().is_ok_and(|o| o.status.success())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn wm74_a_ref_is_fetched_into_the_mirror_and_checked_out_on_windows() {
+        if !git_is_installed() {
+            return; // 이 시험 머신에 git 이 없다
+        }
+        let d = tmp("win-ref");
+        let src = d.join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        gitc(&src, &["init", "-q", "-b", "main", "."]);
+        std::fs::write(src.join("f"), "one\n").unwrap();
+        gitc(&src, &["add", "f"]);
+        gitc(&src, &["commit", "-q", "-m", "one"]);
+        let first = gitc(&src, &["rev-parse", "HEAD"]);
+        let bare = d.join("remote.git");
+        gitc(&d, &["clone", "-q", "--bare", src.to_str().unwrap(), bare.to_str().unwrap()]);
+        let env = base_env();
+        let shim = Shim::system();
+        let lines: Lines = Mutex::new(Vec::new());
+        let log = |l: &str| lines.lock().unwrap().push(l.to_string());
+        let g = git(&env, &shim, &lines, &log);
+        let mirror = d.join("mirrors").join("app");
+        let ws = d.join("workspaces").join("1");
+        let job = Job { sha: Some(&first), r: Some("main"), repo_name: "app", repo_url: bare.to_str().unwrap(), credential: None, mirror: mirror.clone() };
+        prepare_git_ref(&job, &ws, &g).unwrap_or_else(|e| panic!("{e:?} {:?}", lines.lock().unwrap()));
+        assert_eq!(std::fs::read_to_string(ws.join("f")).unwrap().replace("\r\n", "\n"), "one\n");
+        assert_eq!(gitc(&ws, &["rev-parse", "HEAD"]), first);
+        let l = lines.lock().unwrap().clone();
+        assert_eq!(l.last().cloned(), Some(format!("[rcm] checked out {}", &first[..7])), "{l:?}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn wm74_a_git_that_does_not_answer_is_timed_out_and_its_tree_ended() {
+        if !git_is_installed() {
+            return;
+        }
+        // 받아 놓고 아무 말도 안 하는 서버 — `ls-remote` 가 기다린다
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let held = std::thread::spawn(move || {
+            let mut socks = Vec::new();
+            while let Ok((s, _)) = listener.accept() {
+                socks.push(s);
+                if socks.len() >= 8 {
+                    break;
+                }
+            }
+            socks
+        });
+        let env = crate::probe::process_env(); // 워커의 환경 그대로 — 소켓에는 SystemRoot 가 든다
+        let shim = Shim::system();
+        let log = |_: &str| {};
+        let began = Instant::now();
+        let argv = vec!["ls-remote".to_string(), format!("http://127.0.0.1:{port}/x.git")];
+        let r = run_git(&argv, "git ls-remote", Duration::from_secs(2), None, Some(&log), None, &env, &shim);
+        let e = r.err().expect("a git that never answers does not succeed");
+        assert!(e.timeout && e.kind == "timeout", "{e:?}");
+        assert!(began.elapsed() < Duration::from_secs(20), "{:?}", began.elapsed());
+        drop(held); // 서버 스레드는 그냥 둔다
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn wm74_a_missing_git_is_reported_as_no_git_on_windows() {
+        let shim = Shim::system();
+        let log = |_: &str| {};
+        let env = vec![("PATH".to_string(), String::new())];
+        let r = run_git(&["--version".to_string()], "git", Duration::from_secs(5), None, Some(&log), None, &env, &shim);
+        assert!(r.is_err(), "no git without PATH");
     }
 }

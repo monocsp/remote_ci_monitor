@@ -1180,9 +1180,10 @@ impl TreeCache {
                 OpKind::Copy => self.copy(src, job_id, &op.sha, op.mode, &target, declared)?,
                 #[cfg(unix)]
                 OpKind::Symlink => std::os::unix::fs::symlink(&op.target, &target)?,
-                // 심링크는 Python 워커와 같은 정책(권한이 없으면 잡 실패와 경로)으로 R2 가 옮긴다
+                // Python `Path.symlink_to` 와 같다 — 파일용 링크이고, 권한이 없으면(1314) 어떤 OSError 든 같은 길로
+                // 캐시를 버리고 tar 로 되돌아간다(그 길이 멤버 이름과 이유를 말한다)
                 #[cfg(windows)]
-                OpKind::Symlink => return Err(crate::os::not_yet::error("symlinks in a materialized tree").into()),
+                OpKind::Symlink => std::os::windows::fs::symlink_file(op.target.replace('/', "\\"), &target)?,
             }
         }
         let links: Vec<&str> = manifest.links.iter().map(|l| l.path.as_str()).collect();
@@ -1213,7 +1214,7 @@ impl TreeCache {
         #[cfg(unix)]
         let mut fin = fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW).open(self.blob_path(sha))?;
         #[cfg(windows)]
-        let mut fin = crate::os::open_nofollow(&self.blob_path(sha))?;
+        let mut fin = crate::os::open_nofollow_touch(&self.blob_path(sha))?;
         if !fin.metadata()?.file_type().is_file() {
             return Ok(false);
         }
@@ -1251,6 +1252,8 @@ impl TreeCache {
         }
         #[cfg(unix)]
         fs::set_permissions(target, fs::Permissions::from_mode(mode))?;
+        #[cfg(windows)]
+        let _ = mode; // 실행 비트가 없다
         // 쓴 blob 은 늦게 지워진다
         let stamp = UNIX_EPOCH + Duration::from_secs_f64((self.now)().max(0.0));
         fin.set_modified(stamp)?;
@@ -1343,8 +1346,8 @@ fn route(cache: &TreeCache, client: &WorkerClient, data_dir: &Path, job_id: u64,
 
 #[cfg(test)]
 mod tests {
-    // `#[cfg(unix)]` 가 붙은 시험 · 도우미는 POSIX 도구(sh · 신호 · 모드 · 심볼릭 링크)나 아직 안 옮긴 Windows
-    // 자리(`os::windows::not_yet`)에 기댄다 — Windows 짝은 R2 가 더한다. 나머지는 두 OS 에서 같이 돈다
+    // `#[cfg(unix)]` 가 붙은 시험 · 도우미는 POSIX 도구(sh · 신호 · 모드 · 심볼릭 링크)에 기댄다. 그 시험이
+    // 지키는 규칙의 Windows 짝은 `#[cfg(windows)]` 시험이 따로 지킨다. 나머지는 두 OS 에서 같이 돈다
     use super::*;
     use crate::outbox::json;
     use crate::session::sha256_hex;
@@ -1624,6 +1627,31 @@ mod tests {
     }
 
     // ── SH56 · SH92 의 단위 쪽 ──
+
+    #[cfg(windows)]
+    #[test]
+    fn sh56_windows_a_link_is_made_when_the_account_may_and_else_the_cache_path_gives_way() {
+        // Windows 의 심볼릭 링크 — 권한이 있으면 만들고, 없으면(1314) Python 처럼 어떤 OSError 든 같은
+        // 길로 캐시를 버리고 tar 로 되돌아간다(그 길이 이름과 이유를 말한다). 워크스페이스는 비운다
+        let root = tmp("winlink");
+        let probe = root.join("probe-link");
+        let may = std::os::windows::fs::symlink_file("probe-target", &probe).is_ok();
+        let f = fake();
+        let cache = cache_in(&root);
+        let ws = root.join("ws1");
+        let got = mat(&cache, &f, 7, &ws);
+        if may {
+            got.unwrap();
+            assert_eq!(tree_of(&ws).get("README.md").map(Vec::as_slice), Some(README));
+            assert!(fs::symlink_metadata(ws.join("latest")).unwrap().file_type().is_symlink());
+            assert_eq!(fs::read(ws.join("latest")).unwrap(), MAIN, "the link does not reach its target");
+        } else {
+            let Err(CacheError::Fallback(why)) = got else { panic!("a link was refused yet the cache path went on") };
+            assert!(why.ends_with("in the cache path"), "{why}");
+            assert!(!ws.exists(), "the half-built workspace was left");
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
 
     #[cfg(unix)]
     #[test]
