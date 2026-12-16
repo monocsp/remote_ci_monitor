@@ -157,9 +157,10 @@ def test_the_doctor_and_ssh_offer_read_through_this_module(pd, sec, monkeypatch)
     assert got["ssh"]["admin_key"]["expires_at"] == ADMIN_KEY["expires_at"]
     assert doctor._admin_key_expiry(got) is not None
     seen = []
-    monkeypatch.setattr(installed, "read", lambda environ=None: seen.append(1) or {})
+    monkeypatch.setattr(installed, "read", lambda environ=None, **kw: seen.append(kw) or {})
     doctor.read_installed(windows=True)
-    assert seen == [1]
+    # 믿을 수 있는지는 읽는 쪽이 아니라 `ssh_offer.default_installed_problem` 이 따로 본다
+    assert seen == [{"check": False}]
 
 
 def test_a_file_someone_else_can_replace_is_not_trusted(pd, sec):

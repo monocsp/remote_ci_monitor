@@ -184,10 +184,13 @@ def _read_text(path: Path) -> str:
     return Path(path).read_text(encoding="utf-8")
 
 
-def read(environ: Mapping[str, str] | None = None, name: str = FILE_NAME) -> dict[str, Any]:
+def read(
+    environ: Mapping[str, str] | None = None, name: str = FILE_NAME, *, check: bool = True
+) -> dict[str, Any]:
     """`installed.json`(또는 `name` 의 파일)의 내용. 없거나 믿을 수 없거나 읽을 수 없으면 `{}` 다.
-    뮤텍스는 쥐지 않는다 — 바꾸는 중에 읽혀 실패하면 한 번 다시 읽는다."""
-    if trust_problem(environ, name) is not None:
+    뮤텍스는 쥐지 않는다 — 바꾸는 중에 읽혀 실패하면 한 번 다시 읽는다. `check=False` 는 믿을 수
+    있는지 보지 않고 읽는다. 그 판정을 따로 하는 쪽(`ssh_offer`)이 쓴다."""
+    if check and trust_problem(environ, name) is not None:
         return {}
     path = _reader_folder(environ) / name
     for attempt in (0, 1):
