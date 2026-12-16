@@ -57,9 +57,10 @@ def test_rq57_rcm_inputs_is_whole_up_to_64_kib_and_empty_past_it():
     two = {"a": "\U0001f600" * 4096, "b": "\U0001f600" * 2000}
     assert json_bytes(two) > LIMIT
     assert env_inputs(two) == ""
-    # (d) DEL 은 지워지고 나머지는 JSON 으로 읽힌다(기준 커밋과 같다)
-    assert env_inputs({"chunks": "a\x7fb"}) == '{"chunks": "ab"}'
-    assert json.loads(env_inputs({"chunks": "a\x7fb"})) == {"chunks": "ab"}
+    # (d) DEL 은 json.dumps 가 이스케이프하므로 날것으로 새지 않는다(기준 커밋과 같은 바이트)
+    assert env_inputs({"chunks": "a\x7fb"}) == r'{"chunks": "a\u007fb"}'
+    assert "\x7f" not in env_inputs({"chunks": "a\x7fb"})
+    assert json.loads(env_inputs({"chunks": "a\x7fb"})) == {"chunks": "a\x7fb"}
 
 
 def test_rq57_the_limit_is_65536_bytes_of_json_inclusive():
