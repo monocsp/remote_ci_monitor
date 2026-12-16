@@ -25,7 +25,7 @@ The same page in Korean: [명령 안내](commands.ko.md).
 | `rcm shelf [--state active\|stale\|all] [--preset P] [--json]` · `rcm shelf get N\|URL --output DIR` · `rcm shelf rm N` | what is on the shelf, with the day each item moves to cleanup pending; `get` downloads a kept job's files again, from any computer and without a token (`--latest PRESET [--branch B]`, `--file PATH`); `rm` removes one now (admin) |
 | `rcm check [--config PATH] [--preset NAME]… [--json]` | is everything in place: the server, this computer's token, the presets, the disk. Each row is `ok`, `warn` or `FAIL`, and any `FAIL` exits 1. `--config server.toml` also checks that server's data folder. `--preset NAME` (repeatable) checks only what that preset needs: a `FAIL` that belongs only to other presets or repositories is shown as `warn` and the exit code rules stay the same. `--json` prints the rows as one document ([keys](usage.md#checking-for-one-preset-as-json)) |
 | `rcm version [--json]` | the installed version, and which server version it follows |
-| `rcm presets [--json]` | presets the server offers and their inputs |
+| `rcm presets [--json \| --keys]` | presets the server offers and their inputs. `--keys` prints the config keys this rcm accepts as one JSON document (`keys_version`, `rcm_version`, `preset_keys`, `input_keys`, `input_types`, `needs_keys`, `retry_keys`) instead; it cannot go with `--json` ([details](#the-keys-this-rcm-accepts-rcm-presets---keys)) |
 | `rcm discover [--json] [--timeout S]` | rcm servers on this network (mDNS); `rcm check` says `(found on this network)` when it used one |
 | `rcm machines [--json] [--machine ID] [--decisions [--days N]] [--repo-share NAME=on\|off]` | every machine that runs jobs: host, pool, lanes, its environment fingerprint (`xcode 27.2 · flutter 3.47.8`) and how many presets it can run, with the reasons for the rest. `--machine` shows one machine's verdict per preset and its checks ([machines](configuration.md#which-machine-runs-a-job)). `--decisions` prints, per preset, where its `any-capable` jobs would have gone if the fastest machine had been chosen: it is only a record, nothing is moved (`--days` 1 to 45, default 14; [where a job would go](configuration.md#where-a-job-would-go-recorded-not-applied)). `--repo-share app=on` (or `off`) is the one option that changes the server: it switches sending that repository's code to other machines (admin token; [presets with no placement written](configuration.md#presets-with-no-placement-written)) |
 | `rcm recheck MACHINE [CHECK…]` | run a machine's check presets again after you fixed it (admin) |
@@ -61,7 +61,42 @@ of [the server's version](#keeping-the-client-current). So does `rcm pair` below
 | `rcm worker [--server URL] [--pool P] [--lanes N] [--name NAME] [--config PATH] [--data DIR] [--check] [--once] [--no-follow]` | run a worker in this terminal. `--check` only verifies the server, the token, the pool and the repositories; `--once` stops after one job |
 | `rcm leave [--config PATH] [--yes] [--json]` | on a worker computer: leave the coordinator this worker is connected to and remove this computer's worker settings and service. It asks first and names the jobs it cancels (`--yes` skips the question; without a terminal and without `--yes` it asks nothing and exits 2). Exit **0** once the coordinator confirmed, **1** when the coordinator refused and nothing here changed, **2** for a usage error or "no", **3** when the coordinator could not be reached: this computer has already stopped and a notifier tells the coordinator when it answers. `--json` prints one line of ten keys. Details: [a worker leaves](operating.md#a-worker-leaves-rcm-leave) |
 | `rcm init server\|client\|worker [--path PATH] [--force]` | write a config file from the template and nothing else. `client` needs `--server URL`; `worker` takes `--server` `--pool` `--lanes` `--name`, and `--service-file` to write a service file instead |
-| `rcm skills list` · `rcm skills install --into DIR [--force]` | the Claude Code skills rcm ships for [connecting a project](usage.md#the-store-tab-connecting-a-project) |
+| `rcm skills list` · `rcm skills install --into DIR [--force]` | the Claude Code skills rcm ships for [connecting a project](usage.md#the-store-tab-connecting-a-project). `install` also refreshes the project's own `scripts/rcm/rcm_candidate.py` when it is there ([details](#refreshing-the-candidate-helper-rcm-skills-install)) |
+
+### The keys this rcm accepts: `rcm presets --keys`
+
+`rcm presets --keys` prints one line of JSON, the keys this rcm's config loader accepts, so a tool that writes a `server.toml` or a presets file can check its keys against the build that will read them (`preset_keys` is cut short here):
+
+```json
+{"input_keys":["choices","default","description","max_length","name","pattern","type"],"input_types":["string","choice","bool","int"],"keys_version":1,"needs_keys":["disk_gb","gpu_max_percent","memory_gb","os"],"preset_keys":["argv","artifacts","artifacts_on","check_ref","checks","…"],"rcm_version":"1.0.0","retry_keys":["interval_seconds","max_attempts","on_exit"]}
+```
+
+`preset_keys` are the keys of a `[[presets]]` table, `input_keys` those of a `[[presets.inputs]]` table (`input_types` are the values its `type` takes), `needs_keys` those of `[presets.needs]` and `retry_keys` those of `[presets.retry]`. The key lists are sorted, and `keys_version` is 1.
+
+The list is only worth anything when it is the list the server reads, so the command asks the server's `/api/health` for its version (nothing else) and refuses, with exit code 2 and nothing on stdout, when:
+
+- this rcm's version differs from the server's: run it without `--no-follow`, so the installed `rcm` follows the server to its version;
+- this rcm is an `editable` or `source` install of the same version number: a development tree can carry keys the server's release does not, so use a release install.
+
+Exit code 3 means the server could not be reached. The check cannot tell a development tree that runs under a release's version number, or one that was installed with `pip install .`, from a release: both look like a `wheel` install.
+
+### Refreshing the candidate helper: `rcm skills install`
+
+Besides the files under `.claude/skills/`, `rcm skills install --into DIR` looks at one file outside it: the project's own copy of the candidate helper, `scripts/rcm/rcm_candidate.py`. It never creates the file; it only refreshes it when it is there. Each run prints one line for it:
+
+- `kept     scripts/rcm/rcm_candidate.py`: the copy is the packaged template; nothing is written
+- `updated  scripts/rcm/rcm_candidate.py (generated copy; old bytes in scripts/rcm/rcm_candidate.py.bak)`: the copy carries the marker `# generated by rcm-store-connect` in its first five lines; it was rewritten and the old bytes saved
+- `skipped  scripts/rcm/rcm_candidate.py (differs; use --force to overwrite)`: the marker is gone, so the project owns the file now; the command exits 1
+- `updated  scripts/rcm/rcm_candidate.py (forced; old bytes in …)`: the same file with `--force`
+- `skipped  scripts/rcm/rcm_candidate.py (not a regular file; left as is)`: see below; the command exits 1
+
+- The old bytes go to `scripts/rcm/rcm_candidate.py.bak`. An existing `.bak` is never overwritten: the next free name `.bak.1`, `.bak.2` … is used, and the line names it.
+- The new file keeps the old file's permission bits (the `0o777` part; setuid, setgid and sticky are not carried). It is written to a temporary file next to it and moved into place, so a failure leaves the old file as it was and exit code 2.
+- Paths are not followed. A `symlink` at `scripts/rcm/rcm_candidate.py`, a `symlink` or a regular file for `scripts` or `scripts/rcm`, or a folder where the file should be is left as is, even with `--force`; the last line on stderr is `rcm: skills: N path(s) are not regular files — left as is; --force does not write through them`.
+- Deleting the marker line protects a copy you changed on purpose: it is `skipped` until you pass `--force`.
+- The copies under `.claude/skills/` work as before: `written`, `kept`, or `skipped` without `--force`.
+
+Run it with an rcm that follows the server. A pinned or `--no-follow` rcm of an older version uses its own older template, so the file goes back to an older helper (the newer bytes are kept in the `.bak`). The skill `rcm-connect` points at the template, `rcm-store-connect/templates/rcm_candidate.py`.
 
 ## Exit codes
 
