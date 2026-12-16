@@ -34747,6 +34747,86 @@ MUTANTS = (
             "test_wm74_a_windows_python_worker_matches_the_golden_recorded_on_macos",
         ),
     ),
+    Mutant(
+        # D2 — Windows 에서 치우기가 죽은 세션의 잠금을 쥔 채 `worker-sessions` 를 옮기려 한다. 열린
+        # 핸들이 든 폴더는 옮겨지지 않아(액세스 거부) 떠난 뒤에도 폴더가 남는다
+        name="win-leave-keeps-session-locks-while-moving",
+        path="src/remote_ci_monitor/leave_cleanup.py",
+        old=(
+            "        if winapi.IS_WINDOWS:"
+            "  # mutcheck: win-leave-keeps-session-locks-while-moving\n"
+        ),
+        new="        if False:  # mutcheck: win-leave-keeps-session-locks-while-moving\n",
+        tests=(
+            "tests/test_m17_r3_leave_handles.py::"
+            "test_d2_the_cleanup_lets_go_of_the_dead_session_locks_before_it_moves_worker_sessions",
+        ),
+    ),
+    Mutant(
+        # D2 — 도는 워커가 끝난 뒤의 치우기(`clean_inside`)가 자기 세션 폴더의 잠금을 쥔 채 부른다
+        name="leave-inside-keeps-the-own-session-lock",
+        path="src/remote_ci_monitor/leave_notifier.py",
+        old="    if own is not None:  # mutcheck: leave-inside-keeps-the-own-session-lock\n",
+        new="    if False:  # mutcheck: leave-inside-keeps-the-own-session-lock\n",
+        tests=(
+            "tests/test_m17_r3_leave_handles.py::"
+            "test_d2_clean_inside_gives_up_the_own_session_lock_before_the_cleanup",
+        ),
+    ),
+    Mutant(
+        # D1 — Windows 판 이름이 경계(빌드 22000)를 한 칸 넘겨 읽어 11 이 10 으로 보인다
+        name="rs-windows-release-name",
+        path="rust/rcmw/src/host.rs",
+        old=(
+            "    table.iter().find(|(v, _)| *v <= (major, minor, build))"
+            ".map(|(_, name)| name.to_string())"
+            " // mutcheck: rs-windows-release-name\n"
+        ),
+        new=(
+            "    table.iter().find(|(v, _)| *v < (major, minor, build))"
+            ".map(|(_, name)| name.to_string())\n"
+        ),
+        tests=(
+            "host::tests::d1_windows_release_names_the_edition_the_way_pythons_platform_release_does",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # D1 — Windows 의 CPU `sys` 가 유휴를 품은 커널 시간 그대로다(유휴를 빼지 않는다)
+        name="rs-windows-cpu-sys-keeps-idle",
+        path="rust/rcmw/src/host.rs",
+        old=(
+            '        ("sys", Value::Float(pct(kernel - idle))),'
+            " // mutcheck: rs-windows-cpu-sys-keeps-idle\n"
+        ),
+        new='        ("sys", Value::Float(pct(kernel))),\n',
+        tests=("host::tests::d1_windows_cpu_is_the_difference_of_two_system_time_readings",),
+        runner="cargo",
+    ),
+    Mutant(
+        # D1 — Windows 의 쓴 메모리가 총량이다(쓸 수 있는 양을 빼지 않는다)
+        name="rs-windows-memory-used-is-total",
+        path="rust/rcmw/src/host.rs",
+        old=(
+            "    let used = status.map(|(total, available)| "
+            "i128::from(total) - i128::from(available));"
+            " // mutcheck: rs-windows-memory-used-is-total\n"
+        ),
+        new="    let used = status.map(|(total, _available)| i128::from(total));\n",
+        tests=("host::tests::d1_windows_memory_is_total_minus_available_and_unknown_when_unread",),
+        runner="cargo",
+    ),
+    Mutant(
+        # D1 — Windows 의 `AMD64` 가 다른 플랫폼의 이름(`x86_64`)으로 바뀌지 않는다
+        name="rs-windows-arch-keeps-amd64",
+        path="rust/rcmw/src/host.rs",
+        old=(
+            '        "AMD64" => Some("x86_64".into()), // mutcheck: rs-windows-arch-keeps-amd64\n'
+        ),
+        new='        "AMD64" => Some("AMD64".into()),\n',
+        tests=("host::tests::d1_windows_arch_uses_the_names_the_other_platforms_use",),
+        runner="cargo",
+    ),
 )
 
 
