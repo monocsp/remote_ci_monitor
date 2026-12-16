@@ -6254,11 +6254,14 @@ MUTANTS = (
         # 호스트의 질의를 하나도 못 듣는다(qa-1 2026-11-26, `rcm discover` 가 운영 서버만 봄)
         name="md-responder-skips-the-loopback-join",
         path="src/remote_ci_monitor/mdns.py",
-        old='        for iface in ("0.0.0.0", *local_ipv4s(), LOOPBACK_IF):\n',
-        new='        for iface in ("0.0.0.0", *local_ipv4s()):\n',
+        old='    for address in ("0.0.0.0", *local_ipv4s(), *interface_ips(), LOOPBACK_IF):\n',
+        new='    for address in ("0.0.0.0", *local_ipv4s(), *interface_ips()):\n',
         tests=(
             "tests/test_mdns_servers_on_one_host.py::"
             "test_md2_the_responder_socket_also_listens_on_the_loopback",
+            # md2 는 macOS 에서만 빨갛다 — 가입 목록의 끝이 루프백인 것은 어디서나 본다
+            "tests/test_m14_pr4_mdns.py::"
+            "test_wm20_the_group_is_joined_on_every_windows_interface",
         ),
     ),
     Mutant(
