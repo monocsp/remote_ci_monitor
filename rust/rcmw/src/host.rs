@@ -30,6 +30,9 @@ pub const HOST_KEYS: [&str; 9] =
     ["os", "os_release", "os_like", "arch", "rosetta", "container", "root", "package_manager", "python"];
 /// 명령 하나의 시한(Python `COMMAND_TIMEOUT`)
 pub const COMMAND_TIMEOUT: Duration = Duration::from_secs(8);
+/// Windows 의 명령 하나가 돌려주는 stdout 의 상한 — 그 너머는 버린다
+#[cfg(windows)]
+const OUTPUT_CAP: usize = 64 * 1024;
 /// 패키지 관리자를 찾고 사실 명령을 부르는 PATH(Python `FACT_PATH`)
 pub const FACT_PATH: &str = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
 /// 있는지만 본다(실행하지 않는다)
@@ -88,8 +91,7 @@ pub fn run_command(argv: &[&str], env: Option<&[(&str, &str)]>, timeout: Duratio
             None => std::env::var(name).ok(),
         }
     };
-    let cwd = std::env::current_dir().ok()?;
-    let exe = crate::runner::windows_candidates(first, var("PATH").as_deref(), var("PATHEXT").as_deref(), &cwd)
+    let exe = crate::runner::windows_candidates(first, var("PATH").as_deref(), var("PATHEXT").as_deref())
         .into_iter()
         .find(|c| c.is_absolute() && c.is_file())?;
     let mut cmd = Command::new(exe);
@@ -108,9 +110,18 @@ pub fn run_command(argv: &[&str], env: Option<&[(&str, &str)]>, timeout: Duratio
         crate::os::forget_tree(pid);
         return None;
     };
+    // 명령은 `nvidia-smi` 하나다 — 한 줄이면 되니 앞 64 KiB 만 담고 나머지는 읽어서 버린다(파이프가 막혀
+    // 시한까지 기다리지 않게)
     let reader = std::thread::spawn(move || {
         let mut buf = Vec::new();
-        let _ = out.read_to_end(&mut buf);
+        let mut chunk = [0u8; 8192];
+        while let Ok(n) = out.read(&mut chunk) {
+            if n == 0 {
+                break;
+            }
+            let room = OUTPUT_CAP.saturating_sub(buf.len());
+            buf.extend_from_slice(&chunk[..n.min(room)]);
+        }
         buf
     });
     let until = Instant::now() + timeout;
@@ -248,10 +259,21 @@ fn py_strip(s: &str) -> &str {
 
 /// 이 컴퓨터의 하드웨어 신원 원문(macOS `IOPlatformUUID` · Linux `machine-id`). 못 읽으면 None
 pub fn hardware_id() -> Option<String> {
-    if platform() == "windows" {
-        return crate::os::machine_guid(); // Python `_machine_guid` — 레지스트리의 MachineGuid
+    hardware_id_for(platform(), &crate::os::machine_guid, &|| run_ok(&["ioreg", "-rd1", "-c", "IOPlatformExpertDevice"]), &read_file)
+}
+
+/// 플랫폼마다 신원의 출처를 고른다 — Windows 는 레지스트리의 `MachineGuid`(Python `_machine_guid`), 그 밖은
+/// `hardware_id_from`. 출처를 받는 순수한 몸이라 어느 OS 에서나 시험한다
+pub fn hardware_id_for(
+    platform: &str,
+    guid: &dyn Fn() -> Option<String>,
+    ioreg: &dyn Fn() -> Option<String>,
+    read: &dyn Fn(&str) -> Option<String>,
+) -> Option<String> {
+    if platform == "windows" {
+        return guid(); // mutcheck: rs-windows-id-not-the-machine-guid
     }
-    hardware_id_from(platform(), &|| run_ok(&["ioreg", "-rd1", "-c", "IOPlatformExpertDevice"]), &read_file)
+    hardware_id_from(platform, ioreg, read)
 }
 
 /// `hardware_id` 의 갈래 — 플랫폼 이름(Python `sys.platform`), `ioreg` 의 stdout, 파일 읽기를 받는다.
@@ -383,7 +405,7 @@ pub fn host_facts(python: Option<&str>) -> Value {
             container = fact(&["systemd-detect-virt", "-c"]).map(|v| v != "none");
         }
     }
-    let root = crate::os::is_root();
+    let root = crate::os::is_root().unwrap_or(false);
     let pm = PACKAGE_MANAGERS.iter().find(|n| crate::tools::which(n, FACT_PATH).is_some()).map(|n| n.to_string());
     let opt = |v: Option<bool>| v.map_or(Value::Null, Value::Bool);
     json::object(vec![
@@ -402,24 +424,38 @@ pub fn host_facts(python: Option<&str>) -> Value {
 /// Windows 의 호스트 사실(Python `_windows_facts` — 명령을 부르지 않는다). `os_like` · `rosetta` ·
 /// `container` · `package_manager` 는 늘 null 이다(Windows 에는 그 뜻이 없다 — `false` 가 아니다)
 fn windows_facts(python: Option<&str>) -> Value {
-    let release = crate::os::os_version().and_then(|(major, minor, build, client)| windows_release(major, minor, build, client));
-    let arch = windows_arch(crate::os::machine().as_deref());
+    windows_facts_from(python, crate::os::os_version(), crate::os::machine().as_deref(), crate::os::is_root())
+}
+
+/// `windows_facts` 의 순수한 몸 — (주, 부, 빌드, 클라이언트인가) · `GetNativeSystemInfo` 의 이름 · 승격 여부를
+/// 받는다. 못 읽은 것은 null 로 싣는다(지어내지 않는다)
+pub fn windows_facts_from(python: Option<&str>, version: Option<(u32, u32, u32, bool)>, machine: Option<&str>, root: Option<bool>) -> Value {
+    let release = version.and_then(|(major, minor, build, client)| windows_release(major, minor, build, client));
+    let arch = windows_arch(machine);
     json::object(vec![
         ("os", Value::Str("windows".into())),
         ("os_release", json::opt_str(release.as_deref())),
         ("os_like", Value::Null),
         ("arch", json::opt_str(arch.as_deref())),
-        ("rosetta", Value::Null),
-        ("container", Value::Null),
-        ("root", Value::Bool(crate::os::is_root())),
+        ("rosetta", Value::Null), // mutcheck: rs-windows-rosetta-not-null
+        ("container", Value::Null), // mutcheck: rs-windows-container-not-null
+        ("root", root.map_or(Value::Null, Value::Bool)), // mutcheck: rs-windows-root-unread-is-false
         ("package_manager", Value::Null),
         ("python", json::opt_str(python)),
     ])
 }
 
-/// 윈도우 판의 이름 — Python `platform.release()`(3.12 의 `_WIN32_CLIENT_RELEASES` ·
-/// `_WIN32_SERVER_RELEASES`)와 같은 표다: 클라이언트는 `10` · `11`, 서버는 `2022Server` 꼴. 표에 없는 판은
-/// None(Python 은 빈 글자)이다
+/// 토큰 조회의 결과에서 「승격됐는가」 — 토큰을 못 열었거나 못 읽었으면 모른다(None). Python `_elevated` 와
+/// 같다: 못 읽은 것을 「승격 아님」으로 지어내지 않는다
+pub fn root_from_token(opened: bool, read: bool, elevated: bool) -> Option<bool> {
+    (opened && read).then_some(elevated) // mutcheck: rs-windows-token-failure-is-not-elevated
+}
+
+/// 윈도우 판의 이름 — Python 3.12 이상의 `platform.release()`(`_WIN32_CLIENT_RELEASES` ·
+/// `_WIN32_SERVER_RELEASES`)와 같은 표다: 클라이언트는 `10` · `11`, 서버는 `2022Server` 꼴.
+/// `tests/test_m17_r3_host_rules.py` 가 두 표를 글자 그대로 맞춰 본다. 3.11 은 `(주, 부)` 만 보는 다른 표라
+/// Windows 11 도 `10` 이고 Server 2016 이후는 이름이 없다 — 같은 PC 의 3.11 Python 워커와는 값이 다를 수
+/// 있다(rcm 은 3.11.4 이상을 받는다). 표에 없는 판은 None(Python 은 빈 글자)이다
 pub fn windows_release(major: u32, minor: u32, build: u32, client: bool) -> Option<String> {
     const CLIENT: [((u32, u32, u32), &str); 11] = [
         ((10, 1, 0), "post11"),
@@ -464,7 +500,7 @@ pub fn windows_arch(machine: Option<&str>) -> Option<String> {
 /// `GetSystemTimes` 를 두 번 읽은 (유휴, 커널, 사용자)의 차분 — Python `windows_cpu`. 커널 시간에는 유휴가
 /// 들어 있다. 하나라도 없거나 줄었거나 전체가 안 움직였으면 None
 pub fn windows_cpu(first: Option<(u64, u64, u64)>, second: Option<(u64, u64, u64)>) -> Option<Value> {
-    let (a, b) = (first?, second?);
+    let (a, b) = (first?, second?); // mutcheck: rs-windows-cpu-first-sample-is-zeros
     let (idle, kernel, user) = (i128::from(b.0) - i128::from(a.0), i128::from(b.1) - i128::from(a.1), i128::from(b.2) - i128::from(a.2));
     let total = kernel + user;
     if idle.min(kernel).min(user) < 0 || total <= 0 {
@@ -483,9 +519,40 @@ pub fn windows_cpu(first: Option<(u64, u64, u64)>, second: Option<(u64, u64, u64
 /// 압축 메모리는 모른다(null)
 pub fn windows_memory(status: Option<(u64, u64)>) -> Value {
     let int = |v: Option<i128>| v.map_or(Value::Null, Value::Int);
-    let total = status.map(|(total, _)| i128::from(total));
+    let total = status.map(|(total, _)| i128::from(total)); // mutcheck: rs-windows-memory-unread-is-zero
     let used = status.map(|(total, available)| i128::from(total) - i128::from(available)); // mutcheck: rs-windows-memory-used-is-total
     json::object(vec![("total_bytes", int(total)), ("used_bytes", int(used)), ("compressed_bytes", Value::Null)])
+}
+
+/// Windows 에서 `nvidia-smi` 를 찾는 고정 폴더들 — 시스템 폴더(`%SystemRoot%\System32`)와 NVIDIA 설치기의
+/// 폴더. 상대 경로의 `SystemRoot` 는 믿지 않고 `C:\Windows` 로 둔다. PATH 는 이 둘에 없을 때만 본다(S-F2)
+pub fn nvidia_smi_locations(system_root: Option<&str>) -> Vec<String> {
+    let root = system_root.filter(|r| is_fixed_folder(r)).unwrap_or("C:\\Windows").trim_end_matches(['\\', '/']).to_string();
+    vec![format!("{root}\\System32\\nvidia-smi.exe"), "C:\\Program Files\\NVIDIA Corporation\\NVSMI\\nvidia-smi.exe".to_string()]
+}
+
+/// 드라이브 문자와 뿌리가 있거나 UNC 인 폴더인가(Python `winrules._is_fixed`)
+pub fn is_fixed_folder(folder: &str) -> bool {
+    let f = folder.replace('/', "\\");
+    let b = f.as_bytes();
+    f.starts_with("\\\\") || (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\')
+}
+
+/// 띄울 `nvidia-smi` — 고정 폴더에 파일이 있으면 그 경로, 없으면 이름(PATH 로 찾는다)
+pub fn nvidia_smi_argv0(system_root: Option<&str>, exists: &dyn Fn(&str) -> bool) -> String {
+    nvidia_smi_locations(system_root).into_iter().find(|p| exists(p)).unwrap_or_else(|| "nvidia-smi".to_string()) // mutcheck: rs-windows-nvidia-path-before-fixed-folders
+}
+
+/// 읽은 GPU 칸이 말이 되는가 — 사용률은 0..=100, 메모리는 음수가 아니고 `i64` 안이다. 아니면 믿지 않는다
+pub fn plausible_gpu(gpu: &Value) -> bool {
+    // 메모리는 MiB 로 읽어 바이트로 옮긴다 — `i64` 바이트 안(`2^43` MiB 미만)이어야 옮길 때 넘치지 않는다
+    const MAX_MIB: i128 = 1 << 43;
+    let int = |k: &str| match gpu.get(k) {
+        Some(Value::Int(n)) => Some(*n),
+        _ => None,
+    };
+    let bytes_ok = |k: &str| int(k).is_some_and(|n| (0..=MAX_MIB << 20).contains(&n));
+    int("util_pct").is_some_and(|n| (0..=100).contains(&n)) && bytes_ok("mem_used_bytes") && bytes_ok("mem_total_bytes") // mutcheck: rs-windows-gpu-reading-trusted
 }
 
 // ── 파서 (Python `core/hostparse.py`) ────────────────────────────────────────
@@ -1014,14 +1081,19 @@ impl Sampler {
             note = Some("disabled".into());
             code = Some(GPU_NO_GPU.into());
         } else {
-            let argv = ["nvidia-smi", "--query-gpu=utilization.gpu,memory.used,memory.total", "--format=csv,noheader,nounits"];
+            let tool = if platform() == "windows" {
+                nvidia_smi_argv0(std::env::var("SystemRoot").ok().as_deref(), &|p| std::path::Path::new(p).is_file())
+            } else {
+                "nvidia-smi".to_string()
+            };
+            let argv = [tool.as_str(), "--query-gpu=utilization.gpu,memory.used,memory.total", "--format=csv,noheader,nounits"];
             match run_ok(&argv) {
                 None => {
                     note = Some("nvidia-smi not found".into());
                     code = Some(GPU_NO_SAMPLER.into());
                 }
                 Some(out) => {
-                    gpu = parse_nvidia_smi(&out);
+                    gpu = parse_nvidia_smi(&out).filter(|g| platform() != "windows" || plausible_gpu(g));
                     if gpu.is_none() {
                         note = Some("nvidia-smi returned no usable data".into());
                         code = Some(GPU_SAMPLER_FAILED.into());
@@ -1569,5 +1641,117 @@ mod tests {
         assert!(slow.is_none(), "a command past its time is None");
         assert!(began.elapsed() < Duration::from_secs(10), "{:?}", began.elapsed());
         assert!(run_command(&["no-such-tool-for-rcmw-tests"], None, Duration::from_secs(5)).is_none());
+    }
+
+    // ── R3 round 1 (S-F1 · S-F2 · B-F5 · B-F7) ──────────────────────────────────
+
+    #[test]
+    fn b_f7_a_token_that_cannot_be_read_is_unknown_not_not_elevated() {
+        assert_eq!(root_from_token(false, false, false), None);
+        assert_eq!(root_from_token(true, false, false), None);
+        assert_eq!(root_from_token(true, true, false), Some(false));
+        assert_eq!(root_from_token(true, true, true), Some(true));
+        let facts = windows_facts_from(None, None, None, None);
+        assert!(matches!(facts.get("root"), Some(Value::Null)), "{}", json::dumps_sorted(&facts));
+    }
+
+    #[test]
+    fn b_f5_the_windows_facts_never_invent_what_windows_has_no_word_for() {
+        let facts = windows_facts_from(Some("3.12.0"), Some((10, 0, 26100, true)), Some("AMD64"), Some(true));
+        let keys: Vec<&str> = match &facts {
+            Value::Object(o) => o.iter().map(|(k, _)| k.as_str()).collect(),
+            _ => panic!("not an object"),
+        };
+        assert_eq!(keys, HOST_KEYS);
+        assert_eq!(facts.get("os").and_then(Value::as_str), Some("windows"));
+        assert_eq!(facts.get("os_release").and_then(Value::as_str), Some("11"));
+        assert_eq!(facts.get("arch").and_then(Value::as_str), Some("x86_64"));
+        assert!(matches!(facts.get("root"), Some(Value::Bool(true))));
+        for null in ["os_like", "rosetta", "container", "package_manager"] {
+            assert!(matches!(facts.get(null), Some(Value::Null)), "{null} is not null: {}", json::dumps_sorted(&facts));
+        }
+        // 못 읽은 것은 null 이다 — 지어내지 않는다
+        let unread = windows_facts_from(None, None, None, Some(false));
+        for null in ["os_release", "arch", "python"] {
+            assert!(matches!(unread.get(null), Some(Value::Null)), "{null}: {}", json::dumps_sorted(&unread));
+        }
+        assert!(matches!(unread.get("root"), Some(Value::Bool(false))));
+    }
+
+    #[test]
+    fn b_f5_the_machine_id_on_windows_is_the_guid_and_no_other_source() {
+        let guid = || Some("GUID-1".to_string());
+        let ioreg = || Some("\"IOPlatformUUID\" = \"IOREG\"".to_string());
+        let read = |_: &str| Some("linux-id".to_string());
+        assert_eq!(hardware_id_for("windows", &guid, &ioreg, &read).as_deref(), Some("GUID-1"));
+        assert_eq!(hardware_id_for("windows", &|| None, &ioreg, &read), None, "an unread guid is not replaced by another source");
+        assert_eq!(hardware_id_for("linux", &guid, &ioreg, &read).as_deref(), Some("linux-id"));
+    }
+
+    #[test]
+    fn s_f2_nvidia_smi_is_looked_for_in_the_fixed_folders_before_path() {
+        let sys = r"C:\Windows\System32\nvidia-smi.exe";
+        let nv = r"C:\Program Files\NVIDIA Corporation\NVSMI\nvidia-smi.exe";
+        assert_eq!(nvidia_smi_locations(Some(r"C:\Windows")), [sys, nv]);
+        assert_eq!(nvidia_smi_locations(Some(r"D:\Win\")), [r"D:\Win\System32\nvidia-smi.exe", nv]);
+        assert_eq!(nvidia_smi_locations(Some(r"..\evil")), [sys, nv], "a relative SystemRoot is not trusted");
+        assert_eq!(nvidia_smi_locations(None), [sys, nv]);
+        assert_eq!(nvidia_smi_argv0(None, &|q: &str| q == nv), nv);
+        assert_eq!(nvidia_smi_argv0(None, &|q: &str| q == sys || q == nv), sys);
+        assert_eq!(nvidia_smi_argv0(None, &|_: &str| false), "nvidia-smi", "PATH is the last place");
+    }
+
+    #[test]
+    fn s_f2_a_gpu_reading_that_cannot_be_true_is_not_trusted() {
+        let read = |t: &str| parse_nvidia_smi(t).expect("parsed");
+        assert!(plausible_gpu(&read("0, 0, 0")));
+        assert!(plausible_gpu(&read("100, 24000, 24576")));
+        assert!(!plausible_gpu(&read("101, 1, 2")));
+        assert!(!plausible_gpu(&read("-1, 1, 2")));
+        assert!(!plausible_gpu(&read("5, -1, 2")));
+        assert!(!plausible_gpu(&read("5, 1, 1e30")), "a total that overflows when shifted into bytes");
+        assert!(!plausible_gpu(&read("5, 1e300, 2")));
+    }
+
+    #[cfg(windows)]
+    struct TempFiles(Vec<std::path::PathBuf>);
+    #[cfg(windows)]
+    impl Drop for TempFiles {
+        fn drop(&mut self) {
+            for p in &self.0 {
+                let _ = std::fs::remove_file(p);
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn s_f1_a_tool_in_the_current_folder_is_not_found_through_a_relative_path_entry() {
+        // PATH 의 `.` 은 상대 칸이다 — 현재 폴더의 같은 이름 파일을 띄우면 안 된다(Python `winrules._is_fixed`)
+        let cmd_exe = std::path::PathBuf::from(std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into())).join(r"System32\cmd.exe");
+        let planted = std::env::current_dir().unwrap().join("rcmw_sf1_planted_tool.exe");
+        let _cleanup = TempFiles(vec![planted.clone()]);
+        std::fs::copy(&cmd_exe, &planted).expect("plant a runnable file in the current folder");
+        let env = [("PATH", r".;C:\rcmw-sf1-nowhere"), ("PATHEXT", ".EXE")];
+        let ran = run_command(&["rcmw_sf1_planted_tool", "/c", "echo", "planted"], Some(&env), Duration::from_secs(10));
+        assert!(ran.is_none(), "a relative PATH entry was searched: {ran:?}");
+        // 같은 파일이 절대 칸에 있으면 찾는다 — 시험이 도구를 못 찾아서 통과하는 것을 막는다
+        let dir = std::env::current_dir().unwrap();
+        let abs = format!("{};C:\\rcmw-sf1-nowhere", dir.display());
+        let env = [("PATH", abs.as_str()), ("PATHEXT", ".EXE")];
+        let ran = run_command(&["rcmw_sf1_planted_tool", "/c", "echo", "planted"], Some(&env), Duration::from_secs(10));
+        assert_eq!(ran.map(|(c, o)| (c, o.trim().to_string())), Some((0, "planted".to_string())));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn s_f2_a_windows_command_gives_back_at_most_64_kib_of_output() {
+        let big = std::env::temp_dir().join(format!("rcmw_sf2_big_{}.txt", std::process::id()));
+        let _cleanup = TempFiles(vec![big.clone()]);
+        std::fs::write(&big, "0123456789abcdef\n".repeat(12_000)).unwrap(); // ≈ 200 KB
+        let path = big.to_string_lossy().into_owned();
+        let (code, out) = run_command(&["cmd", "/c", "type", &path], None, Duration::from_secs(20)).expect("cmd ran");
+        assert_eq!(code, 0);
+        assert!(!out.is_empty() && out.len() <= 64 * 1024, "{} bytes", out.len());
     }
 }

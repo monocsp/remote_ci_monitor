@@ -84,9 +84,9 @@ pub fn home_dir() -> Option<PathBuf> {
 }
 
 /// 루트로 도는가(`euid == 0`)
-pub fn is_root() -> bool {
+pub fn is_root() -> Option<bool> {
     // SAFETY: geteuid 는 실패하지 않는다
-    unsafe { libc::geteuid() == 0 }
+    Some(unsafe { libc::geteuid() == 0 })
 }
 
 /// 논리 프로세서 수(`host.rs` 에서 옮겼다)

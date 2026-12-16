@@ -250,12 +250,13 @@ pub fn home_dir() -> Option<PathBuf> {
     std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()).map(PathBuf::from)
 }
 
-/// 승격된(관리자 권한의) 프로세스인가 — POSIX 의 `euid == 0` 에 해당한다
-pub fn is_root() -> bool {
+/// 승격된(관리자 권한의) 프로세스인가 — POSIX 의 `euid == 0` 에 해당한다. 토큰을 열거나 읽지 못하면
+/// None(모른다 — Python `_elevated` 처럼 null 로 싣는다)
+pub fn is_root() -> Option<bool> {
     let mut token: HANDLE = null_mut();
     // SAFETY: 현재 프로세스의 토큰을 조회용으로 연다
     if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
-        return false;
+        return crate::host::root_from_token(false, false, false);
     }
     let token = Handle(token);
     let mut elevation = TOKEN_ELEVATION { TokenIsElevated: 0 };
@@ -270,7 +271,7 @@ pub fn is_root() -> bool {
             &mut size,
         )
     };
-    ok != 0 && elevation.TokenIsElevated != 0
+    crate::host::root_from_token(true, ok != 0, elevation.TokenIsElevated != 0)
 }
 
 /// 논리 프로세서 수

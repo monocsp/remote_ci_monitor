@@ -697,9 +697,11 @@ pub fn tree_action(sig: libc::c_int) -> TreeAction {
 }
 
 /// Windows 에서 `argv[0]` 을 찾는 후보 — 경로가 있으면(`\` · `/` · `:`) 그것 하나(+ 확장자 붙인 것),
-/// 없으면 `PATH` 의 칸마다(상대 칸은 `cwd` 기준) 이름 그대로와 `PATHEXT` 의 확장자를 붙인 것 순서로.
-/// 이름에 이미 확장자가 있으면 그대로가 먼저다. 순수 계산이라 어느 OS 에서나 시험한다
-pub fn windows_candidates(argv0: &str, path: Option<&str>, pathext: Option<&str>, cwd: &Path) -> Vec<PathBuf> {
+/// 없으면 `PATH` 의 칸마다 이름 그대로와 `PATHEXT` 의 확장자를 붙인 것 순서로. 칸은 드라이브 문자와 뿌리가 있거나
+/// UNC 인 절대 폴더만 본다 — `.` · `rel` · `D:rel` 같은 상대 칸은 건너뛴다(Python `windows_tool` · 결정 458,
+/// 현재 폴더에 놓인 같은 이름의 파일이 도구로 뜨지 않게). 이름에 이미 확장자가 있으면 그대로가 먼저다.
+/// 순수 계산이라 어느 OS 에서나 시험한다
+pub fn windows_candidates(argv0: &str, path: Option<&str>, pathext: Option<&str>) -> Vec<PathBuf> {
     let exts: Vec<&str> = pathext.unwrap_or(".COM;.EXE;.BAT;.CMD").split(';').filter(|e| e.starts_with('.')).collect();
     let with_exts = |base: PathBuf| -> Vec<PathBuf> {
         let mut out = vec![base.clone()];
@@ -713,8 +715,10 @@ pub fn windows_candidates(argv0: &str, path: Option<&str>, pathext: Option<&str>
     let mut out = Vec::new();
     for dir in path.unwrap_or("").split(';').filter(|d| !d.is_empty()) {
         let dir = dir.trim_matches('"');
-        let dir = if Path::new(dir).is_absolute() || dir.contains(':') { PathBuf::from(dir) } else { cwd.join(dir) };
-        out.extend(with_exts(dir.join(argv0)));
+        if !crate::host::is_fixed_folder(dir) { // mutcheck: rs-win-relative-path-entry-searched
+            continue;
+        }
+        out.extend(with_exts(PathBuf::from(dir).join(argv0)));
     }
     out
 }
@@ -745,7 +749,7 @@ fn spawn(argv: &[String], env: &[(OsString, OsString)], cwd: &Path, shown: &str)
     let var = |name: &str| env.iter().find(|(k, _)| k.to_string_lossy().eq_ignore_ascii_case(name)).map(|(_, v)| v.to_string_lossy().into_owned());
     let path = var("PATH").or_else(|| std::env::var("PATH").ok());
     let pathext = var("PATHEXT").or_else(|| std::env::var("PATHEXT").ok());
-    let program = windows_candidates(argv0, path.as_deref(), pathext.as_deref(), cwd)
+    let program = windows_candidates(argv0, path.as_deref(), pathext.as_deref())
         .into_iter()
         .find(|c| c.is_file())
         .unwrap_or_else(|| PathBuf::from(argv0));
@@ -1570,21 +1574,32 @@ mod tests {
 
     #[test]
     fn wm74_the_program_is_looked_for_in_path_then_with_each_pathext() {
-        let cwd = Path::new("work");
         let names = |v: Vec<PathBuf>| -> Vec<String> {
             v.iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect()
         };
-        let got = windows_candidates("npm", Some("C:\\a;rel"), Some(".EXE;.CMD"), cwd);
+        let got = windows_candidates("npm", Some("C:\\a;D:\\b"), Some(".EXE;.CMD"));
         assert_eq!(names(got.clone()), ["npm", "npm.EXE", "npm.CMD", "npm", "npm.EXE", "npm.CMD"]);
-        // 상대 칸은 잡의 작업 폴더 기준이다
-        assert!(got[3].starts_with("work"), "{:?}", got[3]);
+        assert!(got[3].starts_with("D:"), "{:?}", got[3]);
         // 이름에 경로가 있으면 PATH 를 보지 않는다
-        let got = windows_candidates("tools\\run", Some("C:\\a"), Some(".CMD"), cwd);
+        let got = windows_candidates("tools\\run", Some("C:\\a"), Some(".CMD"));
         assert_eq!(got.len(), 2, "{got:?}");
         // PATHEXT 가 없으면 기본 넷
-        assert_eq!(windows_candidates("x", Some("C:\\a"), None, cwd).len(), 5);
+        assert_eq!(windows_candidates("x", Some("C:\\a"), None).len(), 5);
         // PATH 가 없거나 비면 후보가 없다 — 그때는 이름 그대로 OS 가 찾는다
-        assert!(windows_candidates("x", None, None, cwd).is_empty());
+        assert!(windows_candidates("x", None, None).is_empty());
+    }
+
+    #[test]
+    fn s_f1_a_relative_path_entry_is_never_searched() {
+        // Python `windows_tool`(결정 458) — PATH 의 절대 폴더만 본다. `.` · `rel` · `..\x` 는 현재 폴더에 기대는 칸이다
+        let got = windows_candidates("npm", Some(r".;rel;..\x;C:\a;\\srv\share\t;D:rel;E:/b"), Some(".EXE"));
+        let dirs: Vec<String> = got.iter().map(|p| p.parent().unwrap().to_string_lossy().replace('/', "\\")).collect();
+        let mut dirs = dirs;
+        dirs.dedup();
+        assert_eq!(dirs, [r"C:\a", r"\\srv\share\t", r"E:\b"], "{got:?}");
+        assert!(windows_candidates("npm", Some(".;rel"), Some(".EXE")).is_empty());
+        // 이름에 경로가 있으면 PATH 를 보지 않는다 — 그 이름 그대로다
+        assert_eq!(windows_candidates(r"tools\run", Some(r".;C:\a"), Some(".CMD")).len(), 2);
     }
 
     #[test]
