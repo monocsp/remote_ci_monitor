@@ -21,6 +21,9 @@ cargo 의 대상 폴더(`CARGO_TARGET_DIR`)는 동시에 도는 자리(`-j` 의 
 (실패 · 예외 · Ctrl-C 포함) 지운다. `--keep` 이 남기는 사본에는 대상 폴더가 없다.
 
 변이 목록(개수는 `MUTANTS` 가 정본이다 — 문서의 숫자는 머지마다 썩는다):
+  M15 PR3 — `m15-keys-*` 둘 · `m15-skills-*` 여덟: 키 목록의 판 · 설치 종류 거절, 스킬 설치의
+     사본 갱신(표식 · 링크 따라가기 · `.bak` 쓰기 · 덮어쓰기 · 권한 · 임시 파일 · 끝줄)
+     (`cli.py`, `docs/m15-workplan.md` §7.2)
   M15 PR2 — `m15-*` 스물둘: 세션 이름표 읽기(자름 · 빈 값) · `rcm run` 의 기록 · `--mine` 좁히기 ·
      취소 보호(주인 확인 · `--any-requester` · 비밀 직접 지정 · 못 읽음 · 4xx 대 5xx · J2) ·
      `rcm jobs` 의 ref 자르기 · 비밀 고르기 · 감시기의 취소(플래그 · 종료 코드 · 시한 · 다시 하기) ·
@@ -32788,6 +32791,176 @@ MUTANTS = (
             "tests/test_release_driver_cancel_m15.py::"
             "test_rq71_abort_cancels_both_cached_jobs_and_keeps_the_cache_when_one_fails",
         ),
+    ),
+    # ── M15 PR4 — 어느 워커에서 돌든 서버 로그가 같은 바이트 ──
+    Mutant(
+        # rcm logs 가 한 조각만 읽고 끝낸다 — 4 MiB 를 넘는 로그가 잘린다
+        name="m15-logs-single-read",
+        path="src/remote_ci_monitor/cli.py",
+        old="                if not data:  # mutcheck: m15-logs-single-read\n",
+        new="                if True:\n",
+        tests=(
+            "tests/test_logs_paths_m15.py::test_rq31_logs_reads_a_finished_log_past_4_mib_to_the_end",
+        ),
+    ),
+    Mutant(
+        # 앞으로 가지 않는 다음 offset 에서 멈추지 않는다 — 같은 조각을 되풀이해 읽는다
+        name="m15-logs-no-progress-loops",
+        path="src/remote_ci_monitor/cli.py",
+        old="                if nxt <= offset:  # mutcheck: m15-logs-no-progress-loops\n",
+        new="                if False:\n",
+        tests=(
+            "tests/test_logs_paths_m15.py::test_rq65_logs_stops_when_the_next_offset_does_not_move",
+            "tests/test_logs_paths_m15.py::test_rq65_logs_stops_when_the_offset_header_is_missing",
+        ),
+    ),
+    Mutant(
+        # Python 원격 워커가 자재화 줄을 자기 로그 파일에만 쓰고 서버 로그로 보내지 않는다
+        name="m15-remote-materialize-lines-local-only",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old=(
+            "                    observer.output(data)"
+            "  # mutcheck: m15-remote-materialize-lines-local-only\n"
+        ),
+        new="                    pass\n",
+        tests=(
+            "tests/test_logs_paths_m15.py::"
+            "test_rq32_python_worker_sends_the_materialize_lines_to_the_server",
+        ),
+    ),
+    Mutant(
+        # Rust 워커가 git 이 남기는 줄을 자기 로그 파일에만 쓰고 서버 로그로 보내지 않는다
+        name="rs-m15-git-lines-local-only",
+        path="rust/rcmw/src/worker.rs",
+        old=(
+            "            let _ = ob.output(bytes.as_bytes());"
+            " // mutcheck: rs-m15-git-lines-local-only\n"
+        ),
+        new="            let _ = &ob;\n",
+        tests=(
+            "worker::tests::rq32_worker_git_ref_lines_reach_the_server",
+            "worker::tests::rw17_worker_c_a_token_file_never_reaches_the_server",
+        ),
+        runner="cargo",
+    ),
+    # ── M15 PR3 — presets --keys · skills install 사본 갱신 (docs/m15-workplan.md §7.2) ──
+    Mutant(
+        # 서버 판이 달라도 키 목록을 찍는다
+        name="m15-keys-version-mismatch-passes",
+        path="src/remote_ci_monitor/cli.py",
+        old="    if server_v != __version__:  # mutcheck: m15-keys-version-mismatch-passes\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_cli_preset_keys_m15.py::test_rq13_a_different_server_version_is_refused",
+            "tests/test_cli_preset_keys_m15.py::"
+            "test_rq13_a_server_that_does_not_say_its_version_is_refused",
+        ),
+    ),
+    Mutant(
+        # editable · source 설치도 키 목록을 찍는다
+        name="m15-keys-dev-install-passes",
+        path="src/remote_ci_monitor/cli.py",
+        old="    if not released:  # mutcheck: m15-keys-dev-install-passes\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_cli_preset_keys_m15.py::test_rq45_editable_and_source_installs_are_refused",
+        ),
+    ),
+    Mutant(
+        # 표식 없는 사본을 --force 없이 덮어쓴다
+        name="m15-skills-unmarked-copy-overwritten",
+        path="src/remote_ci_monitor/cli.py",
+        old="    if not marked and not force:  # mutcheck: m15-skills-unmarked-copy-overwritten\n",
+        new="    if False:\n",
+        tests=("tests/test_skills_refresh_m15.py::test_rq15d_unmarked_copy_needs_force",),
+    ),
+    Mutant(
+        # 링크 · 폴더인 경로도 보통 파일처럼 따라가서 쓴다
+        name="m15-skills-symlink-followed",
+        path="src/remote_ci_monitor/cli.py",
+        old="    if not (dirs_ok and stat.S_ISREG(target_mode)):  # mutcheck: m15-skills-symlink-followed\n",  # noqa: E501
+        new="    if False:\n",
+        tests=(
+            "tests/test_skills_refresh_m15.py::"
+            "test_rq69_paths_that_are_not_regular_files_are_left_alone",
+        ),
+    ),
+    Mutant(
+        # 옛 바이트를 .bak 에 쓰지 않는다(빈 .bak 만 생긴다)
+        name="m15-skills-bak-not-written",
+        path="src/remote_ci_monitor/cli.py",
+        old="        _write_bak(bak_fd, old)  # mutcheck: m15-skills-bak-not-written\n",
+        new="        pass\n",
+        tests=(
+            "tests/test_skills_refresh_m15.py::test_rq15c_marked_old_copy_is_updated_with_a_bak",
+            "tests/test_skills_refresh_m15.py::test_rq15d_unmarked_copy_needs_force",
+        ),
+    ),
+    Mutant(
+        # 늘 .bak 한 이름만 고른다(이미 있으면 다음 이름으로 가지 않는다)
+        name="m15-skills-bak-overwritten",
+        path="src/remote_ci_monitor/cli.py",
+        old="    for bak in _bak_names(target):  # mutcheck: m15-skills-bak-overwritten\n",
+        new='    for bak in [target.with_name(target.name + ".bak")]:\n',
+        tests=(
+            "tests/test_skills_refresh_m15.py::"
+            "test_rq70_existing_bak_is_never_overwritten_and_modes_carry",
+        ),
+    ),
+    Mutant(
+        # 새 사본이 옛 권한을 잇지 않고 mkstemp 의 0600 으로 남는다
+        name="m15-skills-mode-dropped",
+        path="src/remote_ci_monitor/cli.py",
+        old="            os.fchmod(fd, mode)  # mutcheck: m15-skills-mode-dropped\n",
+        new="            pass\n",
+        tests=(
+            "tests/test_skills_refresh_m15.py::"
+            "test_rq70_existing_bak_is_never_overwritten_and_modes_carry",
+        ),
+    ),
+    Mutant(
+        # 보통 파일이 아닌 경로의 끝줄이 --force 로 다시 하라고 말한다
+        name="m15-skills-nonregular-says-force",
+        path="src/remote_ci_monitor/cli.py",
+        old="            nonregular.append(rel)  # mutcheck: m15-skills-nonregular-says-force\n",
+        new="            refused.append(rel)\n",
+        tests=(
+            "tests/test_skills_refresh_m15.py::"
+            "test_rq69_paths_that_are_not_regular_files_are_left_alone",
+        ),
+    ),
+    Mutant(
+        # 쓰기가 실패해도 임시 파일을 지우지 않는다
+        name="m15-skills-temp-left-on-failure",
+        path="src/remote_ci_monitor/cli.py",
+        old="            os.unlink(tmp)  # mutcheck: m15-skills-temp-left-on-failure\n",
+        new="            pass\n",
+        tests=(
+            "tests/test_skills_refresh_m15.py::"
+            "test_rq70_existing_bak_is_never_overwritten_and_modes_carry",
+        ),
+    ),
+    Mutant(
+        # 임시 파일에 일부만 쓰여도 모른 체하고 잘린 사본을 올린다
+        name="m15-skills-short-write-accepted",
+        path="src/remote_ci_monitor/cli.py",
+        old=(
+            "            if os.write(fd, data) != len(data):"
+            "  # mutcheck: m15-skills-short-write-accepted\n"
+        ),
+        new="            if False:\n",
+        tests=(
+            "tests/test_skills_refresh_m15.py::"
+            "test_rq70e_a_short_write_never_leaves_a_truncated_copy",
+        ),
+    ),
+    Mutant(
+        # 옛 권한의 setuid · setgid · sticky 비트까지 새 사본에 잇는다
+        name="m15-skills-mode-high-bits-kept",
+        path="src/remote_ci_monitor/cli.py",
+        old="    mode = stat.S_IMODE(st.st_mode) & 0o777  # mutcheck: m15-skills-mode-high-bits-kept\n",  # noqa: E501
+        new="    mode = stat.S_IMODE(st.st_mode) & 0o7777\n",
+        tests=("tests/test_skills_refresh_m15.py::test_rq70d_high_mode_bits_are_not_carried",),
     ),
 )
 
