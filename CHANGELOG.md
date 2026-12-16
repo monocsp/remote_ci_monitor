@@ -135,6 +135,17 @@ of a key bumps that number and is listed here.
   the heartbeat carries the host sample (memory, CPU from the second sample on, `nvidia-smi` when it is
   there; no load average, as before). Its host key is the machine's own id (`MachineGuid`), the same as
   the Python worker's, so one machine is one host whichever worker runs. (M17)
+- **On Windows, `rcmw.exe` no longer starts a tool found through a relative `PATH` entry.** A `PATH`
+  entry such as `.` or `tools` (anything that does not start with a drive letter and a backslash, or
+  `\\server\share`) used to be searched under the job's folder, so a file of the same name in a
+  checkout could run in place of `git`, a probe or a preset's program. Only absolute entries are
+  searched now, the same as the Python worker. `nvidia-smi` is looked for in `%SystemRoot%\System32`
+  and `C:\Program Files\NVIDIA Corporation\NVSMI` before `PATH`, its output is read up to 64 KiB, and a
+  GPU reading that cannot be true (utilization above 100, a negative or overflowing memory size) is
+  dropped. When the process token cannot be read, `root` is sent as `null`, not `false`. (M17)
+- **`rcm check` says which line is missing when a served `rcmw` has no `SHA256SUMS` entry.** A binary that
+  is in the folder but has no `<target>/rcmw[.exe]` line used to look like a missing binary; the
+  `local rcmw` row and the server log now name the file and the missing line. (M17)
 - **`rcm check` no longer fails `local preset tools` and `service preset tools` for a preset that runs only in another pool.** A preset whose `pool` is not `default` and whose `pools` does not list `default` (such as the `linux-checks` example on a coordinator without `cargo`) is listed with ` · pool <name>` and does not make the exit code 1, with or without flags; the server's own lanes never run it. When the server does not say a preset's pool, the rows grade it as before. See [configuration](docs/configuration.md). ([#384](https://github.com/monocsp/remote_ci_monitor/pull/384))
 
 ## [1.0.0] - 2026-12-10
