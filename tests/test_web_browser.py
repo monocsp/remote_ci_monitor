@@ -4035,3 +4035,51 @@ def test_scheduled_section_lists_my_schedule_with_cancel_and_the_header_counts_n
     )
     assert "will not run at its time" in dialog, dialog
     assert final == "cancelled", final
+
+
+# ── M15 PR1: 긴 입력(RQ61) ───────────────────────────────────────────────────
+
+
+def test_rq61_long_inputs_keep_the_page_within_390px(tmp_path):
+    """4096 글자 입력을 가진 잡 20개가 큐에 있어도 폰 폭(390px)에서 페이지가 옆으로 새지 않고
+    페이지 오류도 없다. 웹 코드는 이 PR 에서 고치지 않는다 — 구현 뒤 바로 초록이어야 한다."""
+    srv = Server(tmp_path, workers=False)
+    chunky = {
+        "name": "chunky",
+        "argv": ["sh", "-c", "true"],
+        "timeout_seconds": 120,
+        "inputs": [{"name": "chunks", "type": "string", "max_length": 4096}],
+    }
+    jobs: list[int] = []
+    try:
+        srv.cfg.presets = tuple(parse_preset(p) for p in [chunky])
+        srv.app.sampler = FreshStubSampler()
+        for n in range(20):
+            value = f"{n:02d}" + "x" * 4094  # 공백 없는 한 덩어리 — 가장 잘 새는 모양
+            status, body = srv.submit(preset="chunky", inputs={"chunks": value})
+            assert status in (200, 201), body
+            jobs.append(body["job_id"])
+            assert srv.upload(body["job_id"])[0] == 200
+        doc = status_until(
+            srv,
+            lambda d: len(d["pools"][0]["queue"] or []) + len(d["pools"][0]["recent"] or []) >= 20,
+            timeout=10.0,
+        )
+        rows = (doc["pools"][0]["queue"] or []) + (doc["pools"][0]["recent"] or [])
+        assert all(len(r["inputs"]["chunks"]) == 4096 for r in rows), "values reach the document"
+        with Chrome(tmp_path / "chrome-long", window="900,844") as c:
+            c.viewport(390, 844, mobile=True)
+            c.open(
+                f"http://127.0.0.1:{srv.port}/?poll=1&lang=en",
+                ready_js="document.querySelectorAll('[data-job]').length >= 20",
+            )
+            width = c.eval("window.innerWidth")
+            scroll = c.eval("document.documentElement.scrollWidth")
+            errors = c.page_errors()
+    finally:
+        for jid in jobs:
+            srv.req("POST", f"/jobs/{jid}/cancel", token="alice", json_body={})
+        srv.close()
+    assert width == 390, f"viewport is {width}px wide"
+    assert scroll <= 390, f"the page is {scroll}px wide at 390px"
+    assert errors == [], errors
