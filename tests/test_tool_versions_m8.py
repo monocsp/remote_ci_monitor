@@ -424,6 +424,11 @@ def test_in20_a_tool_without_a_way_for_this_os_is_listed_without_inventing_one(s
         assert "method_refused" not in got
 
 
+# M17 PR9a(결정 779): Windows 의 설치기는 허용 표에 있는 winget id 의 단계만 싣는다 —
+# 이 시험이 보는 것은 `any` 키 선택이므로 `any` 단계를 표에 있는 한 줄로 준다
+NODE_STEP = ("winget", "install", "--id", "OpenJS.NodeJS.LTS", "-e", "--source", "winget")
+
+
 def test_in21_a_windows_worker_takes_only_the_any_key(sub, monkeypatch, capsys):
     monkeypatch.setattr(doctor, "PLATFORM", "win32")
     # Windows 의 서비스 PATH 는 레지스트리에서 읽는다. 읽지 못하면(Windows 가 아닌 컴퓨터) 도구를
@@ -440,7 +445,7 @@ def test_in21_a_windows_worker_takes_only_the_any_key(sub, monkeypatch, capsys):
             tool(
                 LACK2,
                 install={"any": "see the docs"},
-                install_argv={"any": [["lack2-setup", "--yes"]]},
+                install_argv={"any": [list(NODE_STEP)]},
             ),
         ],
     )
@@ -450,7 +455,7 @@ def test_in21_a_windows_worker_takes_only_the_any_key(sub, monkeypatch, capsys):
     assert got["install"] is None and got["method"] is None
     other = item(doc, LACK2)
     assert other["install"] == "see the docs"
-    assert other["method"] == {"steps": [["lack2-setup", "--yes"]], "admin": False, "bin_dirs": []}
+    assert other["method"] == {"steps": [list(NODE_STEP)], "admin": False, "bin_dirs": []}
 
 
 def test_in22_a_differing_version_is_listed_with_both_values_by_version_probe(sub, capsys):
