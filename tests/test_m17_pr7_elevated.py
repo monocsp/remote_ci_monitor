@@ -772,6 +772,40 @@ def test_wm128_the_same_adapter_on_another_network_is_left_alone(pd, sec):
     assert "not reverted" in text and "Home" in text and SSID in text
 
 
+@pytest.mark.parametrize("category", ["Public", "DomainAuthenticated"])
+def test_r3_a_renamed_network_whose_category_changed_is_left_as_it_is_and_forgotten(
+    pd, sec, category
+):
+    # R3 F4: 범주가 이미 「바꾼 값」이 아니면 되돌릴 것이 없다 — 이름이 달라도 기록을 지운다
+    recorded_state(pd, sec)
+    world = FakeWorld()
+    world.profile_list = [profile(name="Home", category=category)]
+    out = go(pd, world, revert_request())
+    assert not world.ops("set_category")
+    assert out.code == 0, out.lines
+    assert record(pd).get("network", {}).get("profiles", []) == []
+    assert "left as it is" in " ".join(out.lines)
+
+
+def test_r3_a_renamed_network_still_in_the_changed_category_keeps_its_record(pd, sec):
+    recorded_state(pd, sec)
+    world = FakeWorld()
+    world.profile_list = [profile(name="Home", category="Private")]
+    out = go(pd, world, revert_request())
+    assert not world.ops("set_category")
+    assert out.code == 1 and len(record(pd)["network"]["profiles"]) == 1
+
+
+def test_r3_a_kept_network_line_does_not_claim_the_user_asked_for_it(pd, sec):
+    # R3: 승격된 쪽은 --yes 인지 모른다 — 「as you asked」 라고 말하지 않는다
+    recorded_state(pd, sec)
+    world = FakeWorld()
+    world.profile_list = [profile(name=SSID, category="Private")]
+    out = go(pd, world, request(revert=True, keep=(GUID,)))
+    text = " ".join(out.lines)
+    assert "stays Private" in text and "as you asked" not in text
+
+
 def test_wm128_a_category_the_user_changed_since_is_left_alone(pd, sec):
     recorded_state(pd, sec)
     world = FakeWorld()

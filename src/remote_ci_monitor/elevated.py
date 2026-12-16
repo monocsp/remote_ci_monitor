@@ -552,7 +552,9 @@ class _Run:
             self.drop("network", "profiles", entry)
             return
         if guid.casefold() in {g.casefold() for g in self.req.keep}:  # mutcheck: win-keep-ignored
-            self.say(f"network {_clean(name)} stays Private as you asked; its record was kept")
+            self.say(
+                f"network {_clean(name)} stays Private (kept); its record was kept"  # mutcheck: win-kept-line-claims-request  # noqa: E501
+            )
             return
         found = [p for p in self.profiles() if p["guid"].casefold() == guid.casefold()]
         if len(found) != 1:  # 연결돼 있지 않다 — 기록을 두고 실패로 말한다. 붙은 뒤 다시 한다(F3)
@@ -562,6 +564,10 @@ class _Run:
                 "`rcm setup --revert-network` again"
             )
             return  # mutcheck: win-not-connected-network-forgotten
+        if found[0]["category"] != after:  # mutcheck: win-renamed-network-checked-first
+            self.say(f"network {_clean(name)} is no longer {after}; it was left as it is")
+            self.drop("network", "profiles", entry)
+            return
         if found[0]["name"] != name:  # 같은 어댑터에 다른 망 — 연결 안 된 것과 같이 센다(R2-2)
             self.soft(
                 f"network {_clean(name)} {guid} not reverted: the adapter is on "
@@ -569,12 +575,9 @@ class _Run:
                 "`rcm setup --revert-network` again"
             )
             return  # mutcheck: win-renamed-network-forgotten
-        if found[0]["category"] != after:
-            self.say(f"network {_clean(name)} is no longer {after}; it was left as it is")
-        else:
-            index = found[0]["index"]
-            self.read(lambda: self.world.set_category(index, before), "cannot set the category")
-            self.did(f"network {_clean(name)} is {before} again")
+        index = found[0]["index"]
+        self.read(lambda: self.world.set_category(index, before), "cannot set the category")
+        self.did(f"network {_clean(name)} is {before} again")
         self.drop("network", "profiles", entry)
 
     def profiles(self) -> list[dict]:

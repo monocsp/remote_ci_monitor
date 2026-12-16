@@ -35116,6 +35116,31 @@ MUTANTS = (
         ),
     ),
     Mutant(
+        # 이름이 다르면 범주를 보기 전에 기록을 두고 실패로 센다 — 범주가 바뀐 망의 기록이 남는다
+        name="win-renamed-network-checked-first",
+        path="src/remote_ci_monitor/elevated.py",
+        old=(
+            '        if found[0]["category"] != after:'
+            "  # mutcheck: win-renamed-network-checked-first\n"
+        ),
+        new="        if False:\n",
+        tests=(
+            "tests/test_m17_pr7_elevated.py::"
+            "test_r3_a_renamed_network_whose_category_changed_is_left_as_it_is_and_forgotten",
+        ),
+    ),
+    Mutant(
+        # 승격된 쪽이 요청도 모르면서 「as you asked」 라고 말한다(R3)
+        name="win-kept-line-claims-request",
+        path="src/remote_ci_monitor/elevated.py",
+        old='stays Private (kept); its record was kept"  # mutcheck: win-kept-line-claims-request',
+        new='stays Private as you asked; its record was kept"',
+        tests=(
+            "tests/test_m17_pr7_elevated.py::"
+            "test_r3_a_kept_network_line_does_not_claim_the_user_asked_for_it",
+        ),
+    ),
+    Mutant(
         # 서버의 망을 모를 때 기록된 「바꾼」 망을 묻지도 않고 Public 으로 되돌린다(R2-3)
         name="win-unknown-server-network-reverts-silently",
         path="src/remote_ci_monitor/setup.py",
