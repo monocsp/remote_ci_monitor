@@ -464,7 +464,6 @@ def windows_account(monkeypatch, tmp_path):
     monkeypatch.setattr(winapi, "long_paths_enabled", lambda: False)
     if sys.platform != "win32":
         monkeypatch.setattr(winfiles, "opened_inside", lambda fd, root: True)
-        monkeypatch.setattr(winapi, "exclusive_bind", lambda sock: None)  # 진짜 서버가 뜨는 시험
         monkeypatch.setattr(winproc, "spawn", PlainTree)
         monkeypatch.setattr(gitops, "git_command", lambda env: "git", raising=False)
 

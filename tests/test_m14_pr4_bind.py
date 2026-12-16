@@ -48,6 +48,8 @@ def pc(monkeypatch) -> SimpleNamespace:
             seen.bound_before.append(False)
 
     monkeypatch.setattr(winapi, "exclusive_bind", exclusive)
+    # 진짜 Windows 의 소켓 모듈에는 이 옵션이 있다 — 다른 OS 에서도 있는 것으로 둔다
+    monkeypatch.setattr(socket, "SO_EXCLUSIVEADDRUSE", -5, raising=False)
     return seen
 
 
@@ -92,6 +94,20 @@ def test_wm10_posix_binds_as_before(monkeypatch):
     try:
         assert httpd.allow_reuse_address is True
         assert httpd.socket.getsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR) != 0
+    finally:
+        httpd.server_close()
+
+
+def test_wm10_a_windows_branch_on_a_socket_module_without_the_option_binds_plainly(
+    monkeypatch,
+):
+    # 흉내 낸 Windows(다른 OS 위의 시험)에서 진짜 서버가 떠도 바인드가 터지지 않는다
+    monkeypatch.setattr(winapi, "IS_WINDOWS", True)
+    monkeypatch.delattr(socket, "SO_EXCLUSIVEADDRUSE", raising=False)
+    monkeypatch.setattr(winapi, "exclusive_bind", lambda sock: pytest.fail("no such option"))
+    httpd = server.RcmHTTPServer(("127.0.0.1", 0))
+    try:
+        assert httpd.server_address[1] != 0
     finally:
         httpd.server_close()
 
