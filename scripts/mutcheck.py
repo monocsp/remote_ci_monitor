@@ -16797,7 +16797,10 @@ MUTANTS = (
         # (결정 391 · RW33 · PLAN 「fail-open 금지」)
         name="m5u-release-ignores-rcmw-smoke",
         path=".github/workflows/release.yml",
-        old="    needs: [smoke, rcmw-smoke]  # mutcheck: m5u-release-ignores-rcmw-smoke\n",
+        old=(
+            "    needs: [smoke, rcmw-smoke, rcmw-smoke-windows]"
+            "  # mutcheck: m5u-release-ignores-rcmw-smoke\n"
+        ),
         new="    needs: smoke\n",
         tests=(
             "tests/test_ci_release_workflow.py::"
@@ -16855,7 +16858,10 @@ MUTANTS = (
         # `pypi` 가 `rcmw-smoke` 를 기다리지 않는다 — 스모크가 빨개도 wheel 이 나간다(결정 391)
         name="m5u-pypi-ignores-rcmw-smoke",
         path=".github/workflows/release.yml",
-        old="    needs: [smoke, rcmw-smoke]  # mutcheck: m5u-pypi-ignores-rcmw-smoke\n",
+        old=(
+            "    needs: [smoke, rcmw-smoke, rcmw-smoke-windows]"
+            "  # mutcheck: m5u-pypi-ignores-rcmw-smoke\n"
+        ),
         new="    needs: smoke\n",
         tests=(
             "tests/test_ci_release_workflow.py::"
@@ -34658,6 +34664,76 @@ MUTANTS = (
         tests=(
             "tests/test_release_driver_cancel_m15.py::"
             "test_rq71_abort_cancels_both_cached_jobs_and_keeps_the_cache_when_one_fails",
+        ),
+    ),
+    # ── M17 R3 — 릴리스가 Windows rcmw.exe 를 싣고 설치기가 둘 다 둔다 ──
+    Mutant(
+        # `rcm check` 의 `local rcmw` 행이 macOS 만 본다 — Windows 판이 없어도 ok 다(WM81)
+        name="m17-check-targets-macos-only",
+        path="src/remote_ci_monitor/worker_binaries.py",
+        old="CHECK_TARGETS = SERVED_TARGETS\n",
+        new='CHECK_TARGETS = ("aarch64-apple-darwin",)\n',
+        tests=(
+            "tests/test_m17_r3_targets.py::test_wm81_the_check_targets_are_the_served_targets",
+            "tests/test_m17_r3_targets.py::"
+            "test_wm81_the_check_row_warns_for_a_windows_binary_the_release_did_not_place",
+        ),
+    ),
+    Mutant(
+        # Windows 러너가 아닌 arch 에서도 rcmw.exe 를 지어 x86_64 이름으로 올린다(WM84)
+        name="m17-rcmw-build-windows-takes-any-arch",
+        path=".github/workflows/release.yml",
+        old=(
+            '[ "$ARCH" = x86_64 ] || { echo "::error::rcmw-build-windows runs on $ARCH; the '
+            'published target is x86_64"; exit 1; }  '
+            "# mutcheck: m17-rcmw-build-windows-takes-any-arch\n"
+        ),
+        new="true\n",
+        tests=(
+            "tests/test_m17_r3_release.py::"
+            "test_wm84_the_windows_build_refuses_a_runner_that_is_not_x86_64",
+        ),
+    ),
+    Mutant(
+        # SHA256SUMS 에 Windows 줄이 없다 — 서버는 `no_worker_binary` 로 Python 워커를 돌린다(WM84)
+        name="m17-sha256sums-without-the-windows-line",
+        path=".github/workflows/release.yml",
+        old=(
+            "          sha256sum aarch64-apple-darwin/rcmw x86_64-pc-windows-msvc/rcmw.exe"
+            " | tee SHA256SUMS\n"
+        ),
+        new="          sha256sum aarch64-apple-darwin/rcmw | tee SHA256SUMS\n",
+        tests=(
+            "tests/test_m17_r3_release.py::"
+            "test_wm84_the_sums_step_writes_one_line_per_target_that_the_server_and_installer_read",
+        ),
+    ),
+    Mutant(
+        # Release 가 Windows 자산을 올리지 않는다 — 설치기가 받을 `….exe` 가 없다(WM84)
+        name="m17-release-uploads-no-windows-asset",
+        path=".github/workflows/release.yml",
+        old=(
+            '            gh release upload "$TAG" dist/* rcmw-out/rcmw-aarch64-apple-darwin '
+            "rcmw-out/rcmw-x86_64-pc-windows-msvc.exe rcmw-out/SHA256SUMS --clobber\n"
+        ),
+        new=(
+            '            gh release upload "$TAG" dist/* rcmw-out/rcmw-aarch64-apple-darwin '
+            "rcmw-out/SHA256SUMS --clobber\n"
+        ),
+        tests=(
+            "tests/test_m17_r3_release.py::"
+            "test_wm84_the_release_uploads_the_exe_asset_named_like_the_installer_asks_for_it",
+        ),
+    ),
+    Mutant(
+        # 설치기가 macOS 바이너리만 둔다 — Windows 메인에서 `rcm check` 가 warn 이다(WM81)
+        name="m17-installer-places-only-the-first-binary",
+        path="src/remote_ci_monitor/install.py",
+        old="    for t in ci.RUST_TARGETS:\n        body = _release_binary(",
+        new="    for t in ci.RUST_TARGETS[:1]:\n        body = _release_binary(",
+        tests=(
+            "tests/test_m17_r3_install.py::"
+            "test_wm81_the_installer_places_the_macos_and_the_windows_binary_with_one_sums_file",
         ),
     ),
 )

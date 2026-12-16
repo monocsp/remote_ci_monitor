@@ -76,6 +76,10 @@ class RustRequired(RuntimeError):
     """`RCM_REQUIRE_RUST` 가 켜졌는데 cargo 가 없다 — Rust 시험을 건너뛰지 않고 실패로 만든다."""
 
 
+#: cargo 가 `release/` 에 놓는 파일 이름 — Windows 에서는 `.exe` 가 붙는다(M17 R3)
+BINARY_NAME = "rcmw.exe" if sys.platform == "win32" else "rcmw"
+
+
 def required(environ: Mapping[str, str]) -> bool:
     return environ.get(REQUIRE_ENV, "") not in ("", "0")
 
@@ -471,7 +475,7 @@ def release_binary(request: object | None = None) -> Path:
         _mark_slow(request)
         with build_lock():
             _checked(("build", "--release", "--locked"))
-            built = target_dir() / "release" / "rcmw"
+            built = target_dir() / "release" / BINARY_NAME
             assert built.is_file(), f"no rcmw at {built}"
             _HELD["release"] = _hold(built)  # mutcheck: m5u-release-binary-not-held
     return _HELD["release"]
