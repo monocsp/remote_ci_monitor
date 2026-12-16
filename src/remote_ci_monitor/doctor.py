@@ -325,8 +325,18 @@ def _admin_key_expiry(installed: Mapping[str, Any]) -> datetime | None:
         return None
 
 
-def _admin_key_note(installed: Mapping[str, Any], now: datetime) -> str:
-    """관리자 키 줄의 만료 7일 전부터 · 만료 뒤에 붙는 말(WM168). 줄은 승격해야 바꿀 수 있다."""
+def _admin_key_fingerprint(installed: Mapping[str, Any]) -> str | None:
+    ssh = installed.get("ssh")
+    key = ssh.get("admin_key") if isinstance(ssh, dict) else None
+    text = key.get("fingerprint") if isinstance(key, dict) else None
+    return text if isinstance(text, str) and text else None
+
+
+def _admin_key_note(installed: Mapping[str, Any], now: datetime, fingerprint: Any) -> str:
+    """관리자 키 줄의 만료 7일 전부터 · 만료 뒤에 붙는 말(WM168). 줄은 승격해야 바꿀 수 있다.
+    이 워커가 받은 키(`fingerprint`)의 줄일 때만 말한다 — 다른 키의 기록은 이 행의 일이 아니다."""
+    if not fingerprint or _admin_key_fingerprint(installed) != fingerprint:
+        return ""
     expires = _admin_key_expiry(installed)
     if expires is None:
         return ""
@@ -361,7 +371,10 @@ def ssh_worker_requirement(
     on_windows = winapi.IS_WINDOWS if windows is None else windows
     when = now or datetime.now(UTC)
     record = (read_installed(windows=on_windows) if installed is None else installed) or {}
-    note = _admin_key_note(record, when) if on_windows else ""
+
+    def note(fingerprint: Any) -> str:
+        return _admin_key_note(record, when, fingerprint) if on_windows else ""
+
     if not getattr(cfg, "pair_secret", ""):
         until = _admin_key_expiry(record) if on_windows else None
         if until is not None and (_admin_wanted() if admin_wanted is None else admin_wanted):
@@ -384,20 +397,25 @@ def ssh_worker_requirement(
             f"127.0.0.1:{doc.get('port')} as {user}), key valid until {doc.get('expires_at')}; "
             f"whether {redact_server(cfg)} can reach this computer is not checked"
         )
-        return requirement("ssh", "info", detail + note, SSH_NEEDED_FOR)
+        return requirement("ssh", "info", detail, SSH_NEEDED_FOR)
     if doc.get("state") == "admin_pending":
         detail = (
             "waiting — rcm has the main computer's key, but it is not in the administrators key "
             f"file yet; {WINDOWS_INSTALLER} to put it in"
         )
-        return requirement("ssh", "info", detail + note, SSH_NEEDED_FOR)
+        return requirement("ssh", "info", detail + note(doc.get("fingerprint")), SSH_NEEDED_FOR)
     if doc.get("state") == "admin_installed":
         detail = (
             "ok — the administrator key file holds rcm's key (put in by the installer), valid "
             f"until {doc.get('expires_at')}; whether {redact_server(cfg)} can reach this computer "
             "is not checked"
         )
-        return requirement("ssh", "info", detail + note, SSH_NEEDED_FOR)
+        if doc.get("why"):  # 이 컴퓨터 안의 확인이 어긋났다 — 줄이 살아 있어 메인에는 알리지 않았다
+            detail += (
+                f" — a check here failed ({doc['why']}); the main computer was not told because "
+                "the key is still valid"
+            )
+        return requirement("ssh", "info", detail + note(doc.get("fingerprint")), SSH_NEEDED_FOR)
     why = doc.get("why") or "unknown"
     if why == "windows":  # 1.0.x 의 옛 낱말 — 지금은 sshd 가 없다는 같은 말이다
         why = "sshd_off"
@@ -412,7 +430,9 @@ def ssh_worker_requirement(
         )
     if on_windows:
         detail += SSH_HINTS.get(why, "")
-    return requirement("ssh", "info", detail + note, SSH_NEEDED_FOR)
+    if why == "admin_keys_need_elevation":  # 메인이 버린 키라 지문은 `last_fingerprint` 에만 있다
+        detail += note(doc.get("last_fingerprint"))
+    return requirement("ssh", "info", detail, SSH_NEEDED_FOR)
 
 
 def redact_server(cfg: Any) -> str:
