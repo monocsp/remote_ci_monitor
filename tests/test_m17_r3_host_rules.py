@@ -34,7 +34,13 @@ def rust_table(name: str) -> list[tuple[tuple[int, int, int], str]]:
 )
 def test_b_f8_the_rust_release_tables_are_the_pythons_platform_tables():
     assert rust_table("CLIENT") == platform._WIN32_CLIENT_RELEASES
-    assert rust_table("SERVER") == platform._WIN32_SERVER_RELEASES
+    rust, python = rust_table("SERVER"), platform._WIN32_SERVER_RELEASES
+    # Server 2025(빌드 26100)의 줄은 3.12 의 뒤 패치에서야 들어왔다(3.12.10 에 있고 3.12.3 에는
+    # 없다). 없는 판의 Python 은 2025 를 2022 로 말한다 — 그 아래 줄은 모든 3.12 가 같다
+    below_2025 = (10, 0, 20348)
+    assert [r for r in rust if r[0] <= below_2025] == [r for r in python if r[0] <= below_2025]
+    if any(label == "2025Server" for _, label in python):
+        assert rust == python
 
 
 @pytest.mark.skipif(

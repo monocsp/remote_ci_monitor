@@ -453,9 +453,10 @@ pub fn root_from_token(opened: bool, read: bool, elevated: bool) -> Option<bool>
 
 /// 윈도우 판의 이름 — Python 3.12 이상의 `platform.release()`(`_WIN32_CLIENT_RELEASES` ·
 /// `_WIN32_SERVER_RELEASES`)와 같은 표다: 클라이언트는 `10` · `11`, 서버는 `2022Server` 꼴.
-/// `tests/test_m17_r3_host_rules.py` 가 두 표를 글자 그대로 맞춰 본다. 3.11 은 `(주, 부)` 만 보는 다른 표라
-/// Windows 11 도 `10` 이고 Server 2016 이후는 이름이 없다 — 같은 PC 의 3.11 Python 워커와는 값이 다를 수
-/// 있다(rcm 은 3.11.4 이상을 받는다). 표에 없는 판은 None(Python 은 빈 글자)이다
+/// `tests/test_m17_r3_host_rules.py` 가 두 표를 글자 그대로 맞춰 본다. 같은 PC 의 Python 워커와 값이 다를 수
+/// 있는 곳이 둘이다: 3.11 은 `(주, 부)` 만 보는 다른 표라 Windows 11 도 `10` 이고 Server 2016 이후는 이름이
+/// 없다(rcm 은 3.11.4 이상을 받는다). 3.12 의 앞 패치(3.12.3 에서 확인)는 Server 2025 줄이 없어 `2022Server`
+/// 라고 한다. 표에 없는 판은 None(Python 은 빈 글자)이다
 pub fn windows_release(major: u32, minor: u32, build: u32, client: bool) -> Option<String> {
     const CLIENT: [((u32, u32, u32), &str); 11] = [
         ((10, 1, 0), "post11"),
