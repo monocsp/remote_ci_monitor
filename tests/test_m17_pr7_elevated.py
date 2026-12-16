@@ -95,8 +95,8 @@ class FakeWorld:
         self._maybe("task_xml")
         return self.tasks.get(label)
 
-    def task_create(self, label: str, xml: bytes) -> None:
-        self.calls.append(("task_create", label))
+    def task_create(self, label: str, xml: bytes, replace: bool = False) -> None:
+        self.calls.append(("task_create", label, replace))
         self._maybe("task_create")
         self.tasks[label] = xml
 
@@ -356,12 +356,66 @@ def test_wm42_a_task_that_reads_back_wrong_is_a_failure(pd, sec):
     world = FakeWorld()
     real = world.task_create
 
-    def wrong(label, xml):
+    def wrong(label, xml, replace=False):
         real(label, the_task_xml(command=r"C:\Evil\pythonw.exe"))
 
     world.task_create = wrong
     out = go(pd, world, request(tasks=(spec(),)))
     assert out.code == 1 and "read back" in "\n".join(out.lines)
+
+
+# ── 설치기의 예외(RC15): 인자만 다른 rcm 의 작업은 바꾼다 ────────────────────────────
+
+OTHER_CONFIG = (
+    "-m",
+    "remote_ci_monitor.worker_keeper",
+    "--role",
+    "serve",
+    "--config",
+    r"C:\old\s.toml",
+)
+
+
+def test_rc15_a_task_of_rcm_whose_arguments_differ_is_replaced_when_the_installer_asks(pd, sec):
+    world = FakeWorld()
+    world.tasks[SERVER] = the_task_xml(arguments=OTHER_CONFIG)
+    out = go(pd, world, request(tasks=(spec(replace=True),)))
+    assert out.code == 0, out.lines
+    (call,) = world.ops("task_create")
+    assert call[2] is True
+    assert core.task_facts(world.tasks[SERVER]).arguments == spec().arguments
+
+
+def test_rc15_without_the_flag_a_differing_task_is_still_refused(pd, sec):
+    world = FakeWorld()
+    world.tasks[SERVER] = the_task_xml(arguments=OTHER_CONFIG)
+    out = go(pd, world, request(tasks=(spec(),)))
+    assert out.code == 1 and not world.ops("task_create")
+
+
+@pytest.mark.parametrize(
+    "found",
+    [
+        {"command": r"C:\Evil\pythonw.exe"},
+        {"user": OTHER},
+        {"arguments": ("-m", "http.server", "8000")},
+        {"arguments": ("-m", "remote_ci_monitor.cli", "worker", "--config", r"C:\x.toml")},
+    ],
+    ids=["program", "account", "another module", "not the keeper"],
+)
+def test_rc15_a_task_that_is_not_rcms_is_never_replaced_even_when_asked(pd, sec, found):
+    world = FakeWorld()
+    world.tasks[SERVER] = the_task_xml(**found)
+    out = go(pd, world, request(tasks=(spec(replace=True),)))
+    assert out.code == 1 and not world.ops("task_create")
+    assert f"schtasks /Delete /TN {SERVER}" in "\n".join(out.lines)
+
+
+def test_rc15_the_flag_travels_in_the_request_and_must_be_a_bool(pd, sec):
+    req = request(tasks=(spec(replace=True),))
+    assert elevated.decode(elevated.encode(req)) == req
+    bad = request(tasks=(spec(replace="yes"),))
+    assert go(pd, FakeWorld(), bad).code == 2
 
 
 def test_a_server_task_and_a_worker_task_are_two_tasks(pd, sec):

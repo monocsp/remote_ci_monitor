@@ -69,6 +69,8 @@ class TaskSpec:
     user: str
     command: str
     arguments: tuple[str, ...]
+    replace: bool = False
+    """설치기만 켠다: 같은 프로그램의 rcm 작업이 인자만 다르면 바꾼다(RC15)."""
 
 
 @dataclass(frozen=True)
@@ -119,6 +121,7 @@ def encode(req: Request) -> str:
                 "user": t.user,
                 "command": t.command,
                 "arguments": list(t.arguments),
+                "replace": t.replace,
             }
             for t in req.tasks
         ],
@@ -145,6 +148,7 @@ def decode(text: str) -> Request:
                 user=t["user"],
                 command=t["command"],
                 arguments=tuple(t["arguments"]),
+                replace=t.get("replace", False),
             )
             for t in doc["tasks"]
         )
@@ -223,6 +227,8 @@ def _task_problem(t: object) -> str | None:
         return "the task account is neither a SID nor DOMAIN\\name"
     if not isinstance(t.command, str) or not PureWindowsPath(t.command).is_absolute():
         return "the task program is not an absolute path"
+    if not isinstance(t.replace, bool):
+        return "the task replace flag is not true or false"
     if not isinstance(t.arguments, tuple) or not all(
         isinstance(a, str) and len(a) <= 2000 for a in t.arguments
     ):
@@ -488,7 +494,9 @@ class _Run:
         if found is not None and not words:
             self.say(f"the task {label} is already registered")
             return
-        if found is not None:  # 같은 이름의 다른 작업은 덮지 않는다
+        if found is not None and spec.replace and self.is_our_keeper(found, wanted, words):
+            self.say(f"the task {label} is rcm's own and only its arguments differ; replacing it")
+        elif found is not None:  # 같은 이름의 다른 작업은 덮지 않는다
             by_hand = (
                 f"schtasks /End /TN {label}",
                 f"schtasks /Delete /TN {label}",
@@ -507,7 +515,11 @@ class _Run:
             label=label,
             role=spec.role,
         )
-        self.read(lambda: self.world.task_create(label, xml), f"cannot register the task {label}")
+        replace = found is not None
+        self.read(
+            lambda: self.world.task_create(label, xml, replace),
+            f"cannot register the task {label}",
+        )
         back = self.read(lambda: self.world.task_xml(label), f"cannot read the task {label}")
         try:
             facts = core.task_facts(back) if back is not None else None
@@ -520,6 +532,17 @@ class _Run:
             self.say(f"the task {label} was started")
         else:
             self.say(f"the task {label} could not be started now; it starts at the next boot")
+
+    @staticmethod
+    def is_our_keeper(found: core.TaskFacts, wanted: core.TaskFacts, words: list[str]) -> bool:
+        """같은 프로그램 · 같은 계정의 rcm 열쇠지기 작업이고 인자만 다르다."""
+        head = ("-m", core.KEEPER_MODULE)
+        return (
+            words == ["program"]
+            and found.command.strip().casefold() == wanted.command.strip().casefold()
+            and found.arguments[:2] == head
+            and wanted.arguments[:2] == head
+        )
 
     def sid_of(self, user: str) -> str:
         if _SID.fullmatch(user):
@@ -697,10 +720,11 @@ class RealWorld(winnet.Real):
         except subprocess.SubprocessError as e:
             raise OSError(f"schtasks could not be run ({e})") from None
 
-    def task_create(self, label: str, xml: bytes) -> None:
+    def task_create(self, label: str, xml: bytes, replace: bool = False) -> None:
         staged = self.store.stage(xml, ".xml")
         try:
-            done = self._schtasks("/Create", "/TN", label, "/XML", str(staged))
+            flags = ("/F",) if replace else ()
+            done = self._schtasks("/Create", "/TN", label, "/XML", str(staged), *flags)
         finally:
             self.store.unstage(staged)
         if done.returncode != 0:
