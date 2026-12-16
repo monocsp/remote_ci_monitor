@@ -1005,7 +1005,7 @@ missing on a machine, it prints the hint for that machine's OS next to it, with 
 [[tools]]                       # shown, never run
 name = "fvm"                    # the basename in requires, or a probe's argv[0]
 docs = "https://example.org/fvm/install"
-[tools.install]                 # darwin · linux · any (used when the OS has no line)
+[tools.install]                 # darwin · linux · windows · any (used when the OS has no line)
 darwin = "brew install fvm"
 linux = "see the docs"
 ```
@@ -1013,9 +1013,9 @@ linux = "see the docs"
 The text is shown as written. rcm never runs it and never installs anything with `sudo`; whether
 the text is right is up to whoever runs the coordinator. Each string is one line of at most 300
 characters without control characters (line and paragraph separators, bidirectional controls
-and zero-width characters count too), the install keys are `darwin`, `linux` and `any`, and a
-name appears once, has no spaces around it and is at most 64 characters (the length `rcm doctor`
-matches names at). Anything else is a config error at start. An older server does not know the
+and zero-width characters count too), the install keys are `darwin`, `linux`, `windows` and
+`any`, and a name appears once, has no spaces around it and is at most 64 characters (the length
+`rcm doctor` matches names at). Anything else is a config error at start. An older server does not know the
 table and refuses to start, so remove it before rolling back below 0.11.0. A name that no preset
 `requires` and no probe runs is a warning at start and at `rcm reload`, because its hint would
 never show.
@@ -1068,8 +1068,8 @@ A step may not start with the tool's own name or a probe's program (`flutter` he
 
 The server checks all of it at start and at `rcm reload`, and a mistake names the tool:
 
-- `install_argv` keys are `darwin`, `linux` and `any`. A value is 1 to 8 steps, a step is 1 to 32
-  strings, and the steps run without a shell. Each string is one line without control characters
+- `install_argv` keys are `darwin`, `linux`, `windows` and `any`. A value is 1 to 8 steps, a step
+  is 1 to 32 strings, and the steps run without a shell. Each string is one line without control characters
   (zero-width and bidirectional marks count) and the only placeholder is `{version}`.
 - `argv[0]` is a bare name or an absolute path. Its basename, whatever its case (a Mac volume
   usually ignores case), is not `sudo`, `su`, `doas`, `pkexec`, a shell (`sh` `bash` `zsh` `dash`
@@ -1101,13 +1101,64 @@ The server checks all of it at start and at `rcm reload`, and a mistake names th
   - a repeat count above 300 (`a{301}`) is refused, and so is a product of nested fixed counts
     above 300 (`(?:(?:a{20}){20}){20}`).
 - `install_admin` holds OS keys. `version_probe` names a `[[probes]]` entry. `bin_dirs` entries
-  are absolute or start with `~/`, hold no `..` and no `:`, and may hold `{version}`.
+  are absolute or start with `~/`, hold no `..` and no `:`, and may hold `{version}`. The
+  entries of the `windows` key are Windows folders instead: `C:\...` or one of `%LOCALAPPDATA%`
+  `%USERPROFILE%` `%APPDATA%` `%ProgramFiles%` `%ProgramData%` at the start, no `..`, no `;`
+  and no other variable.
 
 A worker checks each step again after filling in `{version}`: the server's word is not enough. A
 step that fails the check is not offered. Most tools can only be matched by a person (Xcode from
 the App Store, for instance); give those no `install_argv` and the text of `install` is what is
 shown. rcm does not run `install_argv` yet: this release sends the steps, `rcm doctor` lists them
 in `to_install[].method`, and nothing executes them.
+
+#### Windows workers
+
+A Windows worker reads the `windows` key of `install`, `install_argv`, `install_admin` and
+`bin_dirs`, then `any`. It **never runs the steps you wrote**. From a step it reads two things,
+`--id <id>` and `--version <v>`. If the id is in the worker's own list below, the worker runs that
+list's command. Anything else is not run: the step is shown as a command to type by hand.
+
+| `--id` | the command the worker runs, after `winget` |
+|---|---|
+| `Rustlang.Rustup` | `install --id Rustlang.Rustup -e --source winget` |
+| `Microsoft.VisualStudio.2022.BuildTools` | `install --id Microsoft.VisualStudio.2022.BuildTools -e --source winget --override "--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"` |
+| `Git.Git` | `install --id Git.Git -e --source winget --scope user` |
+| `Python.Python.3.12` | `install --id Python.Python.3.12 -e --source winget --scope user` |
+| `OpenJS.NodeJS.LTS` | `install --id OpenJS.NodeJS.LTS -e --source winget` |
+| `GitHub.cli` | `install --id GitHub.cli -e --source winget` |
+| `jqlang.jq` | `install --id jqlang.jq -e --source winget` |
+| `Gitleaks.Gitleaks` | `install --id Gitleaks.Gitleaks -e --source winget` |
+
+- A step is taken only as `winget install --id <id>`, or as the command of that id in the table
+  word for word, with one `--version <v>` as its last two words. A different source, an
+  `--override` the table does not have, a second id, a chained command, another program or a
+  `winget` given by a path is refused, and so is a `--version` that does not match
+  `[0-9][0-9A-Za-z.+-]{0,31}`. `rcm doctor` shows such a tool with `method` `null` and a
+  `method_refused` line that ends with the command to type. The worker checks again when it reads
+  the plan and once more before it runs a step. A step under the `any` key is checked the same way
+  on Windows.
+- `install_admin` is ignored for `windows`. Nothing here runs as administrator: the table decides.
+  winget is found only at `%LOCALAPPDATA%\Microsoft\WindowsApps\winget.exe`, never through
+  `PATH` or the current folder.
+- Only the Windows installer's own window installs tools, and only after pairing has verified the
+  coordinator. The worker, its helper and its boot task never do. The installer shows one list with
+  the coordinator's versions and asks once. It says which installers may open their own UAC prompt:
+  the ones above without `--scope user`. A tool that is present with another version is shown as
+  "version differs", is left alone, and is asked about apart (the default answer is no).
+  `rustup` and the Visual Studio Build Tools are offered when they are missing, whatever the
+  presets say.
+- A refusal, a missing winget or a failed install does not stop the install. The summary and
+  `rcm doctor` list the tools that are still missing and the commands to type. A preset that needs
+  a tool this computer lacks is not sent here (see the capability rules).
+
+```toml
+[[tools]]
+name = "node"
+install = { windows = "winget install --id OpenJS.NodeJS.LTS" }
+install_argv = { windows = [["winget", "install", "--id", "OpenJS.NodeJS.LTS", "-e", "--source", "winget"]] }
+bin_dirs = { windows = ['%LOCALAPPDATA%\Programs\nodejs'] }
+```
 
 **What is compared.** `GET /api/machines` gives every remote machine's probe a
 `coordinator_match`, computed by the server from the strings it already holds (equal text, so a

@@ -25,6 +25,19 @@ of a key bumps that number and is listed here.
   this release. A worker on an administrator account that already holds the installer's key line
   (named in `installed.json` for this pairing, not expired) sends the coordinator nothing, so the
   coordinator keeps its key.
+- **A Windows computer installs the build tools it lacks, from the installer window (M17).**
+  `[[tools]]` has a fourth key, `windows`, for `install`, `install_argv`, `install_admin` and
+  `bin_dirs` ([Install hints](docs/configuration.md#install-hints-tools)). A Windows worker never
+  runs what the coordinator wrote. It reads only `--id` and `--version` from a step and runs the
+  command of its own list of eight winget ids (Rustup, Visual Studio Build Tools, Git, Python 3.12,
+  Node.js LTS, GitHub CLI, jq, Gitleaks). Any other step, id or argument is shown as a command to
+  type by hand, and `install_admin` is ignored for `windows`. winget is found only under
+  `%LOCALAPPDATA%\Microsoft\WindowsApps` and never runs as administrator. After pairing has
+  checked the coordinator, one screen lists the tools with the coordinator's versions, says which
+  installers may open their own UAC prompt, and asks once. A tool that is there with another version
+  is left alone unless you say yes. A refusal, a missing winget or a failed install does not stop
+  the install: the summary and `rcm doctor` list what is missing and what to type. The Windows
+  installer that calls this is not in this release yet. (M17)
 - **rcm runs on Windows 11 itself, as a client and as a worker, without WSL (M5y).** The coordinator
   stays on macOS or Linux: its commands, such as `rcm serve`, stop on Windows with one line and exit 2
   before they write anything. `rcm setup --role worker` writes a Task Scheduler file meant to start the
