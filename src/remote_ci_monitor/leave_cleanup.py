@@ -24,6 +24,7 @@ import secrets
 import stat
 import sys
 import time
+import tomllib
 from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -42,6 +43,7 @@ from remote_ci_monitor import (
 )
 from remote_ci_monitor import setup as rcm_setup
 from remote_ci_monitor.core import setup as core_setup
+from remote_ci_monitor.core import winrules
 
 #: 옮기는 이름들 — 열둘(§13 14 행). M13 이 같은 목록을 쓴다. 없는 이름은 건너뛴다
 TAKEN_NAMES: tuple[str, ...] = (
@@ -64,6 +66,7 @@ DEFAULT_GRACE_SECONDS = 10.0
 #: 조각 폴더를 지우기 앞에 두는 쉼(초) — 시험이 늦춘다. 0.2초마다 멈춤을 본다
 SWEEP_DELAY = 0.0
 NAP_SECONDS = 0.2
+ADMINS_SID = "S-1-5-32-544"
 
 
 @dataclass
@@ -83,6 +86,8 @@ class CleanResult:
     blocked: list[str] = field(default_factory=list)
     kept: list[str] = field(default_factory=list)
     admin_key: str = ""
+    #: `left` 가운데 rcm 이 스스로 지우지 않는 것(남의 계정 소유 · 링크) — 사용자가 직접 치운다
+    skipped: list[str] = field(default_factory=list)
 
 
 def _rename(src: Any, dst: Any) -> None:
@@ -154,17 +159,34 @@ def _mine(path: Path, st: os.stat_result) -> bool:
     return st.st_uid == os.getuid()
 
 
+def _owner_is_admins(path: Path) -> bool:
+    """폴더의 소유자가 Administrators 그룹(`S-1-5-32-544`)인가. 읽지 못하면 아니다."""
+    try:
+        owner = winrules.parse_sddl(winapi.read_sddl(path)).owner
+        with contextlib.suppress(OSError):  # 소유자도 줄임말(`BA`)로 적힐 수 있다
+            owner = winapi.full_sid(owner)
+    except Exception:  # noqa: BLE001 — 읽지 못한 소유자는 Administrators 가 아니다
+        return False
+    return owner == ADMINS_SID
+
+
 def _foreign(path: Path, trusted: Collection[Path]) -> str | None:
     """Windows 에서 쓸어 내면 안 되는 조각이면 그 까닭, 아니면 None. 정션 · 심링크는 따라가지 않고
     남의 계정 소유도 건드리지 않는다(F10, WM28). 소유자를 읽지 못하면 남의 것이다 — 거짓은
     건너뜀이지 지움이 아니다. 이번 실행이 만든 조각(`trusted`)은 소유자를 보지 않는다: 승격된 셸이
-    만든 폴더의 소유자는 Administrators 라서 rcm 자신의 조각이 남의 것으로 보인다(F2)."""
+    만든 폴더의 소유자는 Administrators 라서 rcm 자신의 조각이 남의 것으로 보인다(F2). 앞 실행이
+    승격된 채 만들어 남긴 조각도 그렇다: 소유자가 Administrators 이고 이 계정이 관리자 그룹이면
+    (판정하지 못해도 관리자로 본다) 우리 것이다(R2-2). 링크인지는 어느 경우에나 먼저 본다."""
     if winfiles.is_reparse(path):
         return "a link or junction"
     owned = path in trusted or winfiles.owned_by_me(path)  # mutcheck: win-leave-owner-unchecked
-    if not owned:
-        return "owned by another account"
-    return None
+    if owned:
+        return None
+    if _owner_is_admins(path):
+        if leave_ssh_flag.admin_kind() != leave_ssh_flag.NOT_ADMIN:
+            return None
+        return "owned by the Administrators group, and this account is not one of them"
+    return "owned by another account"
 
 
 def _remove_link(path: Path, failed: list[str], log: Callable[[str], None]) -> None:
@@ -280,8 +302,15 @@ def _pieces(
             st = os.lstat(path)
         except OSError:
             continue
-        if winapi.IS_WINDOWS and stat.S_ISDIR(st.st_mode):
-            why = _foreign(path, trusted)
+        if winapi.IS_WINDOWS and not stat.S_ISREG(st.st_mode):
+            # 폴더는 `_foreign` 이 본다. 심링크나 그 밖의 것(R2-3)은 말없이 넘기지 않고 알린다 —
+            # 일반 파일은 조각이 아니므로 POSIX 처럼 그냥 둔다
+            if stat.S_ISLNK(st.st_mode):
+                why = "a link or junction"
+            elif stat.S_ISDIR(st.st_mode):
+                why = _foreign(path, trusted)
+            else:
+                why = "not a folder"
             if why is not None:
                 if skipped is not None:
                     skipped.append((path, why))
@@ -301,17 +330,20 @@ def sweep_leftovers(
     log: Callable[[str], None] = _say,
     sleep: Callable[[float], None] = time.sleep,
     trusted: Collection[Path] = (),
+    skipped_into: list[str] | None = None,
 ) -> tuple[bool, list[str]]:
     """남은 조각 폴더를 지운다(8 행 · 11 행). 한 바퀴를 끝까지 돌았으면 `(True, 못 지운 폴더들)`,
     멈춤 신호로 끊겼으면 `(False, …)`. 표식과 토큰은 보지 않는다 — 옮긴 것은 아무도 다시 쓰지
     않으므로 누가 언제 지워도 되고 중간에 끊어도 된다. Windows 에서 남의 계정 소유이거나 링크라서
     건너뛴 조각은 못 지운 폴더로 센다(그래서 결과가 `done` 이 되지 않는다). `trusted` 는 이번
-    실행이 만든 조각이라 소유자를 보지 않는다."""
+    실행이 만든 조각이라 소유자를 보지 않는다. `skipped_into` 를 주면 건너뛴 경로를 거기 담는다."""
     skipped: list[tuple[Path, str]] = []
     pieces = _pieces(Path(data_path), trusted, skipped)
     for path, why in skipped:
         log(f"{path} is {why} — rcm left it alone; remove it yourself if it is not needed")
     kept = [str(p) for p, _why in skipped]
+    if skipped_into is not None:
+        skipped_into.extend(kept)
     if not pieces:
         return True, kept
     if SWEEP_DELAY > 0 and _nap(SWEEP_DELAY, stop, sleep):
@@ -695,17 +727,42 @@ def _finish(
 # ── 진입 ─────────────────────────────────────────────────────────────────────
 
 
-def _data_problem(data: Path) -> str | None:
-    """Windows 에서 이 폴더를 워커 데이터로 치우면 안 되는 까닭, 아니면 None. 치우기는 워커 데이터
-    폴더 안만 다룬다 — 서버 `data\\` 는 절대 건드리지 않고(coordinator-worker 역할이 같은 부모를
-    나눠 쓴다), 링크로 바뀐 폴더 안으로도 들어가지 않는다(§4.3)."""
+def coordinator_data_dirs() -> list[Path]:
+    """이 컴퓨터의 서버(coordinator)가 쓸 수 있는 `data_dir` 들: 기본 자리, `RCM_SERVER_DATA_DIR`,
+    이 컴퓨터에 `server.toml` 이 있으면 그 `[server].data_dir`. 읽지 못하는 설정은 건너뛴다(그
+    줄이 없으면 기본 자리다). 설치기가 옮기는 중이면 `paths.Moving`."""
+    out = [paths.server_data_dir()]
+    given = os.environ.get("RCM_SERVER_DATA_DIR")
+    if given:
+        out.append(Path(given).expanduser())
+    path = paths.config_dir(name="server.toml") / "server.toml"
     try:
-        server = paths.server_data_dir()
+        with open(path, "rb") as fh:
+            doc = tomllib.load(fh)
+    except (OSError, ValueError):
+        return out
+    table = doc.get("server")
+    raw = table.get("data_dir") if isinstance(table, dict) else None
+    if isinstance(raw, str) and raw:
+        out.append(Path(raw).expanduser())
+    return out
+
+
+def data_problem(data: Path) -> str | None:
+    """Windows 에서 이 폴더를 워커 데이터로 치우거나 떠나기로 쓰면 안 되는 까닭, 아니면 None.
+    워커 데이터 폴더 안만 다룬다 — 서버 `data\\` 는 절대 건드리지 않고(coordinator-worker 역할이
+    같은 부모를 나눠 쓴다), 링크로 바뀐 폴더 안으로도 들어가지 않는다(§4.3). 서버 자리는 기본
+    자리 · `RCM_SERVER_DATA_DIR` · 이 컴퓨터 `server.toml` 의 `data_dir` 모두와 견준다(같거나 그
+    안이면 거절). 떠나기(`Leaver`)가 표식을 쓰기 전에 먼저 부른다(R2-1)."""
+    try:
+        servers = coordinator_data_dirs()
     except paths.Moving:
         return "rcm is moving its files"
-    here, there = rcm_setup.real_path(data), rcm_setup.real_path(server)
-    if here == there or there in here.parents:
-        return "it is the coordinator's data folder"
+    here = rcm_setup.real_path(data)
+    for server in servers:
+        there = rcm_setup.real_path(server)
+        if here == there or there in here.parents:
+            return "it is the coordinator's data folder"
     if os.path.lexists(data) and winfiles.is_reparse(data):
         return "it is a link or a junction"
     return None
@@ -774,7 +831,7 @@ def _clean(
     if override:
         data = Path(override).expanduser()
     if winapi.IS_WINDOWS:
-        problem = _data_problem(data)
+        problem = data_problem(data)
         if problem is not None:
             log(f"rcm will not clean {data}: {problem}")
             return CleanResult("blocked", kept=[str(config), str(data)])
@@ -813,14 +870,15 @@ def _clean(
     except config_lock.Interrupted:
         return CleanResult("stopped", kept=[str(config), str(data)])
     HOOKS.at("taken")
-    done, left = sweep_leftovers(data, stop=stop, log=log, trusted=made)
+    skipped: list[str] = []
+    done, left = sweep_leftovers(data, stop=stop, log=log, trusted=made, skipped_into=skipped)
     if not done:
         return CleanResult("stopped", left=left, kept=[str(config), str(data)])
     if winapi.IS_WINDOWS and (unmoved or left):
         # 옮기지 못한 이름이나 지우지 못한 조각이 있으면 설정과 표식 `left` 를 남긴다 — 핸들을 놓은
         # 뒤 다음 기동이나 다음 `rcm leave` 가 이어서 치운다(결정 716, WM27)
         held = [*(str(p) for p, _why in unmoved), *left]
-        return CleanResult("in_use", left=held, kept=[str(config), str(data)])
+        return CleanResult("in_use", left=held, kept=[str(config), str(data)], skipped=skipped)
     try:
         with config_lock.hold(config, say=log, stop=stop):
             stopped = _finish(

@@ -352,6 +352,12 @@ class _Leaver:
         path = getattr(args, "config", None)
         self.config = Path(path).expanduser() if path else _default_worker_toml()
         self.data = Path(cfg.data_path)
+        if winapi.IS_WINDOWS:  # mutcheck: win-leave-data-guard
+            # 표식 · 알리미 로그 · 설정 쓰기보다 먼저: 서버 data 에는 아무것도 쓰지 않는다(R2-1)
+            problem = leave_cleanup.data_problem(self.data)
+            if problem is not None:
+                self.say(f"rcm will not leave from {self.data}: {problem}")
+                return self.result("failed", why="data_dir_refused")
         self.sha = leave_marker.token_sha256(cfg.token)
         self.name = (getattr(cfg, "name", "") or None) or None
         self.paired = bool(cfg.pair_secret)
@@ -819,7 +825,12 @@ class _Leaver:
             )
         if cleaned.state == "other_token":
             self.say("this computer was paired again — its new worker settings were left alone")
-        if cleaned.state == "in_use":
+        if cleaned.state == "in_use" and cleaned.left and set(cleaned.left) <= set(cleaned.skipped):
+            self.say(
+                "rcm left part of this computer's worker data that it does not remove itself "
+                "(another account's, or a link) — remove it yourself"
+            )
+        elif cleaned.state == "in_use":
             self.say(
                 "rcm left part of this computer's worker data in use by another program — "
                 "run `rcm leave` again after it ends, or restart the worker to finish"
