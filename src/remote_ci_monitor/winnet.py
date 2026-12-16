@@ -30,7 +30,13 @@ MDNS_PORT = 5353
 _DISPLAY = re.compile(r"rcm [0-9a-z]{1,5}")
 #: 읽기 전용 조회가 받는 이름(검사 없는 읽기 시험이 쓴다). 따옴표와 와일드카드가 없다
 _SAFE_NAME = re.compile(r"[A-Za-z0-9_.-]{1,80}")
+#: 모든 스크립트의 첫 줄 — 모듈(`NetSecurity` · `NetConnection` · `ScheduledTasks`)을 이 컴퓨터의
+#: 시스템 폴더에서만 찾는다. 사용자가 고칠 수 있는 `PSModulePath` 의 모듈이 승격된 쪽에서 돌 수 없다
+MODULE_PATH_LINE = (
+    '$env:PSModulePath = "$env:SystemRoot\\System32\\WindowsPowerShell\\v1.0\\Modules"'
+)
 PREAMBLE = (
+    MODULE_PATH_LINE + "\n"
     "$ErrorActionPreference = 'Stop'\n"
     "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)\n"
 )
@@ -60,10 +66,19 @@ def profiles_script() -> str:
     )
 
 
+#: 「없다」(ObjectNotFound)만 없는 것으로 읽는다. 다른 오류는 읽지 못한 것이다 — 없다고 잘못 말하면
+#: 기록을 지우거나 같은 이름으로 다시 만들려 한다
+_NOT_FOUND = (
+    "catch { if ($_.CategoryInfo.Category -eq 'ObjectNotFound') { $%s = $null } else { throw } }\n"
+)
+
+
 def _rule_get(name: str) -> str:
     return (
-        PREAMBLE + f"$r = Get-NetFirewallRule -Name '{name}' -ErrorAction SilentlyContinue\n"
-        "if ($r) {\n"
+        PREAMBLE
+        + f"try {{ $r = Get-NetFirewallRule -Name '{name}' -ErrorAction Stop }}\n"
+        + _NOT_FOUND % "r"
+        + "if ($r) {\n"
         "  $p = $r | Get-NetFirewallPortFilter\n"
         "  $a = $r | Get-NetFirewallApplicationFilter\n"
         "  [pscustomobject]@{ name = [string]$r.Name; display = [string]$r.DisplayName;"
@@ -238,9 +253,10 @@ class Real:
         if _SAFE_NAME.fullmatch(label) is None:
             raise ValueError("not a plain task name")
         text = self._ps(
-            PREAMBLE + f"$t = Get-ScheduledTask -TaskPath '\\' -TaskName '{label}'"
-            " -ErrorAction SilentlyContinue\n"
-            "if ($t) { Export-ScheduledTask -InputObject $t }\n"
+            PREAMBLE + f"try {{ $t = Get-ScheduledTask -TaskPath '\\' -TaskName '{label}'"
+            " -ErrorAction Stop }\n"
+            + _NOT_FOUND % "t"
+            + "if ($t) { Export-ScheduledTask -InputObject $t }\n"
         )
         return text.encode("utf-8") if text.strip() else None
 

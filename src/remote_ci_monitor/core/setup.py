@@ -941,11 +941,11 @@ def task_xml(
     사용자가 쓸 수 없는 기본 폴더(`System32`)에 둔다."""
     exe = _task_text(command)
     line = _task_text(subprocess.list2cmdline(list(arguments)))
+    described = f"remote_ci_monitor {_task_text(role)} ({_task_text(label)}), written by rcm setup"
     text = f"""<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="{TASK_NS}">
   <RegistrationInfo>
-    <Description>remote_ci_monitor {_task_text(role)} ({_task_text(label)}), written by rcm setup
-    </Description>
+    <Description>{described}</Description>
   </RegistrationInfo>
   <Triggers>
     <BootTrigger>

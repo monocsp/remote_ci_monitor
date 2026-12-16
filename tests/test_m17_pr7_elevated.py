@@ -8,6 +8,8 @@
 
 from __future__ import annotations
 
+import dataclasses
+import hashlib
 import json
 import re
 import sys
@@ -466,7 +468,8 @@ def test_wm43_running_again_makes_no_new_rule(pd, sec):
 
 def test_wm43_a_worker_request_makes_no_rule(pd, sec):
     world = FakeWorld()
-    go(pd, world, request(tasks=(spec(label=WORKER, role="worker"),)))
+    words = tuple(core.keeper_arguments(r"C:\cfg\worker.toml", "worker"))
+    go(pd, world, request(tasks=(spec(label=WORKER, role="worker", arguments=words),)))
     assert not world.rules and "firewall" not in record(pd)
 
 
@@ -751,7 +754,8 @@ def test_wm128_a_network_with_another_guid_or_name_is_left_alone(pd, sec):
     ]
     out = go(pd, world, revert_request())
     assert not world.ops("set_category") and world.profile_list[0]["category"] == "Private"
-    assert out.code == 0 and "network" not in record(pd)
+    # 그 망이 지금 연결돼 있지 않다 — 기록을 지우지 않고 실패로 말한다(F3)
+    assert out.code == 1 and len(record(pd)["network"]["profiles"]) == 1
 
 
 def test_wm128_the_same_adapter_on_another_network_is_left_alone(pd, sec):
@@ -983,7 +987,8 @@ def test_the_child_is_started_isolated_with_the_request_as_its_only_argument(pd,
     (program, arguments) = launcher.calls[0]
     assert program == r"C:\py\python.exe"
     assert arguments.startswith("-I -X utf8 -m remote_ci_monitor.elevated ")
-    assert elevated.decode(arguments.rsplit(" ", 1)[1]) == req
+    sent = elevated.decode(arguments.rsplit(" ", 1)[1])
+    assert sent == dataclasses.replace(req, digest=elevated.package_digest())
     assert out.code == 0 and out.lines  # 승격된 쪽이 쓴 요약을 싣는다
 
 
@@ -996,7 +1001,9 @@ def test_wm140_the_command_line_of_the_child_holds_no_profile_name(pd, sec):
 
 def test_a_request_too_long_for_a_command_line_is_not_started(pd, sec):
     launcher = Launcher()
-    long = tuple(spec(label=f"t{i}", arguments=("-m", "x" * 2000)) for i in range(20))
+    config = "C:\\" + "x" * 1900 + ".toml"
+    words = tuple(core.keeper_arguments(config, "serve"))
+    long = tuple(spec(label=f"t{i}", arguments=words) for i in range(20))
     out = elevated.launch(request(tasks=long), run_elevated=launcher, python="py", environ=pd.env)
     assert out.code == 1 and not launcher.calls and "too long" in "\n".join(out.lines)
 
@@ -1109,6 +1116,412 @@ def test_the_scripts_set_the_console_to_utf8_and_use_no_netsh():
         assert "netsh" not in script.lower()
     assert "UTF8" in winnet.profiles_script()
     assert "ConvertTo-Json -Compress" in winnet.profiles_script()
+
+
+# ══ 라운드 1 검토 (F1 · F2 · F3 · F5 · F7 · S1 · S5 · S6 · S7 · S8 · S9 · 모름 2) ═══════════════
+
+
+def test_f1_a_missing_summary_says_the_result_is_unknown(pd, sec):
+    out = elevated.launch(request(), run_elevated=Launcher(code=0), python="py", environ=pd.env)
+    assert out.unknown is True and out.code == 1 and not out.refused
+    assert not out.done and "result unknown" in "\n".join(out.lines)
+
+
+def test_f1_a_refusal_a_start_error_and_a_summary_are_all_known(pd, sec):
+    no = win_error(winapi.ERROR_CANCELLED, "The operation was canceled by the user")
+    refused = elevated.launch(
+        request(), run_elevated=Launcher(error=no), python="py", environ=pd.env
+    )
+    broken = elevated.launch(
+        request(),
+        run_elevated=Launcher(error=OSError(0, "no window station", None, 5)),
+        python="py",
+        environ=pd.env,
+    )
+    world = FakeWorld()
+    world.fail["firewall_new"] = OSError("the firewall service is stopped")
+    failed = elevated.launch(
+        request(port=8787),
+        run_elevated=Launcher(world=world, pd=pd),
+        python="py",
+        environ=pd.env,
+    )
+    assert (refused.unknown, broken.unknown, failed.unknown) == (False, False, False)
+    assert failed.code == 1
+
+
+def test_f3_a_recorded_network_that_is_not_connected_now_is_kept_and_the_run_fails(pd, sec):
+    recorded_state(pd, sec, ports=(), mdns=False)
+    world = FakeWorld()
+    out = go(pd, world, revert_request())
+    assert out.code == 1 and out.failed
+    assert "not reverted: not connected now" in "\n".join(out.lines)
+    assert record(pd)["network"]["profiles"][0]["guid"] == GUID
+    # 그 망에 다시 붙은 뒤에 되돌린다
+    world.profile_list = [profile(name=SSID, category="Private")]
+    again = go(pd, world, revert_request(run_id="b" * 32))
+    assert again.code == 0, again.lines
+    assert world.profile_list[0]["category"] == "Public" and "network" not in record(pd)
+
+
+def test_f3_a_recorded_network_seen_twice_is_kept_and_the_run_fails(pd, sec):
+    recorded_state(pd, sec, ports=(), mdns=False)
+    world = FakeWorld()
+    world.profile_list = [profile(name=SSID, category="Private"), profile(name=SSID, index=8)]
+    out = go(pd, world, revert_request())
+    assert out.code == 1 and not world.ops("set_category")
+    assert len(record(pd)["network"]["profiles"]) == 1
+
+
+def test_f3_a_setup_that_reverts_first_goes_on_but_ends_with_exit_1_and_the_mark_kept(pd, sec):
+    recorded_state(pd, sec, ports=(), mdns=False)
+    world = FakeWorld()
+    out = go(pd, world, request(revert=True, tasks=(spec(),)))
+    assert SERVER in world.tasks and out.code == 1
+    assert "not reverted: not connected now" in "\n".join(out.lines)
+    assert len(record(pd)["network"]["profiles"]) == 1
+
+
+def test_f3_a_record_that_is_not_the_known_form_is_still_dropped(pd, sec):
+    bad = {"guid": "{x}", "name": "n", "before": "Public", "after": "Private", "state": "changed"}
+    recorded_state(pd, sec, ports=(), mdns=False, profiles=[bad])
+    out = go(pd, FakeWorld(), revert_request())
+    assert out.code == 0 and "network" not in record(pd)
+
+
+def test_s9_a_network_change_that_never_finished_is_dropped_and_never_reverted(pd, sec):
+    entry = {"guid": GUID, "name": SSID, "before": "Public", "after": "Private", "state": "intent"}
+    recorded_state(pd, sec, ports=(), mdns=False, profiles=[entry])
+    world = FakeWorld()
+    world.profile_list = [profile(name=SSID, category="Private")]
+    out = go(pd, world, revert_request())
+    assert not world.ops("set_category") and world.profile_list[0]["category"] == "Private"
+    assert out.code == 0 and "network" not in record(pd)
+    assert sum("never finished" in line for line in out.lines) == 1
+
+
+def test_s9_an_entry_without_the_changed_state_is_never_reverted_either(pd, sec):
+    entry = {"guid": GUID, "name": SSID, "before": "Public", "after": "Private"}
+    recorded_state(pd, sec, ports=(), mdns=False, profiles=[entry])
+    world = FakeWorld()
+    world.profile_list = [profile(name=SSID, category="Private")]
+    out = go(pd, world, revert_request())
+    assert not world.ops("set_category") and out.code == 0 and "network" not in record(pd)
+
+
+OTHER_GUID = "{00000000-0000-0000-0000-000000000009}"
+
+
+def test_s5_a_network_the_server_still_needs_stays_private_and_keeps_its_record(pd, sec):
+    other = {"guid": OTHER_GUID, "name": "Hotel", "before": "Public", "after": "Private"}
+    other["state"] = "changed"
+    one = recorded_state(pd, sec, ports=(8787,))["network"]["profiles"]
+    seed(pd, sec, {**record(pd), "network": {"profiles": [*one, other]}})
+    world = FakeWorld()
+    world.rules = {
+        "rcm-tcp-8787": expected_rule("rcm-tcp-8787"),
+        "rcm-mdns": expected_rule("rcm-mdns"),
+    }
+    world.profile_list = [
+        profile(name=SSID, category="Private"),
+        profile(guid=OTHER_GUID, name="Hotel", category="Private", index=9),
+    ]
+    out = go(pd, world, request(revert=True, keep=(GUID.lower(),), tasks=(spec(),)))
+    assert out.code == 0, out.lines
+    assert [c[1] for c in world.ops("set_category")] == [9]  # 다른 망만 되돌렸다
+    assert [p["category"] for p in world.profile_list] == ["Private", "Public"]
+    assert [e["guid"] for e in record(pd)["network"]["profiles"]] == [GUID]
+    assert "stays Private" in "\n".join(out.lines)
+
+
+def test_s5_the_keep_list_travels_in_the_request_and_must_be_guids(pd, sec):
+    req = request(revert=True, keep=(GUID,))
+    assert elevated.decode(elevated.encode(req)) == req
+    world = FakeWorld()
+    assert go(pd, world, request(keep=("not a guid",))).code == 2
+    assert not world.calls
+
+
+def test_s5_without_a_keep_the_revert_still_puts_the_category_back(pd, sec):
+    recorded_state(pd, sec, ports=(), mdns=False)
+    world = FakeWorld()
+    world.profile_list = [profile(name=SSID, category="Private")]
+    out = go(pd, world, request(revert=True))
+    assert out.code == 0 and world.profile_list[0]["category"] == "Public"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"profile": "Any"},
+        {"profile": "Public, Private, Domain"},
+        {"profile": "Private"},
+        {"profile": "Domain"},
+        {"enabled": "False"},
+    ],
+    ids=["any", "all three", "private only", "domain only", "disabled"],
+)
+def test_s8_a_rule_for_other_profiles_or_switched_off_is_a_conflict_not_in_place(pd, sec, change):
+    world = FakeWorld()
+    other = expected_rule("rcm-tcp-8787", **change)
+    world.rules["rcm-tcp-8787"] = dict(other)
+    out = go(pd, world, request(port=8787))
+    assert out.code == 1 and world.rules["rcm-tcp-8787"] == other
+    assert "rcm-tcp-8787" not in json.dumps(record(pd).get("firewall", {}))
+    assert elevated.rule_differences("rcm-tcp-8787", other)
+
+
+def test_s8_a_recorded_rule_that_was_changed_to_other_profiles_is_left_alone_on_revert(pd, sec):
+    recorded_state(pd, sec, mdns=False, profiles=[])
+    world = FakeWorld()
+    other = expected_rule("rcm-tcp-8787", profile="Public, Private, Domain")
+    world.rules = {"rcm-tcp-8787": dict(other)}
+    out = go(pd, world, revert_request())
+    assert world.rules["rcm-tcp-8787"] == other and not world.ops("firewall_remove")
+    assert any("not the one rcm made" in line for line in out.lines)
+
+
+@pytest.mark.parametrize(
+    "profile_text", ["Private, Domain", "Domain, Private", "domain,private", "3"]
+)
+def test_s8_the_profiles_are_compared_as_a_set_however_windows_writes_them(pd, sec, profile_text):
+    world = FakeWorld()
+    world.rules["rcm-tcp-8787"] = expected_rule("rcm-tcp-8787", profile=profile_text)
+    assert elevated.rule_differences("rcm-tcp-8787", world.rules["rcm-tcp-8787"]) == []
+    out = go(pd, world, request(port=8787))
+    assert out.code == 0, out.lines
+
+
+KEEPER = core.KEEPER_MODULE
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"command": r"\\server\share\pythonw.exe"},
+        {"command": r"\\?\C:\Tools\pythonw.exe"},
+        {"command": r"C:\Tools\evil.exe"},
+        {"command": r"C:\Windows\System32\cmd.exe"},
+        {"command": r"C:\Tools\notpythonw.exe"},
+        {"arguments": ("-m", "other.module", "--config", r"C:\x\s.toml")},
+        {"arguments": ("-m", KEEPER, "--role", "serve", "--config", "server.toml")},
+        {"arguments": ("-m", KEEPER, "--config", r"C:\cfg\server.toml")},
+        {"arguments": ("-m", KEEPER, "--role", "serve", "--config", r"C:\cfg\s.toml", "--evil")},
+        {"arguments": ("-c", "import os")},
+        {"arguments": ()},
+    ],
+    ids=lambda b: "-".join(f"{k}:{str(v)[:24]}" for k, v in b.items()),
+)
+def test_s6_a_task_must_be_the_keeper_run_by_a_local_python(pd, sec, bad):
+    world = FakeWorld()
+    out = go(pd, world, request(tasks=(spec(**bad),)))
+    assert out.code == 2 and not world.calls and not pd.folder.exists()
+
+
+@pytest.mark.parametrize("command", [r"C:\Tools\python.exe", r"C:\TOOLS\PYTHONW.EXE"])
+def test_s6_a_local_python_or_pythonw_is_accepted(pd, sec, command):
+    out = go(pd, FakeWorld(), request(tasks=(spec(command=command),)))
+    assert out.code == 0, out.lines
+
+
+def test_s6_a_worker_task_takes_the_worker_arguments_and_a_server_task_the_serve_ones(pd, sec):
+    worker = spec(
+        label=WORKER,
+        role="worker",
+        arguments=tuple(core.keeper_arguments(r"C:\cfg\worker.toml", "worker")),
+    )
+    assert go(pd, FakeWorld(), request(tasks=(worker,))).code == 0
+    mixed = spec(
+        label=WORKER, role="worker", arguments=tuple(core.keeper_arguments(r"C:\c\w.toml", "serve"))
+    )
+    assert go(pd, FakeWorld(), request(tasks=(mixed,), run_id="c" * 32)).code == 2
+
+
+MODULE_PATH_LINE = (
+    '$env:PSModulePath = "$env:SystemRoot\\System32\\WindowsPowerShell\\v1.0\\Modules"'
+)
+
+
+def test_s7_every_script_first_pins_the_module_path_to_the_system_folder():
+    scripts = [
+        winnet.profiles_script(),
+        winnet.rule_script_get("rcm-mdns"),
+        winnet.rule_script_remove("rcm-mdns"),
+        winnet.rule_script_new("rcm-tcp-8787", "rcm 8787", "TCP", 8787),
+        winnet.category_script(7, "Private"),
+    ]
+    seen: list[str] = []
+
+    class Spy(winnet.Real):
+        def _ps(self, script: str) -> str:
+            seen.append(script)
+            return ""
+
+    Spy().task_xml("com.example.rcm-x")
+    scripts += seen
+    for script in scripts:
+        assert script.splitlines()[0] == MODULE_PATH_LINE, script
+
+
+def test_unknown2_a_rule_that_cannot_be_read_is_not_a_rule_that_is_not_there():
+    script = winnet.rule_script_get("rcm-mdns")
+    assert "SilentlyContinue" not in script
+    assert "-ErrorAction Stop" in script and "ObjectNotFound" in script
+
+    class Down(winnet.Real):
+        def _ps(self, script: str) -> str:
+            raise OSError("the firewall service is stopped")
+
+    with pytest.raises(OSError, match="stopped"):
+        Down().firewall_rule("rcm-mdns")
+
+
+def test_unknown2_a_task_that_cannot_be_read_is_not_a_task_that_is_not_there():
+    seen: list[str] = []
+
+    class Spy(winnet.Real):
+        def _ps(self, script: str) -> str:
+            seen.append(script)
+            return ""
+
+    Spy().task_xml("com.example.rcm-x")
+    assert "SilentlyContinue" not in seen[0] and "ObjectNotFound" in seen[0]
+
+
+@windows_only
+def test_unknown2_the_real_lookups_still_answer_none_for_what_is_not_there():
+    assert winnet.Real().firewall_rule("rcm-tcp-65001") is None
+    assert winnet.Real().task_xml("com.example.rcm-no-such-task-zz") is None
+
+
+def test_f7_the_summary_lists_the_steps_that_were_never_tried(pd, sec):
+    world = FakeWorld()
+    world.profile_list = [profile()]
+    world.fail["firewall_new"] = OSError("the firewall service is stopped")
+    req = request(
+        tasks=(spec(),), port=8787, network=(elevated.NetworkChange(guid=GUID, name="Cafe"),)
+    )
+    out = go(pd, world, req)
+    assert out.code == 1 and out.not_done == ["the network category"]
+    result = json.loads((pd.folder / "last-elevated.json").read_text(encoding="utf-8"))
+    assert result["not_done"] == ["the network category"]
+    assert any("not done" in line and "network category" in line for line in out.lines)
+
+
+def test_f7_a_step_after_a_refused_account_is_all_not_done_and_a_success_lists_none(pd, sec):
+    recorded_state(pd, sec)
+    req = request(user_sid=OTHER, tasks=(spec(user=OTHER),), port=8787)
+    out = go(pd, FakeWorld(), req)
+    assert out.not_done == [f"the task {SERVER}", "the firewall rules"]
+    ok = go(pd, FakeWorld(), request(tasks=(spec(),), run_id="d" * 32))
+    assert ok.code == 0 and ok.not_done == []
+
+
+def test_f7_the_installer_side_reads_the_not_done_list_from_the_summary(pd, sec):
+    world = FakeWorld()
+    world.fail["firewall_new"] = OSError("the firewall service is stopped")
+    out = elevated.launch(
+        request(tasks=(spec(),), port=8787, network=(change(),)),
+        run_elevated=Launcher(world=world, pd=pd),
+        python="py",
+        environ=pd.env,
+    )
+    assert out.code == 1 and out.not_done == ["the network category"]
+
+
+def test_f2_the_request_carries_a_digest_of_the_files_the_elevated_side_runs(pd, sec):
+    launcher = Launcher(code=0)
+    elevated.launch(request(), run_elevated=launcher, python="py", environ=pd.env)
+    sent = elevated.decode(launcher.calls[0][1].rsplit(" ", 1)[1])
+    assert sent.digest == elevated.package_digest() and re.fullmatch(r"[0-9a-f]{64}", sent.digest)
+
+
+def test_f2_the_digest_follows_the_content_of_the_files(tmp_path):
+    root = Path(elevated.__file__).resolve().parent
+    names = ("elevated.py", "winnet.py", "installed.py")
+    for name in names:
+        target = tmp_path / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes((root / name).read_bytes())
+    same = elevated.package_digest(tmp_path, names=names)
+    assert same == elevated.package_digest(tmp_path, names=names)
+    (tmp_path / "winnet.py").write_bytes((root / "winnet.py").read_bytes() + b"\n# changed\n")
+    assert elevated.package_digest(tmp_path, names=names) != same
+    assert elevated.package_digest(tmp_path, names=("elevated.py", "installed.py")) != same
+
+
+def test_f2_a_changed_file_stops_the_elevated_side_before_it_does_anything(
+    pd, sec, monkeypatch, capsys
+):
+    monkeypatch.setattr(installed, "Store", lambda *a, **k: pytest.fail("the store was opened"))
+    req = request(tasks=(spec(),), port=8787)
+    code = elevated.main([elevated.encode(dataclasses.replace(req, digest="0" * 64))])
+    assert code == 2
+    assert "the rcm files changed between the prompt and the run" in capsys.readouterr().err
+    assert elevated.main([elevated.encode(req)]) == 2  # 쪽지가 없는 요청도 받지 않는다
+
+
+def test_f2_one_function_judges_the_digest_and_the_files_it_covers_include_the_three(pd, sec):
+    assert {"elevated.py", "winnet.py", "installed.py"} <= set(elevated.DIGEST_FILES)
+    assert elevated.files_problem(elevated.package_digest()) is None
+    for bad in ("", "0" * 64, "x"):
+        assert "changed between the prompt and the run" in elevated.files_problem(bad)
+
+
+def test_f2_the_elevated_side_runs_when_the_digest_matches(pd, sec, monkeypatch, capsys):
+    world = FakeWorld()
+    one = store_for(pd)
+    monkeypatch.setattr(installed, "Store", lambda *a, **k: one)
+    monkeypatch.setattr(elevated, "RealWorld", lambda store: world)
+    req = dataclasses.replace(request(tasks=(spec(),)), digest=elevated.package_digest())
+    assert elevated.main([elevated.encode(req)]) == 0
+    assert SERVER in world.tasks
+
+
+def test_s1_the_store_asks_windows_for_programdata_and_never_the_environment(tmp_path, monkeypatch):
+    monkeypatch.setenv("ProgramData", str(tmp_path / "poison"))
+    monkeypatch.setattr(winapi, "program_data_folder", lambda: str(tmp_path / "real"))
+    assert installed.Store().folder == tmp_path / "real" / "rcm"
+    # 시험이 환경을 직접 줄 때만 그것을 쓴다
+    assert installed.Store({"ProgramData": str(tmp_path / "given")}).folder == (
+        tmp_path / "given" / "rcm"
+    )
+
+
+def test_s1_a_store_that_cannot_ask_windows_writes_nothing(tmp_path, monkeypatch):
+    def broken():
+        raise OSError("no answer")
+
+    monkeypatch.setenv("ProgramData", str(tmp_path / "poison"))
+    monkeypatch.setattr(winapi, "program_data_folder", broken)
+    with pytest.raises(installed.Refused, match="nothing was written"):
+        installed.Store().prepare()
+    assert not (tmp_path / "poison").exists()
+
+
+def test_f5_the_task_description_stays_on_one_line_and_the_worker_task_is_unchanged():
+    words = ["-m", core.KEEPER_MODULE, "--config", r"C:\cfg\w.toml"]
+    kw = dict(
+        command=r"C:\Tools\rcm venv\Scripts\pythonw.exe",
+        arguments=words,
+        user="S-1-5-21-1-2-3-1001",
+        label="com.example.rcm-w",
+    )
+    worker = core.task_xml(**kw)
+    text = worker.decode("utf-16")
+    assert (
+        "<Description>remote_ci_monitor worker (com.example.rcm-w), written by rcm setup"
+        "</Description>" in text
+    )
+    # 기준 커밋(70f5a4ab)이 같은 입력으로 만든 바이트다 — 워커 작업의 글은 한 글자도 바뀌지 않는다
+    assert hashlib.sha256(worker).hexdigest() == (
+        "532afc2ad375a4f3741bd4b694331f7c74724303cb1760073e49f7002ea12f3b"
+    )
+    server = core.task_xml(**kw, role="server").decode("utf-16")
+    assert (
+        "<Description>remote_ci_monitor server (com.example.rcm-w), written by rcm setup"
+        "</Description>" in server
+    )
 
 
 _ = Path

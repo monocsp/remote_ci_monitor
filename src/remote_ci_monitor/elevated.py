@@ -21,13 +21,16 @@ from __future__ import annotations
 
 import base64
 import binascii
+import dataclasses
+import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
 from typing import Any, NoReturn
 
 from . import installed, winapi, winnet
@@ -42,6 +45,13 @@ _ACCOUNT = re.compile(r"[^\\/\s\x00-\x1f]+\\[^\\/\s\x00-\x1f]+")
 _ROLES = ("server", "worker")
 _MODES = ("setup", "revert")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+#: 작업이 돌릴 프로그램 — 드라이브 글자가 있는 로컬 경로의 `python.exe` · `pythonw.exe` 뿐이다.
+#: UNC(`\\서버\공유`)와 `\\?\` 꼴은 맞지 않는다
+_PYTHON = re.compile(r'[A-Za-z]:\\(?:[^\\/:*?"<>|\x00-\x1f]+\\)*pythonw?\.exe', re.IGNORECASE)
+_CONFIG = re.compile(r"[A-Za-z]:[\\/]")
+_DIGEST = re.compile(r"[0-9a-f]{64}")
+#: 승격된 쪽이 실제로 일하는 이 꾸러미의 파일 — 승인(UAC) 때와 실행 때 같은 파일인지 견준다
+DIGEST_FILES = ("elevated.py", "winnet.py", "installed.py", "winapi.py", "core/setup.py")
 #: 승격된 쪽이 사용자에게 보이는 글자 하나의 길이 상한
 _TEXT = 256
 FIREWALL_MDNS = ("rcm-mdns", "rcm mdns", "UDP", winnet.MDNS_PORT)
@@ -91,18 +101,25 @@ class Request:
     network: tuple[NetworkChange, ...] = ()
     revert: bool = False
     mode: str = "setup"
+    keep: tuple[str, ...] = ()
+    """되돌릴 때 Private 로 남겨 달라고 한 망의 GUID(S5). 되돌리기가 건너뛰고 기록을 둔다."""
+    digest: str = ""
+    """승인 때 본 이 꾸러미 파일의 SHA-256(`package_digest`). 승격된 쪽이 자기 것과 견준다."""
 
 
 @dataclass
 class Outcome:
-    """끝난 결과. `lines` 는 사람에게 보일 줄 전부, `done` · `failed` 는 요약의 한 일 · 못 한
-    일이다."""
+    """끝난 결과. `lines` 는 사람에게 보일 줄 전부, `done` · `failed` · `not_done` 은 요약의 한 일 ·
+    못 한 일 · 시도하지 못한 일이다."""
 
     code: int
     lines: list[str] = field(default_factory=list)
     done: list[str] = field(default_factory=list)
     failed: list[str] = field(default_factory=list)
     refused: bool = False
+    unknown: bool = False
+    """승격된 단계가 돌았는지 몰라 결과를 모른다 — 아무것도 안 바뀌었다고 말할 수 없다(F1)."""
+    not_done: list[str] = field(default_factory=list)
 
 
 def encode(req: Request) -> str:
@@ -113,6 +130,8 @@ def encode(req: Request) -> str:
         "user_sid": req.user_sid,
         "mode": req.mode,
         "revert": req.revert,
+        "keep": list(req.keep),
+        "digest": req.digest,
         "port": req.port,
         "tasks": [
             {
@@ -164,6 +183,8 @@ def decode(text: str) -> Request:
             network=network,
             revert=doc["revert"],
             mode=doc["mode"],
+            keep=tuple(doc.get("keep", ())),
+            digest=doc.get("digest", ""),
         )
     except (ValueError, KeyError, TypeError, binascii.Error) as e:
         raise BadRequest(f"the request cannot be read ({type(e).__name__})") from None
@@ -198,6 +219,14 @@ def problem(req: object) -> str | None:
         return "a revert asks for nothing else"
     if not isinstance(req.tasks, tuple) or not isinstance(req.network, tuple):
         return "tasks and networks are not lists"
+    if not isinstance(req.keep, tuple) or any(
+        not isinstance(g, str) or installed.guid_problem(g) is not None for g in req.keep
+    ):
+        return "a network to keep is not a GUID"
+    if req.keep and not (req.revert or req.mode == "revert"):
+        return "networks to keep are given but nothing is reverted"
+    if not isinstance(req.digest, str) or (req.digest and _DIGEST.fullmatch(req.digest) is None):
+        return "the files digest is not a SHA-256"
     labels = [t.label for t in req.tasks if isinstance(t, TaskSpec)]
     if len(set(labels)) != len(req.tasks):
         return "a task label is given twice"
@@ -216,6 +245,18 @@ def problem(req: object) -> str | None:
     return None
 
 
+def _absolute_config(path: str) -> bool:
+    """드라이브 글자가 있는 경로. (POSIX 에서 도는 시험은 `/` 로 시작하는 경로도 받는다.)"""
+    return _CONFIG.match(path) is not None or (os.name != "nt" and path.startswith("/"))
+
+
+def _is_keeper_line(arguments: tuple[str, ...], role: str) -> bool:
+    """인자가 정확히 `keeper_arguments(<절대 경로 설정>, 역할)` 이다 — 작업은 지킴이만 돌린다."""
+    config = arguments[-1] if arguments else ""
+    wanted = "serve" if role == "server" else "worker"
+    return _absolute_config(config) and list(arguments) == core.keeper_arguments(config, wanted)
+
+
 def _task_problem(t: object) -> str | None:
     if not isinstance(t, TaskSpec):
         return "a task is not a task"
@@ -225,14 +266,16 @@ def _task_problem(t: object) -> str | None:
         return f"the task role {t.role!r} is not server or worker"
     if not isinstance(t.user, str) or not (_SID.fullmatch(t.user) or _ACCOUNT.fullmatch(t.user)):
         return "the task account is neither a SID nor DOMAIN\\name"
-    if not isinstance(t.command, str) or not PureWindowsPath(t.command).is_absolute():
-        return "the task program is not an absolute path"
+    if not isinstance(t.command, str) or _PYTHON.fullmatch(t.command) is None:
+        return "the task program is not python.exe or pythonw.exe on a local drive"
     if not isinstance(t.replace, bool):
         return "the task replace flag is not true or false"
     if not isinstance(t.arguments, tuple) or not all(
         isinstance(a, str) and len(a) <= 2000 for a in t.arguments
     ):
         return "the task arguments are not a list of text"
+    if not _is_keeper_line(t.arguments, t.role):
+        return "the task arguments are not the rcm keeper's with an absolute config path"
     try:
         core.task_xml(
             command=t.command, arguments=t.arguments, user=t.user, label=t.label, role=t.role
@@ -304,13 +347,39 @@ def _rule_wants(name: str) -> dict[str, str]:
     }
 
 
+_PROFILE_BITS = {"domain": 1, "private": 2, "public": 4}
+#: rcm 이 만드는 규칙이 걸리는 프로필 — Domain + Private
+_PROFILES_MADE = 3
+
+
+def _profile_bits(text: object) -> int | None:
+    """PowerShell 이 쓴 `Profile`(`Domain, Private` · `Any` · 숫자)을 비트로. 모르면 None."""
+    words = [w for w in re.split(r"[,\s]+", str(text).strip().casefold()) if w]
+    if len(words) == 1 and words[0].isdigit():
+        return int(words[0])
+    bits = 0
+    for word in words:
+        if word not in _PROFILE_BITS:
+            return None
+        bits |= _PROFILE_BITS[word]
+    return bits or None
+
+
 def rule_differences(name: str, rule: Mapping[str, Any]) -> list[str]:
-    """읽은 규칙이 rcm 이 만든 모양과 다른 점. 비면 rcm 이 만든 규칙이다(WM139)."""
-    return [
+    """읽은 규칙이 rcm 이 만든 모양과 다른 점. 비면 rcm 이 만든 규칙이다(WM139). 프로필은 정확히
+    Private 와 Domain 이고(`Any` · Public 이 낀 규칙은 아니다) 켜져 있어야 한다(S8)."""
+    found = [
         key
         for key, want in _rule_wants(name).items()
         if str(rule.get(key, "")).casefold() != want.casefold()
     ]
+    if (
+        _profile_bits(rule.get("profile", "")) != _PROFILES_MADE
+    ):  # mutcheck: win-rule-any-profile-in-place
+        found.append("profile")
+    if str(rule.get("enabled", "")).strip().casefold() != "true":
+        found.append("enabled")
+    return found
 
 
 def task_differences(
@@ -344,10 +413,17 @@ def task_differences(
 class _Run:
     def __init__(self, req: Request, world: Any, store: installed.Store, out: Outcome) -> None:
         self.req, self.world, self.store, self.out = req, world, store, out
+        #: 아직 시작하지 않은 단계의 이름 — 멈추면 요약의 「하지 못한 일」이 된다(F7)
+        self.pending: list[str] = []
 
     # 말하기
 
     def say(self, text: str) -> None:
+        self.out.lines.append(_clean(text))
+
+    def soft(self, text: str) -> None:
+        """실패로 세지만 멈추지 않는다 — 뒤의 단계는 계속한다."""
+        self.out.failed.append(_clean(text))
         self.out.lines.append(_clean(text))
 
     def did(self, text: str) -> None:
@@ -365,18 +441,29 @@ class _Run:
 
     # 순서
 
+    def steps(self) -> list[tuple[str, Callable[[], None]]]:
+        req = self.req
+        found: list[tuple[str, Callable[[], None]]] = []
+        if req.mode == "revert" or req.revert:
+            found.append(("the revert", self.revert))
+        if req.mode == "revert":
+            return found
+        for spec in req.tasks:
+            found.append((f"the task {spec.label}", lambda spec=spec: self.task(spec)))
+        if req.port is not None:
+            port = req.port
+            found.append(("the firewall rules", lambda: self.firewall(port)))
+        if req.network:
+            found.append(("the network category", self.network))
+        return found
+
     def go(self) -> None:
+        todo = self.steps()
+        self.pending = [name for name, _ in todo]
         self.account()
-        if self.req.mode == "revert" or self.req.revert:
-            self.revert()
-        if self.req.mode == "revert":
-            return
-        for spec in self.req.tasks:
-            self.task(spec)
-        if self.req.port is not None:
-            self.firewall(self.req.port)
-        if self.req.network:
-            self.network()
+        for _, call in todo:
+            self.pending.pop(0)
+            call()
 
     # 계정(WM178)
 
@@ -450,14 +537,30 @@ class _Run:
             or not isinstance(name, str)
             or before not in winnet.CATEGORIES
             or after not in winnet.CATEGORIES
+            or item.get("state") not in ("changed", "intent")
         ):
             self.say("a recorded network is not of the known form; it was dropped from the record")
             self.drop("network", "profiles", entry)
             return
+        if item["state"] == "intent":  # 바꾸려다 만 기록 — 바뀌었는지 모른다. 되돌리지 않는다(S9)
+            self.say(
+                f"a network change that never finished ({_clean(name)}) is not reverted; it was "
+                "dropped from the record"
+            )
+            self.drop("network", "profiles", entry)
+            return
+        if guid.casefold() in {g.casefold() for g in self.req.keep}:  # mutcheck: win-keep-ignored
+            self.say(f"network {_clean(name)} stays Private as you asked; its record was kept")
+            return
         found = [p for p in self.profiles() if p["guid"].casefold() == guid.casefold()]
-        if len(found) != 1:
-            self.say(f"network {guid} is not there now; it was left as it is")
-        elif found[0]["name"] != name:
+        if len(found) != 1:  # 연결돼 있지 않다 — 기록을 두고 실패로 말한다. 붙은 뒤 다시 한다(F3)
+            why = "not connected now" if not found else "listed more than once now"
+            self.soft(
+                f"network {_clean(name)} {guid} not reverted: {why}; connect to it and run "
+                "`rcm setup --revert-network` again"
+            )
+            return
+        if found[0]["name"] != name:
             self.say(f"network {guid} is not the one rcm changed; it was left as it is")
         elif found[0]["category"] != after:
             self.say(f"network {_clean(name)} is no longer {after}; it was left as it is")
@@ -673,8 +776,9 @@ def run(req: Request, world: Any, store: installed.Store) -> Outcome:
         text = f"the request is not valid: {why}"
         return Outcome(2, [text], failed=[text])
     out = Outcome(0)
+    runner = _Run(req, world, store, out)
     try:
-        _Run(req, world, store, out).go()
+        runner.go()
     except _Stop as e:
         out.failed.append(_clean(e.text))
         out.lines.append(_clean(e.text))
@@ -682,12 +786,16 @@ def run(req: Request, world: Any, store: installed.Store) -> Outcome:
     except installed.Refused as e:
         out.failed.append(_clean(e))
         out.lines.append(_clean(e))
+    if runner.pending and out.failed:  # 멈춘 뒤 시도하지 못한 일(WM154 · F7)
+        out.not_done = list(runner.pending)
+        out.lines.append(f"not done: {', '.join(out.not_done)}")
     out.code = 1 if out.failed else 0
     summary = {
         "run_id": req.run_id,
         "status": "failed" if out.failed else "done",
         "done": out.done,
         "failed": out.failed,
+        "not_done": out.not_done,
         "lines": out.lines,
     }
     try:
@@ -743,6 +851,36 @@ class RealWorld(winnet.Real):
             return False
 
 
+# ── 승인과 실행 사이의 쪽지(F2) ──────────────────────────────────────────────────
+#
+# 승격된 프로그램은 사용자가 쓸 수 있는 venv 의 코드다(§9 가 받아들인 범위). 승인을 받은 뒤
+# 그 파일이 바뀌면 승인한 일과 다른 일을 할 수 있다 — 그 틈을 좁히려 승인 전에 본 파일의
+# SHA-256 을 요청에 싣고 승격된 쪽이 자기 파일과 견준다. 이 두 함수(`package_digest` ·
+# `files_problem`)만 지우면 없어진다.
+
+
+def package_digest(root: Path | None = None, names: Sequence[str] = DIGEST_FILES) -> str:
+    """이 꾸러미의 `names` 파일 내용으로 만든 SHA-256(16진). 못 읽으면 `OSError`."""
+    base = Path(__file__).resolve().parent if root is None else Path(root)
+    digest = hashlib.sha256()
+    for name in names:
+        digest.update(name.encode("utf-8") + b"\0")
+        digest.update((base / name).read_bytes() + b"\0")
+    return digest.hexdigest()
+
+
+def files_problem(digest: str) -> str | None:
+    """요청이 싣고 온 쪽지(`digest`)가 지금 이 꾸러미의 파일과 맞는가. 맞으면 None, 아니면 까닭 한
+    줄 — 승격된 진입점이 일하기 전에 한 번 부른다. 승격된 다른 진입점(PR9)도 이 함수를 쓴다."""
+    try:
+        same = bool(digest) and digest == package_digest()  # mutcheck: win-digest-not-checked
+    except OSError as e:
+        return f"the rcm files cannot be read ({e.strerror or e}); nothing was done"
+    if same:
+        return None
+    return "the rcm files changed between the prompt and the run; nothing was done"
+
+
 # ── 승격 없는 쪽 ─────────────────────────────────────────────────────────────
 
 
@@ -760,6 +898,13 @@ def launch(
     why = problem(req)
     if why is not None:
         return Outcome(2, [f"the request is not valid: {why}"])
+    try:  # 승인을 받기 전에 본 파일의 쪽지 — 승격된 쪽이 같은 파일인지 견준다(F2)
+        req = dataclasses.replace(req, digest=package_digest())
+    except OSError as e:
+        return Outcome(
+            1,
+            [f"the rcm files cannot be read ({e.strerror or e}); nothing was changed"],
+        )
     arguments = f"-I -X utf8 -m remote_ci_monitor.elevated {encode(req)}"
     if len(arguments) > REQUEST_LIMIT:
         return Outcome(
@@ -781,15 +926,17 @@ def launch(
             1,
             [
                 f"result unknown: the administrator step ended with code {code} and left no "
-                "summary for this run; run `rcm setup` again to see where it stands"
+                "summary for this run; it may have changed things — run `rcm doctor`, or run "
+                "`rcm setup` again to see where it stands"
             ],
+            unknown=True,  # mutcheck: win-missing-summary-is-nothing-changed
         )
 
     def texts(key: str) -> list[str]:
         items = result.get(key)
         return [_clean(i) for i in items if isinstance(i, str)] if isinstance(items, list) else []
 
-    out = Outcome(0, texts("lines"), texts("done"), texts("failed"))
+    out = Outcome(0, texts("lines"), texts("done"), texts("failed"), not_done=texts("not_done"))
     if code != 0 or result.get("status") != "done" or out.failed:
         out.code = 1
         if code != 0:
@@ -808,13 +955,22 @@ def main(argv: list[str] | None = None) -> int:
     except BadRequest as e:
         print(e, file=sys.stderr)
         return 2
+    if (why := files_problem(req.digest)) is not None:
+        print(f"{why}. Run the command again.", file=sys.stderr)
+        _pause()
+        return 2
     store = installed.Store()
     out = run(req, RealWorld(store), store)
     for line in out.lines:
         print(line)
-    if out.code and sys.stdin is not None and sys.stdin.isatty():
-        input("Press Enter to close this window. ")  # 창이 닫히면 읽을 사이도 없다
+    if out.code:
+        _pause()
     return out.code
+
+
+def _pause() -> None:
+    if sys.stdin is not None and sys.stdin.isatty():
+        input("Press Enter to close this window. ")  # 창이 닫히면 읽을 사이도 없다
 
 
 if __name__ == "__main__":

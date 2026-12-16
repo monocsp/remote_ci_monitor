@@ -243,6 +243,14 @@ class Store:
     @property
     def folder(self) -> Path:
         try:
+            if self.environ is None:
+                # 승격된 쪽은 환경 변수를 믿지 않는다 — 이 프로세스가 다른 `%ProgramData%` 를
+                # 물려받았을 수 있다. Windows 에 묻는다(SHGetKnownFolderPath).
+                # 환경은 시험이 직접 줄 때만 쓴다
+                raw = winapi.program_data_folder()  # mutcheck: win-programdata-from-environment
+                if not (PureWindowsPath(raw).is_absolute() or os.path.isabs(raw)):
+                    raise OSError("Windows did not name an absolute ProgramData folder")
+                return Path(raw) / FOLDER_NAME
             return folder(self.environ)
         except OSError as e:
             raise Refused(f"{e}; nothing was written") from None
