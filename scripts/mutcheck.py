@@ -16138,10 +16138,10 @@ MUTANTS = (
         name="rs-drain-restart-stamp-not-now",
         path="rust/rcmw/src/worker.rs",
         old=(
-            "        let err = restart::exec(&self.h.restart, &env.environ,"
-            " self.epoch() as u64, env.execve);\n"
+            "        self.restart_or_code(handoff::EXIT_RESTART, self.epoch() as u64, env)"
+            " // mutcheck: rs-drain-restart-stamp-not-now\n"
         ),
-        new="        let err = restart::exec(&self.h.restart, &env.environ, 0, env.execve);\n",
+        new="        self.restart_or_code(handoff::EXIT_RESTART, 0, env)\n",
         tests=(
             "worker::tests::rw21_drain_a_the_running_job_is_reported_then_the_worker_execs_restart",
         ),
@@ -33600,6 +33600,28 @@ MUTANTS = (
         ),
         new="        pass\n",
         tests=("tests/test_worker_launch_m5u.py::test_wm147_a_reused_pid_is_not_waited_for",),
+    ),
+    Mutant(
+        # M14 R2 — Windows 러너가 SIGKILL 에도 공손한 멈춤(Ctrl-Break)만 보낸다. 손자까지
+        # 끝나지 않는다(WM75)
+        name="rcmw-win-job-tree-not-killed",
+        path="rust/rcmw/src/runner.rs",
+        old="    if sig == SIGKILL { TreeAction::Terminate } else { TreeAction::AskToStop } // mutcheck: rcmw-win-job-tree-not-killed\n",  # noqa: E501
+        new="    let _ = sig;\n    TreeAction::AskToStop\n",
+        tests=("runner::tests::wm75_sigkill_ends_the_whole_tree_and_sigterm_only_asks",),
+        runner="cargo",
+    ),
+    Mutant(
+        # M14 R2 — 인계 문서를 읽고도 핸들을 닫지 않는다. rcmw 가 띄운 잡이 그 핸들을
+        # 물려받는다(WM79)
+        name="rcmw-win-handoff-handle-leaks",
+        path="rust/rcmw/src/handoff.rs",
+        old="    drop(reader); // mutcheck: rcmw-win-handoff-handle-leaks\n",
+        new="    std::mem::forget(reader);\n",
+        tests=(
+            "handoff::tests::wm79_the_document_is_read_and_its_handle_closed_so_no_job_inherits_it",
+        ),
+        runner="cargo",
     ),
 )
 
