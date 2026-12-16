@@ -1102,9 +1102,10 @@ The server checks all of it at start and at `rcm reload`, and a mistake names th
     above 300 (`(?:(?:a{20}){20}){20}`).
 - `install_admin` holds OS keys. `version_probe` names a `[[probes]]` entry. `bin_dirs` entries
   are absolute or start with `~/`, hold no `..` and no `:`, and may hold `{version}`. The
-  entries of the `windows` key are Windows folders instead: `C:\...` or one of `%LOCALAPPDATA%`
-  `%USERPROFILE%` `%APPDATA%` `%ProgramFiles%` `%ProgramData%` at the start, no `..`, no `;`
-  and no other variable.
+  entries of the `windows` key are Windows folders instead: each starts with one of
+  `%LOCALAPPDATA%` `%USERPROFILE%` `%APPDATA%` `%ProgramFiles%` `%ProgramData%` and goes into a
+  folder below it (a drive path such as `C:\tools` is not taken, because these folders are put
+  on the user's `PATH`), with no `..`, no `;` and no other variable.
 
 A worker checks each step again after filling in `{version}`: the server's word is not enough. A
 step that fails the check is not offered. Most tools can only be matched by a person (Xcode from
@@ -1126,26 +1127,32 @@ list's command. Anything else is not run: the step is shown as a command to type
 | `Git.Git` | `install --id Git.Git -e --source winget --scope user` |
 | `Python.Python.3.12` | `install --id Python.Python.3.12 -e --source winget --scope user` |
 | `OpenJS.NodeJS.LTS` | `install --id OpenJS.NodeJS.LTS -e --source winget` |
-| `GitHub.cli` | `install --id GitHub.cli -e --source winget` |
-| `jqlang.jq` | `install --id jqlang.jq -e --source winget` |
-| `Gitleaks.Gitleaks` | `install --id Gitleaks.Gitleaks -e --source winget` |
+| `GitHub.cli` | `install --id GitHub.cli -e --source winget --scope user` |
+| `jqlang.jq` | `install --id jqlang.jq -e --source winget --scope user` |
+| `Gitleaks.Gitleaks` | `install --id Gitleaks.Gitleaks -e --source winget --scope user` |
 
 - A step is taken only as `winget install --id <id>`, or as the command of that id in the table
   word for word, with one `--version <v>` as its last two words. A different source, an
   `--override` the table does not have, a second id, a chained command, another program or a
   `winget` given by a path is refused, and so is a `--version` that does not match
   `[0-9][0-9A-Za-z.+-]{0,31}`. `rcm doctor` shows such a tool with `method` `null` and a
-  `method_refused` line that ends with the command to type. The worker checks again when it reads
-  the plan and once more before it runs a step. A step under the `any` key is checked the same way
-  on Windows.
+  `method_refused` line that ends with the command to type. When that line would pass 600
+  characters, the explanation is cut (ending in `…`) and the command stays whole; a command that
+  is itself too long ends in `…` and the line says it was cut. The worker checks again when it
+  reads the plan and once more before it runs a step. A step under the `any` key is checked the
+  same way on Windows.
 - `install_admin` is ignored for `windows`. Nothing here runs as administrator: the table decides.
   winget is found only at `%LOCALAPPDATA%\Microsoft\WindowsApps\winget.exe`, never through
   `PATH` or the current folder.
 - Only the Windows installer's own window installs tools, and only after pairing has verified the
   coordinator. The worker, its helper and its boot task never do. The installer shows one list with
   the coordinator's versions and asks once. It says which installers may open their own UAC prompt:
-  the ones above without `--scope user`. A tool that is present with another version is shown as
-  "version differs", is left alone, and is asked about apart (the default answer is no).
+  the ones above without `--scope user` (Rustup, the Visual Studio Build Tools and Node.js). A
+  tool that is present with another version is shown as "version differs", is left alone, and is
+  asked about apart (the default answer is no). A tool that winget reports as already installed
+  is listed as "already there, not changed", never as installed, and after an install the
+  installer looks again for Rustup and the Build Tools. If it cannot tell whether the window
+  runs as administrator, it installs nothing and lists the commands to type.
   `rustup` and the Visual Studio Build Tools are offered when they are missing, whatever the
   presets say.
 - A refusal, a missing winget or a failed install does not stop the install. The summary and

@@ -42,12 +42,25 @@ def test_the_docs_say_what_the_worker_reads_and_what_it_ignores():
         "`install_admin` is ignored for `windows`",
         "%LOCALAPPDATA%\\Microsoft\\WindowsApps\\winget.exe",
         "never through\n  `PATH` or the current folder",
-        "the ones above without `--scope user`",
+        "the ones above without `--scope user` (Rustup, the Visual Studio Build Tools and Node.js)",
+        "the explanation is cut (ending in `…`) and the command stays whole",
+        "is itself too long ends in `…` and the line says it was cut",
+        "already there, not changed",
+        "it installs nothing and lists the commands to type",
         "version differs",
         "the default answer is no",
         "does not stop the install",
     ):
         assert needle in section, needle
+
+
+def test_the_docs_name_the_five_variables_a_windows_bin_dir_may_start_with():
+    flat = " ".join(CONFIGURATION.split())
+    assert (
+        "each starts with one of `%LOCALAPPDATA%` `%USERPROFILE%` `%APPDATA%` `%ProgramFiles%` "
+        "`%ProgramData%` and goes into a folder below it"
+    ) in flat
+    assert "a drive path such as `C:\\tools` is not taken" in flat
 
 
 def test_the_docs_list_the_windows_key_wherever_the_os_keys_are_listed():
