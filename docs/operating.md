@@ -2442,10 +2442,17 @@ before), never the coordinator's `data`. A name that another program holds open 
 `workspaces`, for example) cannot be moved aside. After two seconds of retries rcm does not delete it
 in place: it says which name and why, keeps `worker.toml` and `left.json`, and lists the name in
 `keeps`. Close the program, then run `rcm leave` again or restart the worker, and the cleanup goes on
-from there. A folder named `.rcm-left-<hex>` that is a junction or belongs to another account is never
-touched: it is logged and listed in `keeps`, and the leave does not end as done until you remove it.
-If the data folder is the coordinator's `data`, lies inside it, or is itself a link, `rcm leave`
-refuses and changes nothing. When the notifier is needed, it starts in the background without a
+from there. A folder named `.rcm-left-<hex>` that is a junction, a symbolic link or belongs to another
+account is never touched: it is logged and listed in `keeps`, the summary says to remove it yourself,
+and the leave does not end as done until you do. A folder that an earlier elevated run left behind
+(owned by the Administrators group) is swept when this account is an administrator, or when rcm
+cannot tell; for an account that is not one it counts as another account's, and the log names the
+Administrators group. Before it writes anything (the `left.json` marker, the notifier log, the
+settings), `rcm leave` compares the worker data folder with the coordinator's `data_dir`: the default
+place, `RCM_SERVER_DATA_DIR`, and `data_dir` in this computer's `server.toml` when there is one. If the
+worker data folder is the same folder or lies inside it, is itself a link or junction, or the
+installer is moving rcm's files, `rcm leave` refuses with `data_dir_refused` and changes nothing.
+When the notifier is needed, it starts in the background without a
 window and outlives the command. On an administrator account (or when rcm cannot tell) the SSH key
 line in `%ProgramData%\ssh\administrators_authorized_keys` cannot be removed without elevation:
 `rcm leave` leaves an empty flag file `%LOCALAPPDATA%\rcm\state\ssh-admin-wanted` and says that the
