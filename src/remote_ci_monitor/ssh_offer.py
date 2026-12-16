@@ -41,6 +41,7 @@ from typing import Any
 
 from remote_ci_monitor import paths, winapi, winfiles
 from remote_ci_monitor import setup as account_setup
+from remote_ci_monitor.client import redact_userinfo
 from remote_ci_monitor.core import pairing as pair_core
 from remote_ci_monitor.core import sshfiles as sf
 
@@ -494,7 +495,8 @@ class SshOffer:
         at = _utc(str(st.get("at", "")))
         if at is None or at.tzinfo is None:
             return False
-        return timedelta(0) <= self.env.now() - at < ADMIN_PENDING_GRACE
+        age = self.env.now() - at
+        return timedelta(0) <= age < ADMIN_PENDING_GRACE  # mutcheck: ssh-admin-grace
 
     def _admin_key_installed(self, local_why: str | None = None) -> bool:
         """관리자 키 파일의 설치기 줄이 이 짝이 마지막에 받은 키이고 아직 만료 전인가. 그러면
@@ -575,7 +577,9 @@ class SshOffer:
                 port=plan.port,
                 user=plan.user,
             )
-            return AdminKey(public, fingerprint, self.server, plan.user, plan.port, self.pair_id)
+            # 주소에 `user:pass@` 가 있어도 승격된 쪽의 확인 화면 · 로그에는 싣지 않는다
+            shown = redact_userinfo(self.server)
+            return AdminKey(public, fingerprint, shown, plan.user, plan.port, self.pair_id)
 
     # ── 로컬 판정 ──────────────────────────────────────────────────────────
 
@@ -649,7 +653,7 @@ class SshOffer:
         keys = env.host_keys()
         if windows:
             scanned = self._scan_host_keys(port)
-            if keys and scanned and not set(scanned) <= set(keys):
+            if keys and scanned and not set(scanned) <= set(keys):  # mutcheck: ssh-scan-compare
                 self.log("ssh: the host keys sshd shows on 127.0.0.1 are not in its key files")
                 return Plan(why="self_test_failed")
             if not keys:
