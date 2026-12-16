@@ -29,6 +29,7 @@ from remote_ci_monitor.config import ConfigError
 from remote_ci_monitor.store import DB_VERSION, Store, StoreError
 from test_janitor import NOW, finished, make_janitor, touch_dirs
 from test_tree_cache_m11 import FILES, FakeTreeClient, cache_for
+from test_win_workspace import PlainTree
 from test_worker import make_config
 
 windows_only = pytest.mark.skipif(sys.platform != "win32", reason="real Windows API")
@@ -437,13 +438,34 @@ def test_wm22_a_snapshot_with_links_goes_through_the_whole_tar_and_the_reason_na
     assert not (tmp_path / "ws").exists()
 
 
-def test_wm22_a_job_whose_account_cannot_make_links_fails_naming_the_path(
-    pc, monkeypatch, tmp_path
-):
-    from remote_ci_monitor import materialize
+@pytest.fixture
+def windows_account(monkeypatch, tmp_path):
+    """Windows 가지를 탄다(`test_win_workspace.windows` 와 같다). 긴 경로는 꺼진 것으로 둔다."""
+    from remote_ci_monitor import gitops, winproc
 
-    tar = tmp_path / "tree.tar.gz"
-    with tarfile.open(tar, "w:gz") as tf:
+    monkeypatch.setattr(winapi, "IS_WINDOWS", True)
+    monkeypatch.setattr(winapi, "long_paths_enabled", lambda: False)
+    if sys.platform != "win32":
+        monkeypatch.setattr(winfiles, "opened_inside", lambda fd, root: True)
+        monkeypatch.setattr(winproc, "spawn", PlainTree)
+        monkeypatch.setattr(gitops, "git_command", lambda env: "git", raising=False)
+
+
+def test_wm22_a_job_whose_account_cannot_make_links_fails_naming_the_path(
+    windows_account, monkeypatch, tmp_path
+):
+    """개발자 모드가 꺼진 계정의 진짜 모양: `os.symlink` 가 WinError 1314 로 실패한다. `tarfile` 은
+    오류 없이 복사본을 만들므로(M5a) `extract_tree` 가 링크가 아님을 알아채야 한다. 서버의 로컬
+    레인이 실제로 잡을 받아 풀게 하고 본다: 잡은 failed, 로그는 그 경로와 「symbolic link」 를
+    말하고, 서버는 계속 답한다."""
+    from test_server import Server
+
+    def no_privilege(*args, **kwargs):
+        raise OSError(1, "A required privilege is not held by the client", None, 1314)
+
+    monkeypatch.setattr(os, "symlink", no_privilege)
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
         data = b"hello\n"
         member = tarfile.TarInfo("src/main.py")
         member.size = len(data)
@@ -452,24 +474,21 @@ def test_wm22_a_job_whose_account_cannot_make_links_fails_naming_the_path(
         link.type = tarfile.SYMTYPE
         link.linkname = "src/main.py"
         tf.addfile(link)
-    # 개발자 모드가 꺼진 계정: 링크 만들기가 조용히 아무것도 만들지 않는다
-    monkeypatch.setattr(os.path, "islink", lambda p: False)
-    monkeypatch.setattr(materialize, "_extract_one_on_windows", _extract_without_links)
-    with pytest.raises(materialize.MaterializeError) as failed:
-        materialize.extract_tree(tar, tmp_path / "ws")
-    text = str(failed.value) + " " + repr(getattr(failed.value, "__dict__", {}))
-    assert "latest" in text and "symbolic link" in text, text
-    assert not (tmp_path / "ws").exists()
+    tar = buf.getvalue()
 
-
-def _extract_without_links(tf, member, workspace):
-    from remote_ci_monitor import materialize
-
-    if member.issym():
-        raise materialize.WindowsPathError(
-            member, "this account cannot create symbolic links on Windows"
-        )
-    tf.extract(member, path=workspace, filter="data")
+    server = Server(tmp_path, workers=True)
+    try:
+        jid = server.submit(size=len(tar))[1]["job_id"]
+        assert server.upload(jid, data=tar)[0] == 200
+        job = server.wait_terminal(jid)
+        assert job.state == "failed", (job.state, job.summary)
+        assert job.summary_code == "snapshot_rejected"
+        status, _, log = server.req("GET", f"/jobs/{jid}/log", token="alice", raw=True)
+        text = log.decode("utf-8", "replace")
+        assert status == 200 and "latest" in text and "symbolic link" in text, text
+        assert server.req("GET", "/api/health")[1]["ok"] is True  # 서버는 살아 있다
+    finally:
+        server.close()
 
 
 # ── WM23 릴리스 드라이버 ──────────────────────────────────────────────────────
