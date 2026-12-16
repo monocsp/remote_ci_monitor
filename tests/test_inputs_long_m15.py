@@ -242,6 +242,14 @@ BAD_CASES = [
         [input_block("a", type=S, max_length=64), input_block("listing_json", type=S)],
         [total_msg(65600)],
     ),
+    (
+        "choice-counts-its-longest-option",
+        [
+            input_block("a", type=S, max_length=4090),
+            input_block("mode", type='"choice"', choices='["ab", "abcdefg"]'),
+        ],
+        [total_msg(4097)],
+    ),
 ]
 
 
@@ -294,6 +302,25 @@ def test_rq33_good_max_length_values_load(tmp_path):
     assert [i.max_length for i in cfg.preset("exactly").inputs] == [2048, 2048]
     # 선언이 하나도 없으면 합을 세지 않는다 — 20개(5120)여도 오늘처럼 로드된다
     assert all(i.max_length is None for i in cfg.preset("wide").inputs)
+
+
+def test_rq33_choice_counts_its_longest_option_and_bool_int_count_zero(tmp_path):
+    cfg = load(
+        tmp_path,
+        preset_block(
+            "choice-fits",
+            input_block("a", type=S, max_length=4090),
+            input_block("mode", type='"choice"', choices='["ab", "abcdef"]'),
+        ),
+        preset_block(
+            "bool-int-free",
+            input_block("a", type=S, max_length=4096),
+            input_block("flag", type='"bool"'),
+            input_block("n", type='"int"'),
+        ),
+    )
+    assert cfg.preset("choice-fits").inputs[0].max_length == 4090
+    assert [i.type for i in cfg.preset("bool-int-free").inputs] == ["string", "bool", "int"]
 
 
 def test_rq33_a_config_with_a_bad_total_fails_the_check_command(tmp_path):
