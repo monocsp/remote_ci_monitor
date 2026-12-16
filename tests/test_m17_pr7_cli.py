@@ -197,3 +197,24 @@ def test_wm126_revert_network_takes_no_role(home):
 def test_wm126_revert_network_is_in_the_setup_help():
     text = setup.build_parser().format_help()
     assert "--revert-network" in text
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        ["--yes"],
+        ["--bind", "192.0.2.10"],
+        ["--port", "9000"],
+        ["--label", "x"],
+        ["--force", "config"],
+        ["--data-dir", "d"],
+        ["--config", "c.toml"],
+        ["--no-advertise"],
+    ],
+    ids=lambda e: e[0],
+)
+def test_wm126_revert_network_takes_no_other_setup_option(home, extra):
+    rev = Rev()
+    assert rev.run(*extra) == 2
+    assert rev.requests == [] and rev.cleared == 0
+    assert "--revert-network takes no other option" in rev.err.getvalue()

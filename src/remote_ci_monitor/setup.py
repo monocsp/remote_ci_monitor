@@ -64,7 +64,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, TextIO
 
-from remote_ci_monitor import elevated, paths, winapi, winfiles, winnet
+from remote_ci_monitor import elevated, installed, paths, winapi, winfiles, winnet
 from remote_ci_monitor.core import doctor as dc
 from remote_ci_monitor.core import pairing as cpair
 from remote_ci_monitor.core import pick
@@ -740,6 +740,11 @@ class World:
     run_here: Callable[[elevated.Request], elevated.Outcome] = field(
         default_factory=lambda: _run_here
     )
+    #: 서버의 bind 주소를 가진 인터페이스의 색인 — 0.0.0.0 이면 기본 경로의 인터페이스. 모르면 None,
+    #: 못 읽으면 `OSError`(S3)
+    bind_index: Callable[[str], int | None] = field(default_factory=lambda: _bind_index)
+    #: `installed.json` 에 기록된 망 프로필 목록(승격 없이 읽는다 — 믿을 수 없으면 비었다)
+    recorded_networks: Callable[[], list[dict]] = field(default_factory=lambda: _recorded_networks)
 
 
 #: 승격 없는 쪽이 남기는 「되돌릴 것이 있다」 표시(떠나기가 쓴다). 내용은 읽지 않는다
@@ -774,6 +779,51 @@ def _task_xml(label: str) -> bytes | None:
     return winnet.Real().task_xml(label) if winapi.IS_WINDOWS else None
 
 
+def _program_data_environ() -> dict[str, str]:
+    """`%ProgramData%` — 환경 변수가 아니라 Windows 에 묻는다(S1). 못 물으면 `OSError`."""
+    return {"ProgramData": winapi.program_data_folder()}
+
+
+def _default_route_address() -> str | None:
+    """기본 경로로 나갈 때 쓰는 이 컴퓨터의 IPv4 주소. UDP 소켓을 `connect` 만 한다 — 패킷은 나가지
+    않는다. 경로가 없으면 None."""
+    probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        probe.connect(("192.0.2.1", 9))  # TEST-NET-1 — 기본 경로를 고를 뿐이다
+        return str(probe.getsockname()[0])
+    except OSError:
+        return None
+    finally:
+        probe.close()
+
+
+def _bind_index(host: str) -> int | None:
+    """그 bind 주소를 가진 켜진 인터페이스의 색인(§4.6 이 인터페이스를 세는 길). `0.0.0.0` 이면 기본
+    경로의 인터페이스다. 찾지 못하면 None, 읽지 못하면 `OSError`."""
+    if not winapi.IS_WINDOWS:
+        return None
+    address = _default_route_address() if host in ("0.0.0.0", "") else host
+    if address is None:
+        return None
+    for one in winapi.ipv4_adapters():
+        if one.up and one.address == address:
+            return one.index
+    return None
+
+
+def _recorded_networks() -> list[dict]:
+    """`installed.json` 에 적힌 바꾼 망 목록. 믿을 수 없거나 없으면 비었다."""
+    if not winapi.IS_WINDOWS:
+        return []
+    try:
+        doc = installed.read(_program_data_environ())
+    except OSError:
+        return []
+    part = doc.get("network")
+    items = part.get("profiles") if isinstance(part, dict) else None
+    return [e for e in items if isinstance(e, dict)] if isinstance(items, list) else []
+
+
 def _is_elevated() -> bool:
     if not winapi.IS_WINDOWS:
         return False
@@ -787,8 +837,6 @@ def _run_here(req: elevated.Request) -> elevated.Outcome:
     """이미 승격된 이 프로세스가 요청을 한다 — `python -m remote_ci_monitor.elevated` 와 같은 길."""
     if not winapi.IS_WINDOWS:
         return elevated.Outcome(1, ["the administrator step runs only on Windows"])
-    from remote_ci_monitor import installed
-
     store = installed.Store()
     return elevated.run(req, elevated.RealWorld(store), store)
 
@@ -797,11 +845,17 @@ def _elevate(req: elevated.Request) -> elevated.Outcome:
     """UAC 를 한 번 띄워 요청을 승격된 단계에 맡긴다. Windows 가 아니면 띄우지 않는다."""
     if not winapi.IS_WINDOWS:
         return elevated.Outcome(1, ["the administrator step runs only on Windows"])
+    try:
+        environ = _program_data_environ()
+    except OSError as e:
+        return elevated.Outcome(
+            1, [f"cannot ask Windows where ProgramData is ({e.strerror or e}); nothing was changed"]
+        )
     return elevated.launch(
         req,
         run_elevated=winapi.run_elevated,
         python=core.console_python(sys.executable),
-        environ=os.environ,
+        environ=environ,
     )
 
 
@@ -1108,6 +1162,10 @@ class Plan:
     pair: PairJob | None = None
     #: 서버 역할의 포트 — 방화벽 규칙이 이 포트에 묶인다
     port: int | None = None
+    #: 서버 역할의 bind 주소 — 어느 인터페이스의 망을 물을지 정한다(S3)
+    bind: str | None = None
+    #: 승격된 단계가 끝난 뒤에 보일 경고 — 되돌리면 서버의 망이 Public 이 된다(S5)
+    warn_after: list[str] = field(default_factory=list)
     #: Windows 의 서버 역할: 승격된 단계에 맡길 일(M17 §4.5)
     boot: BootJob | None = None
 
@@ -2661,6 +2719,7 @@ def _server(
     )
     plan = Plan(role=role, config=path, label=label, warnings=warnings, data_dir=data_dir)
     plan.port = port
+    plan.bind = bind
     plan.files.append(Planned(path, text.encode("utf-8"), 0o644, "config"))
     db = data_dir / DB_FILE
     try:
@@ -2791,14 +2850,16 @@ def _boot_task(
         spec = elevated.TaskSpec(
             label=label, role="server", user=user, command=pythonw, arguments=tuple(words)
         )
-        changes = _network_changes(ask, world, plan)
+        reverting = world.revert_wanted()
+        changes, keep = _network_plan(ask, world, plan, reverting)
         request = elevated.Request(
             run_id=secrets.token_hex(16),
             user_sid=user,
             tasks=(spec,),
             port=plan.port,
             network=tuple(changes),
-            revert=world.revert_wanted(),
+            revert=reverting,
+            keep=tuple(keep),
         )
         why = elevated.problem(request)
         if why is not None:  # 계획이 만든 요청이 꼴에 맞지 않는다 — 쓰기 전에 멈춘다
@@ -2862,9 +2923,39 @@ def _check_other_task(
     )
 
 
-def _network_changes(ask: _Ask | None, world: World, plan: Plan) -> list[elevated.NetworkChange]:
-    """Public 망이면 Private 으로 바꿀지 묻는다 — 서버 역할을 정한 뒤 한 번만, 아무것도 바꾸기 전에
-    (WM44 · WM90). `--yes` 나 물을 사람이 없으면 묻지 않고 바꾸지도 않는다 — 말만 한다."""
+def _names(profiles: Sequence[dict]) -> str:
+    return ", ".join(_shown(p["name"]) for p in profiles)
+
+
+def _revert_hits(world: World, carried: Sequence[dict]) -> list[dict]:
+    """기록된 「바꾼 망」 가운데 서버가 쓰는 인터페이스의 것이고 지금 범주가 기록의 「바꾼 뒤」
+    라서 되돌리면 Public 이 되는 프로필(S5). 기록을 읽을 수 없으면 없다."""
+    try:
+        recorded = world.recorded_networks()
+    except OSError:
+        return []
+    hits: list[dict] = []
+    for entry in recorded:
+        if not isinstance(entry, dict) or entry.get("state") != "changed":
+            continue
+        if entry.get("before") != "Public" or not isinstance(entry.get("guid"), str):
+            continue
+        for p in carried:
+            same = p["guid"].casefold() == entry["guid"].casefold()
+            if same and p["name"] == entry.get("name") and p["category"] == entry.get("after"):
+                hits.append(p)
+    return hits
+
+
+def _network_plan(
+    ask: _Ask | None, world: World, plan: Plan, reverting: bool
+) -> tuple[list[elevated.NetworkChange], list[str]]:
+    """망 범주 질문을 정한다 — 서버 역할을 정한 뒤 한 번만, 아무것도 바꾸기 전에(WM44 ·
+    WM90). 묻는 것은 서버의 bind 주소를 가진 인터페이스의 망 하나다(S3). 다른 Public 망은
+    건드리지 않고 한 줄로 말한다. `reverting` 이고 그 망을 되돌리면 Public 이 되면 되돌릴지
+    한 번 묻는다(S5). `--yes` 나 물을
+    사람이 없으면 묻지 않고 바꾸지도 않는다 — 말만 한다. 돌려주는 것은 (바꿀 망, Private 로 둘 망의
+    GUID)다."""
     try:
         found = world.profiles()
     except OSError as e:
@@ -2872,29 +2963,74 @@ def _network_changes(ask: _Ask | None, world: World, plan: Plan) -> list[elevate
             f"could not read the network profiles ({_one_line(e)}) — a Public network is "
             "not changed, and other computers may not reach this server on one"
         )
-        return []
+        return [], []
+    try:
+        index = world.bind_index(plan.bind or "")
+    except OSError:
+        index = None
     public = [p for p in found if p.get("category") == "Public"]
-    if not public:
-        return []
-    names = ", ".join(_shown(p["name"]) for p in public)
     reach = (
         "other computers may not reach this server on it — Windows blocks incoming connections "
         "on a Public network, and the firewall rules setup makes are for Private and Domain "
         "networks"
     )
-    if ask is None:
+    if index is None:
+        if public:
+            plan.warnings.append(
+                f"could not tell which network carries this server (--bind {plan.bind}) — the "
+                f"Public network {_names(public)} is not changed; {reach}; set it to Private in "
+                "Windows settings if it is the one"
+            )
+        return [], []
+    carried = [p for p in found if p.get("index") == index]
+    others = [p for p in public if p not in carried]
+    if others:
         plan.warnings.append(
-            f"the network {names} is Public and was not changed (without questions setup never "
-            f"changes it) — {reach}; set it to Private in Windows settings, or run rcm setup "
-            "again without --yes to be asked"
+            f"the Public network {_names(others)} is left alone — setup only asks about the "
+            "network that carries this server"
         )
-        return []
-    ask.say(f"The network {names} is set to Public, and {reach}.")
-    ask.say("Private is for networks you trust; rcm records the change so it can be undone.")
-    if not ask.yes_no(f"Change {names} to Private", False):
-        plan.warnings.append(f"the network {names} stays Public — {reach}")
-        return []
-    return [elevated.NetworkChange(guid=p["guid"], name=p["name"]) for p in public]
+    changes: list[elevated.NetworkChange] = []
+    keep: list[str] = []
+    here = [p for p in carried if p.get("category") == "Public"]
+    if here:
+        names = _names(here)
+        if ask is None:
+            plan.warnings.append(
+                f"the network {names} is Public and was not changed (without questions setup "
+                f"never changes it) — {reach}; set it to Private in Windows settings, or run rcm "
+                "setup again without --yes to be asked"
+            )
+        else:
+            ask.say(f"The network {names} is set to Public, and {reach}.")
+            ask.say(
+                "Private is for networks you trust; rcm records the change so it can be undone."
+            )
+            if ask.yes_no(f"Change {names} to Private", False):
+                changes = [elevated.NetworkChange(guid=p["guid"], name=p["name"]) for p in here]
+            else:
+                plan.warnings.append(f"the network {names} stays Public — {reach}")
+    hits = _revert_hits(world, carried) if reverting else []
+    if hits:
+        names = _names(hits)
+        if ask is None:
+            keep = [p["guid"] for p in hits]
+            plan.warnings.append(
+                f"the network {names} stays Private — an earlier setup changed it from Public, "
+                "and this server needs it; `rcm setup --revert-network` undoes that later"
+            )
+        else:
+            ask.say(
+                f"The network {names} was changed from Public to Private by an earlier setup, "
+                f"and rcm is about to undo that — {reach}."
+            )
+            if ask.yes_no(f"Keep {names} Private", True):
+                keep = [p["guid"] for p in hits]
+            else:
+                plan.warn_after.append(
+                    f"the network {names} is Public again — this server cannot be reached from "
+                    "other computers until it is set to Private (Windows settings, or setup)"
+                )
+    return changes, keep
 
 
 def _service(args: argparse.Namespace, ask: _Ask | None, world: World, plan: Plan) -> None:
@@ -2992,8 +3128,16 @@ def _apply_boot(plan: Plan, world: World, written: list[tuple[Planned, bytes | N
     if outcome.code == 0:
         if job.request.revert:
             world.clear_revert()
+        plan.warnings.extend(plan.warn_after)
         return
     lines = "\n".join(outcome.lines) or "the administrator step failed"
+    if (
+        outcome.unknown
+    ):  # 돌았는지 모른다 — 작업 · 규칙이 이미 있을 수 있다. 파일을 되돌리지 않는다(F1)
+        raise SetupFailed(
+            f"{lines}\nthe files were kept: the task and the firewall rules may already exist, and "
+            "the task points at this config"
+        )
     if outcome.refused or not outcome.done:
         _restore(plan, written, _plain_write())
         raise SetupFailed(f"{lines}\nnothing was changed — {_left(plan)}")
@@ -3438,8 +3582,18 @@ def _revert_network(args: argparse.Namespace, world: World) -> int:
     if world.platform != "win32":
         _say(world, "rcm: --revert-network is for Windows — there is nothing to revert here")
         return EXIT_USAGE
-    if args.role is not None:
-        _say(world, "rcm: --revert-network takes no --role (it only undoes what setup changed)")
+    plain = build_parser().parse_args(["--revert-network"])
+    other = sorted(
+        "--" + dest.replace("_", "-")
+        for dest, value in vars(args).items()
+        if dest != "revert_network" and value != getattr(plain, dest, value)
+    )
+    if other:
+        _say(
+            world,
+            f"rcm: --revert-network takes no other option ({', '.join(other)}) — it only undoes "
+            "what setup changed",
+        )
         return EXIT_USAGE
     request = elevated.Request(run_id=secrets.token_hex(16), user_sid="", mode="revert")
     try:

@@ -88,6 +88,9 @@ class Win:
         self.config = tmp_path / "cfg" / "server.toml"
         self.service = tmp_path / "cfg" / "service" / f"{LABEL}.xml"
         self.marked = kw.pop("marked", False)
+        self.recorded = kw.pop("recorded", [])
+        self.carried = kw.pop("carried", 7)  # 서버의 bind 주소를 가진 인터페이스 색인
+        self.bound: list[str] = []
         self.profile_list = [] if profiles is None else profiles
         self.xml = xml
         self.outcome = outcome or (
@@ -115,6 +118,12 @@ class Win:
         def clear():
             self.cleared += 1
 
+        def bind_index(host):
+            self.bound.append(host)
+            if isinstance(self.carried, BaseException):
+                raise self.carried
+            return self.carried
+
         fields = {
             "platform": "win32",
             "stdin": io.StringIO("" if answers is None else "\n".join(answers) + "\n"),
@@ -136,6 +145,8 @@ class Win:
             "task_xml": task_xml,
             "revert_wanted": lambda: self.marked,
             "clear_revert": clear,
+            "bind_index": bind_index,
+            "recorded_networks": lambda: list(self.recorded),
         }
         fields.update(kw)
         self.world = setup.World(**fields)
@@ -302,12 +313,70 @@ def test_wm44_yes_flag_never_asks_and_says_the_network_stays_public(home, tmp_pa
     assert win.world.stdin.read() == ""  # 아무것도 읽지 않았다
 
 
-def test_wm44_the_question_comes_once_for_all_public_networks(home, tmp_path):
-    two = [profile(), profile(name="Hotel", guid="{00000000-0000-0000-0000-000000000009}", index=9)]
-    win = Win(tmp_path, answers=["y"], profiles=two)
+OTHER_GUID = "{00000000-0000-0000-0000-000000000009}"
+HOTEL = profile(name="Hotel", guid=OTHER_GUID, index=9)
+
+
+def test_s3_only_the_network_that_carries_the_server_is_asked_about(home, tmp_path):
+    win = Win(tmp_path, answers=["y"], profiles=[profile(), HOTEL])
     assert win.setup(yes=False) == 0
-    assert len(win.requests[0].network) == 2
+    assert win.requests[0].network == (elevated.NetworkChange(guid=GUID, name=CAFE),)
     assert win.err.getvalue().count("(y/n)") == 1
+    assert "Hotel" not in win.err_at_elevate  # 질문은 그 망 하나만 말한다
+    assert "Hotel" in win.err.getvalue() and "left alone" in win.err.getvalue()
+
+
+def test_s3_the_bind_address_picks_the_interface(home, tmp_path):
+    win = Win(tmp_path, answers=["y"], profiles=[profile(), HOTEL], carried=9)
+    assert win.setup(yes=False) == 0
+    assert win.requests[0].network == (elevated.NetworkChange(guid=OTHER_GUID, name="Hotel"),)
+    assert win.bound == ["127.0.0.1"]
+    win = Win(tmp_path / "second", answers=["n"], profiles=[profile()])
+    (tmp_path / "second").mkdir()
+    assert win.setup("coordinator", "--bind", "0.0.0.0", yes=False) == 0
+    assert win.bound == ["0.0.0.0"]
+
+
+@pytest.mark.parametrize("carried", [None, OSError("GetAdaptersAddresses failed")])
+def test_s3_when_the_carrying_network_cannot_be_told_nothing_is_asked_or_changed(
+    home, tmp_path, carried
+):
+    win = Win(tmp_path, answers=[], profiles=[profile(), HOTEL], carried=carried)
+    assert win.setup(yes=False) == 0
+    assert win.requests[0].network == () and "(y/n)" not in win.err.getvalue()
+    text = win.err.getvalue()
+    assert "could not tell which network carries" in text and CAFE in text and "Hotel" in text
+
+
+def test_s3_a_carrying_interface_without_a_public_network_asks_nothing(home, tmp_path):
+    win = Win(tmp_path, answers=[], profiles=[profile("Private"), HOTEL], carried=7)
+    assert win.setup(yes=False) == 0
+    assert win.requests[0].network == () and "(y/n)" not in win.err.getvalue()
+    assert "Hotel" in win.err.getvalue() and "left alone" in win.err.getvalue()
+
+
+def test_s3_with_yes_the_other_public_networks_are_named_too(home, tmp_path):
+    win = Win(tmp_path, profiles=[profile(), HOTEL])
+    assert win.setup() == 0
+    assert win.requests[0].network == ()
+    assert CAFE in win.err.getvalue() and "Hotel" in win.err.getvalue()
+
+
+def test_s3_the_default_hook_finds_the_adapter_that_holds_the_bind_address(monkeypatch):
+    seen = [
+        winapi.Adapter("Wi-Fi", 7, 71, "192.0.2.5", True),
+        winapi.Adapter("Ethernet", 9, 6, "192.0.2.77", True),
+        winapi.Adapter("Off", 11, 6, "192.0.2.99", False),
+    ]
+    monkeypatch.setattr(winapi, "IS_WINDOWS", True)
+    monkeypatch.setattr(winapi, "ipv4_adapters", lambda: seen)
+    monkeypatch.setattr(setup, "_default_route_address", lambda: "192.0.2.77")
+    assert setup._bind_index("192.0.2.5") == 7
+    assert setup._bind_index("0.0.0.0") == 9  # 기본 경로의 인터페이스
+    assert setup._bind_index("192.0.2.99") is None  # 꺼진 인터페이스
+    assert setup._bind_index("192.0.2.1") is None
+    monkeypatch.setattr(winapi, "IS_WINDOWS", False)
+    assert setup._bind_index("192.0.2.5") is None
 
 
 def test_wm44_a_private_or_domain_network_is_not_asked_about(home, tmp_path):
@@ -456,3 +525,134 @@ def test_wm138_the_default_hooks_do_not_touch_this_machine_when_not_windows(monk
     assert setup._task_xml("x") is None
     out = setup._elevate(elevated.Request(run_id="a" * 32, user_sid=SID))
     assert out.code == 1 and "Windows" in "\n".join(out.lines)
+
+
+# ══ 라운드 1 검토 (F1 · S1 · S5) ═══════════════════════════════════════════════
+
+
+def test_f1_a_missing_summary_keeps_the_files_and_says_the_result_is_unknown(home, tmp_path):
+    def silent(req):  # 승격된 쪽이 돌았지만 이 실행의 요약을 남기지 않았다
+        return elevated.launch(
+            req,
+            run_elevated=lambda program, arguments: 0,
+            python="py",
+            environ={"ProgramData": str(tmp_path / "pd")},
+        )
+
+    win = Win(tmp_path, elevate=silent)
+    assert win.setup() == 1
+    assert win.config.exists() and win.service.exists()  # 작업이 이미 있을 수 있다 — 지우지 않는다
+    text = win.err.getvalue()
+    assert "result unknown" in text and "rcm doctor" in text and "setup" in text
+    assert "nothing was changed" not in text
+
+
+def test_f1_a_refusal_still_gives_the_files_back_but_an_unknown_result_does_not(home, tmp_path):
+    unknown = elevated.Outcome(1, ["result unknown: no summary"], unknown=True)
+    win = Win(tmp_path, outcome=lambda req: unknown)
+    assert win.setup() == 1
+    assert win.config.exists() and win.service.exists()
+    refused = elevated.Outcome(1, ["refused"], refused=True)
+    other = Win(tmp_path / "other", outcome=lambda req: refused)
+    (tmp_path / "other").mkdir()
+    assert other.setup() == 1
+    assert not other.config.exists() and not other.service.exists()
+
+
+def test_s1_the_installer_reads_the_summary_where_windows_says_programdata_is(home, monkeypatch):
+    seen: dict = {}
+    monkeypatch.setattr(winapi, "IS_WINDOWS", True)
+    monkeypatch.setattr(winapi, "program_data_folder", lambda: r"C:\PD")
+    monkeypatch.setenv("ProgramData", r"C:\Poison")
+    monkeypatch.setattr(
+        elevated, "launch", lambda req, **kw: seen.update(kw) or elevated.Outcome(0)
+    )
+    assert setup._elevate(elevated.Request(run_id="a" * 32, user_sid=SID)).code == 0
+    assert seen["environ"] == {"ProgramData": r"C:\PD"}
+
+
+def test_s1_when_windows_does_not_name_programdata_nothing_is_started(home, monkeypatch):
+    def broken():
+        raise OSError("no answer")
+
+    monkeypatch.setattr(winapi, "IS_WINDOWS", True)
+    monkeypatch.setattr(winapi, "program_data_folder", broken)
+    monkeypatch.setattr(elevated, "launch", lambda *a, **k: pytest.fail("started"))
+    out = setup._elevate(elevated.Request(run_id="a" * 32, user_sid=SID))
+    assert out.code == 1 and "nothing was changed" in " ".join(out.lines)
+
+
+MADE = {"guid": GUID, "name": CAFE, "before": "Public", "after": "Private", "state": "changed"}
+
+
+def test_s5_a_revert_that_would_make_the_server_network_public_is_asked_about_once(home, tmp_path):
+    win = Win(tmp_path, marked=True, recorded=[MADE], answers=["y"], profiles=[profile("Private")])
+    assert win.setup(yes=False) == 0
+    (req,) = win.requests
+    assert req.revert is True and req.keep == (GUID,) and req.network == ()
+    assert win.err.getvalue().count("(y/n)") == 1
+    assert "Private" in win.err_at_elevate and "Public" in win.err_at_elevate
+    assert win.cleared == 1
+
+
+def test_s5_no_lets_the_revert_run_and_warns_that_the_server_cannot_be_reached(home, tmp_path):
+    win = Win(tmp_path, marked=True, recorded=[MADE], answers=["n"], profiles=[profile("Private")])
+    assert win.setup(yes=False) == 0
+    assert win.requests[0].keep == ()
+    assert "Public" not in win.err_at_elevate.split("(y/n)")[-1]  # 답한 뒤에야 경고가 나온다
+    text = win.err.getvalue()
+    assert f"the network {CAFE} is Public" in text and "cannot be reached" in text
+
+
+def test_s5_without_questions_the_network_stays_private_and_the_run_says_so(home, tmp_path):
+    win = Win(tmp_path, marked=True, recorded=[MADE], profiles=[profile("Private")])
+    assert win.setup() == 0
+    assert win.requests[0].keep == (GUID,)
+    assert "stays Private" in win.err.getvalue() and win.world.stdin.read() == ""
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["not marked", "other interface", "category changed since", "other name", "unreadable"],
+)
+def test_s5_nothing_is_asked_when_the_revert_would_not_make_the_server_network_public(
+    home, tmp_path, case
+):
+    kw = dict(marked=True, recorded=[MADE], answers=[], profiles=[profile("Private")])
+    if case == "not marked":
+        kw["marked"] = False
+    elif case == "other interface":
+        kw["carried"] = 9
+    elif case == "category changed since":
+        kw["profiles"] = [profile("DomainAuthenticated")]
+    elif case == "other name":
+        kw["recorded"] = [{**MADE, "name": "Another"}]
+    else:
+        kw["recorded"] = ["not a record", {"guid": 7}]
+    win = Win(tmp_path, **kw)
+    assert win.setup(yes=False) == 0
+    assert win.requests[0].keep == () and "(y/n)" not in win.err.getvalue()
+
+
+def test_s5_an_unreadable_record_is_no_record(home, tmp_path):
+    def broken():
+        raise OSError("not trusted")
+
+    win = Win(tmp_path, marked=True, answers=[], profiles=[profile("Private")])
+    win.world.recorded_networks = broken
+    assert win.setup(yes=False) == 0
+    assert win.requests[0].keep == ()
+
+
+def test_s5_the_default_record_hook_reads_the_trusted_record(home, monkeypatch):
+    seen = []
+    doc = {"network": {"profiles": [MADE, "x"]}}
+    monkeypatch.setattr(winapi, "IS_WINDOWS", True)
+    monkeypatch.setattr(winapi, "program_data_folder", lambda: r"C:\PD")
+    monkeypatch.setattr(
+        setup.installed, "read", lambda environ=None, **kw: seen.append(environ) or doc
+    )
+    assert setup._recorded_networks() == [MADE]
+    assert seen == [{"ProgramData": r"C:\PD"}]
+    monkeypatch.setattr(winapi, "IS_WINDOWS", False)
+    assert setup._recorded_networks() == []
