@@ -33538,6 +33538,20 @@ MUTANTS = (
             "test_wm13_a_key_other_accounts_can_read_stops_serve_with_the_icacls_line",
         ),
     ),
+    Mutant(
+        # M14 PR4 — Windows 의 HTTP 서버가 독점으로 묶지 않는다. 같은 포트에 둘째 서버가 뜬다(WM10)
+        name="win-http-bind-not-exclusive",
+        path="src/remote_ci_monitor/server.py",
+        old=(
+            "            winapi.exclusive_bind(self.socket)"
+            "  # mutcheck: win-http-bind-not-exclusive\n"
+        ),
+        new="            pass\n",
+        tests=(
+            "tests/test_m14_pr4_bind.py::"
+            "test_wm10_windows_binds_exclusively_before_the_bind_and_never_reuses_the_address",
+        ),
+    ),
 )
 
 

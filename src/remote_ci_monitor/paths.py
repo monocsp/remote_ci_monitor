@@ -365,6 +365,17 @@ def logs_dir(*, environ: Mapping[str, str] | None = None, home: Path | None = No
     return _pick("logs", None, old, _env(environ))
 
 
+def service_log_dir(manager: str, home: Path, *, environ: Mapping[str, str] | None = None) -> Path:
+    """서비스(launchd · systemd · 작업 스케줄러)의 로그가 놓일 폴더. Windows 의 작업 스케줄러는 새
+    배치의 logs 자리고, 나머지는 `core.setup.log_dir` 그대로다(M14 PR4, 인계 · 되기가 Windows 메인을
+    만나는 자리)."""
+    from remote_ci_monitor.core import setup as core_setup
+
+    if winapi.IS_WINDOWS and manager == core_setup.TASK:
+        return logs_dir(environ=environ, home=home)
+    return core_setup.log_dir(manager, home)
+
+
 def keeper_log(*, environ: Mapping[str, str] | None = None, home: Path | None = None) -> Path:
     """지킴이의 로그 파일."""
     return logs_dir(environ=environ, home=home) / KEEPER_LOG

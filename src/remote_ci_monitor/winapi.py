@@ -748,3 +748,19 @@ def announce_environment() -> None:
     )
     # 모든 창에 WM_SETTINGCHANGE 를. 멈춘 창은 기다리지 않는다(SMTO_ABORTIFHUNG)
     call(0xFFFF, 0x1A, 0, "Environment", 0x2, 1000, None)
+
+
+# ── 소켓 ────────────────────────────────────────────────────────────────────
+
+
+def exclusive_bind(sock: Any) -> None:
+    """바인드하기 **전에** 이 소켓이 포트를 독점하게 한다(`SO_EXCLUSIVEADDRUSE`, M14 결정 725).
+
+    Windows 의 `SO_REUSEADDR` 는 두 번째 프로세스가 같은 포트에 바인드하게 둔다. 독점이면 둘째는
+    「주소 사용 중」으로 실패한다. Windows 가 아니면 `OSError` 다."""
+    import socket
+
+    option = getattr(socket, "SO_EXCLUSIVEADDRUSE", None)
+    if option is None:
+        raise OSError("SO_EXCLUSIVEADDRUSE is only on Windows")
+    sock.setsockopt(socket.SOL_SOCKET, option, 1)

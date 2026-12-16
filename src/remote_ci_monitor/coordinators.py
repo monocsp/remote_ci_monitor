@@ -859,7 +859,7 @@ class CoordinatorsMixin:
 def _register_worker_service(config: ServerConfig, target: Path) -> None:
     """워커 서비스를 올리고 시작한다(§4.8 3 — 서비스 파일은 §4.5 6 과 같은 함수로 만든다).
     서버 서비스는 건드리지 않는다."""
-    from remote_ci_monitor import install
+    from remote_ci_monitor import install, paths
     from remote_ci_monitor import setup as rcm_setup
     from remote_ci_monitor.core import setup as core_setup
 
@@ -869,7 +869,7 @@ def _register_worker_service(config: ServerConfig, target: Path) -> None:
     label = worker_service_label()
     rcm, _ = rcm_setup.find_rcm()
     home = install.SYSTEM.home()
-    log_file = core_setup.log_dir(manager, home) / core_setup.log_file_name(label)
+    log_file = paths.service_log_dir(manager, home) / core_setup.log_file_name(label)
     plan = SimpleNamespace(role="worker", config=target)
     data = rcm_setup._render_service(
         plan,

@@ -16,10 +16,8 @@ import contextlib
 import hashlib
 import hmac
 import json
-import os
 import re
 import secrets
-import shutil
 import sqlite3
 import sys
 import threading
@@ -31,6 +29,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from remote_ci_monitor import fsops
 from remote_ci_monitor.core import artifacts, outcome
 from remote_ci_monitor.core import devices as device_rules
 from remote_ci_monitor.core import handover as handover_rules
@@ -1603,10 +1602,10 @@ class Store:
             final.parent.mkdir(parents=True, exist_ok=True)
             _copy_database(self.path, tmp)
             _verify_copy(tmp, old)
-            os.replace(tmp, final)
+            fsops.replace(tmp, final)
         except Exception as e:  # noqa: BLE001 — 원인이 무엇이든 마이그레이션을 시작하면 안 된다
             with contextlib.suppress(OSError):
-                tmp.unlink()
+                fsops.unlink(tmp)
             raise StoreError(
                 f"migration backup failed ({type(e).__name__}: {e}) — the database was not "
                 f"changed. Free space or fix {final.parent}, then start again"
@@ -1624,7 +1623,7 @@ class Store:
             return
         for _version, p in found[:-BACKUPS_KEPT] if len(found) > BACKUPS_KEPT else []:
             try:
-                p.unlink()
+                fsops.unlink(p)
             except OSError as e:
                 self._log(f"warning: could not remove old backup {p.name}: {e}")
 
@@ -2442,8 +2441,8 @@ class Store:
         staging = root / ".staging"
         if staging.is_dir():
             for entry in staging.iterdir():
-                shutil.rmtree(entry, ignore_errors=True) if entry.is_dir() else entry.unlink(
-                    missing_ok=True
+                fsops.rmtree(entry, ignore_errors=True) if entry.is_dir() else fsops.unlink(
+                    entry, missing_ok=True
                 )
         conn = self._conn()
         conn.execute("BEGIN IMMEDIATE")
@@ -2487,7 +2486,7 @@ class Store:
         if root.is_dir():  # 행 없는 설치 디렉터리 — 커밋 전에 죽은 자국이다(§9 ④)
             for entry in root.iterdir():
                 if entry.is_dir() and entry.name.isdigit() and int(entry.name) not in known:
-                    shutil.rmtree(entry, ignore_errors=True)
+                    fsops.rmtree(entry, ignore_errors=True)
         return interrupted, gone
 
     # ── 보관함 (M5p) ─────────────────────────────────────────────────────────

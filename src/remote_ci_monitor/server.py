@@ -19,17 +19,18 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import errno
 import fnmatch
 import gzip
 import hashlib
 import hmac
+import http.client
 import importlib.resources
 import ipaddress
 import json
 import mimetypes
 import os
 import re
-import shutil
 import signal
 import socket
 import socketserver
@@ -47,7 +48,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
-from remote_ci_monitor import __version__, device_ssh
+from remote_ci_monitor import __version__, device_ssh, fsops, winapi, winfiles
 from remote_ci_monitor import leave as leave_proof
 from remote_ci_monitor.capabilities import (
     CHECK_LABEL,
@@ -87,7 +88,7 @@ from remote_ci_monitor.config import (
     tool_warnings,
 )
 from remote_ci_monitor.coordinators import CoordinatorsMixin, check_on_start, retire_on_start
-from remote_ci_monitor.core import admission, jobenv, outcome, routing
+from remote_ci_monitor.core import admission, jobenv, outcome, routing, winrules
 from remote_ci_monitor.core import artifacts as art
 from remote_ci_monitor.core import devices as device_rules
 from remote_ci_monitor.core import pairing as pair_core
@@ -3373,7 +3374,7 @@ class App(
                 current = ""
             if current == sha and (workspace / ".git").exists():
                 return workspace, sha
-            shutil.rmtree(workspace, ignore_errors=True)
+            fsops.rmtree(workspace, ignore_errors=True)
             with contextlib.suppress(OSError):
                 stamp.unlink()
             try:
@@ -3381,7 +3382,7 @@ class App(
                     mirror, workspace, sha, timeout=self.config.server.git_fetch_timeout_seconds
                 )
             except GitError as e:
-                shutil.rmtree(workspace, ignore_errors=True)
+                fsops.rmtree(workspace, ignore_errors=True)
                 raise ApiError(
                     502,
                     f"checkout of {branch} failed: {_safe(str(e))[-60:]}",
@@ -3612,7 +3613,7 @@ class App(
         sha 는 `--status` 의 짧은 기억이 키로 쓴다(§17-4)."""
         workspace, sha = self._branch_checkout(repo, "driver")
         path = workspace / driver
-        if not path.is_file() or not path.stat().st_mode & 0o111:
+        if not driver_runnable(path):
             raise ApiError(
                 409,
                 f"driver '{driver}' is not an executable file in the checkout",
@@ -4131,7 +4132,7 @@ class App(
     def purge_bundle(self, job_id: int, state: str, now: datetime) -> bool:
         """묶음 파일을 지우고 표시한다. **물리적으로 지운 뒤에** 지웠다고 말한다(§7)."""
         try:
-            shutil.rmtree(self.artifacts_dir(job_id))
+            fsops.rmtree(self.artifacts_dir(job_id))
         except FileNotFoundError:
             pass
         except OSError as e:
@@ -5813,7 +5814,7 @@ class App(
                         code="tar_sent",
                         **_upload_conflict(current),
                     )
-                os.replace(tmp, job_dir / "manifest.json")
+                fsops.replace(tmp, job_dir / "manifest.json")
                 self.store.update_source_fields(job_id, cached_bytes=cached_bytes, uploaded_bytes=0)
                 self.store.update_received(job_id, 0, now)  # PUT 이 안 오면 abandon 경로가 덮는다
                 state = UPLOADING
@@ -5963,7 +5964,7 @@ class App(
                         if size != expected.get(name):
                             raise ApiError(400, "snapshot rejected: blob size mismatch")
                         if not final.exists():  # 있으면 다른 잡이 먼저 올렸다 — 내용이 같다
-                            tmp.replace(final)
+                            fsops.replace(tmp, final)
                     finally:
                         tmp.unlink(missing_ok=True)  # 실패 · 중복 · OSError 어느 쪽이든 .part 없음
                     got.add(name)
@@ -6364,7 +6365,7 @@ class App(
                     code="manifest_sent",
                     **_upload_conflict(current),
                 )
-            part.replace(final)
+            fsops.replace(part, final)
             self.store.update_source_fields(job.id, uploaded_bytes=received, cached_bytes=0)
             if not self.store.mark_uploaded(job.id, received, self.now_fn()):
                 final.unlink(missing_ok=True)
@@ -6568,7 +6569,7 @@ class App(
                     raise ApiError(
                         409, f"job was {st} during upload", **_upload_conflict(current, st)
                     )
-                os.replace(tmp, job_dir / "manifest.json")
+                fsops.replace(tmp, job_dir / "manifest.json")
                 self.store.update_source_fields(new_id, cached_bytes=cached, uploaded_bytes=0)
                 self.store.update_received(new_id, 0, now)
                 state, _ = self._finish_cached_upload(
@@ -8610,9 +8611,53 @@ def _int_param(
     return v
 
 
+def make_data_dir(data_dir: Path, log: Callable[[str], None]) -> None:
+    """서버의 `data_dir` 을 만든다. POSIX 는 `mkdir -p` 그대로다. Windows 는 새 폴더를 나 · SYSTEM ·
+    Administrators 만 적힌 접근 목록으로 만든다(F14). 이미 있는 폴더가 남에게 열려 있어도 거절하지
+    않고 경고 한 줄만 남긴다 — POSIX 도 폴더의 모드는 거절하지 않는다."""
+    if not winapi.IS_WINDOWS:
+        data_dir.mkdir(parents=True, exist_ok=True)
+        return
+    data_dir.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        winfiles.make_private_folder(data_dir)
+    except FileExistsError:
+        problem = winfiles.private_problem(data_dir)
+        if problem is not None:
+            log(f"warning: {data_dir}: {problem} — fix it with: {winfiles.private_fix(data_dir)}")
+
+
+def driver_runnable(path: Path, *, pathext: str | None = None) -> bool:
+    """릴리스 드라이버가 실행할 수 있는 파일인가. POSIX 는 실행 비트가 있는 일반 파일이다.
+    Windows 는 모드에 실행 비트가 없으므로 일반 파일이고 확장자가 `PATHEXT` 에 있어야 한다(결정
+    726).
+    `PATHEXT` 가 없으면 Windows 의 기본 넷이다. 확장자 없는 파일 · `.ps1` 은 그 컴퓨터가 실행
+    확장자로 두지 않았다면 POSIX 의 「not executable」 과 같게 거절한다."""
+    if not path.is_file():
+        return False
+    if not winapi.IS_WINDOWS:
+        return bool(path.stat().st_mode & 0o111)
+    if pathext is None:
+        pathext = os.environ.get("PATHEXT")
+    return path.suffix.lower() in winrules.pathext_order(pathext)
+
+
+#: Windows 에서 「주소 사용 중」으로 실패한 바인드를 다시 해 보는 시간과 간격(초, M14 결정 725)
+BIND_RETRY_SECONDS = 15.0
+BIND_RETRY_STEP_SECONDS = 0.5
+#: WSAEADDRINUSE · WSAEACCES — 포트가 이미 잡혀 있다(`SO_REUSEADDR` 로 잡힌 포트에 독점으로 묶을 때)
+_WSA_TAKEN = (10048, 10013)
+
+
 class RcmHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
-    allow_reuse_address = True
+
+    @property
+    def allow_reuse_address(self) -> bool:  # type: ignore[override]
+        """POSIX 는 `SO_REUSEADDR`(재시작 직후 TIME_WAIT). Windows 의 `SO_REUSEADDR` 는 두 번째
+        프로세스가 같은 포트에 묶게 두므로 쓰지 않고 `server_bind` 가 독점으로 묶는다(결정 725)."""
+        return not winapi.IS_WINDOWS
+
     # listen 백로그. socketserver 기본은 5 라 연결 6 개가 한꺼번에 오면 macOS 가 남는 것을 끊었다
     # (클라이언트에는 BrokenPipe/ConnectionReset — 동시 취소 시험이 10 번에 한 번 빨개졌다).
     # 워커 · 웹 · `rcm wait` 여럿이 겹치는 운영도 같다. 동시 처리 상한은 여전히 `slots` 가 정한다.
@@ -8637,6 +8682,8 @@ class RcmHTTPServer(ThreadingHTTPServer):
     def server_bind(self) -> None:
         # HTTPServer.server_bind 는 socket.getfqdn() 으로 역방향 DNS 를 조회한다 — macOS 에서
         # 수십 초 멈출 수 있다(CI 에서 실측). 이름은 쓰지 않으므로 조회를 건너뛴다.
+        if winapi.IS_WINDOWS:
+            winapi.exclusive_bind(self.socket)  # mutcheck: win-http-bind-not-exclusive
         socketserver.TCPServer.server_bind(self)
         host, port = self.server_address[:2]
         self.server_name = str(host)
@@ -8646,6 +8693,63 @@ class RcmHTTPServer(ThreadingHTTPServer):
         # 소켓 오류 스택을 stderr 에 쏟지 않는다(debug 에만)
         if self.app is not None and self.app.debug:
             super().handle_error(request, client_address)
+
+
+def health_answers(address: tuple[str, int], *, timeout: float = 1.0) -> bool:
+    """그 주소의 포트에서 어떤 서버가 `/api/health` 에 답하는가. 답이 오면 참이다(상태 코드는 안
+    가린다). 모든 주소(`0.0.0.0` · `::`)에 묶었으면 같은 컴퓨터의 loopback 에 묻는다."""
+    host, port = address[0], address[1]
+    if host in ("", "0.0.0.0"):
+        host = "127.0.0.1"
+    elif host == "::":
+        host = "::1"
+    conn = http.client.HTTPConnection(host, port, timeout=timeout)
+    try:
+        conn.request("GET", "/api/health")
+        conn.getresponse().read()
+        return True
+    except (OSError, http.client.HTTPException):
+        return False
+    finally:
+        conn.close()
+
+
+def _address_taken(error: OSError) -> bool:
+    return error.errno in (errno.EADDRINUSE, errno.EACCES) or winapi.error_code(error) in _WSA_TAKEN
+
+
+def bind_server(
+    address: tuple[str, int],
+    *,
+    make: Callable[[tuple[str, int]], Any] | None = None,
+    answers: Callable[[tuple[str, int]], bool] | None = None,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+) -> Any:
+    """포트를 잡는다(`RcmHTTPServer(address)`). POSIX 는 한 번 해 보고 오류를 그대로 올린다.
+
+    Windows 는 바인드가 「주소 사용 중」으로 실패하면 그 포트의 `/api/health` 가 답하는지 본다.
+    답하는 서버가 있으면 기다리지 않고 바로 「Address already in use」로 끝난다(POSIX 와 같은 줄과
+    종료 코드). 답하지 않을 때만 `BIND_RETRY_SECONDS` 까지 `BIND_RETRY_STEP_SECONDS` 간격으로
+    다시 한다 — 서버를 죽이고 지킴이가 곧 다시 띄울 때 연결이 남은 포트를 위한 것이다(WM97)."""
+    build = make or RcmHTTPServer
+    asked = answers or health_answers
+    deadline: float | None = None
+    while True:
+        try:
+            return build(address)
+        except OSError as e:
+            if not winapi.IS_WINDOWS or not _address_taken(e):
+                raise
+            taken = OSError(errno.EADDRINUSE, "Address already in use")
+            if asked(address):
+                raise taken from e
+            now = clock()
+            if deadline is None:
+                deadline = now + BIND_RETRY_SECONDS
+            if now >= deadline:
+                raise taken from e
+        sleep(BIND_RETRY_STEP_SECONDS)
 
 
 def make_server(app: App, *, bind: str | None = None, port: int | None = None) -> RcmHTTPServer:
@@ -8700,10 +8804,10 @@ def serve(
     # 개수는 미리 안다: port · database · presets + App.start 가 켜는 일곱.
     progress = Startup(STARTUP_STEPS, log=log_line, now=time.monotonic)
     began = time.monotonic()
-    httpd = RcmHTTPServer((config.server.bind, config.server.port))
+    httpd = bind_server((config.server.bind, config.server.port))
     bound_at = time.monotonic()
     try:
-        data_dir.mkdir(parents=True, exist_ok=True)
+        make_data_dir(data_dir, log_line)
         store = Store(data_dir / "rcm.sqlite3")
     except BaseException:
         httpd.server_close()

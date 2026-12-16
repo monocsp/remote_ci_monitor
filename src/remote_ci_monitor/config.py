@@ -1896,6 +1896,17 @@ def _check_include_stat(path: Path, st: os.stat_result) -> None:
     약속이 무너진다. server.toml 자신에게는 이 규칙을 붙이지 않는다(기존 설치를 깨지 않는다)."""
     if not stat.S_ISREG(st.st_mode):
         raise ConfigError(f"{path}: an included file must be a regular file")
+    if winapi.IS_WINDOWS:
+        # Windows 의 모드 비트와 `st_uid` 는 가짜다(F21) — 소유자와 쓰기 접근 목록으로 본다
+        if not winfiles.owned_by_me(path):
+            raise ConfigError(f"{path}: an included file must be owned by the user running rcm")
+        problem = winfiles.replace_problem(path)
+        if problem is not None:
+            raise ConfigError(
+                f"{path}: an included file must not be writable by other accounts ({problem}) — "
+                f"fix it with: {winfiles.private_fix(path)}"
+            )
+        return
     geteuid = getattr(os, "geteuid", None)
     if geteuid is not None and st.st_uid != geteuid():
         raise ConfigError(
@@ -1914,7 +1925,7 @@ def _load_include_toml(path: Path) -> dict[str, Any]:
     파일과 읽은 파일이 같아야 검사가 뜻이 있다. `O_NONBLOCK` 은 FIFO 에서 열기가 멈추지 않게 한다
     (일반 파일에는 아무 효과가 없고, FIFO 는 아래 regular file 검사가 거절한다)."""
     try:
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
     except FileNotFoundError:
         raise ConfigError(f"included file not found: {path}") from None
     except OSError as e:

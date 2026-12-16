@@ -35,6 +35,7 @@ from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
 from typing import Any, BinaryIO
 
+from remote_ci_monitor import fsops, winapi, winfiles
 from remote_ci_monitor.client import ClientError
 from remote_ci_monitor.config import TREE_CACHE_MIN_BYTES
 from remote_ci_monitor.core.manifest import (
@@ -63,6 +64,9 @@ BUSY_RETRY_SECONDS = (0.5, 1.0, 2.0)
 _CHUNK = 65536
 _SHA_RE = re.compile(r"[0-9a-f]{64}")
 _NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+# Windows 에는 둘 다 없고 바이트 그대로 열려면 `O_BINARY` 가 있어야 한다. POSIX 에서는 0 이다
+_NONBLOCK = getattr(os, "O_NONBLOCK", 0)
+_BINARY = getattr(os, "O_BINARY", 0)
 
 
 class CacheFallback(Exception):
@@ -240,7 +244,13 @@ class TreeCache:
             self._hook(event, sha)
 
     def _private_dir(self, path: Path) -> None:
-        """0700 인 폴더를 만든다(이미 있으면 모드만 맞춘다). 파일이 있으면 OSError."""
+        """0700 인 폴더를 만든다(이미 있으면 모드만 맞춘다). 파일이 있으면 OSError.
+
+        Windows 는 모드가 아니라 접근 목록이다: 나 · SYSTEM · Administrators 만 적힌 폴더로 만들고,
+        이미 있는 폴더가 남에게 열려 있으면 고치지 않고 쓰지 않는다(이유 한 줄, F18 · WM21)."""
+        if winapi.IS_WINDOWS:
+            self._private_dir_windows(path)
+            return
         if path.is_symlink():
             # 링크를 따라가 다른 폴더의 권한을 바꾸지 않는다(캐시는 이 폴더 자신이어야 한다)
             raise CacheFallback("the cache folder is a link")
@@ -251,6 +261,19 @@ class TreeCache:
                 raise
         if (path.stat().st_mode & 0o777) != DIR_MODE:
             os.chmod(path, DIR_MODE)
+
+    @staticmethod
+    def _private_dir_windows(path: Path) -> None:
+        if os.path.lexists(path) and winfiles.is_reparse(path):
+            raise CacheFallback("the cache folder is a link")
+        try:
+            winfiles.make_private_folder(path)
+        except FileExistsError:
+            if not path.is_dir():
+                raise
+            problem = winfiles.private_problem(path)
+            if problem is not None:
+                raise CacheFallback(f"the cache folder is not private ({problem})") from None
 
     def _scan(self) -> tuple[list[tuple[str, int, float]], list[tuple[str, float]]]:
         """(blob 의 (이름, 크기, mtime), `.part` 의 (상대 경로, mtime)). 폴더가 없으면 비었다."""
@@ -298,9 +321,9 @@ class TreeCache:
     def _clear(path: Path) -> None:
         """그 자리에 있는 것을 치운다 — 폴더면 통째로(링크는 따라가지 않는다). 없으면 그대로."""
         if path.is_dir() and not path.is_symlink():
-            shutil.rmtree(path)
+            fsops.rmtree(path)
         else:
-            path.unlink(missing_ok=True)
+            fsops.unlink(path, missing_ok=True)
 
     def _present(self, sha: str) -> bool:
         """그 blob 이 보통 파일로 있나. 있는 것이 FIFO · 링크 · 폴더 · 장치면 치우고 없다고 답한다 —
@@ -336,7 +359,7 @@ class TreeCache:
                 blobs, parts = self._scan()
                 now = self._now()
                 for rel in stale_parts(parts, now):
-                    (self.root / rel).unlink(missing_ok=True)
+                    fsops.unlink(self.root / rel, missing_ok=True)
                 for sha in idle_plan([(n, m) for n, _s, m in blobs], now):
                     self._unlink_blob(sha)
         except (OSError, CacheFallback):
@@ -381,7 +404,7 @@ class TreeCache:
         try:
             self._materialize(client, job_id, workspace, limit)
         except BaseException as e:
-            shutil.rmtree(workspace, ignore_errors=True)
+            fsops.rmtree(workspace, ignore_errors=True)
             if isinstance(e, CacheFallback):
                 raise
             if isinstance(e, ClientError):
@@ -454,9 +477,13 @@ class TreeCache:
         self._private_dir(dest.parent)
         part_name = f".{sha}.{os.getpid()}.{threading.get_ident()}.part"  # 쓰는 쪽마다 다르다
         part = dest.parent / part_name
-        fd = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _NOFOLLOW, FILE_MODE)
+        if winapi.IS_WINDOWS:
+            fd = winfiles.create_private(part)  # 첫 바이트 전부터 나 · SYSTEM · Administrators 만
+        else:
+            fd = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _NOFOLLOW, FILE_MODE)
         try:
-            os.fchmod(fd, FILE_MODE)
+            if not winapi.IS_WINDOWS:
+                os.fchmod(fd, FILE_MODE)
             digest = hashlib.sha256()
             written = 0
             with os.fdopen(fd, "wb") as out:
@@ -472,11 +499,11 @@ class TreeCache:
             self._note("part_written", sha)
             with self._lock:
                 if self._present(sha):
-                    part.unlink(missing_ok=True)  # 다른 레인이 먼저 놓았다 — 내용은 같다
+                    fsops.unlink(part, missing_ok=True)  # 다른 레인이 먼저 놓았다 — 내용은 같다
                 else:
-                    os.replace(part, dest)  # 보통 파일이 아닌 것이 있었다면 `_present` 가 치웠다
+                    fsops.replace(part, dest)  # 보통 파일이 아닌 것이 있었다면 `_present` 가 치웠다
         except BaseException:
-            part.unlink(missing_ok=True)
+            fsops.unlink(part, missing_ok=True)
             raise
 
     def _assemble(
@@ -489,8 +516,15 @@ class TreeCache:
     ) -> None:
         """`assemble_plan` 의 순서로: 디렉터리, 파일(캐시에서 복사하며 sha256), 링크. 하드링크는
         쓰지 않는다 — 잡이 파일을 고치면 캐시가 깨진다."""
+        if winapi.IS_WINDOWS and manifest.links:
+            # Windows 의 링크는 파일용과 폴더용이 다르고 만들 권한이 계정마다 다르다 — 캐시 길로
+            # 만들지 않는다. 링크를 만드는 규칙은 전체 tar 길(`materialize`)이 한 곳에 있다(WM22)
+            raise CacheFallback(
+                f"the snapshot has symbolic links ({manifest.links[0].path}) — "
+                "Windows unpacks them from the whole tar"
+            )
         if workspace.exists():
-            shutil.rmtree(workspace)
+            fsops.rmtree(workspace)
         workspace.mkdir(parents=True)
         for op in assemble_plan(manifest):
             target = workspace / op.path
@@ -517,7 +551,7 @@ class TreeCache:
             self._note("copy", sha)
             if self._copy_checked(sha, mode, target, declared[sha]):
                 return
-            target.unlink(missing_ok=True)
+            fsops.unlink(target, missing_ok=True)
             self._unlink_blob(sha)
             if attempt == 2:
                 raise CacheFallback("a cached blob keeps failing its hash")
@@ -529,10 +563,13 @@ class TreeCache:
         copied = 0
         # O_NONBLOCK: 그 자리가 FIFO 로 바뀌었어도 열기에서 막히지 않는다. 보통 파일이 아니면 지우고
         # 한 번 다시 받는다
-        with os.fdopen(os.open(src, os.O_RDONLY | os.O_NONBLOCK | _NOFOLLOW), "rb") as fin:
+        if winapi.IS_WINDOWS and winfiles.is_reparse(src):
+            return False  # 링크 · 정션이 blob 자리에 있다 — 따라가지 않고 지우고 다시 받는다
+        flags = os.O_RDONLY | _NONBLOCK | _NOFOLLOW | _BINARY
+        with os.fdopen(os.open(src, flags), "rb") as fin:
             if not stat.S_ISREG(os.fstat(fin.fileno()).st_mode):
                 return False
-            fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _NOFOLLOW, 0o600)
+            fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _NOFOLLOW | _BINARY, 0o600)
             with os.fdopen(fd, "wb") as out:
                 while chunk := fin.read(_CHUNK):
                     copied += len(chunk)
