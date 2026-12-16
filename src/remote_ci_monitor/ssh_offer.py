@@ -487,11 +487,28 @@ class SshOffer:
                 self.log(f"ssh: {probe.name} is open to other accounts — {problem}")
                 return Plan(why="keys_file_shared")
         keys = env.host_keys()
+        if windows and not keys:
+            keys = self._scan_host_keys(port)  # 승격 없는 계정은 sshd 의 호스트 키 파일을 못 읽는다
         if not keys or not user or sf.USER_RE.fullmatch(user) is None:
             return Plan(why="self_test_failed")
         if not self._self_test(path, port, user):
             return Plan(why="self_test_failed")
         return Plan(path=path, port=port, user=user, host_keys=keys[:3])
+
+    def _scan_host_keys(self, port: int) -> list[str]:
+        """루프백 `ssh-keyscan` 이 받은 호스트 키(꼴이 맞는 것만, 셋까지). sshd 가 이 컴퓨터 안에서
+        내는 키라 파일을 읽는 것과 같다. 못 받으면 빈 목록이다."""
+        rc, out = self.env.run(
+            ["ssh-keyscan", "-T", "5", "-p", str(port), "127.0.0.1"], timeout=SELFTEST_TIMEOUT
+        )
+        found: list[str] = []
+        for line in out.splitlines() if rc == 0 else []:
+            parts = line.split()
+            if len(parts) == 3 and not line.startswith("#"):
+                key = f"{parts[1]} {parts[2]}"
+                if sf.HOSTKEY_RE.fullmatch(key) and key not in found:
+                    found.append(key)
+        return found[:3]
 
     def _want_admin_key(self) -> None:
         """승격된 쪽이 볼 표시. 쓰지 못해도 제안은 그대로 간다 — 표시가 없으면 doctor 가 말한다."""
