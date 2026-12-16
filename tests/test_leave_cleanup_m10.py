@@ -791,3 +791,34 @@ def test_lv170_a_piece_left_over_is_swept_at_every_start_and_the_delay_can_be_st
         leave_cleanup.SWEEP_DELAY = 0.0
     assert not done and piece.exists(), "a stop during the delay ends the sweep before deleting"
     assert waited and set(waited) == {0.2}
+
+
+def _front_folder_with_marker(pc, age: float) -> Path:
+    """Windows 앞단이 따라가기 재시작에서 잠금을 놓은 뒤 남긴 폴더(잠금은 비었고
+    `restarting` 만 있다)."""
+    import json
+    import time
+
+    folder = pc.data / "worker-sessions" / ("c" * 32)
+    folder.mkdir(parents=True)
+    (folder / "restarting").write_text(json.dumps({"pid": 7, "at": time.time() - age}))
+    return folder
+
+
+def test_wm96_a_front_folder_in_its_restart_gap_counts_as_a_live_worker(pc):
+    # WM96 — 잠금이 풀린 틈에도 `restarting` 표식이 60초 안이면 치우기는 돌지 않는다
+    pc.fill()
+    folder = _front_folder_with_marker(pc, 5.0)
+    out = pc.clean(inside=False)
+    assert out.state == "live_worker"
+    assert len(pc.present()) == 12 and pc.config.exists()
+    assert (folder / "restarting").exists()
+    assert any("a worker is still running on this computer" in line for line in pc.logs)
+
+
+def test_wm96_a_marker_older_than_sixty_seconds_is_ignored_and_removed_by_the_cleanup(pc):
+    pc.fill()
+    folder = _front_folder_with_marker(pc, 120.0)
+    out = pc.clean(inside=False)
+    assert out.state == "done"
+    assert not (folder / "restarting").exists()

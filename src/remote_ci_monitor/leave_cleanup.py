@@ -442,10 +442,23 @@ def _check_workers(
         sessions = sorted(e for e in os.listdir(folder) if SESSION_RE.match(e) and e != own_session)
     except OSError:
         return None, fds
+    from remote_ci_monitor import worker_launch
+
     for session in sessions:
         path = folder / session
         if not path.is_dir():
             continue
+        # Windows rcmw 앞단이 따라가기 재시작에서 잠금을 놓은 틈 — 새 앞단이 쥘 때까지
+        # 60초 안이면 살아 있는 워커다
+        gap = worker_launch.restart_in_progress(path, time.time())
+        if gap:  # mutcheck: rcmw-win-restart-gap-ignored
+            for held in fds:
+                os.close(held)
+            log(
+                "a worker is still running on this computer; it removes its settings when "
+                "its jobs end"
+            )
+            return "live_worker", []
         fd = rw.try_lock(path / "lock")
         if fd is None:
             for held in fds:

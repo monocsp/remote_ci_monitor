@@ -28,6 +28,7 @@ import hashlib
 import json
 import os
 import platform
+import secrets
 import shutil
 import signal
 import stat
@@ -36,7 +37,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -771,6 +772,11 @@ FRONT_WAIT_SLICE = 0.2
 #: 이 코드들에서만 잠금을 놓는다
 RELEASE_CODES = (FRONT_EXIT_RESTART, FRONT_EXIT_LEAVING, FRONT_EXIT_LEFT)
 FRONT_STATE_FILE = "rcmw.json"
+#: 따라가기 재시작의 틈(잠금을 놓은 뒤 새 앞단이 다시 쥘 때까지)을 알리는 표식. 놓기 직전에
+#: 적고(`{pid, at}`) 새 앞단이 잠금을 쥔 다음 지운다. 이 시간보다 오래된 표식은 버려진 것으로
+#: 보고 무시한다(초)
+RESTARTING_FILE = "restarting"
+RESTART_MARKER_SECONDS = 60.0
 
 
 @dataclasses.dataclass
@@ -791,12 +797,22 @@ class FrontOps:
     sleep: Callable[[float], None] = time.sleep
     #: pid 의 프로세스 신원(`win:<생성 FILETIME>`) — 세션 파일에 적는다
     start_of: Callable[[int], str | None] = winproc.process_start
+    #: 파일 하나를 지운다(없어도 된다) · 벽시계(표식의 `at`)
+    remove_state: Callable[[Path], None] = lambda path: None
+    wall: Callable[[], float] = time.time
+
+
+#: 앞단 폴더 안 인계 문서 파일의 이름 머리(`_handoff_handle`)
+HANDOFF_FILE_PREFIX = "handoff-"
 
 
 def front_folder(data_path: Path) -> Path:
     """앞단이 잠금을 두는 세션 폴더. 이름은 `data_dir` 에서 정해져(32자 hex) 앞단마다 같다 — 주인
-    파일이 없어 다른 워커가 이어받지 않고, 쥐고 있는 동안은 청소가 건드리지 않는다."""
-    key = os.path.normcase(os.path.abspath(str(data_path)))
+    파일이 없어 다른 워커가 이어받지 않고, 쥐고 있는 동안은 청소가 건드리지 않는다.
+    `data_dir` 는 진짜 경로로 푼다 — 링크로 닿는 같은 폴더는 한 잠금이다(`data_dir` 하나에
+    앞단 하나)."""
+    real = os.path.realpath(str(data_path))  # mutcheck: rcmw-win-front-key-ignores-links
+    key = os.path.normcase(real)
     name = hashlib.sha256(("rcm-rcmw-front:" + key).encode("utf-8")).hexdigest()[:32]
     return Path(data_path) / "worker-sessions" / name
 
@@ -860,20 +876,46 @@ def _read_state(path: Path) -> dict[str, Any] | None:
     return doc if isinstance(doc, dict) else None
 
 
-def _real_spawn(binary: Path, follow_argv: Sequence[str], doc: Mapping[str, Any], env: Any) -> Any:
-    """`rcmw` 를 멈춘 채 만들어 새 Job 에 넣고 재개한다. 인계 문서는 이름 없는 임시 파일의 핸들
-    하나로 주고(그 핸들과 표준 입출력만 상속), 자식이 읽은 뒤에는 부모의 핸들을 닫는다."""
-    import msvcrt
+@contextlib.contextmanager
+def _handoff_handle(folder: Path, data: bytes) -> Iterator[int]:
+    """인계 문서를 앞단 폴더(비공개)의 파일로 쓰고 상속할 수 있는 읽기 핸들 하나를 준다. 파일은
+    `O_TEMPORARY` 로 열어 마지막 핸들(앞단의 것과 자식이 상속한 것)이 닫히면 사라진다 — 자식이 읽지
+    못하고 죽어도 남지 않는다. 그 사이에 앞단이 죽어 남은 파일은 폴더가 비공개이고, 다음 앞단이
+    `handoff-` 로 시작하는 낡은 파일을 먼저 지운다."""
+    from remote_ci_monitor import winfiles
 
+    with contextlib.suppress(OSError):  # 앞단은 폴더의 잠금을 쥔 하나뿐이라 있는 파일은 낡은 것이다
+        for stale in folder.glob(f"{HANDOFF_FILE_PREFIX}*.json"):
+            with contextlib.suppress(OSError):
+                stale.unlink()
+    path = folder / f"{HANDOFF_FILE_PREFIX}{secrets.token_hex(8)}.json"
+    winfiles.write_private(path, data)
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_BINARY | os.O_TEMPORARY)  # type: ignore[attr-defined]
+    except BaseException:
+        with contextlib.suppress(OSError):
+            path.unlink()
+        raise
+    try:
+        import msvcrt
+
+        handle = msvcrt.get_osfhandle(fd)  # type: ignore[attr-defined]
+        os.set_handle_inheritable(handle, True)  # type: ignore[attr-defined]
+        yield handle
+    finally:
+        os.close(fd)
+        with contextlib.suppress(OSError):  # 자식이 아직 쥐고 있으면 그 핸들이 닫힐 때 지워진다
+            path.unlink()
+
+
+def _real_spawn(binary: Path, follow_argv: Sequence[str], doc: Mapping[str, Any], env: Any) -> Any:
+    """`rcmw` 를 멈춘 채 만들어 새 Job 에 넣고 재개한다. 인계 문서는 앞단 폴더의 비공개 파일을 연
+    핸들 하나로 주고(그 핸들과 표준 입출력만 상속), 자식이 읽고 닫으면 파일이 사라진다."""
     from remote_ci_monitor import winhop
 
     data = json.dumps(doc, sort_keys=True).encode("utf-8")
-    with tempfile.TemporaryFile() as fh:
-        fh.write(data)
-        fh.flush()
-        fh.seek(0)
-        handle = msvcrt.get_osfhandle(fh.fileno())  # type: ignore[attr-defined]
-        os.set_handle_inheritable(handle, True)  # type: ignore[attr-defined]
+    folder = front_folder(Path(str(doc["data_dir"])))
+    with _handoff_handle(folder, data) as handle:
         startup = subprocess.STARTUPINFO(lpAttributeList={"handle_list": [handle]})  # type: ignore
         return winproc.spawn(
             rcmw_argv(binary, handle, follow_argv),
@@ -892,8 +934,15 @@ def _real_mkdir(folder: Path) -> None:
     try:
         winfiles.make_private_folder(folder)
     except FileExistsError:
-        if not folder.is_dir():
+        # 이미 있는 폴더는 내가 만든 진짜 폴더일 때만 쓴다 — 링크(정션)나 남의 폴더에는 잠금도
+        # 인계 문서도 두지 않는다
+        if not folder.is_dir() or winfiles.is_reparse(folder) or not winfiles.owned_by_me(folder):
             raise
+
+
+def _real_remove_state(path: Path) -> None:
+    with contextlib.suppress(OSError):
+        Path(path).unlink()
 
 
 def _real_write_state(path: Path, doc: dict[str, Any]) -> None:
@@ -917,6 +966,7 @@ def real_front_ops() -> FrontOps:
         remove_folder=lambda folder: shutil.rmtree(folder, ignore_errors=True),
         signals=Signals(),
         say=_say,
+        remove_state=_real_remove_state,
     )
 
 
@@ -925,8 +975,9 @@ def _wait_old_rcmw(state: Mapping[str, Any] | None, ops: FrontOps) -> str | None
     `OLD_RCMW_SECONDS` 뒤에도 같은 프로세스가 살아 있으면 그 줄(앞단이 종료 1 로 끝난다).
 
     pid 는 다시 쓰이므로 생성 시각이 같을 때만 같은 프로세스다. 열 수 없거나(없음) 생성 시각이
-    다르면 이미 끝난 것이다(pid 재사용 · 재부팅). 생성 시각을 못 읽은 산 프로세스는 같은 것으로
-    본다 — 두 `rcmw` 가 동시에 사는 것보다 기다리는 쪽이 안전하다."""
+    다르면 이미 끝난 것이다(pid 재사용 · 재부팅). 생성 시각을 못 읽은 산 프로세스(접근 거부 포함)와
+    세션 파일에 적힌 시각이 없는 경우는 같은 것으로 본다 — 두 `rcmw` 가 동시에 사는 것보다 기다리는
+    쪽이 안전하다."""
     if not state:
         return None
     pid, start = state.get("pid"), state.get("start")
@@ -938,7 +989,7 @@ def _wait_old_rcmw(state: Mapping[str, Any] | None, ops: FrontOps) -> str | None
         if seen.state == winproc.GONE:
             return None
         # mutcheck: rcmw-win-front-waits-on-reused-pid
-        if seen.start is not None and seen.start != start:
+        if seen.start is not None and start is not None and seen.start != start:
             return None
         if ops.clock() >= deadline:
             return (
@@ -989,6 +1040,13 @@ def run_front(
     ops = ops or real_front_ops()
     folder = front_folder(Path(str(doc["data_dir"])))
     ops.mkdir(folder)
+    # 따라가기로 다시 뜬 앞단(env 에 재시작 도장이 있다)이 아니면 재시작의 틈에 끼어들지 않는다
+    restarted = str(doc["restart"]["stamp_env"]) in environ
+    if not restarted:
+        gap = _wait_restart_gap(folder / RESTARTING_FILE, ops)
+        if gap:
+            ops.say(gap)
+            return 1
     try:
         held = ops.lock(folder / "lock", FRONT_LOCK_SECONDS)
     except TimeoutError:
@@ -1001,6 +1059,10 @@ def run_front(
         ops.say(f"cannot lock the worker session folder {folder}: {e.strerror or e}")
         return 1
     try:
+        if ops.read_state(folder / RESTARTING_FILE) is not None:
+            ops.remove_state(
+                folder / RESTARTING_FILE
+            )  # 잠금을 쥐었다 — 틈은 끝났다(낡은 표식도 여기서 지운다)
         waited = _wait_old_rcmw(ops.read_state(folder / FRONT_STATE_FILE), ops)
         if waited:
             ops.say(waited)
@@ -1015,6 +1077,41 @@ def run_front(
             {"pid": tree.proc.pid, "start": ops.start_of(tree.proc.pid)},
         )
     return _after_start(tree, held, folder, doc, environ, execve, ops)
+
+
+def _marker_fresh(marker: Mapping[str, Any] | None, now: float) -> bool:
+    """`restarting` 표식이 살아 있나 — `at` 이 60초 안이다. 읽을 수 없거나 낡았거나 먼
+    미래면 버려진 것이다."""
+    if not isinstance(marker, Mapping):
+        return False
+    at = marker.get("at")
+    if not isinstance(at, int | float) or isinstance(at, bool):
+        return False
+    return -RESTART_MARKER_SECONDS < now - float(at) < RESTART_MARKER_SECONDS
+
+
+def restart_in_progress(folder: Path, now: float) -> bool:
+    """이 앞단 폴더가 따라가기 재시작의 틈에 있나(치우기가 「살아 있는 워커」로 본다). 낡은
+    표식은 지운다."""
+    marker = _read_state(Path(folder) / RESTARTING_FILE)
+    if marker is None:
+        return False
+    if _marker_fresh(marker, now):
+        return True
+    with contextlib.suppress(OSError):
+        (Path(folder) / RESTARTING_FILE).unlink()
+    return False
+
+
+def _wait_restart_gap(marker: Path, ops: FrontOps) -> str | None:
+    """재시작 표식이 살아 있는 동안 잠금을 기다릴 때처럼(`FRONT_LOCK_SECONDS`) 기다린다.
+    끝났으면(없거나 낡았다) None, 끝내 안 끝나면 그 줄(앞단이 종료 1 로 끝난다)."""
+    deadline = ops.clock() + FRONT_LOCK_SECONDS
+    while _marker_fresh(ops.read_state(marker), ops.wall()):
+        if ops.clock() >= deadline:
+            return "another rcm worker is restarting on this computer — not starting a second one"
+        ops.sleep(FRONT_POLL_SECONDS)
+    return None
 
 
 def _after_start(
@@ -1048,8 +1145,15 @@ def _after_start(
             "is kept and nothing is started"
         )
         return 1
-    ops.unlock(held)
-    ops.remove_folder(folder)
+    if code == FRONT_EXIT_RESTART:
+        # 잠금을 놓는 순간부터 새 앞단이 쥘 때까지의 틈 — 치우기와 둘째 앞단이 이 표식을
+        # 본다. 폴더는 둔다
+        with contextlib.suppress(OSError):
+            ops.write_state(folder / RESTARTING_FILE, {"pid": os.getpid(), "at": ops.wall()})
+        ops.unlock(held)
+    else:
+        ops.unlock(held)
+        ops.remove_folder(folder)
     restart = doc["restart"]
     argv = list(restart["argv"])
     env = restart_env(environ, restart, time.time())

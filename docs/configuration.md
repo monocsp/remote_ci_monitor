@@ -1758,8 +1758,13 @@ worker's session lock for as long as it runs, also while `rcmw.exe` restarts for
 lets go of the lock only when `rcmw.exe` ends with the code for a restart (70), for `leaving` (71)
 or for `left` (72), and only after every process of the job has ended (it waits 10 seconds, ends
 the rest and waits 5 more; if one stays, the lock is kept and the front end exits with 1). Any other
-exit code, a crash included, is passed on with the lock held. `rcm worker` refuses a file that is
-not a Windows executable.
+exit code, a crash included, is passed on with the lock held. While `rcmw.exe` restarts, the front
+end leaves a `restarting` mark in its lock folder; the next front end removes it once it holds the
+lock, `rcm leave` treats a mark younger than 60 seconds as a running worker, and a second `rcm worker`
+waits for it as it would for the lock. A mark older than 60 seconds is ignored. Run one `rcm worker`
+per `data_dir`: the lock folder is named after the real path of `data_dir` (a link or junction to it
+names the same folder), and a lock folder that is a link or belongs to another account is refused.
+`rcm worker` refuses a file that is not a Windows executable.
 
 ### Letting the coordinator connect this machine: `--knock`
 

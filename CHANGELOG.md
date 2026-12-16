@@ -55,7 +55,9 @@ of a key bumps that number and is listed here.
   started. It hands the configuration over through an inherited handle, holds the worker's session
   lock itself, and lets go of it only when `rcmw.exe` ends for a restart, `leaving` or `left`. The
   server now publishes `x86_64-pc-windows-msvc/rcmw.exe` next to the macOS file, and a file that is not
-  a Windows executable is refused. (M14)
+  a Windows executable is refused. Jobs get the same base environment (`SystemRoot`, `TEMP`, ...) as
+  under the Python worker, and the worker's configuration travels in a private file that disappears once
+  `rcmw.exe` has read it. (M14)
 
 ### Fixed
 - **`rcm logs N` prints the whole log.** It stopped after the first 4 MiB with exit 0 and no notice.
