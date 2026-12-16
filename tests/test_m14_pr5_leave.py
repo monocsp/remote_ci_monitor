@@ -18,6 +18,7 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -33,6 +34,7 @@ from remote_ci_monitor import (
     leave_marker,
     leave_notifier,
     leave_ssh_flag,
+    paths,
     winapi,
     winfiles,
     winproc,
@@ -47,6 +49,7 @@ SHA1 = leave_marker.token_sha256(T1)
 SHA2 = leave_marker.token_sha256(T2)
 HEX = "0123456789abcdef0123456789abcdef"
 FLAG = "ssh-admin-wanted"
+ORIGINAL_OWNED_BY_ME = winfiles.owned_by_me
 
 
 # ── 컴퓨터 한 대 ─────────────────────────────────────────────────────────────
@@ -479,7 +482,8 @@ def test_wm28_a_piece_owned_by_someone_else_is_not_touched(pc, monkeypatch):
     monkeypatch.setattr(winfiles, "owned_by_me", lambda path: False)
     done, left = leave_cleanup.sweep_leftovers(pc.data, log=pc.logs.append)
     assert (piece / "inner" / "file.txt").read_text() == "keep"
-    assert done and left == []  # 이 사용자 것이 아니라 세지도 않는다
+    assert done and left == [str(piece)], "left alone, but never counted as cleaned"
+    assert "another account" in pc.text()
 
 
 def test_wm28_a_piece_that_is_a_reparse_point_is_not_touched(pc, monkeypatch):
@@ -487,7 +491,7 @@ def test_wm28_a_piece_that_is_a_reparse_point_is_not_touched(pc, monkeypatch):
     monkeypatch.setattr(winfiles, "is_reparse", lambda path: Path(path) == piece)
     done, left = leave_cleanup.sweep_leftovers(pc.data, log=pc.logs.append)
     assert (piece / "inner" / "file.txt").read_text() == "keep"
-    assert done and left == []
+    assert done and left == [str(piece)]
 
 
 def test_wm28_a_reparse_point_inside_a_piece_is_unlinked_and_never_followed(pc, monkeypatch):
@@ -510,8 +514,8 @@ def test_wm28_a_junction_piece_leaves_its_target_and_itself_alone(tmp_path):
     subprocess.run(
         ["cmd", "/c", "mklink", "/J", str(link), str(target)], check=True, capture_output=True
     )
-    done, left = leave_cleanup.sweep_leftovers(data)
-    assert done and left == []
+    done, left = leave_cleanup.sweep_leftovers(data, log=lambda line: None)
+    assert done and left == [str(link)]
     assert (target / "precious.txt").read_text() == "keep"
     assert os.path.lexists(link)
 
@@ -734,3 +738,330 @@ def test_pr5_the_flag_helper_writes_nothing_on_posix(tmp_path, monkeypatch):
     monkeypatch.setattr(winapi, "is_admin_member", lambda: True, raising=False)
     assert leave_ssh_flag.write_if_admin() is False
     assert list(tmp_path.iterdir()) == []
+
+
+# ── P3 1라운드 ───────────────────────────────────────────────────────────────
+
+
+def real_notifier_child(log: Path, pid_file: Path) -> None:
+    """진짜 알리미를 띄우는 길(`leave._spawn`)로 로그를 쥔 자식을 띄운다. pid 는 파일로 받는다."""
+    code = "; ".join(
+        [
+            "import os, sys, time",
+            "open(sys.argv[1], 'w').write(str(os.getpid()))",
+            "print('up', file=sys.stderr, flush=True)",
+            "time.sleep(60)",
+        ]
+    )
+    leave._spawn([sys.executable, "-c", code, str(pid_file)], log)
+
+
+def stop_child(pid_file: Path) -> None:
+    if pid_file.exists():
+        subprocess.run(["taskkill", "/F", "/PID", pid_file.read_text()], capture_output=True)
+
+
+# F1 ---------------------------------------------------------------------------
+
+
+@windows_only
+def test_pr5_f1_a_running_notifier_that_holds_its_log_does_not_block_the_move(tmp_path):
+    data = tmp_path / "data"
+    data.mkdir()
+    log = data / "leave-notifier.log"
+    pid_file = tmp_path / "pid.txt"
+    real_notifier_child(log, pid_file)
+    try:
+        for _ in range(500):  # 자식이 로그에 첫 줄을 쓸 때까지(진짜 시계 한도 10초)
+            if log.exists() and log.stat().st_size:
+                break
+            time.sleep(0.02)
+        unmoved = leave_cleanup._take(data, lambda: False, lambda line: None)
+        assert unmoved == [], unmoved
+        assert not log.exists()
+    finally:
+        stop_child(pid_file)
+
+
+def test_pr5_f1_the_notifier_log_is_opened_with_shared_delete_on_windows(tmp_path, monkeypatch):
+    monkeypatch.setattr(winapi, "IS_WINDOWS", True)
+    opened: list[Path] = []
+
+    def open_shared(path):
+        opened.append(Path(path))
+        return os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0))
+
+    seen: dict[str, Any] = {}
+    monkeypatch.setattr(winapi, "open_shared", open_shared, raising=False)
+    monkeypatch.setattr(leave.subprocess, "Popen", lambda argv, **kw: seen.update(kw))
+    leave._spawn(["rcm", "worker"], tmp_path / "n.log")
+    assert opened == [tmp_path / "n.log"]
+    assert isinstance(seen["stdout"], int) and seen["stderr"] == seen["stdout"]
+
+
+# F2 ---------------------------------------------------------------------------
+
+ADMINS = "S-1-5-32-544"
+
+
+def owned_by(monkeypatch, owner: str, me: str = "S-1-5-21-1-2-3-1001") -> None:
+    """진짜 `owned_by_me` 의 판정을 가짜 SDDL 로 돌린다 — 모든 이름의 소유자가 `owner` 다."""
+    monkeypatch.setattr(winfiles, "owned_by_me", ORIGINAL_OWNED_BY_ME)
+    monkeypatch.setattr(winapi, "read_sddl", lambda target: f"O:{owner}G:{owner}D:", raising=False)
+    monkeypatch.setattr(winapi, "user_sid", lambda: me, raising=False)
+    monkeypatch.setattr(winapi, "full_sid", lambda text: text, raising=False)
+
+
+def test_pr5_f2_an_elevated_run_sweeps_the_pieces_it_made_itself(pc, monkeypatch):
+    if pc.kind == "real":
+        pytest.skip("the owner is faked")
+    # 승격된 셸이 만든 폴더는 소유자가 Administrators 다 — 그래도 이번 실행이 만든 조각이다
+    pc.fill()
+    owned_by(monkeypatch, ADMINS)
+    res = pc.clean()
+    assert res.state == "done", (res, pc.text())
+    assert pc.present() == [] and pc.pieces() == []
+    assert not pc.config.exists()
+
+
+def test_pr5_f2_a_foreign_piece_is_logged_and_keeps_the_result_from_done(pc, monkeypatch):
+    piece = make_piece(pc.data)
+    monkeypatch.setattr(winfiles, "owned_by_me", lambda path: False)
+    res = pc.clean()
+    assert res.state == "in_use", (res, pc.text())
+    assert str(piece) in res.left
+    assert piece.name in pc.text() and "another account" in pc.text()
+    assert (piece / "inner" / "file.txt").read_text() == "keep"
+    assert pc.config.exists() and pc.marker() is not None
+
+
+# F3 ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("where", ["server", "inside_server", "link"])
+def test_wm28_the_cleanup_refuses_a_data_folder_that_is_not_a_worker_place(pc, monkeypatch, where):
+    server_data = pc.local / "rcm" / "data"
+    server_data.mkdir(parents=True)
+    (server_data / "rcm.db").write_text("precious")
+    (server_data / "jobs").mkdir()
+    (server_data / "jobs" / "keep.txt").write_text("precious")
+    target = {
+        "server": server_data,
+        "inside_server": server_data / "sub",
+        "link": pc.data,
+    }[where]
+    target.mkdir(parents=True, exist_ok=True)
+    if where == "link":
+        monkeypatch.setattr(winfiles, "is_reparse", lambda path: Path(path) == pc.data)
+    (target / "jobs").mkdir(exist_ok=True)
+    (target / "jobs" / "keep.txt").write_text("precious")
+    pc.write_config(T1, data=target)
+    res = pc.clean()
+    assert res.state == "blocked", (res, pc.text())
+    assert (target / "jobs" / "keep.txt").read_text() == "precious"
+    assert (server_data / "rcm.db").read_text() == "precious"
+    assert pc.config.exists() and leave_marker.read_marker(target) is None
+    assert pc.text(), "the refusal is said"
+
+
+# F4 ---------------------------------------------------------------------------
+
+
+def test_pr5_f4_a_missing_is_admin_member_still_writes_the_flag_and_says_maybe(
+    pc, monkeypatch, scripted
+):
+    monkeypatch.delattr(winapi, "is_admin_member", raising=False)
+    s = scripted({GET: [(200, device_doc())], POST: [REMOVED]})
+    pc.point_at(s.url)
+    res, _asked, _spawned = run_leave(pc)
+    assert res.state == "removed", pc.text()
+    assert flag_file(pc).is_file() and flag_file(pc).stat().st_size == 0
+    assert "may be an administrator" in pc.text()
+
+
+def test_pr5_f4_a_known_admin_is_said_plainly(pc, monkeypatch, scripted):
+    monkeypatch.setattr(winapi, "is_admin_member", lambda: True, raising=False)
+    s = scripted({GET: [(200, device_doc())], POST: [REMOVED]})
+    pc.point_at(s.url)
+    run_leave(pc)
+    assert "this account is an administrator" in pc.text()
+    assert "may be" not in pc.text()
+
+
+# F5 ---------------------------------------------------------------------------
+
+
+def test_pr5_f5_the_flag_ignores_xdg_state_home(pc, monkeypatch, tmp_path):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg"))
+    monkeypatch.setattr(winapi, "is_admin_member", lambda: True, raising=False)
+    assert pc.clean().state == "done"
+    assert flag_file(pc).is_file()
+    assert not (tmp_path / "xdg").exists()
+
+
+def test_pr5_f5_an_install_that_is_moving_does_not_stop_the_leave(pc, monkeypatch):
+    def moving(**_kw):
+        raise paths.Moving
+
+    monkeypatch.setattr(paths, "state_dir", moving)
+    monkeypatch.setattr(winapi, "is_admin_member", lambda: True, raising=False)
+    res = pc.clean()
+    assert res.state == "done", (res, pc.text())
+    assert "moving" in pc.text()
+
+
+# F6 ---------------------------------------------------------------------------
+
+
+def admin(monkeypatch) -> None:
+    monkeypatch.setattr(winapi, "is_admin_member", lambda: True, raising=False)
+
+
+def test_pr5_f6_a_stopped_sweep_carries_the_admin_note(pc, monkeypatch):
+    admin(monkeypatch)
+    pc.fill()
+    halt = threading.Event()
+    leave_cleanup.HOOKS.at = staticmethod(lambda point: halt.set() if point == "taken" else None)
+    res = pc.clean(stop=halt.is_set)
+    assert res.state == "stopped", (res, pc.text())
+    assert res.admin_key
+
+
+def test_pr5_f6_a_config_that_changed_before_the_finish_carries_the_admin_note(pc, monkeypatch):
+    admin(monkeypatch)
+    pc.fill()
+
+    def swap(point: str) -> None:
+        if point == "taken":
+            pc.write_config(T2)
+
+    leave_cleanup.HOOKS.at = staticmethod(swap)
+    res = pc.clean()
+    assert res.state == "other_token", (res, pc.text())
+    assert res.admin_key
+
+
+def test_pr5_f6_a_lock_lost_before_the_finish_carries_the_admin_note(pc, monkeypatch):
+    admin(monkeypatch)
+    pc.fill()
+    calls = []
+
+    @contextlib.contextmanager
+    def hold(config, **_kw):
+        calls.append(config)
+        if len(calls) == 2:  # 옮기기 잠금까지는 되고 마무리 잠금이 안 된다
+            raise config_lock.CannotLock(Path(config), "EACCES")
+        yield
+
+    monkeypatch.setattr(config_lock, "hold", hold)
+    res = pc.clean(inside=True)
+    assert res.state == "cannot_lock", (res, pc.text())
+    assert res.admin_key
+
+
+def test_pr5_f6_left_start_with_an_in_use_result_says_what_stays(pc):
+    marker = {"server": "http://main", "at": "2026-12-15T00:00:00Z", "name": "b", "proven": True}
+    cfg = SimpleNamespace(token=T1, path=pc.config)
+    result = leave_cleanup.CleanResult("in_use", left=[str(pc.data / "jobs")], kept=[str(pc.data)])
+    env = leave_notifier.Env(log=pc.logs.append, clean=lambda *a, **k: result)
+    assert leave_notifier.left_start(pc.args(), cfg, marker, env) == 0
+    assert "left part of this computer's worker data in place" in pc.text()
+    assert "needs an administrator" not in pc.text()
+
+
+def test_pr5_f6_report_clean_says_the_admin_line(pc):
+    marker = {"server": "http://main", "at": "x", "blocked": [], "state": "left", "proven": None}
+    result = leave_cleanup.CleanResult("done", admin_key="admin")
+    leave_notifier.report_clean(result, marker, pc.logs.append)
+    assert "administrator" in pc.text()
+
+
+# F7 ---------------------------------------------------------------------------
+
+
+@windows_only
+def test_pr5_f7_the_notifier_outlives_the_command_that_started_it(tmp_path):
+    code = (
+        "import sys\n"
+        "from pathlib import Path\n"
+        "from remote_ci_monitor import leave\n"
+        "argv = [sys.executable, '-c', 'import time; time.sleep(60)']\n"
+        "p = leave._spawn(argv, Path(sys.argv[1]))\n"
+        "print(p.pid, flush=True)\n"
+    )
+    env = {**os.environ, "PYTHONPATH": str(SRC), "PYTHONUTF8": "1"}
+    done = subprocess.run(
+        [sys.executable, "-c", code, str(tmp_path / "n.log")],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=60,
+    )
+    assert done.returncode == 0, done.stderr
+    pid = int(done.stdout.strip())
+    try:
+        assert winproc.look_up(pid).state == winproc.ALIVE
+    finally:
+        subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True)
+
+
+def test_pr5_f7_a_job_that_forbids_breakaway_falls_back_to_a_plain_start(tmp_path, monkeypatch):
+    monkeypatch.setattr(winapi, "IS_WINDOWS", True)
+    flags: list[int] = []
+
+    def popen(argv, **kw):
+        flags.append(kw["creationflags"])
+        if kw["creationflags"] & leave.CREATE_BREAKAWAY_FROM_JOB:
+            raise PermissionError(errno.EACCES, "access denied")
+        return SimpleNamespace(pid=1)
+
+    monkeypatch.setattr(leave.subprocess, "Popen", popen)
+    monkeypatch.setattr(
+        winapi, "open_shared", lambda p: os.open(p, os.O_RDWR | os.O_CREAT), raising=False
+    )
+    leave._spawn(["rcm", "worker"], tmp_path / "n.log")
+    assert len(flags) == 2
+    assert (
+        flags[0] & leave.CREATE_BREAKAWAY_FROM_JOB
+        and not flags[1] & leave.CREATE_BREAKAWAY_FROM_JOB
+    )
+    assert flags[1] & winapi.CREATE_NEW_PROCESS_GROUP
+
+
+# F8 ---------------------------------------------------------------------------
+
+
+def test_pr5_f8_a_link_that_cannot_be_removed_is_reported_not_forgotten(pc, monkeypatch):
+    piece = make_piece(pc.data)
+    inner = piece / "inner"
+    monkeypatch.setattr(winfiles, "is_reparse", lambda path: Path(path) == inner)
+    monkeypatch.setattr(winfiles, "_remove_link", lambda path: None)  # 지우지 못했다
+    done, left = leave_cleanup.sweep_leftovers(pc.data, log=pc.logs.append)
+    assert done and left == [str(piece)]
+    assert "cannot remove" in pc.text()
+
+
+def test_pr5_f8_the_read_only_flag_is_cleared_before_a_link_is_removed(pc, monkeypatch):
+    piece = make_piece(pc.data)
+    inner = piece / "inner"
+    seen: list[Path] = []
+    monkeypatch.setattr(winfiles, "is_reparse", lambda path: Path(path) == inner)
+    monkeypatch.setattr(winfiles, "_remove_link", lambda path: seen.append(Path(path)))
+    leave_cleanup.sweep_leftovers(pc.data, log=pc.logs.append)
+    assert seen == [inner], "the link goes through winfiles, which clears read-only first"
+
+
+def test_pr5_f8_a_config_copy_that_cannot_be_removed_is_kept_and_said(pc, monkeypatch):
+    real = os.unlink
+
+    def unlink(path, *a, **k):
+        if ".worker.toml.rcm-left-" in os.fspath(path):
+            raise PermissionError(errno.EACCES, "in use")
+        return real(path, *a, **k)
+
+    monkeypatch.setattr(os, "unlink", unlink)
+    res = pc.clean()
+    monkeypatch.undo()
+    assert any(".worker.toml.rcm-left-" in k for k in res.kept), (res, pc.text())
+    assert ".worker.toml.rcm-left-" in pc.text()
+    assert not pc.config.exists()
