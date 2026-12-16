@@ -4035,3 +4035,105 @@ def test_scheduled_section_lists_my_schedule_with_cancel_and_the_header_counts_n
     )
     assert "will not run at its time" in dialog, dialog
     assert final == "cancelled", final
+
+
+# ── M15 PR5 — 머신 절이 컴퓨터를 센다 (docs/m15-workplan.md §4.7, RQ62 · RQ63) ──────────────────
+
+M15_ROWS_JS = (
+    "({digest: document.querySelector('[data-machines-digest]').textContent,"
+    " order: [...document.querySelectorAll('#machines tr[data-machine]')]"
+    ".map(t => t.dataset.machine),"
+    " same: [...document.querySelectorAll('#machines tr[data-machine]')]"
+    ".filter(t => t.querySelector('.msame')).map(t => t.dataset.machine),"
+    " text: [...document.querySelectorAll('#machines .msame')].map(e => e.textContent.trim()),"
+    " downRow: (() => { const t = document.querySelector("
+    "'#machines tr[data-machine=\"build-02\"]');"
+    " return t ? {cls: t.classList.contains('down'),"
+    " mark: (t.querySelector('.mdown') || {}).textContent} : null; })(),"
+    " buttons: Object.fromEntries([...document.querySelectorAll('#machines tr[data-machine]')]"
+    ".map(t => [t.dataset.machine,"
+    " [...t.querySelectorAll('button[data-recheck]')].map(b => b.dataset.recheck)]))})"
+)
+M15_READY_JS = "document.querySelectorAll('#machines tr[data-machine]').length === 4"
+
+
+def _m15_machines_server(tmp_path, remote_url=None):
+    """서버 `@local` 과 같은 컴퓨터의 원격 워커 `build-02`, 다른 컴퓨터의 `mac2-worker`, host_key 를
+    안 보낸 `mbp` — 머신 넷. 서버는 호출한 쪽이 닫는다."""
+    from test_server_m5n import HOST_B, M5nServer
+
+    srv = M5nServer(tmp_path, repo_url=remote_url)
+    srv.app.measure_capabilities()
+    local_key = srv.app.local_host_key()
+    assert local_key != HOST_B
+    srv.reported("build-02", host_key=local_key)
+    srv.reported("mac2-worker", host_key=HOST_B)
+    srv.reported("mbp", host_key=None)
+    return srv
+
+
+def test_rq62_machines_section_counts_computers_and_marks_the_same_computer(tmp_path):
+    srv = _m15_machines_server(tmp_path)
+    try:
+        ms = srv.machines()
+        assert len(ms) == 4, sorted(ms)
+        assert ms["@local"]["host_key"] == ms["build-02"]["host_key"]
+        assert ms["mbp"]["host_key"] == "worker:mbp"
+        base = f"http://127.0.0.1:{srv.port}"
+        with Chrome(tmp_path / "chrome-rq62", window="1240,1000") as c:
+            c.open(f"{base}/", ready_js="document.readyState === 'complete'")
+            c.eval(f"localStorage.setItem('rcm.token', {json.dumps(srv.tokens['admin'])})")
+            for lang, head, mark in (
+                ("en", "3 computers · 4 workers", "same computer"),
+                ("ko", "컴퓨터 3대 · 워커 4개", "같은 컴퓨터"),
+            ):
+                c.open(f"{base}/?poll=1&lang={lang}", ready_js=M15_READY_JS)
+                c.eval("document.getElementById('machines').open = true")
+                got = c.eval(M15_ROWS_JS)
+                assert got["digest"].startswith(head), (lang, got)
+                order = got["order"]
+                assert order[order.index("@local") + 1] == "build-02", (lang, order)
+                assert got["same"] == ["build-02"], (lang, got)
+                assert got["text"] == [mark], (lang, got)
+                assert c.page_errors() == []
+    finally:
+        srv.close()
+
+
+def test_rq63_a_down_worker_stays_in_its_group_with_its_down_mark_and_recheck(tmp_path):
+    from gitrepo import build_remote
+
+    if shutil.which("git") is None:
+        pytest.skip("git is not on PATH")
+    root = tmp_path / "remote"
+    root.mkdir()
+    remote = build_remote(root)
+    srv = _m15_machines_server(tmp_path, remote.url)
+    try:
+        srv.app.sweep_checks()
+        with_checks = {mid for mid, m in srv.machines().items() if m["checks"]}
+        assert with_checks, "no machine has a check — the recheck assertions would be empty"
+        srv.clock.advance(srv.cfg.server.worker_timeout_seconds + 1)
+        from test_server_m5n import HOST_B
+
+        srv.reported("mac2-worker", host_key=HOST_B)
+        srv.reported("mbp", host_key=None)
+        assert srv.machines()["build-02"]["alive"] is False
+        base = f"http://127.0.0.1:{srv.port}"
+        with Chrome(tmp_path / "chrome-rq63", window="1240,1000") as c:
+            c.open(f"{base}/", ready_js="document.readyState === 'complete'")
+            c.eval(f"localStorage.setItem('rcm.token', {json.dumps(srv.tokens['admin'])})")
+            c.open(f"{base}/?poll=1&lang=en", ready_js=M15_READY_JS)
+            c.eval("document.getElementById('machines').open = true")
+            got = c.eval(M15_ROWS_JS)
+            order = got["order"]
+            assert order[order.index("@local") + 1] == "build-02", got
+            assert got["same"] == ["build-02"], got
+            assert got["downRow"] and got["downRow"]["cls"] is True, got
+            assert (got["downRow"]["mark"] or "").strip() == "down", got
+            for mid, found in got["buttons"].items():
+                assert found == ([mid] if mid in with_checks else []), (mid, got["buttons"])
+            assert got["digest"].startswith("3 computers · 4 workers"), got["digest"]
+            assert c.page_errors() == []
+    finally:
+        srv.close()
