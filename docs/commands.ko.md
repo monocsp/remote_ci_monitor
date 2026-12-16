@@ -18,7 +18,7 @@
 | `rcm eta PRESET [-f k=v] [--priority P] [--pool NAME] [--json]` / `rcm eta --job N` | 대기 순번 · 앞 작업 수 · 대기 시간 · 예상 소요 · 끝나는 시각 · 그 추정의 confidence. 이미 도는 작업은 대기 대신 상태와 경과 |
 | `rcm top [--watch N] [--json]` | 한 화면: 이유와 ETA 가 붙은 큐 · 최근 결과 · 중앙값 · 호스트 부하(CPU · 메모리 · 디스크 · GPU · top 프로세스) |
 | `rcm jobs [--mine] [--state S] [--pool NAME] [--ref REF] [--json]` | 대기 · 실행 · 최근 작업. `--mine` 은 토큰이 필요하고 합류한 작업도 포함한다. `RCM_LABEL` 이 있으면 `--mine` 은 이 세션의 작업만 보인다: 요청자나 합류자의 라벨이 그 이름이거나, 이 머신의 상태 파일이 그 세션이 냈거나 합류했다고 적은 작업이다. 브랜치나 ref 는 자르지 않고 다 찍는다(`rcm top` 은 여전히 32자에서 자른다) |
-| `rcm logs N [--follow]` | 작업 로그(내 작업 · 내가 합류한 작업, 관리자 토큰이면 아무 작업) |
+| `rcm logs N [--follow]` | 작업 로그(내 작업 · 내가 합류한 작업, 관리자 토큰이면 아무 작업). stdout 에는 작업의 로그 바이트만 나오고, 끝난 작업이면 4 MiB 를 넘어도 끝까지 읽은 로그 전체가 나온다. `server = "auto"` 의 `server: found … on this network` 줄 같은 나머지는 stderr 로 간다 |
 | `rcm artifacts N [--fetch --output DIR] [--force] [--dry-run] [--resume]` | 작업이 만든 파일을 보고, 받는다. `rcm run --fetch-artifacts` 는 제출한 트리로 한 번에 가져온다 |
 | `rcm keep N [--json]` | 묶음이 남아 있는 작업을 [보관함](configuration.md#keeping-a-jobs-files-the-shelf)에 넣고 링크를 찍는다(도는 작업은 끝나면 들어간다) |
 | `rcm shelf [--state active\|stale\|all] [--preset P] [--json]` · `rcm shelf get N\|URL --output DIR` · `rcm shelf rm N` | 보관함 목록과 각 항목이 정리 대기로 넘어가는 날. `get` 은 보관한 파일을 어느 컴퓨터에서든 토큰 없이 다시 받는다(`--latest PRESET [--branch B]`, `--file PATH`). `rm` 은 그 자리에서 지운다(관리자) |
