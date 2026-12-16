@@ -66,8 +66,8 @@ of [the server's version](#keeping-the-client-current). So does `rcm pair` below
 On Windows itself the coordinator's commands work: `rcm serve`, `rcm token`, `rcm init server`,
 `rcm gc --dry-run --config`, `rcm check --config` and `rcm doctor` with a coordinator role. So do
 `rcm setup` with the role `coordinator` or `coordinator-worker`, which asks for one administrator
-prompt to register the boot task, open the firewall and (if you agree) change a Public network to
-Private, and `rcm init worker --service-file`, which writes the Task Scheduler file and prints the
+prompt to register the boot task, open the firewall and (if you agree) change the Public network
+that carries the server to Private, and `rcm init worker --service-file`, which writes the Task Scheduler file and prints the
 `schtasks` line that registers it. `rcm setup --revert-network` undoes the firewall rules and the
 network change. A worker with `implementation = "rust"` stops. Everything else works there; see
 [Windows](usage.md#windows).

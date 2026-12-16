@@ -62,7 +62,8 @@ Keep `rcm serve` alive across logins and reboots with the example units in `exam
   `coordinator-worker`). Setup writes `server.toml` and the Task Scheduler file, then asks for one
   administrator prompt that registers the boot task `com.remote-ci-monitor.server` (it runs the keeper
   with `--role serve`), opens the firewall for the server's port and for mDNS on Private and Domain
-  networks, and, only if you answer yes, changes a Public network to Private. It does not overwrite a
+  networks, and, only if you answer yes, changes the Public network that carries the server to Private
+  (no other network). It does not overwrite a
   task of the same name that is not its own. What it did is recorded in
   `%ProgramData%\rcm\installed.json`, and `rcm setup --revert-network` undoes it; see
   [Windows](usage.md#windows).

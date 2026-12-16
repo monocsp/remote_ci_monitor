@@ -476,16 +476,30 @@ three things, and stops at the first that fails:
   mDNS discovery, on Private and Domain networks only. The rules are bound to the port, not to a
   program, so an upgrade that moves Python does not break them. Setup only ever removes a rule it made
   itself, and only by the name it recorded.
-- If the network you are connected to is **Public**, setup asks whether to change it to Private
-  (the answer is no by default; with `--yes` it does not ask and changes nothing, and says so). A
-  Public network blocks the other computers whatever the rules say. It changes that one network and
-  nothing else.
+- If the network that carries the server is **Public**, setup asks whether to change it to Private
+  (the answer is no by default; with `--yes` it does not ask and changes nothing, and says so). The
+  network that carries the server is the one on the adapter that holds the `--bind` address, or, when
+  you bind to every address, on the adapter the default route uses. A Public network blocks the other computers
+  whatever the rules say. It changes that one network and nothing else: any other Public network is
+  named in one line and left alone, and if setup cannot tell which network carries the server it asks
+  nothing and changes nothing.
+- If you left the coordinator role earlier and a revert is waiting, and undoing it would make the
+  network that carries the server Public again, setup asks once whether to keep that network Private.
+  Yes: the revert skips that network and keeps its record. No: the revert runs, and setup warns that
+  the server cannot be reached from other computers. With `--yes` the network stays Private and setup
+  says so.
 
-If you press "No" at the prompt, nothing is changed and setup exits 1. What setup did is written to
+If you press "No" at the prompt, nothing is changed and setup exits 1. If the administrator step ends
+without leaving a result for this run, setup prints `result unknown`, keeps the files it wrote (the task
+and the rules may already exist) and exits 1: run `rcm doctor`, or run setup again. Before it works, the
+administrator step checks that the rcm files are the ones you saw at the prompt, and stops with exit 2
+if they changed in between. What setup did is written to
 `%ProgramData%\rcm\installed.json`, a folder only administrators can write, and **that file is the only
 thing the administrator step trusts**. `rcm setup --revert-network` undoes the firewall rules and the
 network change from that record, with one more prompt. It works only from the account that runs the
-worker; from another administrator it says so and changes nothing. `rcm init worker --service-file`
+worker; from another administrator it says so and changes nothing. It takes no other option. A
+recorded network that is not connected now is not reverted: its record stays, the line says `not
+reverted: not connected now`, and the command exits 1; connect to that network and run it again. `rcm init worker --service-file`
 writes a Task Scheduler file too and prints the `schtasks /Create … /XML` line that registers it.
 
 **On Windows itself, or inside WSL?** Decide by what the jobs need:

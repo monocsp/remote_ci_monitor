@@ -65,7 +65,7 @@
 Windows 에 바로 깐 rcm 에서 코디네이터의 명령을 쓸 수 있다: `rcm serve`, `rcm token`, `rcm init server`,
 `rcm gc --dry-run --config`, `rcm check --config`, 코디네이터 역할의 `rcm doctor`. 역할이 `coordinator` 나
 `coordinator-worker` 인 `rcm setup` 도 쓸 수 있다. 관리자 승인 창을 한 번 띄워 부팅 작업을 등록하고, 방화벽을
-열고, 동의하면 공용 네트워크를 개인 네트워크로 바꾼다. `rcm init worker --service-file` 은 작업 스케줄러 파일을
+열고, 동의하면 서버가 쓰는 공용 네트워크를 개인 네트워크로 바꾼다. `rcm init worker --service-file` 은 작업 스케줄러 파일을
 쓰고 그 파일을 등록하는 `schtasks` 줄을 찍는다. `rcm setup --revert-network` 는 방화벽 규칙과 네트워크 변경을
 되돌린다. `implementation = "rust"` 인 워커는 뜨지 않는다. 나머지 명령은 쓸 수 있다([Windows](usage.ko.md#windows)).
 
