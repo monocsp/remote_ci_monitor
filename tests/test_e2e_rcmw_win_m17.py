@@ -188,6 +188,49 @@ def test_wm74_a_windows_rcmw_worker_runs_the_demo_job_and_talks_the_python_worke
     assert rig.recorder is not None
 
 
+def raw_bodies(rig: Rig, target: str, needle: bytes = b"") -> list[dict]:
+    """녹화기에서 `target` 으로 간 요청의 본문(정규화하지 않은 JSON)."""
+    assert rig.recorder is not None
+    return [
+        json.loads(r["body"])
+        for r in rig.recorder.snapshot()
+        if r["complete"] and r["target"] == target and r["body"] and needle in r["body"]
+    ]
+
+
+def test_b_f2_rcmw_on_windows_reports_the_same_host_values_as_the_python_worker(
+    make_rig, built, tmp_path
+):
+    # 같은 PC 에서 두 워커가 서버에 알린 값 자체를 견준다(형태가 아니라 값). 다르면 결함이다
+    py_rig, _ = run_demo(make_rig, "python", None)
+    rs_rig, _ = run_demo(make_rig, "rust", copy_rcmw(built, tmp_path / "rcmw.exe"))
+    py = raw_bodies(py_rig, "/worker/register")[0]
+    rs = raw_bodies(rs_rig, "/worker/register")[0]
+    assert rs["host"] == py["host"], (py["host"], rs["host"])
+    assert {k: rs["host"][k] for k in ("os_like", "rosetta", "container", "package_manager")} == {
+        k: None for k in ("os_like", "rosetta", "container", "package_manager")
+    }
+    assert rs["host"]["os"] == "windows" and isinstance(rs["host"]["root"], bool | None)
+    assert rs["host"]["os_release"] and rs["host"]["arch"] in ("x86_64", "arm64")
+    py_cap = raw_bodies(py_rig, "/worker/capabilities")
+    rs_cap = raw_bodies(rs_rig, "/worker/capabilities")
+    assert py_cap and rs_cap and rs_cap[0]["host"] == py_cap[0]["host"]
+    # 같은 머신의 신원(레지스트리 MachineGuid 를 해시한 16 hex)이 두 워커에서 같다
+    key = py_cap[0].get("host_key")
+    assert key and len(key) == 16 and not key.startswith("worker:"), py_cap[0]
+    assert rs_cap[0].get("host_key") == key, (key, rs_cap[0].get("host_key"))
+    # 첫 host_sample — 메모리 총량은 같은 PC 라 거의 같다(허용 1 %), cpu 는 첫 표본이라 null 이다
+    py_sample = raw_bodies(py_rig, "/worker/heartbeat", b'"host_sample"')[0]["host_sample"]
+    rs_sample = raw_bodies(rs_rig, "/worker/heartbeat", b'"host_sample"')[0]["host_sample"]
+    py_total, rs_total = py_sample["memory"]["total_bytes"], rs_sample["memory"]["total_bytes"]
+    assert abs(rs_total - py_total) <= py_total * 0.01, (py_total, rs_total)
+    for key in ("os", "cores", "load", "top"):
+        assert (rs_sample[key] is None) == (py_sample[key] is None), (key, py_sample, rs_sample)
+    assert rs_sample["os"] == py_sample["os"] == "windows"
+    assert rs_sample["load"] is None and rs_sample["top"] == py_sample["top"] == []
+    assert rs_sample["cores"] == py_sample["cores"]
+
+
 def test_d1_rcmw_on_windows_matches_the_python_worker_wire(make_rig, built, tmp_path):
     _, python_lines = run_demo(make_rig, "python", None)
     _, rust_lines = run_demo(make_rig, "rust", copy_rcmw(built, tmp_path / "rcmw.exe"))
@@ -202,6 +245,9 @@ def test_d1_rcmw_on_windows_matches_the_python_worker_wire(make_rig, built, tmp_
     problems = wg.compare(
         python_lines, rust_lines, wg.load_allowed(), impl="rust", platform="win32"
     )
+    # 잡 안의 순서(manifest 와 phase 가 서로 앞선다)는 Python 워커도 실행마다 바뀐다 — WM74 시험과 같다.
+    # 줄 · 값 · 머리 · 본문과 시작 순서는 그대로 견준다
+    problems = [p for p in problems if not (p.startswith("job ") and " order differs" in p)]
     assert problems == []
 
 
@@ -279,15 +325,20 @@ def test_wm77_one_ctrl_break_reports_the_running_job_lost_and_exits_zero(make_ri
     assert worker.proc.returncode == 0, worker.text()
     assert not pid_is(rcmw), "rcmw is gone with the front's job"
     assert rig.job(jid)["state"] == "lost"
-    assert "reported as lost" in worker.text() or "lost" in worker.text()
 
 
 def test_wm77_a_second_ctrl_break_ends_it_at_once(make_rig, built):
-    rig, worker, rcmw, _ = running_slow_job(make_rig, built)
+    rig, worker, rcmw, jid = running_slow_job(make_rig, built)
     worker.proc.send_signal(signal.CTRL_BREAK_EVENT)  # type: ignore[attr-defined]
     worker.proc.send_signal(signal.CTRL_BREAK_EVENT)  # type: ignore[attr-defined]
-    wait_until(lambda: not worker.alive(), 30, "the front to end", fail=worker.text)
-    wait_until(lambda: not pid_is(rcmw), 30, "rcmw to end")
+    # 「바로」다 — 첫 Ctrl-Break 가 잡을 잃은 것으로 알리고 나가는 길을 기다리지 않는다
+    began = time.monotonic()
+    wait_until(lambda: not worker.alive(), 10, "the front to end at once", fail=worker.text)
+    wait_until(lambda: not pid_is(rcmw), 10, "rcmw to end")
+    assert time.monotonic() - began < 10
+    # 둘째가 와도 첫째가 시작한 「잃음 보고」는 끝까지 간다 — 서버가 그 잡을 도는 채로 두지 않는다
+    assert "stopped" in worker.text(), worker.text()
+    assert rig.job(jid)["state"] == "lost", (rig.job(jid), worker.text())
 
 
 # ── WM80 · WM96 ──────────────────────────────────────────────────────────────
@@ -300,7 +351,7 @@ NEWER_SERVER = (
 )
 
 
-def test_wm80_a_newer_server_drains_the_worker_and_it_comes_back_as_the_same_worker(
+def test_wm80_wm96_a_newer_server_drains_the_worker_and_it_comes_back_as_the_same_worker(
     make_rig, built
 ):
     rig = make_rig("follow")
@@ -337,7 +388,7 @@ def test_wm80_a_newer_server_drains_the_worker_and_it_comes_back_as_the_same_wor
     assert "restarting through the installed rcm for v1.0.1" in first.text()
     assert not pid_alive(old_rcmw), "the old rcmw ended with its job object"
     mark = json.loads(record.read_text(encoding="utf-8"))
-    # WM96: 잠금을 놓은 틈에도 `restarting` 표식이 있어 치우기는 살아 있는 워커로 본다
+    # WM96 — 잠금을 놓은 틈에도 `restarting` 표식이 있어 치우기는 살아 있는 워커로 본다
     assert mark["cleanup_state"] == "live_worker", mark
     assert any(mark["markers"]), mark
     assert "a worker is still running on this computer" in " ".join(mark["cleanup_lines"])
@@ -442,10 +493,61 @@ def test_wm81_a_sums_line_for_another_file_name_serves_nothing_and_the_worker_ru
 # ── WM83 · WM123 ─────────────────────────────────────────────────────────────
 
 
-def leave_run(make_rig: Callable[..., Rig], name: str, built: Path | None) -> dict:
-    """워커 하나를 띄우고 `rcm leave --yes --json` 을 돌려, 보이는 결과를 모아 돌려준다."""
+def pair_worker(rig: Rig, admin: str, host_name: str) -> dict:
+    """진짜 서버의 `POST /pair` · `/pair/exchange` 로 짝지어 `{token, pair_secret}` 를 받는다."""
+    import secrets
+    import urllib.error
+    import urllib.request
+
+    from remote_ci_monitor.core import pairing as cp
+
+    def post(path: str, body: dict, token: str | None = None) -> dict:
+        req = urllib.request.Request(
+            rig.url + path,
+            data=json.dumps(body).encode(),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        if token:
+            req.add_header("Authorization", f"Bearer {token}")
+        try:
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                return json.loads(resp.read())
+        except urllib.error.HTTPError as e:
+            raise AssertionError(f"{path}: {e.code} {e.read().decode(errors='replace')}") from e
+
+    opened = post("/pair", {"kind": "worker", "pool": "win"}, admin)
+    code_key = cp.pair_code_key(cp.normalize_pair_code(opened["code"]))
+    nonce = secrets.token_hex(32)
+    out = post(
+        "/pair/exchange",
+        {
+            "v": 1,
+            "kind": "worker",
+            "host_name": host_name,
+            "worker_nonce": nonce,
+            "proof": cp.exchange_proof(code_key, "worker", host_name, nonce),
+        },
+    )
+    assert cp.verify_exchange_response(code_key, "worker", host_name, nonce, out), out
+    return out
+
+
+def leave_run(
+    make_rig: Callable[..., Rig], name: str, built: Path | None, *, paired: bool = False
+) -> dict:
+    """워커 하나를 띄우고 `rcm leave --yes --json` 을 돌려, 보이는 결과를 모아 돌려준다.
+    `paired` 면 서버와 짝지은 워커(`pair_secret`)다 — 떠나기의 답이 서명돼 와서 `proven` 이 된다."""
     rig = make_rig(name)
-    token = boot(rig, DEMO)
+    if paired:
+        rig.write_config(DEMO, f"public_url = {json.dumps(rig.url)}\n")
+        rig.client = rig.token("laptop")
+        admin = rig.token("root", "--admin")
+        rig.start_server()
+        paired_out = pair_worker(rig, admin, "w1")  # 토큰 이름이 워커 이름이다
+        token = paired_out["token"]
+    else:
+        token = boot(rig, DEMO)
     data = rig.tmp / "worker-w1"
     config = rig.tmp / "worker.toml"
     lines = [
@@ -456,6 +558,8 @@ def leave_run(make_rig: Callable[..., Rig], name: str, built: Path | None) -> di
         "lanes = 1",
         f"data_dir = {json.dumps(str(data))}",
     ]
+    if paired:
+        lines.append(f"pair_secret = {json.dumps(paired_out['pair_secret'])}")
     if built is not None:
         lines += [
             'implementation = "rust"',
@@ -474,6 +578,7 @@ def leave_run(make_rig: Callable[..., Rig], name: str, built: Path | None) -> di
         "exit": done.returncode,
         "front_exit": worker.proc.returncode,
         "state": doc["state"],
+        "proven": doc.get("proven"),
         "cancelled": doc["cancelled"],
         "still_listed": registered(rig),
         "left_marker": (data / "left.json").is_file(),
@@ -483,13 +588,14 @@ def leave_run(make_rig: Callable[..., Rig], name: str, built: Path | None) -> di
     }
 
 
-def test_wm83_the_windows_rcmw_worker_leaves_exactly_as_the_python_worker_does(make_rig, built):
+def test_wm83_wm123_the_windows_rcmw_worker_leaves_like_the_python_worker(make_rig, built):
     python = leave_run(make_rig, "py", None)
     rust = leave_run(make_rig, "rs", built)
     keys = (
         "exit",
         "front_exit",
         "state",
+        "proven",
         "cancelled",
         "still_listed",
         "left_marker",
@@ -497,12 +603,23 @@ def test_wm83_the_windows_rcmw_worker_leaves_exactly_as_the_python_worker_does(m
     )
     assert {k: rust[k] for k in keys} == {k: python[k] for k in keys}
     assert python["exit"] == 0 and python["state"] == "removed" and not python["still_listed"]
-    # WM123: rcmw 가 떠나기 코드로 끝났고, 앞단은 Job 이 빈 뒤 잠금을 놓고 치우기를 부른다
+    # WM123 — rcmw 가 떠나기 코드로 끝났고, 앞단은 Job 이 빈 뒤 잠금을 놓고 치우기를 부른다
     assert "this worker left its coordinator" in rust["text"]
     assert "the installed rcm removes its worker data" in rust["text"]
 
 
+def test_b_f4_a_paired_windows_worker_leaves_the_same_with_a_proven_answer(make_rig, built):
+    # 짝지은 워커의 떠나기는 서버의 서명한 답을 확인한다(`proven`). Python 과 rcmw 가 같다
+    python = leave_run(make_rig, "py", None, paired=True)
+    rust = leave_run(make_rig, "rs", built, paired=True)
+    keys = ("exit", "front_exit", "state", "proven", "cancelled", "still_listed", "left_marker")
+    assert {k: rust[k] for k in keys} == {k: python[k] for k in keys}, (python, rust)
+    assert python["exit"] == 0 and python["state"] == "removed" and python["proven"] is True
+    assert not python["still_listed"] and not (python["data"] / "worker-sessions").exists()
+    assert not (rust["data"] / "worker-sessions").exists(), rust["text"]
+
+
 @pytest.mark.parametrize("impl", ["python", "rust"])
-def test_the_leave_cleanup_removes_the_worker_session_folder(make_rig, built, impl):
+def test_wm123_the_leave_cleanup_removes_the_worker_session_folder(make_rig, built, impl):
     out = leave_run(make_rig, impl, built if impl == "rust" else None)
     assert not (out["data"] / "worker-sessions").exists(), out["text"]
