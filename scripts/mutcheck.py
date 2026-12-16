@@ -35115,6 +35115,61 @@ MUTANTS = (
             "test_r26_the_summary_lists_the_steps_that_ran_to_the_end",
         ),
     ),
+    Mutant(
+        # 시작 전 검사가 방화벽을 못 읽은 것을 「규칙 없음」으로 삼킨다(R2-5)
+        name="m17-live-firewall-read-fails-open",
+        path="scripts/acceptance/m17_pr7_live.sh",
+        old="    \"try { Get-NetFirewallRule -Name 'rcm-*' -ErrorAction Stop |",
+        new="    \"try { Get-NetFirewallRule -Name 'rcm-*' -ErrorAction SilentlyContinue |",
+        tests=(
+            "tests/test_m17_pr7_live_script.py::"
+            "test_r25_the_preflight_reads_the_firewall_so_that_only_not_found_means_none",
+        ),
+    ),
+    Mutant(
+        # 시작 전 검사가 작업 스케줄러를 못 읽은 것을 「작업 없음」으로 센다(R2-5)
+        name="m17-live-scheduler-unreadable-is-absent",
+        path="scripts/acceptance/m17_pr7_live.sh",
+        old='  [ "$state" != 2 ] || die "cannot read the scheduled tasks (nothing was made)"\n',
+        new="",
+        tests=(
+            "tests/test_m17_pr7_live_script.py::"
+            "test_r25_a_scheduler_that_cannot_be_read_stops_the_run",
+        ),
+    ),
+    Mutant(
+        # 꼴이 예상과 다른 installed.json 을 「항목 없음」으로 센다(R2-5)
+        name="m17-live-unexpected-record-shape-is-empty",
+        path="scripts/acceptance/m17_pr7_live.sh",
+        old="except Exception:\n    lines = ['?']\n",
+        new="except Exception:\n    lines = []\n",
+        tests=(
+            "tests/test_m17_pr7_live_script.py::"
+            "test_r25_an_installed_json_of_an_unexpected_shape_stops_the_run",
+        ),
+    ),
+    Mutant(
+        # 거두기가 방화벽을 못 읽은 것을 「규칙이 사라졌다」로 센다(R2-5)
+        name="m17-live-cleanup-unreadable-firewall-is-gone",
+        path="scripts/acceptance/m17_pr7_live.sh",
+        old='  listed=$(rules) || left="$left rules(unreadable)"\n',
+        new="  listed=$(rules) || true\n",
+        tests=(
+            "tests/test_m17_pr7_live_script.py::"
+            "test_r25_a_cleanup_that_cannot_read_the_firewall_or_the_scheduler_does_not_pass",
+        ),
+    ),
+    Mutant(
+        # 거두기가 작업 스케줄러를 못 읽은 것을 「작업이 사라졌다」로 센다(R2-5)
+        name="m17-live-cleanup-unreadable-scheduler-is-gone",
+        path="scripts/acceptance/m17_pr7_live.sh",
+        old='  [ "$state" != 2 ] || left="$left task(unreadable)"\n',
+        new="",
+        tests=(
+            "tests/test_m17_pr7_live_script.py::"
+            "test_r25_a_cleanup_that_cannot_read_the_firewall_or_the_scheduler_does_not_pass",
+        ),
+    ),
 )
 
 

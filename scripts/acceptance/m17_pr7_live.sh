@@ -108,36 +108,70 @@ win_path() { if command -v cygpath >/dev/null 2>&1; then cygpath -w "$1"; else e
 
 PD=${PROGRAMDATA:-C:/ProgramData}
 
-# installed.json 에 적힌 방화벽 규칙 이름과 망 프로필 이름 — 한 줄에 하나. 읽을 수 없으면 `?`
+# installed.json 에 적힌 방화벽 규칙 이름과 망 프로필 이름 — 한 줄에 하나. 파일이 없으면 아무것도
+# 없다. 그 밖에 읽을 수 없거나 꼴이 예상과 다르면(예외 · 목록 · 문자열 …) `?` 한 줄이다 — 호출한 쪽이
+# 낯선 것으로 센다(읽지 못한 것을 「없다」로 삼키지 않는다)
 recorded_entries() {
-  "$PY" -c "
+  local out
+  out=$("$PY" -c "
 import json, sys
+
+
+def entries(doc):
+    if not isinstance(doc, dict):
+        raise ValueError('not an object')
+    found = []
+    for key, inner, label in (('firewall', 'rules', 'rule'), ('network', 'profiles', 'network')):
+        part = doc.get(key)
+        if part is None:
+            continue
+        if not isinstance(part, dict):
+            raise ValueError(key)
+        items = part.get(inner, [])
+        if not isinstance(items, list) or not all(isinstance(i, dict) for i in items):
+            raise ValueError(inner)
+        found += [label + ' ' + str(i.get('name', '')) for i in items]
+    return found
+
+
 try:
-    doc = json.load(open(sys.argv[1] + '/rcm/installed.json', encoding='utf-8'))
+    with open(sys.argv[1] + '/rcm/installed.json', encoding='utf-8') as f:
+        lines = entries(json.load(f))
 except FileNotFoundError:
     sys.exit(0)
-except (OSError, ValueError):
-    print('?')
-    sys.exit(0)
-for r in (doc.get('firewall') or {}).get('rules', []):
-    print('rule ' + str(r.get('name', '')))
-for p in (doc.get('network') or {}).get('profiles', []):
-    print('network ' + str(p.get('name', '')))
-" "$PD" | tr -d '\r'
+except Exception:
+    lines = ['?']
+print('\n'.join(lines))
+" "$PD" | tr -d '\r') || out='?'
+  [ -z "$out" ] || printf '%s\n' "$out"
+}
+
+# 작업 스케줄러에 그 이름의 작업이 있나. 0 있다 · 1 없다 · 2 읽지 못했다. 「없다」는 목록을 읽는 데
+# 성공했는데 그 이름이 없을 때뿐이다(`/TN` 질의의 오류는 없음과 접근 거부를 가를 수 없다)
+task_state() {
+  local list
+  list=$(MSYS2_ARG_CONV_EXCL='*' schtasks /Query /FO CSV /NH 2>/dev/null | tr -d '\r') || return 2
+  case "$list" in
+    *"\"\\$1\""*) return 0 ;;
+  esac
+  return 1
 }
 
 # 시작 전 검사 — 이 실행이 만든 것만 거두려면 시작할 때 아무것도 없어야 한다. 하나라도 있으면 아무것도
 # 만들지 않고 종료 2 다(운영 · 다른 시험이 이미 쓰는 규칙 · 기록 · 작업을 거두다 지우지 않는다)
 preflight() {
-  local found="" names entries
+  local found="" names entries state
+  # 「규칙이 없다」(ObjectNotFound)만 없음이다. 서비스가 멈췄거나 접근이 막힌 읽기 실패는 종료 3 → 멈춘다
   names=$(powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command \
-    "Get-NetFirewallRule -Name 'rcm-*' -ErrorAction SilentlyContinue | ForEach-Object { \$_.Name }; exit 0" \
+    "try { Get-NetFirewallRule -Name 'rcm-*' -ErrorAction Stop | ForEach-Object { \$_.Name } } catch { if (\$_.CategoryInfo.Category -ne 'ObjectNotFound') { exit 3 } }; exit 0" \
     2>/dev/null | tr -d '\r') || die "cannot read the firewall rules (nothing was made)"
   [ -z "$names" ] || found="$found; rcm-* firewall rules exist ($(echo $names))"
   entries=$(recorded_entries)
   [ -z "$entries" ] || found="$found; installed.json lists $(echo $entries | tr '\n' ',')"
-  ! MSYS2_ARG_CONV_EXCL='*' schtasks /Query /TN com.remote-ci-monitor.server >/dev/null 2>&1 ||
-    found="$found; the task com.remote-ci-monitor.server exists"
+  task_state com.remote-ci-monitor.server
+  state=$?
+  [ "$state" != 2 ] || die "cannot read the scheduled tasks (nothing was made)"
+  [ "$state" != 0 ] || found="$found; the task com.remote-ci-monitor.server exists"
   [ -z "$found" ] || die "pre-flight: this machine already has rcm state${found} — this run reverts what it made, so it needs a machine without any (nothing was made)"
 }
 
@@ -199,12 +233,19 @@ wait_health() { # 최대 $1 초
   done
   return 1
 }
-task_exists() { MSYS2_ARG_CONV_EXCL='*' schtasks /Query /TN "$LABEL" >/dev/null 2>&1; }
+task_exists() { task_state "$LABEL"; }
 
 # 방화벽 규칙을 읽는다(승격 없이 읽힌다) — 한 줄에 JSON 하나씩
 cat >"$OUT/rules.ps1" <<'EOF'
-$ErrorActionPreference = 'SilentlyContinue'
-Get-NetFirewallRule -Name 'rcm-*' | ForEach-Object {
+$ErrorActionPreference = 'Stop'
+try {
+  $found = @(Get-NetFirewallRule -Name 'rcm-*')
+} catch {
+  if ($_.CategoryInfo.Category -eq 'ObjectNotFound') { exit 0 }
+  [Console]::Error.WriteLine($_.Exception.Message)
+  exit 3
+}
+$found | ForEach-Object {
   $port = $_ | Get-NetFirewallPortFilter
   $app = $_ | Get-NetFirewallApplicationFilter
   [pscustomobject]@{
@@ -257,9 +298,14 @@ except install.ServiceError as e:
     print(e)
 " >"$OUT/remove-task.txt" 2>&1 || true
   sleep 2
-  local left=""
-  [ -z "$(rules | sed -n 1p)" ] || left="$left rules"
-  ! task_exists || left="$left task"
+  local left="" listed state
+  # 읽지 못한 것은 「남지 않았다」가 아니다 — 없음은 읽는 데 성공하고 비었을 때뿐이다
+  listed=$(rules) || left="$left rules(unreadable)"
+  [ -z "$listed" ] || left="$left rules"
+  task_state "$LABEL"
+  state=$?
+  [ "$state" != 0 ] || left="$left task"
+  [ "$state" != 2 ] || left="$left task(unreadable)"
   ! health_ok || left="$left server"
   if [ -z "$left" ]; then
     pass CLEANUP "규칙 · 작업 · 서버가 사라졌다"

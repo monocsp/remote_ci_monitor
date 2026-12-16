@@ -39,11 +39,24 @@ needs_bash = pytest.mark.skipif(
     reason="the live script runs in Git Bash on Windows",
 )
 
-FAKE_POWERSHELL = "#!/usr/bin/env bash\nprintf '%s' \"${FAKE_RULES:-}\"\nexit 0\n"
+FAKE_POWERSHELL = (
+    "#!/usr/bin/env bash\n"
+    '[ -z "${FAKE_PS_LOG:-}" ] || printf \'%s\\n\' "$*" >>"$FAKE_PS_LOG"\n'
+    "printf '%s' \"${FAKE_RULES:-}\"\n"
+    'exit "${FAKE_PS_EXIT:-0}"\n'
+)
+#: `/Query /FO CSV /NH` 의 목록은 `FAKE_TASKS` 이름마다 한 줄이고, 못 읽으면 `FAKE_SCHTASKS_EXIT`
 FAKE_SCHTASKS = (
     "#!/usr/bin/env bash\n"
-    'case "$*" in *com.remote-ci-monitor.server*) exit "${FAKE_TASK_EXIT:-1}" ;; esac\n'
-    "exit 1\n"
+    'if [ -n "${FAKE_SCHTASKS_EXIT:-}" ]; then\n'
+    '  echo "ERROR: Access is denied." >&2\n'
+    '  exit "$FAKE_SCHTASKS_EXIT"\n'
+    "fi\n"
+    'case "$*" in *"/TN"*) exit 1 ;; esac\n'
+    "for t in ${FAKE_TASKS:-}; do\n"
+    '  printf \'"\\\\%s","N/A","Ready"\\r\\n\' "$t"\n'
+    "done\n"
+    "exit 0\n"
 )
 
 
@@ -89,7 +102,7 @@ def machine(tmp_path):
             )
             self.python_shim.write_bytes(text.encode("utf-8"))
 
-        def after_reboot(self) -> tuple[int, str]:
+        def after_reboot(self, **env: str) -> tuple[int, str]:
             """`--after-reboot` 로 거두기까지 돌린다(서버는 없고, 승격 쪽은 껍데기다)."""
             self.log_calls()
             (self.folder / "out").mkdir(parents=True)
@@ -97,7 +110,7 @@ def machine(tmp_path):
             (self.folder / "state.env").write_bytes(state.encode("utf-8"))
             done = subprocess.run(
                 [BASH, str(script), "--after-reboot", str(self.folder)],
-                env=self.env(FAKE_LOG=str(self.log)),
+                env=self.env(FAKE_LOG=str(self.log), **env),
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
@@ -178,7 +191,7 @@ def test_s4_an_rcm_firewall_rule_stops_the_run_with_exit_2(machine):
 
 @needs_bash
 def test_s4_the_production_server_task_stops_the_run_with_exit_2(machine):
-    code, text = machine.run(FAKE_TASK_EXIT="0")
+    code, text = machine.run(FAKE_TASKS="other.task com.remote-ci-monitor.server")
     assert code == 2 and "com.remote-ci-monitor.server exists" in text, text
     assert not (machine.home_dir / ".local").exists()
 
@@ -199,3 +212,72 @@ def test_s4_the_cleanup_reverts_the_rules_this_run_made(machine):
     code, text = machine.after_reboot()
     assert "--revert-network" in machine.calls(), text
     assert "did not make" not in text
+
+
+# ── R2-5 — 시작 전 검사가 읽지 못했을 때 열려 있으면 안 된다 ──────────────────────
+
+
+@needs_bash
+def test_r25_the_preflight_reads_the_firewall_so_that_only_not_found_means_none(machine, tmp_path):
+    log = tmp_path / "ps.log"
+    code, text = machine.run(FAKE_PS_LOG=str(log))
+    assert code == 0, text
+    command = log.read_text(encoding="utf-8")
+    assert "-ErrorAction Stop" in command and "ObjectNotFound" in command, command
+    assert "SilentlyContinue" not in command  # 읽기 실패를 「없다」로 삼키지 않는다
+
+
+@needs_bash
+def test_r25_a_firewall_read_that_fails_stops_the_run(machine):
+    code, text = machine.run(FAKE_PS_EXIT="3")
+    assert code == 2 and "cannot read the firewall rules" in text, text
+    assert "nothing was made" in text
+
+
+@needs_bash
+def test_r25_a_scheduler_that_cannot_be_read_stops_the_run(machine):
+    code, text = machine.run(FAKE_SCHTASKS_EXIT="1")
+    assert code == 2 and "cannot read the scheduled tasks" in text, text
+    assert not (machine.home_dir / ".local").exists()
+
+
+@needs_bash
+def test_r25_a_task_list_without_the_production_task_lets_the_run_go_on(machine):
+    code, text = machine.run(FAKE_TASKS="com.remote-ci-monitor.server-two other.task")
+    assert code == 0, text  # 이름이 한 글자라도 다르면 그 작업이 아니다
+
+
+@needs_bash
+@pytest.mark.parametrize(
+    "doc",
+    [
+        pytest.param([], id="a-list"),
+        pytest.param("text", id="a-string"),
+        pytest.param({"v": 1, "firewall": []}, id="firewall-is-a-list"),
+        pytest.param({"v": 1, "firewall": {"rules": {}}}, id="rules-is-a-dict"),
+        pytest.param({"v": 1, "firewall": {"rules": ["rcm-mdns"]}}, id="a-rule-is-a-string"),
+        pytest.param({"v": 1, "network": "x"}, id="network-is-a-string"),
+        pytest.param({"v": 1, "network": {"profiles": None}}, id="profiles-is-null"),
+    ],
+)
+def test_r25_an_installed_json_of_an_unexpected_shape_stops_the_run(machine, doc):
+    machine.record(doc)
+    code, text = machine.run()
+    assert code == 2 and "installed.json lists ?" in text, text
+
+
+@needs_bash
+def test_r25_an_installed_json_with_no_entries_passes(machine):
+    machine.record({"v": 1, "firewall": {"rules": []}, "network": {"profiles": []}})
+    assert machine.run()[0] == 0
+    machine.record({"v": 1})
+    assert machine.run()[0] == 0
+
+
+@needs_bash
+@pytest.mark.parametrize("env", [{"FAKE_PS_EXIT": "3"}, {"FAKE_SCHTASKS_EXIT": "1"}])
+def test_r25_a_cleanup_that_cannot_read_the_firewall_or_the_scheduler_does_not_pass(machine, env):
+    machine.record({"v": 1, "firewall": {"rules": [{"name": "rcm-mdns"}]}})
+    code, text = machine.after_reboot(**env)
+    assert "PASS CLEANUP" not in text and "FAIL CLEANUP" in text, text
+    assert code == 1
