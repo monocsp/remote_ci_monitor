@@ -1,6 +1,8 @@
 """Windows 의 부팅 작업이 띄우는 지킴이 (docs/m5y-workplan.md §4.8, 결정 468 · 475).
 
 작업 스케줄러는 `pythonw -m remote_ci_monitor.worker_keeper --config <절대 경로>` 를 띄운다.
+코디네이터 역할의 작업은 `--role serve` 를 더해 같은 지킴이가 `rcm serve` 를 지킨다(M17 §4.5,
+WM41). 이 문서에서 「워커」는 지키는 프로그램이다 — `--role serve` 면 서버다.
 지킴이는 워커를 숨은 콘솔로 띄우고(잡에 Ctrl-Break 를 보내려면 콘솔이 있어야 한다), 워커의 출력을
 로그에 옮기고, 워커가 죽으면 다시 띄운다. 워커와 그 자식은 모두 지킴이의 Job Object 안에 있어서
 `schtasks /End` 로 지킴이가 끝나면 커널이 나머지도 끝낸다.
@@ -12,8 +14,8 @@
   띄우지 않고 종료 1 이다. 작업 스케줄러의 마지막 결과에 1 이 남는다.
 
 로그는 `~/.local/share/rcm-worker/worker.log` 이고 10 MB 에서 `worker.log.1` 로 넘긴다. Windows 의
-새 배치에서는 `%LOCALAPPDATA%` 아래 `rcm/logs/worker.log` 다(`paths.keeper_log`). 한 계정에서 작업을
-둘 돌리면 같은 로그에 쓴다.
+새 배치에서는 `%LOCALAPPDATA%` 아래 `rcm/logs/worker.log` 다(`paths.keeper_log`). 서버 역할은 같은
+폴더의 `server.log` 에 쓴다 — 한 계정에서 서버와 워커 작업을 둘 돌려도 로그가 섞이지 않는다.
 """
 
 from __future__ import annotations
@@ -38,6 +40,9 @@ LONGEST_WAIT = 300.0
 #: 이만큼 돈 워커는 제대로 뜬 것이다 — 기다림이 처음으로 돌아간다
 SETTLED = 60.0
 LOG_LIMIT = 10_000_000
+#: 지킴이가 지키는 것 — `worker` 는 `rcm worker`, `serve` 는 `rcm serve`
+ROLES = ("worker", "serve")
+SERVER_LOG = "server.log"
 #: 워커가 끝난 뒤 남은 출력을 기다리는 초. 트리를 끝낸 뒤라 파이프는 곧 닫힌다
 DRAIN_SECONDS = 5.0
 
@@ -150,6 +155,7 @@ def _say_moving() -> None:
 def run(
     config: str,
     *,
+    role: str = "worker",
     environ: Mapping[str, str] | None = None,
     spawn: Callable[..., Any] = winproc.spawn,
     profile_dir: Callable[[], str] = winapi.user_profile_dir,
@@ -157,30 +163,34 @@ def run(
     sleep: Callable[[float], None] = time.sleep,
     python: str | None = None,
 ) -> int:
-    """워커가 종료 0 으로 끝날 때까지 지킨다."""
+    """워커(`role="serve"` 면 서버)가 종료 0 으로 끝날 때까지 지킨다."""
+    if role not in ROLES:
+        raise ValueError(f"the role {role!r} is not one of {', '.join(ROLES)}")
+    name = "server" if role == "serve" else "worker"
     source = os.environ if environ is None else environ
     try:
         env, profile = _worker_env(source, profile_dir)
-        log = Log(paths.keeper_log(environ=source, home=Path(profile)))
+        place = paths.logs_dir(environ=source, home=Path(profile))
+        log = Log(place / (SERVER_LOG if role == "serve" else paths.KEEPER_LOG))
     except paths.Moving:
         _say_moving()  # 옮기는 중이면 설치기가 끝내 줄 때까지 뜨지 않는다
         return 1
     except OSError:
         return 1  # 로그를 쓸 곳을 모른다
     argv = [python or core.console_python(sys.executable), "-m", "remote_ci_monitor.cli"]
-    argv += ["worker", "--config", config]
+    argv += [role, "--config", config]
     wait = FIRST_WAIT
     try:
         while True:
             began = clock()
-            log.say("starting the worker")
+            log.say(f"starting the {name}")
             try:
                 code: int | None = _run_worker(argv, env, spawn, log)
             except OSError as e:
                 code = None
-                log.say(f"could not start the worker ({e.strerror or type(e).__name__})")
+                log.say(f"could not start the {name} ({e.strerror or type(e).__name__})")
             else:
-                log.say(f"worker exited with {code}")
+                log.say(f"{name} exited with {code}")
             if code == 0:  # mutcheck: win-keeper-restarts-exit-0
                 return 0
             settled = clock() - began >= SETTLED
@@ -200,8 +210,15 @@ def main(argv: list[str] | None = None) -> int:
         description="Start the rcm worker and start it again when it dies (Windows boot task).",
         allow_abbrev=False,
     )
-    p.add_argument("--config", required=True, help="absolute path of worker.toml")
-    return run(p.parse_args(argv).config)
+    p.add_argument("--config", required=True, help="absolute path of worker.toml or server.toml")
+    p.add_argument(
+        "--role",
+        choices=ROLES,
+        default="worker",
+        help="what to keep running: the worker (default) or the server (`rcm serve`)",
+    )
+    args = p.parse_args(argv)
+    return run(args.config, role=args.role)
 
 
 if __name__ == "__main__":

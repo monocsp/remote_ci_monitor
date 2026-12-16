@@ -908,9 +908,16 @@ def console_python(executable: str) -> str:
     return str(path.with_name("python.exe")) if path.name.lower() == "pythonw.exe" else executable
 
 
-def keeper_arguments(config: str | Path) -> list[str]:
-    """지킴이의 인자. 설정은 절대 경로다 — 작업의 환경에 `USERPROFILE` 이 없을 수 있다."""
-    return ["-m", KEEPER_MODULE, "--config", str(config)]
+def keeper_arguments(config: str | Path, role: str = "worker") -> list[str]:
+    """지킴이의 인자. 설정은 절대 경로다 — 작업의 환경에 `USERPROFILE` 이 없을 수 있다.
+
+    워커의 인자는 `--role` 을 싣지 않는다 — 이미 등록된 작업과 글자까지 같아야 견줄 수 있다.
+    서버(`role="serve"`)만 `--role serve` 를 더한다."""
+    if role == "worker":
+        return ["-m", KEEPER_MODULE, "--config", str(config)]
+    if role == "serve":
+        return ["-m", KEEPER_MODULE, "--role", "serve", "--config", str(config)]
+    raise ValueError(f"the role {role!r} is not worker or serve")
 
 
 def _task_text(value: str) -> str:

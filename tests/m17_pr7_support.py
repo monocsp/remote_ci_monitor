@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import os
 from pathlib import Path
 from types import SimpleNamespace
@@ -118,3 +119,40 @@ def store(pd, **kw) -> installed.Store:
     kw.setdefault("sleep", clock.sleep)
     kw.setdefault("stamp", lambda: "20261216T010203")
     return installed.Store(pd.env, **kw)
+
+
+class Spawner:
+    """워커 · 서버를 띄우는 척한다. `runs` 는 (돈 시간, 종료 코드 또는 예외)이고 다 쓰면
+    종료 0 이다."""
+
+    def __init__(self, clock: Clock, runs, output: bytes = b"") -> None:
+        self.clock, self.runs, self.output = clock, list(runs), output
+        self.started: list[float] = []
+        self.ended: list[float] = []
+        self.argv: list[list[str]] = []
+        self.kwargs: list[dict] = []
+        self.closed = 0
+
+    def __call__(self, argv, **kwargs):
+        assert len(self.started) < 20, "the keeper does not stop"
+        self.started.append(self.clock.now)
+        self.argv.append(list(argv))
+        self.kwargs.append(kwargs)
+        seconds, code = self.runs.pop(0) if self.runs else (0.0, 0)
+        if isinstance(code, BaseException):
+            self.ended.append(self.clock.now)
+            raise code
+
+        def wait():
+            self.clock.now += seconds
+            self.ended.append(self.clock.now)
+            return code
+
+        def close():
+            self.closed += 1
+
+        proc = SimpleNamespace(wait=wait, stdout=io.BytesIO(self.output), pid=4242)
+        return SimpleNamespace(proc=proc, terminate=lambda: True, close=close)
+
+    def waits(self) -> list[float]:
+        return [b - a for a, b in zip(self.ended, self.started[1:], strict=False)]
