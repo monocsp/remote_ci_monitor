@@ -1761,8 +1761,8 @@ the rest and waits 5 more; if one stays, the lock is kept and the front end exit
 exit code, a crash included, is passed on with the lock held. While `rcmw.exe` restarts, the front
 end leaves a `restarting` mark in its lock folder; the next front end removes it once it holds the
 lock, `rcm leave` treats a mark younger than 60 seconds as a running worker, and a second `rcm worker`
-waits for it as it would for the lock. A mark older than 60 seconds is ignored. Run one `rcm worker`
-per `data_dir`: the lock folder is named after the real path of `data_dir` (a link or junction to it
+waits for it as it would for the lock. A mark older than 60 seconds, or left by a front end that has
+ended without starting its successor, is ignored. Run one `rcm worker` per `data_dir`: the lock folder is named after the real path of `data_dir` (a link or junction to it
 names the same folder), and a lock folder that is a link or belongs to another account is refused.
 `rcm worker` refuses a file that is not a Windows executable.
 

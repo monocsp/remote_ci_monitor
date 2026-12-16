@@ -73,7 +73,7 @@ pub fn ask_to_stop_with(
         return false;
     }
     match console_pids() {
-        Ok(listed) if listed.contains(&pid) => send(pid),
+        Ok(listed) if listed.contains(&pid) => send(pid), // mutcheck: rcmw-win-ctrl-break-ignores-console-list
         _ => false,
     }
 }

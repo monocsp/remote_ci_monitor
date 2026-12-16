@@ -884,8 +884,13 @@ def _handoff_handle(folder: Path, data: bytes) -> Iterator[int]:
     `handoff-` 로 시작하는 낡은 파일을 먼저 지운다."""
     from remote_ci_monitor import winfiles
 
-    with contextlib.suppress(OSError):  # 앞단은 폴더의 잠금을 쥔 하나뿐이라 있는 파일은 낡은 것이다
-        for stale in folder.glob(f"{HANDOFF_FILE_PREFIX}*.json"):
+    # 앞단은 폴더의 잠금을 쥔 하나뿐이라 있는 파일은 낡은 것이다
+    with contextlib.suppress(OSError):
+        # `write_private` 의 임시 이름(`.handoff-….json.<덧붙임>`)도 같이 쓸어낸다
+        for stale in (
+            *folder.glob(f"{HANDOFF_FILE_PREFIX}*"),
+            *folder.glob(f".{HANDOFF_FILE_PREFIX}*"),
+        ):
             with contextlib.suppress(OSError):
                 stale.unlink()
     path = folder / f"{HANDOFF_FILE_PREFIX}{secrets.token_hex(8)}.json"
@@ -1090,13 +1095,38 @@ def _marker_fresh(marker: Mapping[str, Any] | None, now: float) -> bool:
     return -RESTART_MARKER_SECONDS < now - float(at) < RESTART_MARKER_SECONDS
 
 
-def restart_in_progress(folder: Path, now: float) -> bool:
+def _marker_writer_gone(
+    marker: Mapping[str, Any] | None, look_up: Callable[[int], Any] | None
+) -> bool:
+    """표식을 쓴 앞단이 이미 없고 다시 띄우러 가지도 않았다. Windows 의 exec 은 새 프로세스를
+    띄우고 옛 프로세스가 끝나므로(pid 가 바뀐다) 다시 띄우러 가는 앞단은 표식에 `exec` 를 적어
+    두고 간다 — 그 표식은 쓴 쪽의 pid 가 사라져도 틈이다."""
+    if look_up is None or not isinstance(marker, Mapping) or marker.get("exec"):
+        return False
+    pid = marker.get("pid")
+    if not isinstance(pid, int) or isinstance(pid, bool):
+        return False
+    return bool(look_up(pid).state == winproc.GONE)
+
+
+def _marker_live(
+    marker: Mapping[str, Any] | None, now: float, look_up: Callable[[int], Any] | None
+) -> bool:
+    gone = _marker_writer_gone(marker, look_up)  # mutcheck: rcmw-win-marker-of-gone-pid-stays
+    return _marker_fresh(marker, now) and not gone
+
+
+def restart_in_progress(
+    folder: Path, now: float, look_up: Callable[[int], Any] | None = None
+) -> bool:
     """이 앞단 폴더가 따라가기 재시작의 틈에 있나(치우기가 「살아 있는 워커」로 본다). 낡은
-    표식은 지운다."""
+    표식과 쓴 앞단이 사라진 표식은 지운다. `look_up` 을 주지 않으면 Windows 에서만 pid 를 본다."""
     marker = _read_state(Path(folder) / RESTARTING_FILE)
     if marker is None:
         return False
-    if _marker_fresh(marker, now):
+    if look_up is None and winapi.IS_WINDOWS:
+        look_up = winproc.look_up
+    if _marker_live(marker, now, look_up):
         return True
     with contextlib.suppress(OSError):
         (Path(folder) / RESTARTING_FILE).unlink()
@@ -1107,7 +1137,7 @@ def _wait_restart_gap(marker: Path, ops: FrontOps) -> str | None:
     """재시작 표식이 살아 있는 동안 잠금을 기다릴 때처럼(`FRONT_LOCK_SECONDS`) 기다린다.
     끝났으면(없거나 낡았다) None, 끝내 안 끝나면 그 줄(앞단이 종료 1 로 끝난다)."""
     deadline = ops.clock() + FRONT_LOCK_SECONDS
-    while _marker_fresh(ops.read_state(marker), ops.wall()):
+    while _marker_live(ops.read_state(marker), ops.wall(), ops.look_up):
         if ops.clock() >= deadline:
             return "another rcm worker is restarting on this computer — not starting a second one"
         ops.sleep(FRONT_POLL_SECONDS)
@@ -1145,11 +1175,15 @@ def _after_start(
             "is kept and nothing is started"
         )
         return 1
+    mark = {"pid": os.getpid(), "at": ops.wall()}
+    mark_file = folder / RESTARTING_FILE
     if code == FRONT_EXIT_RESTART:
         # 잠금을 놓는 순간부터 새 앞단이 쥘 때까지의 틈 — 치우기와 둘째 앞단이 이 표식을
         # 본다. 폴더는 둔다
-        with contextlib.suppress(OSError):
-            ops.write_state(folder / RESTARTING_FILE, {"pid": os.getpid(), "at": ops.wall()})
+        try:
+            ops.write_state(mark_file, mark)
+        except OSError as e:
+            ops.say(f"cannot write the restart mark: {e.strerror or e}")
         ops.unlock(held)
     else:
         ops.unlock(held)
@@ -1157,9 +1191,16 @@ def _after_start(
     restart = doc["restart"]
     argv = list(restart["argv"])
     env = restart_env(environ, restart, time.time())
+    if code == FRONT_EXIT_RESTART:  # 이 프로세스는 곧 사라진다 — 쓴 쪽이 없어져도 틈이다
+        going = {**mark, "exec": True}
+        with contextlib.suppress(OSError):
+            ops.write_state(mark_file, going)  # mutcheck: rcmw-win-marker-exec-not-written
     try:
         execve(argv[0], argv, env)
     except OSError as e:
         ops.say(f"restart failed: {e.strerror or e}")
+        if code == FRONT_EXIT_RESTART:  # 이어받을 앞단이 없다 — 표식을 남기지 않는다
+            with contextlib.suppress(OSError):
+                ops.remove_state(mark_file)  # mutcheck: rcmw-win-failed-reexec-keeps-marker
         return 1
     return 0

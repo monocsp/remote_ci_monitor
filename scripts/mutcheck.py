@@ -33652,12 +33652,67 @@ MUTANTS = (
         # 워커가 없는 것으로 보고 치운다(F5)
         name="rcmw-win-restart-gap-ignored",
         path="src/remote_ci_monitor/leave_cleanup.py",
-        old="        if gap:  # mutcheck: rcmw-win-restart-gap-ignored\n",
-        new="        if False:\n",
+        old="            if gap:  # mutcheck: rcmw-win-restart-gap-ignored\n",
+        new="            if False:\n",
         tests=(
             "tests/test_leave_cleanup_m10.py"
             "::test_wm96_a_front_folder_in_its_restart_gap_counts_as_a_live_worker",
+            "tests/test_leave_cleanup_m10.py"
+            "::test_wm96_a_front_that_hands_over_between_the_two_checks_is_still_seen",
         ),
+    ),
+    Mutant(
+        # M14 R2 round 2 — 표식을 쓴 앞단의 pid 가 사라져도 표식이 산 것으로 남는다. 다시 띄우러
+        # 가지 못한 앞단의 표식이 60초 동안 치우기와 둘째 앞단을 막는다(N3)
+        name="rcmw-win-marker-of-gone-pid-stays",
+        path="src/remote_ci_monitor/worker_launch.py",
+        old="    gone = _marker_writer_gone(marker, look_up)  # mutcheck: rcmw-win-marker-of-gone-pid-stays\n",  # noqa: E501
+        new="    gone = False\n",
+        tests=(
+            "tests/test_worker_launch_m5u.py"
+            "::test_wm96_a_marker_from_a_front_that_is_gone_is_dead_and_removed",
+            "tests/test_worker_launch_m5u.py"
+            "::test_wm96_restart_in_progress_ignores_and_removes_a_marker_of_a_gone_pid",
+        ),
+    ),
+    Mutant(
+        # M14 R2 round 2 — 앞단이 다시 띄우기 직전에 표식에 `exec` 를 적지 않는다.
+        # Windows 의 exec 은 pid 를 바꾸므로 새 앞단이 잠금을 쥐기 전에 표식이
+        # 죽은 것으로 보인다(N3)
+        name="rcmw-win-marker-exec-not-written",
+        path="src/remote_ci_monitor/worker_launch.py",
+        old="            ops.write_state(mark_file, going)  # mutcheck: rcmw-win-marker-exec-not-written\n",  # noqa: E501
+        new="            pass\n",
+        tests=(
+            "tests/test_worker_launch_m5u.py"
+            "::test_wm96_the_marker_says_exec_just_before_the_front_goes",
+        ),
+    ),
+    Mutant(
+        # M14 R2 round 2 — 다시 띄우기가 실패해도 표식을 지우지 않는다. 이어받을
+        # 앞단이 없는데 치우기가 60초 동안 멈춘다(N3)
+        name="rcmw-win-failed-reexec-keeps-marker",
+        path="src/remote_ci_monitor/worker_launch.py",
+        old="                ops.remove_state(mark_file)  # mutcheck: rcmw-win-failed-reexec-keeps-marker\n",  # noqa: E501
+        new="                pass\n",
+        tests=(
+            "tests/test_worker_launch_m5u.py"
+            "::test_wm96_a_failed_reexec_does_not_leave_a_marker_behind",
+        ),
+    ),
+    Mutant(
+        # M14 R2 round 2 — 콘솔 프로세스 목록에 있는지 보지 않고 Ctrl-Break 를
+        # 보낸다. 콘솔 밖 그룹이면 신호가 이 프로세스로 돌아와 워커가 스스로 멈춘다
+        # (제안)
+        name="rcmw-win-ctrl-break-ignores-console-list",
+        path="rust/rcmw/src/os/mod.rs",
+        old=(
+            "        Ok(listed) if listed.contains(&pid) => send(pid),"
+            " // mutcheck: rcmw-win-ctrl-break-ignores-console-list\n"
+        ),
+        new="        Ok(_) => send(pid),\n",
+        tests=("os::tests::wm75_ctrl_break_is_sent_only_to_a_live_leader_in_our_console",),
+        runner="cargo",
     ),
     Mutant(
         # M14 R2 — Ctrl-Break 를 리더가 살아 있는지 · 우리 콘솔에 있는지 보지 않고

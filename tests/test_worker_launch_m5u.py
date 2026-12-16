@@ -1002,6 +1002,10 @@ class Rig:
         self.marker_reads = 0
         self.clear_marker_after: int | None = None
         self.wall_now = 5000.0
+        #: 표식을 쓴 앞단이 살아 있나(`look_up` 이 그 pid 를 보면 산 것으로 답한다)
+        self.marker_alive = True
+        self.exec_error: OSError | None = None
+        self.write_error: OSError | None = None
 
     def lock(self, path, seconds):
         self.log.append(("lock", Path(path).name, seconds))
@@ -1014,6 +1018,8 @@ class Rig:
 
     def look_up(self, pid):
         self.log.append(("look_up", pid))
+        if self.marker is not None and self.marker_alive and pid == self.marker.get("pid"):
+            return winproc.Process(winproc.ALIVE, "win:1")
         step = self.lookups.pop(0) if self.lookups else winproc.Process(winproc.GONE, None)
         return step
 
@@ -1032,6 +1038,8 @@ class Rig:
     def write_state(self, path, data):
         self.log.append(("write_state", Path(path).name, data["pid"]))
         if Path(path).name == worker_launch.RESTARTING_FILE:
+            if self.write_error:
+                raise self.write_error
             self.marker = dict(data)
 
     def remove_state(self, path):
@@ -1042,6 +1050,8 @@ class Rig:
     def execve(self, exe, argv, env):
         self.log.append(("execve",))
         self.execs.append((exe, list(argv), dict(env)))
+        if self.exec_error:
+            raise self.exec_error
         return None
 
     def ops(self):
@@ -1170,7 +1180,8 @@ def test_wm96_the_front_holds_the_lock_from_before_the_spawn_through_the_restart
         "the marker is written before the lock is released"
     )
     assert "remove_folder" not in names, "the folder (and its marker) stays for the next front"
-    assert names[names.index("unlock") + 1 :] == ["execve"]
+    # 놓은 뒤 곧 다시 띄운다 — 그 사이에 표식에 `exec` 를 적는다(쓴 앞단이 사라져도 틈이다)
+    assert names[names.index("unlock") + 1 :] == ["write_state", "execve"]
     assert rig.marker is not None and rig.marker["at"] == rig.wall_now
 
 
@@ -1463,3 +1474,129 @@ def test_wm147_a_live_pid_whose_recorded_start_is_missing_is_waited_for(tmp_path
     rig = Rig([0], state=state, lookups=[other] * 5000)
     assert rig.run(tmp_path) == 1
     assert "spawn" not in rig.names() and rig.clock.slept >= 10.0
+
+
+def test_wm96_a_marker_from_a_front_that_is_gone_is_dead_and_removed(tmp_path):
+    # 표식을 쓴 앞단이 다시 띄우러 가지도 못하고 사라졌으면 60초를 기다릴 까닭이 없다
+    rig = Rig([0], marker={"pid": 9, "at": rig_now()})
+    rig.marker_alive = False
+    assert rig.run(tmp_path) == 0
+    names = rig.names()
+    assert rig.clock.slept == 0, "a dead marker is not waited for"
+    assert names.index("lock") < names.index("remove_state") < names.index("spawn")
+    assert ("look_up", 9) in rig.log
+
+
+def test_wm96_a_marker_marked_exec_outlives_its_writer(tmp_path):
+    # Windows 의 exec 은 새 프로세스를 띄우고 옛 프로세스가 끝난다 — pid 가 사라져도 틈이다
+    rig = Rig([0], marker={"pid": 9, "at": rig_now(), "exec": True})
+    rig.marker_alive = False
+    assert rig.run(tmp_path) == 1
+    assert rig.clock.slept >= worker_launch.FRONT_LOCK_SECONDS and "spawn" not in rig.names()
+
+
+def test_wm96_restart_in_progress_ignores_and_removes_a_marker_of_a_gone_pid(tmp_path):
+    import json
+    import time
+
+    folder = tmp_path / "front"
+    folder.mkdir()
+    mark = folder / worker_launch.RESTARTING_FILE
+    now = time.time()
+
+    def gone(pid):
+        return winproc.Process(winproc.GONE, None)
+
+    def alive(pid):
+        return winproc.Process(winproc.ALIVE, "win:1")
+
+    mark.write_text(json.dumps({"pid": 9, "at": now - 5}))
+    assert worker_launch.restart_in_progress(folder, now, look_up=alive) is True
+    assert worker_launch.restart_in_progress(folder, now, look_up=gone) is False
+    assert not mark.exists()
+    mark.write_text(json.dumps({"pid": 9, "at": now - 5, "exec": True}))
+    assert worker_launch.restart_in_progress(folder, now, look_up=gone) is True
+
+
+def test_wm96_a_marker_more_than_sixty_seconds_in_the_future_is_ignored_and_removed(tmp_path):
+    rig = Rig([0], marker={"pid": 1, "at": 5000.0 + worker_launch.RESTART_MARKER_SECONDS + 1})
+    assert rig.run(tmp_path) == 0
+    names = rig.names()
+    assert rig.clock.slept == 0, "a marker from the future is not waited for"
+    assert names.index("lock") < names.index("remove_state") < names.index("spawn")
+    assert rig.marker is None
+
+
+def test_wm96_a_failed_reexec_does_not_leave_a_marker_behind(tmp_path):
+    rig = Rig([worker_launch.FRONT_EXIT_RESTART])
+    rig.exec_error = OSError(13, "denied")
+    assert rig.run(tmp_path) == 1
+    assert any("restart failed" in line for line in rig.said), rig.said
+    assert rig.marker is None, "nobody is coming to take over: the marker goes"
+    names = rig.names()
+    assert names.index("execve") < len(names) - 1 and names[-1] == "remove_state"
+
+
+def test_wm96_a_marker_that_cannot_be_written_is_said(tmp_path):
+    rig = Rig([worker_launch.FRONT_EXIT_RESTART])
+    rig.write_error = OSError(5, "disk")
+    assert rig.run(tmp_path) == 0
+    assert any("restart mark" in line for line in rig.said), rig.said
+    assert "execve" in rig.names(), "the restart goes on without it"
+
+
+def test_wm96_the_marker_says_exec_just_before_the_front_goes(tmp_path):
+    rig = Rig([worker_launch.FRONT_EXIT_RESTART])
+    assert rig.run(tmp_path) == 0
+    assert rig.marker is not None and rig.marker.get("exec") is True
+    names = rig.names()
+    assert names.index("unlock") < len(names) - 1 and names[-1] == "execve"
+
+
+@windows_only
+def test_wm79_a_stale_handoff_file_and_its_temp_name_are_swept(tmp_path, monkeypatch):
+    from remote_ci_monitor import winproc as wp
+
+    data = tmp_path / "data"
+    data.mkdir()
+    folder = worker_launch.front_folder(data)
+    worker_launch._real_mkdir(folder)
+    (folder / "handoff-old.json").write_text("{}")
+    (folder / ".handoff-old.json.ab12cd34").write_text("{}")  # write_private 의 임시 이름
+    (folder / "rcmw.json").write_text("{}")
+    monkeypatch.setattr(wp, "spawn", lambda argv, **kw: object())
+    worker_launch._real_spawn(Path("rcmw.exe"), ["worker"], {"data_dir": str(data)}, {})
+    assert sorted(p.name for p in folder.iterdir()) == ["rcmw.json"]
+
+
+@windows_only
+def test_wm79_a_real_child_reads_the_document_after_the_parent_closed_its_copy(tmp_path):
+    # 부모가 쥔 핸들을 닫은 뒤에야 자식이 읽는다 — 자식이 닫으면 파일이 사라진다
+    import subprocess
+
+    folder = tmp_path / "front"
+    folder.mkdir()
+    code = (
+        "import msvcrt, os, sys\n"
+        "sys.stdin.readline()\n"
+        "fd = msvcrt.open_osfhandle(int(sys.argv[1]), os.O_RDONLY)\n"
+        "sys.stdout.write(os.read(fd, 100).decode() + '!')\n"
+        "sys.stdout.flush()\n"
+        "os.close(fd)\n"
+    )
+    with worker_launch._handoff_handle(folder, b"the-document") as handle:
+        child = subprocess.Popen(
+            [sys.executable, "-c", code, str(handle)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            startupinfo=subprocess.STARTUPINFO(lpAttributeList={"handle_list": [handle]}),
+            close_fds=True,
+        )
+    # 여기서 부모의 복사본은 닫혔다
+    try:
+        out, _ = child.communicate(b"go\n", timeout=30)
+    finally:
+        child.kill()
+    assert out.decode() == "the-document!"
+    assert child.returncode == 0
+    assert sorted(folder.iterdir()) == [], "the file went with the last handle"
