@@ -110,8 +110,12 @@ sha256 and runs it (`RCM_CLIENT_VERSION=installed` turns that off). Use
 itself ([keeping clients on the server's version](operating.md#keeping-clients-on-the-servers-version)).
 
 `rcm check` fails its `client` row only when the client is below the server's `min_client_version`.
-That number rises only when the wire contract breaks, so a client that is many versions behind but
-above it is a `warn`, not a failure, and the floor stays where it is. A failing row says
-`older` when the server is newer than the client, and `below min client v<F>` otherwise (`<F>`
-is the floor). An `rcm` that does not pin its version (`RCM_CLIENT_VERSION` is not `installed`)
-follows the server's version, and the tail of the row says whether it did.
+The base floor rises only when the wire contract breaks. The number the server sends is the
+highest of that base floor and the floors of the features the server has turned on: cancelling
+with the submission token needs 0.2.7, and any preset with `[presets.retry]` needs 0.10.0. A
+client that is many versions behind but above the number is a `warn`, not a failure, and the
+floor stays where it is. A failing row says `older` when the server is newer than the client,
+and `below min client v<F>` otherwise (`<F>` is the floor). An `rcm` that follows the server
+(`RCM_CLIENT_VERSION` unset) says so in the tail of the row: `following`, `not following (...)`
+when it was told not to (`--no-follow` or `RCM_CLIENT_VERSION=installed`) or could not, and
+`pinned by ...` when a version is pinned.

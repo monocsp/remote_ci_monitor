@@ -940,8 +940,8 @@ A cancelled job has no failed step and no last step: you stopped it, it did not 
 
 ### Jobs that run at the same time
 
-Jobs of different presets run at the same time on one computer: when `lanes` is above 1, or when
-the server and a worker share one Mac. rcm does not hand out ports, so a script that binds a fixed
+Jobs run at the same time on one computer, including two of one preset: when `lanes` is above 1,
+or when the server and a worker share one Mac. rcm does not hand out ports, so a script that binds a fixed
 port works alone and breaks when two jobs meet. The one that binds second fails with
 `Address already in use`. That job is `failed` and carries the script's own exit code; it is not
 `lost`, because nothing went wrong with rcm.
