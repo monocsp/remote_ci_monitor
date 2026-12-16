@@ -34781,9 +34781,40 @@ MUTANTS = (
         # M17 PR9a — 승격된 창에서도 winget 을 부른다(승격 0)
         name="win-tools-install-from-elevated-window",
         path="src/remote_ci_monitor/win_tools.py",
-        old="    if world.elevated():  # mutcheck: win-tools-install-from-elevated-window\n",
-        new="    if False:\n",
+        old="        elevated = world.elevated()  # mutcheck: win-tools-install-from-elevated-window\n",  # noqa: E501
+        new="        elevated = False\n",
         tests=("tests/test_m17_pr9a_tools.py::test_wm158_an_elevated_window_installs_nothing",),
+    ),
+    Mutant(
+        # M17 PR9a F1 — 「이미 설치됨」 을 「설치했다」 로 센다
+        name="win-tools-already-installed-counted",
+        path="src/remote_ci_monitor/win_tools.py",
+        old="            already = True  # mutcheck: win-tools-already-installed-counted\n",  # noqa: E501
+        new="            pass\n",
+        tests=(
+            "tests/test_m17_pr9a_tools.py::test_f1_already_installed_is_not_installed_for_a_differing_tool",
+            "tests/test_m17_pr9a_tools.py::test_f1_already_installed_for_a_missing_tool_is_already_there_not_installed",
+        ),
+    ),
+    Mutant(
+        # M17 PR9a F2 — 승격 여부를 못 읽으면 예외가 설치기를 멈춘다
+        name="win-tools-elevation-unknown-installs",
+        path="src/remote_ci_monitor/win_tools.py",
+        old="    except OSError as exc:  # mutcheck: win-tools-elevation-unknown-installs\n",  # noqa: E501
+        new="    except ZeroDivisionError as exc:\n",
+        tests=(
+            "tests/test_m17_pr9a_tools.py::test_f2_a_probe_that_raises_means_unknown_so_nothing_is_installed",
+        ),
+    ),
+    Mutant(
+        # M17 PR9a F5 — vswhere 를 지금 폴더에서 돌린다
+        name="win-tools-vswhere-from-cwd",
+        path="src/remote_ci_monitor/win_tools.py",
+        old="            cwd=root,  # mutcheck: win-tools-vswhere-from-cwd\n",  # noqa: E501
+        new="",
+        tests=(
+            "tests/test_m17_pr9a_tools.py::test_f5_vswhere_runs_from_an_absolute_place_in_the_system_folder",
+        ),
     ),
 )
 
