@@ -7,6 +7,8 @@ Windows 를 흉내 내는 시험이다. 가짜 `Env`(플랫폼 · 관리자 판�
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import os
 import secrets
@@ -59,6 +61,8 @@ class Box:
         self.self_tests: list[Path] = []
         self.banner_ok = True
         self.keyscan = ""
+        self.tamper = False
+        self.installed: dict[str, Any] = {}
         self.admin = False
         self.logs: list[str] = []
         self.env = ssh_offer.Env(
@@ -72,6 +76,7 @@ class Box:
             now=lambda: self.now,
         )
         self.env.is_admin = lambda: self.admin
+        self.env.installed = lambda: self.installed
         self.env.acl_problem = self._acl
         self.env.mark_admin_wanted = lambda: self.wanted.append(1)
         for key, value in env_over.items():
@@ -113,6 +118,8 @@ class Box:
         doc["ssh_mac"] = cp.pair_mac(
             self.k, "rcm-ssh-accept-v1", body["nonce"], doc["public_key"], doc["options"]
         )
+        if self.tamper:
+            doc["ssh_mac"] = "0" * 64
         return doc
 
     def put_ak(self, data: bytes) -> None:
@@ -288,6 +295,121 @@ def test_wm114_after_the_install_a_key_refresh_leaves_every_key_file_alone(box, 
         "admin_keys_need_elevation",
         None,
     )
+
+
+PUB_FP = "SHA256:" + base64.b64encode(
+    hashlib.sha256(base64.b64decode(PUB.split()[1])).digest()
+).decode().rstrip("=")
+
+
+def installed_with(fingerprint: str, expires: datetime) -> dict[str, Any]:
+    return {
+        "v": 1,
+        "ssh": {
+            "admin_key": {
+                "fingerprint": fingerprint,
+                "inserted_at": (expires - timedelta(days=30)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "expires_at": expires.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            }
+        },
+    }
+
+
+def test_wm114_fetch_main_key_gets_the_key_and_writes_no_key_file(box, tmp_path):
+    # 결정(메인 세션): 관리자 계정의 키는 `prepared` 교환으로 받고, 파일은 승격된 쪽이 쓴다
+    admin_file = tmp_path / "ProgramData" / "ssh" / "administrators_authorized_keys"
+    admin_file.parent.mkdir(parents=True)
+    admin_file.write_bytes(b"as it was\n")
+    box.admin = True
+    box.offer.server = "http://main.local:8787"
+    key = box.offer.fetch_main_key()
+    assert key is not None
+    assert (key.public_key, key.fingerprint) == (PUB, PUB_FP)
+    assert (key.user, key.port, key.server) == ("builder", 22, "http://main.local:8787")
+    assert box.verdicts() == [("prepared", None)] and box.posts[0]["host_keys"] == [HOST_KEY]
+    assert not box.ak.exists() and not box.ak.parent.exists()
+    assert admin_file.read_bytes() == b"as it was\n" and box.self_tests == []
+    st = ssh_offer.read_state(box.data)
+    assert (st["state"], st["fingerprint"], st["line"], st["path"]) == (
+        "admin_pending",
+        PUB_FP,
+        None,
+        None,
+    )
+    assert box.wanted == []
+
+
+def test_wm114_fetch_main_key_with_a_bad_mac_returns_nothing_and_writes_nothing(box):
+    box.admin, box.tamper = True, True
+    assert box.offer.fetch_main_key() is None
+    assert not box.ak.parent.exists()
+    st = ssh_offer.read_state(box.data)
+    assert (st["state"], st["why"]) == ("not_prepared", "bad_answer")
+    assert "fingerprint" not in st
+
+
+def test_wm114_fetch_main_key_is_for_administrator_accounts_only(box):
+    assert box.offer.fetch_main_key() is None
+    assert box.posts == [] and not box.ak.exists()
+
+
+def test_wm114_a_valid_installed_key_means_no_offer_at_all(box):
+    box.admin = True
+    assert box.offer.fetch_main_key() is not None
+    box.posts.clear()
+    box.installed = installed_with(PUB_FP, T0 + timedelta(days=29))
+    box.offer.prepare()
+    assert (
+        box.posts == [] and box.wanted == []
+    )  # 메인의 키를 돌리지도 not_prepared 를 보내지도 않는다
+    st = ssh_offer.read_state(box.data)
+    assert (st["state"], st["fingerprint"]) == ("admin_installed", PUB_FP)
+    box.now += timedelta(hours=2)
+    box.offer.periodic()
+    assert box.posts == [] and not box.ak.parent.exists()
+
+
+@pytest.mark.parametrize("case", ["expired", "other_key", "no_record", "no_fetch"])
+def test_wm114_otherwise_it_offers_not_prepared_and_leaves_the_mark(box, case):
+    box.admin = True
+    if case != "no_fetch":
+        assert box.offer.fetch_main_key() is not None
+        box.posts.clear()
+    box.installed = {
+        "expired": installed_with(PUB_FP, T0 - timedelta(minutes=1)),
+        "other_key": installed_with("SHA256:other", T0 + timedelta(days=29)),
+        "no_record": {"v": 1},
+        "no_fetch": installed_with(PUB_FP, T0 + timedelta(days=29)),
+    }[case]
+    box.offer.prepare()
+    assert box.verdicts() == [("not_prepared", "admin_keys_need_elevation")]
+    assert box.wanted == [1] and not box.ak.parent.exists()
+
+
+def test_wm114_the_default_installed_record_is_read_from_programdata(tmp_path, monkeypatch):
+    folder = tmp_path / "PD" / "rcm"
+    folder.mkdir(parents=True)
+    (folder / "installed.json").write_text(json.dumps({"v": 1, "ssh": {}}), encoding="utf-8")
+    monkeypatch.setenv("ProgramData", str(tmp_path / "PD"))
+    monkeypatch.setattr(winapi, "IS_WINDOWS", True)
+    assert ssh_offer.default_installed() == {"v": 1, "ssh": {}}
+    (folder / "installed.json").write_text("not json", encoding="utf-8")
+    assert ssh_offer.default_installed() == {}
+
+
+def test_wm168_the_doctor_row_knows_the_two_administrator_states(box):
+    box.admin = True
+    assert box.offer.fetch_main_key() is not None
+    row = doctor.ssh_worker_requirement(paired_cfg(box), windows=True, installed={}, now=T0)
+    assert row["detail"].startswith("waiting")
+    assert "run the Windows installer again" in row["detail"]
+    box.installed = installed_with(PUB_FP, T0 + timedelta(days=29))
+    box.offer.prepare()
+    row = doctor.ssh_worker_requirement(
+        paired_cfg(box), windows=True, installed=box.installed, now=T0
+    )
+    assert row["detail"].startswith("ok — the administrator key file holds rcm's key")
+    assert "2027-01-14" in row["detail"]
 
 
 def test_wm114_without_sshd_an_administrator_is_told_sshd_off_first(box):
