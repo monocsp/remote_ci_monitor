@@ -255,3 +255,26 @@ def test_a_remote_worker_does_not_list_a_name_the_preset_env_sets():
         }
     )
     assert body["presets"]["gate"]["missing_passthrough"] == ["ANDROID_HOME"]
+
+
+# ── WM74(잡 환경): Windows 잡 환경의 기본 이름 층 — Python 과 rcmw 가 한 벡터를 본다 ──
+
+
+def _windows_env_vector():
+    import json
+
+    return json.loads((ROOT / "tests/vectors/worker/windows_job_env.json").read_text("utf-8"))
+
+
+def test_wm74_the_vector_lists_the_base_env_names():
+    from remote_ci_monitor.core import winrules
+
+    assert tuple(_windows_env_vector()["base_names"]) == winrules.BASE_ENV_NAMES
+
+
+@pytest.mark.parametrize("case", _windows_env_vector()["cases"], ids=lambda c: c["name"])
+def test_wm74_windows_job_env_is_what_the_vector_says(case):
+    """rcmw 의 `windows_job_env`(`runner.rs`)가 같은 벡터를 읽는다 — 한쪽만 바뀌면 둘 중
+    하나가 붉다."""
+    got = jobenv.windows_job_env(case["passthrough"], case["preset"], case["environ"])
+    assert sorted([name, value] for name, value in got.items()) == case["expect"]

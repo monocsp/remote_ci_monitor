@@ -14213,12 +14213,13 @@ MUTANTS = (
         name="rs-m5q-worker-follow-not-a-worker-exit",
         path="rust/rcmw/src/worker.rs",
         old=(
-            "    let err = restart::exec(&h.restart, &env.environ, env.now as u64, env.execve);"
-            " // mutcheck: rs-m5q-worker-follow-not-a-worker-exit"
+            "    match restart::again(h, handoff::EXIT_RESTART, &env.environ, env.now as u64,"
+            " env.execve) { // mutcheck: rs-m5q-worker-follow-not-a-worker-exit\n"
         ),
         new=(
-            '    let err = std::io::Error::other("not followed");\n'
-            "    return Exit::new(2, e.message.clone());"
+            "    if true { return Exit::new(2, e.message.clone()); }\n"
+            "    match restart::again(h, handoff::EXIT_RESTART, &env.environ, env.now as u64,"
+            " env.execve) {\n"
         ),
         tests=("worker::tests::rl13_version_409_while_following_execs_the_restart",),
         runner="cargo",
@@ -16148,10 +16149,10 @@ MUTANTS = (
         name="rs-drain-restart-stamp-not-now",
         path="rust/rcmw/src/worker.rs",
         old=(
-            "        let err = restart::exec(&self.h.restart, &env.environ,"
-            " self.epoch() as u64, env.execve);\n"
+            "        self.restart_or_code(handoff::EXIT_RESTART, self.epoch() as u64, env)"
+            " // mutcheck: rs-drain-restart-stamp-not-now\n"
         ),
-        new="        let err = restart::exec(&self.h.restart, &env.environ, 0, env.execve);\n",
+        new="        self.restart_or_code(handoff::EXIT_RESTART, 0, env)\n",
         tests=(
             "worker::tests::rw21_drain_a_the_running_job_is_reported_then_the_worker_execs_restart",
         ),
@@ -20633,13 +20634,21 @@ MUTANTS = (
         tests=("tests/test_win_commands.py::test_nw30_a_role_chosen_at_the_prompt_is_refused_too",),
     ),
     Mutant(
-        # `implementation = "rust"` 를 거절하지 않는다 — Windows 용이 없는 바이너리를
-        # 찾는다(§4.10)
-        name="win-rust-worker-not-refused",
+        # M14 R2 — Windows 용 rcmw 가 생겼으니 관문은 거절하지 않는다. 다시 거절하면
+        # `implementation = "rust"` 인 Windows 워커가 바이너리를 찾기 전에 멈춘다(WM63, 옛
+        # `win-rust-worker-not-refused`)
+        name="win-rust-worker-refused-again",
         path="src/remote_ci_monitor/worker_launch.py",
-        old="    if winapi.IS_WINDOWS:  # mutcheck: win-rust-worker-not-refused\n",
-        new="    if False:\n",
-        tests=("tests/test_win_commands.py::test_nw30_the_rust_worker_is_refused",),
+        old="    defaults = WorkerConfig()  # mutcheck: win-rust-worker-refused-again\n",
+        new=(
+            "    if winapi.IS_WINDOWS:\n"
+            '        raise ConfigError("implementation = rust is not supported on Windows")\n'
+            "    defaults = WorkerConfig()\n"
+        ),
+        tests=(
+            "tests/test_worker_launch_m5u.py::test_wm63_the_gate_lets_a_windows_rust_worker_through",
+            "tests/test_win_commands.py::test_nw30_the_rust_worker_is_not_refused_any_more",
+        ),
     ),
     Mutant(
         # Ctrl-Break 를 안 받는다 — 워커가 그 자리에서 끝나 도는 잡을 `lost` 로 보고하지 못한다
@@ -31374,8 +31383,8 @@ MUTANTS = (
         # 잡이 사라져도 알리미로 넘어가지 않는다
         name="rs-leaving-never-hands-over",
         path="rust/rcmw/src/worker.rs",
-        old="        let err = restart::exec(&self.h.restart, &env.environ, self.epoch() as u64, env.execve); // mutcheck: rs-leaving-never-hands-over\n",  # noqa: E501
-        new='        let err = std::io::Error::other("skipped");\n',
+        old="        self.restart_or_code(handoff::EXIT_LEAVING, self.epoch() as u64, env) // mutcheck: rs-leaving-never-hands-over\n",  # noqa: E501
+        new="        let _ = env;\n        1\n",
         tests=(
             "tests/test_rust_leave_m13.py::test_rp117_the_same_process_becomes_the_python_notifier_once_the_job_is_gone",
         ),
@@ -33888,6 +33897,237 @@ MUTANTS = (
             "tests/test_m14_pr6_ssh.py::"
             "test_wm91_f9_host_keys_that_the_files_and_the_scan_disagree_on_are_not_offered",
         ),
+    ),
+    Mutant(
+        # M14 R2 — Windows 에서 PE 가 아닌 파일(ELF · Mach-O)을 바이너리로 받는다. 같은 아키텍처의
+        # 다른 OS 파일이 `rcmw.exe` 자리에서 통과한다(WM82)
+        name="rcmw-win-pe-header-unchecked",
+        path="src/remote_ci_monitor/worker_launch.py",
+        old=(
+            "    if winapi.IS_WINDOWS and not is_pe_file(path):"
+            "  # mutcheck: rcmw-win-pe-header-unchecked\n"
+        ),
+        new="    if False:\n",
+        tests=("tests/test_worker_launch_m5u.py::test_wm82_a_windows_binary_must_be_a_pe_file",),
+    ),
+    Mutant(
+        # M14 R2 — Windows 앞단이 인계 문서에 `session_lock_by_front` 를 싣지 않는다. rcmw 가
+        # 앞단이 잠금을 쥔 것을 모르고 POSIX 처럼 exec 하려 한다(WM125)
+        name="rcmw-win-front-omits-lock-key",
+        path="src/remote_ci_monitor/worker_launch.py",
+        old=(
+            '        doc["session_lock_by_front"] = True'
+            "  # mutcheck: rcmw-win-front-omits-lock-key\n"
+        ),
+        new="        pass\n",
+        tests=(
+            "tests/test_worker_launch_m5u.py::"
+            "test_wm125_a_windows_handoff_has_the_lock_key_and_a_posix_one_does_not",
+        ),
+    ),
+    Mutant(
+        # M14 R2 — 앞단이 충돌 · 강제 종료 코드에서도 잠금을 놓고 설치본을 다시 띄운다. 죽은
+        # 워커의 잡이 남은 채 치우기가 돈다(WM148)
+        name="rcmw-win-front-releases-on-crash-code",
+        path="src/remote_ci_monitor/worker_launch.py",
+        old=(
+            "    if code not in RELEASE_CODES:  # mutcheck: rcmw-win-front-releases-on-crash-code\n"
+        ),
+        new="    if False:\n",
+        tests=(
+            "tests/test_worker_launch_m5u.py::"
+            "test_wm148_every_other_code_keeps_the_lock_and_ends_with_the_same_code",
+        ),
+    ),
+    Mutant(
+        # M14 R2 — 세션 파일의 pid 를 다른 프로세스가 재사용했어도(생성 시각이 다름) 10초
+        # 기다린다. 새 앞단이 멀쩡한데 늦게 뜨거나 종료 1 로 멈춘다(WM147)
+        name="rcmw-win-front-waits-on-reused-pid",
+        path="src/remote_ci_monitor/worker_launch.py",
+        old=(
+            "        # mutcheck: rcmw-win-front-waits-on-reused-pid\n"
+            "        if seen.start is not None and start is not None and seen.start != start:\n"
+            "            return None\n"
+        ),
+        new="        pass\n",
+        tests=("tests/test_worker_launch_m5u.py::test_wm147_a_reused_pid_is_not_waited_for",),
+    ),
+    Mutant(
+        # M14 R2 — Windows 러너가 SIGKILL 에도 공손한 멈춤(Ctrl-Break)만 보낸다. 손자까지
+        # 끝나지 않는다(WM75)
+        name="rcmw-win-job-tree-not-killed",
+        path="rust/rcmw/src/runner.rs",
+        old="    if sig == SIGKILL { TreeAction::Terminate } else { TreeAction::AskToStop } // mutcheck: rcmw-win-job-tree-not-killed\n",  # noqa: E501
+        new="    let _ = sig;\n    TreeAction::AskToStop\n",
+        tests=("runner::tests::wm75_sigkill_ends_the_whole_tree_and_sigterm_only_asks",),
+        runner="cargo",
+    ),
+    Mutant(
+        # M14 R2 — 인계 문서를 읽고도 핸들을 닫지 않는다. rcmw 가 띄운 잡이 그 핸들을
+        # 물려받는다(WM79)
+        name="rcmw-win-handoff-handle-leaks",
+        path="rust/rcmw/src/handoff.rs",
+        old="    drop(reader); // mutcheck: rcmw-win-handoff-handle-leaks\n",
+        new="    std::mem::forget(reader);\n",
+        tests=(
+            "handoff::tests::wm79_the_document_is_read_and_its_handle_closed_so_no_job_inherits_it",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # M14 R2 — 세션 파일에 생성 시각이 없는 산 프로세스를 다른 프로세스로 본다.
+        # 앞단이 옛 rcmw 를 기다리지 않고 둘째를 띄운다(F10)
+        name="rcmw-win-front-skips-unrecorded-start",
+        path="src/remote_ci_monitor/worker_launch.py",
+        old="        if seen.start is not None and start is not None and seen.start != start:\n",
+        new="        if seen.start is not None and seen.start != start:\n",
+        tests=(
+            "tests/test_worker_launch_m5u.py"
+            "::test_wm147_a_live_pid_whose_recorded_start_is_missing_is_waited_for",
+        ),
+    ),
+    Mutant(
+        # M14 R2 — 앞단 폴더 이름을 링크를 풀지 않은 경로에서 정한다. 같은 폴더를
+        # 다른 이름으로 가리키는 두 앞단이 서로 다른 잠금을 쥔다(F8)
+        name="rcmw-win-front-key-ignores-links",
+        path="src/remote_ci_monitor/worker_launch.py",
+        old="    real = os.path.realpath(str(data_path))  # mutcheck: rcmw-win-front-key-ignores-links\n",  # noqa: E501
+        new="    real = os.path.abspath(str(data_path))\n",
+        tests=(
+            "tests/test_worker_launch_m5u.py"
+            "::test_wm96_the_front_folder_is_the_same_whatever_link_names_the_data_dir",
+        ),
+    ),
+    Mutant(
+        # M14 R2 — 재시작의 틈(`restarting` 표식)을 치우기가 보지 않는다. 새 앞단이 잠금을 잡기 전에
+        # 워커가 없는 것으로 보고 치운다(F5)
+        name="rcmw-win-restart-gap-ignored",
+        path="src/remote_ci_monitor/leave_cleanup.py",
+        old="            if gap:  # mutcheck: rcmw-win-restart-gap-ignored\n",
+        new="            if False:\n",
+        tests=(
+            "tests/test_leave_cleanup_m10.py"
+            "::test_wm96_a_front_folder_in_its_restart_gap_counts_as_a_live_worker",
+            "tests/test_leave_cleanup_m10.py"
+            "::test_wm96_a_front_that_hands_over_between_the_two_checks_is_still_seen",
+        ),
+    ),
+    Mutant(
+        # M14 R2 round 2 — 표식을 쓴 앞단의 pid 가 사라져도 표식이 산 것으로 남는다. 다시 띄우러
+        # 가지 못한 앞단의 표식이 60초 동안 치우기와 둘째 앞단을 막는다(N3)
+        name="rcmw-win-marker-of-gone-pid-stays",
+        path="src/remote_ci_monitor/worker_launch.py",
+        old="    gone = _marker_writer_gone(marker, look_up)  # mutcheck: rcmw-win-marker-of-gone-pid-stays\n",  # noqa: E501
+        new="    gone = False\n",
+        tests=(
+            "tests/test_worker_launch_m5u.py"
+            "::test_wm96_a_marker_from_a_front_that_is_gone_is_dead_and_removed",
+            "tests/test_worker_launch_m5u.py"
+            "::test_wm96_restart_in_progress_ignores_and_removes_a_marker_of_a_gone_pid",
+        ),
+    ),
+    Mutant(
+        # M14 R2 round 2 — 앞단이 다시 띄우기 직전에 표식에 `exec` 를 적지 않는다.
+        # Windows 의 exec 은 pid 를 바꾸므로 새 앞단이 잠금을 쥐기 전에 표식이
+        # 죽은 것으로 보인다(N3)
+        name="rcmw-win-marker-exec-not-written",
+        path="src/remote_ci_monitor/worker_launch.py",
+        old="            ops.write_state(mark_file, going)  # mutcheck: rcmw-win-marker-exec-not-written\n",  # noqa: E501
+        new="            pass\n",
+        tests=(
+            "tests/test_worker_launch_m5u.py"
+            "::test_wm96_the_marker_says_exec_just_before_the_front_goes",
+        ),
+    ),
+    Mutant(
+        # M14 R2 round 2 — 다시 띄우기가 실패해도 표식을 지우지 않는다. 이어받을
+        # 앞단이 없는데 치우기가 60초 동안 멈춘다(N3)
+        name="rcmw-win-failed-reexec-keeps-marker",
+        path="src/remote_ci_monitor/worker_launch.py",
+        old="                ops.remove_state(mark_file)  # mutcheck: rcmw-win-failed-reexec-keeps-marker\n",  # noqa: E501
+        new="                pass\n",
+        tests=(
+            "tests/test_worker_launch_m5u.py"
+            "::test_wm96_a_failed_reexec_does_not_leave_a_marker_behind",
+        ),
+    ),
+    Mutant(
+        # M14 R2 round 2 — 콘솔 프로세스 목록에 있는지 보지 않고 Ctrl-Break 를
+        # 보낸다. 콘솔 밖 그룹이면 신호가 이 프로세스로 돌아와 워커가 스스로 멈춘다
+        # (제안)
+        name="rcmw-win-ctrl-break-ignores-console-list",
+        path="rust/rcmw/src/os/mod.rs",
+        old=(
+            "        Ok(listed) if listed.contains(&pid) => send(pid),"
+            " // mutcheck: rcmw-win-ctrl-break-ignores-console-list\n"
+        ),
+        new="        Ok(_) => send(pid),\n",
+        tests=("os::tests::wm75_ctrl_break_is_sent_only_to_a_live_leader_in_our_console",),
+        runner="cargo",
+    ),
+    Mutant(
+        # M14 R2 — Ctrl-Break 를 리더가 살아 있는지 · 우리 콘솔에 있는지 보지 않고
+        # 보낸다. 콘솔 밖 그룹에는 API 가 성공이라 답하며 신호를 이 프로세스로
+        # 돌려보내 워커가 스스로 멈춘다(F1)
+        name="rcmw-win-ctrl-break-unguarded",
+        path="rust/rcmw/src/os/mod.rs",
+        old="    if !tracked || !leader_alive() { // mutcheck: rcmw-win-ctrl-break-unguarded\n",
+        new="    if !tracked {\n",
+        tests=("os::tests::wm75_ctrl_break_is_sent_only_to_a_live_leader_in_our_console",),
+        runner="cargo",
+    ),
+    Mutant(
+        # M14 R2 — 프로세스를 띄우는 일을 한 줄로 세우지 않는다. 두 spawn 이 겹치면
+        # 한쪽의 상속 핸들이 다른 쪽 자식에게 샌다(F4)
+        name="rcmw-win-spawn-not-serialized",
+        path="rust/rcmw/src/runner.rs",
+        old=(
+            "    let _spawning = SPAWN_LOCK.lock().unwrap_or_else(|e| e.into_inner());"
+            " // mutcheck: rcmw-win-spawn-not-serialized\n"
+        ),
+        new="",
+        tests=("runner::tests::wm74_serialized_spawns_wait_for_the_spawn_lock",),
+        runner="cargo",
+    ),
+    Mutant(
+        # M14 R2 — 충돌 열쇠가 소문자만 접는다. Python casefold 와 달리 σ 와 ς 가
+        # 다른 이름이 된다(F2)
+        name="rs-win-collision-key-lowercase-only",
+        path="rust/rcmw/src/tar.rs",
+        old=(
+            "        for lower in c.to_lowercase() {"
+            " // mutcheck: rs-win-collision-key-lowercase-only\n"
+            "            for upper in lower.to_uppercase() {\n"
+            "                key.extend(upper.to_lowercase());\n"
+            "            }\n"
+            "        }\n"
+        ),
+        new="        key.extend(c.to_lowercase());\n",
+        tests=("tar::tests::wm22_the_collision_key_folds_like_pythons_casefold",),
+        runner="cargo",
+    ),
+    Mutant(
+        # M14 R2 — 커밋의 이름이 접으면 한 이름이 되는지 보지 않는다. git 이 한 파일로
+        # 두고 0 으로 끝난다(F2)
+        name="rs-win-commit-collision-unchecked",
+        path="rust/rcmw/src/git.rs",
+        old=(
+            "    let (a, b) = crate::tar::win_first_collision(names)?;"
+            " // mutcheck: rs-win-commit-collision-unchecked\n"
+        ),
+        new="    let (a, b) = crate::tar::win_first_collision(&[])?;\n",
+        tests=("git::tests::wm74_the_commit_name_rule_is_the_tree_rule_for_names",),
+        runner="cargo",
+    ),
+    Mutant(
+        # M14 R2 — Windows 의 잡 환경에 기본 이름(SYSTEMROOT 등) 층을 깔지 않는다.
+        # 자식이 소켓도 못 연다(F6)
+        name="rcmw-win-job-env-base-layer-missing",
+        path="rust/rcmw/src/runner.rs",
+        old="    for name in BASE_ENV_NAMES { // mutcheck: rcmw-win-job-env-base-layer-missing\n",
+        new="    for name in BASE_ENV_NAMES.iter().take(0) {\n",
+        tests=("runner::tests::wm74_windows_job_env_matches_the_vector",),
+        runner="cargo",
     ),
 )
 

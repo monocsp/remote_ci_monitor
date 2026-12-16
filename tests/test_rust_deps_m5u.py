@@ -183,7 +183,7 @@ def test_wm72_windows_sys_enables_only_the_features_the_code_uses():
 @pytest.mark.slow
 def test_wm72_cargo_build_on_windows_has_no_errors():
     """Windows 의 기본 대상(`x86_64-pc-windows-msvc`)에서 `cargo build --locked` 가 오류 0 이다.
-    아직 옮기지 않은 모듈은 `os::windows::not_yet` 자리표시로 컴파일만 된다."""
+    R2 에서 모든 모듈을 옮겼다 — `not_yet` 자리표시는 없다(WM106)."""
     done = rust_tool.cargo("build", "--locked", "--message-format", "short")
     errors = [line for line in (done.stdout + done.stderr).splitlines() if ": error" in line]
     assert errors == [] and done.returncode == 0, "; ".join(errors[:10]) or done.stderr[-1500:]
@@ -207,6 +207,10 @@ def test_wm78_the_session_lock_byte_is_shared_by_both_directions(request):
     assert 1 << int(m.group(1)) == rust_tool.WINDOWS_LOCK_OFFSET == 2**40
     passed, output = rust_tool.cargo_test("os::tests::wm78", request)
     assert passed >= 3, output[-1500:]
+    py = rust_tool.RUST_DIR.parent / ".venv" / "Scripts" / "python.exe"
+    if sys.platform == "win32" and not py.is_file():
+        # Rust 쪽 짝 시험은 이 파이썬이 없으면 말만 하고 넘어간다 — 초록으로 세지 않고 까닭을 남긴다
+        pytest.skip("the Python/rcmw lock pair test was not run: no .venv/Scripts/python.exe here")
 
 
 @windows_only

@@ -560,8 +560,9 @@ def test_rw22_b_the_target_follows_uname_and_rosetta(plat, machine, translated, 
     assert wb.target_for(plat, machine, translated) == want
 
 
-def test_rw30_only_macos_arm64_is_published():
-    assert wb.SERVED_TARGETS == ("aarch64-apple-darwin",)
+def test_rw30_only_macos_arm64_and_windows_x64_are_published():
+    # M14 R2: Windows 판(`rcmw.exe`)이 더해졌다. 그 밖의 target 은 그대로 없다
+    assert wb.SERVED_TARGETS == ("aarch64-apple-darwin", "x86_64-pc-windows-msvc")
 
 
 def test_rw30_a_machine_with_no_published_target_stops_with_exit_2(
@@ -896,8 +897,10 @@ def test_rw22_docs_say_the_layout_the_route_and_the_cache_the_code_uses():
     assert f"`404` with the code `{wb.NO_BINARY_CODE}`" in flat
     assert f"{wb.SUMS_NAME}" in sec and f"{TARGET}/{wb.BINARY_NAME}" in sec
     assert f"$XDG_CACHE_HOME/rcm/{wb.CACHE_DIR}/<first 16 characters of the sha256>/rcmw" in flat
-    # 내주는 target 은 Q8 (d) 의 하나 — 문서도 그 하나만 말한다
-    assert wb.SERVED_TARGETS == (TARGET,) and "Only macOS on Apple silicon" in flat
+    # 내주는 target 은 둘이다(M14 R2: macOS arm64 와 Windows x64) — 문서도 그 둘을 말한다
+    assert wb.SERVED_TARGETS == (TARGET, "x86_64-pc-windows-msvc")
+    assert "Only macOS on Apple silicon" in flat and "Windows on x64" in flat
+    assert "x86_64-pc-windows-msvc/rcmw.exe" in flat
 
 
 def test_rw22_docs_say_the_trust_model_and_the_integrity_limits():

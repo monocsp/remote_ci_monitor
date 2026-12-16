@@ -20,6 +20,7 @@ import socket
 import stat
 import sys
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -692,3 +693,910 @@ def _capture_stderr(capsys):
 
 def capsys_text(_monkeypatch) -> str:
     return _CAPTURED["capsys"].readouterr().err  # type: ignore[union-attr]
+
+
+# ── M14 R2 — Windows: 관문 · PE · rcmw.exe · 앞단(Job · 인계 핸들 · 세션 잠금) ─────────────────
+
+import subprocess as _subprocess  # noqa: E402
+import types as _types  # noqa: E402
+
+from remote_ci_monitor import winapi, winproc, worker_binaries  # noqa: E402
+
+windows_only = pytest.mark.skipif(sys.platform != "win32", reason="real Windows API")
+WIN_TARGET = "x86_64-pc-windows-msvc"
+
+
+@pytest.fixture
+def on_windows(monkeypatch):
+    monkeypatch.setattr(winapi, "IS_WINDOWS", True)
+
+
+def test_wm63_the_gate_lets_a_windows_rust_worker_through(on_windows):
+    # WM63 — 관문이 Windows 를 거절하지 않는다(변이 win-rust-worker-refused-again)
+    cfg = WorkerConfig(server="http://192.0.2.10:8787", implementation="rust")
+    worker_launch.refuse_unsupported(cfg)
+    # 그 밖의 거절은 그대로다: https, 짝짓지 않은 auto
+    with pytest.raises(ConfigError):
+        worker_launch.refuse_unsupported(
+            WorkerConfig(server="https://192.0.2.10:8787", implementation="rust")
+        )
+    with pytest.raises(ConfigError):
+        worker_launch.refuse_unsupported(WorkerConfig(server="auto", implementation="rust"))
+
+
+def test_wm63_a_windows_machine_has_a_served_target_and_an_exe_name():
+    assert worker_binaries.target_for("win32", "AMD64") == WIN_TARGET
+    assert WIN_TARGET in worker_binaries.SERVED_TARGETS
+    assert worker_binaries.binary_name(WIN_TARGET) == "rcmw.exe"
+    assert worker_binaries.binary_name("aarch64-apple-darwin") == "rcmw"
+    assert worker_binaries.target_for("win32", "ARM64") is None
+
+
+def test_wm63_the_server_serves_rcmw_exe_for_the_windows_target(tmp_path):
+    version = __version__
+    folder = tmp_path / "served"
+    where = folder / version / WIN_TARGET
+    where.mkdir(parents=True)
+    (where / "rcmw.exe").write_bytes(b"MZ" + b"\0" * 64)
+    sha = "ab" * 32
+    (folder / version / "SHA256SUMS").write_text(f"{sha}  {WIN_TARGET}/rcmw.exe\n")
+    served = worker_binaries.served_binary(folder, version, WIN_TARGET)
+    assert served is not None and served.path.name == "rcmw.exe" and served.sha256 == sha
+    # 옛 이름 하나만 있는 폴더는 내주지 않는다
+    (where / "rcmw.exe").unlink()
+    (where / "rcmw").write_bytes(b"MZ")
+    assert worker_binaries.served_binary(folder, version, WIN_TARGET) is None
+
+
+def test_wm63_the_front_caches_rcmw_exe_on_windows(monkeypatch, tmp_path):
+    body = b"MZ" + b"\0" * 62
+    import hashlib
+
+    sha = hashlib.sha256(body).hexdigest()
+    headers = {
+        worker_binaries.VERSION_HEADER: __version__,
+        worker_binaries.SHA_HEADER: sha,
+        "Content-Length": str(len(body)),
+    }
+
+    class Resp:
+        def __init__(self):
+            self.headers = headers
+            self._body = body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self, n=-1):
+            out, self._body = self._body[:n], self._body[n:]
+            return out
+
+    monkeypatch.setattr(worker_binaries, "_open", lambda *a: Resp())
+    monkeypatch.setattr(worker_binaries, "_cache_folder", lambda root: tmp_path / "workers")
+    monkeypatch.setattr(worker_binaries, "_strict_dir", lambda p: p.mkdir(exist_ok=True))
+    (tmp_path / "workers").mkdir()
+    got = worker_binaries._fetch("http://x", None, WIN_TARGET, tmp_path, __version__)
+    assert got.name == "rcmw.exe" and got.parent.name == sha[:16]
+
+
+def test_wm63_an_unserved_windows_machine_runs_the_python_worker(on_windows, monkeypatch, tmp_path):
+    # 메인에 맞는 바이너리가 없으면(404 no_worker_binary) 1.0.0 규칙대로 Python 워커로 돈다
+    monkeypatch.setattr(worker_binaries, "host_target", lambda: WIN_TARGET)
+
+    def none(*a, **k):
+        raise worker_binaries.NoServedBinary(__version__, WIN_TARGET)
+
+    monkeypatch.setattr(worker_binaries, "fetch", none)
+    cfg = WorkerConfig(server="http://192.0.2.10:8787", implementation="rust")
+    assert worker_launch.served_target() == WIN_TARGET
+    with pytest.raises(worker_binaries.NoServedBinary):
+        worker_launch.find_binary(cfg)
+
+
+def test_wm63_the_cache_folder_on_windows_is_judged_by_the_acl(on_windows, monkeypatch, tmp_path):
+    from remote_ci_monitor import winfiles
+
+    made: list[Path] = []
+
+    def make(folder):
+        folder.mkdir()
+        made.append(folder)
+
+    monkeypatch.setattr(winfiles, "make_private_folder", make, raising=False)
+    monkeypatch.setattr(winfiles, "owned_by_me", lambda p: True, raising=False)
+    monkeypatch.setattr(winfiles, "private_problem", lambda p: None, raising=False)
+    folder = tmp_path / "workers"
+    worker_binaries._strict_dir(folder)
+    assert made == [folder]
+    monkeypatch.setattr(winfiles, "owned_by_me", lambda p: False, raising=False)
+    with pytest.raises(worker_binaries.FetchError, match="another user"):
+        worker_binaries._strict_dir(folder)
+    monkeypatch.setattr(winfiles, "owned_by_me", lambda p: True, raising=False)
+    monkeypatch.setattr(
+        winfiles, "private_problem", lambda p: "other accounts can open it or own it: S-1-1-0"
+    )
+    with pytest.raises(worker_binaries.FetchError, match="other accounts can open it"):
+        worker_binaries._strict_dir(folder)
+
+
+def _write(path: Path, head: bytes) -> Path:
+    path.write_bytes(head + b"\0" * 64)
+    path.chmod(0o755)
+    return path
+
+
+def test_wm82_a_windows_binary_must_be_a_pe_file(on_windows, monkeypatch, tmp_path):
+    # WM82 — ELF · Mach-O 는 Windows 에서 「다른 플랫폼」(변이 rcmw-win-pe-header-unchecked)
+    monkeypatch.setattr(worker_launch, "binary_version", lambda p: __version__)
+    elf = _write(tmp_path / "elf.exe", worker_launch.elf_header_for("x86_64"))
+    macho = _write(tmp_path / "macho.exe", worker_launch.macho_header_for("arm64"))
+    pe = _write(tmp_path / "ok.exe", worker_launch.pe_header_for("x86_64"))
+    for bad in (elf, macho):
+        with pytest.raises(worker_launch.LaunchError, match="another platform"):
+            worker_launch.check_file(bad, "rcmw", machine="AMD64")
+    assert worker_launch.check_file(pe, "rcmw", machine="AMD64") == pe
+    assert worker_launch.binary_archs(pe) == {"x86_64"}
+    arm = _write(tmp_path / "arm.exe", worker_launch.pe_header_for("arm64"))
+    with pytest.raises(worker_launch.LaunchError, match="built for arm64"):
+        worker_launch.check_file(arm, "rcmw", machine="AMD64")
+
+
+def test_wm82_a_pe_file_is_not_a_posix_binary(monkeypatch, tmp_path):
+    monkeypatch.setattr(winapi, "IS_WINDOWS", False)
+    monkeypatch.setattr(worker_launch, "binary_version", lambda p: __version__)
+    pe = _write(tmp_path / "ok", worker_launch.pe_header_for("x86_64"))
+    pe.chmod(0o755)
+    with pytest.raises(worker_launch.LaunchError, match="unknown platform"):
+        worker_launch.check_file(pe, "rcmw", machine="x86_64")
+
+
+def test_wm165_a_cache_rcmw_exe_of_another_version_stops_without_python(
+    on_windows, monkeypatch, tmp_path
+):
+    # WM165 — 판이 다르면 LaunchError 한 줄, 물러서지 않는다(F68)
+    pe = _write(tmp_path / "rcmw.exe", worker_launch.pe_header_for("x86_64"))
+    monkeypatch.setattr(worker_binaries, "host_target", lambda: WIN_TARGET)
+    monkeypatch.setattr(worker_binaries, "host_arch", lambda: "x86_64")
+    monkeypatch.setattr(worker_binaries, "fetch", lambda *a, **k: pe)
+    monkeypatch.setattr(worker_launch, "binary_version", lambda p: "0.0.1")
+    cfg = WorkerConfig(server="http://192.0.2.10:8787", implementation="rust")
+    with pytest.raises(worker_launch.LaunchError, match="reports version 0.0.1"):
+        worker_launch.find_binary(cfg)
+
+
+# ── 인계 문서의 Windows 키 · 종료 코드 표 ───────────────────────────────────────
+
+
+def test_wm125_a_windows_handoff_has_the_lock_key_and_a_posix_one_does_not(tmp_path):
+    vector = json.loads(VECTOR.read_text())
+    cfg = WorkerConfig(server="http://192.0.2.10:8787", token="t", data_dir=str(tmp_path / "d"))
+    kwargs = {"once": False, "following": False, "follow_tail": None, "follow_argv": ["worker"]}
+    posix = worker_launch.handoff(cfg, windows=False, **kwargs)
+    win = worker_launch.handoff(cfg, windows=True, **kwargs)
+    assert sorted(posix) == vector["keys"]
+    assert "session_lock_by_front" not in posix
+    assert sorted(win) == sorted(vector["keys"] + vector["windows_keys"])
+    assert win["session_lock_by_front"] is True
+
+
+def test_wm125_the_vector_lists_the_windows_keys_and_the_front_codes():
+    vector = json.loads(VECTOR.read_text())
+    assert vector["windows_keys"] == list(worker_launch.WINDOWS_KEYS)
+    codes = vector["windows_exit_codes"]
+    assert codes == {
+        "restart": worker_launch.FRONT_EXIT_RESTART,
+        "leaving": worker_launch.FRONT_EXIT_LEAVING,
+        "left": worker_launch.FRONT_EXIT_LEFT,
+    }
+    # 겹치지 않는다: 0 · 1 · 2 · 3(프로토콜) · 125(감독자) 와도, 서로도
+    assert len(set(codes.values())) == 3
+    assert not set(codes.values()) & {0, 1, 2, 3, 125}
+    # POSIX 의 `keys` 는 그대로다
+    assert "session_lock_by_front" not in vector["keys"]
+
+
+def test_wm79_the_child_argv_names_a_handle_and_never_the_document():
+    argv = worker_launch.rcmw_argv(Path("C:/x/rcmw.exe"), 1234, ["worker", "--once"])
+    assert argv == [
+        str(Path("C:/x/rcmw.exe")),
+        "run",
+        "--handoff-handle",
+        "1234",
+        "--",
+        "worker",
+        "--once",
+    ]
+
+
+def test_wm148_restart_env_drops_the_follow_variables_and_stamps_now():
+    restart = {"argv": ["py"], "drop_env": ["RCM_FOLLOWED"], "stamp_env": "RCM_WORKER_RESTARTED_AT"}
+    got = worker_launch.restart_env(
+        {"PATH": "p", "RCM_FOLLOWED": "1", "A": "b"}, restart, 1700000000.9
+    )
+    assert got == {"PATH": "p", "A": "b", "RCM_WORKER_RESTARTED_AT": "1700000000"}
+
+
+# ── 앞단: 가짜 OS 위에서 ────────────────────────────────────────────────────────
+
+
+class FakeClock:
+    def __init__(self):
+        self.now = 1000.0
+        self.slept = 0.0
+
+    def __call__(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.slept += seconds
+        self.now += seconds
+
+
+class FakeSignals:
+    def __init__(self):
+        self.count = 0
+        self.installed = 0
+
+    def install(self):
+        self.installed += 1
+
+    def restore(self):
+        self.installed -= 1
+
+
+class FakeTree:
+    """`winproc.Tree` 의 가짜 — `steps` 는 `proc.wait` 가 차례로 하는 일(정수는 종료, `"t"` 는
+    시간 초과, 튜플 `("sig", n)` 은 신호 수를 올리고 시간 초과). `empties` 는 `wait_empty` 의 답."""
+
+    def __init__(self, log, signals, steps, empties=(True,)):
+        self.log = log
+        self.signals = signals
+        self.steps = list(steps)
+        self.empties = list(empties)
+        self.proc = _types.SimpleNamespace(pid=4242, wait=self._wait)
+
+    def _wait(self, timeout=None):
+        step = self.steps.pop(0)
+        if isinstance(step, int):
+            self.log.append(("exit", step))
+            return step
+        if isinstance(step, tuple):
+            self.signals.count = step[1]
+        raise _subprocess.TimeoutExpired("rcmw", timeout or 0)
+
+    def ask_to_stop(self):
+        self.log.append(("ask_to_stop",))
+        return True
+
+    def terminate(self, code=1):
+        self.log.append(("terminate",))
+        return True
+
+    def wait_empty(self, seconds, **kw):
+        self.log.append(("wait_empty", seconds))
+        return self.empties.pop(0) if self.empties else True
+
+    def close(self):
+        self.log.append(("close",))
+
+
+class Rig:
+    """앞단 한 번을 가짜 OS 위에서 돌리는 자리 — 일어난 일은 모두 `log` 에 순서대로 쌓인다."""
+
+    def __init__(
+        self, steps, *, empties=(True,), state=None, lookups=(), lock_error=None, marker=None
+    ):
+        self.log: list[tuple] = []
+        self.clock = FakeClock()
+        self.signals = FakeSignals()
+        self.said: list[str] = []
+        self.tree = FakeTree(self.log, self.signals, steps, empties)
+        self.state = state
+        self.lookups = list(lookups)
+        self.lock_error = lock_error
+        self.execs: list[tuple] = []
+        self.marker = marker  # `restarting` 파일의 내용(None 이면 없다)
+        self.marker_reads = 0
+        self.clear_marker_after: int | None = None
+        self.wall_now = 5000.0
+        #: 표식을 쓴 앞단이 살아 있나(`look_up` 이 그 pid 를 보면 산 것으로 답한다)
+        self.marker_alive = True
+        self.exec_error: OSError | None = None
+        self.write_error: OSError | None = None
+
+    def lock(self, path, seconds):
+        self.log.append(("lock", Path(path).name, seconds))
+        if self.lock_error:
+            raise self.lock_error
+        return "fd"
+
+    def unlock(self, handle):
+        self.log.append(("unlock",))
+
+    def look_up(self, pid):
+        self.log.append(("look_up", pid))
+        if self.marker is not None and self.marker_alive and pid == self.marker.get("pid"):
+            return winproc.Process(winproc.ALIVE, "win:1")
+        step = self.lookups.pop(0) if self.lookups else winproc.Process(winproc.GONE, None)
+        return step
+
+    def spawn(self, binary, follow_argv, doc, env):
+        self.log.append(("spawn", doc.get("session_lock_by_front")))
+        return self.tree
+
+    def read_state(self, path):
+        if Path(path).name == worker_launch.RESTARTING_FILE:
+            self.marker_reads += 1
+            if self.clear_marker_after is not None and self.marker_reads > self.clear_marker_after:
+                self.marker = None
+            return self.marker
+        return self.state
+
+    def write_state(self, path, data):
+        self.log.append(("write_state", Path(path).name, data["pid"]))
+        if Path(path).name == worker_launch.RESTARTING_FILE:
+            if self.write_error:
+                raise self.write_error
+            self.marker = dict(data)
+
+    def remove_state(self, path):
+        self.log.append(("remove_state", Path(path).name))
+        if Path(path).name == worker_launch.RESTARTING_FILE:
+            self.marker = None
+
+    def execve(self, exe, argv, env):
+        self.log.append(("execve",))
+        self.execs.append((exe, list(argv), dict(env)))
+        if self.exec_error:
+            raise self.exec_error
+        return None
+
+    def ops(self):
+        return worker_launch.FrontOps(
+            mkdir=lambda p: self.log.append(("mkdir",)),
+            lock=self.lock,
+            unlock=self.unlock,
+            look_up=self.look_up,
+            spawn=self.spawn,
+            read_state=self.read_state,
+            write_state=self.write_state,
+            remove_folder=lambda p: self.log.append(("remove_folder",)),
+            signals=self.signals,
+            say=self.said.append,
+            clock=self.clock,
+            sleep=self.clock.sleep,
+            start_of=lambda pid: "win:555",
+            remove_state=self.remove_state,
+            wall=lambda: self.wall_now,
+        )
+
+    def run(self, tmp_path, *, environ=None):
+        doc = {
+            "data_dir": str(tmp_path / "data"),
+            "session_lock_by_front": True,
+            "restart": {
+                "argv": ["py", "-P", "-c", "x", "worker"],
+                "drop_env": ["RCM_FOLLOWED"],
+                "stamp_env": "RCM_WORKER_RESTARTED_AT",
+            },
+        }
+        return worker_launch.run_front(
+            Path("rcmw.exe"),
+            doc,
+            ["worker"],
+            environ=environ or {"PATH": "p", "RCM_FOLLOWED": "1"},
+            execve=self.execve,
+            ops=self.ops(),
+        )
+
+    def names(self):
+        return [e[0] for e in self.log]
+
+
+@pytest.mark.parametrize(
+    "code,name",
+    [
+        (worker_launch.FRONT_EXIT_LEAVING, "leaving"),
+        (worker_launch.FRONT_EXIT_LEFT, "left"),
+        (worker_launch.FRONT_EXIT_RESTART, "restart"),
+    ],
+)
+def test_wm148_leaving_left_and_restart_codes_release_the_lock_then_restart(tmp_path, code, name):
+    # WM148 — leaving → 알리미, left → 치우기(둘 다 설치본을 다시 띄우면 표식을 보고 그 일을 한다),
+    # 잠금은 Job 이 빈 뒤에 놓는다
+    rig = Rig([code])
+    assert rig.run(tmp_path) == 0
+    names = rig.names()
+    assert names.index("lock") < names.index("spawn") < names.index("wait_empty")
+    assert names.index("wait_empty") < names.index("unlock") < names.index("execve")
+    exe, argv, env = rig.execs[0]
+    assert (exe, argv) == ("py", ["py", "-P", "-c", "x", "worker"])
+    assert "RCM_FOLLOWED" not in env and env["RCM_WORKER_RESTARTED_AT"].isdigit()
+
+
+@pytest.mark.parametrize("code", [0, 1, 2, 3, 125, 3221225477, 69, 73])
+def test_wm148_every_other_code_keeps_the_lock_and_ends_with_the_same_code(tmp_path, code):
+    # 변이 rcmw-win-front-releases-on-crash-code
+    rig = Rig([code])
+    assert rig.run(tmp_path) == code
+    assert "unlock" not in rig.names() and "execve" not in rig.names()
+
+
+def test_wm146_a_job_that_will_not_empty_keeps_the_lock_and_starts_nothing(tmp_path):
+    # WM146 — 10초 · TerminateJobObject · 5초 뒤에도 남으면 잠금을 놓지 않고 치우기를 띄우지 않는다
+    rig = Rig([worker_launch.FRONT_EXIT_LEFT], empties=(False, False))
+    assert rig.run(tmp_path) == 1
+    waits = [e for e in rig.log if e[0] == "wait_empty"]
+    assert waits == [("wait_empty", 10.0), ("wait_empty", 5.0)]
+    first, second = [i for i, n in enumerate(rig.names()) if n == "wait_empty"]
+    assert first < rig.names().index("terminate") < second
+    assert "unlock" not in rig.names() and "execve" not in rig.names()
+    assert any("still" in line and "lock" in line for line in rig.said), rig.said
+
+
+def test_wm146_a_job_that_empties_after_the_terminate_still_restarts(tmp_path):
+    rig = Rig([worker_launch.FRONT_EXIT_LEAVING], empties=(False, True))
+    assert rig.run(tmp_path) == 0
+    assert "terminate" in rig.names() and "execve" in rig.names()
+
+
+def test_wm169_a_signal_asks_rcmw_to_stop_and_the_front_waits_for_the_job(tmp_path):
+    # WM169 — Ctrl-Break 로 앞단이 끝날 때도 Job 이 빈 뒤에 끝난다. 남으면 이유가 로그에 있다
+    # WM77 — Ctrl-Break 한 번: 앞단은 rcmw 에 멈추라고 묻고(rcmw 가 도는 잡을 lost 로 보고) 종료 0
+    rig = Rig([("sig", 1), "t", 0], empties=(False, False))
+    assert rig.run(tmp_path) == 0
+    assert "ask_to_stop" in rig.names() and "execve" not in rig.names()
+    assert [e for e in rig.log if e[0] == "wait_empty"] == [
+        ("wait_empty", 10.0),
+        ("wait_empty", 5.0),
+    ]
+    assert any("still" in line for line in rig.said), rig.said
+    assert "unlock" not in rig.names()  # 프로세스가 끝나면 OS 가 푼다
+
+
+def test_wm169_a_second_signal_ends_the_tree_at_once(tmp_path):
+    # WM77 — 두 번째 Ctrl-Break 는 기다리지 않고 트리를 끝낸다
+    rig = Rig([("sig", 1), ("sig", 2), 0], empties=(True,))
+    assert rig.run(tmp_path) == 0
+    names = rig.names()
+    assert names.index("ask_to_stop") < names.index("terminate") < names.index("exit")
+
+
+def test_wm96_the_front_holds_the_lock_from_before_the_spawn_through_the_restart(tmp_path):
+    # WM96 — 따라가기 재시작 사이에 치우기 · 알리미가 세션 잠금을 보면 앞단이 쥐고 있다. 잠금은
+    # 첫 spawn 앞에 잡히고 Job 이 빈 뒤에야 놓인다. 놓기 직전에 `restarting` 표식을 남기고 폴더는
+    # 그대로 둔다 — 잠금이 풀린 틈에도 치우기와 둘째 앞단이 「살아 있음」으로 본다(아래 시험들)
+    rig = Rig([worker_launch.FRONT_EXIT_RESTART])
+    assert rig.run(tmp_path) == 0
+    names = rig.names()
+    assert names.index("lock") < names.index("spawn") < names.index("wait_empty")
+    between = names[names.index("lock") : names.index("unlock")]
+    assert "unlock" not in between and "execve" not in between
+    mark = [i for i, e in enumerate(rig.log) if e[:2] == ("write_state", "restarting")]
+    assert mark and mark[0] < names.index("unlock"), (
+        "the marker is written before the lock is released"
+    )
+    assert "remove_folder" not in names, "the folder (and its marker) stays for the next front"
+    # 놓은 뒤 곧 다시 띄운다 — 그 사이에 표식에 `exec` 를 적는다(쓴 앞단이 사라져도 틈이다)
+    assert names[names.index("unlock") + 1 :] == ["write_state", "execve"]
+    assert rig.marker is not None and rig.marker["at"] == rig.wall_now
+
+
+@pytest.mark.parametrize("code", [worker_launch.FRONT_EXIT_LEAVING, worker_launch.FRONT_EXIT_LEFT])
+def test_wm96_a_leaving_or_left_code_leaves_no_marker_so_the_cleanup_can_run(tmp_path, code):
+    # 치우기를 띄우는 코드에서 표식을 남기면 그 치우기가 스스로를 「살아 있는 워커」로 보고 멈춘다
+    rig = Rig([code])
+    assert rig.run(tmp_path) == 0
+    assert "restarting" not in [e[1] for e in rig.log if e[0] == "write_state"]
+    assert "remove_folder" in rig.names() and rig.marker is None
+
+
+def test_wm96_the_restarted_front_removes_the_marker_once_it_holds_the_lock(tmp_path):
+    rig = Rig([0], marker={"pid": 1, "at": rig_now()})
+    env = {"PATH": "p", "RCM_WORKER_RESTARTED_AT": "1000"}
+    assert rig.run(tmp_path, environ=env) == 0
+    names = rig.names()
+    assert names.index("lock") < names.index("remove_state") < names.index("spawn")
+    assert rig.marker is None
+
+
+def rig_now():
+    return 5000.0 - 5  # 다섯 초 전에 남긴 표식(Rig 의 벽시계는 5000)
+
+
+def test_wm96_a_second_front_waits_for_a_fresh_marker_and_then_gives_up(tmp_path):
+    # 따라가기로 다시 뜬 앞단이 아니면(env 에 재시작 도장이 없다) 틈에 끼어들지 않는다 —
+    # 잠금을 기다릴 때와 같다
+    rig = Rig([0], marker={"pid": 1, "at": rig_now()})
+    assert rig.run(tmp_path) == 1
+    names = rig.names()
+    assert "lock" not in names and "spawn" not in names and "remove_state" not in names
+    assert rig.clock.slept >= worker_launch.FRONT_LOCK_SECONDS
+    assert any("restarting" in line for line in rig.said), rig.said
+
+
+def test_wm96_a_second_front_goes_on_once_the_marker_is_gone(tmp_path):
+    rig = Rig([0], marker={"pid": 1, "at": rig_now()})
+    rig.clear_marker_after = 3
+    assert rig.run(tmp_path) == 0
+    assert "spawn" in rig.names() and 0 < rig.clock.slept < worker_launch.FRONT_LOCK_SECONDS
+
+
+def test_wm96_a_marker_older_than_sixty_seconds_is_ignored_and_removed(tmp_path):
+    rig = Rig([0], marker={"pid": 1, "at": 5000.0 - worker_launch.RESTART_MARKER_SECONDS - 1})
+    assert rig.run(tmp_path) == 0
+    names = rig.names()
+    assert rig.clock.slept == 0, "a stale marker is not waited for"
+    assert names.index("lock") < names.index("remove_state") < names.index("spawn")
+    assert rig.marker is None
+
+
+def test_wm123_leaving_releases_the_lock_only_after_the_job_is_empty_then_cleanup_runs(tmp_path):
+    # WM123 — `rcm leave`: rcmw 가 떠나기 코드로 끝나면 앞단이 Job 이 빈 뒤 잠금을 놓고 설치본을
+    # 다시 띄워 치우기가 돈다(그 설치본이 표식을 보고 치운다)
+    rig = Rig([worker_launch.FRONT_EXIT_LEAVING])
+    assert rig.run(tmp_path) == 0
+    names = rig.names()
+    assert names.index("wait_empty") < names.index("unlock") < names.index("execve")
+
+
+def test_wm124_the_lock_comes_first_and_the_new_rcmw_waits_for_the_old_pid(tmp_path):
+    # WM124 — 두 rcmw 가 동시에 산 순간 0
+    state = {"pid": 777, "start": "win:100"}
+    alive = winproc.Process(winproc.ALIVE, "win:100")
+    rig = Rig([0], state=state, lookups=[alive, alive, alive])
+    assert rig.run(tmp_path) == 0
+    names = rig.names()
+    assert names[0] == "mkdir" and names.index("lock") < names.index("look_up")
+    last_look = max(i for i, n in enumerate(names) if n == "look_up")
+    assert last_look < names.index("spawn")
+    assert [e for e in rig.log if e[0] == "look_up"] == [("look_up", 777)] * 4
+    assert rig.clock.slept > 0
+    assert ("write_state", "rcmw.json", 4242) in rig.log
+
+
+def test_wm124_an_old_rcmw_that_stays_alive_stops_the_front_with_exit_one(tmp_path):
+    state = {"pid": 777, "start": "win:100"}
+    alive = winproc.Process(winproc.ALIVE, "win:100")
+    rig = Rig([0], state=state, lookups=[alive] * 5000)
+    assert rig.run(tmp_path) == 1
+    assert "spawn" not in rig.names()
+    assert 10.0 <= rig.clock.slept < 11.0
+    assert any("777" in line for line in rig.said), rig.said
+
+
+def test_wm147_a_reused_pid_is_not_waited_for(tmp_path):
+    # WM147 — 생성 시각이 다르면(pid 재사용 · 재부팅) 기다리지 않고 바로 새 rcmw 를 띄운다
+    # (변이 rcmw-win-front-waits-on-reused-pid)
+    state = {"pid": 777, "start": "win:100"}
+    other = winproc.Process(winproc.ALIVE, "win:200")
+    rig = Rig([0], state=state, lookups=[other] * 5000)
+    assert rig.run(tmp_path) == 0
+    assert rig.clock.slept == 0.0 and "spawn" in rig.names()
+
+
+@pytest.mark.parametrize("seen", [winproc.Process(winproc.GONE, None)])
+def test_wm147_a_gone_pid_is_not_waited_for(tmp_path, seen):
+    state = {"pid": 777, "start": "win:100"}
+    rig = Rig([0], state=state, lookups=[seen])
+    assert rig.run(tmp_path) == 0
+    assert rig.clock.slept == 0.0 and "spawn" in rig.names()
+
+
+def test_wm147_a_pid_whose_start_cannot_be_read_is_waited_for(tmp_path):
+    state = {"pid": 777, "start": "win:100"}
+    unreadable = winproc.Process(winproc.ALIVE, None)
+    rig = Rig([0], state=state, lookups=[unreadable, winproc.Process(winproc.GONE, None)])
+    assert rig.run(tmp_path) == 0
+    assert rig.clock.slept > 0
+
+
+def test_wm147_no_state_file_means_nothing_to_wait_for(tmp_path):
+    rig = Rig([0], state=None)
+    assert rig.run(tmp_path) == 0
+    assert "look_up" not in rig.names() and rig.clock.slept == 0.0
+
+
+def test_wm124_a_lock_that_is_held_stops_the_front_before_anything_starts(tmp_path):
+    rig = Rig([0], lock_error=TimeoutError("held"))
+    assert rig.run(tmp_path) == 1
+    assert "spawn" not in rig.names() and "unlock" not in rig.names()
+    assert any("another" in line for line in rig.said), rig.said
+
+
+def test_wm125_the_front_spawns_rcmw_with_the_lock_key_in_the_document(tmp_path):
+    rig = Rig([0])
+    rig.run(tmp_path)
+    assert ("spawn", True) in rig.log
+
+
+def test_wm63_exec_rust_on_windows_runs_the_front_and_returns_its_code(
+    on_windows, monkeypatch, tmp_path
+):
+    seen = {}
+
+    def front(binary, doc, follow_argv, *, environ, execve, ops=None):
+        seen["doc"] = doc
+        return 70
+
+    monkeypatch.setattr(worker_launch, "run_front", front)
+    got = worker_launch.exec_rust(Path("rcmw.exe"), {"k": 1}, ["worker"], environ={}, execve=None)
+    assert got == 70 and seen["doc"] == {"k": 1}
+
+
+def _cmd_binary(tmp_path: Path, code: int) -> Path:
+    path = tmp_path / "rcmw.cmd"
+    path.write_text(f"@echo off\r\nexit /b {code}\r\n")
+    return path
+
+
+@windows_only
+def test_wm148_real_front_runs_a_child_in_a_job_and_reads_the_left_code(tmp_path):
+    # 진짜 Windows: 상속 핸들 인계로 띄운 자식이 left 코드로 끝나면 앞단이 잠금을 놓고 다시 띄운다
+    data = tmp_path / "data"
+    data.mkdir()
+    execs = []
+    doc = {
+        "data_dir": str(data),
+        "session_lock_by_front": True,
+        "restart": {"argv": ["py"], "drop_env": [], "stamp_env": "S"},
+    }
+    code = worker_launch.run_front(
+        _cmd_binary(tmp_path, worker_launch.FRONT_EXIT_LEFT),
+        doc,
+        ["worker"],
+        environ=dict(os.environ),
+        execve=lambda e, a, env: execs.append((e, a)),
+    )
+    assert code == 0 and execs and execs[0][0] == "py"
+    folder = worker_launch.front_folder(data)
+    assert not folder.exists() or not (folder / "rcmw.json").exists()
+
+
+@windows_only
+def test_wm76_a_front_killed_hard_takes_its_job_with_it(tmp_path):
+    # WM76 — 앞단(Job 의 주인)이 강제로 죽으면 커널이 Job 을 닫아 트리를 끝낸다(`KILL_ON_JOB_CLOSE`)
+    import subprocess
+
+    owner = "; ".join(
+        [
+            "import subprocess, sys, time",
+            "from remote_ci_monitor import winproc",
+            "tree = winproc.spawn([sys.executable, '-c', 'import time; time.sleep(120)'],"
+            " stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)",
+            "print(tree.pid, flush=True)",
+            "time.sleep(120)",
+        ]
+    )
+    front = subprocess.Popen(
+        [sys.executable, "-c", owner], stdout=subprocess.PIPE, text=True, cwd=str(tmp_path)
+    )
+    try:
+        pid = int(front.stdout.readline())
+        assert winproc.look_up(pid).state == winproc.ALIVE
+        front.kill()
+        front.wait(timeout=30)
+        deadline = time.monotonic() + 30
+        while winproc.look_up(pid).state != winproc.GONE and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert winproc.look_up(pid).state == winproc.GONE
+    finally:
+        front.kill()
+        front.stdout.close()
+
+
+@windows_only
+def test_wm79_the_handoff_file_is_private_in_the_front_folder_and_goes_with_its_last_handle(
+    tmp_path, monkeypatch
+):
+    # WM79 — 인계 문서(토큰이 든다)는 %TEMP% 의 이름 없는 파일이 아니라 앞단 폴더(비공개)의
+    # 파일이다. 자식이 상속받는 핸들 하나로 읽히고, 마지막 핸들이 닫히면 파일이 사라진다
+    import _winapi
+    import msvcrt
+
+    from remote_ci_monitor import winfiles, winproc
+
+    data = tmp_path / "data"
+    data.mkdir()
+    folder = worker_launch.front_folder(data)
+    worker_launch._real_mkdir(folder)
+    doc = {"data_dir": str(data), "token": "t" * 8, "restart": {"stamp_env": "S"}}
+    seen: dict = {}
+
+    def fake_spawn(argv, **kwargs):
+        handle = int(argv[argv.index("--handoff-handle") + 1])
+        here = _winapi.GetCurrentProcess()
+        copy = _winapi.DuplicateHandle(here, handle, here, 0, False, 2)  # DUPLICATE_SAME_ACCESS
+        with os.fdopen(msvcrt.open_osfhandle(copy, os.O_RDONLY), "rb") as fh:
+            seen["text"] = fh.read()
+        seen["files"] = sorted(p for p in folder.iterdir() if p.name.startswith("handoff-"))
+        seen["inheritable"] = os.get_handle_inheritable(handle)
+        seen["problem"] = [winfiles.private_problem(p) for p in seen["files"]]
+        return object()
+
+    monkeypatch.setattr(winproc, "spawn", fake_spawn)
+    worker_launch._real_spawn(Path("rcmw.exe"), ["worker"], doc, {})
+    assert json.loads(seen["text"]) == doc
+    assert len(seen["files"]) == 1, "the document is a file in the front folder"
+    assert seen["problem"] == [None]
+    assert seen["inheritable"] is True
+    assert sorted(folder.iterdir()) == [], "nothing is left once the last handle is closed"
+
+
+def _link_to(target: Path, link: Path) -> None:
+    """`link` 가 `target` 폴더를 가리키게 한다(Windows 는 정션 — 권한이 필요 없다)."""
+    if sys.platform == "win32":
+        import subprocess
+
+        done = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(link), str(target)], capture_output=True, check=False
+        )
+        if done.returncode != 0:
+            pytest.skip("cannot make a junction here")
+    else:
+        link.symlink_to(target, target_is_directory=True)
+
+
+def test_wm96_the_front_folder_is_the_same_whatever_link_names_the_data_dir(tmp_path):
+    # WM96 — 앞단 폴더 이름은 `data_dir` 의 진짜 경로에서 정해진다. 같은 폴더를 다른 이름(링크)으로
+    # 가리키는 두 앞단이 서로 다른 잠금을 쥐고 같은 데이터를 쓰는 일이 없다
+    real = tmp_path / "data"
+    real.mkdir()
+    link = tmp_path / "alias"
+    _link_to(real, link)
+    assert worker_launch.front_folder(link).name == worker_launch.front_folder(real).name
+
+
+@windows_only
+def test_wm96_a_front_folder_that_is_a_link_or_not_mine_is_refused(tmp_path):
+    # WM96 — 이미 있는 앞단 폴더가 정션이면 따라가지 않고 거절한다(내 것이 아닌 폴더에 잠금 · 문서를
+    # 두지 않는다). 내가 만든 비공개 폴더는 다시 열어도 된다
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    folder = tmp_path / "data" / "worker-sessions" / ("f" * 32)
+    folder.parent.mkdir(parents=True)
+    _link_to(elsewhere, folder)
+    with pytest.raises(FileExistsError):
+        worker_launch._real_mkdir(folder)
+    mine = tmp_path / "data" / "worker-sessions" / ("e" * 32)
+    worker_launch._real_mkdir(mine)
+    worker_launch._real_mkdir(mine)  # 두 번째는 이미 있는 내 폴더
+
+
+@pytest.mark.parametrize("state", [{"pid": 777}, {"pid": 777, "start": None}])
+def test_wm147_a_live_pid_whose_recorded_start_is_missing_is_waited_for(tmp_path, state):
+    # 세션 파일에 생성 시각이 없으면 같은 프로세스인지 알 수 없다 — 시각을 못 읽은 산 프로세스와
+    # 같게 기다린다(두 rcmw 가 함께 사는 것보다 기다리는 쪽이 안전하다)
+    other = winproc.Process(winproc.ALIVE, "win:200")
+    rig = Rig([0], state=state, lookups=[other] * 5000)
+    assert rig.run(tmp_path) == 1
+    assert "spawn" not in rig.names() and rig.clock.slept >= 10.0
+
+
+def test_wm96_a_marker_from_a_front_that_is_gone_is_dead_and_removed(tmp_path):
+    # 표식을 쓴 앞단이 다시 띄우러 가지도 못하고 사라졌으면 60초를 기다릴 까닭이 없다
+    rig = Rig([0], marker={"pid": 9, "at": rig_now()})
+    rig.marker_alive = False
+    assert rig.run(tmp_path) == 0
+    names = rig.names()
+    assert rig.clock.slept == 0, "a dead marker is not waited for"
+    assert names.index("lock") < names.index("remove_state") < names.index("spawn")
+    assert ("look_up", 9) in rig.log
+
+
+def test_wm96_a_marker_marked_exec_outlives_its_writer(tmp_path):
+    # Windows 의 exec 은 새 프로세스를 띄우고 옛 프로세스가 끝난다 — pid 가 사라져도 틈이다
+    rig = Rig([0], marker={"pid": 9, "at": rig_now(), "exec": True})
+    rig.marker_alive = False
+    assert rig.run(tmp_path) == 1
+    assert rig.clock.slept >= worker_launch.FRONT_LOCK_SECONDS and "spawn" not in rig.names()
+
+
+def test_wm96_restart_in_progress_ignores_and_removes_a_marker_of_a_gone_pid(tmp_path):
+    import json
+    import time
+
+    folder = tmp_path / "front"
+    folder.mkdir()
+    mark = folder / worker_launch.RESTARTING_FILE
+    now = time.time()
+
+    def gone(pid):
+        return winproc.Process(winproc.GONE, None)
+
+    def alive(pid):
+        return winproc.Process(winproc.ALIVE, "win:1")
+
+    mark.write_text(json.dumps({"pid": 9, "at": now - 5}))
+    assert worker_launch.restart_in_progress(folder, now, look_up=alive) is True
+    assert worker_launch.restart_in_progress(folder, now, look_up=gone) is False
+    assert not mark.exists()
+    mark.write_text(json.dumps({"pid": 9, "at": now - 5, "exec": True}))
+    assert worker_launch.restart_in_progress(folder, now, look_up=gone) is True
+
+
+def test_wm96_a_marker_more_than_sixty_seconds_in_the_future_is_ignored_and_removed(tmp_path):
+    rig = Rig([0], marker={"pid": 1, "at": 5000.0 + worker_launch.RESTART_MARKER_SECONDS + 1})
+    assert rig.run(tmp_path) == 0
+    names = rig.names()
+    assert rig.clock.slept == 0, "a marker from the future is not waited for"
+    assert names.index("lock") < names.index("remove_state") < names.index("spawn")
+    assert rig.marker is None
+
+
+def test_wm96_a_failed_reexec_does_not_leave_a_marker_behind(tmp_path):
+    rig = Rig([worker_launch.FRONT_EXIT_RESTART])
+    rig.exec_error = OSError(13, "denied")
+    assert rig.run(tmp_path) == 1
+    assert any("restart failed" in line for line in rig.said), rig.said
+    assert rig.marker is None, "nobody is coming to take over: the marker goes"
+    names = rig.names()
+    assert names.index("execve") < len(names) - 1 and names[-1] == "remove_state"
+
+
+def test_wm96_a_marker_that_cannot_be_written_is_said(tmp_path):
+    rig = Rig([worker_launch.FRONT_EXIT_RESTART])
+    rig.write_error = OSError(5, "disk")
+    assert rig.run(tmp_path) == 0
+    assert any("restart mark" in line for line in rig.said), rig.said
+    assert "execve" in rig.names(), "the restart goes on without it"
+
+
+def test_wm96_the_marker_says_exec_just_before_the_front_goes(tmp_path):
+    rig = Rig([worker_launch.FRONT_EXIT_RESTART])
+    assert rig.run(tmp_path) == 0
+    assert rig.marker is not None and rig.marker.get("exec") is True
+    names = rig.names()
+    assert names.index("unlock") < len(names) - 1 and names[-1] == "execve"
+
+
+@windows_only
+def test_wm79_a_stale_handoff_file_and_its_temp_name_are_swept(tmp_path, monkeypatch):
+    from remote_ci_monitor import winproc as wp
+
+    data = tmp_path / "data"
+    data.mkdir()
+    folder = worker_launch.front_folder(data)
+    worker_launch._real_mkdir(folder)
+    (folder / "handoff-old.json").write_text("{}")
+    (folder / ".handoff-old.json.ab12cd34").write_text("{}")  # write_private 의 임시 이름
+    (folder / "rcmw.json").write_text("{}")
+    monkeypatch.setattr(wp, "spawn", lambda argv, **kw: object())
+    worker_launch._real_spawn(Path("rcmw.exe"), ["worker"], {"data_dir": str(data)}, {})
+    assert sorted(p.name for p in folder.iterdir()) == ["rcmw.json"]
+
+
+@windows_only
+def test_wm79_a_real_child_reads_the_document_after_the_parent_closed_its_copy(tmp_path):
+    # 부모가 쥔 핸들을 닫은 뒤에야 자식이 읽는다 — 자식이 닫으면 파일이 사라진다
+    import subprocess
+
+    folder = tmp_path / "front"
+    folder.mkdir()
+    code = (
+        "import msvcrt, os, sys\n"
+        "sys.stdin.readline()\n"
+        "fd = msvcrt.open_osfhandle(int(sys.argv[1]), os.O_RDONLY)\n"
+        "sys.stdout.write(os.read(fd, 100).decode() + '!')\n"
+        "sys.stdout.flush()\n"
+        "os.close(fd)\n"
+    )
+    with worker_launch._handoff_handle(folder, b"the-document") as handle:
+        child = subprocess.Popen(
+            [sys.executable, "-c", code, str(handle)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            startupinfo=subprocess.STARTUPINFO(lpAttributeList={"handle_list": [handle]}),
+            close_fds=True,
+        )
+    # 여기서 부모의 복사본은 닫혔다
+    try:
+        out, _ = child.communicate(b"go\n", timeout=30)
+    finally:
+        child.kill()
+    assert out.decode() == "the-document!"
+    assert child.returncode == 0
+    assert sorted(folder.iterdir()) == [], "the file went with the last handle"

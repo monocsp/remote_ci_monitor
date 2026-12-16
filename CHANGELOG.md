@@ -88,6 +88,14 @@ of a key bumps that number and is listed here.
   worker data folder is the coordinator's `data_dir` (default place, `RCM_SERVER_DATA_DIR` or
   `server.toml`), lies inside it, or is a link, `rcm leave` writes nothing and ends in the state
   `failed` with `why` `data_dir_refused` (exit 1). (M14)
+- **`rcm worker` can run the Rust worker on Windows.** `rcm worker` stays as a small front end that
+  starts `rcmw.exe` inside a Job Object, so closing the front end ends the worker and every job it
+  started. It hands the configuration over through an inherited handle, holds the worker's session
+  lock itself, and lets go of it only when `rcmw.exe` ends for a restart, `leaving` or `left`. The
+  server now publishes `x86_64-pc-windows-msvc/rcmw.exe` next to the macOS file, and a file that is not
+  a Windows executable is refused. Jobs get the same base environment (`SystemRoot`, `TEMP`, ...) as
+  under the Python worker, and the worker's configuration travels in a private file that disappears once
+  `rcmw.exe` has read it. (M14)
 
 ### Fixed
 - **`rcm logs N` prints the whole log.** It stopped after the first 4 MiB with exit 0 and no notice.

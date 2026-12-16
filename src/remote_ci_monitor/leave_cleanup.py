@@ -596,12 +596,23 @@ def _check_workers(
         sessions = sorted(e for e in os.listdir(folder) if SESSION_RE.match(e) and e != own_session)
     except OSError:
         return None, fds
+    from remote_ci_monitor import worker_launch
+
     for session in sessions:
         path = folder / session
         if not path.is_dir():
             continue
         fd = rw.try_lock(path / "lock")
-        if fd is None:
+        busy = fd is None
+        if fd is not None:
+            # Windows rcmw 앞단이 따라가기 재시작에서 잠금을 놓은 틈 — 앞단은 표식을 쓴 뒤에
+            # 잠금을 놓는다. 잠금을 잡은 다음에 표식을 보면 그 사이에 넘어간 앞단도 놓치지
+            # 않는다. 새 앞단이 쥘 때까지 60초 안이면 살아 있는 워커다
+            gap = worker_launch.restart_in_progress(path, time.time())
+            if gap:  # mutcheck: rcmw-win-restart-gap-ignored
+                os.close(fd)
+                busy = True
+        if busy:
             for held in fds:
                 os.close(held)
             log(

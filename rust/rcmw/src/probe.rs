@@ -163,14 +163,21 @@ impl Live {
             // SAFETY: killpg 는 실패해도 해가 없다
             unsafe { libc::killpg(*g, libc::SIGKILL) };
         }
+        // Windows 는 프로브마다 Job 하나다 — 리더의 pid 로 트리 전체를 끝낸다
+        #[cfg(windows)]
+        for g in &st.1 {
+            crate::os::terminate_tree(*g as u32);
+        }
         st.1.len()
     }
 }
 
+/// Windows: 프로브의 Job 째(손자까지) 끝낸다. 기록이 없으면 리더만
 #[cfg(windows)]
 fn kill_group(child: &mut Child) {
-    // 프로브의 프로세스 트리(Job Object)는 R2 가 옮긴다 — 지금은 리더만 끝낸다
-    let _ = child.kill();
+    if !crate::os::terminate_tree(child.id()) {
+        let _ = child.kill();
+    }
 }
 
 #[cfg(unix)]
@@ -209,11 +216,85 @@ fn rc_of(status: std::process::ExitStatus) -> Option<i32> {
     status.code()
 }
 
-/// Windows 의 프로브 실행(PATHEXT 찾기 · Job Object 트리)은 R2 가 옮긴다 — 지금은 이유를 돌려준다
+/// Windows 의 프로브 하나 — 실행 파일은 `env` 의 `PATH` · `PATHEXT` 로 찾고(이 프로세스의 PATH 로 물러나지
+/// 않는다), 새 Job Object 안에서 띄운다. 시한을 넘기면 Job 째 끝낸다(손자 0)
 #[cfg(windows)]
-pub fn run_probe(_probe: &Probe, _env: &[(String, String)], _shim: &Shim<'_>, _live: &Live) -> ProbeResult {
-    let why = crate::os::not_yet::text("probe process");
-    normalize(Some(why.as_bytes()), Some(1), false, false)
+pub fn run_probe(probe: &Probe, env: &[(String, String)], _shim: &Shim<'_>, live: &Live) -> ProbeResult {
+    let missing = || normalize(None, None, true, false);
+    let var = |name: &str| env.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.clone());
+    let Some(exe) = probe.argv.first() else { return missing() };
+    let here = std::env::current_dir().unwrap_or_default();
+    let resolved = crate::runner::windows_candidates(exe, var("PATH").as_deref(), var("PATHEXT").as_deref(), &here)
+        .into_iter()
+        .find(|c| c.is_file());
+    let Some(resolved) = resolved else { return missing() };
+    let mut child = {
+        let mut st = lock(&live.st);
+        if st.0 {
+            return normalize(None, None, false, true); // 곧 exec 한다 — 띄우지 않는다
+        }
+        let mut cmd = Command::new(&resolved);
+        cmd.args(&probe.argv[1..]).env_clear().stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        for (k, v) in env {
+            cmd.env(k, v);
+        }
+        match crate::runner::serialized(|| crate::os::spawn_tracked(&mut cmd)) {
+            Ok(c) => {
+                st.1.push(c.id() as i32);
+                c
+            }
+            Err(_) => return missing(),
+        }
+    };
+    waited(&mut child, probe, live)
+}
+
+/// Windows: 그 프로브를 끝낼 목록에서 빼고 우두머리를 거둔 뒤 Job 을 놓는다(남은 프로세스가 끝난다)
+#[cfg(windows)]
+fn reap(child: &mut Child, live: &Live) -> Option<std::process::ExitStatus> {
+    let pid = child.id() as i32;
+    lock(&live.st).1.retain(|g| *g != pid);
+    let status = child.wait().ok();
+    live.note_reaped(pid);
+    crate::os::forget_tree(pid as u32);
+    status
+}
+
+#[cfg(windows)]
+fn waited(child: &mut Child, probe: &Probe, live: &Live) -> ProbeResult {
+    let timeout = Duration::from_secs(probe.timeout_seconds);
+    let deadline = Instant::now() + timeout;
+    let readers = [child.stdout.take().map(drain), child.stderr.take().map(drain)];
+    let exited = loop {
+        if !matches!(child.try_wait(), Ok(None)) {
+            break true;
+        }
+        if Instant::now() >= deadline {
+            break false;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    if !exited {
+        kill_group(child);
+        reap(child, live);
+        return normalize(None, None, false, true);
+    }
+    // 우두머리는 끝났다 — Job 의 손자가 파이프를 쥐고 있으면 시한까지 기다린다
+    while readers.iter().flatten().any(|r| !r.is_finished()) {
+        if Instant::now() >= deadline {
+            kill_group(child);
+            reap(child, live);
+            return normalize(None, None, false, true);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let status = reap(child, live);
+    let [a, b] = readers;
+    let stdout = a.map(|r| r.join().unwrap_or_default()).unwrap_or_default();
+    let stderr = b.map(|r| r.join().unwrap_or_default()).unwrap_or_default();
+    let has_text = stdout.iter().any(|c| !c.is_ascii_whitespace() && *c != 0x0b);
+    let output = if has_text { stdout } else { stderr };
+    normalize(Some(&output), status.and_then(rc_of), false, false)
 }
 
 /// 프로브 하나(Python `_run_probe` · `_wait_probe`)
@@ -577,9 +658,10 @@ pub fn process_env() -> Vec<(String, String)> {
 }
 
 #[cfg(test)]
+#[cfg_attr(windows, allow(dead_code))] // POSIX 만의 시험이 쓰는 도우미가 Windows 에서는 안 쓰인다
 pub(crate) mod tests {
-    // `#[cfg(unix)]` 가 붙은 시험 · 도우미는 POSIX 도구(sh · 신호 · 모드 · 심볼릭 링크)나 아직 안 옮긴 Windows
-    // 자리(`os::windows::not_yet`)에 기댄다 — Windows 짝은 R2 가 더한다. 나머지는 두 OS 에서 같이 돈다
+    // `#[cfg(unix)]` 가 붙은 시험 · 도우미는 POSIX 도구(sh · 신호 · 모드 · 심볼릭 링크)에 기댄다. 그 시험이
+    // 지키는 규칙의 Windows 짝은 `#[cfg(windows)]` 시험이 따로 지킨다. 나머지는 두 OS 에서 같이 돈다
     use super::*;
     use crate::http::testserver::{json as answer, start};
 
@@ -891,5 +973,57 @@ pub(crate) mod tests {
         let ok = r.measure_and_report(Inputs { client: &client, env: &[], host_key: "k", accept_any: true, repos: &[], host: Value::Null, mono: 1.0, log: &log });
         assert!(!ok);
         assert_eq!(*logs.lock().unwrap(), vec!["capabilities: server does not take reports (older rcm)".to_string()]);
+    }
+
+    // ── Windows 의 프로브(M14 R2) ───────────────────────────────────────────────
+
+    #[cfg(windows)]
+    fn win_env() -> Vec<(String, String)> {
+        process_env()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn wm74_a_probe_runs_without_a_shell_on_the_jobs_path_on_windows() {
+        let r = run_probe(&probe("ver", &["cmd", "/c", "echo", "1.2.3"], 30), &win_env(), &Shim::system(), &Live::default());
+        assert_eq!((r.state, r.value.as_deref()), (PROBE_OK, Some("1.2.3")), "{r:?}");
+        let r = run_probe(&probe("no", &["no-such-tool-rcmw"], 5), &win_env(), &Shim::system(), &Live::default());
+        assert_eq!(r.state, PROBE_MISSING);
+        // 이 프로세스의 PATH 로 물러나지 않는다 — 잡의 PATH 가 비면 없다
+        let r = run_probe(&probe("cmd", &["cmd", "/c", "echo", "x"], 5), &[("PATH".into(), String::new())], &Shim::system(), &Live::default());
+        assert_eq!(r.state, PROBE_MISSING);
+        let r = run_probe(&probe("fail", &["cmd", "/c", "exit 3"], 30), &win_env(), &Shim::system(), &Live::default());
+        assert_eq!((r.state, r.value.as_deref()), (PROBE_ERROR, Some("exit 3")), "{r:?}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn wm75_a_probe_past_its_time_ends_with_its_whole_job_on_windows() {
+        let live = Live::default();
+        let began = Instant::now();
+        let r = run_probe(&probe("slow", &["cmd", "/c", "ping -n 60 127.0.0.1 > nul"], 1), &win_env(), &Shim::system(), &live);
+        assert_eq!(r.state, PROBE_TIMEOUT, "{r:?}");
+        assert!(began.elapsed() < Duration::from_secs(15), "{:?}", began.elapsed());
+        assert!(lock(&live.st).1.is_empty(), "the probe is still listed");
+        assert_eq!(*lock(&live.reaped).first().unwrap(), false, "the probe was reaped while it was still listed");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn wm75_ending_the_probes_stops_one_that_is_running_and_launches_no_more() {
+        let live = std::sync::Arc::new(Live::default());
+        let l2 = live.clone();
+        let t = std::thread::spawn(move || {
+            run_probe(&probe("slow", &["cmd", "/c", "ping -n 60 127.0.0.1 > nul"], 60), &win_env(), &Shim::system(), &l2)
+        });
+        let until = Instant::now() + Duration::from_secs(10);
+        while lock(&live.st).1.is_empty() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(live.kill_probes(), 1);
+        let r = t.join().unwrap();
+        assert_ne!(r.state, PROBE_OK, "{r:?}");
+        let r = run_probe(&probe("late", &["cmd", "/c", "echo", "x"], 30), &win_env(), &Shim::system(), &live);
+        assert_eq!(r.state, PROBE_TIMEOUT, "no probe starts once the worker is about to restart");
     }
 }

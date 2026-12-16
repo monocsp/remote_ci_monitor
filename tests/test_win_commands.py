@@ -38,7 +38,7 @@ from remote_ci_monitor import (
     worker_launch,
 )
 from remote_ci_monitor import config as config_mod
-from remote_ci_monitor.config import ConfigError, WorkerConfig
+from remote_ci_monitor.config import WorkerConfig
 from test_m14_pr1_locks import fake_windows
 
 SRC = Path(remote_ci_monitor.__file__).resolve().parents[1]
@@ -170,12 +170,11 @@ def test_nw30_a_role_chosen_at_the_prompt_is_refused_too(home, tmp_path):
     assert files_under(tmp_path) == []
 
 
-def test_nw30_the_rust_worker_is_refused(on_windows):
+def test_nw30_the_rust_worker_is_not_refused_any_more(on_windows):
+    # M14 R2 — Windows 용 rcmw 가 있다(결정 711). 관문이 거절하지 않는다. 짝 시험은
+    # tests/test_worker_launch_m5u.py 의 test_wm63_*
     cfg = WorkerConfig(server="http://192.0.2.10:8787", implementation="rust")
-    with pytest.raises(ConfigError) as refused:
-        worker_launch.refuse_unsupported(cfg)
-    said = sentence('implementation = "rust"', 'use implementation = "python"')
-    assert f"rcm: {refused.value}\n" == said
+    worker_launch.refuse_unsupported(cfg)
     worker_launch.refuse_unsupported(WorkerConfig(server="http://192.0.2.10:8787"))
 
 

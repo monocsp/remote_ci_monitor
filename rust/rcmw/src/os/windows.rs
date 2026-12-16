@@ -35,14 +35,16 @@ use windows_sys::Win32::Security::{
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, CREATE_ALWAYS, CREATE_NEW, CreateDirectoryW, CreateFileW, FILE_ATTRIBUTE_NORMAL,
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE,
-    FILE_SHARE_READ, FILE_SHARE_WRITE, GetDiskFreeSpaceExW, GetFileInformationByHandle, LOCKFILE_EXCLUSIVE_LOCK,
+    FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES, GetDiskFreeSpaceExW, GetFileInformationByHandle, LOCKFILE_EXCLUSIVE_LOCK,
     LOCKFILE_FAIL_IMMEDIATELY, LockFileEx, OPEN_ALWAYS, OPEN_EXISTING, UnlockFileEx,
 };
-use windows_sys::Win32::System::Console::SetConsoleCtrlHandler;
+use windows_sys::Win32::System::Console::{
+    CTRL_BREAK_EVENT, GenerateConsoleCtrlEvent, GetConsoleProcessList, SetConsoleCtrlHandler,
+};
 use windows_sys::Win32::System::IO::OVERLAPPED;
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectBasicAccountingInformation, JobObjectExtendedLimitInformation,
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectBasicAccountingInformation, JobObjectBasicProcessIdList, JobObjectExtendedLimitInformation,
     QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
 };
 use windows_sys::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
@@ -51,7 +53,7 @@ use windows_sys::Win32::System::SystemInformation::{
 };
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, GetExitCodeProcess, GetProcessTimes, OpenProcess, OpenProcessToken,
-    PROCESS_QUERY_LIMITED_INFORMATION, WaitForSingleObject,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject,
 };
 
 const CREATE_SUSPENDED: u32 = 0x0000_0004;
@@ -63,6 +65,8 @@ const SYNCHRONIZE: u32 = 0x0010_0000;
 const ERROR_ACCESS_DENIED: i32 = 5;
 const ERROR_INVALID_PARAMETER: i32 = 87;
 const STILL_ACTIVE: u32 = 259;
+/// 신호 번호 — Windows 에는 신호가 없어 POSIX 와 같은 번호만 주고받는다(`SIGKILL` 은 끝내기)
+const SIGKILL_NUMBER: i32 = 9;
 /// 접근 목록 항목의 종류 번호(`winnt.h`). Python `winrules` 의 `_ALLOW`(`A` `OA` `XA` `ZA`)와 `_DENY`
 /// (`D` `OD` `XD` `ZD`)와 같은 여덟 가지만 안다. 그 밖의 종류는 읽을 수 없는 목록이다
 const ACCESS_ALLOWED_ACE_TYPE: u8 = 0;
@@ -79,24 +83,6 @@ const ACE_INHERITED_OBJECT_TYPE_PRESENT: u32 = 0x2;
 /// 소유자 · SYSTEM · Administrators — `core/winrules.private_sddl` 의 세 주체
 const SYSTEM_SID: &str = "S-1-5-18";
 const ADMINISTRATORS_SID: &str = "S-1-5-32-544";
-
-// ── 자리표시 ─────────────────────────────────────────────────────────────────
-
-/// R1 에서 아직 Windows 로 옮기지 않은 모듈의 자리표시. R2 가 실제 구현으로 바꾸고 끝에 이 모듈을
-/// 부르는 곳은 0건이다(grep 으로 센다).
-pub mod not_yet {
-    use std::io;
-
-    /// 「지원 안 함」 오류 — 무엇이 아직인지 이름을 단다
-    pub fn error(what: &str) -> io::Error {
-        io::Error::new(io::ErrorKind::Unsupported, format!("not yet supported on Windows: {what}"))
-    }
-
-    /// 문자열 오류를 쓰는 자리용
-    pub fn text(what: &str) -> String {
-        format!("not yet supported on Windows: {what}")
-    }
-}
 
 // ── 도우미 ───────────────────────────────────────────────────────────────────
 
@@ -401,13 +387,33 @@ pub fn sync_dir_path(path: &Path) -> io::Result<()> {
 
 /// 링크를 따라가지 않고 읽기로 연다. 링크면 오류다
 pub fn open_nofollow(path: &Path) -> io::Result<File> {
+    open_reparse_checked(path, GENERIC_READ)
+}
+
+/// `open_nofollow` 와 같되 삭제 공유를 주지 않는다 — 쥐고 있는 동안 그 폴더를 옮기거나 지우지 못한다
+/// (산출물 경로를 내려가며 앞 조각을 쥘 때, F11)
+pub fn open_nofollow_held(path: &Path) -> io::Result<File> {
+    open_checked_sharing(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE)
+}
+
+/// `open_nofollow` 에 시각을 바꿀 권한(`FILE_WRITE_ATTRIBUTES`)을 더해 연다 — 쓴 blob 의 mtime 을 갱신하는 자리.
+/// POSIX 는 읽기로 연 fd 로도 되므로 그쪽은 `open_nofollow` 와 같다
+pub fn open_nofollow_touch(path: &Path) -> io::Result<File> {
+    open_reparse_checked(path, GENERIC_READ | FILE_WRITE_ATTRIBUTES)
+}
+
+fn open_reparse_checked(path: &Path, access: u32) -> io::Result<File> {
+    open_checked_sharing(path, access, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+}
+
+fn open_checked_sharing(path: &Path, access: u32, share: u32) -> io::Result<File> {
     let name = wide(path.as_os_str());
     // SAFETY: name 은 널로 끝난다
     let handle = unsafe {
         CreateFileW(
             name.as_ptr(),
-            GENERIC_READ,
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            access,
+            share,
             null(),
             OPEN_EXISTING,
             FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS,
@@ -627,9 +633,126 @@ pub fn alive_after_wait(wait: u32) -> bool {
     wait != WAIT_OBJECT_0
 }
 
-/// POSIX 의 그룹 살아 있음에 해당하는 것 — 그룹은 Job Object 였고 리더가 남았으면 그룹도 남았다
+/// 그룹이 살아 있나. 이 프로세스가 띄운 트리(`spawn_tracked`)면 Job 에 프로세스가 남았는지 본다 —
+/// 리더가 끝나도 손자가 도는 동안은 참이다(F5). 수를 못 읽으면 「있다」다. 모르는 pid 는 그 프로세스
+/// 하나의 살아 있음이다
 pub fn group_alive(pgid: i64) -> bool {
+    if let Some(tree) = u32::try_from(pgid).ok().and_then(tree_of) {
+        return tree.active().map_or(true, |n| n > 0);
+    }
     pid_alive(pgid)
+}
+
+/// 이 프로세스가 띄운 트리들 — 리더의 pid 가 열쇠다. 놓기 전(`forget_tree`)까지 Job 핸들이 열려 있다
+static TREES: std::sync::Mutex<Vec<(u32, std::sync::Arc<ProcessTree>)>> = std::sync::Mutex::new(Vec::new());
+
+fn tree_of(pid: u32) -> Option<std::sync::Arc<ProcessTree>> {
+    let trees = TREES.lock().unwrap_or_else(|e| e.into_inner());
+    trees.iter().find(|(p, _)| *p == pid).map(|(_, t)| t.clone())
+}
+
+/// 새 Job 에 명령을 띄우고 그 트리를 리더의 pid 로 기록한다(`group_alive` · `ask_tree_to_stop` ·
+/// `terminate_tree` 가 본다). `forget_tree` 로 놓을 때까지 Job 핸들이 열려 있다 — 놓으면 남은
+/// 프로세스가 끝난다
+pub fn spawn_tracked(cmd: &mut Command) -> io::Result<Child> {
+    spawn_tracked_with(cmd, 0)
+}
+
+fn spawn_tracked_with(cmd: &mut Command, extra_flags: u32) -> io::Result<Child> {
+    let tree = ProcessTree::new()?;
+    let child = tree.spawn_with(cmd, extra_flags)?;
+    let mut trees = TREES.lock().unwrap_or_else(|e| e.into_inner());
+    // pid 는 다시 쓰인다 — 같은 pid 의 옛 기록은 놓는다(리더가 거둬진 뒤 `forget_tree` 를 못 불렀다면)
+    trees.retain(|(p, _)| *p != child.id());
+    trees.push((child.id(), std::sync::Arc::new(tree)));
+    Ok(child)
+}
+
+/// 시험이 콘솔 밖(`DETACHED_PROCESS`)의 리더를 만든다
+#[cfg(test)]
+pub(crate) fn spawn_tracked_detached(cmd: &mut Command) -> io::Result<Child> {
+    spawn_tracked_with(cmd, 0x0000_0008)
+}
+
+/// 기록한 트리를 놓는다 — 마지막 참조가 사라지면 Job 이 닫혀 남은 프로세스가 끝난다
+pub fn forget_tree(pid: u32) {
+    let gone = {
+        let mut trees = TREES.lock().unwrap_or_else(|e| e.into_inner());
+        trees.iter().position(|(p, _)| *p == pid).map(|i| trees.remove(i))
+    };
+    drop(gone); // 잠금 밖에서 닫는다
+}
+
+/// 기록한 트리의 프로세스 pid 들(없으면 빈 목록)
+pub fn tree_pids(pid: u32) -> Vec<u32> {
+    tree_of(pid).and_then(|t| t.pids().ok()).unwrap_or_default()
+}
+
+/// 기록한 트리의 프로세스 그룹에 공손한 멈춤(Ctrl-Break)을 보낸다. 보냈으면 참 — 못 보냈으면 거짓이고
+/// 부르는 쪽이 트리를 바로 끝낸다. 기록이 없는 pid 에는 보내지 않는다.
+///
+/// 보내기 전에 본다(Python `winproc.Tree.ask_to_stop` 과 같은 두 가지): 리더가 살아 있어야 하고, 그 pid
+/// 가 이 프로세스의 콘솔 프로세스 목록에 있어야 한다. 콘솔 밖의 그룹 번호를 주면 API 가 성공이라고
+/// 답하면서 이 프로세스에 신호를 보내므로 rcmw 의 종료 처리가 돌아 워커가 스스로 멈춘다. 보기와 보내기는
+/// 한 동작이 아니라 그 사이에 바뀔 수 있다 — 그래서 유예 뒤의 `terminate_tree` 는 늘 필요하다. 오류는
+/// 모두 거짓이다
+pub fn ask_tree_to_stop(pid: u32) -> bool {
+    super::ask_to_stop_with(
+        tree_of(pid).is_some(),
+        pid,
+        || pid_alive(i64::from(pid)),
+        console_pids,
+        // SAFETY: 프로세스 그룹 번호(`CREATE_NEW_PROCESS_GROUP` 으로 띄운 리더의 pid)만 준다
+        |group| unsafe { GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, group) != 0 },
+    )
+}
+
+/// 이 프로세스가 붙은 콘솔의 프로세스 pid 들. 콘솔이 없으면 빈 목록이다
+pub fn console_pids() -> io::Result<Vec<u32>> {
+    let mut buf = vec![0u32; 64];
+    loop {
+        // SAFETY: buf 는 알린 칸 수만큼 쓸 수 있다
+        let n = unsafe { GetConsoleProcessList(buf.as_mut_ptr(), buf.len() as u32) } as usize;
+        if n == 0 {
+            // 콘솔이 없거나 읽지 못했다 — 어느 쪽이든 그 pid 를 콘솔에서 본 것이 아니다
+            return Ok(Vec::new());
+        }
+        if n <= buf.len() {
+            buf.truncate(n);
+            return Ok(buf);
+        }
+        buf.resize(n + 8, 0); // 모자라면 필요한 수를 돌려준다 — 그 크기로 다시
+    }
+}
+
+/// 죽은 세션이 남긴 「그룹」에 신호를 보낸다(`proc.json` 의 pgid — 리더 pid). POSIX 의 `killpg` 짝이다.
+/// 이 프로세스가 띄운 트리면 그 Job 을 다루고, 아니면 그 프로세스를 pid 로 끝낸다(남의 Job 은 못 건드린다 —
+/// 죽은 rcmw 의 Job 은 핸들이 닫히며 이미 끝났다). 없는 프로세스는 `ESRCH`, 열 수 없으면 `EPERM`
+pub fn send_group(pgid: i64, sig: i32) -> io::Result<()> {
+    let Ok(pid) = u32::try_from(pgid) else {
+        return Err(io::Error::from_raw_os_error(libc::ESRCH));
+    };
+    if tree_of(pid).is_some() {
+        if sig != SIGKILL_NUMBER && ask_tree_to_stop(pid) {
+            return Ok(());
+        }
+        return if terminate_tree(pid) { Ok(()) } else { Err(io::Error::from_raw_os_error(libc::EPERM)) };
+    }
+    match open_process(pgid, PROCESS_TERMINATE) {
+        Err(ERROR_INVALID_PARAMETER) => Err(io::Error::from_raw_os_error(libc::ESRCH)),
+        // 끝났지만 누가 핸들을 쥐고 있는 프로세스는 끝낼 권한으로는 안 열린다 — 이미 끝났으면 없는 것이다
+        Err(_) if !pid_alive(pgid) => Err(io::Error::from_raw_os_error(libc::ESRCH)),
+        Err(_) => Err(io::Error::from_raw_os_error(libc::EPERM)),
+        Ok(handle) => {
+            // SAFETY: 끝낼 권한으로 연 핸들이다
+            if unsafe { TerminateProcess(handle.0, 1) } == 0 { Err(io::Error::from_raw_os_error(libc::EPERM)) } else { Ok(()) }
+        }
+    }
+}
+
+/// 기록한 트리 전체를 바로 끝낸다. 기록이 없거나 끝내지 못했으면 거짓
+pub fn terminate_tree(pid: u32) -> bool {
+    tree_of(pid).is_some_and(|t| t.terminate().is_ok())
 }
 
 /// `win:<생성 FILETIME>` — Python `winproc.process_start` 와 같은 글자. 없거나 못 읽으면 None
@@ -696,7 +819,12 @@ impl ProcessTree {
     /// 재개하지 못하면 그 프로세스를 끝내고 오류를 돌려준다 — 추적하지 못하는 명령은 한 줄도 돌지
     /// 않는다. 호출하는 쪽이 `creation_flags` 를 따로 주면 덮어쓴다.
     pub fn spawn(&self, cmd: &mut Command) -> io::Result<Child> {
-        cmd.creation_flags(CREATE_SUSPENDED | CREATE_NEW_PROCESS_GROUP);
+        self.spawn_with(cmd, 0)
+    }
+
+    /// `spawn` 에 만들기 깃발을 더한다(시험이 콘솔 밖의 리더를 만드는 데 쓴다)
+    fn spawn_with(&self, cmd: &mut Command, extra_flags: u32) -> io::Result<Child> {
+        cmd.creation_flags(CREATE_SUSPENDED | CREATE_NEW_PROCESS_GROUP | extra_flags);
         let mut child = cmd.spawn()?;
         let put = (|| {
             // SAFETY: child 의 핸들은 모든 접근 권한으로 열려 있다
@@ -736,6 +864,29 @@ impl ProcessTree {
             )
         };
         if ok == 0 { Err(last()) } else { Ok(info.ActiveProcesses) }
+    }
+
+    /// Job 안 프로세스의 pid 들(최대 256개 — 그 이상이면 앞의 256개만이다)
+    pub fn pids(&self) -> io::Result<Vec<u32>> {
+        const SLOTS: usize = 256;
+        // 머리(두 u32)와 pid 칸들을 `usize` 칸으로 맞춰 둔다: 1 칸 = 머리, 그 뒤 SLOTS 칸
+        let mut buf = vec![0usize; 1 + SLOTS];
+        // SAFETY: buf 는 요청한 바이트 수만큼 쓸 수 있다
+        let ok = unsafe {
+            QueryInformationJobObject(
+                self.job,
+                JobObjectBasicProcessIdList,
+                buf.as_mut_ptr().cast(),
+                (buf.len() * std::mem::size_of::<usize>()) as u32,
+                null_mut(),
+            )
+        };
+        if ok == 0 {
+            return Err(last());
+        }
+        // 머리: NumberOfAssignedProcesses(u32), NumberOfProcessIdsInList(u32), 그 뒤 pid 칸(usize)
+        let listed = (buf[0] >> 32) as u32 as usize;
+        Ok(buf[1..1 + listed.min(SLOTS)].iter().map(|p| *p as u32).collect())
     }
 
     /// `limit` 안에 트리가 비면 참. 수를 못 읽으면 비지 않은 것이다

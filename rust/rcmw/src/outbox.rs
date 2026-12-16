@@ -544,6 +544,7 @@ pub(crate) mod hooks {
         SEEN.with(|s| s.borrow_mut().push(what));
     }
 
+    #[cfg_attr(windows, allow(dead_code))] // 쓰는 시험이 POSIX 만이다
     pub(crate) fn take_seen() -> Vec<&'static str> {
         SEEN.with(|s| std::mem::take(&mut *s.borrow_mut()))
     }
@@ -924,6 +925,7 @@ impl JobOutbox {
 }
 
 #[cfg(test)]
+#[cfg_attr(windows, allow(dead_code))] // POSIX 만의 시험이 쓰는 도우미가 Windows 에서는 안 쓰인다
 mod tests {
     use super::json::{dumps_sorted, parse, py_float_repr, Value};
     use super::*;

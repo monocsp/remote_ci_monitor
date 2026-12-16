@@ -791,3 +791,64 @@ def test_lv170_a_piece_left_over_is_swept_at_every_start_and_the_delay_can_be_st
         leave_cleanup.SWEEP_DELAY = 0.0
     assert not done and piece.exists(), "a stop during the delay ends the sweep before deleting"
     assert waited and set(waited) == {0.2}
+
+
+def _front_folder_with_marker(pc, age: float) -> Path:
+    """Windows 앞단이 따라가기 재시작에서 잠금을 놓은 뒤 남긴 폴더(잠금은 비었고
+    `restarting` 만 있다)."""
+    import json
+    import time
+
+    folder = pc.data / "worker-sessions" / ("c" * 32)
+    folder.mkdir(parents=True)
+    (folder / "restarting").write_text(json.dumps({"pid": 7, "at": time.time() - age}))
+    return folder
+
+
+def test_wm96_a_front_folder_in_its_restart_gap_counts_as_a_live_worker(pc):
+    # WM96 — 잠금이 풀린 틈에도 `restarting` 표식이 60초 안이면 치우기는 돌지 않는다
+    pc.fill()
+    folder = _front_folder_with_marker(pc, 5.0)
+    out = pc.clean(inside=False)
+    assert out.state == "live_worker"
+    assert len(pc.present()) == 12 and pc.config.exists()
+    assert (folder / "restarting").exists()
+    assert any("a worker is still running on this computer" in line for line in pc.logs)
+
+
+def test_wm96_a_marker_older_than_sixty_seconds_is_ignored_and_removed_by_the_cleanup(pc):
+    pc.fill()
+    folder = _front_folder_with_marker(pc, 120.0)
+    out = pc.clean(inside=False)
+    assert out.state == "done"
+    assert not (folder / "restarting").exists()
+
+
+def test_wm96_a_front_that_hands_over_between_the_two_checks_is_still_seen(pc, monkeypatch):
+    # 틈은 「표식을 쓴다 → 잠금을 놓는다」 순서로 열린다. 치우기가 표식을 먼저 보고 잠금을
+    # 나중에 잡으면 그 사이에 앞단이 둘 다 해 버린 것을 놓친다 — 잠금을 먼저 잡고 본다
+    import json
+    import time
+
+    from remote_ci_monitor import remote_worker as rw
+
+    pc.fill()
+    folder = pc.data / "worker-sessions" / ("c" * 32)
+    folder.mkdir(parents=True)
+    real = rw.try_lock
+    taken: list[int] = []
+
+    def hands_over(path):
+        # 이 순간 앞단이 표식을 쓰고 잠금을 놓는다
+        (folder / "restarting").write_text(json.dumps({"pid": os.getpid(), "at": time.time()}))
+        fd = real(path)
+        taken.append(fd)
+        return fd
+
+    monkeypatch.setattr(rw, "try_lock", hands_over)
+    out = pc.clean(inside=False)
+    assert out.state == "live_worker"
+    assert len(pc.present()) == 12 and pc.config.exists()
+    assert taken and taken[0] is not None
+    with pytest.raises(OSError):  # 잡았던 잠금은 닫혔다
+        os.fstat(taken[0])

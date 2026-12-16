@@ -221,6 +221,8 @@ pub fn read_pair_state(data: &Path, pair_id: &str, euid: u32) -> ReadState {
     }
     // Windows: 비공개(소유자 · SYSTEM · Administrators 만)가 아니면 읽지 않는다 — `euid` 는 쓰지 않는다
     #[cfg(windows)]
+    let _ = euid;
+    #[cfg(windows)]
     if !st.is_dir() || st.file_type().is_symlink() || crate::os::private_problem(&folder).is_some() {
         return ReadState::Unreadable;
     }
@@ -686,8 +688,8 @@ impl PairStateWriter {
 
 #[cfg(test)]
 mod tests {
-    // `#[cfg(unix)]` 가 붙은 시험 · 도우미는 POSIX 도구(sh · 신호 · 모드 · 심볼릭 링크)나 아직 안 옮긴 Windows
-    // 자리(`os::windows::not_yet`)에 기댄다 — Windows 짝은 R2 가 더한다. 나머지는 두 OS 에서 같이 돈다
+    // `#[cfg(unix)]` 가 붙은 시험 · 도우미는 POSIX 도구(sh · 신호 · 모드 · 심볼릭 링크)에 기댄다. 그 시험이
+    // 지키는 규칙의 Windows 짝은 `#[cfg(windows)]` 시험이 따로 지킨다. 나머지는 두 OS 에서 같이 돈다
     use super::*;
     use crate::outbox::json::Value;
     use crate::pairing::testvec::{s, vector};

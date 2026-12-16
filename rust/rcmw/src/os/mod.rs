@@ -11,8 +11,7 @@
 //! - 링크를 따라가지 않는 열기, 난수, 사용자와 홈, 단조 시계, 호스트 표본, 프로세스 신원과 살아 있음,
 //!   프로세스 트리(Job Object / 프로세스 그룹), 종료 신호.
 //!
-//! Windows 에서 아직 옮기지 않은 모듈은 `windows::not_yet` 의 오류를 돌려주는 자리표시로 컴파일만
-//! 된다. R2 가 그 자리표시를 모두 실제 구현으로 바꾼다(끝에 `not_yet` 은 0건).
+//! Windows 의 모든 모듈이 실제 구현을 가진다(M14 R2 가 R1 의 자리표시를 모두 바꿨다).
 
 /// Windows 가 잠그는 한 바이트의 자리. 데이터 파일 안이 아니라 `2**40` 이라 그 바이트를 잠가도
 /// 다른 핸들이 데이터를 읽고 쓰는 데 걸리지 않고 파일 크기도 늘지 않는다(F60). Python 쪽
@@ -57,6 +56,26 @@ pub struct PrivateOpen {
     pub nofollow: bool,
     /// POSIX 의 새 파일 모드(`0o600` · `0o700`). Windows 는 쓰지 않는다
     pub mode: u32,
+}
+
+/// Ctrl-Break 보내기 규칙(Windows 의 `ask_tree_to_stop` 이 쓴다) — 부르는 일을 닫아 어느 OS 에서나 시험한다.
+/// `tracked`: 이 프로세스가 띄운 트리인가. 리더가 살아 있고 그 pid 가 이 프로세스의 콘솔 프로세스 목록에
+/// 있을 때만 보낸다(콘솔 밖의 그룹에 보내면 API 가 성공이라고 답하면서 이 프로세스에 신호를 돌려보낸다).
+/// 목록을 못 읽으면 보내지 않는다
+pub fn ask_to_stop_with(
+    tracked: bool,
+    pid: u32,
+    leader_alive: impl Fn() -> bool,
+    console_pids: impl Fn() -> std::io::Result<Vec<u32>>,
+    send: impl Fn(u32) -> bool,
+) -> bool {
+    if !tracked || !leader_alive() { // mutcheck: rcmw-win-ctrl-break-unguarded
+        return false;
+    }
+    match console_pids() {
+        Ok(listed) if listed.contains(&pid) => send(pid), // mutcheck: rcmw-win-ctrl-break-ignores-console-list
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -120,8 +139,8 @@ mod tests {
 
     #[test]
     fn wm78_a_lock_held_on_one_handle_refuses_every_other_handle_to_the_same_file() {
-        // 한 프로세스 안의 핸들 여럿으로 본다. 다른 프로세스(Python `winfiles`)와의 짝 시험은 PR1 이
-        // 들어온 뒤에 거기서 더한다
+        // 한 프로세스 안의 핸들 여럿으로 본다. 다른 프로세스(Python `winfiles`)와의 짝은 아래
+        // `wm78_python_winfiles_and_rcmw_see_each_others_session_lock` 이 본다
         let dir = scratch("lock-twice");
         let path = dir.join("again.lock");
         let held = open_lock_file(&path);
@@ -130,6 +149,68 @@ mod tests {
             let other = open_lock_file(&path);
             assert!(!try_lock(&other).unwrap());
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 이 체크아웃의 가상환경 파이썬(Python `winfiles` 를 쓰는 짝 시험용). 없으면 시험은 말하고 넘어간다
+    #[cfg(windows)]
+    fn repo_python() -> Option<std::path::PathBuf> {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let py = root.join(".venv/Scripts/python.exe");
+        py.is_file().then_some(py)
+    }
+
+    #[cfg(windows)]
+    fn winfiles_child(py: &std::path::Path, mode: &str, path: &std::path::Path) -> std::process::Child {
+        let script = [
+            "import sys",
+            "from remote_ci_monitor import winfiles",
+            "fd = winfiles.try_lock(sys.argv[2])",
+            "print('held' if fd is not None else 'busy', flush=True)",
+            "if sys.argv[1] == 'hold':",
+            "    sys.stdin.read()",
+        ]
+        .join("\n");
+        std::process::Command::new(py)
+            .args(["-c", &script, mode])
+            .arg(path)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap()
+    }
+
+    #[cfg(windows)]
+    fn first_line(child: &mut std::process::Child) -> String {
+        use std::io::BufRead;
+        let mut line = String::new();
+        std::io::BufReader::new(child.stdout.as_mut().unwrap()).read_line(&mut line).unwrap();
+        line.trim().to_string()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn wm78_python_winfiles_and_rcmw_see_each_others_session_lock() {
+        // 두 프로세스가 같은 바이트(2**40)를 다툰다 — Python `winfiles` 가 쥐면 rcmw 가 「쥠」으로 보고, 놓으면
+        // 잡힌다. 거꾸로 rcmw 가 쥐면 Python 이 「쥠」으로 본다
+        let Some(py) = repo_python() else {
+            eprintln!("wm78 pair test skipped: no .venv/Scripts/python.exe in this checkout");
+            return;
+        };
+        let dir = scratch("lock-pair");
+        let path = dir.join("session.lock");
+        let mut holder = winfiles_child(&py, "hold", &path);
+        assert_eq!(first_line(&mut holder), "held", "Python did not take the lock");
+        let mine = open_lock_file(&path);
+        assert!(!try_lock(&mine).unwrap(), "rcmw took a lock that Python holds");
+        drop(holder.stdin.take()); // 파이썬이 읽기를 마치고 끝난다 — 프로세스가 끝나면 OS 가 푼다
+        let _ = holder.wait();
+        assert!(try_lock(&mine).unwrap(), "the lock was not free after Python ended");
+        let mut probe = winfiles_child(&py, "probe", &path);
+        assert_eq!(first_line(&mut probe), "busy", "Python took a lock that rcmw holds");
+        let _ = probe.wait();
+        unlock(&mine).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -358,10 +439,210 @@ mod tests {
         assert_eq!(tree.active().unwrap(), 0);
     }
 
+    /// 셸 하나가 `ping` 을 띄우고 끝난다 — 리더(셸)가 끝난 뒤에도 `ping` 은 Job 안에서 돈다
+    #[cfg(windows)]
+    fn spawn_leader_that_leaves_a_grandchild() -> std::process::Child {
+        let mut cmd = std::process::Command::new("cmd");
+        cmd.args(["/c", "start /b ping -n 30 127.0.0.1 > nul"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        spawn_tracked(&mut cmd).unwrap()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn wm75_group_alive_follows_the_job_not_the_leader() {
+        // F5 — 리더가 끝나도 Job 에 프로세스가 남아 있으면 그룹은 산다. 끝낸 뒤에는 죽었다
+        let mut leader = spawn_leader_that_leaves_a_grandchild();
+        let pid = leader.id();
+        let _ = leader.wait();
+        let began = std::time::Instant::now();
+        while tree_pids(pid).is_empty() && began.elapsed() < std::time::Duration::from_secs(10) {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(!pid_alive(i64::from(pid)), "the leader has ended");
+        assert!(group_alive(i64::from(pid)), "a grandchild still runs in the job");
+        assert!(terminate_tree(pid));
+        let began = std::time::Instant::now();
+        while group_alive(i64::from(pid)) && began.elapsed() < std::time::Duration::from_secs(10) {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(!group_alive(i64::from(pid)), "the job is empty after terminate_tree");
+        forget_tree(pid);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn wm75_a_pid_that_is_not_a_tree_is_judged_by_that_process_alone() {
+        let mut child = test_sleeper();
+        let pid = i64::from(child.id());
+        assert!(group_alive(pid));
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(!group_alive(pid));
+        assert!(!terminate_tree(child.id()), "no tree is recorded for a plain child");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn wm76_a_tree_dropped_without_terminate_ends_its_processes() {
+        // F8 — KILL_ON_JOB_CLOSE: 앞단 · rcmw 가 어떻게 죽든 Job 핸들이 닫히면 트리가 끝난다
+        let tree = ProcessTree::new().unwrap();
+        let mut cmd = std::process::Command::new("cmd");
+        cmd.args(["/c", "ping -n 30 127.0.0.1 > nul"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        let mut child = tree.spawn(&mut cmd).unwrap();
+        let began = std::time::Instant::now();
+        let mut members = tree.pids().unwrap();
+        while members.len() < 2 && began.elapsed() < std::time::Duration::from_secs(10) {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            members = tree.pids().unwrap();
+        }
+        assert!(members.len() >= 2, "the shell and its ping are in the tree: {members:?}");
+        drop(tree); // terminate 를 부르지 않는다
+        let began = std::time::Instant::now();
+        while members.iter().any(|p| pid_alive(i64::from(*p))) && began.elapsed() < std::time::Duration::from_secs(10) {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(members.iter().all(|p| !pid_alive(i64::from(*p))), "processes survived the job handle: {members:?}");
+        let _ = child.wait();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn wm79_a_held_directory_handle_blocks_renaming_the_folder_while_it_is_held() {
+        // F11 — 산출물 경로를 내려가며 쥔 폴더 핸들은 삭제 공유를 주지 않는다: 쥐고 있는 동안 그 폴더를
+        // 다른 이름으로 옮기거나 링크로 바꿔칠 수 없다(그러면 쥔 앞 조각과 열린 뒷 조각이 어긋난다)
+        let dir = scratch("held");
+        let sub = dir.join("a");
+        std::fs::create_dir_all(&sub).unwrap();
+        let moved = dir.join("b");
+        let held = open_nofollow_held(&sub).unwrap();
+        assert!(std::fs::rename(&sub, &moved).is_err(), "a held folder cannot be renamed");
+        drop(held);
+        std::fs::rename(&sub, &moved).unwrap();
+        let plain = open_nofollow(&moved).unwrap();
+        std::fs::rename(&moved, &sub).expect("the plain open shares delete, which is why the held one is separate");
+        drop(plain);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 종료 처리가 돌았는지 — 콘솔 밖 그룹에 보낸 신호가 이 프로세스로 돌아오면 여기가 켜진다
+    #[cfg(windows)]
+    static HANDLER_FIRED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    #[cfg(windows)]
+    extern "C" fn flag_handler(_sig: i32) {
+        HANDLER_FIRED.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    #[cfg(windows)]
+    fn quiet_sleeper_cmd() -> std::process::Command {
+        let mut cmd = std::process::Command::new("ping");
+        cmd.args(["-n", "30", "127.0.0.1"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        cmd
+    }
+
+    /// 보낸 신호가 이 프로세스의 처리기에 닿을 시간을 준다(닿았다면 곧이다)
+    #[cfg(windows)]
+    fn handler_fired_soon() -> bool {
+        let began = std::time::Instant::now();
+        while began.elapsed() < std::time::Duration::from_millis(500) {
+            if HANDLER_FIRED.load(std::sync::atomic::Ordering::SeqCst) {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        false
+    }
+
+    #[test]
+    fn wm75_ctrl_break_is_sent_only_to_a_live_leader_in_our_console() {
+        // F1 — 규칙 자체(가짜로): 보기가 하나라도 안 맞거나 실패하면 보내지 않는다
+        use std::cell::Cell;
+        let sent = Cell::new(0u32);
+        let send = |_: u32| {
+            sent.set(sent.get() + 1);
+            true
+        };
+        let listed = || Ok(vec![4, 77, 90]);
+        assert!(ask_to_stop_with(true, 77, || true, listed, send), "a live leader in our console is asked");
+        assert_eq!(sent.get(), 1);
+        assert!(!ask_to_stop_with(false, 77, || true, listed, send), "an untracked pid is never asked");
+        assert!(!ask_to_stop_with(true, 77, || false, listed, send), "a dead leader is never asked");
+        assert!(!ask_to_stop_with(true, 78, || true, listed, send), "a group outside our console is never asked");
+        let broken = || -> std::io::Result<Vec<u32>> { Err(std::io::Error::from_raw_os_error(5)) };
+        assert!(!ask_to_stop_with(true, 77, || true, broken, send), "an unreadable console list is a no");
+        let nobody = || Ok(Vec::new());
+        assert!(!ask_to_stop_with(true, 77, || true, nobody, send), "no console at all is a no");
+        assert_eq!(sent.get(), 1, "only the first call reached the API");
+        assert!(!ask_to_stop_with(true, 77, || true, listed, |_| false), "a failed send is a no");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn wm75_ctrl_break_for_a_dead_leader_or_a_group_outside_the_console_never_reaches_our_handler() {
+        // F1 — 진짜 API 로: 끝난 리더나 콘솔 밖 그룹에 신호를 보내면 Windows 가 성공이라고 답하면서 이
+        // 프로세스에 돌려보낸다. 그러면 rcmw 가 스스로 멈춘다. 거짓을 돌려주고 처리기는 돌지 않는다
+        assert!(install_shutdown_handler(flag_handler).is_ok());
+        HANDLER_FIRED.store(false, std::sync::atomic::Ordering::SeqCst);
+        let mut dead = spawn_tracked(&mut quiet_sleeper_cmd()).unwrap();
+        let dead_pid = dead.id();
+        assert!(terminate_tree(dead_pid));
+        let _ = dead.wait();
+        assert!(!ask_tree_to_stop(dead_pid), "the leader has ended");
+        assert!(!handler_fired_soon(), "a signal for a dead leader came back to us");
+        let mut outside = spawn_tracked_detached(&mut quiet_sleeper_cmd()).unwrap();
+        let outside_pid = outside.id();
+        assert!(!ask_tree_to_stop(outside_pid), "a detached leader is not in our console");
+        assert!(!handler_fired_soon(), "a signal for a group outside our console came back to us");
+        assert!(terminate_tree(outside_pid));
+        let _ = outside.wait();
+        forget_tree(dead_pid);
+        forget_tree(outside_pid);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn wm75_ctrl_break_reaches_a_tracked_tree_or_says_it_could_not() {
+        // 콘솔이 없으면 못 보낸다(거짓) — 그때 러너는 트리를 바로 끝낸다. 있으면 참이고 자식이 끝난다
+        assert!(install_shutdown_handler(flag_handler).is_ok());
+        let mut child = spawn_tracked(&mut quiet_sleeper_cmd()).unwrap();
+        let pid = child.id();
+        assert!(!ask_tree_to_stop(pid + 1), "no tree is recorded under another pid");
+        let in_console = console_pids().unwrap().contains(&pid);
+        // 콘솔을 쥔 시험 환경이면 참이다. 없으면 거짓이고 처리기는 돌지 않았다
+        assert_eq!(ask_tree_to_stop(pid), in_console, "asked exactly when the leader shares our console");
+        assert!(terminate_tree(pid));
+        let _ = child.wait();
+        forget_tree(pid);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn wm76_a_group_left_by_a_dead_session_is_ended_by_its_leader_pid() {
+        // 죽은 세션의 `proc.json` 이 남긴 리더 — 이 프로세스의 트리가 아니다. pid 로 끝내고, 없는 pid 는 ESRCH
+        let mut child = test_sleeper();
+        let pid = i64::from(child.id());
+        assert!(send_group(pid, 15).is_ok());
+        let _ = child.wait();
+        drop(child);
+        // 끝난 pid 를 다시 부르지 않는다 — Windows 는 pid 를 곧바로 다시 쓰므로 병렬로 도는 다른 시험의
+        // 프로세스를 맞힐 수 있다. 없는 pid(범위 밖)가 ESRCH 다
+        let gone = send_group(i64::from(u32::MAX - 3), 15).unwrap_err();
+        assert_eq!(gone.raw_os_error(), Some(libc::ESRCH), "{gone:?}");
+        assert_eq!(send_group(-5, 15).unwrap_err().raw_os_error(), Some(libc::ESRCH));
+    }
+
     #[cfg(windows)]
     #[test]
     fn os_shutdown_handler_installs() {
-        extern "C" fn on_signal(_sig: i32) {}
-        assert!(install_shutdown_handler(on_signal).is_ok());
+        assert!(install_shutdown_handler(flag_handler).is_ok());
     }
 }
