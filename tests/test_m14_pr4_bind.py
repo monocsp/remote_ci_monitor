@@ -98,18 +98,47 @@ def test_wm10_posix_binds_as_before(monkeypatch):
         httpd.server_close()
 
 
-def test_wm10_a_windows_branch_on_a_socket_module_without_the_option_binds_plainly(
-    monkeypatch,
+def test_wm10_a_windows_server_that_cannot_bind_exclusively_does_not_start(
+    monkeypatch, tmp_path, capsys
 ):
-    # 흉내 낸 Windows(다른 OS 위의 시험)에서 진짜 서버가 떠도 바인드가 터지지 않는다
+    # 독점으로 묶을 수 없으면 일반 바인드로 물러서지 않고 뜨지 않는다(fail-open 금지) — 물러서면
+    # 둘째 서버가 같은 포트에 뜬다. `rcm serve` 는 한 줄과 종료 2 로 끝난다
+    from remote_ci_monitor import cli, winfiles
+
     monkeypatch.setattr(winapi, "IS_WINDOWS", True)
     monkeypatch.delattr(socket, "SO_EXCLUSIVEADDRUSE", raising=False)
-    monkeypatch.setattr(winapi, "exclusive_bind", lambda sock: pytest.fail("no such option"))
-    httpd = server.RcmHTTPServer(("127.0.0.1", 0))
-    try:
-        assert httpd.server_address[1] != 0
-    finally:
-        httpd.server_close()
+    with pytest.raises(OSError, match="only on Windows"):
+        server.RcmHTTPServer(("127.0.0.1", 0))
+
+    def folder(path):
+        os.mkdir(path)
+
+    def private_file(path):
+        return os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0))
+
+    monkeypatch.setattr(winfiles, "make_private_folder", folder)
+    monkeypatch.setattr(winfiles, "create_private", private_file)
+    monkeypatch.setattr(winfiles, "private_problem", lambda target: None)
+    for name in [n for n in os.environ if n.startswith("RCM_")]:
+        monkeypatch.delenv(name)
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    config = tmp_path / "server.toml"
+    config.write_text(
+        "\n".join(
+            [
+                "[server]",
+                'bind = "127.0.0.1"',
+                f"port = {port}",
+                f"data_dir = '{tmp_path / 'data'}'",
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    assert cli.main(["serve", "--config", str(config)]) == 2
+    assert "cannot start server:" in capsys.readouterr().err
 
 
 def test_wm10_exclusive_bind_sets_exclusiveaddruse(monkeypatch):

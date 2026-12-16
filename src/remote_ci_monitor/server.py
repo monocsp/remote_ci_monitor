@@ -8686,8 +8686,8 @@ class RcmHTTPServer(ThreadingHTTPServer):
     def server_bind(self) -> None:
         # HTTPServer.server_bind 는 socket.getfqdn() 으로 역방향 DNS 를 조회한다 — macOS 에서
         # 수십 초 멈출 수 있다(CI 에서 실측). 이름은 쓰지 않으므로 조회를 건너뛴다.
-        if winapi.IS_WINDOWS and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
-            # 옵션이 없는 소켓 모듈은 진짜 Windows 가 아니다(Windows 가지를 흉내 낸 시험) — 건너뛴다
+        if winapi.IS_WINDOWS:
+            # 독점으로 묶지 못하면 뜨지 않는다 — 일반 바인드로 물러서면 둘째 서버가 같은 포트에 뜬다
             winapi.exclusive_bind(self.socket)  # mutcheck: win-http-bind-not-exclusive
         socketserver.TCPServer.server_bind(self)
         host, port = self.server_address[:2]
