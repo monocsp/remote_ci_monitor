@@ -28,10 +28,10 @@ from remote_ci_monitor.core import wintools
 SRC = Path(__file__).resolve().parents[1] / "src" / "remote_ci_monitor"
 LOCAL = "C:\\Users\\Tester\\AppData\\Local"
 WINGET = LOCAL + "\\Microsoft\\WindowsApps\\winget.exe"
-GH = ["winget", "install", "--id", "GitHub.cli", "-e", "--source", "winget"]
+GH = ["winget", "install", "--id", "GitHub.cli", "-e", "--source", "winget", "--scope", "user"]
 NODE = ["winget", "install", "--id", "OpenJS.NodeJS.LTS", "-e", "--source", "winget"]
 GIT = ["winget", "install", "--id", "Git.Git", "-e", "--source", "winget", "--scope", "user"]
-JQ = ["winget", "install", "--id", "jqlang.jq", "-e", "--source", "winget"]
+JQ = ["winget", "install", "--id", "jqlang.jq", "-e", "--source", "winget", "--scope", "user"]
 RUSTUP = ["winget", "install", "--id", "Rustlang.Rustup", "-e", "--source", "winget"]
 VS = [
     "winget",
@@ -103,6 +103,9 @@ class Rig:
         self.out = io.StringIO()
         self.tty = True
         self.elevated = False
+        self.elevated_error: OSError | None = None
+        self.stay_missing = False  # 설치가 끝나도 검사에는 아직 안 보인다
+        self.events: list[str] = []
         self.environ = {"LOCALAPPDATA": LOCAL, "SystemRoot": "C:\\Windows", "RCM_TOKEN": "secret"}
 
     def ask(self, question: str, default: bool) -> bool:
@@ -110,16 +113,28 @@ class Rig:
         answer = self.answers.pop(0) if self.answers else None
         return default if answer is None else answer
 
+    def probe_elevated(self) -> bool:
+        self.events.append("elevated")
+        if self.elevated_error is not None:
+            raise self.elevated_error
+        return self.elevated
+
     def run(self, argv, env, cwd):
+        self.events.append("run")
         self.runs.append((list(argv), dict(env), cwd))
-        return self.codes.pop(0) if self.codes else 0
+        code = self.codes.pop(0) if self.codes else 0
+        if code == 0 and not self.stay_missing:
+            # 진짜 설치는 도구를 남긴다 — 설치 뒤 다시 보는 검사가 그것을 본다
+            self.has_rustup = self.has_rustup or "Rustlang.Rustup" in argv
+            self.has_vs = self.has_vs or "Microsoft.VisualStudio.2022.BuildTools" in argv
+        return code
 
     def world(self) -> win_tools.ToolsWorld:
         return win_tools.ToolsWorld(
             windows=True,
             environ=self.environ,
             out=self.out,
-            elevated=lambda: self.elevated,
+            elevated=self.probe_elevated,
             interactive=lambda: self.tty,
             ask=self.ask,
             exists=lambda p: p in self.files,
@@ -166,8 +181,14 @@ def test_the_table_is_the_one_the_workplan_lists():
         assert tail[:4] == ("install", "--id", winget_id, "-e")
         assert ("--source", "winget") == tail[4:6]
         assert "--force" not in tail and "--accept-package-agreements" not in tail
-    assert wintools.ALLOWED["Git.Git"][-2:] == ("--scope", "user")
-    assert wintools.ALLOWED["Python.Python.3.12"][-2:] == ("--scope", "user")
+    for winget_id in (
+        "Git.Git",
+        "Python.Python.3.12",
+        "GitHub.cli",
+        "jqlang.jq",
+        "Gitleaks.Gitleaks",
+    ):
+        assert wintools.ALLOWED[winget_id][-2:] == ("--scope", "user"), winget_id
 
 
 def test_the_version_shape_is_the_workplans():
@@ -211,7 +232,8 @@ def test_wm110_vs_build_tools_runs_the_tables_argv_without_a_scope_and_unelevate
         "--override",
         "--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended",
     ]
-    assert rig.elevated is False
+    # 승격 여부를 먼저 묻고 나서 돈다(그 값이 늘 거짓인 것을 다시 확인하지 않는다)
+    assert rig.events.index("elevated") < rig.events.index("run")
 
 
 def test_wm133_the_flow_has_no_way_to_start_anything_elevated(rig):
@@ -317,12 +339,13 @@ def test_wm85_a_main_tool_that_is_rustup_is_not_listed_twice(rig):
 def test_wm85_the_path_folders_are_added_after_a_good_install_only(rig):
     rig.has_rustup = rig.has_vs = True
     links = {"windows": ["%LOCALAPPDATA%\\Microsoft\\WinGet\\Links"]}
-    rig.go(doc(row("gh", GH, bin_dirs=links), row("jq", JQ, bin_dirs={"windows": ["C:\\j"]})))
-    assert rig.added == [LOCAL + "\\Microsoft\\WinGet\\Links", "C:\\j"]
+    jq_dirs = {"windows": ["%LOCALAPPDATA%\\j"]}
+    rig.go(doc(row("gh", GH, bin_dirs=links), row("jq", JQ, bin_dirs=jq_dirs)))
+    assert rig.added == [LOCAL + "\\Microsoft\\WinGet\\Links", LOCAL + "\\j"]
     rig.added.clear()
     rig.codes = [1, 0]
-    rig.go(doc(row("gh", GH, bin_dirs=links), row("jq", JQ, bin_dirs={"windows": ["C:\\j"]})))
-    assert rig.added == ["C:\\j"]
+    rig.go(doc(row("gh", GH, bin_dirs=links), row("jq", JQ, bin_dirs=jq_dirs)))
+    assert rig.added == [LOCAL + "\\j"]
 
 
 def test_wm86_a_no_runs_nothing_and_the_summary_lists_what_is_missing_and_what_to_type(rig):
@@ -501,33 +524,32 @@ def test_wm94_own_config_does_not_loosen_the_table(rig):
 
 
 def test_wm158_the_consent_screen_says_which_installers_may_raise_their_own_uac(rig):
-    out = rig.go(doc(row("node", NODE), row("git", GIT)))
+    out = rig.go(doc(row("node", NODE), row("git", GIT), row("gh", GH)))
     assert "UAC" in rig.text
     line = next(ln for ln in rig.text.splitlines() if "UAC" in ln)
     assert "node" in line and "rustup" in line and "vs-build-tools" in line
-    assert "git" not in line
+    assert "git" not in line and "gh" not in line
     assert "never runs winget as administrator" in rig.text
-    assert out.installed == ["node", "git", "rustup", "vs-build-tools"]
+    assert out.installed == ["node", "git", "gh", "rustup", "vs-build-tools"]
 
 
-def test_wm158_the_six_names_are_the_tools_without_a_user_scope():
-    # 표가 바뀌면 동의 화면의 말이 스스로 따라간다 — 지금 `--scope user` 가 없는 id 가 그 여섯이다
+def test_wm158_the_three_names_are_the_tools_without_a_user_scope():
+    # 표가 바뀌면 동의 화면의 말이 스스로 따라간다 — 이 PC 의 `winget show` 로 사용자 범위 설치기가
+    # 없다고 잰 id 가 그 셋이다(rustup · VS 빌드 도구 · Node.js)
     raised = {i for i, tail in wintools.ALLOWED.items() if wintools.may_raise_uac(tail)}
     assert raised == {
         "Rustlang.Rustup",
         "Microsoft.VisualStudio.2022.BuildTools",
         "OpenJS.NodeJS.LTS",
-        "GitHub.cli",
-        "jqlang.jq",
-        "Gitleaks.Gitleaks",
     }
-    assert not wintools.may_raise_uac(wintools.ALLOWED["Git.Git"])
-    assert not wintools.may_raise_uac(wintools.ALLOWED["Python.Python.3.12"])
+    for winget_id in ("Git.Git", "Python.Python.3.12", "GitHub.cli", "jqlang.jq"):
+        assert not wintools.may_raise_uac(wintools.ALLOWED[winget_id]), winget_id
+    assert not wintools.may_raise_uac(wintools.ALLOWED["Gitleaks.Gitleaks"])
 
 
 def test_wm158_no_uac_line_when_every_tool_installs_for_the_user_only(rig):
     rig.has_rustup = rig.has_vs = True
-    rig.go(doc(row("git", GIT)))
+    rig.go(doc(row("git", GIT), row("gh", GH), row("jq", JQ)))
     assert "UAC" not in rig.text
 
 
@@ -559,7 +581,11 @@ WORKER_SIDE = (
     "worker_binaries.py",
     "leave.py",
     "leave_notifier.py",
+    "winproc.py",
+    "setup.py",
+    "cli.py",
 )
+# 이 목록에 없는 `worker_install.py` 가 PR9b 에서 이 흐름을 부르는 설치기 쪽이다
 
 
 @pytest.mark.parametrize("name", WORKER_SIDE)
@@ -624,6 +650,149 @@ def test_hand_commands_are_one_line_without_control_characters():
     assert method is None
     assert "\x1b" not in refused and "\u202e" not in refused and "\n" not in refused
     assert len(refused) <= wintools.SHOWN_MAX
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# 1라운드 리뷰 — 이미 설치됨(F1) · 승격 여부를 못 읽음(F2) · 잘린 거절(F4) · 고정된 자리(F5)
+# ═════════════════════════════════════════════════════════════════════════════
+
+ALREADY = 0x8A150061
+
+
+def test_f1_already_installed_is_not_installed_for_a_differing_tool(rig):
+    # winget 은 「이미 설치됨」 으로 끝났을 뿐 아무것도 바꾸지 않았다 — 「설치했다」 가 아니다
+    rig.has_rustup = rig.has_vs = True
+    rig.answers = [True]  # 판이 다른 도구를 바꿔도 되냐는 질문
+    rig.codes = [ALREADY]
+    out = rig.go(doc(row("gh", GH, reason="differs")))
+    assert out.installed == [] and out.failed == []
+    assert out.left_differs == ["gh"]
+    assert "version differs, not changed: gh" in "\n".join(out.summary)
+    assert rig.added == []
+
+
+def test_f1_already_installed_for_a_missing_tool_is_already_there_not_installed(rig):
+    rig.has_vs = True
+    rig.stay_missing = True  # winget 이 이미 있다고 하는데 우리 검사는 아직 못 찾는다
+    rig.codes = [ALREADY]
+    out = rig.go(doc())
+    assert out.installed == [] and out.failed == []
+    assert out.already == ["rustup"]
+    text = "\n".join(out.summary)
+    assert "already there, not changed: rustup" in text
+    assert "installed: rustup" not in text.replace("already there", "")
+
+
+def test_f1_the_same_code_as_a_negative_number_is_the_same_word(rig):
+    rig.has_vs = True
+    rig.codes = [ALREADY - (1 << 32)]
+    out = rig.go(doc())
+    assert out.already == ["rustup"] and out.installed == [] and out.failed == []
+
+
+def test_f1_a_clean_exit_is_checked_again_and_not_found_is_a_failure(rig):
+    rig.has_vs = True
+    rig.stay_missing = True
+    rig.codes = [0]
+    out = rig.go(doc())
+    assert out.installed == [] and out.failed == ["rustup"]
+    text = "\n".join(out.summary)
+    assert "not found afterwards" in text and typed(RUSTUP) in text
+
+
+def test_f1_a_clean_exit_with_the_tool_there_is_installed(rig):
+    rig.has_vs = True
+    out = rig.go(doc())
+    assert out.installed == ["rustup"] and out.already == []
+
+
+def test_f1_a_negative_exit_code_is_a_failure_shown_as_the_unsigned_number(rig):
+    rig.has_rustup = rig.has_vs = True
+    rig.codes = [-1, 0]
+    out = rig.go(doc(row("gh", GH), row("jq", JQ)))
+    assert out.failed == ["gh"] and out.installed == ["jq"]
+    assert "winget exit 4294967295" in "\n".join(out.summary)
+
+
+def test_f1_a_failed_start_is_a_failure(rig):
+    rig.has_rustup = rig.has_vs = True
+    rig.codes = [None]
+    out = rig.go(doc(row("gh", GH)))
+    assert out.failed == ["gh"] and out.installed == []
+
+
+def test_f2_a_probe_that_raises_means_unknown_so_nothing_is_installed(rig):
+    rig.elevated_error = OSError("access denied")
+    out = rig.go(doc(row("gh", GH)))
+    assert rig.runs == [] and rig.asked == []
+    assert out.installed == [] and "gh" in out.by_hand
+    assert "could not tell" in rig.text and "access denied" in rig.text
+    assert typed(GH) in rig.text
+
+
+def test_f6_the_elevation_probe_is_asked_before_any_winget_call(rig):
+    rig.has_rustup = rig.has_vs = True
+    rig.go(doc(row("gh", GH)))
+    assert "elevated" in rig.events and "run" in rig.events
+    assert rig.events.index("elevated") < rig.events.index("run")
+
+
+def test_f4_a_cut_refusal_keeps_the_command_whole_and_cuts_the_explanation():
+    step = ["winget", "install", "--id", "Evil.Tool", "a" * 250, "b" * 250]
+    command = wintools.win_join(step)
+    text = wintools.refusal([step], 1, "x" * 70)
+    assert len(text) <= wintools.SHOWN_MAX
+    assert text.endswith(command) and "…" in text
+    method, refused = plan(step)
+    assert method is None and refused.endswith(command) and len(refused) <= wintools.SHOWN_MAX
+
+
+def test_f4_a_command_that_is_too_long_ends_with_a_visible_cut_and_says_so():
+    step = ["winget", "install", "--id", "Evil.Tool", "a" * 400, "b" * 400, "c" * 400]
+    text = wintools.refusal([step], 1, "why")
+    assert len(text) <= wintools.SHOWN_MAX
+    assert text.endswith("…") and "cut" in text
+    assert str(len(wintools.hand_command([step]))) in text
+
+
+def test_f4_a_short_refusal_is_not_touched():
+    text = wintools.refusal([["winget", "install", "--id", "Evil.Tool"]], 1, "why")
+    assert "…" not in text and text.endswith("winget install --id Evil.Tool")
+
+
+def test_f5_rustup_is_looked_for_only_under_an_absolute_profile(monkeypatch):
+    seen: list[str] = []
+    monkeypatch.setattr(os.path, "isfile", lambda p: seen.append(p) or True)
+    assert win_tools._has_rustup({"USERPROFILE": "rel\\dir"}) is False
+    assert win_tools._has_rustup({}) is False
+    assert seen == []
+    assert win_tools._has_rustup({"USERPROFILE": "C:\\Users\\T"}) is True
+    assert seen == ["C:\\Users\\T\\.cargo\\bin\\rustup.exe"]
+
+
+def test_f5_vswhere_runs_from_an_absolute_place_in_the_system_folder(monkeypatch):
+    calls: list[tuple[list[str], dict[str, Any]]] = []
+
+    def fake(argv, **kw):
+        calls.append((list(argv), kw))
+        return subprocess.CompletedProcess(argv, 0, stdout="C:\\VS\n", stderr="")
+
+    monkeypatch.setattr(os.path, "isfile", lambda p: True)
+    monkeypatch.setattr(subprocess, "run", fake)
+    env = {"ProgramFiles(x86)": "C:\\PF86", "SystemRoot": "C:\\Windows"}
+    assert win_tools._has_vs_build_tools(env) is True
+    ((argv, kw),) = calls
+    assert argv[0] == "C:\\PF86\\Microsoft Visual Studio\\Installer\\vswhere.exe"
+    assert kw["cwd"] == "C:\\Windows"
+    calls.clear()
+    for bad in (
+        {"ProgramFiles(x86)": "PF86", "SystemRoot": "C:\\Windows"},
+        {"SystemRoot": "C:\\Windows"},
+        {"ProgramFiles(x86)": "C:\\PF86", "SystemRoot": "Windows"},
+        {"ProgramFiles(x86)": "C:\\PF86"},
+    ):
+        assert win_tools._has_vs_build_tools(bad) is False, bad
+    assert calls == []
 
 
 def test_the_child_environment_drops_rcm_variables_only():

@@ -21,7 +21,8 @@ from remote_ci_monitor.core import doctor as dc
 from remote_ci_monitor.core import install as ci
 
 ROOT = Path(__file__).resolve().parents[1]
-GH = ["winget", "install", "--id", "GitHub.cli", "-e", "--source", "winget"]
+# 표의 한 줄(결정 779): gh 는 사용자 범위 설치기가 있다
+GH = ["winget", "install", "--id", "GitHub.cli", "-e", "--source", "winget", "--scope", "user"]
 NODE = ["winget", "install", "--id", "OpenJS.NodeJS.LTS", "-e", "--source", "winget"]
 GIT = ["winget", "install", "--id", "Git.Git", "-e", "--source", "winget", "--scope", "user"]
 VS = [
@@ -63,10 +64,10 @@ GH_TOOL = (
     '[[tools]]\nname = "gh"\ndocs = "https://cli.github.com/"\n'
     'install = { windows = "winget install --id GitHub.cli" }\n'
     'install_argv = { windows = [["winget", "install", "--id", "GitHub.cli", "-e", "--source",'
-    ' "winget"]] }\n'
+    ' "winget", "--scope", "user"]] }\n'
     'install_admin = ["windows"]\n'
     "bin_dirs = { windows = ['%LOCALAPPDATA%\\Microsoft\\WinGet\\Links',"
-    " 'C:\\tools\\gh\\{version}\\bin'] }\n"
+    " '%ProgramFiles%\\GitHub CLI\\{version}\\bin'] }\n"
 )
 
 
@@ -83,7 +84,10 @@ def test_wm89_a_windows_tool_entry_passes_the_config_check(tmp_path):
     assert tool.install_argv == {"windows": (tuple(GH),)}
     assert tool.install_admin == ("windows",)
     assert tool.bin_dirs == {
-        "windows": ("%LOCALAPPDATA%\\Microsoft\\WinGet\\Links", "C:\\tools\\gh\\{version}\\bin")
+        "windows": (
+            "%LOCALAPPDATA%\\Microsoft\\WinGet\\Links",
+            "%ProgramFiles%\\GitHub CLI\\{version}\\bin",
+        )
     }
 
 
@@ -103,6 +107,11 @@ def test_wm89_an_unknown_os_key_is_still_refused(tmp_path):
         "~/gh/bin",
         "bin",
         "C:\\a;C:\\b",
+        "C:\\tools\\bin",  # 알려진 변수 밖의 드라이브 경로는 PATH 에 쓰지 않는다
+        "D:\\x",
+        "%LOCALAPPDATA%",
+        "%LOCALAPPDATA%\\a;%USERPROFILE%\\b",
+        "%SystemRoot%\\System32",
         "C:\\a\\..\\b",
         "%PATH%\\x",
         "\\\\host\\s\\x",
@@ -117,7 +126,14 @@ def test_wm89_a_windows_bin_dir_is_an_absolute_windows_folder(tmp_path, path):
 
 
 @pytest.mark.parametrize(
-    "path", ["C:\\tools\\bin", "%LOCALAPPDATA%\\Programs\\x\\{version}\\bin", "D:\\x y\\bin\\"]
+    "path",
+    [
+        "%LOCALAPPDATA%\\Programs\\x\\{version}\\bin",
+        "%ProgramFiles%\\GitHub CLI",
+        "%USERPROFILE%\\.cargo\\bin\\",
+        "%APPDATA%\\x y\\bin",
+        "%ProgramData%\\chocolatey\\bin",
+    ],
 )
 def test_wm89_good_windows_bin_dirs(tmp_path, path):
     cfg = _server(tmp_path, '[[tools]]\nname = "x"\nbin_dirs = { windows = [\'' + path + "'] }\n")
@@ -203,7 +219,7 @@ def test_wm89_the_catalog_has_a_windows_example_that_the_worker_would_run(name, 
 
 NOT_ALLOWED = {
     "an id that is not in the table": ["winget", "install", "--id", "Evil.Tool", "-e"],
-    "another source": [*GH[:-1], "msstore"],
+    "another source": [*GH[:6], "msstore", "--scope", "user"],
     "an override on an id without one": [*GH, "--override", "calc.exe"],
     "a different override on vs": [*VS[:-1], "--quiet"],
     "a semicolon in the id": ["winget", "install", "--id", "GitHub.cli;calc"],

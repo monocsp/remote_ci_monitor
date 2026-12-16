@@ -429,7 +429,9 @@ def test_in20_a_tool_without_a_way_for_this_os_is_listed_without_inventing_one(s
 NODE_STEP = ("winget", "install", "--id", "OpenJS.NodeJS.LTS", "-e", "--source", "winget")
 
 
-def test_in21_a_windows_worker_takes_only_the_any_key(sub, monkeypatch, capsys):
+def test_in21_a_windows_worker_takes_the_any_key_when_there_is_no_windows_line(
+    sub, monkeypatch, capsys
+):
     monkeypatch.setattr(doctor, "PLATFORM", "win32")
     # Windows 의 서비스 PATH 는 레지스트리에서 읽는다. 읽지 못하면(Windows 가 아닌 컴퓨터) 도구를
     # 찾지 않고 목록이 빈다 — 이 시험이 보는 것은 설치 방법의 키이므로 PATH 를 정해 준다
