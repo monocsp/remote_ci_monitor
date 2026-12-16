@@ -1160,8 +1160,10 @@ def ref_ident(ref: Any, sha: Any) -> str:
     return f"{ref} @{short}"
 
 
-def source_ident(src: dict[str, Any] | None) -> str:
+def source_ident(src: dict[str, Any] | None, limit: int | None = MAX_IDENT) -> str:
     """목록 한 칸용 짧은 코드 신원 — `<ref|branch> @<짧은 sha>`(M5h §4.1).
+
+    `limit` 이 칸 폭이다(기본 `MAX_IDENT`); `None` 이면 자르지 않는다(`rcm jobs` — M15 §4.2).
 
     큐 행의 `_source_text()` 와 다른 함수다: 저 쪽은 넓고 이 쪽은 좁다. 못 채우면 조각만
     내고, 아무것도 없으면 `—` 다(빈 문자열이면 그 다음 칸이 앞으로 밀린다).
@@ -1180,14 +1182,14 @@ def source_ident(src: dict[str, Any] | None) -> str:
     text = " ".join(p for p in parts if p)
     if not text:
         return DASH
-    if len(text) <= MAX_IDENT:
+    if limit is None or len(text) <= limit:
         return text
     # 자를 때 **뒤(sha)를 남긴다** — 신고자가 자기 잡을 찾은 것은 브랜치가 아니라 sha 였다.
     name, sep, tail = text.rpartition(" @")
-    if sep and len(tail) + 3 < MAX_IDENT:
-        keep = MAX_IDENT - len(tail) - 3  # "…" + " @"
+    if sep and len(tail) + 3 < limit:
+        keep = limit - len(tail) - 3  # "…" + " @"
         return f"{name[:keep]}… @{tail}"
-    return text[: MAX_IDENT - 1] + "…"
+    return text[: limit - 1] + "…"
 
 
 #: 대기가 「모른다」로 끝난 이유 — 대기 루프가 문자열 사유에 얹어 돌려주는 구조화된 원인(M5i I3).

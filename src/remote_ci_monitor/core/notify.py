@@ -17,6 +17,9 @@ from remote_ci_monitor.core.progress import clean_line
 from remote_ci_monitor.core.queue import hold_note
 
 ENV_TEXT_LIMIT = 4096
+#: `RCM_INPUTS`(입력 JSON)는 4096 바이트에서 자르지 않는다 — 잘린 JSON 은 쓸 수 없다(M15 결정 747).
+#: 이 한도(64 KiB) 이하면 통째, 넘으면 빈 값이다. 전체 값은 URL 본문(`job.inputs`)과 `GET /jobs/N`.
+INPUTS_ENV_LIMIT = 64 * 1024
 #: 훅에 넘기는 실패 이름의 최대 개수(M5o 결정 119). 전체는 `GET /jobs/<id>` 의 `failures[]` 에 있다.
 MAX_NOTIFY_FAILURES = 20
 _KEEP = {"\n", "\t"}
@@ -93,6 +96,14 @@ def sanitize_text(value: Any, limit: int = ENV_TEXT_LIMIT) -> str:
     if len(data) <= limit:
         return cleaned
     return data[:limit].decode("utf-8", errors="ignore")
+
+
+def _inputs_env(inputs: Any) -> str:
+    """`RCM_INPUTS` — 입력 JSON 을 통째로, 64 KiB 를 넘으면 빈 문자열. 길이는 정리 전 UTF-8 기준."""
+    text = json.dumps(inputs or {}, sort_keys=True)
+    if len(text.encode("utf-8")) > INPUTS_ENV_LIMIT:  # mutcheck: m15-notify-inputs-cut
+        return ""
+    return sanitize_text(text, INPUTS_ENV_LIMIT)
 
 
 def failure_lines(names: Iterable[str]) -> list[str]:
@@ -209,7 +220,7 @@ def notify_env(
         if source.get("dirty") is None
         else ("1" if source.get("dirty") else "0"),
         "RCM_SOURCE_REPO": sanitize_text(source.get("repo")),
-        "RCM_INPUTS": sanitize_text(json.dumps(job_row.get("inputs") or {}, sort_keys=True)),
+        "RCM_INPUTS": _inputs_env(job_row.get("inputs")),
         # 실패 이름(M5o 결정 119): 줄바꿈으로 묶어 최대 20개, 수는 전부(잘렸으면 `N+`)
         "RCM_FAILURES": _joined_lines(failure_lines(failures)),
         "RCM_FAILURE_COUNT": failure_count(failures, failures_truncated),

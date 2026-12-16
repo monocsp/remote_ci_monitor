@@ -60,6 +60,9 @@ choices = ["full", "commit", "fast"]
 default = "full"
 ```
 
+A `string` input takes at most 256 characters; to take more, declare `max_length` on it — see
+[Long inputs](#long-inputs-max_length) below.
+
 Your script can report progress by printing markers at the start of a line:
 
 ```
@@ -71,6 +74,39 @@ Your script can report progress by printing markers at the start of a line:
 ::rcm::progress::41/68::inquiry_photo/android::run   # optional: progress inside the current step
 ::rcm::action::login::Sign in on the build machine   # optional: a person has to act
 ```
+
+### Long inputs (`max_length`)
+
+A `string` input takes at most 256 characters (`listing_json`: 65536). To take more, declare the
+limit on that input:
+
+```toml
+[[presets.inputs]]
+name = "chunks"
+type = "string"
+max_length = 4096        # 1–4096, string inputs only
+```
+
+- The declared value is the input's limit, on the client and on the server. A value one character
+  over is refused with `preset 'gate' input 'chunks': value longer than 4096 characters` (`rcm run`
+  exits 2 before anything is sent).
+- A preset that declares `max_length` on any input must keep its inputs within 4096 characters in
+  all, so the largest request still fits the 64 KiB request body limit. An undeclared `string`
+  input counts 256, `listing_json` counts 65536, a `choice` its longest choice and a `bool` or
+  `int` nothing. A sum over 4096 is a config error that names the sum
+  (`its inputs may add up to 4352 characters, more than 4096 …`), so the server and
+  `rcm check --config` refuse it. A preset with an undeclared `listing_json` therefore cannot
+  declare `max_length` at all.
+- `duration_key_inputs` may not name an input whose `max_length` is above 256: the key would stop
+  being a short label.
+- The request body limit stays 64 KiB; a larger request gets a 413 and `rcm run` exits 2.
+- `/api/status` reports each input's effective limit as `presets[].inputs[].max_length` (`null` for
+  `bool` and `int`). An added key; `schema_version` stays 1. A client that does not know it keeps
+  the old limits, and a client that reads it against an older server (no key) does the same.
+- `pattern` runs on the whole value on the server, so give a long input a simple pattern that does
+  not backtrack much.
+- Rolling back: a 1.0.0 server refuses a config with a key it does not know, so before you roll
+  the server back to 1.0.0, remove the `max_length` lines.
 
 ### Progress inside a step
 
@@ -1370,7 +1406,9 @@ Git mirrors are never pruned.
   `RCM_FAILED_STEP` (declared failures only) and `RCM_LAST_STEP`, `RCM_EXIT_CODE`,
   `RCM_JOB_SECONDS`, `RCM_URL`, `RCM_NOTIFY` (rule name), the
   source (`RCM_SOURCE_MODE`, `RCM_SOURCE_REF`, `RCM_SOURCE_SHA`, `RCM_SOURCE_BASE_SHA`,
-  `RCM_SOURCE_DIRTY`, `RCM_SOURCE_REPO` — enough to post a commit status), `RCM_INPUTS` (JSON),
+  `RCM_SOURCE_DIRTY`, `RCM_SOURCE_REPO` — enough to post a commit status), `RCM_INPUTS` (JSON,
+  whole up to 64 KiB; past that it is empty — the whole value is in the URL body, `job.inputs`,
+  and in `GET /jobs/N`),
   `RCM_FAILURES` (the names the job reported with `::rcm::fail::` and failed steps, in the order it
   printed them, one per line, at most 20) and `RCM_FAILURE_COUNT` (how many there are in all —
   `100+` when the job reported more than the ledger keeps; both empty when nothing was named),
@@ -2991,7 +3029,8 @@ it also shares that session's state file. A `leave_submission` token is bound to
 was issued to: sent with another bearer token it answers 403, and it works once — two requests
 with the same token at the same time get one 200 and one 403. `rcm run` saves the token in
 `$XDG_STATE_HOME/rcm/submissions.json` (or `~/.local/state/rcm/submissions.json`, mode 0600,
-one entry per submission, locked while written) and `rcm cancel N` sends the newest one that
+one entry per submission, locked while written; an entry carries `session_label` when
+`RCM_LABEL` was set) and `rcm cancel N` sends the newest one that
 this client token saved for that job, never an entry another token saved (`--submission-id`
 picks another); `rcm cancel N --cancel-token …` takes it from a wrapper
 that kept the `--no-wait` JSON, which carries the same `submission` object. A token that worked
@@ -3358,7 +3397,9 @@ label = "alice@laptop"                 # who the queue shows as the requester
 ```
 
 `RCM_SERVER`, `RCM_TOKEN` and `RCM_LABEL` override the file; `--server`, `--token` and `--by`
-override both. On a paired client, leave `RCM_TOKEN` unset: it would replace the token that
+override both. `RCM_LABEL` is also the session label: with it set, `rcm jobs --mine` and
+`rcm cancel` act only on this session's jobs. The server refuses a submission whose label is
+longer than 120 characters. On a paired client, leave `RCM_TOKEN` unset: it would replace the token that
 `rcm setup --role client --pair` wrote. `RCM_CLIENT_CONFIG` (or `--client-config`) points at another file.
 
 **Several servers on the network.** With an empty `server` (or `"auto"`) a client uses the one rcm

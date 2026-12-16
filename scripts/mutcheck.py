@@ -21,6 +21,12 @@ cargo 의 대상 폴더(`CARGO_TARGET_DIR`)는 동시에 도는 자리(`-j` 의 
 (실패 · 예외 · Ctrl-C 포함) 지운다. `--keep` 이 남기는 사본에는 대상 폴더가 없다.
 
 변이 목록(개수는 `MUTANTS` 가 정본이다 — 문서의 숫자는 머지마다 썩는다):
+  M15 PR2 — `m15-*` 스물둘: 세션 이름표 읽기(자름 · 빈 값) · `rcm run` 의 기록 · `--mine` 좁히기 ·
+     취소 보호(주인 확인 · `--any-requester` · 비밀 직접 지정 · 못 읽음 · 4xx 대 5xx · J2) ·
+     `rcm jobs` 의 ref 자르기 · 비밀 고르기 · 감시기의 취소(플래그 · 종료 코드 · 시한 · 다시 하기) ·
+     드라이버의 취소(플래그 · 이미 끝난 잡 · `--abort` 실패 삼킴)
+     (`cli.py` · `submissions.py` · `rcm_ci_watch.py` · `release_driver.sh`,
+     `docs/m15-workplan.md` §7.2)
   M5z PR2 — 셋: 못 센 프리셋 수를 0 으로 실음(`server.py`) · 웹이 null 과 없는 키를 0 처럼 그림 ·
      빈 풀의 줄을 「다른 그룹에서 작업이 기다립니다」의 근거로 씀(`web/app.js`, 뒤의 것은 Chrome 이
      있어야 돈다)
@@ -32402,6 +32408,385 @@ MUTANTS = (
         new="        if False:\n",
         tests=(
             "tests/test_irreversible_hold_m5tb.py::test_ho28_d_an_open_hold_keeps_the_target_row",
+        ),
+    ),
+    # ── M15 PR1 — 긴 입력 선언 (docs/m15-workplan.md §7.2) ──
+    Mutant(
+        # 선언한 max_length 를 무시하고 옛 규칙(256 · 65536)으로 돌아간다
+        name="m15-input-declared-limit-ignored",
+        path="src/remote_ci_monitor/core/inputs.py",
+        old="    if spec.max_length is not None:  # mutcheck: m15-input-declared-limit-ignored\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_inputs_long_m15.py::" + "test_rq2_new_document_lets_the_client_send_4096",
+            "tests/test_inputs_long_m15.py::"
+            + "test_rq34_status_document_carries_the_effective_max_length",
+            "tests/test_e2e_long_inputs_m15.py::"
+            + "test_rq1_declared_4096_runs_and_4097_is_refused_everywhere",
+        ),
+    ),
+    Mutant(
+        # 선언한 프리셋의 입력 길이 합을 검사하지 않는다
+        name="m15-input-total-unchecked",
+        path="src/remote_ci_monitor/config.py",
+        old="    if total > MAX_DECLARED_INPUT_LENGTH:  # mutcheck: m15-input-total-unchecked\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_inputs_long_m15.py::" + "test_rq33_bad_max_length_values_are_config_errors",
+        ),
+    ),
+    Mutant(
+        # 선언 없는 string 입력을 합에서 0 으로 센다
+        name="m15-input-total-undeclared-uncounted",
+        path="src/remote_ci_monitor/config.py",
+        old=(
+            "            total += MAX_INPUT_LENGTH"
+            "  # mutcheck: m15-input-total-undeclared-uncounted\n"
+        ),
+        new="            total += 0\n",
+        tests=(
+            "tests/test_inputs_long_m15.py::" + "test_rq33_bad_max_length_values_are_config_errors",
+        ),
+    ),
+    Mutant(
+        # 선언 없는 listing_json 을 합에서 65536 이 아니라 256 으로 센다
+        name="m15-input-total-long-input-as-256",
+        path="src/remote_ci_monitor/config.py",
+        old=(
+            "            total += MAX_LONG_INPUT_LENGTH"
+            "  # mutcheck: m15-input-total-long-input-as-256\n"
+        ),
+        new="            total += MAX_INPUT_LENGTH\n",
+        tests=(
+            "tests/test_inputs_long_m15.py::" + "test_rq33_bad_max_length_values_are_config_errors",
+        ),
+    ),
+    Mutant(
+        # duration_key_inputs 가 256 을 넘는 입력을 가리켜도 받는다
+        name="m15-duration-key-long-input-allowed",
+        path="src/remote_ci_monitor/config.py",
+        old=(
+            "        if declared_length > MAX_INPUT_LENGTH:"
+            "  # mutcheck: m15-duration-key-long-input-allowed\n"
+        ),
+        new="        if False:\n",
+        tests=(
+            "tests/test_inputs_long_m15.py::"
+            + "test_rq33_duration_key_inputs_may_not_name_a_long_input",
+        ),
+    ),
+    Mutant(
+        # /api/status 의 입력에서 max_length 칸을 뺀다
+        name="m15-status-max-length-dropped",
+        path="src/remote_ci_monitor/core/status.py",
+        old=(
+            '                "max_length": effective_max_length(i),'
+            "  # mutcheck: m15-status-max-length-dropped\n"
+        ),
+        new="",
+        tests=(
+            "tests/test_inputs_long_m15.py::"
+            + "test_rq34_status_document_carries_the_effective_max_length",
+            "tests/test_inputs_long_m15.py::"
+            + "test_rq2_new_status_document_keeps_the_six_old_input_keys",
+        ),
+    ),
+    Mutant(
+        # bool · int 입력의 max_length 가 null 이 아니라 숫자(256)로 실린다
+        name="m15-status-max-length-bool-int-number",
+        path="src/remote_ci_monitor/core/inputs.py",
+        old=(
+            '    if spec.type in ("bool", "int"):'
+            "  # mutcheck: m15-status-max-length-bool-int-number\n"
+        ),
+        new="    if False:\n",
+        tests=(
+            "tests/test_inputs_long_m15.py::"
+            + "test_rq34_status_document_carries_the_effective_max_length",
+        ),
+    ),
+    Mutant(
+        # 클라이언트가 상태 문서의 max_length 를 읽지 않는다
+        name="m15-client-max-length-ignored",
+        path="src/remote_ci_monitor/client.py",
+        old=(
+            '            max_length=_pos_int(i.get("max_length")),'
+            "  # mutcheck: m15-client-max-length-ignored\n"
+        ),
+        new="            max_length=None,\n",
+        tests=(
+            "tests/test_inputs_long_m15.py::" + "test_rq2_new_document_lets_the_client_send_4096",
+            "tests/test_inputs_long_m15.py::" + "test_rq34_client_reads_only_positive_integers",
+        ),
+    ),
+    Mutant(
+        # RCM_INPUTS 를 64 KiB 가 아니라 오늘처럼 4096 바이트에서 자른다
+        name="m15-notify-inputs-cut",
+        path="src/remote_ci_monitor/core/notify.py",
+        old=(
+            '    if len(text.encode("utf-8")) > INPUTS_ENV_LIMIT:'
+            "  # mutcheck: m15-notify-inputs-cut\n"
+            '        return ""\n'
+        ),
+        new="    return sanitize_text(text)\n",
+        tests=(
+            "tests/test_notify_inputs_m15.py::"
+            + "test_rq57_the_limit_is_65536_bytes_of_json_inclusive",
+            "tests/test_notify_inputs_m15.py::"
+            + "test_rq57_a_hook_gets_the_whole_inputs_and_the_url_body_always_does",
+        ),
+    ),
+    # ── M15 PR2 — 세션 이름표 · 취소 보호 · 전체 ref · 감시기 · 드라이버 (m15-workplan §7.2) ──
+    Mutant(
+        # RCM_LABEL 이 있어도 `--mine` 이 세션으로 좁히지 않는다
+        name="m15-mine-label-ignored",
+        path="src/remote_ci_monitor/cli.py",
+        old="    return [r for r in rows if _is_session_job(r, label, ids)]  # mutcheck: m15-mine-label-ignored\n",  # noqa: E501
+        new="    return [r for r in rows if True]\n",
+        tests=(
+            "tests/test_cli_session_label_m15.py::"
+            "test_rq7_two_sessions_with_one_token_see_only_their_own_jobs",
+            "tests/test_cli_session_label_m15.py::"
+            "test_rq51_the_label_is_taken_as_is_with_its_spaces",
+        ),
+    ),
+    Mutant(
+        # 이름표를 받은 그대로 쓰지 않고 앞뒤 공백을 자른다
+        name="m15-session-label-stripped",
+        path="src/remote_ci_monitor/cli.py",
+        old='    raw = os.environ.get("RCM_LABEL")  # mutcheck: m15-session-label-stripped\n',  # noqa: E501
+        new='    raw = (os.environ.get("RCM_LABEL") or "").strip()\n',
+        tests=(
+            "tests/test_cli_session_label_m15.py::"
+            "test_rq51_the_label_is_taken_as_is_with_its_spaces",
+        ),
+    ),
+    Mutant(
+        # 빈 RCM_LABEL 을 「설정 안 함」이 아니라 빈 이름표로 쓴다
+        name="m15-session-label-blank-set",
+        path="src/remote_ci_monitor/cli.py",
+        old="    return raw if raw else None  # mutcheck: m15-session-label-blank-set\n",  # noqa: E501
+        new="    return raw\n",
+        tests=("tests/test_cli_session_label_m15.py::test_rq52_an_empty_label_is_no_label",),
+    ),
+    Mutant(
+        # `rcm run` 이 상태 파일 항목에 이름표를 적지 않는다
+        name="m15-run-session-label-not-saved",
+        path="src/remote_ci_monitor/cli.py",
+        old="            session_label=_session_label(),  # mutcheck: m15-run-session-label-not-saved\n",  # noqa: E501
+        new="            session_label=None,\n",
+        tests=(
+            "tests/test_cli_session_label_m15.py::"
+            "test_rq42_a_job_sent_with_by_stays_the_sessions_job",
+            "tests/test_cli_session_label_m15.py::"
+            "test_rq44_a_same_token_join_is_in_the_joiners_mine",
+        ),
+    ),
+    Mutant(
+        # 세션 기록(상태 파일)을 세션의 잡 판정에 쓰지 않는다
+        name="m15-session-record-ignored",
+        path="src/remote_ci_monitor/cli.py",
+        old='    in_record = row.get("id") in ids or chain in ids  # mutcheck: m15-session-record-ignored\n',  # noqa: E501
+        new="    in_record = False\n",
+        tests=(
+            "tests/test_cli_session_label_m15.py::"
+            "test_rq42_a_job_sent_with_by_stays_the_sessions_job",
+            "tests/test_cli_session_label_m15.py::"
+            "test_rq43_the_session_cancels_its_by_job_once_and_the_second_is_refused",
+            "tests/test_cli_session_label_m15.py::"
+            "test_rq44_a_same_token_join_is_in_the_joiners_mine",
+        ),
+    ),
+    Mutant(
+        # 남의 세션 잡이어도 주인 확인이 거절하지 않는다
+        name="m15-cancel-guard-skipped",
+        path="src/remote_ci_monitor/cli.py",
+        old="    if not _is_session_job(doc, label, ids):  # mutcheck: m15-cancel-guard-skipped\n",  # noqa: E501
+        new="    if False:\n",
+        tests=(
+            "tests/test_cli_session_label_m15.py::"
+            "test_rq9_a_session_cannot_cancel_another_sessions_job_by_number",
+        ),
+    ),
+    Mutant(
+        # `--any-requester` 가 주인 확인을 건너뛰지 않는다
+        name="m15-any-requester-ignored",
+        path="src/remote_ci_monitor/cli.py",
+        old='    if getattr(args, "any_requester", False):  # mutcheck: m15-any-requester-ignored\n',  # noqa: E501
+        new="    if False:\n",
+        tests=(
+            "tests/test_cli_session_label_m15.py::"
+            "test_rq9_a_session_cannot_cancel_another_sessions_job_by_number",
+        ),
+    ),
+    Mutant(
+        # 주인 확인을 읽지 못해도 취소를 보낸다
+        name="m15-cancel-unread-sends",
+        path="src/remote_ci_monitor/cli.py",
+        old="        return code  # mutcheck: m15-cancel-unread-sends\n",  # noqa: E501
+        new="        return None\n",
+        tests=(
+            "tests/test_cli_session_label_m15.py::"
+            "test_rq37_an_owner_check_that_fails_sends_nothing",
+        ),
+    ),
+    Mutant(
+        # 401 · 403 같은 거절도 닿지 않음과 같은 종료 3 으로 끝낸다
+        name="m15-cancel-auth-refusal-exits-3",
+        path="src/remote_ci_monitor/cli.py",
+        old="        code = USAGE_EXIT if refusal else EXIT_UNKNOWN  # mutcheck: m15-cancel-auth-refusal-exits-3\n",  # noqa: E501
+        new="        code = EXIT_UNKNOWN\n",
+        tests=(
+            "tests/test_cli_session_label_m15.py::"
+            "test_rq37_an_owner_check_that_fails_sends_nothing",
+        ),
+    ),
+    Mutant(
+        # `--cancel-token` · `--submission-id` 를 줘도 주인 확인을 거친다
+        name="m15-cancel-explicit-secret-guarded",
+        path="src/remote_ci_monitor/cli.py",
+        old="    if explicit:  # mutcheck: m15-cancel-explicit-secret-guarded\n",  # noqa: E501
+        new="    if False:\n",
+        tests=("tests/test_cli_session_label_m15.py::test_rq54_naming_the_secret_skips_the_guard",),
+    ),
+    Mutant(
+        # 주인 확인 GET 이 짝짓기 판정(J2)을 거치지 않고 「확인 못 함」으로 말한다
+        name="m15-cancel-guard-pair-verdict-skipped",
+        path="src/remote_ci_monitor/cli.py",
+        old="        if paired is not None:  # mutcheck: m15-cancel-guard-pair-verdict-skipped\n",  # noqa: E501
+        new="        if False:\n",
+        tests=(
+            "tests/test_pairing_worker_e2e.py::"
+            "test_rq37_f_the_owner_check_ends_a_j2_before_sending_with_2",
+        ),
+    ),
+    Mutant(
+        # `rcm jobs` 가 ident 칸을 다시 32자에서 자른다
+        name="m15-jobs-ident-cut",
+        path="src/remote_ci_monitor/cli.py",
+        old='        ident = source_ident(r.get("source"), limit=None)  # mutcheck: m15-jobs-ident-cut\n',  # noqa: E501
+        new='        ident = source_ident(r.get("source"))\n',
+        tests=(
+            "tests/test_cli_session_label_m15.py::"
+            "test_rq11_jobs_prints_the_whole_ref_and_top_still_cuts",
+        ),
+    ),
+    Mutant(
+        # 비밀을 고를 때 이 세션의 항목을 먼저 집지 않는다
+        name="m15-cancel-lookup-ignores-session",
+        path="src/remote_ci_monitor/submissions.py",
+        old='        if e.get("session_label") == session_label:  # mutcheck: m15-cancel-lookup-ignores-session\n',  # noqa: E501
+        new="        if False:\n",
+        tests=(
+            "tests/test_cli_session_label_m15.py::"
+            "test_rq50_the_requester_session_sends_its_own_secret_after_a_later_join",
+            "tests/test_cli_session_label_m15.py::"
+            "test_rq56_the_session_picks_the_unlabelled_old_entry_over_another_sessions",
+        ),
+    ),
+    Mutant(
+        # 감시기가 취소에 `--any-requester` 를 붙이지 않는다
+        name="m15-ci-watch-no-any-requester",
+        path=T + "rcm_ci_watch.py",
+        old='        proc = self.rcm("cancel", jid, "--any-requester")  # mutcheck: m15-ci-watch-no-any-requester\n',  # noqa: E501
+        new='        proc = self.rcm("cancel", jid)\n',
+        tests=(
+            "tests/test_ci_connect_watch.py::"
+            "test_rq68_the_watcher_cancels_with_any_requester_and_reads_the_exit_code",
+        ),
+    ),
+    Mutant(
+        # 감시기가 rcm cancel 의 0 아닌 종료를 성공으로 본다
+        name="m15-ci-watch-cancel-exit-ignored",
+        path=T + "rcm_ci_watch.py",
+        old="        if proc.returncode != 0:  # mutcheck: m15-ci-watch-cancel-exit-ignored\n",  # noqa: E501
+        new="        if False:\n",
+        tests=(
+            "tests/test_ci_connect_watch.py::"
+            "test_rq68_the_watcher_cancels_with_any_requester_and_reads_the_exit_code",
+        ),
+    ),
+    Mutant(
+        # 감시기가 시한을 넘기거나 실행하지 못한 취소를 성공으로 본다
+        name="m15-ci-watch-cancel-none-as-success",
+        path=T + "rcm_ci_watch.py",
+        old=(
+            "        if proc is None:  # mutcheck: m15-ci-watch-cancel-none-as-success\n"
+            "            # 시한을 넘겼거나 실행하지 못했다 — `rcm()` 이 이유를 이미 남겼다\n"
+            "            self.log(self.repo.github, "
+            'f"cancel #{job_id} failed (no answer from rcm) {why}")\n'
+            "            return False\n"
+        ),
+        new="        if proc is None:\n            return True\n",
+        tests=(
+            "tests/test_ci_connect_watch.py::"
+            "test_rq68_the_watcher_cancels_with_any_requester_and_reads_the_exit_code",
+        ),
+    ),
+    Mutant(
+        # taken-over 취소가 실패해도 처리한 것으로 적어 다시 하지 않는다
+        name="m15-ci-watch-taken-over-marked-after-failed-cancel",
+        path=T + "rcm_ci_watch.py",
+        old="                if not ok:  # mutcheck: m15-ci-watch-taken-over-marked-after-failed-cancel\n",  # noqa: E501
+        new="                if not ok and False:\n",
+        tests=(
+            "tests/test_ci_connect_watch.py::"
+            "test_rq72_a_failed_cancel_is_tried_again_on_the_next_round",
+        ),
+    ),
+    Mutant(
+        # 닫힌 PR 의 잡 취소가 실패해도 gone 으로 적어 다시 하지 않는다
+        name="m15-ci-watch-gone-marked-after-failed-cancel",
+        path=T + "rcm_ci_watch.py",
+        old="                if ok:  # mutcheck: m15-ci-watch-gone-marked-after-failed-cancel\n",  # noqa: E501
+        new="                if ok or True:\n",
+        tests=(
+            "tests/test_ci_connect_watch.py::"
+            "test_rq72_a_failed_cancel_is_tried_again_on_the_next_round",
+        ),
+    ),
+    Mutant(
+        # unavailable 취소가 실패해도 다음 바퀴에 다시 하지 않는다
+        name="m15-ci-watch-unavailable-cancel-not-retried",
+        path=T + "rcm_ci_watch.py",
+        old="                    if not ok:  # mutcheck: m15-ci-watch-unavailable-cancel-not-retried\n",  # noqa: E501
+        new="                    if False:\n",
+        tests=(
+            "tests/test_ci_connect_watch.py::"
+            "test_rq72_a_failed_cancel_is_tried_again_on_the_next_round",
+        ),
+    ),
+    Mutant(
+        # 드라이버의 취소가 `--any-requester` 를 붙이지 않는다
+        name="m15-driver-cancel-no-any-requester",
+        path="src/remote_ci_monitor/skills/rcm-release-driver/templates/release_driver.sh",
+        old='  err="$(${RCM} cancel "${jid}" --any-requester 2>&1 >/dev/null)" || rc=$?   # mutcheck: m15-driver-cancel-no-any-requester\n',  # noqa: E501
+        new='  err="$(${RCM} cancel "${jid}" 2>&1 >/dev/null)" || rc=$?\n',
+        tests=(
+            "tests/test_release_driver_cancel_m15.py::"
+            "test_rq71_abort_cancels_both_cached_jobs_and_keeps_the_cache_when_one_fails",
+        ),
+    ),
+    Mutant(
+        # `--abort` 가 취소 실패를 삼키고 캐시를 지우고 0 으로 끝난다
+        name="m15-driver-abort-cancel-failure-swallowed",
+        path="src/remote_ci_monitor/skills/rcm-release-driver/templates/release_driver.sh",
+        old='  [ -z "${failed}" ] || die "could not cancel ${failed} — cache kept (${STATE_FILE}); run --abort again, or rcm cancel <N> --any-requester" 3   # mutcheck: m15-driver-abort-cancel-failure-swallowed\n',  # noqa: E501
+        new="  true\n",
+        tests=(
+            "tests/test_release_driver_cancel_m15.py::"
+            "test_rq71_abort_cancels_both_cached_jobs_and_keeps_the_cache_when_one_fails",
+        ),
+    ),
+    Mutant(
+        # 이미 끝난 잡의 취소를 실패로 센다
+        name="m15-driver-finished-job-not-ok",
+        path="src/remote_ci_monitor/skills/rcm-release-driver/templates/release_driver.sh",
+        old="  if grep -q 'job already finished' <<<\"${err}\"; then return 0; fi   # mutcheck: m15-driver-finished-job-not-ok\n",  # noqa: E501
+        new="  :\n",
+        tests=(
+            "tests/test_release_driver_cancel_m15.py::"
+            "test_rq71_abort_cancels_both_cached_jobs_and_keeps_the_cache_when_one_fails",
         ),
     ),
 )
