@@ -30,6 +30,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from remote_ci_monitor import fsops
 from remote_ci_monitor.store import Store
 
 #: 드라이버 · 문안 명령이 받는 서버 env. 잡의 기본 passthrough 와 같다(`Preset.env_passthrough`).
@@ -270,7 +271,7 @@ class DriverRunner:
         )
         exit_file = self.exit_path(data_dir, repo, release_id)
         with contextlib.suppress(OSError):
-            exit_file.unlink()
+            fsops.unlink(exit_file)
         child_env = {
             **base_env(self.environ),
             **dict(env),

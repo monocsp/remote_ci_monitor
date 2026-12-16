@@ -35,7 +35,7 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
-from remote_ci_monitor import paths, winapi, winfiles
+from remote_ci_monitor import fsops, paths, winapi, winfiles
 from remote_ci_monitor.config import NotPrivateError, read_private
 
 try:
@@ -141,10 +141,10 @@ def _write(path: Path, entries: list[dict[str, Any]]) -> None:
             json.dump(entries, fh, indent=1)
             fh.write("\n")
         os.chmod(tmp, 0o600)
-        os.replace(tmp, path)
+        fsops.replace(tmp, path)
     except BaseException:
         with contextlib.suppress(OSError):
-            os.unlink(tmp)
+            fsops.unlink(tmp)
         raise
     os.chmod(path, 0o600)
 

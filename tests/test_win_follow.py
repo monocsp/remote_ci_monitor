@@ -1223,6 +1223,10 @@ def no_work(monkeypatch) -> list[str]:
 
 @pytest.fixture
 def coordinator(tmp_path, home, monkeypatch):
+    if (
+        sys.platform != "win32"
+    ):  # 흉내 낸 Windows 안의 진짜 서버 — 다른 OS 의 소켓에는 그 옵션이 없다
+        monkeypatch.setattr(winapi, "exclusive_bind", lambda sock: None)
     made = Coordinator(tmp_path)
     monkeypatch.setenv("RCM_WORKER_TOKEN", made.srv.tokens[NAME])
     yield made

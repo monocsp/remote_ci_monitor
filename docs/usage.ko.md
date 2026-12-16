@@ -425,12 +425,15 @@ chmod 600 ~/.config/rcm/client.toml
 
 ### Windows
 
-rcm 은 Windows 11 에서 바로 돈다. 작업을 보낼 수도 있고 워커로 작업을 돌릴 수도 있다. 큐를 맡는
-코디네이터는 macOS 나 Linux 에 둔다(WSL 은 Linux 로 친다). 코디네이터의 명령을 Windows 에서 치면
-아무것도 쓰기 전에 한 줄을 찍고 종료 코드 2 로 멈춘다:
+rcm 은 Windows 11 에서 바로 돈다. 작업을 보낼 수도 있고, 워커로 작업을 돌릴 수도 있고, 큐를 맡는
+코디네이터가 될 수도 있다. 코디네이터의 명령은 Windows 에서도 쓴다: `rcm init server`, `rcm serve`,
+`rcm token`, `rcm gc --dry-run --config`, `rcm check --config`, 코디네이터 역할의 `rcm doctor`. 코디네이터는
+터미널에서 직접 띄운다. 부팅 때 알아서 띄우는 작업과 코디네이터 역할의 `rcm setup` 은 다음 릴리스에
+온다. 그때까지 역할이 `coordinator` 나 `coordinator-worker` 인 `rcm setup` 은 아무것도 쓰기 전에 한 줄을
+찍고 종료 코드 2 로 멈춘다(`rcm init worker --service-file` 도 같다. `rcm setup --role worker` 를 쓴다):
 
 ```
-rcm: 'rcm serve' is not supported on Windows — run it on macOS or Linux, or inside WSL (see docs/usage.md «Windows»)
+rcm: 'rcm setup --role coordinator' is not supported on Windows — run it on macOS or Linux, or inside WSL (see docs/usage.md «Windows»)
 ```
 
 **Windows 에 바로 깔까, WSL 안에 깔까?** 돌릴 작업에 무엇이 필요한지 보고 고른다.

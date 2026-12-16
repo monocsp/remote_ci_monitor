@@ -33,6 +33,13 @@ HOST = "macmini.local."
 PORT = 8787
 
 
+@pytest.fixture(autouse=True)
+def _no_host_adapters(monkeypatch):
+    """Windows 는 인터페이스마다 보낸다(M14 PR4). 이 파일의 시험은 이 PC 의 어댑터를 보지 않는다 —
+    인터페이스 목록은 `tests/test_m14_pr4_mdns.py` 가 가짜로 둔다."""
+    monkeypatch.setattr("remote_ci_monitor.mdns.interface_ips", lambda: [])
+
+
 class Blocked:
     """sendto 가 정해진 errno 로 실패하는 가짜 소켓. `ok_after` 번째부터는 성공한다."""
 

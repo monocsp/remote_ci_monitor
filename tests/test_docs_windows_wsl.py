@@ -148,14 +148,23 @@ OLD_CLAIM = re.compile(
     r"|Windows 자체에서는 돌지 않|네이티브 Windows 는 (지원하지 않|안 된)",
     re.I,
 )
-#: Windows 가 거절하는 명령 — 명령 안내의 목록과 코드가 같아야 한다
+#: Windows 가 아직 거절하는 명령 — 명령 안내의 목록과 코드가 같아야 한다(M14 PR4 가 코디네이터
+#: 명령을 열었다. 남은 둘은 PR7 이 뺀다)
 REFUSED = {
+    "rcm setup": (["setup", "--role", "coordinator", "--yes"], "rcm setup --role coordinator"),
+    "rcm init worker --service-file": (
+        ["init", "worker", "--service-file", "x"],
+        "rcm init worker --service-file",
+    ),
+}
+#: 열린 명령 — 안내가 이름을 대고 코드가 거절하지 않는다
+OPENED = {
     "rcm serve": ["serve"],
     "rcm token": ["token", "list"],
     "rcm init server": ["init", "server"],
     "rcm gc --dry-run --config": ["gc", "--dry-run", "--config", "s.toml"],
     "rcm check --config": ["check", "--config", "s.toml"],
-    "rcm init worker --service-file": ["init", "worker", "--service-file", "x"],
+    "rcm doctor": ["doctor", "--role", "coordinator"],
 }
 
 
@@ -171,8 +180,9 @@ def native_section(path: Path) -> str:
 
 @pytest.mark.parametrize("path", USAGE_GUIDES)
 def test_nw67_the_windows_section_quotes_the_refusal_from_the_code(path: Path):
-    """거절 문장이 문서에 글자 그대로 있다 — 코드의 함수에서 읽는다."""
-    assert f"rcm: {winrules.not_supported('rcm serve')}\n" in native_section(path), path.name
+    """거절 문장이 문서에 글자 그대로 있다 — 코드의 함수에서 읽는다(PR4 뒤에도 거절하는 `setup`)."""
+    said = winrules.not_supported("rcm setup --role coordinator")
+    assert f"rcm: {said}\n" in native_section(path), path.name
 
 
 def test_nw67_the_refusal_names_the_section_that_exists():
@@ -190,7 +200,7 @@ def test_nw67_no_document_says_that_native_windows_is_not_supported(path: Path):
 
 NATIVE_MUST = [
     ("Windows 11", r"Windows 11"),
-    ("the coordinator stays elsewhere", r"coordinator.{0,60}(macOS|Mac)|코디네이터.{0,60}macOS"),
+    ("the coordinator runs here", r"coordinator.{0,160}`rcm serve`|코디네이터.{0,160}`rcm serve`"),
     ("the other way", rf"\]\(#{ANCHOR}\)"),
     ("sh and bash", r"`sh`.{0,60}`bash`"),
     ("two machines on one PC", r"two machines|머신 둘"),
@@ -268,9 +278,12 @@ def test_nw67_the_command_reference_lists_what_windows_refuses(path: Path):
     assert len(paras) == 1, f"{path.name}: {len(paras)} paragraphs"
     para = flat(paras[0])
     parser = cli.build_parser()
-    for name, argv in REFUSED.items():
+    for name, (argv, said) in REFUSED.items():
         assert f"`{name}`" in para, f"{path.name} lacks {name}"
-        assert (cli._refused_on_windows(parser.parse_args(argv)) or "").startswith(f"'{name}'")
+        assert (cli._refused_on_windows(parser.parse_args(argv)) or "").startswith(f"'{said}'")
+    for name, argv in OPENED.items():
+        assert f"`{name}`" in para, f"{path.name} lacks {name}"
+        assert cli._refused_on_windows(parser.parse_args(argv)) is None, name
     for word in (
         "coordinator",
         "coordinator-worker",

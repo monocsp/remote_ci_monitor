@@ -30,7 +30,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from remote_ci_monitor import winapi, winfiles
+from remote_ci_monitor import fsops, winapi, winfiles
 from remote_ci_monitor.config import read_private
 
 PAIR_STATE_DIR = "pair-state"
@@ -573,10 +573,10 @@ class PairStateWriter:
                 os.fsync(fd)
             finally:
                 os.close(fd)
-            os.replace(tmp, folder / name)  # mutcheck: pair-state-written-in-place
+            fsops.replace(tmp, folder / name)  # mutcheck: pair-state-written-in-place
         except BaseException:
             with contextlib.suppress(OSError):
-                os.unlink(tmp)
+                fsops.unlink(tmp)
             raise
         with contextlib.suppress(OSError):
             dfd = os.open(folder, os.O_RDONLY)

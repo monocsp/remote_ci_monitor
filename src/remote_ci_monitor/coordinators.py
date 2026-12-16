@@ -34,6 +34,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
+from remote_ci_monitor import fsops
 from remote_ci_monitor.config import advertise_enabled
 from remote_ci_monitor.core import handover as ch
 from remote_ci_monitor.core import pairing as cpair
@@ -827,7 +828,7 @@ class CoordinatorsMixin:
                 while aside.exists():
                     aside = Path(f"{target}{BEFORE_SUFFIX}{hid}-{n}")
                     n += 1
-                target.replace(aside)
+                fsops.replace(target, aside)
             registering = False
             try:
                 write_private(target, text.encode("utf-8"))
@@ -849,10 +850,10 @@ class CoordinatorsMixin:
                     with contextlib.suppress(Exception):
                         _unregister_worker_service()  # mutcheck: m9-join-service-left-up
                 with contextlib.suppress(OSError):
-                    target.unlink()
+                    fsops.unlink(target)
                 if aside is not None:
                     with contextlib.suppress(OSError):
-                        aside.replace(target)
+                        fsops.replace(aside, target)
                 raise
 
 
@@ -869,7 +870,7 @@ def _register_worker_service(config: ServerConfig, target: Path) -> None:
     label = worker_service_label()
     rcm, _ = rcm_setup.find_rcm()
     home = install.SYSTEM.home()
-    log_file = core_setup.log_dir(manager, home) / core_setup.log_file_name(label)
+    log_file = rcm_setup.service_log_dir(manager, home) / core_setup.log_file_name(label)
     plan = SimpleNamespace(role="worker", config=target)
     data = rcm_setup._render_service(
         plan,

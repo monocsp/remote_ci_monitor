@@ -41,6 +41,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import IO, Any
 
+from remote_ci_monitor import fsops
 from remote_ci_monitor.core import artifacts as art
 from remote_ci_monitor.core import shelf as shelf_rules
 
@@ -291,11 +292,11 @@ def shelve_bundle(
             for g in got:
                 dest = files / g["path"]
                 dest.parent.mkdir(parents=True, exist_ok=True)
-                os.rename(tmp / g.pop("_tmp"), dest)
+                fsops.rename(tmp / g.pop("_tmp"), dest)
             expanded[tar_rel] = sorted(got, key=lambda e: e["path"])
             used_bytes += spent
             used_files += len(got)
-        shutil.rmtree(work / "x", ignore_errors=True)
+        fsops.rmtree(work / "x", ignore_errors=True)
         rows: list[dict[str, Any]] = []
         for e in sorted(entries, key=lambda e: e["path"]):
             rows.append(e)
@@ -317,11 +318,11 @@ def shelve_bundle(
         dest = root / str(int(job_id))
         if os.path.lexists(dest):
             raise ShelveError("dest_exists")  # DB 를 백업으로 되돌린 경우 — 남의 것을 덮지 않는다
-        os.replace(work, dest)
+        fsops.replace(work, dest)
         return len(rows), actual
     finally:
         if work.exists():
-            shutil.rmtree(work, ignore_errors=True)
+            fsops.rmtree(work, ignore_errors=True)
 
 
 class ShelfCopier:
@@ -462,7 +463,7 @@ class ShelfCopier:
             self.log(f"shelf: #{job_id} not kept ({reason})")
         released = self.store.release_deferred_bundle(job_id, now)
         if released is not None:
-            shutil.rmtree(released, ignore_errors=True)
+            fsops.rmtree(released, ignore_errors=True)
             self.on_purged(job_id)
         item = self.store.shelf_item(job_id)
         self.on_change(job_id, item.state if item is not None else "deleted")

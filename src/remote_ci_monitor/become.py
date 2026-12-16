@@ -25,7 +25,7 @@ from types import SimpleNamespace
 from typing import Any
 from urllib.parse import urlsplit
 
-from remote_ci_monitor import __version__, paths, winapi, winfiles
+from remote_ci_monitor import __version__, fsops, paths, winapi, winfiles
 from remote_ci_monitor.client import ClientError
 from remote_ci_monitor.core import handover as ch
 from remote_ci_monitor.core import setup as core_setup
@@ -250,7 +250,7 @@ def _sha256_of(path: Path) -> str:
 
 def _move(src: Path, dst: Path) -> None:
     dst.parent.mkdir(parents=True, exist_ok=True)
-    os.replace(src, dst)
+    fsops.replace(src, dst)
 
 
 def _unique(path: Path) -> Path:
@@ -470,7 +470,7 @@ class HandoverRunner:
     def _drop_lock(self) -> None:
         if self._lock_fd is not None:
             if not self._run_path.exists():  # 남길 진행이 없으면 잠금 파일도 남기지 않는다
-                (self.worker_data / LOCK_FILE).unlink(missing_ok=True)
+                fsops.unlink((self.worker_data / LOCK_FILE), missing_ok=True)
             _release(self._lock_fd)  # 닫으면 잠금도 풀린다
             self._lock_fd = None
 
@@ -671,7 +671,7 @@ class HandoverRunner:
                 {"id": self.hid, "ready": False, "code": r.code, "missing": r.missing}
             )
         # mutcheck: m13-refused-handover-leaves-the-run-file
-        self._run_path.unlink(missing_ok=True)
+        fsops.unlink(self._run_path, missing_ok=True)
 
     # ── 복사 ────────────────────────────────────────────────────────────────
 
@@ -721,7 +721,7 @@ class HandoverRunner:
             if n % 64 == 0:
                 write_json_private(self._manifest_path(), manifest)
         for rel in [r for r in manifest if r not in want]:
-            (files / rel).unlink(missing_ok=True)
+            fsops.unlink((files / rel), missing_ok=True)
             del manifest[rel]
         write_json_private(self._manifest_path(), manifest)
         if phase == "copy":
@@ -754,7 +754,7 @@ class HandoverRunner:
         theirs = self._a(self.client.handover_sum, self.hid, rel).get("sha256")
         # mutcheck: m9-sum-not-checked
         if got != theirs:
-            dest.unlink(missing_ok=True)
+            fsops.unlink(dest, missing_ok=True)
             raise _Rollback(CODE_SUM)
 
     def _do_copy(self) -> None:
@@ -804,7 +804,7 @@ class HandoverRunner:
             break
         self._ok()
         if said is not None and said != got:
-            dest.unlink(missing_ok=True)
+            fsops.unlink(dest, missing_ok=True)
             raise _Rollback(CODE_SUM)
         self._boxes = self._fetch_boxes()
         self._set_step(STEP_PLACE)
@@ -888,11 +888,11 @@ class HandoverRunner:
             # mutcheck: m9-replaced-config-deleted
             _move(cfg, self.config_dir / f"handover-replaced-{self.hid}" / "server.toml")
         if data.exists() and not before.exists():
-            os.replace(data, before)
+            fsops.replace(data, before)
         data.mkdir(parents=True, exist_ok=True)
         for name in (IN_FILE, f"{STAGING_PREFIX}{self.hid}"):  # 이 교체의 것은 제자리로
             if (before / name).exists() and not (data / name).exists():
-                os.replace(before / name, data / name)
+                fsops.replace(before / name, data / name)
 
     def _no_links(self, dest: Path) -> None:
         """`dest` 와 data_dir 사이에 링크 폴더가 있으면 따라가지 않고 되돌린다."""
@@ -910,7 +910,7 @@ class HandoverRunner:
         db = staging / "rcm.sqlite3"
         if db.exists():
             dest = data / "rcm.sqlite3"
-            dest.unlink(missing_ok=True)  # 링크면 링크 자체를 지운다
+            fsops.unlink(dest, missing_ok=True)  # 링크면 링크 자체를 지운다
             # mutcheck: m9-db-world-readable
             fd = os.open(
                 dest, os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0), 0o600
@@ -926,7 +926,7 @@ class HandoverRunner:
                 # mutcheck: m9-place-follows-links
                 self._no_links(dest)
                 dest.parent.mkdir(parents=True, exist_ok=True)
-                os.replace(path, dest)
+                fsops.replace(path, dest)
 
     def _place_key(self) -> None:
         """④ `pair.key` — 임시 파일 → `fsync` → `os.link`(덮어쓰는 rename 으로 물러서지 않는다)."""
@@ -953,7 +953,7 @@ class HandoverRunner:
             self._log(f"handover {self.hid}: cannot write pair.key here — {e.strerror or e}")
             raise _Rollback(CODE_PLACE) from e
         finally:
-            tmp.unlink(missing_ok=True)
+            fsops.unlink(tmp, missing_ok=True)
 
     def _config_file(self, *parts: str) -> Path:
         """설정 폴더 아래에 이 러너가 쓰는 파일 — 되돌릴 때 옮기려고 적어 둔다."""
@@ -1037,7 +1037,7 @@ class HandoverRunner:
         cfg = self.config_dir / "server.toml"
         rcm, _ = rcm_setup.find_rcm()
         home = install.SYSTEM.home()
-        log_file = core_setup.log_dir(manager, home) / core_setup.log_file_name(label)
+        log_file = rcm_setup.service_log_dir(manager, home) / core_setup.log_file_name(label)
         data = rcm_setup._render_service(
             SimpleNamespace(role="coordinator", config=cfg),
             manager,
@@ -1072,7 +1072,7 @@ class HandoverRunner:
         except Exception as e:  # noqa: BLE001
             self._log(f"handover {self.hid}: could not start the server service — {e}")
             raise _Rollback(CODE_NOT_PENDING) from e
-        shutil.rmtree(self._staging(), ignore_errors=True)
+        fsops.rmtree(self._staging(), ignore_errors=True)
         self._set_step(STEP_WAIT_PENDING)
 
     def _do_wait_pending(self) -> None:
@@ -1170,14 +1170,14 @@ class HandoverRunner:
                 update_in_file(data, old_main_last_seen=seen)
             if self.deps.wait(RETRY_SECONDS):
                 return
-        self._run_path.unlink(missing_ok=True)
+        fsops.unlink(self._run_path, missing_ok=True)
 
     # ── 되돌림(§4.5 9) ──────────────────────────────────────────────────────
 
     def _drop_ours(self, data: Path) -> None:
         """이 교체가 `data` 안에 둔 것 — 받는 중인 임시 폴더와 `handover-in.json` — 만 지운다."""
-        shutil.rmtree(self._staging(), ignore_errors=True)
-        (data / IN_FILE).unlink(missing_ok=True)
+        fsops.rmtree(self._staging(), ignore_errors=True)
+        fsops.unlink((data / IN_FILE), missing_ok=True)
         with contextlib.suppress(OSError):
             data.rmdir()  # 비었을 때만 지워진다
 
@@ -1190,7 +1190,7 @@ class HandoverRunner:
         if 2 in self.state["place_done"] or moved_aside:
             # 자리에 놓은 것(또는 옮겨 두는 중이던 것)이 있다 — 새로 놓은 폴더를 통째로 치운다
             if data.exists():
-                os.replace(data, _unique(data.with_name(data.name + f".failed-{hid}")))
+                fsops.replace(data, _unique(data.with_name(data.name + f".failed-{hid}")))
         elif data.exists():
             # ② 앞이다. 폴더는 아직 옛 서버의 것일 수 있어 우리 것만 지우고 옮기지 않는다
             self._drop_ours(data)
@@ -1203,7 +1203,7 @@ class HandoverRunner:
         if replaced.is_file():
             _move(replaced, self.config_dir / "server.toml")
         if before.exists() and not data.exists():
-            os.replace(before, data)
+            fsops.replace(before, data)
             self._drop_ours(data)  # 옮겨 둔 폴더 안에 있던 이 교체의 파일
 
     def _rollback(self, code: str) -> None:
@@ -1241,7 +1241,7 @@ class HandoverRunner:
         except ClientError as e:
             if e.status:
                 self._log(f"handover {hid}: the old coordinator answered {e.status} to the abort")
-        self._run_path.unlink(missing_ok=True)
+        fsops.unlink(self._run_path, missing_ok=True)
         if self._finishing:
             self.deps.restart()
 
@@ -1289,22 +1289,22 @@ def clean_retired_server(path: Path, log: Callable[[str], None] | None = None) -
     for name in ("pair.key", "ssh", "handover"):
         target = data / name
         if target.is_dir():
-            shutil.rmtree(target, ignore_errors=True)
+            fsops.rmtree(target, ignore_errors=True)
         else:
-            target.unlink(missing_ok=True)
+            fsops.unlink(target, missing_ok=True)
     for db in data.glob("rcm.sqlite3*"):
-        db.unlink(missing_ok=True)
+        fsops.unlink(db, missing_ok=True)
     for full in index.values():
         if full.is_relative_to(data):  # data_dir 밖의 폴더는 아래의 표식 규칙을 따른다
-            full.unlink(missing_ok=True)
+            fsops.unlink(full, missing_ok=True)
     for top in ("jobs", "blobs", "artifacts", "shelf", "worker-binaries"):
-        shutil.rmtree(data / top, ignore_errors=True)
+        fsops.rmtree(data / top, ignore_errors=True)
     for outside in (shelf_dir, bin_dir):
         if outside is not None and (outside / ".rcm-shelf").exists():
-            shutil.rmtree(outside, ignore_errors=True)
+            fsops.rmtree(outside, ignore_errors=True)
     secrets_dir = doc.get("secrets_dir")
     if secrets_dir:
-        shutil.rmtree(Path(str(secrets_dir)), ignore_errors=True)
+        fsops.rmtree(Path(str(secrets_dir)), ignore_errors=True)
     doc["done"] = True
     write_json_private(Path(path), doc)
     say("retired server cleanup: the old coordinator's secrets and copied files were removed")

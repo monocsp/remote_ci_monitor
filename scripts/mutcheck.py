@@ -1113,9 +1113,9 @@ MUTANTS = (
         path="src/remote_ci_monitor/server.py",
         old=(
             '            if (job_dir / "manifest.json").exists():\n'
-            "                part.unlink(missing_ok=True)\n"
+            "                fsops.unlink(part, missing_ok=True)\n"
         ),
-        new="            if False:\n                part.unlink(missing_ok=True)\n",
+        new="            if False:\n                fsops.unlink(part, missing_ok=True)\n",
         tests=(
             RU + "test_sh82_a_tar_that_meets_a_manifest_with_missing_blobs_is_refused_in_the_lock",
         ),
@@ -1263,8 +1263,14 @@ MUTANTS = (
         # manifest 임시 파일을 지우는 `finally` 를 뺀다 — 409 뒤에 `.manifest.*.json.tmp` 가 남는다
         name="manifest-tmp-kept-on-refusal",
         path="src/remote_ci_monitor/server.py",
-        old="            tmp.unlink(missing_ok=True)  # 성공이 아닌 모든 끝에서 지운다",
-        new="            pass  # 성공이 아닌 모든 끝에서 지운다",
+        old=(
+            "            # 성공이 아닌 모든 끝에서 지운다(409 · 검증 실패 · 예외)\n"
+            "            fsops.unlink(tmp, missing_ok=True)\n"
+        ),
+        new=(
+            "            # 성공이 아닌 모든 끝에서 지운다(409 · 검증 실패 · 예외)\n"
+            "            pass\n"
+        ),
         tests=(
             RU + "test_sh90_a_manifest_on_a_job_that_holds_a_dead_tar_is_refused_without_a_trace",
         ),
@@ -2226,10 +2232,10 @@ MUTANTS = (
         name="serve-store-before-bind",
         path="src/remote_ci_monitor/server.py",
         old="""    began = time.monotonic()
-    httpd = RcmHTTPServer((config.server.bind, config.server.port))
+    httpd = bind_server((config.server.bind, config.server.port))
     bound_at = time.monotonic()
     try:
-        data_dir.mkdir(parents=True, exist_ok=True)
+        make_data_dir(data_dir, log_line)
         store = Store(data_dir / "rcm.sqlite3")
     except BaseException:
         httpd.server_close()
@@ -2239,7 +2245,7 @@ MUTANTS = (
         new="""    began = time.monotonic()
     data_dir.mkdir(parents=True, exist_ok=True)
     store = Store(data_dir / "rcm.sqlite3")
-    httpd = RcmHTTPServer((config.server.bind, config.server.port))
+    httpd = bind_server((config.server.bind, config.server.port))
     bound_at = time.monotonic()
 """,
         tests=("tests/test_cli_serve_refusal.py",),
@@ -6254,11 +6260,13 @@ MUTANTS = (
         # 호스트의 질의를 하나도 못 듣는다(qa-1 2026-11-26, `rcm discover` 가 운영 서버만 봄)
         name="md-responder-skips-the-loopback-join",
         path="src/remote_ci_monitor/mdns.py",
-        old='        for iface in ("0.0.0.0", *local_ipv4s(), LOOPBACK_IF):\n',
-        new='        for iface in ("0.0.0.0", *local_ipv4s()):\n',
+        old='    for address in ("0.0.0.0", *local_ipv4s(), *interface_ips(), LOOPBACK_IF):\n',
+        new='    for address in ("0.0.0.0", *local_ipv4s(), *interface_ips()):\n',
         tests=(
             "tests/test_mdns_servers_on_one_host.py::"
             "test_md2_the_responder_socket_also_listens_on_the_loopback",
+            # md2 는 macOS 에서만 빨갛다 — 가입 목록의 끝이 루프백인 것은 어디서나 본다
+            "tests/test_m14_pr4_mdns.py::test_wm20_the_group_is_joined_on_every_windows_interface",
         ),
     ),
     Mutant(
@@ -11003,8 +11011,11 @@ MUTANTS = (
         # 임시 파일 + os.replace 대신 그 자리에 바로 쓴다 — 쓰는 도중을 읽는다(PI39)
         name="pair-state-written-in-place",
         path="src/remote_ci_monitor/pair_state.py",
-        old="            os.replace(tmp, folder / name)  # mutcheck: pair-state-written-in-place\n",
-        new="            (folder / name).write_bytes(data), os.unlink(tmp)\n",
+        old=(
+            "            fsops.replace(tmp, folder / name)"
+            "  # mutcheck: pair-state-written-in-place\n"
+        ),
+        new="            (folder / name).write_bytes(data), fsops.unlink(tmp)\n",
         tests=(
             "tests/test_pair_state.py::test_pi39_the_write_goes_through_a_temp_file_and_os_replace",
         ),
@@ -20600,14 +20611,17 @@ MUTANTS = (
         tests=("tests/test_win_install.py::test_nw128_nw129_another_task_is_refused",),
     ),
     Mutant(
-        # 코디네이터 명령을 거절하지 않는다 — Windows 에서 `rcm serve` 가 데이터 폴더와 DB 를
-        # 만든다(NW30)
-        name="win-server-command-not-refused",
+        # M14 PR4 — 연 코디네이터 명령(`serve` · `token`)을 Windows 에서 다시 거절한다(WM11)
+        name="win-coordinator-command-refused-again",
         path="src/remote_ci_monitor/cli.py",
-        old='    if args.command in ("serve", "token"):',
-        new="    if args.command in ():",
+        old='    what = None\n    if args.command == "setup"',
+        new=(
+            '    what = f"rcm {args.command}" if args.command in ("serve", "token") else None\n'
+            '    if args.command == "setup"'
+        ),
         tests=(
-            "tests/test_win_commands.py::test_nw30_a_coordinator_command_is_refused_before_it_makes_a_file",
+            "tests/test_m14_pr4_gate.py::"
+            "test_wm11_the_windows_gate_lets_every_coordinator_command_through",
         ),
     ),
     Mutant(
@@ -20619,16 +20633,6 @@ MUTANTS = (
         tests=("tests/test_win_commands.py::test_nw30_a_role_chosen_at_the_prompt_is_refused_too",),
     ),
     Mutant(
-        # `rcm doctor` 가 스스로 찾은 코디네이터 역할을 거절하지 않는다(§4.10)
-        name="win-found-server-role-not-refused",
-        path="src/remote_ci_monitor/doctor.py",
-        old='        if PLATFORM == "win32" and role in (dc.ROLE_COORDINATOR,',
-        new="        if False and role in (dc.ROLE_COORDINATOR,",
-        tests=(
-            "tests/test_win_commands.py::test_nw30_a_role_doctor_finds_by_itself_is_refused_too",
-        ),
-    ),
-    Mutant(
         # `implementation = "rust"` 를 거절하지 않는다 — Windows 용이 없는 바이너리를
         # 찾는다(§4.10)
         name="win-rust-worker-not-refused",
@@ -20636,16 +20640,6 @@ MUTANTS = (
         old="    if winapi.IS_WINDOWS:  # mutcheck: win-rust-worker-not-refused\n",
         new="    if False:\n",
         tests=("tests/test_win_commands.py::test_nw30_the_rust_worker_is_refused",),
-    ),
-    Mutant(
-        # 거절할 `rcm check --config` 가 먼저 따라갈 서버를 찾는다
-        name="win-refused-check-asks-a-server",
-        path="src/remote_ci_monitor/cli.py",
-        old='    if winapi.IS_WINDOWS and p.command == "check" and p.check_config:\n',
-        new="    if False:\n",
-        tests=(
-            "tests/test_win_commands.py::test_nw30_check_config_asks_no_server_before_it_refuses",
-        ),
     ),
     Mutant(
         # Ctrl-Break 를 안 받는다 — 워커가 그 자리에서 끝나 도는 잡을 `lost` 로 보고하지 못한다
@@ -32981,7 +32975,7 @@ MUTANTS = (
         # 거절로 끝난 러너가 `handover-run.json` 을 남긴다
         name="m13-refused-handover-leaves-the-run-file",
         path="src/remote_ci_monitor/become.py",
-        old="        # mutcheck: m13-refused-handover-leaves-the-run-file\n        self._run_path.unlink(missing_ok=True)\n",  # noqa: E501
+        old="        # mutcheck: m13-refused-handover-leaves-the-run-file\n        fsops.unlink(self._run_path, missing_ok=True)\n",  # noqa: E501
         new="        pass\n",  # noqa: E501
         tests=(
             "tests/test_rust_handover_m13.py::test_rp210_a_refusing_runner_leaves_no_run_file_in_the_helper_or_in_the_python_worker",
@@ -33536,6 +33530,93 @@ MUTANTS = (
             "test_wm151_every_name_the_writers_put_in_a_place_is_listed_or_transient",
             "tests/test_m14_pr3_paths.py::"
             "test_wm151_the_temp_shapes_the_runtime_writes_are_transient",
+        ),
+    ),
+    Mutant(
+        # M14 PR4 — 서버 신원 키를 읽기 전에 접근 목록을 보지 않는다. 남에게 열린 pair.key 로
+        # 뜬다(WM13)
+        name="win-pair-key-acl-unchecked",
+        path="src/remote_ci_monitor/pairing.py",
+        old=(
+            "        problem = winfiles.private_problem(fd)"
+            "  # mutcheck: win-pair-key-acl-unchecked\n"
+        ),
+        new="        problem = None\n",
+        tests=(
+            "tests/test_m14_pr4_pairkey.py::"
+            "test_wm13_the_key_is_judged_even_when_its_mode_bits_look_private",
+            "tests/test_m14_pr4_pairkey.py::"
+            "test_wm13_a_key_other_accounts_can_read_stops_serve_with_the_icacls_line",
+        ),
+    ),
+    Mutant(
+        # M14 PR4 — Windows 의 HTTP 서버가 독점으로 묶지 않는다. 같은 포트에 둘째 서버가 뜬다(WM10)
+        name="win-http-bind-not-exclusive",
+        path="src/remote_ci_monitor/server.py",
+        old=(
+            "            winapi.exclusive_bind(self.socket)"
+            "  # mutcheck: win-http-bind-not-exclusive\n"
+        ),
+        new="            pass\n",
+        tests=(
+            "tests/test_m14_pr4_bind.py::"
+            "test_wm10_windows_binds_exclusively_before_the_bind_and_never_reuses_the_address",
+        ),
+    ),
+    Mutant(
+        # M14 PR4 (F17) — 서버 쪽 모듈이 날것의 바꾸기를 부른다. Windows 에서 그 자리만 잠긴 파일에
+        # 한 번 만에 실패한다. 구문 트리 시험이 날것을 찾는다
+        name="win-server-file-op-skips-fsops",
+        path="src/remote_ci_monitor/remote_workers.py",
+        old='            fsops.replace(part, dest / "bundle.tar")\n',
+        new='            part.replace(dest / "bundle.tar")\n',
+        tests=(
+            "tests/test_m14_pr4_chokepoint.py::"
+            "test_f17_a_server_side_module_has_no_raw_replace_rename_rmtree_or_unlink"
+            "[remote_workers]",
+        ),
+    ),
+    Mutant(
+        # M14 PR4 (a) — 비밀 저장소가 Windows 에도 `os.fchmod` 를 부른다. Windows 에는 없는 함수다
+        name="win-secret-write-calls-fchmod",
+        path="src/remote_ci_monitor/release_secrets.py",
+        old="                if not winapi.IS_WINDOWS:\n                    os.fchmod(fd, 0o600)\n",
+        new="                os.fchmod(fd, 0o600)\n",
+        tests=(
+            "tests/test_m14_pr4_secrets.py::"
+            "test_secret_writes_do_not_call_fchmod_and_use_a_private_file_on_windows",
+        ),
+    ),
+    Mutant(
+        # M14 PR4 (F7) — 인터페이스를 맞추기 전에 보낸다. 둘째 인터페이스의 패킷이 첫째의
+        # 길로 나간다
+        name="win-mdns-sends-before-setting-the-interface",
+        path="src/remote_ci_monitor/mdns.py",
+        old=(
+            "                    sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, "
+            "socket.inet_aton(ip))\n"
+            "                    sock.sendto(payload, group)\n"
+        ),
+        new=(
+            "                    sock.sendto(payload, group)\n"
+            "                    sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, "
+            "socket.inet_aton(ip))\n"
+        ),
+        tests=(
+            "tests/test_m14_pr4_mdns.py::"
+            "test_wm20_each_send_is_made_on_the_interface_set_just_before_it",
+        ),
+    ),
+    Mutant(
+        name="win-mdns-send-without-the-lock",
+        path="src/remote_ci_monitor/mdns.py",
+        old="        with self._send_lock:\n            for ip in ips:\n",
+        new="        if True:\n            for ip in ips:\n",
+        tests=(
+            "tests/test_m14_pr4_mdns.py::"
+            "test_wm20_a_send_holds_the_lock_from_the_first_setting_to_the_last_reset",
+            "tests/test_m14_pr4_mdns.py::"
+            "test_wm20_two_threads_sending_at_once_do_not_mix_their_interfaces",
         ),
     ),
 )

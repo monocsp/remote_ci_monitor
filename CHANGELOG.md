@@ -8,10 +8,11 @@ of a key bumps that number and is listed here.
 ## [Unreleased]
 
 ### Added
-- **rcm runs on Windows 11 itself, as a client and as a worker, without WSL (M5y).** The coordinator
-  stays on macOS or Linux: its commands, such as `rcm serve`, stop on Windows with one line and exit 2
-  before they write anything. `rcm setup --role worker` writes a Task Scheduler file meant to start the
-  worker with Windows, and prints the line that registers it in an administrator window. Starting
+- **rcm runs on Windows 11 itself, as a client and as a worker, without WSL (M5y).** Setting the
+  coordinator up as a service (`rcm setup --role coordinator`) stops on Windows with one line and exit
+  2 before it writes anything; running the coordinator itself is described in the entry "The
+  coordinator runs on Windows 11" below. `rcm setup --role worker` writes a Task Scheduler file meant
+  to start the worker with Windows, and prints the line that registers it in an administrator window. Starting
   without a sign-in has not been verified over a real restart yet. A job ends with everything it
   started, also when the worker stops or dies. A snapshot or commit with a name Windows cannot hold is
   refused, and the job's log names the file. Jobs for `sh` or `bash` still belong on macOS, Linux or a
@@ -50,6 +51,18 @@ of a key bumps that number and is listed here.
   the installer moves the files, other rcm commands print `rcm is moving its files to
   %LOCALAPPDATA%\rcm; run the Windows installer again to finish` and exit 1; `rcm doctor` prints it and
   goes on. macOS and Linux keep their places. (M14)
+- **The coordinator runs on Windows 11.** `rcm init server`, `rcm token`, `rcm serve` and the other
+  coordinator commands no longer stop with "not supported on Windows"; only `rcm setup --role
+  coordinator` and the service-file writers still do until the installer lands. The server takes its
+  port exclusively, so a second `rcm serve` on 8787 fails with `Address already in use` instead of
+  sharing the port, and after a restart it waits up to 15 seconds for a port that nothing answers on.
+  If the port stays refused, the error says so and names `netsh int ipv4 show excludedportrange
+  protocol=tcp` instead of claiming the port is in use. The pairing key, the tree cache, the release
+  secrets, the data folder `rcm token` creates and an included preset file are private to your
+  account by their access list, not by mode bits. Moving or deleting a file another program holds
+  open is retried for two seconds instead of failing, in every module of the server. mDNS advertises
+  and searches on every IPv4 interface, because the default route on a Windows PC is often
+  Tailscale. The service logs of a Windows worker go to `%LOCALAPPDATA%\rcm\logs`. (M14)
 
 ### Fixed
 - **`rcm logs N` prints the whole log.** It stopped after the first 4 MiB with exit 0 and no notice.

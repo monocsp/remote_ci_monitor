@@ -450,12 +450,16 @@ Every row must say `ok`. A `warn` row is a heads-up, not a failure: `rcm check` 
 
 ### Windows
 
-rcm runs on Windows 11 itself: it can send jobs, and it can run them as a worker. The coordinator,
-the machine that keeps the queue, stays on macOS or Linux (WSL counts as Linux). Its commands stop
-at once on Windows, before they write anything, with one line and exit 2:
+rcm runs on Windows 11 itself: it can send jobs, it can run them as a worker, and it can be the
+coordinator, the machine that keeps the queue. The coordinator's commands work there: `rcm init
+server`, `rcm serve`, `rcm token`, `rcm gc --dry-run --config`, `rcm check --config` and `rcm doctor`
+with a coordinator role. You start the coordinator in a terminal; the boot task that starts it for
+you, and `rcm setup` for a coordinator role, come with a later release. Until then `rcm setup` with
+the role `coordinator` or `coordinator-worker` stops at once, before it writes anything, with one line
+and exit 2 (so does `rcm init worker --service-file`; use `rcm setup --role worker`):
 
 ```
-rcm: 'rcm serve' is not supported on Windows — run it on macOS or Linux, or inside WSL (see docs/usage.md «Windows»)
+rcm: 'rcm setup --role coordinator' is not supported on Windows — run it on macOS or Linux, or inside WSL (see docs/usage.md «Windows»)
 ```
 
 **On Windows itself, or inside WSL?** Decide by what the jobs need:

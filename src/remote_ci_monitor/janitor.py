@@ -27,6 +27,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, NamedTuple, Protocol
 
+from remote_ci_monitor import fsops
 from remote_ci_monitor.config import RepoConfig, ServerConfig, effective_workspace_retention_days
 from remote_ci_monitor.core import artifacts
 from remote_ci_monitor.core import shelf as shelf_rules
@@ -182,12 +183,12 @@ def remove_under_root(path: Path, root: Path) -> bool:
     except FileNotFoundError:
         return False
     if not stat.S_ISDIR(st.st_mode):  # 링크 · 파일
-        path.unlink()
+        fsops.unlink(path)
         return True
     real = path.resolve()
     if root != real and root not in real.parents:
         raise OSError(errno.EXDEV, "path resolves outside its root")
-    shutil.rmtree(path)
+    fsops.rmtree(path)
     return True
 
 
@@ -243,7 +244,7 @@ def _clear_dir(path: Path, root: Path) -> None:
     except FileNotFoundError:
         return
     if not stat.S_ISDIR(st.st_mode):
-        path.unlink()
+        fsops.unlink(path)
         return
     for entry in list(path.iterdir()):
         remove_under_root(entry, root)
@@ -482,7 +483,7 @@ class Janitor:
         except FileNotFoundError:
             return False
         if not (st.st_mode & 0o170000 == 0o040000):  # S_ISDIR 이 아니면(링크 · 파일)
-            path.unlink()
+            fsops.unlink(path)
             return True
         return remove_under_root(path, self.config.data_dir.resolve())
 
@@ -818,7 +819,7 @@ class Janitor:
         for b in victims:
             path = blob_path(self.config.data_dir / "blobs", b.sha256)
             try:
-                path.unlink(missing_ok=True)
+                fsops.unlink(path, missing_ok=True)
             except OSError as e:
                 sha7 = b.sha256.rpartition("/")[2][:7]  # token 범위 키(`<token>/<sha>`)도 sha 만
                 self.on_error(f"retention: blob {sha7}: {_errname(e)}")

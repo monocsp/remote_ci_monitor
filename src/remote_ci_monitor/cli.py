@@ -6189,6 +6189,12 @@ def cmd_token(args: argparse.Namespace) -> int:
     if why:
         return _usage(why)
     try:
+        if winapi.IS_WINDOWS and not cfg.data_dir.exists():
+            # `Store` 의 `mkdir -p` 가 만든 폴더는 비공개가 아니고, 나중에 온 `serve` 는 있는 폴더의
+            # 접근 목록을 고치지 않는다 — 서버와 같은 함수로 먼저 만든다(F14)
+            from remote_ci_monitor.server import make_data_dir
+
+            make_data_dir(cfg.data_dir, _err)
         store = Store(cfg.data_dir / "rcm.sqlite3")  # 열면서 마이그레이션한다 — 거절도 여기서
     except OSError as e:
         # `data_dir` 이 파일이거나 만들 수 없는 곳 — `serve` 와 같은 모양으로(리뷰 pr-94 B-3)
@@ -7720,8 +7726,6 @@ def _follow_first(execve: Any) -> int | None:
     p = follow.prescan(argv, options=_parser_options(build_parser()))
     if not follow.follows(p):
         return None
-    if winapi.IS_WINDOWS and p.command == "check" and p.check_config:
-        return None  # 아래 `_refused_on_windows` 가 거절한다 — 그 전에 서버를 찾지 않는다
     kind = follow.install_kind()
     try:
         setting, warning = follow.setting_for(no_follow=p.no_follow, environ=os.environ, kind=kind)
@@ -7779,19 +7783,13 @@ def _follow_first(execve: Any) -> int | None:
 
 
 def _refused_on_windows(args: argparse.Namespace) -> str | None:
-    """Windows 에서 안 하는 명령이면 그 문장(M5y §4.10). 코디네이터는 macOS 와 Linux 의 것이다.
-    데이터 폴더 · DB · 키 · 서비스 파일을 만들기 전에 부른다."""
+    """Windows 에서 아직 안 하는 명령이면 그 문장(M5y §4.10 → M14 §4.1). 코디네이터 명령은 PR4 가
+    열었다: `serve` · `token` · `init server` · `gc --dry-run --config` · `check --config` ·
+    서버 역할의 `doctor`. 남는 것은 서버 역할의 `setup` 과 `init worker --service-file` 이고 PR7 이
+    마저 뺀다. 데이터 폴더 · DB · 키 · 서비스 파일을 만들기 전에 부른다."""
     what = None
-    if args.command in ("serve", "token"):  # mutcheck: win-server-command-not-refused
-        what = f"rcm {args.command}"
-    elif args.command == "gc" and args.dry_run and args.config:
-        what = "rcm gc --dry-run --config"
-    elif args.command == "check" and args.config:
-        what = "rcm check --config"
-    elif args.command in ("doctor", "setup") and args.role in setup_cmd.core.SERVER_ROLES:
-        what = f"rcm {args.command} --role {args.role}"
-    elif args.command == "init" and args.init_kind == "server":
-        what = "rcm init server"
+    if args.command == "setup" and args.role in setup_cmd.core.SERVER_ROLES:
+        what = f"rcm setup --role {args.role}"
     elif args.command == "init" and args.init_kind == "worker" and args.service_file:
         return winrules.not_supported(
             "rcm init worker --service-file",

@@ -26,7 +26,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from remote_ci_monitor import paths
+from remote_ci_monitor import fsops, paths
 from remote_ci_monitor import setup as account_setup
 from remote_ci_monitor.core import devices as core_devices
 from remote_ci_monitor.core import pairing as pair_core
@@ -271,7 +271,7 @@ class DeviceSsh:
         tmp = keys / f".{name}.rcm-new"
         for stale in (tmp, Path(f"{tmp}.pub")):
             with contextlib.suppress(OSError):
-                stale.unlink()
+                fsops.unlink(stale)
         try:
             run_keygen(tmp)
             pub = Path(f"{tmp}.pub").read_text(encoding="utf-8").split()
@@ -280,19 +280,19 @@ class DeviceSsh:
                 raise OSError("ssh-keygen made a key of an unexpected shape")
             os.chmod(tmp, 0o600)
             os.chmod(f"{tmp}.pub", 0o644)
-            os.replace(tmp, keys / name)
-            os.replace(f"{tmp}.pub", keys / f"{name}.pub")
+            fsops.replace(tmp, keys / name)
+            fsops.replace(f"{tmp}.pub", keys / f"{name}.pub")
         finally:
             for left in (tmp, Path(f"{tmp}.pub")):
                 with contextlib.suppress(OSError):
-                    left.unlink()
+                    fsops.unlink(left)
         return public
 
     def _drop_files(self, name: str) -> None:
         keys = self.root / "keys"
         for path in (keys / name, keys / f"{name}.pub"):
             with contextlib.suppress(OSError):
-                path.unlink()
+                fsops.unlink(path)
 
     # ── 파일 맞추기 ────────────────────────────────────────────────────────
 

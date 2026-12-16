@@ -135,6 +135,15 @@ def find_pythonw() -> str | None:
     return str(path) if path.is_file() else None
 
 
+def service_log_dir(manager: str, home: Path, *, environ: Mapping[str, str] | None = None) -> Path:
+    """서비스(launchd · systemd · 작업 스케줄러)의 로그가 놓일 폴더. Windows 의 작업 스케줄러는 새
+    배치의 logs 자리고, 나머지는 `core.setup.log_dir` 그대로다(M14 PR4, 인계 · 되기가 Windows 메인을
+    만나는 자리). `paths` 는 core 를 들이지 않으므로(WM151) 이 함수는 여기 있다."""
+    if winapi.IS_WINDOWS and manager == core.TASK:
+        return paths.logs_dir(environ=environ, home=home)
+    return core.log_dir(manager, home)
+
+
 def find_rcm() -> tuple[Path | None, bool]:
     """(서비스가 띄울 `rcm`, PATH 에서 찾았나). `cli._this_rcm()` 을 그대로 부른다 — 지금 도는
     실행 파일, 그다음 이 Python 옆의 `rcm`, 마지막이 PATH 다. 마지막으로 떨어졌으면 setup 을 돌린

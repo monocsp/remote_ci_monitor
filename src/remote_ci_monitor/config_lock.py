@@ -22,7 +22,7 @@ import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
-from remote_ci_monitor import winapi, winfiles
+from remote_ci_monitor import fsops, winapi, winfiles
 
 try:
     import fcntl
@@ -85,14 +85,14 @@ def _recover_aside(config: Path) -> None:
             if aside.is_symlink() or not aside.is_file():
                 continue
             if os.path.lexists(config):
-                os.unlink(aside)
+                fsops.unlink(aside)
             else:
                 try:
                     # 되돌려 놓는다. 그 사이 생겼으면 그것을 둔다
                     os.link(aside, config, follow_symlinks=False)
                 except FileExistsError:
                     pass
-                os.unlink(aside)
+                fsops.unlink(aside)
         except OSError:
             continue
 
