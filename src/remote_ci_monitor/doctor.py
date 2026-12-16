@@ -39,7 +39,7 @@ from typing import Any
 from remote_ci_monitor import __version__, hostsample, paths, runner, winapi, winproc
 from remote_ci_monitor.core import capability as capcore
 from remote_ci_monitor.core import doctor as dc
-from remote_ci_monitor.core import jobenv, winrules
+from remote_ci_monitor.core import jobenv, winrules, wintools
 from remote_ci_monitor.core import setup as setup_core
 
 #: 플랫폼 — 시험이 바꿔 끼운다(Local Network 안내 · 설치 문구 · 서비스 관리자)
@@ -2143,23 +2143,38 @@ def plan_method(
         if version is None or not TOOL_VERSION_RE.match(version):
             return None, "the version read from the coordinator's value is not a plain version"
     fill = (lambda t: t.replace(VERSION_PLACEHOLDER, version)) if version else (lambda t: t)
+    windows = wintools.is_windows(platform)  # mutcheck: win-tools-plan-method-ungated
     filled = []
-    for n, step in enumerate(steps, 1):
-        if not isinstance(step, list):
-            return None, f"install_argv.{used} step {n} is not a list"
-        step = [fill(w) if isinstance(w, str) else w for w in step]
-        problem = tool_argv_problem(step, described)
-        if problem:
-            return None, f"install_argv.{used} step {n}: {problem}"
-        filled.append(step)
+    if windows:
+        # Windows 는 메인이 준 단계를 실행하지 않는다 — 허용 표의 argv 만 싣는다(결정 779).
+        # 표에 없는 단계는 까닭과 칠 명령이 붙은 거절이고, 관리자 여부도 표가 정한다(늘 아니오)
+        words = [
+            [fill(w) if isinstance(w, str) else w for w in s] if isinstance(s, list) else s
+            for s in steps
+        ]
+        gated, why = wintools.gate_steps(words)
+        if gated is None:
+            return None, why
+        filled = gated
+    else:
+        for n, step in enumerate(steps, 1):
+            if not isinstance(step, list):
+                return None, f"install_argv.{used} step {n} is not a list"
+            step = [fill(w) if isinstance(w, str) else w for w in step]
+            problem = tool_argv_problem(step, described)
+            if problem:
+                return None, f"install_argv.{used} step {n}: {problem}"
+            filled.append(step)
     bins = []
     for d in dirs:
         d = fill(d) if isinstance(d, str) else d
-        problem = bin_dir_problem(d)
+        problem = bin_dir_problem(d, "windows" if windows else None)
         if problem:
             return None, f"bin_dirs.{dirs_key} {d!r} {problem}"
         bins.append(d)
-    admin = used in info["install_admin"]
+    admin = False  # mutcheck: win-tools-admin-from-the-main
+    if not windows:
+        admin = used in info["install_admin"]
     return {"steps": filled, "admin": admin, "bin_dirs": bins}, None
 
 

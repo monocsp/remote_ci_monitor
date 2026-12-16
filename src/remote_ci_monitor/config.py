@@ -1297,8 +1297,9 @@ def parse_probes(raw: Any, origin: str = "config") -> tuple[Probe, ...]:
     return tuple(out)
 
 
-#: `[tools.install]` 의 키 — OS 계열 둘과 대체값. 패키지 관리자별 키는 아직 두지 않는다(§4.5)
-TOOL_OS_KEYS = ("darwin", "linux", "any")
+#: `[tools.install]` 의 키 — OS 계열 셋과 대체값. 패키지 관리자별 키는 아직 두지 않는다(§4.5).
+#: `windows` 는 M17 이 더했다(결정 775, 결정 470 을 넓힌다) — 값의 모양은 `darwin` · `linux` 와 같다
+TOOL_OS_KEYS = ("darwin", "linux", "windows", "any")
 _TOOL_KEYS = frozenset(
     {
         "name",
@@ -1665,9 +1666,14 @@ def version_capture_problem(pattern: Any) -> str | None:
     return None
 
 
-def bin_dir_problem(path: Any) -> str | None:
+def bin_dir_problem(path: Any, os_key: str | None = None) -> str | None:
     """`bin_dirs` 의 한 항목이 규칙을 어기면 그 이유(절대 경로 또는 `~/` 로 시작, `..` · 경로 구분자
-    `:` · `{version}` 밖의 자리표 없음). 서버와 서브가 같은 함수를 쓴다."""
+    `:` · `{version}` 밖의 자리표 없음). 서버와 서브가 같은 함수를 쓴다. `windows` 키의 항목은
+    Windows 의 절대 경로 규칙을 따른다(`core/wintools`)."""
+    if os_key == "windows":
+        from remote_ci_monitor.core import wintools
+
+        return wintools.bin_dir_problem(path)
     if not isinstance(path, str):
         return "is not a folder"
     problem = _step_text_problem(path)
@@ -1752,7 +1758,7 @@ def _parse_bin_dirs(where: str, raw: Any) -> dict[str, tuple[str, ...]]:
         if not isinstance(dirs, list) or any(not isinstance(d, str) for d in dirs):
             raise ConfigError(f"{where}: bin_dirs.{os_key} must be a list of folders")
         for d in dirs:
-            problem = bin_dir_problem(d)
+            problem = bin_dir_problem(d, os_key)
             if problem:
                 raise ConfigError(f"{where}: bin_dirs.{os_key} {d!r} {problem}")
         out[os_key] = tuple(dirs)

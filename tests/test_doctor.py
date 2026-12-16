@@ -414,7 +414,7 @@ any = "see the docs"
         ('[[tools]]\nname = "rcm-td-fvm"\ndocs = "a\\u0007b"\n', "control"),
         ('[[tools]]\nname = "rcm-td-fvm"\n[tools.install]\ndarwin = "a\\nb"\n', "control"),
         (f'[[tools]]\nname = "rcm-td-fvm"\ndocs = "{"x" * 301}"\n', "300"),
-        ('[[tools]]\nname = "rcm-td-fvm"\n[tools.install]\nwindows = "choco"\n', "windows"),
+        ('[[tools]]\nname = "rcm-td-fvm"\n[tools.install]\nfreebsd = "pkg"\n', "freebsd"),
         ('[[tools]]\nname = "rcm-td-fvm"\n\n[[tools]]\nname = "rcm-td-fvm"\n', "twice"),
         ('[[tools]]\nname = "rcm-td-fvm"\nrun = "x"\n', "run"),
     ],
