@@ -96,6 +96,9 @@ MAX_INPUT_LENGTH = 256
 #: 256자로는 안 된다. 이름으로 고른다: 계약이 그 이름을 고정했고 다른 입력은 그대로 짧다.
 LONG_INPUTS = frozenset({"listing_json"})
 MAX_LONG_INPUT_LENGTH = 64 * 1024
+#: 설정이 `max_length` 로 선언할 수 있는 입력 길이의 최대(M15 결정 727). 선언한 프리셋은 입력
+#: 길이의 합도 이 값 이하여야 한다 — 요청 본문 한도(64 KiB)에서 최악의 본문이 안 넘치도록.
+MAX_DECLARED_INPUT_LENGTH = 4096
 
 # ── 진행 단계 ────────────────────────────────────────────────────────────────
 PHASE_MATERIALIZING = "materializing"
@@ -198,6 +201,8 @@ class InputSpec:
     default: str | bool | int | None = None
     pattern: str | None = None
     description: str = ""
+    #: 설정이 선언한 입력 길이 상한(string 만, 1~4096). 없으면 이름 규칙(256 · `LONG_INPUTS` 65536)
+    max_length: int | None = None
 
 
 @dataclass(frozen=True)
