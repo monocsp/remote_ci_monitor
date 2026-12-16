@@ -148,16 +148,8 @@ OLD_CLAIM = re.compile(
     r"|Windows 자체에서는 돌지 않|네이티브 Windows 는 (지원하지 않|안 된)",
     re.I,
 )
-#: Windows 가 아직 거절하는 명령 — 명령 안내의 목록과 코드가 같아야 한다(M17 PR4 가 코디네이터
-#: 명령을 열었다. 남은 둘은 PR7 이 뺀다)
-REFUSED = {
-    "rcm setup": (["setup", "--role", "coordinator", "--yes"], "rcm setup --role coordinator"),
-    "rcm init worker --service-file": (
-        ["init", "worker", "--service-file", "x"],
-        "rcm init worker --service-file",
-    ),
-}
-#: 열린 명령 — 안내가 이름을 대고 코드가 거절하지 않는다
+#: 열린 명령 — 안내가 이름을 대고 코드가 거절하지 않는다. M17 PR4 가 코디네이터 명령을, PR7 이
+#: 서버 역할의 `setup` 과 `init worker --service-file` 을 열어 Windows 가 거절하는 명령은 없다
 OPENED = {
     "rcm serve": ["serve"],
     "rcm token": ["token", "list"],
@@ -165,6 +157,8 @@ OPENED = {
     "rcm gc --dry-run --config": ["gc", "--dry-run", "--config", "s.toml"],
     "rcm check --config": ["check", "--config", "s.toml"],
     "rcm doctor": ["doctor", "--role", "coordinator"],
+    "rcm setup": ["setup", "--role", "coordinator", "--yes"],
+    "rcm init worker --service-file": ["init", "worker", "--service-file", "x"],
 }
 
 
@@ -179,10 +173,12 @@ def native_section(path: Path) -> str:
 
 
 @pytest.mark.parametrize("path", USAGE_GUIDES)
-def test_nw67_the_windows_section_quotes_the_refusal_from_the_code(path: Path):
-    """거절 문장이 문서에 글자 그대로 있다 — 코드의 함수에서 읽는다(PR4 뒤에도 거절하는 `setup`)."""
+def test_nw67_the_windows_section_no_longer_quotes_a_refusal_of_setup(path: Path):
+    """PR7 이 코디네이터 역할의 `setup` 을 열었다 — 절이 옛 거절 문장을 싣지 않고 설치를 말한다."""
     said = winrules.not_supported("rcm setup --role coordinator")
-    assert f"rcm: {said}\n" in native_section(path), path.name
+    section = native_section(path)
+    assert f"rcm: {said}" not in section, path.name
+    assert "not supported on Windows" not in section, path.name
 
 
 def test_nw67_the_refusal_names_the_section_that_exists():
@@ -208,6 +204,11 @@ NATIVE_MUST = [
     ("the client", r"rcm setup --role client --pair --server http://192\.0\.2\.10:8787"),
     ("the worker", r"rcm setup --role worker --pair --lanes 1 --server http://192\.0\.2\.10:8787"),
     ("the boot task", r"schtasks /Create /TN 'com\.remote-ci-monitor\.worker' /XML"),
+    ("setting up a coordinator", r"rcm setup --role coordinator --bind 192\.0\.2\.10 --yes"),
+    ("the coordinator's boot task", r"com\.remote-ci-monitor\.server"),
+    ("the revert", r"rcm setup --revert-network"),
+    ("the one record", r"%ProgramData%\\rcm\\installed\.json"),
+    ("a task that is not setup's is kept", r"schtasks /Delete /TN"),
     ("one administrator window", r"administrator PowerShell|관리자 PowerShell"),
     ("the log", r"worker\.log"),
     ("the installer", r"rcm-native-worker\.cmd"),
@@ -273,14 +274,11 @@ def test_nw67_the_example_preset_loads_and_needs_no_unix_shell(path: Path, tmp_p
 
 @pytest.mark.parametrize("path", [COMMANDS, COMMANDS_KO], ids=["en", "ko"])
 def test_nw67_the_command_reference_lists_what_windows_refuses(path: Path):
-    """목록의 명령을 코드가 정말 거절한다. 절 이름 없이 문단 하나를 찾는다."""
+    """목록의 명령을 코드가 거절하지 않고 안내가 이름을 댄다. 절 이름 없이 문단 하나를 찾는다."""
     paras = [p for p in re.split(r"\n\s*\n", read(path)) if "`rcm gc --dry-run --config`" in p]
     assert len(paras) == 1, f"{path.name}: {len(paras)} paragraphs"
     para = flat(paras[0])
     parser = cli.build_parser()
-    for name, (argv, said) in REFUSED.items():
-        assert f"`{name}`" in para, f"{path.name} lacks {name}"
-        assert (cli._refused_on_windows(parser.parse_args(argv)) or "").startswith(f"'{said}'")
     for name, argv in OPENED.items():
         assert f"`{name}`" in para, f"{path.name} lacks {name}"
         assert cli._refused_on_windows(parser.parse_args(argv)) is None, name
@@ -302,7 +300,7 @@ def test_nw67_the_probe_table_says_that_timeout_also_means_not_started():
 
 @pytest.mark.parametrize("path", [TEMPLATE, EXAMPLE], ids=["template", "example"])
 def test_nw67_the_worker_template_names_the_command_windows_has(path: Path):
-    """`rcm init worker --service-file` 은 Windows 가 거절한다 — 틀이 거기서 쓸 명령도 말한다."""
+    """Windows 의 워커는 `rcm setup --role worker` 로 올린다. 틀의 머리글이 그것을 말한다."""
     head = read(path).partition("\nserver = ")[0]
     line = next((ln for ln in head.splitlines() if "Windows" in ln), "")
     assert "rcm setup --role worker" in line, head

@@ -428,13 +428,36 @@ chmod 600 ~/.config/rcm/client.toml
 rcm 은 Windows 11 에서 바로 돈다. 작업을 보낼 수도 있고, 워커로 작업을 돌릴 수도 있고, 큐를 맡는
 코디네이터가 될 수도 있다. 코디네이터의 명령은 Windows 에서도 쓴다: `rcm init server`, `rcm serve`,
 `rcm token`, `rcm gc --dry-run --config`, `rcm check --config`, 코디네이터 역할의 `rcm doctor`. 코디네이터는
-터미널에서 직접 띄운다. 부팅 때 알아서 띄우는 작업과 코디네이터 역할의 `rcm setup` 은 다음 릴리스에
-온다. 그때까지 역할이 `coordinator` 나 `coordinator-worker` 인 `rcm setup` 은 아무것도 쓰기 전에 한 줄을
-찍고 종료 코드 2 로 멈춘다(`rcm init worker --service-file` 도 같다. `rcm setup --role worker` 를 쓴다):
+터미널에서 직접 띄워도 되고, `rcm setup` 으로 설치해도 된다:
 
 ```
-rcm: 'rcm setup --role coordinator' is not supported on Windows — run it on macOS or Linux, or inside WSL (see docs/usage.md «Windows»)
+rcm setup --role coordinator --bind 192.0.2.10 --yes
+rcm setup --revert-network
 ```
+
+**코디네이터 설치.** `rcm setup --role coordinator` 는 `server.toml` 과 작업 스케줄러 파일을 쓰고, Windows 에
+**관리자 승인 창을 한 번** 요청한다. `coordinator-worker` 는 이 컴퓨터에서 작업도 돌리므로 `lanes` 가 있는
+`server.toml` 하나와 작업 하나를 만든다. 승인 뒤의 단계는 세 가지를 차례로 하고, 하나가 실패하면 거기서 멈춘다.
+
+- 부팅 작업 `com.remote-ci-monitor.server` 를 등록한다. 이 작업은 암호 없이, 관리자 권한 없이 내 계정으로 돈다.
+  작업이 띄우는 지킴이가 `rcm serve` 를 시작하고, 죽으면 다시 시작하며, 로그는 rcm 의 로그 폴더에 있는
+  `server.log` 에 쓴다. 같은 이름의 작업이 이미 있는데 setup 이 쓰는 작업과 다르면(다른 프로그램, 다른
+  계정, 다른 설정 파일) 덮어쓰지 않는다. 종료 코드 1 로 멈추고 그 작업을 끝내고 지우는 두 줄,
+  `schtasks /End /TN <이름>` 과 `schtasks /Delete /TN <이름>` 을 찍는다. 그 작업이 필요 없다면 관리자
+  PowerShell 에서 그 두 줄을 치면 된다.
+- 코디네이터를 위해 Windows 방화벽을 연다. 서버의 TCP 포트와 mDNS 검색용 규칙 각각 하나이고, 개인 네트워크와
+  도메인 네트워크에만 적용된다. 규칙은 프로그램이 아니라 포트에 묶는다. Python 의 경로가 바뀌는 업그레이드를
+  해도 규칙이 어긋나지 않는다. setup 은 자기가 만들고 이름을 기록해 둔 규칙만 지운다.
+- 연결된 네트워크가 **공용(Public)** 이면 개인(Private)으로 바꿀지 묻는다. 기본 답은 아니오다. `--yes` 를
+  주면 묻지도 않고 바꾸지도 않으며, 그 사실을 말해 준다. 공용 네트워크는 규칙이 있어도 다른 컴퓨터의
+  접속을 막는다. 바꾸는 것은 그 네트워크 하나뿐이다.
+
+승인 창에서 「아니요」를 누르면 아무것도 바뀌지 않고 종료 코드 1 로 끝난다. setup 이 한 일은
+`%ProgramData%\rcm\installed.json` 에 기록한다. 관리자만 쓸 수 있는 폴더이고, **관리자 단계가 믿는 것은 이
+파일뿐이다.** `rcm setup --revert-network` 는 그 기록을 보고 방화벽 규칙과 네트워크 변경을 되돌린다. 승인 창을
+한 번 더 띄우고, 워커를 돌리는 계정에서만 된다. 다른 관리자가 실행하면 그렇게 말하고 아무것도 바꾸지 않는다.
+`rcm init worker --service-file` 도 작업 스케줄러 파일을 쓰고, 그 파일을 등록하는
+`schtasks /Create … /XML` 줄을 찍는다.
 
 **Windows 에 바로 깔까, WSL 안에 깔까?** 돌릴 작업에 무엇이 필요한지 보고 고른다.
 
@@ -664,7 +687,9 @@ Windows 의 rcm 은 macOS 와 Linux 의 rcm 처럼 스스로 서버 버전을 �
 되돌렸을 때 따라가는 것도 보았다. 설치 파일은 winget, GitHub 에서 받기, 관리자 승인 창, 예약 작업을
 대신하는 프로그램으로만 시험했다. 예약 작업은 아직 실제로 등록해 보지 않았다. 그래서 로그인하지 않아도
 켜지는 기능은 만들어 두었지만 Windows 를 재시작해서 확인하지 않았다. 로그아웃, 절전, 배터리도
-마찬가지다. Windows 10, Windows Server, ARM 은 해 보지 않았다.
+마찬가지다. 코디네이터의 부팅 작업과 방화벽 규칙, 네트워크 변경도 같다. 관리자 승인 창, 작업 스케줄러,
+방화벽을 대신하는 프로그램으로만 시험했고 실제로 돌려 보지 않았다. Windows 10, Windows Server, ARM 은 해 보지
+않았다.
 
 ### Windows (WSL)
 

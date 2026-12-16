@@ -82,6 +82,19 @@ of a key bumps that number and is listed here.
   open is retried for two seconds instead of failing, in every module of the server. mDNS advertises
   and searches on every IPv4 interface, because the default route on a Windows PC is often
   Tailscale. The service logs of a Windows worker go to `%LOCALAPPDATA%\rcm\logs`. (M17)
+- **`rcm setup --role coordinator` and `coordinator-worker` work on Windows 11.** Setup writes
+  `server.toml` and a Task Scheduler file, then asks for one administrator prompt. That step registers
+  the boot task `com.remote-ci-monitor.server`, which runs `rcm serve` under the keeper without a
+  password and without administrator rights, opens the firewall for the server's port and for mDNS on
+  Private and Domain networks (bound to the port, not to Python), and, only if you answer yes (the
+  default is no, and `--yes` never changes it), changes a Public network to Private. A task of that
+  name that is not the one setup writes is never overwritten: setup stops with exit 1 and prints the
+  `schtasks /End` and `schtasks /Delete` lines. "No" at the prompt changes nothing and exits 1. What
+  was done is recorded in `%ProgramData%\rcm\installed.json`, a folder only administrators can write
+  and the only file the administrator step trusts. `rcm setup --revert-network` undoes the rules and
+  the network change, from the account that runs the worker. `rcm init worker --service-file` also
+  works on Windows. This replaces the earlier entries that say setup for a coordinator stops on
+  Windows. Not yet run against a real Windows restart. (M17)
 - **`rcm leave` works on a Windows worker.** It removes the worker's settings and data under
   `%LOCALAPPDATA%\rcm` like on macOS and Linux. A file that another program holds open is not deleted
   in place: the result names it, the leave marker stays, and the next start of the worker or the next

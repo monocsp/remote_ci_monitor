@@ -58,6 +58,14 @@ Keep `rcm serve` alive across logins and reboots with the example units in `exam
   when it dies: after 10 seconds at first, later up to 300 seconds apart. The task has not been
   registered for real yet. `examples/windows/rcm-native-worker.cmd` does all of it in one run; see
   [Windows](usage.md#windows).
+- **A coordinator on Windows itself** is set up by `rcm setup --role coordinator` (or
+  `coordinator-worker`). Setup writes `server.toml` and the Task Scheduler file, then asks for one
+  administrator prompt that registers the boot task `com.remote-ci-monitor.server` (it runs the keeper
+  with `--role serve`), opens the firewall for the server's port and for mDNS on Private and Domain
+  networks, and, only if you answer yes, changes a Public network to Private. It does not overwrite a
+  task of the same name that is not its own. What it did is recorded in
+  `%ProgramData%\rcm\installed.json`, and `rcm setup --revert-network` undoes it; see
+  [Windows](usage.md#windows).
 - **A worker inside WSL** on a Windows computer runs with that systemd user unit, and a Task
   Scheduler task (`examples/windows/rcm-wsl-worker.ps1`) holds the distribution open from sign-in on.
   `examples/windows/install-rcm-worker.ps1` sets all of it up in one run;

@@ -453,14 +453,40 @@ Every row must say `ok`. A `warn` row is a heads-up, not a failure: `rcm check` 
 rcm runs on Windows 11 itself: it can send jobs, it can run them as a worker, and it can be the
 coordinator, the machine that keeps the queue. The coordinator's commands work there: `rcm init
 server`, `rcm serve`, `rcm token`, `rcm gc --dry-run --config`, `rcm check --config` and `rcm doctor`
-with a coordinator role. You start the coordinator in a terminal; the boot task that starts it for
-you, and `rcm setup` for a coordinator role, come with a later release. Until then `rcm setup` with
-the role `coordinator` or `coordinator-worker` stops at once, before it writes anything, with one line
-and exit 2 (so does `rcm init worker --service-file`; use `rcm setup --role worker`):
+with a coordinator role. You can start the coordinator in a terminal, or let `rcm setup` set it up:
 
 ```
-rcm: 'rcm setup --role coordinator' is not supported on Windows — run it on macOS or Linux, or inside WSL (see docs/usage.md «Windows»)
+rcm setup --role coordinator --bind 192.0.2.10 --yes
+rcm setup --revert-network
 ```
+
+**Setting up a coordinator.** `rcm setup --role coordinator` (or `coordinator-worker`, which also runs
+jobs on this computer: one `server.toml` with lanes, and one task) writes the `server.toml`, writes
+the Task Scheduler file, and then asks Windows for **one administrator prompt**. That one step does
+three things, and stops at the first that fails:
+
+- It registers a boot task, `com.remote-ci-monitor.server`, that runs for your account without a
+  password and without administrator rights. The task runs the keeper that starts `rcm serve` again
+  when it dies, and writes `server.log` in rcm's logs folder. If a task of that name is already
+  registered and is not the one setup writes (another program, another account, another config), setup
+  does not overwrite it: it stops with exit 1 and prints the two lines that end and delete that task,
+  `schtasks /End /TN <name>` and `schtasks /Delete /TN <name>`, for you to type in an administrator's
+  PowerShell if you do not need it.
+- It opens the Windows firewall for the coordinator: an inbound rule for its TCP port and one for
+  mDNS discovery, on Private and Domain networks only. The rules are bound to the port, not to a
+  program, so an upgrade that moves Python does not break them. Setup only ever removes a rule it made
+  itself, and only by the name it recorded.
+- If the network you are connected to is **Public**, setup asks whether to change it to Private
+  (the answer is no by default; with `--yes` it does not ask and changes nothing, and says so). A
+  Public network blocks the other computers whatever the rules say. It changes that one network and
+  nothing else.
+
+If you press "No" at the prompt, nothing is changed and setup exits 1. What setup did is written to
+`%ProgramData%\rcm\installed.json`, a folder only administrators can write, and **that file is the only
+thing the administrator step trusts**. `rcm setup --revert-network` undoes the firewall rules and the
+network change from that record, with one more prompt. It works only from the account that runs the
+worker; from another administrator it says so and changes nothing. `rcm init worker --service-file`
+writes a Task Scheduler file too and prints the `schtasks /Create … /XML` line that registers it.
 
 **On Windows itself, or inside WSL?** Decide by what the jobs need:
 
@@ -695,7 +721,9 @@ against a test coordinator: pairing, jobs, artifacts, cancelling, and following 
 version and back. The installer was run only with stand-ins for winget, the download from GitHub, the
 administrator prompt and the task. The task has not been registered for real yet, so starting without
 a sign-in is written but not verified over a real restart of Windows, and neither are sign-out, sleep
-and a battery. Windows 10, Windows Server and ARM were not tried.
+and a battery. The same holds for the coordinator's boot task, its firewall rules and the network
+change: they are checked with stand-ins for the administrator prompt, the scheduler and the
+firewall, not yet by a real run. Windows 10, Windows Server and ARM were not tried.
 
 ### Windows (WSL)
 
