@@ -32383,6 +32383,132 @@ MUTANTS = (
             "tests/test_irreversible_hold_m5tb.py::test_ho28_d_an_open_hold_keeps_the_target_row",
         ),
     ),
+    # ── M15 PR1 — 긴 입력 선언 (docs/m15-workplan.md §7.2) ──
+    Mutant(
+        # 선언한 max_length 를 무시하고 옛 규칙(256 · 65536)으로 돌아간다
+        name="m15-input-declared-limit-ignored",
+        path="src/remote_ci_monitor/core/inputs.py",
+        old="    if spec.max_length is not None:  # mutcheck: m15-input-declared-limit-ignored\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_inputs_long_m15.py::" + "test_rq2_new_document_lets_the_client_send_4096",
+            "tests/test_inputs_long_m15.py::"
+            + "test_rq34_status_document_carries_the_effective_max_length",
+            "tests/test_e2e_long_inputs_m15.py::"
+            + "test_rq1_declared_4096_runs_and_4097_is_refused_everywhere",
+        ),
+    ),
+    Mutant(
+        # 선언한 프리셋의 입력 길이 합을 검사하지 않는다
+        name="m15-input-total-unchecked",
+        path="src/remote_ci_monitor/config.py",
+        old="    if total > MAX_DECLARED_INPUT_LENGTH:  # mutcheck: m15-input-total-unchecked\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_inputs_long_m15.py::" + "test_rq33_bad_max_length_values_are_config_errors",
+        ),
+    ),
+    Mutant(
+        # 선언 없는 string 입력을 합에서 0 으로 센다
+        name="m15-input-total-undeclared-uncounted",
+        path="src/remote_ci_monitor/config.py",
+        old=(
+            "            total += MAX_INPUT_LENGTH"
+            "  # mutcheck: m15-input-total-undeclared-uncounted\n"
+        ),
+        new="            total += 0\n",
+        tests=(
+            "tests/test_inputs_long_m15.py::" + "test_rq33_bad_max_length_values_are_config_errors",
+        ),
+    ),
+    Mutant(
+        # 선언 없는 listing_json 을 합에서 65536 이 아니라 256 으로 센다
+        name="m15-input-total-long-input-as-256",
+        path="src/remote_ci_monitor/config.py",
+        old=(
+            "            total += MAX_LONG_INPUT_LENGTH"
+            "  # mutcheck: m15-input-total-long-input-as-256\n"
+        ),
+        new="            total += MAX_INPUT_LENGTH\n",
+        tests=(
+            "tests/test_inputs_long_m15.py::" + "test_rq33_bad_max_length_values_are_config_errors",
+        ),
+    ),
+    Mutant(
+        # duration_key_inputs 가 256 을 넘는 입력을 가리켜도 받는다
+        name="m15-duration-key-long-input-allowed",
+        path="src/remote_ci_monitor/config.py",
+        old=(
+            "        if declared_length > MAX_INPUT_LENGTH:"
+            "  # mutcheck: m15-duration-key-long-input-allowed\n"
+        ),
+        new="        if False:\n",
+        tests=(
+            "tests/test_inputs_long_m15.py::"
+            + "test_rq33_duration_key_inputs_may_not_name_a_long_input",
+        ),
+    ),
+    Mutant(
+        # /api/status 의 입력에서 max_length 칸을 뺀다
+        name="m15-status-max-length-dropped",
+        path="src/remote_ci_monitor/core/status.py",
+        old=(
+            '                "max_length": effective_max_length(i),'
+            "  # mutcheck: m15-status-max-length-dropped\n"
+        ),
+        new="",
+        tests=(
+            "tests/test_inputs_long_m15.py::"
+            + "test_rq34_status_document_carries_the_effective_max_length",
+            "tests/test_inputs_long_m15.py::"
+            + "test_rq2_new_status_document_keeps_the_six_old_input_keys",
+        ),
+    ),
+    Mutant(
+        # bool · int 입력의 max_length 가 null 이 아니라 숫자(256)로 실린다
+        name="m15-status-max-length-bool-int-number",
+        path="src/remote_ci_monitor/core/inputs.py",
+        old=(
+            '    if spec.type in ("bool", "int"):'
+            "  # mutcheck: m15-status-max-length-bool-int-number\n"
+        ),
+        new="    if False:\n",
+        tests=(
+            "tests/test_inputs_long_m15.py::"
+            + "test_rq34_status_document_carries_the_effective_max_length",
+        ),
+    ),
+    Mutant(
+        # 클라이언트가 상태 문서의 max_length 를 읽지 않는다
+        name="m15-client-max-length-ignored",
+        path="src/remote_ci_monitor/client.py",
+        old=(
+            '            max_length=_pos_int(i.get("max_length")),'
+            "  # mutcheck: m15-client-max-length-ignored\n"
+        ),
+        new="            max_length=None,\n",
+        tests=(
+            "tests/test_inputs_long_m15.py::" + "test_rq2_new_document_lets_the_client_send_4096",
+            "tests/test_inputs_long_m15.py::" + "test_rq34_client_reads_only_positive_integers",
+        ),
+    ),
+    Mutant(
+        # RCM_INPUTS 를 64 KiB 가 아니라 오늘처럼 4096 바이트에서 자른다
+        name="m15-notify-inputs-cut",
+        path="src/remote_ci_monitor/core/notify.py",
+        old=(
+            '    if len(text.encode("utf-8")) > INPUTS_ENV_LIMIT:'
+            "  # mutcheck: m15-notify-inputs-cut\n"
+            '        return ""\n'
+        ),
+        new="    return sanitize_text(text)\n",
+        tests=(
+            "tests/test_notify_inputs_m15.py::"
+            + "test_rq57_the_limit_is_65536_bytes_of_json_inclusive",
+            "tests/test_notify_inputs_m15.py::"
+            + "test_rq57_a_hook_gets_the_whole_inputs_and_the_url_body_always_does",
+        ),
+    ),
 )
 
 

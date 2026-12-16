@@ -2518,7 +2518,7 @@ def upload_cached(
     return out
 
 
-def _positive_int(value: Any) -> int | None:
+def _pos_int(value: Any) -> int | None:
     """양의 정수만 그대로, 그 밖(null · 키 없음 · 0 · 음수 · bool · 문자열)은 None.
     None 이면 `core/inputs.py` 가 옛 규칙(256 · 65536)을 쓴다 — 옛 서버의 문서도 그렇게 읽힌다."""
     if isinstance(value, int) and not isinstance(value, bool) and value > 0:
@@ -2536,9 +2536,7 @@ def preset_from_json(p: dict[str, Any]) -> Preset:
             default=i.get("default"),
             pattern=i.get("pattern"),
             description=i.get("description", ""),
-            max_length=_positive_int(
-                i.get("max_length")
-            ),  # mutcheck: m15-client-max-length-ignored
+            max_length=_pos_int(i.get("max_length")),  # mutcheck: m15-client-max-length-ignored
         )
         for i in p.get("inputs", [])
     )
