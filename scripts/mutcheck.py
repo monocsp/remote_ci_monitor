@@ -32552,7 +32552,7 @@ MUTANTS = (
         # 감시기가 rcm cancel 의 0 아닌 종료를 성공으로 본다
         name="m15-ci-watch-cancel-exit-ignored",
         path=T + "rcm_ci_watch.py",
-        old="        if code != 0:  # mutcheck: m15-ci-watch-cancel-exit-ignored\n",  # noqa: E501
+        old="        if proc.returncode != 0:  # mutcheck: m15-ci-watch-cancel-exit-ignored\n",  # noqa: E501
         new="        if False:\n",
         tests=(
             "tests/test_ci_connect_watch.py::"
@@ -32563,8 +32563,14 @@ MUTANTS = (
         # 감시기가 시한을 넘기거나 실행하지 못한 취소를 성공으로 본다
         name="m15-ci-watch-cancel-none-as-success",
         path=T + "rcm_ci_watch.py",
-        old="        if proc is None:  # mutcheck: m15-ci-watch-cancel-none-as-success\n",  # noqa: E501
-        new="        if False:\n",
+        old=(
+            "        if proc is None:  # mutcheck: m15-ci-watch-cancel-none-as-success\n"
+            "            # 시한을 넘겼거나 실행하지 못했다 — `rcm()` 이 이유를 이미 남겼다\n"
+            "            self.log(self.repo.github, "
+            'f"cancel #{job_id} failed (no answer from rcm) {why}")\n'
+            "            return False\n"
+        ),
+        new="        if proc is None:\n            return True\n",
         tests=(
             "tests/test_ci_connect_watch.py::"
             "test_rq68_the_watcher_cancels_with_any_requester_and_reads_the_exit_code",

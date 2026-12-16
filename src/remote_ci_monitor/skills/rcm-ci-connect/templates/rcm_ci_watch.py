@@ -792,12 +792,11 @@ class Round:
             # 시한을 넘겼거나 실행하지 못했다 — `rcm()` 이 이유를 이미 남겼다
             self.log(self.repo.github, f"cancel #{job_id} failed (no answer from rcm) {why}")
             return False
-        code = proc.returncode if proc is not None else 0
-        if code != 0:  # mutcheck: m15-ci-watch-cancel-exit-ignored
-            self.log(self.repo.github, f"cancel #{job_id} failed (exit {code}) {why}")
+        if proc.returncode != 0:  # mutcheck: m15-ci-watch-cancel-exit-ignored
+            self.log(self.repo.github, f"cancel #{job_id} failed (exit {proc.returncode}) {why}")
             return False
         left = False
-        for line in reversed((proc.stdout if proc is not None else "").strip().splitlines()):
+        for line in reversed(proc.stdout.strip().splitlines()):
             try:
                 left = bool(json.loads(line).get("left"))
                 break
