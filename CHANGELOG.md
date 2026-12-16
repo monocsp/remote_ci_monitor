@@ -56,9 +56,11 @@ of a key bumps that number and is listed here.
   coordinator` and the service-file writers still do until the installer lands. The server takes its
   port exclusively, so a second `rcm serve` on 8787 fails with `Address already in use` instead of
   sharing the port, and after a restart it waits up to 15 seconds for a port that nothing answers on.
-  The pairing key, the tree cache and an included preset file are private to your account by their
-  access list, not by mode bits. Moving or deleting a file another program holds open is retried for
-  two seconds instead of failing. mDNS advertises and searches on every IPv4 interface, because the
+  If the port stays refused, the error says so and names `netsh int ipv4 show excludedportrange
+  protocol=tcp` instead of claiming the port is in use. The pairing key, the tree cache, the release
+  secrets, the data folder `rcm token` creates and an included preset file are private to your
+  account by their access list, not by mode bits. Moving or deleting a file another program holds
+  open is retried for two seconds instead of failing, in every module of the server. mDNS advertises and searches on every IPv4 interface, because the
   default route on a Windows PC is often Tailscale. The service logs of a Windows worker go to
   `%LOCALAPPDATA%\rcm\logs`. (M14)
 
