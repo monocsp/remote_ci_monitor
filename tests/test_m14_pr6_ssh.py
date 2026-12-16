@@ -63,6 +63,7 @@ class Box:
         self.keyscan = ""
         self.tamper = False
         self.installed: dict[str, Any] = {}
+        self.installed_bad: str | None = None
         self.admin = False
         self.logs: list[str] = []
         self.env = ssh_offer.Env(
@@ -77,6 +78,7 @@ class Box:
         )
         self.env.is_admin = lambda: self.admin
         self.env.installed = lambda: self.installed
+        self.env.installed_problem = lambda: self.installed_bad
         self.env.acl_problem = self._acl
         self.env.mark_admin_wanted = lambda: self.wanted.append(1)
         for key, value in env_over.items():
@@ -98,6 +100,7 @@ class Box:
             heartbeat_seconds=30.0,
             log=self.logs.append,
             env=self.env,
+            server="http://main.local:8787",
         )
 
     def _run(self, argv: list[str], timeout: float = 20.0, stderr: bool = False):
@@ -215,9 +218,9 @@ def test_wm91_a_standard_account_cannot_read_the_host_keys_so_ssh_keyscan_gives_
     assert scan[-1] == "127.0.0.1" and "-p" in scan and scan[scan.index("-p") + 1] == "22"
 
 
-def test_wm91_a_readable_host_key_folder_needs_no_keyscan_and_none_at_all_is_not_prepared(box):
+def test_wm91_a_readable_host_key_folder_is_what_is_sent_and_none_at_all_is_not_prepared(box):
     box.offer.prepare()
-    assert not any(argv[0] == "ssh-keyscan" for argv in box.runs)
+    assert box.posts[0]["host_keys"] == [HOST_KEY]  # 읽을 수 있는 파일이 먼저다(F9)
     box.env.host_keys = lambda: []
     box.keyscan = ""
     (box.data / "ssh" / "state.json").unlink()
@@ -252,6 +255,32 @@ def test_wm38_a_file_others_can_write_is_not_written_and_says_keys_file_shared(b
     assert box.verdicts() == [("not_prepared", "keys_file_shared")]
     assert box.acl_asked == [box.ak]
     assert box.ak.read_bytes() == OTHER_CRLF and box.self_tests == []
+
+
+def test_wm38_f13_an_existing_file_in_a_folder_others_can_replace_is_not_written(box):
+    box.put_ak(OTHER_CRLF)
+    box.env.acl_problem = lambda p: (
+        "other accounts can replace it: S-1-5-11" if p == box.ak.parent else None
+    )
+    box.offer.prepare()
+    assert box.verdicts() == [("not_prepared", "keys_file_shared")]
+    assert box.ak.read_bytes() == OTHER_CRLF and box.self_tests == []
+
+
+def test_wm91_f9_host_keys_that_the_files_and_the_scan_disagree_on_are_not_offered(box):
+    box.keyscan = "127.0.0.1 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5" + "Z" * 48 + "\n"
+    box.offer.prepare()
+    assert box.verdicts() == [("not_prepared", "self_test_failed")]
+    assert any("host key" in line for line in box.logs)
+
+
+def test_wm91_f9_files_win_and_a_scan_that_shows_some_of_them_is_fine(box):
+    other = "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAAB" + "r" * 20
+    box.env.host_keys = lambda: [HOST_KEY, other]
+    box.keyscan = f"127.0.0.1 {HOST_KEY}\n"
+    box.offer.prepare()
+    assert box.verdicts() == [("prepared", None)]
+    assert box.posts[0]["host_keys"] == [HOST_KEY, other]
 
 
 def test_wm38_a_missing_file_checks_its_folder_and_a_clean_one_goes_on(box):
@@ -302,17 +331,49 @@ PUB_FP = "SHA256:" + base64.b64encode(
 ).decode().rstrip("=")
 
 
-def installed_with(fingerprint: str, expires: datetime) -> dict[str, Any]:
-    return {
-        "v": 1,
-        "ssh": {
-            "admin_key": {
-                "fingerprint": fingerprint,
-                "inserted_at": (expires - timedelta(days=30)).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                "expires_at": expires.strftime("%Y-%m-%dT%H:%M:%SZ"),
-            }
-        },
+GRACE = timedelta(days=1)
+
+
+def installed_with(
+    pair_id: str | None, fingerprint: str, expires: datetime, **over: Any
+) -> dict[str, Any]:
+    """설치기가 적는 `ssh.admin_key`: 지문 · 짝 id · 넣은 때 · 만료(UTC, Z)."""
+    key = {
+        "fingerprint": fingerprint,
+        "pair_id": pair_id,
+        "inserted_at": (expires - timedelta(days=30)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "expires_at": expires.strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
+    key.update(over)
+    return {"v": 1, "ssh": {"admin_key": key}}
+
+
+def fetched(box: Box) -> None:
+    """관리자 계정이 메인의 키를 받았다(상태 `admin_pending`, 지금 시각)."""
+    box.admin = True
+    assert box.offer.fetch_main_key() is not None
+    box.posts.clear()
+
+
+def past_grace(box: Box) -> None:
+    box.now += GRACE + timedelta(minutes=1)
+
+
+def second_offer(box: Box) -> ssh_offer.SshOffer:
+    """같은 컴퓨터 · 같은 데이터 폴더에서 다시 짝지은 워커 — 짝 id 가 새것이다."""
+    return ssh_offer.SshOffer(
+        data_path=box.data,
+        name="build-01",
+        pair_secret=cp.format_pair_secret(secrets.token_hex(16), secrets.token_bytes(32)),
+        ssh_port=22,
+        ssh_authorized_keys="",
+        post=box._post,
+        contact=lambda: box.now,
+        heartbeat_seconds=30.0,
+        log=box.logs.append,
+        env=box.env,
+        server="http://main.local:8787",
+    )
 
 
 def test_wm114_fetch_main_key_gets_the_key_and_writes_no_key_file(box, tmp_path):
@@ -354,10 +415,8 @@ def test_wm114_fetch_main_key_is_for_administrator_accounts_only(box):
 
 
 def test_wm114_a_valid_installed_key_means_no_offer_at_all(box):
-    box.admin = True
-    assert box.offer.fetch_main_key() is not None
-    box.posts.clear()
-    box.installed = installed_with(PUB_FP, T0 + timedelta(days=29))
+    fetched(box)
+    box.installed = installed_with(box.pair_id, PUB_FP, T0 + timedelta(days=29))
     box.offer.prepare()
     assert (
         box.posts == [] and box.wanted == []
@@ -369,21 +428,279 @@ def test_wm114_a_valid_installed_key_means_no_offer_at_all(box):
     assert box.posts == [] and not box.ak.parent.exists()
 
 
-@pytest.mark.parametrize("case", ["expired", "other_key", "no_record", "no_fetch"])
-def test_wm114_otherwise_it_offers_not_prepared_and_leaves_the_mark(box, case):
-    box.admin = True
-    if case != "no_fetch":
-        assert box.offer.fetch_main_key() is not None
-        box.posts.clear()
-    box.installed = {
-        "expired": installed_with(PUB_FP, T0 - timedelta(minutes=1)),
-        "other_key": installed_with("SHA256:other", T0 + timedelta(days=29)),
+def record_for(box: Box, case: str) -> dict[str, Any]:
+    soon = box.now + timedelta(days=29)
+    stamp = soon.strftime("%Y-%m-%dT%H:%M:%S")
+    return {
+        "expired": installed_with(box.pair_id, PUB_FP, box.now - timedelta(minutes=1)),
+        "other_key": installed_with(box.pair_id, "SHA256:other", soon),
         "no_record": {"v": 1},
-        "no_fetch": installed_with(PUB_FP, T0 + timedelta(days=29)),
+        "no_fetch": installed_with(box.pair_id, PUB_FP, soon),
+        # F1 — 다른 짝(메인을 다시 짝지었다)의 줄 · 짝 id 가 없는 줄
+        "other_pair_id": installed_with("f" * 32, PUB_FP, soon),
+        "no_pair_id": installed_with(None, PUB_FP, soon),
+        # F5 — 믿을 수 없는 만료
+        "naive": installed_with(box.pair_id, PUB_FP, soon, expires_at=stamp),
+        "number": installed_with(box.pair_id, PUB_FP, soon, expires_at=1893456000),
+        "garbled": installed_with(box.pair_id, PUB_FP, soon, expires_at="tomorrow"),
+        "over_the_cap": installed_with(box.pair_id, PUB_FP, box.now + timedelta(days=32)),
     }[case]
+
+
+CASES = [
+    "expired",
+    "other_key",
+    "no_record",
+    "no_fetch",
+    "other_pair_id",
+    "no_pair_id",
+    "naive",
+    "number",
+    "garbled",
+    "over_the_cap",
+]
+
+
+@pytest.mark.parametrize("case", CASES)
+def test_wm114_otherwise_it_offers_not_prepared_and_leaves_the_mark(box, case):
+    if case == "no_fetch":
+        box.admin = True
+    else:
+        fetched(box)
+        past_grace(box)  # 받고 하루 안에는 아무것도 보내지 않는다(F3)
+    box.installed = record_for(box, case)
     box.offer.prepare()
     assert box.verdicts() == [("not_prepared", "admin_keys_need_elevation")]
     assert box.wanted == [1] and not box.ak.parent.exists()
+
+
+def test_wm114_f5_an_installed_file_others_can_replace_is_not_trusted(box):
+    fetched(box)
+    past_grace(box)
+    box.installed = installed_with(box.pair_id, PUB_FP, box.now + timedelta(days=29))
+    box.installed_bad = "other accounts can replace it: S-1-5-32-545"
+    box.offer.prepare()
+    assert box.verdicts() == [("not_prepared", "admin_keys_need_elevation")]
+    assert any("S-1-5-32-545" in line for line in box.logs)
+
+
+def test_wm114_f5_the_default_installed_problem_looks_at_the_folder_and_the_file(
+    tmp_path, monkeypatch
+):
+    folder = tmp_path / "PD" / "rcm"
+    folder.mkdir(parents=True)
+    file = folder / "installed.json"
+    file.write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("ProgramData", str(tmp_path / "PD"))
+    monkeypatch.setattr(winapi, "IS_WINDOWS", True)
+    asked: list[Path] = []
+    monkeypatch.setattr(winfiles, "replace_problem", lambda p: asked.append(Path(p)))
+    monkeypatch.setattr(winfiles, "is_reparse", lambda p: False)
+    assert ssh_offer.default_installed_problem() is None
+    assert asked == [folder, file]
+    monkeypatch.setattr(
+        winfiles, "replace_problem", lambda p: "shared" if Path(p) == folder else None
+    )
+    assert "shared" in (ssh_offer.default_installed_problem() or "")
+    monkeypatch.setattr(
+        winfiles, "replace_problem", lambda p: "shared" if Path(p) == file else None
+    )
+    assert "shared" in (ssh_offer.default_installed_problem() or "")
+    monkeypatch.setattr(winfiles, "replace_problem", lambda p: None)
+    monkeypatch.setattr(winfiles, "is_reparse", lambda p: Path(p) == file)
+    assert "link" in (ssh_offer.default_installed_problem() or "")
+    file.unlink()  # 파일이 없으면 읽을 것도 없다
+    assert ssh_offer.default_installed_problem() is None
+    monkeypatch.setattr(winapi, "IS_WINDOWS", False)
+    assert ssh_offer.default_installed_problem() is None
+
+
+@pytest.mark.parametrize("record_pair", ["other", "mine"])
+def test_wm114_f1_a_re_paired_main_gets_its_own_offer_not_the_old_silence(box, record_pair):
+    fetched(box)  # 옛 짝 A 가 키를 받았다
+    again = second_offer(box)  # 같은 컴퓨터를 다시 짝지었다 — 짝 B
+    box.installed = installed_with(
+        again.pair_id if record_pair == "mine" else box.pair_id,
+        PUB_FP,
+        T0 + timedelta(days=29),
+    )
+    box.now += timedelta(minutes=5)
+    again.prepare()
+    assert box.verdicts() == [("not_prepared", "admin_keys_need_elevation")]
+    assert box.wanted == [1]
+    assert ssh_offer.read_state(box.data)["pair_id"] == again.pair_id
+
+
+def test_wm114_f1_the_installer_gets_the_pair_id_with_the_key(box):
+    box.admin = True
+    key = box.offer.fetch_main_key()
+    assert key is not None and getattr(key, "pair_id", None) == box.pair_id
+
+
+def test_wm114_f2_a_local_reason_with_a_valid_record_tells_the_main_nothing(box):
+    fetched(box)
+    box.installed = installed_with(box.pair_id, PUB_FP, T0 + timedelta(days=29))
+    box.offer.prepare()
+    assert ssh_offer.read_state(box.data)["state"] == "admin_installed"
+    box.banner_ok = False
+    box.now += timedelta(hours=2)
+    box.offer.periodic()
+    assert box.posts == [] and box.wanted == []
+    st = ssh_offer.read_state(box.data)
+    assert (st["state"], st["why"], st["fingerprint"]) == ("admin_installed", "sshd_off", PUB_FP)
+    row = doctor.ssh_worker_requirement(
+        paired_cfg(box), windows=True, installed=box.installed, now=box.now
+    )
+    assert "sshd_off" in row["detail"]
+    box.banner_ok = True
+    box.now += timedelta(hours=2)
+    box.offer.periodic()
+    assert box.posts == [] and box.wanted == []
+    st = ssh_offer.read_state(box.data)
+    assert (st["state"], st["why"], st["fingerprint"]) == ("admin_installed", None, PUB_FP)
+
+
+def test_wm114_f3_between_the_fetch_and_the_install_nothing_is_sent_for_a_day(box):
+    fetched(box)
+    first = ssh_offer.read_state(box.data)
+    assert first["state"] == "admin_pending"
+    box.now += timedelta(hours=2)
+    box.offer.periodic()
+    assert box.posts == [] and box.wanted == []
+    assert ssh_offer.read_state(box.data) == first  # 기다리는 동안 상태 파일은 그대로다
+    box.now = T0 + GRACE - timedelta(minutes=1)
+    box.offer.prepare()
+    assert box.posts == [] and box.wanted == []
+
+
+def test_wm114_f3_after_a_day_the_old_behaviour_comes_back_and_the_key_is_remembered(box):
+    fetched(box)
+    box.now = T0 + GRACE
+    box.offer.prepare()
+    assert box.verdicts() == [("not_prepared", "admin_keys_need_elevation")]
+    assert box.wanted == [1]
+    st = ssh_offer.read_state(box.data)
+    assert st["state"] == "not_prepared" and "fingerprint" not in st
+    assert st["last_fingerprint"] == PUB_FP  # doctor 가 같은 키인지 가리는 데만 쓴다
+
+
+def test_wm114_f3_a_record_that_arrives_in_the_grace_makes_it_installed(box):
+    fetched(box)
+    box.now += timedelta(hours=3)
+    box.installed = installed_with(box.pair_id, PUB_FP, box.now + timedelta(days=29))
+    box.offer.prepare()
+    assert box.posts == []
+    assert ssh_offer.read_state(box.data)["state"] == "admin_installed"
+
+
+def test_wm114_f6_the_elevated_fetch_makes_every_file_and_folder_with_the_users_own_sid(
+    box, tmp_path, monkeypatch
+):
+    user = "S-1-5-21-1111-2222-3333-1001"
+    made: list[tuple[Path, str]] = []
+
+    def make_folder(path, sddl):
+        made.append((Path(path), sddl))
+        Path(path).mkdir()
+
+    def create_file(path, sddl):
+        made.append((Path(path), sddl))
+        return os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0))
+
+    monkeypatch.setattr(winapi, "IS_WINDOWS", True)
+    monkeypatch.setattr(winapi, "user_sid", lambda: user)
+    monkeypatch.setattr(winapi, "make_folder", make_folder)
+    monkeypatch.setattr(winapi, "create_file", create_file)
+    monkeypatch.setattr(winfiles, "replace", lambda src, dst, **kw: os.replace(src, dst))
+    # 승격된 프로세스는 새로 만드는 것의 소유자가 Administrators 가 될 수 있다 — 폴더가 아직
+    # 없으면 부모까지 직접 만들지 않고 모두 사용자 SID 를 소유자로 적어 만든다
+    box.offer.data_path = tmp_path / "fresh" / "rcm" / "data"
+    box.offer.ssh_authorized_keys = str(box.ak)
+    box.admin = True
+    assert box.offer.fetch_main_key() is not None
+    names = [p.name for p, _ in made]
+    assert names[:4] == ["fresh", "rcm", "data", "ssh"]
+    assert any(n.startswith(".state.json.") for n in names)
+    assert all(s.startswith(f"O:{user}D:P") for _, s in made), made
+    assert (box.offer.data_path / "ssh" / "state.json").is_file()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="reads the real owner of real files")
+def test_wm114_f6_a_state_file_written_here_is_owned_by_this_account(tmp_path):
+    data = tmp_path / "fresh" / "rcm"
+    ssh_offer.write_state(data, {"v": 1, "pair_id": "x"})
+    state = ssh_offer.state_path(data)
+    # 승격된 터미널에서 돌리면 부모 폴더가 Administrators 소유가 되어 여기서 어긋난다(F6)
+    for path in (state, state.parent, data, data.parent):
+        assert winfiles.owned_by_me(path), path
+    assert winfiles.private_problem(state) is None
+
+
+def test_wm114_f8_without_the_main_address_there_is_no_key_to_show(box):
+    box.admin = True
+    box.offer.server = ""
+    assert box.offer.fetch_main_key() is None
+    assert box.posts == [] and ssh_offer.read_state(box.data) is None
+
+
+class Recorder:
+    made: list[dict[str, Any]] = []
+
+    def __init__(self, **kw: Any):
+        Recorder.made.append(kw)
+
+    def start(self) -> None:
+        pass
+
+    def periodic(self) -> None:
+        pass
+
+
+def test_wm114_f8_the_worker_passes_the_main_address_to_the_offer(box, monkeypatch):
+    from remote_ci_monitor import remote_worker
+
+    Recorder.made = []
+    monkeypatch.setattr(ssh_offer, "SshOffer", Recorder)
+    cfg = SimpleNamespace(
+        pair_secret=cp.format_pair_secret(box.pair_id, box.k),
+        pair_id=box.pair_id,
+        data_path=box.data,
+        ssh_port=22,
+        ssh_authorized_keys="",
+        server="http://configured.example",
+    )
+    me = SimpleNamespace(
+        ssh=None,
+        config=cfg,
+        name="build-01",
+        client=SimpleNamespace(server="http://main.local:8787", _post=lambda *a: {}),
+        _last_contact=None,
+        heartbeat_seconds=30,
+        log=lambda line: None,
+        ssh_env=None,
+    )
+    remote_worker.RemoteWorker.ssh_start(me)  # type: ignore[arg-type]
+    assert Recorder.made[0].get("server") == "http://main.local:8787"
+
+
+def test_wm114_f8_the_helper_passes_the_main_address_to_the_offer(box, monkeypatch):
+    from remote_ci_monitor import worker_helper
+
+    Recorder.made = []
+    monkeypatch.setattr(ssh_offer, "SshOffer", Recorder)
+    cfg = SimpleNamespace(
+        pair_secret=cp.format_pair_secret(box.pair_id, box.k),
+        pair_id=box.pair_id,
+        data_path=box.data,
+        ssh_port=22,
+        ssh_authorized_keys="",
+        server="http://configured.example",
+        name="build-01",
+    )
+    out: list[dict[str, Any]] = []
+    start = {"v": 1, "kind": "ssh", "server": "http://main.local:8787", "name": "build-01"}
+    worker_helper._ssh(out.append, cfg, start, env=box.env, post=lambda body: {})
+    assert Recorder.made[0].get("server") == "http://main.local:8787"
 
 
 def test_wm114_the_default_installed_record_is_read_from_programdata(tmp_path, monkeypatch):
@@ -398,12 +715,11 @@ def test_wm114_the_default_installed_record_is_read_from_programdata(tmp_path, m
 
 
 def test_wm168_the_doctor_row_knows_the_two_administrator_states(box):
-    box.admin = True
-    assert box.offer.fetch_main_key() is not None
+    fetched(box)
     row = doctor.ssh_worker_requirement(paired_cfg(box), windows=True, installed={}, now=T0)
     assert row["detail"].startswith("waiting")
     assert "run the Windows installer again" in row["detail"]
-    box.installed = installed_with(PUB_FP, T0 + timedelta(days=29))
+    box.installed = installed_with(box.pair_id, PUB_FP, T0 + timedelta(days=29))
     box.offer.prepare()
     row = doctor.ssh_worker_requirement(
         paired_cfg(box), windows=True, installed=box.installed, now=T0
@@ -600,17 +916,8 @@ def paired_cfg(box: Box) -> Any:
     )
 
 
-def installed_doc(expires: datetime) -> dict[str, Any]:
-    return {
-        "v": 1,
-        "ssh": {
-            "admin_key": {
-                "fingerprint": "SHA256:abc",
-                "added_at": (expires - timedelta(days=30)).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                "expires_at": expires.strftime("%Y-%m-%dT%H:%M:%SZ"),
-            }
-        },
-    }
+def installed_doc(expires: datetime, fingerprint: str = PUB_FP) -> dict[str, Any]:
+    return installed_with("a" * 32, fingerprint, expires)
 
 
 def test_wm35_the_doctor_row_says_the_same_word_and_the_windows_way_to_fix_it(box):
@@ -650,8 +957,7 @@ def test_wm38_the_doctor_row_says_which_file_others_can_write(box):
 
 
 def test_wm168_seven_days_before_the_expiry_the_row_says_run_the_installer_again(box):
-    box.admin = True
-    box.offer.prepare()
+    fetched(box)
     soon = installed_doc(T0 + timedelta(days=6, hours=23))
     row = doctor.ssh_worker_requirement(paired_cfg(box), windows=True, installed=soon, now=T0)
     assert "the administrator key expires" in row["detail"]
@@ -662,12 +968,54 @@ def test_wm168_seven_days_before_the_expiry_the_row_says_run_the_installer_again
 
 
 def test_wm168_after_the_expiry_the_row_says_it_closed(box):
-    box.admin = True
-    box.offer.prepare()
-    gone = installed_doc(T0 - timedelta(minutes=1))
-    row = doctor.ssh_worker_requirement(paired_cfg(box), windows=True, installed=gone, now=T0)
+    fetched(box)
+    past_grace(box)
+    box.installed = installed_with(box.pair_id, PUB_FP, box.now - timedelta(minutes=1))
+    box.offer.prepare()  # 하루가 지났다 — not_prepared 를 보내고 지문은 last_fingerprint 로 남는다
+    assert box.verdicts() == [("not_prepared", "admin_keys_need_elevation")]
+    row = doctor.ssh_worker_requirement(
+        paired_cfg(box), windows=True, installed=box.installed, now=box.now
+    )
     assert "the administrator key has expired, so SSH is closed" in row["detail"]
     assert "run the Windows installer again" in row["detail"]
+
+
+def test_wm168_f4_a_standard_account_gets_no_administrator_key_note(box):
+    box.offer.prepare()
+    assert ssh_offer.read_state(box.data)["state"] == "prepared"
+    soon = installed_doc(T0 + timedelta(days=3))
+    row = doctor.ssh_worker_requirement(paired_cfg(box), windows=True, installed=soon, now=T0)
+    assert "administrator key" not in row["detail"]
+    gone = installed_doc(T0 - timedelta(days=3))
+    row = doctor.ssh_worker_requirement(paired_cfg(box), windows=True, installed=gone, now=T0)
+    assert "administrator key" not in row["detail"]
+
+
+def test_wm168_f4_the_note_is_for_the_key_this_worker_holds_only(box):
+    fetched(box)
+    other = installed_doc(T0 + timedelta(days=3), fingerprint="SHA256:another")
+    row = doctor.ssh_worker_requirement(paired_cfg(box), windows=True, installed=other, now=T0)
+    assert "administrator key" not in row["detail"]
+    same = installed_doc(T0 + timedelta(days=3))
+    row = doctor.ssh_worker_requirement(paired_cfg(box), windows=True, installed=same, now=T0)
+    assert "the administrator key expires" in row["detail"]
+
+
+def test_wm168_f4_a_not_prepared_row_for_another_reason_has_no_note(box):
+    fetched(box)
+    past_grace(box)
+    box.installed = installed_with(box.pair_id, PUB_FP, box.now - timedelta(minutes=1))
+    box.offer.prepare()
+    box.banner_ok = False
+    box.now += timedelta(hours=2)
+    box.offer.prepare()
+    st = ssh_offer.read_state(box.data)
+    assert (st["state"], st["why"]) == ("not_prepared", "sshd_off")
+    row = doctor.ssh_worker_requirement(
+        paired_cfg(box), windows=True, installed=box.installed, now=box.now
+    )
+    assert row["detail"].startswith("not prepared (sshd_off)")
+    assert "administrator key" not in row["detail"]
 
 
 def test_wm157_after_leaving_the_row_says_the_admin_line_goes_at_the_next_elevated_run(tmp_path):
@@ -683,8 +1031,7 @@ def test_wm157_after_leaving_the_row_says_the_admin_line_goes_at_the_next_elevat
 
 
 def test_wm168_a_garbled_installed_file_adds_nothing(box):
-    box.admin = True
-    box.offer.prepare()
+    fetched(box)
     for junk in (
         {"ssh": "x"},
         {"ssh": {"admin_key": []}},
