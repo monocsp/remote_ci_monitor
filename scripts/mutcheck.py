@@ -691,6 +691,18 @@ MUTANTS = (
             + "test_cj44d_local_tools_with_default_in_pools_still_fail",
         ),
     ),
+    # ── M15 PR5 — 웹 머신 절 (docs/m15-workplan.md §7.2) ──
+    Mutant(
+        # 컴퓨터 수를 host_key 가 아니라 줄 수로 센다
+        name="m15-web-machines-count-per-id",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            "    var computers = keys.length + nulls;  // mutcheck: m15-web-machines-count-per-id\n"
+        ),
+        new="    var computers = list.length;\n",
+        tests=("tests/web/machines_group_m15.test.js",),
+        runner="node",
+    ),
     # ── M11 PR1 — 통과한 일의 재사용 (docs/m11-workplan.md §7.2). 판정 · 정의 · 해시 ──
     Mutant(
         # 실패한 가장 새 판정을 통과로 본다 — 실패 위에 옛 통과로 답한다(결정 107 의 본)
