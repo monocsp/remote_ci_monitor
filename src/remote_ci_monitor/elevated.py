@@ -248,8 +248,8 @@ def problem(req: object) -> str | None:
 
 
 def _absolute_config(path: str) -> bool:
-    """드라이브 글자가 있는 경로. (POSIX 에서 도는 시험은 `/` 로 시작하는 경로도 받는다.)"""
-    return _CONFIG.match(path) is not None or (os.name != "nt" and path.startswith("/"))
+    """드라이브 글자가 있는 경로."""
+    return _CONFIG.match(path) is not None
 
 
 def _is_keeper_line(arguments: tuple[str, ...], role: str) -> bool:
@@ -989,6 +989,14 @@ def launch(
             )
         return Outcome(1, [f"the administrator step could not be started ({e.strerror or e})"])
     result = installed.read_result(environ, req.run_id)
+    if result is None and code == 2:  # 요청이나 파일 검사에서 거절됐다 — 아무 일도 하기 전이다
+        return Outcome(
+            1,
+            [
+                "the administrator step refused to run (exit code 2: its check of the request "
+                "or of the rcm files failed); nothing was done"
+            ],
+        )
     if result is None:
         return Outcome(
             1,

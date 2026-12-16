@@ -17,7 +17,7 @@ import base64
 import json
 import re
 import subprocess
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
 from . import installed, winapi
@@ -30,11 +30,19 @@ MDNS_PORT = 5353
 _DISPLAY = re.compile(r"rcm [0-9a-z]{1,5}")
 #: 읽기 전용 조회가 받는 이름(검사 없는 읽기 시험이 쓴다). 따옴표와 와일드카드가 없다
 _SAFE_NAME = re.compile(r"[A-Za-z0-9_.-]{1,80}")
-#: 모든 스크립트의 첫 줄 — 모듈(`NetSecurity` · `NetConnection` · `ScheduledTasks`)을 이 컴퓨터의
-#: 시스템 폴더에서만 찾는다. 사용자가 고칠 수 있는 `PSModulePath` 의 모듈이 승격된 쪽에서 돌 수 없다
-MODULE_PATH_LINE = (
-    '$env:PSModulePath = "$env:SystemRoot\\System32\\WindowsPowerShell\\v1.0\\Modules"'
-)
+#: 모든 스크립트의 첫 줄 자리 — `Real._ps` 가 이 줄을 `module_path_line` 으로 바꿔 보낸다. 모듈
+#: (`NetSecurity` · `NetConnection` · `ScheduledTasks`)을 이 컴퓨터의 시스템 폴더에서만 찾아,
+#: 사용자가 고칠 수 있는 `PSModulePath` 의 모듈이 승격된 쪽에서 돌 수 없다
+MODULE_PATH_LINE = "# the module path is set when the script is sent"
+
+
+def module_path_line(system: str) -> str:
+    """`PSModulePath` 를 `system`(Windows 에 물어 얻은 `System32`) 아래 모듈 폴더 하나로 고정하는
+    줄. 환경 변수(`SystemRoot`)는 사용자가 바꿀 수 있어 읽지 않는다."""
+    modules = PureWindowsPath(system) / "WindowsPowerShell" / "v1.0" / "Modules"
+    return "$env:PSModulePath = '" + str(modules).replace("'", "''") + "'"
+
+
 PREAMBLE = (
     MODULE_PATH_LINE + "\n"
     "$ErrorActionPreference = 'Stop'\n"
@@ -206,7 +214,12 @@ class Real:
     seconds = 60
 
     def _ps(self, script: str) -> str:
-        shell = Path(winapi.system_folder()) / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+        system = winapi.system_folder()
+        first, _, rest = script.partition("\n")
+        if first != MODULE_PATH_LINE:
+            raise ValueError("a script must start with the module path line")
+        script = module_path_line(system) + "\n" + rest
+        shell = Path(system) / "WindowsPowerShell" / "v1.0" / "powershell.exe"
         # 끝의 `exit 0`: 조용히 건너뛴 오류(`SilentlyContinue`)가 종료 코드를 1 로 만들지 못하게
         # 한다.
         # 정말 실패하면 `Stop` 이 그 앞에서 스크립트를 끝낸다

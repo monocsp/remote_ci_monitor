@@ -9,6 +9,7 @@ APPDATA · ProgramData · XDG)는 임시 폴더다.
 from __future__ import annotations
 
 import io
+import os
 import re
 import subprocess
 import tomllib
@@ -53,6 +54,9 @@ def home(tmp_path, monkeypatch) -> Path:
     ):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.chdir(tmp_path)
+    # POSIX 호스트의 시험 경로(`/tmp/…`)도 절대 경로로 받는다 — 제품은 드라이브 글자만 받는다
+    if os.name != "nt":
+        monkeypatch.setattr(elevated, "_CONFIG", re.compile(r"[A-Za-z]:[\\/]|/"))
     return h
 
 

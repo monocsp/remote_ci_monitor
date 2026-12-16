@@ -35170,6 +35170,51 @@ MUTANTS = (
             "test_r25_a_cleanup_that_cannot_read_the_firewall_or_the_scheduler_does_not_pass",
         ),
     ),
+    Mutant(
+        # 스크립트의 첫 줄이 시스템 폴더에서 만든 모듈 경로로 바뀌지 않고 자리 표시로 간다(S7 · R2)
+        name="win-module-path-line-not-sent",
+        path="src/remote_ci_monitor/winnet.py",
+        old='        script = module_path_line(system) + "\\n" + rest\n',
+        new="        script = script\n",
+        tests=(
+            "tests/test_m17_pr7_elevated.py::"
+            "test_r2s7_the_module_path_comes_from_windows_and_never_from_the_environment",
+            "tests/test_m17_pr7_elevated.py::test_r2s7_every_script_the_real_shell_sends_is_pinned",
+        ),
+    ),
+    Mutant(
+        # 모듈 경로 줄이 따옴표를 막지 않는다 — 시스템 폴더 이름의 `'` 가 줄을 벗어난다(S7 · R2)
+        name="win-module-path-quote-not-doubled",
+        path="src/remote_ci_monitor/winnet.py",
+        old="""    return "$env:PSModulePath = '" + str(modules).replace("'", "''") + "'"\n""",
+        new="""    return "$env:PSModulePath = '" + str(modules) + "'"\n""",
+        tests=(
+            "tests/test_m17_pr7_elevated.py::"
+            "test_r2s7_a_system_folder_with_a_quote_cannot_break_out_of_the_line",
+        ),
+    ),
+    Mutant(
+        # 승격된 쪽이 요청을 거절하고 끝난 것(종료 2)을 「결과를 모른다」로 말한다(R2)
+        name="win-exit-2-without-summary-is-unknown",
+        path="src/remote_ci_monitor/elevated.py",
+        old="    if result is None and code == 2:",
+        new="    if False:",
+        tests=(
+            "tests/test_m17_pr7_elevated.py::"
+            "test_r2_exit_2_with_no_summary_says_nothing_was_done_and_is_not_result_unknown",
+        ),
+    ),
+    Mutant(
+        # `/` 로 시작하는 경로를 Windows 작업의 절대 설정 경로로 받는다(R2)
+        name="win-posix-path-is-an-absolute-config",
+        path="src/remote_ci_monitor/elevated.py",
+        old="    return _CONFIG.match(path) is not None\n",
+        new='    return _CONFIG.match(path) is not None or path.startswith("/")\n',
+        tests=(
+            "tests/test_m17_pr7_elevated.py::"
+            "test_r2_a_posix_path_is_not_an_absolute_config_for_a_windows_task",
+        ),
+    ),
 )
 
 

@@ -8,10 +8,12 @@
 
 from __future__ import annotations
 
+import base64
 import dataclasses
 import hashlib
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -1341,11 +1343,6 @@ def test_s6_a_worker_task_takes_the_worker_arguments_and_a_server_task_the_serve
     assert go(pd, FakeWorld(), request(tasks=(mixed,), run_id="c" * 32)).code == 2
 
 
-MODULE_PATH_LINE = (
-    '$env:PSModulePath = "$env:SystemRoot\\System32\\WindowsPowerShell\\v1.0\\Modules"'
-)
-
-
 def test_s7_every_script_first_pins_the_module_path_to_the_system_folder():
     scripts = [
         winnet.profiles_script(),
@@ -1364,7 +1361,7 @@ def test_s7_every_script_first_pins_the_module_path_to_the_system_folder():
     Spy().task_xml("com.example.rcm-x")
     scripts += seen
     for script in scripts:
-        assert script.splitlines()[0] == MODULE_PATH_LINE, script
+        assert script.splitlines()[0] == winnet.MODULE_PATH_LINE, script
 
 
 def test_unknown2_a_rule_that_cannot_be_read_is_not_a_rule_that_is_not_there():
@@ -1560,3 +1557,70 @@ def test_r26_the_installer_side_reads_the_finished_steps_from_the_summary(pd, se
         environ=pd.env,
     )
     assert out.code == 1 and out.finished == [f"the task {SERVER}"]
+
+
+def _sent_script(monkeypatch, system: str, run) -> str:
+    """진짜 PowerShell 을 부르는 자리(`subprocess.run`)를 가로채 보낸 스크립트를 되읽는다."""
+    seen: list[list[str]] = []
+
+    def fake(argv, **kw):
+        seen.append(argv)
+        return subprocess.CompletedProcess(argv, 0, stdout=b"", stderr=b"")
+
+    monkeypatch.setattr(winapi, "system_folder", lambda: system)
+    monkeypatch.setattr(winnet.subprocess, "run", fake)
+    run()
+    encoded = seen[0][seen[0].index("-EncodedCommand") + 1]
+    return base64.b64decode(encoded).decode("utf-16-le")
+
+
+def test_r2s7_the_module_path_comes_from_windows_and_never_from_the_environment(monkeypatch):
+    monkeypatch.setenv("SystemRoot", r"C:\Poison")
+    monkeypatch.setenv("windir", r"C:\Poison")
+    text = _sent_script(monkeypatch, r"D:\Win\System32", winnet.Real().profiles)
+    first = text.splitlines()[0]
+    assert first == r"$env:PSModulePath = 'D:\Win\System32\WindowsPowerShell\v1.0\Modules'"
+    assert "SystemRoot" not in text and "Poison" not in text
+
+
+def test_r2s7_a_system_folder_with_a_quote_cannot_break_out_of_the_line(monkeypatch):
+    text = _sent_script(monkeypatch, r"D:\it's\System32", winnet.Real().profiles)
+    assert text.splitlines()[0] == (
+        r"$env:PSModulePath = 'D:\it''s\System32\WindowsPowerShell\v1.0\Modules'"
+    )
+
+
+def test_r2s7_every_script_the_real_shell_sends_is_pinned(monkeypatch):
+    calls = [
+        winnet.Real().profiles,
+        lambda: winnet.Real().firewall_rule("rcm-mdns"),
+        lambda: winnet.Real().task_xml("com.example.rcm-x"),
+    ]
+    for call in calls:
+        text = _sent_script(monkeypatch, r"C:\Windows\System32", call)
+        assert text.splitlines()[0].startswith("$env:PSModulePath = 'C:\\Windows\\System32\\")
+
+
+def test_r2s7_a_script_that_does_not_start_with_the_module_line_is_not_sent(monkeypatch):
+    monkeypatch.setattr(winapi, "system_folder", lambda: r"C:\Windows\System32")
+    monkeypatch.setattr(winnet.subprocess, "run", lambda *a, **k: pytest.fail("sent"))
+    with pytest.raises(ValueError, match="module path"):
+        winnet.Real()._ps("Get-NetConnectionProfile\n")
+
+
+def test_r2_exit_2_with_no_summary_says_nothing_was_done_and_is_not_result_unknown(pd, sec):
+    out = elevated.launch(request(), run_elevated=Launcher(code=2), python="py", environ=pd.env)
+    text = " ".join(out.lines)
+    assert out.code == 1 and not out.unknown
+    assert "nothing was done" in text and "result unknown" not in text
+    # 다른 코드는 돌았는지 모른다
+    other = elevated.launch(request(), run_elevated=Launcher(code=5), python="py", environ=pd.env)
+    assert other.unknown and "result unknown" in " ".join(other.lines)
+
+
+def test_r2_a_posix_path_is_not_an_absolute_config_for_a_windows_task():
+    for path in ("/tmp/x/server.toml", "rel/server.toml", r"\\host\share\s.toml"):
+        words = tuple(core.keeper_arguments(path, "serve"))
+        assert not elevated._is_keeper_line(words, "server"), path
+    words = tuple(core.keeper_arguments(r"C:\cfg\s.toml", "serve"))
+    assert elevated._is_keeper_line(words, "server")
