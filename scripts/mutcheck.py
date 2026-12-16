@@ -2226,10 +2226,10 @@ MUTANTS = (
         name="serve-store-before-bind",
         path="src/remote_ci_monitor/server.py",
         old="""    began = time.monotonic()
-    httpd = RcmHTTPServer((config.server.bind, config.server.port))
+    httpd = bind_server((config.server.bind, config.server.port))
     bound_at = time.monotonic()
     try:
-        data_dir.mkdir(parents=True, exist_ok=True)
+        make_data_dir(data_dir, log_line)
         store = Store(data_dir / "rcm.sqlite3")
     except BaseException:
         httpd.server_close()
@@ -2239,7 +2239,7 @@ MUTANTS = (
         new="""    began = time.monotonic()
     data_dir.mkdir(parents=True, exist_ok=True)
     store = Store(data_dir / "rcm.sqlite3")
-    httpd = RcmHTTPServer((config.server.bind, config.server.port))
+    httpd = bind_server((config.server.bind, config.server.port))
     bound_at = time.monotonic()
 """,
         tests=("tests/test_cli_serve_refusal.py",),
