@@ -2443,11 +2443,13 @@ before), never the coordinator's `data`. A name that another program holds open 
 in place: it says which name and why, keeps `worker.toml` and `left.json`, and lists the name in
 `keeps`. Close the program, then run `rcm leave` again or restart the worker, and the cleanup goes on
 from there. A folder named `.rcm-left-<hex>` that is a junction or belongs to another account is never
-touched. When the notifier is needed, it starts in the background without a window and outlives the
-command. On an administrator account the SSH key line in
-`%ProgramData%\ssh\administrators_authorized_keys` cannot be removed without elevation: `rcm leave`
-leaves an empty flag file `%LOCALAPPDATA%\rcm\state\ssh-admin-wanted` and says that the line is
-removed at the next elevated run.
+touched: it is logged and listed in `keeps`, and the leave does not end as done until you remove it.
+If the data folder is the coordinator's `data`, lies inside it, or is itself a link, `rcm leave`
+refuses and changes nothing. When the notifier is needed, it starts in the background without a
+window and outlives the command. On an administrator account (or when rcm cannot tell) the SSH key
+line in `%ProgramData%\ssh\administrators_authorized_keys` cannot be removed without elevation:
+`rcm leave` leaves an empty flag file `%LOCALAPPDATA%\rcm\state\ssh-admin-wanted` and says that the
+line is removed at the next elevated run.
 
 **A worker that is running when it leaves.** A running Python `rcm worker` looks at `left.json`
 at every heartbeat. When the marker says `leaving` and carries this worker's token, the worker stops
