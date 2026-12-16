@@ -31,21 +31,33 @@ from remote_ci_monitor.job_supervisor import NOT_STARTED_MARKER
 #: 태그 잡이 스모크할 파일을 넘기는 env
 SMOKE_ENV = "RCMW_SMOKE_BINARY"
 GIVEN = os.environ.get(SMOKE_ENV, "")
+#: GitHub 러너인가 — 거기서 파일 경로가 비어 있으면 건너뛰지 않고 실패한다(`given_binary`)
+ON_CI = bool(os.environ.get("GITHUB_ACTIONS"))
 
 windows_only = pytest.mark.skipif(sys.platform != "win32", reason="the Windows rcmw.exe smoke")
 pytestmark = [
     windows_only,
-    pytest.mark.skipif(not (GIVEN or rust_tool.AVAILABLE), reason=rust_tool.SKIP_REASON),
+    pytest.mark.skipif(not (GIVEN or ON_CI or rust_tool.AVAILABLE), reason=rust_tool.SKIP_REASON),
 ]
+
+
+def given_binary(given: str, on_ci: bool) -> Path | None:
+    """스모크할 파일 — env 가 준 것. 없으면 None(개발 PC 는 이 체크아웃을 지어 쓴다)."""
+    if given:
+        path = Path(given).expanduser().absolute()
+        assert path.is_file() and path.suffix == ".exe", f"{SMOKE_ENV}={given}: not an .exe file"
+        return path
+    if on_ci:  # mutcheck: m17-smoke-on-ci-builds-its-own-binary
+        raise AssertionError(
+            f"{SMOKE_ENV} is empty on a CI runner: the smoke must test the file the job built "
+            "and will publish, never a fresh build of this checkout"
+        )
+    return None
 
 
 @pytest.fixture(scope="module")
 def rcmw(request: pytest.FixtureRequest) -> Path:
-    if GIVEN:
-        path = Path(GIVEN).expanduser().absolute()
-        assert path.is_file() and path.suffix == ".exe", f"{SMOKE_ENV}={GIVEN}: not an .exe file"
-        return path
-    return rust_tool.release_binary(request)
+    return given_binary(GIVEN, ON_CI) or rust_tool.release_binary(request)
 
 
 def _want_version() -> str:

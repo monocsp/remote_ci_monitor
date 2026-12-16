@@ -99,9 +99,15 @@ jobs:
         run: |
           rustup show active-toolchain || rustup toolchain install
           cargo --version
-      - name: rcmw 빌드
+      - name: rcmw 빌드 (릴리스와 같이 빌드 머신 경로를 지운다)
         working-directory: rust
-        run: cargo build --release --locked -p rcmw
+        run: |
+          # 릴리스의 rcmw-build-windows 와 같은 플래그 — 스모크가 패닉 메시지에 소스 경로가 없는지 그 바이트로 본다.
+          # rustc 는 Windows 꼴 접두사만 알아보므로 cygpath 로 바꾼다
+          WS=$(cygpath -w "$GITHUB_WORKSPACE")
+          HM=$(cygpath -w "$HOME")
+          export RUSTFLAGS="--remap-path-prefix=$WS=/rcm --remap-path-prefix=$HM=~"
+          cargo build --release --locked -p rcmw
       - name: cargo 시험
         working-directory: rust
         run: cargo test --locked

@@ -16,6 +16,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from remote_ci_monitor import worker_binaries as wb
 from remote_ci_monitor.core import install as ci
 from test_ci_release_workflow import (
@@ -215,6 +217,36 @@ def test_wm84_ci_yml_has_a_manual_windows_build_job_that_runs_the_cargo_tests():
     assert "rustup" in job and "rustup default" not in job  # rust-toolchain.toml 의 판
     # 릴리스 잡과 같은 시험을 이 바이너리에 돌린다 — 릴리스 때 처음 보는 일이 없다
     assert has(job, r"RCMW_SMOKE_BINARY=[^\n]*rcmw\.exe[^\n]*tests/test_rust_smoke_win_m17\.py")
+
+
+def test_b_f3_the_windows_ci_build_remaps_the_build_machine_paths_like_the_release_build():
+    # 스모크가 그 플래그의 바이트(패닉 메시지에 소스 경로가 없다)를 본다 —
+    # 같은 종류의 빌드에 돌려야 한다
+    job = job_block(read(CI_YML), "rcmw-windows")
+    from test_rust_smoke_m5u import REMAP
+
+    for flag in REMAP:
+        assert "--remap-path-prefix=" + flag.format(workspace="$WS", home="$HM") in job, flag
+    assert has(job, r'WS=\$\(cygpath -w "\$GITHUB_WORKSPACE"\)')
+    assert has(job, r'HM=\$\(cygpath -w "\$HOME"\)')
+    build = job.index("cargo build --release --locked -p rcmw")
+    assert job.index("export RUSTFLAGS=") < build, "the flags are set in the step that builds"
+    assert job.index("RCMW_SMOKE_BINARY=") > build
+
+
+def test_s_f4_the_smoke_on_a_ci_runner_never_builds_a_binary_of_its_own(tmp_path: Path):
+    # `RCMW_SMOKE_BINARY` 가 비어 오는 잡(경로를 만드는 줄이 깨졌을 때)이 새로 지은 파일로
+    # 통과하면 그 잡이 올릴 파일은 시험 받지 않은 것이다
+    from test_rust_smoke_win_m17 import given_binary
+
+    exe = tmp_path / "rcmw.exe"
+    exe.write_bytes(b"MZ")
+    assert given_binary(str(exe), True) == exe
+    assert given_binary("", False) is None, "a developer PC builds its own checkout"
+    with pytest.raises(AssertionError, match="RCMW_SMOKE_BINARY"):
+        given_binary("", True)
+    with pytest.raises(AssertionError, match="not an .exe file"):
+        given_binary(str(tmp_path / "missing.exe"), True)
 
 
 def test_wm84_the_windows_ci_job_is_not_part_of_the_aggregate_the_ruleset_names():
