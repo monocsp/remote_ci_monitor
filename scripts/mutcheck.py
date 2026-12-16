@@ -33565,6 +33565,70 @@ MUTANTS = (
             "test_wm152_a_deny_only_administrators_entry_makes_the_account_an_administrator",
         ),
     ),
+    Mutant(
+        # M14 PR6 리뷰 F5 — 설치 기록을 읽는 길이 늘 「설치됨」이라고 한다. 기록이 없거나 다른 키 ·
+        # 만료 · 믿을 수 없는 파일이어도 조용해져 메인의 키가 닫힌 채로 남는다
+        name="ssh-admin-installed-always",
+        path="src/remote_ci_monitor/ssh_offer.py",
+        old=(
+            "        expires = self._admin_record_expiry(key_fp)"
+            "  # mutcheck: ssh-admin-installed-always\n"
+        ),
+        new="        expires = self.env.now() + timedelta(days=1)\n",
+        tests=(
+            "tests/test_m14_pr6_ssh.py::"
+            "test_wm114_otherwise_it_offers_not_prepared_and_leaves_the_mark",
+            "tests/test_m14_pr6_ssh.py::"
+            "test_wm114_f5_an_installed_file_others_can_replace_is_not_trusted",
+        ),
+    ),
+    Mutant(
+        # M14 PR6 리뷰 F1 — 기록의 짝 id 를 안 본다. 메인을 다시 짝지어도 옛 짝의 줄 때문에
+        # 새 메인의 키가 열리지 않는데 조용하다
+        name="ssh-admin-record-pair-id",
+        path="src/remote_ci_monitor/ssh_offer.py",
+        old=(
+            '        if key.get("pair_id") != self.pair_id:  # mutcheck: ssh-admin-record-pair-id\n'
+        ),
+        new="        if False:\n",
+        tests=(
+            "tests/test_m14_pr6_ssh.py::"
+            "test_wm114_otherwise_it_offers_not_prepared_and_leaves_the_mark",
+        ),
+    ),
+    Mutant(
+        # M14 PR6 리뷰 F5 — 만료의 상한(31일)을 안 본다. 먼 훗날의 만료를 적은 기록 하나로 영원히
+        # 조용해진다
+        name="ssh-admin-expiry-cap",
+        path="src/remote_ci_monitor/ssh_offer.py",
+        old="        if expires > now + ADMIN_RECORD_MAX:  # mutcheck: ssh-admin-expiry-cap\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_m14_pr6_ssh.py::"
+            "test_wm114_otherwise_it_offers_not_prepared_and_leaves_the_mark",
+        ),
+    ),
+    Mutant(
+        # M14 PR6 결정 — 관리자 계정의 키 받기가 키 파일에 줄을 쓴다. 쓰면 승격 없이 도는 아무
+        # 프로세스나 관리자 토큰을 얻는다(결정 739)
+        name="ssh-fetch-writes-the-key-line",
+        path="src/remote_ci_monitor/ssh_offer.py",
+        old=(
+            "            fingerprint = sf.key_fingerprint(public)"
+            "  # mutcheck: ssh-fetch-writes-the-key-line\n"
+        ),
+        new=(
+            "            fingerprint = sf.key_fingerprint(public)\n"
+            "            _write_text(\n"
+            '                Path.home() / ".ssh" / "authorized_keys",\n'
+            '                sf.authorized_line(public, self.pair_id or "", self.env.now()),\n'
+            "            )\n"
+        ),
+        tests=(
+            "tests/test_m14_pr6_ssh.py::"
+            "test_wm114_fetch_main_key_gets_the_key_and_writes_no_key_file",
+        ),
+    ),
 )
 
 
