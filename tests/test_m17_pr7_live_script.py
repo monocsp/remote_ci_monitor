@@ -22,7 +22,11 @@ SCRIPT = ROOT / "scripts" / "acceptance" / "m17_pr7_live.sh"
 
 
 def _git_bash() -> str | None:
-    """Git for Windows 의 bash. `System32` 의 `bash.exe` 는 WSL 의 것이라 쓰지 않는다."""
+    """Git for Windows 의 bash(`System32` 의 `bash.exe` 는 WSL 의 것이라 쓰지 않는다). POSIX 는
+    PATH 의 bash 다 — 대본은 가짜 `powershell.exe` · `schtasks` · `.venv/Scripts/python.exe` 로만
+    돌므로 어디서나 같은 시험이 돈다."""
+    if sys.platform != "win32":
+        return shutil.which("bash")
     git = shutil.which("git")
     if not git:
         return None
@@ -34,10 +38,7 @@ def _git_bash() -> str | None:
 
 
 BASH = _git_bash()
-needs_bash = pytest.mark.skipif(
-    sys.platform != "win32" or BASH is None,
-    reason="the live script runs in Git Bash on Windows",
-)
+needs_bash = pytest.mark.skipif(BASH is None, reason="the live script needs bash")
 
 FAKE_POWERSHELL = (
     "#!/usr/bin/env bash\n"
@@ -67,6 +68,7 @@ def machine(tmp_path):
     shim.mkdir()
     for name, text in (("powershell.exe", FAKE_POWERSHELL), ("schtasks", FAKE_SCHTASKS)):
         (shim / name).write_bytes(text.encode("utf-8"))
+        (shim / name).chmod(0o755)
     # 대본은 자기 위치에서 `.venv/Scripts/python.exe` 를 찾는다 — 작은 나무에 대본의 사본과
     # 이 시험을 돌리는 파이썬으로 가는 껍데기를 둔다(그래서 변이 시험의 사본 위에서도 돈다)
     tree = tmp_path / "tree"
@@ -78,6 +80,7 @@ def machine(tmp_path):
     exe = Path(sys.executable).as_posix()
     shell = f'#!/usr/bin/env bash\nexec "{exe}" "$@"\n'
     (launcher / "python.exe").write_bytes(shell.encode("utf-8"))
+    (launcher / "python.exe").chmod(0o755)
     home = tmp_path / "home"
     home.mkdir()
     data = tmp_path / "ProgramData"
