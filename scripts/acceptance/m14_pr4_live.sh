@@ -85,6 +85,19 @@ NAME=${M14_NAME:-$(date +%Y%m%d-%H%M%S)}
 D="$HOME/.local/share/${PREFIX}${NAME}"
 [ ! -e "$D" ] || die "$D exists — pick another M14_NAME (this script never deletes a folder)"
 mkdir -p "$(dirname "$D")" && mkdir "$D" && mkdir "$D/home" "$D/out" "$D/tree" || die "cannot make $D"
+# 모든 rcm 명령이 보는 홈 · XDG · 윈도 사용자 폴더는 시험 폴더 안이다. 진짜 %LOCALAPPDATA%cm 은 건드리지 않는다.
+# ssh 는 이 환경 없이 부른다(진짜 ~/.ssh 가 필요하다).
+mkdir -p "$D/home/.config" "$D/home/.local/share" "$D/home/.cache" "$D/home/.local/state" "$D/home/local"
+win_path() { if command -v cygpath >/dev/null 2>&1; then cygpath -w "$1"; else echo "$1"; fi; }
+ISO=(
+  "HOME=$D/home"
+  "XDG_CONFIG_HOME=$D/home/.config"
+  "XDG_DATA_HOME=$D/home/.local/share"
+  "XDG_CACHE_HOME=$D/home/.cache"
+  "XDG_STATE_HOME=$D/home/.local/state"
+  "USERPROFILE=$(win_path "$D/home")"
+  "LOCALAPPDATA=$(win_path "$D/home/local")"
+)
 OUT="$D/out"
 SUMMARY="$OUT/summary.txt"
 : >"$SUMMARY"
@@ -134,12 +147,12 @@ argv = ["sh", "-c", "echo ::rcm::step::hello; echo from-mac; echo ::rcm::summary
 timeout_seconds = 60
 EOF
 
-rcmcmd() { HOME="$D/home" "${RCM[@]}" "$@"; }
+rcmcmd() { env "${ISO[@]}" "${RCM[@]}" "$@"; }
 
 rcmcmd token --config "$D/server.toml" add verifier >"$D/client.token" 2>"$OUT/token.err" || die "token add failed"
 rcmcmd token --config "$D/server.toml" add --worker m14-mac-1 >"$D/worker.token" 2>>"$OUT/token.err" || die "worker token add failed"
 
-HOME="$D/home" "${RCM[@]}" serve --config "$D/server.toml" >"$OUT/server.log" 2>&1 &
+env "${ISO[@]}" "${RCM[@]}" serve --config "$D/server.toml" >"$OUT/server.log" 2>&1 &
 PIDS+=("$!")
 URL="http://127.0.0.1:$PORT"
 ok=0
@@ -152,7 +165,7 @@ for _ in $(seq 1 100); do
 done
 [ "$ok" = 1 ] || { cat "$OUT/server.log" >&2; die "the test server did not come up"; }
 
-client() { HOME="$D/home" RCM_SERVER="$URL" RCM_TOKEN="$(cat "$D/client.token")" "${RCM[@]}" "$@"; }
+client() { RCM_SERVER="$URL" RCM_TOKEN="$(cat "$D/client.token")" env "${ISO[@]}" "${RCM[@]}" "$@"; }
 health() { "$PY" -c "import urllib.request,sys; print(urllib.request.urlopen(sys.argv[1]+'/api/health',timeout=5).read().decode())" "$URL"; }
 
 HEALTH=$(health)
@@ -232,9 +245,12 @@ rows=[json.loads(l) for l in open(sys.argv[1],encoding='utf-8') if l.startswith(
 print(rows[-1].get('state','') if rows else '')" "$OUT/run.json")
     if [ -n "$JOB" ]; then
       client logs "$JOB" >"$OUT/job-$JOB.log" 2>&1 || true
-      "$PY" - "$URL" "$(cat "$D/client.token")" "$JOB" >"$OUT/jobs.json" 2>&1 <<'PYEOF' || true
+      M14_JOB_TOKEN="$(cat "$D/client.token")" "$PY" - "$URL" "$JOB" >"$OUT/jobs.json" 2>&1 <<'PYEOF' || true
 import json, sys, urllib.request
-url, token, job = sys.argv[1:4]
+import os
+
+url, job = sys.argv[1:3]
+token = os.environ["M14_JOB_TOKEN"]  # 토큰은 환경으로만 — 프로세스 목록에 보이지 않게
 req = urllib.request.Request(f"{url}/jobs/{job}", headers={"Authorization": f"Bearer {token}"})
 doc = json.loads(urllib.request.urlopen(req, timeout=10).read())
 print(json.dumps({k: doc.get(k) for k in ("id", "state", "worker", "pool", "summary", "exit_code")}))
