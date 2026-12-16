@@ -477,9 +477,21 @@ def make_piece(data: Path, name: str = f".rcm-left-{HEX}") -> Path:
     return piece
 
 
+STRANGER = "S-1-5-21-9-9-9-500"
+
+
+def someone_else_owns(monkeypatch) -> None:
+    """모든 조각의 소유자가 남(Administrators 도 아님)이다 — 승격된 실행기에서도 같은 결과가 나온다."""
+    monkeypatch.setattr(winfiles, "owned_by_me", lambda path: False)
+    monkeypatch.setattr(
+        winapi, "read_sddl", lambda target: f"O:{STRANGER}G:{STRANGER}D:", raising=False
+    )
+    monkeypatch.setattr(winapi, "full_sid", lambda text: text, raising=False)
+
+
 def test_wm28_a_piece_owned_by_someone_else_is_not_touched(pc, monkeypatch):
     piece = make_piece(pc.data)
-    monkeypatch.setattr(winfiles, "owned_by_me", lambda path: False)
+    someone_else_owns(monkeypatch)
     done, left = leave_cleanup.sweep_leftovers(pc.data, log=pc.logs.append)
     assert (piece / "inner" / "file.txt").read_text() == "keep"
     assert done and left == [str(piece)], "left alone, but never counted as cleaned"
@@ -829,7 +841,7 @@ def test_pr5_f2_an_elevated_run_sweeps_the_pieces_it_made_itself(pc, monkeypatch
 
 def test_pr5_f2_a_foreign_piece_is_logged_and_keeps_the_result_from_done(pc, monkeypatch):
     piece = make_piece(pc.data)
-    monkeypatch.setattr(winfiles, "owned_by_me", lambda path: False)
+    someone_else_owns(monkeypatch)
     res = pc.clean()
     assert res.state == "in_use", (res, pc.text())
     assert str(piece) in res.left
@@ -1123,10 +1135,13 @@ def test_pr5_u1_a_notifier_that_cleans_up_while_holding_its_own_log_ends_done(
 # R2-1 -------------------------------------------------------------------------
 
 
-def plant_coordinator_data(pc: Pc, where: str) -> Path:
+def plant_coordinator_data(pc: Pc, where: str, monkeypatch) -> Path:
     """서버 data 를 만들고 워커 설정의 data_dir 을 그 자리로 돌린다. 그 자리를 돌려준다."""
     if where == "default":
         target = pc.local / "rcm" / "data"
+    elif where == "env":  # RCM_SERVER_DATA_DIR 가 기본이 아닌 자리를 가리킨다
+        target = pc.local.parent / "coordinator-data"
+        monkeypatch.setenv("RCM_SERVER_DATA_DIR", str(target))
     else:  # server.toml 의 data_dir 이 기본이 아닌 자리를 가리킨다
         target = pc.local.parent / "coordinator-data"
         (pc.config.parent / "server.toml").write_text(
@@ -1138,9 +1153,9 @@ def plant_coordinator_data(pc: Pc, where: str) -> Path:
     return target
 
 
-@pytest.mark.parametrize("where", ["default", "server_toml"])
-def test_wm28_r21_leaving_refuses_a_data_folder_that_is_the_coordinators(pc, where):
-    target = plant_coordinator_data(pc, where)
+@pytest.mark.parametrize("where", ["default", "server_toml", "env"])
+def test_wm28_r21_leaving_refuses_a_data_folder_that_is_the_coordinators(pc, where, monkeypatch):
+    target = plant_coordinator_data(pc, where, monkeypatch)
     res, _asked, spawned = run_leave(pc)
     assert (res.state, res.why, res.exit) == ("failed", "data_dir_refused", 1), (res, pc.text())
     assert leave_marker.read_marker(target) is None
@@ -1150,9 +1165,9 @@ def test_wm28_r21_leaving_refuses_a_data_folder_that_is_the_coordinators(pc, whe
     assert pc.config.exists() and "coordinator" in pc.text()
 
 
-@pytest.mark.parametrize("where", ["default", "server_toml"])
-def test_wm28_r21_the_cleanup_compares_with_the_configured_coordinator_data(pc, where):
-    target = plant_coordinator_data(pc, where)
+@pytest.mark.parametrize("where", ["default", "server_toml", "env"])
+def test_wm28_r21_the_cleanup_compares_with_the_configured_coordinator_data(pc, where, monkeypatch):
+    target = plant_coordinator_data(pc, where, monkeypatch)
     res = pc.clean()
     assert res.state == "blocked", (res, pc.text())
     assert (target / "jobs" / "keep.txt").read_text() == "precious"
@@ -1257,3 +1272,27 @@ def test_pr5_r24_a_name_that_could_not_be_moved_still_says_run_again(pc, monkeyp
     assert res.state == "removed", pc.text()
     assert "run `rcm leave` again after it ends" in pc.text()
     assert "does not remove itself" not in pc.text()
+
+
+# N3 ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("broken", ["garbage", "folder"])
+def test_pr5_n3_an_unreadable_server_toml_is_said_and_the_cleanup_goes_on(pc, broken):
+    server_toml = pc.config.parent / "server.toml"
+    if broken == "garbage":
+        server_toml.write_bytes(b"[server" + bytes([10]) + b"data_dir = = =")
+    else:
+        server_toml.mkdir()
+    pc.fill()
+    res = pc.clean()
+    assert res.state == "done", (res, pc.text())
+    assert "could not be read" in pc.text() and "data_dir was not compared" in pc.text()
+    assert str(server_toml) in pc.text()
+
+
+def test_pr5_n3_no_server_toml_at_all_is_not_worth_a_line(pc):
+    pc.fill()
+    res = pc.clean()
+    assert res.state == "done", (res, pc.text())
+    assert "could not be read" not in pc.text()
