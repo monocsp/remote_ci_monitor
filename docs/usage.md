@@ -938,6 +938,22 @@ A failed job is not an error in the tool, so the output stays calm and specific.
 
 A cancelled job has no failed step and no last step: you stopped it, it did not break.
 
+### Jobs that run at the same time
+
+Jobs of different presets run at the same time on one computer: when `lanes` is above 1, or when
+the server and a worker share one Mac. rcm does not hand out ports, so a script that binds a fixed
+port works alone and breaks when two jobs meet. The one that binds second fails with
+`Address already in use`. That job is `failed` and carries the script's own exit code; it is not
+`lost`, because nothing went wrong with rcm.
+
+There are two ways out:
+
+- Bind `port 0` and let the operating system pick a free port, then pass the number it picked to
+  whatever needs it (a test client, a second process).
+- Put the presets that need the same port in one `concurrency_group` and set
+  `concurrency_scope = "host"`, so only one of them runs on a computer at a time
+  ([concurrency groups across machines](configuration.md#concurrency-groups-across-machines-concurrency_scope)).
+
 ## 7. Two sessions, one tree
 
 Two people testing the same commit should not queue twice.
