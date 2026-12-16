@@ -205,7 +205,7 @@ except install.ServiceError as e:
 " >"$OUT/remove-task.txt" 2>&1 || true
   sleep 2
   local left=""
-  [ -z "$(rules | head -n1)" ] || left="$left rules"
+  [ -z "$(rules | sed -n 1p)" ] || left="$left rules"
   ! task_exists || left="$left task"
   ! health_ok || left="$left server"
   if [ -z "$left" ]; then
@@ -336,7 +336,7 @@ else
 fi
 
 # ── WM44 · WM90 — Public 망의 물음 ─────────────────────────────────────
-pub=$(grep '"category":"Public"' "$OUT/profiles1.jsonl" | head -n1)
+pub=$(grep '"category":"Public"' "$OUT/profiles1.jsonl" | sed -n 1p)
 if [ -z "$pub" ]; then
   unknown WM44 "연결된 망 중 Public 이 없다 — 이 PC 의 망을 Public 으로 두고 다시 돌린다"
   unknown WM90 "연결된 망 중 Public 이 없다"
@@ -350,7 +350,7 @@ else
   rcmcmd "${SETUP[@]}" --force all
   profiles >"$OUT/profiles2.jsonl"
   read -r -p "setup 이 Public 망을 Private 으로 바꿀지 물었나? (y/n) " asked
-  now=$(grep -F "\"name\":\"$netname\"" "$OUT/profiles2.jsonl" | head -n1 | "$PY" -c "import json,sys; print(json.loads(sys.stdin.read() or '{}').get('category',''))")
+  now=$(grep -F "\"name\":\"$netname\"" "$OUT/profiles2.jsonl" | sed -n 1p | "$PY" -c "import json,sys; print(json.loads(sys.stdin.read() or '{}').get('category',''))")
   if [ "$asked" = y ]; then
     pass WM44 "setup 이 물었다(시험하는 사람이 확인했다). 물음 앞의 규칙은 $(wc -l <"$OUT/rules3.jsonl" | tr -d ' ') 개였다"
   else
@@ -359,7 +359,7 @@ else
   want=Public
   [ "$M17_ANSWER" = y ] && want=Private
   rules >"$OUT/rules4.jsonl"
-  if [ "$now" = "$want" ] && [ -n "$(rules | head -n1)" ]; then
+  if [ "$now" = "$want" ] && [ -n "$(rules | sed -n 1p)" ]; then
     pass WM90 "답 $M17_ANSWER 뒤 $netname 은 $now 이고 규칙은 그대로 $(wc -l <"$OUT/rules4.jsonl" | tr -d ' ') 개다"
   else
     fail WM90 "답 $M17_ANSWER 뒤 $netname 은 ${now:-?} 인데 $want 이어야 한다(out/profiles2.jsonl)"
