@@ -8,10 +8,11 @@ of a key bumps that number and is listed here.
 ## [Unreleased]
 
 ### Added
-- **rcm runs on Windows 11 itself, as a client and as a worker, without WSL (M5y).** The coordinator
-  stays on macOS or Linux: its commands, such as `rcm serve`, stop on Windows with one line and exit 2
-  before they write anything. `rcm setup --role worker` writes a Task Scheduler file meant to start the
-  worker with Windows, and prints the line that registers it in an administrator window. Starting
+- **rcm runs on Windows 11 itself, as a client and as a worker, without WSL (M5y).** Setting the
+  coordinator up as a service (`rcm setup --role coordinator`) stops on Windows with one line and exit
+  2 before it writes anything; running the coordinator itself is described in the entry "The
+  coordinator runs on Windows 11" below. `rcm setup --role worker` writes a Task Scheduler file meant
+  to start the worker with Windows, and prints the line that registers it in an administrator window. Starting
   without a sign-in has not been verified over a real restart yet. A job ends with everything it
   started, also when the worker stops or dies. A snapshot or commit with a name Windows cannot hold is
   refused, and the job's log names the file. Jobs for `sh` or `bash` still belong on macOS, Linux or a
