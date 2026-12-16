@@ -59,9 +59,25 @@ def test_wm81_a_release_from_before_the_windows_binary_places_macos_and_says_not
     assert "Rust workers will run the Python worker" not in rig.text()
 
 
-def test_wm81_a_second_run_does_not_download_again_when_both_binaries_are_in_place(rig):
+def test_wm81_a_folder_with_both_binaries_is_already_placed_and_one_without_the_windows_one_is_not(
+    rig,
+):
+    from remote_ci_monitor import install
+
     rig.release.publish(VERSION)
     assert rig.run() == 0, rig.text()
-    asked = len(rig.release.requests)
+    base = rig.binaries_folder() / VERSION
+    assert all(install._already_placed(base, t) for t in ci.RUST_TARGETS)  # 다시 받지 않는다
+    (base / WIN / "rcmw.exe").unlink()
+    assert install._already_placed(base, ci.RUST_TARGETS[0])
+    assert not install._already_placed(base, ci.RUST_TARGETS[1])  # 줄이 있는데 파일이 없다
+
+
+def test_wm81_a_sums_file_without_the_windows_line_counts_as_a_release_without_it(rig):
+    from remote_ci_monitor import install
+
+    rig.release.publish(VERSION, windows=False)
     assert rig.run() == 0, rig.text()
-    assert [n for _v, n in rig.release.requests[asked:] if n in (WIN_ASSET, "rcmw-" + MAC)] == []
+    base = rig.binaries_folder() / VERSION
+    assert install._already_placed(base, ci.RUST_TARGETS[0])
+    assert install._already_placed(base, ci.RUST_TARGETS[1])  # 그 릴리스가 싣지 않은 것이다
