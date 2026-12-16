@@ -44,17 +44,32 @@ SERVER_SIDE = (
     "become",
 )
 
-#: 날것이어도 되는 자리: (모듈, 호출 글자) -> 이유. 비어 있는 것이 정상이다.
-#: 새 항목은 이유가 있어야 한다.
-ALLOWED: dict[tuple[str, str], str] = {}
+#: 날것이어도 되는 자리: (모듈, 호출 글자) -> 이유. 새 항목은 이유가 있어야 한다.
+ALLOWED: dict[tuple[str, str], str] = {
+    ("release_secrets", "<path>.rmdir"): (
+        "빈 폴더 치우기 — rmdir 는 비어 있을 때만 지우고 아니면 OSError 라 그대로 둔다(`_rmdir` 가 "
+        "삼킨다). 읽는 중인 파일을 지우는 일이 아니라서 다시 해 볼 일이 없다"
+    ),
+    ("become", "<path>.rmdir"): (
+        "인계 뒤 빈 데이터 폴더 치우기 — 비었을 때만 지워지고 아니면 남겨 둔다. 파일을 지우지 "
+        "않으므로 읽는 중인 파일에 막힐 일이 없다"
+    ),
+}
 
 RAW_FUNCTIONS = {
     ("os", "replace"),
     ("os", "rename"),
     ("os", "unlink"),
     ("os", "remove"),
+    ("os", "rmdir"),
     ("shutil", "rmtree"),
     ("shutil", "move"),
+}
+
+#: `from <모듈> import <이름>` 으로 날것을 들여오는 것도 같은 호출이다
+RAW_IMPORTS = {
+    "os": {"replace", "rename", "unlink", "remove", "rmdir"},
+    "shutil": {"rmtree", "move"},
 }
 
 
@@ -63,12 +78,19 @@ def raw_calls(module: str) -> list[tuple[int, str]]:
     tree = ast.parse((SRC / f"{module}.py").read_text(encoding="utf-8"))
     found: list[tuple[int, str]] = []
     for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module in RAW_IMPORTS:
+            for alias in node.names:
+                if alias.name in RAW_IMPORTS[node.module]:
+                    found.append((node.lineno, f"from {node.module} import {alias.name}"))
+            continue
         if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
             continue
         attr, owner = node.func.attr, node.func.value
         if isinstance(owner, ast.Name) and (owner.id, attr) in RAW_FUNCTIONS:
             found.append((node.lineno, f"{owner.id}.{attr}"))
-        elif attr == "unlink" and not (isinstance(owner, ast.Name) and owner.id == "fsops"):
+        elif attr in ("unlink", "rmdir") and not (
+            isinstance(owner, ast.Name) and owner.id == "fsops"
+        ):
             found.append((node.lineno, f"<path>.{attr}"))
         elif (
             attr in ("replace", "rename")
@@ -100,26 +122,33 @@ def test_f17_every_allowed_entry_still_matches_a_call_and_names_a_reason():
 
 
 def test_f17_the_guard_sees_a_raw_call(tmp_path, monkeypatch):
-    # 조사기가 눈이 먼 것이 아님: 날것 네 가지를 심은 가짜 모듈에서 모두 찾는다
+    # 조사기가 눈이 먼 것이 아님: 날것을 심은 가짜 모듈에서 모두 찾는다 — 이름을 들여와 부르는
+    # `from os import replace` 도 같은 호출이다(R2-4)
     fake = tmp_path / "fake_mod.py"
     fake.write_text(
         "import os, shutil\n"
+        "from os import replace, getcwd\n"
+        "from shutil import rmtree as drop\n"
         "def f(p, q):\n"
         "    os.replace(p, q)\n"
         "    os.rename(p, q)\n"
         "    shutil.rmtree(p)\n"
         "    p.unlink(missing_ok=True)\n"
         "    p.replace(q)\n"
+        "    p.rmdir()\n"
         "    'x'.replace('a', 'b')\n",
         encoding="utf-8",
     )
     monkeypatch.setitem(globals(), "SRC", tmp_path)
     assert [t for _, t in raw_calls("fake_mod")] == [
+        "from os import replace",
+        "from shutil import rmtree",
         "os.replace",
         "os.rename",
         "shutil.rmtree",
         "<path>.unlink",
         "<path>.replace",
+        "<path>.rmdir",
     ]
 
 
