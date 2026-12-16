@@ -15,6 +15,7 @@ from __future__ import annotations
 import ipaddress
 import socket
 import sys
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -244,3 +245,102 @@ def test_wm20_each_send_is_made_on_the_interface_set_just_before_it(pc):
         f"send on {TAILSCALE}",
         "set 0.0.0.0",
     ]
+
+
+def test_wm20_a_send_holds_the_lock_from_the_first_setting_to_the_last_reset(pc):
+    # R2-2: 응답기 스레드의 광고와 stop() 의 goodbye 가 같은 소켓의 `IP_MULTICAST_IF` 를 번갈아
+    # 바꾸면 한 패킷이 다른 인터페이스로 나간다 — 한 번의 전송 내내 잠금을 쥐고 있어야 한다
+    held: list[bool] = []
+    one: mdns.Responder
+
+    class Watching(FakeSocket):
+        def setsockopt(self, level, option, value):
+            lock = getattr(one, "_send_lock", None)
+            held.append(lock is not None and lock.locked())
+            super().setsockopt(level, option, value)
+
+        def sendto(self, payload, dest):
+            lock = getattr(one, "_send_lock", None)
+            held.append(lock is not None and lock.locked())
+            return super().sendto(payload, dest)
+
+    one = responder(Watching())
+    one._send(b"announce")
+    assert held == [True] * 5  # 설정 · 보내기 · 설정 · 보내기 · 되돌리기
+    assert not one._send_lock.locked()
+
+
+def test_wm20_two_threads_sending_at_once_do_not_mix_their_interfaces(pc, monkeypatch):
+    # R2-2: A 가 첫 인터페이스에서 보내는 중에 B 가 들어오면, 잠금이 없을 때 B 가 소켓의
+    # 인터페이스를 바꿔 놓아 A 의 다음 패킷이 엉뚱한 쪽으로 나간다. B 가 잠금 앞에서 기다린 뒤에야
+    # A 를 푼다
+    entered, release, b_waits = threading.Event(), threading.Event(), threading.Event()
+
+    class Blocking(FakeSocket):
+        def sendto(self, payload, dest):
+            if payload == b"A" and not self.sent:
+                entered.set()
+                assert release.wait(5)
+            return super().sendto(payload, dest)
+
+    class Watched:
+        """B 가 잠금을 잡으려 할 때 알려 주는 잠금."""
+
+        def __init__(self) -> None:
+            self.inner = threading.Lock()
+
+        def acquire(self, *args, **kwargs):
+            if threading.current_thread().name == "sender-b":
+                b_waits.set()
+            return self.inner.acquire(*args, **kwargs)
+
+        def release(self) -> None:
+            self.inner.release()
+
+        def locked(self) -> bool:
+            return self.inner.locked()
+
+        def __enter__(self):
+            self.acquire()
+            return self
+
+        def __exit__(self, *exc) -> None:
+            self.release()
+
+    sock = Blocking()
+    one = responder(sock)
+    monkeypatch.setattr(one, "_send_lock", Watched(), raising=False)
+    a = threading.Thread(target=one._send, args=(b"A",), name="sender-a")
+    b = threading.Thread(target=one._send, args=(b"B",), name="sender-b")
+    a.start()
+    assert entered.wait(5)
+    b.start()
+    assert b_waits.wait(5), "B never reached the send lock"
+    release.set()
+    a.join(5)
+    b.join(5)
+    assert sock.sent == [
+        (WIFI, b"A", GROUP),
+        (TAILSCALE, b"A", GROUP),
+        (WIFI, b"B", GROUP),
+        (TAILSCALE, b"B", GROUP),
+    ]
+
+
+def test_wm20_stop_ends_the_responder_thread_before_it_says_goodbye(pc):
+    # R2-2: 스레드가 아직 광고를 보내는 중에 goodbye 를 보내면 둘이 소켓을 두고 다툰다
+    order: list[str] = []
+
+    class Ordered(FakeSocket):
+        def sendto(self, payload, dest):
+            order.append("send")
+            return super().sendto(payload, dest)
+
+    class Thread:
+        def join(self, timeout=None):
+            order.append("join")
+
+    one = responder(Ordered())
+    one._thread = Thread()  # type: ignore[assignment]
+    one.stop()
+    assert order == ["join", "send", "send"]

@@ -33593,18 +33593,30 @@ MUTANTS = (
         name="win-mdns-sends-before-setting-the-interface",
         path="src/remote_ci_monitor/mdns.py",
         old=(
-            "                sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, "
+            "                    sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, "
             "socket.inet_aton(ip))\n"
-            "                sock.sendto(payload, group)\n"
+            "                    sock.sendto(payload, group)\n"
         ),
         new=(
-            "                sock.sendto(payload, group)\n"
-            "                sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, "
+            "                    sock.sendto(payload, group)\n"
+            "                    sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, "
             "socket.inet_aton(ip))\n"
         ),
         tests=(
             "tests/test_m14_pr4_mdns.py::"
             "test_wm20_each_send_is_made_on_the_interface_set_just_before_it",
+        ),
+    ),
+    Mutant(
+        name="win-mdns-send-without-the-lock",
+        path="src/remote_ci_monitor/mdns.py",
+        old="        with self._send_lock:\n            for ip in ips:\n",
+        new="        if True:\n            for ip in ips:\n",
+        tests=(
+            "tests/test_m14_pr4_mdns.py::"
+            "test_wm20_a_send_holds_the_lock_from_the_first_setting_to_the_last_reset",
+            "tests/test_m14_pr4_mdns.py::"
+            "test_wm20_two_threads_sending_at_once_do_not_mix_their_interfaces",
         ),
     ),
 )

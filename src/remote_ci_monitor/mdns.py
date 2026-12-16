@@ -222,6 +222,9 @@ class Responder:
         self._sock: socket.socket | None = None
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
+        # Windows 의 인터페이스별 전송은 소켓의 `IP_MULTICAST_IF` 를 바꿔 가며 보낸다 — 응답기
+        # 스레드와 stop() 이 동시에 보내도 한 번의 전송이 끝나야 다음이 시작한다
+        self._send_lock = threading.Lock()
         self.error: str | None = None
         self.answered = 0
         self.send_failures = 0  # 연속 송신 실패 수(성공하면 0)
@@ -323,15 +326,18 @@ class Responder:
             return
         sent = False
         first: OSError | None = None
-        for ip in ips:
-            try:
-                sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(ip))
-                sock.sendto(payload, group)
-                sent = True
-            except OSError as e:
-                first = first or e
-        with contextlib.suppress(OSError):
-            sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton("0.0.0.0"))
+        with self._send_lock:
+            for ip in ips:
+                try:
+                    sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(ip))
+                    sock.sendto(payload, group)
+                    sent = True
+                except OSError as e:
+                    first = first or e
+            with contextlib.suppress(OSError):
+                sock.setsockopt(
+                    socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton("0.0.0.0")
+                )
         if not sent and first is not None:
             raise first
 
@@ -394,6 +400,9 @@ class Responder:
 
     def stop(self) -> None:
         self._stop.set()
+        # 스레드가 끝난 뒤에 goodbye 를 보낸다 — 아직 광고를 보내는 중이면 둘이 소켓을 두고 다툰다
+        if self._thread is not None:
+            self._thread.join(timeout=2)
         if self._sock is not None:
             try:
                 if winapi.IS_WINDOWS:  # 광고와 같은 길 — 인터페이스마다(F53)
@@ -402,8 +411,6 @@ class Responder:
                     self._sock.sendto(self.goodbye(), (MDNS_GROUP, self.mdns_port))
             except OSError:
                 pass
-        if self._thread is not None:
-            self._thread.join(timeout=2)
         if self._sock is not None:
             try:
                 self._sock.close()
