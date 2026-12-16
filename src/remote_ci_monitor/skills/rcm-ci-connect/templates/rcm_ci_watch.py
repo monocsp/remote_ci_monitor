@@ -1052,7 +1052,8 @@ class Round:
             now_doc = self.job(job)
             if now_doc is None:
                 return  # 못 읽었다 — 다음 바퀴
-            if now_doc.get("state") in TERMINAL:
+            # `retried` 도 끝난 시도다(TERMINAL 에 없을 뿐) — 취소할 것이 남지 않았다
+            if now_doc.get("state") in (*TERMINAL, "retried"):
                 entry.pop("cancel_retry", None)
             elif self.cancel(job, str(retry)):
                 entry.pop("cancel_retry", None)
