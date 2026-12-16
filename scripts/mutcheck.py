@@ -34736,6 +34736,17 @@ MUTANTS = (
             "test_wm81_the_installer_places_the_macos_and_the_windows_binary_with_one_sums_file",
         ),
     ),
+    Mutant(
+        # 골든의 `win32` 줄이 없다 — Windows 의 Python 워커가 보내는 꼴이 모두 차이가 된다(WM74)
+        name="m17-golden-win32-lines-missing",
+        path="tests/golden/worker/allowed.json",
+        old='    "win32": [\n',
+        new='    "win32-off": [\n',
+        tests=(
+            "tests/test_m17_r3_golden.py::"
+            "test_wm74_a_windows_python_worker_matches_the_golden_recorded_on_macos",
+        ),
+    ),
 )
 
 
