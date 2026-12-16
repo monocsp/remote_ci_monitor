@@ -66,3 +66,96 @@ test("RQ35 the input rows are not changed", () => {
   assert.ok(!("sameComputer" in rows[0]) && !("sameComputer" in rows[1]));
   assert.notStrictEqual(g.rows, rows);
 });
+
+// ── 보강(batch-2): 망가진 입력과 문서가 없을 때의 머리 글 ──────────────────────────────────────
+
+test("RQ35 a non-string or empty host_key counts as no key — each such row is its own computer", () => {
+  const machines = [
+    { id: "n1", host_key: 7 },
+    { id: "n2", host_key: 7 },
+    { id: "e1", host_key: "" },
+    { id: "e2", host_key: "" },
+    { id: "o1", host_key: {} },
+    { id: "o2", host_key: {} },
+  ];
+  const g = rcm.groupMachineRows(rowsOf(machines), machines);
+  assert.deepStrictEqual(g.rows.map((r) => r.sameComputer), [false, false, false, false, false, false]);
+  assert.strictEqual(g.computers, 6);
+  assert.strictEqual(g.workers, 6);
+});
+
+test("RQ35 a row whose id is missing from machines is its own computer", () => {
+  const machines = [{ id: "a", host_key: "k" }];
+  const rows = [{ id: "a" }, { id: "ghost" }, { id: "ghost2" }, { id: "a2" }];
+  const g = rcm.groupMachineRows(rows, machines);
+  assert.deepStrictEqual(g.rows.map((r) => r.sameComputer), [false, false, false, false]);
+  assert.strictEqual(g.computers, 4);
+  assert.strictEqual(g.workers, 4);
+});
+
+test("RQ35 a duplicate id in machines keeps the first host_key", () => {
+  const machines = [
+    { id: "a", host_key: "k1" },
+    { id: "a", host_key: "k2" },
+    { id: "b", host_key: "k2" },
+    { id: "c", host_key: "k1" },
+  ];
+  const rows = [{ id: "a" }, { id: "b" }, { id: "c" }];
+  const g = rcm.groupMachineRows(rows, machines);
+  assert.deepStrictEqual(g.rows.map((r) => r.id), ["a", "c", "b"]);
+  assert.deepStrictEqual(g.rows.map((r) => r.sameComputer), [false, true, false]);
+  assert.strictEqual(g.computers, 2);
+});
+
+test("RQ35 a host_key named like an Object.prototype member still groups", () => {
+  const machines = [
+    { id: "a", host_key: "__proto__" },
+    { id: "b", host_key: "constructor" },
+    { id: "c", host_key: "__proto__" },
+    { id: "d", host_key: "constructor" },
+    { id: "e", host_key: "hasOwnProperty" },
+  ];
+  const g = rcm.groupMachineRows(rowsOf(machines), machines);
+  assert.deepStrictEqual(g.rows.map((r) => r.id), ["a", "c", "b", "d", "e"]);
+  assert.deepStrictEqual(g.rows.map((r) => r.sameComputer), [false, true, false, true, false]);
+  assert.strictEqual(g.computers, 3);
+  assert.strictEqual(g.workers, 5);
+});
+
+test("RQ35 garbage input does not throw", () => {
+  for (const [rows, machines] of [
+    [null, null],
+    [undefined, undefined],
+    ["x", 5],
+    [[null, 3, "s", undefined, {}], [null, 3, "s", undefined, { id: "a", host_key: "k" }]],
+    [[{ id: "a" }], { id: "a", host_key: "k" }],
+  ]) {
+    const g = rcm.groupMachineRows(rows, machines);
+    assert.ok(Array.isArray(g.rows));
+    assert.ok(Number.isInteger(g.computers) && Number.isInteger(g.workers));
+  }
+  const g = rcm.groupMachineRows([null, 3, { id: "a" }], [{ id: "a", host_key: "k" }]);
+  assert.strictEqual(g.workers, 3);
+  assert.strictEqual(g.computers, 3);
+});
+
+// 문서(`/api/machines`)가 아직 없거나 못 받았을 때는 컴퓨터 수를 모른다 — 요약 수를 「컴퓨터」로
+// 말하지 않고 옛 「N machines」를 그대로 둔다(`host_key` 는 문서에만 있다).
+test("RQ35 the digest says machines, not computers, while there is no machines document", () => {
+  assert.strictEqual(rcm.machinesDigest(null, 3, 0, "en"), "3 machines");
+  assert.strictEqual(rcm.machinesDigest(null, 3, 2, "en"), "3 machines · 2 check failed");
+  assert.strictEqual(rcm.machinesDigest(null, 3, 0, "ko"), "머신 3대");
+  assert.strictEqual(rcm.machinesDigest(null, 0, 0, "en"), "");
+});
+
+test("RQ35 the digest counts computers once the machines document has host_key", () => {
+  const machines = [
+    { id: "a", host_key: "k" },
+    { id: "b", host_key: "k" },
+    { id: "c", host_key: "z" },
+  ];
+  const g = rcm.groupMachineRows(rowsOf(machines), machines);
+  assert.strictEqual(rcm.machinesDigest(g, 3, 0, "en"), "2 computers · 3 workers");
+  assert.strictEqual(rcm.machinesDigest(g, 3, 1, "en"), "2 computers · 3 workers · 1 check failed");
+  assert.strictEqual(rcm.machinesDigest(g, 3, 0, "ko"), "컴퓨터 2대 · 워커 3개");
+});

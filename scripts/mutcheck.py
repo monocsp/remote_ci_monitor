@@ -697,9 +697,18 @@ MUTANTS = (
         name="m15-web-machines-count-per-id",
         path="src/remote_ci_monitor/web/app.js",
         old=(
-            "    var computers = keys.length + nulls;  // mutcheck: m15-web-machines-count-per-id\n"
+            "    var computers = byKey.size + nulls;  // mutcheck: m15-web-machines-count-per-id\n"
         ),
         new="    var computers = list.length;\n",
+        tests=("tests/web/machines_group_m15.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 표 문서가 없을 때의 머리 글이 옛 「N machines」 대신 「N computers」를 말한다
+        name="m15-web-machines-digest-no-doc-says-computers",
+        path="src/remote_ci_monitor/web/app.js",
+        old='      : T(lang, "machines.count", { n: count });\n',
+        new='      : T(lang, "machines.computers", { n: count });\n',
         tests=("tests/web/machines_group_m15.test.js",),
         runner="node",
     ),
