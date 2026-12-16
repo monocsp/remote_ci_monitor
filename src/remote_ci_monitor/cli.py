@@ -27,6 +27,7 @@ if sys.platform == "win32":
 import argparse
 import contextlib
 import dataclasses
+import errno
 import hashlib
 import importlib.resources
 import ipaddress
@@ -7314,12 +7315,14 @@ def _write_project_copy(target: Path, old: bytes, data: bytes, mode: int) -> Pat
     fd, tmp = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.", suffix=".tmp")
     try:
         try:
-            os.write(fd, data)
+            if os.write(fd, data) != len(data):  # mutcheck: m15-skills-short-write-accepted
+                raise OSError(errno.ENOSPC, "short write")  # 잘린 사본을 올리지 않는다
             os.fchmod(fd, mode)  # mutcheck: m15-skills-mode-dropped
+            os.fsync(fd)
         finally:
             os.close(fd)
         os.replace(tmp, target)
-    except OSError:
+    except BaseException:  # Ctrl-C 에도 임시 파일을 남기지 않는다
         with contextlib.suppress(FileNotFoundError):
             os.unlink(tmp)  # mutcheck: m15-skills-temp-left-on-failure
         raise
@@ -7338,10 +7341,8 @@ def _refresh_project_copy(into: Path, rel: str, data: bytes, force: bool) -> tup
             m = os.lstat(into.joinpath(*parts[: i + 1])).st_mode
         except FileNotFoundError:
             return "absent", ""
-        if not stat.S_ISDIR(m) and not stat.S_ISLNK(m):
-            return "absent", ""  # 폴더 자리에 보통 파일이 있다 — 사본이 있을 수 없다
         dir_modes.append(m)
-        if not stat.S_ISDIR(m):
+        if not stat.S_ISDIR(m):  # 링크 · 파일 · 그 밖: 따라가지 않고 `not_regular`
             break
     dirs_ok = all(stat.S_ISDIR(m) for m in dir_modes)
     target_mode = 0

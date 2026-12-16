@@ -32890,6 +32890,20 @@ MUTANTS = (
         ),
     ),
     Mutant(
+        # 임시 파일에 일부만 쓰여도 모른 체하고 잘린 사본을 올린다
+        name="m15-skills-short-write-accepted",
+        path="src/remote_ci_monitor/cli.py",
+        old=(
+            "            if os.write(fd, data) != len(data):"
+            "  # mutcheck: m15-skills-short-write-accepted\n"
+        ),
+        new="            if False:\n",
+        tests=(
+            "tests/test_skills_refresh_m15.py::"
+            "test_rq70e_a_short_write_never_leaves_a_truncated_copy",
+        ),
+    ),
+    Mutant(
         # 옛 권한의 setuid · setgid · sticky 비트까지 새 사본에 잇는다
         name="m15-skills-mode-high-bits-kept",
         path="src/remote_ci_monitor/cli.py",
