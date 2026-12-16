@@ -60,6 +60,9 @@ choices = ["full", "commit", "fast"]
 default = "full"
 ```
 
+A `string` input takes at most 256 characters; to take more, declare `max_length` on it — see
+[Long inputs](#long-inputs-max_length) below.
+
 Your script can report progress by printing markers at the start of a line:
 
 ```
