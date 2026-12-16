@@ -58,6 +58,7 @@ class Box:
         self.acl_answer: str | None = None
         self.self_tests: list[Path] = []
         self.banner_ok = True
+        self.keyscan = ""
         self.admin = False
         self.logs: list[str] = []
         self.env = ssh_offer.Env(
@@ -96,6 +97,8 @@ class Box:
 
     def _run(self, argv: list[str], timeout: float = 20.0, stderr: bool = False):
         self.runs.append(list(argv))
+        if argv[0] == "ssh-keyscan":
+            return (0, self.keyscan) if self.keyscan else (1, "")
         return 127, ""
 
     def _acl(self, path: Path) -> str | None:
@@ -180,6 +183,40 @@ def test_wm36_a_human_sshd_and_a_standard_account_get_one_line_and_no_sshd_chang
     assert data.startswith(OTHER_CRLF) and data.count(b"rcm-managed") == 1
     assert not any(argv[0] == "sshd" for argv in box.runs)  # 읽기 · 쓰기 모두 없다
     assert box.wanted == []
+
+
+KEYSCAN = (
+    "# 127.0.0.1:22 SSH-2.0-OpenSSH_for_Windows_9.5\n"
+    "127.0.0.1 ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAAB" + "r" * 20 + "\n"
+    "# 127.0.0.1:22 SSH-2.0-OpenSSH_for_Windows_9.5\n"
+    f"127.0.0.1 {HOST_KEY}\n"
+    "127.0.0.1 not-a-key !!\n"
+)
+
+
+def test_wm91_a_standard_account_cannot_read_the_host_keys_so_ssh_keyscan_gives_them(box):
+    # C:/ProgramData/ssh 의 .pub 는 승격 없는 계정이 못 읽는다(이 PC 에서 잼). 그때는 keyscan 이다
+    box.env.host_keys = lambda: []
+    box.keyscan = KEYSCAN
+    box.offer.prepare()
+    assert box.verdicts() == [("prepared", None)]
+    assert box.posts[0]["host_keys"] == [
+        "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAAB" + "r" * 20,
+        HOST_KEY,
+    ]
+    scan = next(argv for argv in box.runs if argv[0] == "ssh-keyscan")
+    assert scan[-1] == "127.0.0.1" and "-p" in scan and scan[scan.index("-p") + 1] == "22"
+
+
+def test_wm91_a_readable_host_key_folder_needs_no_keyscan_and_none_at_all_is_not_prepared(box):
+    box.offer.prepare()
+    assert not any(argv[0] == "ssh-keyscan" for argv in box.runs)
+    box.env.host_keys = lambda: []
+    box.keyscan = ""
+    (box.data / "ssh" / "state.json").unlink()
+    box.posts.clear()
+    box.offer.prepare()
+    assert box.verdicts() == [("not_prepared", "self_test_failed")]
 
 
 def test_wm91_the_key_goes_in_and_out_of_the_users_own_file(box):
