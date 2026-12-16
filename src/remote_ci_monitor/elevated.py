@@ -373,9 +373,8 @@ def rule_differences(name: str, rule: Mapping[str, Any]) -> list[str]:
         for key, want in _rule_wants(name).items()
         if str(rule.get(key, "")).casefold() != want.casefold()
     ]
-    if (
-        _profile_bits(rule.get("profile", "")) != _PROFILES_MADE
-    ):  # mutcheck: win-rule-any-profile-in-place
+    profile = _profile_bits(rule.get("profile", ""))
+    if profile != _PROFILES_MADE:  # mutcheck: win-rule-any-profile-in-place
         found.append("profile")
     if str(rule.get("enabled", "")).strip().casefold() != "true":
         found.append("enabled")
@@ -555,11 +554,11 @@ class _Run:
         found = [p for p in self.profiles() if p["guid"].casefold() == guid.casefold()]
         if len(found) != 1:  # 연결돼 있지 않다 — 기록을 두고 실패로 말한다. 붙은 뒤 다시 한다(F3)
             why = "not connected now" if not found else "listed more than once now"
-            self.soft(
+            self.soft(  # mutcheck: win-not-connected-network-succeeds
                 f"network {_clean(name)} {guid} not reverted: {why}; connect to it and run "
                 "`rcm setup --revert-network` again"
             )
-            return
+            return  # mutcheck: win-not-connected-network-forgotten
         if found[0]["name"] != name:
             self.say(f"network {guid} is not the one rcm changed; it was left as it is")
         elif found[0]["category"] != after:
