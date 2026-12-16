@@ -230,6 +230,16 @@ def test_wm16_three_workers_show_and_each_takes_its_pools_job(stack):
     top = json.loads(rcm("top", "--json", env=env).stdout)
     assert {w["worker"] for w in top["server"]["workers"] if w.get("worker")} == set(pools)
     assert {p["name"] for p in top["pools"]} >= set(pools.values())
+    machines = rcm("machines", "--json", env=env)
+    assert machines.returncode == 0, machines.stdout + machines.stderr
+    # `rcm workers` 는 이 저장소에 없다 — 워커를 한 줄씩 보이는 명령은 `rcm machines` 다
+    # (명세 WM16 의 「rcm workers」). 셋 모두 원격이고 자기 풀의 프리셋만 돌릴 수 있다
+    remote = {m["id"]: m for m in json.loads(machines.stdout)["machines"] if m["kind"] == "remote"}
+    assert {i: m["pool"] for i, m in remote.items()} == pools, remote
+    for name, pool in pools.items():
+        eligible = {p for p, v in remote[name]["presets"].items() if v["state"] == "eligible"}
+        assert eligible == {f"job-{pool}"}, (name, remote[name]["presets"])
+        assert remote[name]["alive"] is True and remote[name]["host"]["os"] == "windows"
 
     for pool in pools.values():
         out = rcm("run", f"job-{pool}", "--timeout", "40", env=env, cwd=stack.tree, timeout=90)
