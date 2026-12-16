@@ -27,6 +27,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from remote_ci_monitor import fsops
 from remote_ci_monitor.config import ReleaseProfile, ReleaseSecret, ServerConfig
 from remote_ci_monitor.core.model import Preset
 
@@ -332,7 +333,7 @@ class SecretStore:
                     fh.write(data)
                     fh.flush()
                     os.fsync(fh.fileno())
-                os.replace(tmp, path)
+                fsops.replace(tmp, path)
             except BaseException:
                 _unlink(Path(tmp))
                 raise
@@ -365,7 +366,7 @@ class SecretStore:
 
 def _unlink(path: Path) -> None:
     try:
-        path.unlink()
+        fsops.unlink(path)
     except FileNotFoundError:
         pass
 

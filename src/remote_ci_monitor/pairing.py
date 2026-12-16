@@ -30,7 +30,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from remote_ci_monitor import winapi, winfiles
+from remote_ci_monitor import fsops, winapi, winfiles
 from remote_ci_monitor.config import ANY_BINDS, LOOPBACK_BINDS, advertise_enabled
 from remote_ci_monitor.core import pairing as cp
 from remote_ci_monitor.core.knock import (
@@ -258,7 +258,7 @@ def load_or_create_pair_key(
 
 def _unlink_quietly(path: Path) -> None:
     try:
-        os.unlink(path)
+        fsops.unlink(path)
     except FileNotFoundError:
         pass
 

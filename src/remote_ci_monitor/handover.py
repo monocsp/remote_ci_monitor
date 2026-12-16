@@ -14,7 +14,6 @@ import json
 import os
 import re
 import secrets
-import shutil
 import socket
 import sys
 import tempfile
@@ -27,6 +26,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
+from remote_ci_monitor import fsops
 from remote_ci_monitor.core import handover as ch
 from remote_ci_monitor.core.model import DEFAULT_POOL, TOKEN_WORKER, UPLOADING
 from remote_ci_monitor.core.pairing import derive_pair_secret
@@ -98,9 +98,9 @@ def write_private(path: Path, data: bytes, mode: int = 0o600) -> None:
             fh.flush()
             os.fsync(fh.fileno())
         os.chmod(tmp, mode)
-        os.replace(tmp, path)
+        fsops.replace(tmp, path)
     except BaseException:
-        tmp.unlink(missing_ok=True)
+        fsops.unlink(tmp, missing_ok=True)
         raise
     _fsync_dir(path.parent)
 
@@ -146,7 +146,7 @@ def write_marker_new(data_dir: Path, doc: dict[str, Any]) -> bool:
         except FileExistsError:
             return False
     finally:
-        tmp.unlink(missing_ok=True)
+        fsops.unlink(tmp, missing_ok=True)
     _fsync_dir(final.parent)
     return True
 
@@ -166,7 +166,7 @@ def move_marker_stale(data_dir: Path, marker: dict[str, Any], log: Callable[[str
     hid = str(marker["id"])
     target = Path(str(marker_path(data_dir)) + STALE_SUFFIX + hid)
     with contextlib.suppress(OSError):
-        os.replace(marker_path(data_dir), target)
+        fsops.replace(marker_path(data_dir), target)
     log(
         f"handover {hid}: handed-over.json has no handover row and no sealed worker token — "
         f"moved it to handed-over.json.stale-{hid}; this server is the coordinator"
@@ -380,7 +380,7 @@ def become_sub(
                 while aside.exists():
                     aside = Path(f"{target}{BEFORE_SUFFIX}{hid}-{n}")
                     n += 1
-                os.replace(target, aside)
+                fsops.replace(target, aside)
             # mutcheck: m9-old-main-no-worker
             write_private(target, text.encode("utf-8"))
     secrets_dir = config_folder(config) / "secrets"
@@ -887,7 +887,7 @@ class HandoverMixin:
                 # mutcheck: m9-retire-secret-in-db
                 tx.put(row)
         except BaseException:
-            shutil.rmtree(folder, ignore_errors=True)
+            fsops.rmtree(folder, ignore_errors=True)
             raise
         self._changed()
         self.log(f"handover {hid}: offered to {target}")
@@ -1005,7 +1005,7 @@ class HandoverMixin:
             }
             last.update(extra or {})
             tx.put_last(last)
-        shutil.rmtree(handover_dir(self.config.data_dir, hid), ignore_errors=True)
+        fsops.rmtree(handover_dir(self.config.data_dir, hid), ignore_errors=True)
         if self._handover_progress.get("id") == hid:
             self._handover_progress = {}
         self._handover_sums = {k: v for k, v in self._handover_sums.items() if k[0] != hid}
@@ -1132,7 +1132,7 @@ class HandoverMixin:
                     "target": row.get("target_name"),
                 }
             )
-        shutil.rmtree(handover_dir(self.config.data_dir, hid), ignore_errors=True)
+        fsops.rmtree(handover_dir(self.config.data_dir, hid), ignore_errors=True)
         self._handover_progress = {}
         self._changed()
         self.log(f"handover {hid}: the target went silent — cancelled")
@@ -1649,7 +1649,7 @@ class HandoverMixin:
             # mutcheck: m9-live-resume-skips-old-worker
             finish_live_services(infile, self.log)  # ③
             with contextlib.suppress(OSError):  # ④
-                in_file_path(data_dir).unlink()
+                fsops.unlink(in_file_path(data_dir))
             self._changed()
             self._start_responder_after_live()
             self.log(f"handover {hid}: this server is the coordinator now ({via})")

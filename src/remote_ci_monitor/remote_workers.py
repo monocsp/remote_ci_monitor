@@ -37,6 +37,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from remote_ci_monitor import fsops
 from remote_ci_monitor.collect import CollectResult
 from remote_ci_monitor.config import _NAME_RE, disconnect_grace
 from remote_ci_monitor.core import artifacts as art
@@ -1436,13 +1437,13 @@ class RemoteWorkersMixin:
                 for h in asked:
                     sent += _add_blob(tar, blob_path(blobs_dir, prefix + h), h)
         except (OSError, tarfile.TarError) as e:
-            part.unlink(missing_ok=True)
+            fsops.unlink(part, missing_ok=True)
             self.log(f"worker tree #{job.id}: blob unavailable ({type(e).__name__})")
             raise _api_error(
                 409, "a requested blob is missing on the server", code="blob_missing"
             ) from None
         except BaseException:
-            part.unlink(missing_ok=True)
+            fsops.unlink(part, missing_ok=True)
             raise
         return part, sent, manifest.total_bytes
 
@@ -1677,13 +1678,13 @@ class RemoteWorkersMixin:
             dest = root / str(job.id)
             dest.mkdir(parents=True, exist_ok=True)
             files = _manifest_from_tar(part, policy.max_files) or []
-            part.replace(dest / "bundle.tar")
+            fsops.replace(part, dest / "bundle.tar")
         except _api_error_type():
-            part.unlink(missing_ok=True)
+            fsops.unlink(part, missing_ok=True)
             self.store.release_bundle_bytes(job.id)
             raise
         except OSError as e:
-            part.unlink(missing_ok=True)
+            fsops.unlink(part, missing_ok=True)
             self.store.release_bundle_bytes(job.id)
             raise _api_error(503, f"cannot store the bundle ({type(e).__name__})") from e
         result = CollectResult(

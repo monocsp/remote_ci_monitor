@@ -17,7 +17,7 @@ from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 from typing import Any
 
-from remote_ci_monitor import winapi, winfiles
+from remote_ci_monitor import fsops, winapi, winfiles
 from remote_ci_monitor.core import outcome, winrules
 from remote_ci_monitor.core.artifacts import collision_key
 from remote_ci_monitor.core.gitref import is_full_sha, short_sha
@@ -310,7 +310,7 @@ def extract_tree(tar_path: Path, workspace: Path) -> int:
     if winapi.IS_WINDOWS:
         return _extract_on_windows(tar_path, workspace)
     if workspace.exists():
-        shutil.rmtree(workspace)
+        fsops.rmtree(workspace)
     workspace.mkdir(parents=True)
     if not hasattr(tarfile, "data_filter"):  # pragma: no cover — 3.11.4 미만
         raise MaterializeError("workspace_failed", error="NoTarfileDataFilter")
@@ -326,7 +326,7 @@ def extract_tree(tar_path: Path, workspace: Path) -> int:
     except MaterializeError:
         raise
     except (tarfile.FilterError, tarfile.TarError, EOFError, OSError) as e:
-        shutil.rmtree(workspace, ignore_errors=True)
+        fsops.rmtree(workspace, ignore_errors=True)
         raise _rejected(e) from e
     return count
 
@@ -375,7 +375,7 @@ def assemble_from_manifest(manifest_path: Path, blobs_dir: Path, workspace: Path
     `blob_missing` — 보존 정리가 지웠거나 손상(--no-cache 재제출).
     """
     if workspace.exists():
-        shutil.rmtree(workspace)
+        fsops.rmtree(workspace)
     workspace.mkdir(parents=True)
     try:
         import json
@@ -383,7 +383,7 @@ def assemble_from_manifest(manifest_path: Path, blobs_dir: Path, workspace: Path
         doc = json.loads(manifest_path.read_text(encoding="utf-8"))
         manifest = validate_manifest(doc, max_bytes=1 << 62)
     except (OSError, ValueError, ManifestError) as e:
-        shutil.rmtree(workspace, ignore_errors=True)
+        fsops.rmtree(workspace, ignore_errors=True)
         raise MaterializeError(
             "workspace_failed", error=type(e).__name__, log=f"manifest unreadable: {e}"
         ) from e
@@ -407,10 +407,10 @@ def assemble_from_manifest(manifest_path: Path, blobs_dir: Path, workspace: Path
                 target.symlink_to(op.target or "")
             count += 1
     except MaterializeError:
-        shutil.rmtree(workspace, ignore_errors=True)
+        fsops.rmtree(workspace, ignore_errors=True)
         raise
     except OSError as e:
-        shutil.rmtree(workspace, ignore_errors=True)
+        fsops.rmtree(workspace, ignore_errors=True)
         raise MaterializeError(
             "workspace_failed", error=type(e).__name__, log=f"cannot assemble workspace: {e}"
         ) from e
@@ -457,12 +457,12 @@ def assemble_tar_from_manifest(manifest_path: Path, blobs_dir: Path, out_path: P
                 else:
                     continue
                 count += 1
-        part.replace(out_path)
+        fsops.replace(part, out_path)
     except MaterializeError:
-        part.unlink(missing_ok=True)
+        fsops.unlink(part, missing_ok=True)
         raise
     except (OSError, tarfile.TarError) as e:
-        part.unlink(missing_ok=True)
+        fsops.unlink(part, missing_ok=True)
         raise MaterializeError(
             "workspace_failed", error=type(e).__name__, log=f"cannot assemble snapshot: {e}"
         ) from e
@@ -492,7 +492,7 @@ def prepare_git_ref(
     if winapi.IS_WINDOWS:
         _clear_on_windows(workspace)
     elif workspace.exists():
-        shutil.rmtree(workspace)
+        fsops.rmtree(workspace)
     log(f"[rcm] fetching {ref or short_sha(sha)} from {repo_name}")
     try:
         ensure_mirror(mirror, repo_url, timeout=timeout, log=log)
@@ -521,7 +521,7 @@ def prepare_git_ref(
     except GitError as e:
         if winapi.IS_WINDOWS:
             winfiles.remove_tree(workspace)
-        shutil.rmtree(workspace, ignore_errors=True)
+        fsops.rmtree(workspace, ignore_errors=True)
         # git 의 stderr 에는 URL·자격 증명·경로가 들어간다 — 구조만 요약으로, 원문은 잡 로그로.
         raise MaterializeError(
             "git_failed", log=f"{e}\n{e.stderr}".strip(), **e.outcome_args()

@@ -3376,7 +3376,7 @@ class App(
                 return workspace, sha
             fsops.rmtree(workspace, ignore_errors=True)
             with contextlib.suppress(OSError):
-                stamp.unlink()
+                fsops.unlink(stamp)
             try:
                 checkout(
                     mirror, workspace, sha, timeout=self.config.server.git_fetch_timeout_seconds
@@ -5824,7 +5824,9 @@ class App(
                         current, tree, current.source.bytes or 0, now
                     )
         finally:
-            tmp.unlink(missing_ok=True)  # 성공이 아닌 모든 끝에서 지운다(409 · 검증 실패 · 예외)
+            fsops.unlink(
+                tmp, missing_ok=True
+            )  # 성공이 아닌 모든 끝에서 지운다(409 · 검증 실패 · 예외)
         if state is None:  # queued 가 됐다 — supersede · 깨우기는 잠금 밖에서 한다(잠금 안은 짧게)
             state = self._after_upload(current)
         self._publish_job(None, job_id)
@@ -5966,11 +5968,13 @@ class App(
                         if not final.exists():  # 있으면 다른 잡이 먼저 올렸다 — 내용이 같다
                             fsops.replace(tmp, final)
                     finally:
-                        tmp.unlink(missing_ok=True)  # 실패 · 중복 · OSError 어느 쪽이든 .part 없음
+                        fsops.unlink(
+                            tmp, missing_ok=True
+                        )  # 실패 · 중복 · OSError 어느 쪽이든 .part 없음
                     got.add(name)
                     stored.append((prefix + name, size))
         except ApiError as e:
-            part.unlink(missing_ok=True)
+            fsops.unlink(part, missing_ok=True)
             self.store.finish(
                 job.id,
                 CANCELLED,
@@ -5982,7 +5986,7 @@ class App(
             self._publish_job(None, job.id)
             raise
         except (tarfile.TarError, EOFError, OSError) as e:
-            part.unlink(missing_ok=True)
+            fsops.unlink(part, missing_ok=True)
             self.store.finish(
                 job.id,
                 CANCELLED,
@@ -5993,7 +5997,7 @@ class App(
             )
             self._publish_job(None, job.id)
             raise ApiError(400, "snapshot rejected: not a valid tar.gz") from e
-        part.unlink(missing_ok=True)
+        fsops.unlink(part, missing_ok=True)
         absent = missing - got
         if absent:
             summary, _code, _args = outcome.summary("snapshot_blobs_missing", count=len(absent))
@@ -6354,11 +6358,11 @@ class App(
         with self._upload_finish_lock:
             current = self.store.get_job(job.id)
             if current is None or current.state != UPLOADING:
-                part.unlink(missing_ok=True)
+                fsops.unlink(part, missing_ok=True)
                 st = current.state if current else "unknown"
                 raise ApiError(409, f"job was {st} during upload", **_upload_conflict(current, st))
             if (job_dir / "manifest.json").exists():
-                part.unlink(missing_ok=True)
+                fsops.unlink(part, missing_ok=True)
                 raise ApiError(
                     409,
                     "job already holds a manifest — send its blobs with X-RCM-Tree: blobs",
@@ -6368,7 +6372,7 @@ class App(
             fsops.replace(part, final)
             self.store.update_source_fields(job.id, uploaded_bytes=received, cached_bytes=0)
             if not self.store.mark_uploaded(job.id, received, self.now_fn()):
-                final.unlink(missing_ok=True)
+                fsops.unlink(final, missing_ok=True)
                 current = self.store.get_job(job.id)
                 state = current.state if current else "unknown"
                 raise ApiError(
@@ -6397,7 +6401,7 @@ class App(
             self._no_supersede.discard(job_id)
 
     def _interrupted(self, job: Job, received: int, part: Path) -> None:
-        part.unlink(missing_ok=True)
+        fsops.unlink(part, missing_ok=True)
         self.store.finish(
             job.id,
             CANCELLED,
@@ -6576,7 +6580,7 @@ class App(
                     current, tree, current.source.bytes or 0, now, reuse=False
                 )
         finally:
-            tmp.unlink(missing_ok=True)
+            fsops.unlink(tmp, missing_ok=True)
         if state is None:  # queued — supersede · 깨우기는 잠금 밖에서
             state = self._after_upload(current)
         self._publish_job(None, new_id)
@@ -8232,7 +8236,7 @@ class Handler(HandoverHandlerMixin, ShelfHandlerMixin, BaseHTTPRequestHandler):
                 self.connection.settimeout(REQUEST_TIMEOUT)
             self.app.log(f"worker tree #{job_id}: {sent} of {total} bytes sent")
         finally:
-            part.unlink(missing_ok=True)
+            fsops.unlink(part, missing_ok=True)
 
     def _no_worker_token(self) -> None:
         """읽기 규칙의 라우트라도 워커 토큰이 제시되면 거절한다(워커 토큰은 `/worker/*` 만)."""

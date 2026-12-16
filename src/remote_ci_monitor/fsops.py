@@ -50,7 +50,7 @@ def rename(src: PathLike, dst: PathLike) -> None:
 
 def unlink(path: PathLike, *, missing_ok: bool = False) -> None:
     """`Path.unlink`. Windows 는 누가 쥐고 있으면(WinError 5 · 32) 2 초까지 다시 한다. 그래도
-    막히면 그 오류를 올린다. 읽기 전용 파일은 풀고 지운다."""
+    막히면 그 오류를 올린다."""
     if not winapi.IS_WINDOWS:
         Path(path).unlink(missing_ok=missing_ok)
         return
@@ -78,4 +78,4 @@ def rmtree(path: PathLike, *, ignore_errors: bool = False) -> None:
         raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), os.fspath(path))
     gone = winfiles.remove_tree(path, clock=_clock, sleep=_sleep)
     if not gone and not ignore_errors:
-        raise PermissionError(errno.EACCES, "still in use by another process", os.fspath(path))
+        raise PermissionError(errno.EACCES, "could not remove it", os.fspath(path))
