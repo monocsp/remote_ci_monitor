@@ -115,7 +115,7 @@ def default_banner(port: int, timeout: float = BANNER_TIMEOUT) -> bool:
 
 
 def host_key_dir() -> Path:
-    """sshd 의 호스트 키 폴더. Windows 는 `%ProgramData%/ssh` 다(공개 키는 누구나 읽는다)."""
+    """sshd 의 호스트 키 폴더. Windows 는 `%ProgramData%/ssh` 다(승격 없는 계정은 못 읽는다)."""
     if winapi.IS_WINDOWS:
         return Path(os.environ.get("ProgramData") or "C:/ProgramData") / "ssh"
     return HOST_KEY_DIR
@@ -429,9 +429,8 @@ class SshOffer:
             return Plan(why="wsl")
         user = env.user()
         if windows:
-            user = (
-                user.lower()
-            )  # Windows 의 이름은 대소문자를 가리지 않는다. 메인은 소문자만 받는다
+            # Windows 의 이름은 대소문자를 가리지 않고 메인은 소문자만 받는다
+            user = user.lower()
         home: Path | None = None
         path: Path | None = None
         explicit = bool(self.ssh_authorized_keys)
