@@ -7,6 +7,12 @@
    보낸다.
 2. 메인이 준 공개키는 `ssh_mac` · `options == "restrict,pty"` · 키 꼴을 모두 확인해야 쓴다. 줄은
    서브가 직접 만든다. 하나라도 어긋나면 쓰지 않고 `not_prepared` 다(위조된 메인에 알릴 것이 없다).
+   Windows 워커도 같은 순서다(M14 §4.4). 계정이 Administrators 그룹이면 sshd 는 사용자 파일이 아니라
+   `administrators_authorized_keys` 만 읽는데 그 파일은 승격해야 고칠 수 있다. 그래서 이 모듈은 어느
+   키 파일에도 쓰지 않고 `admin_keys_need_elevation` 과 `ssh-admin-wanted` 표시만 남긴다. 설치기가
+   먼저 `fetch_main_key` 로 메인의 키를 받아 승격 단계에 넘기고, `installed.json` 이 그 키의 지문 ·
+   이 짝의 id · 만료 전의 줄을 말하는 동안에는 제안도 보내지 않는다(메인이 키를 돌리지 않는다).
+   키를 받은 뒤 하루(`ADMIN_PENDING_GRACE`)는 설치기가 줄을 넣을 시간이라 아무것도 보내지 않는다.
 3. 줄에는 7일짜리 `expiry-time` 이 붙는다. 한 시간마다 남은 기한이 6일보다 짧고 마지막 2H 안에
    메인의 heartbeat 를 받았으면 7일로 다시 쓴다.
 
@@ -33,8 +39,9 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from remote_ci_monitor import paths, winapi
+from remote_ci_monitor import paths, winapi, winfiles
 from remote_ci_monitor import setup as account_setup
+from remote_ci_monitor.client import redact_userinfo
 from remote_ci_monitor.core import pairing as pair_core
 from remote_ci_monitor.core import sshfiles as sf
 
@@ -46,6 +53,14 @@ RETRY_DEVICE_SSH_OFF = 86400.0
 #: 기한을 보는 간격(초)과 「메인과 연락했다」로 치는 길이(2H, H = heartbeat 초)
 TICK_SECONDS = 3600.0
 HOST_KEY_DIR = Path("/etc/ssh")
+#: 승격 없는 쪽이 `state\` 에 남기는 내용 없는 표시 — 「관리자 키 파일에서 바꿀 것이 있다」
+#: (M14 §4.4).
+#: 무엇을 넣고 지울지는 승격된 쪽이 그때 메인에서 받은 키와 `installed.json` 으로 정한다
+ADMIN_WANTED = "ssh-admin-wanted"
+#: 키를 받고 설치기가 줄을 넣기까지 기다리는 시간 ·
+#: 설치 기록의 만료가 지금에서 이보다 멀면 믿지 않는다
+ADMIN_PENDING_GRACE = timedelta(days=1)
+ADMIN_RECORD_MAX = timedelta(days=31)
 HOST_KEY_NAMES = ("ssh_host_ed25519_key.pub", "ssh_host_ecdsa_key.pub", "ssh_host_rsa_key.pub")
 STEP_TIMEOUT = 20.0
 #: 명세 §4.8 의 시한(초) — `sshd -G` · 배너 · 자체 시험의 `ssh`
@@ -107,11 +122,18 @@ def default_banner(port: int, timeout: float = BANNER_TIMEOUT) -> bool:
         return False
 
 
+def host_key_dir() -> Path:
+    """sshd 의 호스트 키 폴더. Windows 는 `%ProgramData%/ssh` 다(승격 없는 계정은 못 읽는다)."""
+    if winapi.IS_WINDOWS:
+        return Path(os.environ.get("ProgramData") or "C:/ProgramData") / "ssh"
+    return HOST_KEY_DIR
+
+
 def default_host_keys() -> list[str]:
     out: list[str] = []
     for name in HOST_KEY_NAMES:
         try:
-            parts = (HOST_KEY_DIR / name).read_text(encoding="utf-8").split()
+            parts = (host_key_dir() / name).read_text(encoding="utf-8").split()
         except OSError:
             continue
         if len(parts) >= 2:
@@ -139,6 +161,50 @@ def default_user() -> str:
         return os.environ.get("USER", "")
 
 
+def default_is_admin() -> bool:
+    """이 계정이 Administrators 그룹인가(Windows). 판정이 실패하면 참이다."""
+    return winapi.is_admin_member()
+
+
+def default_acl_problem(path: Path) -> str | None:
+    """남이 그 파일(없으면 폴더)을 바꿔치울 수 있으면 그 까닭. Windows sshd 는 소유자 · SYSTEM ·
+    Administrators 밖의 누군가가 쓸 수 있는 키 파일을 무시한다(WM38)."""
+    return winfiles.replace_problem(path)
+
+
+def default_installed() -> dict[str, Any]:
+    """`%ProgramData%/rcm/installed.json` — 승격된 단계가 쓰고 사용자도 읽는다. 없거나 못 읽으면
+    빈 사전이다."""
+    from remote_ci_monitor import doctor
+
+    return doctor.read_installed()
+
+
+def default_installed_problem() -> str | None:
+    """`installed.json` 을 믿어도 되는가 — 그 파일과 `%ProgramData%/rcm` 폴더를 승격 없는 쪽이
+    바꿔치울 수 없고 링크도 아니면 None, 아니면 까닭 한 줄. 없는 것은 읽을 것도 없으니 문제가
+    아니다. Windows 만 본다."""
+    if not winapi.IS_WINDOWS:
+        return None
+    folder = Path(os.environ.get("ProgramData") or "C:/ProgramData") / "rcm"
+    for path in (folder, folder / "installed.json"):
+        if not os.path.lexists(path):
+            continue
+        if winfiles.is_reparse(path):
+            return f"{path.name} is a link"
+        problem = winfiles.replace_problem(path)
+        if problem is not None:
+            return f"{path.name}: {problem}"
+    return None
+
+
+def default_mark_admin_wanted() -> None:
+    """`state/ssh-admin-wanted` 에 내용 없는 표시를 남긴다. 승격 없이 쓸 수 있는 자리다."""
+    folder = paths.state_dir()
+    sf.make_folder(folder)
+    sf.atomic_write(folder / ADMIN_WANTED, b"")
+
+
 @dataclass
 class Env:
     """바깥 세계로 나가는 자리 — 시험이 모두 갈아 끼운다."""
@@ -151,6 +217,14 @@ class Env:
     host_keys: Callable[[], list[str]] = default_host_keys
     user: Callable[[], str] = default_user
     now: Callable[[], datetime] = field(default=lambda: datetime.now(UTC))
+    #: Windows 만 쓴다 — 계정이 Administrators 그룹인가 · 키 파일이 남에게 열려 있나 · 표시 쓰기
+    is_admin: Callable[[], bool] = default_is_admin
+    acl_problem: Callable[[Path], str | None] = default_acl_problem
+    mark_admin_wanted: Callable[[], None] = default_mark_admin_wanted
+    #: 관리자 계정만 쓴다 — 설치기가 적은 `installed.json` 의 내용(`ssh.admin_key`)
+    installed: Callable[[], dict[str, Any]] = default_installed
+    #: `installed.json` 을 믿어도 되는가 — 문제가 있으면 그 까닭(없으면 None)
+    installed_problem: Callable[[], str | None] = default_installed_problem
     #: 줄을 쓰기 직전에 부르는 자리(LV168 의 멈춤)
     before_write: Callable[[], None] | None = None
 
@@ -172,7 +246,7 @@ def read_state(data_path: Path) -> dict[str, Any] | None:
 
 def write_state(data_path: Path, doc: dict[str, Any]) -> None:
     path = state_path(data_path)
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    sf.make_folder(path.parent)
     sf.atomic_write(path, json.dumps(doc, indent=1, sort_keys=True).encode(), mode=0o600)
 
 
@@ -212,6 +286,20 @@ def remove_line(data_path: Path) -> bool:
 
 
 # ── 준비 ─────────────────────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class AdminKey:
+    """`fetch_main_key` 의 결과 — 승격된 단계에 데이터로 넘길 것. 키 파일에는 아직 쓰지 않았다."""
+
+    public_key: str
+    fingerprint: str
+    server: str
+    user: str
+    port: int
+    #: 설치기가 `installed.json` 의 `ssh.admin_key.pair_id` 로 적는다(다시 짝지은 메인의 키와
+    #: 섞이지 않게)
+    pair_id: str
 
 
 @dataclass
@@ -277,6 +365,7 @@ class SshOffer:
         heartbeat_seconds: float,
         log: Callable[[str], None],
         env: Env | None = None,
+        server: str = "",
     ):
         self.data_path = Path(data_path)
         self.name = name
@@ -287,6 +376,8 @@ class SshOffer:
         self._heartbeat = heartbeat_seconds
         self.log = log
         self.env = env or Env()
+        #: 메인의 주소(글자). `fetch_main_key` 가 승격된 쪽에 보여 줄 확인 화면에 싣는다
+        self.server = server
         parsed = pair_core.parse_pair_secret(pair_secret)
         self.pair_id, self._k = parsed if parsed else (None, b"")
         self._lock = threading.RLock()
@@ -379,20 +470,129 @@ class SshOffer:
             if not self._should_offer():
                 return
             plan = self.plan()
+            if self.env.platform.startswith("win") and self.env.is_admin():
+                if self._admin_key_installed(plan.why):
+                    return  # 설치기가 넣은 줄이 살아 있다 — 메인이 키를 돌리지 않게 보내지 않는다
+                if self._admin_pending_fresh():
+                    return  # 키를 막 받았다 — 설치기가 줄을 넣을 때까지 기다린다
+            if plan.why == "admin_keys_need_elevation":
+                self._want_admin_key()
             if plan.why is not None:
                 self._offer_not_prepared(plan.why)
                 return
             self._offer_prepared(plan)
 
+    def _own_state(self) -> dict[str, Any]:
+        """이 짝의 상태 파일. 다른 짝의 것(메인을 다시 짝지었다)이면 비어 있는 것으로 본다."""
+        st = read_state(self.data_path)
+        return st if st and st.get("pair_id") == self.pair_id else {}
+
+    def _admin_pending_fresh(self) -> bool:
+        """키를 받은(`admin_pending`) 지 하루가 안 됐나 — 그동안은 제안도 `not_prepared` 도 없다."""
+        st = self._own_state()
+        if st.get("state") != "admin_pending":
+            return False
+        at = _utc(str(st.get("at", "")))
+        if at is None or at.tzinfo is None:
+            return False
+        age = self.env.now() - at
+        return timedelta(0) <= age < ADMIN_PENDING_GRACE  # mutcheck: ssh-admin-grace
+
+    def _admin_key_installed(self, local_why: str | None = None) -> bool:
+        """관리자 키 파일의 설치기 줄이 이 짝이 마지막에 받은 키이고 아직 만료 전인가. 그러면
+        상태를 `admin_installed` 로 적는다. 이 컴퓨터 안의 까닭(`sshd_off` 등)이 있으면 상태에만
+        적고 메인에는 알리지 않는다 — 줄이 살아 있는데 `not_prepared` 를 보내면 메인이 키를 버린다.
+        `installed.json` 은 사용자도 읽는 기록이다."""
+        st = self._own_state()
+        fingerprint = st.get("fingerprint")
+        if st.get("state") not in ("admin_pending", "admin_installed") or not fingerprint:
+            return False
+        key_fp = str(fingerprint)
+        expires = self._admin_record_expiry(key_fp)  # mutcheck: ssh-admin-installed-always
+        if expires is None:
+            return False
+        self._record(
+            "admin_installed",
+            None if local_why == "admin_keys_need_elevation" else local_why,
+            line=None,
+            path=None,
+            fingerprint=fingerprint,
+            expires_at=_iso(expires),
+        )
+        return True
+
+    def _admin_record_expiry(self, fingerprint: str) -> datetime | None:
+        """`installed.json` 의 `ssh.admin_key` 가 이 키 · 이 짝의 것이고 믿을 수 있으며 만료 전이면
+        그 만료 시각, 아니면 None. 만료는 시간대가 있는 글자여야 하고 지금부터 31일 안이어야
+        한다."""
+        env = self.env
+        problem = env.installed_problem()
+        if problem is not None:
+            self.log(f"ssh: installed.json is not trusted ({problem})")
+            return None
+        ssh = env.installed().get("ssh")
+        key = ssh.get("admin_key") if isinstance(ssh, dict) else None
+        if not isinstance(key, dict) or key.get("fingerprint") != fingerprint:
+            return None
+        if key.get("pair_id") != self.pair_id:  # mutcheck: ssh-admin-record-pair-id
+            return None
+        text = key.get("expires_at")
+        expires = _utc(text) if isinstance(text, str) else None
+        now = env.now()
+        if expires is None or expires.tzinfo is None or expires <= now:
+            return None
+        if expires > now + ADMIN_RECORD_MAX:  # mutcheck: ssh-admin-expiry-cap
+            return None
+        return expires
+
+    def fetch_main_key(self) -> AdminKey | None:
+        """관리자 계정이 키 파일 없이 메인의 키만 받는다(M14 §4.4 · 메인 세션의 결정). 설치기가
+        승격하기 앞에 부른다. `prepared` 제안과 답 검사는 `prepare` 와 같고 키 파일 · 자체 시험은
+        건너뛴다. 받으면 상태에 `admin_pending` 과 지문을 적고 키를 돌려준다. 관리자 계정이 아니거나
+        준비할 수 없거나 답이 어긋나면 None 이다."""
+        with self._lock:
+            env = self.env
+            if self._closed or self.pair_id is None:
+                return None
+            if not (env.platform.startswith("win") and env.is_admin()):
+                return None
+            if not self.server:
+                self.log("ssh: the main computer's address is unknown — no key was asked for")
+                return None
+            plan = self.plan(fetch_admin_key=True)
+            if plan.why is not None:
+                self.log(f"ssh: cannot ask the main computer for a key yet ({plan.why})")
+                return None
+            verdict, public = self._ask_prepared(plan)
+            if verdict != "ok" or public is None:
+                return None
+            fingerprint = sf.key_fingerprint(public)  # mutcheck: ssh-fetch-writes-the-key-line
+            self._record(
+                "admin_pending",
+                None,
+                line=None,
+                path=None,
+                fingerprint=fingerprint,
+                host_keys=plan.host_keys,
+                port=plan.port,
+                user=plan.user,
+            )
+            # 주소에 `user:pass@` 가 있어도 승격된 쪽의 확인 화면 · 로그에는 싣지 않는다
+            shown = redact_userinfo(self.server)
+            return AdminKey(public, fingerprint, shown, plan.user, plan.port, self.pair_id)
+
     # ── 로컬 판정 ──────────────────────────────────────────────────────────
 
-    def plan(self) -> Plan:
+    def plan(self, *, fetch_admin_key: bool = False) -> Plan:
+        """`fetch_admin_key` 면 관리자 계정도 `prepared` 로 계획한다. 키 파일 · 자체 시험은 없다."""
         env = self.env
-        if env.platform.startswith("win"):
-            return Plan(why="windows")
-        if env.is_wsl():
+        windows = env.platform.startswith("win")
+        if not windows and env.is_wsl():
             return Plan(why="wsl")
         user = env.user()
+        if windows:
+            # Windows 의 이름은 대소문자를 가리지 않고 메인은 소문자만 받는다
+            user = user.lower()
         home: Path | None = None
         path: Path | None = None
         explicit = bool(self.ssh_authorized_keys)
@@ -411,7 +611,8 @@ class SshOffer:
         sshd_port: int | None = None
         files: list[str] = []
         if port == 22 and not explicit:  # 둘 다 정하지 않았을 때만 sshd 가 알려 준다(§4.8 3a)
-            rc, out = env.run(["sshd", "-G"], timeout=SSHD_G_TIMEOUT)
+            # Windows 는 `sshd -G` 를 부르지 않는다 — 포트는 22, 키 파일은 사용자 파일이다
+            rc, out = (127, "") if windows else env.run(["sshd", "-G"], timeout=SSHD_G_TIMEOUT)
             sshd_port, files = _sshd_values(out) if rc == 0 else (None, [])
         if port == 22 and sshd_port is not None:
             port = sshd_port
@@ -434,13 +635,59 @@ class SshOffer:
         elif not sf.path_safe(str(path)):
             return Plan(why="unsafe_ssh_path")
         if not env.banner(port):  # 시한 2초는 default_banner 의 것
-            return Plan(why="sshd_off")
+            return Plan(why="sshd_off")  # Windows: sshd 가 없고 설치하지 않았어도 같은 낱말이다
+        admin_fetch = False
+        if windows and env.is_admin():  # mutcheck: win-ssh-key-line-wrong-file
+            # 관리자 계정의 키는 승격해야 쓰는 파일에만 둔다. 사용자 파일에 쓰면 승격 없이 도는
+            # 아무 프로세스나 키를 넣어 관리자 토큰을 얻는다(결정 739) — 어느 파일에도 쓰지 않는다
+            if not fetch_admin_key:
+                return Plan(why="admin_keys_need_elevation")
+            admin_fetch = True
+        if windows and not admin_fetch:
+            # 있는 파일은 파일과 그 폴더를 모두 본다 — 폴더를 바꿔치울 수 있으면 파일도 바꾼다
+            for probe in [path, path.parent] if path.exists() else [path.parent]:
+                problem = env.acl_problem(probe) if probe.exists() else None
+                if problem is not None:
+                    self.log(f"ssh: {probe.name} is open to other accounts — {problem}")
+                    return Plan(why="keys_file_shared")
         keys = env.host_keys()
+        if windows:
+            scanned = self._scan_host_keys(port)
+            if keys and scanned and not set(scanned) <= set(keys):  # mutcheck: ssh-scan-compare
+                self.log("ssh: the host keys sshd shows on 127.0.0.1 are not in its key files")
+                return Plan(why="self_test_failed")
+            if not keys:
+                keys = scanned  # 승격 없는 계정은 sshd 의 호스트 키 파일을 못 읽는다
         if not keys or not user or sf.USER_RE.fullmatch(user) is None:
             return Plan(why="self_test_failed")
+        if admin_fetch:
+            return Plan(port=port, user=user, host_keys=keys[:3])  # 줄도 자체 시험도 없다
         if not self._self_test(path, port, user):
             return Plan(why="self_test_failed")
         return Plan(path=path, port=port, user=user, host_keys=keys[:3])
+
+    def _scan_host_keys(self, port: int) -> list[str]:
+        """루프백 `ssh-keyscan` 이 받은 호스트 키(꼴이 맞는 것만, 셋까지). 그 포트에서 대답하는 것이
+        보여 주는 키다 — 이 컴퓨터의 sshd 라고 증명하지는 못한다. 읽을 수 있는 호스트 키 파일이
+        있으면 그것이 먼저고, 스캔은 그 파일과 맞는지 견주는 데 쓴다. 못 받으면 빈 목록이다."""
+        rc, out = self.env.run(
+            ["ssh-keyscan", "-T", "5", "-p", str(port), "127.0.0.1"], timeout=SELFTEST_TIMEOUT
+        )
+        found: list[str] = []
+        for line in out.splitlines() if rc == 0 else []:
+            parts = line.split()
+            if len(parts) == 3 and not line.startswith("#"):
+                key = f"{parts[1]} {parts[2]}"
+                if sf.HOSTKEY_RE.fullmatch(key) and key not in found:
+                    found.append(key)
+        return found[:3]
+
+    def _want_admin_key(self) -> None:
+        """승격된 쪽이 볼 표시. 쓰지 못해도 제안은 그대로 간다 — 표시가 없으면 doctor 가 말한다."""
+        try:
+            self.env.mark_admin_wanted()
+        except (OSError, paths.Moving) as e:
+            self.log(f"ssh: could not leave the {ADMIN_WANTED} mark ({type(e).__name__})")
 
     def _self_test(self, path: Path, port: int, user: str) -> bool:
         """임시 키로 `rcm-selftest` 줄을 쓰고 루프백으로 들어가 본다. 줄과 키는 늘 치운다(LV109)."""
@@ -467,7 +714,7 @@ class SshOffer:
                 [
                     "ssh",
                     "-F",
-                    "/dev/null",
+                    os.devnull,
                     "-o",
                     "BatchMode=yes",
                     "-o",
@@ -475,7 +722,7 @@ class SshOffer:
                     "-o",
                     "StrictHostKeyChecking=no",
                     "-o",
-                    "UserKnownHostsFile=/dev/null",
+                    f"UserKnownHostsFile={os.devnull}",
                     "-o",
                     "ConnectTimeout=5",
                     "-i",
@@ -549,6 +796,15 @@ class SshOffer:
             "renewed_at": extra.pop("renewed_at", None),
             "at": _iso(self.env.now()),
         }
+        fingerprint = extra.pop("fingerprint", None)
+        if fingerprint:  # 관리자 계정만 — POSIX 의 상태 파일 꼴은 그대로다
+            doc["fingerprint"] = fingerprint
+        mine = old if old.get("pair_id") == self.pair_id else {}
+        # `not_prepared` 로 지문을 버린 뒤에도 doctor 가 같은 키인지 가리게 마지막 지문을 남긴다.
+        # 조용한 길(`_admin_key_installed`)은 `fingerprint` 만 보므로 이것으로 되살아나지 않는다
+        last = fingerprint or mine.get("fingerprint") or mine.get("last_fingerprint")
+        if last:
+            doc["last_fingerprint"] = last
         write_state(self.data_path, doc)
 
     def _drop_own_line(self) -> None:
@@ -565,10 +821,17 @@ class SshOffer:
 
     def _offer_prepared(self, plan: Plan) -> None:
         assert plan.path is not None
+        verdict, public = self._ask_prepared(plan)
+        if verdict == "ok" and public is not None:
+            self._write_line(plan, public)
+
+    def _ask_prepared(self, plan: Plan) -> tuple[str, str | None]:
+        """`prepared` 제안을 보내고 답을 검사한다. `("ok", 공개키)` · `("failed", None)`(아무것도
+        적지 않음) · `("off" | "old" | "bad", None)`(자기 줄을 치우고 `not_prepared` 를 적었다)."""
         body = self._body("prepared", user=plan.user, port=plan.port, host_keys=plan.host_keys)
         verdict, doc = self._send(body)
         if verdict == "failed":
-            return
+            return "failed", None
         if verdict in ("off", "old"):
             self._drop_own_line()
             self._record(
@@ -576,7 +839,7 @@ class SshOffer:
                 "device_ssh_off" if verdict == "off" else "old_coordinator",
                 line=None,
             )
-            return
+            return verdict, None
         assert doc is not None
         public, options = doc.get("public_key"), doc.get("options")
         want = (
@@ -593,8 +856,8 @@ class SshOffer:
             self.log("ssh: the main computer's answer did not check out — nothing was written")
             self._drop_own_line()
             self._record("not_prepared", "bad_answer", line=None)
-            return
-        self._write_line(plan, public)
+            return "bad", None
+        return "ok", public
 
     def _write_line(self, plan: Plan, public: str) -> None:
         assert plan.path is not None

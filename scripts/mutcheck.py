@@ -33768,6 +33768,127 @@ MUTANTS = (
             "test_wm28_r21_the_cleanup_compares_with_the_configured_coordinator_data",
         ),
     ),
+    Mutant(
+        # M14 PR6 — 관리자 그룹 계정도 키를 사용자 authorized_keys 에 쓴다. sshd 는 그 계정의
+        # 키를 관리자 키 파일에서만 읽으므로 조용히 안 되고, 승격 없이 도는 프로세스가 키를 넣을
+        # 길이 된다(결정 739, WM114 · WM103)
+        name="win-ssh-key-line-wrong-file",
+        path="src/remote_ci_monitor/ssh_offer.py",
+        old="        if windows and env.is_admin():  # mutcheck: win-ssh-key-line-wrong-file\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_m14_pr6_ssh.py::"
+            "test_wm114_after_the_install_a_key_refresh_leaves_every_key_file_alone",
+            "tests/test_m14_pr6_ssh.py::"
+            "test_wm103_an_administrator_account_gets_no_key_and_the_word_says_elevation",
+        ),
+    ),
+    Mutant(
+        # M14 PR6 — 관리자 판정이 승격 여부를 본다. 승격 없이 도는 관리자 계정은 걸러진 토큰의
+        # 거부 전용 Administrators 항목 때문에 관리자인데도 아니라고 읽힌다(F72 · F73, WM152)
+        name="win-admin-check-uses-elevation",
+        path="src/remote_ci_monitor/winapi.py",
+        old="        return ADMINISTRATORS_SID in _token_group_sids()\n",
+        new="        return is_elevated()\n",
+        tests=(
+            "tests/test_m14_pr6_ssh.py::"
+            "test_wm152_a_deny_only_administrators_entry_makes_the_account_an_administrator",
+        ),
+    ),
+    Mutant(
+        # M14 PR6 리뷰 F5 — 설치 기록을 읽는 길이 늘 「설치됨」이라고 한다. 기록이 없거나 다른 키 ·
+        # 만료 · 믿을 수 없는 파일이어도 조용해져 메인의 키가 닫힌 채로 남는다
+        name="ssh-admin-installed-always",
+        path="src/remote_ci_monitor/ssh_offer.py",
+        old=(
+            "        expires = self._admin_record_expiry(key_fp)"
+            "  # mutcheck: ssh-admin-installed-always\n"
+        ),
+        new="        expires = self.env.now() + timedelta(days=1)\n",
+        tests=(
+            "tests/test_m14_pr6_ssh.py::"
+            "test_wm114_otherwise_it_offers_not_prepared_and_leaves_the_mark",
+            "tests/test_m14_pr6_ssh.py::"
+            "test_wm114_f5_an_installed_file_others_can_replace_is_not_trusted",
+        ),
+    ),
+    Mutant(
+        # M14 PR6 리뷰 F1 — 기록의 짝 id 를 안 본다. 메인을 다시 짝지어도 옛 짝의 줄 때문에
+        # 새 메인의 키가 열리지 않는데 조용하다
+        name="ssh-admin-record-pair-id",
+        path="src/remote_ci_monitor/ssh_offer.py",
+        old=(
+            '        if key.get("pair_id") != self.pair_id:  # mutcheck: ssh-admin-record-pair-id\n'
+        ),
+        new="        if False:\n",
+        tests=(
+            "tests/test_m14_pr6_ssh.py::"
+            "test_wm114_otherwise_it_offers_not_prepared_and_leaves_the_mark",
+        ),
+    ),
+    Mutant(
+        # M14 PR6 리뷰 F5 — 만료의 상한(31일)을 안 본다. 먼 훗날의 만료를 적은 기록 하나로 영원히
+        # 조용해진다
+        name="ssh-admin-expiry-cap",
+        path="src/remote_ci_monitor/ssh_offer.py",
+        old="        if expires > now + ADMIN_RECORD_MAX:  # mutcheck: ssh-admin-expiry-cap\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_m14_pr6_ssh.py::"
+            "test_wm114_otherwise_it_offers_not_prepared_and_leaves_the_mark",
+        ),
+    ),
+    Mutant(
+        # M14 PR6 결정 — 관리자 계정의 키 받기가 키 파일에 줄을 쓴다. 쓰면 승격 없이 도는 아무
+        # 프로세스나 관리자 토큰을 얻는다(결정 739)
+        name="ssh-fetch-writes-the-key-line",
+        path="src/remote_ci_monitor/ssh_offer.py",
+        old=(
+            "            fingerprint = sf.key_fingerprint(public)"
+            "  # mutcheck: ssh-fetch-writes-the-key-line\n"
+        ),
+        new=(
+            "            fingerprint = sf.key_fingerprint(public)\n"
+            "            _write_text(\n"
+            '                Path.home() / ".ssh" / "authorized_keys",\n'
+            '                sf.authorized_line(public, self.pair_id or "", self.env.now()),\n'
+            "            )\n"
+        ),
+        tests=(
+            "tests/test_m14_pr6_ssh.py::"
+            "test_wm114_fetch_main_key_gets_the_key_and_writes_no_key_file",
+        ),
+    ),
+    Mutant(
+        # M14 PR6 리뷰 F3 — 키를 받은 뒤 하루의 기다림이 없다. 설치기가 줄을 넣는 사이에 도는
+        # 한 시간 주기가 not_prepared 를 보내 메인이 방금 준 키를 버린다
+        name="ssh-admin-grace",
+        path="src/remote_ci_monitor/ssh_offer.py",
+        old=(
+            "        return timedelta(0) <= age < ADMIN_PENDING_GRACE"
+            "  # mutcheck: ssh-admin-grace\n"
+        ),
+        new="        return False\n",
+        tests=(
+            "tests/test_m14_pr6_ssh.py::"
+            "test_wm114_f3_between_the_fetch_and_the_install_nothing_is_sent_for_a_day",
+        ),
+    ),
+    Mutant(
+        # M14 PR6 리뷰 F9 — 호스트 키 파일과 루프백 스캔이 달라도 제안한다. 그 포트에서
+        # 다른 것이 대답해도 파일의 키를 알려 주어 메인이 접속하지 못한다
+        name="ssh-scan-compare",
+        path="src/remote_ci_monitor/ssh_offer.py",
+        old=(
+            "            if keys and scanned and not set(scanned) <= set(keys):"
+            "  # mutcheck: ssh-scan-compare\n"
+        ),
+        new="            if False:\n",
+        tests=(
+            "tests/test_m14_pr6_ssh.py::"
+            "test_wm91_f9_host_keys_that_the_files_and_the_scan_disagree_on_are_not_offered",
+        ),
+    ),
 )
 
 

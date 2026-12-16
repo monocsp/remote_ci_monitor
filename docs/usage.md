@@ -1817,8 +1817,9 @@ before each next read, up to a minute for a list and 30 seconds for a window.
   read leaves the list as it is. It shows `ssh rcm-build-01` and says the key was checked on that
   computer (whether the coordinator can reach it is known at the first connection), or why SSH is
   not prepared there: the SSH server is off, it does not accept rcm's key (rcm does not change the
-  settings of an SSH server a person turned on), WSL or Windows, a data folder that is not the
-  default, an unconfirmed home folder, an unusable key path, no ssh tools, or an alias name that was
+  settings of an SSH server a person turned on), WSL, an administrator account on Windows (its key
+  can only be changed from an elevated window), a key file on Windows that other accounts can
+  write, a data folder that is not the default, an unconfirmed home folder, an unusable key path, no ssh tools, or an alias name that was
   taken (then `ssh -F <data_dir>/ssh/config rcm-build-01`). A worker that was not paired has none.
   When the state cannot be read the line says **Could not read the SSH state**, never "not prepared".
 - **Remove** opens a dialog that reads the list again first; until it has, it cannot be confirmed.

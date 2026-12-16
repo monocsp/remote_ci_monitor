@@ -4672,7 +4672,9 @@
   function leaveCanConfirm(phase) { return phase === "ask" || phase === "notyet" || phase === "refused" || phase === "handing_over"; }
 
   var SSH_WHY_KEYS = {
-    sshd_off: "sshd_off", self_test_failed: "self_test_failed", wsl: "not_supported", windows: "not_supported",
+    sshd_off: "sshd_off", self_test_failed: "self_test_failed", wsl: "not_supported",
+    // 1.0.x 서브가 보내는 옛 낱말 `windows` 는 새 서브의 `sshd_off` 와 같이 보인다(M14 §4.4)
+    windows: "sshd_off", admin_keys_need_elevation: "admin_keys_need_elevation", keys_file_shared: "keys_file_shared",
     custom_data_dir: "custom_data_dir", home_mismatch: "home_mismatch", unsafe_ssh_path: "unsafe_ssh_path", no_ssh_keygen: "no_ssh_keygen"
   };
   /** 기기 줄의 SSH 칸(§4.12). `ssh` 가 undefined 면 이 줄은 SSH 를 묻지 않는다(칸이 없다). `{doc, err}` 의 둘 다 null 이면

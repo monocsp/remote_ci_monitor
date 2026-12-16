@@ -7,9 +7,11 @@ rcm 표식이 붙은 줄 하나만 더하고 뺀다. 그 밖의 바이트는 그
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import fnmatch
 import glob
+import hashlib
 import os
 import re
 import secrets
@@ -20,6 +22,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+
+from remote_ci_monitor import winapi
 
 #: 서브 줄의 옵션 — 셸과 명령은 되고 포워딩 · 에이전트 · X11 · `~/.ssh/rc` 는 막힌다(결정 616)
 OPTIONS = "restrict,pty"
@@ -43,12 +47,15 @@ LINE_RE = re.compile(
     r'restrict,pty,expiry-time="(\d{14})Z" (ssh-ed25519 AAAAC3NzaC1lZDI1NTE5[A-Za-z0-9+/]{48})'
     r" rcm-managed pair:([0-9a-f]{32})"
 )
-#: 서브가 보내는 `why` 낱말(§4.12). 메인이 더하는 `alias_taken` · `device_ssh_off` 는 없다
+#: 서브가 보내는 `why` 낱말(§4.12). 메인이 더하는 `alias_taken` · `device_ssh_off` 는 없다.
+#: `windows` 는 1.0.x 서브가 보내는 옛 낱말이라 받기만 한다(M14 §4.4 — 새 서브는 `sshd_off`)
 WHY_FROM_SUB = frozenset(
     {
         "sshd_off",
         "wsl",
         "windows",
+        "admin_keys_need_elevation",
+        "keys_file_shared",
         "home_mismatch",
         "custom_data_dir",
         "unsafe_ssh_path",
@@ -69,6 +76,43 @@ BEFORE_RENAME: Callable[[Path], None] | None = None
 def path_safe(path: str) -> bool:
     """`"` · 줄바꿈 · 제어문자가 없는 경로만 설정 파일 줄에 쓴다(§4.9)."""
     return not any(ch == '"' or ord(ch) < 32 or ord(ch) == 127 for ch in str(path))
+
+
+def fwd(path: Path | str) -> str:
+    """Windows 에서는 역슬래시를 `/` 로 바꾼 경로 글자. ssh 설정은 이 꼴을 읽는다(M14 §4.4). 그 밖의
+    OS 에서는 역슬래시도 파일 이름의 글자라 그대로 둔다."""
+    text = str(path)
+    return text.replace("\\", "/") if winapi.IS_WINDOWS else text
+
+
+def make_folder(path: Path | str) -> None:
+    """폴더를 (없으면 부모까지) 만든다. POSIX 는 모드 0700, Windows 는 나 · SYSTEM ·
+    Administrators 만 여는 폴더다. 이미 있으면 그대로 둔다."""
+    folder = Path(path)
+    if not winapi.IS_WINDOWS:
+        folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+        return
+    if folder.exists():
+        return
+    if folder.parent == folder:
+        raise FileNotFoundError(
+            f"{folder} does not exist"
+        )  # 없는 드라이브 · 루트 — 거슬러 오를 곳이 없다
+    # 없는 부모도 같은 식으로 만든다 — 승격된 프로세스가 `mkdir` 로 만들면 소유자가
+    # Administrators 가 될 수 있어 승격 없는 워커가 나중에 못 쓴다(M14 PR9 의 한 번 승격)
+    make_folder(folder.parent)
+    from remote_ci_monitor import winfiles
+
+    try:
+        winfiles.make_private_folder(folder)
+    except FileExistsError:
+        pass
+
+
+def key_fingerprint(public_key: str) -> str:
+    """`SHA256:<base64>` — `ssh-keygen -l` 이 보이는 꼴. `public_key_ok` 를 지난 키여야 한다."""
+    blob = base64.b64decode(public_key.split()[1])
+    return "SHA256:" + base64.b64encode(hashlib.sha256(blob).digest()).decode().rstrip("=")
 
 
 def public_key_ok(key: Any) -> bool:
@@ -216,6 +260,14 @@ def atomic_write(path: Path | str, data: bytes, *, mode: int | None = None) -> N
         # 끊어진 링크는 쓰지 않는다 — 대상의 폴더를 만들면 `~/.ssh` 밖에 폴더가 생긴다
         raise FileNotFoundError(f"{path} is a link to a missing target")
     folder = target.parent
+    if winapi.IS_WINDOWS:
+        # 모드 비트도 `fchmod` 도 없다 — 나 · SYSTEM · Administrators 만 적힌 접근 목록으로 쓴다.
+        # sshd 가 키 파일에 요구하는 소유자 · 접근 목록과 같다(M14 §4.4)
+        from remote_ci_monitor import winfiles
+
+        make_folder(folder)
+        winfiles.write_private(target, data)
+        return
     if not folder.exists():
         folder.mkdir(parents=True, mode=0o700)
     if mode is None:
@@ -251,10 +303,11 @@ def atomic_write(path: Path | str, data: bytes, *, mode: int | None = None) -> N
 
 
 def _bundle_lines(data_dir: Path | str) -> list[str]:
+    where = fwd(data_dir)  # Windows 는 `/` 로 바꾸고 따옴표로 감싸야 빈칸이 든 경로도 읽힌다
     return [
-        f"# >>> rcm {data_dir} >>>",
-        f'Include "{data_dir}/ssh/config"',
-        f"# <<< rcm {data_dir} <<<",
+        f"# >>> rcm {where} >>>",
+        f'Include "{where}/ssh/config"',
+        f"# <<< rcm {where} <<<",
     ]
 
 
@@ -302,6 +355,7 @@ class Entry:
 
 
 def _q(path: str) -> str:
+    path = fwd(path)
     return f'"{path}"' if re.search(r"\s", path) else path
 
 
@@ -319,7 +373,7 @@ def managed_config(entries: list[Entry], data_dir: Path | str) -> str:
             f"  Port {e.port}",
             f"  IdentityFile {_q(e.key_path)}",
             "  IdentitiesOnly yes",
-            f"  UserKnownHostsFile {_q(f'{data_dir}/ssh/known_hosts')}",
+            f"  UserKnownHostsFile {_q(f'{fwd(data_dir)}/ssh/known_hosts')}",
             f"  HostKeyAlias rcm-{e.name}",
             "  StrictHostKeyChecking yes",
             f"# end rcm device {e.name}",

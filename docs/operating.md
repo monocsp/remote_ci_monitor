@@ -2569,11 +2569,42 @@ that this computer's sshd accepts the key, not that the coordinator can reach it
 
 **It does not turn on or off, and it does not ask when it cannot.** The worker offers
 `not_prepared` with a reason instead: `sshd_off` (sshd is not running; run the install line again,
-it turns sshd on after one administrator password), `wsl`, `windows`, `home_mismatch`,
+it turns sshd on after one administrator password), `wsl`, `home_mismatch`,
 `custom_data_dir` (a worker whose `data_dir` is not `~/.local/share/rcm-worker` and has no
-`ssh_authorized_keys`), `unsafe_ssh_path`, `no_ssh_keygen`, `self_test_failed`. `rcm doctor` has an
+`ssh_authorized_keys`), `unsafe_ssh_path`, `no_ssh_keygen`, `self_test_failed`, and on Windows
+`admin_keys_need_elevation` and `keys_file_shared` (below). A 1.0.x worker on Windows sends the
+old word `windows`; the coordinator still takes it and shows it as `sshd_off`. `rcm doctor` has an
 `ssh` row on both sides and its exit code does not depend on it (a `warn` when the coordinator
 cannot add its `Include` block).
+
+**On Windows.** Both sides write the same files as private files: only the account, SYSTEM and
+Administrators can open them. The coordinator writes its `Include` block with forward slashes and
+quotes, so a path with a space (`C:/Users/First Last/…`) works with Windows' own `ssh`. A worker
+without an sshd says `sshd_off`; the Windows installer installs it. Where the key goes depends on
+the account:
+
+- An account that is not an administrator: the same line, for the same 7 days, goes into
+  `.ssh\authorized_keys` of that account. When another account than the owner, SYSTEM and
+  Administrators can write to that file, Windows' sshd ignores it, so the worker does not write
+  to it and says `keys_file_shared`.
+- An account in the Administrators group, also one that runs without elevation: sshd reads such
+  keys only from `%ProgramData%\ssh\administrators_authorized_keys`, a file only an
+  elevated process can change. The worker never writes to `administrators_authorized_keys` or to
+  the user file. Before the installer elevates, the worker asks the coordinator for its key with
+  the usual offer and only keeps the key's fingerprint; the installer puts one rcm line with that
+  key into the file (valid 30 days) and records it in `%ProgramData%\rcm\installed.json`.
+  While that record holds the key it last received, names this pairing, has not expired and is
+  not more than 31 days ahead, the worker sends no offer at all, so the coordinator keeps the
+  key; a local problem such as `sshd_off` is then only shown by `rcm doctor`. The record is
+  trusted only while other accounts cannot replace it or its folder. For one day after the
+  worker received the key it also sends nothing, so the installer has time to put the line in.
+  While the record is valid, the worker cannot tell whether the coordinator dropped its key (for
+  example after a re-pairing it never saw); run the installer again or wait for the expiry.
+  Otherwise it says `admin_keys_need_elevation` and
+  leaves an empty mark, `ssh-admin-wanted`, in its state folder; the installer changes or removes
+  the line when it runs elevated again, or run `rcm setup --apply-ssh-key` in an administrator
+  window. `rcm leave` leaves that line; it closes by itself when it expires. `rcm doctor` says so,
+  and from 7 days before the expiry it says to run the installer again.
 
 **What removes the line.** `rcm leave` (and the cleanup a worker does when it ends on a verified 401)
 removes exactly the line the worker wrote, and nothing else in the file. A worker that ends for any

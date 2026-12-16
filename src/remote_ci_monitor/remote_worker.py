@@ -4476,6 +4476,7 @@ class RemoteWorker:
             heartbeat_seconds=float(self.heartbeat_seconds),
             log=self.log,
             env=self.ssh_env,
+            server=str(self.client.server),
         )
         self.ssh.start()
 

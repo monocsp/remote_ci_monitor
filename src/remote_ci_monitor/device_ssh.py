@@ -26,7 +26,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from remote_ci_monitor import fsops, paths
+from remote_ci_monitor import fsops, paths, winapi
 from remote_ci_monitor import setup as account_setup
 from remote_ci_monitor.core import devices as core_devices
 from remote_ci_monitor.core import pairing as pair_core
@@ -158,7 +158,7 @@ class DeviceSsh:
         return doc
 
     def _save(self, doc: dict[str, Any]) -> None:
-        self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        sf.make_folder(self.root)
         with contextlib.suppress(OSError):
             os.chmod(self.root, 0o700)
         data = json.dumps(doc, indent=1, sort_keys=True).encode()
@@ -230,7 +230,7 @@ class DeviceSsh:
     def _prepared(self, token: Any, body: dict[str, Any], k: bytes, addr: str) -> dict[str, Any]:
         keys = self.root / "keys"
         try:
-            keys.mkdir(parents=True, exist_ok=True, mode=0o700)
+            sf.make_folder(keys)
             with contextlib.suppress(OSError):
                 os.chmod(self.root, 0o700)
                 os.chmod(keys, 0o700)
@@ -278,10 +278,16 @@ class DeviceSsh:
             public = f"{pub[0]} {pub[1]}"
             if not sf.public_key_ok(public):
                 raise OSError("ssh-keygen made a key of an unexpected shape")
-            os.chmod(tmp, 0o600)
-            os.chmod(f"{tmp}.pub", 0o644)
-            fsops.replace(tmp, keys / name)
-            fsops.replace(f"{tmp}.pub", keys / f"{name}.pub")
+            if winapi.IS_WINDOWS:
+                # 모드 비트가 뜻이 없다 — 만든 키를 읽어 나 · SYSTEM · Administrators 만 여는 파일로
+                # 다시 쓴다(M14 §4.4). 공개 키도 같은 접근 목록이어도 sshd · ssh 는 읽는다
+                sf.atomic_write(keys / name, tmp.read_bytes())
+                sf.atomic_write(keys / f"{name}.pub", Path(f"{tmp}.pub").read_bytes())
+            else:
+                os.chmod(tmp, 0o600)
+                os.chmod(f"{tmp}.pub", 0o644)
+                fsops.replace(tmp, keys / name)
+                fsops.replace(f"{tmp}.pub", keys / f"{name}.pub")
         finally:
             for left in (tmp, Path(f"{tmp}.pub")):
                 with contextlib.suppress(OSError):
@@ -354,7 +360,7 @@ class DeviceSsh:
         self._realias(doc, include, ssh)
         entries = self._entries(doc)
         data = self._data_dir()
-        self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        sf.make_folder(self.root)
         cfg_text = "" if not sf.path_safe(str(data)) else sf.managed_config(entries, data)
         self._write_if_changed(self.root / "config", cfg_text)
         self._write_if_changed(self.root / "known_hosts", sf.known_hosts_text(entries))
