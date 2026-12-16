@@ -859,52 +859,78 @@ class RealWorld(winnet.Real):
             return False
 
 
-# ── 승인과 실행 사이의 쪽지(F2 · R2-1) ────────────────────────────────────────────
+# ── 승인과 실행 사이의 쪽지(F2 · R2-1 · R3) ──────────────────────────────────────
 #
 # 승격된 프로그램은 사용자가 쓸 수 있는 venv 의 코드다(§9 가 받아들인 범위). 승인을 받은 뒤 그
 # 파일이 바뀌면 승인한 일과 다른 일을 할 수 있다. 그 틈을 막으려고 승인 창이 보여 주는 **명령
 # 줄 자체**가 검사를 한다: `python -I -S -B -X utf8 -c "<부트스트랩>" <요청>`. 부트스트랩은 표준
-# 라이브러리만 쓰고, rcm 의 어떤 파일도 가져오기 전에 꾸러미 전체(하위 폴더까지)의 SHA-256 을
-# 요청이 싣고 온 것과 견준다. 맞지 않으면 아무것도 가져오지 않고 종료 2 다. 견주고 나서야
-# `remote_ci_monitor.elevated` 를 가져와 `main` 을 부른다. `-S` 라 `.pth` · `sitecustomize` 도
-# 돌지 않고, 바이트코드는 새 폴더(`pycache_prefix`)로만 오가서 사용자의 `__pycache__` 에 심은
-# `.pyc` 는 읽히지 않는다. 덮지 못하는 것: 파이썬 설치 자체(표준 라이브러리).
+# 라이브러리만 쓰고, 꾸러미 폴더를 **한 번** 걷으며 가져올 수 있는 파일의 바이트를 사전
+# `{상대 경로: 바이트}` 로 읽는다. 쪽지(SHA-256)는 바로 그 바이트로 만들어 요청이 싣고 온 것과
+# 견준다. 맞지 않으면 아무것도 가져오지 않고 종료 2 다.
 #
-# 승격 없는 쪽(`package_digest`)과 부트스트랩이 **같은 코드**(`TREE_DIGEST`)로 쪽지를 만든다.
-# 다른 승격된 진입점(PR9)은 `bootstrap_arguments` 로 같은 길을 쓴다.
+# 견준 뒤에도 디스크에서 다시 읽지 않는다. 꾸러미의 부모 폴더는 `sys.path` 에 넣지 않고(곁 파일이
+# 표준 라이브러리를 가릴 수 없다), `sys.meta_path` 맨 앞의 찾기가 `remote_ci_monitor` 와
+# `remote_ci_monitor.*` 를 그 사전의 바이트에서 컴파일해 준다(`.py` 만 — 컴파일된 파일이 꾸러미
+# 안에 있으면 종료 2). 바이트코드는 읽지도 쓰지도 않는다. 그 밖의 이름은 `-I -S` 의 기본
+# 가져오기 길 — 파이썬 설치의 표준 라이브러리 — 로 간다. 덮지 못하는 것: 파이썬 설치 자체.
+#
+# 승격 없는 쪽(`package_digest`)과 부트스트랩이 **같은 코드**(`TREE_READ` · `TREE_HASH`)로 쪽지를
+# 만든다. 다른 승격된 진입점(PR9)은 `bootstrap_arguments` 로 같은 길을 쓴다.
 
-#: 쪽지를 만드는 식 하나. 부트스트랩에 글자 그대로 들어가고 `package_digest` 가 같은 글을 계산한다.
-#: 이름과 길이와 내용을 차례로 먹인다 — 파일 경계를 속일 수 없다. 가져올 수 있는 파일만 센다
-#: (탐색기가 만드는 `desktop.ini` 같은 것에 걸려 헛되이 거절하지 않는다).
-TREE_DIGEST = (
-    "lambda r:hashlib.sha256(b''.join(q.encode()+b'\\0'+str(len(b)).encode()+b'\\0'+b "
+#: 꾸러미 폴더를 걸어 `{상대 경로: 바이트}` 를 만드는 식. 부트스트랩에 글자 그대로 들어가고
+#: `package_files` 가 같은 글을 계산한다. 가져올 수 있는 파일만 센다(탐색기가 만드는
+#: `desktop.ini` 같은 것에 걸려 헛되이 거절하지 않는다). `__pycache__` 는 읽지 않는다.
+TREE_READ = (
+    "lambda r:{q:open(os.path.join(r,q),'rb').read() "
     "for q in sorted(os.path.relpath(os.path.join(a,f),r).replace(os.sep,'/') "
     "for a,_,fs in os.walk(r) "  # mutcheck: win-digest-not-recursive
     "for f in fs if f.lower().endswith(('.py','.pyw','.pyc','.pyd','.so'))) "
-    "if '__pycache__' not in q.split('/') "
-    "for b in [open(os.path.join(r,q),'rb').read()])).hexdigest()"
+    "if '__pycache__' not in q.split('/')}"
 )
-_tree_digest = eval(TREE_DIGEST, {"hashlib": hashlib, "os": os})  # noqa: S307  (우리 글)
+#: 그 사전의 쪽지 — 이름과 길이와 내용을 차례로 먹인다. 파일 경계를 속일 수 없다.
+TREE_HASH = (
+    "lambda S:hashlib.sha256(b''.join(q.encode()+b'\\0'+str(len(b)).encode()+b'\\0'+b "
+    "for q,b in sorted(S.items()))).hexdigest()"
+)
+_tree_read = eval(TREE_READ, {"os": os})  # noqa: S307  (우리 글)
+_tree_hash = eval(TREE_HASH, {"hashlib": hashlib})  # noqa: S307  (우리 글)
 LINE_CHANGED = "the rcm files changed between the prompt and the run; nothing was done"
+COMPILED_LINE = "rcm cannot run its administrator step with compiled files inside the package"
 #: 부트스트랩 — 한 줄, 큰따옴표 없음(명령 줄 해석이 모호하지 않게). 줄마다 한 가지 일을 한다.
 _BOOTSTRAP = (
-    "import sys,os,re,json,base64,hashlib,hmac,tempfile;"
+    "import sys,os,re,json,base64,hashlib,hmac,importlib.abc as A,importlib.machinery as M;"
     "die=lambda m:(print(m,file=sys.stderr,flush=True),"
     "sys.stdin is not None and sys.stdin.isatty() and (print('Press Enter to close this window.',"
     "file=sys.stderr,flush=True),sys.stdin.readline()),"
     "os._exit(2));"
     "sys.excepthook=lambda *a:die('the rcm files could not be checked ('+a[0].__name__+"
     "'); nothing was done');"
-    "D=" + TREE_DIGEST + ";"
+    "RD=" + TREE_READ + ";"
+    "HS=" + TREE_HASH + ";"
+    "P=os.path.join(R,'remote_ci_monitor');"
+    "S=RD(P);"
     "q=sys.argv[1];"  # mutcheck: win-bootstrap-imports-before-check
     "d=json.loads(base64.urlsafe_b64decode(q+'='*(-len(q)%4)))['digest'];"
     "re.fullmatch('[0-9a-f]{64}',d if type(d) is str else '') "
-    "and hmac.compare_digest(d,D(os.path.join(R,'remote_ci_monitor'))) "  # mutcheck: win-bootstrap-digest-not-compared  # noqa: E501
+    "and hmac.compare_digest(d,HS(S)) "  # mutcheck: win-bootstrap-digest-not-compared
     "or die('" + LINE_CHANGED + "');"
+    "[k for k in S if not k.endswith('.py')] and die('"  # mutcheck: win-compiled-file-allowed
+     + COMPILED_LINE + "');"
     "sys.excepthook=sys.__excepthook__;"
-    "sys.dont_write_bytecode=True;"
-    "sys.pycache_prefix=tempfile.mkdtemp(prefix='rcm-');"  # mutcheck: win-pycache-prefix-not-set
-    "sys.path.insert(0,R);"
+    "sys.dont_write_bytecode=True;"  # mutcheck: win-parent-folder-on-sys-path
+    "K=lambda n:[x for x in ('/'.join(n.split('.')[1:]+['__init__.py']),"
+    "'/'.join(n.split('.')[1:])+'.py') if x in S and (x!='.py')];"
+    "F=type('F',(A.MetaPathFinder,A.Loader),{"
+    "'find_spec':lambda s,n,p=None,t=None:"
+    "None if not (n=='remote_ci_monitor' or n.startswith('remote_ci_monitor.')) "  # mutcheck: win-finder-serves-other-names  # noqa: E501
+    "else (M.ModuleSpec(n,s,origin=os.path.join(P,*K(n)[0].split('/')),"
+    "is_package=K(n)[0].endswith('__init__.py')) if K(n) else "
+    "(_ for _ in ()).throw(ModuleNotFoundError('No module named '+repr(n),name=n))),"
+    "'create_module':lambda s,sp:None,"
+    "'exec_module':lambda s,m:(setattr(m,'__file__',m.__spec__.origin),"
+    "exec(compile(S[K(m.__spec__.name)[0]],m.__spec__.origin,'exec'),m.__dict__))"  # mutcheck: win-finder-reads-from-disk  # noqa: E501
+    "});"
+    "sys.meta_path.insert(0,F());"  # mutcheck: win-finder-not-first
     "import remote_ci_monitor.elevated as e;"
     "sys.exit(e.main(sys.argv[1:]))"
 )
@@ -912,11 +938,13 @@ _BOOTSTRAP = (
 
 def bootstrap_source(root: Path) -> str:
     """`-c` 에 줄 부트스트랩 글. `root` 는 `remote_ci_monitor` 폴더가 들어 있는 폴더(절대 경로)다.
-    명령 줄에 안전하게 실을 수 없는 경로(따옴표 · 제어 문자)면 `ValueError`."""
+    작은따옴표는 막아서 글자로 넣고, 큰따옴표와 제어 문자가 든 경로는 명령 줄에 안전하게 실을
+    수 없어 `ValueError`."""
     text = str(root)
-    if '"' in text or "'" in text or _CONTROL.search(text):
-        raise ValueError("the folder of the rcm package has a quote or a control character")
-    return f"R={text!r};" + _BOOTSTRAP
+    if '"' in text or _CONTROL.search(text):
+        raise ValueError("the folder of the rcm package has a double quote or a control character")
+    literal = "'" + text.replace("\\", "\\\\").replace("'", "\\'") + "'"
+    return f"R={literal};" + _BOOTSTRAP
 
 
 def bootstrap_arguments(request_text: str) -> str:
@@ -925,11 +953,21 @@ def bootstrap_arguments(request_text: str) -> str:
     return f'-I -S -B -X utf8 -c "{bootstrap_source(root)}" {request_text}'
 
 
-def package_digest(root: Path | None = None) -> str:
-    """이 꾸러미(`root`, 기본은 이 파일이 든 폴더)의 쪽지 — 부트스트랩이 계산하는 것과 같다.
-    못 읽으면 `OSError`."""
+def package_files(root: Path | None = None) -> dict[str, bytes]:
+    """이 꾸러미(`root`, 기본은 이 파일이 든 폴더)의 가져올 수 있는 파일 — `{상대 경로: 바이트}`.
+    부트스트랩이 읽는 것과 같은 식이다. 못 읽으면 `OSError`."""
     base = Path(__file__).resolve().parent if root is None else Path(root)
-    return str(_tree_digest(str(base)))
+    return dict(_tree_read(str(base)))
+
+
+def files_digest(files: Mapping[str, bytes]) -> str:
+    """`package_files` 의 쪽지(SHA-256, 16진) — 부트스트랩이 계산하는 것과 같다."""
+    return str(_tree_hash(files))
+
+
+def package_digest(root: Path | None = None) -> str:
+    """이 꾸러미의 쪽지. 못 읽으면 `OSError`."""
+    return files_digest(package_files(root))
 
 
 def files_problem(digest: str, root: Path | None = None) -> str | None:
@@ -963,13 +1001,14 @@ def launch(
     why = problem(req)
     if why is not None:
         return Outcome(2, [f"the request is not valid: {why}"])
-    try:  # 승인을 받기 전에 본 파일의 쪽지 — 승격된 쪽이 같은 파일인지 견준다(F2)
-        req = dataclasses.replace(req, digest=package_digest())
-    except OSError as e:
-        return Outcome(
-            1,
-            [f"the rcm files cannot be read ({e.strerror or e}); nothing was changed"],
-        )
+    try:  # 승인을 받기 전에 본 파일의 쪽지 — 승격된 쪽이 같은 바이트를 가져온다(F2)
+        files = package_files()
+        if any(not name.endswith(".py") for name in files):
+            return Outcome(1, [f"{COMPILED_LINE}; nothing was changed"])
+        req = dataclasses.replace(req, digest=files_digest(files))
+    except Exception as e:  # noqa: BLE001 — 무엇이 틀어져도 승인 창 앞에서 깨끗이 멈춘다
+        why = getattr(e, "strerror", None) or e
+        return Outcome(1, [f"the rcm files cannot be read ({why}); nothing was changed"])
     try:
         arguments = bootstrap_arguments(encode(req))
     except ValueError as e:

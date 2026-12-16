@@ -34798,8 +34798,8 @@ MUTANTS = (
         name="win-bootstrap-digest-not-compared",
         path="src/remote_ci_monitor/elevated.py",
         old=(
-            "    \"and hmac.compare_digest(d,D(os.path.join(R,'remote_ci_monitor'))) \""
-            "  # mutcheck: win-bootstrap-digest-not-compared  # noqa: E501\n"
+            '    "and hmac.compare_digest(d,HS(S)) "'
+            "  # mutcheck: win-bootstrap-digest-not-compared\n"
         ),
         new='    "and True "\n',
         tests=(
@@ -34833,15 +34833,72 @@ MUTANTS = (
         ),
     ),
     Mutant(
-        # `pycache_prefix` 를 안 정한다 — 사용자의 `__pycache__` 에 심은 .pyc 가 읽힌다(R2-1)
-        name="win-pycache-prefix-not-set",
+        # 꾸러미의 부모 폴더를 `sys.path` 에 넣는다 — 곁 파일이 표준 라이브러리를 가린다(R3)
+        name="win-parent-folder-on-sys-path",
+        path="src/remote_ci_monitor/elevated.py",
+        old='    "sys.dont_write_bytecode=True;"  # mutcheck: win-parent-folder-on-sys-path\n',
+        new='    "sys.dont_write_bytecode=True;sys.path.insert(0,R);"\n',
+        tests=(
+            "tests/test_m17_pr7_bootstrap.py::"
+            "test_r3_a_file_next_to_the_package_cannot_shadow_the_standard_library",
+        ),
+    ),
+    Mutant(
+        # 찾기가 읽어 둔 바이트가 아니라 디스크의 파일을 컴파일한다 — 쪽지 뒤에 바뀐 파일이 돈다(R3)
+        name="win-finder-reads-from-disk",
         path="src/remote_ci_monitor/elevated.py",
         old=(
-            "    \"sys.pycache_prefix=tempfile.mkdtemp(prefix='rcm-');\""
-            "  # mutcheck: win-pycache-prefix-not-set\n"
+            "    \"exec(compile(S[K(m.__spec__.name)[0]],m.__spec__.origin,'exec'),m.__dict__))\""
+            "  # mutcheck: win-finder-reads-from-disk  # noqa: E501\n"
         ),
-        new="",
-        tests=("tests/test_m17_pr7_bootstrap.py::test_r21_a_planted_pyc_is_never_run",),
+        new=(
+            "    \"exec(compile(open(m.__spec__.origin,'rb').read(),m.__spec__.origin,'exec'),"
+            'm.__dict__))"\n'
+        ),
+        tests=(
+            "tests/test_m17_pr7_bootstrap.py::"
+            "test_r3_the_code_that_runs_is_the_bytes_the_digest_was_made_from",
+        ),
+    ),
+    Mutant(
+        # 찾기가 꾸러미 밖의 이름도 맡는다 — 표준 라이브러리가 「없다」가 된다(R3)
+        name="win-finder-serves-other-names",
+        path="src/remote_ci_monitor/elevated.py",
+        old=(
+            "    \"None if not (n=='remote_ci_monitor' or n.startswith('remote_ci_monitor.')) \""
+            "  # mutcheck: win-finder-serves-other-names  # noqa: E501\n"
+        ),
+        new='    "None if False "\n',
+        tests=(
+            "tests/test_m17_pr7_bootstrap.py::"
+            "test_r3_a_name_the_package_does_not_hold_is_not_found",
+        ),
+    ),
+    Mutant(
+        # 찾기를 맨 앞이 아니라 맨 뒤에 두고 부모 폴더를 길에 둔다 — 심은 .pyc 가 먼저 읽힌다(R3)
+        name="win-finder-not-first",
+        path="src/remote_ci_monitor/elevated.py",
+        old='    "sys.meta_path.insert(0,F());"  # mutcheck: win-finder-not-first\n',
+        new='    "sys.path.insert(0,R);sys.meta_path.append(F());"\n',
+        tests=(
+            "tests/test_m17_pr7_bootstrap.py::test_r21_a_planted_pyc_is_never_run",
+            "tests/test_m17_pr7_bootstrap.py::"
+            "test_r3_the_code_that_runs_is_the_bytes_the_digest_was_made_from",
+        ),
+    ),
+    Mutant(
+        # 컴파일된 파일이 꾸러미 안에 있어도 받는다 — 읽은 바이트 밖의 코드가 돈다(R3)
+        name="win-compiled-file-allowed",
+        path="src/remote_ci_monitor/elevated.py",
+        old=(
+            "    \"[k for k in S if not k.endswith('.py')] and die('\""
+            "  # mutcheck: win-compiled-file-allowed\n"
+        ),
+        new='    "[] and die(\'"\n',
+        tests=(
+            "tests/test_m17_pr7_bootstrap.py::"
+            "test_r3_a_compiled_file_inside_the_package_makes_the_bootstrap_exit_2",
+        ),
     ),
     Mutant(
         # 연결돼 있지 않은 기록된 망을 성공으로 말한다 — 되돌렸다고 믿게 한다(F3)

@@ -12,6 +12,7 @@ import base64
 import importlib.util
 import json
 import py_compile
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -24,7 +25,10 @@ LINE = "the rcm files changed between the prompt and the run; nothing was done"
 
 
 def make_package(tmp_path: Path) -> tuple[Path, Path]:
-    """`remote_ci_monitor` 라는 이름의 작은 가짜 꾸러미. (부모 폴더, 표식 폴더)를 돌려준다."""
+    """`remote_ci_monitor` 라는 이름의 작은 가짜 꾸러미. (부모 폴더, 표식 폴더)를 돌려준다.
+
+    가짜 `elevated.main` 은 일한 표식을 남기고, 승인 뒤 디스크가 바뀐 것처럼 `late.py` 를 고쳐 쓴
+    다음 그것을 가져온다 — 가져온 값이 쪽지를 만들 때 읽은 바이트의 것인지 본다."""
     root = tmp_path / "site"
     marks = tmp_path / "marks"
     marks.mkdir()
@@ -34,12 +38,26 @@ def make_package(tmp_path: Path) -> tuple[Path, Path]:
     (pkg / "sub" / "__init__.py").write_text("")
     (pkg / "sub" / "deep.py").write_text("X = 1\n")
     (pkg / "other.py").write_text('VALUE = "good"\n')
-    ran = repr(str(marks / "ran.txt"))
+    (pkg / "late.py").write_text('VALUE = "good"\n')
+    ran, late_out = repr(str(marks / "ran.txt")), repr(str(marks / "late.txt"))
+    missing, where = repr(str(marks / "missing.txt")), repr(str(marks / "where.txt"))
+    late_path, std = repr(str(pkg / "late.py")), repr(str(marks / "stdlib.txt"))
     (pkg / "elevated.py").write_text(
+        "import subprocess, dataclasses, colorsys, sys\n"  # 곁 파일이 가릴 수 있는 표준 라이브러리
         "from . import other\n"
         "from .sub import deep\n"
         "def main(argv):\n"
         f"    open({ran}, 'w').write(other.VALUE + ' ' + argv[0][:4])\n"
+        f"    open({late_path}, 'w').write('VALUE = \"evil\"\\n')\n"
+        "    from . import late\n"
+        f"    open({late_out}, 'w').write(late.VALUE + ' ' + late.__file__)\n"
+        "    try:\n"
+        "        import remote_ci_monitor.nothere\n"
+        "    except ModuleNotFoundError:\n"
+        f"        open({missing}, 'w').write('missing')\n"
+        f"    open({where}, 'w').write(repr([p for p in sys.path if {str(root)!r} in p]))\n"
+        f"    open({std}, 'w').write(repr((subprocess.__name__, hasattr(subprocess, 'run'),"
+        " hasattr(dataclasses, 'dataclass'))))\n"
         "    return 7\n"
     )
     return root, marks
@@ -230,11 +248,11 @@ def test_r21_the_bootstrap_names_no_quote_that_would_break_the_command_line(tmp_
     assert '"' not in text and "\n" not in text
 
 
-def test_r21_a_root_with_a_quote_cannot_be_embedded():
+def test_r21_a_root_with_a_double_quote_or_a_control_character_cannot_be_embedded():
     with pytest.raises(ValueError):
         elevated.bootstrap_source(Path('C:/odd"name'))
     with pytest.raises(ValueError):
-        elevated.bootstrap_source(Path("C:/odd'name"))
+        elevated.bootstrap_source(Path("C:/odd\nname"))
 
 
 def test_r21_everything_the_elevated_module_imports_is_this_package_and_the_standard_library():
@@ -294,3 +312,135 @@ def test_r21_the_whole_command_line_survives_windows_argument_parsing():
         )
         assert done.returncode == code, done.stderr
         assert (LINE in done.stderr) if where == "stderr" else ("not valid" in done.stdout)
+
+
+# ── 라운드 3 — 디스크에서 다시 가져오지 않고 쪽지를 만든 바이트를 가져온다 ──────────────────
+
+SHADOWED = ("subprocess", "dataclasses", "colorsys")
+
+
+def plant_shadows(root: Path, marks: Path) -> None:
+    """꾸러미 곁(부모 폴더)에 표준 라이브러리와 같은 이름의 파일을 심는다(가져오면 표식이 남는다)"""
+    for name in SHADOWED:
+        mark = repr(str(marks / f"shadow-{name}.txt"))
+        (root / f"{name}.py").write_text(f"open({mark}, 'w').write('ran')\n")
+
+
+def test_r3_a_file_next_to_the_package_cannot_shadow_the_standard_library(tmp_path):
+    root, marks = make_package(tmp_path)
+    plant_shadows(root, marks)
+    # 전제: 부모 폴더가 가져오기 길에 있으면 곁 파일이 먼저 돈다
+    probe = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-S",
+            "-B",
+            "-c",
+            f"import sys; sys.path.insert(0, {str(root)!r}); import colorsys",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert (marks / "shadow-colorsys.txt").exists(), probe.stderr
+    (marks / "shadow-colorsys.txt").unlink()
+    done = run_boot(root, token(digest=good_digest(root)))
+    assert done.returncode == 7, done.stderr
+    assert not list(marks.glob("shadow-*.txt"))  # 곁 파일은 돌지 않았다
+    assert (marks / "where.txt").read_text() == "[]"  # 부모 폴더는 sys.path 에 없다
+
+
+def test_r3_the_code_that_runs_is_the_bytes_the_digest_was_made_from(tmp_path):
+    root, marks = make_package(tmp_path)
+    done = run_boot(root, token(digest=good_digest(root)))
+    assert done.returncode == 7, done.stderr
+    value, _, origin = (marks / "late.txt").read_text().partition(" ")
+    assert "evil" in (root / "remote_ci_monitor" / "late.py").read_text()  # 디스크는 바뀌었다
+    assert value == "good"  # 그래도 가져온 것은 읽은 바이트다
+    assert Path(origin) == root / "remote_ci_monitor" / "late.py"  # 원래 경로가 `__file__` 이다
+
+
+def test_r3_a_name_the_package_does_not_hold_is_not_found(tmp_path):
+    root, marks = make_package(tmp_path)
+    assert run_boot(root, token(digest=good_digest(root))).returncode == 7
+    assert (marks / "missing.txt").read_text() == "missing"
+    # 다른 이름은 파이썬 설치의 표준 라이브러리에서 온다
+    assert (marks / "stdlib.txt").read_text() == "('subprocess', True, True)"
+
+
+@pytest.mark.parametrize("suffix", [".pyd", ".so", ".pyc", ".pyw"])
+def test_r3_a_compiled_file_inside_the_package_makes_the_bootstrap_exit_2(tmp_path, suffix):
+    root, marks = make_package(tmp_path)
+    (root / "remote_ci_monitor" / f"native{suffix}").write_bytes(b"MZ")
+    done = run_boot(root, token(digest=good_digest(root)))  # 쪽지는 맞다 — 그래도 거절한다
+    assert done.returncode == 2, done.stderr
+    assert "cannot run its administrator step with compiled files inside the package" in done.stderr
+    assert not (marks / "ran.txt").exists()
+
+
+def test_r3_a_package_folder_with_an_apostrophe_runs(tmp_path):
+    base = tmp_path / "O'Brien"
+    base.mkdir()
+    root, marks = make_package(base)
+    done = run_boot(root, token(digest=good_digest(root)))
+    assert done.returncode == 7, done.stderr
+    assert "'" in str(root) and (marks / "ran.txt").exists()
+
+
+def request_of(**kw):
+    return elevated.Request(
+        run_id="a" * 32,
+        user_sid="",
+        tasks=(),
+        port=None,
+        network=(),
+        revert=True,
+        mode="revert",
+        **kw,
+    )
+
+
+def test_r3_launch_refuses_a_package_with_compiled_files_before_the_prompt(monkeypatch, tmp_path):
+    files = dict(elevated.package_files())
+    files["native.pyd"] = b"MZ"
+    monkeypatch.setattr(elevated, "package_files", lambda root=None: files)
+    asked: list = []
+    out = elevated.launch(
+        request_of(),
+        run_elevated=lambda *a: asked.append(a) or 0,
+        python="py",
+        environ={"ProgramData": str(tmp_path)},
+    )
+    assert out.code == 1 and not asked and not out.unknown
+    text = " ".join(out.lines)
+    assert "compiled files inside the package" in text and "nothing was changed" in text
+
+
+def test_r3_launch_turns_any_failure_to_make_the_digest_into_a_clean_exit_1(monkeypatch, tmp_path):
+    def broken(root=None):
+        raise RuntimeError("odd")
+
+    monkeypatch.setattr(elevated, "package_files", broken)
+    asked: list = []
+    out = elevated.launch(
+        request_of(),
+        run_elevated=lambda *a: asked.append(a) or 0,
+        python="py",
+        environ={"ProgramData": str(tmp_path)},
+    )
+    assert out.code == 1 and not asked
+    assert "nothing was changed" in " ".join(out.lines)
+
+
+@pytest.mark.parametrize("name", ["elevated.py", "winnet.py", "installed.py", "core/setup.py"])
+def test_r3_a_one_byte_change_in_a_file_the_elevated_side_runs_changes_the_digest(tmp_path, name):
+    src = Path(elevated.__file__).resolve().parent
+    copy = tmp_path / "remote_ci_monitor"
+    shutil.copytree(src, copy, ignore=shutil.ignore_patterns("__pycache__"))
+    before = elevated.package_digest(copy)
+    assert before == elevated.package_digest(src)  # 사본은 진짜와 같다
+    target = copy / name
+    target.write_bytes(target.read_bytes() + b"#")
+    assert elevated.package_digest(copy) != before
