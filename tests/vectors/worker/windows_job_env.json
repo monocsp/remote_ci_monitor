@@ -1,0 +1,135 @@
+{
+  "base_names": [
+    "SYSTEMROOT",
+    "WINDIR",
+    "SYSTEMDRIVE",
+    "COMSPEC",
+    "PATHEXT",
+    "TEMP",
+    "TMP",
+    "USERPROFILE",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "PROGRAMDATA",
+    "PROGRAMFILES",
+    "PROGRAMFILES(X86)",
+    "PROGRAMW6432",
+    "NUMBER_OF_PROCESSORS",
+    "PROCESSOR_ARCHITECTURE",
+    "OS"
+  ],
+  "cases": [
+    {
+      "name": "base names come from the worker environment whatever their case",
+      "environ": {
+        "SystemRoot": "C:\\Windows",
+        "Path": "C:\\bin",
+        "FOO": "x",
+        "temp": "C:\\t"
+      },
+      "passthrough": [],
+      "preset": {},
+      "expect": [
+        [
+          "SYSTEMROOT",
+          "C:\\Windows"
+        ],
+        [
+          "TEMP",
+          "C:\\t"
+        ]
+      ]
+    },
+    {
+      "name": "passthrough keeps the name as written and HOME falls back to USERPROFILE",
+      "environ": {
+        "Path": "C:\\bin",
+        "USERPROFILE": "C:\\Users\\u",
+        "OTHER": "o"
+      },
+      "passthrough": [
+        "Path",
+        "HOME",
+        "MISSING"
+      ],
+      "preset": {},
+      "expect": [
+        [
+          "HOME",
+          "C:\\Users\\u"
+        ],
+        [
+          "Path",
+          "C:\\bin"
+        ],
+        [
+          "USERPROFILE",
+          "C:\\Users\\u"
+        ]
+      ]
+    },
+    {
+      "name": "the preset overrides the passthrough and the base layer in any case",
+      "environ": {
+        "Path": "C:\\bin",
+        "TEMP": "C:\\t",
+        "SYSTEMROOT": "C:\\Windows"
+      },
+      "passthrough": [
+        "Path"
+      ],
+      "preset": {
+        "path": "D:\\tools",
+        "Temp": "D:\\tmp",
+        "NEW": "n"
+      },
+      "expect": [
+        [
+          "NEW",
+          "n"
+        ],
+        [
+          "SYSTEMROOT",
+          "C:\\Windows"
+        ],
+        [
+          "Temp",
+          "D:\\tmp"
+        ],
+        [
+          "path",
+          "D:\\tools"
+        ]
+      ]
+    },
+    {
+      "name": "an exact name wins over a case-insensitive one",
+      "environ": {
+        "PATH": "a",
+        "Path": "b"
+      },
+      "passthrough": [
+        "Path",
+        "path"
+      ],
+      "preset": {},
+      "expect": [
+        [
+          "path",
+          "a"
+        ]
+      ]
+    },
+    {
+      "name": "nothing at all",
+      "environ": {},
+      "passthrough": [
+        "PATH"
+      ],
+      "preset": {},
+      "expect": []
+    }
+  ]
+}

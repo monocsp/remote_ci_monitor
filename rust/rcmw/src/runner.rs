@@ -185,17 +185,102 @@ fn set<K: PartialEq, V>(map: &mut Vec<(K, V)>, key: K, value: V) {
     }
 }
 
-/// Python `build_env`: env_passthrough → preset.env → `RCM_*` 아홉 → `RCM_INPUT_*` 순으로 덮어쓴다.
-/// 워커의 환경은 passthrough 에 든 이름만 온다
-pub fn build_env(spec: &RunSpec, environ: &[(OsString, OsString)]) -> Vec<(OsString, OsString)> {
-    let mut env: Vec<(OsString, OsString)> = Vec::new();
-    for key in &spec.env_passthrough {
-        if let Some((_, v)) = environ.iter().find(|(k, _)| env_name_eq(&k.as_bytes(), key.as_bytes())) {
-            set(&mut env, OsString::from(key), v.clone());
+/// Windows 가 모든 잡에 늘 주는 이름(Python `winrules.BASE_ENV_NAMES` — 없으면 자식이 소켓도 못 연다).
+/// 공유 벡터 `windows_job_env.json` 의 `base_names` 와 같아야 한다
+pub const BASE_ENV_NAMES: [&str; 19] = [
+    "SYSTEMROOT",
+    "WINDIR",
+    "SYSTEMDRIVE",
+    "COMSPEC",
+    "PATHEXT",
+    "TEMP",
+    "TMP",
+    "USERPROFILE",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "PROGRAMDATA",
+    "PROGRAMFILES",
+    "PROGRAMFILES(X86)",
+    "PROGRAMW6432",
+    "NUMBER_OF_PROCESSORS",
+    "PROCESSOR_ARCHITECTURE",
+    "OS",
+];
+
+/// Python `winrules.env_get`: 같은 글자의 이름이 먼저, 없으면 대소문자를 가리지 않고 처음 만난 것
+fn env_get<'a>(environ: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    let exact = environ.iter().find(|(k, _)| k == name);
+    let found = exact.or_else(|| {
+        let wanted = name.to_uppercase();
+        environ.iter().find(|(k, _)| k.to_uppercase() == wanted)
+    });
+    found.map(|(_, v)| v.as_str())
+}
+
+/// Python `jobenv.windows_job_env`(결정 457): 늘 주는 기본 이름 → `env_passthrough` → 프리셋 env.
+/// `HOME` 을 달라고 했는데 없으면 `USERPROFILE` 값을 준다. 이름은 대소문자를 가리지 않으므로 뒤
+/// 단계가 앞 단계의 `Path` 를 `PATH` 로도 덮는다 — 결과에 겹치는 이름이 없고 이름의 글자는 마지막에
+/// 적은 대로다(자리는 처음 놓인 곳). 플랫폼과 무관한 규칙이라 Linux 에서도 시험한다
+pub fn windows_job_env(
+    env_passthrough: &[String],
+    preset_env: &[(String, String)],
+    environ: &[(String, String)],
+) -> Vec<(String, String)> {
+    let mut base: Vec<(String, String)> = Vec::new();
+    for name in BASE_ENV_NAMES { // mutcheck: rcmw-win-job-env-base-layer-missing
+        if let Some(value) = env_get(environ, name) {
+            base.push((name.to_string(), value.to_string()));
         }
     }
+    let mut passed: Vec<(String, String)> = Vec::new();
+    for name in env_passthrough {
+        let mut value = env_get(environ, name);
+        if value.is_none() && name.to_uppercase() == "HOME" {
+            value = env_get(environ, "USERPROFILE");
+        }
+        if let Some(value) = value {
+            set(&mut passed, name.clone(), value.to_string());
+        }
+    }
+    let mut chosen: Vec<(String, (String, String))> = Vec::new();
+    for layer in [&base, &passed, &preset_env.to_vec()] {
+        for (name, value) in layer {
+            set(&mut chosen, name.to_uppercase(), (name.clone(), value.clone()));
+        }
+    }
+    chosen.into_iter().map(|(_, pair)| pair).collect()
+}
+
+/// Python `build_env`: env_passthrough → preset.env → `RCM_*` 아홉 → `RCM_INPUT_*` 순으로 덮어쓴다.
+/// 워커의 환경은 passthrough 에 든 이름만 온다. Windows 는 그 밑에 기본 이름을 깔고(`windows_job_env`)
+/// 끝에 이름의 대소문자 겹침을 지운다 — 프리셋의 `rcm_job_id` 가 이기지 않게
+pub fn build_env(spec: &RunSpec, environ: &[(OsString, OsString)]) -> Vec<(OsString, OsString)> {
+    build_env_for(spec, environ, cfg!(windows))
+}
+
+/// `build_env` 의 플랫폼 인자판 — Linux 에서도 Windows 쪽 길을 시험한다
+pub fn build_env_for(spec: &RunSpec, environ: &[(OsString, OsString)], windows: bool) -> Vec<(OsString, OsString)> {
+    let mut env: Vec<(OsString, OsString)> = Vec::new();
     let ours = |k: &str, v: String| (OsString::from(k), OsString::from(v));
-    let mut later: Vec<(OsString, OsString)> = spec.env.iter().map(|(k, v)| ours(k, v.clone())).collect();
+    let mut later: Vec<(OsString, OsString)> = Vec::new();
+    if windows {
+        let text: Vec<(String, String)> = environ
+            .iter()
+            .map(|(k, v)| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned()))
+            .collect();
+        for (k, v) in windows_job_env(&spec.env_passthrough, &spec.env, &text) {
+            env.push((OsString::from(k), OsString::from(v)));
+        }
+    } else {
+        for key in &spec.env_passthrough {
+            if let Some((_, v)) = environ.iter().find(|(k, _)| env_name_eq(&k.as_bytes(), key.as_bytes())) {
+                set(&mut env, OsString::from(key), v.clone());
+            }
+        }
+        later.extend(spec.env.iter().map(|(k, v)| ours(k, v.clone())));
+    }
     later.extend([
         ours("RCM_JOB_ID", spec.job_id.to_string()),
         ours("RCM_PRESET", spec.preset_name.clone()),
@@ -210,6 +295,15 @@ pub fn build_env(spec: &RunSpec, environ: &[(OsString, OsString)]) -> Vec<(OsStr
     later.extend(env_for_inputs(&spec.inputs).into_iter().map(|(k, v)| ours(&k, v)));
     for (k, v) in later {
         set(&mut env, k, v);
+    }
+    if windows {
+        let names: Vec<String> = env.iter().map(|(k, _)| k.to_string_lossy().into_owned()).collect();
+        let keep: Vec<bool> = names.iter().map(|k| *k == k.to_uppercase() || !names.contains(&k.to_uppercase())).collect();
+        let mut i = 0;
+        env.retain(|_| {
+            i += 1;
+            keep[i - 1]
+        });
     }
     env
 }
@@ -551,6 +645,14 @@ unsafe fn errno_location() -> *mut libc::c_int {
 /// 잡이 fork 하면 도우미의 fd 가 잡으로 샐 수 있다. macOS 에서 `pipe` 와 `FD_CLOEXEC` 는 두 번의 호출이다.
 /// 잡을 띄우는 쪽도 fd 목록을 찍는 데서 fork 까지 이 자물쇠를 쥔다
 pub static SPAWN_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// `f`(프로세스를 띄우는 한 번)를 `SPAWN_LOCK` 을 쥔 채 부른다. Windows 에서 상속 가능한 핸들은 띄우는 그
+/// 순간에만 있다 — 같은 순간에 다른 스레드가 띄운 자식이 그 파이프 끝을 물려받으면 파이프가 닫히지 않아
+/// 읽는 쪽이 EOF 를 못 본다(git · 프로브가 이 길을 쓴다)
+pub fn serialized<T>(f: impl FnOnce() -> T) -> T {
+    let _spawning = SPAWN_LOCK.lock().unwrap_or_else(|e| e.into_inner()); // mutcheck: rcmw-win-spawn-not-serialized
+    f()
+}
 
 /// 띄운 프로세스와 그 파이프의 읽는 쪽
 struct Spawned {
@@ -1574,6 +1676,24 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn wm74_serialized_spawns_wait_for_the_spawn_lock() {
+        // F4 — git · 프로브가 프로세스를 띄우는 한 번은 `SPAWN_LOCK` 을 쥔 채다. 자물쇠를 다른 곳이 쥐고
+        // 있는 동안 띄우는 일은 시작하지 못하고, 놓으면 곧 돈다(실패 방향이 안전한 시험: 자물쇠가 없으면 곧바로 돈다)
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let entered = Arc::new(AtomicBool::new(false));
+        let held = SPAWN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let worker = {
+            let entered = entered.clone();
+            std::thread::spawn(move || serialized(|| entered.store(true, Ordering::SeqCst)))
+        };
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        assert!(!entered.load(Ordering::SeqCst), "the spawn ran while the lock was held elsewhere");
+        drop(held);
+        worker.join().unwrap();
+        assert!(entered.load(Ordering::SeqCst));
+    }
+
     #[cfg(windows)]
     #[test]
     fn wm75_a_job_that_leaves_a_process_behind_is_ended_with_its_job() {
@@ -1859,6 +1979,83 @@ mod tests {
             );
             assert!(got.same(case.get("expect").unwrap()), "{:?}: {got:?}", case.get("id"));
         }
+    }
+
+    fn string_pairs(v: Option<&Value>) -> Vec<(String, String)> {
+        match v {
+            Some(Value::Object(items)) => {
+                items.iter().map(|(k, v)| (k.clone(), v.as_str().unwrap().to_string())).collect()
+            }
+            _ => vec![],
+        }
+    }
+
+    // WM109: Windows 의 잡 환경은 기본 이름 층을 깐다(Python `jobenv.windows_job_env`, 결정 457)
+    #[test]
+    fn wm109_the_base_names_are_pythons_base_env_names() {
+        let doc = vector("windows_job_env");
+        let Some(Value::Array(names)) = doc.get("base_names") else { panic!() };
+        let python: Vec<&str> = names.iter().map(|v| v.as_str().unwrap()).collect();
+        assert_eq!(BASE_ENV_NAMES.to_vec(), python);
+    }
+
+    #[test]
+    fn wm109_windows_job_env_matches_the_vector() {
+        let doc = vector("windows_job_env");
+        let Some(Value::Array(cases)) = doc.get("cases") else { panic!() };
+        assert!(cases.len() >= 5);
+        for case in cases {
+            let passthrough: Vec<String> = match case.get("passthrough") {
+                Some(Value::Array(a)) => a.iter().map(|v| v.as_str().unwrap().to_string()).collect(),
+                _ => vec![],
+            };
+            let mut got = windows_job_env(
+                &passthrough,
+                &string_pairs(case.get("preset")),
+                &string_pairs(case.get("environ")),
+            );
+            got.sort();
+            let Some(Value::Array(expect)) = case.get("expect") else { panic!() };
+            let want: Vec<(String, String)> = expect
+                .iter()
+                .map(|pair| {
+                    let Value::Array(p) = pair else { panic!() };
+                    (p[0].as_str().unwrap().to_string(), p[1].as_str().unwrap().to_string())
+                })
+                .collect();
+            assert_eq!(got, want, "{:?}", case.get("name"));
+        }
+    }
+
+    #[test]
+    fn wm109_build_env_on_windows_has_the_base_names_and_one_name_per_spelling() {
+        let mut sp = spec(Path::new("/x"), &["true"]);
+        sp.env_passthrough = vec!["Path".into()];
+        sp.env = vec![("rcm_job_id".into(), "preset".into()), ("Keep".into(), "k".into())];
+        sp.job_id = 7;
+        let environ = os_pairs(&[
+            ("SystemRoot", r"C:\Windows"),
+            ("Path", r"C:\bin"),
+            ("RCM_WORKER_TOKEN", "rcm-token-must-not-leak"),
+            ("Other", "o"),
+        ]);
+        let env: Vec<(String, String)> = build_env_for(&sp, &environ, true)
+            .into_iter()
+            .map(|(k, v)| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned()))
+            .collect();
+        let get = |name: &str| env.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone());
+        assert_eq!(get("SYSTEMROOT").as_deref(), Some(r"C:\Windows"), "{env:?}");
+        assert_eq!(get("Path").as_deref(), Some(r"C:\bin"));
+        assert_eq!(get("RCM_JOB_ID").as_deref(), Some("7"), "the real name beats the preset's spelling");
+        assert_eq!(get("rcm_job_id"), None);
+        assert_eq!(get("Keep").as_deref(), Some("k"));
+        assert_eq!(get("RCM_WORKER_TOKEN"), None);
+        assert_eq!(get("Other"), None);
+        let mut upper: Vec<String> = env.iter().map(|(k, _)| k.to_uppercase()).collect();
+        let before = upper.len();
+        upper.sort();
+        upper.dedup();
+        assert_eq!(upper.len(), before, "no two spellings of one name: {env:?}");
     }
 
     #[cfg(unix)]

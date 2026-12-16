@@ -694,13 +694,15 @@ pub fn open_anchored(root: &Path, rel: &str) -> io::Result<std::fs::File> {
 #[cfg(windows)]
 pub fn open_anchored(root: &Path, rel: &str) -> io::Result<std::fs::File> {
     check_path(rel).map_err(|m| io::Error::new(io::ErrorKind::InvalidInput, m))?;
-    let mut held = vec![crate::os::open_nofollow(root)?];
+    let mut held = vec![crate::os::open_nofollow_held(root)?];
     let mut path = root.to_path_buf();
     let parts: Vec<&str> = rel.split('/').collect();
     for (i, part) in parts.iter().enumerate() {
         path.push(part);
-        let file = crate::os::open_nofollow(&path)?; // mutcheck: rs-artifact-open-follows-links-windows
-        if i + 1 == parts.len() {
+        // 끝이 아닌 조각은 폴더이고 쥔 채로 내려간다 — 삭제 공유를 주지 않아 쥐는 동안 옮기지 못한다
+        let last = i + 1 == parts.len();
+        let file = if last { crate::os::open_nofollow(&path) } else { crate::os::open_nofollow_held(&path) }?; // mutcheck: rs-artifact-open-follows-links-windows
+        if last {
             if !file.metadata()?.is_file() {
                 return Err(io::Error::new(io::ErrorKind::InvalidInput, "artifact is not a regular file"));
             }

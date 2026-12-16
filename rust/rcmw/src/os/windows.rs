@@ -38,7 +38,9 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES, GetDiskFreeSpaceExW, GetFileInformationByHandle, LOCKFILE_EXCLUSIVE_LOCK,
     LOCKFILE_FAIL_IMMEDIATELY, LockFileEx, OPEN_ALWAYS, OPEN_EXISTING, UnlockFileEx,
 };
-use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, GenerateConsoleCtrlEvent, SetConsoleCtrlHandler};
+use windows_sys::Win32::System::Console::{
+    CTRL_BREAK_EVENT, GenerateConsoleCtrlEvent, GetConsoleProcessList, SetConsoleCtrlHandler,
+};
 use windows_sys::Win32::System::IO::OVERLAPPED;
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
@@ -388,6 +390,12 @@ pub fn open_nofollow(path: &Path) -> io::Result<File> {
     open_reparse_checked(path, GENERIC_READ)
 }
 
+/// `open_nofollow` 와 같되 삭제 공유를 주지 않는다 — 쥐고 있는 동안 그 폴더를 옮기거나 지우지 못한다
+/// (산출물 경로를 내려가며 앞 조각을 쥘 때, F11)
+pub fn open_nofollow_held(path: &Path) -> io::Result<File> {
+    open_checked_sharing(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE)
+}
+
 /// `open_nofollow` 에 시각을 바꿀 권한(`FILE_WRITE_ATTRIBUTES`)을 더해 연다 — 쓴 blob 의 mtime 을 갱신하는 자리.
 /// POSIX 는 읽기로 연 fd 로도 되므로 그쪽은 `open_nofollow` 와 같다
 pub fn open_nofollow_touch(path: &Path) -> io::Result<File> {
@@ -395,13 +403,17 @@ pub fn open_nofollow_touch(path: &Path) -> io::Result<File> {
 }
 
 fn open_reparse_checked(path: &Path, access: u32) -> io::Result<File> {
+    open_checked_sharing(path, access, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+}
+
+fn open_checked_sharing(path: &Path, access: u32, share: u32) -> io::Result<File> {
     let name = wide(path.as_os_str());
     // SAFETY: name 은 널로 끝난다
     let handle = unsafe {
         CreateFileW(
             name.as_ptr(),
             access,
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            share,
             null(),
             OPEN_EXISTING,
             FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS,
@@ -643,13 +655,23 @@ fn tree_of(pid: u32) -> Option<std::sync::Arc<ProcessTree>> {
 /// `terminate_tree` 가 본다). `forget_tree` 로 놓을 때까지 Job 핸들이 열려 있다 — 놓으면 남은
 /// 프로세스가 끝난다
 pub fn spawn_tracked(cmd: &mut Command) -> io::Result<Child> {
+    spawn_tracked_with(cmd, 0)
+}
+
+fn spawn_tracked_with(cmd: &mut Command, extra_flags: u32) -> io::Result<Child> {
     let tree = ProcessTree::new()?;
-    let child = tree.spawn(cmd)?;
+    let child = tree.spawn_with(cmd, extra_flags)?;
     let mut trees = TREES.lock().unwrap_or_else(|e| e.into_inner());
     // pid 는 다시 쓰인다 — 같은 pid 의 옛 기록은 놓는다(리더가 거둬진 뒤 `forget_tree` 를 못 불렀다면)
     trees.retain(|(p, _)| *p != child.id());
     trees.push((child.id(), std::sync::Arc::new(tree)));
     Ok(child)
+}
+
+/// 시험이 콘솔 밖(`DETACHED_PROCESS`)의 리더를 만든다
+#[cfg(test)]
+pub(crate) fn spawn_tracked_detached(cmd: &mut Command) -> io::Result<Child> {
+    spawn_tracked_with(cmd, 0x0000_0008)
 }
 
 /// 기록한 트리를 놓는다 — 마지막 참조가 사라지면 Job 이 닫혀 남은 프로세스가 끝난다
@@ -666,14 +688,41 @@ pub fn tree_pids(pid: u32) -> Vec<u32> {
     tree_of(pid).and_then(|t| t.pids().ok()).unwrap_or_default()
 }
 
-/// 기록한 트리의 프로세스 그룹에 공손한 멈춤(Ctrl-Break)을 보낸다. 보냈으면 참 — 콘솔이 없으면
-/// 못 보내고(거짓) 부르는 쪽이 트리를 바로 끝낸다. 기록이 없는 pid 에는 보내지 않는다
+/// 기록한 트리의 프로세스 그룹에 공손한 멈춤(Ctrl-Break)을 보낸다. 보냈으면 참 — 못 보냈으면 거짓이고
+/// 부르는 쪽이 트리를 바로 끝낸다. 기록이 없는 pid 에는 보내지 않는다.
+///
+/// 보내기 전에 본다(Python `winproc.Tree.ask_to_stop` 과 같은 두 가지): 리더가 살아 있어야 하고, 그 pid
+/// 가 이 프로세스의 콘솔 프로세스 목록에 있어야 한다. 콘솔 밖의 그룹 번호를 주면 API 가 성공이라고
+/// 답하면서 이 프로세스에 신호를 보내므로 rcmw 의 종료 처리가 돌아 워커가 스스로 멈춘다. 보기와 보내기는
+/// 한 동작이 아니라 그 사이에 바뀔 수 있다 — 그래서 유예 뒤의 `terminate_tree` 는 늘 필요하다. 오류는
+/// 모두 거짓이다
 pub fn ask_tree_to_stop(pid: u32) -> bool {
-    if tree_of(pid).is_none() {
-        return false;
+    super::ask_to_stop_with(
+        tree_of(pid).is_some(),
+        pid,
+        || pid_alive(i64::from(pid)),
+        console_pids,
+        // SAFETY: 프로세스 그룹 번호(`CREATE_NEW_PROCESS_GROUP` 으로 띄운 리더의 pid)만 준다
+        |group| unsafe { GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, group) != 0 },
+    )
+}
+
+/// 이 프로세스가 붙은 콘솔의 프로세스 pid 들. 콘솔이 없으면 빈 목록이다
+pub fn console_pids() -> io::Result<Vec<u32>> {
+    let mut buf = vec![0u32; 64];
+    loop {
+        // SAFETY: buf 는 알린 칸 수만큼 쓸 수 있다
+        let n = unsafe { GetConsoleProcessList(buf.as_mut_ptr(), buf.len() as u32) } as usize;
+        if n == 0 {
+            // 콘솔이 없거나 읽지 못했다 — 어느 쪽이든 그 pid 를 콘솔에서 본 것이 아니다
+            return Ok(Vec::new());
+        }
+        if n <= buf.len() {
+            buf.truncate(n);
+            return Ok(buf);
+        }
+        buf.resize(n + 8, 0); // 모자라면 필요한 수를 돌려준다 — 그 크기로 다시
     }
-    // SAFETY: 프로세스 그룹 번호(`CREATE_NEW_PROCESS_GROUP` 으로 띄운 리더의 pid)만 준다
-    unsafe { GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, pid) != 0 }
 }
 
 /// 죽은 세션이 남긴 「그룹」에 신호를 보낸다(`proc.json` 의 pgid — 리더 pid). POSIX 의 `killpg` 짝이다.
@@ -770,7 +819,12 @@ impl ProcessTree {
     /// 재개하지 못하면 그 프로세스를 끝내고 오류를 돌려준다 — 추적하지 못하는 명령은 한 줄도 돌지
     /// 않는다. 호출하는 쪽이 `creation_flags` 를 따로 주면 덮어쓴다.
     pub fn spawn(&self, cmd: &mut Command) -> io::Result<Child> {
-        cmd.creation_flags(CREATE_SUSPENDED | CREATE_NEW_PROCESS_GROUP);
+        self.spawn_with(cmd, 0)
+    }
+
+    /// `spawn` 에 만들기 깃발을 더한다(시험이 콘솔 밖의 리더를 만드는 데 쓴다)
+    fn spawn_with(&self, cmd: &mut Command, extra_flags: u32) -> io::Result<Child> {
+        cmd.creation_flags(CREATE_SUSPENDED | CREATE_NEW_PROCESS_GROUP | extra_flags);
         let mut child = cmd.spawn()?;
         let put = (|| {
             // SAFETY: child 의 핸들은 모든 접근 권한으로 열려 있다

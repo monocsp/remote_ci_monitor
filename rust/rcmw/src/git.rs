@@ -211,7 +211,7 @@ fn spawn_git(argv: &[String], env: &[(String, String)], cwd: Option<&Path>, time
     if let Some(d) = cwd {
         cmd.current_dir(d);
     }
-    let mut child = match crate::os::spawn_tracked(&mut cmd) {
+    let mut child = match crate::runner::serialized(|| crate::os::spawn_tracked(&mut cmd)) {
         Ok(c) => c,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Spawned::Missing,
         Err(e) => return Spawned::Failed(e),
@@ -562,6 +562,48 @@ pub struct Job<'a> {
     pub mirror: PathBuf,
 }
 
+/// Python `_check_windows_commit` — 커밋의 이름을 tar 풀기와 같은 규칙으로 본다. git 은 접으면 같은 두 이름을
+/// 한 파일로 두고 0 으로 끝난다. 첫 문제의 (멤버, 로그), 없으면 `None`. 같은 조각은 한 번만 본다
+pub fn check_windows_commit(names: &[String]) -> Option<(String, String)> {
+    use std::collections::HashSet;
+    let parts: HashSet<&str> = names.iter().flat_map(|n| n.split('/')).collect();
+    let bad: HashSet<&str> = parts.into_iter().filter(|p| crate::tar::win_name_problem(p).is_some() || p.contains('\u{fffd}')).collect();
+    if !bad.is_empty() {
+        for name in names {
+            if name.split('/').any(|p| bad.contains(p)) {
+                let why = crate::tar::win_path_problem(name).unwrap_or("the name is not UTF-8");
+                return Some((name.clone(), format!("WindowsPathError: '{name}': {why}")));
+            }
+        }
+    }
+    let (a, b) = crate::tar::win_first_collision(names)?; // mutcheck: rs-win-commit-collision-unchecked
+    let (a, b) = (a.trim_end_matches('/').to_string(), b.trim_end_matches('/').to_string());
+    Some((a.clone(), format!("WindowsPathError: '{a}': the same name as '{b}' on Windows")))
+}
+
+/// `git ls-tree -z` · `ls-files -z` 의 NUL 로 가른 이름들
+pub fn parse_names(out: &str) -> Vec<String> {
+    out.split('\0').filter(|n| !n.is_empty()).map(str::to_string).collect()
+}
+
+/// 거절 하나 — Python `_rejected(WindowsPathError)` 와 같은 값(`snapshot_rejected` · `unreadable` · 멤버)
+#[cfg(windows)]
+fn windows_rejection(member: String, log: String) -> Failure {
+    Failure {
+        code: "snapshot_rejected",
+        args: vec![("kind".into(), Value::Str("unreadable".into())), ("member".into(), Value::Str(member))],
+        log,
+    }
+}
+
+/// 워크스페이스를 지운다. Windows 는 git 의 객체 파일이 읽기 전용이라 `remove_dir_all` 이 멈춘다
+fn clear_workspace(path: &Path) {
+    #[cfg(windows)]
+    let _ = crate::tar::remove_tree_windows(path);
+    #[cfg(not(windows))]
+    let _ = std::fs::remove_dir_all(path);
+}
+
 /// 미러를 원격과 맞추고 제출 때 확정한 sha 를 워크스페이스에 체크아웃한다(Python `prepare_git_ref`).
 /// `log` 는 그 잡의 로그 파일로 간다
 pub fn prepare_git_ref(job: &Job<'_>, workspace: &Path, g: &Git<'_>) -> Result<(), Failure> {
@@ -575,7 +617,7 @@ pub fn prepare_git_ref(job: &Job<'_>, workspace: &Path, g: &Git<'_>) -> Result<(
         });
     }
     if workspace.exists() {
-        let _ = std::fs::remove_dir_all(workspace);
+        clear_workspace(workspace);
     }
     let shown = if r.is_empty() { short_sha(sha) } else { r.to_string() };
     (g.log)(&format!("[rcm] fetching {shown} from {}", job.repo_name));
@@ -592,7 +634,26 @@ pub fn prepare_git_ref(job: &Job<'_>, workspace: &Path, g: &Git<'_>) -> Result<(
                 log: String::new(),
             }));
         }
+        #[cfg(windows)]
+        {
+            // 풀기 전에 이름을 본다(접히는 짝 · 예약 이름 · 못 쓰는 글자). git 은 이것들을 조용히 잃고 0 으로 끝난다
+            let argv = vec![s("--git-dir"), job.mirror.to_string_lossy().into_owned(), s("ls-tree"), s("-r"), s("-z"), s("--name-only"), sha.to_lowercase()];
+            let listed = g.run(argv, "git ls-tree", None, true, None)?;
+            if let Some((member, log)) = check_windows_commit(&parse_names(&listed.stdout)) {
+                return Ok(Some(windows_rejection(member, log)));
+            }
+        }
         g.checkout(&job.mirror, workspace, sha)?;
+        #[cfg(windows)]
+        {
+            // 만들지 못한 파일이 있어도(너무 긴 경로 · 권한이 없는 링크) git 은 0 으로 끝난다
+            let gone = g.run(vec![s("ls-files"), s("--deleted"), s("-z")], "git ls-files", Some(workspace), true, None)?;
+            if let Some(first) = parse_names(&gone.stdout).into_iter().next() {
+                clear_workspace(workspace);
+                let log = format!("WindowsPathError: '{first}': git could not create it");
+                return Ok(Some(windows_rejection(first, log)));
+            }
+        }
         Ok(None)
     })();
     match steps {
@@ -602,7 +663,7 @@ pub fn prepare_git_ref(job: &Job<'_>, workspace: &Path, g: &Git<'_>) -> Result<(
         }
         Ok(Some(f)) => Err(f),
         Err(e) => {
-            let _ = std::fs::remove_dir_all(workspace);
+            clear_workspace(workspace);
             // git 의 stderr 에는 URL · 자격 · 경로가 들어간다 — 구조만 요약으로, 원문은 잡 로그로
             let log = format!("{}\n{}", e.message, e.stderr).trim().to_string();
             Err(Failure { code: "git_failed", args: e.outcome_args(), log })
@@ -978,6 +1039,83 @@ pub(crate) mod tests {
         let l = lines.lock().unwrap().clone();
         assert_eq!(l.last().cloned(), Some(format!("[rcm] checked out {}", &first[..7])), "{l:?}");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// 작업 폴더 없이(색인만으로) 이름이 `names` 인 파일들을 담은 커밋을 만든다 — 접히는 이름은 Windows 의
+    /// 작업 폴더에 둘 수 없기 때문이다. 그 커밋의 sha 와 그것을 담은 bare 저장소를 돌려준다
+    #[cfg(windows)]
+    fn commit_with_names(d: &Path, names: &[&str]) -> (String, PathBuf) {
+        let src = d.join("plumb");
+        std::fs::create_dir_all(&src).unwrap();
+        gitc(&src, &["init", "-q", "-b", "main", "."]);
+        std::fs::write(src.join("blob.txt"), "x\n").unwrap();
+        let blob = gitc(&src, &["hash-object", "-w", "blob.txt"]);
+        for name in names {
+            gitc(&src, &["-c", "core.protectNTFS=false", "update-index", "--add", "--cacheinfo", &format!("100644,{blob},{name}")]);
+        }
+        let tree = gitc(&src, &["write-tree"]);
+        let sha = gitc(&src, &["commit-tree", &tree, "-m", "names"]);
+        gitc(&src, &["update-ref", "refs/heads/main", &sha]);
+        let bare = d.join("plumb.git");
+        gitc(d, &["clone", "-q", "--bare", src.to_str().unwrap(), bare.to_str().unwrap()]);
+        (sha, bare)
+    }
+
+    #[cfg(windows)]
+    fn prepare_names(tag: &str, names: &[&str]) -> (Result<(), Failure>, PathBuf, PathBuf) {
+        let d = tmp(tag);
+        let (sha, bare) = commit_with_names(&d, names);
+        let env = base_env();
+        let shim = Shim::system();
+        let lines: Lines = Mutex::new(Vec::new());
+        let log = |l: &str| lines.lock().unwrap().push(l.to_string());
+        let g = git(&env, &shim, &lines, &log);
+        let ws = d.join("workspaces").join("1");
+        let job = Job { sha: Some(&sha), r: Some("main"), repo_name: "app", repo_url: bare.to_str().unwrap(), credential: None, mirror: d.join("mirrors").join("app") };
+        let got = prepare_git_ref(&job, &ws, &g);
+        (got, ws, d)
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn wm74_a_commit_with_names_windows_would_fold_or_refuse_is_rejected_before_the_checkout() {
+        // Python `_check_windows_commit` — git 은 접으면 같은 두 이름을 한 파일로 두고 0 으로 끝난다. 그래서 풀기
+        // 전에 이름을 본다: 접히는 짝, 예약 이름, 못 쓰는 글자. 거절은 `snapshot_rejected` · `unreadable` + 멤버
+        if !git_is_installed() {
+            return;
+        }
+        for (tag, names, member, why) in [
+            ("win-fold", vec!["Readme.md", "readme.MD"], "Readme.md", "the same name as 'readme.MD' on Windows"),
+            ("win-aux", vec!["src/aux.c", "ok.txt"], "src/aux.c", "name reserved by Windows"),
+            ("win-dot", vec!["dir/trail."], "dir/trail.", "name ends with a dot or a space"),
+            ("win-dir", vec!["A", "a/b"], "A", "the same name as 'a/b' on Windows"),
+        ] {
+            let (got, ws, d) = prepare_names(tag, &names);
+            let Err(f) = got else { panic!("{names:?} was checked out") };
+            assert_eq!(f.code, "snapshot_rejected", "{names:?}: {f:?}");
+            assert!(f.args.contains(&("kind".to_string(), Value::Str("unreadable".into()))), "{f:?}");
+            assert!(f.args.contains(&("member".to_string(), Value::Str(member.into()))), "{f:?}");
+            assert!(f.log.contains("WindowsPathError") && f.log.contains(why), "{}", f.log);
+            assert!(!ws.exists(), "nothing was checked out");
+            let _ = std::fs::remove_dir_all(&d);
+        }
+    }
+
+    #[test]
+    fn wm74_the_commit_name_rule_is_the_tree_rule_for_names() {
+        // 어느 OS 에서나 도는 순수 규칙: 이름만으로 첫 문제를 고른다
+        let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(check_windows_commit(&names(&["a/b.txt", "c"])), None);
+        let bad = check_windows_commit(&names(&["ok", "dir/nul.txt"])).unwrap();
+        assert_eq!(bad.0, "dir/nul.txt");
+        assert!(bad.1.contains("name reserved by Windows"), "{}", bad.1);
+        let not_utf8 = check_windows_commit(&names(&["caf\u{fffd}"])).unwrap();
+        assert_eq!(not_utf8.0, "caf\u{fffd}");
+        assert!(not_utf8.1.contains("not UTF-8") || not_utf8.1.contains("the name is not"), "{}", not_utf8.1);
+        let pair = check_windows_commit(&names(&["B", "x", "b"])).unwrap();
+        assert_eq!(pair.0, "B");
+        assert!(pair.1.contains("the same name as 'b' on Windows"), "{}", pair.1);
+        assert_eq!(parse_names("a\0b/c\0"), vec!["a".to_string(), "b/c".to_string()]);
     }
 
     #[cfg(windows)]

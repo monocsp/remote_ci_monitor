@@ -238,7 +238,7 @@ pub fn run_probe(probe: &Probe, env: &[(String, String)], _shim: &Shim<'_>, live
         for (k, v) in env {
             cmd.env(k, v);
         }
-        match crate::os::spawn_tracked(&mut cmd) {
+        match crate::runner::serialized(|| crate::os::spawn_tracked(&mut cmd)) {
             Ok(c) => {
                 st.1.push(c.id() as i32);
                 c

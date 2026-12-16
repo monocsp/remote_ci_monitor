@@ -959,7 +959,7 @@ pub fn extract_tree(tar_path: &Path, workspace: &Path) -> Result<usize, TreeErro
 
 /// 읽기 전용 파일(git 의 객체)도 지운다 — `remove_dir_all` 은 그것을 못 지우고 멈춘다
 #[cfg(windows)]
-fn remove_tree_windows(path: &Path) -> io::Result<()> {
+pub(crate) fn remove_tree_windows(path: &Path) -> io::Result<()> {
     match fs::remove_dir_all(path) {
         Ok(()) => Ok(()),
         Err(first) => {
@@ -1021,9 +1021,24 @@ pub fn win_path_problem(path: &str) -> Option<&'static str> {
     path.split('/').find_map(win_name_problem)
 }
 
-/// 접는 파일 시스템이 같다고 볼 형태. Python 은 NFC 로 모은 뒤 casefold — 여기는 의존 없이 소문자로 접는다
+/// 접는 파일 시스템이 같다고 볼 형태. Python 은 NFC 로 모은 뒤 casefold — 여기는 의존 없이 글자마다
+/// 소문자 → 대문자 → 소문자로 접는다. 그리스 시그마의 세 꼴(σ ς Σ), ß 와 SS 와 ẞ, 켈빈 기호, 긴 s 가
+/// casefold 처럼 한 이름이 된다. 점 없는 ı 는 Python 도 접지 않으므로 그대로 둔다. NFC 와 체로키 소문자
+/// (casefold 가 대문자로 접는다)는 따르지 않는다
 pub fn win_collision_key(path: &str) -> String {
-    path.to_lowercase()
+    let mut key = String::with_capacity(path.len());
+    for c in path.chars() {
+        if c == '\u{131}' {
+            key.push(c);
+            continue;
+        }
+        for lower in c.to_lowercase() { // mutcheck: rs-win-collision-key-lowercase-only
+            for upper in lower.to_uppercase() {
+                key.extend(upper.to_lowercase());
+            }
+        }
+    }
+    key
 }
 
 /// 접었을 때 한 이름이 되는 짝 하나(정렬한 둘). 같은 이름과, 파일 `A` 와 `a/b`
@@ -1167,6 +1182,17 @@ fn make_symlink(dest: &Path, m: &Member, passed: &Passed) -> Result<(), Rejected
         trimmed.pop();
     }
     let target = join(dest, &trimmed);
+    // 만드는 순간에 다시 본다: 걸러 낼 때는 앞 링크가 아직 없었다. 이 링크가 놓일 실제 폴더(앞 링크를 따라간)에서
+    // 대상을 풀어 작업 폴더 안인지 본다 — `l -> .` 뒤의 `l/m -> ..` 가 위로 나가는 길을 막는다
+    let landing = {
+        let mut at = String::from_utf8_lossy(&trimmed).into_owned();
+        at = at.rsplit_once('/').map_or(String::new(), |(d, _)| d.to_string());
+        realpath(&join(dest, at.as_bytes())).map_err(from_io)?
+    };
+    let resolved = realpath(&landing.join(String::from_utf8_lossy(&normpath(&m.linkname)).into_owned())).map_err(from_io)?;
+    if !within(&landing, dest) || !within(&resolved, dest) {
+        return Err(reject("link_outside", m, format!("LinkOutsideDestinationError: {} would link to {}, which is outside the destination", m.name_text(), resolved.display())));
+    }
     let value = String::from_utf8_lossy(&normpath(&m.linkname)).replace('/', "\\");
     let dir = {
         let mut at = String::from_utf8_lossy(&trimmed).into_owned();
@@ -1654,6 +1680,28 @@ pub(crate) mod tests {
         assert_eq!(win_first_collision(&paths(&["a", "b/c", "d/e"])), None);
     }
 
+    #[test]
+    fn wm22_the_collision_key_folds_like_pythons_casefold() {
+        // Python `casefold` 와 같은 접힘 — 소문자만으로는 놓치는 짝: 그리스 시그마의 세 꼴, ß, 대문자 ẞ,
+        // 켈빈 기호, 긴 s, 점 있는 İ. 점 없는 ı 는 Python 도 접지 않아 `i` 와 다른 이름이다
+        let paths = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        for (a, b) in [
+            ("\u{3c3}", "\u{3c2}"),
+            ("\u{3a3}", "\u{3c2}"),
+            ("\u{df}", "SS"),
+            ("\u{1e9e}", "ss"),
+            ("\u{212a}", "k"),
+            ("\u{17f}", "s"),
+            ("\u{130}", "i\u{307}"),
+        ] {
+            assert_eq!(win_collision_key(a), win_collision_key(b), "{a:?} and {b:?} are one name");
+            assert!(win_first_collision(&paths(&[a, b])).is_some(), "{a:?} and {b:?} collide");
+        }
+        assert_ne!(win_collision_key("\u{131}"), win_collision_key("i"));
+        assert_eq!(win_first_collision(&paths(&["\u{131}", "I"])), None);
+        assert_eq!(win_collision_key("A/B"), "a/b");
+    }
+
     #[cfg(windows)]
     #[test]
     fn wm74_a_tree_is_extracted_on_windows_with_its_folders_files_and_times() {
@@ -1747,6 +1795,56 @@ pub(crate) mod tests {
                 assert!(!root.join("ws").exists());
             }
         }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(windows)]
+    fn may_make_symlinks(root: &Path) -> bool {
+        let probe = root.join("probe-link");
+        let made = std::os::windows::fs::symlink_dir(".", &probe).is_ok();
+        let _ = fs::remove_dir(&probe);
+        made
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn wm22_a_chained_symbolic_link_cannot_leave_the_workspace() {
+        // `l -> .` 다음에 `l/m -> ..` — 앞 링크가 서 있는 채로 뒤 링크가 만들어지면 `..` 는 작업 폴더의 위를
+        // 가리킨다. 아카이브 수준에서는 두 이름이 겹쳐 거절되고, 만드는 순간의 검사(아래 시험)가 이중으로 막는다
+        let root = tmp("win-chain");
+        let members = vec![
+            ("l".into(), b'2', 0o777, Vec::new(), ".".to_string()),
+            ("l/m".into(), b'2', 0o777, Vec::new(), "..".to_string()),
+        ];
+        let got = run(&members, &root);
+        assert!(got.is_err(), "a chained link was extracted");
+        assert!(!root.join("m").exists(), "something was made outside the workspace");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn wm22_a_link_is_checked_again_where_it_lands_with_the_earlier_links_in_place() {
+        // 만드는 순간의 검사 — 이미 서 있는 링크를 지나는 자리에 만들려는 링크는 그 실제 폴더에서 대상을 푼다
+        let root = tmp("win-late");
+        if !may_make_symlinks(&root) {
+            let _ = fs::remove_dir_all(&root);
+            return; // 이 계정은 링크를 못 만든다 — 위 시험의 거절 문장이 그것을 본다
+        }
+        let dest = realpath(&root).unwrap().join("ws");
+        fs::create_dir_all(dest.join("sub")).unwrap();
+        std::os::windows::fs::symlink_dir(".", dest.join("l")).unwrap();
+        let member = |name: &str, to: &str| Member { name: name.as_bytes().to_vec(), kind: b'2', mode: 0o777, size: 0, mtime: 0.0, linkname: to.as_bytes().to_vec() };
+        let passed = |name: &str| Passed { name: name.as_bytes().to_vec(), mode: None, link_source: None };
+        // `l` 은 작업 폴더 자신이라 `l/m -> ..` 는 그 위를 가리킨다
+        let up = member("l/m", "..");
+        let r = make_symlink(&dest, &up, &passed("l/m")).unwrap_err();
+        assert_eq!((r.kind, r.member.as_deref()), ("link_outside", Some("l/m")), "{r:?}");
+        assert!(fs::symlink_metadata(dest.join("m")).is_err(), "the outside link was made");
+        // 안쪽을 가리키는 링크는 그대로 만든다
+        let ok = member("l/n", "sub");
+        make_symlink(&dest, &ok, &passed("l/n")).unwrap();
+        assert!(fs::symlink_metadata(dest.join("n")).unwrap().file_type().is_symlink());
         let _ = fs::remove_dir_all(&root);
     }
 

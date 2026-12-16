@@ -58,6 +58,26 @@ pub struct PrivateOpen {
     pub mode: u32,
 }
 
+/// Ctrl-Break 보내기 규칙(Windows 의 `ask_tree_to_stop` 이 쓴다) — 부르는 일을 닫아 어느 OS 에서나 시험한다.
+/// `tracked`: 이 프로세스가 띄운 트리인가. 리더가 살아 있고 그 pid 가 이 프로세스의 콘솔 프로세스 목록에
+/// 있을 때만 보낸다(콘솔 밖의 그룹에 보내면 API 가 성공이라고 답하면서 이 프로세스에 신호를 돌려보낸다).
+/// 목록을 못 읽으면 보내지 않는다
+pub fn ask_to_stop_with(
+    tracked: bool,
+    pid: u32,
+    leader_alive: impl Fn() -> bool,
+    console_pids: impl Fn() -> std::io::Result<Vec<u32>>,
+    send: impl Fn(u32) -> bool,
+) -> bool {
+    if !tracked || !leader_alive() { // mutcheck: rcmw-win-ctrl-break-unguarded
+        return false;
+    }
+    match console_pids() {
+        Ok(listed) if listed.contains(&pid) => send(pid),
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -493,17 +513,112 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn wm75_ctrl_break_reaches_a_tracked_tree_or_says_it_could_not() {
-        // 콘솔이 없으면 못 보낸다(거짓) — 그때 러너는 트리를 바로 끝낸다. 있으면 참이고 자식이 끝난다
+    fn wm79_a_held_directory_handle_blocks_renaming_the_folder_while_it_is_held() {
+        // F11 — 산출물 경로를 내려가며 쥔 폴더 핸들은 삭제 공유를 주지 않는다: 쥐고 있는 동안 그 폴더를
+        // 다른 이름으로 옮기거나 링크로 바꿔칠 수 없다(그러면 쥔 앞 조각과 열린 뒷 조각이 어긋난다)
+        let dir = scratch("held");
+        let sub = dir.join("a");
+        std::fs::create_dir_all(&sub).unwrap();
+        let moved = dir.join("b");
+        let held = open_nofollow_held(&sub).unwrap();
+        assert!(std::fs::rename(&sub, &moved).is_err(), "a held folder cannot be renamed");
+        drop(held);
+        std::fs::rename(&sub, &moved).unwrap();
+        let plain = open_nofollow(&moved).unwrap();
+        std::fs::rename(&moved, &sub).expect("the plain open shares delete, which is why the held one is separate");
+        drop(plain);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 종료 처리가 돌았는지 — 콘솔 밖 그룹에 보낸 신호가 이 프로세스로 돌아오면 여기가 켜진다
+    #[cfg(windows)]
+    static HANDLER_FIRED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    #[cfg(windows)]
+    extern "C" fn flag_handler(_sig: i32) {
+        HANDLER_FIRED.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    #[cfg(windows)]
+    fn quiet_sleeper_cmd() -> std::process::Command {
         let mut cmd = std::process::Command::new("ping");
         cmd.args(["-n", "30", "127.0.0.1"])
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
-        let mut child = spawn_tracked(&mut cmd).unwrap();
+        cmd
+    }
+
+    /// 보낸 신호가 이 프로세스의 처리기에 닿을 시간을 준다(닿았다면 곧이다)
+    #[cfg(windows)]
+    fn handler_fired_soon() -> bool {
+        let began = std::time::Instant::now();
+        while began.elapsed() < std::time::Duration::from_millis(500) {
+            if HANDLER_FIRED.load(std::sync::atomic::Ordering::SeqCst) {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        false
+    }
+
+    #[test]
+    fn wm75_ctrl_break_is_sent_only_to_a_live_leader_in_our_console() {
+        // F1 — 규칙 자체(가짜로): 보기가 하나라도 안 맞거나 실패하면 보내지 않는다
+        use std::cell::Cell;
+        let sent = Cell::new(0u32);
+        let send = |_: u32| {
+            sent.set(sent.get() + 1);
+            true
+        };
+        let listed = || Ok(vec![4, 77, 90]);
+        assert!(ask_to_stop_with(true, 77, || true, listed, send), "a live leader in our console is asked");
+        assert_eq!(sent.get(), 1);
+        assert!(!ask_to_stop_with(false, 77, || true, listed, send), "an untracked pid is never asked");
+        assert!(!ask_to_stop_with(true, 77, || false, listed, send), "a dead leader is never asked");
+        assert!(!ask_to_stop_with(true, 78, || true, listed, send), "a group outside our console is never asked");
+        let broken = || -> std::io::Result<Vec<u32>> { Err(std::io::Error::from_raw_os_error(5)) };
+        assert!(!ask_to_stop_with(true, 77, || true, broken, send), "an unreadable console list is a no");
+        let nobody = || Ok(Vec::new());
+        assert!(!ask_to_stop_with(true, 77, || true, nobody, send), "no console at all is a no");
+        assert_eq!(sent.get(), 1, "only the first call reached the API");
+        assert!(!ask_to_stop_with(true, 77, || true, listed, |_| false), "a failed send is a no");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn wm75_ctrl_break_for_a_dead_leader_or_a_group_outside_the_console_never_reaches_our_handler() {
+        // F1 — 진짜 API 로: 끝난 리더나 콘솔 밖 그룹에 신호를 보내면 Windows 가 성공이라고 답하면서 이
+        // 프로세스에 돌려보낸다. 그러면 rcmw 가 스스로 멈춘다. 거짓을 돌려주고 처리기는 돌지 않는다
+        assert!(install_shutdown_handler(flag_handler).is_ok());
+        HANDLER_FIRED.store(false, std::sync::atomic::Ordering::SeqCst);
+        let mut dead = spawn_tracked(&mut quiet_sleeper_cmd()).unwrap();
+        let dead_pid = dead.id();
+        assert!(terminate_tree(dead_pid));
+        let _ = dead.wait();
+        assert!(!ask_tree_to_stop(dead_pid), "the leader has ended");
+        assert!(!handler_fired_soon(), "a signal for a dead leader came back to us");
+        let mut outside = spawn_tracked_detached(&mut quiet_sleeper_cmd()).unwrap();
+        let outside_pid = outside.id();
+        assert!(!ask_tree_to_stop(outside_pid), "a detached leader is not in our console");
+        assert!(!handler_fired_soon(), "a signal for a group outside our console came back to us");
+        assert!(terminate_tree(outside_pid));
+        let _ = outside.wait();
+        forget_tree(dead_pid);
+        forget_tree(outside_pid);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn wm75_ctrl_break_reaches_a_tracked_tree_or_says_it_could_not() {
+        // 콘솔이 없으면 못 보낸다(거짓) — 그때 러너는 트리를 바로 끝낸다. 있으면 참이고 자식이 끝난다
+        assert!(install_shutdown_handler(flag_handler).is_ok());
+        let mut child = spawn_tracked(&mut quiet_sleeper_cmd()).unwrap();
         let pid = child.id();
         assert!(!ask_tree_to_stop(pid + 1), "no tree is recorded under another pid");
-        let _ = ask_tree_to_stop(pid);
+        let in_console = console_pids().unwrap().contains(&pid);
+        // 콘솔을 쥔 시험 환경이면 참이다. 없으면 거짓이고 처리기는 돌지 않았다
+        assert_eq!(ask_tree_to_stop(pid), in_console, "asked exactly when the leader shares our console");
         assert!(terminate_tree(pid));
         let _ = child.wait();
         forget_tree(pid);
@@ -528,7 +643,6 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn os_shutdown_handler_installs() {
-        extern "C" fn on_signal(_sig: i32) {}
-        assert!(install_shutdown_handler(on_signal).is_ok());
+        assert!(install_shutdown_handler(flag_handler).is_ok());
     }
 }
