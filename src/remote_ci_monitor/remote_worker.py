@@ -4423,6 +4423,14 @@ class RemoteWorker:
                     os.close(dead.fd)
                 dead.fd = -1
 
+    def release_own_session(self) -> None:
+        """이 프로세스 자신의 세션 폴더 잠금을 놓는다. 도는 잡이 모두 끝난 뒤의 치우기
+        (`clean_inside`)가 부른다 — Windows 는 열린 핸들이 든 `worker-sessions` 를 옮기지 못한다.
+        레인이 아직 도는 길(`hand_over`)은 부르지 않는다: 자기 세션이 「살아 있음」이어야 한다."""
+        fd, self._session_fd = self._session_fd, None
+        if fd is not None:
+            _release(fd)
+
     def stop(self) -> None:
         self.stopping.set()
 
