@@ -95,3 +95,39 @@ def test_real_windows_secret_file_and_folder_have_the_private_acl(tmp_path):
     assert winfiles.private_problem(store.root) is None
     assert winfiles.private_problem(store.root / "GH_TOKEN") is None
     assert (store.root / "GH_TOKEN").read_bytes() == TOKEN.encode()
+
+
+def test_r2_a_refused_folder_is_logged_with_its_path_and_the_fix_but_the_api_text_stays_clean(
+    pc, tmp_path, monkeypatch
+):
+    # R2-3: 사용자는 API 의 「not private」 만 보고는 어느 폴더를 어떻게 고칠지 모른다 — 서버 로그에
+    # 폴더와 고치는 한 줄을 남긴다. 응답 글에는 경로를 싣지 않는다
+    lines: list[str] = []
+    store = make_store(tmp_path)
+    store.log = lines.append
+    store.root.mkdir(parents=True)
+    pc.problems["app"] = "other accounts can open it or own it: S-1-1-0"
+    monkeypatch.setattr(winfiles, "private_fix", lambda path: f"icacls-for {Path(path).name}")
+    with pytest.raises(SecretError) as refused:
+        store.put("GH_TOKEN", TOKEN.encode(), content_type="text/plain")
+    assert str(tmp_path) not in str(refused.value) and "icacls" not in str(refused.value)
+    assert len(lines) == 1
+    assert str(store.root) in lines[0] and "icacls-for app" in lines[0]
+    assert TOKEN not in lines[0]
+
+
+def test_r2_the_server_hands_its_log_to_every_secret_store_it_opens():
+    import ast
+
+    import remote_ci_monitor.server as server_mod
+
+    tree = ast.parse(Path(server_mod.__file__).read_text(encoding="utf-8"))
+    calls = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "store_for"
+    ]
+    assert calls, "the server no longer opens secret stores through store_for"
+    assert [c.lineno for c in calls if "log" not in {k.arg for k in c.keywords}] == []

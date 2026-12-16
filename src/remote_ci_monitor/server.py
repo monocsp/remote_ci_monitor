@@ -1960,7 +1960,7 @@ class App(
         repo = self.config.repo(name)
         if repo is None or repo.release is None:
             raise ApiError(404, "no such repository with a release profile")
-        store = store_for(self.config, repo.name)
+        store = store_for(self.config, repo.name, log=self.log)
         assert store is not None
         store.now_fn = self.now_fn
         return repo, store
@@ -1974,7 +1974,7 @@ class App(
         for repo in self.config.repos:
             row: dict[str, Any] = {"name": repo.name, "release": repo.release is not None}
             if repo.release is not None:
-                store = store_for(self.config, repo.name)
+                store = store_for(self.config, repo.name, log=self.log)
                 assert store is not None
                 row["setup"] = store.setup(with_missing=False)
             out.append(row)
@@ -3771,7 +3771,7 @@ class App(
         profile = repo.release if repo is not None else None
         if repo is None or profile is None or not profile.driver:
             return None
-        store = store_for(self.config, repo.name)
+        store = store_for(self.config, repo.name, log=self.log)
         if store is None:
             return None
         token = TokenInfo(f"{row['started_by']} (auto)", True, self.now_fn())
@@ -3989,7 +3989,7 @@ class App(
         preset = self.config.preset(preset_name)
         if preset is None or not preset.repo:
             return ()
-        store = store_for(self.config, preset.repo)
+        store = store_for(self.config, preset.repo, log=self.log)
         return store.mask_values() if store is not None else ()
 
     # ── 잡 산출물 (M5e) ─────────────────────────────────────────────────────

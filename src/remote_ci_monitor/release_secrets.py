@@ -75,10 +75,12 @@ class SecretStore:
         profile: ReleaseProfile,
         *,
         now_fn: Callable[[], datetime] = _utcnow,
+        log: Callable[[str], None] | None = None,
     ):
         self.root = root
         self.profile = profile
         self.now_fn = now_fn
+        self.log = log  # 서버 로그 — 응답 글에 못 싣는 경로와 고치는 줄을 남긴다
 
     # ── 이름 → 선언 ──────────────────────────────────────────────────────
 
@@ -298,7 +300,7 @@ class SecretStore:
             if (
                 winapi.IS_WINDOWS
             ):  # 설정 폴더는 사용자 프로필 안이다 — 비밀 폴더만 접근 목록으로 닫는다
-                _private_folder(self.root)
+                _private_folder(self.root, self.log)
             else:
                 os.chmod(self.root.parent, 0o700)
                 self.root.mkdir(exist_ok=True)
@@ -331,7 +333,7 @@ class SecretStore:
         try:
             if path.parent != self.root:
                 if winapi.IS_WINDOWS:
-                    _private_folder(path.parent)
+                    _private_folder(path.parent, self.log)
                 else:
                     path.parent.mkdir(exist_ok=True)
                     os.chmod(path.parent, 0o700)
@@ -379,14 +381,20 @@ class SecretStore:
         )
 
 
-def _private_folder(path: Path) -> None:
+def _private_folder(path: Path, log: Callable[[str], None] | None = None) -> None:
     """Windows: 비공개 폴더를 만든다. 이미 있으면 그 접근 목록이 비공개인지 본다 — 아니면 거절한다
-    (남의 계정이 읽을 수 있는 폴더에 비밀을 두지 않는다, PLAN 「fail-open 금지」)."""
+    (남의 계정이 읽을 수 있는 폴더에 비밀을 두지 않는다, PLAN 「fail-open 금지」). 응답 글에는
+    경로를 싣지 않고, 어느 폴더를 어떻게 고칠지는 서버 로그에 남긴다."""
     try:
         winfiles.make_private_folder(path)
     except FileExistsError:
         problem = winfiles.private_problem(path)
         if problem is not None:
+            if log is not None:
+                log(
+                    f"release secrets: {path} is not private ({problem}); "
+                    f"fix it with: {winfiles.private_fix(path)}"
+                )
             raise SecretError(503, "the secrets folder is not private") from None
 
 
@@ -424,12 +432,14 @@ def masker(values: Iterable[bytes]) -> Callable[[bytes], bytes] | None:
     return lambda data: mask_bytes(data, vals)
 
 
-def store_for(config: ServerConfig, repo_name: str | None) -> SecretStore | None:
+def store_for(
+    config: ServerConfig, repo_name: str | None, *, log: Callable[[str], None] | None = None
+) -> SecretStore | None:
     """프리셋 · 라우트가 가리키는 저장소의 비밀 저장소. 프로파일이 없으면 None."""
     repo = config.repo(repo_name)
     if repo is None or repo.release is None:
         return None
-    return SecretStore(secrets_dir(config.path, repo.name), repo.release)
+    return SecretStore(secrets_dir(config.path, repo.name), repo.release, log=log)
 
 
 def job_secrets(
