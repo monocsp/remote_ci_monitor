@@ -5824,9 +5824,8 @@ class App(
                         current, tree, current.source.bytes or 0, now
                     )
         finally:
-            fsops.unlink(
-                tmp, missing_ok=True
-            )  # 성공이 아닌 모든 끝에서 지운다(409 · 검증 실패 · 예외)
+            # 성공이 아닌 모든 끝에서 지운다(409 · 검증 실패 · 예외)
+            fsops.unlink(tmp, missing_ok=True)
         if state is None:  # queued 가 됐다 — supersede · 깨우기는 잠금 밖에서 한다(잠금 안은 짧게)
             state = self._after_upload(current)
         self._publish_job(None, job_id)

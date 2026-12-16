@@ -1113,9 +1113,9 @@ MUTANTS = (
         path="src/remote_ci_monitor/server.py",
         old=(
             '            if (job_dir / "manifest.json").exists():\n'
-            "                part.unlink(missing_ok=True)\n"
+            "                fsops.unlink(part, missing_ok=True)\n"
         ),
-        new="            if False:\n                part.unlink(missing_ok=True)\n",
+        new="            if False:\n                fsops.unlink(part, missing_ok=True)\n",
         tests=(
             RU + "test_sh82_a_tar_that_meets_a_manifest_with_missing_blobs_is_refused_in_the_lock",
         ),
@@ -1263,8 +1263,14 @@ MUTANTS = (
         # manifest 임시 파일을 지우는 `finally` 를 뺀다 — 409 뒤에 `.manifest.*.json.tmp` 가 남는다
         name="manifest-tmp-kept-on-refusal",
         path="src/remote_ci_monitor/server.py",
-        old="            tmp.unlink(missing_ok=True)  # 성공이 아닌 모든 끝에서 지운다",
-        new="            pass  # 성공이 아닌 모든 끝에서 지운다",
+        old=(
+            "            # 성공이 아닌 모든 끝에서 지운다(409 · 검증 실패 · 예외)\n"
+            "            fsops.unlink(tmp, missing_ok=True)\n"
+        ),
+        new=(
+            "            # 성공이 아닌 모든 끝에서 지운다(409 · 검증 실패 · 예외)\n"
+            "            pass\n"
+        ),
         tests=(
             RU + "test_sh90_a_manifest_on_a_job_that_holds_a_dead_tar_is_refused_without_a_trace",
         ),
@@ -11005,8 +11011,11 @@ MUTANTS = (
         # 임시 파일 + os.replace 대신 그 자리에 바로 쓴다 — 쓰는 도중을 읽는다(PI39)
         name="pair-state-written-in-place",
         path="src/remote_ci_monitor/pair_state.py",
-        old="            os.replace(tmp, folder / name)  # mutcheck: pair-state-written-in-place\n",
-        new="            (folder / name).write_bytes(data), os.unlink(tmp)\n",
+        old=(
+            "            fsops.replace(tmp, folder / name)"
+            "  # mutcheck: pair-state-written-in-place\n"
+        ),
+        new="            (folder / name).write_bytes(data), fsops.unlink(tmp)\n",
         tests=(
             "tests/test_pair_state.py::test_pi39_the_write_goes_through_a_temp_file_and_os_replace",
         ),
@@ -32966,7 +32975,7 @@ MUTANTS = (
         # 거절로 끝난 러너가 `handover-run.json` 을 남긴다
         name="m13-refused-handover-leaves-the-run-file",
         path="src/remote_ci_monitor/become.py",
-        old="        # mutcheck: m13-refused-handover-leaves-the-run-file\n        self._run_path.unlink(missing_ok=True)\n",  # noqa: E501
+        old="        # mutcheck: m13-refused-handover-leaves-the-run-file\n        fsops.unlink(self._run_path, missing_ok=True)\n",  # noqa: E501
         new="        pass\n",  # noqa: E501
         tests=(
             "tests/test_rust_handover_m13.py::test_rp210_a_refusing_runner_leaves_no_run_file_in_the_helper_or_in_the_python_worker",
@@ -33552,6 +33561,50 @@ MUTANTS = (
         tests=(
             "tests/test_m14_pr4_bind.py::"
             "test_wm10_windows_binds_exclusively_before_the_bind_and_never_reuses_the_address",
+        ),
+    ),
+    Mutant(
+        # M14 PR4 (F17) — 서버 쪽 모듈이 날것의 바꾸기를 부른다. Windows 에서 그 자리만 잠긴 파일에
+        # 한 번 만에 실패한다. 구문 트리 시험이 날것을 찾는다
+        name="win-server-file-op-skips-fsops",
+        path="src/remote_ci_monitor/remote_workers.py",
+        old='            fsops.replace(part, dest / "bundle.tar")\n',
+        new='            part.replace(dest / "bundle.tar")\n',
+        tests=(
+            "tests/test_m14_pr4_chokepoint.py::"
+            "test_f17_a_server_side_module_has_no_raw_replace_rename_rmtree_or_unlink"
+            "[remote_workers]",
+        ),
+    ),
+    Mutant(
+        # M14 PR4 (a) — 비밀 저장소가 Windows 에도 `os.fchmod` 를 부른다. Windows 에는 없는 함수다
+        name="win-secret-write-calls-fchmod",
+        path="src/remote_ci_monitor/release_secrets.py",
+        old="                if not winapi.IS_WINDOWS:\n                    os.fchmod(fd, 0o600)\n",
+        new="                os.fchmod(fd, 0o600)\n",
+        tests=(
+            "tests/test_m14_pr4_secrets.py::"
+            "test_secret_writes_do_not_call_fchmod_and_use_a_private_file_on_windows",
+        ),
+    ),
+    Mutant(
+        # M14 PR4 (F7) — 인터페이스를 맞추기 전에 보낸다. 둘째 인터페이스의 패킷이 첫째의
+        # 길로 나간다
+        name="win-mdns-sends-before-setting-the-interface",
+        path="src/remote_ci_monitor/mdns.py",
+        old=(
+            "                sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, "
+            "socket.inet_aton(ip))\n"
+            "                sock.sendto(payload, group)\n"
+        ),
+        new=(
+            "                sock.sendto(payload, group)\n"
+            "                sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, "
+            "socket.inet_aton(ip))\n"
+        ),
+        tests=(
+            "tests/test_m14_pr4_mdns.py::"
+            "test_wm20_each_send_is_made_on_the_interface_set_just_before_it",
         ),
     ),
 )
