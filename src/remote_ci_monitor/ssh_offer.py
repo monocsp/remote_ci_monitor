@@ -183,19 +183,12 @@ def default_installed() -> dict[str, Any]:
 def default_installed_problem() -> str | None:
     """`installed.json` 을 믿어도 되는가 — 그 파일과 `%ProgramData%/rcm` 폴더를 승격 없는 쪽이
     바꿔치울 수 없고 링크도 아니면 None, 아니면 까닭 한 줄. 없는 것은 읽을 것도 없으니 문제가
-    아니다. Windows 만 본다."""
+    아니다. Windows 만 본다. 판정은 `installed.trust_problem` 이 한다."""
     if not winapi.IS_WINDOWS:
         return None
-    folder = Path(os.environ.get("ProgramData") or "C:/ProgramData") / "rcm"
-    for path in (folder, folder / "installed.json"):
-        if not os.path.lexists(path):
-            continue
-        if winfiles.is_reparse(path):
-            return f"{path.name} is a link"
-        problem = winfiles.replace_problem(path)
-        if problem is not None:
-            return f"{path.name}: {problem}"
-    return None
+    from remote_ci_monitor import installed
+
+    return installed.trust_problem()
 
 
 def default_mark_admin_wanted() -> None:

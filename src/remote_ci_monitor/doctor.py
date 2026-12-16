@@ -305,12 +305,14 @@ SSH_HINTS = {
 
 
 def read_installed(*, windows: bool | None = None) -> dict[str, Any]:
-    """`%ProgramData%\\rcm\\installed.json`(승격된 단계가 쓰고 사용자도 읽는다, M17 §4.5).
+    """`%ProgramData%\\rcm\\installed.json`(승격된 단계가 쓰고 사용자도 읽는다, M17 §4.5). 파일을
+    직접 읽지 않고 `installed.read` 를 거친다 — 그 모듈이 파일과 폴더를 믿어도 되는지 본다.
     Windows 가 아니거나 읽을 수 없으면 빈 사전이다."""
     if not (winapi.IS_WINDOWS if windows is None else windows):
         return {}
-    base = os.environ.get("ProgramData") or "C:/ProgramData"
-    return _read_json(Path(base) / "rcm" / "installed.json") or {}
+    from remote_ci_monitor import installed
+
+    return installed.read()
 
 
 def _admin_key_expiry(installed: Mapping[str, Any]) -> datetime | None:

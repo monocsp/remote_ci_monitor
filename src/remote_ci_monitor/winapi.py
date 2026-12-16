@@ -933,3 +933,84 @@ def is_admin_member() -> bool:
         return ADMINISTRATORS_SID in _token_group_sids()
     except (OSError, ValueError):
         return True
+
+
+# ── 기계 전체 뮤텍스와 알려진 폴더(M17 §4.5, 결정 784) ────────────────────────
+
+ERROR_ALREADY_EXISTS = 183
+_WAIT_ABANDONED = 0x80
+_WAIT_OBJECT_0 = 0
+_WAIT_TIMEOUT = 0x102
+#: `FOLDERID_ProgramData` — 환경 변수 `%ProgramData%` 를 믿지 않고 Windows 에 묻는다
+_FOLDERID_PROGRAMDATA = "{62AB5D82-FDC1-4DC3-A9DD-070D1D495D97}"
+
+
+def open_mutex(name: str, sddl: str) -> int:
+    """이름 있는 뮤텍스의 핸들. 없으면 접근 목록 `sddl` 로 만들고, 있으면 그것을 연다. 쥐지는
+    않는다. 열 권한이 없으면 winerror 5 의 `OSError` 다."""
+    descriptor = _descriptor(sddl)
+    try:
+        call = _kernel32("CreateMutexW", c_void_p, c_void_p, c_int32, c_wchar_p)
+        handle = call(byref(_attributes(descriptor)), 0, name)
+    finally:
+        _local_free(descriptor)
+    if not handle:
+        raise _last_error()
+    return handle
+
+
+def wait_mutex(handle: int, seconds: float) -> str:
+    """뮤텍스를 쥔다: `ok` · `abandoned`(쥐던 프로세스가 놓지 않고 죽었다 — 쥔 것이다) · `timeout`.
+
+    조금씩 기다리므로 Ctrl-C 는 듣는다."""
+    wait = _kernel32("WaitForSingleObject", c_uint32, c_void_p, c_uint32)
+    end = seconds * 1000.0
+    waited = 0.0
+    while True:
+        result = wait(handle, 200)
+        if result == _WAIT_OBJECT_0:
+            return "ok"
+        if result == _WAIT_ABANDONED:
+            return "abandoned"
+        if result != _WAIT_TIMEOUT:
+            raise _last_error()
+        waited += 200.0
+        if waited >= end:
+            return "timeout"
+
+
+def release_mutex(handle: int) -> None:
+    """쥔 뮤텍스를 놓는다. 쥐지 않은 것이면 `OSError`."""
+    if not _kernel32("ReleaseMutex", c_int32, c_void_p)(handle):
+        raise _last_error()
+
+
+def program_data_folder() -> str:
+    """`C:\\ProgramData`. 환경 변수가 아니라 Windows 에 묻는다 — 승격된 쪽이 쓰는 자리다."""
+
+    class _Guid(ctypes.Structure):
+        _fields_ = [
+            ("Data1", c_uint32),
+            ("Data2", ctypes.c_uint16),
+            ("Data3", ctypes.c_uint16),
+            ("Data4", ctypes.c_ubyte * 8),
+        ]
+
+    guid = _Guid()
+    if (
+        _function("ole32", "CLSIDFromString", c_int32, c_wchar_p, c_void_p)(
+            _FOLDERID_PROGRAMDATA, byref(guid)
+        )
+        != 0
+    ):
+        raise _error(ERROR_INVALID_PARAMETER)
+    out = c_wchar_p()
+    call = _function(
+        "shell32", "SHGetKnownFolderPath", c_int32, c_void_p, c_uint32, c_void_p, c_void_p
+    )
+    if call(byref(guid), 0, None, byref(out)) != 0 or not out.value:
+        raise _error(ERROR_NOT_FOUND)
+    try:
+        return out.value
+    finally:
+        _function("ole32", "CoTaskMemFree", None, c_void_p)(out)
