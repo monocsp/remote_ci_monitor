@@ -41,6 +41,7 @@ from remote_ci_monitor import worker_binaries as wb
 from remote_ci_monitor.config import ServerConfig
 from test_cli_m5p_check import doc, row_of, run, write_config
 from test_cli_worker import WORKER, make_server
+from test_m17_r3_targets import stage_all
 from test_worker_launch_m5u import Discover, FakeExec, Listener, run_main, write_toml
 
 TARGET = wb.SERVED_TARGETS[0]
@@ -266,8 +267,14 @@ def test_rw20_a_local_rcmw_row_is_absent_warn_or_ok(tmp_path):
         None,
         f"no rcmw {__version__} for {TARGET} in {folder} — Rust workers will run the Python worker",
     )
-    stage(folder, fake_bytes())
-    assert wb.local_rcmw_row(cfg) == ("local rcmw", True, f"{__version__} · {TARGET} · {folder}")
+    stage(folder, fake_bytes())  # macOS 판만 — M17 R3: 내주는 target 전부가 있어야 ok 다
+    assert wb.local_rcmw_row(cfg)[1] is None
+    stage_all(folder)
+    assert wb.local_rcmw_row(cfg) == (
+        "local rcmw",
+        True,
+        f"{__version__} · {' · '.join(wb.SERVED_TARGETS)} · {folder}",
+    )
 
 
 def test_rw20_a_rcm_check_warns_with_the_route_and_keeps_its_exit_code(
@@ -288,9 +295,10 @@ def test_rw20_a_rcm_check_warns_with_the_route_and_keeps_its_exit_code(
         assert f"no rcmw {__version__} for {TARGET} in {folder}" in row[1]
         assert code == base_code, out  # warn 은 실패가 아니다
         assert srv.req("GET", f"/worker/binary/{TARGET}", token=WORKER, raw=True)[0] == 404
-        stage(folder, fake_bytes())
+        stage_all(folder)
         code, out, _ = run(capsys, ["check", "--config", str(cfg)])
-        assert row_of(out, "local rcmw") == ("ok", f"{__version__} · {TARGET} · {folder}"), out
+        row = row_of(out, "local rcmw")
+        assert row == ("ok", f"{__version__} · {' · '.join(wb.SERVED_TARGETS)} · {folder}"), out
         assert code == base_code
         assert srv.req("GET", f"/worker/binary/{TARGET}", token=WORKER, raw=True)[0] == 200
     finally:
@@ -945,7 +953,7 @@ def test_rw20_a_rw22_docs_quote_the_fallback_line_and_the_check_rows_as_printed(
         str(tmp_path / "b"), "/…/worker-binaries"
     )
     assert doc_warn.group(1).strip() == want_warn
-    stage(tmp_path / "b", fake_bytes())
+    stage_all(tmp_path / "b")
     _, ok, text = wb.local_rcmw_row(cfg)  # type: ignore[misc]
     assert ok is True
     want_ok = text.replace(__version__, m.group(1)).replace(

@@ -1137,11 +1137,33 @@ def after_line(tool: str, before: ToolItem | None, now: ToolItem | None) -> str:
 # 코디네이터 역할 · 올리기 (M8 PR5, §4.7 · §4.8 · §4.16)
 # ══════════════════════════════════════════════════════════════════════════════
 
-#: 코디네이터가 모든 macOS arm64 Rust 워커에게 내주는 바이너리(§4.7) — 자산 이름과 합 파일의 줄
-RUST_TARGET = "aarch64-apple-darwin"
-RUST_ASSET = f"rcmw-{RUST_TARGET}"
+
+@dataclass(frozen=True)
+class RustTarget:
+    """코디네이터가 Rust 워커에게 내주는 바이너리 하나(§4.7, M17 R3) — 릴리스 자산 이름, 서버 폴더
+    안의 파일 이름, `SHA256SUMS` 의 줄 이름. 서버가 읽는 줄 이름(`worker_binaries.judge`)과 같다."""
+
+    target: str
+    asset: str
+    file: str
+
+    @property
+    def sums_key(self) -> str:
+        return f"{self.target}/{self.file}"
+
+
+#: 설치기가 릴리스에서 받아 `worker_binaries_dir` 에 두는 바이너리. 서버가 내주는 target
+#: (`worker_binaries.SERVED_TARGETS`)과 같고 같은 순서다 — 이 바이너리는 메인이 어느 OS 든 내준다.
+#: Windows 판은 파일 이름이 `rcmw.exe` 다(M17 R3, 결정 773)
+RUST_TARGETS = (
+    RustTarget("aarch64-apple-darwin", "rcmw-aarch64-apple-darwin", "rcmw"),
+    RustTarget("x86_64-pc-windows-msvc", "rcmw-x86_64-pc-windows-msvc.exe", "rcmw.exe"),
+)
+#: macOS arm64 판 하나를 가리키던 옛 이름 — 다른 코드와 시험이 쓴다. 뜻은 그대로다
+RUST_TARGET = RUST_TARGETS[0].target
+RUST_ASSET = RUST_TARGETS[0].asset
 SUMS_ASSET = "SHA256SUMS"
-SUMS_KEY = f"{RUST_TARGET}/rcmw"
+SUMS_KEY = RUST_TARGETS[0].sums_key
 #: 설치 자리 안의 바이너리 폴더(§4.1) — 새 `server.toml` 의 `worker_binaries_dir` 가 된다
 BINARIES_DIR = "worker-binaries"
 
