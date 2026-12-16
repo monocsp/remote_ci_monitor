@@ -3,8 +3,9 @@
 `POST /jobs` 는 시도마다 `submission: {id, cancel_token}` 을 준다. 그 비밀은 취소 권한이라 토큰과
 같은 취급이다: `$XDG_STATE_HOME/rcm/submissions.json`(없으면 `~/.local/state/rcm/submissions.json`)
 에 0600 으로 두고, 나중의 `rcm cancel N` 이 같은 서버·같은 잡의 항목을 꺼내 보낸다. 항목은
-`{server, job_id, submission_id, cancel_token, role, token_fingerprint}` 이고 **제출마다** 한
-줄이다. 지문은 bearer 토큰 SHA-256 의 앞 16자 — 세션의 토큰을 가르는 표지이지 비밀이 아니다
+`{server, job_id, submission_id, cancel_token, role, token_fingerprint[, session_label]}` 이고
+**제출마다** 한 줄이다(`session_label` 은 `RCM_LABEL` 이 있을 때만 — M15 결정 731). 지문은
+bearer 토큰 SHA-256 의 앞 16자 — 세션의 토큰을 가르는 표지이지 비밀이 아니다
 (서버도 전체 해시를 둔다).
 
 같은 머신에서 두 세션이 한 잡에 얽힐 수 있다 — 요청자가 내고, 다른 토큰의 세션(또는 같은 토큰의
@@ -12,8 +13,10 @@
 파일에서 이 토큰으로 마지막에 낸 것) 하나다; `submission_id` 를 주면 그것만. 다른 지문의 항목으로
 넘어가는 폴백도, 지문 안에서 `cancel_job` 을 먼저 집는 순위도 없다(M5l S5 — 같은 토큰의 합류한
 세션이 요청자의 `cancel_job` 을 집어 잡을 죽였다). 다른 토큰의 항목은 어차피 서버가 거절한다
-(leave 는 참여자에 묶인다, S6). 요청자 세션이 같은 토큰의 나중 합류 항목을 집으면 「나가기」로
-끝나 아무 일도 없다 — 안전한 쪽이고, `--submission-id` 가 고른다.
+(leave 는 참여자에 묶인다, S6). `RCM_LABEL` 이 없을 때 요청자 세션이 같은 토큰의 나중 합류
+항목을 집으면 「나가기」로 끝나 아무 일도 없다 — 안전한 쪽이고, `--submission-id` 가 고른다.
+`RCM_LABEL` 이 있으면 `cancel` 이 그 세션의 항목(`session_label` 이 같은 것) → `session_label`
+키가 없는 옛 항목 차례로 마지막 것을 고르고 다른 세션의 항목은 고르지 않는다(M15 §4.2).
 
 읽기 실패(없음 · 깨짐)는 「없음」이다 — 취소의 최종 판정은 서버가 하고, 없으면 그렇게 말한다.
 쓰기는 `submissions.json.lock` 의 `fcntl.flock` 아래 read-modify-write 이고, 임시 파일은 pid
@@ -176,6 +179,7 @@ def remember(
     *,
     role: str,
     token_fingerprint: str = "",
+    session_label: str | None = None,
     path: Path | None = None,
     finished: FinishedFn | None = None,
 ) -> None:
@@ -198,16 +202,17 @@ def remember(
             for e in _load_to_change(path)
             if not (e.get("server") == server and e.get("submission_id") == submission_id)
         ]
-        entries.append(
-            {
-                "server": server,
-                "job_id": job_id,
-                "submission_id": submission_id,
-                "cancel_token": cancel_token,
-                "role": role,
-                "token_fingerprint": token_fingerprint,
-            }
-        )
+        entry: dict[str, Any] = {
+            "server": server,
+            "job_id": job_id,
+            "submission_id": submission_id,
+            "cancel_token": cancel_token,
+            "role": role,
+            "token_fingerprint": token_fingerprint,
+        }
+        if session_label is not None:
+            entry["session_label"] = session_label
+        entries.append(entry)
         _write(path, _prune(entries, finished))
 
 
@@ -231,6 +236,27 @@ def forget(server: str, submission_id: str, *, path: Path | None = None) -> bool
     return True
 
 
+def session_job_ids(
+    server: str, token_fingerprint: str, session_label: str, *, path: Path | None = None
+) -> set[int]:
+    """이 머신의 상태 파일이 「이 세션이 냈거나 합류했다」고 적은 잡 id 들 — 같은 서버 · 같은
+    토큰 지문 · 같은 `session_label` 의 항목. 읽기 실패는 빈 집합."""
+    server = _normalize_server(server)
+    try:
+        entries = _load(path or state_path())
+    except OSError:
+        return set()
+    return {
+        e["job_id"]
+        for e in entries
+        if e.get("server") == server
+        and (e.get("token_fingerprint") or "") == token_fingerprint
+        and e.get("session_label") == session_label
+        and isinstance(e.get("job_id"), int)
+        and not isinstance(e.get("job_id"), bool)
+    }
+
+
 def lookup(
     server: str,
     job_id: int,
@@ -247,11 +273,19 @@ def lookup(
 
 
 def _find(
-    server: str, job_id: int, *, submission_id: str | None, fp: str, path: Path | None
+    server: str,
+    job_id: int,
+    *,
+    submission_id: str | None,
+    fp: str,
+    path: Path | None,
+    session_label: str | None = None,
 ) -> dict[str, Any] | None:
     path = path or state_path()
     server = _normalize_server(server)
     found: dict[str, Any] | None = None
+    mine: dict[str, Any] | None = None  # 이 세션의 항목 중 마지막
+    unlabelled: dict[str, Any] | None = None  # `session_label` 키가 없는 옛 항목 중 마지막
     for e in _load(path):
         if e.get("server") != server or e.get("job_id") != job_id:
             continue
@@ -264,6 +298,14 @@ def _find(
         if not isinstance(tok, str) or not tok:
             continue
         found = e
+        if session_label is None:
+            continue
+        if e.get("session_label") == session_label:  # mutcheck: m15-cancel-lookup-ignores-session
+            mine = e
+        elif "session_label" not in e:
+            unlabelled = e
+    if session_label is not None and submission_id is None:
+        return mine or unlabelled
     return found
 
 
@@ -273,7 +315,17 @@ def find(
     *,
     submission_id: str | None = None,
     token_fingerprint: str = "",
+    session_label: str | None = None,
     path: Path | None = None,
 ) -> dict[str, Any] | None:
-    """`lookup` 과 같되 항목 전체 — `rcm cancel` 이 쓴 뒤 `forget` 할 `submission_id` 를 안다."""
-    return _find(server, job_id, submission_id=submission_id, fp=token_fingerprint, path=path)
+    """`lookup` 과 같되 항목 전체 — `rcm cancel` 이 쓴 뒤 `forget` 할 `submission_id` 를 안다.
+    `session_label` 이 있고 `submission_id` 가 없으면 그 세션의 마지막 항목 → 키 없는 옛 항목 차례로
+    고른다(다른 세션의 항목은 고르지 않는다)."""
+    return _find(
+        server,
+        job_id,
+        submission_id=submission_id,
+        fp=token_fingerprint,
+        path=path,
+        session_label=session_label,
+    )

@@ -966,6 +966,11 @@ A `placement = "any-capable"` preset is listed in both rows with `any machine` a
 them: it goes to a machine that has its tools, so a tool missing here is expected. Whether some
 machine can run it is the `placement` row's question.
 
+A preset whose `pool` is not `default` and whose `pools` does not list `default` is listed in both
+rows with `pool <name>` and never fails them either: the server's own lanes never run it, so a
+tool missing here is expected and the machines of that pool need it instead. A preset that lists
+`default` in `pools` can still run here and is checked as before.
+
 **The row below it does vouch for the service.** `service preset tools` is the same two questions
 asked by the server, in the environment the service actually has, and answered once when the
 server starts:
@@ -3006,7 +3011,8 @@ it also shares that session's state file. A `leave_submission` token is bound to
 was issued to: sent with another bearer token it answers 403, and it works once — two requests
 with the same token at the same time get one 200 and one 403. `rcm run` saves the token in
 `$XDG_STATE_HOME/rcm/submissions.json` (or `~/.local/state/rcm/submissions.json`, mode 0600,
-one entry per submission, locked while written) and `rcm cancel N` sends the newest one that
+one entry per submission, locked while written; an entry carries `session_label` when
+`RCM_LABEL` was set) and `rcm cancel N` sends the newest one that
 this client token saved for that job, never an entry another token saved (`--submission-id`
 picks another); `rcm cancel N --cancel-token …` takes it from a wrapper
 that kept the `--no-wait` JSON, which carries the same `submission` object. A token that worked
@@ -3374,7 +3380,9 @@ label = "alice@laptop"                 # who the queue shows as the requester
 ```
 
 `RCM_SERVER`, `RCM_TOKEN` and `RCM_LABEL` override the file; `--server`, `--token` and `--by`
-override both. On a paired client, leave `RCM_TOKEN` unset: it would replace the token that
+override both. `RCM_LABEL` is also the session label: with it set, `rcm jobs --mine` and
+`rcm cancel` act only on this session's jobs. The server refuses a submission whose label is
+longer than 120 characters. On a paired client, leave `RCM_TOKEN` unset: it would replace the token that
 `rcm setup --role client --pair` wrote. `RCM_CLIENT_CONFIG` (or `--client-config`) points at another file.
 
 **Several servers on the network.** With an empty `server` (or `"auto"`) a client uses the one rcm

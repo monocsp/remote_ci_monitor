@@ -954,7 +954,9 @@ WSL 안의 워커는 평범한 Linux 워커다. Windows 에서 더 할 일은 WS
    으로 다시 붙는다. `rcm run` 중 Ctrl-C 도 떼어 놓기다 — 작업은 계속 돈다.
 7. **취소.** `rcm cancel N` 은 내 작업을 멈춘다(`rcm run` 이 제출의 취소 토큰을
    `~/.local/state/rcm/submissions.json` 에 저장해 둔다). 남의 작업에 합류만 했다면 목록에서
-   나만 빠지고 작업은 계속 돈다. 관리자 토큰은 무엇이든 취소한다.
+   나만 빠지고 작업은 계속 돈다. 관리자 토큰은 무엇이든 취소한다. 같은 토큰을 나눠 쓰는 세션들은
+   `RCM_LABEL` 로 서로를 가를 수 있다: 이름표가 있으면 `rcm jobs --mine` 과 `rcm cancel N` 은 이
+   세션의 작업만 다룬다(`--any-requester` 가 그 확인을 건너뛴다).
 8. **두 세션, 한 커밋.** 같은 프리셋 · 입력 · 트리로 두 번째 `rcm run` 을 하면 첫 작업에 합류해
    같은 결과를 받는다. `--no-join` 은 따로 돌린다.
 9. **빠른 통과.** 프리셋에 가벼운 scope(`-f scope=fast` · `commit`)가 있으면 반복할 땐 그걸
@@ -963,6 +965,37 @@ WSL 안의 워커는 평범한 Linux 워커다. Windows 에서 더 할 일은 WS
     [3. 내 컴퓨터](#3-내-컴퓨터)와
     [keeping clients on the server's version](operating.md#keeping-clients-on-the-servers-version)을
     본다.
+
+#### 프리셋 하나만, JSON 으로
+
+공유 서버에서 게이트에 필요한 것은 모든 프리셋이 아니라 자기 프리셋이 멀쩡한 것이다.
+`rcm check --preset gate` 는 `gate` 가 필요로 하는 것만 따진다. 그 풀, 그 도구, 그 `checks`,
+그 레포의 릴리스 프로필이다. 다른 프리셋이나 다른 레포에만 속한 `FAIL` 줄은 글을 그대로 둔 채
+`warn` 으로 찍히고 끝에 ` · not needed by --preset gate` 가 붙는다. 그 줄은 종료 코드를 1 로
+만들지 않는다. 모든 프리셋이 필요로 하는 줄(`python`, `server`, `token`, `presets`, `storage`
+등)과 rcm 이 원인을 가리지 못한 줄은 `FAIL` 로 남는다. 서버에 없는 이름을 주면 `FAIL` 인
+`preset` 줄이 더해진다. 프리셋 여럿을 보려면 `--preset` 을 여러 번 준다.
+
+`rcm check --json` 은 같은 줄을 같은 차례로 stdout 에 JSON 문서 하나로 찍는다. `server moved`
+같은 알림은 stderr 에 남는다. 종료 코드는 `--json` 이 없을 때와 같다. `fail` 줄이 없으면 `0`,
+있으면 `1`, 사용법 오류는 `2` 다. 예상하지 못한 오류로 검사가 멈춰도 `--json` 은 마지막 줄이
+`fail` 상태의 `check` 인 문서를 찍고 1 로 끝난다.
+
+| 키 | 담는 것 |
+|---|---|
+| `check_version` | `1`. 다음 판은 키를 더하기만 한다 |
+| `ok` | `exit` 가 `0` 일 때만 `true` |
+| `exit` | 프로세스의 종료 코드. `fail` 줄이 없으면 `0`, 하나라도 있으면 `1` |
+| `presets` | 겹친 이름을 접은 `--preset` 이름 목록. `--preset` 이 없으면 `null` |
+| `rows` | 글 출력과 같은 차례의 줄 목록. 항목마다 `name`, `state`, `detail`, `downgraded` 가 있다 |
+| `rows[].name` | 찍힌 줄 이름(이름은 겹칠 수 있다. 예: `irreversible hold`) |
+| `rows[].state` | `ok`, `warn`, `fail` 가운데 하나 |
+| `rows[].detail` | 찍힌 줄의 글. 낮춘 줄에는 ` · not needed by --preset <names>` 가 붙는다 |
+| `rows[].downgraded` | `--preset` 이 `warn` 으로 바꾼 `fail` 줄에서만 `true` |
+
+두 플래그는 이 릴리스를 돌리는 서버에서만 쓴다. 설치한 `rcm` 은 서버 버전을 따라가고, 옛
+클라이언트는 두 플래그를 종료 코드 2(사용법 오류, 0 이 아니다)로 거절한다. 그보다 먼저 써야
+하면 `--no-follow` 나 `RCM_CLIENT_VERSION=installed` 로 클라이언트를 고정한다.
 
 ## 5. 기다리지 않기
 
@@ -1033,8 +1066,9 @@ WSL 안의 워커는 평범한 Linux 워커다. Windows 에서 더 할 일은 WS
 세션 — 다른 사용자나 다른 머신 — 은 같은 클라이언트 토큰이어도 못 한다. 같은 사용자의 두
 세션은 그 파일을 나눠 쓴다: 그때 `rcm cancel N` 은 이 클라이언트 토큰으로 낸 그 작업의 **가장
 최근** 제출의 token 을 보내고(다른 토큰이 남긴 항목은 절대 집지 않는다), 합류한 세션은 합류만
-빠지고 작업을 취소하지 않는다; 특정 제출을 고르려면
-`--submission-id`(`--no-wait` JSON 의 `submission.id`)를 준다. 다른 머신에서, 또는 `--no-wait`
+빠지고 작업을 취소하지 않는다. `RCM_LABEL` 이 있으면 이 세션의 가장 최근 항목을 먼저, 없으면
+옛 rcm 이 쓴 항목(`session_label` 이 없는 것)을 고르고 다른 세션의 항목은 집지 않는다. 특정
+제출을 고르려면 `--submission-id`(`--no-wait` JSON 의 `submission.id`)를 준다. 다른 머신에서, 또는 `--no-wait`
 JSON(`submission.cancel_token` 이 들어 있다)을 간직한 래퍼에서는 `--cancel-token` 으로
 넘긴다(`rcm cancel N --cancel-token …`). 둘 다 없으면 그렇다고 말하고 그래도 보낸다: 기본 설정의
 서버는 전처럼 받고, `cancel_requires_submission_token = true` 인
