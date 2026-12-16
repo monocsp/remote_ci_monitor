@@ -50,6 +50,16 @@ of a key bumps that number and is listed here.
   the installer moves the files, other rcm commands print `rcm is moving its files to
   %LOCALAPPDATA%\rcm; run the Windows installer again to finish` and exit 1; `rcm doctor` prints it and
   goes on. macOS and Linux keep their places. (M14)
+- **The coordinator runs on Windows 11.** `rcm init server`, `rcm token`, `rcm serve` and the other
+  coordinator commands no longer stop with "not supported on Windows"; only `rcm setup --role
+  coordinator` and the service-file writers still do until the installer lands. The server takes its
+  port exclusively, so a second `rcm serve` on 8787 fails with `Address already in use` instead of
+  sharing the port, and after a restart it waits up to 15 seconds for a port that nothing answers on.
+  The pairing key, the tree cache and an included preset file are private to your account by their
+  access list, not by mode bits. Moving or deleting a file another program holds open is retried for
+  two seconds instead of failing. mDNS advertises and searches on every IPv4 interface, because the
+  default route on a Windows PC is often Tailscale. The service logs of a Windows worker go to
+  `%LOCALAPPDATA%\rcm\logs`. (M14)
 
 ### Fixed
 - **`rcm logs N` prints the whole log.** It stopped after the first 4 MiB with exit 0 and no notice.
