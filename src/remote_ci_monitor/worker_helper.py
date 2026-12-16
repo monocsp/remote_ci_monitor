@@ -216,6 +216,7 @@ def _ssh(
         heartbeat_seconds=float(seconds or DEFAULT_HEARTBEAT_SECONDS),
         log=lambda line: print(line, file=sys.stderr),
         env=env,
+        server=str(start.get("server") or cfg.server),
     )
     try:
         offer.periodic()
