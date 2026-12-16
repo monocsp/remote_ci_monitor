@@ -66,7 +66,11 @@ def test_rw27_every_pr4_cargo_rl_row_has_a_cargo_test_named_after_it():
     assert rl_rows_without_a_cargo_test(ROOT) == []
 
 
-def ran(request, prefix: str, expected: int) -> None:
+def ran(request, prefix: str, expected: int, windows: int | None = None) -> None:
+    """`windows` 는 Windows 에서 그 접두사로 도는 시험 수다. `cfg(unix)` 시험(심볼릭 링크,
+    `mkfifo`, `/bin/sh` 가짜 도구, `umask`)은 거기서 컴파일되지 않는다(M17 R3). 없으면 같다."""
+    if windows is not None and sys.platform == "win32":
+        expected = windows
     passed, output = rust_tool.cargo_test(prefix, request)
     assert passed >= expected, f"{prefix}: {passed} passed, expected {expected}\n{output[-3000:]}"
 
@@ -76,7 +80,7 @@ def test_rw32_d_the_handoff_reader_refuses_what_it_does_not_know(request):
     """RW32 (d) · RW23 — 넘기기 문서의 키 목록이 벡터 `handoff_keys` 와 같고, 모르는 키 ·
     빠진 키 · 틀린 타입은 거절(조용히 무시 0), fd 는 읽고 닫는다. `{:?}` 에 토큰이 없다(P3
     1라운드 #6)."""
-    ran(request, "handoff::tests::rw", 7)
+    ran(request, "handoff::tests::rw", 7, windows=6)
 
 
 @pytest.mark.slow
@@ -130,7 +134,7 @@ def test_rw16_the_snapshot_filter_is_the_python_data_filter(request):
     이름으로 거르고(Python 3.14, P3 1라운드 #4) 하드 링크는 그 파일에 걸며, u64 를 넘는 크기는
     거절한다(#5). 폴더를 가리키는 하드 링크는 멤버 이름을 단 거절이고, 블록 올림이 u64 를 넘는
     건너뛰기 멤버는 깨진 아카이브다(P6 L5)."""
-    ran(request, "tar::tests::rw16_", 10)
+    ran(request, "tar::tests::rw16_", 10, windows=3)
 
 
 @pytest.mark.slow
@@ -138,7 +142,7 @@ def test_rw12_b_rw16_b_the_snapshot_is_streamed_to_a_part_file(request):
     """RW12 (b) · RW16 (b) — 스냅샷은 `.part` 에 받아 길이를 본 뒤 바꾸고, 짧으면
     `snapshot_unreachable`(Python 과 같이 상태 0), 404 는 `snapshot_download_failed` + 상태, `.part`
     0. 거절된 스냅샷은 `snapshot_rejected` + `kind` + `member`."""
-    ran(request, "tree::tests::rw", 3)
+    ran(request, "tree::tests::rw", 3, windows=1)
 
 
 @pytest.mark.slow
@@ -176,7 +180,7 @@ def test_rw4_an_irreversible_job_without_its_proc_record_never_starts(request):
     `worker error: panic` 으로 닫히고 running 에서 빠지며, 레인 고리의 panic 은 종료 1, 음수 잡
     id 는 running 에 들지 않는다(P3 1라운드 #1 · #3 · #7). 그 잡을 닫는 길의 panic(머리말 ·
     finish 안 · 기록 뒤 · claim 답 읽기 전)도 잡을 running 에 남기지 않는다(P6 L1)."""
-    ran(request, "worker::tests::rw4_", 16)
+    ran(request, "worker::tests::rw4_", 16, windows=9)
 
 
 @pytest.mark.slow
@@ -188,10 +192,10 @@ def test_rw10_rw13_rw15_the_worker_loop_runs_a_job(request):
     않음. heartbeat 한 회차 · 도우미의 panic 뒤에도 heartbeat 이 나가고(P6 G1), 따라가는 exec 전과
     세션 폴더를 준비하지 못한 시작에도 폴더가 남지 않으며(G2 · G3), 멈출 때 묶인 레인은 grace +
     10초까지만 기다린다(G5)."""
-    ran(request, "worker::tests::rw10_rl14_", 1)
+    ran(request, "worker::tests::rw10_rl14_", 1, windows=0)
     ran(request, "worker::tests::rw16_", 2)
     ran(request, "worker::tests::rw11_rl25_", 1)
-    ran(request, "worker::tests::rw13_", 8)
+    ran(request, "worker::tests::rw13_", 8, windows=6)
     ran(request, "worker::tests::rw15_", 3)
     ran(request, "worker::tests::rw25_", 3)
     ran(request, "worker::tests::rw23_", 1)
@@ -267,6 +271,9 @@ def _clean_env(tmp_path: Path) -> dict[str, str]:
 
 
 @pytest.mark.slow
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="POSIX 넘기기 fd 를 쓴다 — Windows 는 상속 핸들이다(WM79)"
+)
 def test_rw32_d_rcmw_run_exits_2_on_an_unknown_handoff_key_before_any_request(
     request, recorder, tmp_path
 ):
@@ -297,6 +304,9 @@ def test_rw32_d_rcmw_run_exits_2_on_an_unknown_handoff_key_before_any_request(
 
 
 @pytest.mark.slow
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="POSIX 넘기기 fd 를 쓴다 — Windows 는 상속 핸들이다(WM74)"
+)
 def test_rw23_rcm_worker_execs_rcmw_which_registers_with_the_token_from_the_fd(
     request, recorder, tmp_path
 ):
