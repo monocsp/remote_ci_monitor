@@ -715,7 +715,9 @@ WSL 안의 워커는 평범한 Linux 워커다. Windows 에서 더 할 일은 WS
    으로 다시 붙는다. `rcm run` 중 Ctrl-C 도 떼어 놓기다 — 작업은 계속 돈다.
 7. **취소.** `rcm cancel N` 은 내 작업을 멈춘다(`rcm run` 이 제출의 취소 토큰을
    `~/.local/state/rcm/submissions.json` 에 저장해 둔다). 남의 작업에 합류만 했다면 목록에서
-   나만 빠지고 작업은 계속 돈다. 관리자 토큰은 무엇이든 취소한다.
+   나만 빠지고 작업은 계속 돈다. 관리자 토큰은 무엇이든 취소한다. 같은 토큰을 나눠 쓰는 세션들은
+   `RCM_LABEL` 로 서로를 가를 수 있다: 이름표가 있으면 `rcm jobs --mine` 과 `rcm cancel N` 은 이
+   세션의 작업만 다룬다(`--any-requester` 가 그 확인을 건너뛴다).
 8. **두 세션, 한 커밋.** 같은 프리셋 · 입력 · 트리로 두 번째 `rcm run` 을 하면 첫 작업에 합류해
    같은 결과를 받는다. `--no-join` 은 따로 돌린다.
 9. **빠른 통과.** 프리셋에 가벼운 scope(`-f scope=fast` · `commit`)가 있으면 반복할 땐 그걸
@@ -825,8 +827,9 @@ WSL 안의 워커는 평범한 Linux 워커다. Windows 에서 더 할 일은 WS
 세션 — 다른 사용자나 다른 머신 — 은 같은 클라이언트 토큰이어도 못 한다. 같은 사용자의 두
 세션은 그 파일을 나눠 쓴다: 그때 `rcm cancel N` 은 이 클라이언트 토큰으로 낸 그 작업의 **가장
 최근** 제출의 token 을 보내고(다른 토큰이 남긴 항목은 절대 집지 않는다), 합류한 세션은 합류만
-빠지고 작업을 취소하지 않는다; 특정 제출을 고르려면
-`--submission-id`(`--no-wait` JSON 의 `submission.id`)를 준다. 다른 머신에서, 또는 `--no-wait`
+빠지고 작업을 취소하지 않는다. `RCM_LABEL` 이 있으면 이 세션의 가장 최근 항목을 먼저, 없으면
+옛 rcm 이 쓴 항목(`session_label` 이 없는 것)을 고르고 다른 세션의 항목은 집지 않는다. 특정
+제출을 고르려면 `--submission-id`(`--no-wait` JSON 의 `submission.id`)를 준다. 다른 머신에서, 또는 `--no-wait`
 JSON(`submission.cancel_token` 이 들어 있다)을 간직한 래퍼에서는 `--cancel-token` 으로
 넘긴다(`rcm cancel N --cancel-token …`). 둘 다 없으면 그렇다고 말하고 그래도 보낸다: 기본 설정의
 서버는 전처럼 받고, `cancel_requires_submission_token = true` 인

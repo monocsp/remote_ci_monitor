@@ -2991,7 +2991,8 @@ it also shares that session's state file. A `leave_submission` token is bound to
 was issued to: sent with another bearer token it answers 403, and it works once — two requests
 with the same token at the same time get one 200 and one 403. `rcm run` saves the token in
 `$XDG_STATE_HOME/rcm/submissions.json` (or `~/.local/state/rcm/submissions.json`, mode 0600,
-one entry per submission, locked while written) and `rcm cancel N` sends the newest one that
+one entry per submission, locked while written; an entry carries `session_label` when
+`RCM_LABEL` was set) and `rcm cancel N` sends the newest one that
 this client token saved for that job, never an entry another token saved (`--submission-id`
 picks another); `rcm cancel N --cancel-token …` takes it from a wrapper
 that kept the `--no-wait` JSON, which carries the same `submission` object. A token that worked
@@ -3358,7 +3359,9 @@ label = "alice@laptop"                 # who the queue shows as the requester
 ```
 
 `RCM_SERVER`, `RCM_TOKEN` and `RCM_LABEL` override the file; `--server`, `--token` and `--by`
-override both. On a paired client, leave `RCM_TOKEN` unset: it would replace the token that
+override both. `RCM_LABEL` is also the session label: with it set, `rcm jobs --mine` and
+`rcm cancel` act only on this session's jobs. The server refuses a submission whose label is
+longer than 120 characters. On a paired client, leave `RCM_TOKEN` unset: it would replace the token that
 `rcm setup --role client --pair` wrote. `RCM_CLIENT_CONFIG` (or `--client-config`) points at another file.
 
 **Several servers on the network.** With an empty `server` (or `"auto"`) a client uses the one rcm
