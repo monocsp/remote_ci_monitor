@@ -333,6 +333,23 @@ def test_f14_a_new_data_dir_is_made_private_and_an_open_one_only_gets_a_warning(
     assert str(data) in lines[0] and data.is_dir()  # 거절하지 않는다
 
 
+def test_f14_rcm_token_makes_a_missing_data_dir_private_on_windows(pc, monkeypatch, tmp_path):
+    # 1 차 검토 (c): `rcm token` 이 먼저 만든 폴더는 `Store` 가 `mkdir -p` 로 만든 것이라 비공개가
+    # 아니다 — `serve` 가 나중에 와도 이미 있는 폴더라 접근 목록을 고치지 않는다
+    from remote_ci_monitor import cli
+
+    for name in [n for n in os.environ if n.startswith("RCM_")]:
+        monkeypatch.delenv(name)
+    data = tmp_path / "new" / "data"
+    config = tmp_path / "server.toml"
+    config.write_text(
+        "\n".join(["[server]", "port = 8791", f"data_dir = '{data}'", ""]), encoding="utf-8"
+    )
+    assert cli.main(["token", "--config", str(config), "add", "laptop"]) == 0
+    assert data.is_dir() and pc.made == ["data"]
+    assert (data / "rcm.sqlite3").is_file()
+
+
 def test_f14_posix_data_dir_is_a_plain_mkdir(monkeypatch, tmp_path):
     from remote_ci_monitor import server
 

@@ -6189,6 +6189,12 @@ def cmd_token(args: argparse.Namespace) -> int:
     if why:
         return _usage(why)
     try:
+        if winapi.IS_WINDOWS and not cfg.data_dir.exists():
+            # `Store` 의 `mkdir -p` 가 만든 폴더는 비공개가 아니고, 나중에 온 `serve` 는 있는 폴더의
+            # 접근 목록을 고치지 않는다 — 서버와 같은 함수로 먼저 만든다(F14)
+            from remote_ci_monitor.server import make_data_dir
+
+            make_data_dir(cfg.data_dir, _err)
         store = Store(cfg.data_dir / "rcm.sqlite3")  # 열면서 마이그레이션한다 — 거절도 여기서
     except OSError as e:
         # `data_dir` 이 파일이거나 만들 수 없는 곳 — `serve` 와 같은 모양으로(리뷰 pr-94 B-3)
