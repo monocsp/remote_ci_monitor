@@ -8650,7 +8650,8 @@ def driver_runnable(path: Path, *, pathext: str | None = None) -> bool:
 BIND_RETRY_SECONDS = 15.0
 BIND_RETRY_STEP_SECONDS = 0.5
 #: WSAEADDRINUSE · WSAEACCES — 포트가 이미 잡혀 있다(`SO_REUSEADDR` 로 잡힌 포트에 독점으로 묶을 때)
-_WSA_TAKEN = (10048, 10013)
+_WSA_ACCESS = 10013
+_WSA_TAKEN = (10048, _WSA_ACCESS)
 
 
 class RcmHTTPServer(ThreadingHTTPServer):
@@ -8722,6 +8723,21 @@ def _address_taken(error: OSError) -> bool:
     return error.errno in (errno.EADDRINUSE, errno.EACCES) or winapi.error_code(error) in _WSA_TAKEN
 
 
+def _access_denied(error: OSError) -> bool:
+    return error.errno == errno.EACCES or winapi.error_code(error) == _WSA_ACCESS
+
+
+def _access_reason(port: int, error: OSError) -> OSError:
+    """WSAEACCES 가 끝까지 가면 이유는 「이미 사용 중」 만이 아니다. Windows 가 따로 잡아 둔 포트
+    범위(Hyper-V · WSL · 도커)이거나 다른 프로그램이 독점으로 쥔 포트다. 할 일을 말해 준다."""
+    return OSError(
+        errno.EACCES,
+        f"{error.strerror or 'permission denied'} — port {port} may be in a range Windows has "
+        "reserved (`netsh int ipv4 show excludedportrange protocol=tcp`) or held by another "
+        "program",
+    )
+
+
 def bind_server(
     address: tuple[str, int],
     *,
@@ -8747,11 +8763,13 @@ def bind_server(
                 raise
             taken = OSError(errno.EADDRINUSE, "Address already in use")
             if asked(address):
-                raise taken from e
+                raise taken from e  # 답하는 서버가 있다 — 어느 오류든 그 포트는 쓰는 중이다
             now = clock()
             if deadline is None:
                 deadline = now + BIND_RETRY_SECONDS
             if now >= deadline:
+                if _access_denied(e):  # F8: 막힌 이유를 「이미 사용 중」 으로 덮지 않는다
+                    raise _access_reason(address[1], e) from e
                 raise taken from e
         sleep(BIND_RETRY_STEP_SECONDS)
 

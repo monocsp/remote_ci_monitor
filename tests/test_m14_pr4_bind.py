@@ -378,3 +378,49 @@ def stop(proc: subprocess.Popen) -> None:
     for pipe in (proc.stdout, proc.stderr):
         if pipe:
             pipe.close()
+
+
+def refused_access() -> OSError:
+    return OSError(
+        errno.EACCES, "An attempt was made to access a socket in a way forbidden", None, 10013
+    )
+
+
+def test_wm97_a_port_that_stays_access_denied_keeps_the_real_reason(pc):
+    # F8: WSAEACCES 가 끝까지 가면 「이미 사용 중」 이 아니다 — Windows 가 따로 잡아 둔 포트 범위일
+    # 수 있다. 사람이 다음에 할 일(명령)을 말해 준다
+    clock = Clock()
+
+    def make(address):
+        raise refused_access()
+
+    with pytest.raises(OSError) as refused:
+        server.bind_server(
+            ("127.0.0.1", 8787),
+            make=make,
+            answers=lambda a: False,
+            clock=clock.clock,
+            sleep=clock.sleep,
+        )
+    text = str(refused.value)
+    assert "already in use" not in text
+    assert refused.value.errno == errno.EACCES
+    assert "8787" in text and "netsh int ipv4 show excludedportrange protocol=tcp" in text
+    assert 15.0 <= clock.now - 1000.0 <= 15.5  # 놓일 때까지 기다리는 것은 그대로다
+
+
+def test_wm97_access_denied_with_an_rcm_answering_on_the_port_is_in_use(pc):
+    clock = Clock()
+
+    def make(address):
+        raise refused_access()
+
+    with pytest.raises(OSError, match="Address already in use"):
+        server.bind_server(
+            ("127.0.0.1", 8787),
+            make=make,
+            answers=lambda a: True,
+            clock=clock.clock,
+            sleep=clock.sleep,
+        )
+    assert clock.slept == []
