@@ -481,7 +481,7 @@ STRANGER = "S-1-5-21-9-9-9-500"
 
 
 def someone_else_owns(monkeypatch) -> None:
-    """모든 조각의 소유자가 남(Administrators 도 아님)이다 — 승격된 실행기에서도 같은 결과가 나온다."""
+    """모든 조각의 소유자가 남(Administrators 도 아님)이다 — 승격된 실행기에서도 결과가 같다."""
     monkeypatch.setattr(winfiles, "owned_by_me", lambda path: False)
     monkeypatch.setattr(
         winapi, "read_sddl", lambda target: f"O:{STRANGER}G:{STRANGER}D:", raising=False

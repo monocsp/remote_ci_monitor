@@ -183,6 +183,8 @@ def _foreign(path: Path, trusted: Collection[Path]) -> str | None:
     if owned:
         return None
     if _owner_is_admins(path):
+        # UNKNOWN 도 우리 것이다: 이 검사는 이 사용자 자기 데이터 폴더 안의 `.rcm-left-<hex32>`
+        # 폴더에만 닿는다. 판정하지 못했을 때의 한계는 docs/operating.md 에 적혀 있다
         if leave_ssh_flag.admin_kind() != leave_ssh_flag.NOT_ADMIN:
             return None
         return "owned by the Administrators group, and this account is not one of them"
@@ -727,10 +729,11 @@ def _finish(
 # ── 진입 ─────────────────────────────────────────────────────────────────────
 
 
-def coordinator_data_dirs() -> list[Path]:
+def coordinator_data_dirs(log: Callable[[str], None] = _say) -> list[Path]:
     """이 컴퓨터의 서버(coordinator)가 쓸 수 있는 `data_dir` 들: 기본 자리, `RCM_SERVER_DATA_DIR`,
     이 컴퓨터에 `server.toml` 이 있으면 그 `[server].data_dir`. 읽지 못하는 설정은 건너뛴다(그
-    줄이 없으면 기본 자리다). 설치기가 옮기는 중이면 `paths.Moving`."""
+    줄이 없으면 기본 자리다). 있는 파일을 읽거나 해석하지 못하면 `log` 로 알리고 이어 간다.
+    설치기가 옮기는 중이면 `paths.Moving`."""
     out = [paths.server_data_dir()]
     given = os.environ.get("RCM_SERVER_DATA_DIR")
     if given:
@@ -739,7 +742,13 @@ def coordinator_data_dirs() -> list[Path]:
     try:
         with open(path, "rb") as fh:
             doc = tomllib.load(fh)
-    except (OSError, ValueError):
+    except FileNotFoundError:
+        return out
+    except (OSError, ValueError) as e:
+        log(
+            f"the server config {path} could not be read ({getattr(e, 'strerror', None) or e}), "
+            "so its data_dir was not compared with this worker data folder"
+        )
         return out
     table = doc.get("server")
     raw = table.get("data_dir") if isinstance(table, dict) else None
@@ -748,14 +757,14 @@ def coordinator_data_dirs() -> list[Path]:
     return out
 
 
-def data_problem(data: Path) -> str | None:
+def data_problem(data: Path, log: Callable[[str], None] = _say) -> str | None:
     """Windows 에서 이 폴더를 워커 데이터로 치우거나 떠나기로 쓰면 안 되는 까닭, 아니면 None.
     워커 데이터 폴더 안만 다룬다 — 서버 `data\\` 는 절대 건드리지 않고(coordinator-worker 역할이
     같은 부모를 나눠 쓴다), 링크로 바뀐 폴더 안으로도 들어가지 않는다(§4.3). 서버 자리는 기본
     자리 · `RCM_SERVER_DATA_DIR` · 이 컴퓨터 `server.toml` 의 `data_dir` 모두와 견준다(같거나 그
     안이면 거절). 떠나기(`Leaver`)가 표식을 쓰기 전에 먼저 부른다(R2-1)."""
     try:
-        servers = coordinator_data_dirs()
+        servers = coordinator_data_dirs(log)
     except paths.Moving:
         return "rcm is moving its files"
     here = rcm_setup.real_path(data)
@@ -831,7 +840,7 @@ def _clean(
     if override:
         data = Path(override).expanduser()
     if winapi.IS_WINDOWS:
-        problem = data_problem(data)
+        problem = data_problem(data, log)
         if problem is not None:
             log(f"rcm will not clean {data}: {problem}")
             return CleanResult("blocked", kept=[str(config), str(data)])

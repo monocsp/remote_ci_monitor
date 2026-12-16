@@ -354,7 +354,7 @@ class _Leaver:
         self.data = Path(cfg.data_path)
         if winapi.IS_WINDOWS:  # mutcheck: win-leave-data-guard
             # 표식 · 알리미 로그 · 설정 쓰기보다 먼저: 서버 data 에는 아무것도 쓰지 않는다(R2-1)
-            problem = leave_cleanup.data_problem(self.data)
+            problem = leave_cleanup.data_problem(self.data, self.say)
             if problem is not None:
                 self.say(f"rcm will not leave from {self.data}: {problem}")
                 return self.result("failed", why="data_dir_refused")
