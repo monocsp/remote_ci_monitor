@@ -1041,7 +1041,9 @@ def test_wm151_every_name_the_writers_put_in_a_place_is_listed_or_transient(writ
     )
     follow.save_record(cache, None, server="http://x:8787", failed_at=1.0)
     # 설정 잠금 안의 마무리가 설정을 옆으로 옮겼다 지운다
-    leave_cleanup._put_config_aside_and_remove(cfg / "worker.toml", "0" * 64)
+    leave_cleanup._put_config_aside_and_remove(
+        cfg / "worker.toml", "0" * 64, lambda _line: None, []
+    )
     leftovers = {n for place in (cfg, writers.state, cache) for n in os.listdir(place)}
     names = writers.seen | leftovers
     assert {"worker.toml", "server.toml", "client.toml", "submissions.json", "follow.json"} <= names
