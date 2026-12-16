@@ -266,3 +266,31 @@ def test_r21_the_real_bootstrap_stops_a_wrong_digest_and_reaches_the_real_main_o
     right = run_boot(root, token(**bad))
     assert right.returncode == 2, right.stderr
     assert "the request is not valid" in right.stdout
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the Windows command-line parser")
+def test_r21_the_whole_command_line_survives_windows_argument_parsing():
+    """`launch` 가 승인 창에 넘기는 글 그대로(CreateProcess 가 읽는 한 줄) 돌려 본다. 쪽지가 틀린
+    요청은 아무 일도 하지 않고 종료 2 다."""
+    import dataclasses
+
+    req = elevated.Request(run_id="a" * 32, user_sid="", mode="revert", revert=True)
+    for digest, code, where in (
+        ("0" * 64, 2, "stderr"),
+        (elevated.package_digest(), 2, "stdout"),  # 맞는 쪽지 + 틀린 run id: 진짜 main 이 거절한다
+    ):
+        sent = dataclasses.replace(
+            req, digest=digest, run_id="a" * 32 if where == "stderr" else "no"
+        )
+        line = f'"{sys.executable}" {elevated.bootstrap_arguments(elevated.encode(sent))}'
+        done = subprocess.run(
+            line,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            stdin=subprocess.DEVNULL,
+            timeout=60,
+            check=False,
+        )
+        assert done.returncode == code, done.stderr
+        assert (LINE in done.stderr) if where == "stderr" else ("not valid" in done.stdout)
