@@ -1588,6 +1588,45 @@
       };
     });
   }
+  /**
+   * 머신 절의 줄을 컴퓨터(`host_key`)별로 붙인다(M15 §4.7) — `machineRows` 의 출력은 그대로 두고
+   * 그리는 쪽에서만 쓴다. 줄의 열쇠는 `machines` 에서 `id` 가 같은 항목의 `host_key` 다(`machineRows` 가
+   * 객체 아닌 항목을 걸러 내므로 배열 위치가 아니라 id 로 찾는다). 열쇠가 없거나 문자열이 아니거나
+   * 빈 문자열이면 그 줄은 혼자 한 컴퓨터다. 차례는 묶음이 처음 나온 차례, 묶음 안은 입력 차례.
+   * 둘째 줄부터 `sameComputer` 가 참이다. 입력은 고치지 않는다. 망가진 입력도 던지지 않는다.
+   * → {rows, computers, workers}
+   */
+  function groupMachineRows(rows, machines) {
+    var list = Array.isArray(rows) ? rows : [];
+    var src = Array.isArray(machines) ? machines : [];
+    var has = Object.prototype.hasOwnProperty;
+    var keyOf = {};
+    src.forEach(function (m) {
+      if (m && typeof m === "object" && typeof m.host_key === "string" && m.host_key && !has.call(keyOf, m.id)) keyOf[m.id] = m.host_key;
+    });
+    var groups = [];
+    var byKey = {};
+    var nulls = 0;
+    list.forEach(function (r) {
+      var key = r && typeof r === "object" && has.call(keyOf, r.id) ? keyOf[r.id] : null;
+      var copy = Object.assign({}, r);
+      if (key === null) {
+        nulls += 1;
+        copy.sameComputer = false;
+        groups.push([copy]);
+      } else if (has.call(byKey, key)) {
+        copy.sameComputer = true;
+        byKey[key].push(copy);
+      } else {
+        copy.sameComputer = false;
+        byKey[key] = [copy];
+        groups.push(byKey[key]);
+      }
+    });
+    var keys = Object.keys(byKey);
+    var computers = keys.length + nulls;  // mutcheck: m15-web-machines-count-per-id
+    return { rows: [].concat.apply([], groups), computers: computers, workers: list.length };
+  }
 
   // {kind: "reload"|"restart", text} | null — DOM 은 kind 로 띠 색을 고르고, 공개 headerNote 는 §2 대로 문자열만 준다.
   // 버전·스키마 변화가 재시작보다 우선. uptime 이 어느 쪽이든 null 이면 재시작을 주장하지 않는다. prev 없으면(첫 조회) null.
@@ -5791,7 +5830,7 @@
     approxDuration: approxDuration, routingChoiceText: routingChoiceText, routingChoiceModel: routingChoiceModel, routingReasonHtml: routingReasonHtml,
     trialTag: trialTag, trialTagHtml: trialTagHtml, routingBlockModel: routingBlockModel, routingBlockHtml: routingBlockHtml, machineTrialLines: machineTrialLines,
     expectedWaitModel: expectedWaitModel, expectedWaitHtml: expectedWaitHtml,
-    envChangedChip: envChangedChip, probeSummary: probeSummary, probeTag: probeTag, probeParts: probeParts, machineRows: machineRows,
+    envChangedChip: envChangedChip, probeSummary: probeSummary, probeTag: probeTag, probeParts: probeParts, machineRows: machineRows, groupMachineRows: groupMachineRows,
     midSplit: midSplit, midHtml: midHtml, bandMore: bandMore, unreachableNote: unreachableNote,
     LOST_AFTER_MS: LOST_AFTER_MS, POLL_MS: POLL_MS,
     store: storePure,
