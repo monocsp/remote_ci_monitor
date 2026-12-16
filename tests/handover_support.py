@@ -75,7 +75,11 @@ def fake_services(tmp_path, monkeypatch) -> FakeServices:
     # 것이어야 한다 — `manager_of(sys.platform)` 이 작업 스케줄러를 주면 PR7 의 TASK 갈래가
     # POSIX 서비스 파일을 작업 XML 이 아니라고 거절한다
     posix = core_setup.manager_of
-    monkeypatch.setattr(core_setup, "manager_of", lambda platform: posix("linux"))
+    monkeypatch.setattr(
+        core_setup,
+        "manager_of",
+        lambda platform: posix("linux" if platform == "win32" else platform),
+    )
     monkeypatch.setattr(install, "SYSTEM", f.system())
     monkeypatch.setattr(rcm_setup, "SYSTEM_SERVICE_PLACES", (tmp_path / "system" / "agents",))
     monkeypatch.setattr(rcm_setup, "account_home", lambda: None)
