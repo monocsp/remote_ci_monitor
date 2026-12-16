@@ -28,6 +28,10 @@ from remote_ci_monitor.core.gitref import validate_repo_url
 from remote_ci_monitor.core.model import (
     DEFAULT_POOL,
     INPUT_TYPES,
+    LONG_INPUTS,
+    MAX_DECLARED_INPUT_LENGTH,
+    MAX_INPUT_LENGTH,
+    MAX_LONG_INPUT_LENGTH,
     MODE_GIT_REF,
     NOTIFY_DEFAULT_STATES,
     PLACEMENT_CAPABLE,
@@ -761,7 +765,7 @@ _RETRY_KEYS = {"on_exit", "interval_seconds", "max_attempts"}
 MAX_RETRY_ATTEMPTS = 100
 #: 설정 문자열 → DB 값(M5n 결정 97). DB 값 `"capable"` 을 설정에 쓰면 오타로 본다.
 _PLACEMENT_VALUES = {"pool": PLACEMENT_POOL, "any-capable": PLACEMENT_CAPABLE}
-_INPUT_KEYS = {"name", "type", "choices", "default", "pattern", "description"}
+_INPUT_KEYS = {"name", "type", "choices", "default", "pattern", "description", "max_length"}
 
 
 def _parse_requires(where: str, value: Any) -> tuple[str, ...]:
@@ -824,6 +828,17 @@ def _parse_input(preset_name: str, raw: Any) -> InputSpec:
             re.compile(pattern)
         except re.error as e:
             raise ConfigError(f"{where}: invalid pattern: {e}") from e
+    max_length = raw.get("max_length")
+    if max_length is not None:
+        # M15 결정 727 — string 입력의 길이 상한 선언. bool 은 int 의 하위 형이라 따로 거른다
+        if isinstance(max_length, bool) or not isinstance(max_length, int):
+            raise ConfigError(f"{where}: max_length must be an integer")
+        if not 1 <= max_length <= MAX_DECLARED_INPUT_LENGTH:
+            raise ConfigError(
+                f"{where}: max_length must be between 1 and {MAX_DECLARED_INPUT_LENGTH}"
+            )
+        if kind != "string":
+            raise ConfigError(f"{where}: 'max_length' is only valid for type 'string'")
     default = raw.get("default")
     if default is not None:
         expected = {"string": str, "choice": str, "bool": bool, "int": int}[kind]
@@ -833,6 +848,8 @@ def _parse_input(preset_name: str, raw: Any) -> InputSpec:
             raise ConfigError(f"{where}: default must be a {expected.__name__}")
         if kind == "choice" and default not in choices:
             raise ConfigError(f"{where}: default {default!r} is not in choices")
+        if max_length is not None and isinstance(default, str) and len(default) > max_length:
+            raise ConfigError(f"{where}: default is longer than max_length {max_length}")
     description = raw.get("description", "")
     if not isinstance(description, str):
         raise ConfigError(f"{where}: description must be a string")
@@ -843,7 +860,45 @@ def _parse_input(preset_name: str, raw: Any) -> InputSpec:
         default=default,
         pattern=pattern,
         description=description,
+        max_length=max_length,
     )
+
+
+def _check_input_lengths(where: str, inputs: tuple[InputSpec, ...], dki: Sequence[str]) -> None:
+    """`max_length` 를 선언한 프리셋의 입력 길이 검사(M15 결정 728 · 730).
+
+    ① `duration_key_inputs` 는 256 을 넘는 입력을 가리킬 수 없다(키가 길이 제한 없는 값이 된다).
+    ② 하나라도 선언했으면 입력 길이의 합이 4096 이하여야 한다 — 요청 본문 한도(64 KiB)에서
+    최악의 본문이 넘치지 않게. 선언 없는 입력은 오늘의 상한으로 센다(`LONG_INPUTS` 는 65536).
+    """
+    by_name = {i.name: i for i in inputs}
+    for k in dki:
+        declared_length = by_name[k].max_length or 0
+        if declared_length > MAX_INPUT_LENGTH:  # mutcheck: m15-duration-key-long-input-allowed
+            raise ConfigError(
+                f"{where}: duration_key_inputs refers to input '{k}' with max_length "
+                f"{declared_length}, more than {MAX_INPUT_LENGTH}"
+            )
+    if not any(i.max_length is not None for i in inputs):
+        return
+    total = 0
+    for spec in inputs:
+        if spec.type in ("bool", "int"):
+            continue
+        if spec.type == "choice":
+            total += max(len(c) for c in spec.choices)
+        elif spec.max_length is not None:
+            total += spec.max_length
+        elif spec.name not in LONG_INPUTS:
+            total += MAX_INPUT_LENGTH  # mutcheck: m15-input-total-undeclared-uncounted
+        else:
+            total += MAX_LONG_INPUT_LENGTH  # mutcheck: m15-input-total-long-input-as-256
+    if total > MAX_DECLARED_INPUT_LENGTH:  # mutcheck: m15-input-total-unchecked
+        raise ConfigError(
+            f"{where}: its inputs may add up to {total} characters, more than "
+            f"{MAX_DECLARED_INPUT_LENGTH} (an input without max_length counts {MAX_INPUT_LENGTH}, "
+            f"listing_json {MAX_LONG_INPUT_LENGTH})"
+        )
 
 
 def parse_priority(value: Any, where: str) -> int:
@@ -959,6 +1014,7 @@ def parse_preset(raw: Any) -> Preset:
     for k in dki:
         if k not in names:
             raise ConfigError(f"{where}: duration_key_inputs refers to unknown input '{k}'")
+    _check_input_lengths(where, inputs, dki)
     passthrough = _str_list(
         f"{where} env_passthrough",
         raw.get("env_passthrough", list(defaults.env_passthrough)),

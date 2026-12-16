@@ -21,6 +21,9 @@ cargo 의 대상 폴더(`CARGO_TARGET_DIR`)는 동시에 도는 자리(`-j` 의 
 (실패 · 예외 · Ctrl-C 포함) 지운다. `--keep` 이 남기는 사본에는 대상 폴더가 없다.
 
 변이 목록(개수는 `MUTANTS` 가 정본이다 — 문서의 숫자는 머지마다 썩는다):
+  M15 PR3 — `m15-keys-*` 둘 · `m15-skills-*` 여덟: 키 목록의 판 · 설치 종류 거절, 스킬 설치의
+     사본 갱신(표식 · 링크 따라가기 · `.bak` 쓰기 · 덮어쓰기 · 권한 · 임시 파일 · 끝줄)
+     (`cli.py`, `docs/m15-workplan.md` §7.2)
   M15 PR2 — `m15-*` 스물둘: 세션 이름표 읽기(자름 · 빈 값) · `rcm run` 의 기록 · `--mine` 좁히기 ·
      취소 보호(주인 확인 · `--any-requester` · 비밀 직접 지정 · 못 읽음 · 4xx 대 5xx · J2) ·
      `rcm jobs` 의 ref 자르기 · 비밀 고르기 · 감시기의 취소(플래그 · 종료 코드 · 시한 · 다시 하기) ·
@@ -696,6 +699,27 @@ MUTANTS = (
             "tests/test_check_pool_tools_m14.py::"
             + "test_cj44d_local_tools_with_default_in_pools_still_fail",
         ),
+    ),
+    # ── M15 PR5 — 웹 머신 절 (docs/m15-workplan.md §7.2) ──
+    Mutant(
+        # 컴퓨터 수를 host_key 가 아니라 줄 수로 센다
+        name="m15-web-machines-count-per-id",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            "    var computers = byKey.size + nulls;  // mutcheck: m15-web-machines-count-per-id\n"
+        ),
+        new="    var computers = list.length;\n",
+        tests=("tests/web/machines_group_m15.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 표 문서가 없을 때의 머리 글이 옛 「N machines」 대신 「N computers」를 말한다
+        name="m15-web-machines-digest-no-doc-says-computers",
+        path="src/remote_ci_monitor/web/app.js",
+        old='      : T(lang, "machines.count", { n: count });\n',
+        new='      : T(lang, "machines.computers", { n: count });\n',
+        tests=("tests/web/machines_group_m15.test.js",),
+        runner="node",
     ),
     # ── M11 PR1 — 통과한 일의 재사용 (docs/m11-workplan.md §7.2). 판정 · 정의 · 해시 ──
     Mutant(
@@ -32389,6 +32413,132 @@ MUTANTS = (
             "tests/test_irreversible_hold_m5tb.py::test_ho28_d_an_open_hold_keeps_the_target_row",
         ),
     ),
+    # ── M15 PR1 — 긴 입력 선언 (docs/m15-workplan.md §7.2) ──
+    Mutant(
+        # 선언한 max_length 를 무시하고 옛 규칙(256 · 65536)으로 돌아간다
+        name="m15-input-declared-limit-ignored",
+        path="src/remote_ci_monitor/core/inputs.py",
+        old="    if spec.max_length is not None:  # mutcheck: m15-input-declared-limit-ignored\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_inputs_long_m15.py::" + "test_rq2_new_document_lets_the_client_send_4096",
+            "tests/test_inputs_long_m15.py::"
+            + "test_rq34_status_document_carries_the_effective_max_length",
+            "tests/test_e2e_long_inputs_m15.py::"
+            + "test_rq1_declared_4096_runs_and_4097_is_refused_everywhere",
+        ),
+    ),
+    Mutant(
+        # 선언한 프리셋의 입력 길이 합을 검사하지 않는다
+        name="m15-input-total-unchecked",
+        path="src/remote_ci_monitor/config.py",
+        old="    if total > MAX_DECLARED_INPUT_LENGTH:  # mutcheck: m15-input-total-unchecked\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_inputs_long_m15.py::" + "test_rq33_bad_max_length_values_are_config_errors",
+        ),
+    ),
+    Mutant(
+        # 선언 없는 string 입력을 합에서 0 으로 센다
+        name="m15-input-total-undeclared-uncounted",
+        path="src/remote_ci_monitor/config.py",
+        old=(
+            "            total += MAX_INPUT_LENGTH"
+            "  # mutcheck: m15-input-total-undeclared-uncounted\n"
+        ),
+        new="            total += 0\n",
+        tests=(
+            "tests/test_inputs_long_m15.py::" + "test_rq33_bad_max_length_values_are_config_errors",
+        ),
+    ),
+    Mutant(
+        # 선언 없는 listing_json 을 합에서 65536 이 아니라 256 으로 센다
+        name="m15-input-total-long-input-as-256",
+        path="src/remote_ci_monitor/config.py",
+        old=(
+            "            total += MAX_LONG_INPUT_LENGTH"
+            "  # mutcheck: m15-input-total-long-input-as-256\n"
+        ),
+        new="            total += MAX_INPUT_LENGTH\n",
+        tests=(
+            "tests/test_inputs_long_m15.py::" + "test_rq33_bad_max_length_values_are_config_errors",
+        ),
+    ),
+    Mutant(
+        # duration_key_inputs 가 256 을 넘는 입력을 가리켜도 받는다
+        name="m15-duration-key-long-input-allowed",
+        path="src/remote_ci_monitor/config.py",
+        old=(
+            "        if declared_length > MAX_INPUT_LENGTH:"
+            "  # mutcheck: m15-duration-key-long-input-allowed\n"
+        ),
+        new="        if False:\n",
+        tests=(
+            "tests/test_inputs_long_m15.py::"
+            + "test_rq33_duration_key_inputs_may_not_name_a_long_input",
+        ),
+    ),
+    Mutant(
+        # /api/status 의 입력에서 max_length 칸을 뺀다
+        name="m15-status-max-length-dropped",
+        path="src/remote_ci_monitor/core/status.py",
+        old=(
+            '                "max_length": effective_max_length(i),'
+            "  # mutcheck: m15-status-max-length-dropped\n"
+        ),
+        new="",
+        tests=(
+            "tests/test_inputs_long_m15.py::"
+            + "test_rq34_status_document_carries_the_effective_max_length",
+            "tests/test_inputs_long_m15.py::"
+            + "test_rq2_new_status_document_keeps_the_six_old_input_keys",
+        ),
+    ),
+    Mutant(
+        # bool · int 입력의 max_length 가 null 이 아니라 숫자(256)로 실린다
+        name="m15-status-max-length-bool-int-number",
+        path="src/remote_ci_monitor/core/inputs.py",
+        old=(
+            '    if spec.type in ("bool", "int"):'
+            "  # mutcheck: m15-status-max-length-bool-int-number\n"
+        ),
+        new="    if False:\n",
+        tests=(
+            "tests/test_inputs_long_m15.py::"
+            + "test_rq34_status_document_carries_the_effective_max_length",
+        ),
+    ),
+    Mutant(
+        # 클라이언트가 상태 문서의 max_length 를 읽지 않는다
+        name="m15-client-max-length-ignored",
+        path="src/remote_ci_monitor/client.py",
+        old=(
+            '            max_length=_pos_int(i.get("max_length")),'
+            "  # mutcheck: m15-client-max-length-ignored\n"
+        ),
+        new="            max_length=None,\n",
+        tests=(
+            "tests/test_inputs_long_m15.py::" + "test_rq2_new_document_lets_the_client_send_4096",
+            "tests/test_inputs_long_m15.py::" + "test_rq34_client_reads_only_positive_integers",
+        ),
+    ),
+    Mutant(
+        # RCM_INPUTS 를 64 KiB 가 아니라 오늘처럼 4096 바이트에서 자른다
+        name="m15-notify-inputs-cut",
+        path="src/remote_ci_monitor/core/notify.py",
+        old=(
+            '    if len(text.encode("utf-8")) > INPUTS_ENV_LIMIT:'
+            "  # mutcheck: m15-notify-inputs-cut\n"
+            '        return ""\n'
+        ),
+        new="    return sanitize_text(text)\n",
+        tests=(
+            "tests/test_notify_inputs_m15.py::"
+            + "test_rq57_the_limit_is_65536_bytes_of_json_inclusive",
+            "tests/test_notify_inputs_m15.py::"
+            + "test_rq57_a_hook_gets_the_whole_inputs_and_the_url_body_always_does",
+        ),
+    ),
     # ── M15 PR2 — 세션 이름표 · 취소 보호 · 전체 ref · 감시기 · 드라이버 (m15-workplan §7.2) ──
     Mutant(
         # RCM_LABEL 이 있어도 `--mine` 이 세션으로 좁히지 않는다
@@ -32641,6 +32791,176 @@ MUTANTS = (
             "tests/test_release_driver_cancel_m15.py::"
             "test_rq71_abort_cancels_both_cached_jobs_and_keeps_the_cache_when_one_fails",
         ),
+    ),
+    # ── M15 PR4 — 어느 워커에서 돌든 서버 로그가 같은 바이트 ──
+    Mutant(
+        # rcm logs 가 한 조각만 읽고 끝낸다 — 4 MiB 를 넘는 로그가 잘린다
+        name="m15-logs-single-read",
+        path="src/remote_ci_monitor/cli.py",
+        old="                if not data:  # mutcheck: m15-logs-single-read\n",
+        new="                if True:\n",
+        tests=(
+            "tests/test_logs_paths_m15.py::test_rq31_logs_reads_a_finished_log_past_4_mib_to_the_end",
+        ),
+    ),
+    Mutant(
+        # 앞으로 가지 않는 다음 offset 에서 멈추지 않는다 — 같은 조각을 되풀이해 읽는다
+        name="m15-logs-no-progress-loops",
+        path="src/remote_ci_monitor/cli.py",
+        old="                if nxt <= offset:  # mutcheck: m15-logs-no-progress-loops\n",
+        new="                if False:\n",
+        tests=(
+            "tests/test_logs_paths_m15.py::test_rq65_logs_stops_when_the_next_offset_does_not_move",
+            "tests/test_logs_paths_m15.py::test_rq65_logs_stops_when_the_offset_header_is_missing",
+        ),
+    ),
+    Mutant(
+        # Python 원격 워커가 자재화 줄을 자기 로그 파일에만 쓰고 서버 로그로 보내지 않는다
+        name="m15-remote-materialize-lines-local-only",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old=(
+            "                    observer.output(data)"
+            "  # mutcheck: m15-remote-materialize-lines-local-only\n"
+        ),
+        new="                    pass\n",
+        tests=(
+            "tests/test_logs_paths_m15.py::"
+            "test_rq32_python_worker_sends_the_materialize_lines_to_the_server",
+        ),
+    ),
+    Mutant(
+        # Rust 워커가 git 이 남기는 줄을 자기 로그 파일에만 쓰고 서버 로그로 보내지 않는다
+        name="rs-m15-git-lines-local-only",
+        path="rust/rcmw/src/worker.rs",
+        old=(
+            "            let _ = ob.output(bytes.as_bytes());"
+            " // mutcheck: rs-m15-git-lines-local-only\n"
+        ),
+        new="            let _ = &ob;\n",
+        tests=(
+            "worker::tests::rq32_worker_git_ref_lines_reach_the_server",
+            "worker::tests::rw17_worker_c_a_token_file_never_reaches_the_server",
+        ),
+        runner="cargo",
+    ),
+    # ── M15 PR3 — presets --keys · skills install 사본 갱신 (docs/m15-workplan.md §7.2) ──
+    Mutant(
+        # 서버 판이 달라도 키 목록을 찍는다
+        name="m15-keys-version-mismatch-passes",
+        path="src/remote_ci_monitor/cli.py",
+        old="    if server_v != __version__:  # mutcheck: m15-keys-version-mismatch-passes\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_cli_preset_keys_m15.py::test_rq13_a_different_server_version_is_refused",
+            "tests/test_cli_preset_keys_m15.py::"
+            "test_rq13_a_server_that_does_not_say_its_version_is_refused",
+        ),
+    ),
+    Mutant(
+        # editable · source 설치도 키 목록을 찍는다
+        name="m15-keys-dev-install-passes",
+        path="src/remote_ci_monitor/cli.py",
+        old="    if not released:  # mutcheck: m15-keys-dev-install-passes\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_cli_preset_keys_m15.py::test_rq45_editable_and_source_installs_are_refused",
+        ),
+    ),
+    Mutant(
+        # 표식 없는 사본을 --force 없이 덮어쓴다
+        name="m15-skills-unmarked-copy-overwritten",
+        path="src/remote_ci_monitor/cli.py",
+        old="    if not marked and not force:  # mutcheck: m15-skills-unmarked-copy-overwritten\n",
+        new="    if False:\n",
+        tests=("tests/test_skills_refresh_m15.py::test_rq15d_unmarked_copy_needs_force",),
+    ),
+    Mutant(
+        # 링크 · 폴더인 경로도 보통 파일처럼 따라가서 쓴다
+        name="m15-skills-symlink-followed",
+        path="src/remote_ci_monitor/cli.py",
+        old="    if not (dirs_ok and stat.S_ISREG(target_mode)):  # mutcheck: m15-skills-symlink-followed\n",  # noqa: E501
+        new="    if False:\n",
+        tests=(
+            "tests/test_skills_refresh_m15.py::"
+            "test_rq69_paths_that_are_not_regular_files_are_left_alone",
+        ),
+    ),
+    Mutant(
+        # 옛 바이트를 .bak 에 쓰지 않는다(빈 .bak 만 생긴다)
+        name="m15-skills-bak-not-written",
+        path="src/remote_ci_monitor/cli.py",
+        old="        _write_bak(bak_fd, old)  # mutcheck: m15-skills-bak-not-written\n",
+        new="        pass\n",
+        tests=(
+            "tests/test_skills_refresh_m15.py::test_rq15c_marked_old_copy_is_updated_with_a_bak",
+            "tests/test_skills_refresh_m15.py::test_rq15d_unmarked_copy_needs_force",
+        ),
+    ),
+    Mutant(
+        # 늘 .bak 한 이름만 고른다(이미 있으면 다음 이름으로 가지 않는다)
+        name="m15-skills-bak-overwritten",
+        path="src/remote_ci_monitor/cli.py",
+        old="    for bak in _bak_names(target):  # mutcheck: m15-skills-bak-overwritten\n",
+        new='    for bak in [target.with_name(target.name + ".bak")]:\n',
+        tests=(
+            "tests/test_skills_refresh_m15.py::"
+            "test_rq70_existing_bak_is_never_overwritten_and_modes_carry",
+        ),
+    ),
+    Mutant(
+        # 새 사본이 옛 권한을 잇지 않고 mkstemp 의 0600 으로 남는다
+        name="m15-skills-mode-dropped",
+        path="src/remote_ci_monitor/cli.py",
+        old="            os.fchmod(fd, mode)  # mutcheck: m15-skills-mode-dropped\n",
+        new="            pass\n",
+        tests=(
+            "tests/test_skills_refresh_m15.py::"
+            "test_rq70_existing_bak_is_never_overwritten_and_modes_carry",
+        ),
+    ),
+    Mutant(
+        # 보통 파일이 아닌 경로의 끝줄이 --force 로 다시 하라고 말한다
+        name="m15-skills-nonregular-says-force",
+        path="src/remote_ci_monitor/cli.py",
+        old="            nonregular.append(rel)  # mutcheck: m15-skills-nonregular-says-force\n",
+        new="            refused.append(rel)\n",
+        tests=(
+            "tests/test_skills_refresh_m15.py::"
+            "test_rq69_paths_that_are_not_regular_files_are_left_alone",
+        ),
+    ),
+    Mutant(
+        # 쓰기가 실패해도 임시 파일을 지우지 않는다
+        name="m15-skills-temp-left-on-failure",
+        path="src/remote_ci_monitor/cli.py",
+        old="            os.unlink(tmp)  # mutcheck: m15-skills-temp-left-on-failure\n",
+        new="            pass\n",
+        tests=(
+            "tests/test_skills_refresh_m15.py::"
+            "test_rq70_existing_bak_is_never_overwritten_and_modes_carry",
+        ),
+    ),
+    Mutant(
+        # 임시 파일에 일부만 쓰여도 모른 체하고 잘린 사본을 올린다
+        name="m15-skills-short-write-accepted",
+        path="src/remote_ci_monitor/cli.py",
+        old=(
+            "            if os.write(fd, data) != len(data):"
+            "  # mutcheck: m15-skills-short-write-accepted\n"
+        ),
+        new="            if False:\n",
+        tests=(
+            "tests/test_skills_refresh_m15.py::"
+            "test_rq70e_a_short_write_never_leaves_a_truncated_copy",
+        ),
+    ),
+    Mutant(
+        # 옛 권한의 setuid · setgid · sticky 비트까지 새 사본에 잇는다
+        name="m15-skills-mode-high-bits-kept",
+        path="src/remote_ci_monitor/cli.py",
+        old="    mode = stat.S_IMODE(st.st_mode) & 0o777  # mutcheck: m15-skills-mode-high-bits-kept\n",  # noqa: E501
+        new="    mode = stat.S_IMODE(st.st_mode) & 0o7777\n",
+        tests=("tests/test_skills_refresh_m15.py::test_rq70d_high_mode_bits_are_not_carried",),
     ),
 )
 

@@ -60,6 +60,9 @@ choices = ["full", "commit", "fast"]
 default = "full"
 ```
 
+A `string` input takes at most 256 characters; to take more, declare `max_length` on it — see
+[Long inputs](#long-inputs-max_length) below.
+
 Your script can report progress by printing markers at the start of a line:
 
 ```
@@ -71,6 +74,39 @@ Your script can report progress by printing markers at the start of a line:
 ::rcm::progress::41/68::inquiry_photo/android::run   # optional: progress inside the current step
 ::rcm::action::login::Sign in on the build machine   # optional: a person has to act
 ```
+
+### Long inputs (`max_length`)
+
+A `string` input takes at most 256 characters (`listing_json`: 65536). To take more, declare the
+limit on that input:
+
+```toml
+[[presets.inputs]]
+name = "chunks"
+type = "string"
+max_length = 4096        # 1–4096, string inputs only
+```
+
+- The declared value is the input's limit, on the client and on the server. A value one character
+  over is refused with `preset 'gate' input 'chunks': value longer than 4096 characters` (`rcm run`
+  exits 2 before anything is sent).
+- A preset that declares `max_length` on any input must keep its inputs within 4096 characters in
+  all, so the largest request still fits the 64 KiB request body limit. An undeclared `string`
+  input counts 256, `listing_json` counts 65536, a `choice` its longest choice and a `bool` or
+  `int` nothing. A sum over 4096 is a config error that names the sum
+  (`its inputs may add up to 4352 characters, more than 4096 …`), so the server and
+  `rcm check --config` refuse it. A preset with an undeclared `listing_json` therefore cannot
+  declare `max_length` at all.
+- `duration_key_inputs` may not name an input whose `max_length` is above 256: the key would stop
+  being a short label.
+- The request body limit stays 64 KiB; a larger request gets a 413 and `rcm run` exits 2.
+- `/api/status` reports each input's effective limit as `presets[].inputs[].max_length` (`null` for
+  `bool` and `int`). An added key; `schema_version` stays 1. A client that does not know it keeps
+  the old limits, and a client that reads it against an older server (no key) does the same.
+- `pattern` runs on the whole value on the server, so give a long input a simple pattern that does
+  not backtrack much.
+- Rolling back: a 1.0.0 server refuses a config with a key it does not know, so before you roll
+  the server back to 1.0.0, remove the `max_length` lines.
 
 ### Progress inside a step
 
@@ -1370,7 +1406,9 @@ Git mirrors are never pruned.
   `RCM_FAILED_STEP` (declared failures only) and `RCM_LAST_STEP`, `RCM_EXIT_CODE`,
   `RCM_JOB_SECONDS`, `RCM_URL`, `RCM_NOTIFY` (rule name), the
   source (`RCM_SOURCE_MODE`, `RCM_SOURCE_REF`, `RCM_SOURCE_SHA`, `RCM_SOURCE_BASE_SHA`,
-  `RCM_SOURCE_DIRTY`, `RCM_SOURCE_REPO` — enough to post a commit status), `RCM_INPUTS` (JSON),
+  `RCM_SOURCE_DIRTY`, `RCM_SOURCE_REPO` — enough to post a commit status), `RCM_INPUTS` (JSON,
+  whole up to 64 KiB; past that it is empty — the whole value is in the URL body, `job.inputs`,
+  and in `GET /jobs/N`),
   `RCM_FAILURES` (the names the job reported with `::rcm::fail::` and failed steps, in the order it
   printed them, one per line, at most 20) and `RCM_FAILURE_COUNT` (how many there are in all —
   `100+` when the job reported more than the ledger keeps; both empty when nothing was named),

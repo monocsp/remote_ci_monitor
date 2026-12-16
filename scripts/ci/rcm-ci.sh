@@ -76,6 +76,7 @@ RUST_PATHS=(
   'tests/conftest.py'
   'tests/*rust*'
   'tests/test_e2e_worker_impl_m5u.py'
+  'tests/test_logs_paths_m15.py'
   'tests/test_e2e_tree_cache_m11.py'
   'tests/test_mutcheck_cargo_slots.py'
   'tests/test_worker_owner_m13.py'
