@@ -9,7 +9,9 @@
    서브가 직접 만든다. 하나라도 어긋나면 쓰지 않고 `not_prepared` 다(위조된 메인에 알릴 것이 없다).
    Windows 워커도 같은 순서다(M14 §4.4). 계정이 Administrators 그룹이면 sshd 는 사용자 파일이 아니라
    `administrators_authorized_keys` 만 읽는데 그 파일은 승격해야 고칠 수 있다. 그래서 이 모듈은 어느
-   키 파일에도 쓰지 않고 `admin_keys_need_elevation` 과 `ssh-admin-wanted` 표시만 남긴다.
+   키 파일에도 쓰지 않고 `admin_keys_need_elevation` 과 `ssh-admin-wanted` 표시만 남긴다. 설치기가
+   먼저 `fetch_main_key` 로 메인의 키를 받아 승격 단계에 넘기고, `installed.json` 이 그 키의 지문과
+   만료 전의 줄을 말하는 동안에는 제안도 보내지 않는다(메인이 키를 돌리지 않는다).
 3. 줄에는 7일짜리 `expiry-time` 이 붙는다. 한 시간마다 남은 기한이 6일보다 짧고 마지막 2H 안에
    메인의 heartbeat 를 받았으면 7일로 다시 쓴다.
 
@@ -164,6 +166,14 @@ def default_acl_problem(path: Path) -> str | None:
     return winfiles.replace_problem(path)
 
 
+def default_installed() -> dict[str, Any]:
+    """`%ProgramData%/rcm/installed.json` — 승격된 단계가 쓰고 사용자도 읽는다. 없거나 못 읽으면
+    빈 사전이다."""
+    from remote_ci_monitor import doctor
+
+    return doctor.read_installed()
+
+
 def default_mark_admin_wanted() -> None:
     """`state/ssh-admin-wanted` 에 내용 없는 표시를 남긴다. 승격 없이 쓸 수 있는 자리다."""
     folder = paths.state_dir()
@@ -187,6 +197,8 @@ class Env:
     is_admin: Callable[[], bool] = default_is_admin
     acl_problem: Callable[[Path], str | None] = default_acl_problem
     mark_admin_wanted: Callable[[], None] = default_mark_admin_wanted
+    #: 관리자 계정만 쓴다 — 설치기가 적은 `installed.json` 의 내용(`ssh.admin_key`)
+    installed: Callable[[], dict[str, Any]] = default_installed
     #: 줄을 쓰기 직전에 부르는 자리(LV168 의 멈춤)
     before_write: Callable[[], None] | None = None
 
@@ -248,6 +260,17 @@ def remove_line(data_path: Path) -> bool:
 
 
 # ── 준비 ─────────────────────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class AdminKey:
+    """`fetch_main_key` 의 결과 — 승격된 단계에 데이터로 넘길 것. 키 파일에는 아직 쓰지 않았다."""
+
+    public_key: str
+    fingerprint: str
+    server: str
+    user: str
+    port: int
 
 
 @dataclass
@@ -313,6 +336,7 @@ class SshOffer:
         heartbeat_seconds: float,
         log: Callable[[str], None],
         env: Env | None = None,
+        server: str = "",
     ):
         self.data_path = Path(data_path)
         self.name = name
@@ -323,6 +347,8 @@ class SshOffer:
         self._heartbeat = heartbeat_seconds
         self.log = log
         self.env = env or Env()
+        #: 메인의 주소(글자). `fetch_main_key` 가 승격된 쪽에 보여 줄 확인 화면에 싣는다
+        self.server = server
         parsed = pair_core.parse_pair_secret(pair_secret)
         self.pair_id, self._k = parsed if parsed else (None, b"")
         self._lock = threading.RLock()
@@ -415,14 +441,72 @@ class SshOffer:
             if not self._should_offer():
                 return
             plan = self.plan()
+            if plan.why == "admin_keys_need_elevation" and self._admin_key_installed():
+                return  # 설치기가 넣은 줄이 살아 있다 — 메인의 키를 돌리지 않으려고 제안하지 않는다
+            if plan.why == "admin_keys_need_elevation":
+                self._want_admin_key()
             if plan.why is not None:
                 self._offer_not_prepared(plan.why)
                 return
             self._offer_prepared(plan)
 
+    def _admin_key_installed(self) -> bool:
+        """관리자 키 파일의 설치기 줄이 이 워커가 마지막에 받은 키이고 아직 만료 전인가. 그러면
+        상태를 `admin_installed` 로 적는다. `installed.json` 은 사용자도 읽는 기록이다."""
+        st = read_state(self.data_path) or {}
+        fingerprint = st.get("fingerprint")
+        ssh = self.env.installed().get("ssh")
+        key = ssh.get("admin_key") if isinstance(ssh, dict) else None
+        if not fingerprint or not isinstance(key, dict) or key.get("fingerprint") != fingerprint:
+            return False
+        expires = _utc(str(key.get("expires_at", "")))
+        if expires is None or expires <= self.env.now():
+            return False
+        self._record(
+            "admin_installed",
+            None,
+            line=None,
+            path=None,
+            fingerprint=fingerprint,
+            expires_at=_iso(expires),
+        )
+        return True
+
+    def fetch_main_key(self) -> AdminKey | None:
+        """관리자 계정이 키 파일 없이 메인의 키만 받는다(M14 §4.4 · 메인 세션의 결정). 설치기가
+        승격하기 앞에 부른다. `prepared` 제안과 답 검사는 `prepare` 와 같고 키 파일 · 자체 시험은
+        건너뛴다. 받으면 상태에 `admin_pending` 과 지문을 적고 키를 돌려준다. 관리자 계정이 아니거나
+        준비할 수 없거나 답이 어긋나면 None 이다."""
+        with self._lock:
+            env = self.env
+            if self._closed or self.pair_id is None:
+                return None
+            if not (env.platform.startswith("win") and env.is_admin()):
+                return None
+            plan = self.plan(fetch_admin_key=True)
+            if plan.why is not None:
+                self.log(f"ssh: cannot ask the main computer for a key yet ({plan.why})")
+                return None
+            verdict, public = self._ask_prepared(plan)
+            if verdict != "ok" or public is None:
+                return None
+            fingerprint = sf.key_fingerprint(public)
+            self._record(
+                "admin_pending",
+                None,
+                line=None,
+                path=None,
+                fingerprint=fingerprint,
+                host_keys=plan.host_keys,
+                port=plan.port,
+                user=plan.user,
+            )
+            return AdminKey(public, fingerprint, self.server, plan.user, plan.port)
+
     # ── 로컬 판정 ──────────────────────────────────────────────────────────
 
-    def plan(self) -> Plan:
+    def plan(self, *, fetch_admin_key: bool = False) -> Plan:
+        """`fetch_admin_key` 면 관리자 계정도 `prepared` 로 계획한다. 키 파일 · 자체 시험은 없다."""
         env = self.env
         windows = env.platform.startswith("win")
         if not windows and env.is_wsl():
@@ -474,12 +558,14 @@ class SshOffer:
             return Plan(why="unsafe_ssh_path")
         if not env.banner(port):  # 시한 2초는 default_banner 의 것
             return Plan(why="sshd_off")  # Windows: sshd 가 없고 설치하지 않았어도 같은 낱말이다
+        admin_fetch = False
         if windows and env.is_admin():  # mutcheck: win-ssh-key-line-wrong-file
             # 관리자 계정의 키는 승격해야 쓰는 파일에만 둔다. 사용자 파일에 쓰면 승격 없이 도는
             # 아무 프로세스나 키를 넣어 관리자 토큰을 얻는다(결정 739) — 어느 파일에도 쓰지 않는다
-            self._want_admin_key()
-            return Plan(why="admin_keys_need_elevation")
-        if windows:
+            if not fetch_admin_key:
+                return Plan(why="admin_keys_need_elevation")
+            admin_fetch = True
+        if windows and not admin_fetch:
             probe = path if path.exists() else path.parent
             problem = env.acl_problem(probe) if probe.exists() else None
             if problem is not None:
@@ -490,6 +576,8 @@ class SshOffer:
             keys = self._scan_host_keys(port)  # 승격 없는 계정은 sshd 의 호스트 키 파일을 못 읽는다
         if not keys or not user or sf.USER_RE.fullmatch(user) is None:
             return Plan(why="self_test_failed")
+        if admin_fetch:
+            return Plan(port=port, user=user, host_keys=keys[:3])  # 줄도 자체 시험도 없다
         if not self._self_test(path, port, user):
             return Plan(why="self_test_failed")
         return Plan(path=path, port=port, user=user, host_keys=keys[:3])
@@ -623,6 +711,8 @@ class SshOffer:
             "renewed_at": extra.pop("renewed_at", None),
             "at": _iso(self.env.now()),
         }
+        if extra.get("fingerprint"):  # 관리자 계정만 — POSIX 의 상태 파일 꼴은 그대로다
+            doc["fingerprint"] = extra.pop("fingerprint")
         write_state(self.data_path, doc)
 
     def _drop_own_line(self) -> None:
@@ -639,10 +729,17 @@ class SshOffer:
 
     def _offer_prepared(self, plan: Plan) -> None:
         assert plan.path is not None
+        verdict, public = self._ask_prepared(plan)
+        if verdict == "ok" and public is not None:
+            self._write_line(plan, public)
+
+    def _ask_prepared(self, plan: Plan) -> tuple[str, str | None]:
+        """`prepared` 제안을 보내고 답을 검사한다. `("ok", 공개키)` · `("failed", None)`(아무것도
+        적지 않음) · `("off" | "old" | "bad", None)`(자기 줄을 치우고 `not_prepared` 를 적었다)."""
         body = self._body("prepared", user=plan.user, port=plan.port, host_keys=plan.host_keys)
         verdict, doc = self._send(body)
         if verdict == "failed":
-            return
+            return "failed", None
         if verdict in ("off", "old"):
             self._drop_own_line()
             self._record(
@@ -650,7 +747,7 @@ class SshOffer:
                 "device_ssh_off" if verdict == "off" else "old_coordinator",
                 line=None,
             )
-            return
+            return verdict, None
         assert doc is not None
         public, options = doc.get("public_key"), doc.get("options")
         want = (
@@ -667,8 +764,8 @@ class SshOffer:
             self.log("ssh: the main computer's answer did not check out — nothing was written")
             self._drop_own_line()
             self._record("not_prepared", "bad_answer", line=None)
-            return
-        self._write_line(plan, public)
+            return "bad", None
+        return "ok", public
 
     def _write_line(self, plan: Plan, public: str) -> None:
         assert plan.path is not None

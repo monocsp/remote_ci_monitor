@@ -385,6 +385,19 @@ def ssh_worker_requirement(
             f"whether {redact_server(cfg)} can reach this computer is not checked"
         )
         return requirement("ssh", "info", detail + note, SSH_NEEDED_FOR)
+    if doc.get("state") == "admin_pending":
+        detail = (
+            "waiting — rcm has the main computer's key, but it is not in the administrators key "
+            f"file yet; {WINDOWS_INSTALLER} to put it in"
+        )
+        return requirement("ssh", "info", detail + note, SSH_NEEDED_FOR)
+    if doc.get("state") == "admin_installed":
+        detail = (
+            "ok — the administrator key file holds rcm's key (put in by the installer), valid "
+            f"until {doc.get('expires_at')}; whether {redact_server(cfg)} can reach this computer "
+            "is not checked"
+        )
+        return requirement("ssh", "info", detail + note, SSH_NEEDED_FOR)
     why = doc.get("why") or "unknown"
     if why == "windows":  # 1.0.x 의 옛 낱말 — 지금은 sshd 가 없다는 같은 말이다
         why = "sshd_off"

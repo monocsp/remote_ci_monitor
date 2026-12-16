@@ -38,6 +38,8 @@ def test_wm91_operating_says_where_the_windows_key_goes_and_how_the_include_is_w
         "forward slashes",
         "never writes to `administrators_authorized_keys`",
         "30 days",
+        "sends no offer",
+        "key it last received",
     ):
         assert word in body, word
 

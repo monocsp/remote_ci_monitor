@@ -2567,12 +2567,15 @@ the account:
 - An account in the Administrators group, also one that runs without elevation: sshd reads such
   keys only from `%ProgramData%\ssh\administrators_authorized_keys`, a file only an
   elevated process can change. The worker never writes to `administrators_authorized_keys` or to
-  the user file. It says `admin_keys_need_elevation` and leaves an empty mark,
-  `ssh-admin-wanted`, in its state folder. The installer puts one rcm line into that file (valid
-  30 days) and changes or removes it when it runs elevated again, or run
-  `rcm setup --apply-ssh-key` in an administrator window. `rcm leave` leaves that line; it closes
-  by itself when it expires. `rcm doctor` says so, and from 7 days before the expiry it says to run
-  the installer again.
+  the user file. Before the installer elevates, the worker asks the coordinator for its key with
+  the usual offer and only keeps the key's fingerprint; the installer puts one rcm line with that
+  key into the file (valid 30 days) and records it in `%ProgramData%\rcm\installed.json`.
+  While that record holds the key it last received and has not expired, the worker sends no offer
+  at all, so the coordinator keeps the key. Otherwise it says `admin_keys_need_elevation` and
+  leaves an empty mark, `ssh-admin-wanted`, in its state folder; the installer changes or removes
+  the line when it runs elevated again, or run `rcm setup --apply-ssh-key` in an administrator
+  window. `rcm leave` leaves that line; it closes by itself when it expires. `rcm doctor` says so,
+  and from 7 days before the expiry it says to run the installer again.
 
 **What removes the line.** `rcm leave` (and the cleanup a worker does when it ends on a verified 401)
 removes exactly the line the worker wrote, and nothing else in the file. A worker that ends for any

@@ -7,9 +7,11 @@ rcm 표식이 붙은 줄 하나만 더하고 뺀다. 그 밖의 바이트는 그
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import fnmatch
 import glob
+import hashlib
 import os
 import re
 import secrets
@@ -99,6 +101,12 @@ def make_folder(path: Path | str) -> None:
         winfiles.make_private_folder(folder)
     except FileExistsError:
         pass
+
+
+def key_fingerprint(public_key: str) -> str:
+    """`SHA256:<base64>` — `ssh-keygen -l` 이 보이는 꼴. `public_key_ok` 를 지난 키여야 한다."""
+    blob = base64.b64decode(public_key.split()[1])
+    return "SHA256:" + base64.b64encode(hashlib.sha256(blob).digest()).decode().rstrip("=")
 
 
 def public_key_ok(key: Any) -> bool:
