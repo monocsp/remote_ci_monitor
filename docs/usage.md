@@ -753,7 +753,9 @@ terminal, a CI wrapper or an agent session.
    keeps running.
 7. **Cancel.** `rcm cancel N` stops your own job (`rcm run` saved the submission's cancel token in
    `~/.local/state/rcm/submissions.json`); if you only joined someone else's job it removes you
-   from the list and the job goes on. Admin tokens cancel anything.
+   from the list and the job goes on. Admin tokens cancel anything. Sessions that share one
+   token can tell themselves apart with `RCM_LABEL`: with it set, `rcm jobs --mine` and
+   `rcm cancel N` act only on this session's jobs (`--any-requester` overrides the check).
 8. **Two sessions, one commit.** A second `rcm run` with the same preset, inputs and tree joins
    the first job and gets the same result; `--no-join` forces a separate run.
 9. **Faster passes.** If the preset defines a lighter scope (`-f scope=fast` · `commit`), use it
@@ -867,7 +869,9 @@ the action stays on the job, so the flag would return at once
 different user, or a different machine — cannot, even with the same client token. Two sessions of
 the same user share that file: `rcm cancel N` then sends the token of the **newest** submission
 of that job made with this client token — never one another token saved — so a session that
-joined only leaves the join list and never cancels the job; pass
+joined only leaves the join list and never cancels the job. With `RCM_LABEL` set it is this
+session's newest entry first, then an entry an older rcm wrote (no `session_label`); never
+another session's. Pass
 `--submission-id` (the `submission.id` from the `--no-wait` JSON) to pick a specific one. From
 another machine, or from a wrapper that kept the `--no-wait` JSON (it carries
 `submission.cancel_token`), pass it with `--cancel-token`: `rcm cancel N --cancel-token …`. Without either, the

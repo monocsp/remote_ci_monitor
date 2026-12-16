@@ -178,6 +178,17 @@ rcm_wait() {     # rcm_wait <job_id> → path of the last JSON line (exit code i
   ${RCM} wait --job "${jid}" 2>&1 | tee "${WORK}/wait_${jid}.log" | grep -a '^{' | tail -1 >"${out}" || true
   echo "${out}"
 }
+rcm_cancel() {   # rcm_cancel <job_id> → 0 cancelled (or already finished) · else rcm's exit code
+  local jid="$1" err rc=0
+  err="$(${RCM} cancel "${jid}" --any-requester 2>&1 >/dev/null)" || rc=$?   # mutcheck: m15-driver-cancel-no-any-requester
+  if [ "${rc}" = 2 ] && grep -q 'unrecognized arguments: --any-requester' <<<"${err}"; then
+    rc=0; err="$(${RCM} cancel "${jid}" 2>&1 >/dev/null)" || rc=$?   # an older rcm does not know the flag
+  fi
+  [ "${rc}" = 0 ] && return 0
+  if grep -q 'job already finished' <<<"${err}"; then return 0; fi   # mutcheck: m15-driver-finished-job-not-ok
+  echo "cancel #${jid} failed (exit ${rc}): $(tail -n1 <<<"${err}")" >&2
+  return "${rc}"
+}
 rcm_fetch() { mkdir -p "$2"; ${RCM} artifacts "$1" --fetch --output "$2" --force >/dev/null 2>&1 || note "artifacts of #$1 not fetched"; }
 job_exit() { ${CHECK} exitcode --rcm-json "$1"; }   # → "code reason"
 
@@ -212,7 +223,10 @@ require_typed_n() {
 fail_red() {   # fail_red <stage> <job_id|-> <reason>
   local stage="$1" jid="$2" reason="$3" pr
   say "${stage} red — ${reason}"
-  if [ -n "${QA_JID:-}" ] && [ "${stage}" = "S4" ]; then ${RCM} cancel "${QA_JID}" >/dev/null 2>&1 && note "cancelled qa job #${QA_JID}"; fi
+  if [ -n "${QA_JID:-}" ] && [ "${stage}" = "S4" ]; then
+    if rcm_cancel "${QA_JID}"; then note "cancelled qa job #${QA_JID}"
+    else note "could not cancel qa job #${QA_JID} — cancel it by hand: rcm cancel ${QA_JID} --any-requester"; fi
+  fi
   pr="$(pr_pick)"
   if [ -n "${pr}" ]; then
     gh_ label create "${LABEL_BLOCKED}" --force >/dev/null 2>&1 || true
@@ -403,8 +417,11 @@ do_status() {   # 읽기 전용 — 브랜치도 잡도 만들지 않는다
 do_abort() {
   HEAD_SHA="$(head_sha)"; local pr; pr="$( [ -n "${HEAD_SHA}" ] && pr_pick || echo "")"
   if [ -n "${pr}" ] && [ "$(gh_ pr view "${pr}" --json state --jq .state)" = "OPEN" ]; then gh_ pr close "${pr}" >/dev/null; note "PR #${pr} closed"; fi
-  [ -z "${GATE_JID:-$(state_get gate_job)}" ] || ${RCM} cancel "$(state_get gate_job)" >/dev/null 2>&1 || true
-  [ -z "$(state_get qa_job)" ] || ${RCM} cancel "$(state_get qa_job)" >/dev/null 2>&1 || true
+  local gate qa failed=""
+  gate="${GATE_JID:-$(state_get gate_job)}"; qa="$(state_get qa_job)"
+  [ -z "${gate}" ] || rcm_cancel "${gate}" || failed="gate #${gate}"
+  [ -z "${qa}" ] || rcm_cancel "${qa}" || failed="${failed:+${failed} / }qa #${qa}"
+  [ -z "${failed}" ] || die "could not cancel ${failed} — cache kept (${STATE_FILE}); run --abort again, or rcm cancel <N> --any-requester" 3   # mutcheck: m15-driver-abort-cancel-failure-swallowed
   rm -f "${STATE_FILE}"; say "aborted — ${DEFAULT_BRANCH} untouched, ${RELEASE_BRANCH} kept"
 }
 do_retry() {    # 빨강으로 닫힌 PR 뒤 같은 버전명으로 다시: PR 재개 + 라벨 제거 + 브랜치 갱신 + 캐시 삭제
@@ -450,7 +467,7 @@ main() {
 selftest() {
   bash -n "${SELF}" || exit 1
   ${CHECK} --selftest || exit 1
-  local fn; for fn in s0_branch s1_plan s2_confirm s3_pr s4_submit s5_submit s6_merge s7_upload s8_verify require_typed_n fail_red stages_line do_status do_abort do_retry; do
+  local fn; for fn in s0_branch s1_plan s2_confirm s3_pr s4_submit s5_submit s6_merge s7_upload s8_verify require_typed_n fail_red stages_line do_status do_abort do_retry rcm_cancel; do
     declare -F "${fn}" >/dev/null || { echo "missing function ${fn}"; exit 1; }
   done
   for fn in s6_merge s7_upload; do grep -A4 "^${fn}()" "${SELF}" | grep -q require_typed_n || { echo "${fn} lacks require_typed_n"; exit 1; }; done
