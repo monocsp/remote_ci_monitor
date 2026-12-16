@@ -479,27 +479,35 @@ three things, and stops at the first that fails:
 - If the network that carries the server is **Public**, setup asks whether to change it to Private
   (the answer is no by default; with `--yes` it does not ask and changes nothing, and says so). The
   network that carries the server is the one on the adapter that holds the `--bind` address, or, when
-  you bind to every address, on the adapter the default route uses. A Public network blocks the other computers
-  whatever the rules say. It changes that one network and nothing else: any other Public network is
+  you bind to every address, on the adapter the default route uses. If that adapter is virtual or a tunnel
+  (Tailscale, for example) it does not count: setup then takes the one counted adapter that sits on a
+  Public network, if there is exactly one, and otherwise cannot tell. A Public network blocks the other
+  computers whatever the rules say. It changes that one network and nothing else: any other Public network is
   named in one line and left alone, and if setup cannot tell which network carries the server it asks
   nothing and changes nothing.
 - If you left the coordinator role earlier and a revert is waiting, and undoing it would make the
   network that carries the server Public again, setup asks once whether to keep that network Private.
   Yes: the revert skips that network and keeps its record. No: the revert runs, and setup warns that
   the server cannot be reached from other computers. With `--yes` the network stays Private and setup
-  says so.
+  says so. If setup cannot tell which network carries the server, it asks the same question for every
+  recorded network the revert would make Public again (Enter keeps them Private; `--yes` keeps them
+  Private and says so), because a revert must never cut the server off without asking.
 
 If you press "No" at the prompt, nothing is changed and setup exits 1. If the administrator step ends
 without leaving a result for this run, setup prints `result unknown`, keeps the files it wrote (the task
-and the rules may already exist) and exits 1: run `rcm doctor`, or run setup again. Before it works, the
-administrator step checks that the rcm files are the ones you saw at the prompt, and stops with exit 2
-if they changed in between. What setup did is written to
+and the rules may already exist) and exits 1: run `rcm doctor`, or run setup again. Before it does anything, the
+administrator step checks every Python file of rcm against what you saw at the prompt. The check is
+part of the command line the prompt shows, runs before any rcm file is loaded, and ignores cached
+bytecode. If anything changed it prints `the rcm files changed between the prompt and the run; nothing
+was done` and exits 2, and setup then says nothing was done instead of `result unknown`. The check does
+not cover the Python installation itself (the interpreter and its standard library). What setup did is written to
 `%ProgramData%\rcm\installed.json`, a folder only administrators can write, and **that file is the only
 thing the administrator step trusts**. `rcm setup --revert-network` undoes the firewall rules and the
 network change from that record, with one more prompt. It works only from the account that runs the
 worker; from another administrator it says so and changes nothing. It takes no other option. A
-recorded network that is not connected now is not reverted: its record stays, the line says `not
-reverted: not connected now`, and the command exits 1; connect to that network and run it again. `rcm init worker --service-file`
+recorded network that is not connected now, or whose adapter is on another network now, is not
+reverted: its record stays, the line says `not reverted`, and the command exits 1; connect to that
+network and run it again. `rcm init worker --service-file`
 writes a Task Scheduler file too and prints the `schtasks /Create … /XML` line that registers it.
 
 **On Windows itself, or inside WSL?** Decide by what the jobs need:

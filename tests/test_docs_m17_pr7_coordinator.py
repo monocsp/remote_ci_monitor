@@ -1,0 +1,92 @@
+"""문서 잠금 — Windows 코디네이터 설치(M17 PR7)가 사용자에게 하는 말(R2-1 · R2-8).
+
+영어(usage.md)와 한국어(usage.ko.md)가 같은 약속을 말하는지 본다: 서버의 네트워크 하나만 묻는 범위,
+되돌리기가 서버를 끊기 전에 묻는 질문, 「결과를 모른다」는 종료 코드 1, 승인 때와 같은 파일인지
+보는 검사가 무엇을 덮고 무엇을 덮지 않는지, `--revert-network` 가 다른 옵션을 받지 않는다는 것.
+쪽지 문장은 코드(`elevated.LINE_CHANGED`)에서 읽어 견준다.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from remote_ci_monitor import elevated
+
+ROOT = Path(__file__).resolve().parents[1]
+USAGE = ROOT / "docs" / "usage.md"
+USAGE_KO = ROOT / "docs" / "usage.ko.md"
+CHANGELOG = ROOT / "CHANGELOG.md"
+
+
+def windows(path: Path) -> str:
+    """사용 안내의 「Windows」 절(WSL 절 앞까지)을 한 줄로 편 글."""
+    text = path.read_text(encoding="utf-8")
+    start = text.index("\n### Windows\n")
+    end = text.index("\n### Windows (WSL)", start)
+    return " ".join(text[start:end].split())
+
+
+EN = [
+    # S3 — 묻는 범위
+    "any other Public network is named in one line and left alone",
+    "if setup cannot tell which network carries the server it asks nothing and changes nothing",
+    "If that adapter is virtual or a tunnel (Tailscale, for example) it does not count",
+    # S5 — 되돌리기가 서버를 끊기 전에 묻는다
+    "asks once whether to keep that network Private",
+    "With `--yes` the network stays Private and setup says so",
+    "it asks the same question for every recorded network the revert would make Public again",
+    # 결과를 모른다
+    "setup prints `result unknown`, keeps the files it wrote",
+    "and exits 1: run `rcm doctor`, or run setup again",
+    # 쪽지 검사 — 덮는 것과 덮지 않는 것
+    f"`{elevated.LINE_CHANGED}` and exits 2",
+    "checks every Python file of rcm against what you saw at the prompt",
+    "runs before any rcm file is loaded, and ignores cached bytecode",
+    "setup then says nothing was done instead of `result unknown`",
+    "does not cover the Python installation itself (the interpreter and its standard library)",
+    # 되돌리기
+    "It takes no other option.",
+    "or whose adapter is on another network now, is not reverted",
+]
+KO = [
+    "다른 공용 네트워크는 한 줄로 이름만 말하고 그대로 두며",
+    "서버가 어느 네트워크를 쓰는지 알 수 없으면 묻지도 바꾸지도 않는다",
+    "그 어댑터가 가상이거나 터널(예: Tailscale)이면 세지 않는다",
+    "그 네트워크를 개인으로 둘지 한 번 묻는다",
+    "`--yes` 이면 묻지 않고 개인으로 둔 뒤 그렇게 말한다",
+    "기록된 네트워크마다 같은 질문을 한다",
+    "setup 은 `result unknown` 이라고 말하고, 쓴 파일을 그대로 두고",
+    "종료 코드 1 로 끝난다. `rcm doctor` 를 돌리거나 setup 을 다시 실행한다",
+    f"`{elevated.LINE_CHANGED}` 를 찍고 종료 코드 2 로 멈추며",
+    "rcm 의 파이썬 파일을 모두 승인 창에서 본 것과 견준다",
+    "rcm 파일을 하나도 불러오기 전에 돌며, 캐시된 바이트코드를 읽지 않는다",
+    "`result unknown` 이 아니라 아무것도 하지 않았다고 말한다",
+    "파이썬 설치 자체(인터프리터와 표준 라이브러리)는 검사하지 않는다",
+    "다른 옵션은 받지 않는다.",
+    "그 어댑터가 지금 다른 네트워크에 있으면 되돌리지 않고",
+]
+
+
+@pytest.mark.parametrize(
+    ("path", "phrases"),
+    [pytest.param(USAGE, EN, id="en"), pytest.param(USAGE_KO, KO, id="ko")],
+)
+def test_the_windows_section_makes_the_promises_the_coordinator_setup_keeps(path, phrases):
+    text = windows(path)
+    missing = [p for p in phrases if p not in text]
+    assert not missing, missing
+
+
+def test_the_line_the_docs_quote_is_the_one_the_code_prints():
+    assert elevated.LINE_CHANGED == (
+        "the rcm files changed between the prompt and the run; nothing was done"
+    )
+    assert elevated.LINE_CHANGED in elevated.bootstrap_source(Path("C:/x"))
+
+
+def test_the_changelog_says_what_the_check_covers_and_what_it_does_not():
+    text = " ".join(CHANGELOG.read_text(encoding="utf-8").split())
+    assert "checks every Python file of rcm against what you saw at the prompt" in text
+    assert "The Python installation itself is not covered" in text
