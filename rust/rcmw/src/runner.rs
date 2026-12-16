@@ -1579,7 +1579,7 @@ mod tests {
         };
         let got = windows_candidates("npm", Some("C:\\a;D:\\b"), Some(".EXE;.CMD"));
         assert_eq!(names(got.clone()), ["npm", "npm.EXE", "npm.CMD", "npm", "npm.EXE", "npm.CMD"]);
-        assert!(got[3].starts_with("D:"), "{:?}", got[3]);
+        assert!(got[3].to_string_lossy().starts_with("D:"), "{:?}", got[3]);
         // 이름에 경로가 있으면 PATH 를 보지 않는다
         let got = windows_candidates("tools\\run", Some("C:\\a"), Some(".CMD"));
         assert_eq!(got.len(), 2, "{got:?}");
