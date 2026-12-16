@@ -1068,3 +1068,192 @@ def test_pr5_f8_a_config_copy_that_cannot_be_removed_is_kept_and_said(pc, monkey
     assert any(".worker.toml.rcm-left-" in k for k in res.kept), (res, pc.text())
     assert ".worker.toml.rcm-left-" in pc.text()
     assert not pc.config.exists()
+
+
+# ── P3 2라운드 ───────────────────────────────────────────────────────────────
+
+CHILD_CLEAN = """
+import argparse, json, sys
+from pathlib import Path
+from remote_ci_monitor import leave_cleanup, leave_marker
+
+config, result, token = sys.argv[1:4]
+res = leave_cleanup.clean(
+    argparse.Namespace(config=config, data=None),
+    token_sha256=leave_marker.token_sha256(token),
+    inside=True,
+    platform="win32",
+    log=lambda line: print(line, file=sys.stderr, flush=True),
+    server="http://main",
+    name="build-01",
+    proven=True,
+)
+Path(result).write_text(json.dumps({"state": res.state, "left": res.left, "kept": res.kept}))
+"""
+
+
+@windows_only
+def test_pr5_u1_a_notifier_that_cleans_up_while_holding_its_own_log_ends_done(
+    tmp_path, monkeypatch
+):
+    """진짜 자식이 `leave._spawn` 으로 뜨고 자기 로그(stdout · stderr)를 쥔 채 치우기를 돈다."""
+    box = Pc(tmp_path, "real")
+    box.fill()
+    script = tmp_path / "child_clean.py"
+    script.write_text(CHILD_CLEAN, encoding="utf-8")
+    result = tmp_path / "result.json"
+    monkeypatch.setenv("PYTHONPATH", str(SRC))
+    monkeypatch.setenv("PYTHONUTF8", "1")
+    monkeypatch.setenv("LOCALAPPDATA", str(box.local))
+    monkeypatch.setenv("USERPROFILE", str(box.local.parents[1]))
+    for name in [n for n in os.environ if n.startswith(("RCM_", "XDG_"))]:
+        monkeypatch.delenv(name)
+    proc = leave._spawn(
+        [sys.executable, str(script), str(box.config), str(result), T1],
+        box.data / leave_marker.NOTIFIER_LOG_NAME,
+    )
+    assert proc is not None
+    proc.wait(timeout=60)
+    doc = json.loads(result.read_text())
+    assert doc["state"] == "done", (doc, (box.data / "leave-notifier.log").exists())
+    assert box.pieces() == [] and box.present() == []
+    assert not box.config.exists()
+
+
+# R2-1 -------------------------------------------------------------------------
+
+
+def plant_coordinator_data(pc: Pc, where: str) -> Path:
+    """서버 data 를 만들고 워커 설정의 data_dir 을 그 자리로 돌린다. 그 자리를 돌려준다."""
+    if where == "default":
+        target = pc.local / "rcm" / "data"
+    else:  # server.toml 의 data_dir 이 기본이 아닌 자리를 가리킨다
+        target = pc.local.parent / "coordinator-data"
+        (pc.config.parent / "server.toml").write_text(
+            f"[server]\ndata_dir = '{target}'\n", encoding="utf-8"
+        )
+    (target / "jobs").mkdir(parents=True)
+    (target / "jobs" / "keep.txt").write_text("precious")
+    pc.write_config(T1, data=target)
+    return target
+
+
+@pytest.mark.parametrize("where", ["default", "server_toml"])
+def test_wm28_r21_leaving_refuses_a_data_folder_that_is_the_coordinators(pc, where):
+    target = plant_coordinator_data(pc, where)
+    res, _asked, spawned = run_leave(pc)
+    assert (res.state, res.why, res.exit) == ("failed", "data_dir_refused", 1), (res, pc.text())
+    assert leave_marker.read_marker(target) is None
+    assert not (target / leave_marker.NOTIFIER_LOG_NAME).exists()
+    assert spawned == []
+    assert (target / "jobs" / "keep.txt").read_text() == "precious"
+    assert pc.config.exists() and "coordinator" in pc.text()
+
+
+@pytest.mark.parametrize("where", ["default", "server_toml"])
+def test_wm28_r21_the_cleanup_compares_with_the_configured_coordinator_data(pc, where):
+    target = plant_coordinator_data(pc, where)
+    res = pc.clean()
+    assert res.state == "blocked", (res, pc.text())
+    assert (target / "jobs" / "keep.txt").read_text() == "precious"
+    assert leave_marker.read_marker(target) is None
+
+
+def test_wm28_r21_an_install_that_is_moving_refuses_both_ways(pc, monkeypatch):
+    def moving(**_kw):
+        raise paths.Moving
+
+    pc.fill()
+    monkeypatch.setattr(paths, "server_data_dir", moving)
+    res = pc.clean()
+    assert res.state == "blocked" and "moving" in pc.text()
+    assert pc.present() and pc.marker() is None
+    pc.logs.clear()
+    res, _asked, spawned = run_leave(pc)
+    assert (res.state, res.why) == ("failed", "data_dir_refused"), (res, pc.text())
+    assert "moving" in pc.text() and spawned == []
+
+
+# R2-2 -------------------------------------------------------------------------
+
+
+def test_pr5_r22_a_piece_an_earlier_elevated_run_left_is_swept_by_an_admin_account(pc, monkeypatch):
+    if pc.kind == "real":
+        pytest.skip("the owner is faked")
+    admin(monkeypatch)
+    piece = make_piece(pc.data)  # 첫 실행이 남긴 조각 — 소유자는 Administrators 다
+    owned_by(monkeypatch, ADMINS)
+    res = pc.clean()  # 둘째 실행(빈 `made`)
+    assert res.state == "done", (res, pc.text())
+    assert not piece.exists() and pc.pieces() == []
+
+
+def test_pr5_r22_the_same_piece_is_kept_and_named_for_an_account_that_is_not_an_admin(
+    pc, monkeypatch
+):
+    if pc.kind == "real":
+        pytest.skip("the owner is faked")
+    piece = make_piece(pc.data)
+    owned_by(monkeypatch, ADMINS)  # `is_admin_member` 는 거짓이다
+    res = pc.clean()
+    assert res.state == "in_use" and str(piece) in res.left, (res, pc.text())
+    assert "Administrators" in pc.text() and "another account" not in pc.text()
+    assert (piece / "inner" / "file.txt").read_text() == "keep"
+
+
+def test_pr5_r22_a_link_is_not_swept_even_when_the_owner_is_the_administrators(pc, monkeypatch):
+    if pc.kind == "real":
+        pytest.skip("the owner is faked")
+    admin(monkeypatch)
+    piece = make_piece(pc.data)
+    owned_by(monkeypatch, ADMINS)
+    monkeypatch.setattr(winfiles, "is_reparse", lambda path: Path(path) == piece)
+    res = pc.clean()
+    assert res.state == "in_use" and str(piece) in res.left, (res, pc.text())
+    assert (piece / "inner" / "file.txt").read_text() == "keep"
+
+
+# R2-3 -------------------------------------------------------------------------
+
+
+def test_pr5_r23_a_symlink_named_like_a_piece_is_reported_not_forgotten(pc, tmp_path):
+    target = tmp_path / "elsewhere"
+    target.mkdir()
+    (target / "precious.txt").write_text("keep")
+    link = pc.data / f".rcm-left-{HEX}"
+    try:
+        os.symlink(target, link, target_is_directory=True)
+    except OSError:
+        pytest.skip("this account may not create symbolic links")
+    done, left = leave_cleanup.sweep_leftovers(pc.data, log=pc.logs.append)
+    assert done and left == [str(link)], (left, pc.text())
+    assert (target / "precious.txt").read_text() == "keep"
+    assert "link" in pc.text()
+
+
+# R2-4 -------------------------------------------------------------------------
+
+
+def test_pr5_r24_a_skipped_piece_is_not_a_reason_to_run_leave_again(pc, monkeypatch, scripted):
+    make_piece(pc.data)
+    monkeypatch.setattr(winfiles, "owned_by_me", lambda path: False)
+    s = scripted({GET: [(200, device_doc())], POST: [REMOVED]})
+    pc.point_at(s.url)
+    res, _asked, _spawned = run_leave(pc)
+    assert res.state == "removed", pc.text()
+    assert "does not remove itself" in pc.text() and "remove it yourself" in pc.text()
+    assert "run `rcm leave` again after it ends" not in pc.text()
+
+
+def test_pr5_r24_a_name_that_could_not_be_moved_still_says_run_again(pc, monkeypatch, scripted):
+    pc.fill()
+    s = scripted({GET: [(200, device_doc())], POST: [REMOVED]})
+    pc.point_at(s.url)
+    release = hold_workspaces(pc, monkeypatch)
+    try:
+        res, _asked, _spawned = run_leave(pc)
+    finally:
+        release()
+    assert res.state == "removed", pc.text()
+    assert "run `rcm leave` again after it ends" in pc.text()
+    assert "does not remove itself" not in pc.text()
