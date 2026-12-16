@@ -374,8 +374,9 @@ windows_only = pytest.mark.skipif(not ON_WINDOWS, reason="Windows 에서만 돈�
 @pytest.mark.slow
 def test_wm74_the_windows_runner_git_probe_and_tar_ports_pass(request):
     """WM74 — Windows rcmw 가 `demo` 잡을 받는 데 쓰는 조각(러너 · 프로그램 찾기 · git · 프로브 ·
-    tar · 산출물 열기)의 cargo 시험. POSIX 에서는 같은 이름 중 그 OS 의 것만 돈다."""
-    ran(request, "wm74", 22 if ON_WINDOWS else 6)
+    tar · 산출물 열기 · 잡 환경의 기본 이름 층)의 cargo 시험. POSIX 에서는 같은 이름 중 그 OS 의
+    것만 돈다."""
+    ran(request, "wm74", 25 if ON_WINDOWS else 9)
 
 
 @pytest.mark.slow
@@ -404,13 +405,6 @@ def test_wm123_leaving_and_left_end_with_their_codes_under_the_front(request):
     """WM123 — `rcm leave` 는 떠나기 코드, 표식이 남은 뒤는 떠남 코드로 끝나고 rcmw 는 치우지
     않는다."""
     ran(request, "wm123", 2)
-
-
-@pytest.mark.slow
-def test_wm109_the_windows_job_env_has_the_base_names_the_python_worker_gives(request):
-    """WM109 — Windows 의 잡 환경 맨 밑에 `SYSTEMROOT` 같은 기본 이름이 깔린다(Python
-    `jobenv.windows_job_env` 와 같은 벡터), 이름은 대소문자를 가리지 않고 한 번만 나온다."""
-    ran(request, "wm109", 3)
 
 
 @pytest.mark.slow

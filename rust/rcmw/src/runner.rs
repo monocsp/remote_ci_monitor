@@ -1990,9 +1990,9 @@ mod tests {
         }
     }
 
-    // WM109: Windows 의 잡 환경은 기본 이름 층을 깐다(Python `jobenv.windows_job_env`, 결정 457)
+    // WM74(잡 환경): Windows 의 잡 환경은 기본 이름 층을 깐다(Python `jobenv.windows_job_env`, 결정 457)
     #[test]
-    fn wm109_the_base_names_are_pythons_base_env_names() {
+    fn wm74_the_base_names_are_pythons_base_env_names() {
         let doc = vector("windows_job_env");
         let Some(Value::Array(names)) = doc.get("base_names") else { panic!() };
         let python: Vec<&str> = names.iter().map(|v| v.as_str().unwrap()).collect();
@@ -2000,7 +2000,7 @@ mod tests {
     }
 
     #[test]
-    fn wm109_windows_job_env_matches_the_vector() {
+    fn wm74_windows_job_env_matches_the_vector() {
         let doc = vector("windows_job_env");
         let Some(Value::Array(cases)) = doc.get("cases") else { panic!() };
         assert!(cases.len() >= 5);
@@ -2028,7 +2028,7 @@ mod tests {
     }
 
     #[test]
-    fn wm109_build_env_on_windows_has_the_base_names_and_one_name_per_spelling() {
+    fn wm74_build_env_on_windows_has_the_base_names_and_one_name_per_spelling() {
         let mut sp = spec(Path::new("/x"), &["true"]);
         sp.env_passthrough = vec!["Path".into()];
         sp.env = vec![("rcm_job_id".into(), "preset".into()), ("Keep".into(), "k".into())];

@@ -33720,7 +33720,7 @@ MUTANTS = (
         path="rust/rcmw/src/runner.rs",
         old="    for name in BASE_ENV_NAMES { // mutcheck: rcmw-win-job-env-base-layer-missing\n",
         new="    for name in BASE_ENV_NAMES.iter().take(0) {\n",
-        tests=("runner::tests::wm109_windows_job_env_matches_the_vector",),
+        tests=("runner::tests::wm74_windows_job_env_matches_the_vector",),
         runner="cargo",
     ),
 )
