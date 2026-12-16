@@ -328,3 +328,79 @@ def test_rq70d_high_mode_bits_are_not_carried(project, capsys):
     assert target.read_bytes() == PKG
     assert mode_of(target) == 0o755
     assert mode_of(project / "scripts/rcm/rcm_candidate.py.bak") == 0o755
+
+
+# ── 검토 1 (F1 · F2 · F5) ────────────────────────────────────────────────────
+
+
+@posix_only
+def test_rq70e_a_short_write_never_leaves_a_truncated_copy(project, capsys, monkeypatch):
+    """F1: 새 사본을 임시 파일에 쓰다 일부만 쓰이면(디스크가 찬다) 잘린 사본이 `os.replace` 로
+    올라가면 안 된다. 첫 쓰기는 절반만 쓰고, 그 뒤 쓰기는 `ENOSPC` 로 실패한다."""
+    scripts = project / "scripts/rcm"
+    target = put(project / REL, OLD, 0o755)
+    real_write = os.write
+    state = {"short": 0}
+
+    def short_write(fd, buf):
+        if bytes(buf) == PKG:
+            if state["short"] == 0:
+                state["short"] = 1
+                return real_write(fd, bytes(buf)[: len(PKG) // 2])
+            raise OSError(28, "No space left on device")
+        return real_write(fd, buf)
+
+    monkeypatch.setattr(os, "write", short_write)
+    code, out, err = install(capsys, project)
+    monkeypatch.undo()
+    assert code == 2, out + err
+    assert "cannot write" in err
+    assert target.read_bytes() == OLD and mode_of(target) == 0o755
+    assert not [p.name for p in scripts.iterdir() if p.name.startswith(".rcm_candidate.py.")]
+
+
+@posix_only
+@pytest.mark.parametrize("force", [False, True])
+@pytest.mark.parametrize("case", ["scripts_file", "rcm_file"])
+def test_rq69e_a_regular_file_in_a_folder_place_is_skipped_not_silent(project, capsys, case, force):
+    """F2: `scripts` 나 `scripts/rcm` 자리에 보통 파일이 있으면 조용히 넘기지 않는다
+    (명세 §4.4: 진짜 폴더가 아닌 것은 `skipped … (not a regular file; left as is)`, 종료 1)."""
+    put(project / ("scripts" if case == "scripts_file" else "scripts/rcm"), b"not a folder\n")
+    watched = project / "scripts"
+    before = snapshot(watched)
+
+    code, out, err = install(capsys, project, *(["--force"] if force else []))
+    assert code == 1, out + err
+    assert NOT_REGULAR_LINE in out.splitlines()
+    tail = [ln for ln in err.splitlines() if ln.strip()][-1]
+    assert tail.endswith(NOT_REGULAR_TAIL), err
+    assert snapshot(watched) == before
+    assert not list(project.rglob("*.bak*"))
+    assert (project / ".claude/skills/rcm-store-connect/SKILL.md").is_file()
+
+
+@posix_only
+@pytest.mark.parametrize("force", [False, True])
+def test_rq69f_a_fifo_at_the_target_is_skipped_and_never_opened(project, capsys, force):
+    """F5: FIFO 는 읽으려고 열면 멈춘다. 열지 않고 `not a regular file` 로 넘긴다.
+    기준 커밋에서도 초록이다(설계상: `S_ISREG` 를 읽기 전에 본다) — 잠그는 시험."""
+    import signal
+
+    fifo = project / REL
+    fifo.parent.mkdir(parents=True)
+    os.mkfifo(fifo)
+
+    def hung(*_a):
+        raise TimeoutError("the FIFO was opened for reading")
+
+    old = signal.signal(signal.SIGALRM, hung)
+    signal.alarm(10)
+    try:
+        code, out, err = install(capsys, project, *(["--force"] if force else []))
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, old)
+    assert code == 1, out + err
+    assert NOT_REGULAR_LINE in out.splitlines()
+    assert stat.S_ISFIFO(os.lstat(fifo).st_mode)
+    assert not list(fifo.parent.glob("*.bak*"))
