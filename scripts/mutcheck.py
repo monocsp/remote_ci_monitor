@@ -29562,11 +29562,11 @@ MUTANTS = (
         path="src/remote_ci_monitor/leave_cleanup.py",
         old=(
             "            st = os.lstat(path)\n        except OSError:\n          "
-            "  continue\n        if winapi.IS_WINDOWS and stat.S_ISDIR(st.st_mode):\n"
+            "  continue\n        if winapi.IS_WINDOWS and not stat.S_ISREG(st.st_mode):\n"
         ),
         new=(
             "            st = os.stat(path)\n        except OSError:\n           "
-            " continue\n        if winapi.IS_WINDOWS and stat.S_ISDIR(st.st_mode):\n"
+            " continue\n        if winapi.IS_WINDOWS and not stat.S_ISREG(st.st_mode):\n"
         ),
         tests=("tests/test_leave_cleanup_m10.py::test_lv157_only_a_real_piece_folder_is_swept",),
     ),
@@ -33592,6 +33592,47 @@ MUTANTS = (
         new="    owned = winfiles.owned_by_me(path)  # mutcheck: win-leave-owner-unchecked\n",
         tests=(
             "tests/test_m14_pr5_leave.py::test_pr5_f2_an_elevated_run_sweeps_the_pieces_it_made_itself",
+        ),
+    ),
+    Mutant(
+        # M14 PR5 — 떠나기가 서버 data 를 거절하지 않는다. 표식 · 알리미 로그가 서버 data 에
+        # 쓰인다(R2-1)
+        name="win-leave-data-guard",
+        path="src/remote_ci_monitor/leave.py",
+        old="        if winapi.IS_WINDOWS:  # mutcheck: win-leave-data-guard\n",
+        new="        if False:  # mutcheck: win-leave-data-guard\n",
+        tests=(
+            "tests/test_m14_pr5_leave.py::"
+            "test_wm28_r21_leaving_refuses_a_data_folder_that_is_the_coordinators",
+            "tests/test_m14_pr5_leave.py::"
+            "test_wm28_r21_an_install_that_is_moving_refuses_both_ways",
+        ),
+    ),
+    Mutant(
+        # M14 PR5 — 알리미 로그를 삭제를 나누지 않는 보통 열기로 연다. 도는 알리미가 로그를 쥐어
+        # 치우기가 그 파일을 옮기지 못한다(F1)
+        name="win-leave-notifier-log-plain-open",
+        path="src/remote_ci_monitor/leave.py",
+        old="    fd = winapi.open_shared(log_path)\n",
+        new=(
+            "    fd = os.open(log_path, os.O_RDWR | os.O_CREAT | getattr(os, 'O_BINARY', 0))"
+            "  # mutcheck: win-leave-notifier-log-plain-open\n"
+        ),
+        tests=(
+            "tests/test_m14_pr5_leave.py::"
+            "test_pr5_f1_the_notifier_log_is_opened_with_shared_delete_on_windows",
+        ),
+    ),
+    Mutant(
+        # M14 PR5 — 알리미를 Job 에서 떼어 내 보지 않는다. `rcm leave` 가 끝나면 Job 과 함께
+        # 알리미도 끝난다(F7)
+        name="win-leave-notifier-no-breakaway",
+        path="src/remote_ci_monitor/leave.py",
+        old="        for extra in (CREATE_BREAKAWAY_FROM_JOB, 0):\n",
+        new="        for extra in (0, 0):  # mutcheck: win-leave-notifier-no-breakaway\n",
+        tests=(
+            "tests/test_m14_pr5_leave.py::"
+            "test_pr5_f7_a_job_that_forbids_breakaway_falls_back_to_a_plain_start",
         ),
     ),
 )
