@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import ntpath
 from pathlib import Path
 
 import pytest
@@ -292,12 +293,12 @@ def test_f23_remove_fails_when_the_prompt_is_declined(wire):
 # ── 어떤 파이썬이 rcm 의 것인가 ──────────────────────────────────────────────
 
 
-def test_f23_a_python_is_rcms_when_rcm_exe_sits_beside_it(tmp_path):
-    scripts = tmp_path / "venv" / "Scripts"
-    scripts.mkdir(parents=True)
-    (scripts / "rcm.exe").write_bytes(b"")
-    assert install._is_rcm_python(str(scripts / "pythonw.exe")) is True
-    assert install._is_rcm_python(str(tmp_path / "other" / "pythonw.exe")) is False
+def test_f23_a_python_is_rcms_when_rcm_exe_sits_beside_it(monkeypatch):
+    # 가짜 파일 시스템: 어느 OS 에서나 Windows 경로로 묻는다
+    beside = ntpath.join(r"C:\venv\Scripts", "rcm.exe")
+    monkeypatch.setattr(install.os.path, "exists", lambda path: path == beside)
+    assert install._is_rcm_python(r"C:\venv\Scripts\pythonw.exe") is True
+    assert install._is_rcm_python(r"C:\other\Scripts\pythonw.exe") is False
 
 
 def test_f23_the_python_this_process_runs_is_rcms():

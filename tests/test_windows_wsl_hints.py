@@ -33,12 +33,6 @@ WSL_HINT = (
     "under WSL2 the default NAT network does not pass multicast, so use --server "
     "or WSL's mirrored networking"
 )
-NATIVE_WINDOWS_LINE = (
-    "rcm: 'rcm setup --role coordinator' is not supported on Windows — run it on macOS or "
-    "Linux, or inside WSL "
-    "(see docs/usage.md «Windows»)"
-)
-
 LINUX_PROC_VERSION = "Linux version 6.8.0-49-generic (buildd@lcy02-amd64-103) #49-Ubuntu SMP\n"
 WSL_PROC_VERSION = (
     "Linux version 5.15.167.4-microsoft-standard-WSL2 (root@f9c826d3017f) "
@@ -107,17 +101,13 @@ sys.exit(main(sys.argv[1:]))
     ("argv", "code", "err"),
     [
         (["version", "--json"], 0, ""),
-        (["setup", "--role", "coordinator", "--yes"], 2, NATIVE_WINDOWS_LINE + "\n"),
-        (
-            ["setup", "--role", "coordinator-worker", "--yes"],
-            2,
-            NATIVE_WINDOWS_LINE.replace("coordinator'", "coordinator-worker'") + "\n",
-        ),
     ],
-    ids=["client command", "setup coordinator", "setup coordinator-worker"],
+    ids=["client command"],
 )
-def test_ww1_native_windows_refuses_per_command_without_a_traceback(argv, code, err, home):
+def test_ww1_native_windows_runs_a_command_without_a_traceback(argv, code, err, home):
     """`sys.platform` 을 win32 로 두고 `fcntl` 을 막은 채 콘솔 스크립트가 하는 import 를 한다.
+    M17 PR7 이 코디네이터 역할의 `setup` 관문을 열어 Windows 가 거절하는 명령은 없다. 옛 거절의
+    두 사례는 빠졌고, 열린 `setup` 은 아래 시험이 본다.
     변이를 넣은 사본에서도 같은 코드가 돌게 `PYTHONPATH` 로 이 트리의 `src` 를 앞에 둔다.
 
     표준 모듈 몇은 플랫폼을 바꾸기 **전에** 들인다 — 바꾼 뒤에 들이면 macOS 의 표준 모듈이 win32 용
@@ -136,6 +126,26 @@ def test_ww1_native_windows_refuses_per_command_without_a_traceback(argv, code, 
     assert (r.returncode, r.stderr) == (code, err)
     assert bool(r.stdout) is (code == 0), r.stdout
     assert list(home.iterdir()) == []
+
+
+@pytest.mark.parametrize("role", ["coordinator", "coordinator-worker"])
+def test_ww1_native_windows_no_longer_refuses_setup(role, home):
+    """M17 PR7: 서버 역할의 `setup` 은 Windows 에서 거절 문장 없이 돈다. 여기서는 `--bind` 를 주지
+    않아 사용법 오류(종료 2)로 멈추지만, 그 까닭은 옛 거절이 아니고 예외도 없다."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("RCM_")}
+    env["PYTHONPATH"] = str(ROOT / "src")
+    env["PYTHONIOENCODING"] = "utf-8"
+    r = subprocess.run(
+        [sys.executable, "-c", PRETEND_WINDOWS, "setup", "--role", role, "--yes"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=env,
+        timeout=30,
+    )
+    assert "not supported on Windows" not in r.stderr, r.stderr
+    assert "Traceback" not in r.stderr, r.stderr
+    assert r.returncode == 2 and "--bind" in r.stderr, (r.returncode, r.stderr)
 
 
 # ── WW2 주소를 주는 길 ────────────────────────────────────────────────────────
