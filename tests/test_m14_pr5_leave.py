@@ -651,6 +651,9 @@ def test_wm98_a_cleanup_left_over_from_the_old_connection_leaves_the_new_files_a
 
 def test_pr5_the_notifier_is_started_detached_and_not_in_a_kill_on_close_job(tmp_path, monkeypatch):
     monkeypatch.setattr(winapi, "IS_WINDOWS", True)
+    monkeypatch.setattr(
+        winapi, "open_shared", lambda p: os.open(p, os.O_RDWR | os.O_CREAT), raising=False
+    )
     seen: dict[str, Any] = {}
 
     def popen(argv, **kw):

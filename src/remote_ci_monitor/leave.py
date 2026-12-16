@@ -76,6 +76,15 @@ ADMIN_KEY_LINE = (
     "this account is an administrator: the rcm line in the administrators' SSH key file is "
     "removed at the next elevated run (run the installer again as administrator)"
 )
+#: 관리자인지 판정하지 못했다 — 관리자로 보고 표시를 남긴다(F72)
+ADMIN_KEY_MAYBE_LINE = (
+    "this account may be an administrator: if it is, the rcm line in the administrators' SSH key "
+    "file is removed at the next elevated run (run the installer again as administrator)"
+)
+
+
+def admin_key_line(kind: str) -> str:
+    return ADMIN_KEY_LINE if kind == "admin" else ADMIN_KEY_MAYBE_LINE
 
 
 @dataclass
@@ -129,25 +138,21 @@ def _stat_mtime(path: Path) -> float | None:
         return None
 
 
-def _spawn(argv: list[str], log_path: Path) -> None:
-    """새 세션으로 띄운다 — stdin 은 /dev/null, 출력은 로그에 덧붙인다.
+#: 부모가 속한 Job 에서 떨어져 나가는 생성 플래그 — Job 이 허락하지 않으면 접근 거부다
+CREATE_BREAKAWAY_FROM_JOB = 0x01000000
+
+
+def _spawn(argv: list[str], log_path: Path) -> subprocess.Popen | None:
+    """새 세션으로 띄운다 — stdin 은 /dev/null, 출력은 로그에 덧붙인다. 띄운 프로세스를 돌려준다.
 
     Windows 는 새 프로세스 그룹에 콘솔 없이 띄운다. `winproc.spawn` 의 Job Object 는
     `KILL_ON_JOB_CLOSE` 라서 `rcm leave` 가 끝나면 커널이 그 안의 알리미도 끝낸다 — 알리미는
     `rcm leave` 보다 오래 살아야 하므로 Job 에 넣지 않는다."""
     log_path.parent.mkdir(parents=True, exist_ok=True)
+    if winapi.IS_WINDOWS:
+        return _spawn_windows(argv, log_path)
     with open(log_path, "ab") as log:
-        if winapi.IS_WINDOWS:
-            subprocess.Popen(  # noqa: S603 — 이 설치의 rcm 을 같은 인자로 다시 띄운다
-                argv,
-                stdin=subprocess.DEVNULL,
-                stdout=log,
-                stderr=log,
-                creationflags=winapi.CREATE_NEW_PROCESS_GROUP | winapi.CREATE_NO_WINDOW,
-                close_fds=True,
-            )
-            return
-        subprocess.Popen(  # noqa: S603 — 이 설치의 rcm 을 같은 인자로 다시 띄운다
+        return subprocess.Popen(  # noqa: S603 — 이 설치의 rcm 을 같은 인자로 다시 띄운다
             argv,
             stdin=subprocess.DEVNULL,
             stdout=log,
@@ -155,6 +160,32 @@ def _spawn(argv: list[str], log_path: Path) -> None:
             start_new_session=True,
             close_fds=True,
         )
+
+
+def _spawn_windows(argv: list[str], log_path: Path) -> subprocess.Popen:
+    """알리미를 Windows 에서 띄운다. 로그는 삭제를 나누어 연다 — 파이썬 `open()` 의 핸들은 삭제를
+    나누지 않아서 알리미가 자기 로그(`leave-notifier.log`)를 쥔 채로는 치우기가 그 파일을 옮기지
+    못한다. 부모가 Job 안에 있으면 먼저 Job 에서 떨어져 나가 보고, 허락하지 않으면 그냥 띄운다."""
+    fd = winapi.open_shared(log_path)
+    try:
+        os.lseek(fd, 0, os.SEEK_END)
+        flags = winapi.CREATE_NEW_PROCESS_GROUP | winapi.CREATE_NO_WINDOW
+        for extra in (CREATE_BREAKAWAY_FROM_JOB, 0):
+            try:
+                return subprocess.Popen(  # noqa: S603 — 이 설치의 rcm 을 같은 인자로 다시 띄운다
+                    argv,
+                    stdin=subprocess.DEVNULL,
+                    stdout=fd,
+                    stderr=fd,
+                    creationflags=flags | extra,
+                    close_fds=True,
+                )
+            except OSError:
+                if not extra:
+                    raise
+        raise AssertionError("unreachable")
+    finally:
+        os.close(fd)
 
 
 def _worker_argv(config: Path) -> list[str]:
@@ -794,7 +825,7 @@ class _Leaver:
                 "run `rcm leave` again after it ends, or restart the worker to finish"
             )
         if cleaned.admin_key:
-            self.say(ADMIN_KEY_LINE)
+            self.say(admin_key_line(cleaned.admin_key))
         signal_exit = (stopper.code or SIGNAL_EXIT) if cleaned.state == "stopped" else None
         if signal_exit is not None:
             self.say("rcm left part of this computer's worker data — run rcm leave again to finish")

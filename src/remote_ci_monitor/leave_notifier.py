@@ -378,10 +378,10 @@ class Notifier:
 
 def report_clean(result: Any, marker: dict[str, Any], log: Callable[[str], None]) -> None:
     """치우기가 다 하지 못했으면 한 줄로 말한다."""
-    if getattr(result, "admin_key", False):
-        from remote_ci_monitor.leave import ADMIN_KEY_LINE
+    if getattr(result, "admin_key", ""):
+        from remote_ci_monitor.leave import admin_key_line
 
-        log(ADMIN_KEY_LINE)
+        log(admin_key_line(result.admin_key))
     if result.state == "done" or result.state == "other_token":
         return
     left = [*result.blocked, *result.kept, *result.left]

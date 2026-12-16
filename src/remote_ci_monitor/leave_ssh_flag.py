@@ -15,33 +15,45 @@ from pathlib import Path
 from remote_ci_monitor import paths, winapi, winfiles
 
 FLAG_NAME = "ssh-admin-wanted"
+#: `admin_kind` 의 답: 관리자가 아니다 · 관리자다 · 판정하지 못했다(관리자로 본다)
+NOT_ADMIN, ADMIN, UNKNOWN = "", "admin", "unknown"
 
 
 def flag_path() -> Path:
-    """표시 파일의 자리 — 상태 자리 안(`name` 을 주어 옛 배치에 이미 있는 표시도 찾는다)."""
-    return paths.state_dir(name=FLAG_NAME) / FLAG_NAME
+    """표시 파일의 자리. 승격된 쪽은 `%LOCALAPPDATA%\\rcm\\state` 만 읽으므로 `XDG_STATE_HOME` 은
+    따르지 않는다(`name` 을 주어 옛 배치에 이미 있는 표시도 찾는다)."""
+    return paths.state_dir(xdg=False, name=FLAG_NAME) / FLAG_NAME
 
 
-def is_admin() -> bool:
-    """이 계정이 관리자 그룹인가. 판정하지 못하면 관리자로 본다(F72). 키를 사용자 파일에 써서
-    조용히 안 되는 일을 막으려는 것이다. `winapi.is_admin_member` 는 PR6 이 더한다 — 아직 없으면
-    같은 쪽(관리자)으로 본다."""
+def admin_kind() -> str:
+    """이 계정이 관리자 그룹인가: `ADMIN` · `NOT_ADMIN` · `UNKNOWN`. 판정하지 못하면 관리자로 본다
+    (F72) — 키를 사용자 파일에 써서 조용히 안 되는 일을 막으려는 것이다. `winapi.is_admin_member`
+    는 PR6 이 더한다. 아직 없으면 판정하지 못한 것이다."""
     check = getattr(winapi, "is_admin_member", None)
     if check is None:
-        return True
+        return UNKNOWN
     try:
-        return bool(check())
-    except Exception:  # noqa: BLE001 — 어떤 실패든 관리자로 본다
-        return True
+        return ADMIN if check() else NOT_ADMIN
+    except Exception:  # noqa: BLE001 — 어떤 실패든 모르는 것이다
+        return UNKNOWN
+
+
+def write_flag() -> str:
+    """Windows 이고 관리자(일 수 있는) 계정이면 표시를 쓰고 `ADMIN` 이나 `UNKNOWN` 을, 아니면
+    `NOT_ADMIN`(빈 글자)을 돌려준다. 쓰지 못하면 `OSError`, 설치기가 옮기는 중이면
+    `paths.Moving` 이다."""
+    if not winapi.IS_WINDOWS:
+        return NOT_ADMIN
+    kind = admin_kind()
+    if kind == NOT_ADMIN:
+        return NOT_ADMIN
+    path = flag_path()
+    if not path.is_file():
+        os.makedirs(path.parent, exist_ok=True)
+        winfiles.write_private(path, b"")
+    return kind
 
 
 def write_if_admin() -> bool:
-    """Windows 이고 관리자 계정이면 표시를 쓴다. 썼으면(이미 있었어도) 참. 쓰지 못하면 `OSError`."""
-    if not winapi.IS_WINDOWS or not is_admin():
-        return False
-    path = flag_path()
-    if path.is_file():
-        return True
-    os.makedirs(path.parent, exist_ok=True)
-    winfiles.write_private(path, b"")
-    return True
+    """`write_flag` 가 표시를 남겼으면 참."""
+    return bool(write_flag())
