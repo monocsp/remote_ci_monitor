@@ -2446,10 +2446,11 @@ from there. A folder named `.rcm-left-<hex>` that is a junction, a symbolic link
 account is never touched: it is logged and listed in `keeps`, the summary says to remove it yourself,
 and the leave does not end as done until you do. A folder that an earlier elevated run left behind
 (owned by the Administrators group) is swept when this account is an administrator, or when rcm
-cannot tell; for an account that is not one it counts as another account's, and the log names the
-Administrators group. Before it writes anything (the `left.json` marker, the notifier log, the
+cannot tell (this only ever covers `.rcm-left-<hex>` folders inside the worker data folder); for an
+account that is not one it counts as another account's, and the log names the Administrators group. Before it writes anything (the `left.json` marker, the notifier log, the
 settings), `rcm leave` compares the worker data folder with the coordinator's `data_dir`: the default
-place, `RCM_SERVER_DATA_DIR`, and `data_dir` in this computer's `server.toml` when there is one. If the
+place, `RCM_SERVER_DATA_DIR`, and `data_dir` in this computer's `server.toml` when there is one (a
+`server.toml` that cannot be read is named in one log line and not compared). If the
 worker data folder is the same folder or lies inside it, is itself a link or junction, or the
 installer is moving rcm's files, `rcm leave` refuses with `data_dir_refused` and changes nothing.
 When the notifier is needed, it starts in the background without a

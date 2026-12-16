@@ -55,7 +55,10 @@ of a key bumps that number and is listed here.
   in place: the result names it, the leave marker stays, and the next start of the worker or the next
   `rcm leave` finishes the job. A folder that is a junction or belongs to another account is never
   touched. On an administrator account the SSH key line in the administrators' key file cannot be
-  removed without elevation; rcm leaves an empty flag `state\ssh-admin-wanted` and says so. (M14)
+  removed without elevation; rcm leaves an empty flag `state\ssh-admin-wanted` and says so. When the
+  worker data folder is the coordinator's `data_dir` (default place, `RCM_SERVER_DATA_DIR` or
+  `server.toml`), lies inside it, or is a link, `rcm leave` writes nothing and ends in the state
+  `failed` with `why` `data_dir_refused` (exit 1). (M14)
 
 ### Fixed
 - **`rcm logs N` prints the whole log.** It stopped after the first 4 MiB with exit 0 and no notice.
