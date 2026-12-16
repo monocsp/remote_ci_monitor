@@ -79,6 +79,29 @@ def test_wm81_a_windows_binary_whose_sums_line_names_another_file_is_not_served(
     assert wb.served_binary(folder, __version__, MAC) is not None
 
 
+def test_s_f7_a_binary_that_is_there_without_its_sums_line_names_the_missing_line(tmp_path):
+    # 파일은 있는데 `SHA256SUMS` 에 그 줄이 없다 — 운영자가 고칠 것은 줄이다. 파일이 없는
+    # 것(위 시험)과 같은 글이면 어디를 봐야 할지 모른다
+    cfg = ServerConfig()
+    folder = tmp_path / "binaries"
+    cfg.server.worker_binaries_dir = str(folder)
+    stage_all(folder)
+    sums = folder / __version__ / wb.SUMS_NAME
+    sums.write_text("".join(ln for ln in sums.read_text().splitlines(True) if WIN not in ln))
+    served, why = wb.judge(folder, __version__, WIN)
+    assert served is None
+    assert why is not None and f"{WIN}/rcmw.exe" in why and wb.SUMS_NAME in why, why
+    assert "has no line" in why
+    row = wb.local_rcmw_row(cfg)
+    assert row is not None and row[0] == "local rcmw" and row[1] is None
+    assert f"{WIN}/rcmw.exe" in row[2] and "has no line" in row[2], row
+    assert wb.judge(folder, __version__, MAC)[0] is not None, "the other target is unaffected"
+    logged: list[str] = []
+    wb.note_refusal(folder, __version__, WIN, why, logged.append)
+    assert logged and "has no line" in logged[0], logged
+    wb.note_refusal(folder, __version__, WIN, None, logged.append)  # 뒷정리 — 기억을 지운다
+
+
 def test_wm81_the_published_message_on_posix_lists_both_served_targets(monkeypatch):
     # R2 → R3 인계 2: Windows 가 목록에 든 뒤 POSIX 의 「no rcmw is published」 글을 못 박는다
     monkeypatch.setattr(wb, "host_target", lambda: "x86_64-unknown-linux-gnu")
