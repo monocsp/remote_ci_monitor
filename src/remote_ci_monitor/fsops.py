@@ -50,7 +50,8 @@ def rename(src: PathLike, dst: PathLike) -> None:
 
 def unlink(path: PathLike, *, missing_ok: bool = False) -> None:
     """`Path.unlink`. Windows 는 누가 쥐고 있으면(WinError 5 · 32) 2 초까지 다시 한다. 그래도
-    막히면 그 오류를 올린다."""
+    막히면 그 오류를 올린다. 폴더는 쥔 것이 아니라 종류가 틀려 막힌 것이니 다시 하지 않고 바로
+    실패한다(옛 호출과 같다)."""
     if not winapi.IS_WINDOWS:
         Path(path).unlink(missing_ok=missing_ok)
         return
@@ -60,7 +61,11 @@ def unlink(path: PathLike, *, missing_ok: bool = False) -> None:
             Path(path).unlink(missing_ok=missing_ok)
             return
         except PermissionError as e:
-            if winapi.error_code(e) not in winfiles._BUSY or _clock() >= deadline:
+            if (
+                winapi.error_code(e) not in winfiles._BUSY
+                or _clock() >= deadline
+                or os.path.isdir(path)
+            ):
                 raise
         _sleep(winfiles.RETRY_STEP_SECONDS)
 

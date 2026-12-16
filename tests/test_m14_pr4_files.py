@@ -171,6 +171,23 @@ def test_wm18_unlink_retries_a_busy_file_and_gives_up_after_two_seconds(monkeypa
     assert 2.0 <= sum(clock.slept) <= 2.1
 
 
+def test_s1_unlink_of_a_folder_fails_at_once_without_waiting(monkeypatch, tmp_path, pc, clock):
+    # Windows 는 폴더에 unlink 를 하면 WinError 5 로 막는다 — 누가 쥔 것이 아니라 폴더라서 막힌
+    # 것이니 2 초를 기다려 봐야 소용없다(옛 호출과 같이 바로 실패한다)
+    folder = tmp_path / "a-folder"
+    folder.mkdir()
+    tries = {"n": 0}
+
+    def refuse(self, missing_ok=False):
+        tries["n"] += 1
+        raise busy(5)
+
+    monkeypatch.setattr(Path, "unlink", refuse)
+    with pytest.raises(PermissionError):
+        fsops.unlink(folder)
+    assert tries["n"] == 1 and clock.slept == []
+
+
 def test_wm18_rmtree_that_stays_busy_raises_unless_the_caller_ignores_errors(
     monkeypatch, tmp_path, pc, clock
 ):
