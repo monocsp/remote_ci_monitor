@@ -34827,6 +34827,243 @@ MUTANTS = (
         tests=("host::tests::d1_windows_arch_uses_the_names_the_other_platforms_use",),
         runner="cargo",
     ),
+    Mutant(
+        # B-F1 — POSIX 의 워커도 자기 세션 잠금을 치우기 앞에 놓는다(Windows 에서만 놓아야 한다)
+        name="own-session-lock-released-on-posix",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old="        if not winapi.IS_WINDOWS:  # mutcheck: own-session-lock-released-on-posix\n",
+        new="        if False:  # mutcheck: own-session-lock-released-on-posix\n",
+        tests=(
+            "tests/test_m17_r3_leave_handles.py::"
+            "test_b_f1_only_on_windows_a_worker_gives_up_its_own_session_lock",
+        ),
+    ),
+    Mutant(
+        # S-F1 — Windows 의 PATH 에서 `.` · `rel` 같은 상대 칸도 찾는다(현재 폴더의 같은 이름 파일이
+        # 도구로 뜬다)
+        name="rs-win-relative-path-entry-searched",
+        path="rust/rcmw/src/runner.rs",
+        old=(
+            "        if !crate::host::is_fixed_folder(dir) {"
+            " // mutcheck: rs-win-relative-path-entry-searched\n"
+        ),
+        new="        if false {\n",
+        tests=("runner::tests::s_f1_a_relative_path_entry_is_never_searched",),
+        runner="cargo",
+    ),
+    Mutant(
+        # S-F2 — `nvidia-smi` 를 PATH 로만 찾는다(시스템 폴더 · NVIDIA 폴더를 먼저 보지 않는다)
+        name="rs-windows-nvidia-path-before-fixed-folders",
+        path="rust/rcmw/src/host.rs",
+        old=(
+            "    nvidia_smi_locations(system_root).into_iter().find(|p| exists(p))"
+            '.unwrap_or_else(|| "nvidia-smi".to_string())'
+            " // mutcheck: rs-windows-nvidia-path-before-fixed-folders\n"
+        ),
+        new='    let _ = (system_root, exists);\n    "nvidia-smi".to_string()\n',
+        tests=("host::tests::s_f2_nvidia_smi_is_looked_for_in_the_fixed_folders_before_path",),
+        runner="cargo",
+    ),
+    Mutant(
+        # S-F2 — 말이 안 되는 GPU 값(사용률 101 · 음수 · 넘치는 메모리)도 믿는다
+        name="rs-windows-gpu-reading-trusted",
+        path="rust/rcmw/src/host.rs",
+        old=(
+            '    int("util_pct").is_some_and(|n| (0..=100).contains(&n))'
+            ' && bytes_ok("mem_used_bytes") && bytes_ok("mem_total_bytes")'
+            " // mutcheck: rs-windows-gpu-reading-trusted\n"
+        ),
+        new="    let _ = (&int, &bytes_ok);\n    true\n",
+        tests=("host::tests::s_f2_a_gpu_reading_that_cannot_be_true_is_not_trusted",),
+        runner="cargo",
+    ),
+    Mutant(
+        # B-F5 — 첫 표본의 CPU 가 null 이 아니라 0 들이다(모르는 것을 0 % 로 그린다)
+        name="rs-windows-cpu-first-sample-is-zeros",
+        path="rust/rcmw/src/host.rs",
+        old=(
+            "    let (a, b) = (first?, second?);"
+            " // mutcheck: rs-windows-cpu-first-sample-is-zeros\n"
+        ),
+        new=(
+            "    let Some(b) = second else { return None };\n"
+            "    let Some(a) = first else {\n"
+            "        return Some(json::object(vec![\n"
+            '            ("user", Value::Float(0.0)),\n'
+            '            ("sys", Value::Float(0.0)),\n'
+            '            ("idle", Value::Float(0.0)),\n'
+            '            ("busy", Value::Float(0.0)),\n'
+            "        ]));\n"
+            "    };\n"
+        ),
+        tests=("host::tests::d1_windows_cpu_is_the_difference_of_two_system_time_readings",),
+        runner="cargo",
+    ),
+    Mutant(
+        # B-F5 — 못 읽은 메모리의 총량이 null 이 아니라 0 이다
+        name="rs-windows-memory-unread-is-zero",
+        path="rust/rcmw/src/host.rs",
+        old=(
+            "    let total = status.map(|(total, _)| i128::from(total));"
+            " // mutcheck: rs-windows-memory-unread-is-zero\n"
+        ),
+        new="    let total = Some(status.map_or(0, |(total, _)| i128::from(total)));\n",
+        tests=("host::tests::d1_windows_memory_is_total_minus_available_and_unknown_when_unread",),
+        runner="cargo",
+    ),
+    Mutant(
+        # B-F5 — 모르는 Windows 판(표에 없는 빌드)을 `10` 으로 짐작해 말한다
+        name="rs-windows-release-guessed",
+        path="rust/rcmw/src/host.rs",
+        old=(
+            "    table.iter().find(|(v, _)| *v <= (major, minor, build))"
+            ".map(|(_, name)| name.to_string())"
+        ),
+        new=(
+            "    table.iter().find(|(v, _)| *v <= (major, minor, build))"
+            '.map(|(_, name)| name.to_string()).or_else(|| Some("10".to_string()))'
+        ),
+        tests=(
+            "host::tests::d1_windows_release_names_the_edition_the_way_pythons_platform_release_does",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # B-F5 — Windows 의 머신 신원이 레지스트리 MachineGuid 가 아니라 Linux 의 파일 경로로 간다
+        name="rs-windows-id-not-the-machine-guid",
+        path="rust/rcmw/src/host.rs",
+        old="        return guid(); // mutcheck: rs-windows-id-not-the-machine-guid\n",
+        new="        return hardware_id_from(platform, ioreg, read);\n",
+        tests=("host::tests::b_f5_the_machine_id_on_windows_is_the_guid_and_no_other_source",),
+        runner="cargo",
+    ),
+    Mutant(
+        # B-F5 — Windows 의 container 가 null 이 아니라 false 다(「컨테이너 아님」을 지어낸다)
+        name="rs-windows-container-not-null",
+        path="rust/rcmw/src/host.rs",
+        old='        ("container", Value::Null), // mutcheck: rs-windows-container-not-null\n',
+        new='        ("container", Value::Bool(false)),\n',
+        tests=("host::tests::b_f5_the_windows_facts_never_invent_what_windows_has_no_word_for",),
+        runner="cargo",
+    ),
+    Mutant(
+        # B-F5 — Windows 의 rosetta 가 null 이 아니라 false 다
+        name="rs-windows-rosetta-not-null",
+        path="rust/rcmw/src/host.rs",
+        old='        ("rosetta", Value::Null), // mutcheck: rs-windows-rosetta-not-null\n',
+        new='        ("rosetta", Value::Bool(false)),\n',
+        tests=("host::tests::b_f5_the_windows_facts_never_invent_what_windows_has_no_word_for",),
+        runner="cargo",
+    ),
+    Mutant(
+        # B-F7 — 승격 여부를 못 읽으면 null 이 아니라 false 로 싣는다
+        name="rs-windows-root-unread-is-false",
+        path="rust/rcmw/src/host.rs",
+        old=(
+            '        ("root", root.map_or(Value::Null, Value::Bool)),'
+            " // mutcheck: rs-windows-root-unread-is-false\n"
+        ),
+        new='        ("root", Value::Bool(root.unwrap_or(false))),\n',
+        tests=("host::tests::b_f7_a_token_that_cannot_be_read_is_unknown_not_not_elevated",),
+        runner="cargo",
+    ),
+    Mutant(
+        # B-F7 — 토큰을 못 열거나 못 읽어도 「승격 아님」(false)이라 말한다
+        name="rs-windows-token-failure-is-not-elevated",
+        path="rust/rcmw/src/host.rs",
+        old=(
+            "    (opened && read).then_some(elevated)"
+            " // mutcheck: rs-windows-token-failure-is-not-elevated\n"
+        ),
+        new="    Some(opened && read && elevated)\n",
+        tests=("host::tests::b_f7_a_token_that_cannot_be_read_is_unknown_not_not_elevated",),
+        runner="cargo",
+    ),
+    Mutant(
+        # B-F5 — 설치기가 Windows 판은 이미 두었어도 늘 다시 받는다(첫 target 만 맞춰 본다)
+        name="m17-already-placed-false-for-windows",
+        path="src/remote_ci_monitor/install.py",
+        old=(
+            "    try:\n"
+            "        # mutcheck: m17-already-placed-false-for-windows\n"
+            "        return hashlib.sha256((base / t.target / t.file).read_bytes())"
+            ".hexdigest() == want\n"
+        ),
+        new=(
+            "    try:\n"
+            "        if t is not ci.RUST_TARGETS[0]:\n"
+            "            return False\n"
+            "        return hashlib.sha256((base / t.target / t.file).read_bytes())"
+            ".hexdigest() == want\n"
+        ),
+        tests=(
+            "tests/test_m17_r3_install.py::"
+            "test_wm81_a_folder_with_both_binaries_is_already_placed_"
+            "and_one_without_the_windows_one_is_not",
+        ),
+    ),
+    Mutant(
+        # B-F3 — ci.yml 의 Windows 빌드가 빌드 머신 경로를 지우지 않는다(릴리스와 다른 종류의 빌드)
+        name="m17-ci-windows-build-not-remapped",
+        path=".github/workflows/ci.yml",
+        old=(
+            '          export RUSTFLAGS="--remap-path-prefix=$WS=/rcm --remap-path-prefix=$HM=~"\n'
+            "          cargo build --release --locked -p rcmw\n"
+        ),
+        new="          cargo build --release --locked -p rcmw\n",
+        tests=(
+            "tests/test_m17_r3_release.py::"
+            "test_b_f3_the_windows_ci_build_remaps_the_build_machine_paths_like_the_release_build",
+        ),
+    ),
+    Mutant(
+        # S-F4 — CI 러너에서 스모크할 파일 경로가 비어도 새로 지어 통과한다
+        name="m17-smoke-on-ci-builds-its-own-binary",
+        path="tests/test_rust_smoke_win_m17.py",
+        old="    if on_ci:  # mutcheck: m17-smoke-on-ci-builds-its-own-binary\n",
+        new="    if False:  # mutcheck: m17-smoke-on-ci-builds-its-own-binary\n",
+        tests=(
+            "tests/test_m17_r3_release.py::"
+            "test_s_f4_the_smoke_on_a_ci_runner_never_builds_a_binary_of_its_own",
+        ),
+    ),
+    Mutant(
+        # S-F7 — 파일은 있는데 SHA256SUMS 에 줄이 없을 때 까닭을 말하지 않는다
+        name="m17-sums-line-missing-says-nothing",
+        path="src/remote_ci_monitor/worker_binaries.py",
+        old=(
+            "        # mutcheck: m17-sums-line-missing-says-nothing\n"
+            "        return None, "
+            'f"{path} is there but {sums_path} has no line for {target}/{name}"\n'
+        ),
+        new="        return None, None\n",
+        tests=(
+            "tests/test_m17_r3_targets.py::"
+            "test_s_f7_a_binary_that_is_there_without_its_sums_line_names_the_missing_line",
+        ),
+    ),
+    Mutant(
+        # S-F6 — 실기 스크립트가 TEMP 를 시험 폴더로 옮기지 않는다(진짜 임시 폴더에 쓴다)
+        name="m17-live-script-temp-not-isolated",
+        path="scripts/acceptance/m17_r3_live.sh",
+        old='  "TEMP=$(win_path "$D/temp")"\n',
+        new="",
+        tests=(
+            "tests/test_m17_r3_live_script.py::"
+            "test_s_f6_the_live_script_moves_every_user_folder_variable_into_its_own_folder",
+        ),
+    ),
+    Mutant(
+        # S-F6 — 실기 스크립트의 Rust 워커 토큰 파일을 이 사용자만 열게 하지 않는다
+        name="m17-live-script-rs-token-world-readable",
+        path="scripts/acceptance/m17_r3_live.sh",
+        old='private "$D/rs.token"\n',
+        new="",
+        tests=(
+            "tests/test_m17_r3_live_script.py::"
+            "test_s_f6_the_token_files_are_private_as_soon_as_they_are_written",
+        ),
+    ),
 )
 
 

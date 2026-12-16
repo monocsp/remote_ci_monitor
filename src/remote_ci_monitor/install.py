@@ -2002,6 +2002,7 @@ def _already_placed(base: Path, t: ci.RustTarget) -> bool:
     if not want:
         return t is not ci.RUST_TARGETS[0]
     try:
+        # mutcheck: m17-already-placed-false-for-windows
         return hashlib.sha256((base / t.target / t.file).read_bytes()).hexdigest() == want
     except OSError:
         return False
