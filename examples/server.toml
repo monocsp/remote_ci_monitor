@@ -172,7 +172,7 @@ timezone = ""               # IANA zone, e.g. "Asia/Seoul". Empty = server local
 #   See docs/configuration.md, "Answering from a job that already passed".
 #   Machines and placement: docs/configuration.md, "Which machine runs a job".
 # Input keys: name · type = "choice" | "string" | "int" | "bool" · choices (choice) · pattern (string)
-#   · default · description.
+#   · default · description · max_length (string, 1–4096; default 256).
 
 # `ok` exists so a fresh install can prove the whole path (`rcm run ok`) before you write real
 # presets. It runs no project code — delete it once your own presets work.
@@ -232,6 +232,7 @@ name = "device"
 type = "string"
 pattern = "[A-Za-z0-9._-]+"
 default = "default"
+max_length = 64   # string inputs only: 1–4096 characters (default 256)
 
 # ── Notifications ──────────────────────────────────────────────────────────
 # Run a command (no shell) or POST JSON to a URL when jobs finish. Env for argv: RCM_JOB_ID RCM_STATE
