@@ -2436,6 +2436,29 @@ worker data — run rcm leave again to finish`.
 
 What stays on purpose: the installed program, caches, and whatever sshd files the install made.
 
+**On Windows.** The same command works on a worker computer with Windows itself. It only touches the
+worker data folder (`%LOCALAPPDATA%\rcm\worker`, or the older worker folder of a computer set up
+before), never the coordinator's `data`. A name that another program holds open (a file inside
+`workspaces`, for example) cannot be moved aside. After two seconds of retries rcm does not delete it
+in place: it says which name and why, keeps `worker.toml` and `left.json`, and lists the name in
+`keeps`. Close the program, then run `rcm leave` again or restart the worker, and the cleanup goes on
+from there. A folder named `.rcm-left-<hex>` that is a junction, a symbolic link or belongs to another
+account is never touched: it is logged and listed in `keeps`, the summary says to remove it yourself,
+and the leave does not end as done until you do. A folder that an earlier elevated run left behind
+(owned by the Administrators group) is swept when this account is an administrator, or when rcm
+cannot tell (this only ever covers `.rcm-left-<hex>` folders inside the worker data folder); for an
+account that is not one it counts as another account's, and the log names the Administrators group. Before it writes anything (the `left.json` marker, the notifier log, the
+settings), `rcm leave` compares the worker data folder with the coordinator's `data_dir`: the default
+place, `RCM_SERVER_DATA_DIR`, and `data_dir` in this computer's `server.toml` when there is one (a
+`server.toml` that cannot be read is named in one log line and not compared). If the
+worker data folder is the same folder or lies inside it, is itself a link or junction, or the
+installer is moving rcm's files, `rcm leave` refuses with `data_dir_refused` and changes nothing.
+When the notifier is needed, it starts in the background without a
+window and outlives the command. On an administrator account (or when rcm cannot tell) the SSH key
+line in `%ProgramData%\ssh\administrators_authorized_keys` cannot be removed without elevation:
+`rcm leave` leaves an empty flag file `%LOCALAPPDATA%\rcm\state\ssh-admin-wanted` and says that the
+line is removed at the next elevated run.
+
 **A worker that is running when it leaves.** A running Python `rcm worker` looks at `left.json`
 at every heartbeat. When the marker says `leaving` and carries this worker's token, the worker stops
 taking jobs, stops the ones it runs the way a cancel does, sends the token only to the two leave

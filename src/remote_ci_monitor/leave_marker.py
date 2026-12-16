@@ -102,6 +102,13 @@ def write_marker(
     if notify_expired:
         doc["notify_expired"] = True
     folder = Path(data_path)
+    if winapi.IS_WINDOWS:
+        # `fchmod` 와 폴더 fsync 가 없다 — 비공개 임시 파일에 쓰고 fsync 한 뒤 다시 해 보며 바꾼다
+        try:
+            winfiles.write_private(folder / MARKER_NAME, json.dumps(doc).encode("utf-8"))
+        except OSError as e:
+            return e
+        return None
     tmp: str | None = None
     try:
         fd, tmp = tempfile.mkstemp(prefix=".left-", suffix=".tmp", dir=folder)

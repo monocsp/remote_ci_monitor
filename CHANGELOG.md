@@ -63,6 +63,15 @@ of a key bumps that number and is listed here.
   open is retried for two seconds instead of failing, in every module of the server. mDNS advertises
   and searches on every IPv4 interface, because the default route on a Windows PC is often
   Tailscale. The service logs of a Windows worker go to `%LOCALAPPDATA%\rcm\logs`. (M14)
+- **`rcm leave` works on a Windows worker.** It removes the worker's settings and data under
+  `%LOCALAPPDATA%\rcm` like on macOS and Linux. A file that another program holds open is not deleted
+  in place: the result names it, the leave marker stays, and the next start of the worker or the next
+  `rcm leave` finishes the job. A folder that is a junction or belongs to another account is never
+  touched. On an administrator account the SSH key line in the administrators' key file cannot be
+  removed without elevation; rcm leaves an empty flag `state\ssh-admin-wanted` and says so. When the
+  worker data folder is the coordinator's `data_dir` (default place, `RCM_SERVER_DATA_DIR` or
+  `server.toml`), lies inside it, or is a link, `rcm leave` writes nothing and ends in the state
+  `failed` with `why` `data_dir_refused` (exit 1). (M14)
 
 ### Fixed
 - **`rcm logs N` prints the whole log.** It stopped after the first 4 MiB with exit 0 and no notice.

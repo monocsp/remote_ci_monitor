@@ -27,7 +27,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from remote_ci_monitor import install, leave_cleanup, leave_marker
+from remote_ci_monitor import install, leave_cleanup, leave_marker, winapi
 from remote_ci_monitor.client import (
     SERVER_MOVED_FILE,
     Client,
@@ -71,6 +71,20 @@ NOTIFIER_QUIET_SECONDS = 10.0
 NOTIFIER_WINDOW_SECONDS = 15.0
 BEAT_GAP_SECONDS = 4.0
 SIGNAL_EXIT = 130
+#: 관리자 계정은 승격 없이 관리자 키 파일의 rcm 줄을 뺄 수 없다(`ssh-admin-wanted`, §4.4)
+ADMIN_KEY_LINE = (
+    "this account is an administrator: the rcm line in the administrators' SSH key file is "
+    "removed at the next elevated run (run the installer again as administrator)"
+)
+#: 관리자인지 판정하지 못했다 — 관리자로 보고 표시를 남긴다(F72)
+ADMIN_KEY_MAYBE_LINE = (
+    "this account may be an administrator: if it is, the rcm line in the administrators' SSH key "
+    "file is removed at the next elevated run (run the installer again as administrator)"
+)
+
+
+def admin_key_line(kind: str) -> str:
+    return ADMIN_KEY_LINE if kind == "admin" else ADMIN_KEY_MAYBE_LINE
 
 
 @dataclass
@@ -124,11 +138,21 @@ def _stat_mtime(path: Path) -> float | None:
         return None
 
 
-def _spawn(argv: list[str], log_path: Path) -> None:
-    """새 세션으로 띄운다 — stdin 은 /dev/null, 출력은 로그에 덧붙인다."""
+#: 부모가 속한 Job 에서 떨어져 나가는 생성 플래그 — Job 이 허락하지 않으면 접근 거부다
+CREATE_BREAKAWAY_FROM_JOB = 0x01000000
+
+
+def _spawn(argv: list[str], log_path: Path) -> subprocess.Popen | None:
+    """새 세션으로 띄운다 — stdin 은 /dev/null, 출력은 로그에 덧붙인다. 띄운 프로세스를 돌려준다.
+
+    Windows 는 새 프로세스 그룹에 콘솔 없이 띄운다. `winproc.spawn` 의 Job Object 는
+    `KILL_ON_JOB_CLOSE` 라서 `rcm leave` 가 끝나면 커널이 그 안의 알리미도 끝낸다 — 알리미는
+    `rcm leave` 보다 오래 살아야 하므로 Job 에 넣지 않는다."""
     log_path.parent.mkdir(parents=True, exist_ok=True)
+    if winapi.IS_WINDOWS:
+        return _spawn_windows(argv, log_path)
     with open(log_path, "ab") as log:
-        subprocess.Popen(  # noqa: S603 — 이 설치의 rcm 을 같은 인자로 다시 띄운다
+        return subprocess.Popen(  # noqa: S603 — 이 설치의 rcm 을 같은 인자로 다시 띄운다
             argv,
             stdin=subprocess.DEVNULL,
             stdout=log,
@@ -136,6 +160,32 @@ def _spawn(argv: list[str], log_path: Path) -> None:
             start_new_session=True,
             close_fds=True,
         )
+
+
+def _spawn_windows(argv: list[str], log_path: Path) -> subprocess.Popen:
+    """알리미를 Windows 에서 띄운다. 로그는 삭제를 나누어 연다 — 파이썬 `open()` 의 핸들은 삭제를
+    나누지 않아서 알리미가 자기 로그(`leave-notifier.log`)를 쥔 채로는 치우기가 그 파일을 옮기지
+    못한다. 부모가 Job 안에 있으면 먼저 Job 에서 떨어져 나가 보고, 허락하지 않으면 그냥 띄운다."""
+    fd = winapi.open_shared(log_path)
+    try:
+        os.lseek(fd, 0, os.SEEK_END)
+        flags = winapi.CREATE_NEW_PROCESS_GROUP | winapi.CREATE_NO_WINDOW
+        for extra in (CREATE_BREAKAWAY_FROM_JOB, 0):
+            try:
+                return subprocess.Popen(  # noqa: S603 — 이 설치의 rcm 을 같은 인자로 다시 띄운다
+                    argv,
+                    stdin=subprocess.DEVNULL,
+                    stdout=fd,
+                    stderr=fd,
+                    creationflags=flags | extra,
+                    close_fds=True,
+                )
+            except OSError:
+                if not extra:
+                    raise
+        raise AssertionError("unreachable")
+    finally:
+        os.close(fd)
 
 
 def _worker_argv(config: Path) -> list[str]:
@@ -201,12 +251,18 @@ class _Stopper:
         def hit(signum: int, _frame: Any) -> None:
             self.code = 128 + signum
 
-        old = {sig: signal.signal(sig, hit) for sig in (signal.SIGINT, signal.SIGTERM)}
+        # Windows 의 Ctrl-Break 는 SIGTERM 과 같은 멈춤이다(M5y)
+        sigs = (signal.SIGINT, signal.SIGTERM, *_ctrl_break())
+        old = {sig: signal.signal(sig, hit) for sig in sigs}
         try:
             yield
         finally:
             for sig, handler in old.items():
                 signal.signal(sig, handler)
+
+
+def _ctrl_break() -> tuple[int, ...]:
+    return (signal.SIGBREAK,) if hasattr(signal, "SIGBREAK") else ()
 
 
 def move_start(cfg: Any, data: Path) -> None:
@@ -296,6 +352,12 @@ class _Leaver:
         path = getattr(args, "config", None)
         self.config = Path(path).expanduser() if path else _default_worker_toml()
         self.data = Path(cfg.data_path)
+        if winapi.IS_WINDOWS:  # mutcheck: win-leave-data-guard
+            # 표식 · 알리미 로그 · 설정 쓰기보다 먼저: 서버 data 에는 아무것도 쓰지 않는다(R2-1)
+            problem = leave_cleanup.data_problem(self.data, self.say)
+            if problem is not None:
+                self.say(f"rcm will not leave from {self.data}: {problem}")
+                return self.result("failed", why="data_dir_refused")
         self.sha = leave_marker.token_sha256(cfg.token)
         self.name = (getattr(cfg, "name", "") or None) or None
         self.paired = bool(cfg.pair_secret)
@@ -763,6 +825,18 @@ class _Leaver:
             )
         if cleaned.state == "other_token":
             self.say("this computer was paired again — its new worker settings were left alone")
+        if cleaned.state == "in_use" and cleaned.left and set(cleaned.left) <= set(cleaned.skipped):
+            self.say(
+                "rcm left part of this computer's worker data that it does not remove itself "
+                "(another account's, or a link) — remove it yourself"
+            )
+        elif cleaned.state == "in_use":
+            self.say(
+                "rcm left part of this computer's worker data in use by another program — "
+                "run `rcm leave` again after it ends, or restart the worker to finish"
+            )
+        if cleaned.admin_key:
+            self.say(admin_key_line(cleaned.admin_key))
         signal_exit = (stopper.code or SIGNAL_EXIT) if cleaned.state == "stopped" else None
         if signal_exit is not None:
             self.say("rcm left part of this computer's worker data — run rcm leave again to finish")

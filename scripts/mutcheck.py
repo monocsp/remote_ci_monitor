@@ -29243,9 +29243,9 @@ MUTANTS = (
         old=(
             "                if _still_ours(config, token_sha256) is None:\n     "
             '               return CleanResult("other_token")\n                '
-            "_take(data, stop, log)\n"
+            "unmoved = _take(data, stop, log, made)\n"
         ),
-        new="                _take(data, stop, log)\n",
+        new="                unmoved = _take(data, stop, log, made)\n",
         tests=(
             "tests/test_leave_cleanup_m10.py::test_lv151_a_config_changed_while_waiting_for_the_lock_changes_nothing",
         ),
@@ -29270,10 +29270,8 @@ MUTANTS = (
         # 남은 조각 폴더를 지우지 않는다(LV157)
         name="leave-leftovers-never-swept",
         path="src/remote_ci_monitor/leave_cleanup.py",
-        old=(
-            "    pieces = _pieces(Path(data_path))\n    if not pieces:\n        return True, []\n"
-        ),
-        new="    return True, []\n    pieces = _pieces(Path(data_path))\n",
+        old="    pieces = _pieces(Path(data_path), trusted, skipped)\n",
+        new="    return True, []\n    pieces = _pieces(Path(data_path), trusted, skipped)\n",
         tests=("tests/test_leave_cleanup_m10.py::test_lv157_only_a_real_piece_folder_is_swept",),
     ),
     Mutant(
@@ -29324,8 +29322,8 @@ MUTANTS = (
         # 옮길 수 없는 이름을 지우지 않고 넘어간다(LV159)
         name="leave-unmovable-name-skipped",
         path="src/remote_ci_monitor/leave_cleanup.py",
-        old='        if not moved:\n            HOOKS.at("in-place-delete")\n',
-        new='        if False:\n            HOOKS.at("in-place-delete")\n',
+        old='            HOOKS.at("in-place-delete")\n',
+        new='            continue\n            HOOKS.at("in-place-delete")\n',
         tests=(
             "tests/test_leave_cleanup_m10.py::test_lv159_a_name_that_cannot_be_moved_is_deleted_in_place_under_the_lock",
         ),
@@ -29509,8 +29507,8 @@ MUTANTS = (
         # 이름들을 옆 폴더로 옮기지 않고 제자리에서 지운다(LV149 · LV150)
         name="leave-deletes-the-fixed-names",
         path="src/remote_ci_monitor/leave_cleanup.py",
-        old="        moved = False\n        for _ in range(3):\n",
-        new="        moved = False\n        for _ in range(0):\n",
+        old='        reason = "no place to move it to"\n        for _ in range(3):\n',
+        new='        reason = "no place to move it to"\n        for _ in range(0):\n',
         tests=(
             "tests/test_leave_cleanup_m10.py::test_lv159_a_name_that_cannot_be_moved_is_deleted_in_place_under_the_lock",
         ),
@@ -29519,11 +29517,11 @@ MUTANTS = (
         # `worker.toml` 을 옮겨 보지 않고 바로 지운다(LV155)
         name="leave-config-unlinked-without-a-look",
         path="src/remote_ci_monitor/leave_cleanup.py",
-        old='    HOOKS.at("before-config-aside")\n    try:\n        os.rename(config, aside)\n',
+        old='    HOOKS.at("before-config-aside")\n    try:\n        if winapi.IS_WINDOWS:\n',
         new=(
             '    HOOKS.at("before-config-aside")\n    with '
             "contextlib.suppress(FileNotFoundError):\n        os.unlink(config)\n"
-            "    return\n    try:\n        os.rename(config, aside)\n"
+            "    return True\n    try:\n        if winapi.IS_WINDOWS:\n"
         ),
         tests=(
             "tests/test_leave_cleanup_m10.py::test_lv155_a_config_replaced_just_before_it_is_unlinked_is_put_back",
@@ -29558,13 +29556,11 @@ MUTANTS = (
         path="src/remote_ci_monitor/leave_cleanup.py",
         old=(
             "            st = os.lstat(path)\n        except OSError:\n          "
-            "  continue\n        if stat.S_ISDIR(st.st_mode) and st.st_uid == "
-            "os.getuid():\n"
+            "  continue\n        if winapi.IS_WINDOWS and not stat.S_ISREG(st.st_mode):\n"
         ),
         new=(
             "            st = os.stat(path)\n        except OSError:\n           "
-            " continue\n        if stat.S_ISDIR(st.st_mode) and st.st_uid == "
-            "os.getuid():\n"
+            " continue\n        if winapi.IS_WINDOWS and not stat.S_ISREG(st.st_mode):\n"
         ),
         tests=("tests/test_leave_cleanup_m10.py::test_lv157_only_a_real_piece_folder_is_swept",),
     ),
@@ -29588,10 +29584,10 @@ MUTANTS = (
         name="leave-read-only-folders-kept",
         path="src/remote_ci_monitor/leave_cleanup.py",
         old=(
-            "        if (st.st_mode & 0o700) != 0o700 and st.st_uid == os.getuid()"
-            " and _in_piece(path):\n"
+            "        if (\n            not winapi.IS_WINDOWS\n"
+            "            and (st.st_mode & 0o700) != 0o700\n"
         ),
-        new="        if False:\n",
+        new="        if (\n            False\n            and (st.st_mode & 0o700) != 0o700\n",
         tests=(
             "tests/test_leave_cleanup_m10.py::test_lv160_a_folder_without_any_rights_is_opened_before_it_is_deleted",
         ),
@@ -29602,11 +29598,12 @@ MUTANTS = (
         path="src/remote_ci_monitor/leave_cleanup.py",
         old=(
             '    if not done:\n        return CleanResult("stopped", left=left, '
-            "kept=[str(config), str(data)])\n    try:\n"
+            "kept=[str(config), str(data)])\n    if winapi.IS_WINDOWS and (unmoved or left):\n"
         ),
         new=(
             '    if not done or left:\n        return CleanResult("stopped", '
-            "left=left, kept=[str(config), str(data)])\n    try:\n"
+            "left=left, kept=[str(config), str(data)])\n    "
+            "if winapi.IS_WINDOWS and (unmoved or left):\n"
         ),
         tests=(
             "tests/test_leave_cleanup_m10.py::test_lv160_read_only_folders_go_and_a_file_that_cannot_go_keeps_its_piece",
@@ -29857,12 +29854,13 @@ MUTANTS = (
             "            with config_lock.hold(config, say=log, stop=stop):\n    "
             "            if _still_ours(config, token_sha256) is None:\n         "
             '           return CleanResult("other_token")\n                '
-            "_take(data, stop, log)\n        finally:\n"
+            "unmoved = _take(data, stop, log, made)\n                _note_admin_key(log, note)\n"
+            "        finally:\n"
         ),
         new=(
             "            if _still_ours(config, token_sha256) is None:\n         "
-            '       return CleanResult("other_token")\n            _take(data, '
-            "stop, log)\n        finally:\n"
+            '       return CleanResult("other_token")\n            unmoved = _take(data, '
+            "stop, log, made)\n            _note_admin_key(log, note)\n        finally:\n"
         ),
         tests=(
             "tests/test_leave_cleanup_m10.py::test_lv159_a_name_that_cannot_be_moved_is_deleted_in_place_under_the_lock",
@@ -33617,6 +33615,157 @@ MUTANTS = (
             "test_wm20_a_send_holds_the_lock_from_the_first_setting_to_the_last_reset",
             "tests/test_m14_pr4_mdns.py::"
             "test_wm20_two_threads_sending_at_once_do_not_mix_their_interfaces",
+        ),
+    ),
+    Mutant(
+        # M14 PR5 — Windows 에서도 옮기지 못한 이름을 제자리에서 지운다. 누가 쥔 핸들 밑을 지우다
+        # 반쯤 실패하고 표식도 남지 않는다(결정 716, WM27 의 단위 짝)
+        name="win-leave-deletes-in-place",
+        path="src/remote_ci_monitor/leave_cleanup.py",
+        old="            if winapi.IS_WINDOWS:  # mutcheck: win-leave-deletes-in-place\n",
+        new="            if False:  # mutcheck: win-leave-deletes-in-place\n",
+        tests=(
+            "tests/test_m14_pr5_leave.py::"
+            "test_wm27_no_in_place_delete_is_tried_for_a_name_that_cannot_be_moved",
+            "tests/test_m14_pr5_leave.py::"
+            "test_wm27_a_name_that_cannot_be_moved_is_kept_and_the_marker_stays",
+        ),
+    ),
+    Mutant(
+        # M14 PR5 — Windows 에서 지우다 만난 정션 · 심링크 안으로 들어가 가리키는 곳의 파일을 지운다
+        # (WM28 의 단위 짝)
+        name="win-leave-reparse-followed",
+        path="src/remote_ci_monitor/leave_cleanup.py",
+        old=(
+            "    if winapi.IS_WINDOWS and winfiles.is_reparse(path):"
+            "  # mutcheck: win-leave-reparse-followed\n"
+        ),
+        new="    if False:  # mutcheck: win-leave-reparse-followed\n",
+        tests=(
+            "tests/test_m14_pr5_leave.py::"
+            "test_wm28_a_reparse_point_inside_a_piece_is_unlinked_and_never_followed",
+        ),
+    ),
+    Mutant(
+        # M14 PR5 — Windows 에서 소유자를 보지 않고 남의 계정 소유 조각도 쓸어 낸다(WM28 의 단위 짝)
+        name="win-leave-owner-unchecked",
+        path="src/remote_ci_monitor/leave_cleanup.py",
+        old=(
+            "    owned = path in trusted or winfiles.owned_by_me(path)"
+            "  # mutcheck: win-leave-owner-unchecked\n"
+        ),
+        new="    owned = True  # mutcheck: win-leave-owner-unchecked\n",
+        tests=(
+            "tests/test_m14_pr5_leave.py::test_wm28_a_piece_owned_by_someone_else_is_not_touched",
+            "tests/test_m14_pr5_leave.py::"
+            "test_pr5_f2_a_foreign_piece_is_logged_and_keeps_the_result_from_done",
+        ),
+    ),
+    Mutant(
+        # M14 PR5 — 이번 실행이 만든 조각에도 소유자 검사를 한다. 승격된 셸이 만든 조각이
+        # 건너뛰어져 데이터가 남는다(F2)
+        name="win-leave-own-piece-owner-checked",
+        path="src/remote_ci_monitor/leave_cleanup.py",
+        old=(
+            "    owned = path in trusted or winfiles.owned_by_me(path)"
+            "  # mutcheck: win-leave-owner-unchecked\n"
+        ),
+        new="    owned = winfiles.owned_by_me(path)  # mutcheck: win-leave-owner-unchecked\n",
+        tests=(
+            "tests/test_m14_pr5_leave.py::test_pr5_f2_an_elevated_run_sweeps_the_pieces_it_made_itself",
+        ),
+    ),
+    Mutant(
+        # M14 PR5 — 떠나기가 서버 data 를 거절하지 않는다. 표식 · 알리미 로그가 서버 data 에
+        # 쓰인다(R2-1)
+        name="win-leave-data-guard",
+        path="src/remote_ci_monitor/leave.py",
+        old="        if winapi.IS_WINDOWS:  # mutcheck: win-leave-data-guard\n",
+        new="        if False:  # mutcheck: win-leave-data-guard\n",
+        tests=(
+            "tests/test_m14_pr5_leave.py::"
+            "test_wm28_r21_leaving_refuses_a_data_folder_that_is_the_coordinators",
+            "tests/test_m14_pr5_leave.py::"
+            "test_wm28_r21_an_install_that_is_moving_refuses_both_ways",
+        ),
+    ),
+    Mutant(
+        # M14 PR5 — 알리미 로그를 삭제를 나누지 않는 보통 열기로 연다. 도는 알리미가 로그를 쥐어
+        # 치우기가 그 파일을 옮기지 못한다(F1)
+        name="win-leave-notifier-log-plain-open",
+        path="src/remote_ci_monitor/leave.py",
+        old="    fd = winapi.open_shared(log_path)\n",
+        new=(
+            "    fd = os.open(log_path, os.O_RDWR | os.O_CREAT | getattr(os, 'O_BINARY', 0))"
+            "  # mutcheck: win-leave-notifier-log-plain-open\n"
+        ),
+        tests=(
+            "tests/test_m14_pr5_leave.py::"
+            "test_pr5_f1_the_notifier_log_is_opened_with_shared_delete_on_windows",
+        ),
+    ),
+    Mutant(
+        # M14 PR5 — 알리미를 Job 에서 떼어 내 보지 않는다. `rcm leave` 가 끝나면 Job 과 함께
+        # 알리미도 끝난다(F7)
+        name="win-leave-notifier-no-breakaway",
+        path="src/remote_ci_monitor/leave.py",
+        old="        for extra in (CREATE_BREAKAWAY_FROM_JOB, 0):\n",
+        new="        for extra in (0, 0):  # mutcheck: win-leave-notifier-no-breakaway\n",
+        tests=(
+            "tests/test_m14_pr5_leave.py::"
+            "test_pr5_f7_a_job_that_forbids_breakaway_falls_back_to_a_plain_start",
+        ),
+    ),
+    Mutant(
+        # M14 PR5 — 소유자가 Administrators 인 조각을 관리자 계정도 남의 것으로 본다. 승격된 앞
+        # 실행이 남긴 조각이 영영 안 치워진다(R2-2)
+        name="win-leave-admins-owner-ignored",
+        path="src/remote_ci_monitor/leave_cleanup.py",
+        old="    if _owner_is_admins(path):\n",
+        new="    if False:  # mutcheck: win-leave-admins-owner-ignored\n",
+        tests=(
+            "tests/test_m14_pr5_leave.py::"
+            "test_pr5_r22_a_piece_an_earlier_elevated_run_left_is_swept_by_an_admin_account",
+        ),
+    ),
+    Mutant(
+        # M14 PR5 — 조각 이름의 심링크 · 폴더 아닌 것을 건너뛴 목록에 올리지 않는다. 말없이 잊힌다
+        # (R2-3)
+        name="win-leave-link-piece-forgotten",
+        path="src/remote_ci_monitor/leave_cleanup.py",
+        old="        if winapi.IS_WINDOWS and not stat.S_ISREG(st.st_mode):\n",
+        new="        if winapi.IS_WINDOWS and stat.S_ISDIR(st.st_mode):\n",
+        tests=(
+            "tests/test_m14_pr5_leave.py::"
+            "test_pr5_r23_a_symlink_named_like_a_piece_is_reported_not_forgotten",
+        ),
+    ),
+    Mutant(
+        # M14 PR5 — 건너뛴 조각뿐이어도 「끝난 뒤 rcm leave 를 다시 돌리라」 고 말한다(R2-4)
+        name="win-leave-skipped-only-still-says-run-again",
+        path="src/remote_ci_monitor/leave.py",
+        old="cleaned.left and set(cleaned.left) <= set(cleaned.skipped):\n",
+        new="cleaned.left and False:  # mutcheck: win-leave-skipped-only-still-says-run-again\n",
+        tests=(
+            "tests/test_m14_pr5_leave.py::"
+            "test_pr5_r24_a_skipped_piece_is_not_a_reason_to_run_leave_again",
+        ),
+    ),
+    Mutant(
+        # M14 PR5 — 서버 data 거절이 기본 자리만 견준다. server.toml 과 RCM_SERVER_DATA_DIR 의
+        # 자리는 거절되지 않는다(R2-1)
+        name="win-leave-coordinator-default-only",
+        path="src/remote_ci_monitor/leave_cleanup.py",
+        old="    out = [paths.server_data_dir()]\n",
+        new=(
+            "    out = [paths.server_data_dir()]\n"
+            "    return out  # mutcheck: win-leave-coordinator-default-only\n"
+        ),
+        tests=(
+            "tests/test_m14_pr5_leave.py::"
+            "test_wm28_r21_leaving_refuses_a_data_folder_that_is_the_coordinators",
+            "tests/test_m14_pr5_leave.py::"
+            "test_wm28_r21_the_cleanup_compares_with_the_configured_coordinator_data",
         ),
     ),
 )
