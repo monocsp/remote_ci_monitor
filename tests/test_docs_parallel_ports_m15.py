@@ -82,3 +82,47 @@ def test_rq20_commands_ko_rcm_check_explains_the_client_floor():
         "below min client v",
         "older",
     )
+
+
+# RQ20 검토 1 — 바닥 문장은 서버가 실제로 보내는 값(바닥들의 최댓값)과 맞아야 한다
+def test_rq20_commands_floor_sentence_names_the_feature_floors():
+    need(
+        "commands.md",
+        "## Keeping the client current",
+        "highest",
+        "submission token",
+        "`[presets.retry]`",
+    )
+    need(
+        "commands.ko.md",
+        "## 클라이언트를 최신으로",
+        "가장 높은",
+        "제출 토큰",
+        "`[presets.retry]`",
+    )
+
+
+# RQ20 검토 2 — 세 방식(follow · installed · pin)과 꼬리 셋을 바르게 부른다
+def test_rq20_commands_names_the_follow_modes_and_tails():
+    need(
+        "commands.md",
+        "## Keeping the client current",
+        "`RCM_CLIENT_VERSION` unset",
+        "`following`",
+        "`not following",
+        "`pinned by",
+    )
+    need(
+        "commands.ko.md",
+        "## 클라이언트를 최신으로",
+        "`RCM_CLIENT_VERSION` 을 두지 않은",
+        "`following`",
+        "`not following",
+        "`pinned by",
+    )
+
+
+# RQ20 검토 5 — 한 프리셋의 두 잡도 자리가 되면 같이 돈다
+def test_rq20_usage_says_two_jobs_of_one_preset_also_overlap():
+    need("usage.md", "### Jobs that run at the same time", "including two of one preset")
+    need("usage.ko.md", "### 동시에 도는 잡", "한 프리셋의 두 잡도")
