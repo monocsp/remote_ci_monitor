@@ -2575,6 +2575,8 @@ the account:
   key; a local problem such as `sshd_off` is then only shown by `rcm doctor`. The record is
   trusted only while other accounts cannot replace it or its folder. For one day after the
   worker received the key it also sends nothing, so the installer has time to put the line in.
+  While the record is valid, the worker cannot tell whether the coordinator dropped its key (for
+  example after a re-pairing it never saw); run the installer again or wait for the expiry.
   Otherwise it says `admin_keys_need_elevation` and
   leaves an empty mark, `ssh-admin-wanted`, in its state folder; the installer changes or removes
   the line when it runs elevated again, or run `rcm setup --apply-ssh-key` in an administrator

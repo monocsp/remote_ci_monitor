@@ -405,10 +405,11 @@ def ssh_worker_requirement(
         )
         return requirement("ssh", "info", detail + note(doc.get("fingerprint")), SSH_NEEDED_FOR)
     if doc.get("state") == "admin_installed":
+        # 설치기의 기록이 말하는 것이다 — 이 워커가 확인한 것이 아니므로 `ok` 로 시작하지 않는다
         detail = (
-            "ok — the administrator key file holds rcm's key (put in by the installer), valid "
-            f"until {doc.get('expires_at')}; whether {redact_server(cfg)} can reach this computer "
-            "is not checked"
+            "info — per the installer's record (installed.json) the administrator key file holds "
+            f"rcm's key, valid until {doc.get('expires_at')}; whether {redact_server(cfg)} can "
+            "reach this computer is not checked"
         )
         if doc.get("why"):  # 이 컴퓨터 안의 확인이 어긋났다 — 줄이 살아 있어 메인에는 알리지 않았다
             detail += (
