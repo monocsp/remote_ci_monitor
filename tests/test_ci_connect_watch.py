@@ -1767,3 +1767,26 @@ def test_rq72_a_failed_cancel_is_tried_again_on_the_next_round(rig, case):
     if case == "b":
         errors = [p for p in rig.posts(S1) if p["description"] == "unavailable · #12 · worker_down"]
         assert len(errors) == 1
+
+
+@pytest.mark.parametrize("retried_as", [13, None])
+def test_rq72_f_a_retried_job_is_not_cancelled_again(rig, retried_as):
+    # M15 PR2 검토 #4 — 취소가 실패한 뒤 잡이 `retried` 가 되면(TERMINAL 에는 없다) 그 시도는
+    # 이미 끝났다. 취소를 다시 하지 않는다 — 안 그러면 KEEP_SECONDS 까지 바퀴마다 부른다
+    rig.exe.set(cancel=[{"rc": 2, "stderr": DENIED}, {"rc": 0}])
+    flagged = ["cancel", "12", ANY]
+    rig.add_pr(7, S1, "feat/x")
+    rig.exe.set(run={"stdout": submitted(12, S1)})
+    rig.job(12, state="queued", reason="worker_down")
+    rig.run()
+    rig.clock.advance(110)
+    rig.run()
+    rig.clock.advance(11)  # 막힌 지 120초를 넘겼다 — 취소가 한 번 실패한다
+    rig.run()
+    first = [e for e in events(rig) if e.startswith("cancel #12")]
+    assert len(first) == 1 and first[0].startswith("cancel #12 failed (exit 2)"), first
+    rig.job(12, state="retried", exit_code=75, retried_as=retried_as, reason=None)
+    for _ in range(2):
+        rig.clock.advance(61)
+        rig.run()
+    assert rig.exe.argvs("cancel") == [flagged]
