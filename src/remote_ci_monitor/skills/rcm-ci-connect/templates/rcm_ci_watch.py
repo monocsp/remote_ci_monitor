@@ -772,11 +772,30 @@ class Round:
         self.log(self.repo.github, f"post {word} on {sha[:12]}: {description}")
         return True
 
-    def cancel(self, job_id: int, why: str) -> None:
+    def cancel(self, job_id: int, why: str) -> bool:
+        """`rcm cancel` 을 부르고 **되었는지** 돌려준다. 실패는 로그에 남고 False 다 — 부르는
+        쪽이 그 잡을 처리한 것으로 적지 않고 다음 바퀴에 다시 한다(M15 §4.2)."""
         if self.dry_run:
             print(f"would cancel #{job_id} ({why})")
-            return
-        proc = self.rcm("cancel", str(job_id))
+            return True
+        # 이 감시는 이름표(`RCM_LABEL`)가 있는 환경에서도 자기 잡을 번호로 취소한다 — 세션 보호를
+        # 건너뛰는 플래그다. 옛 rcm 은 플래그를 모른다(argparse 가 2 로 끝낸다): 없이 다시 부른다
+        jid = str(job_id)
+        proc = self.rcm("cancel", jid, "--any-requester")  # mutcheck: m15-ci-watch-no-any-requester
+        if (
+            proc is not None
+            and proc.returncode == 2
+            and "unrecognized arguments: --any-requester" in (proc.stderr or "")
+        ):
+            proc = self.rcm("cancel", jid)
+        if proc is None:  # mutcheck: m15-ci-watch-cancel-none-as-success
+            # 시한을 넘겼거나 실행하지 못했다 — `rcm()` 이 이유를 이미 남겼다
+            self.log(self.repo.github, f"cancel #{job_id} failed (no answer from rcm) {why}")
+            return False
+        code = proc.returncode if proc is not None else 0
+        if code != 0:  # mutcheck: m15-ci-watch-cancel-exit-ignored
+            self.log(self.repo.github, f"cancel #{job_id} failed (exit {code}) {why}")
+            return False
         left = False
         for line in reversed((proc.stdout if proc is not None else "").strip().splitlines()):
             try:
@@ -789,6 +808,7 @@ class Round:
             self.log(self.repo.github, f"left join of #{job_id} (job keeps running) {why}")
         else:
             self.log(self.repo.github, f"cancel #{job_id} {why}")
+        return True
 
     # ── 한 바퀴 ──
 
@@ -1025,6 +1045,18 @@ class Round:
 
     def follow(self, sha: str, entry: dict[str, Any]) -> None:
         job, context = entry.get("job"), entry.get("context") or cc.DEFAULT_CONTEXT
+        retry = entry.get("cancel_retry")
+        if retry is not None and isinstance(job, int):
+            # 취소가 되지 않았다(거절 · 시한) — 잡이 아직 끝나지 않았으면 이번 바퀴에 다시 한다.
+            # 이 바퀴에는 나머지 따라가기를 하지 않는다
+            now_doc = self.job(job)
+            if now_doc is None:
+                return  # 못 읽었다 — 다음 바퀴
+            if now_doc.get("state") in TERMINAL:
+                entry.pop("cancel_retry", None)
+            elif self.cancel(job, str(retry)):
+                entry.pop("cancel_retry", None)
+            return
         if not isinstance(job, int) or entry.get("word") not in (None, "queued", "running"):
             return
         doc = self.job(job)
@@ -1044,7 +1076,9 @@ class Round:
             return
         if word == "taken-over":
             if state not in TERMINAL:
-                self.cancel(job, "taken-over")
+                ok = self.cancel(job, "taken-over")
+                if not ok:  # mutcheck: m15-ci-watch-taken-over-marked-after-failed-cancel
+                    return  # 되지 않았다 — 적지 않고 다음 바퀴에 다시 한다
             entry["word"] = "taken-over"
             return
         if top is not None and top.get("state") != "pending":
@@ -1094,7 +1128,9 @@ class Round:
                 text = cc.describe("unavailable", job, reason)
                 if self.post(sha, "error", context, text):
                     entry["word"] = "unavailable"
-                    self.cancel(job, reason)
+                    ok = self.cancel(job, reason)
+                    if not ok:  # mutcheck: m15-ci-watch-unavailable-cancel-not-retried
+                        entry["cancel_retry"] = reason
         else:
             entry.pop("reason", None)
             entry.pop("reason_since", None)
@@ -1141,12 +1177,16 @@ class Round:
             doc = self.job(job)
             if doc is None:
                 continue  # 서버가 답하지 않았다 — 다음 바퀴에 다시 본다
-            entry["gone_at"] = self.now
             requester = doc.get("requester") if isinstance(doc.get("requester"), dict) else {}
             alone = requester.get("label") == by_label() and not doc.get("joiners")
             if doc.get("state") == "queued" and alone:
-                self.cancel(job, "pr_gone: no open pull request has this head")
-                entry["word"] = "gone"
+                # 취소가 되지 않으면 `gone_at` 도 `word` 도 적지 않는다 — 다음 바퀴에 다시 판정한다
+                ok = self.cancel(job, "pr_gone: no open pull request has this head")
+                if ok:  # mutcheck: m15-ci-watch-gone-marked-after-failed-cancel
+                    entry["gone_at"] = self.now
+                    entry["word"] = "gone"
+            else:
+                entry["gone_at"] = self.now
 
     def purge(self) -> None:
         shas = self.state["shas"]

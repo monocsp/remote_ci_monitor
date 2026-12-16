@@ -308,7 +308,7 @@ def test_h10_a_stuck_reason_is_reported_and_the_job_cancelled(rig, reason, limit
     rig.run()
     last = rig.posts(S1)[-1]
     assert (last["state"], last["description"]) == ("error", f"unavailable · #12 · {reason}")
-    assert rig.exe.argvs("cancel") == [["cancel", "12"]]
+    assert rig.exe.argvs("cancel") == [["cancel", "12", "--any-requester"]]
 
 
 def test_h11_taken_over_cancels_the_queued_job(rig):
@@ -327,7 +327,7 @@ def test_h11_taken_over_cancels_the_queued_job(rig):
         ),
     )
     rig.run()
-    assert rig.exe.argvs("cancel") == [["cancel", "12"]]
+    assert rig.exe.argvs("cancel") == [["cancel", "12", "--any-requester"]]
     assert "taken-over" in rig.log()
     rig.clock.advance(60)
     rig.run()
@@ -668,7 +668,7 @@ def test_cancel_of_a_joined_job_only_leaves_the_join(rig):
         ),
     )
     rig.run()
-    assert rig.exe.argvs("cancel") == [["cancel", "5"]]
+    assert rig.exe.argvs("cancel") == [["cancel", "5", "--any-requester"]]
     assert "left join of #5 (job keeps running)" in rig.log()
     assert "cancel #5" not in rig.log()
 
@@ -1055,7 +1055,7 @@ def close_pr_after_queued(rig, **doc) -> None:
 
 def test_a_closed_pr_cancels_its_queued_job_once_and_posts_nothing(rig):
     close_pr_after_queued(rig)
-    assert rig.exe.argvs("cancel") == [["cancel", "12"]]
+    assert rig.exe.argvs("cancel") == [["cancel", "12", "--any-requester"]]
     assert "pr_gone" in rig.log()
     rig.job(12, **ours(state="cancelled", cancelled_by="owner", finished_at=iso(rig.clock.now)))
     rig.clock.advance(600)
@@ -1136,7 +1136,7 @@ def test_a_reopened_pr_whose_job_was_cancelled_is_submitted_again(rig, hook):
     """알림 훅이 있으면 취소 몇 초 뒤 그 잡의 끝(`unavailable · #12 · cancelled`)을 올린다. 취소한
     그 잡의 결과이니 감시가 남긴 것과 같다 — 다시 연 PR 을 막지 않는다(#246 재검증)."""
     close_pr_after_queued(rig)
-    assert rig.exe.argvs("cancel") == [["cancel", "12"]]
+    assert rig.exe.argvs("cancel") == [["cancel", "12", "--any-requester"]]
     rig.job(12, **ours(state="cancelled", cancelled_by="owner", finished_at=iso(rig.clock.now)))
     if hook:
         end = Status("error", "unavailable · #12 · cancelled", at=rig.clock.now + 2)
