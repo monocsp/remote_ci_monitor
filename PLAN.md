@@ -1,4 +1,4 @@
-# remote_ci_monitor — 계획서 (v2.22, 2026-12-16)
+# remote_ci_monitor — 계획서 (v2.23, 2026-12-16)
 
 > 정본이다. 세션을 시작하면 끝까지 읽는다. 웹 큐 화면의 배치·상태·문구는 `docs/wireframes/web-queue.html` 이 정본이다(「웹 UI (M2)」).
 > **v2 는 방향 전환이다.** v1(오전)은 GitHub Actions 를 컨트롤 플레인으로 쓰는 관찰+디스패치 도구였다. 오너 검토에서 「GitHub 에 의존하지 않으면 좋겠다」가 나왔고, Codex 크로스리뷰(`docs/reviews/2026-09-04-codex-github-dependency.md`)를 거쳐 **도구가 큐와 실행을 직접 소유하는 로컬 잡 서버**로 바꿨다. GitHub 경로 설계는 커밋 `15e8220`(v1.1)에 남아 있고 M5 의 GitHub 백엔드를 만들 때 참고한다.
@@ -21,6 +21,7 @@
 > **v2.20** 은 rcm 1.0.0 의 명세 여섯 편(M7~M12)을 싣는다. 오너가 2026-12-03 에 말한 1.0.0 의 요구를 묶음으로 나눈 것이다. M7(`docs/m7-workplan.md` · 결정 520~549)은 분배기가 잡을 돌릴 머신을 스스로 정하게 한다. M8(`docs/m8-workplan.md` · 결정 550~579)은 macOS 와 Linux 에서 한 줄로 rcm 을 설치하게 한다. M9(`docs/m9-workplan.md` · 결정 580~599)는 같은 망에 처음 설치한 컴퓨터를 메인(코디네이터)으로 만들고 메인의 웹 화면에서 서브(원격 워커)를 메인으로 바꾸게 한다. M10(`docs/m10-workplan.md` · 결정 600~629)은 서브 쪽에서도 메인과 끊을 수 있게 하고 연결할 때 메인에서 서브로 들어가는 SSH 접속을 묻지 않고 준비한다. M11(`docs/m11-workplan.md` · 결정 630~649)은 이미 통과한 같은 일을 다시 돌리지 않고 원격 워커가 이미 가진 파일을 다시 받지 않게 한다. M12(`docs/m12-workplan.md` · 결정 650~679)는 큐 화면의 요약이 화면을 켠 컴퓨터를 따르게 하고 워커마다 하는 작업과 기다리는 작업을 보인다. 새 읽기 라우트는 `GET /api/here` 하나다. 여섯 모두 DB 버전(v27)과 `/api/status` 의 `schema_version`(1)을 그대로 둔다. 결정은 각 명세의 §11 이 정본이다. 1.0.0 에는 Rust 워커가 짝짓기를 다루게 하는 M13 도 든다.
 > **v2.21** 은 M13(Rust 워커의 짝짓기)의 명세 `docs/m13-workplan.md` 를 싣는다. 1.0.0 에 드는 일곱째 묶음이다. 짝지은 컴퓨터에서 `implementation = "rust"` 를 켜도 짝지은 Python 워커가 하는 일을 모두 한다. 메인의 신원을 확인한 뒤에만 토큰을 보낸다. 메인을 스스로 찾아 따라가고 끊기면 스스로 치운다. SSH 를 준비하고 메인이 될 수도 있다. 신원을 확인하는 길은 Rust 로 짓고 드물게 일어나는 관리 일은 Python 의 같은 함수를 도우미 프로세스로 부른다. `https://` 서버와 새 설치의 기본은 계속 Python 워커다. 끊은 뒤의 치우기는 옛 데이터를 옆으로 옮기고 옮긴 것만 지우는 차례로 바뀐다. 그 변경은 M8 · M9 · M10 명세의 §13 에 적는다. 치우는 동안 다시 연결할 수 있게 결정 352 에 좁은 예외 하나를 둔다(결정 706, 확정 2026-12-04 — 오너: 「가」). 구현 PR 은 여섯이다. DB 버전(v27), `/api/status` 의 `schema_version`(1), 워커 프로토콜(2), 종료 코드, CLI 는 그대로다. 결정 680~700 과 706 은 그 명세의 §11 이 정본이다. 격리 반박의 기록은 명세 §12 에 있다.
 > **v2.22** 는 M14(`rcm check` 의 `--preset` 과 `--json`)의 명세 `docs/m14-workplan.md` 를 싣는다. `--preset NAME` 을 주면 지목하지 않은 프리셋이나 다른 레포에만 속한 실패를 `warn` 으로 낮추고, `--json` 은 같은 줄을 JSON 문서 하나로 낸다. 플래그 없는 출력과 종료 코드와 요청은 그대로다. 다른 풀에서 도는 프리셋의 도구 줄은 실패로 세지 않는다. DB 버전(v27), `/api/status` 의 `schema_version`(1), 워커 프로토콜은 그대로다. 결정 707~725 는 그 명세의 §11 이 정본이다.
+> **v2.23** 은 M15(rcm 1.0.1)의 명세 `docs/m15-workplan.md` 를 싣는다. 프리셋 입력이 `max_length` 로 4096자까지 받고, `RCM_LABEL` 을 둔 세션은 `rcm jobs --mine` 과 `rcm cancel` 에서 자기 잡만 다루며, `rcm jobs` 는 ref 를 자르지 않는다. `rcm presets --keys` 가 프리셋 설정 키를 내고 `rcm skills install --into` 가 후보 도우미 사본을 갈아 준다. 원격 워커도 git 준비 줄을 서버 로그로 보내고 `rcm logs N` 은 끝까지 읽는다. 웹 머신 절은 같은 컴퓨터를 묶는다. 오너의 Windows 기기로 `rcm-ci` 를 보내는 일은 별도 명세 M16 이다. DB 버전(v27), `schema_version`(1), 워커 프로토콜(2)은 그대로다. 결정 726~747 은 그 명세의 §11 이 정본이다(오너 확정 2026-12-16 「추천대로 진행」).
 > ⛔ 는 사람이 정해야 하는 항목이다. 현재 열린 ⛔ 는 M5t-a 의 Q3 · Q5~Q10 · Q14 다(`docs/m5t-workplan.md` §11. 그 밖에는 「결정 항목」 17~29 · 31 · 32 · 39~50 · 51~62 · 63~72 · **73~83** 은 추천값으로 구현하거나 구현 예정, 오너 확인 대기; 30 은 확정).
 
 ## 한 줄
@@ -119,7 +120,7 @@ running ──(종료 코드 75 · 마지막 시도)─────────�
 | `concurrency_group` | 제출 시점 프리셋의 그룹을 잡에 **박아 둔다**(프리셋을 다시 설정해도 큐에 있는 잡은 안 바뀐다) |
 | `source` | `{mode: "tree", base_sha, dirty, tree_hash, repo, bytes, received_bytes, last_received_at}` 또는 `{mode: "git_ref", repo, ref, sha}` |
 | `requester` | `{name: 토큰 이름, label: "<이름>@<호스트>" 또는 --by 값}` |
-| `joiners[]` | 합류한 세션 `[{name, label, joined_at}]`. 요청자와 합류자 **모두** 「내 잡」이다(화면의 Your jobs · `rcm jobs --mine`) (원격 워커가 있는 서버의 화면은 이 컴퓨터가 돌리거나 지정된 잡도 「내 작업」에 더한다 — M12 결정 655. `rcm jobs --mine` 은 그대로) |
+| `joiners[]` | 합류한 세션 `[{name, label, joined_at}]`. 요청자와 합류자 **모두** 「내 잡」이다(화면의 Your jobs · `rcm jobs --mine`) (원격 워커가 있는 서버의 화면은 이 컴퓨터가 돌리거나 지정된 잡도 「내 작업」에 더한다 — M12 결정 655. `rcm jobs --mine` 은 그대로. M15 결정 731: `RCM_LABEL` 이 있으면 그 세션의 잡으로 좁힌다) |
 | `cancel` | 취소 요청 `{requested_at, by, kill_at}`. `cancelling` 동안만 값이 있고 나머지는 null |
 | `state` · `created_at` · `queued_at` · `started_at` · `finished_at` · `exit_code` · `summary` · `failed_step` · `cancelled_by` · `timeout_seconds` | 서버 시계 기준. `queued_at` 은 트리를 다 받아 `queued` 가 된 시각(`git_ref` 면 `created_at`). `exit_code` 는 프로세스가 돌지 못한 실패(자재화 실패 등)면 null |
 | `transitions[]` | 상태 전이 이력 `[{state, at}]`(events 테이블에서 만든다). 최근 완료 서랍의 `uploading 09:50:40 → queued → running 09:51:13 → failed 09:52:15` |
@@ -175,7 +176,7 @@ choices = ["full", "commit", "fast"]
 default = "full"
 ```
 
-- 입력은 스키마로 검증하고(타입·choices·정규식 `pattern`·길이 256), `RCM_INPUT_<NAME>` 환경변수로 넘긴다. `argv` 에 입력을 끼워 넣지 않는다.
+- 입력은 스키마로 검증하고(타입·choices·정규식 `pattern`·길이 256, 프리셋이 `max_length` 를 선언하면 4096 까지 — M15 결정 727), `RCM_INPUT_<NAME>` 환경변수로 넘긴다. `argv` 에 입력을 끼워 넣지 않는다.
 - 워커가 항상 주는 env: `RCM_JOB_ID` · `RCM_PRESET` · `RCM_REQUESTER` · `RCM_SOURCE_MODE` · `RCM_BASE_SHA` · `RCM_DIRTY` · `RCM_REF`(tree 잡은 빈 값) · `RCM_WORKSPACE` · `RCM_LOG_FILE`.
 - 프리셋 목록은 `GET /api/status.presets` 와 `rcm presets` 로 세션이 볼 수 있다(입력 스키마 포함).
 - 설정 오류(모르는 키·argv 비어 있음·choices 없는 choice)는 서버 시작 시 **프리셋 이름과 키 이름**을 찍고 실패한다.
@@ -500,7 +501,7 @@ label = ""                          # 비면 "<토큰 이름>@<호스트명>"
 | `rcm wait --job ID [--timeout S]` | SSE(M1)로 기다리며 stderr 에 위치·스텝·경과·ETA 갱신(TTY 면 한 줄 덮어쓰기), 끝나면 stdout JSON + **종료 코드 0/1/2/3**. SSE 가 끊기면 폴링(2초)으로 폴백(M0 는 폴링만). 서버 연결 실패가 60초 넘게 이어지면 3(`--timeout` 이 더 짧으면 그때 3). **Ctrl-C 는 detach** — 잡은 계속 돌고 `rcm wait --job ID` / `rcm cancel ID` 를 안내한다(합류자면 자기 `joiners[]` 항목만 best-effort 로 뺀다). 잡 취소는 명시적 `rcm cancel` 만 |
 | `rcm eta (--job ID \| PRESET [-f K=V])` | 앞선 건수·대기·자기 소요·예상 완료·표본 출처 |
 | `rcm top [--watch N] [--json]` | 한 화면(아래) |
-| `rcm jobs [--mine] [--state S] [--ref REF]` · `rcm logs ID [--follow]` · `rcm cancel ID` · `rcm presets` | 큐·로그·취소·프리셋. 한 줄에 `<ref\|branch> @<짧은 sha>` 를 싣고 `--ref` 는 그 값이 들어간 잡만 남긴다(M5h). `--mine` 은 요청자와 합류자 둘 다. 합류자의 `cancel` 은 자기 대기만 뺀다 |
+| `rcm jobs [--mine] [--state S] [--ref REF]` · `rcm logs ID [--follow]` · `rcm cancel ID [--any-requester]` · `rcm presets [--keys]` | 큐·로그·취소·프리셋. 한 줄에 `<ref\|branch> @<짧은 sha>` 를 싣고 `--ref` 는 그 값이 들어간 잡만 남긴다(M5h). `--mine` 은 요청자와 합류자 둘 다(`RCM_LABEL` 이 있으면 그 세션의 잡, M15 결정 731). 합류자의 `cancel` 은 자기 대기만 뺀다 |
 | `rcm pause` · `rcm resume` | 큐 정지·재개(admin 토큰). `POST /pause`·`/resume` |
 | `rcm serve [--config] [--bind] [--port] [--data-dir]` · `rcm check [--preset NAME]… [--json]` · `rcm token add\|list\|revoke` · `rcm version` | 서버·셋업·토큰 |
 | `rcm web [--config]` | 이 컴퓨터로 로그인되는 웹 링크 하나를 찍는다(한 번 쓰는 표, 토큰 아님 · M8) |
@@ -686,6 +687,7 @@ docs/reviews/
 - **M12 — 컴퓨터별 요약 · 워커별 큐 화면**(계획 2026-12-03, 명세 `docs/m12-workplan.md` · 결정 650~679 · DB v27 그대로): 원격 워커가 있는 서버에서는 큐 화면 위쪽의 「내 작업」, 「확인이 필요한 작업」, 「호스트 부하」가 화면을 켠 컴퓨터를 따른다. 컴퓨터는 페이지가 스스로 알아내고 추정이 틀리면 사람이 바꾼다. 요약 아래의 새 「워커」 절은 워커마다 지금 하는 작업과 그 워커를 기다리는 작업을 카드로 보인다. 폭이 720px 이하면 카드를 두 줄로 접는다. 원격 워커가 없는 서버의 화면은 그대로다.
 - **M13 — Rust 워커의 짝짓기**(계획 2026-12-04, 명세 `docs/m13-workplan.md` · 결정 680~700 · 706 · DB v27 그대로): 짝지은 컴퓨터의 Rust 워커(`rcmw`)가 짝지은 Python 워커의 일을 모두 한다. 메인의 신원을 확인한 뒤에만 토큰을 보낸다. 메인이 옮겨 가면 따라가고 화면에서 끊기면 스스로 치운다. SSH 를 준비하고 메인이 될 수도 있다. 그래서 M8 · M9 · M10 · M12 가 「M13 이 머지될 때까지」로 적은 Rust 워커의 제약이 없어진다. `https://` 서버는 계속 Python 워커가 맡고 새 설치의 기본도 Python 워커다. 1.0.0 릴리스의 조건에 든다(확정 2026-12-03 — 오너: 「넣어 추천대로해」). 구현 PR 은 여섯이고 M9 PR2 · M10 PR1 처럼 먼저 있어야 하는 형제 PR 이 있다.
 - **M14 — `rcm check` 의 `--preset` · `--json`**(계획 2026-12-15, 명세 `docs/m14-workplan.md` · 결정 707~725 · DB v27 그대로): `rcm check --preset NAME` 은 그 프리셋에 필요한 것만 따지고, 다른 프리셋이나 다른 레포에만 속한 FAIL 줄을 `warn` 으로 낮춘다. 원인을 가리지 못한 줄과 모든 프리셋이 필요로 하는 줄은 FAIL 로 남는다. `--json` 은 같은 줄과 종료 코드를 문서 하나로 낸다. 다른 풀에서 도는 프리셋의 도구 줄은 실패로 세지 않는다. 구현 PR 은 #383 · #384 다.
+- **M15 — rcm 1.0.1 하류 요청**(계획 2026-12-16, 명세 `docs/m15-workplan.md` · 결정 726~747 · DB v27 그대로): 긴 프리셋 입력(`max_length`), 세션 이름표(`RCM_LABEL`)로 좁히는 `--mine` 과 취소 보호(`--any-requester`), 자르지 않는 `rcm jobs` ref, `rcm presets --keys`, 후보 도우미 사본 갱신, 워커마다 같은 로그와 끝까지 읽는 `rcm logs`, 웹의 같은 컴퓨터 묶기, 문서(포트 충돌 · 클라이언트 하한). 구현 PR 은 일곱이다.
 
 ## 결정 항목 (2026-09-04, 전부 확정)
 
@@ -767,7 +769,7 @@ docs/reviews/
 | 68 | 분모의 품질 | 이름을 안 찍고 실패한 잡은 분모에 남기고 `window_unnamed` 로 밝힌다. 분자는 과소일지언정 **과대는 아니다**. 판정 문구의 `intermittent?` 물음표는 계약이다 — 판정이 아니라 제안 |
 | 69 | 404 | 모르는 경로에 `hint` 를 준다(숫자가 있으면 그 잡의 진짜 경로, 없으면 주요 라우트). `/api/jobs/…` **별칭은 안 만든다** — 한 가지에 이름 하나 |
 | 70 | 실패한 대기의 끝줄 | 종료 코드 1·2·3 **모두** `log: rcm logs <N>` 과 URL 을 적는다. 모를수록 로그가 필요하다 |
-| 71 | 목록의 코드 신원 | `rcm jobs`·`rcm top` 최근 줄에 `<ref\|branch> @<짧은 sha>`(32자에서 자른다). tree 잡의 `branch` 는 클라이언트가 실어 보내되 **표시용**이다 — `tree_hash` 와 합류 신원은 안 바뀐다 |
+| 71 | 목록의 코드 신원 | `rcm jobs`·`rcm top` 최근 줄에 `<ref\|branch> @<짧은 sha>`(32자에서 자른다. M15 결정 733 부터 `rcm jobs` 는 자르지 않고 `rcm top` 만 자른다). tree 잡의 `branch` 는 클라이언트가 실어 보내되 **표시용**이다 — `tree_hash` 와 합류 신원은 안 바뀐다 |
 | 72 | 대기 클라이언트 | 대기 전에 스냅샷 장부를 놓는다(2만 파일 64 → 32 MB). 게으른 import 다이어트는 **안 한다**(31.6 MB 중 13.3 MB 는 파이썬 자체). `--no-wait` + `rcm wait` 를 메모리가 빠듯한 기계의 패턴으로 문서에 적는다 |
 | 73 | 오프라인 dry-run | 살아 있는 DB 는 `mode=ro` 로만 연다. `backup()` 사본 위에서 **실제 마이그레이션과 실제 계획**을 돌리고 사본을 지운다. 어느 단계든 불완전하면 exit 3 — 빈 계획 성공은 없다. 옛 DB(v7)도 이렇게 프리뷰한다(초안의 「스키마가 다르면 계획하지 않는다」를 대체). 「서버 없이 읽기만 한다」던 `rcm gc --dry-run --config` 가 운영 DB 를 7→15 로 올려 옛 빌드가 재시작하지 못한 사고(2026-09-10)의 답이다 (M5i, `docs/gate-replay-fixes-workplan.md` B2) |
 | 74 | 마이그레이션 전 백업 | `migrate()` 경계에서 실제 버전 상승 때 한 번, WAL 변경보다 먼저, `backup()`→검증→원자적 rename. **실패면 마이그레이션 중단.** 3개 보존(정리 실패는 경고). 옛 빌드의 거절 메시지가 복원 절차를 가리키고, 복원의 손실 범위를 문서가 밝힌다 (M5i B2) |
@@ -808,7 +810,7 @@ docs/reviews/
 
 ⚠️ **결정 번호 39~42 가 두 번 나온다** — M5e(산출물)와 M5f(부하 게이트)가 같은 번호를 각각 붙인 채 머지 `d26b3f4` 에서 합쳐졌다. `docs/m5e-*.md` 와 `docs/m5f-*.md` 가 이미 각자의 번호로 서로를 가리키고 있어 여기서 한쪽을 옮기면 그 문서들의 상호 참조가 깨진다. 고칠 때 한 PR 에서 문서까지 같이 바꾼다. 새 결정은 **51번부터**다.
 
-결정 84~124 는 이 표에 옮기지 않았다. 그 번호는 각 마일스톤의 명세에 있다(M5n 의 88~104 는 `docs/m5n-workplan.md`, M5o 의 109~124 는 `docs/m5o-workplan.md`). 125~148 은 M5p 명세 §12 를 그 명세의 §13~§16 이 바꾼 대로 옮겼다. 149~174 는 M5q 명세 `docs/m5q-workplan.md` §11 에 있다. 175~200 은 M5r 명세 `docs/m5r-workplan.md` 에 있다. 201~238 은 M5s 명세 `docs/m5s-workplan.md` §11 에 있다. 239~243 · 246 · 247 · 248 e · f · 251~255 는 M5t-a 명세 `docs/m5t-workplan.md` §11 에 있다. 256~279 · 320~339 · 350 은 M5t-b 명세 `docs/m5tb-workplan.md` §11 에 있다. 248 a~d · g · 250 과 249 의 M5t-b 부분(v26)은 그 §11.1 대응표가 이어받았다(248 g 는 새 번호 없이 그대로 둔다). 280~319 · 340~343 은 M5t-c 명세 `docs/m5tc-workplan.md` §11 에 있다. 244(짝짓기 창과 서버 신원)는 280 · 281 · 290 · 291 이, 245 의 풀 묶기는 284 · 294 가, 249 의 M5t-c 부분(신원 · 창 · `tokens.pool`)은 293 이 대신한다. 394~427 은 M5w 명세 `docs/m5w-workplan.md` §11 에 있다. 428~446 은 M5x 명세 `docs/m5x-workplan.md` §11 에 있다. 447~487 은 M5y 명세 `docs/m5y-workplan.md` §11 에 있다. 500~517 은 M5z 명세 `docs/m5z-workplan.md` §11 에 있다. 520~549 는 M7 명세 `docs/m7-workplan.md` §11 에 있다(549 는 비워 둔다). 550~579 는 M8 명세 `docs/m8-workplan.md` §11 에 있다. 580~599 는 M9 명세 `docs/m9-workplan.md` §11 에 있다. 600~629 는 M10 명세 `docs/m10-workplan.md` §11 에 있다. 630~649 는 M11 명세 `docs/m11-workplan.md` §11 에 있다. 650~679 는 M12 명세 `docs/m12-workplan.md` §11 에 있다. 680~700 과 706 은 M13 명세 `docs/m13-workplan.md` §11 에 있다(701~705 는 비워 두었고 「메인 주소를 여럿 기억하기」의 별도 명세가 쓴다). 707~725 는 M14 명세 `docs/m14-workplan.md` §11 에 있다. 옛 번호는 다시 쓰지 않는다.
+결정 84~124 는 이 표에 옮기지 않았다. 그 번호는 각 마일스톤의 명세에 있다(M5n 의 88~104 는 `docs/m5n-workplan.md`, M5o 의 109~124 는 `docs/m5o-workplan.md`). 125~148 은 M5p 명세 §12 를 그 명세의 §13~§16 이 바꾼 대로 옮겼다. 149~174 는 M5q 명세 `docs/m5q-workplan.md` §11 에 있다. 175~200 은 M5r 명세 `docs/m5r-workplan.md` 에 있다. 201~238 은 M5s 명세 `docs/m5s-workplan.md` §11 에 있다. 239~243 · 246 · 247 · 248 e · f · 251~255 는 M5t-a 명세 `docs/m5t-workplan.md` §11 에 있다. 256~279 · 320~339 · 350 은 M5t-b 명세 `docs/m5tb-workplan.md` §11 에 있다. 248 a~d · g · 250 과 249 의 M5t-b 부분(v26)은 그 §11.1 대응표가 이어받았다(248 g 는 새 번호 없이 그대로 둔다). 280~319 · 340~343 은 M5t-c 명세 `docs/m5tc-workplan.md` §11 에 있다. 244(짝짓기 창과 서버 신원)는 280 · 281 · 290 · 291 이, 245 의 풀 묶기는 284 · 294 가, 249 의 M5t-c 부분(신원 · 창 · `tokens.pool`)은 293 이 대신한다. 394~427 은 M5w 명세 `docs/m5w-workplan.md` §11 에 있다. 428~446 은 M5x 명세 `docs/m5x-workplan.md` §11 에 있다. 447~487 은 M5y 명세 `docs/m5y-workplan.md` §11 에 있다. 500~517 은 M5z 명세 `docs/m5z-workplan.md` §11 에 있다. 520~549 는 M7 명세 `docs/m7-workplan.md` §11 에 있다(549 는 비워 둔다). 550~579 는 M8 명세 `docs/m8-workplan.md` §11 에 있다. 580~599 는 M9 명세 `docs/m9-workplan.md` §11 에 있다. 600~629 는 M10 명세 `docs/m10-workplan.md` §11 에 있다. 630~649 는 M11 명세 `docs/m11-workplan.md` §11 에 있다. 650~679 는 M12 명세 `docs/m12-workplan.md` §11 에 있다. 680~700 과 706 은 M13 명세 `docs/m13-workplan.md` §11 에 있다(701~705 는 비워 두었고 「메인 주소를 여럿 기억하기」의 별도 명세가 쓴다). 707~725 는 M14 명세 `docs/m14-workplan.md` §11 에 있다. 726~747 은 M15 명세 `docs/m15-workplan.md` §11 에 있다. 옛 번호는 다시 쓰지 않는다.
 
 12~16 은 `docs/wireframes/web-queue.html` 「6. 오너에게 묻는 것」의 5개를 2026-09-04 오너가 확정한 것이다. 17~18 은 `docs/reviews/2026-09-04-codex-m0-design.md` 가 사람 결정이라고 본 것을 추천값으로 구현한 것이다. 바꾸려면 여기서 고친다.
 
@@ -873,7 +875,7 @@ GitHub 에 의존하지 않는다(git 원격은 배포용 소스 모드에서만
      GET /jobs/{id}/events(SSE: 상태·마커·요약 — 로그 줄은 아님). Last-Event-ID 재연결 · 동시 연결 상한 · SSE 소켓 타임아웃 별도 ·
      keep-alive 코멘트 15초. test_server 에 「SSE 한 이벤트」와 「상한 초과 폴백」을 넣어라.
   4. feat/m1-cli: rcm eta (--job ID | PRESET [-f K=V]) · rcm top [--watch N] [--json](core/render_text 사용, --json 은 /api/status 그대로) ·
-     rcm jobs [--mine] [--state S](--mine 은 요청자+합류자) · rcm logs ID [--follow](offset 증분) · rcm presets ·
+     rcm jobs [--mine] [--state S](--mine 은 요청자+합류자. M15 결정 731 이 `RCM_LABEL` 이 있을 때를 바꿨다) · rcm logs ID [--follow](offset 증분) · rcm presets ·
      rcm wait 를 SSE 우선 + 끊기면 2초 폴링 폴백으로. stderr 진행 줄은 위치·스텝·경과·ETA(TTY 면 한 줄 덮어쓰기).
   5. 완료 기준(PLAN M1): 다른 컴퓨터에서 Tailscale 로 rcm run 을 넣고 rcm top 에 위치·ETA·스텝·GPU 가 보인다 ·
      같은 트리를 두 세션이 넣으면 두 번째는 합류한다. 실제 Mac mini 에서 확인하는 절차(서버 설정 · 토큰 · Tailscale IP 바인드 ·
