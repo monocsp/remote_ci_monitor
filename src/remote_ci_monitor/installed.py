@@ -273,7 +273,7 @@ class Store:
         base = self.folder
         notes: list[str] = []
         if os.path.lexists(base):
-            problem = self._problem(base)
+            problem = self._problem(base)  # mutcheck: win-programdata-folder-trusted-as-is
             if problem is None and not base.is_dir():
                 problem = "it is not a folder"
             if problem is None:

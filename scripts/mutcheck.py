@@ -4807,8 +4807,8 @@ MUTANTS = (
         # setup 이 쓰다 멈춘 뒤 이미 쓴 파일을 되돌리지 않는다 — 반쪽 설정이 남는다(TR7)
         name="setup-partial-write-not-rolled-back",
         path="src/remote_ci_monitor/setup.py",
-        old="        for written, old, mode in reversed(done):\n",
-        new="        for written, old, mode in []:\n",
+        old="    for written, old, mode in reversed(done):\n",
+        new="    for written, old, mode in []:\n",
         tests=("tests/test_setup.py::test_tr7_a_failure_part_way_leaves_no_half_written_config",),
     ),
     Mutant(
@@ -5005,8 +5005,8 @@ MUTANTS = (
         # 되돌리지 못한 파일을 삼킨다 — 「nothing was written」이라고 거짓말한다(P3 v1-6)
         name="setup-rollback-failure-swallowed",
         path="src/remote_ci_monitor/setup.py",
-        old="                plan.unrestored.append(written.path)\n",
-        new="                pass\n",
+        old="            plan.unrestored.append(written.path)\n",
+        new="            pass\n",
         tests=("tests/test_setup.py::test_tr7_a_rollback_that_fails_is_named",),
     ),
     Mutant(
@@ -20893,23 +20893,15 @@ MUTANTS = (
         # M17 PR4 — 연 코디네이터 명령(`serve` · `token`)을 Windows 에서 다시 거절한다(WM11)
         name="win-coordinator-command-refused-again",
         path="src/remote_ci_monitor/cli.py",
-        old='    what = None\n    if args.command == "setup"',
+        old='    데이터 폴더 · DB · 키 · 서비스 파일을 만들기 전에 부른다."""\n    return None\n',
         new=(
-            '    what = f"rcm {args.command}" if args.command in ("serve", "token") else None\n'
-            '    if args.command == "setup"'
+            '    데이터 폴더 · DB · 키 · 서비스 파일을 만들기 전에 부른다."""\n'
+            '    return f"rcm {args.command}" if args.command in ("serve", "token") else None\n'
         ),
         tests=(
             "tests/test_m17_pr4_gate.py::"
             "test_wm11_the_windows_gate_lets_every_coordinator_command_through",
         ),
-    ),
-    Mutant(
-        # 물어서 고른 코디네이터 역할을 거절하지 않는다 — 설치가 서버를 세우려 한다(§4.10)
-        name="win-chosen-server-role-not-refused",
-        path="src/remote_ci_monitor/setup.py",
-        old='    if world.platform == "win32" and role in core.SERVER_ROLES:',
-        new="    if False and role in core.SERVER_ROLES:",
-        tests=("tests/test_win_commands.py::test_nw30_a_role_chosen_at_the_prompt_is_refused_too",),
     ),
     Mutant(
         # M17 R2 — Windows 용 rcmw 가 생겼으니 관문은 거절하지 않는다. 다시 거절하면
@@ -25030,9 +25022,11 @@ MUTANTS = (
         # 말을 쓰기와 같은 try 안에서 한다 — 쓴 뒤의 Ctrl-C 가 「아무것도 안 썼다」 가 된다
         name="m9-announce-inside-write-try",
         path="src/remote_ci_monitor/setup.py",
-        old="        _write(plan)  # ⑤\n",
+        old="            written = _write(plan)  # ⑤\n",
         new=(
-            "        _write(plan)  # ⑤\n        if auto:\n            _announce_main(world, plan)\n"
+            "            written = _write(plan)  # ⑤\n"
+            "            if auto:\n"
+            "                _announce_main(world, plan)\n"
         ),
         tests=(
             "tests/test_setup_first_install.py::test_ho21_ctrl_c_while_announcing_the_main_is_not_nothing_was_written",
@@ -34658,6 +34652,113 @@ MUTANTS = (
         tests=(
             "tests/test_release_driver_cancel_m15.py::"
             "test_rq71_abort_cancels_both_cached_jobs_and_keeps_the_cache_when_one_fails",
+        ),
+    ),
+    # ── M17 PR7 — 승격된 단계(`elevated.py` · `installed.py`)의 안전 규칙 여덟 ──────────────
+    Mutant(
+        # 같은 이름의 다른 작업을 거절하지 않고 덮어쓴다(WM42)
+        name="win-task-overwrites-foreign",
+        path="src/remote_ci_monitor/elevated.py",
+        old="        elif found is not None:  # mutcheck: win-task-overwrites-foreign\n",
+        new="        elif False:\n",
+        tests=(
+            "tests/test_m17_pr7_elevated.py::"
+            "test_wm42_a_task_whose_program_is_another_is_never_overwritten",
+            "tests/test_m17_pr7_elevated.py::"
+            "test_wm42_a_task_of_another_account_is_never_overwritten",
+        ),
+    ),
+    Mutant(
+        # 방화벽 규칙을 포트가 아니라 파이썬 프로그램에 묶는다 — 업그레이드로 경로가 바뀌면 규칙이
+        # 맞지 않는다(WM108)
+        name="win-firewall-rule-bound-to-program",
+        path="src/remote_ci_monitor/elevated.py",
+        old='                "Any",  # mutcheck: win-firewall-rule-bound-to-program\n',
+        new='                __import__("sys").executable,\n',
+        tests=(
+            "tests/test_m17_pr7_elevated.py::"
+            "test_wm108_a_rule_is_bound_to_a_port_and_never_to_a_program",
+        ),
+    ),
+    Mutant(
+        # 포트가 바뀌면 기록한 규칙이 아니라 표시 이름이 같은 규칙을 지운다 — 남의 규칙이 지워진다
+        # (WM127)
+        name="win-firewall-removes-unrecorded-rule",
+        path="src/remote_ci_monitor/elevated.py",
+        old="                self.unmake(entry)  # mutcheck: win-firewall-removes-unrecorded-rule\n",  # noqa: E501
+        new='                self.world.firewall_remove(display=f"rcm {installed.tcp_port(name)}")\n',  # noqa: E501
+        tests=(
+            "tests/test_m17_pr7_elevated.py::"
+            "test_wm127_a_new_port_removes_only_the_recorded_rule_and_never_an_unrecorded_one",
+        ),
+    ),
+    Mutant(
+        # 승격된 쪽이 사용자가 쓸 수 있는 `%LOCALAPPDATA%` 의 파일을 믿고 그 이름의 규칙을 지운다
+        # (WM138)
+        name="win-elevated-trusts-user-state",
+        path="src/remote_ci_monitor/elevated.py",
+        old="        doc = self.store.snapshot()  # mutcheck: win-elevated-trusts-user-state\n",
+        new=(
+            "        doc = self.store.snapshot()\n"
+            "        import os as _os\n"
+            '        _user = Path(_os.environ.get("LOCALAPPDATA", "")) / "rcm" / "state"\n'
+            "        try:\n"
+            '            for _n in json.loads((_user / "firewall.json").read_text("utf-8"))["rules"]:\n'  # noqa: E501
+            '                if _n != "*":\n'
+            "                    self.world.firewall_remove(_n)\n"
+            "        except (OSError, ValueError, KeyError):\n"
+            "            pass\n"
+        ),
+        tests=(
+            "tests/test_m17_pr7_elevated.py::"
+            "test_wm138_the_elevated_side_reads_the_record_and_nothing_a_user_can_write",
+        ),
+    ),
+    Mutant(
+        # 기록된 이름이 rcm 규칙 이름인지 보지 않고 찾아 지운다 — `*` 같은 이름이 닿는다(WM139)
+        name="win-firewall-name-not-validated",
+        path="src/remote_ci_monitor/elevated.py",
+        old="        why = installed.rule_problem(name)  # mutcheck: win-firewall-name-not-validated\n",  # noqa: E501
+        new="        why = None\n",
+        tests=(
+            "tests/test_m17_pr7_elevated.py::"
+            "test_wm139_a_recorded_name_that_is_not_a_rule_rcm_makes_is_never_looked_up_or_removed",
+        ),
+    ),
+    Mutant(
+        # 망 범주를 바꾸는 명령에 프로필 이름을 싣는다 — 이름은 남이 정한 글자다(WM140)
+        name="win-profile-name-in-command",
+        path="src/remote_ci_monitor/elevated.py",
+        old='            self.world.set_category(index, "Private")  # mutcheck: win-profile-name-in-command\n',  # noqa: E501
+        new='            self.world.set_category(name, "Private")\n',
+        tests=(
+            "tests/test_m17_pr7_elevated.py::"
+            "test_wm140_the_profile_name_never_reaches_a_command_and_one_profile_changes",
+        ),
+    ),
+    Mutant(
+        # `%ProgramData%\rcm` 가 있으면 누가 만들었든 그대로 믿는다 — 사용자가 쓸 수 있는 폴더의
+        # `installed.json` 을 승격된 쪽이 읽는다(WM161)
+        name="win-programdata-folder-trusted-as-is",
+        path="src/remote_ci_monitor/installed.py",
+        old="            problem = self._problem(base)  # mutcheck: win-programdata-folder-trusted-as-is\n",  # noqa: E501
+        new="            problem = None\n",
+        tests=(
+            "tests/test_m17_pr7_installed.py::"
+            "test_wm161_a_folder_the_user_owns_is_moved_aside_and_made_again",
+            "tests/test_m17_pr7_installed.py::"
+            "test_wm161_a_link_is_moved_aside_and_what_it_points_to_is_left_alone",
+        ),
+    ),
+    Mutant(
+        # 되돌리기를 기록한 계정과 다른 관리자에게도 해 준다(WM178)
+        name="win-different-admin-accepted",
+        path="src/remote_ci_monitor/elevated.py",
+        old="            if not _same_sid(recorded, token):  # mutcheck: win-different-admin-accepted\n",  # noqa: E501
+        new="            if False:\n",
+        tests=(
+            "tests/test_m17_pr7_elevated.py::"
+            "test_wm178_a_revert_from_another_administrator_changes_nothing",
         ),
     ),
 )

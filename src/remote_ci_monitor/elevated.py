@@ -386,7 +386,7 @@ class _Run:
             recorded = self.store.snapshot().get("worker_sid")
             if not isinstance(recorded, str) or not recorded:
                 self.stop(NO_RECORD_LINE)
-            if not _same_sid(recorded, token):
+            if not _same_sid(recorded, token):  # mutcheck: win-different-admin-accepted
                 self.stop(WORKER_ACCOUNT_LINE)
             return
 
@@ -394,7 +394,7 @@ class _Run:
             recorded = doc.get("worker_sid")
             if recorded is None:
                 doc["worker_sid"] = req.user_sid
-            elif not _same_sid(recorded, req.user_sid):  # mutcheck: win-different-admin-accepted
+            elif not _same_sid(recorded, req.user_sid):
                 raise _Stop(WORKER_ACCOUNT_LINE)
             elif req.revert and not _same_sid(recorded, token):
                 raise _Stop(WORKER_ACCOUNT_LINE)
@@ -404,7 +404,7 @@ class _Run:
     # 되돌리기(WM126 · WM128 · WM138 · WM139)
 
     def revert(self) -> None:
-        doc = self.store.snapshot()
+        doc = self.store.snapshot()  # mutcheck: win-elevated-trusts-user-state
         for entry in _section(doc, "firewall", "rules"):
             self.unmake(entry)
         for entry in _section(doc, "network", "profiles"):
@@ -496,7 +496,7 @@ class _Run:
             return
         if found is not None and spec.replace and self.is_our_keeper(found, wanted, words):
             self.say(f"the task {label} is rcm's own and only its arguments differ; replacing it")
-        elif found is not None:  # 같은 이름의 다른 작업은 덮지 않는다
+        elif found is not None:  # mutcheck: win-task-overwrites-foreign
             by_hand = (
                 f"schtasks /End /TN {label}",
                 f"schtasks /Delete /TN {label}",
@@ -563,7 +563,7 @@ class _Run:
             name = entry.get("name") if isinstance(entry, dict) else None
             # 포트가 바뀌면 기록된 옛 규칙 하나만 지운다. 표시 이름이 같은 남의 규칙은 둔다
             if isinstance(name, str) and installed.tcp_port(name) not in (None, port):
-                self.unmake(entry)
+                self.unmake(entry)  # mutcheck: win-firewall-removes-unrecorded-rule
         for name, display, protocol, number in (tcp, FIREWALL_MDNS):
             self.make(name, display, protocol, number)
 
@@ -582,7 +582,13 @@ class _Run:
         mark = {"name": name, "state": "intent"}
         self.store.update(lambda d: _upsert(d, "firewall", "rules", dict(mark), "name"))
         try:
-            ok, why = self.world.firewall_new(name, display, protocol, port, "Any")
+            ok, why = self.world.firewall_new(
+                name,
+                display,
+                protocol,
+                port,
+                "Any",  # mutcheck: win-firewall-rule-bound-to-program
+            )
         except OSError as e:
             ok, why = False, str(e.strerror or e)
         if not ok:
@@ -646,7 +652,7 @@ class _Run:
         )
         index = profile["index"]  # 방금 다시 읽은 정수 색인 — 이름은 명령에 가지 않는다
         try:
-            self.world.set_category(index, "Private")
+            self.world.set_category(index, "Private")  # mutcheck: win-profile-name-in-command
             now = [p for p in self.world.profiles() if p["guid"].casefold() == guid.casefold()]
             if len(now) != 1 or now[0]["category"] != "Private":
                 raise OSError("the category did not change")
