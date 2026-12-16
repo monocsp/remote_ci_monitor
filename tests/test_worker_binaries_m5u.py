@@ -977,7 +977,9 @@ def test_rw22_the_example_and_the_template_carry_the_key_and_the_changelog_names
         at = text.index(key)
         blocks.append(text[at : text.index("\n\n", at)])
     assert blocks[0] == blocks[1], "the example and the template say the same"
-    assert f"<version>/{TARGET}/rcmw and <version>/{wb.SUMS_NAME}" in blocks[0]
+    for target in wb.SERVED_TARGETS:  # 내주는 target 마다 자기 파일 이름으로 적는다(M17 R3)
+        assert f"<version>/{target}/{wb.binary_name(target)}" in blocks[0], target
+    assert f"<version>/{wb.SUMS_NAME}" in blocks[0]
     assert "Unset: Rust workers run the Python worker" in blocks[0]
     unreleased = _m5u_changelog()
     assert "`[server] worker_binaries_dir`" in unreleased
