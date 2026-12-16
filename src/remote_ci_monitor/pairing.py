@@ -246,10 +246,16 @@ def load_or_create_pair_key(
     except OSError as e:
         _unlink_quietly(tmp)  # mutcheck: pair-key-link-falls-back-to-rename
         name = errno.errorcode.get(e.errno or 0, str(e.errno))
+        if winapi.IS_WINDOWS:  # `umask` · `head` 는 Windows 에 없다 — 접근 목록은 직접 만들 수 없다
+            fix = "put data_dir on a local NTFS disk (not a network share, FAT or exFAT)"
+        else:
+            fix = (
+                "put data_dir on a local disk, or create the key yourself: "
+                f"(umask 077; head -c 32 /dev/urandom > {final})"
+            )
         raise PairKeyError(
             f"{final}: cannot create it here — this filesystem does not support hard links "
-            f"({name}); put data_dir on a local disk, or create the key yourself: "
-            f"(umask 077; head -c 32 /dev/urandom > {final})"
+            f"({name}); {fix}"
         ) from e
     _unlink_quietly(tmp)
     _fsync_dir(data_dir)

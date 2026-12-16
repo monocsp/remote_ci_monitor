@@ -187,3 +187,31 @@ def test_wm14_a_real_junction_in_the_place_of_the_key_is_refused(tmp_path):
     with pytest.raises(PairKeyError, match="symbolic link or junction"):
         pairing.load_or_create_pair_key(tmp_path, Store())
     assert not any(tmp_path.glob(f"{PAIR_KEY_FILE}.tmp-*"))
+
+
+def test_a_filesystem_without_hard_links_gets_a_windows_hint_not_a_posix_command(
+    pc, tmp_path, monkeypatch
+):
+    # 1 차 검토 (b): `umask 077; head -c 32 /dev/urandom` 는 Windows 에서 돌지 않는다
+    def no_links(src, dst):
+        raise OSError(1, "Function not supported")
+
+    monkeypatch.setattr(os, "link", no_links)
+    with pytest.raises(PairKeyError) as refused:
+        pairing.load_or_create_pair_key(tmp_path, Store())
+    text = str(refused.value)
+    assert "umask" not in text and "/dev/urandom" not in text and "head -c" not in text
+    assert "NTFS" in text and "does not support hard links" in text
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX file calls")
+def test_a_posix_filesystem_without_hard_links_keeps_the_shell_hint(monkeypatch, tmp_path):
+    monkeypatch.setattr(winapi, "IS_WINDOWS", False)
+
+    def no_links(src, dst):
+        raise OSError(1, "Function not supported")
+
+    monkeypatch.setattr(os, "link", no_links)
+    with pytest.raises(PairKeyError) as refused:
+        pairing.load_or_create_pair_key(tmp_path, Store())
+    assert "umask 077; head -c 32 /dev/urandom" in str(refused.value)
