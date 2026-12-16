@@ -245,8 +245,8 @@ def test_d1_rcmw_on_windows_matches_the_python_worker_wire(make_rig, built, tmp_
     problems = wg.compare(
         python_lines, rust_lines, wg.load_allowed(), impl="rust", platform="win32"
     )
-    # 잡 안의 순서(manifest 와 phase 가 서로 앞선다)는 Python 워커도 실행마다 바뀐다 — WM74 시험과 같다.
-    # 줄 · 값 · 머리 · 본문과 시작 순서는 그대로 견준다
+    # 잡 안의 순서(manifest 와 phase 가 서로 앞선다)는 Python 워커도 실행마다 바뀐다 —
+    # WM74 시험과 같다. 줄 · 값 · 머리 · 본문과 시작 순서는 그대로 견준다
     problems = [p for p in problems if not (p.startswith("job ") and " order differs" in p)]
     assert problems == []
 
