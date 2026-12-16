@@ -305,7 +305,7 @@ SSH_HINTS = {
 
 
 def read_installed(*, windows: bool | None = None) -> dict[str, Any]:
-    """`%ProgramData%\\rcm\\installed.json`(승격된 단계가 쓰고 사용자도 읽는다, M14 §4.5).
+    """`%ProgramData%\\rcm\\installed.json`(승격된 단계가 쓰고 사용자도 읽는다, M17 §4.5).
     Windows 가 아니거나 읽을 수 없으면 빈 사전이다."""
     if not (winapi.IS_WINDOWS if windows is None else windows):
         return {}

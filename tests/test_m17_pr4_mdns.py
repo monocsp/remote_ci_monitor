@@ -1,5 +1,5 @@
-"""M14 PR4 — Windows 의 mDNS 광고와 찾기는 IPv4 인터페이스마다 따로 보낸다
-(`docs/m14-workplan.md` §4.1, F29 · F53, 결정 719). WM20 의 단위 쪽.
+"""M17 PR4 — Windows 의 mDNS 광고와 찾기는 IPv4 인터페이스마다 따로 보낸다
+(`docs/m17-workplan.md` §4.1, F29 · F53, 결정 757). WM20 의 단위 쪽.
 
 이 PC 에서 잰 값이 근거다: 기본 경로 인터페이스가 Tailscale 이라 `224.0.0.251` 로 보낸 질의가
 Wi-Fi 로는 나가지 않았다. 그래서 Windows 는 인터페이스마다 `IP_MULTICAST_IF` 를 바꿔 가며

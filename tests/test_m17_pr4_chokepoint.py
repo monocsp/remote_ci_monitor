@@ -1,5 +1,5 @@
-"""M14 PR4 — 서버 쪽 모듈은 파일을 바꾸고 지울 때 `fsops` 한 길목만 쓴다 (`docs/m14-workplan.md`
-§4.1, F17, 결정 715).
+"""M17 PR4 — 서버 쪽 모듈은 파일을 바꾸고 지울 때 `fsops` 한 길목만 쓴다 (`docs/m17-workplan.md`
+§4.1, F17, 결정 753).
 
 Windows 는 누가 읽는 중인 파일을 바꾸거나 지울 수 없다(WinError 5 · 32). 그래서 서버가 다루는
 `os.replace` · `os.rename` · `shutil.rmtree` · `Path.unlink` 는 모두 `fsops` 를 지나야 2 초까지 다시

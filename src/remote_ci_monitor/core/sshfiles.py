@@ -48,7 +48,7 @@ LINE_RE = re.compile(
     r" rcm-managed pair:([0-9a-f]{32})"
 )
 #: 서브가 보내는 `why` 낱말(§4.12). 메인이 더하는 `alias_taken` · `device_ssh_off` 는 없다.
-#: `windows` 는 1.0.x 서브가 보내는 옛 낱말이라 받기만 한다(M14 §4.4 — 새 서브는 `sshd_off`)
+#: `windows` 는 1.0.x 서브가 보내는 옛 낱말이라 받기만 한다(M17 §4.4 — 새 서브는 `sshd_off`)
 WHY_FROM_SUB = frozenset(
     {
         "sshd_off",
@@ -79,7 +79,7 @@ def path_safe(path: str) -> bool:
 
 
 def fwd(path: Path | str) -> str:
-    """Windows 에서는 역슬래시를 `/` 로 바꾼 경로 글자. ssh 설정은 이 꼴을 읽는다(M14 §4.4). 그 밖의
+    """Windows 에서는 역슬래시를 `/` 로 바꾼 경로 글자. ssh 설정은 이 꼴을 읽는다(M17 §4.4). 그 밖의
     OS 에서는 역슬래시도 파일 이름의 글자라 그대로 둔다."""
     text = str(path)
     return text.replace("\\", "/") if winapi.IS_WINDOWS else text
@@ -99,7 +99,7 @@ def make_folder(path: Path | str) -> None:
             f"{folder} does not exist"
         )  # 없는 드라이브 · 루트 — 거슬러 오를 곳이 없다
     # 없는 부모도 같은 식으로 만든다 — 승격된 프로세스가 `mkdir` 로 만들면 소유자가
-    # Administrators 가 될 수 있어 승격 없는 워커가 나중에 못 쓴다(M14 PR9 의 한 번 승격)
+    # Administrators 가 될 수 있어 승격 없는 워커가 나중에 못 쓴다(M17 PR9 의 한 번 승격)
     make_folder(folder.parent)
     from remote_ci_monitor import winfiles
 
@@ -262,7 +262,7 @@ def atomic_write(path: Path | str, data: bytes, *, mode: int | None = None) -> N
     folder = target.parent
     if winapi.IS_WINDOWS:
         # 모드 비트도 `fchmod` 도 없다 — 나 · SYSTEM · Administrators 만 적힌 접근 목록으로 쓴다.
-        # sshd 가 키 파일에 요구하는 소유자 · 접근 목록과 같다(M14 §4.4)
+        # sshd 가 키 파일에 요구하는 소유자 · 접근 목록과 같다(M17 §4.4)
         from remote_ci_monitor import winfiles
 
         make_folder(folder)

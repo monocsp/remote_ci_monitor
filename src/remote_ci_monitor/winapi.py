@@ -755,7 +755,7 @@ def announce_environment() -> None:
 
 
 def exclusive_bind(sock: Any) -> None:
-    """바인드하기 **전에** 이 소켓이 포트를 독점하게 한다(`SO_EXCLUSIVEADDRUSE`, M14 결정 725).
+    """바인드하기 **전에** 이 소켓이 포트를 독점하게 한다(`SO_EXCLUSIVEADDRUSE`, M17 결정 763).
 
     Windows 의 `SO_REUSEADDR` 는 두 번째 프로세스가 같은 포트에 바인드하게 둔다. 독점이면 둘째는
     「주소 사용 중」으로 실패한다. Windows 가 아니면 `OSError` 다."""
@@ -876,7 +876,7 @@ def ipv4_adapters() -> list[Adapter]:
     return found
 
 
-# ── 관리자 그룹 소속(M14 §4.4, F72 · F73) ─────────────────────────────────────
+# ── 관리자 그룹 소속(M17 §4.4, F72 · F73) ─────────────────────────────────────
 
 ADMINISTRATORS_SID = "S-1-5-32-544"
 

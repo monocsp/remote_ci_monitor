@@ -36,7 +36,7 @@ pub const KEYS: [&str; 22] = [
     "token",
     "tree_cache_max_bytes",
 ];
-/// Windows 앞단만 문서에 더하는 키(M14 R2, 결정 745) — 벡터의 `windows_keys`. POSIX rcmw 는 모르는
+/// Windows 앞단만 문서에 더하는 키(M17 R2, 결정 783) — 벡터의 `windows_keys`. POSIX rcmw 는 모르는
 /// 키로 거절한다
 pub const WINDOWS_KEYS: [&str; 1] = ["session_lock_by_front"];
 /// Windows rcmw 가 앞단에 알리는 종료 코드(벡터의 `windows_exit_codes`) — 다른 어느 종료 코드와도
@@ -120,7 +120,7 @@ pub struct Handoff {
     pub helper: Helper,
     /// 설정의 글(§4.7) — 세션 폴더 주인과 `server-moved.json` 의 `from`. 찾은 서버면 `auto`
     pub configured_server: String,
-    /// 세션 잠금을 Python 앞단이 쥔다(Windows, 결정 745). 참이면 rcmw 는 exec 하지 않고 종료 코드
+    /// 세션 잠금을 Python 앞단이 쥔다(Windows, 결정 783). 참이면 rcmw 는 exec 하지 않고 종료 코드
     /// (`EXIT_RESTART` · `EXIT_LEAVING` · `EXIT_LEFT`)로 앞단에 넘긴다
     pub session_lock_by_front: bool,
 }
@@ -172,7 +172,7 @@ pub fn parse_args(args: &[String]) -> Result<i32, String> {
     }
 }
 
-/// 인계 문서를 어디서 읽나 — POSIX 는 fd, Windows 는 상속 핸들(M14 R2)
+/// 인계 문서를 어디서 읽나 — POSIX 는 fd, Windows 는 상속 핸들(M17 R2)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
     Fd(i32),

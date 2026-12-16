@@ -90,7 +90,7 @@ def _reset_hint(path: Path) -> str:
 
 
 def _open_windows(path: Path) -> int:
-    """Windows 의 키 읽기(M14 §4.1): 링크 · 정션이면 따라가지 않고 거절하고, 연 파일의 접근 목록이
+    """Windows 의 키 읽기(M17 §4.1): 링크 · 정션이면 따라가지 않고 거절하고, 연 파일의 접근 목록이
     나 · SYSTEM · Administrators 만 읽게 하는지 읽기 **전에** 본다. 고칠 `icacls` 줄도 말한다.
     없으면 `FileNotFoundError` 를 그대로 올린다."""
     try:

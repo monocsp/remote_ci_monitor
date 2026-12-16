@@ -1,4 +1,4 @@
-"""M14 PR1 — 1.0.0 모듈이 Windows 에서 import 된다 (`docs/m14-workplan.md` §4.2, WM1).
+"""M17 PR1 — 1.0.0 모듈이 Windows 에서 import 된다 (`docs/m17-workplan.md` §4.2, WM1).
 
 맨 위에서 `import fcntl` 을 하던 모듈 다섯과 그것을 import 하는 여덟이 Windows 에서 뜨지 않았다.
 `windows_only` 가 아닌 짝은 `fcntl` 이 없는 척하고 같은 전수 import 를 해서 맥 · 리눅스에서도 돈다.

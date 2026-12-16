@@ -1,4 +1,4 @@
-"""서버가 파일을 바꾸고 지우는 자리의 한 길목 (docs/m14-workplan.md §4.1 · F17 · 결정 715).
+"""서버가 파일을 바꾸고 지우는 자리의 한 길목 (docs/m17-workplan.md §4.1 · F17 · 결정 753).
 
 POSIX 는 `os.replace` · `os.rename` · `shutil.rmtree` · `Path.unlink` 그대로다 — 한 줄도 다르지
 않다. Windows 는 누가 읽는 중인 파일을 바꾸거나 지울 수 없으므로(WinError 5 · 32) `winfiles` 가

@@ -1,5 +1,5 @@
-"""M14 PR4 — 서버 신원 키 `pair.key` 가 Windows 에서 접근 목록(ACL)으로 비공개다
-(`docs/m14-workplan.md` §4.1, F13, 결정 714). WM12 · WM13 · WM14.
+"""M17 PR4 — 서버 신원 키 `pair.key` 가 Windows 에서 접근 목록(ACL)으로 비공개다
+(`docs/m17-workplan.md` §4.1, F13, 결정 752). WM12 · WM13 · WM14.
 
 `pc` 픽스처는 `winapi.IS_WINDOWS` 를 켜고 `winfiles` 의 진짜 API 부름 셋(`create_private` ·
 `private_problem` · `private_fix`)을 가짜로 바꾼다. 어느 OS 에서나 돈다. `windows_only` 가 붙은

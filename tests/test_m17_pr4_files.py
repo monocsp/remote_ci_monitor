@@ -1,5 +1,5 @@
-"""M14 PR4 — 서버가 파일을 바꾸고 지우고 만드는 자리의 Windows 갈래 (`docs/m14-workplan.md` §4.1,
-F14 · F17 · F18 · F20 · F21, 결정 714 · 715 · 726). WM18 · WM19 · WM21 · WM22 · WM23 · WM24.
+"""M17 PR4 — 서버가 파일을 바꾸고 지우고 만드는 자리의 Windows 갈래 (`docs/m17-workplan.md` §4.1,
+F14 · F17 · F18 · F20 · F21, 결정 752 · 753 · 764). WM18 · WM19 · WM21 · WM22 · WM23 · WM24.
 
 `pc` 는 `winapi.IS_WINDOWS` 를 켜고 `winfiles` 의 진짜 Windows API 부름(`make_private_folder` ·
 `create_private` · `private_problem` · `owned_by_me` · `replace_problem`)을 가짜로 바꾼다.

@@ -43,7 +43,7 @@ else:
 
 IS_WINDOWS = sys.platform == "win32"
 #: Windows 의 빌드 잠금이 쥐는 한 바이트 자리 — 데이터 밖이라 잠금 파일을 읽고 쓰는 데 걸리지 않는다
-#: (`rcmw::os::LOCK_BYTE_OFFSET` 과 같은 값, M14 결정 738)
+#: (`rcmw::os::LOCK_BYTE_OFFSET` 과 같은 값, M17 결정 776)
 WINDOWS_LOCK_OFFSET = 1 << 40
 
 ROOT = Path(__file__).resolve().parents[1]

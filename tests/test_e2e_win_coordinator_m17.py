@@ -1,4 +1,4 @@
-"""e2e(win) — M14 PR4: 진짜 `rcm serve` 가 Windows 에서 뜨고 잡을 돌린다 (`docs/m14-workplan.md`
+"""e2e(win) — M17 PR4: 진짜 `rcm serve` 가 Windows 에서 뜨고 잡을 돌린다 (`docs/m17-workplan.md`
 §4.1, WM11 · WM16 · WM17).
 
 - WM11: `rcm init server` → `rcm token add` → `rcm serve` → 같은 PC 의 `rcm run demo`. 잡은

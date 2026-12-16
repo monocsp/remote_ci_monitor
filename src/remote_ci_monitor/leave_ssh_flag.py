@@ -1,4 +1,4 @@
-"""떠나기가 남기는 내용 없는 표시 `ssh-admin-wanted` (docs/m14-workplan.md §4.4, 결정 739 · 746).
+"""떠나기가 남기는 내용 없는 표시 `ssh-admin-wanted` (docs/m17-workplan.md §4.4, 결정 777 · 784).
 
 관리자 그룹 계정의 SSH 키는 `%ProgramData%\\ssh\\administrators_authorized_keys` 에 있고 그 파일은
 승격해야 고친다. 승격 없이 도는 워커는 그 줄을 뺄 수 없으므로 「바꿀 것이 있다」 는 표시만

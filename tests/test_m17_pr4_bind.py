@@ -1,5 +1,5 @@
-"""M14 PR4 — Windows 의 HTTP 서버는 포트를 독점해서 바인드한다 (`docs/m14-workplan.md` §4.1,
-F15, 결정 725). WM10 · WM97.
+"""M17 PR4 — Windows 의 HTTP 서버는 포트를 독점해서 바인드한다 (`docs/m17-workplan.md` §4.1,
+F15, 결정 763). WM10 · WM97.
 
 Windows 의 `SO_REUSEADDR` 는 두 번째 프로세스가 같은 포트에 바인드하게 둔다. 그래서 Windows 는
 `SO_EXCLUSIVEADDRUSE` 를 쓰고 `SO_REUSEADDR` 는 쓰지 않는다. 바인드가 「주소 사용 중」으로

@@ -269,7 +269,7 @@ class Computer:
         for name in ("HOME", "USERPROFILE"):
             monkeypatch.setenv(name, str(self.profile))
         monkeypatch.setenv("XDG_CONFIG_HOME", str(self.xdg))
-        # 워커 데이터의 기본 자리는 `%LOCALAPPDATA%` 아래다(M14 4.9) — 진짜 계정에선 프로필 아래다
+        # 워커 데이터의 기본 자리는 `%LOCALAPPDATA%` 아래다(M17 4.9) — 진짜 계정에선 프로필 아래다
         monkeypatch.setenv("LOCALAPPDATA", str(self.profile / "AppData" / "Local"))
         self.out = io.StringIO()
         self.now = 0.0

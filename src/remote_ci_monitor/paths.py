@@ -1,5 +1,5 @@
 """rcm 의 파일이 놓이는 기본 자리 — 설정 · 서버 데이터 · 워커 데이터 · 상태 · 캐시 · 로그
-(docs/m14-workplan.md §4.9, 결정 731 · 732 · 744).
+(docs/m17-workplan.md §4.9, 결정 769 · 770 · 782).
 
 환경을 읽으므로 `core/` 가 아니라 여기에 둔다. macOS 와 Linux 는 늘 지금 값이다
 (`~/.config/rcm` · `~/.local/share/rcm` · `~/.local/share/rcm-worker` · `~/.local/state/rcm` ·
@@ -10,7 +10,7 @@ Windows 의 새 배치는 `%LOCALAPPDATA%` 아래 `rcm/{config,data,worker,state
 그것이고 더 하는 일이 없다. 없으면 새 배치에 그 파일이 있는지 본다. 있으면 새 배치다. 새 배치에는
 없고 옛 배치(`%USERPROFILE%` 아래 POSIX 모양)에만 있으면 옛 배치를 쓰고 한 줄 안내한다. 둘 다
 있으면 새 배치를 쓰고 옛 경로를 말하는 경고를 한 줄 낸다. 둘 다 없으면 새 배치다. 이 모듈은
-파일을 옮기지 않는다. 옮기기는 설치기만 한다(결정 744).
+파일을 옮기지 않는다. 옮기기는 설치기만 한다(결정 782).
 
 새 뿌리의 `.moving.json` 이 옮기는 중이면(`phase` 가 `moving`, 또는 읽을 수 없거나 믿을 수
 없음) 자리를 고르지 않고 `Moving` 을 낸다. `waiting` 은 옮기는 중이 아니고, `enabling` 은 옮김이

@@ -1,4 +1,4 @@
-//! POSIX(macOS · Linux) 플랫폼 층(M14 R1, 결정 733). 지금 코드를 그대로 옮겨 담았다 — 호출하던 자리의
+//! POSIX(macOS · Linux) 플랫폼 층(M17 R1, 결정 771). 지금 코드를 그대로 옮겨 담았다 — 호출하던 자리의
 //! 본문이 이 함수들의 본문이다. 동작은 같고 POSIX 골든도 그대로다. 같은 이름의 Windows 짝은 `windows.rs`.
 
 use std::ffi::CString;

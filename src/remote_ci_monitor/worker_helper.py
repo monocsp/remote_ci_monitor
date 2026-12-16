@@ -34,7 +34,7 @@ from remote_ci_monitor import paths, winapi, winfiles
 
 try:
     import fcntl
-except ImportError:  # Windows — 잠금은 `winfiles` 가 한다(docs/m14-workplan.md §4.2)
+except ImportError:  # Windows — 잠금은 `winfiles` 가 한다(docs/m17-workplan.md §4.2)
     fcntl = None  # type: ignore[assignment]
 
 #: 도우미를 띄우는 `-c` 코드 — 네 줄. 앞단이 돈 패키지가 든 폴더를 `sys.path` 앞에 넣고 `main()` 을

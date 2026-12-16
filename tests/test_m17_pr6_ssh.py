@@ -1,4 +1,4 @@
-"""M14 PR6 — Windows 에서 SSH 양쪽(docs/m14-workplan.md §4.4, 결정 722 · 739).
+"""M17 PR6 — Windows 에서 SSH 양쪽(docs/m17-workplan.md §4.4, 결정 760 · 777).
 
 Windows 를 흉내 내는 시험이다. 가짜 `Env`(플랫폼 · 관리자 판정 · ACL 판정 · 표시)와 가짜 Windows
 파일 함수만 쓰므로 Linux 와 macOS 에서도 돈다. 진짜 Windows 에서만 도는 시험은 `skipif` 로 표시한다.

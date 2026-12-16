@@ -110,7 +110,7 @@ REPO_KEYS = ("name", "url", "token_file")
 #: `restart` 의 키(결정 393)
 RESTART_KEYS = ("argv", "drop_env", "stamp_env")
 
-#: Windows 앞단의 인계 문서에만 들어가는 키(M14 R2, 결정 745) — 벡터의 `windows_keys`
+#: Windows 앞단의 인계 문서에만 들어가는 키(M17 R2, 결정 783) — 벡터의 `windows_keys`
 WINDOWS_KEYS = ("session_lock_by_front",)
 #: Windows `rcmw` 가 앞단에 알리는 종료 코드(벡터의 `windows_exit_codes`) — 다른 종료 코드와
 #: 겹치지 않는다(0 · 1 · 2 · 3 · 125 · NTSTATUS 크래시 코드)
@@ -498,7 +498,7 @@ def handoff(
     doc["helper"] = {"argv": worker_helper.helper_argv(), "tail": list(follow_argv)}
     doc["configured_server"] = configured_server_text(cfg)
     if winapi.IS_WINDOWS if windows is None else windows:
-        # Windows 는 앞단이 세션 잠금을 쥐고 rcmw 는 그 잠금을 다시 잡지 않는다(결정 745)
+        # Windows 는 앞단이 세션 잠금을 쥐고 rcmw 는 그 잠금을 다시 잡지 않는다(결정 783)
         doc["session_lock_by_front"] = True  # mutcheck: rcmw-win-front-omits-lock-key
     return doc
 
@@ -539,7 +539,7 @@ def exec_rust(
     뒤 다시 뜬 앞단이 `RCM_WORKER_TOKEN` 을 다시 읽는다). 진짜 exec 는 돌아오지 않는다. 실패는
     `OSError` 를 그대로 올리고, 돌아오면(가짜) 넘긴 fd 를 닫는다."""
     if winapi.IS_WINDOWS:
-        # Windows 는 제자리에서 바꾸지 않는다 — 이 프로세스가 앞단으로 남아 자식을 띄운다(결정 734)
+        # Windows 는 제자리에서 바꾸지 않는다 — 이 프로세스가 앞단으로 남아 자식을 띄운다(결정 772)
         return run_front(binary, doc, follow_argv, environ=environ, execve=execve)
     fd = handoff_fd(doc)  # mutcheck: m5u-handoff-token-in-argv
     argv = [str(binary), "run", "--handoff-fd", str(fd), "--", *follow_argv]
@@ -742,15 +742,15 @@ def _run_rust(
     return 0  # 가짜 execve 가 돌아온 경우(시험)
 
 
-# ── Windows 앞단 (M14 R2) ─────────────────────────────────────────────────────
+# ── Windows 앞단 (M17 R2) ─────────────────────────────────────────────────────
 #
-# Windows 에서는 `execve` 로 제자리에서 바꾸지 않는다(결정 734). 이 프로세스(앞단)가 남아 `rcmw`
+# Windows 에서는 `execve` 로 제자리에서 바꾸지 않는다(결정 772). 이 프로세스(앞단)가 남아 `rcmw`
 # 를 Job Object 안의 자식으로 띄우고 끝나기를 기다린다. 앞단이 어떻게 죽든 커널이 `rcmw` 와 잡을
 # 끝낸다.
 #
 # - 인계 문서는 상속 핸들 하나로 준다(`--handoff-handle <n>`). 그 핸들과 표준 입출력만 상속한다.
 # - 워커 세션 잠금은 앞단이 쥔다. `rcmw` 가 재시작 · 따라가기 · 떠나기로 끝나고 새로 뜨는 사이에도
-#   치우기 · 알리미가 「살아 있음」으로 본다(결정 738 · 745). 잠금은 `data_dir` 아래 세션 폴더 하나
+#   치우기 · 알리미가 「살아 있음」으로 본다(결정 776 · 783). 잠금은 `data_dir` 아래 세션 폴더 하나
 #   (이름은 `data_dir` 에서 정해진다)의 `lock` 이고, 같은 `data_dir` 의 앞단은 하나뿐이다.
 # - `rcmw` 의 종료 코드 `restart` · `leaving` · `left` 에서만 잠금을 놓고 설치본을 다시 띄운다
 #   (그러면 떠나기 표식을 보고 알리미나 치우기가 된다). 그 밖의 코드(충돌 · 강제 종료)에서는 놓지

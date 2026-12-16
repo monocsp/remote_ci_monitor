@@ -6266,7 +6266,7 @@ MUTANTS = (
             "tests/test_mdns_servers_on_one_host.py::"
             "test_md2_the_responder_socket_also_listens_on_the_loopback",
             # md2 는 macOS 에서만 빨갛다 — 가입 목록의 끝이 루프백인 것은 어디서나 본다
-            "tests/test_m14_pr4_mdns.py::test_wm20_the_group_is_joined_on_every_windows_interface",
+            "tests/test_m17_pr4_mdns.py::test_wm20_the_group_is_joined_on_every_windows_interface",
         ),
     ),
     Mutant(
@@ -20612,7 +20612,7 @@ MUTANTS = (
         tests=("tests/test_win_install.py::test_nw128_nw129_another_task_is_refused",),
     ),
     Mutant(
-        # M14 PR4 — 연 코디네이터 명령(`serve` · `token`)을 Windows 에서 다시 거절한다(WM11)
+        # M17 PR4 — 연 코디네이터 명령(`serve` · `token`)을 Windows 에서 다시 거절한다(WM11)
         name="win-coordinator-command-refused-again",
         path="src/remote_ci_monitor/cli.py",
         old='    what = None\n    if args.command == "setup"',
@@ -20621,7 +20621,7 @@ MUTANTS = (
             '    if args.command == "setup"'
         ),
         tests=(
-            "tests/test_m14_pr4_gate.py::"
+            "tests/test_m17_pr4_gate.py::"
             "test_wm11_the_windows_gate_lets_every_coordinator_command_through",
         ),
     ),
@@ -20634,7 +20634,7 @@ MUTANTS = (
         tests=("tests/test_win_commands.py::test_nw30_a_role_chosen_at_the_prompt_is_refused_too",),
     ),
     Mutant(
-        # M14 R2 — Windows 용 rcmw 가 생겼으니 관문은 거절하지 않는다. 다시 거절하면
+        # M17 R2 — Windows 용 rcmw 가 생겼으니 관문은 거절하지 않는다. 다시 거절하면
         # `implementation = "rust"` 인 Windows 워커가 바이너리를 찾기 전에 멈춘다(WM63, 옛
         # `win-rust-worker-not-refused`)
         name="win-rust-worker-refused-again",
@@ -33301,7 +33301,7 @@ MUTANTS = (
         ),
     ),
     Mutant(
-        # M14 PR1 — 열 수 없는 잠금 파일을 「잠금 없이 계속」으로 읽는다(WM5)
+        # M17 PR1 — 열 수 없는 잠금 파일을 「잠금 없이 계속」으로 읽는다(WM5)
         name="win-lock-falls-back-to-no-lock",
         path="src/remote_ci_monitor/config_lock.py",
         old=(
@@ -33310,33 +33310,33 @@ MUTANTS = (
         ),
         new="            return None\n",
         tests=(
-            "tests/test_m14_pr1_locks.py::"
+            "tests/test_m17_pr1_locks.py::"
             "test_wm5_a_lock_file_that_cannot_be_opened_is_cannot_lock_not_no_lock",
         ),
     ),
     Mutant(
-        # M14 PR1 — 잠그는 바이트가 데이터 안(0 번)이라 다른 프로세스가 잠근 파일을 못 읽는다(WM95)
+        # M17 PR1 — 잠그는 바이트가 데이터 안(0 번)이라 다른 프로세스가 잠근 파일을 못 읽는다(WM95)
         name="win-lock-byte-inside-data",
         path="src/remote_ci_monitor/winfiles.py",
         old="LOCK_OFFSET = 2**40\n",
         new="LOCK_OFFSET = 0\n",
         tests=(
-            "tests/test_m14_pr1_locks.py::"
+            "tests/test_m17_pr1_locks.py::"
             "test_wm95_the_lock_byte_lies_outside_the_data_and_the_data_stays_readable",
         ),
     ),
     Mutant(
-        # M14 PR1 — 소유자 검사가 늘 참이다. 남의 파일도 내 것으로 센다(WM8 의 단위 짝)
+        # M17 PR1 — 소유자 검사가 늘 참이다. 남의 파일도 내 것으로 센다(WM8 의 단위 짝)
         name="win-owner-check-always-true",
         path="src/remote_ci_monitor/winfiles.py",
         old="    return owner == me\n",
         new="    return True\n",
         tests=(
-            "tests/test_m14_pr1_locks.py::test_wm8_the_owner_is_compared_with_my_sid_not_assumed",
+            "tests/test_m17_pr1_locks.py::test_wm8_the_owner_is_compared_with_my_sid_not_assumed",
         ),
     ),
     Mutant(
-        # M14 PR1 — 잠근 뒤 fd 의 위치가 잠금 바이트에 남는다. 그 fd 로 쓰면 파일이 1 TB 가 된다
+        # M17 PR1 — 잠근 뒤 fd 의 위치가 잠금 바이트에 남는다. 그 fd 로 쓰면 파일이 1 TB 가 된다
         # (WM122)
         name="win-lock-fd-left-at-lock-byte",
         path="src/remote_ci_monitor/winfiles.py",
@@ -33352,12 +33352,12 @@ MUTANTS = (
             "        if e.errno in (errno.EACCES, errno.EDEADLK):\n"
         ),
         tests=(
-            "tests/test_m14_pr1_locks.py::"
+            "tests/test_m17_pr1_locks.py::"
             "test_wm122_try_lock_and_unlock_leave_the_position_at_zero_and_the_size_alone",
         ),
     ),
     Mutant(
-        # Windows 잠금 바이트를 다른 자리로 옮긴다 — Python `winfiles` 와 서로 못 본다(M14 R1, WM78)
+        # Windows 잠금 바이트를 다른 자리로 옮긴다 — Python `winfiles` 와 서로 못 본다(M17 R1, WM78)
         name="rcmw-win-lock-not-shared-with-python",
         path="rust/rcmw/src/os/mod.rs",
         old=(
@@ -33369,33 +33369,33 @@ MUTANTS = (
         runner="cargo",
     ),
     Mutant(
-        # M14 PR3 — 옛 배치에만 있는 파일을 못 본 척하고 새 배치를 쓴다. 1.1.0 으로 따라간 워커가
+        # M17 PR3 — 옛 배치에만 있는 파일을 못 본 척하고 새 배치를 쓴다. 1.1.0 으로 따라간 워커가
         # 설정과 데이터를 잃은 것처럼 보인다(WM107)
         name="win-paths-old-layout-ignored",
         path="src/remote_ci_monitor/paths.py",
         old="    if old_has and not new_has:  # mutcheck: win-paths-old-layout-ignored\n",
         new="    if False:  # mutcheck: win-paths-old-layout-ignored\n",
         tests=(
-            "tests/test_m14_pr3_paths.py::"
+            "tests/test_m17_pr3_paths.py::"
             "test_wm107_an_old_only_worker_keeps_running_on_the_old_places",
-            "tests/test_m14_pr3_paths.py::test_wm107_each_place_is_chosen_by_its_own_files",
+            "tests/test_m17_pr3_paths.py::test_wm107_each_place_is_chosen_by_its_own_files",
         ),
     ),
     Mutant(
-        # M14 PR3 — 사람이 준 자리(`XDG_*`)를 버리고 새 · 옛 배치의 판정으로 간다. 준 자리가
+        # M17 PR3 — 사람이 준 자리(`XDG_*`)를 버리고 새 · 옛 배치의 판정으로 간다. 준 자리가
         # 무시된다(WM70)
         name="win-paths-explicit-config-overridden",
         path="src/remote_ci_monitor/paths.py",
         old="        return explicit  # mutcheck: win-paths-explicit-config-overridden\n",
         new="        pass  # mutcheck: win-paths-explicit-config-overridden\n",
         tests=(
-            "tests/test_m14_pr3_paths.py::"
+            "tests/test_m17_pr3_paths.py::"
             "test_wm70_a_place_the_person_gave_wins_and_nothing_else_happens",
-            "tests/test_m14_pr3_paths.py::test_the_explicit_place_wins_even_while_moving",
+            "tests/test_m17_pr3_paths.py::test_the_explicit_place_wins_even_while_moving",
         ),
     ),
     Mutant(
-        # M14 PR3 — `.moving.json` 이 옮기는 중이어도 자리를 고른다. 옮기는 동안 다른 창의 명령이 옛
+        # M17 PR3 — `.moving.json` 이 옮기는 중이어도 자리를 고른다. 옮기는 동안 다른 창의 명령이 옛
         # 자리에 새 파일을 만든다(WM119)
         name="win-moving-marker-ignored-by-runtime",
         path="src/remote_ci_monitor/paths.py",
@@ -33405,12 +33405,12 @@ MUTANTS = (
         ),
         new="    if False:  # mutcheck: win-moving-marker-ignored-by-runtime\n",
         tests=(
-            "tests/test_m14_pr3_paths.py::test_wm119_while_moving_no_place_is_chosen",
-            "tests/test_m14_pr3_paths.py::test_wm151_a_marker_that_cannot_be_trusted_counts_as_moving",
+            "tests/test_m17_pr3_paths.py::test_wm119_while_moving_no_place_is_chosen",
+            "tests/test_m17_pr3_paths.py::test_wm151_a_marker_that_cannot_be_trusted_counts_as_moving",
         ),
     ),
     Mutant(
-        # M14 PR3 — `phase: "enabling"` 도 옮기는 중으로 본다. 7 단계에서 뜬 워커가 막혀 종료 1 로
+        # M17 PR3 — `phase: "enabling"` 도 옮기는 중으로 본다. 7 단계에서 뜬 워커가 막혀 종료 1 로
         # 되풀이된다(WM171)
         name="win-runtime-blocks-enabling-marker",
         path="src/remote_ci_monitor/paths.py",
@@ -33423,12 +33423,12 @@ MUTANTS = (
             "        raise Moving\n"
         ),
         tests=(
-            "tests/test_m14_pr3_paths.py::"
+            "tests/test_m17_pr3_paths.py::"
             "test_wm171_an_enabling_marker_means_the_move_is_done_and_the_new_layout_runs",
         ),
     ),
     Mutant(
-        # M14 PR3 — 설정 폴더를 파일 이름 없이 폴더째로 본다. 옛 worker.toml 과 새 client.toml 이
+        # M17 PR3 — 설정 폴더를 파일 이름 없이 폴더째로 본다. 옛 worker.toml 과 새 client.toml 이
         # 섞이면 한 파일이 없는 배치로 가서 `rcm leave` 가 없는 설정을 가리킨다(P3 1라운드 F1)
         name="win-paths-config-file-name-ignored",
         path="src/remote_ci_monitor/paths.py",
@@ -33438,24 +33438,24 @@ MUTANTS = (
         ),
         new="        names = _CONFIG_FILES  # mutcheck: win-paths-config-file-name-ignored\n",
         tests=(
-            "tests/test_m14_pr3_paths.py::test_wm68_a_mixed_layout_is_chosen_file_by_file",
-            "tests/test_m14_pr3_paths.py::test_wm68_leave_finds_the_worker_toml_where_it_is",
+            "tests/test_m17_pr3_paths.py::test_wm68_a_mixed_layout_is_chosen_file_by_file",
+            "tests/test_m17_pr3_paths.py::test_wm68_leave_finds_the_worker_toml_where_it_is",
         ),
     ),
     Mutant(
-        # M14 PR3 — 표지의 `names` 를 닫힌 목록과 견주지 않는다. 목록 밖의 이름이 든 표지를 믿는다
+        # M17 PR3 — 표지의 `names` 를 닫힌 목록과 견주지 않는다. 목록 밖의 이름이 든 표지를 믿는다
         # (P3 2라운드 R2-3)
         name="win-marker-names-not-closed",
         path="src/remote_ci_monitor/paths.py",
         old="        if any(n not in MOVE_NAMES for n in names):\n",
         new="        if False:\n",
         tests=(
-            "tests/test_m14_pr3_paths.py::"
+            "tests/test_m17_pr3_paths.py::"
             "test_wm151_a_name_or_task_outside_the_closed_lists_is_not_trusted",
         ),
     ),
     Mutant(
-        # M14 PR3 — 표지의 `tasks` 를 rcm 의 두 작업 이름과 bool 에 견주지 않는다
+        # M17 PR3 — 표지의 `tasks` 를 rcm 의 두 작업 이름과 bool 에 견주지 않는다
         name="win-marker-tasks-not-closed",
         path="src/remote_ci_monitor/paths.py",
         old=(
@@ -33464,37 +33464,37 @@ MUTANTS = (
         ),
         new="        if False:\n",
         tests=(
-            "tests/test_m14_pr3_paths.py::"
+            "tests/test_m17_pr3_paths.py::"
             "test_wm151_a_name_or_task_outside_the_closed_lists_is_not_trusted",
         ),
     ),
     Mutant(
-        # M14 PR3 — 서버 설정이 기본 data_dir 을 처음 고른 값으로 두지 않고 접근마다 다시 고른다.
+        # M17 PR3 — 서버 설정이 기본 data_dir 을 처음 고른 값으로 두지 않고 접근마다 다시 고른다.
         # 도는 서버에 표지가 생기면 레인 스레드가 Moving 으로 끝난다
         name="win-config-data-dir-not-remembered",
         path="src/remote_ci_monitor/config.py",
         old='            chosen = self.__dict__.get("_chosen_data_dir")\n',
         new="            chosen = None\n",
         tests=(
-            "tests/test_m14_pr3_paths.py::"
+            "tests/test_m17_pr3_paths.py::"
             "test_wm119_a_config_object_keeps_the_place_it_chose_first",
-            "tests/test_m14_pr3_paths.py::"
+            "tests/test_m17_pr3_paths.py::"
             "test_wm119_a_config_that_chose_before_the_marker_ignores_a_layout_change",
         ),
     ),
     Mutant(
-        # M14 PR3 — 워커 설정이 기본 data_path 를 접근마다 다시 고른다
+        # M17 PR3 — 워커 설정이 기본 data_path 를 접근마다 다시 고른다
         name="win-worker-data-path-not-remembered",
         path="src/remote_ci_monitor/config.py",
         old='            chosen = self.__dict__.get("_chosen_data_path")\n',
         new="            chosen = None\n",
         tests=(
-            "tests/test_m14_pr3_paths.py::"
+            "tests/test_m17_pr3_paths.py::"
             "test_wm119_a_config_object_keeps_the_place_it_chose_first",
         ),
     ),
     Mutant(
-        # M14 PR3 — golive 가 서버에 보내기 전에 제출 기록 자리를 정하지 않는다. 옮기는 중인
+        # M17 PR3 — golive 가 서버에 보내기 전에 제출 기록 자리를 정하지 않는다. 옮기는 중인
         # 컴퓨터가 서버에 잡을 만든 뒤에야 멈춘다
         name="win-golive-state-path-precheck-removed",
         path="src/remote_ci_monitor/cli.py",
@@ -33510,37 +33510,37 @@ MUTANTS = (
             '        resp = client.post_json(f"/api/repos/{repo}/release/golive", body) or {}\n'
         ),
         tests=(
-            "tests/test_m14_pr3_paths.py::"
+            "tests/test_m17_pr3_paths.py::"
             "test_wm119_release_golive_refuses_before_a_server_job_exists",
         ),
     ),
     Mutant(
-        # M14 PR3 — `rcm run` 이 서버에 보내기 전에 제출 기록 자리를 정하지 않는다. 옮기는 중인
+        # M17 PR3 — `rcm run` 이 서버에 보내기 전에 제출 기록 자리를 정하지 않는다. 옮기는 중인
         # 컴퓨터가 서버에 잡을 만든 뒤에야 멈춘다(P3 3라운드 F4)
         name="win-run-state-path-precheck-removed",
         path="src/remote_ci_monitor/cli.py",
         old="    submissions.state_path()\n    client = _client(args)\n",
         new="    client = _client(args)\n",
         tests=(
-            "tests/test_m14_pr3_paths.py::test_wm119_rcm_run_refuses_before_it_talks_to_the_server",
+            "tests/test_m17_pr3_paths.py::test_wm119_rcm_run_refuses_before_it_talks_to_the_server",
         ),
     ),
     Mutant(
-        # M14 PR3 — 앞에 점이 붙은 임시 이름(`.<이름>.<hex8>` · `.<이름>.rcm-left-<hex32>`)을
+        # M17 PR3 — 앞에 점이 붙은 임시 이름(`.<이름>.<hex8>` · `.<이름>.rcm-left-<hex32>`)을
         # 임시로 보지 않는다. 설정을 쓰는 순간의 파일이 표지를 믿을 수 없게 만든다(P3 3라운드 F1)
         name="win-transient-dot-temp-ignored",
         path="src/remote_ci_monitor/paths.py",
         old="        or TRANSIENT_DOT_TEMP.match(name) is not None\n",
         new="        or False\n",
         tests=(
-            "tests/test_m14_pr3_paths.py::"
+            "tests/test_m17_pr3_paths.py::"
             "test_wm151_every_name_the_writers_put_in_a_place_is_listed_or_transient",
-            "tests/test_m14_pr3_paths.py::"
+            "tests/test_m17_pr3_paths.py::"
             "test_wm151_the_temp_shapes_the_runtime_writes_are_transient",
         ),
     ),
     Mutant(
-        # M14 PR4 — 서버 신원 키를 읽기 전에 접근 목록을 보지 않는다. 남에게 열린 pair.key 로
+        # M17 PR4 — 서버 신원 키를 읽기 전에 접근 목록을 보지 않는다. 남에게 열린 pair.key 로
         # 뜬다(WM13)
         name="win-pair-key-acl-unchecked",
         path="src/remote_ci_monitor/pairing.py",
@@ -33550,14 +33550,14 @@ MUTANTS = (
         ),
         new="        problem = None\n",
         tests=(
-            "tests/test_m14_pr4_pairkey.py::"
+            "tests/test_m17_pr4_pairkey.py::"
             "test_wm13_the_key_is_judged_even_when_its_mode_bits_look_private",
-            "tests/test_m14_pr4_pairkey.py::"
+            "tests/test_m17_pr4_pairkey.py::"
             "test_wm13_a_key_other_accounts_can_read_stops_serve_with_the_icacls_line",
         ),
     ),
     Mutant(
-        # M14 PR4 — Windows 의 HTTP 서버가 독점으로 묶지 않는다. 같은 포트에 둘째 서버가 뜬다(WM10)
+        # M17 PR4 — Windows 의 HTTP 서버가 독점으로 묶지 않는다. 같은 포트에 둘째 서버가 뜬다(WM10)
         name="win-http-bind-not-exclusive",
         path="src/remote_ci_monitor/server.py",
         old=(
@@ -33566,36 +33566,36 @@ MUTANTS = (
         ),
         new="            pass\n",
         tests=(
-            "tests/test_m14_pr4_bind.py::"
+            "tests/test_m17_pr4_bind.py::"
             "test_wm10_windows_binds_exclusively_before_the_bind_and_never_reuses_the_address",
         ),
     ),
     Mutant(
-        # M14 PR4 (F17) — 서버 쪽 모듈이 날것의 바꾸기를 부른다. Windows 에서 그 자리만 잠긴 파일에
+        # M17 PR4 (F17) — 서버 쪽 모듈이 날것의 바꾸기를 부른다. Windows 에서 그 자리만 잠긴 파일에
         # 한 번 만에 실패한다. 구문 트리 시험이 날것을 찾는다
         name="win-server-file-op-skips-fsops",
         path="src/remote_ci_monitor/remote_workers.py",
         old='            fsops.replace(part, dest / "bundle.tar")\n',
         new='            part.replace(dest / "bundle.tar")\n',
         tests=(
-            "tests/test_m14_pr4_chokepoint.py::"
+            "tests/test_m17_pr4_chokepoint.py::"
             "test_f17_a_server_side_module_has_no_raw_replace_rename_rmtree_or_unlink"
             "[remote_workers]",
         ),
     ),
     Mutant(
-        # M14 PR4 (a) — 비밀 저장소가 Windows 에도 `os.fchmod` 를 부른다. Windows 에는 없는 함수다
+        # M17 PR4 (a) — 비밀 저장소가 Windows 에도 `os.fchmod` 를 부른다. Windows 에는 없는 함수다
         name="win-secret-write-calls-fchmod",
         path="src/remote_ci_monitor/release_secrets.py",
         old="                if not winapi.IS_WINDOWS:\n                    os.fchmod(fd, 0o600)\n",
         new="                os.fchmod(fd, 0o600)\n",
         tests=(
-            "tests/test_m14_pr4_secrets.py::"
+            "tests/test_m17_pr4_secrets.py::"
             "test_secret_writes_do_not_call_fchmod_and_use_a_private_file_on_windows",
         ),
     ),
     Mutant(
-        # M14 PR4 (F7) — 인터페이스를 맞추기 전에 보낸다. 둘째 인터페이스의 패킷이 첫째의
+        # M17 PR4 (F7) — 인터페이스를 맞추기 전에 보낸다. 둘째 인터페이스의 패킷이 첫째의
         # 길로 나간다
         name="win-mdns-sends-before-setting-the-interface",
         path="src/remote_ci_monitor/mdns.py",
@@ -33610,7 +33610,7 @@ MUTANTS = (
             "socket.inet_aton(ip))\n"
         ),
         tests=(
-            "tests/test_m14_pr4_mdns.py::"
+            "tests/test_m17_pr4_mdns.py::"
             "test_wm20_each_send_is_made_on_the_interface_set_just_before_it",
         ),
     ),
@@ -33620,28 +33620,28 @@ MUTANTS = (
         old="        with self._send_lock:\n            for ip in ips:\n",
         new="        if True:\n            for ip in ips:\n",
         tests=(
-            "tests/test_m14_pr4_mdns.py::"
+            "tests/test_m17_pr4_mdns.py::"
             "test_wm20_a_send_holds_the_lock_from_the_first_setting_to_the_last_reset",
-            "tests/test_m14_pr4_mdns.py::"
+            "tests/test_m17_pr4_mdns.py::"
             "test_wm20_two_threads_sending_at_once_do_not_mix_their_interfaces",
         ),
     ),
     Mutant(
-        # M14 PR5 — Windows 에서도 옮기지 못한 이름을 제자리에서 지운다. 누가 쥔 핸들 밑을 지우다
-        # 반쯤 실패하고 표식도 남지 않는다(결정 716, WM27 의 단위 짝)
+        # M17 PR5 — Windows 에서도 옮기지 못한 이름을 제자리에서 지운다. 누가 쥔 핸들 밑을 지우다
+        # 반쯤 실패하고 표식도 남지 않는다(결정 754, WM27 의 단위 짝)
         name="win-leave-deletes-in-place",
         path="src/remote_ci_monitor/leave_cleanup.py",
         old="            if winapi.IS_WINDOWS:  # mutcheck: win-leave-deletes-in-place\n",
         new="            if False:  # mutcheck: win-leave-deletes-in-place\n",
         tests=(
-            "tests/test_m14_pr5_leave.py::"
+            "tests/test_m17_pr5_leave.py::"
             "test_wm27_no_in_place_delete_is_tried_for_a_name_that_cannot_be_moved",
-            "tests/test_m14_pr5_leave.py::"
+            "tests/test_m17_pr5_leave.py::"
             "test_wm27_a_name_that_cannot_be_moved_is_kept_and_the_marker_stays",
         ),
     ),
     Mutant(
-        # M14 PR5 — Windows 에서 지우다 만난 정션 · 심링크 안으로 들어가 가리키는 곳의 파일을 지운다
+        # M17 PR5 — Windows 에서 지우다 만난 정션 · 심링크 안으로 들어가 가리키는 곳의 파일을 지운다
         # (WM28 의 단위 짝)
         name="win-leave-reparse-followed",
         path="src/remote_ci_monitor/leave_cleanup.py",
@@ -33651,12 +33651,12 @@ MUTANTS = (
         ),
         new="    if False:  # mutcheck: win-leave-reparse-followed\n",
         tests=(
-            "tests/test_m14_pr5_leave.py::"
+            "tests/test_m17_pr5_leave.py::"
             "test_wm28_a_reparse_point_inside_a_piece_is_unlinked_and_never_followed",
         ),
     ),
     Mutant(
-        # M14 PR5 — Windows 에서 소유자를 보지 않고 남의 계정 소유 조각도 쓸어 낸다(WM28 의 단위 짝)
+        # M17 PR5 — Windows 에서 소유자를 보지 않고 남의 계정 소유 조각도 쓸어 낸다(WM28 의 단위 짝)
         name="win-leave-owner-unchecked",
         path="src/remote_ci_monitor/leave_cleanup.py",
         old=(
@@ -33665,13 +33665,13 @@ MUTANTS = (
         ),
         new="    owned = True  # mutcheck: win-leave-owner-unchecked\n",
         tests=(
-            "tests/test_m14_pr5_leave.py::test_wm28_a_piece_owned_by_someone_else_is_not_touched",
-            "tests/test_m14_pr5_leave.py::"
+            "tests/test_m17_pr5_leave.py::test_wm28_a_piece_owned_by_someone_else_is_not_touched",
+            "tests/test_m17_pr5_leave.py::"
             "test_pr5_f2_a_foreign_piece_is_logged_and_keeps_the_result_from_done",
         ),
     ),
     Mutant(
-        # M14 PR5 — 이번 실행이 만든 조각에도 소유자 검사를 한다. 승격된 셸이 만든 조각이
+        # M17 PR5 — 이번 실행이 만든 조각에도 소유자 검사를 한다. 승격된 셸이 만든 조각이
         # 건너뛰어져 데이터가 남는다(F2)
         name="win-leave-own-piece-owner-checked",
         path="src/remote_ci_monitor/leave_cleanup.py",
@@ -33681,25 +33681,25 @@ MUTANTS = (
         ),
         new="    owned = winfiles.owned_by_me(path)  # mutcheck: win-leave-owner-unchecked\n",
         tests=(
-            "tests/test_m14_pr5_leave.py::test_pr5_f2_an_elevated_run_sweeps_the_pieces_it_made_itself",
+            "tests/test_m17_pr5_leave.py::test_pr5_f2_an_elevated_run_sweeps_the_pieces_it_made_itself",
         ),
     ),
     Mutant(
-        # M14 PR5 — 떠나기가 서버 data 를 거절하지 않는다. 표식 · 알리미 로그가 서버 data 에
+        # M17 PR5 — 떠나기가 서버 data 를 거절하지 않는다. 표식 · 알리미 로그가 서버 data 에
         # 쓰인다(R2-1)
         name="win-leave-data-guard",
         path="src/remote_ci_monitor/leave.py",
         old="        if winapi.IS_WINDOWS:  # mutcheck: win-leave-data-guard\n",
         new="        if False:  # mutcheck: win-leave-data-guard\n",
         tests=(
-            "tests/test_m14_pr5_leave.py::"
+            "tests/test_m17_pr5_leave.py::"
             "test_wm28_r21_leaving_refuses_a_data_folder_that_is_the_coordinators",
-            "tests/test_m14_pr5_leave.py::"
+            "tests/test_m17_pr5_leave.py::"
             "test_wm28_r21_an_install_that_is_moving_refuses_both_ways",
         ),
     ),
     Mutant(
-        # M14 PR5 — 알리미 로그를 삭제를 나누지 않는 보통 열기로 연다. 도는 알리미가 로그를 쥐어
+        # M17 PR5 — 알리미 로그를 삭제를 나누지 않는 보통 열기로 연다. 도는 알리미가 로그를 쥐어
         # 치우기가 그 파일을 옮기지 못한다(F1)
         name="win-leave-notifier-log-plain-open",
         path="src/remote_ci_monitor/leave.py",
@@ -33709,59 +33709,59 @@ MUTANTS = (
             "  # mutcheck: win-leave-notifier-log-plain-open\n"
         ),
         tests=(
-            "tests/test_m14_pr5_leave.py::"
+            "tests/test_m17_pr5_leave.py::"
             "test_pr5_f1_the_notifier_log_is_opened_with_shared_delete_on_windows",
         ),
     ),
     Mutant(
-        # M14 PR5 — 알리미를 Job 에서 떼어 내 보지 않는다. `rcm leave` 가 끝나면 Job 과 함께
+        # M17 PR5 — 알리미를 Job 에서 떼어 내 보지 않는다. `rcm leave` 가 끝나면 Job 과 함께
         # 알리미도 끝난다(F7)
         name="win-leave-notifier-no-breakaway",
         path="src/remote_ci_monitor/leave.py",
         old="        for extra in (CREATE_BREAKAWAY_FROM_JOB, 0):\n",
         new="        for extra in (0, 0):  # mutcheck: win-leave-notifier-no-breakaway\n",
         tests=(
-            "tests/test_m14_pr5_leave.py::"
+            "tests/test_m17_pr5_leave.py::"
             "test_pr5_f7_a_job_that_forbids_breakaway_falls_back_to_a_plain_start",
         ),
     ),
     Mutant(
-        # M14 PR5 — 소유자가 Administrators 인 조각을 관리자 계정도 남의 것으로 본다. 승격된 앞
+        # M17 PR5 — 소유자가 Administrators 인 조각을 관리자 계정도 남의 것으로 본다. 승격된 앞
         # 실행이 남긴 조각이 영영 안 치워진다(R2-2)
         name="win-leave-admins-owner-ignored",
         path="src/remote_ci_monitor/leave_cleanup.py",
         old="    if _owner_is_admins(path):\n",
         new="    if False:  # mutcheck: win-leave-admins-owner-ignored\n",
         tests=(
-            "tests/test_m14_pr5_leave.py::"
+            "tests/test_m17_pr5_leave.py::"
             "test_pr5_r22_a_piece_an_earlier_elevated_run_left_is_swept_by_an_admin_account",
         ),
     ),
     Mutant(
-        # M14 PR5 — 조각 이름의 심링크 · 폴더 아닌 것을 건너뛴 목록에 올리지 않는다. 말없이 잊힌다
+        # M17 PR5 — 조각 이름의 심링크 · 폴더 아닌 것을 건너뛴 목록에 올리지 않는다. 말없이 잊힌다
         # (R2-3)
         name="win-leave-link-piece-forgotten",
         path="src/remote_ci_monitor/leave_cleanup.py",
         old="        if winapi.IS_WINDOWS and not stat.S_ISREG(st.st_mode):\n",
         new="        if winapi.IS_WINDOWS and stat.S_ISDIR(st.st_mode):\n",
         tests=(
-            "tests/test_m14_pr5_leave.py::"
+            "tests/test_m17_pr5_leave.py::"
             "test_pr5_r23_a_symlink_named_like_a_piece_is_reported_not_forgotten",
         ),
     ),
     Mutant(
-        # M14 PR5 — 건너뛴 조각뿐이어도 「끝난 뒤 rcm leave 를 다시 돌리라」 고 말한다(R2-4)
+        # M17 PR5 — 건너뛴 조각뿐이어도 「끝난 뒤 rcm leave 를 다시 돌리라」 고 말한다(R2-4)
         name="win-leave-skipped-only-still-says-run-again",
         path="src/remote_ci_monitor/leave.py",
         old="cleaned.left and set(cleaned.left) <= set(cleaned.skipped):\n",
         new="cleaned.left and False:  # mutcheck: win-leave-skipped-only-still-says-run-again\n",
         tests=(
-            "tests/test_m14_pr5_leave.py::"
+            "tests/test_m17_pr5_leave.py::"
             "test_pr5_r24_a_skipped_piece_is_not_a_reason_to_run_leave_again",
         ),
     ),
     Mutant(
-        # M14 PR5 — 서버 data 거절이 기본 자리만 견준다. server.toml 과 RCM_SERVER_DATA_DIR 의
+        # M17 PR5 — 서버 data 거절이 기본 자리만 견준다. server.toml 과 RCM_SERVER_DATA_DIR 의
         # 자리는 거절되지 않는다(R2-1)
         name="win-leave-coordinator-default-only",
         path="src/remote_ci_monitor/leave_cleanup.py",
@@ -33771,41 +33771,41 @@ MUTANTS = (
             "    return out  # mutcheck: win-leave-coordinator-default-only\n"
         ),
         tests=(
-            "tests/test_m14_pr5_leave.py::"
+            "tests/test_m17_pr5_leave.py::"
             "test_wm28_r21_leaving_refuses_a_data_folder_that_is_the_coordinators",
-            "tests/test_m14_pr5_leave.py::"
+            "tests/test_m17_pr5_leave.py::"
             "test_wm28_r21_the_cleanup_compares_with_the_configured_coordinator_data",
         ),
     ),
     Mutant(
-        # M14 PR6 — 관리자 그룹 계정도 키를 사용자 authorized_keys 에 쓴다. sshd 는 그 계정의
+        # M17 PR6 — 관리자 그룹 계정도 키를 사용자 authorized_keys 에 쓴다. sshd 는 그 계정의
         # 키를 관리자 키 파일에서만 읽으므로 조용히 안 되고, 승격 없이 도는 프로세스가 키를 넣을
-        # 길이 된다(결정 739, WM114 · WM103)
+        # 길이 된다(결정 777, WM114 · WM103)
         name="win-ssh-key-line-wrong-file",
         path="src/remote_ci_monitor/ssh_offer.py",
         old="        if windows and env.is_admin():  # mutcheck: win-ssh-key-line-wrong-file\n",
         new="        if False:\n",
         tests=(
-            "tests/test_m14_pr6_ssh.py::"
+            "tests/test_m17_pr6_ssh.py::"
             "test_wm114_after_the_install_a_key_refresh_leaves_every_key_file_alone",
-            "tests/test_m14_pr6_ssh.py::"
+            "tests/test_m17_pr6_ssh.py::"
             "test_wm103_an_administrator_account_gets_no_key_and_the_word_says_elevation",
         ),
     ),
     Mutant(
-        # M14 PR6 — 관리자 판정이 승격 여부를 본다. 승격 없이 도는 관리자 계정은 걸러진 토큰의
+        # M17 PR6 — 관리자 판정이 승격 여부를 본다. 승격 없이 도는 관리자 계정은 걸러진 토큰의
         # 거부 전용 Administrators 항목 때문에 관리자인데도 아니라고 읽힌다(F72 · F73, WM152)
         name="win-admin-check-uses-elevation",
         path="src/remote_ci_monitor/winapi.py",
         old="        return ADMINISTRATORS_SID in _token_group_sids()\n",
         new="        return is_elevated()\n",
         tests=(
-            "tests/test_m14_pr6_ssh.py::"
+            "tests/test_m17_pr6_ssh.py::"
             "test_wm152_a_deny_only_administrators_entry_makes_the_account_an_administrator",
         ),
     ),
     Mutant(
-        # M14 PR6 리뷰 F5 — 설치 기록을 읽는 길이 늘 「설치됨」이라고 한다. 기록이 없거나 다른 키 ·
+        # M17 PR6 리뷰 F5 — 설치 기록을 읽는 길이 늘 「설치됨」이라고 한다. 기록이 없거나 다른 키 ·
         # 만료 · 믿을 수 없는 파일이어도 조용해져 메인의 키가 닫힌 채로 남는다
         name="ssh-admin-installed-always",
         path="src/remote_ci_monitor/ssh_offer.py",
@@ -33815,14 +33815,14 @@ MUTANTS = (
         ),
         new="        expires = self.env.now() + timedelta(days=1)\n",
         tests=(
-            "tests/test_m14_pr6_ssh.py::"
+            "tests/test_m17_pr6_ssh.py::"
             "test_wm114_otherwise_it_offers_not_prepared_and_leaves_the_mark",
-            "tests/test_m14_pr6_ssh.py::"
+            "tests/test_m17_pr6_ssh.py::"
             "test_wm114_f5_an_installed_file_others_can_replace_is_not_trusted",
         ),
     ),
     Mutant(
-        # M14 PR6 리뷰 F1 — 기록의 짝 id 를 안 본다. 메인을 다시 짝지어도 옛 짝의 줄 때문에
+        # M17 PR6 리뷰 F1 — 기록의 짝 id 를 안 본다. 메인을 다시 짝지어도 옛 짝의 줄 때문에
         # 새 메인의 키가 열리지 않는데 조용하다
         name="ssh-admin-record-pair-id",
         path="src/remote_ci_monitor/ssh_offer.py",
@@ -33831,25 +33831,25 @@ MUTANTS = (
         ),
         new="        if False:\n",
         tests=(
-            "tests/test_m14_pr6_ssh.py::"
+            "tests/test_m17_pr6_ssh.py::"
             "test_wm114_otherwise_it_offers_not_prepared_and_leaves_the_mark",
         ),
     ),
     Mutant(
-        # M14 PR6 리뷰 F5 — 만료의 상한(31일)을 안 본다. 먼 훗날의 만료를 적은 기록 하나로 영원히
+        # M17 PR6 리뷰 F5 — 만료의 상한(31일)을 안 본다. 먼 훗날의 만료를 적은 기록 하나로 영원히
         # 조용해진다
         name="ssh-admin-expiry-cap",
         path="src/remote_ci_monitor/ssh_offer.py",
         old="        if expires > now + ADMIN_RECORD_MAX:  # mutcheck: ssh-admin-expiry-cap\n",
         new="        if False:\n",
         tests=(
-            "tests/test_m14_pr6_ssh.py::"
+            "tests/test_m17_pr6_ssh.py::"
             "test_wm114_otherwise_it_offers_not_prepared_and_leaves_the_mark",
         ),
     ),
     Mutant(
-        # M14 PR6 결정 — 관리자 계정의 키 받기가 키 파일에 줄을 쓴다. 쓰면 승격 없이 도는 아무
-        # 프로세스나 관리자 토큰을 얻는다(결정 739)
+        # M17 PR6 결정 — 관리자 계정의 키 받기가 키 파일에 줄을 쓴다. 쓰면 승격 없이 도는 아무
+        # 프로세스나 관리자 토큰을 얻는다(결정 777)
         name="ssh-fetch-writes-the-key-line",
         path="src/remote_ci_monitor/ssh_offer.py",
         old=(
@@ -33864,12 +33864,12 @@ MUTANTS = (
             "            )\n"
         ),
         tests=(
-            "tests/test_m14_pr6_ssh.py::"
+            "tests/test_m17_pr6_ssh.py::"
             "test_wm114_fetch_main_key_gets_the_key_and_writes_no_key_file",
         ),
     ),
     Mutant(
-        # M14 PR6 리뷰 F3 — 키를 받은 뒤 하루의 기다림이 없다. 설치기가 줄을 넣는 사이에 도는
+        # M17 PR6 리뷰 F3 — 키를 받은 뒤 하루의 기다림이 없다. 설치기가 줄을 넣는 사이에 도는
         # 한 시간 주기가 not_prepared 를 보내 메인이 방금 준 키를 버린다
         name="ssh-admin-grace",
         path="src/remote_ci_monitor/ssh_offer.py",
@@ -33879,12 +33879,12 @@ MUTANTS = (
         ),
         new="        return False\n",
         tests=(
-            "tests/test_m14_pr6_ssh.py::"
+            "tests/test_m17_pr6_ssh.py::"
             "test_wm114_f3_between_the_fetch_and_the_install_nothing_is_sent_for_a_day",
         ),
     ),
     Mutant(
-        # M14 PR6 리뷰 F9 — 호스트 키 파일과 루프백 스캔이 달라도 제안한다. 그 포트에서
+        # M17 PR6 리뷰 F9 — 호스트 키 파일과 루프백 스캔이 달라도 제안한다. 그 포트에서
         # 다른 것이 대답해도 파일의 키를 알려 주어 메인이 접속하지 못한다
         name="ssh-scan-compare",
         path="src/remote_ci_monitor/ssh_offer.py",
@@ -33894,12 +33894,12 @@ MUTANTS = (
         ),
         new="            if False:\n",
         tests=(
-            "tests/test_m14_pr6_ssh.py::"
+            "tests/test_m17_pr6_ssh.py::"
             "test_wm91_f9_host_keys_that_the_files_and_the_scan_disagree_on_are_not_offered",
         ),
     ),
     Mutant(
-        # M14 R2 — Windows 에서 PE 가 아닌 파일(ELF · Mach-O)을 바이너리로 받는다. 같은 아키텍처의
+        # M17 R2 — Windows 에서 PE 가 아닌 파일(ELF · Mach-O)을 바이너리로 받는다. 같은 아키텍처의
         # 다른 OS 파일이 `rcmw.exe` 자리에서 통과한다(WM82)
         name="rcmw-win-pe-header-unchecked",
         path="src/remote_ci_monitor/worker_launch.py",
@@ -33911,7 +33911,7 @@ MUTANTS = (
         tests=("tests/test_worker_launch_m5u.py::test_wm82_a_windows_binary_must_be_a_pe_file",),
     ),
     Mutant(
-        # M14 R2 — Windows 앞단이 인계 문서에 `session_lock_by_front` 를 싣지 않는다. rcmw 가
+        # M17 R2 — Windows 앞단이 인계 문서에 `session_lock_by_front` 를 싣지 않는다. rcmw 가
         # 앞단이 잠금을 쥔 것을 모르고 POSIX 처럼 exec 하려 한다(WM125)
         name="rcmw-win-front-omits-lock-key",
         path="src/remote_ci_monitor/worker_launch.py",
@@ -33926,7 +33926,7 @@ MUTANTS = (
         ),
     ),
     Mutant(
-        # M14 R2 — 앞단이 충돌 · 강제 종료 코드에서도 잠금을 놓고 설치본을 다시 띄운다. 죽은
+        # M17 R2 — 앞단이 충돌 · 강제 종료 코드에서도 잠금을 놓고 설치본을 다시 띄운다. 죽은
         # 워커의 잡이 남은 채 치우기가 돈다(WM148)
         name="rcmw-win-front-releases-on-crash-code",
         path="src/remote_ci_monitor/worker_launch.py",
@@ -33940,7 +33940,7 @@ MUTANTS = (
         ),
     ),
     Mutant(
-        # M14 R2 — 세션 파일의 pid 를 다른 프로세스가 재사용했어도(생성 시각이 다름) 10초
+        # M17 R2 — 세션 파일의 pid 를 다른 프로세스가 재사용했어도(생성 시각이 다름) 10초
         # 기다린다. 새 앞단이 멀쩡한데 늦게 뜨거나 종료 1 로 멈춘다(WM147)
         name="rcmw-win-front-waits-on-reused-pid",
         path="src/remote_ci_monitor/worker_launch.py",
@@ -33953,7 +33953,7 @@ MUTANTS = (
         tests=("tests/test_worker_launch_m5u.py::test_wm147_a_reused_pid_is_not_waited_for",),
     ),
     Mutant(
-        # M14 R2 — Windows 러너가 SIGKILL 에도 공손한 멈춤(Ctrl-Break)만 보낸다. 손자까지
+        # M17 R2 — Windows 러너가 SIGKILL 에도 공손한 멈춤(Ctrl-Break)만 보낸다. 손자까지
         # 끝나지 않는다(WM75)
         name="rcmw-win-job-tree-not-killed",
         path="rust/rcmw/src/runner.rs",
@@ -33963,7 +33963,7 @@ MUTANTS = (
         runner="cargo",
     ),
     Mutant(
-        # M14 R2 — 인계 문서를 읽고도 핸들을 닫지 않는다. rcmw 가 띄운 잡이 그 핸들을
+        # M17 R2 — 인계 문서를 읽고도 핸들을 닫지 않는다. rcmw 가 띄운 잡이 그 핸들을
         # 물려받는다(WM79)
         name="rcmw-win-handoff-handle-leaks",
         path="rust/rcmw/src/handoff.rs",
@@ -33975,7 +33975,7 @@ MUTANTS = (
         runner="cargo",
     ),
     Mutant(
-        # M14 R2 — 세션 파일에 생성 시각이 없는 산 프로세스를 다른 프로세스로 본다.
+        # M17 R2 — 세션 파일에 생성 시각이 없는 산 프로세스를 다른 프로세스로 본다.
         # 앞단이 옛 rcmw 를 기다리지 않고 둘째를 띄운다(F10)
         name="rcmw-win-front-skips-unrecorded-start",
         path="src/remote_ci_monitor/worker_launch.py",
@@ -33987,7 +33987,7 @@ MUTANTS = (
         ),
     ),
     Mutant(
-        # M14 R2 — 앞단 폴더 이름을 링크를 풀지 않은 경로에서 정한다. 같은 폴더를
+        # M17 R2 — 앞단 폴더 이름을 링크를 풀지 않은 경로에서 정한다. 같은 폴더를
         # 다른 이름으로 가리키는 두 앞단이 서로 다른 잠금을 쥔다(F8)
         name="rcmw-win-front-key-ignores-links",
         path="src/remote_ci_monitor/worker_launch.py",
@@ -33999,7 +33999,7 @@ MUTANTS = (
         ),
     ),
     Mutant(
-        # M14 R2 — 재시작의 틈(`restarting` 표식)을 치우기가 보지 않는다. 새 앞단이 잠금을 잡기 전에
+        # M17 R2 — 재시작의 틈(`restarting` 표식)을 치우기가 보지 않는다. 새 앞단이 잠금을 잡기 전에
         # 워커가 없는 것으로 보고 치운다(F5)
         name="rcmw-win-restart-gap-ignored",
         path="src/remote_ci_monitor/leave_cleanup.py",
@@ -34013,7 +34013,7 @@ MUTANTS = (
         ),
     ),
     Mutant(
-        # M14 R2 round 2 — 표식을 쓴 앞단의 pid 가 사라져도 표식이 산 것으로 남는다. 다시 띄우러
+        # M17 R2 round 2 — 표식을 쓴 앞단의 pid 가 사라져도 표식이 산 것으로 남는다. 다시 띄우러
         # 가지 못한 앞단의 표식이 60초 동안 치우기와 둘째 앞단을 막는다(N3)
         name="rcmw-win-marker-of-gone-pid-stays",
         path="src/remote_ci_monitor/worker_launch.py",
@@ -34027,7 +34027,7 @@ MUTANTS = (
         ),
     ),
     Mutant(
-        # M14 R2 round 2 — 앞단이 다시 띄우기 직전에 표식에 `exec` 를 적지 않는다.
+        # M17 R2 round 2 — 앞단이 다시 띄우기 직전에 표식에 `exec` 를 적지 않는다.
         # Windows 의 exec 은 pid 를 바꾸므로 새 앞단이 잠금을 쥐기 전에 표식이
         # 죽은 것으로 보인다(N3)
         name="rcmw-win-marker-exec-not-written",
@@ -34040,7 +34040,7 @@ MUTANTS = (
         ),
     ),
     Mutant(
-        # M14 R2 round 2 — 다시 띄우기가 실패해도 표식을 지우지 않는다. 이어받을
+        # M17 R2 round 2 — 다시 띄우기가 실패해도 표식을 지우지 않는다. 이어받을
         # 앞단이 없는데 치우기가 60초 동안 멈춘다(N3)
         name="rcmw-win-failed-reexec-keeps-marker",
         path="src/remote_ci_monitor/worker_launch.py",
@@ -34052,7 +34052,7 @@ MUTANTS = (
         ),
     ),
     Mutant(
-        # M14 R2 round 2 — 콘솔 프로세스 목록에 있는지 보지 않고 Ctrl-Break 를
+        # M17 R2 round 2 — 콘솔 프로세스 목록에 있는지 보지 않고 Ctrl-Break 를
         # 보낸다. 콘솔 밖 그룹이면 신호가 이 프로세스로 돌아와 워커가 스스로 멈춘다
         # (제안)
         name="rcmw-win-ctrl-break-ignores-console-list",
@@ -34066,7 +34066,7 @@ MUTANTS = (
         runner="cargo",
     ),
     Mutant(
-        # M14 R2 — Ctrl-Break 를 리더가 살아 있는지 · 우리 콘솔에 있는지 보지 않고
+        # M17 R2 — Ctrl-Break 를 리더가 살아 있는지 · 우리 콘솔에 있는지 보지 않고
         # 보낸다. 콘솔 밖 그룹에는 API 가 성공이라 답하며 신호를 이 프로세스로
         # 돌려보내 워커가 스스로 멈춘다(F1)
         name="rcmw-win-ctrl-break-unguarded",
@@ -34077,7 +34077,7 @@ MUTANTS = (
         runner="cargo",
     ),
     Mutant(
-        # M14 R2 — 프로세스를 띄우는 일을 한 줄로 세우지 않는다. 두 spawn 이 겹치면
+        # M17 R2 — 프로세스를 띄우는 일을 한 줄로 세우지 않는다. 두 spawn 이 겹치면
         # 한쪽의 상속 핸들이 다른 쪽 자식에게 샌다(F4)
         name="rcmw-win-spawn-not-serialized",
         path="rust/rcmw/src/runner.rs",
@@ -34090,7 +34090,7 @@ MUTANTS = (
         runner="cargo",
     ),
     Mutant(
-        # M14 R2 — 충돌 열쇠가 소문자만 접는다. Python casefold 와 달리 σ 와 ς 가
+        # M17 R2 — 충돌 열쇠가 소문자만 접는다. Python casefold 와 달리 σ 와 ς 가
         # 다른 이름이 된다(F2)
         name="rs-win-collision-key-lowercase-only",
         path="rust/rcmw/src/tar.rs",
@@ -34107,7 +34107,7 @@ MUTANTS = (
         runner="cargo",
     ),
     Mutant(
-        # M14 R2 — 커밋의 이름이 접으면 한 이름이 되는지 보지 않는다. git 이 한 파일로
+        # M17 R2 — 커밋의 이름이 접으면 한 이름이 되는지 보지 않는다. git 이 한 파일로
         # 두고 0 으로 끝난다(F2)
         name="rs-win-commit-collision-unchecked",
         path="rust/rcmw/src/git.rs",
@@ -34120,7 +34120,7 @@ MUTANTS = (
         runner="cargo",
     ),
     Mutant(
-        # M14 R2 — Windows 의 잡 환경에 기본 이름(SYSTEMROOT 등) 층을 깔지 않는다.
+        # M17 R2 — Windows 의 잡 환경에 기본 이름(SYSTEMROOT 등) 층을 깔지 않는다.
         # 자식이 소켓도 못 연다(F6)
         name="rcmw-win-job-env-base-layer-missing",
         path="rust/rcmw/src/runner.rs",

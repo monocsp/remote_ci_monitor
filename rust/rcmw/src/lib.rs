@@ -13,7 +13,7 @@
 use std::ffi::OsString;
 use std::io::Write;
 
-// M14 R1 — 플랫폼 층(`os::unix` · `os::windows`). 위쪽 모듈은 OS 를 가르지 않고 이 층만 부른다
+// M17 R1 — 플랫폼 층(`os::unix` · `os::windows`). 위쪽 모듈은 OS 를 가르지 않고 이 층만 부른다
 pub mod os;
 // POSIX 의 감독자(프로세스 그룹 · `getppid` · SIGCHLD). 파일은 그대로다 — 변이 시험이 이 자리를 가리킨다
 #[cfg(unix)]

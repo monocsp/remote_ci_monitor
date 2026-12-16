@@ -217,7 +217,7 @@ describe("the SSH cell of a connected machine", () => {
     const why = (w) => cell(dev(), doc({ "build-01": rec({ state: "not_prepared", why: w, aliases: [] }) }));
     assert.match(why("wsl"), /WSL/);
     assert.doesNotMatch(why("wsl"), /Windows/);
-    // 1.0.x 서브의 옛 낱말은 새 서브의 `sshd_off` 와 같은 말이다(M14 PR6)
+    // 1.0.x 서브의 옛 낱말은 새 서브의 `sshd_off` 와 같은 말이다(M17 PR6)
     assert.equal(why("windows"), why("sshd_off"));
     assert.match(why("windows"), /SSH 서버가 꺼져 있습니다/);
     assert.match(why("admin_keys_need_elevation"), /관리자라서 SSH 키는 승격한 창에서만/);

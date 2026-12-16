@@ -8633,7 +8633,7 @@ def make_data_dir(data_dir: Path, log: Callable[[str], None]) -> None:
 def driver_runnable(path: Path, *, pathext: str | None = None) -> bool:
     """릴리스 드라이버가 실행할 수 있는 파일인가. POSIX 는 실행 비트가 있는 일반 파일이다.
     Windows 는 모드에 실행 비트가 없으므로 일반 파일이고 확장자가 `PATHEXT` 에 있어야 한다(결정
-    726).
+    764).
     `PATHEXT` 가 없으면 Windows 의 기본 넷이다. 확장자 없는 파일 · `.ps1` 은 그 컴퓨터가 실행
     확장자로 두지 않았다면 POSIX 의 「not executable」 과 같게 거절한다."""
     if not path.is_file():
@@ -8645,7 +8645,7 @@ def driver_runnable(path: Path, *, pathext: str | None = None) -> bool:
     return path.suffix.lower() in winrules.pathext_order(pathext)
 
 
-#: Windows 에서 「주소 사용 중」으로 실패한 바인드를 다시 해 보는 시간과 간격(초, M14 결정 725)
+#: Windows 에서 「주소 사용 중」으로 실패한 바인드를 다시 해 보는 시간과 간격(초, M17 결정 763)
 BIND_RETRY_SECONDS = 15.0
 BIND_RETRY_STEP_SECONDS = 0.5
 #: WSAEADDRINUSE · WSAEACCES — 포트가 이미 잡혀 있다(`SO_REUSEADDR` 로 잡힌 포트에 독점으로 묶을 때)
@@ -8659,7 +8659,7 @@ class RcmHTTPServer(ThreadingHTTPServer):
     @property
     def allow_reuse_address(self) -> bool:  # type: ignore[override]
         """POSIX 는 `SO_REUSEADDR`(재시작 직후 TIME_WAIT). Windows 의 `SO_REUSEADDR` 는 두 번째
-        프로세스가 같은 포트에 묶게 두므로 쓰지 않고 `server_bind` 가 독점으로 묶는다(결정 725)."""
+        프로세스가 같은 포트에 묶게 두므로 쓰지 않고 `server_bind` 가 독점으로 묶는다(결정 763)."""
         return not winapi.IS_WINDOWS
 
     # listen 백로그. socketserver 기본은 5 라 연결 6 개가 한꺼번에 오면 macOS 가 남는 것을 끊었다

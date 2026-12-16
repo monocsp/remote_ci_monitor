@@ -43,7 +43,7 @@ DEFAULT_DATA_DIR = "~/.local/share/rcm-worker"
 
 
 def default_data_path() -> Path:
-    """기본 `data_dir`. Windows 는 새 배치의 `%LOCALAPPDATA%` 아래(M14 4.9), POSIX 는 그대로다."""
+    """기본 `data_dir`. Windows 는 새 배치의 `%LOCALAPPDATA%` 아래(M17 4.9), POSIX 는 그대로다."""
     if winapi.IS_WINDOWS:
         return paths.worker_data_dir()
     return Path(DEFAULT_DATA_DIR).expanduser()

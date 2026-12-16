@@ -1,4 +1,4 @@
-"""M14 PR4 — Windows 에서 코디네이터 명령 관문이 서버 명령을 연다 (`docs/m14-workplan.md` §4.1).
+"""M17 PR4 — Windows 에서 코디네이터 명령 관문이 서버 명령을 연다 (`docs/m17-workplan.md` §4.1).
 
 `on_windows` 는 `winapi.IS_WINDOWS` 만 켠다. 어느 OS 에서나 돌고 진짜 Windows API 를 부르지
 않는다. 건드리는 것은 `tmp_path` 뿐이다.

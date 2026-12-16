@@ -7,7 +7,7 @@
    보낸다.
 2. 메인이 준 공개키는 `ssh_mac` · `options == "restrict,pty"` · 키 꼴을 모두 확인해야 쓴다. 줄은
    서브가 직접 만든다. 하나라도 어긋나면 쓰지 않고 `not_prepared` 다(위조된 메인에 알릴 것이 없다).
-   Windows 워커도 같은 순서다(M14 §4.4). 계정이 Administrators 그룹이면 sshd 는 사용자 파일이 아니라
+   Windows 워커도 같은 순서다(M17 §4.4). 계정이 Administrators 그룹이면 sshd 는 사용자 파일이 아니라
    `administrators_authorized_keys` 만 읽는데 그 파일은 승격해야 고칠 수 있다. 그래서 이 모듈은 어느
    키 파일에도 쓰지 않고 `admin_keys_need_elevation` 과 `ssh-admin-wanted` 표시만 남긴다. 설치기가
    먼저 `fetch_main_key` 로 메인의 키를 받아 승격 단계에 넘기고, `installed.json` 이 그 키의 지문 ·
@@ -54,7 +54,7 @@ RETRY_DEVICE_SSH_OFF = 86400.0
 TICK_SECONDS = 3600.0
 HOST_KEY_DIR = Path("/etc/ssh")
 #: 승격 없는 쪽이 `state\` 에 남기는 내용 없는 표시 — 「관리자 키 파일에서 바꿀 것이 있다」
-#: (M14 §4.4).
+#: (M17 §4.4).
 #: 무엇을 넣고 지울지는 승격된 쪽이 그때 메인에서 받은 키와 `installed.json` 으로 정한다
 ADMIN_WANTED = "ssh-admin-wanted"
 #: 키를 받고 설치기가 줄을 넣기까지 기다리는 시간 ·
@@ -546,7 +546,7 @@ class SshOffer:
         return expires
 
     def fetch_main_key(self) -> AdminKey | None:
-        """관리자 계정이 키 파일 없이 메인의 키만 받는다(M14 §4.4 · 메인 세션의 결정). 설치기가
+        """관리자 계정이 키 파일 없이 메인의 키만 받는다(M17 §4.4 · 메인 세션의 결정). 설치기가
         승격하기 앞에 부른다. `prepared` 제안과 답 검사는 `prepare` 와 같고 키 파일 · 자체 시험은
         건너뛴다. 받으면 상태에 `admin_pending` 과 지문을 적고 키를 돌려준다. 관리자 계정이 아니거나
         준비할 수 없거나 답이 어긋나면 None 이다."""
@@ -639,7 +639,7 @@ class SshOffer:
         admin_fetch = False
         if windows and env.is_admin():  # mutcheck: win-ssh-key-line-wrong-file
             # 관리자 계정의 키는 승격해야 쓰는 파일에만 둔다. 사용자 파일에 쓰면 승격 없이 도는
-            # 아무 프로세스나 키를 넣어 관리자 토큰을 얻는다(결정 739) — 어느 파일에도 쓰지 않는다
+            # 아무 프로세스나 키를 넣어 관리자 토큰을 얻는다(결정 777) — 어느 파일에도 쓰지 않는다
             if not fetch_admin_key:
                 return Plan(why="admin_keys_need_elevation")
             admin_fetch = True

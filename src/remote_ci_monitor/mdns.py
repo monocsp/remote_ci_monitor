@@ -125,7 +125,7 @@ def _multicast_socket(port: int, *, bind_ip: str = "0.0.0.0", loop: bool = True)
 
 
 def interface_ips() -> list[str]:
-    """Windows 에서 멀티캐스트를 따로 보낼 IPv4 인터페이스의 주소들(M14 결정 719). 올라와 있고
+    """Windows 에서 멀티캐스트를 따로 보낼 IPv4 인터페이스의 주소들(M17 결정 757). 올라와 있고
     루프백도 링크 로컬(169.254/16)도 아닌 것만이다. 같은 주소는 한 번이다. POSIX 와 목록을
     못 읽을 때는 빈 목록이고, 그때는 기본 경로 한 번이다."""
     if not winapi.IS_WINDOWS:

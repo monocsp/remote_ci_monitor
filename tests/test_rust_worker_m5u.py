@@ -363,7 +363,7 @@ def test_rw23_rcm_worker_execs_rcmw_which_registers_with_the_token_from_the_fd(
     ]
 
 
-# ── M14 R2: Windows 에서 도는 rcmw(Job Object · 인계 핸들 · 앞단이 쥔 잠금) ──────────────────────
+# ── M17 R2: Windows 에서 도는 rcmw(Job Object · 인계 핸들 · 앞단이 쥔 잠금) ──────────────────────
 # e2e(win) 행의 단위 조각이다. 진짜 Windows 서버 · 워커로 도는 쪽은 `scripts/acceptance/` 의 라이브
 # 스크립트가 본다. Linux · macOS 에서도 같은 이름의 시험 중 그 OS 에서 도는 것이 돈다.
 

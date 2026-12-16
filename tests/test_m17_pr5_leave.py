@@ -1,4 +1,4 @@
-"""M14 PR5 — 떠나기가 Windows 워커에서 돈다 (`docs/m14-workplan.md` §4.3 · §4.4, WM25 ~ WM31 · WM98)
+"""M17 PR5 — 떠나기가 Windows 워커에서 돈다 (`docs/m17-workplan.md` §4.3 · §4.4, WM25 ~ WM31 · WM98)
 
 `pc` 는 두 가지로 돈다. `fake` 는 `winapi.IS_WINDOWS` 를 켜고 Windows 에만 있는 부품(소유자 검사 ·
 비공개 쓰기 · 설정 잠금)을 바꿔 끼워 어느 OS 에서나 돌고(`rcm/ci` 의 변이가 이 짝을 쓴다), `real` 은
@@ -709,7 +709,7 @@ def test_pr5_ctrl_break_is_a_stop_like_sigterm(monkeypatch, kind):
         assert stop.event.is_set()
 
 
-# ── 관리자 계정이면 `ssh-admin-wanted` 표시(§4.4, 결정 746) ──────────────────
+# ── 관리자 계정이면 `ssh-admin-wanted` 표시(§4.4, 결정 784) ──────────────────
 
 
 def flag_file(pc: Pc) -> Path:

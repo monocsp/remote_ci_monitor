@@ -39,7 +39,7 @@ from remote_ci_monitor import (
 )
 from remote_ci_monitor import config as config_mod
 from remote_ci_monitor.config import WorkerConfig
-from test_m14_pr1_locks import fake_windows
+from test_m17_pr1_locks import fake_windows
 
 SRC = Path(remote_ci_monitor.__file__).resolve().parents[1]
 windows_only = pytest.mark.skipif(sys.platform != "win32", reason="real Windows API")
@@ -101,8 +101,8 @@ def files_under(root: Path) -> list[str]:
 # ── NW30 거절 ────────────────────────────────────────────────────────────────
 
 REFUSED = [
-    # M14 PR4 가 코디네이터 명령(serve · token · init server · gc/check --config · doctor)을 열었다
-    # — `tests/test_m14_pr4_gate.py`. 남은 것은 PR7 이 여는 둘이다
+    # M17 PR4 가 코디네이터 명령(serve · token · init server · gc/check --config · doctor)을 열었다
+    # — `tests/test_m17_pr4_gate.py`. 남은 것은 PR7 이 여는 둘이다
     (["setup", "--role", "coordinator", "--yes"], "rcm setup --role coordinator", ELSEWHERE),
     (
         ["setup", "--role", "coordinator-worker", "--yes"],
@@ -171,7 +171,7 @@ def test_nw30_a_role_chosen_at_the_prompt_is_refused_too(home, tmp_path):
 
 
 def test_nw30_the_rust_worker_is_not_refused_any_more(on_windows):
-    # M14 R2 — Windows 용 rcmw 가 있다(결정 711). 관문이 거절하지 않는다. 짝 시험은
+    # M17 R2 — Windows 용 rcmw 가 있다(결정 749). 관문이 거절하지 않는다. 짝 시험은
     # tests/test_worker_launch_m5u.py 의 test_wm63_*
     cfg = WorkerConfig(server="http://192.0.2.10:8787", implementation="rust")
     worker_launch.refuse_unsupported(cfg)
