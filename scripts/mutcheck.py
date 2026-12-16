@@ -34660,6 +34660,131 @@ MUTANTS = (
             "test_rq71_abort_cancels_both_cached_jobs_and_keeps_the_cache_when_one_fails",
         ),
     ),
+    Mutant(
+        # M17 PR9a — 표에 없는 winget id 가 실행 후보가 된다. 메인이 준 id 로 아무 패키지나
+        # 깔게 된다(WM93)
+        name="win-tools-run-unlisted-id",
+        path="src/remote_ci_monitor/core/wintools.py",
+        old="    if wanted not in ALLOWED:  # mutcheck: win-tools-run-unlisted-id\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_m17_pr9a_gates.py::test_wm93_plan_method_refuses_a_step_that_is_not_in_the_table",
+            "tests/test_m17_pr9a_gates.py::test_wm134_the_old_install_route_refuses_it_again",
+        ),
+    ),
+    Mutant(
+        # M17 PR9a — 워커가 표의 argv 가 아니라 메인이 준 단계를 그대로 싣는다(WM134)
+        name="win-tools-main-argv-executed",
+        path="src/remote_ci_monitor/core/wintools.py",
+        old="    argv = (PROGRAM, *ALLOWED[wanted], *extra)  # mutcheck: win-tools-main-argv-executed\n",  # noqa: E501
+        new="    argv = tuple(step)\n",
+        tests=(
+            "tests/test_m17_pr9a_gates.py::test_wm134_what_runs_is_the_tables_argv_not_the_mains",
+        ),
+    ),
+    Mutant(
+        # M17 PR9a — 동의를 묻지만 답을 보지 않고 설치한다(WM130 · WM86)
+        name="win-tools-install-without-consent",
+        path="src/remote_ci_monitor/win_tools.py",
+        old="    if missing and world.ask(CONSENT_QUESTION, True):  # mutcheck: win-tools-install-without-consent\n",  # noqa: E501
+        new="    if missing:\n",
+        tests=(
+            "tests/test_m17_pr9a_tools.py::test_wm130_a_declined_consent_makes_no_winget_call_at_all",
+            "tests/test_m17_pr9a_tools.py::test_wm86_a_no_runs_nothing_and_the_summary_lists_what_is_missing_and_what_to_type",
+        ),
+    ),
+    Mutant(
+        # M17 PR9a — 이미 있는 도구의 판이 메인과 달라도 묻지 않고 바꾼다(WM88)
+        name="win-tools-version-downgrade",
+        path="src/remote_ci_monitor/win_tools.py",
+        old="    if differing and world.ask(DIFFERS_QUESTION, False):  # mutcheck: win-tools-version-downgrade\n",  # noqa: E501
+        new="    if differing:\n",
+        tests=(
+            "tests/test_m17_pr9a_tools.py::test_wm88_a_differing_version_is_shown_and_not_changed_unless_the_answer_is_yes",
+            "tests/test_m17_pr9a_tools.py::test_wm88_the_missing_tools_are_asked_with_yes_and_the_differing_ones_apart",
+        ),
+    ),
+    Mutant(
+        # M17 PR9a — winget 을 PATH 와 지금 폴더에서 찾는다. 앞자리에 심긴 가짜가 돈다(WM109)
+        name="win-tools-winget-from-cwd",
+        path="src/remote_ci_monitor/win_tools.py",
+        old="    program = wintools.winget_path(world.environ)  # mutcheck: win-tools-winget-from-cwd\n",  # noqa: E501
+        new='    program = __import__("shutil").which("winget") or wintools.winget_path(world.environ)\n',  # noqa: E501
+        tests=(
+            "tests/test_m17_pr9a_tools.py::test_wm109_winget_is_found_only_under_localappdata",
+            "tests/test_m17_pr9a_tools.py::test_wm109_without_the_file_there_nothing_is_run_and_the_hand_commands_are_listed",
+        ),
+    ),
+    Mutant(
+        # M17 PR9a — 메인의 신원을 확인하기 전에 받은 목록으로 설치한다(WM94)
+        name="win-tools-install-before-pairing-verified",
+        path="src/remote_ci_monitor/win_tools.py",
+        old="    if not own_config and not _verified(doc):  # mutcheck: win-tools-install-before-pairing-verified\n",  # noqa: E501
+        new="    if False:\n",
+        tests=(
+            "tests/test_m17_pr9a_tools.py::test_wm94_before_pairing_has_verified_the_main_no_tool_step_runs",
+        ),
+    ),
+    Mutant(
+        # M17 PR9a — 메인이 준 install_admin 의 windows 가 관리자 여부를 정한다(WM133)
+        name="win-tools-admin-from-the-main",
+        path="src/remote_ci_monitor/doctor.py",
+        old="    admin = False  # mutcheck: win-tools-admin-from-the-main\n",
+        new='    admin = used in info["install_admin"]\n',
+        tests=(
+            "tests/test_m17_pr9a_gates.py::test_wm133_install_admin_windows_from_the_main_is_ignored",
+        ),
+    ),
+    Mutant(
+        # M17 PR9a — 단계를 읽는 쪽(`parse_tools`)이 Windows 에서 표를 다시 대지
+        # 않는다. 두 관문의 둘째(WM134)
+        name="win-tools-parse-tools-ungated",
+        path="src/remote_ci_monitor/core/install.py",
+        old="            if steps and not refused:  # mutcheck: win-tools-parse-tools-ungated\n",
+        new="            if False:\n",
+        tests=("tests/test_m17_pr9a_gates.py::test_wm134_the_old_install_route_refuses_it_again",),
+    ),
+    Mutant(
+        # M17 PR9a — 단계를 만드는 쪽(`plan_method`)이 Windows 에서 표를 대지 않는다.
+        # 두 관문의 첫째(WM93)
+        name="win-tools-plan-method-ungated",
+        path="src/remote_ci_monitor/doctor.py",
+        old="    windows = wintools.is_windows(platform)  # mutcheck: win-tools-plan-method-ungated\n",  # noqa: E501
+        new="    windows = False\n",
+        tests=(
+            "tests/test_m17_pr9a_gates.py::test_wm93_plan_method_refuses_a_step_that_is_not_in_the_table",
+            "tests/test_m17_pr9a_gates.py::test_wm134_a_step_of_the_any_key_is_gated_on_windows_too",
+        ),
+    ),
+    Mutant(
+        # M17 PR9a — `--version` 의 값이 글자로 시작해도 받는다(WM129)
+        name="win-tools-version-shape-loose",
+        path="src/remote_ci_monitor/core/wintools.py",
+        old='VERSION_RE = re.compile(r"[0-9][0-9A-Za-z.+-]{0,31}")  # mutcheck: win-tools-version-shape-loose\n',  # noqa: E501
+        new='VERSION_RE = re.compile(r"[0-9A-Za-z][0-9A-Za-z.+_-]{0,31}")\n',
+        tests=(
+            "tests/test_m17_pr9a_gates.py::test_wm93_plan_method_refuses_a_step_that_is_not_in_the_table",
+            "tests/test_m17_pr9a_tools.py::test_the_version_shape_is_the_workplans",
+        ),
+    ),
+    Mutant(
+        # M17 PR9a — 동의 화면이 UAC 를 띄울 수 있는 설치기를 미리 말하지 않는다(WM158)
+        name="win-tools-uac-not-announced",
+        path="src/remote_ci_monitor/win_tools.py",
+        old="        if raised:  # mutcheck: win-tools-uac-not-announced\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_m17_pr9a_tools.py::test_wm158_the_consent_screen_says_which_installers_may_raise_their_own_uac",
+        ),
+    ),
+    Mutant(
+        # M17 PR9a — 승격된 창에서도 winget 을 부른다(승격 0)
+        name="win-tools-install-from-elevated-window",
+        path="src/remote_ci_monitor/win_tools.py",
+        old="    if world.elevated():  # mutcheck: win-tools-install-from-elevated-window\n",
+        new="    if False:\n",
+        tests=("tests/test_m17_pr9a_tools.py::test_wm158_an_elevated_window_installs_nothing",),
+    ),
 )
 
 
