@@ -27,6 +27,8 @@ WIN_GPU = {
     "source": "<str>",
 }
 NO_GPU = {"gpu": "<null>", "gpu_note": "<str>", "gpu_note_code": "<str>"}
+#: 두 번째 표본부터 `GetSystemTimes` 의 차분이 있다(첫 표본은 `null`)
+CPU = {"user": "<float>", "sys": "<float>", "idle": "<float>", "busy": "<float>"}
 
 
 @pytest.fixture(scope="module")
@@ -69,8 +71,10 @@ def _windows(lines, *, host=None, memory=None, sample=None):
         {},
         {"host": {"os_release": "<str>"}},
         {"sample": NO_GPU},
+        {"sample": {"cpu": CPU}},
+        {"sample": NO_GPU | {"cpu": CPU}},
     ],
-    ids=["nvidia", "dotted-os-release", "no-gpu"],
+    ids=["nvidia", "dotted-os-release", "no-gpu", "second-sample", "second-sample-no-gpu"],
 )
 def test_wm74_a_windows_python_worker_matches_the_golden_recorded_on_macos(
     success, allowed, changes
@@ -87,7 +91,7 @@ def test_wm74_a_windows_python_worker_matches_the_golden_recorded_on_macos(
         {"host": {"container": "<bool>"}},
         {"host": {"package_manager": "<str>"}},
         {"host": {"os_like": "<str>"}},
-        {"host": {"os_release": "<null>"}},  # 값이 없다는 것은 허용 꼴이 아니다(D1 이 이것이다)
+        {"host": {"os_release": "<null>"}},  # 값이 없다는 것은 허용 꼴이 아니다(D1 이 고친 것)
         {"host": {"arch": "<null>"}},  # 표에 없는 칸은 골든과 그대로 견준다
         {"memory": {"compressed_bytes": "<int>"}},
         {"memory": {"used_bytes": "<null>"}},

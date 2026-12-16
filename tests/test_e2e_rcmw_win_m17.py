@@ -13,9 +13,10 @@ WM83 · WM123 (떠나기가 Python 워커와 같다).
 앞단(`rcm worker`)은 진짜다. 따라가기 재시작만 `tests/rcmw_front_driver.py` 가 `execve` 를 기록하는
 것으로 바꾼다(이 설치는 editable 이라 서버 판이 올라도 따라가지 않는다).
 
-알려진 틈 두 개는 일부러 WM 이름이 아닌 시험으로 둔다(strict xfail — 고쳐지면 xpass 가 실패로
-알린다). D1: `rcmw` 가 Windows 에서 호스트 사실(`arch` · `os_release`)과 `host_sample` 을 보내지
-않는다. D2: 떠나기의 치우기가 앞단이 쥔 세션 폴더를 옮기지 못한다(Python 워커도 같다 — PR5).
+WM 이름이 아닌 시험 둘은 R3 의 e2e 가 처음 드러낸 틈을 고친 뒤의 것이다. D1: `rcmw` 가 Windows 에서
+Python 워커와 같은 호스트 사실(`os_release` · `arch` · null 인 칸)과 `host_sample` 을
+보낸다. D2: 떠나기의 치우기가 `worker-sessions` 를 옮긴다 — 치우기 자신이 폴더 안의 잠금 파일을
+열어 둔 채 옮기려 해서 액세스가 거부되던 것이다(`tests/test_m17_r3_leave_handles.py`).
 """
 
 from __future__ import annotations
@@ -177,7 +178,7 @@ def test_wm74_a_windows_rcmw_worker_runs_the_demo_job_and_talks_the_python_worke
     registers = [x for x in rust_lines if x["path"] == "/worker/register"]
     assert registers and all(x["body"]["worker_impl"] == "rust" for x in registers)
     # 같은 길이다 — 어느 길이 있는지와 시작 순서를 본다. 잡 안의 순서는 Python 워커도 실행마다
-    # 바뀌므로(manifest 와 phase 가 서로 앞선다) 보지 않는다. 값의 차이는 아래 D1 시험이 따로 본다
+    # 바뀌므로(manifest 와 phase 가 서로 앞선다) 보지 않는다. 값은 아래 D1 시험이 본다
     problems = wg.compare(
         python_lines, rust_lines, wg.load_allowed(), impl="rust", platform="win32"
     )
@@ -187,13 +188,17 @@ def test_wm74_a_windows_rcmw_worker_runs_the_demo_job_and_talks_the_python_worke
     assert rig.recorder is not None
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="D1: rcmw on Windows sends no host facts (arch, os_release) and no host_sample",
-)
-def test_rcmw_on_windows_matches_the_python_worker_wire_exactly(make_rig, built, tmp_path):
+def test_d1_rcmw_on_windows_matches_the_python_worker_wire(make_rig, built, tmp_path):
     _, python_lines = run_demo(make_rig, "python", None)
     _, rust_lines = run_demo(make_rig, "rust", copy_rcmw(built, tmp_path / "rcmw.exe"))
+    # 하나만 다르게 본다(D4, Windows 만의 일이 아니다): manifest 를 청할 때 Python 은
+    # `Accept-Encoding: gzip` 을, `rcmw` 는 `identity` 를 보낸다(`client.rs` — 압축 없는 답을
+    # 읽는다). 맥 골든은 manifest 가 없는 길(`/tree`)이라 지금까지 드러나지 않았다. 다른 모든 줄 ·
+    # 헤더 · 본문은 그대로 견준다
+    for lines in (python_lines, rust_lines):
+        for line in lines:
+            if line["path"].endswith("/manifest"):
+                line["headers"]["accept-encoding"] = "<gzip-or-identity>"
     problems = wg.compare(
         python_lines, rust_lines, wg.load_allowed(), impl="rust", platform="win32"
     )
@@ -497,11 +502,6 @@ def test_wm83_the_windows_rcmw_worker_leaves_exactly_as_the_python_worker_does(m
     assert "the installed rcm removes its worker data" in rust["text"]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="D2: the leave cleanup cannot move worker-sessions aside while the front's own "
-    "lock file is open (access denied) — the Python worker too",
-)
 @pytest.mark.parametrize("impl", ["python", "rust"])
 def test_the_leave_cleanup_removes_the_worker_session_folder(make_rig, built, impl):
     out = leave_run(make_rig, impl, built if impl == "rust" else None)

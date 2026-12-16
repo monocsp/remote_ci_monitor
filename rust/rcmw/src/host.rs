@@ -74,10 +74,67 @@ fn note_killpg(pid: i32) {
 #[inline(always)]
 fn note_killpg(_pid: i32) {}
 
-/// Windows 의 명령 실행(PATHEXT 찾기 · Job Object 트리)은 R2 가 옮긴다 — 지금은 못 띄운 것으로 답한다
+/// Windows 의 명령 하나(Python `_run_windows_command`) — 도구는 `PATH` 의 절대 폴더에서 `PATHEXT` 순서로
+/// 찾고(상대 칸은 안 본다), 새 Job Object 안에서 콘솔 창 없이 띄운다. 시한을 넘기면 트리째 끝내고 None
+/// 이다. `env` 가 있으면 그것만 넘기고 없으면 이 프로세스의 env 를 물려준다
 #[cfg(windows)]
-pub fn run_command(_argv: &[&str], _env: Option<&[(&str, &str)]>, _timeout: Duration) -> Option<(i32, String)> {
-    None
+pub fn run_command(argv: &[&str], env: Option<&[(&str, &str)]>, timeout: Duration) -> Option<(i32, String)> {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+    let (first, rest) = argv.split_first()?;
+    let var = |name: &str| -> Option<String> {
+        match env {
+            Some(vars) => vars.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.to_string()),
+            None => std::env::var(name).ok(),
+        }
+    };
+    let cwd = std::env::current_dir().ok()?;
+    let exe = crate::runner::windows_candidates(first, var("PATH").as_deref(), var("PATHEXT").as_deref(), &cwd)
+        .into_iter()
+        .find(|c| c.is_absolute() && c.is_file())?;
+    let mut cmd = Command::new(exe);
+    cmd.args(rest).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    if let Some(vars) = env {
+        cmd.env_clear();
+        for (k, v) in vars {
+            cmd.env(k, v);
+        }
+    }
+    let mut child = crate::os::spawn_hidden(&mut cmd).ok()?;
+    let pid = child.id();
+    let Some(mut out) = child.stdout.take() else {
+        crate::os::terminate_tree(pid);
+        let _ = child.wait();
+        crate::os::forget_tree(pid);
+        return None;
+    };
+    let reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = out.read_to_end(&mut buf);
+        buf
+    });
+    let until = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) => {}
+            Err(_) => break None,
+        }
+        if Instant::now() >= until {
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    // 시한을 넘겼거나 기다리지 못했으면 트리째 끝낸다. 끝난 뒤에도 Job 을 놓아 파이프를 쥔 손자가 남지
+    // 않게 한다 — 그래야 읽는 스레드가 끝난다
+    if status.is_none() {
+        crate::os::terminate_tree(pid);
+        let _ = child.wait();
+    }
+    crate::os::forget_tree(pid);
+    let buf = reader.join().ok()?;
+    let code = status?.code().unwrap_or(-1);
+    Some((code, String::from_utf8_lossy(&buf).into_owned()))
 }
 
 /// 명령 하나의 (종료 코드, stdout). 못 띄웠거나 시한을 넘겼으면 None. `env` 가 있으면 그것만
@@ -191,6 +248,9 @@ fn py_strip(s: &str) -> &str {
 
 /// 이 컴퓨터의 하드웨어 신원 원문(macOS `IOPlatformUUID` · Linux `machine-id`). 못 읽으면 None
 pub fn hardware_id() -> Option<String> {
+    if platform() == "windows" {
+        return crate::os::machine_guid(); // Python `_machine_guid` — 레지스트리의 MachineGuid
+    }
     hardware_id_from(platform(), &|| run_ok(&["ioreg", "-rd1", "-c", "IOPlatformExpertDevice"]), &read_file)
 }
 
@@ -290,6 +350,9 @@ pub fn real_arch(machine: Option<&str>, arm64: Option<&str>, translated: Option<
 /// 얻으면 거짓이 아니라 null(모름)이다
 pub fn host_facts(python: Option<&str>) -> Value {
     let os = platform();
+    if os == "windows" {
+        return windows_facts(python);
+    }
     let machine = fact(&["uname", "-m"]);
     let mut os_like: Option<String> = None;
     let rosetta: Option<bool>;
@@ -334,6 +397,95 @@ pub fn host_facts(python: Option<&str>) -> Value {
         ("package_manager", json::opt_str(pm.as_deref())),
         ("python", json::opt_str(python)),
     ])
+}
+
+/// Windows 의 호스트 사실(Python `_windows_facts` — 명령을 부르지 않는다). `os_like` · `rosetta` ·
+/// `container` · `package_manager` 는 늘 null 이다(Windows 에는 그 뜻이 없다 — `false` 가 아니다)
+fn windows_facts(python: Option<&str>) -> Value {
+    let release = crate::os::os_version().and_then(|(major, minor, build, client)| windows_release(major, minor, build, client));
+    let arch = windows_arch(crate::os::machine().as_deref());
+    json::object(vec![
+        ("os", Value::Str("windows".into())),
+        ("os_release", json::opt_str(release.as_deref())),
+        ("os_like", Value::Null),
+        ("arch", json::opt_str(arch.as_deref())),
+        ("rosetta", Value::Null),
+        ("container", Value::Null),
+        ("root", Value::Bool(crate::os::is_root())),
+        ("package_manager", Value::Null),
+        ("python", json::opt_str(python)),
+    ])
+}
+
+/// 윈도우 판의 이름 — Python `platform.release()`(3.12 의 `_WIN32_CLIENT_RELEASES` ·
+/// `_WIN32_SERVER_RELEASES`)와 같은 표다: 클라이언트는 `10` · `11`, 서버는 `2022Server` 꼴. 표에 없는 판은
+/// None(Python 은 빈 글자)이다
+pub fn windows_release(major: u32, minor: u32, build: u32, client: bool) -> Option<String> {
+    const CLIENT: [((u32, u32, u32), &str); 11] = [
+        ((10, 1, 0), "post11"),
+        ((10, 0, 22000), "11"),
+        ((6, 4, 0), "10"),
+        ((6, 3, 0), "8.1"),
+        ((6, 2, 0), "8"),
+        ((6, 1, 0), "7"),
+        ((6, 0, 0), "Vista"),
+        ((5, 2, 3790), "XP64"),
+        ((5, 2, 0), "XPMedia"),
+        ((5, 1, 0), "XP"),
+        ((5, 0, 0), "2000"),
+    ];
+    const SERVER: [((u32, u32, u32), &str); 11] = [
+        ((10, 1, 0), "post2025Server"),
+        ((10, 0, 26100), "2025Server"),
+        ((10, 0, 20348), "2022Server"),
+        ((10, 0, 17763), "2019Server"),
+        ((6, 4, 0), "2016Server"),
+        ((6, 3, 0), "2012ServerR2"),
+        ((6, 2, 0), "2012Server"),
+        ((6, 1, 0), "2008ServerR2"),
+        ((6, 0, 0), "2008Server"),
+        ((5, 2, 0), "2003Server"),
+        ((5, 0, 0), "2000Server"),
+    ];
+    let table: &[((u32, u32, u32), &str)] = if client { &CLIENT } else { &SERVER };
+    table.iter().find(|(v, _)| *v <= (major, minor, build)).map(|(_, name)| name.to_string()) // mutcheck: rs-windows-release-name
+}
+
+/// `AMD64` · `ARM64` 를 macOS · Linux 가 쓰는 이름으로 — Python `windows_arch`. 모르는 이름은 그대로 둔다
+pub fn windows_arch(machine: Option<&str>) -> Option<String> {
+    let m = machine.unwrap_or("");
+    match m.to_uppercase().as_str() {
+        "AMD64" => Some("x86_64".into()), // mutcheck: rs-windows-arch-keeps-amd64
+        "ARM64" => Some("arm64".into()),
+        _ => (!m.is_empty()).then(|| m.to_string()),
+    }
+}
+
+/// `GetSystemTimes` 를 두 번 읽은 (유휴, 커널, 사용자)의 차분 — Python `windows_cpu`. 커널 시간에는 유휴가
+/// 들어 있다. 하나라도 없거나 줄었거나 전체가 안 움직였으면 None
+pub fn windows_cpu(first: Option<(u64, u64, u64)>, second: Option<(u64, u64, u64)>) -> Option<Value> {
+    let (a, b) = (first?, second?);
+    let (idle, kernel, user) = (i128::from(b.0) - i128::from(a.0), i128::from(b.1) - i128::from(a.1), i128::from(b.2) - i128::from(a.2));
+    let total = kernel + user;
+    if idle.min(kernel).min(user) < 0 || total <= 0 {
+        return None;
+    }
+    let pct = |v: i128| round_to((v as f64 / total as f64 * 100.0).clamp(0.0, 100.0), 2);
+    Some(json::object(vec![
+        ("user", Value::Float(pct(user))),
+        ("sys", Value::Float(pct(kernel - idle))), // mutcheck: rs-windows-cpu-sys-keeps-idle
+        ("idle", Value::Float(pct(idle))),
+        ("busy", Value::Float(round_to(100.0 - pct(idle), 2))),
+    ]))
+}
+
+/// `GlobalMemoryStatusEx` 의 (총량, 쓸 수 있는 양) 바이트 — Python `windows_memory`. `used` 는 둘의 차다.
+/// 압축 메모리는 모른다(null)
+pub fn windows_memory(status: Option<(u64, u64)>) -> Value {
+    let int = |v: Option<i128>| v.map_or(Value::Null, Value::Int);
+    let total = status.map(|(total, _)| i128::from(total));
+    let used = status.map(|(total, available)| i128::from(total) - i128::from(available)); // mutcheck: rs-windows-memory-used-is-total
+    json::object(vec![("total_bytes", int(total)), ("used_bytes", int(used)), ("compressed_bytes", Value::Null)])
 }
 
 // ── 파서 (Python `core/hostparse.py`) ────────────────────────────────────────
@@ -808,6 +960,8 @@ pub struct Sampler {
     latest: Mutex<Option<Sample>>,
     history: Mutex<VecDeque<Value>>,
     pub error: Mutex<Option<String>>,
+    /// 앞 표본의 CPU 시간(Windows — 차분이라 첫 표본은 cpu 가 null 이다)
+    cpu_times: Mutex<Option<(u64, u64, u64)>>,
 }
 
 impl Sampler {
@@ -818,6 +972,7 @@ impl Sampler {
             latest: Mutex::new(None),
             history: Mutex::new(VecDeque::new()),
             error: Mutex::new(None),
+            cpu_times: Mutex::new(None),
         })
     }
 
@@ -848,6 +1003,12 @@ impl Sampler {
         let second = read_file("/proc/stat").unwrap_or_default();
         let cpu = if !first.is_empty() && !second.is_empty() { parse_proc_stat_cpu(&first, &second) } else { None };
         let top = parse_ps(&run_ok(&["ps", "-eo", "%cpu=,rss=,comm=", "--sort=-%cpu"]).unwrap_or_default(), self.cfg.top_processes);
+        let (gpu, note, code) = self.nvidia_gpu();
+        Raw { cpu, memory, load, top, gpu, gpu_note: note, gpu_note_code: code }
+    }
+
+    /// `nvidia-smi` 로 잰 GPU 칸과 그 쪽지(Linux · Windows 가 같다)
+    fn nvidia_gpu(&self) -> (Option<Value>, Option<String>, Option<String>) {
         let (mut gpu, mut note, mut code) = (None, None, None);
         if self.cfg.gpu == "off" {
             note = Some("disabled".into());
@@ -868,7 +1029,24 @@ impl Sampler {
                 }
             }
         }
-        Raw { cpu, memory, load, top, gpu, gpu_note: note, gpu_note_code: code }
+        (gpu, note, code)
+    }
+
+    /// Windows — `GetSystemTimes` 의 차분(앞 표본이 없으면 cpu 는 null) · `GlobalMemoryStatusEx` · GPU.
+    /// 부하 평균은 없어 load 는 null 이고(0 이 아니다) 상위 프로세스는 비어 있다(Python `_collect_windows`)
+    fn collect_windows(&self) -> Raw {
+        let now = crate::os::system_times();
+        let before = std::mem::replace(&mut *lock(&self.cpu_times), now);
+        let (gpu, note, code) = self.nvidia_gpu();
+        Raw {
+            cpu: windows_cpu(before, now),
+            memory: windows_memory(crate::os::memory()),
+            load: None,
+            top: Vec::new(),
+            gpu,
+            gpu_note: note,
+            gpu_note_code: code,
+        }
     }
 
     /// 한 번 수집해 마지막 표본과 이력을 갱신한다. 전부 실패면 None 과 `error`
@@ -876,6 +1054,7 @@ impl Sampler {
         let raw = match platform() {
             "darwin" => self.collect_mac(),
             "linux" => self.collect_linux(wait),
+            "windows" => self.collect_windows(),
             other => {
                 *lock(&self.error) = Some(format!("sampler: unsupported platform {other}"));
                 return None;
@@ -950,6 +1129,7 @@ impl Sampler {
                 let raw = match platform() {
                     "darwin" => Some(me.collect_mac()),
                     "linux" => Some(me.collect_linux(&*wait)),
+                    "windows" => Some(me.collect_windows()),
                     _ => None,
                 };
                 match raw {
@@ -1265,5 +1445,129 @@ mod tests {
         let doc = s.heartbeat_doc(crate::runner::wall()).expect("no sample from this machine");
         assert!(matches!(doc.get("cores"), Some(Value::Int(n)) if *n > 0));
         assert!(t.join().is_ok());
+    }
+
+    // ── Windows (M17 R3, D1) — Python `hostparse.windows_*` · `hostsample._windows_facts` 의 짝 ──
+
+    #[test]
+    fn d1_windows_release_names_the_edition_the_way_pythons_platform_release_does() {
+        assert_eq!(windows_release(10, 0, 26300, true).as_deref(), Some("11"));
+        assert_eq!(windows_release(10, 0, 22000, true).as_deref(), Some("11"));
+        assert_eq!(windows_release(10, 0, 21999, true).as_deref(), Some("10"));
+        assert_eq!(windows_release(10, 0, 19045, true).as_deref(), Some("10"));
+        assert_eq!(windows_release(6, 3, 9600, true).as_deref(), Some("8.1"));
+        assert_eq!(windows_release(6, 1, 7601, true).as_deref(), Some("7"));
+        assert_eq!(windows_release(10, 0, 26100, false).as_deref(), Some("2025Server"));
+        assert_eq!(windows_release(10, 0, 20348, false).as_deref(), Some("2022Server"));
+        assert_eq!(windows_release(10, 0, 17763, false).as_deref(), Some("2019Server"));
+        assert_eq!(windows_release(10, 0, 14393, false).as_deref(), Some("2016Server"));
+        assert_eq!(windows_release(4, 0, 1381, true), None, "a version the table does not know is unknown, not a guess");
+    }
+
+    #[test]
+    fn d1_windows_arch_uses_the_names_the_other_platforms_use() {
+        assert_eq!(windows_arch(Some("AMD64")).as_deref(), Some("x86_64"));
+        assert_eq!(windows_arch(Some("amd64")).as_deref(), Some("x86_64"));
+        assert_eq!(windows_arch(Some("ARM64")).as_deref(), Some("arm64"));
+        assert_eq!(windows_arch(Some("x86")).as_deref(), Some("x86"), "an unknown name stays as it is");
+        assert_eq!(windows_arch(Some("")), None);
+        assert_eq!(windows_arch(None), None);
+    }
+
+    #[test]
+    fn d1_windows_cpu_is_the_difference_of_two_system_time_readings() {
+        let first = Some((100, 400, 200));
+        // 유휴 +50 · 커널 +80(유휴를 품는다) · 사용자 +20 → 전체 100
+        let got = windows_cpu(first, Some((150, 480, 220))).expect("a cpu reading");
+        same(&got, &json::parse(r#"{"user":20.0,"sys":30.0,"idle":50.0,"busy":50.0}"#).unwrap(), "windows_cpu");
+        let Value::Object(o) = &got else { panic!() };
+        assert_eq!(o.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), ["user", "sys", "idle", "busy"]);
+        assert!(windows_cpu(None, first).is_none(), "the first sample has nothing to subtract");
+        assert!(windows_cpu(first, None).is_none());
+        assert!(windows_cpu(first, Some((90, 480, 220))).is_none(), "a counter that went back is unknown");
+        assert!(windows_cpu(first, first).is_none(), "a clock that did not move is unknown, not 0 %");
+    }
+
+    #[test]
+    fn d1_windows_memory_is_total_minus_available_and_unknown_when_unread() {
+        same(
+            &windows_memory(Some((16, 6))),
+            &json::parse(r#"{"total_bytes":16,"used_bytes":10,"compressed_bytes":null}"#).unwrap(),
+            "windows_memory",
+        );
+        same(
+            &windows_memory(None),
+            &json::parse(r#"{"total_bytes":null,"used_bytes":null,"compressed_bytes":null}"#).unwrap(),
+            "windows_memory(None)",
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn d1_the_windows_facts_have_the_shape_the_python_worker_reports() {
+        let facts = host_facts(Some("3.12.0"));
+        let keys: Vec<&str> = match &facts {
+            Value::Object(o) => o.iter().map(|(k, _)| k.as_str()).collect(),
+            _ => panic!("not an object"),
+        };
+        assert_eq!(keys, HOST_KEYS);
+        assert_eq!(facts.get("os").and_then(Value::as_str), Some("windows"));
+        for null in ["os_like", "rosetta", "container", "package_manager"] {
+            assert!(matches!(facts.get(null), Some(Value::Null)), "{null} is not null: {}", json::dumps_sorted(&facts));
+        }
+        assert!(matches!(facts.get("root"), Some(Value::Bool(_))));
+        assert_eq!(facts.get("python").and_then(Value::as_str), Some("3.12.0"));
+        let release = facts.get("os_release").and_then(Value::as_str).expect("os_release");
+        assert!(release.chars().next().is_some_and(|c| c.is_ascii_digit()), "{release}");
+        let arch = facts.get("arch").and_then(Value::as_str).expect("arch");
+        assert!(["x86_64", "arm64", "x86", "ARM"].contains(&arch), "{arch}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn d1_the_windows_sampler_reads_memory_now_and_cpu_from_the_second_sample() {
+        let s = sampler(2, 60);
+        let first = s.collect_windows();
+        assert!(first.cpu.is_none(), "the first sample has no earlier reading");
+        assert!(first.load.is_none(), "Windows has no load average — null, not 0");
+        assert!(first.top.is_empty());
+        assert!(matches!(first.memory.get("total_bytes"), Some(Value::Int(n)) if *n > 0));
+        assert!(matches!(first.memory.get("used_bytes"), Some(Value::Int(n)) if *n > 0));
+        let until = Instant::now() + Duration::from_secs(10);
+        let second = loop {
+            std::thread::sleep(Duration::from_millis(300));
+            let raw = s.collect_windows();
+            if raw.cpu.is_some() || Instant::now() > until {
+                break raw;
+            }
+        };
+        let cpu = second.cpu.as_ref().expect("a cpu reading from the second sample");
+        let busy = match cpu.get("busy") {
+            Some(Value::Float(f)) => *f,
+            other => panic!("busy is not a number: {other:?}"),
+        };
+        assert!((0.0..=100.0).contains(&busy), "{busy}");
+        assert!(!Sampler::all_failed(&second));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn d1_the_windows_machine_id_is_the_registrys_machine_guid() {
+        let id = hardware_id().expect("this Windows has a MachineGuid");
+        assert_eq!(id.trim(), id, "no padding");
+        assert!(id.len() >= 32, "{id}");
+        assert_ne!(host_key_from(Some(&id), "w"), "worker:w");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn d1_a_windows_command_runs_hidden_and_is_ended_at_its_time_limit() {
+        let (code, out) = run_command(&["cmd", "/c", "echo", "hello"], None, Duration::from_secs(20)).expect("cmd ran");
+        assert_eq!((code, out.trim()), (0, "hello"));
+        let began = Instant::now();
+        let slow = run_command(&["ping", "-n", "30", "127.0.0.1"], None, Duration::from_millis(500));
+        assert!(slow.is_none(), "a command past its time is None");
+        assert!(began.elapsed() < Duration::from_secs(10), "{:?}", began.elapsed());
+        assert!(run_command(&["no-such-tool-for-rcmw-tests"], None, Duration::from_secs(5)).is_none());
     }
 }

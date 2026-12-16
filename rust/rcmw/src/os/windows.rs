@@ -48,11 +48,14 @@ use windows_sys::Win32::System::JobObjects::{
     QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
 };
 use windows_sys::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
+use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RRF_SUBKEY_WOW6464KEY, RegGetValueW};
 use windows_sys::Win32::System::SystemInformation::{
-    ComputerNameDnsHostname, GetComputerNameExW, GetSystemInfo, GlobalMemoryStatusEx, MEMORYSTATUSEX, SYSTEM_INFO,
+    ComputerNameDnsHostname, GetComputerNameExW, GetNativeSystemInfo, GetSystemInfo, GlobalMemoryStatusEx, MEMORYSTATUSEX,
+    OSVERSIONINFOEXW, PROCESSOR_ARCHITECTURE_AMD64, PROCESSOR_ARCHITECTURE_ARM, PROCESSOR_ARCHITECTURE_ARM64,
+    PROCESSOR_ARCHITECTURE_INTEL, SYSTEM_INFO,
 };
 use windows_sys::Win32::System::Threading::{
-    GetCurrentProcess, GetExitCodeProcess, GetProcessTimes, OpenProcess, OpenProcessToken,
+    GetCurrentProcess, GetExitCodeProcess, GetProcessTimes, GetSystemTimes, OpenProcess, OpenProcessToken,
     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject,
 };
 
@@ -293,6 +296,90 @@ pub fn memory() -> Option<(u64, u64)> {
         return None;
     }
     Some((status.ullTotalPhys, status.ullAvailPhys))
+}
+
+/// 부팅 뒤 쌓인 (유휴, 커널, 사용자) 시간(100ns). 커널에 유휴가 들어 있다(`GetSystemTimes`, Python
+/// `hostsample._system_times`). 못 읽으면 None
+pub fn system_times() -> Option<(u64, u64, u64)> {
+    let zero = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+    let (mut idle, mut kernel, mut user) = (zero, zero, zero);
+    // SAFETY: 세 FILETIME 은 쓸 수 있다
+    if unsafe { GetSystemTimes(&mut idle, &mut kernel, &mut user) } == 0 {
+        return None;
+    }
+    let ticks = |t: FILETIME| (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime);
+    Some((ticks(idle), ticks(kernel), ticks(user)))
+}
+
+#[link(name = "ntdll")]
+unsafe extern "system" {
+    /// 호환 모드에 속지 않는 윈도우 판(`GetVersionEx` 는 매니페스트 없이 6.2 를 준다). 성공이면 0 이상
+    fn RtlGetVersion(info: *mut OSVERSIONINFOEXW) -> i32;
+}
+
+/// (주 판, 부 판, 빌드, 클라이언트 판인가) — Python `sys.getwindowsversion()` 이 쓰는 값이다. 못 읽으면
+/// None
+pub fn os_version() -> Option<(u32, u32, u32, bool)> {
+    // SAFETY: OSVERSIONINFOEXW 는 0 으로 채워도 유효하다
+    let mut info: OSVERSIONINFOEXW = unsafe { std::mem::zeroed() };
+    info.dwOSVersionInfoSize = std::mem::size_of::<OSVERSIONINFOEXW>() as u32;
+    // SAFETY: info 는 크기를 채워 부른다
+    if unsafe { RtlGetVersion(&mut info) } < 0 {
+        return None;
+    }
+    const VER_NT_WORKSTATION: u8 = 1;
+    Some((info.dwMajorVersion, info.dwMinorVersion, info.dwBuildNumber, info.wProductType == VER_NT_WORKSTATION))
+}
+
+/// 이 컴퓨터의 CPU 구조를 Python `platform.machine()` 이 쓰는 이름으로(`AMD64` · `ARM64` · `x86` ·
+/// `ARM`). 32 비트 프로세스가 64 비트 윈도우에서 돌아도 컴퓨터의 구조다. 모르는 구조는 None
+pub fn machine() -> Option<String> {
+    // SAFETY: SYSTEM_INFO 는 0 으로 채워도 유효하다
+    let mut info: SYSTEM_INFO = unsafe { std::mem::zeroed() };
+    // SAFETY: info 는 쓸 수 있다
+    unsafe { GetNativeSystemInfo(&mut info) };
+    // SAFETY: 이 공용체의 구조 값은 늘 채워진다
+    let arch = unsafe { info.Anonymous.Anonymous.wProcessorArchitecture };
+    match arch {
+        PROCESSOR_ARCHITECTURE_AMD64 => Some("AMD64".into()),
+        PROCESSOR_ARCHITECTURE_ARM64 => Some("ARM64".into()),
+        PROCESSOR_ARCHITECTURE_INTEL => Some("x86".into()),
+        PROCESSOR_ARCHITECTURE_ARM => Some("ARM".into()),
+        _ => None,
+    }
+}
+
+/// 윈도우가 설치할 때 만든 id 원문(`HKLM\SOFTWARE\Microsoft\Cryptography` 의 `MachineGuid`, Python
+/// `hostsample._machine_guid`). 32 비트 프로세스도 64 비트 쪽을 읽는다. 못 읽거나 비었으면 None
+pub fn machine_guid() -> Option<String> {
+    let key = wide(OsStr::new("SOFTWARE\\Microsoft\\Cryptography"));
+    let name = wide(OsStr::new("MachineGuid"));
+    let mut buf = [0u16; 128];
+    let mut bytes = std::mem::size_of_val(&buf) as u32;
+    // SAFETY: key · name 은 널로 끝나고 buf 는 bytes 바이트다
+    let rc = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            key.as_ptr(),
+            name.as_ptr(),
+            RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY,
+            null_mut(),
+            buf.as_mut_ptr().cast(),
+            &mut bytes,
+        )
+    };
+    if rc != 0 {
+        return None;
+    }
+    let units = (bytes as usize / 2).min(buf.len());
+    let text = String::from_utf16_lossy(&buf[..units]);
+    let text = text.trim_end_matches('\0').trim();
+    (!text.is_empty()).then(|| text.to_string())
+}
+
+/// `spawn_tracked` 와 같되 콘솔 창을 만들지 않는다(`CREATE_NO_WINDOW`) — 짧은 도구 호출(`nvidia-smi`)용
+pub fn spawn_hidden(cmd: &mut Command) -> io::Result<Child> {
+    spawn_tracked_with(cmd, 0x0800_0000)
 }
 
 /// 그 경로가 앉은 볼륨의 (쓴, 빈, 전체) 바이트 — Python `shutil.disk_usage` 와 같은 뜻이다(빈 것은
