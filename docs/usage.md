@@ -497,8 +497,10 @@ If you press "No" at the prompt, nothing is changed and setup exits 1. If the ad
 without leaving a result for this run, setup prints `result unknown`, keeps the files it wrote (the task
 and the rules may already exist) and exits 1: run `rcm doctor`, or run setup again. Before it does anything, the
 administrator step checks every Python file of rcm against what you saw at the prompt. The check is
-part of the command line the prompt shows, runs before any rcm file is loaded, and ignores cached
-bytecode. If anything changed it prints `the rcm files changed between the prompt and the run; nothing
+part of the command line the prompt shows. It reads each Python file once into memory, and rcm runs
+only the Python files it checked, read once from memory and never again from disk, so a file placed
+next to rcm cannot take their place. A compiled file inside the package makes it refuse with
+`rcm cannot run its administrator step with compiled files inside the package` and exit 2. If anything changed it prints `the rcm files changed between the prompt and the run; nothing
 was done` and exits 2, and setup then says nothing was done instead of `result unknown`. The check does
 not cover the Python installation itself (the interpreter and its standard library). What setup did is written to
 `%ProgramData%\rcm\installed.json`, a folder only administrators can write, and **that file is the only
@@ -507,7 +509,9 @@ network change from that record, with one more prompt. It works only from the ac
 worker; from another administrator it says so and changes nothing. It takes no other option. A
 recorded network that is not connected now, or whose adapter is on another network now, is not
 reverted: its record stays, the line says `not reverted`, and the command exits 1; connect to that
-network and run it again. `rcm init worker --service-file`
+network and run it again. To remove a stuck network entry by hand, an administrator opens
+`%ProgramData%\rcm\installed.json` and deletes that entry from the list under the key `network.profiles`
+(`network`, then `profiles`). `rcm init worker --service-file`
 writes a Task Scheduler file too and prints the `schtasks /Create … /XML` line that registers it.
 
 **On Windows itself, or inside WSL?** Decide by what the jobs need:

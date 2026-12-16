@@ -43,12 +43,18 @@ EN = [
     # 쪽지 검사 — 덮는 것과 덮지 않는 것
     f"`{elevated.LINE_CHANGED}` and exits 2",
     "checks every Python file of rcm against what you saw at the prompt",
-    "runs before any rcm file is loaded, and ignores cached bytecode",
+    # R3: 검사한 바이트만 메모리에서 돌린다 — 곁 파일이 표준 라이브러리를 가릴 수 없다
+    "rcm runs only the Python files it checked, read once from memory and never again from disk",
+    f"`{elevated.COMPILED_LINE}` and exit 2",
     "setup then says nothing was done instead of `result unknown`",
     "does not cover the Python installation itself (the interpreter and its standard library)",
     # 되돌리기
     "It takes no other option.",
     "or whose adapter is on another network now, is not reverted",
+    # R3: 막힌 항목을 손으로 지우는 법
+    "To remove a stuck network entry by hand, an administrator opens "
+    "`%ProgramData%\\rcm\\installed.json` and deletes that entry from the list under the key "
+    "`network.profiles`",
 ]
 KO = [
     "다른 공용 네트워크는 한 줄로 이름만 말하고 그대로 두며",
@@ -61,11 +67,14 @@ KO = [
     "종료 코드 1 로 끝난다. `rcm doctor` 를 돌리거나 setup 을 다시 실행한다",
     f"`{elevated.LINE_CHANGED}` 를 찍고 종료 코드 2 로 멈추며",
     "rcm 의 파이썬 파일을 모두 승인 창에서 본 것과 견준다",
-    "rcm 파일을 하나도 불러오기 전에 돌며, 캐시된 바이트코드를 읽지 않는다",
+    "rcm 은 검사한 파이썬 파일만 한 번 읽은 메모리의 바이트로 돌며 디스크에서 다시 읽지 않는다",
+    f"`{elevated.COMPILED_LINE}` 를 찍고 종료 코드 2 로 멈춘다",
     "`result unknown` 이 아니라 아무것도 하지 않았다고 말한다",
     "파이썬 설치 자체(인터프리터와 표준 라이브러리)는 검사하지 않는다",
     "다른 옵션은 받지 않는다.",
     "그 어댑터가 지금 다른 네트워크에 있으면 되돌리지 않고",
+    "막힌 네트워크 항목을 손으로 지우려면 관리자가 `%ProgramData%\\rcm\\installed.json` 을 열어 "
+    "`network.profiles` 키(`network` 아래 `profiles`) 목록에서 그 항목을 지운다",
 ]
 
 
@@ -90,3 +99,4 @@ def test_the_changelog_says_what_the_check_covers_and_what_it_does_not():
     text = " ".join(CHANGELOG.read_text(encoding="utf-8").split())
     assert "checks every Python file of rcm against what you saw at the prompt" in text
     assert "The Python installation itself is not covered" in text
+    assert "rcm then runs only those Python files, read once into memory" in text

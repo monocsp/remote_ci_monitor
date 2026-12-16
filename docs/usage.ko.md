@@ -465,8 +465,10 @@ rcm setup --revert-network
 승인 창에서 「아니요」를 누르면 아무것도 바뀌지 않고 종료 코드 1 로 끝난다. 관리자 단계가 이번 실행의 결과를
 남기지 않고 끝나면 setup 은 `result unknown` 이라고 말하고, 쓴 파일을 그대로 두고(작업과 규칙이 이미 있을 수
 있다) 종료 코드 1 로 끝난다. `rcm doctor` 를 돌리거나 setup 을 다시 실행한다. 관리자 단계는 아무것도 하기 전에 rcm
-의 파이썬 파일을 모두 승인 창에서 본 것과 견준다. 이 검사는 승인 창이 보여 주는 명령 줄 안에 있고, rcm
-파일을 하나도 불러오기 전에 돌며, 캐시된 바이트코드를 읽지 않는다. 하나라도 바뀌었으면
+의 파이썬 파일을 모두 승인 창에서 본 것과 견준다. 이 검사는 승인 창이 보여 주는 명령 줄 안에 있다. 파이썬 파일을
+한 번 메모리로 읽고, rcm 은 검사한 파이썬 파일만 한 번 읽은 메모리의 바이트로 돌며 디스크에서 다시 읽지 않는다.
+그래서 rcm 곁에 둔 파일이 그 자리를 대신할 수 없다. 꾸러미 안에 컴파일된 파일이 있으면
+`rcm cannot run its administrator step with compiled files inside the package` 를 찍고 종료 코드 2 로 멈춘다. 하나라도 바뀌었으면
 `the rcm files changed between the prompt and the run; nothing was done` 를 찍고 종료 코드 2 로 멈추며,
 setup 은 `result unknown` 이 아니라 아무것도 하지 않았다고 말한다. 파이썬 설치 자체(인터프리터와
 표준 라이브러리)는 검사하지 않는다. setup 이 한 일은
@@ -475,6 +477,8 @@ setup 은 `result unknown` 이 아니라 아무것도 하지 않았다고 말한
 한 번 더 띄우고, 워커를 돌리는 계정에서만 된다. 다른 관리자가 실행하면 그렇게 말하고 아무것도 바꾸지 않는다.
 다른 옵션은 받지 않는다. 기록된 네트워크가 지금 연결돼 있지 않거나 그 어댑터가 지금 다른 네트워크에 있으면 되돌리지 않고
 기록을 남기며, `not reverted` 줄을 찍고 종료 코드 1 로 끝난다. 그 네트워크에 연결한 뒤 다시 실행한다.
+막힌 네트워크 항목을 손으로 지우려면 관리자가 `%ProgramData%\rcm\installed.json` 을 열어
+`network.profiles` 키(`network` 아래 `profiles`) 목록에서 그 항목을 지운다.
 `rcm init worker --service-file` 도 작업 스케줄러 파일을 쓰고, 그 파일을 등록하는
 `schtasks /Create … /XML` 줄을 찍는다.
 

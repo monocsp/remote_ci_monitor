@@ -97,8 +97,9 @@ of a key bumps that number and is listed here.
   or whose adapter is on another network now, is not reverted and the command exits 1. If the
   administrator step leaves no result, setup says `result unknown`, keeps its files and exits 1. Before
   the administrator step does anything it checks every Python file of rcm against what you saw at the
-  prompt, inside the command line the prompt shows and before any rcm file is loaded; if one changed
-  it exits 2 and setup says nothing was done. The Python installation itself is not covered. When setup
+  prompt, inside the command line the prompt shows; rcm then runs only those Python files, read once
+  into memory, and a compiled file inside the package makes it refuse; if one changed it exits 2 and
+  setup says nothing was done. The Python installation itself is not covered. When setup
   cannot tell which network carries the server, a revert that would make a recorded network Public
   again asks first (Enter keeps it Private); a virtual or tunnel adapter on the default route does not
   count as the server's network. `rcm init worker --service-file` also works on Windows. This
