@@ -623,13 +623,14 @@ def _golden_digest() -> str:
     return digest.hexdigest()
 
 
-#: 이 PR 이 시작할 때(`7febfe5`) `tests/golden/worker/` 의 내용 해시 — 한 바이트도 고치지 않았다
+#: `tests/golden/worker/` 의 내용 해시. M13 은 한 바이트도 고치지 않았고, M17 R3 이 `allowed.json` 에
+#: Windows 줄을 더하며(F50) 새로 셈했다(LF 체크아웃 기준)
 GOLDEN_WORKER_DIGEST = "".join(
     [
-        "37e40ce999a1e372",
-        "a919be26620a580b",
-        "014b668846221372",
-        "9fa8373d63c9d530",
+        "caeb9267dc3eb3f0",
+        "3725a8e8f64cd850",
+        "1cb4244523f9c26f",
+        "253f2be9274895e7",
     ]
 )
 

@@ -75,6 +75,7 @@ RUST_PATHS=(
   'tests/pair_vectors.py'
   'tests/conftest.py'
   'tests/*rust*'
+  'tests/*rcmw*'
   'tests/test_e2e_worker_impl_m5u.py'
   'tests/test_e2e_tree_cache_m11.py'
   'tests/test_mutcheck_cargo_slots.py'
