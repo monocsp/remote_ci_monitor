@@ -361,3 +361,58 @@ def test_rw23_rcm_worker_execs_rcmw_which_registers_with_the_token_from_the_fd(
         "previous_sessions",
         "unverified_sessions",
     ]
+
+
+# ── M14 R2: Windows 에서 도는 rcmw(Job Object · 인계 핸들 · 앞단이 쥔 잠금) ──────────────────────
+# e2e(win) 행의 단위 조각이다. 진짜 Windows 서버 · 워커로 도는 쪽은 `scripts/acceptance/` 의 라이브
+# 스크립트가 본다. Linux · macOS 에서도 같은 이름의 시험 중 그 OS 에서 도는 것이 돈다.
+
+ON_WINDOWS = sys.platform == "win32"
+windows_only = pytest.mark.skipif(not ON_WINDOWS, reason="Windows 에서만 돈다")
+
+
+@pytest.mark.slow
+def test_wm74_the_windows_runner_git_probe_and_tar_ports_pass(request):
+    """WM74 — Windows rcmw 가 `demo` 잡을 받는 데 쓰는 조각(러너 · 프로그램 찾기 · git · 프로브 ·
+    tar · 산출물 열기)의 cargo 시험. POSIX 에서는 같은 이름 중 그 OS 의 것만 돈다."""
+    ran(request, "wm74", 19 if ON_WINDOWS else 4)
+
+
+@pytest.mark.slow
+def test_wm75_cancelling_a_job_ends_the_whole_job_tree(request):
+    """WM75 — 취소하면 손자까지 끝나고 남은 프로세스가 0 이다(Job 의 활성 수 · SIGKILL 은
+    트리 전체)."""
+    ran(request, "wm75", 8 if ON_WINDOWS else 1)
+
+
+@windows_only
+@pytest.mark.slow
+def test_wm76_a_tree_dropped_or_left_by_a_dead_session_is_ended(request):
+    """WM76 — 떨어뜨린 Job 은 `KILL_ON_JOB_CLOSE` 로 트리를 끝내고, 죽은 세션이 남긴 리더 pid
+    도 끝낸다."""
+    ran(request, "wm76", 2)
+
+
+@pytest.mark.slow
+def test_wm80_a_follow_restart_is_the_exit_code_when_the_front_holds_the_lock(request):
+    """WM80 — 앞단이 잠금을 쥔 rcmw 는 드레인 · 판 이동 · 409 뒤 exec 대신 재시작 코드로 끝난다."""
+    ran(request, "wm80", 3)
+
+
+@pytest.mark.slow
+def test_wm123_leaving_and_left_end_with_their_codes_under_the_front(request):
+    """WM123 — `rcm leave` 는 떠나기 코드, 표식이 남은 뒤는 떠남 코드로 끝나고 rcmw 는 치우지
+    않는다."""
+    ran(request, "wm123", 2)
+
+
+@pytest.mark.slow
+def test_wm106_no_placeholder_is_left_and_the_cargo_tests_pass_on_this_os(request):
+    """WM106 — R2 끝: `not_yet` 자리표시 0건, 크레이트 전체의 Windows 허용 경고 0건, 이 OS 의
+    cargo 시험 모두 초록(Windows 는 370 개 이상)."""
+    src = rust_tool.RUST_DIR / "rcmw" / "src"
+    left = [p.name for p in src.rglob("*.rs") if "not_yet" in p.read_text(encoding="utf-8")]
+    assert left == []
+    lib = (src / "lib.rs").read_text(encoding="utf-8")
+    assert "#![cfg_attr(windows" not in lib
+    ran(request, "", 370 if ON_WINDOWS else 500)

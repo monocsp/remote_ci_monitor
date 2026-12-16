@@ -20,6 +20,7 @@ import socket
 import stat
 import sys
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -1111,6 +1112,7 @@ def test_wm146_a_job_that_empties_after_the_terminate_still_restarts(tmp_path):
 
 def test_wm169_a_signal_asks_rcmw_to_stop_and_the_front_waits_for_the_job(tmp_path):
     # WM169 — Ctrl-Break 로 앞단이 끝날 때도 Job 이 빈 뒤에 끝난다. 남으면 이유가 로그에 있다
+    # WM77 — Ctrl-Break 한 번: 앞단은 rcmw 에 멈추라고 묻고(rcmw 가 도는 잡을 lost 로 보고) 종료 0
     rig = Rig([("sig", 1), "t", 0], empties=(False, False))
     assert rig.run(tmp_path) == 0
     assert "ask_to_stop" in rig.names() and "execve" not in rig.names()
@@ -1123,10 +1125,35 @@ def test_wm169_a_signal_asks_rcmw_to_stop_and_the_front_waits_for_the_job(tmp_pa
 
 
 def test_wm169_a_second_signal_ends_the_tree_at_once(tmp_path):
+    # WM77 — 두 번째 Ctrl-Break 는 기다리지 않고 트리를 끝낸다
     rig = Rig([("sig", 1), ("sig", 2), 0], empties=(True,))
     assert rig.run(tmp_path) == 0
     names = rig.names()
     assert names.index("ask_to_stop") < names.index("terminate") < names.index("exit")
+
+
+def test_wm96_the_front_holds_the_lock_from_before_the_spawn_through_the_restart(tmp_path):
+    # WM96 — 따라가기 재시작 사이에 치우기 · 알리미가 세션 잠금을 보면 앞단이 쥐고 있다. 잠금은
+    # 첫 spawn 앞에 잡히고 Job 이 빈 뒤에야 놓이며, 새 rcmw 는 그 뒤 앞단이 다시 떠서 잠금을 다시
+    # 잡은 다음에 뜬다
+    rig = Rig([worker_launch.FRONT_EXIT_RESTART])
+    assert rig.run(tmp_path) == 0
+    names = rig.names()
+    assert names.index("lock") < names.index("spawn") < names.index("wait_empty")
+    between = names[names.index("lock") : names.index("unlock")]
+    assert "unlock" not in between and "execve" not in between
+    # 놓은 뒤에는 자기 폴더를 치우고 곧바로 설치본으로 바뀐다(execve) — 그 사이에 rcmw 를 띄우지
+    # 않는다
+    assert names[names.index("unlock") + 1 :] == ["remove_folder", "execve"]
+
+
+def test_wm123_leaving_releases_the_lock_only_after_the_job_is_empty_then_cleanup_runs(tmp_path):
+    # WM123 — `rcm leave`: rcmw 가 떠나기 코드로 끝나면 앞단이 Job 이 빈 뒤 잠금을 놓고 설치본을
+    # 다시 띄워 치우기가 돈다(그 설치본이 표식을 보고 치운다)
+    rig = Rig([worker_launch.FRONT_EXIT_LEAVING])
+    assert rig.run(tmp_path) == 0
+    names = rig.names()
+    assert names.index("wait_empty") < names.index("unlock") < names.index("execve")
 
 
 def test_wm124_the_lock_comes_first_and_the_new_rcmw_waits_for_the_old_pid(tmp_path):
@@ -1240,3 +1267,35 @@ def test_wm148_real_front_runs_a_child_in_a_job_and_reads_the_left_code(tmp_path
     assert code == 0 and execs and execs[0][0] == "py"
     folder = worker_launch.front_folder(data)
     assert not folder.exists() or not (folder / "rcmw.json").exists()
+
+
+@windows_only
+def test_wm76_a_front_killed_hard_takes_its_job_with_it(tmp_path):
+    # WM76 — 앞단(Job 의 주인)이 강제로 죽으면 커널이 Job 을 닫아 트리를 끝낸다(`KILL_ON_JOB_CLOSE`)
+    import subprocess
+
+    owner = "; ".join(
+        [
+            "import subprocess, sys, time",
+            "from remote_ci_monitor import winproc",
+            "tree = winproc.spawn([sys.executable, '-c', 'import time; time.sleep(120)'],"
+            " stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)",
+            "print(tree.pid, flush=True)",
+            "time.sleep(120)",
+        ]
+    )
+    front = subprocess.Popen(
+        [sys.executable, "-c", owner], stdout=subprocess.PIPE, text=True, cwd=str(tmp_path)
+    )
+    try:
+        pid = int(front.stdout.readline())
+        assert winproc.look_up(pid).state == winproc.ALIVE
+        front.kill()
+        front.wait(timeout=30)
+        deadline = time.monotonic() + 30
+        while winproc.look_up(pid).state != winproc.GONE and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert winproc.look_up(pid).state == winproc.GONE
+    finally:
+        front.kill()
+        front.stdout.close()
