@@ -35064,6 +35064,22 @@ MUTANTS = (
             "test_s_f6_the_token_files_are_private_as_soon_as_they_are_written",
         ),
     ),
+    Mutant(
+        # R2-F1 — 도구를 못 찾은 경로 없는 이름을 그대로 `Command::new` 에 넘긴다
+        # (std 가 자식의 PATH 의 상대 칸으로 다시 찾는다)
+        name="rs-win-job-bare-name-falls-back-to-std-search",
+        path="rust/rcmw/src/runner.rs",
+        old=(
+            "        None if !argv0.contains(['\\\\', '/', ':']) => {"
+            " // mutcheck: rs-win-job-bare-name-falls-back-to-std-search\n"
+        ),
+        new="        None if false => {\n",
+        tests=(
+            "runner::tests::f1_a_bare_name_is_not_found_through_a_relative_path_entry_of_the_job",
+        ),
+        runner="cargo",
+    ),
+
 )
 
 
