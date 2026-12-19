@@ -608,7 +608,7 @@ def test_wm83_wm123_the_windows_rcmw_worker_leaves_like_the_python_worker(make_r
     assert "the installed rcm removes its worker data" in rust["text"]
 
 
-def test_b_f4_a_paired_windows_worker_leaves_the_same_with_a_proven_answer(make_rig, built):
+def test_wm83_b_f4_a_paired_windows_worker_leaves_the_same_with_a_proven_answer(make_rig, built):
     # 짝지은 워커의 떠나기는 서버의 서명한 답을 확인한다(`proven`). Python 과 rcmw 가 같다
     python = leave_run(make_rig, "py", None, paired=True)
     rust = leave_run(make_rig, "rs", built, paired=True)

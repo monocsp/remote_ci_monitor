@@ -35106,6 +35106,17 @@ MUTANTS = (
         tests=("host::tests::f2_a_reading_that_wraps_when_shifted_into_bytes_is_not_trusted",),
         runner="cargo",
     ),
+    Mutant(
+        # R2-F3 — 짝지은 워커의 떠나기 시험이 WM83 이름을 잃는다
+        # (scenario_trace 가 WM83 을 짝지지 않은 시험에 묶는다)
+        name="m17-wm83-not-tied-to-the-paired-leave-test",
+        path="tests/test_e2e_rcmw_win_m17.py",
+        old="def test_wm83_b_f4_a_paired_windows_worker_leaves_the_same_with_a_proven_answer(",
+        new="def test_b_f4_a_paired_windows_worker_leaves_the_same_with_a_proven_answer(",
+        tests=(
+            "tests/test_m17_r3_trace.py::test_f3_wm83_is_tied_to_a_test_that_runs_a_paired_worker",
+        ),
+    ),
 
 )
 
