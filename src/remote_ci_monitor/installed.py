@@ -97,7 +97,34 @@ def guid_problem(text: object) -> str | None:
 
 
 def shape_problem(doc: Mapping[str, Any]) -> str | None:
-    """알려진 구역의 꼴이 맞지 않는 까닭 한 줄 — 맞으면 None(H12). 아직 검사하지 않는다."""
+    """알려진 구역의 꼴이 맞지 않는 까닭 한 줄 — 맞으면 None(H12). 이름 · 구역의 종류만 본다. 모르는
+    구역(`sshd` …)은 보지 않는다 — 그 구역은 PR9 의 것이다. 항목 하나의 꼴이 틀린 것은 그 항목을
+    다루는 쪽이 하나씩 말한다."""
+    sid = doc.get("worker_sid")
+    if sid is not None and not isinstance(sid, str):
+        return "worker_sid is not text"
+    for name, key in (("firewall", "rules"), ("network", "profiles")):
+        part = doc.get(name)
+        if part is None:
+            continue
+        if not isinstance(part, dict):
+            return f"{name} is not an object"
+        items = part.get(key)
+        if items is not None and not isinstance(items, list):
+            return f"{name}.{key} is not a list"
+    ssh = doc.get("ssh")
+    if ssh is None:
+        return None
+    if not isinstance(ssh, dict):
+        return "ssh is not an object"
+    key = ssh.get("admin_key")
+    if key is None:
+        return None
+    if not isinstance(key, dict):
+        return "ssh.admin_key is not an object"
+    for field in ("fingerprint", "pair_id", "inserted_at", "expires_at"):
+        if field in key and not isinstance(key[field], str):
+            return f"ssh.admin_key.{field} is not text"
     return None
 
 
@@ -211,6 +238,32 @@ def read(
     return {}
 
 
+def read_checked(environ: Mapping[str, str] | None = None, name: str = FILE_NAME) -> dict[str, Any]:
+    """`read` 와 같되 「없다」와 「읽을 수 없다」를 가른다(H8): 파일이 없으면 `{}`, 믿을 수 없거나
+    읽을 수 없거나 꼴이 틀리면 `OSError`. 읽을 수 없는 기록을 빈 기록으로 보고 결정하면 안 되는
+    쪽이 쓴다."""
+    problem = trust_problem(environ, name)
+    if problem is not None:
+        raise OSError(f"{name} cannot be trusted ({problem})")
+    path = _reader_folder(environ) / name
+    last: BaseException | None = None
+    for _ in (0, 1):
+        try:
+            doc = json.loads(_read_text(path))
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError) as e:
+            last = e
+            continue
+        if not isinstance(doc, dict):
+            raise OSError(f"{name} is not a JSON object")
+        why = shape_problem(doc)
+        if why is not None:
+            raise OSError(f"{name} is not usable: {why}")
+        return doc
+    raise OSError(f"{name} cannot be read ({last})")
+
+
 # ── 쓰기: 승격된 쪽 ──────────────────────────────────────────────────────────
 
 
@@ -242,6 +295,8 @@ class Store:
         self._clock, self._sleep, self._stamp = clock, sleep, stamp
         self.notes: list[str] = []
         self._prepared = False
+        #: 읽다가 믿지 못해 거절했다 — 그 뒤 요약을 쓰려고 폴더를 옮기지 않는다(M13)
+        self.refused = False
 
     # 자리
 
@@ -351,18 +406,26 @@ class Store:
             return {"v": VERSION}
         problem = self._problem(path)
         if problem is not None:
+            self.refused = True
             raise Refused(f"{path} cannot be trusted ({problem}); nothing was changed")
         try:
             doc = json.loads(_read_text(path))
         except (OSError, ValueError) as e:
+            self.refused = True
             raise Refused(f"installed.json cannot be read ({e}); nothing was changed") from None
         if not isinstance(doc, dict):
+            self.refused = True
             raise Refused("installed.json is not a JSON object; nothing was changed")
         if doc.get("v") != VERSION:
+            self.refused = True
             raise Refused(
                 f"installed.json is version {doc.get('v')!r} and this rcm writes version "
                 f"{VERSION}; nothing was changed"
             )
+        why = shape_problem(doc)  # 알려진 구역이 틀렸으면 아무것도 고치지 않는다(H12)
+        if why is not None:
+            self.refused = True
+            raise Refused(f"installed.json is not usable ({why}); nothing was changed")
         return doc
 
     def _write(self, path: Path, doc: Mapping[str, Any]) -> None:
@@ -403,6 +466,7 @@ class Store:
             if problem is None and not base.is_dir():
                 problem = "it is not a folder"
             if problem is not None:
+                self.refused = True
                 raise Refused(f"{base} cannot be trusted ({problem}); nothing was changed")
             self._prepared = True
             if not os.path.lexists(self.file):
@@ -429,7 +493,10 @@ class Store:
 
     def write_result(self, doc: Mapping[str, Any], *, wait: float | None = None) -> None:
         """`last-elevated.json` 을 쓴다(설치기가 실행 id 로 맞춰 본다). `wait` 는 뮤텍스를 기다릴
-        시간."""
+        시간. 폴더를 믿지 못해 읽기를 거절한 뒤에는 쓰지 않는다 — 폴더를 옮겨 새로 만들면 거절한
+        것을 말없이 덮는다(M13)."""
+        if self.refused and not self._prepared:
+            raise Refused("the record was refused above, so no summary was written there")
         with self.mutex(wait):
             if not self._prepared:
                 self.prepare()

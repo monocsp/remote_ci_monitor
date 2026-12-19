@@ -34731,8 +34731,8 @@ MUTANTS = (
         # 망 범주를 바꾸는 명령에 프로필 이름을 싣는다 — 이름은 남이 정한 글자다(WM140)
         name="win-profile-name-in-command",
         path="src/remote_ci_monitor/elevated.py",
-        old='            self.world.set_category(index, "Private")  # mutcheck: win-profile-name-in-command\n',  # noqa: E501
-        new='            self.world.set_category(name, "Private")\n',
+        old="            self.world.set_category(index, want)  # mutcheck: win-profile-name-in-command\n",  # noqa: E501
+        new="            self.world.set_category(name, want)\n",
         tests=(
             "tests/test_m17_pr7_elevated.py::"
             "test_wm140_the_profile_name_never_reaches_a_command_and_one_profile_changes",
@@ -34937,7 +34937,7 @@ MUTANTS = (
         # 되돌릴 때 「Private 로 둬 달라」는 요청을 무시한다 — 서버의 망이 Public 이 된다(S5)
         name="win-keep-ignored",
         path="src/remote_ci_monitor/elevated.py",
-        old="        if guid.casefold() in {g.casefold() for g in self.req.keep}:  # mutcheck: win-keep-ignored\n",  # noqa: E501
+        old="        if self.req.keep_all or _identity(item, _NETWORK_BY) in kept:  # mutcheck: win-keep-ignored\n",  # noqa: E501
         new="        if False:\n",
         tests=(
             "tests/test_m17_pr7_elevated.py::"
@@ -35105,28 +35105,31 @@ MUTANTS = (
         ),
     ),
     Mutant(
-        # 같은 어댑터의 다른 망을 「이미 되돌렸다」로 세고 기록을 지운다(R2-2)
+        # 같은 어댑터에 다른 망이 붙어 있으면 기록된 망의 기록을 지운다 — 그 망의 상태를 모르는데
+        # 「없는 것」으로 센다(R2-2 · R4 M1)
         name="win-renamed-network-forgotten",
         path="src/remote_ci_monitor/elevated.py",
-        old="            return  # mutcheck: win-renamed-network-forgotten\n",
-        new="",
+        old="            elif here:  # mutcheck: win-renamed-network-forgotten\n",
+        new='            elif here and self.drop("network", "profiles", entry) is None:\n',
         tests=(
             "tests/test_m17_pr7_elevated.py::"
             "test_wm128_the_same_adapter_on_another_network_is_left_alone",
+            "tests/test_m17_pr7_round4.py::"
+            "test_m1_a_recorded_network_that_is_not_the_one_connected_now_keeps_its_record",
         ),
     ),
     Mutant(
-        # 이름이 다르면 범주를 보기 전에 기록을 두고 실패로 센다 — 범주가 바뀐 망의 기록이 남는다
-        name="win-renamed-network-checked-first",
+        # 되돌릴 망을 어댑터의 GUID 만으로 찾는다 — 이름을 견주지 않아, 이름이 다른 망의 범주를
+        # 증거로 삼거나 그 망을 되돌린다(R3 F4 · R4 M1 · H5)
+        name="win-network-matched-by-guid-alone",
         path="src/remote_ci_monitor/elevated.py",
-        old=(
-            '        if found[0]["category"] != after:'
-            "  # mutcheck: win-renamed-network-checked-first\n"
-        ),
-        new="        if False:\n",
+        old='        same = [p for p in here if p["name"] == name]  # mutcheck: win-network-matched-by-guid-alone\n',  # noqa: E501
+        new="        same = here\n",
         tests=(
             "tests/test_m17_pr7_elevated.py::"
-            "test_r3_a_renamed_network_whose_category_changed_is_left_as_it_is_and_forgotten",
+            "test_m1_a_renamed_network_with_another_category_keeps_its_record",
+            "tests/test_m17_pr7_round4.py::"
+            "test_h5_the_revert_restores_the_connected_one_and_keeps_the_other",
         ),
     ),
     Mutant(
@@ -35144,8 +35147,8 @@ MUTANTS = (
         # 서버의 망을 모를 때 기록된 「바꾼」 망을 묻지도 않고 Public 으로 되돌린다(R2-3)
         name="win-unknown-server-network-reverts-silently",
         path="src/remote_ci_monitor/setup.py",
-        old='    names = _names(entries)\n    guids = [e["guid"] for e in entries]\n',
-        new='    return []\n    names = _names(entries)\n    guids = [e["guid"] for e in entries]\n',  # noqa: E501
+        old="    names = _names(entries)\n    guids = [elevated.NetworkChange(",
+        new="    return []\n    names = _names(entries)\n    guids = [elevated.NetworkChange(",
         tests=(
             "tests/test_m17_pr7_setup.py::"
             "test_r23_a_revert_with_an_unknown_server_network_asks_once_and_keeps_private",

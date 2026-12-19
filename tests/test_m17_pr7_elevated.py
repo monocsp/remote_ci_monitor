@@ -105,8 +105,10 @@ class FakeWorld:
     def task_create(self, label: str, xml: bytes, replace: bool = False) -> None:
         self.calls.append(("task_create", label, replace))
         self._maybe("task_create")
+        existed = label in self.tasks
         self.tasks[label] = xml
-        self.states[label] = "Ready"
+        if not (replace and existed):  # 바꿔 등록해도 돌고 있던 프로세스는 그대로 돈다
+            self.states[label] = "Ready"
 
     def task_run(self, label: str) -> bool:
         self.calls.append(("task_run", label))
@@ -315,7 +317,8 @@ def test_wm42_a_missing_task_is_registered_read_back_and_started(pd, sec):
     out = go(pd, world, request(tasks=(spec(),)))
     assert out.code == 0, out.lines
     assert SERVER in world.tasks and core.task_facts(world.tasks[SERVER]).command == PYTHONW
-    assert [c[0] for c in world.calls if c[0].startswith("task_")][-3:] == [
+    asked = [c[0] for c in world.calls if c[0].startswith("task_") and c[0] != "task_state"]
+    assert asked[-3:] == [
         "task_create",
         "task_xml",
         "task_run",
@@ -611,6 +614,10 @@ def change() -> elevated.NetworkChange:
     return elevated.NetworkChange(guid=GUID, name=SSID)
 
 
+def keep_of(guid: str = GUID, name: str = SSID) -> elevated.NetworkChange:
+    return elevated.NetworkChange(guid=guid, name=name)
+
+
 def test_the_category_is_changed_by_guid_and_recorded_with_before_and_after(pd, sec):
     world = FakeWorld()
     world.profile_list = [
@@ -797,18 +804,17 @@ def test_wm128_the_same_adapter_on_another_network_is_left_alone(pd, sec):
 
 
 @pytest.mark.parametrize("category", ["Public", "DomainAuthenticated"])
-def test_r3_a_renamed_network_whose_category_changed_is_left_as_it_is_and_forgotten(
-    pd, sec, category
-):
-    # R3 F4: 범주가 이미 「바꾼 값」이 아니면 되돌릴 것이 없다 — 이름이 달라도 기록을 지운다
+def test_m1_a_renamed_network_with_another_category_keeps_its_record(pd, sec, category):
+    # R4 M1 가 R3 F4 를 뒤집는다: 같은 어댑터의 다른 이름의 망은 기록된 망이 아니다. 그 망의 범주가
+    # 바뀌었다는 증거가 못 된다 — 기록을 두고 실패로 말한다. 같은 망(GUID · 이름)의 범주가 달라졌을
+    # 때만 기록을 지운다(`test_m1_evidence_about_the_same_network_drops_the_record`)
     recorded_state(pd, sec)
     world = FakeWorld()
     world.profile_list = [profile(name="Home", category=category)]
     out = go(pd, world, revert_request())
     assert not world.ops("set_category")
-    assert out.code == 0, out.lines
-    assert record(pd).get("network", {}).get("profiles", []) == []
-    assert "left as it is" in " ".join(out.lines)
+    assert out.code == 1 and len(record(pd)["network"]["profiles"]) == 1
+    assert "record was kept" in " ".join(out.lines)
 
 
 def test_r3_a_renamed_network_still_in_the_changed_category_keeps_its_record(pd, sec):
@@ -825,7 +831,7 @@ def test_r3_a_kept_network_line_does_not_claim_the_user_asked_for_it(pd, sec):
     recorded_state(pd, sec)
     world = FakeWorld()
     world.profile_list = [profile(name=SSID, category="Private")]
-    out = go(pd, world, request(revert=True, keep=(GUID,)))
+    out = go(pd, world, request(revert=True, keep=(keep_of(),)))
     text = " ".join(out.lines)
     assert "stays Private" in text and "as you asked" not in text
 
@@ -1290,7 +1296,7 @@ def test_s5_a_network_the_server_still_needs_stays_private_and_keeps_its_record(
         profile(name=SSID, category="Private"),
         profile(guid=OTHER_GUID, name="Hotel", category="Private", index=9),
     ]
-    out = go(pd, world, request(revert=True, keep=(GUID.lower(),), tasks=(spec(),)))
+    out = go(pd, world, request(revert=True, keep=(keep_of(GUID.lower()),), tasks=(spec(),)))
     assert out.code == 0, out.lines
     assert [c[1] for c in world.ops("set_category")] == [9]  # 다른 망만 되돌렸다
     assert [p["category"] for p in world.profile_list] == ["Private", "Public"]
@@ -1299,10 +1305,10 @@ def test_s5_a_network_the_server_still_needs_stays_private_and_keeps_its_record(
 
 
 def test_s5_the_keep_list_travels_in_the_request_and_must_be_guids(pd, sec):
-    req = request(revert=True, keep=(GUID,))
+    req = request(revert=True, keep=(keep_of(),))
     assert elevated.decode(elevated.encode(req)) == req
     world = FakeWorld()
-    assert go(pd, world, request(keep=("not a guid",))).code == 2
+    assert go(pd, world, request(keep=(keep_of("not a guid"),))).code == 2
     assert not world.calls
 
 

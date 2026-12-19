@@ -14,6 +14,7 @@ from __future__ import annotations
 import ctypes
 import dataclasses
 import functools
+import ntpath
 import os
 import sys
 from ctypes import POINTER, byref, c_int32, c_size_t, c_uint32, c_uint64, c_void_p, c_wchar_p
@@ -43,9 +44,31 @@ class MayHaveHappened(OSError):
     오류(`OSError`)와 다르다: 부른 쪽은 「아무것도 안 바뀌었다」고 말할 수 없다."""
 
 
+def _unseen(error: OSError) -> MayHaveHappened:
+    """시작한 일의 끝을 보지 못한 오류 — 같은 번호 · 글로 `MayHaveHappened` 를 만든다."""
+    raised = MayHaveHappened(error.errno, error.strerror, error.filename)
+    code = error_code(error)
+    if code:
+        raised.winerror = code  # type: ignore[attr-defined]
+    return raised
+
+
 def clean_environment() -> dict[str, str]:
-    """승격된 쪽이 띄우는 자식에게 줄 환경 — 아직 비었다(N2)."""
-    return {}
+    """승격된 쪽이 띄우는 자식(`powershell.exe` · `schtasks.exe`)에게 줄 환경 — 허용 목록뿐이다
+    (N2). 사용자가 바꿀 수 있는 환경 변수(`PSModulePath` · `TEMP` · `PATH` …)를 물려주지 않는다.
+    값은 환경 변수가 아니라 Windows 에 물어 얻는다. `TEMP` · `TMP` 는 Windows 폴더의 `Temp` 다.
+    사용자의 폴더가 아니다."""
+    system = system_folder()
+    root = ntpath.dirname(system.rstrip("\\"))
+    temp = ntpath.join(root, "Temp")
+    return {
+        "SystemRoot": root,
+        "windir": root,
+        "ProgramData": program_data_folder(),
+        "TEMP": temp,
+        "TMP": temp,
+        "PATH": system,
+    }
 
 
 def error_code(error: OSError) -> int:
@@ -726,21 +749,25 @@ def run_elevated(program: str, arguments: str, *, verb: str = "runas") -> int:
     finally:
         if joined:
             _function("ole32", "CoUninitialize", None)()
-    if not info.hProcess:
-        raise _error(ERROR_NOT_FOUND, program)
+    # 여기부터는 프로세스가 이미 떴다. 보지 못한 것은 「시작하지 못했다」가 아니라 「모른다」다(H2)
     try:
-        wait = _kernel32("WaitForSingleObject", c_uint32, c_void_p, c_uint32)
-        while (result := wait(info.hProcess, 200)) == 258:  # WAIT_TIMEOUT
-            pass
-        if result:
-            raise _last_error()
-        code = c_uint32()
-        call = _kernel32("GetExitCodeProcess", c_int32, c_void_p, c_void_p)
-        if not call(info.hProcess, byref(code)):
-            raise _last_error()
-        return code.value
-    finally:
-        close_handle(info.hProcess)
+        if not info.hProcess:
+            raise _error(ERROR_NOT_FOUND, program)
+        try:
+            wait = _kernel32("WaitForSingleObject", c_uint32, c_void_p, c_uint32)
+            while (result := wait(info.hProcess, 200)) == 258:  # WAIT_TIMEOUT
+                pass
+            if result:
+                raise _last_error()
+            code = c_uint32()
+            call = _kernel32("GetExitCodeProcess", c_int32, c_void_p, c_void_p)
+            if not call(info.hProcess, byref(code)):
+                raise _last_error()
+            return code.value
+        finally:
+            close_handle(info.hProcess)
+    except OSError as e:
+        raise _unseen(e) from None
 
 
 def announce_environment() -> None:

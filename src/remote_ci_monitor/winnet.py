@@ -30,8 +30,8 @@ MDNS_PORT = 5353
 #: `Real.firewall_new` 가 「같은 이름의 규칙이 이미 있다」(Windows 오류 183)를 알아봤을 때 돌려주는
 #: 글. 이 글만이 WM153 의 받아들이기(adopt)로 간다 — 다른 만들기 오류는 모르는 결과다(H7)
 DUPLICATE = "a rule with that name already exists"
-#: 스크립트가 같은 이름의 규칙 오류를 알아봤을 때 표준 출력에 쓰는 표지 — 아직 비었다(H7)
-DUPLICATE_MARK = ""
+#: `rule_script_new` 가 같은 이름의 규칙 오류(Windows 오류 183)를 알아봤을 때 표준 출력에 쓰는 표지
+DUPLICATE_MARK = "rcm-duplicate-rule"
 _DISPLAY = re.compile(r"rcm [0-9a-z]{1,5}")
 #: 읽기 전용 조회가 받는 이름(검사 없는 읽기 시험이 쓴다). 따옴표와 와일드카드가 없다
 _SAFE_NAME = re.compile(r"[A-Za-z0-9_.-]{1,80}")
@@ -70,7 +70,7 @@ def profiles_script() -> str:
     """연결된 망 프로필의 색인 · 인터페이스 GUID · 이름 · 범주를 JSON 으로."""
     return (
         PREAMBLE + "$out = @(Get-NetConnectionProfile | ForEach-Object {\n"
-        "  $a = Get-NetAdapter -InterfaceIndex $_.InterfaceIndex -ErrorAction SilentlyContinue\n"
+        "  $a = Get-NetAdapter -InterfaceIndex $_.InterfaceIndex -ErrorAction Stop\n"
         "  if ($a) { [pscustomobject]@{ index = [int]$_.InterfaceIndex;"
         " guid = [string]$a.InterfaceGuid; name = [string]$_.Name;"
         " category = [string]$_.NetworkCategory } }\n"
@@ -94,11 +94,13 @@ def _rule_get(name: str) -> str:
         + "if ($r) {\n"
         "  $p = $r | Get-NetFirewallPortFilter\n"
         "  $a = $r | Get-NetFirewallApplicationFilter\n"
+        "  $d = $r | Get-NetFirewallAddressFilter\n"
         "  [pscustomobject]@{ name = [string]$r.Name; display = [string]$r.DisplayName;"
         " direction = [string]$r.Direction; action = [string]$r.Action;"
         " enabled = [string]$r.Enabled; profile = [string]$r.Profile;"
         " protocol = [string]$p.Protocol; local_port = [string]$p.LocalPort;"
-        " program = [string]$a.Program } | ConvertTo-Json -Compress\n"
+        " program = [string]$a.Program; remote_address = [string]$d.RemoteAddress }"
+        " | ConvertTo-Json -Compress\n"
         "}\n"
     )
 
@@ -126,11 +128,18 @@ def rule_script_new(name: str, display: str, protocol: str, port: Any) -> str:
         raise ValueError(f"the port {port} and protocol {protocol} do not fit the rule name")
     if not isinstance(display, str) or _DISPLAY.fullmatch(display) is None:
         raise ValueError(f"the display name {display!r} is not one rcm gives a rule")
+    # 같은 이름의 규칙이 이미 있다는 오류(183)만 표지로 알린다 — 다른 오류는 그대로 던진다(H7)
     return (
         PREAMBLE
-        + f"New-NetFirewallRule -Name '{checked}' -DisplayName '{display}' -Direction Inbound"
+        + "try {\n"
+        + f"  New-NetFirewallRule -Name '{checked}' -DisplayName '{display}' -Direction Inbound"
         f" -Action Allow -Protocol {protocol} -LocalPort {port} -Program Any"
         " -Profile Private,Domain | Out-Null\n"
+        "} catch {\n"
+        "  if ($_.FullyQualifiedErrorId -match 'Windows System Error 183|0x800700B7'"
+        " -or $_.Exception.Message -match 'already exists')"
+        f" {{ Write-Output '{DUPLICATE_MARK}' }} else {{ throw }}\n"
+        "}\n"
     )
 
 
@@ -224,6 +233,7 @@ class Real:
         if first != MODULE_PATH_LINE:
             raise ValueError("a script must start with the module path line")
         script = module_path_line(system) + "\n" + rest
+        environment = winapi.clean_environment()  # 사용자가 바꿀 수 있는 환경을 물려주지 않는다(N2)
         shell = Path(system) / "WindowsPowerShell" / "v1.0" / "powershell.exe"
         # 끝의 `exit 0`: 조용히 건너뛴 오류(`SilentlyContinue`)가 종료 코드를 1 로 만들지 못하게
         # 한다.
@@ -245,9 +255,12 @@ class Real:
                 creationflags=winapi.CREATE_NO_WINDOW,
                 timeout=self.seconds,
                 check=False,
+                env=environment,
             )
-        except subprocess.TimeoutExpired:
-            raise OSError(f"PowerShell did not answer within {self.seconds} seconds") from None
+        except subprocess.TimeoutExpired:  # 일이 시작됐다 — 끝났는지는 모른다
+            raise winapi.MayHaveHappened(
+                f"PowerShell did not answer within {self.seconds} seconds"
+            ) from None
         except subprocess.SubprocessError as e:
             raise OSError(f"PowerShell could not be run ({e})") from None
         if done.returncode != 0:
@@ -278,6 +291,16 @@ class Real:
         )
         return text.encode("utf-8") if text.strip() else None
 
+    def task_state(self, label: str) -> str | None:
+        """등록된 작업의 상태(`Running` · `Ready` …). 없으면 None, 못 읽으면 `OSError`."""
+        if _SAFE_NAME.fullmatch(label) is None:
+            raise ValueError("not a plain task name")
+        text = self._ps(
+            PREAMBLE + f"try {{ $t = Get-ScheduledTask -TaskPath '\\' -TaskName '{label}'"
+            " -ErrorAction Stop }\n" + _NOT_FOUND % "t" + "if ($t) { [string]$t.State }\n"
+        )
+        return text.strip() or None
+
     def firewall_new(
         self, name: str, display: str, protocol: str, port: int, program: str = "Any"
     ) -> tuple[bool, str]:
@@ -285,9 +308,13 @@ class Real:
             raise ValueError("a rule is bound to a port, never to a program")
         script = rule_script_new(name, display, protocol, port)
         try:
-            self._ps(script)
+            said = self._ps(script)
+        except winapi.MayHaveHappened:
+            raise
         except OSError as e:
             return False, str(e)
+        if DUPLICATE_MARK in said:
+            return False, DUPLICATE
         return True, ""
 
     def firewall_remove(self, name: str) -> None:

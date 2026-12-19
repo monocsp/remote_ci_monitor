@@ -29,6 +29,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -100,8 +101,12 @@ class Request:
     network: tuple[NetworkChange, ...] = ()
     revert: bool = False
     mode: str = "setup"
-    keep: tuple[str, ...] = ()
-    """되돌릴 때 Private 로 남겨 달라고 한 망의 GUID(S5). 되돌리기가 건너뛰고 기록을 둔다."""
+    keep: tuple[NetworkChange, ...] = ()
+    """되돌릴 때 Private 로 남겨 달라고 한 망(S5) — GUID **와** 이름으로 가린다(한 어댑터에 망이
+    여럿 붙는다, H5). 되돌리기가 건너뛰고 기록을 둔다."""
+    keep_all: bool = False
+    """기록을 읽을 수 없어 어느 망을 둘지 정하지 못했다 — 이번에는 어느 망의 범주도 되돌리지
+    않는다(H8). 방화벽 규칙은 되돌린다."""
     digest: str = ""
     """승인 때 본 이 꾸러미 파일의 SHA-256(`package_digest`). 승격된 쪽이 자기 것과 견준다."""
 
@@ -140,7 +145,8 @@ def encode(req: Request) -> str:
         "user_sid": req.user_sid,
         "mode": req.mode,
         "revert": req.revert,
-        "keep": list(req.keep),
+        "keep": [{"guid": k.guid, "name": k.name} for k in req.keep],
+        "keep_all": req.keep_all,
         "digest": req.digest,
         "port": req.port,
         "tasks": [
@@ -193,7 +199,8 @@ def decode(text: str) -> Request:
             network=network,
             revert=doc["revert"],
             mode=doc["mode"],
-            keep=tuple(doc.get("keep", ())),
+            keep=tuple(NetworkChange(guid=k["guid"], name=k["name"]) for k in doc.get("keep", ())),
+            keep_all=doc.get("keep_all", False),
             digest=doc.get("digest", ""),
         )
     except (ValueError, KeyError, TypeError, binascii.Error) as e:
@@ -230,10 +237,15 @@ def problem(req: object) -> str | None:
     if not isinstance(req.tasks, tuple) or not isinstance(req.network, tuple):
         return "tasks and networks are not lists"
     if not isinstance(req.keep, tuple) or any(
-        not isinstance(g, str) or installed.guid_problem(g) is not None for g in req.keep
+        not isinstance(k, NetworkChange)
+        or installed.guid_problem(k.guid) is not None
+        or _plain(k.name, "the network name") is not None
+        for k in req.keep
     ):
-        return "a network to keep is not a GUID"
-    if req.keep and not (req.revert or req.mode == "revert"):
+        return "a network to keep is not a GUID with a plain name"
+    if not isinstance(req.keep_all, bool):
+        return "keep_all is not true or false"
+    if (req.keep or req.keep_all) and not (req.revert or req.mode == "revert"):
         return "networks to keep are given but nothing is reverted"
     if not isinstance(req.digest, str) or (req.digest and _DIGEST.fullmatch(req.digest) is None):
         return "the files digest is not a SHA-256"
@@ -299,11 +311,24 @@ def _task_problem(t: object) -> str | None:
 
 
 class _Stop(Exception):
-    """이 단계에서 멈춘다. 첫 글은 못 한 일, 나머지는 덧붙일 줄."""
+    """이 단계에서 멈춘다 — 바뀌지 않았다고 읽어서 알았다. 첫 글은 못 한 일, 나머지는 덧붙일 줄."""
 
     def __init__(self, text: str, *lines: str) -> None:
         super().__init__(text)
         self.text, self.lines = text, lines
+
+
+class _Unknown(_Stop):
+    """이 단계에서 멈춘다 — 바뀌었을 수도 있다. 첫 글은 까닭이고 단계 이름은 `run` 이 붙인다."""
+
+
+def _unknown_text(step: str | None, why: str) -> str:
+    """`result unknown` 한 줄 — 단계의 이름과 까닭, 기록과 바뀌었을 수 있는 것을 둔다는 말."""
+    where = step or "the administrator step"
+    return (
+        f"result unknown: {where} — {why}; what it may have changed and its record were kept "
+        "(run `rcm doctor`, or run `rcm setup` again to see where it stands)"
+    )
 
 
 def _clean(text: object) -> str:
@@ -334,15 +359,29 @@ def _remove_entry(doc: dict[str, Any], name: str, key: str, entry: Any) -> None:
         del doc[name]
 
 
-def _upsert(doc: dict[str, Any], name: str, key: str, entry: dict[str, Any], by: str) -> None:
+def _identity(entry: Any, by: tuple[str, ...]) -> tuple[Any, ...] | None:
+    """기록 항목이 누구인지 — `by` 의 열쇠들의 값. GUID 는 대소문자를 접는다(H5)."""
+    if not isinstance(entry, dict):
+        return None
+    return tuple(str(entry.get(k)).casefold() if k == "guid" else entry.get(k) for k in by)
+
+
+def _upsert(
+    doc: dict[str, Any], name: str, key: str, entry: dict[str, Any], by: tuple[str, ...]
+) -> None:
     part = doc.setdefault(name, {})
     if not isinstance(part, dict):
         part = doc[name] = {}
     items = part.setdefault(key, [])
     if not isinstance(items, list):
         items = part[key] = []
-    items[:] = [e for e in items if not (isinstance(e, dict) and e.get(by) == entry[by])]
+    who = _identity(entry, by)
+    items[:] = [e for e in items if _identity(e, by) != who]
     items.append(entry)
+
+
+#: 망 기록의 정체 — 어댑터의 GUID 와 프로필 이름. 한 어댑터에 망이 여럿 붙는다(H5)
+_NETWORK_BY = ("guid", "name")
 
 
 def _rule_wants(name: str) -> dict[str, str]:
@@ -354,6 +393,7 @@ def _rule_wants(name: str) -> dict[str, str]:
         "local_port": str(port or winnet.MDNS_PORT),
         "display": f"rcm {port}" if port else "rcm mdns",
         "program": "Any",
+        "remote_address": "Any",
     }
 
 
@@ -377,7 +417,8 @@ def _profile_bits(text: object) -> int | None:
 
 def rule_differences(name: str, rule: Mapping[str, Any]) -> list[str]:
     """읽은 규칙이 rcm 이 만든 모양과 다른 점. 비면 rcm 이 만든 규칙이다(WM139). 프로필은 정확히
-    Private 와 Domain 이고(`Any` · Public 이 낀 규칙은 아니다) 켜져 있어야 한다(S8)."""
+    Private 와 Domain 이고(`Any` · Public 이 낀 규칙은 아니다) 켜져 있어야 하며, 원격 주소는 제한이
+    없어야 한다(`Any`, M11)."""
     found = [
         key
         for key, want in _rule_wants(name).items()
@@ -419,11 +460,26 @@ def task_differences(
     return words
 
 
+#: 작업 상태를 읽어 돌고 있다고 보기까지 읽는 횟수와 사이(초) — 쉬는 것은 세계가 한다
+_RUNNING_LOOKS = 6
+_RUNNING_PAUSE = 1.0
+
+
 class _Run:
     def __init__(self, req: Request, world: Any, store: installed.Store, out: Outcome) -> None:
         self.req, self.world, self.store, self.out = req, world, store, out
         #: 아직 시작하지 않은 단계의 이름 — 멈추면 요약의 「하지 못한 일」이 된다(F7)
         self.pending: list[str] = []
+        #: 지금 하는 단계의 이름. 모름이 되면 요약이 이 이름을 댄다
+        self.current: str | None = None
+        #: 이 단계가 바깥 세계를 바꾸는 호출을 했고 아직 바뀌지 않았다고 읽어 확인하지 못했다
+        self.risky = False
+        #: 이번 실행이 `worker_sid` 를 처음 적었다 — 아무것도 못 바꾸고 끝나면 되돌린다(M5)
+        self.claimed = False
+        #: 서버를 새 설정으로 다시 띄워야 했는데 확인하지 못했다 — 옛 방화벽 규칙을 둔다(H11)
+        self.restart_unconfirmed = False
+        #: 이전 기록의 TCP 규칙 포트가 이번 포트와 다르다(H11)
+        self.port_changed = False
 
     # 말하기
 
@@ -435,12 +491,22 @@ class _Run:
         self.out.failed.append(_clean(text))
         self.out.lines.append(_clean(text))
 
+    def soft_unknown(self, why: str) -> None:
+        """결과를 모르지만 멈추지 않는다 — 다른 항목은 계속한다."""
+        name = self.current
+        if name and name not in self.out.unknown_steps:
+            self.out.unknown_steps.append(name)
+        self.soft(_unknown_text(name, why))
+
     def did(self, text: str) -> None:
         self.out.done.append(_clean(text))
         self.out.lines.append(_clean(text))
 
     def stop(self, text: str, *lines: str) -> NoReturn:
         raise _Stop(text, *lines)
+
+    def unsure(self, why: str) -> NoReturn:
+        raise _Unknown(why)
 
     def read(self, call: Callable[[], Any], what: str) -> Any:
         try:
@@ -470,10 +536,25 @@ class _Run:
         todo = self.steps()
         self.pending = [name for name, _ in todo]
         self.account()
+        self.port_changed = self.old_port_recorded()
         for name, call in todo:
             self.pending.pop(0)
+            self.current, self.risky = name, False
+            failures = len(self.out.failed)
             call()
-            self.out.finished.append(name)
+            if len(self.out.failed) == failures:  # 실패를 더한 단계는 끝까지 한 것이 아니다(H9)
+                self.out.finished.append(name)
+            self.current = None
+
+    def old_port_recorded(self) -> bool:
+        """기록한 TCP 규칙 가운데 이번 포트가 아닌 것이 있나(H11)."""
+        if self.req.port is None:
+            return False
+        for entry in _section(self.store.snapshot(), "firewall", "rules"):
+            name = entry.get("name") if isinstance(entry, dict) else None
+            if isinstance(name, str) and installed.tcp_port(name) not in (None, self.req.port):
+                return True
+        return False
 
     # 계정(WM178)
 
@@ -491,12 +572,22 @@ class _Run:
             recorded = doc.get("worker_sid")
             if recorded is None:
                 doc["worker_sid"] = req.user_sid
+                self.claimed = True
             elif not _same_sid(recorded, req.user_sid):
                 raise _Stop(WORKER_ACCOUNT_LINE)
             elif req.revert and not _same_sid(recorded, token):
                 raise _Stop(WORKER_ACCOUNT_LINE)
 
         self.store.update(claim)
+
+    def unclaim(self) -> None:
+        """이번 실행이 적은 `worker_sid` 를 지운다 — 바뀐 것이 없다고 확인된 실행이다(M5)."""
+
+        def drop(doc: dict[str, Any]) -> None:
+            if _same_sid(doc.get("worker_sid"), self.req.user_sid):
+                del doc["worker_sid"]
+
+        self.store.update(drop)
 
     # 되돌리기(WM126 · WM128 · WM138 · WM139)
 
@@ -510,14 +601,23 @@ class _Run:
     def drop(self, name: str, key: str, entry: Any) -> None:
         self.store.update(lambda d: _remove_entry(d, name, key, entry))
 
+    def record_rule(self, name: str, state: str) -> None:
+        self.store.update(
+            lambda d: _upsert(d, "firewall", "rules", {"name": name, "state": state}, ("name",))
+        )
+
     def unmake(self, entry: Any) -> None:
-        """기록된 규칙 하나를 지운다 — 기록이 이름을 대고, 이름이 맞고, 그 이름의 규칙이 rcm 이 만든
-        모양일 때만."""
+        """기록된 규칙 하나를 지운다 — 기록이 이름을 대고, 이름이 맞고, 만들었거나 받아들였다고
+        끝까지 적혀 있고(`created` · `adopted`), 그 이름의 규칙이 rcm 이 만든 모양일 때만. 의도만
+        남은 항목은 지우지 않고 읽어서 매듭짓는다(H6)."""
         name = entry.get("name") if isinstance(entry, dict) else None
         why = installed.rule_problem(name)  # mutcheck: win-firewall-name-not-validated
         if why is not None:
             self.say(f"{why}; it was left alone and dropped from the record")
             self.drop("firewall", "rules", entry)
+            return
+        if entry.get("state") not in ("created", "adopted"):
+            self.settle(entry, name)
             return
         rule = self.read(lambda: self.world.firewall_rule(name), f"cannot read rule {name}")
         if rule is None:
@@ -532,14 +632,52 @@ class _Run:
             )
             self.drop("firewall", "rules", entry)
             return
-        self.read(lambda: self.world.firewall_remove(name), f"cannot remove rule {name}")
+        self.risky = True
+        try:
+            self.world.firewall_remove(name)
+        except winapi.MayHaveHappened as e:
+            self.unsure(f"removing the firewall rule {name} did not finish ({e.strerror or e})")
+        except OSError as e:
+            left = self.read(lambda: self.world.firewall_rule(name), f"cannot read rule {name}")
+            if left:
+                self.risky = False
+                self.stop(f"cannot remove rule {name} ({e.strerror or e})")
         if self.read(lambda: self.world.firewall_rule(name), f"cannot read rule {name}"):
+            self.risky = False
             self.stop(f"firewall rule {name} is still there after it was removed")
         self.did(f"removed firewall rule {name}")
         self.drop("firewall", "rules", entry)
 
+    def settle(self, entry: dict[str, Any], name: str) -> None:
+        """만들다 만 기록(의도)을 읽어서 매듭짓는다 — 규칙이 없으면 의도를 버리고, 다른 규칙이면
+        건드리지 않고 버리고, rcm 이 만든 모양이면 「만들었다」로 적되 지우지는 않는다(H6). 이
+        규칙을 rcm 이 만들었는지 남의 것을 받아들였는지 그때는 적히지 않았다."""
+        rule = self.read(lambda: self.world.firewall_rule(name), f"cannot read rule {name}")
+        if rule is None:
+            self.say(
+                f"firewall rule {name}: an earlier setup stopped before it was made; the "
+                "unfinished record was dropped"
+            )
+            self.drop("firewall", "rules", entry)
+            return
+        wrong = rule_differences(name, rule)
+        if wrong:
+            self.say(
+                f"firewall rule {name} is not the one rcm makes ({', '.join(wrong)} differ); it "
+                "was left alone and the unfinished record was dropped"
+            )
+            self.drop("firewall", "rules", entry)
+            return
+        self.record_rule(name, "created")
+        self.soft(
+            f"firewall rule {name} is there, and an earlier setup stopped before it knew whether "
+            "rcm made it; it matches the rule rcm makes, so it is now recorded as made — run "
+            "`rcm setup --revert-network` again to remove it"
+        )
+
     def unchange(self, entry: Any) -> None:
-        """기록된 망 하나를 되돌린다 — 같은 GUID · 이름이고 범주가 우리가 바꾼 값 그대로일 때만."""
+        """기록된 망 하나를 되돌린다 — 같은 GUID · 같은 이름이고 범주가 우리가 바꾼 값 그대로일
+        때만. 그 망이 지금 그 어댑터에 없으면 그 망의 상태는 모른다 — 기록을 둔다(M1)."""
         item = entry if isinstance(entry, dict) else {}
         guid, name, before, after = (item.get(k) for k in ("guid", "name", "before", "after"))
         if (
@@ -559,34 +697,72 @@ class _Run:
             )
             self.drop("network", "profiles", entry)
             return
-        if guid.casefold() in {g.casefold() for g in self.req.keep}:  # mutcheck: win-keep-ignored
+        kept = {_identity({"guid": k.guid, "name": k.name}, _NETWORK_BY) for k in self.req.keep}
+        if self.req.keep_all or _identity(item, _NETWORK_BY) in kept:  # mutcheck: win-keep-ignored
             self.say(
                 f"network {_clean(name)} stays Private (kept); its record was kept"  # mutcheck: win-kept-line-claims-request  # noqa: E501
             )
             return
-        found = [p for p in self.profiles() if p["guid"].casefold() == guid.casefold()]
-        if len(found) != 1:  # 연결돼 있지 않다 — 기록을 두고 실패로 말한다. 붙은 뒤 다시 한다(F3)
-            why = "not connected now" if not found else "listed more than once now"
+        here = [p for p in self.profiles() if p["guid"].casefold() == guid.casefold()]
+        same = [p for p in here if p["name"] == name]  # mutcheck: win-network-matched-by-guid-alone
+        if len(same) != 1:  # 연결돼 있지 않다 — 기록을 두고 실패로 말한다. 붙은 뒤 다시 한다(F3)
+            if same:
+                detail = "listed more than once now"
+            elif here:  # mutcheck: win-renamed-network-forgotten
+                detail = f"the adapter is on {_clean(here[0]['name'])} now"
+            else:
+                detail = "no network is on that adapter now"
             self.soft(  # mutcheck: win-not-connected-network-succeeds
-                f"network {_clean(name)} {guid} not reverted: {why}; connect to it and run "
-                "`rcm setup --revert-network` again"
+                f"network {_clean(name)} {guid} not reverted: not connected now ({detail}); its "
+                "record was kept — connect to it and run `rcm setup --revert-network` again"
             )
             return  # mutcheck: win-not-connected-network-forgotten
-        if found[0]["category"] != after:  # mutcheck: win-renamed-network-checked-first
+        found = same[0]
+        if found["category"] != after:  # 같은 망의 범주가 이미 달라졌다 — 되돌릴 것이 없다
             self.say(f"network {_clean(name)} is no longer {after}; it was left as it is")
             self.drop("network", "profiles", entry)
             return
-        if found[0]["name"] != name:  # 같은 어댑터에 다른 망 — 연결 안 된 것과 같이 센다(R2-2)
+        self.risky = True
+        state, why = self.apply_category(found["index"], guid, name, before, after)
+        if state == "done":
+            self.did(f"network {_clean(name)} is {before} again")
+            self.drop("network", "profiles", entry)
+        elif state == "same":
+            self.risky = False
             self.soft(
-                f"network {_clean(name)} {guid} not reverted: the adapter is on "
-                f"{_clean(found[0]['name'])} now; connect to the recorded network and run "
-                "`rcm setup --revert-network` again"
+                f"network {_clean(name)} not reverted ({_clean(why)}); it is still {after}, and "
+                "its record was kept"
             )
-            return  # mutcheck: win-renamed-network-forgotten
-        index = found[0]["index"]
-        self.read(lambda: self.world.set_category(index, before), "cannot set the category")
-        self.did(f"network {_clean(name)} is {before} again")
-        self.drop("network", "profiles", entry)
+        else:
+            self.soft_unknown(
+                f"the network {_clean(name)} may have been set to {before} ({_clean(why)})"
+            )
+
+    def apply_category(
+        self, index: int, guid: str, name: str, want: str, was: str
+    ) -> tuple[str, str]:
+        """범주를 바꾸고 **다시 읽어** 결과를 가른다: `done`(그 망이 `want` 가 됐다) · `same`(그
+        망이 여전히 `was` 다) · `unknown`(읽지 못했거나 어느 쪽도 아니다). 바꾸는 호출이 오류를
+        냈어도 읽은 결과가 앞선다(H3 · H4)."""
+        failure: OSError | None = None
+        try:
+            self.world.set_category(index, want)  # mutcheck: win-profile-name-in-command
+        except OSError as e:
+            failure = e
+        reason = str(failure.strerror or failure) if failure else ""
+        try:
+            now = [
+                p
+                for p in self.world.profiles()
+                if p["guid"].casefold() == guid.casefold() and p["name"] == name
+            ]
+        except OSError as e:
+            return "unknown", f"it cannot be read back: {e.strerror or e}"
+        if len(now) == 1 and now[0]["category"] == want:
+            return "done", reason
+        if len(now) == 1 and now[0]["category"] == was:
+            return "same", reason or "the category did not change"
+        return "unknown", reason or "the network cannot be told apart after the change"
 
     def profiles(self) -> list[dict]:
         return self.read(self.world.profiles, "cannot read the network profiles")
@@ -597,13 +773,14 @@ class _Run:
         label, user = spec.label, spec.user
         if not _same_sid(self.sid_of(user), self.req.user_sid):
             self.stop(f"the task {label} is for another account than this setup runs for")
-        wanted = core.TaskFacts(
-            user=user,
-            logon="S4U",
-            run_level="LeastPrivilege",
+        xml = core.task_xml(
             command=spec.command,
             arguments=spec.arguments,
+            user=user,
+            label=label,
+            role=spec.role,
         )
+        wanted = core.task_facts(xml)  # 등록할 파일이 말하는 것 — 견주는 쪽이 같은 읽기를 쓴다(M2)
         raw = self.read(lambda: self.world.task_xml(label), f"cannot read the task {label}")
         found = None
         if raw is not None:
@@ -612,47 +789,109 @@ class _Run:
             except ValueError:
                 found = core.TaskFacts("", "", "", "", ())
         words = self.differences(found, wanted) if found is not None else []
+        existed, replaced = found is not None, False
         if found is not None and not words:
             self.say(f"the task {label} is already registered")
-            return
-        if found is not None and spec.replace and self.is_our_keeper(found, wanted, words):
-            self.say(f"the task {label} is rcm's own and only its arguments differ; replacing it")
-        elif found is not None:  # mutcheck: win-task-overwrites-foreign
-            by_hand = (
-                f"schtasks /End /TN {label}",
-                f"schtasks /Delete /TN {label}",
+        else:
+            if found is not None and spec.replace and self.is_our_keeper(found, wanted, words):
+                self.say(
+                    f"the task {label} is rcm's own and only its arguments differ; replacing it"
+                )
+                replaced = True
+            elif found is not None:  # mutcheck: win-task-overwrites-foreign
+                by_hand = (
+                    f"schtasks /End /TN {label}",
+                    f"schtasks /Delete /TN {label}",
+                )
+                self.stop(
+                    f"the task {label} is not the one this setup registers ({', '.join(words)} "
+                    "differ); it was not changed",
+                    "If you do not need that task, type these in an administrator's PowerShell, "
+                    "then run the setup again (the first line ends the program and its jobs):",
+                    *(f"  {line}" for line in by_hand),
+                )
+            self.register(label, xml, wanted, existed)
+        self.start(label, existed=existed, replaced=replaced)
+
+    def register(self, label: str, xml: bytes, wanted: core.TaskFacts, replace: bool) -> None:
+        """작업을 등록하고 **다시 읽어** 확인한다. 만들기가 끝난 바로 뒤에 적는다 — 읽기가 틀어져도
+        등록은 일어났다(H1)."""
+        self.risky = True
+        try:
+            self.world.task_create(label, xml, replace)
+        except winapi.MayHaveHappened as e:
+            self.unsure(f"registering the task {label} did not finish ({e.strerror or e})")
+        except OSError as e:
+            self.risky = False
+            self.stop(f"cannot register the task {label} ({e.strerror or e})")
+        self.did(f"registered the task {label}")
+        try:
+            back = self.world.task_xml(label)
+        except OSError as e:
+            self.unsure(
+                f"the task {label} was registered but cannot be read back ({e.strerror or e})"
             )
-            self.stop(
-                f"the task {label} is not the one this setup registers ({', '.join(words)} "
-                "differ); it was not changed",
-                "If you do not need that task, type these in an administrator's PowerShell, then "
-                "run the setup again (the first line ends the program and its jobs):",
-                *(f"  {line}" for line in by_hand),
-            )
-        xml = core.task_xml(
-            command=spec.command,
-            arguments=spec.arguments,
-            user=user,
-            label=label,
-            role=spec.role,
-        )
-        replace = found is not None
-        self.read(
-            lambda: self.world.task_create(label, xml, replace),
-            f"cannot register the task {label}",
-        )
-        back = self.read(lambda: self.world.task_xml(label), f"cannot read the task {label}")
         try:
             facts = core.task_facts(back) if back is not None else None
         except ValueError:
             facts = None
         if facts is None or self.differences(facts, wanted):
-            self.stop(f"the task {label} was registered but what was read back is wrong")
-        self.did(f"registered the task {label}")
-        if self.world.task_run(label):
-            self.say(f"the task {label} was started")
+            self.unsure(f"the task {label} was registered but what was read back is wrong")
+
+    def state_of(self, label: str) -> str | None:
+        try:
+            return self.world.task_state(label)
+        except OSError:
+            return None
+
+    def confirm_running(self, label: str) -> str | None:
+        """상태를 읽어 `Running` 인지 본다 — 시작한 직후엔 아직 `Ready` 일 수 있어 몇 번 읽는다."""
+        state = None
+        for look in range(_RUNNING_LOOKS):
+            state = self.state_of(label)
+            if state == "Running":
+                break
+            if look + 1 < _RUNNING_LOOKS:
+                self.world.sleep(_RUNNING_PAUSE)
+        return state
+
+    def start(self, label: str, *, existed: bool, replaced: bool) -> None:
+        """작업이 새 설정으로 돌게 한다. 이미 돌고 있고 바꿀 것이 없으면 그대로 둔다. 서버가 다른
+        포트로 바뀌었거나 작업을 바꿨으면 멈췄다 다시 띄운다(H11). 「돈다」는 상태를 읽은 뒤에만
+        말한다(H10)."""
+        restart = existed and (replaced or self.port_changed)
+        state = self.state_of(label)
+        if state == "Running" and not restart:
+            self.out.tasks[label] = "running"
+            return
+        if state == "Running":
+            self.risky = True
+            ended = self.world.task_end(label)
+            if not ended or self.state_of(label) == "Running":
+                self.restart_unconfirmed = True
+                self.out.tasks[label] = "registered"
+                self.soft(
+                    f"restart required: the task {label} is running with its old settings and "
+                    "could not be stopped — stop it (schtasks /End) and start it again"
+                )
+                return
+        started = self.world.task_run(label)
+        state = self.confirm_running(label)
+        if state == "Running":
+            self.out.tasks[label] = "running"
+            self.say(f"the task {label} was started and is running")
+        elif started:
+            self.out.tasks[label] = "start-requested"
+            self.say(f"the task {label} was asked to start, but it was not seen running yet")
         else:
+            self.out.tasks[label] = "registered"
             self.say(f"the task {label} could not be started now; it starts at the next boot")
+        if restart and state != "Running":
+            self.restart_unconfirmed = True
+            self.soft(
+                f"restart required: the task {label} was not seen running again with its new "
+                "settings; start it (schtasks /Run) and check it runs"
+            )
 
     @staticmethod
     def is_our_keeper(found: core.TaskFacts, wanted: core.TaskFacts, words: list[str]) -> bool:
@@ -684,6 +923,12 @@ class _Run:
             name = entry.get("name") if isinstance(entry, dict) else None
             # 포트가 바뀌면 기록된 옛 규칙 하나만 지운다. 표시 이름이 같은 남의 규칙은 둔다
             if isinstance(name, str) and installed.tcp_port(name) not in (None, port):
+                if self.restart_unconfirmed:  # 옛 포트로 도는 서버가 아직 있을 수 있다(H11)
+                    self.say(
+                        f"firewall rule {name} (the old port) was kept: the server was not seen "
+                        "running on the new port yet"
+                    )
+                    continue
                 self.unmake(entry)  # mutcheck: win-firewall-removes-unrecorded-rule
         for name, display, protocol, number in (tcp, FIREWALL_MDNS):
             self.make(name, display, protocol, number)
@@ -691,7 +936,7 @@ class _Run:
     def make(self, name: str, display: str, protocol: str, port: int) -> None:
         recorded = [e for e in _section(self.store.snapshot(), "firewall", "rules")]
         entry = next((e for e in recorded if isinstance(e, dict) and e.get("name") == name), {})
-        if entry.get("state") == "created":
+        if entry.get("state") in ("created", "adopted"):
             rule = self.read(lambda: self.world.firewall_rule(name), f"cannot read rule {name}")
             if rule is not None:
                 if rule_differences(name, rule):
@@ -700,8 +945,8 @@ class _Run:
                     )
                 self.say(f"firewall rule {name} is in place")
                 return
-        mark = {"name": name, "state": "intent"}
-        self.store.update(lambda d: _upsert(d, "firewall", "rules", dict(mark), "name"))
+        self.record_rule(name, "intent")
+        self.risky = True
         try:
             ok, why = self.world.firewall_new(
                 name,
@@ -710,34 +955,56 @@ class _Run:
                 port,
                 "Any",  # mutcheck: win-firewall-rule-bound-to-program
             )
+        except winapi.MayHaveHappened as e:
+            self.unsure(f"making the firewall rule {name} did not finish ({e.strerror or e})")
         except OSError as e:
             ok, why = False, str(e.strerror or e)
         if not ok:
-            rule = None
-            try:
-                rule = self.world.firewall_rule(name)
-            except OSError:
-                pass
-            if rule is not None and not rule_differences(name, rule):  # 같은 규칙이 이미 있다
-                self.store.update(
-                    lambda d: _upsert(
-                        d, "firewall", "rules", {"name": name, "state": "created"}, "name"
-                    )
-                )
-                self.say(f"firewall rule {name} is in place")
+            if self.refused(name, why):
                 return
-            self.drop("firewall", "rules", mark)
-            if rule is not None:
-                self.stop(
-                    f"a firewall rule named {name} is already there and is not the one rcm "
-                    "makes; it was left alone"
-                )
-            self.stop(f"cannot make the firewall rule {name} ({_clean(why)})")
-        self.store.update(
-            lambda d: _upsert(d, "firewall", "rules", {"name": name, "state": "created"}, "name")
-        )
+        try:
+            rule = self.world.firewall_rule(name)
+        except OSError as e:
+            self.unsure(
+                f"the firewall rule {name} was made but cannot be read back ({e.strerror or e})"
+            )
+        if rule is None or rule_differences(name, rule):  # 읽어 보고서야 「만들었다」다(M10)
+            self.unsure(f"the firewall rule {name} was made but what was read back is wrong")
+        self.record_rule(name, "created")
         where = "Private and Domain networks"
         self.did(f"made the firewall rule {name} ({protocol} {port}, {where})")
+
+    def refused(self, name: str, why: str) -> bool:
+        """만들기가 실패했다고 답했다. 같은 이름의 같은 규칙이 이미 있다는 오류만 받아들인다(WM153,
+        True). 다른 오류는 규칙을 읽어 없을 때만 「바뀌지 않았다」고 하고, 있으면 모른다(H7)."""
+        mark = {"name": name, "state": "intent"}
+        try:
+            rule = self.world.firewall_rule(name)
+        except OSError as e:
+            self.unsure(
+                f"making the firewall rule {name} failed ({_clean(why)}) and it cannot be read "
+                f"({e.strerror or e})"
+            )
+        if why == winnet.DUPLICATE and rule is not None and not rule_differences(name, rule):
+            self.record_rule(name, "adopted")
+            self.risky = False
+            self.say(f"firewall rule {name} was already there and is the same; it was adopted")
+            return True
+        if rule is None:
+            self.risky = False
+            self.drop("firewall", "rules", mark)
+            self.stop(f"cannot make the firewall rule {name} ({_clean(why)})")
+        if why == winnet.DUPLICATE:  # 같은 이름의 다른 규칙 — 건드리지 않는다
+            self.risky = False
+            self.drop("firewall", "rules", mark)
+            self.stop(
+                f"a firewall rule named {name} is already there and is not the one rcm "
+                "makes; it was left alone"
+            )
+        self.unsure(
+            f"making the firewall rule {name} failed ({_clean(why)}), but a rule of that name "
+            "is there"
+        )
 
     # 망 범주(WM44 · WM128 · WM140)
 
@@ -757,7 +1024,11 @@ class _Run:
                     f"network {guid} is not the one you were asked about; it was left as it is"
                 )
             elif profile["category"] == "Private":
-                self.say(f"network {_clean(name)} is already Private")
+                if self.intent_of(guid, name):  # 앞선 실행이 바꾸고 기록을 못 매듭지었다(H3)
+                    self.record_network(guid, name, "changed")
+                    self.did(f"network {_clean(name)} is Private (an earlier setup changed it)")
+                else:
+                    self.say(f"network {_clean(name)} is already Private")
             elif profile["category"] != "Public":
                 self.say(
                     f"network {_clean(name)} is {profile['category']}, not Public; "
@@ -766,24 +1037,42 @@ class _Run:
             else:
                 self.set_private(guid, name, profile)
 
+    def intent_of(self, guid: str, name: str) -> bool:
+        who = _identity({"guid": guid, "name": name}, _NETWORK_BY)
+        return any(
+            _identity(e, _NETWORK_BY) == who and e.get("state") == "intent"
+            for e in _section(self.store.snapshot(), "network", "profiles")
+            if isinstance(e, dict)
+        )
+
+    def record_network(self, guid: str, name: str, state: str) -> None:
+        entry = {"guid": guid, "name": name, "before": "Public", "after": "Private", "state": state}
+        self.store.update(lambda d: _upsert(d, "network", "profiles", entry, _NETWORK_BY))
+
     def set_private(self, guid: str, name: str, profile: dict) -> None:
-        entry = {"guid": guid, "name": name, "before": "Public", "after": "Private"}
-        self.store.update(
-            lambda d: _upsert(d, "network", "profiles", {**entry, "state": "intent"}, "guid")
-        )
+        self.record_network(guid, name, "intent")
         index = profile["index"]  # 방금 다시 읽은 정수 색인 — 이름은 명령에 가지 않는다
-        try:
-            self.world.set_category(index, "Private")  # mutcheck: win-profile-name-in-command
-            now = [p for p in self.world.profiles() if p["guid"].casefold() == guid.casefold()]
-            if len(now) != 1 or now[0]["category"] != "Private":
-                raise OSError("the category did not change")
-        except OSError as e:
-            self.drop("network", "profiles", {**entry, "state": "intent"})
-            self.stop(f"cannot set the network {_clean(name)} to Private ({e.strerror or e})")
-        self.store.update(
-            lambda d: _upsert(d, "network", "profiles", {**entry, "state": "changed"}, "guid")
+        self.risky = True
+        state, why = self.apply_category(index, guid, name, "Private", "Public")
+        if state == "done":
+            self.record_network(guid, name, "changed")
+            self.did(f"network {_clean(name)} is Private now (it was Public)")
+            return
+        if state == "same":  # 다시 읽으니 아직 Public 이다 — 바뀌지 않았다. 의도를 버린다
+            self.risky = False
+            intent = {
+                "guid": guid,
+                "name": name,
+                "before": "Public",
+                "after": "Private",
+                "state": "intent",
+            }
+            self.drop("network", "profiles", intent)
+            self.stop(f"cannot set the network {_clean(name)} to Private ({_clean(why)})")
+        self.unsure(
+            f"the network {_clean(name)} may have been set to Private ({_clean(why)}); "
+            "its intent record was kept"
         )
-        self.did(f"network {_clean(name)} is Private now (it was Public)")
 
 
 def run(req: Request, world: Any, store: installed.Store) -> Outcome:
@@ -795,19 +1084,46 @@ def run(req: Request, world: Any, store: installed.Store) -> Outcome:
         return Outcome(2, [text], failed=[text])
     out = Outcome(0)
     runner = _Run(req, world, store, out)
+
+    def unknown(reason: str, *lines: str) -> None:
+        name = runner.current
+        if name and name not in out.unknown_steps:
+            out.unknown_steps.append(name)
+        text = _unknown_text(name, reason)
+        out.failed.append(_clean(text))
+        out.lines.append(_clean(text))
+        out.lines.extend(_clean(line) for line in lines)
+
     try:
         runner.go()
+    except _Unknown as e:
+        unknown(e.text, *e.lines)
     except _Stop as e:
         out.failed.append(_clean(e.text))
         out.lines.append(_clean(e.text))
         out.lines.extend(_clean(line) for line in e.lines)
-    except installed.Refused as e:
-        out.failed.append(_clean(e))
-        out.lines.append(_clean(e))
+    except (installed.Refused, OSError) as e:
+        if isinstance(e, installed.Refused):
+            reason = str(e)
+        else:
+            reason = f"the record could not be updated ({e.strerror or e})"
+        if runner.current and runner.risky:  # 바꾸는 호출 뒤에 기록이 틀어졌다 — 바뀌었을 수 있다
+            unknown(reason)
+        else:
+            out.failed.append(_clean(reason))
+            out.lines.append(_clean(reason))
     if runner.pending and out.failed:  # 멈춘 뒤 시도하지 못한 일(WM154 · F7)
         out.not_done = list(runner.pending)
         out.lines.append(f"not done: {', '.join(out.not_done)}")
+    if runner.claimed and out.failed and not out.done and not out.unknown_steps:
+        try:  # 아무것도 바꾸지 못했다 — 처음 적은 워커 계정을 풀어 준다(M5)
+            runner.unclaim()
+        except (installed.Refused, OSError) as e:
+            out.lines.append(_clean(f"the worker account claim could not be undone ({e})"))
     out.code = 1 if out.failed else 0
+    for note in store.notes:  # 믿지 못한 폴더를 옮겼다는 알림도 요약에 싣는다(M13)
+        if _clean(note) not in out.lines:
+            out.lines.append(_clean(note))
     summary = {
         "run_id": req.run_id,
         "status": "failed" if out.failed else "done",
@@ -815,12 +1131,15 @@ def run(req: Request, world: Any, store: installed.Store) -> Outcome:
         "failed": out.failed,
         "not_done": out.not_done,
         "finished": out.finished,
+        "unknown": out.unknown_steps,
+        "tasks": out.tasks,
         "lines": out.lines,
     }
     try:
         store.write_result(summary, wait=5.0)
     except (installed.Refused, OSError) as e:
         out.lines.append(_clean(f"the summary could not be written ({e})"))
+        out.unwritten = True
     return out
 
 
@@ -839,8 +1158,12 @@ class RealWorld(winnet.Real):
     def account_sid(self, name: str) -> str:
         return winapi.account_sid(name)
 
+    def sleep(self, seconds: float) -> None:
+        time.sleep(seconds)
+
     def _schtasks(self, *arguments: str) -> subprocess.CompletedProcess[bytes]:
         program = Path(winapi.system_folder()) / "schtasks.exe"
+        environment = winapi.clean_environment()  # 사용자가 바꿀 수 있는 환경을 물려주지 않는다(N2)
         try:
             return subprocess.run(
                 [str(program), *arguments],
@@ -849,7 +1172,10 @@ class RealWorld(winnet.Real):
                 creationflags=winapi.CREATE_NO_WINDOW,
                 timeout=60,
                 check=False,
+                env=environment,
             )
+        except subprocess.TimeoutExpired:  # 일이 시작됐다 — 끝났는지는 모른다
+            raise winapi.MayHaveHappened("schtasks did not answer within 60 seconds") from None
         except subprocess.SubprocessError as e:
             raise OSError(f"schtasks could not be run ({e})") from None
 
@@ -866,6 +1192,13 @@ class RealWorld(winnet.Real):
     def task_run(self, label: str) -> bool:
         try:
             return self._schtasks("/Run", "/TN", label).returncode == 0
+        except OSError:
+            return False
+
+    def task_end(self, label: str) -> bool:
+        """`/End` 가 받아들여졌나. 돌지 않는 작업은 실패로 답한다 — 부른 쪽이 상태를 읽어 가른다."""
+        try:
+            return self._schtasks("/End", "/TN", label).returncode == 0
         except OSError:
             return False
 
@@ -1030,6 +1363,19 @@ def launch(
         )
     try:
         code = run_elevated(python, arguments)
+    except (
+        winapi.MayHaveHappened
+    ) as e:  # 프로세스는 떴다 — 끝을 보지 못했다. 시작 실패가 아니다(H2)
+        return Outcome(
+            1,
+            [
+                _unknown_text(
+                    None, f"it was started but its end could not be observed ({e.strerror or e})"
+                )
+            ],
+            unknown=True,
+            unknown_steps=["the administrator step"],
+        )
     except OSError as e:
         if winapi.error_code(e) == winapi.ERROR_CANCELLED:
             return Outcome(
@@ -1047,6 +1393,15 @@ def launch(
                 "or of the rcm files failed); nothing was done"
             ],
         )
+    if result is None and code == 3:  # 기록을 믿지 못해 거절했다 — 바꾼 것이 없다(M13)
+        return Outcome(
+            1,
+            [
+                "the administrator step refused to run (exit code 3: it cannot trust the record "
+                "in ProgramData, so it changed nothing and wrote no summary there)"
+            ],
+            refused=True,
+        )
     if result is None:
         return Outcome(
             1,
@@ -1056,11 +1411,19 @@ def launch(
                 "`rcm setup` again to see where it stands"
             ],
             unknown=True,  # mutcheck: win-missing-summary-is-nothing-changed
+            unknown_steps=["the administrator step"],
+        )
+    why = _summary_problem(result)
+    if why is not None:  # 꼴이 틀린 요약은 읽은 것으로 치지 않는다 — 모른다(M7)
+        return Outcome(
+            1,
+            [_unknown_text(None, f"its summary for this run is not valid ({why})")],
+            unknown=True,
+            unknown_steps=["the administrator step"],
         )
 
     def texts(key: str) -> list[str]:
-        items = result.get(key)
-        return [_clean(i) for i in items if isinstance(i, str)] if isinstance(items, list) else []
+        return [_clean(i) for i in result[key]]
 
     out = Outcome(
         0,
@@ -1069,12 +1432,40 @@ def launch(
         texts("failed"),
         not_done=texts("not_done"),
         finished=texts("finished"),
+        unknown_steps=texts("unknown"),
+        tasks=dict(result["tasks"]),
     )
+    out.unknown = bool(out.unknown_steps)
     if code != 0 or result.get("status") != "done" or out.failed:
         out.code = 1
         if code != 0:
             out.lines.append(f"the administrator step ended with code {code}")
     return out
+
+
+_SUMMARY_LISTS = ("lines", "done", "failed", "not_done", "finished", "unknown")
+_TASK_STATES = ("running", "start-requested", "registered")
+
+
+def _summary_problem(result: Mapping[str, Any]) -> str | None:
+    """요약의 꼴과 앞뒤가 맞는지 — 맞으면 None(M7). 승격된 쪽이 쓰는 것과 같은 열쇠 · 꼴이다."""
+    for key in _SUMMARY_LISTS:
+        items = result.get(key)
+        if not isinstance(items, list) or not all(isinstance(i, str) for i in items):
+            return f"{key} is not a list of text"
+    status = result.get("status")
+    if status not in ("done", "failed"):
+        return f"status {status!r} is neither done nor failed"
+    tasks = result.get("tasks")
+    if not isinstance(tasks, dict) or not all(
+        isinstance(k, str) and v in _TASK_STATES for k, v in tasks.items()
+    ):
+        return "tasks is not a map of task names to task states"
+    if status == "done" and (result["failed"] or result["not_done"] or result["unknown"]):
+        return "it says done but lists a failed, unfinished or unknown step"
+    if status == "failed" and not result["failed"]:
+        return "it says failed but lists no failure"
+    return None
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1098,6 +1489,8 @@ def main(argv: list[str] | None = None) -> int:
         print(line)
     if out.code:
         _pause()
+    if out.code and out.unwritten and not out.done and not out.unknown_steps:
+        return 3  # 기록을 믿지 못해 아무것도 바꾸지 않았고 요약도 못 썼다 — 설치기에 그렇게 말한다
     return out.code
 
 

@@ -27,6 +27,7 @@ LABEL = "com.example.rcm-server-test"
 GUID = "{1A2B3C4D-5E6F-7081-92A3-B4C5D6E7F801}"
 CAFE = "Cafe 한글"
 PORT = 18790
+KEPT = (elevated.NetworkChange(guid=GUID, name=CAFE),)
 
 
 @pytest.fixture
@@ -597,7 +598,7 @@ def test_s5_a_revert_that_would_make_the_server_network_public_is_asked_about_on
     win = Win(tmp_path, marked=True, recorded=[MADE], answers=["y"], profiles=[profile("Private")])
     assert win.setup(yes=False) == 0
     (req,) = win.requests
-    assert req.revert is True and req.keep == (GUID,) and req.network == ()
+    assert req.revert is True and req.keep == KEPT and req.network == ()
     assert win.err.getvalue().count("(y/n)") == 1
     assert "Private" in win.err_at_elevate and "Public" in win.err_at_elevate
     assert win.cleared == 1
@@ -615,7 +616,7 @@ def test_s5_no_lets_the_revert_run_and_warns_that_the_server_cannot_be_reached(h
 def test_s5_without_questions_the_network_stays_private_and_the_run_says_so(home, tmp_path):
     win = Win(tmp_path, marked=True, recorded=[MADE], profiles=[profile("Private")])
     assert win.setup() == 0
-    assert win.requests[0].keep == (GUID,)
+    assert win.requests[0].keep == KEPT
     assert "stays Private" in win.err.getvalue() and win.world.stdin.read() == ""
 
 
@@ -687,7 +688,7 @@ def test_r23_a_revert_with_an_unknown_server_network_asks_once_and_keeps_private
     win = unknown_win(tmp_path, case, answers=[""])  # 그냥 엔터 — 기본은 「Private 로 둔다」
     assert win.setup(yes=False) == 0
     (req,) = win.requests
-    assert req.revert is True and req.keep == (GUID,)
+    assert req.revert is True and req.keep == KEPT
     assert win.err.getvalue().count("(y/n)") == 1
     assert "could not tell which network carries" in win.err_at_elevate
 
@@ -696,7 +697,7 @@ def test_r23_a_revert_with_an_unknown_server_network_asks_once_and_keeps_private
 def test_r23_with_yes_the_recorded_network_stays_private_and_a_line_says_so(home, tmp_path, case):
     win = unknown_win(tmp_path, case)
     assert win.setup() == 0
-    assert win.requests[0].keep == (GUID,)
+    assert win.requests[0].keep == KEPT
     text = win.err.getvalue()
     assert "stays Private" in text and CAFE in text and "(y/n)" not in text
 
@@ -717,7 +718,7 @@ def test_r23_an_unreadable_profile_list_is_unknown_too(home, tmp_path):
     win = unknown_win(tmp_path, {}, answers=[""])
     win.world.profiles = broken
     assert win.setup(yes=False) == 0
-    assert win.requests[0].keep == (GUID,) and win.err.getvalue().count("(y/n)") == 1
+    assert win.requests[0].keep == KEPT and win.err.getvalue().count("(y/n)") == 1
 
 
 @pytest.mark.parametrize("case", UNKNOWN_SERVER_NETWORK)

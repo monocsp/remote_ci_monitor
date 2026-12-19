@@ -2991,7 +2991,9 @@ def _one_counted_public(world: World, public: Sequence[dict]) -> int | None:
     return next(iter(here)) if len(here) == 1 else None
 
 
-def _keep_unknown(ask: _Ask | None, world: World, plan: Plan, reverting: bool) -> list[str]:
+def _keep_unknown(
+    ask: _Ask | None, world: World, plan: Plan, reverting: bool
+) -> list[elevated.NetworkChange]:
     """서버의 망을 알 수 없는데 되돌리기가 「바꾼」 망을 Public 으로 돌릴 때(R2-3): 말없이
     돌리지 않는다. 한 번 묻고 기본은 Private 로 둔다. 물을 사람이 없으면(`--yes`) 두고 한 줄로
     말한다. 돌려주는 것은 Private 로 둘 망의 GUID 다."""
@@ -3014,7 +3016,7 @@ def _keep_unknown(ask: _Ask | None, world: World, plan: Plan, reverting: bool) -
     if not entries:
         return []
     names = _names(entries)
-    guids = [e["guid"] for e in entries]
+    guids = [elevated.NetworkChange(guid=e["guid"], name=e["name"]) for e in entries]
     unsure = "setup could not tell which network carries this server"
     if ask is None:
         plan.warnings.append(
@@ -3037,7 +3039,7 @@ def _keep_unknown(ask: _Ask | None, world: World, plan: Plan, reverting: bool) -
 
 def _network_plan(
     ask: _Ask | None, world: World, plan: Plan, reverting: bool
-) -> tuple[list[elevated.NetworkChange], list[str]]:
+) -> tuple[list[elevated.NetworkChange], list[elevated.NetworkChange]]:
     """망 범주 질문을 정한다 — 서버 역할을 정한 뒤 한 번만, 아무것도 바꾸기 전에(WM44 ·
     WM90). 묻는 것은 서버의 bind 주소를 가진 인터페이스의 망 하나다(S3). 다른 Public 망은
     건드리지 않고 한 줄로 말한다. `reverting` 이고 그 망을 되돌리면 Public 이 되면 되돌릴지
@@ -3076,7 +3078,7 @@ def _network_plan(
             "network that carries this server"
         )
     changes: list[elevated.NetworkChange] = []
-    keep: list[str] = []
+    keep: list[elevated.NetworkChange] = []
     here = [p for p in carried if p.get("category") == "Public"]
     if here:
         names = _names(here)
@@ -3099,7 +3101,7 @@ def _network_plan(
     if hits:
         names = _names(hits)
         if ask is None:
-            keep = [p["guid"] for p in hits]
+            keep = [elevated.NetworkChange(guid=p["guid"], name=p["name"]) for p in hits]
             plan.warnings.append(
                 f"the network {names} stays Private — an earlier setup changed it from Public, "
                 "and this server needs it; `rcm setup --revert-network` undoes that later"
@@ -3110,7 +3112,7 @@ def _network_plan(
                 f"and rcm is about to undo that — {reach}."
             )
             if ask.yes_no(f"Keep {names} Private", True):
-                keep = [p["guid"] for p in hits]
+                keep = [elevated.NetworkChange(guid=p["guid"], name=p["name"]) for p in hits]
             else:
                 plan.warn_after.append(
                     f"the network {names} is Public again — this server cannot be reached from "
