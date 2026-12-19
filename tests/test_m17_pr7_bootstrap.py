@@ -42,6 +42,7 @@ def make_package(tmp_path: Path) -> tuple[Path, Path]:
     ran, late_out = repr(str(marks / "ran.txt")), repr(str(marks / "late.txt"))
     missing, where = repr(str(marks / "missing.txt")), repr(str(marks / "where.txt"))
     late_path, std = repr(str(pkg / "late.py")), repr(str(marks / "stdlib.txt"))
+    finder = repr(str(marks / "finder.txt"))
     (pkg / "elevated.py").write_text(
         "import subprocess, dataclasses, colorsys, sys\n"  # 곁 파일이 가릴 수 있는 표준 라이브러리
         "from . import other\n"
@@ -56,6 +57,7 @@ def make_package(tmp_path: Path) -> tuple[Path, Path]:
         "    except ModuleNotFoundError:\n"
         f"        open({missing}, 'w').write('missing')\n"
         f"    open({where}, 'w').write(repr([p for p in sys.path if {str(root)!r} in p]))\n"
+        f"    open({finder}, 'w').write(type(sys.meta_path[0]).__name__)\n"
         f"    open({std}, 'w').write(repr((subprocess.__name__, hasattr(subprocess, 'run'),"
         " hasattr(dataclasses, 'dataclass'))))\n"
         "    return 7\n"
@@ -444,3 +446,11 @@ def test_r3_a_one_byte_change_in_a_file_the_elevated_side_runs_changes_the_diges
     target = copy / name
     target.write_bytes(target.read_bytes() + b"#")
     assert elevated.package_digest(copy) != before
+
+
+def test_r4_the_rcm_finder_is_the_first_one_on_the_import_path(tmp_path):
+    # R4: 찾기가 맨 뒤에 있으면 앞선 찾기가 먼저 답한다 — 차례를 가짜 꾸러미 안에서 직접 읽는다
+    root, marks = make_package(tmp_path)
+    done = run_boot(root, token(digest=good_digest(root)))
+    assert done.returncode == 7, done.stderr
+    assert (marks / "finder.txt").read_text() == "F"

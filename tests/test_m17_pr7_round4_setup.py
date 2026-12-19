@@ -366,7 +366,8 @@ def test_m4_a_task_that_cannot_be_stopped_is_not_deleted(wire):  # noqa: F811
     wire.states[SERVER] = "Running"
     with pytest.raises(install.ServiceError, match="stop"):
         install.remove_service(SERVER, manager=core.TASK)
-    assert "/Delete" not in wire.verbs() and wire.elevated_cmds == []
+    assert "/Delete" not in wire.verbs()
+    assert not any("/Delete" in arguments for _, arguments in wire.elevated_cmds)
 
 
 def test_m4_from_inside_never_ends_or_checks_itself(wire):  # noqa: F811

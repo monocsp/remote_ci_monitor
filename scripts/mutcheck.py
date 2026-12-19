@@ -34875,15 +34875,25 @@ MUTANTS = (
         ),
     ),
     Mutant(
-        # 찾기를 맨 앞이 아니라 맨 뒤에 두고 부모 폴더를 길에 둔다 — 심은 .pyc 가 먼저 읽힌다(R3)
+        # 찾기를 `sys.meta_path` 맨 앞이 아니라 맨 뒤에 둔다 — 앞선 찾기가 먼저 답한다(R3 · R4)
         name="win-finder-not-first",
         path="src/remote_ci_monitor/elevated.py",
         old='    "sys.meta_path.insert(0,F());"  # mutcheck: win-finder-not-first\n',
-        new='    "sys.path.insert(0,R);sys.meta_path.append(F());"\n',
+        new='    "sys.meta_path.append(F());"\n',
         tests=(
-            "tests/test_m17_pr7_bootstrap.py::test_r21_a_planted_pyc_is_never_run",
+            "tests/test_m17_pr7_bootstrap.py::test_r4_the_rcm_finder_is_the_first_one_on_the_import_path",
+        ),
+    ),
+    Mutant(
+        # 찾기는 맨 앞인데 꾸러미의 부모 폴더도 `sys.path` 에 둔다 — 찾기가 모르는 이름은 곁 파일이
+        # 표준 라이브러리를 가린다(R3 · R4)
+        name="win-parent-folder-on-sys-path-with-the-finder-first",
+        path="src/remote_ci_monitor/elevated.py",
+        old='    "sys.meta_path.insert(0,F());"  # mutcheck: win-finder-not-first\n',
+        new='    "sys.path.insert(0,R);sys.meta_path.insert(0,F());"\n',
+        tests=(
             "tests/test_m17_pr7_bootstrap.py::"
-            "test_r3_the_code_that_runs_is_the_bytes_the_digest_was_made_from",
+            "test_r3_a_file_next_to_the_package_cannot_shadow_the_standard_library",
         ),
     ),
     Mutant(
@@ -35054,7 +35064,7 @@ MUTANTS = (
         # 되돌리면 서버의 망이 Public 이 되는데도 묻지 않는다(S5)
         name="win-revert-makes-server-network-public-silently",
         path="src/remote_ci_monitor/setup.py",
-        old="    hits = _revert_hits(world, carried) if reverting else []\n",
+        old="    hits = _revert_hits(recorded, carried) if reverting else []\n",
         new="    hits: list[dict] = []\n",
         tests=(
             "tests/test_m17_pr7_setup.py::"

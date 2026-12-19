@@ -437,7 +437,8 @@ def task_differences(
 ) -> list[str]:
     """등록된 작업과 등록하려는 작업의 다른 점(`account` · `logon` · `rights` · `program`). 비면
     같은 작업이다. 스케줄러는 계정을 이름으로 답할 수 있어 SID 로 풀어 견준다. 못 풀면 다른
-    계정이다. `program` 은 프로그램 경로와 인자를 함께 본다."""
+    계정이다. `program` 은 프로그램 경로와 인자를 함께 본다. `actions` · `triggers` · `settings`
+    는 동작의 수 · 켜진 방아쇠 · 작업의 설정이다(M2)."""
 
     def sid_of(user: str) -> str:
         if _SID.fullmatch(user):
@@ -457,6 +458,14 @@ def task_differences(
     line = [(f.command.strip(), *(a.strip() for a in f.arguments)) for f in (found, wanted)]
     if [w.casefold() for w in line[0]] != [w.casefold() for w in line[1]]:
         words.append("program")
+    if found.actions != wanted.actions:
+        words.append("actions")
+    if found.triggers != wanted.triggers:
+        words.append("triggers")
+    if tuple((k, v.casefold()) for k, v in found.settings) != tuple(
+        (k, v.casefold()) for k, v in wanted.settings
+    ):
+        words.append("settings")
     return words
 
 
@@ -1082,6 +1091,15 @@ def run(req: Request, world: Any, store: installed.Store) -> Outcome:
     if why is not None:
         text = f"the request is not valid: {why}"
         return Outcome(2, [text], failed=[text])
+    try:
+        with store.operation():  # 한 번에 하나의 승격된 일만(H14)
+            return _run_locked(req, world, store)
+    except installed.Refused as e:  # 잠금을 쥐지 못했다 — 아무것도 바꾸지 않았고 요약도 쓰지 않는다
+        text = _clean(str(e))
+        return Outcome(1, [text], failed=[text], refused=True, unwritten=True)
+
+
+def _run_locked(req: Request, world: Any, store: installed.Store) -> Outcome:
     out = Outcome(0)
     runner = _Run(req, world, store, out)
 

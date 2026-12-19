@@ -808,15 +808,27 @@ def remove_line(
     return line
 
 
-def token_commands(rcm: Path, config: Path) -> list[str]:
+def rcm_invocation(rcm: Path | None, *, windows: bool = False) -> str:
+    """`rcm` 을 부르는 말머리 — 절대 경로면 그 경로(Windows 는 PowerShell 따옴표, 따옴표로 시작하면
+    `&` 로 띄운다), 모르면 `rcm`."""
+    if rcm is None:
+        return "rcm"
+    quoted = _windows_quote(str(rcm)) if windows else shlex.quote(str(rcm))
+    return ("& " if windows and quoted.startswith("'") else "") + quoted
+
+
+def token_commands(rcm: Path, config: Path, *, windows: bool = False) -> list[str]:
     """coordinator 계열의 토큰 명령 — 서비스와 같은 빌드로 실행한다(다른 빌드는 DB 를 열면서
     마이그레이션한다). client 권한이고 `--admin` 은 붙이지 않는다. `--config` 는 하위 명령
     앞이다. 워커는 짝짓기(`rcm pair --worker`)가 먼저이고 토큰 명령은 「without pairing」 이다
-    (M5t-c R12 · TR27 개정, docs/m5tc-workplan.md §4.6)."""
-    head = f"{shlex.quote(str(rcm))} token --config {shlex.quote(str(config))} add"
+    (M5t-c R12 · TR27 개정, docs/m5tc-workplan.md §4.6). Windows 면 PowerShell 에 칠 꼴이다 —
+    `doctor_command` 처럼 따옴표로 시작하는 명령은 `&` 로 띄운다."""
+    q = _windows_quote if windows else shlex.quote
+    call = rcm_invocation(rcm, windows=windows)
+    head = f"{call} token --config {q(str(config))} add"
     return [
         f"{head} CLIENT_NAME",
-        f"add a worker: {shlex.quote(str(rcm))} pair --worker (then on the worker: rcm setup "
+        f"add a worker: {call} pair --worker (then on the worker: rcm setup "
         "--role worker --pair --server <URL>)",
         f"without pairing: {head} WORKER_NAME --worker",
     ]
@@ -892,6 +904,28 @@ class TaskFacts:
     run_level: str
     command: str
     arguments: tuple[str, ...]
+    #: 동작의 개수 — rcm 의 작업은 프로그램 하나만 띄운다(M2)
+    actions: int = 1
+    #: 켜져 있는 방아쇠의 종류(정렬) — 부팅 · 등록 때 시작한다
+    triggers: tuple[str, ...] = ("BootTrigger", "RegistrationTrigger")
+    #: 작업의 동작을 정하는 설정(이름, 값)을 이름순으로. 빠진 `Enabled` 는 「true」다
+    settings: tuple[tuple[str, str], ...] = (
+        ("DisallowStartIfOnBatteries", "false"),
+        ("Enabled", "true"),
+        ("ExecutionTimeLimit", "PT0S"),
+        ("MultipleInstancesPolicy", "IgnoreNew"),
+        ("StopIfGoingOnBatteries", "false"),
+    )
+
+
+#: `task_facts` 가 읽어 견주는 설정의 이름
+TASK_SETTING_NAMES = (
+    "DisallowStartIfOnBatteries",
+    "Enabled",
+    "ExecutionTimeLimit",
+    "MultipleInstancesPolicy",
+    "StopIfGoingOnBatteries",
+)
 
 
 def store_python(base_prefix: str) -> bool:
@@ -1009,12 +1043,30 @@ def task_facts(raw: bytes | str) -> TaskFacts:
     if root.tag != f"{{{TASK_NS}}}Task" or not command:
         raise ValueError("the task file starts no program")
     principal = "Principals/Principal/"
+    ns = f"{{{TASK_NS}}}"
+    actions = root.find(f"{ns}Actions")
+    triggers = root.find(f"{ns}Triggers")
+    on = sorted(
+        t.tag.removeprefix(ns)
+        for t in (list(triggers) if triggers is not None else [])
+        if (t.findtext(f"{ns}Enabled") or "true").strip().casefold() != "false"
+    )
+    settings = tuple(
+        (
+            name,
+            text("Settings/" + name) or ("true" if name == "Enabled" else ""),
+        )
+        for name in TASK_SETTING_NAMES
+    )
     return TaskFacts(
         user=text(principal + "UserId"),
         logon=text(principal + "LogonType"),
         run_level=text(principal + "RunLevel"),
         command=command,
         arguments=split_arguments(text("Actions/Exec/Arguments")),
+        actions=len(list(actions)) if actions is not None else 0,
+        triggers=tuple(on),
+        settings=settings,
     )
 
 

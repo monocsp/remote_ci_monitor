@@ -281,10 +281,37 @@ def _elevated_cmd(*steps: Sequence[str]) -> int:
     return SYSTEM.run_elevated(cmd, f'/d /s /c "{chain}"')
 
 
+def _stopped(label: str) -> bool:
+    """작업이 돌고 있지 않다고 **읽었나**. 읽지 못하면 아니다(M3 · M4)."""
+    state = SYSTEM.task_state(label)
+    return state is not None and state != "Running"
+
+
+def _stop_task(label: str) -> None:
+    """돌고 있는 작업을 멈춘다 — 먼저 승격 없이 `/End`, 그래도 돌고 있으면(또는 읽지 못하면) 승격
+    한 번으로 다시. 멈췄다고 읽지 못하면 `ServiceError` — 멈추지 못한 작업을 다시 띄우거나 지우지
+    않는다(M3 · M4)."""
+    code, out = SYSTEM.run(_schtasks_argv("/End", "/TN", label))
+    if code == 0 or _stopped(label):  # 돌고 있지 않은 작업의 /End 는 실패한다 — 괜찮다
+        return
+    try:
+        _elevated_cmd(_schtasks_argv("/End", "/TN", label))
+    except OSError as e:
+        raise ServiceError(
+            f"cannot stop the task {label}: {out.strip() or 'it is still running'} ({e})"
+        ) from None
+    if not _stopped(label):
+        raise ServiceError(
+            f"cannot stop the task {label}: it was not seen stopped after /End; end it by hand "
+            f"(schtasks /End /TN {label}) and try again"
+        )
+
+
 def _restart_task(label: str) -> None:
-    """`/End` 다음 `/Run`. 먼저 승격 없이 해 보고, 안 되면 승격 한 번으로 다시 해 본다."""
+    """멈추고 `/Run`. 멈췄다고 읽은 뒤에만 시작한다. 먼저 승격 없이 해 보고, 안 되면 승격 한 번으로
+    다시 해 본다."""
     _task_label(label)
-    SYSTEM.run(_schtasks_argv("/End", "/TN", label))  # 돌고 있지 않으면 실패한다 — 괜찮다
+    _stop_task(label)
     code, out = SYSTEM.run(_schtasks_argv("/Run", "/TN", label))
     if code == 0:
         return
@@ -299,7 +326,7 @@ def _restart_task(label: str) -> None:
 
 
 def _remove_task(label: str, from_inside: bool) -> None:
-    """이 계정의 rcm 지킴이 작업이면 `/End`(안에서 부르면 빼고) 다음 `/Delete`. 낯선 것은 거절."""
+    """이 계정의 rcm 지킴이 작업이면 멈추고(안에서 부르면 빼고) `/Delete`. 낯선 것은 거절."""
     _task_label(label)
     try:
         raw = SYSTEM.task_xml(label)
@@ -313,14 +340,12 @@ def _remove_task(label: str, from_inside: bool) -> None:
             f"the task {label} is not an rcm keeper task of this account; it was not removed"
         )
     if not from_inside:
-        SYSTEM.run(_schtasks_argv("/End", "/TN", label))
+        _stop_task(label)
     code, out = SYSTEM.run(_schtasks_argv("/Delete", "/TN", label, "/F"))
     if code == 0:
         return
-    steps = [] if from_inside else [_schtasks_argv("/End", "/TN", label)]
-    steps.append(_schtasks_argv("/Delete", "/TN", label, "/F"))
     try:
-        again = _elevated_cmd(*steps)
+        again = _elevated_cmd(_schtasks_argv("/Delete", "/TN", label, "/F"))
     except OSError as e:
         raise ServiceError(f"cannot remove the task {label}: {out.strip()} ({e})") from None
     if again != 0:

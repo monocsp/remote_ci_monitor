@@ -296,6 +296,7 @@ class Store:
         self.environ = environ
         self.owner, self.folder_extra = owner, folder_extra
         self.mutex_name, self.mutex_seconds = mutex_name, mutex_seconds
+        self.operation_name, self.operation_seconds = OPERATION_MUTEX_NAME, OPERATION_SECONDS
         self._clock, self._sleep, self._stamp = clock, sleep, stamp
         self.notes: list[str] = []
         self._prepared = False
@@ -377,13 +378,26 @@ class Store:
     def mutex(self, seconds: float | None = None) -> Iterator[str]:
         """기계 전체 뮤텍스를 쥔다. `abandoned` 면 쥐던 프로세스가 놓지 않고 죽은 것이다 — 쥔
         것이니 부른 쪽은 파일을 다시 읽는다. `seconds` 는 기다릴 시간(기본은 `mutex_seconds`)."""
-        name = self.mutex_name
         seconds = self.mutex_seconds if seconds is None else seconds
+        with self._hold(self.mutex_name, seconds, "the machine-wide lock") as state:
+            yield state
+
+    @contextlib.contextmanager
+    def operation(self, seconds: float | None = None) -> Iterator[str]:
+        """승격된 단계가 하는 일 전체를 한 번에 하나만 하게 하는 기계 전체 잠금(H14). 기록을 한
+        번 읽고 쓰는 짧은 뮤텍스와 이름이 다르다 — 그 안에서 기록 뮤텍스를 쥐고 놓는다. 시한 안에
+        쥐지 못하면 `Refused` 다(아무것도 바꾸지 않았다)."""
+        seconds = self.operation_seconds if seconds is None else seconds
+        with self._hold(self.operation_name, seconds, "the administrator-step lock") as state:
+            yield state
+
+    @contextlib.contextmanager
+    def _hold(self, name: str, seconds: float, what: str) -> Iterator[str]:
         try:
             handle = winapi.open_mutex(name, MUTEX_SDDL)
         except OSError as e:
             raise Refused(
-                f"cannot open the machine-wide lock {name} ({e.strerror or e}); nothing was changed"
+                f"cannot open {what} {name} ({e.strerror or e}); nothing was changed"
             ) from e
         try:
             try:
@@ -392,7 +406,7 @@ class Store:
                 raise Refused(f"cannot wait for {name} ({e.strerror or e})") from e
             if state == "timeout":
                 raise Refused(
-                    f"another program holds the machine-wide lock {name}; it was not free within "
+                    f"another program holds {what} {name}; it was not free within "
                     f"{seconds:g} seconds, so nothing was changed"
                 )
             try:

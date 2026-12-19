@@ -1105,6 +1105,8 @@ def test_a_nonzero_exit_is_never_a_success_whatever_the_file_says(pd, sec):
 @windows_only
 def test_the_real_profile_lookup_returns_guids_names_and_categories():
     found = winnet.Real().profiles()
+    if not found:  # 읽을 망이 없는 기계에서 빈 목록이 통과하지 않게 한다
+        pytest.skip("this Windows has no connected network profile to read")
     for one in found:
         assert installed.guid_problem(one["guid"]) is None
         assert one["category"] in {"Public", "Private", "DomainAuthenticated"}

@@ -4460,6 +4460,11 @@ def _init_worker_task(args: argparse.Namespace, config: Path, target: Path) -> i
     사람이 관리자 PowerShell 에 칠 `schtasks` 줄을 찍는다. `rcm setup --role worker` 가 쓰는 것과
     같은 파일이다."""
     core = setup_cmd.core
+    fold = core.folds_case(sys.platform)
+    if core.place_key(setup_cmd.real_path(config), fold_case=fold) == core.place_key(
+        setup_cmd.real_path(target), fold_case=fold
+    ):  # 같은 파일이면 XML 이 설정을 덮는다(H13)
+        return _usage(f"--service-file {target} is the same file as the config {config}")
     if target.exists() and not args.force:
         return _usage(f"refusing to overwrite {target} (use --force)")
     if core.store_python(sys.base_prefix):

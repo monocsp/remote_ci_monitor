@@ -952,3 +952,112 @@ def test_n2_the_schtasks_and_powershell_calls_pass_that_environment(monkeypatch)
     winnet.Real()._ps(winnet.PREAMBLE + "1\n")
     elevated.RealWorld(store)._schtasks("/Query")
     assert len(seen) == 2 and all(env == winapi.clean_environment() for env in seen)
+
+
+# ── WM138: 사용자가 쓸 수 있는 파일은 읽지도 않는다 ──────────────────────────────────
+
+
+def test_wm138_no_file_of_the_user_state_is_read_during_a_run(pd, sec, tmp_path, monkeypatch):
+    # R4 Group 5: 파일 내용이 그대로인 것은 읽지 않았다는 증거가 못 된다 — 읽기를 기록한다
+    import builtins
+    import io
+    import os
+    import pathlib
+
+    recorded_state(pd, sec, ports=(8787,), mdns=False, profiles=[])
+    local = tmp_path / "LocalAppData"
+    state = local / "rcm" / "state"
+    state.mkdir(parents=True)
+    monkeypatch.setenv("LOCALAPPDATA", str(local))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    for name in ("revert-wanted", "firewall.json", "network.json"):
+        (state / name).write_text('{"rules": ["*"]}', encoding="utf-8")
+    reads: list[str] = []
+
+    def spy(real):
+        def wrapper(file, *a, **k):
+            if isinstance(file, (str, bytes, os.PathLike)):
+                reads.append(os.fsdecode(file))
+            return real(file, *a, **k)
+
+        return wrapper
+
+    monkeypatch.setattr(builtins, "open", spy(builtins.open))
+    monkeypatch.setattr(io, "open", spy(io.open))
+    monkeypatch.setattr(os, "open", spy(os.open))
+    real_open = pathlib.Path.open
+
+    def path_open(self, *a, **k):
+        reads.append(str(self))
+        return real_open(self, *a, **k)
+
+    monkeypatch.setattr(pathlib.Path, "open", path_open)
+    world = FakeWorld()
+    world.rules = {"rcm-tcp-8787": expected_rule("rcm-tcp-8787")}
+    go(pd, world, request(revert=True))
+    assert any(r.endswith("installed.json") for r in reads), reads  # 기록은 읽는다 — 장치가 산다
+    user = str(local).casefold()
+    assert not [r for r in reads if r.casefold().startswith(user)], reads
+
+
+# ── RealWorld.task_create: 파일을 올려 두고 치우는 길 ───────────────────────────────
+
+
+def test_the_real_task_create_stages_the_xml_in_the_admin_folder_and_cleans_up(
+    pd, sec, monkeypatch
+):
+    seen: dict[str, object] = {}
+
+    class Done:
+        returncode, stdout, stderr = 0, b"", b""
+
+    def fake_schtasks(argv, **kw):
+        path = argv[argv.index("/XML") + 1]
+        seen["argv"] = argv
+        seen["path"] = path
+        seen["bytes"] = open(path, "rb").read()
+        return Done()
+
+    monkeypatch.setattr(winapi, "system_folder", lambda: r"C:\Windows\System32")
+    monkeypatch.setattr(elevated.subprocess, "run", fake_schtasks)
+    store = store_for(pd)
+    xml = the_task_xml()
+    elevated.RealWorld(store).task_create(SERVER, xml, True)
+    path = str(seen["path"])
+    assert seen["bytes"] == xml and path.startswith(str(pd.folder)) and "/F" in seen["argv"]
+    assert "/Create" in seen["argv"] and SERVER in seen["argv"]
+    import os
+
+    assert not os.path.exists(path)  # 치웠다
+
+
+def test_the_real_task_create_cleans_up_when_schtasks_fails(pd, sec, monkeypatch):
+    class Done:
+        returncode, stdout, stderr = 1, b"", b"ERROR: Access is denied"
+
+    staged: list[str] = []
+
+    def fake_schtasks(argv, **kw):
+        staged.append(argv[argv.index("/XML") + 1])
+        return Done()
+
+    monkeypatch.setattr(winapi, "system_folder", lambda: r"C:\Windows\System32")
+    monkeypatch.setattr(elevated.subprocess, "run", fake_schtasks)
+    with pytest.raises(OSError, match="denied"):
+        elevated.RealWorld(store_for(pd)).task_create(SERVER, the_task_xml())
+    import os
+
+    assert staged and not os.path.exists(staged[0])
+
+
+# ── 설치 쪽이 쓴 작업 파일을 doctor 가 읽는다 ───────────────────────────────────────
+
+
+def test_the_task_file_a_coordinator_setup_writes_is_read_by_doctor(home, tmp_path):  # noqa: F811
+    from remote_ci_monitor import doctor
+
+    win = Win(tmp_path)
+    assert win.setup() == 0
+    service = doctor._read_task(win.service)
+    assert service.argv[1:3] == ["-m", "remote_ci_monitor.worker_keeper"]
+    assert "--role" in service.argv and "serve" in service.argv

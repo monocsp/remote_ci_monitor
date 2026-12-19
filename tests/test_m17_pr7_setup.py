@@ -643,14 +643,16 @@ def test_s5_nothing_is_asked_when_the_revert_would_not_make_the_server_network_p
     assert win.requests[0].keep == () and "(y/n)" not in win.err.getvalue()
 
 
-def test_s5_an_unreadable_record_is_no_record(home, tmp_path):
+def test_s5_an_unreadable_record_is_not_no_record(home, tmp_path):
+    # R4 H8: 읽을 수 없는 기록으로는 어느 망을 둘지 모른다 — 이번에는 어느 망도 되돌리지 않는다
     def broken():
         raise OSError("not trusted")
 
     win = Win(tmp_path, marked=True, answers=[], profiles=[profile("Private")])
     win.world.recorded_networks = broken
     assert win.setup(yes=False) == 0
-    assert win.requests[0].keep == ()
+    assert win.requests[0].keep == () and win.requests[0].keep_all is True
+    assert win.cleared == 0 and "rcm setup --revert-network" in win.err.getvalue()
 
 
 def test_s5_the_default_record_hook_reads_the_trusted_record(home, monkeypatch):
@@ -659,7 +661,7 @@ def test_s5_the_default_record_hook_reads_the_trusted_record(home, monkeypatch):
     monkeypatch.setattr(winapi, "IS_WINDOWS", True)
     monkeypatch.setattr(winapi, "program_data_folder", lambda: r"C:\PD")
     monkeypatch.setattr(
-        setup.installed, "read", lambda environ=None, **kw: seen.append(environ) or doc
+        setup.installed, "read_checked", lambda environ=None, **kw: seen.append(environ) or doc
     )
     assert setup._recorded_networks() == [MADE]
     assert seen == [{"ProgramData": r"C:\PD"}]
