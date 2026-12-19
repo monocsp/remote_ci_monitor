@@ -97,14 +97,31 @@ of a key bumps that number and is listed here.
   or whose adapter is on another network now, is not reverted and the command exits 1. If the
   administrator step leaves no result, setup says `result unknown`, keeps its files and exits 1. Before
   the administrator step does anything it checks every Python file of rcm against what you saw at the
-  prompt, inside the command line the prompt shows; rcm then runs only those Python files, read once
-  into memory, and a compiled file inside the package makes it refuse; if one changed it exits 2 and
+  prompt, inside the command line the prompt shows; rcm then runs only the bytes it checked, held
+  in memory, and a compiled file inside the package makes it refuse; if one changed it exits 2 and
   setup says nothing was done. The Python installation itself is not covered. When setup
   cannot tell which network carries the server, a revert that would make a recorded network Public
   again asks first (Enter keeps it Private); a virtual or tunnel adapter on the default route does not
   count as the server's network. `rcm init worker --service-file` also works on Windows. This
   replaces the earlier entries that say setup for a coordinator stops on Windows. Not yet run against a
   real Windows restart. (M17)
+- **Windows coordinator setup tells what it knows and what it does not.** Each step of the
+  administrator step ends as not changed, done (read back and checked) or unknown. A time-out or a
+  change that could not be read back is `result unknown: <the step>`: setup keeps every file and
+  every record and exits 1, and only a run in which every step was seen not to change anything
+  puts its files back (and names any file it could not put back). Setup says the server runs only
+  when it read the task's state back as running, restarts a running task when the port changed
+  (the old port's rule stays until the restart is confirmed, else `restart required`), refuses
+  `--config` and `--service-file` that are the same file, and takes one machine-wide lock for the
+  whole administrator step so two setups cannot run it together. A firewall rule is removed only
+  if the record says rcm made or adopted it; a record that only says "about to make it" deletes
+  nothing. A recorded network is kept by its adapter and its name, so a second network on the same
+  adapter cannot overwrite it, and a recorded network that is not the one connected now keeps its
+  record. An unreadable `installed.json` no longer counts as an empty one: while a revert is
+  waiting, setup sets no network back in that run. A task of the same name is the same only if its
+  actions, triggers and settings match too; ending a task is checked before it is started again
+  or deleted. The token lines are written for PowerShell, and the removal lines end with
+  `rcm setup --revert-network`. (M17)
 - **`rcm leave` works on a Windows worker.** It removes the worker's settings and data under
   `%LOCALAPPDATA%\rcm` like on macOS and Linux. A file that another program holds open is not deleted
   in place: the result names it, the leave marker stays, and the next start of the worker or the next

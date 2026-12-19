@@ -43,14 +43,27 @@ EN = [
     # 쪽지 검사 — 덮는 것과 덮지 않는 것
     f"`{elevated.LINE_CHANGED}` and exits 2",
     "checks every Python file of rcm against what you saw at the prompt",
-    # R3: 검사한 바이트만 메모리에서 돌린다 — 곁 파일이 표준 라이브러리를 가릴 수 없다
-    "rcm runs only the Python files it checked, read once from memory and never again from disk",
+    # R3 · R4: 검사한 바이트만 메모리에서 돌린다(디스크에서 한 번 더 검사하기도 한다)
+    "rcm runs only the bytes it checked",
+    "the administrator step checks the package once more before it starts",
     f"`{elevated.COMPILED_LINE}` and exit 2",
     "setup then says nothing was done instead of `result unknown`",
     "does not cover the Python installation itself (the interpreter and its standard library)",
     # 되돌리기
     "It takes no other option.",
     "or whose adapter is on another network now, is not reverted",
+    # R4: 세 상태 결과 · 같은 파일 거절 · 작업 잠금 · 읽지 못한 기록 · 방화벽 규칙의 소유
+    "setup prints `result unknown: <the step>` with the reason, keeps every file and every record",
+    "Only when every step was seen not to change anything does setup put its files back",
+    "if a file cannot be put back, setup names it instead",
+    "Setup says the server runs now only when it read the task's state back as running",
+    "writes anything if they are the same file",
+    "this one waits a short time, then stops with a line naming the lock and changes nothing",
+    "its program, arguments, account, rights, actions, triggers and settings all match",
+    "it does not set any network back in that run, keeps the revert mark",
+    "Setup removes only a rule it made or adopted, and only by the name it recorded",
+    "`restart required` and keeps both rules",
+    "end with `rcm setup --revert-network`, not with firewall commands",
     # R3: 막힌 항목을 손으로 지우는 법
     "To remove a stuck network entry by hand, an administrator opens "
     "`%ProgramData%\\rcm\\installed.json` and deletes that entry from the list under the key "
@@ -67,10 +80,22 @@ KO = [
     "종료 코드 1 로 끝난다. `rcm doctor` 를 돌리거나 setup 을 다시 실행한다",
     f"`{elevated.LINE_CHANGED}` 를 찍고 종료 코드 2 로 멈추며",
     "rcm 의 파이썬 파일을 모두 승인 창에서 본 것과 견준다",
-    "rcm 은 검사한 파이썬 파일만 한 번 읽은 메모리의 바이트로 돌며 디스크에서 다시 읽지 않는다",
+    "rcm 은 검사한 바이트만 실행한다",
+    "관리자 단계는 시작하기 전에 꾸러미를 한 번 더 검사한다",
     f"`{elevated.COMPILED_LINE}` 를 찍고 종료 코드 2 로 멈춘다",
     "`result unknown` 이 아니라 아무것도 하지 않았다고 말한다",
     "파이썬 설치 자체(인터프리터와 표준 라이브러리)는 검사하지 않는다",
+    # R4
+    "`result unknown: <단계 이름>` 과 까닭을 말하고",
+    "모든 단계가 아무것도 바꾸지 않은 것을 본 경우에만 쓴 파일을 되돌리고",
+    "setup 은 작업의 상태를 도는 중으로 읽었을 때만 서버가 지금 돈다고 말하고",
+    "같은 파일이면 setup 은 아무것도 쓰기 전에 거절한다",
+    "이 단계는 잠깐 기다린 뒤 잠금의 이름을 말하며 아무것도 바꾸지 않고 멈춘다",
+    "프로그램, 인자, 계정, 권한, 동작, 방아쇠, 설정이 모두 같을 때만",
+    "이번 실행에서는 어느 네트워크도 되돌리지 않고",
+    "setup 은 자기가 만들었거나 받아들인 규칙만, 기록해 둔 이름으로 지운다",
+    "`restart required` 라고 말하고 규칙 둘을 모두 둔다",
+    "끝은 방화벽 명령이 아니라 `rcm setup --revert-network` 이다",
     "다른 옵션은 받지 않는다.",
     "그 어댑터가 지금 다른 네트워크에 있으면 되돌리지 않고",
     "막힌 네트워크 항목을 손으로 지우려면 관리자가 `%ProgramData%\\rcm\\installed.json` 을 열어 "
@@ -99,4 +124,4 @@ def test_the_changelog_says_what_the_check_covers_and_what_it_does_not():
     text = " ".join(CHANGELOG.read_text(encoding="utf-8").split())
     assert "checks every Python file of rcm against what you saw at the prompt" in text
     assert "The Python installation itself is not covered" in text
-    assert "rcm then runs only those Python files, read once into memory" in text
+    assert "rcm then runs only the bytes it checked" in text

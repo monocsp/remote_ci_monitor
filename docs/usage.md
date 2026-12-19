@@ -474,8 +474,14 @@ three things, and stops at the first that fails:
   PowerShell if you do not need it.
 - It opens the Windows firewall for the coordinator: an inbound rule for its TCP port and one for
   mDNS discovery, on Private and Domain networks only. The rules are bound to the port, not to a
-  program, so an upgrade that moves Python does not break them. Setup only ever removes a rule it made
-  itself, and only by the name it recorded.
+  program, so an upgrade that moves Python does not break them. Setup removes only a rule it made or
+  adopted, and only by the name it recorded. If a rule of that name and that exact shape is already
+  there, setup adopts it and records it as adopted; a rule of that name that differs is never touched
+  (setup stops). A record that only says "about to make this rule" never deletes anything: setup reads
+  the rule first, and records it as made only if it is the one rcm makes. If the setup is run again
+  with another port, setup restarts the running task so that it listens on the new port, and removes the
+  old port's rule only after it saw the task running again. If it cannot confirm the restart, it says
+  `restart required` and keeps both rules.
 - If the network that carries the server is **Public**, setup asks whether to change it to Private
   (the answer is no by default; with `--yes` it does not ask and changes nothing, and says so). The
   network that carries the server is the one on the adapter that holds the `--bind` address, or, when
@@ -495,11 +501,22 @@ three things, and stops at the first that fails:
 
 If you press "No" at the prompt, nothing is changed and setup exits 1. If the administrator step ends
 without leaving a result for this run, setup prints `result unknown`, keeps the files it wrote (the task
-and the rules may already exist) and exits 1: run `rcm doctor`, or run setup again. Before it does anything, the
+and the rules may already exist) and exits 1: run `rcm doctor`, or run setup again. The same happens
+for one step that cannot tell what it did (for example a time-out, or a change it could not read back):
+setup prints `result unknown: <the step>` with the reason, keeps every file and every record, and
+exits 1. Only when every step was seen not to change anything does setup put its files back, and
+then it says `nothing was changed`; if a file cannot be put back, setup names it instead. Setup says
+the server runs now only when it read the task's state back as running; otherwise it says that the
+task was asked to start, or that it starts at the next boot. If another administrator step is running
+(a second setup, or a revert), this one waits a short time, then stops with a line naming the lock and
+changes nothing. `--config` and `--service-file` must be two different files; setup refuses before it
+writes anything if they are the same file. A task of the same name counts as the one setup writes only
+when its program, arguments, account, rights, actions, triggers and settings all match (a task whose
+triggers are switched off is not the same). Before it does anything, the
 administrator step checks every Python file of rcm against what you saw at the prompt. The check is
-part of the command line the prompt shows. It reads each Python file once into memory, and rcm runs
-only the Python files it checked, read once from memory and never again from disk, so a file placed
-next to rcm cannot take their place. A compiled file inside the package makes it refuse with
+part of the command line the prompt shows. rcm runs only the bytes it checked: it loads its Python
+files from the copy it checked and holds in memory, and the administrator step checks the package once
+more before it starts, so a file placed next to rcm cannot take their place. A compiled file inside the package makes it refuse with
 `rcm cannot run its administrator step with compiled files inside the package` and exit 2. If anything changed it prints `the rcm files changed between the prompt and the run; nothing
 was done` and exits 2, and setup then says nothing was done instead of `result unknown`. The check does
 not cover the Python installation itself (the interpreter and its standard library). What setup did is written to
@@ -509,7 +526,11 @@ network change from that record, with one more prompt. It works only from the ac
 worker; from another administrator it says so and changes nothing. It takes no other option. A
 recorded network that is not connected now, or whose adapter is on another network now, is not
 reverted: its record stays, the line says `not reverted`, and the command exits 1; connect to that
-network and run it again. To remove a stuck network entry by hand, an administrator opens
+network and run it again. If setup cannot read `installed.json` while a revert is waiting, it does
+not set any network back in that run, keeps the revert mark and says to run `rcm setup
+--revert-network` later; if the mark cannot be deleted after a revert, setup says so and exits 1.
+The removal lines setup prints end with `rcm setup --revert-network`, not with firewall commands. To
+remove a stuck network entry by hand, an administrator opens
 `%ProgramData%\rcm\installed.json` and deletes that entry from the list under the key `network.profiles`
 (`network`, then `profiles`). `rcm init worker --service-file`
 writes a Task Scheduler file too and prints the `schtasks /Create … /XML` line that registers it.
