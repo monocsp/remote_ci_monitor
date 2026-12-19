@@ -84,10 +84,10 @@ BAD_TOOLS = {
         "1 to 8 steps",
     ),
     "an unknown os key": (
-        'install_argv = { windows = [["brew", "x"]] }',
-        "unknown install_argv key(s): windows",
+        'install_argv = { freebsd = [["brew", "x"]] }',
+        "unknown install_argv key(s): freebsd",
     ),
-    "an unknown install_admin os": ('install_admin = ["windows"]', "unknown install_admin"),
+    "an unknown install_admin os": ('install_admin = ["freebsd"]', "unknown install_admin"),
     "two capture groups": ("version_capture = '(a)(b)'", "exactly one group"),
     "a capture that does not compile": ("version_capture = '('", "does not compile"),
     "a probe that does not exist": (

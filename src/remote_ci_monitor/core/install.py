@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import re
 import shlex
+import sys
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -17,6 +18,7 @@ from typing import Any, Literal
 
 from remote_ci_monitor.core import doctor as core_doctor
 from remote_ci_monitor.core import setup as core_setup
+from remote_ci_monitor.core import wintools
 
 #: 종료 코드 — 0 됐다 · 1 안 됐다(다시 실행하면 이어진다) · 2 사용법 · 130 Ctrl-C
 EXIT_OK, EXIT_FAILED, EXIT_USAGE, EXIT_INTERRUPTED = 0, 1, 2, 130
@@ -919,8 +921,13 @@ class ToolsView:
     probes: Mapping[str, Mapping[str, Any]]
 
 
-def parse_tools(doc: Mapping[str, Any]) -> ToolsView:
-    """doctor JSON 에서 도구 계획만 읽는다. 모양이 틀린 칸은 없는 것으로 친다."""
+def parse_tools(doc: Mapping[str, Any], platform: str | None = None) -> ToolsView:
+    """doctor JSON 에서 도구 계획만 읽는다. 모양이 틀린 칸은 없는 것으로 친다.
+
+    Windows(`platform` 을 안 주면 이 프로세스의 것)에서는 단계마다 허용 표에 다시 댄다(결정 779,
+    F71). 표에 없는 단계가 하나라도 있으면 그 도구는 방법이 없는 것으로 바뀌고 까닭과 칠 명령이
+    붙는다. 관리자 여부는 메인이 준 값이 아니라 표가 정하므로 늘 아니다."""
+    windows = wintools.is_windows(sys.platform if platform is None else platform)
     items: list[ToolItem] = []
     for raw in doc.get("to_install") or []:
         if not isinstance(raw, Mapping):
@@ -937,6 +944,16 @@ def parse_tools(doc: Mapping[str, Any]) -> ToolsView:
             admin = bool(method.get("admin"))
             dirs = tuple(str(d) for d in method.get("bin_dirs") or [])
         refused = raw.get("method_refused")
+        limit = 200
+        if windows:
+            admin, limit = False, wintools.SHOWN_MAX
+            if steps and not refused:  # mutcheck: win-tools-parse-tools-ungated
+                gated, why = wintools.gate_steps(steps)
+                steps = tuple(tuple(s) for s in gated) if gated is not None else ()
+                refused = why or refused
+                bad = next((b for d in dirs if (b := wintools.bin_dir_problem(d))), None)
+                if bad and not refused:
+                    steps, refused = (), f"bin_dirs {bad}"
         items.append(
             ToolItem(
                 tool=core_doctor.clean_text(raw.get("tool"), 64),
@@ -946,7 +963,7 @@ def parse_tools(doc: Mapping[str, Any]) -> ToolsView:
                 steps=steps,
                 admin=admin,
                 bin_dirs=dirs,
-                refused=core_doctor.clean_text(refused, 200) if refused else None,
+                refused=core_doctor.clean_text(refused, limit) if refused else None,
                 text=_maybe(raw.get("install")),
             )
         )
@@ -974,6 +991,8 @@ def os_word(platform: str) -> str:
         if platform.startswith("darwin")
         else "linux"
         if platform.startswith("linux")
+        else "windows"
+        if wintools.is_windows(platform)
         else platform
     )
 
@@ -991,7 +1010,8 @@ def tool_line(item: ToolItem, platform: str) -> str:
             f"  {item.tool} — {state} — no install method from the coordinator for "
             f"{os_word(platform)}{text}"
         )
-    shown = "; ".join(join_argv(s) for s in item.steps)
+    join = wintools.win_join if wintools.is_windows(platform) else join_argv
+    shown = "; ".join(join(s) for s in item.steps)
     how = "will run as administrator" if item.admin else "will run"
     return f"  {item.tool} — {state} — {how}: {shown}"
 

@@ -397,15 +397,22 @@ max_length = 64   # string inputs only: 1–4096 characters (default 256)
 ## absolute path to put on the preset's PATH. Ubuntu's chromium-browser package is an empty snap
 ## wrapper; Playwright installs a browser of its own (npx playwright install --with-deps
 ## chromium). Chrome in a container running as root needs --no-sandbox.
+## Windows: `windows` is a key of its own. A Windows worker offers `install_argv.windows` only when
+## it is `winget install --id <id>` for an id in the worker's own list (the exact commands are in
+## docs/configuration.md), with `--version <v>` at the end if you want one; it then runs the
+## list's command, never yours. Any other step is shown to type by hand. `install_admin` is ignored
+## for `windows`: rcm never runs winget as administrator.
 # [[probes]]
 # name = "node"
 # argv = ["node", "--version"]
 # [[tools]]
 # name = "node"
 # docs = "https://nodejs.org/en/download"
+# install_argv = { windows = [["winget", "install", "--id", "OpenJS.NodeJS.LTS", "-e", "--source", "winget"]] }
 # [tools.install]
 # darwin = "brew install node"
 # linux = "the distribution's nodejs package, or an installer from the docs"
+# windows = "winget install --id OpenJS.NodeJS.LTS"
 #
 ## Python. Run a project's own tools from its venv (`<venv>/bin/python -m pytest`), not from the
 ## PATH, where python3 may be another interpreter. macOS's /usr/bin/python3 is a Command Line

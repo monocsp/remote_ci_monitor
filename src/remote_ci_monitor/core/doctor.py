@@ -244,12 +244,15 @@ def hint_for(tool: str, hints: Mapping[str, Any], os_name: str) -> tuple[str, st
 
 
 def install_os_key(platform: str) -> str | None:
-    """이 컴퓨터가 `[[tools]]` 의 어느 OS 키를 읽나. macOS 는 `darwin`, Linux 는 `linux`, 그 밖
-    (Windows)은 없다 — `any` 만 받는다(M5y 결정 470). 「설치할 것」 목록이 쓴다."""
+    """이 컴퓨터가 `[[tools]]` 의 어느 OS 키를 읽나. macOS 는 `darwin`, Linux 는 `linux`, Windows 는
+    `windows`(M17 결정 775 가 M5y 결정 470 을 넓혔다). 그 밖은 없다 — `any` 만 받는다. 「설치할
+    것」 목록이 쓴다."""
     if platform.startswith("darwin"):
         return "darwin"
     if platform.startswith("linux"):
         return "linux"
+    if platform == "win32":
+        return "windows"
     return None
 
 
