@@ -1348,3 +1348,87 @@ dev 에 다른 세션의 M14(결정 707~725)와 M15(결정 726~747)가 먼저 �
 | 745 | 783 |
 | 746 | 784 |
 | 747 | 785 |
+
+### 13.12 R3 (`feat/rcmw-windows-binaries-and-release`, 머리 `7e2e2c3f`)
+
+통합 브랜치에는 `c0de0dba` 로 합쳤다. 검토는 두 라운드였다. 1라운드는 머리 `084b3efe` 에서 열렸고 높음 0 건, 중간 6 건을 냈다. 중간 6 건은 nvidia-smi 의 상대 PATH, Windows 에서만 돌아야 하는 `release_own_session`, Python 워커와 견주지 않은 호스트 값, `ci.yml` 에서 빠진 `--remap-path-prefix`, WM83 의 짝지은 떠나기, 빠진 변이다. 고칠 목록은 `.scratch/verify-r3/round1-fixes.md` 로 짓는 쪽에 갔다. 2라운드는 머리 `bd3a8e5a` 에서 통과했고 1라운드 항목이 모두 닫혔다. 낮은 등급 F1 에서 F4 는 머리 `7e2e2c3f` 가 고쳤다. F5(PR 링크)는 dev 로 보내는 PR 에서 처리한다.
+
+합치는 순서도 바뀌었다. 진행 기록의 순서는 PR7, R3, PR9a 였는데 R3 가 PR7 에 기대지 않고 PR7 은 4라운드 고침 중이어서 R3 와 PR9a 를 PR7 보다 먼저 합쳤다.
+
+아래 행은 짓는 쪽의 검증 결과 파일(out.json)의 `workplan_diff` 와 `notes`, 진행 기록의 중단 보고에서 옮겼다. 커밋을 특정할 수 있는 행에만 커밋을 달았다. D1 에서 D4 는 짓는 쪽이 붙인 결함 번호이고 B-F, S-F 는 1라운드 검토의 지적 번호다. 앞단은 `rcm worker` 가 rcmw 를 띄우는 Python 쪽이다. 13.8 은 실제 `rcmw.exe` 를 서버에 붙이는 끝에서 끝까지(e2e) 확인을 마지막 실기에 미뤘다. R3 가 그 확인을 이 PC 에서 먼저 돌렸고 D1 과 D2 를 찾았다. 둘은 검토에 보내기 전에 짓는 쪽이 고쳤다.
+
+| 표시 | 무엇 | 명세 | 만든 것 | 이유 |
+|---|---|---|---|---|
+| 명세와 다름 | WM81 의 해시 불일치 | WM81 행: `SHA256SUMS` 가 맞지 않으면 내주지 않고 워커는 Python 으로 물러선다(1.0.0 규칙) | 해시가 `SHA256SUMS` 의 줄과 맞지 않으면 앞단이 종료 2 로 끝난다. Python 워커로 물러서지 않는다. 줄이 없거나 이름이 틀리면 404 `no_worker_binary` 가 나고 Python 워커가 돈다. 시험이 둘 다 고정한다 | 결정 362 를 따랐다. `implementation = "rust"` 일 때 믿을 수 없는 바이너리는 기동 전에 종료 2 로 끝난다(m5u 명세 §4.3) |
+| 명세와 다름 | 설치기와 `rcm check` 의 대상 목록을 고친 파일 | §5 표: R3 와 겹치는 파일은 `core/install.py` 다 | `place_binaries`, `_already_placed`, `_release_binary` 는 `core/install.py` 가 아니라 `src/remote_ci_monitor/install.py` 에 있어서 그 파일을 고쳤다. `worker_binaries.py` 는 `CHECK_TARGETS = SERVED_TARGETS` 로 바꿨다. 변이 `m17-already-placed-false-for-windows` 를 위한 표지 주석 한 줄도 `install.py` 에 있다 | WM81 은 `install.py` 를 고치지 않고는 할 수 없다. `rcm check` 가 두 대상을 모두 보게 하려면 13.8 이 R3 로 넘긴 `CHECK_TARGETS` 를 바꿔야 한다 |
+| 명세에 없음 | Windows rcmw 의 호스트 정보(D1) | WM74: 골든 비교가 Python 워커와 허용 차이 안 | 실제 `rcmw.exe` 를 서버에 붙인 시험에서 등록과 능력 보고의 호스트 값(`os_release` 와 `arch` 는 null, `container` 는 참거짓 값)이 Python 워커와 달랐고 하트비트에는 `host_sample` 이 없었다. 지금은 `os` 가 `windows` 이고 `arch` 는 AMD64 면 `x86_64`, ARM64 면 `arm64`, 그 밖이면 unknown 이다. `container`, `rosetta`, `os_like`, `package_manager` 는 null 이고 `root` 는 승격 여부다. `host_sample` 의 cpu 는 `GetSystemTimes` 로 읽고 첫 표본은 null 이다. 메모리는 `GlobalMemoryStatusEx` 로 읽는다. 크레이트는 더하지 않았다. `windows-sys` 에 `Win32_System_Registry` 기능을 켜고 `RtlGetVersion` 은 ntdll 에서 직접 이었다 | 고치기 전에 값 비교 시험이 문제 여덟 건으로 빨갰다. 파일은 `Cargo.toml`, `host.rs`, `os/windows.rs`, `os/unix.rs` 다 |
+| 명세에 없음 | Windows 의 `os_release`(B-F8 포함) | 없음 | `RtlGetVersion` 의 빌드 번호를 Python 3.12 의 `platform.release()` 표로 옮겨 `10`, `11`, Server 이름을 낸다. 표에 없는 빌드는 짐작하지 않고 null 로 보고한다. 표는 Python 3.12.10 을 따른다. 3.11 은 (major, minor) 표를 써서 Windows 11 을 10 으로 읽고 Server 2016 이후 이름이 없다. 3.12.3 에는 Server 2025 행이 없다. 시험은 Python 에 2025 행이 있으면 값이 정확히 같은지 보고 없으면 2025 아래만 같은지 본다 | 지원하는 모든 Python 판과 표를 맞출 수 없다. 맞지 않는 빌드를 짐작해서 채우지 않는다 |
+| 명세에 없음 | Windows 의 호스트 키 | 없음 | rcmw 는 레지스트리의 `MachineGuid` 를 `hardware_id` 로 쓴다 | Python 워커가 같은 값을 쓴다 |
+| 명세에 없음 | Windows 의 GPU 읽기 | 없음 | rcmw 가 `nvidia-smi` 를 창 없이 Job 으로 띄워 읽는다 | `nvidia-smi` 가 설치돼 있으면 `host_sample` 에 gpu 부분이 나타나게 한다 |
+| 명세에 없음 | 떠나기 정리가 `worker-sessions` 를 못 옮김(D2) | §4.3 과 결정 754: 이름 바꾸기가 실패하면 Windows 는 제자리에서 지우지 않고 표지를 남겨 다음 기동이 잇는다 | Windows 에서 정리가 `worker-sessions` 를 치워 두려다 접근 거부로 막혔다. Python 워커와 rcmw 가 모두 그랬다. 이제 Windows 정리는 옮기기 전에 죽은 세션의 잠금 fd 를 닫는다. 닫은 틈에 다른 쪽이 잡으면 `in_use` 를 내고 표지를 남기고 살아 있는 세션이 쥐고 있으면 전처럼 `live_worker` 다. `clean_inside` 는 워커 자신의 세션 잠금을 놓는다(`release_own_session`). `hand_over` 는 놓지 않는다. 결정 754 는 그대로여서 다른 프로그램이 쥔 파일은 제자리에서 지우지 않는다. WM123 은 xfail 없이 Python 과 rust 로 나눈 보통 e2e 시험이 됐다. 고친 파일은 `leave_cleanup.py`, `leave_notifier.py`, `remote_worker.py` 다 | Restart Manager 와 `sitecustomize` 후크로 정리 프로세스 자신이 핸들을 쥐고 있음을 증명했다. 쥔 것은 정리 쪽 `_check_workers` 가 `_take` 뒤까지 들고 있던 죽은 세션의 잠금 fd 와 Python 워커 자신의 `_session_fd` 다(`release_session_locks` 는 죽은 세션 것만 놓는다). Windows 는 폴더 안에 열린 파일이 있으면 그 폴더의 이름을 바꿀 수 없다 |
+| 명세에 없음 | `release_own_session` 은 Windows 에서만(B-F1) | 없음 | POSIX 에서는 돌지 않는다. 변이 `own-session-lock-released-on-posix` 가 지킨다 | 1라운드 중간 지적이다. 고치기 전에는 `IS_WINDOWS` 가 거짓인데도 돌았다 |
+| 명세와 다름 | 상대 PATH 항목(S-F1) | R2 의 시험 `wm74_the_program_is_looked_for_in_path_then_with_each_pathext` 와 그 docstring: 상대 PATH 항목을 잡 폴더에 붙여 찾는다 | `windows_candidates` 는 cwd 인자를 버리고 상대 PATH 항목을 건너뛴다. R2 의 잡 띄우기도 같다. git, 프로브, 호스트 명령도 같다. 부르는 곳과 R2 시험의 상대 항목 줄만 함께 고쳤다(`runner.rs`, `git.rs`, `probe.rs`) | 결정 458 과 Python 의 `windows_tool` 은 상대 항목을 보지 않는다. R2 의 동작은 의도한 것이 아니라고 보고 Python 과 같게 했다. 고치기 전에는 `PATH=.` 로 심은 도구가 찾아졌다 |
+| 명세에 없음 | 맨 이름의 띄우기 실패(F1) | 없음 | 후보가 하나도 없는 맨 이름은 `launch_executable_missing`(「cannot start '<name>'」)로 끝난다. Python 워커의 ENOENT 와 같다. 경로 구분자가 든 이름은 전과 같다(`43eb3632`) | 2라운드 낮은 지적이다. 맨 이름으로 물러나 자식의 PATH 에 맡기던 동작을 없앤다 |
+| 명세와 다름 | GPU MiB 값의 넘침(F2) | WM74: 값 수준이 Python 워커와 같다 | `parse_nvidia_smi` 는 `<< 20` 대신 `saturating_mul` 을 쓴다. `plausible_gpu` 의 상한은 포함하지 않는다(2^63 바이트 미만). 아주 큰 값이 오면 Python 은 정확한 큰 정수를 그대로 두고 Rust 는 `i128::MAX` 에서 멈춘다. Windows 는 둘 다 거절한다(`cf1d6ed8`) | 2라운드 낮은 지적이다. 20 비트를 밀면 값이 한 바퀴 돌았다 |
+| 명세에 없음 | 짝지은 떠나기 시험의 이름(F3) | 없음 | 시험 이름을 `test_wm83_b_f4_…` 로 고쳤고 `tests/test_m17_r3_trace.py` 가 WM83 을 이 시험에 묶는다(`8ca82228`) | 2라운드 낮은 지적이다 |
+| 명세에 없음 | 실기 스크립트의 비공개 설정 실패(F4) | 없음 | `private()` 가 `icacls` 에 실패하면 `summary.txt` 에 `WARN private-failed` 를 적고 스크립트를 죽인다. 글자를 잠그는 시험만 있고 스크립트는 다시 돌리지 않았다(`7e2e2c3f`) | 2라운드 낮은 지적이다. 실패가 조용히 지나갔다 |
+| 명세에 없음 | Ctrl-Break 두 번(B-F9) | WM77: 두 번이면 즉시 종료 | 시험은 앞단과 rcmw 가 10초 안에 끝나는지, 로그가 stopped 를 말하는지, 서버에서 잡이 lost 가 되어 계속 돌지 않는지를 본다 | 1라운드 지적의 전제가 맞지 않았다. 그 전제는 「Ctrl-Break 두 번 뒤에 앞단이 잡을 lost 로 보고하지 않는다」였다. 앞단은 `lane 1: #1 lost` 를 로그에 남기고 잡은 lost 로 끝난다 |
+| 명세와 다름 | WM74 의 `/manifest` 헤더(D4) | WM74: 골든 비교가 Python 워커와 허용 차이 안 | 값 수준 비교가 Windows 에서 통과한다(`test_d1_rcmw_on_windows_matches_the_python_worker_wire`). 예외는 `/manifest` 의 `Accept-Encoding` 하나다. Python 은 gzip 을 보내고 rcmw 는 identity 를 보낸다. 시험은 양쪽 `/manifest` 줄에서 그 헤더만 무시하고 비교한다. 고치지 않았다 | Windows 에만 있는 차이가 아니다. 새 항목으로 남겼다 |
+| 명세와 다름 | WM83 의 실기 부분 | WM83: e2e(win)와 (live)에서 Python 워커와 같은 결과 | 떠나기는 Windows e2e 와 `scripts/acceptance/m17_r3_live.sh` 에서 돈다. 짝지은 워커의 떠나기 e2e(B-F4)는 Python 과 rcmw 모두 초록이라 짝지은 떠나기는 실기에 남기는 것이 없다. SSH 준비와 메인 되기는 맥 메인이 필요해서 `M17_MAC_SSH`, `M17_MAC_RCM`, `M17_LAN_IP` 를 주지 않으면 스크립트가 UNKNOWN 으로 낸다. 따로 세운 서버(포트 8790)에서 마른 실행을 하면 WM83-leave 와 CLEANUP 은 통과하고 WM83-ssh 와 WM83-main 은 UNKNOWN 이며 종료 3 이다. 운영 서버에는 돌리지 않는다 | 마른 실행에 맥이 없었다 |
+| 명세에 없음 | `GOLDEN_WORKER_DIGEST` 를 다시 셈 | §4.10: R3 이 골든에 win32 줄을 더한다(F50). 해시는 적지 않았다 | R3 가 `tests/golden/worker/allowed.json` 을 바꿔서 `tests/test_e2e_pair_rust_m13.py` 의 `GOLDEN_WORKER_DIGEST` 를 LF 바이트로 다시 셌다. 합칠 때는 합쳐진 git blob 으로 한 번 더 세어 `f9038b16…` 을 얻었다 | `test_rp83` 이 그 바이트를 잠근다. 합칠 때는 dev 의 M15 PR4 가 `git_ref` 의 `log_bytes` 를 다시 기록해 둔 상태였다 |
+| 명세에 없음 | 소유 밖에서 고친 나머지 | §5 표의 R3 파일 목록 | `scripts/ci/rcm-ci.sh` 의 `RUST_PATHS` 에 `tests/*rcmw*` 를 더했다. `scripts/mutcheck.py` 는 변이를 더하기만 했고 오래된 변이 둘의 기준 줄은 짓는 쪽의 첫 짓기에서 다시 맞췄다. 대상 하나를 잠그던 옛 시험(`tests/test_ci_release_workflow.py`, `tests/test_rust_worker_m5u.py`, `tests/rust_tool.py`, `tests/m8_release_fixture.py`, `tests/test_worker_binaries_m5u.py`)은 대상 둘 꼴로 고쳤다. 짓는 쪽은 약화가 아니라고 적었다 | `tests/rcmw_rig.py` 와 e2e 가 `rust_tool` 을 import 해서 `test_the_rust_paths_cover_what_the_rust_tests_read` 가 WSL 에서 실패했다. 이 실패와 골든 해시는 WSL 전체 시험에서 찾은 R3 자신의 퇴행이었고 `187533db` 가 고쳤다 |
+| 명세에 없음 | `tests/rust_tool.release_binary`(D3) | 없음 | Windows 에서 `.exe` 를 붙인다 | `.exe` 가 빠져 있었다. 짓는 쪽의 첫 짓기에서 고쳤다 |
+
+시험 결과는 다음과 같다. 마지막 머리에서 Windows `cargo test` 는 411 개, WSL 은 545 개가 통과했다. 합친 뒤 WSL 에서는 골든 시험과 R3 시험이 통과했고 cargo 는 546 개였다. WSL 전체 시험(느린 것 제외)에서 머리와 바탕 `70f5a4ab` 의 실패 목록은 84 개로 같다. 앞서 보였던 82 대 81 의 실패 하나는 이름을 댈 수 없다. 옛 머리의 목록을 남기지 않았고 마지막 머리에서는 나타나지 않는다. `tests/test_m17_r3_install.py` 는 `fcntl` 이 필요하고 `tests/test_worker_binaries_m5u.py` 는 Windows 에서 `os.geteuid` 때문에 모이지 않아서 둘은 WSL 에서만 돌았다. Windows 전용 e2e 시험에는 맥 변이가 없다. 맥의 `rcm/ci` 에서 돌지 않기 때문이다. 대신 Rust 변이 `rs-windows-*` 가 cargo 로 돈다. CRLF 로 체크아웃한 Windows 에서는 `test_rp83` 이 이 PR 과 상관없는 이유로 다르다.
+
+남은 것은 다음과 같다.
+
+- D4: `/manifest` 의 `Accept-Encoding` 이 Python 은 gzip, rcmw 는 identity 다.
+- 맥의 연기 시험 `tests/test_rust_smoke_m5u.py` 에는 S-F4 가 Windows 연기 시험에서 고친 빈 환경 구멍이 그대로 있다. 이 PR 의 범위 밖이어서 고치지 않았다.
+- 커밋 `e486b5c4` 의 메시지는 변이를 열아홉 개 더했다고 적었지만 실제로는 열여덟 개를 더한다. 고치지 않았다.
+- 실기 스크립트는 S-F6 고침 뒤에 다시 돌리지 않았다. 글자를 잠그는 시험만 있다.
+- WM83 의 SSH 준비와 메인 되기는 맥 메인이 있는 실기에서 확인한다.
+- `tests/test_rcm_ci_script.py` 의 시험 하나가 WSL 에서 29.5 초 걸려 20 초 경고를 넘는다. 이 PR 이 소유한 파일이 아니어서 고치지 않았다.
+- 2라운드의 F5(PR 링크)는 dev 로 보내는 PR 에서 처리한다.
+
+### 13.13 PR9a (`feat/win-installer-prerequisite-tools`, 머리 `ad1fb41e`)
+
+통합 브랜치에는 `5de298cf` 로 합쳤다. 합칠 때 충돌은 `scripts/mutcheck.py` 의 끝부분 하나뿐이었다. 바탕은 `70f5a4ab` 이고 커밋은 아홉 개다. 짓는 쪽의 첫 머리는 `c3090dfe` 이고 1라운드 검토의 고침이 머리 `ad1fb41e` 가 됐다. 검토는 1라운드였다. 그 고침 뒤 합칠 준비가 된 것으로 보고 2라운드는 하지 않았다. 아래 행은 짓는 쪽의 검증 결과 파일(out.json)의 `workplan_diff` 와 `notes`, 진행 기록에서 옮겼다. 「조정하는 쪽」은 짓는 쪽의 질문에 판정을 내린 쪽이다. 판정 (a) 와 (b) 는 아래 행에 나온다.
+
+| 표시 | 무엇 | 명세 | 만든 것 | 이유 |
+|---|---|---|---|---|
+| 명세와 다름 | PR9 를 둘로 쪼갬 | §5 표: PR9(`feat/win-installer-roles-and-upgrade`) 하나가 4.7, 4.9 의 옮기기, 4.11, 4.4 의 sshd 설치, `--apply-ssh-key` 를 맡고 시작 조건은 물결 3 합침이다 | PR9a 가 4.11 을 맡아 WM85 86 87 88 89 93 94 109 110 129 130 133 134 158 의 열네 행을 먼저 짓는다. PR9b 는 4.7, 4.9 의 옮기기, 4.4 의 sshd 와 관리자 키, `--apply-ssh-key`, 나머지 55 행을 물결 3 뒤에 짓는다. 합치는 순서는 PR7, R3, PR9a 에서 R3, PR9a, PR7 로 바뀌었다 | 2026-12-16 에 오너가 「이 컴퓨터 내에서 할 수 있는 것 최대한 먼저」라고 했다. 쪼개기는 메인 세션이 정했다 |
+| 명세와 다름 | `--scope user` 를 붙이는 도구 | §4.11 표 아래 문단은 「`--scope user` 는 사용자 범위 설치기가 있다고 확인된 `git` 과 `python` 에만 둔다」고 하고 나머지 id 의 범위는 PR9 의 build-lead 가 `winget show --id <id>` 로 재어 §13 에 적는다고 한다. 표의 `gh`, `jq`, `gitleaks` 줄에는 `--scope user` 가 없다. 같은 절의 「도구 설치는 설치기의 콘솔 창」 문단은 「표에 `--scope user` 가 없는 rustup, vs-build-tools, node, gh, jq, gitleaks 가 그렇다(WM158)」고 적는다 | 표는 `git`, `python`, `gh`, `jq`, `gitleaks` 에 `--scope user` 를 붙인다. 동의 화면이 UAC 를 띄울 수 있다고 미리 말하는 도구는 rustup, vs-build-tools, node 셋이다. 명세는 고치지 않았다. 위 두 문단과 `gh`, `jq`, `gitleaks` 표 줄이 낡았으니 이 행이 기록이다 | 이 PC 에서 `winget show` 로만 쟀고 아무것도 설치하지 않았다. 사용자 범위 설치기가 있는 id 는 `Git.Git`, `Python.Python.3.12`, `GitHub.cli`, `jqlang.jq`, `Gitleaks.Gitleaks` 다. 없는 id 는 `Rustlang.Rustup`, `Microsoft.VisualStudio.2022.BuildTools`, `OpenJS.NodeJS.LTS` 다. 조정하는 쪽의 판정 (b) 로 표를 이렇게 정했다 |
+| 명세와 다름 | `any` 키의 자유형 단계 | 결정 779: 허용 표에 있는 id 만, 표가 정한 argv 만 실행한다. 관문은 `doctor.plan_method` 와 `core/install.parse_tools` 다. §4.11 은 doctor 의 「설치할 것」이 Windows 에서는 `any` 만 본다고 적는다(결정 470) | Windows 에서 `plan_method` 와 `parse_tools` 는 `any` 를 포함한 모든 OS 키의 단계에 관문을 건다. 표에 없는 자유형 단계는 거절한다(판정 (a)). `tests/test_tool_versions_m8.py` 의 `test_in21` 은 표의 단계를 쓰도록 맞췄고 이름을 `test_in21_a_windows_worker_takes_the_any_key_when_there_is_no_windows_line` 으로 고쳤다(`c3090dfe`, `16db1d05`). `doctor.os_name` 의 docstring 은 Windows 가 `windows` 키를 먼저 읽고 `windows` 줄이 없을 때만 `any` 를 읽는다고 말한다 | 결정 779 는 표에 없는 Windows 단계를 실행하지 않는다고 정한다. 이 거절이 `any` 키를 거쳐 새지 않게 한다 |
+| 명세에 없음 | `windows` OS 키 | 결정 775: `[[tools]]` 에 OS 키 `windows` 를 더한다 | `TOOL_OS_KEYS` 에 `windows` 가 들어갔다. 모르는 OS 키의 예로 `windows` 를 쓰던 시험 둘(`tests/test_tool_config_m8.py`, `tests/test_doctor.py:417`)은 `freebsd` 를 쓰게 바꿨다. `/worker/spec` 의 모양은 그대로이고 기존 install 키 아래에 windows 값이 나타난다는 시험이 있다 | 결정 775 가 계약을 바꾸라고 정했다 |
+| 명세에 없음 | 흐름을 두 모듈로 나눔 | §4.11 은 모듈 이름을 정하지 않았다 | 순수한 `core/wintools.py`(허용 표, 판 모양, winget 경로, 실행 때 확인, `bin_dirs` 규칙, 손으로 칠 명령)와 부수 효과가 있는 `win_tools.py`(설치기 콘솔 흐름, `ToolsWorld`, 동의, 실행)로 나눴다. 시험도 관문 파일과 도구 파일로 나눴다 | `core/` 는 `core/` 밖을 import 할 수 없다. `test_td23` 은 카탈로그의 도구 이름을 `src` 안의 문자열 상수로 두지 못하게 한다 |
+| 명세에 없음 | winget 종료 코드와 이미 설치됨 | §4.11: 이미 있는 도구의 판이 메인과 다르면 바꾸지 않고 「판이 다름」으로 보인다(WM88) | `0x8A150061`(음수로 와도 같다)은 설치가 아니라 「이미 있어서 바꾸지 않음」으로 보고한다(`Outcome.already`, 판이 다른 도구는 `left_differs`). 이때 PATH 폴더는 더하지 않는다. 깨끗이 끝난 뒤 rustup 과 VS Build Tools 는 다시 찾아 보고 못 찾으면 실패로 센다. 음수 종료 코드는 실패이고 부호 없는 수로 보인다. 다른 도구는 찾아볼 방법이 없어서 종료 0 이면 설치된 것으로 센다(`d5c65713`) | 1라운드 고침의 제목은 「이미 설치됨을 설치로 세지 않고 승격 여부를 못 읽으면 멈춘다」다. 이미 있는 도구를 설치한 것으로 세면 안 된다 |
+| 명세에 없음 | 승격된 창, 콘솔 없음, 승격 여부를 못 읽음 | §4.11: 도구 설치는 설치기의 콘솔 창에서만 하고 승격 없이 돈다 | `install_prerequisites` 는 승격된 창에서도 콘솔이 없어도 아무것도 설치하지 않는다. 승격 여부를 읽다가 `OSError` 가 나도 같다. 알 수 없으면 설치하지 않은 것으로 보고 이유와 손으로 칠 명령을 보인다(`d5c65713`) | 1라운드 고침이다. 읽지 못한 승격 여부를 설치 쪽으로 풀지 않는다 |
+| 명세에 없음 | Windows 거절 문구의 길이 | 없음 | 거절 문구는 600자(`SHOWN_MAX`)까지다. 넘으면 설명만 말줄임표로 자르고 칠 명령은 온전히 둔다. 명령이 상한에 들어가지 않으면 말줄임표로 끝내고 잘렸다는 것과 길이를 줄에 적는다 | 1라운드 검토 뒤 더했다. 까닭은 기록에 남지 않았다. 시험 커밋의 제목이 「잘린 명령」을 말한다(`16db1d05`) |
+| 명세에 없음 | `bin_dirs.windows` 의 규칙 | §4.11: `bin_dirs.windows`(winget 설치 뒤의 PATH)도 같은 OS 키 규칙으로 더한다 | 값은 변수 다섯(`%LOCALAPPDATA%`, `%USERPROFILE%`, `%APPDATA%`, `%ProgramFiles%`, `%ProgramData%`) 가운데 하나로 시작해서 그 아래 폴더로 들어가야 한다. `..`, `;`, 다른 변수는 안 된다. `C:\tools` 같은 드라이브 경로는 더는 받지 않는다. 변수는 설치할 때 `wintools.expand_bin_dir` 만 펼친다 | 검토자가 제안했고 PATH 에 무엇이든 쓰기 전에 적용했다 |
+| 명세에 없음 | vswhere 와 rustup 찾기 | 없음 | 둘 다 환경 변수를 대소문자 가리지 않고 읽고 기준 경로가 절대 경로여야 한다(`wintools._absolute`). vswhere 는 cwd 를 `%SystemRoot%` 로 두고 돌린다. `SystemRoot` 나 `ProgramFiles(x86)` 가 절대 경로가 아니면 돌리지 않는다 | 까닭은 기록에 남지 않았다 |
+| 명세와 다름 | VS Build Tools 가 `--passive` 에서 UAC 를 띄우는지 | §4.11: 승격 없이 띄웠을 때 스스로 UAC 를 띄우는지는 PR9 의 build-lead 가 재어 §13 에 적는다 | 재지 못했다. 재려면 이 PC 에 설치해야 하는데 짓는 쪽의 입력 파일이 금한다. 흐름은 `--scope user` 가 없는 항목(rustup, vs-build-tools, node)을 모두 UAC 를 띄울 수 있는 것으로 보고 동의 화면이 그렇게 말한다 | 실제 동작은 PR9b 의 실기가 기록해야 한다 |
+
+PR9b 에 넘기는 것은 다음과 같다. 13.9 와 함께 읽는다.
+
+- 진입점은 `remote_ci_monitor.win_tools.install_prerequisites(doc, world=None, *, own_config=False)` 이고 `Outcome` 을 돌려준다. `doc` 은 `rcm doctor --json --role worker` 의 사전이다. 짝짓기가 메인을 확인한 뒤(`pairing.paired` 가 참이고 `pairing.server_identity == 'verified'`)에만 받는다. 처음 컴퓨터가 메인이 되면 `own_config=True` 를 준다. `Outcome` 은 `installed`, `already`, `declined`, `failed`, `by_hand`, `left_differs`, `summary` 를 갖고 설치를 멈추려고 예외를 던지지 않는다.
+- 호출하는 곳은 `src/remote_ci_monitor/worker_install.py` 다. 거기에 호출을 더할 때 `tests/test_m17_pr9a_tools.py::test_wm158_nothing_but_the_installer_reaches_the_install_flow` 의 기대 목록을 `['worker_install.py']` 로 바꿔야 한다. 지금은 `win_tools.py` 말고는 `install_prerequisites` 를 이름으로 부르는 파일이 없다고 확인한다. 나머지 모듈은 AST 잠금 `test_wm158_the_worker_the_helper_and_the_tasks_never_install_tools` 가 계속 지킨다. 잠금 목록에는 `winproc.py`, `setup.py`, `cli.py` 도 들어 있다. `rcm setup` 이나 cli 명령이 이 흐름을 불러야 한다고 PR9b 가 정하면 그 파일을 목록에서 빼고 그렇다고 적는다.
+- `worker_install.find_git` 은 아직 `which('winget')` 을 쓴다. `core/wintools.winget_path` 를 거치게 해야 한다. 그 함수는 `%LOCALAPPDATA%\Microsoft\WindowsApps\winget.exe` 만 믿는다.
+- VS Build Tools 의 UAC 가 `--passive` 에서 어떻게 되는지는 PR9b 의 실기가 기록한다.
+- PR9b 나 실기에 남은 것은 WM87 의 python.org 링크(Python 이 없을 때), WM85 의 rustup 뒤 `cargo --version`, WM86 의 끝에서 끝까지 동의, `rcm-native-worker.ps1` 의 `$Version` 처리(`test_nw134`)다.
+
+시험 결과는 다음과 같다. Windows 에서는 `tests/test_m17_pr9a_gates.py`, `tests/test_m17_pr9a_tools.py`, `tests/test_docs_m17_pr9a_tools.py`, `tests/test_mutcheck_anchors.py`, `tests/test_toolchain_catalog.py` 가 `ad1fb41e` 에서 모두 통과하고 ruff 점검과 형식 점검이 깨끗하다. WSL 의 새 클론에서는 PR9a 시험, 도구 설정과 설치와 판 시험, 문서 시험을 묶은 한 벌이 664 개 통과하고 1 개를 건너뛰었다. 더 넓은 묶음의 실패 33 개는 바탕 `70f5a4ab` 의 실패와 같고 머리에서만 나는 실패는 없다. 변이 열다섯 개를 `--only` 로 한 번씩 돌렸고 모두 대조는 초록, 변이는 빨강이었다. 1라운드가 셋을 더하고 승격 변이의 기준 줄을 옮겼다. 전체 변이 실행은 `rcm-ci` 몫이다. 시나리오 추적의 문제 77 건은 다른 PR 의 행이고 PR9a 의 열네 행은 들어 있지 않다. 합친 뒤 WSL 에서는 m8 도구 시험과 PR9a 시험과 닻 시험이 통과하고 `nw134` 만 실패했다. Windows 의 m8 시험 실패(95/161)는 합치기 전 `c0de0dba` 와 같다. 원인은 역슬래시가 든 TOML 경로와 POSIX 전용 시험이다.
+
+### 13.14 dev 1.0.1 합침 (`183e0e42`, 고침 `7c0d3cb8`)
+
+2026-12-20 에 오너가 맥미니를 rcm 1.0.1 로 올렸다. `origin/dev` 의 `3f4be5eb`(1.0.1, 커밋 52개)를 통합 브랜치에 합쳐 `183e0e42` 가 됐고 밀어 올렸다. 충돌은 셋이었다.
+
+| 충돌한 곳 | 푼 방법 |
+|---|---|
+| `cli.py` 의 `rcm logs` 반복문 | dev 쪽을 택했다. 통합 브랜치의 변이 `logs-first-answer-only` 는 버렸다. dev 의 `m15-logs-*` 변이가 같은 곳을 지킨다 |
+| `CHANGELOG.md` 의 Fixed | dev 의 줄과 bars 항목과 M17 항목을 모두 남겼다. bars 항목은 웹 화면 호스트 카드의 막대가 CSP 때문에 비어 보이던 것을 고친 줄이다 |
+| `scripts/mutcheck.py` | 양쪽을 모두 남겼다 |
+
+합친 뒤 확인에서 WSL 의 퇴행 둘이 나왔다. `wm114` 시험은 CHANGELOG 항목이 1.0.1 아래로 옮겨 가서 실패했고 옛 `logs` 시험은 dev 의 M15 반복문과 맞지 않았다. `7c0d3cb8` 이 둘을 고쳤고 밀어 올렸다. CHANGELOG 는 dev 의 1.0.1 절에 없는 항목 14개를 [Unreleased] 의 같은 소제목으로 되돌렸다. 옛 `logs` 시험은 offset 을 보지 않는 가짜 서버에서 한 조각만 찍기를 바랐는데, dev 가 M15 §4.5 로 정한 계약과 맞지 않아 지웠다. 그 고리는 dev 의 시험과 m15-logs-* 변이가 지킨다. Windows 의 WM2 묶음 1341 개는 알려진 `nw134` 하나만 실패했다. CSP 인라인 스타일 시험은 합치기 전부터 있던 실패다. cargo 시험은 535 개가 통과했다.
+
+PR7, R3, PR9a 는 이 합침보다 앞선 바탕 `70f5a4ab` 에서 시작했다. 진행 기록은 이 셋을 `183e0e42` 에 나중에 합치기로 하면서 `scripts/mutcheck.py` 의 끝부분에서 충돌이 날 것으로 예상했다. PR9a(13.13)는 실제로 그 부분에서만 충돌했다.
