@@ -7,16 +7,8 @@ of a key bumps that number and is listed here.
 
 ## [Unreleased]
 
-## [1.0.1] - 2026-12-16
-
-rcm 1.0.1 serves what projects that use rcm asked for. A string input can declare `max_length`
-and the notify hook receives the whole inputs JSON. `RCM_LABEL` names a session, so `rcm jobs --mine`
-and `rcm cancel` keep to that session's jobs. `rcm check --preset NAME --json` checks only what one
-preset needs, `rcm presets --keys` prints the keys this rcm accepts, and `rcm skills install --into`
-refreshes the generated candidate helper. `rcm logs` prints a whole log, a git_ref job's log is the
-same wherever it ran, and the web page counts computers. The database does not change (v27).
-
 ### Added
+
 - **rcm runs on Windows 11 itself, as a client and as a worker, without WSL (M5y).** Setting the
   coordinator up as a service (`rcm setup --role coordinator`) stops on Windows with one line and exit
   2 before it writes anything; running the coordinator itself is described in the entry "The
@@ -64,14 +56,9 @@ same wherever it ran, and the web page counts computers. The database does not c
 - **The host sample of a Windows machine.** `os` is `windows`, `load` is always `null` because Windows
   has no load average, and `cpu` is `null` in the first sample after a start. Memory, disk and an
   NVIDIA GPU are measured; the list of top processes is empty.
-- **`RCM_LABEL` names a session: `rcm jobs --mine` shows only that session's jobs and `rcm cancel N` refuses another session's job.** With `RCM_LABEL` set, a job is the session's when its requester or a joiner carries that label, or when this machine's rcm state file says the session submitted or joined it (`rcm run` now saves the label with each entry, so jobs sent with `--by` and jobs joined with the same token count). `rcm cancel N` reads the job first and, for a job that is not the session's, sends nothing and exits 2; a failed check exits 2 for a refusal (401, 403) and 3 when the server cannot be reached or answers 5xx. `--any-requester` skips the check, and `--cancel-token` or `--submission-id` never goes through it. With `RCM_LABEL` set, `rcm cancel` also picks this session's saved cancel token before one another session of the same token saved. Without `RCM_LABEL` nothing changes. See [commands](docs/commands.md). ([#387](https://github.com/monocsp/remote_ci_monitor/pull/387))
-- **`rcm check --preset NAME` checks only what one preset needs.** A `FAIL` row that belongs only to other presets or other repositories (another pool without workers, another preset's missing tool or failed machine check, another repository's release profile) is printed as `warn` with ` · not needed by --preset NAME` at the end, and no longer makes the exit code 1. Rows every preset needs, and rows whose cause rcm cannot tell, stay `FAIL`; a name the server does not have adds a `FAIL` `preset` row. Repeat the flag for more presets. Without the flag the output, the exit code and the requests are unchanged. See [Checking for one preset, as JSON](docs/usage.md#checking-for-one-preset-as-json). ([#383](https://github.com/monocsp/remote_ci_monitor/pull/383))
-- **`rcm check --json` prints the rows as one JSON document** (`check_version` 1: `ok`, `exit`, `presets`, `rows[]` with `name`, `state`, `detail`, `downgraded`), with the same rows, order and exit code as the text. A check that stops on an unexpected error still prints a document that ends in a `check` row with state `fail`, and exits 1. Both flags need a server that runs this release; an older client the installed `rcm` follows refuses them with exit code 2. ([#383](https://github.com/monocsp/remote_ci_monitor/pull/383))
-
-- **A string input can declare `max_length` (1–4096) to take values longer than 256 characters.** Without it an input keeps 256 (`listing_json` 65536). A preset that declares one must keep its inputs within 4096 characters in all (an undeclared string counts 256, `listing_json` 65536, a choice its longest choice), and `duration_key_inputs` may not name an input longer than 256. `/api/status` adds `presets[].inputs[].max_length` (the effective limit, null for bool and int); `schema_version` stays 1. A server rolled back to 1.0.0 refuses a config with `max_length` — remove those lines first. See [configuration](docs/configuration.md). ([#390](https://github.com/monocsp/remote_ci_monitor/pull/390))
-- **`rcm presets --keys` prints the config keys this rcm accepts** as one JSON document (`keys_version` 1: `rcm_version`, `preset_keys`, `input_keys`, `input_types`, `needs_keys`, `retry_keys`). It reads only `/api/health` and refuses with exit code 2 when this rcm's version differs from the server's (run it without `--no-follow`) or when this rcm is an editable or source install; it cannot go with `--json`, whose output is unchanged. See [commands](docs/commands.md). ([#390](https://github.com/monocsp/remote_ci_monitor/pull/390))
 
 ### Changed
+
 - A failed job shows its whole exit code up to 4294967295. Codes above 2147483647, which is how
   Windows reports a crash, were shown as `exit ?`. (M5y)
 - **On Windows, rcm's settings, data, state, cache and logs live under `%LOCALAPPDATA%\rcm`**
@@ -111,6 +98,34 @@ same wherever it ran, and the web page counts computers. The database does not c
   a Windows executable is refused. Jobs get the same base environment (`SystemRoot`, `TEMP`, ...) as
   under the Python worker, and the worker's configuration travels in a private file that disappears once
   `rcmw.exe` has read it. (M17)
+
+### Fixed
+
+- **The bars on the host cards fill up again.** The page's own content security policy dropped their
+  widths, so CPU, memory, disk and GPU bars looked empty while the numbers beside them were right.
+  The upload bar in the queue had the same fault.
+- **The 1.0.0 modules import on Windows.** `rcm` itself, the leave command and the worker helper failed
+  with `No module named 'fcntl'`. On Windows their locks now use a byte past the end of the lock file,
+  so another process can still read a locked file's contents. (M17)
+
+## [1.0.1] - 2026-12-16
+
+rcm 1.0.1 serves what projects that use rcm asked for. A string input can declare `max_length`
+and the notify hook receives the whole inputs JSON. `RCM_LABEL` names a session, so `rcm jobs --mine`
+and `rcm cancel` keep to that session's jobs. `rcm check --preset NAME --json` checks only what one
+preset needs, `rcm presets --keys` prints the keys this rcm accepts, and `rcm skills install --into`
+refreshes the generated candidate helper. `rcm logs` prints a whole log, a git_ref job's log is the
+same wherever it ran, and the web page counts computers. The database does not change (v27).
+
+### Added
+- **`RCM_LABEL` names a session: `rcm jobs --mine` shows only that session's jobs and `rcm cancel N` refuses another session's job.** With `RCM_LABEL` set, a job is the session's when its requester or a joiner carries that label, or when this machine's rcm state file says the session submitted or joined it (`rcm run` now saves the label with each entry, so jobs sent with `--by` and jobs joined with the same token count). `rcm cancel N` reads the job first and, for a job that is not the session's, sends nothing and exits 2; a failed check exits 2 for a refusal (401, 403) and 3 when the server cannot be reached or answers 5xx. `--any-requester` skips the check, and `--cancel-token` or `--submission-id` never goes through it. With `RCM_LABEL` set, `rcm cancel` also picks this session's saved cancel token before one another session of the same token saved. Without `RCM_LABEL` nothing changes. See [commands](docs/commands.md). ([#387](https://github.com/monocsp/remote_ci_monitor/pull/387))
+- **`rcm check --preset NAME` checks only what one preset needs.** A `FAIL` row that belongs only to other presets or other repositories (another pool without workers, another preset's missing tool or failed machine check, another repository's release profile) is printed as `warn` with ` · not needed by --preset NAME` at the end, and no longer makes the exit code 1. Rows every preset needs, and rows whose cause rcm cannot tell, stay `FAIL`; a name the server does not have adds a `FAIL` `preset` row. Repeat the flag for more presets. Without the flag the output, the exit code and the requests are unchanged. See [Checking for one preset, as JSON](docs/usage.md#checking-for-one-preset-as-json). ([#383](https://github.com/monocsp/remote_ci_monitor/pull/383))
+- **`rcm check --json` prints the rows as one JSON document** (`check_version` 1: `ok`, `exit`, `presets`, `rows[]` with `name`, `state`, `detail`, `downgraded`), with the same rows, order and exit code as the text. A check that stops on an unexpected error still prints a document that ends in a `check` row with state `fail`, and exits 1. Both flags need a server that runs this release; an older client the installed `rcm` follows refuses them with exit code 2. ([#383](https://github.com/monocsp/remote_ci_monitor/pull/383))
+
+- **A string input can declare `max_length` (1–4096) to take values longer than 256 characters.** Without it an input keeps 256 (`listing_json` 65536). A preset that declares one must keep its inputs within 4096 characters in all (an undeclared string counts 256, `listing_json` 65536, a choice its longest choice), and `duration_key_inputs` may not name an input longer than 256. `/api/status` adds `presets[].inputs[].max_length` (the effective limit, null for bool and int); `schema_version` stays 1. A server rolled back to 1.0.0 refuses a config with `max_length` — remove those lines first. See [configuration](docs/configuration.md). ([#390](https://github.com/monocsp/remote_ci_monitor/pull/390))
+- **`rcm presets --keys` prints the config keys this rcm accepts** as one JSON document (`keys_version` 1: `rcm_version`, `preset_keys`, `input_keys`, `input_types`, `needs_keys`, `retry_keys`). It reads only `/api/health` and refuses with exit code 2 when this rcm's version differs from the server's (run it without `--no-follow`) or when this rcm is an editable or source install; it cannot go with `--json`, whose output is unchanged. See [commands](docs/commands.md). ([#390](https://github.com/monocsp/remote_ci_monitor/pull/390))
+
+### Changed
 - **`rcm jobs` prints the branch or ref in full.** `rcm top` still cuts it at 32 characters. ([#387](https://github.com/monocsp/remote_ci_monitor/pull/387))
 - **The `rcm-ci-connect` watcher and the `rcm-release-driver` template check that a cancel worked.** Both call `rcm cancel N --any-requester` (and once more without the flag on an older rcm) and read its exit code. The watcher logs `cancel #N failed (…)` and tries again on the next round; the driver counts a job that already finished as cancelled, and `--abort` keeps its cache, names the job and exits 3 when a cancel fails. A project's generated driver copy changes when `/rcm-release-driver` runs again. ([#387](https://github.com/monocsp/remote_ci_monitor/pull/387))
 - **The notify hook's `RCM_INPUTS` is no longer cut at 4096 bytes.** It carries the whole inputs JSON up to 64 KiB, the same bytes as before for anything up to 4096 bytes, and is empty past 64 KiB; the URL body still carries every input. See [configuration](docs/configuration.md). ([#390](https://github.com/monocsp/remote_ci_monitor/pull/390))
@@ -122,12 +137,6 @@ same wherever it ran, and the web page counts computers. The database does not c
 ### Fixed
 - **`rcm logs N` prints the whole log of a finished job.** It no longer stops at 4 MiB: without `--follow` it reads until the server has nothing more, and stops when a read is empty or the next offset does not move. stdout still carries only the log bytes. See [commands](docs/commands.md). ([#390](https://github.com/monocsp/remote_ci_monitor/pull/390))
 - **A git_ref job's log is the same wherever it ran.** A remote worker, Python or Rust, now sends the lines it writes while fetching (`[rcm] fetching <ref> from <repo>`, `[rcm] checked out <sha7>`, and `[git] …` when git fails) to the server's job log, as the server's own lanes already did; they stay in the worker's log file too. The fetch line names the repository, not its URL. ([#390](https://github.com/monocsp/remote_ci_monitor/pull/390))
-- **The bars on the host cards fill up again.** The page's own content security policy dropped their
-  widths, so CPU, memory, disk and GPU bars looked empty while the numbers beside them were right.
-  The upload bar in the queue had the same fault.
-- **The 1.0.0 modules import on Windows.** `rcm` itself, the leave command and the worker helper failed
-  with `No module named 'fcntl'`. On Windows their locks now use a byte past the end of the lock file,
-  so another process can still read a locked file's contents. (M17)
 - **`rcm check` no longer fails `local preset tools` and `service preset tools` for a preset that runs only in another pool.** A preset whose `pool` is not `default` and whose `pools` does not list `default` (such as the `linux-checks` example on a coordinator without `cargo`) is listed with ` · pool <name>` and does not make the exit code 1, with or without flags; the server's own lanes never run it. When the server does not say a preset's pool, the rows grade it as before. See [configuration](docs/configuration.md). ([#384](https://github.com/monocsp/remote_ci_monitor/pull/384))
 
 ## [1.0.0] - 2026-12-10
