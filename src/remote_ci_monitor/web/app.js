@@ -1588,6 +1588,56 @@
       };
     });
   }
+  /**
+   * 머신 절의 줄을 컴퓨터(`host_key`)별로 붙인다(M15 §4.7) — `machineRows` 의 출력은 그대로 두고
+   * 그리는 쪽에서만 쓴다. 줄의 열쇠는 `machines` 에서 `id` 가 같은 항목의 `host_key` 다(`machineRows` 가
+   * 객체 아닌 항목을 걸러 내므로 배열 위치가 아니라 id 로 찾는다). 열쇠가 없거나 문자열이 아니거나
+   * 빈 문자열이면 그 줄은 혼자 한 컴퓨터다. 차례는 묶음이 처음 나온 차례, 묶음 안은 입력 차례.
+   * 둘째 줄부터 `sameComputer` 가 참이다. 입력은 고치지 않는다. 망가진 입력도 던지지 않는다.
+   * → {rows, computers, workers}
+   */
+  function groupMachineRows(rows, machines) {
+    var list = Array.isArray(rows) ? rows : [];
+    var src = Array.isArray(machines) ? machines : [];
+    // Map 으로 둔다 — 일반 객체에 `__proto__` 같은 열쇠를 넣으면 own 속성이 아니라 프로토타입이 바뀐다
+    var keyOf = new Map();
+    src.forEach(function (m) {
+      if (m && typeof m === "object" && typeof m.host_key === "string" && m.host_key && !keyOf.has(m.id)) keyOf.set(m.id, m.host_key);
+    });
+    var groups = [];
+    var byKey = new Map();
+    var nulls = 0;
+    list.forEach(function (r) {
+      var key = r && typeof r === "object" && keyOf.has(r.id) ? keyOf.get(r.id) : null;
+      var copy = Object.assign({}, r);
+      if (key === null) {
+        nulls += 1;
+        copy.sameComputer = false;
+        groups.push([copy]);
+      } else if (byKey.has(key)) {
+        copy.sameComputer = true;
+        byKey.get(key).push(copy);
+      } else {
+        copy.sameComputer = false;
+        byKey.set(key, [copy]);
+        groups.push(byKey.get(key));
+      }
+    });
+    var computers = byKey.size + nulls;  // mutcheck: m15-web-machines-count-per-id
+    return { rows: [].concat.apply([], groups), computers: computers, workers: list.length };
+  }
+  /**
+   * 머신 절 머리 글. `grouped` 는 `groupMachineRows` 의 결과, 표 문서(`/api/machines`)가 아직 없거나
+   * 못 받았으면 null — 컴퓨터 수는 문서의 `host_key` 에서만 나오므로 그때는 옛 「N machines」다(요약의
+   * 줄 수를 「컴퓨터」라 하지 않는다). `count` 는 그리는 줄 수(없으면 요약 수), `failed` 는 점검 실패 머신 수.
+   */
+  function machinesDigest(grouped, count, failed, lang) {
+    if (!count) return "";
+    var head = grouped
+      ? T(lang, "machines.computers", { n: grouped.computers }) + (grouped.workers > grouped.computers ? " · " + T(lang, "machines.workers", { n: grouped.workers }) : "")
+      : T(lang, "machines.count", { n: count });
+    return head + (failed ? " · " + T(lang, "machines.failed_count", { n: failed }) : "");
+  }
 
   // {kind: "reload"|"restart", text} | null — DOM 은 kind 로 띠 색을 고르고, 공개 headerNote 는 §2 대로 문자열만 준다.
   // 버전·스키마 변화가 재시작보다 우선. uptime 이 어느 쪽이든 null 이면 재시작을 주장하지 않는다. prev 없으면(첫 조회) null.
@@ -5791,7 +5841,7 @@
     approxDuration: approxDuration, routingChoiceText: routingChoiceText, routingChoiceModel: routingChoiceModel, routingReasonHtml: routingReasonHtml,
     trialTag: trialTag, trialTagHtml: trialTagHtml, routingBlockModel: routingBlockModel, routingBlockHtml: routingBlockHtml, machineTrialLines: machineTrialLines,
     expectedWaitModel: expectedWaitModel, expectedWaitHtml: expectedWaitHtml,
-    envChangedChip: envChangedChip, probeSummary: probeSummary, probeTag: probeTag, probeParts: probeParts, machineRows: machineRows,
+    envChangedChip: envChangedChip, probeSummary: probeSummary, probeTag: probeTag, probeParts: probeParts, machineRows: machineRows, groupMachineRows: groupMachineRows, machinesDigest: machinesDigest,
     midSplit: midSplit, midHtml: midHtml, bandMore: bandMore, unreachableNote: unreachableNote,
     LOST_AFTER_MS: LOST_AFTER_MS, POLL_MS: POLL_MS,
     store: storePure,
@@ -7319,6 +7369,10 @@
     var summaries = machineSummaries();
     // 표 문서가 아직 없으면 요약으로 센다 — 접힌 한 줄이 문서가 올 때 바뀌지 않게
     var count = rows.length || summaries.length;
+    // 같은 컴퓨터(host_key)의 줄은 붙여 그리고 머리 글도 컴퓨터를 센다(M15 §4.7). 요약에는 host_key 가 없어
+    // 문서가 오기 전(또는 못 받았을 때)에는 컴퓨터 수를 모른다 — grouped 가 null 이고 머리 글은 옛 「N machines」
+    var grouped = rows.length ? groupMachineRows(rows, machineList()) : null;
+    if (grouped) rows = grouped.rows;
     if (!state.machines && summaries.length) {
       failed = summaries.filter(function (m) {
         return (m && Array.isArray(m.problems) ? m.problems : []).some(function (p) { return p && p.code === "check_failed"; });
@@ -7326,7 +7380,7 @@
     }
     var digest = $("[data-machines-digest]");
     if (digest) {
-      digest.textContent = count ? tr("machines.count", { n: count }) + (failed ? " · " + tr("machines.failed_count", { n: failed }) : "") : "";
+      digest.textContent = machinesDigest(grouped, count, failed, L());
       digest.className = "n" + (failed ? " warn" : "");
     }
     if (!rows.length) { body.innerHTML = ""; return; }
@@ -7341,7 +7395,7 @@
       var m = findMachine(r.id);
       var red = machineChecks(m).some(function (c) { return c && c.state === "failed"; });
       h += '<tr data-machine="' + esc(r.id) + '"' + (r.alive === false ? ' class="down"' : "") + ">"
-        + '<td class="mname"><div class="mcell"><span class="mono mn" data-cut="mn" title="' + esc(r.name) + '">' + midHtml(r.name) + "</span>" + (r.alive === false ? '<span class="mdown">' + esc(tr("machines.down")) + "</span>" : "") + (r.noJobs ? '<span class="mrole">' + esc(tr("machines.no_lanes")) + "</span>" : "")
+        + '<td class="mname"><div class="mcell"><span class="mono mn" data-cut="mn" title="' + esc(r.name) + '">' + midHtml(r.name) + "</span>" + (r.alive === false ? '<span class="mdown">' + esc(tr("machines.down")) + "</span>" : "") + (r.noJobs ? '<span class="mrole">' + esc(tr("machines.no_lanes")) + "</span>" : "") + (r.sameComputer ? '<span class="msame">' + esc(tr("machines.same_computer")) + "</span>" : "")
         + (r.name !== r.id ? '<span class="sub mono mid" data-cut="mid" title="' + esc(r.id) + '">' + midHtml(r.id) + "</span>" : "") + "</div></td>"
         + '<td class="mhost mono" title="' + esc(r.host) + '"><span class="mhv" data-cut="mhost" title="' + esc(r.host) + '">' + midHtml(r.host) + "</span></td>"
         + '<td class="mfp mono"><div class="clamp" data-cut="mfp" title="' + esc(r.fingerprint) + '">' + fingerprintHtml(r) + "</div></td>"

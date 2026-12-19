@@ -21,6 +21,15 @@ cargo 의 대상 폴더(`CARGO_TARGET_DIR`)는 동시에 도는 자리(`-j` 의 
 (실패 · 예외 · Ctrl-C 포함) 지운다. `--keep` 이 남기는 사본에는 대상 폴더가 없다.
 
 변이 목록(개수는 `MUTANTS` 가 정본이다 — 문서의 숫자는 머지마다 썩는다):
+  M15 PR3 — `m15-keys-*` 둘 · `m15-skills-*` 여덟: 키 목록의 판 · 설치 종류 거절, 스킬 설치의
+     사본 갱신(표식 · 링크 따라가기 · `.bak` 쓰기 · 덮어쓰기 · 권한 · 임시 파일 · 끝줄)
+     (`cli.py`, `docs/m15-workplan.md` §7.2)
+  M15 PR2 — `m15-*` 스물둘: 세션 이름표 읽기(자름 · 빈 값) · `rcm run` 의 기록 · `--mine` 좁히기 ·
+     취소 보호(주인 확인 · `--any-requester` · 비밀 직접 지정 · 못 읽음 · 4xx 대 5xx · J2) ·
+     `rcm jobs` 의 ref 자르기 · 비밀 고르기 · 감시기의 취소(플래그 · 종료 코드 · 시한 · 다시 하기) ·
+     드라이버의 취소(플래그 · 이미 끝난 잡 · `--abort` 실패 삼킴)
+     (`cli.py` · `submissions.py` · `rcm_ci_watch.py` · `release_driver.sh`,
+     `docs/m15-workplan.md` §7.2)
   M5z PR2 — 셋: 못 센 프리셋 수를 0 으로 실음(`server.py`) · 웹이 null 과 없는 키를 0 처럼 그림 ·
      빈 풀의 줄을 「다른 그룹에서 작업이 기다립니다」의 근거로 씀(`web/app.js`, 뒤의 것은 Chrome 이
      있어야 돈다)
@@ -419,6 +428,299 @@ TC = "tests/test_tree_cache_m11.py::"
 HB = "tests/test_web_browser_handover.py::"
 
 MUTANTS = (
+    # ── M14 PR1 — rcm check --preset · --json (docs/m14-workplan.md §7.2) ──
+    Mutant(
+        # 귀속이 모름인 FAIL 줄이 낮추기 조건까지 간다
+        name="m14-scope-unknown-downgraded",
+        path="src/remote_ci_monitor/core/check_scope.py",
+        old="        if target.names is None:  # mutcheck: m14-scope-unknown-downgraded\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_cli_check_m14.py::" + "test_cj8_unknowns_are_never_downgraded",
+            "tests/test_cli_check_m14.py::" + "test_cj8d_unanswered_health_keeps_pools_failed",
+            "tests/test_cli_check_m14.py::" + "test_cj36a_a_check_without_a_preset_is_unknown",
+        ),
+    ),
+    Mutant(
+        # /api/status 를 못 읽었는데 argv 의 이름만으로 줄을 낮춘다
+        name="m14-scope-status-none-downgraded",
+        path="src/remote_ci_monitor/core/check_scope.py",
+        old="    if status_presets is None:  # mutcheck: m14-scope-status-none-downgraded\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_cli_check_m14.py::"
+            + "test_cj45_unreadable_status_keeps_every_scoped_row_failed",
+        ),
+    ),
+    Mutant(
+        # 지목한 프리셋의 풀을 pools 필요 대상에 넣지 않는다
+        name="m14-scope-named-pool-ignored",
+        path="src/remote_ci_monitor/core/check_scope.py",
+        old=(
+            "            out.update(str(p) for p in needed if p)  "
+            "# mutcheck: m14-scope-named-pool-ignored\n"
+        ),
+        new="            out.update(())\n",
+        tests=(
+            "tests/test_cli_check_m14.py::" + "test_cj1_named_preset_on_the_dead_pool_still_fails",
+            "tests/test_cli_check_m14.py::" + "test_cj10_only_the_presets_own_pool_is_needed",
+            "tests/test_cli_check_m14.py::" + "test_cj46_one_named_pool_keeps_the_whole_row",
+        ),
+    ),
+    Mutant(
+        # 덧붙은 pools 도 필요 대상으로 센다(Q6 와 다르다)
+        name="m14-scope-pool-extras-required",
+        path="src/remote_ci_monitor/core/check_scope.py",
+        old=(
+            '            needed = [entry.get("pool")]  # mutcheck: m14-scope-pool-extras-required\n'
+        ),
+        new='            needed = [entry.get("pool"), *(entry.get("pools") or [])]\n',
+        tests=("tests/test_cli_check_m14.py::" + "test_cj10_only_the_presets_own_pool_is_needed",),
+    ),
+    Mutant(
+        # 도구 줄이 지목한 프리셋의 도구 부족을 보지 않는다
+        name="m14-scope-named-tools-ignored",
+        path="src/remote_ci_monitor/core/check_scope.py",
+        old="    return bool(targets & set(named))  # mutcheck: m14-scope-named-tools-ignored\n",
+        new="    return False\n",
+        tests=(
+            "tests/test_cli_check_m14.py::"
+            + "test_cj4_a_healthy_named_preset_does_not_hide_a_broken_one",
+            "tests/test_cli_check_m14.py::" + "test_cj24_the_named_presets_own_failure_stays",
+        ),
+    ),
+    Mutant(
+        # 공통 줄을 지키는 조건이 사라진다
+        name="m14-scope-global-row-downgraded",
+        path="src/remote_ci_monitor/core/check_scope.py",
+        old="        if target is None:  # mutcheck: m14-scope-global-row-downgraded\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_cli_check_m14.py::" + "test_cj6_unreachable_server_downgrades_nothing",
+            "tests/test_cli_check_m14.py::" + "test_cj7_bad_token_stays_failed",
+            "tests/test_cli_check_m14.py::" + "test_cj12_common_failures_stay_failed",
+        ),
+    ),
+    Mutant(
+        # 프로필 역할에 지목한 프리셋을 적은 레포를 필요 대상에 넣지 않는다
+        name="m14-scope-release-own-repo-downgraded",
+        path="src/remote_ci_monitor/core/check_scope.py",
+        old="                repos.add(repo)  # mutcheck: m14-scope-release-own-repo-downgraded\n",
+        new="                pass\n",
+        tests=("tests/test_cli_check_m14.py::" + "test_cj24_the_named_presets_own_failure_stays",),
+    ),
+    Mutant(
+        # 지목한 프리셋의 repo 키를 필요 대상에 넣지 않는다
+        name="m14-scope-release-repo-key-ignored",
+        path="src/remote_ci_monitor/core/check_scope.py",
+        old=(
+            "                repos.add(str(repo))  # mutcheck: m14-scope-release-repo-key-ignored\n"
+        ),
+        new="                pass\n",
+        tests=("tests/test_cli_check_m14.py::" + "test_cj24_the_named_presets_own_failure_stays",),
+    ),
+    Mutant(
+        # 서버에 없는 이름에 preset 줄을 붙이지 않는다
+        name="m14-unknown-preset-no-row",
+        path="src/remote_ci_monitor/core/check_scope.py",
+        old=(
+            '        rows.append(("preset", False, detail))  '
+            "# mutcheck: m14-unknown-preset-no-row\n"
+        ),
+        new="        pass\n",
+        tests=(
+            "tests/test_cli_check_m14.py::" + "test_cj5_unknown_name_adds_a_failing_preset_row",
+            "tests/test_cli_check_m14.py::" + "test_cj26_flag_forms",
+        ),
+    ),
+    Mutant(
+        # 돌 곳이 없는 지목 프리셋의 capacity 가 warn 으로 남는다(Q3 a)
+        name="m14-capacity-named-unreachable-warn",
+        path="src/remote_ci_monitor/core/check_scope.py",
+        old="            if hit:  # mutcheck: m14-capacity-named-unreachable-warn\n",
+        new="            if False:\n",
+        tests=(
+            "tests/test_cli_check_m14.py::"
+            + "test_cj9_named_preset_with_nowhere_to_run_fails_capacity",
+            "tests/test_cli_check_m14.py::" + "test_cj40_a_pending_check_counts_as_nowhere_to_run",
+        ),
+    ),
+    Mutant(
+        # 지목한 프리셋의 checks 를 machines 필요 대상에 넣지 않는다
+        name="m14-scope-machines-checks-ignored",
+        path="src/remote_ci_monitor/core/check_scope.py",
+        old="            out.update(checks)  # mutcheck: m14-scope-machines-checks-ignored\n",
+        new="            out.update(())\n",
+        tests=("tests/test_cli_check_m14.py::" + "test_cj35_the_named_presets_own_check_fails",),
+    ),
+    Mutant(
+        # preset 이 없는 검사 항목을 건너뛰어 귀속이 알려진 것이 된다
+        name="m14-scope-machines-no-preset-downgraded",
+        path="src/remote_ci_monitor/core/check_scope.py",
+        old="                return None  # mutcheck: m14-scope-machines-no-preset-downgraded\n",
+        new="                continue\n",
+        tests=("tests/test_cli_check_m14.py::" + "test_cj36a_a_check_without_a_preset_is_unknown",),
+    ),
+    Mutant(
+        # status 항목에 키가 없어도 필요 대상을 아는 것으로 본다
+        name="m14-scope-required-unknown-downgraded",
+        path="src/remote_ci_monitor/core/check_scope.py",
+        old="            return None  # mutcheck: m14-scope-required-unknown-downgraded\n",
+        new="            pass\n",
+        tests=(
+            "tests/test_cli_check_m14.py::" + "test_cj36b_status_without_checks_is_unknown",
+            "tests/test_cli_check_m14.py::" + "test_cj39_status_without_pool_keys_is_unknown",
+        ),
+    ),
+    Mutant(
+        # 빠진 passthrough 를 service 줄의 귀속에 모으지 않는다
+        name="m14-scope-service-unset-ignored",
+        path="src/remote_ci_monitor/core/check_scope.py",
+        old="            names.add(str(name))  # mutcheck: m14-scope-service-unset-ignored\n",
+        new="            pass\n",
+        tests=(
+            "tests/test_cli_check_m14.py::" + "test_cj37_unset_passthrough_belongs_to_its_preset",
+        ),
+    ),
+    Mutant(
+        # --preset 의 pools 줄이 /api/health 를 다시 가져온다
+        name="m14-pools-attribution-refetch",
+        path="src/remote_ci_monitor/cli.py",
+        old=(
+            "                pools_health = held_health  "
+            "# mutcheck: m14-pools-attribution-refetch\n"
+        ),
+        new="                pools_health = None\n",
+        tests=("tests/test_cli_check_m14.py::" + "test_cj43_requests_per_mode",),
+    ),
+    Mutant(
+        # 답하지 않은 /api/health 가 빈 답으로 pools 줄에 들어간다
+        name="m14-pools-unanswered-health-as-empty",
+        path="src/remote_ci_monitor/cli.py",
+        old=(
+            "    held_health: dict[str, Any] | None = None  "
+            "# mutcheck: m14-pools-unanswered-health-as-empty\n"
+        ),
+        new="    held_health: dict[str, Any] | None = {}\n",
+        tests=("tests/test_cli_check_m14.py::" + "test_cj8d_unanswered_health_keeps_pools_failed",),
+    ),
+    Mutant(
+        # --json 이 새어 나온 오류를 받지 않아 stdout 이 빈다
+        name="m14-json-catchall-missing",
+        path="src/remote_ci_monitor/cli.py",
+        old="    except Exception as e:  # mutcheck: m14-json-catchall-missing\n",
+        new="    except () as e:\n",
+        tests=(
+            "tests/test_cli_check_m14.py::"
+            + "test_cj41a_leaked_error_becomes_a_check_row_with_json",
+            "tests/test_cli_check_m14.py::" + "test_cj41b_leaked_client_error",
+        ),
+    ),
+    Mutant(
+        # catch-all 이 문서를 찍고 0 으로 끝난다
+        name="m14-json-catchall-exit-zero",
+        path="src/remote_ci_monitor/cli.py",
+        old="        return 1  # mutcheck: m14-json-catchall-exit-zero\n",
+        new="        return 0\n",
+        tests=(
+            "tests/test_cli_check_m14.py::"
+            + "test_cj41a_leaked_error_becomes_a_check_row_with_json",
+            "tests/test_cli_check_m14.py::" + "test_cj41b_leaked_client_error",
+        ),
+    ),
+    Mutant(
+        # JSON 의 ok 가 FAIL 이 있어도 참이다
+        name="m14-json-ok-ignores-fail",
+        path="src/remote_ci_monitor/cli.py",
+        old='            "ok": code == 0,  # mutcheck: m14-json-ok-ignores-fail\n',
+        new='            "ok": True,\n',
+        tests=("tests/test_cli_check_m14.py::" + "test_cj18_ok_and_exit_follow_the_exit_code",),
+    ),
+    Mutant(
+        # 플래그 없는 점검도 귀속을 센다 — 귀속 함수가 불리고 PATH 를 두 번 찾는다(P6 GAP-1)
+        name="m14-attribution-plain-computes",
+        path="src/remote_ci_monitor/cli.py",
+        old="        if named_presets:  # mutcheck: m14-attribution-plain-computes\n",
+        new="        if True:\n",
+        tests=("tests/test_cli_check_m14.py::" + "test_gap1_plain_mode_computes_no_attribution",),
+    ),
+    # ── M14 PR2 — 다른 풀 프리셋의 도구 줄 면제 (docs/m14-workplan.md §7.2, 결정 718) ──
+    Mutant(
+        # 다른 풀 프리셋도 도구 줄 둘을 실패시킨다(PR2 앞)
+        name="m14-other-pool-tools-still-fail",
+        path="src/remote_ci_monitor/cli.py",
+        old="    return True  # mutcheck: m14-other-pool-tools-still-fail\n",
+        new="    return False\n",
+        tests=(
+            "tests/test_check_pool_tools_m14.py::"
+            + "test_cj31_other_pool_service_tools_do_not_fail",
+            "tests/test_check_pool_tools_m14.py::" + "test_cj33_other_pool_local_tools_do_not_fail",
+        ),
+    ),
+    Mutant(
+        # `placement` 가 없는 항목도 다른 풀로 면제된다 — 모르는데 면제한다(P3 LOW 2)
+        name="m14-other-pool-ignores-placement",
+        path="src/remote_ci_monitor/cli.py",
+        old='    if placement != "pool":  # mutcheck: m14-other-pool-ignores-placement\n',
+        new="    if False:\n",
+        tests=(
+            "tests/test_check_pool_tools_m14.py::" + "test_cj44_service_tools_graded_as_before[e]",
+        ),
+    ),
+    Mutant(
+        # `pool` 이 없는 항목도 다른 풀로 본다 — 모르는데 면제하거나 터진다(P3 LOW 2)
+        name="m14-other-pool-ignores-missing-pool",
+        path="src/remote_ci_monitor/cli.py",
+        old="    if not isinstance(pool, str):  # mutcheck: m14-other-pool-ignores-missing-pool\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_check_pool_tools_m14.py::" + "test_cj44_service_tools_graded_as_before[f]",
+        ),
+    ),
+    Mutant(
+        # 기본 풀 프리셋도 면제된다 — 진짜로 없는 도구를 숨긴다
+        name="m14-default-pool-tools-exempt",
+        path="src/remote_ci_monitor/cli.py",
+        old='    if pool == "default":  # mutcheck: m14-default-pool-tools-exempt\n',
+        new="    if False:\n",
+        tests=(
+            "tests/test_check_pool_tools_m14.py::"
+            + "test_cj32_default_pool_service_tools_still_fail",
+        ),
+    ),
+    Mutant(
+        # pools 에 default 를 적은 프리셋도 면제된다 — 세션이 default 로 보낼 수 있는데
+        name="m14-other-pool-extra-default-exempt",
+        path="src/remote_ci_monitor/cli.py",
+        old='    if "default" in pools:  # mutcheck: m14-other-pool-extra-default-exempt\n',
+        new="    if False:\n",
+        tests=(
+            "tests/test_check_pool_tools_m14.py::" + "test_cj44_service_tools_graded_as_before",
+            "tests/test_check_pool_tools_m14.py::"
+            + "test_cj44d_local_tools_with_default_in_pools_still_fail",
+        ),
+    ),
+    # ── M15 PR5 — 웹 머신 절 (docs/m15-workplan.md §7.2) ──
+    Mutant(
+        # 컴퓨터 수를 host_key 가 아니라 줄 수로 센다
+        name="m15-web-machines-count-per-id",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            "    var computers = byKey.size + nulls;  // mutcheck: m15-web-machines-count-per-id\n"
+        ),
+        new="    var computers = list.length;\n",
+        tests=("tests/web/machines_group_m15.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 표 문서가 없을 때의 머리 글이 옛 「N machines」 대신 「N computers」를 말한다
+        name="m15-web-machines-digest-no-doc-says-computers",
+        path="src/remote_ci_monitor/web/app.js",
+        old='      : T(lang, "machines.count", { n: count });\n',
+        new='      : T(lang, "machines.computers", { n: count });\n',
+        tests=("tests/web/machines_group_m15.test.js",),
+        runner="node",
+    ),
     # ── M11 PR1 — 통과한 일의 재사용 (docs/m11-workplan.md §7.2). 판정 · 정의 · 해시 ──
     Mutant(
         # 실패한 가장 새 판정을 통과로 본다 — 실패 위에 옛 통과로 답한다(결정 107 의 본)
@@ -19886,17 +20188,6 @@ MUTANTS = (
         ),
     ),
     Mutant(
-        # 다른 풀도 받을 수 있는 작업을 이 풀이 잃는 작업으로 센다
-        name="device-pool-waiting-any-capable",
-        path="src/remote_ci_monitor/store.py",
-        old='            "AND placement != ? "  # mutcheck: pool-alarm-counts-any-capable\n',
-        new="            \"AND ? != '' \"\n",
-        tests=(
-            "tests/test_devices_m5z.py::"
-            "test_dv102_dv103_pool_waiting_counts_only_for_the_last_worker_of_the_pool",
-        ),
-    ),
-    Mutant(
         # 같은 풀에 다른 워커가 있어도 작업이 남겨진다고 한다
         name="device-pool-waiting-not-last",
         path="src/remote_ci_monitor/devices.py",
@@ -20146,6 +20437,7 @@ MUTANTS = (
     ),
     Mutant(
         # 다른 풀의 워커도 받을 수 있는 작업으로 경보가 울린다
+        # (device-pool-waiting-any-capable 을 합쳤다)
         name="pool-alarm-counts-any-capable",
         path="src/remote_ci_monitor/store.py",
         old='            "AND placement != ? "  # mutcheck: pool-alarm-counts-any-capable\n',
@@ -20153,6 +20445,8 @@ MUTANTS = (
         tests=(
             "tests/test_devices_m5z.py::"
             "test_dv99_dv100_jobs_that_do_not_wait_for_the_pool_are_not_in_the_alarm",
+            "tests/test_devices_m5z.py::"
+            "test_dv102_dv103_pool_waiting_counts_only_for_the_last_worker_of_the_pool",
         ),
     ),
     Mutant(
@@ -29365,7 +29659,7 @@ MUTANTS = (
         ),
     ),
     Mutant(
-        # 짝지은 설정의 일시 실패가 종료 2 가 된다
+        # 짝지은 설정의 일시 실패가 종료 2 가 된다(m13-retry-lost-in-find-binary 를 합쳤다)
         name="rs-paired-fetch-failure-exits-2",
         path="src/remote_ci_monitor/worker_launch.py",
         old=(
@@ -29374,16 +29668,18 @@ MUTANTS = (
         new=("        if False:\n"),
         tests=(
             "tests/test_launch_paired_m13.py::test_rp190_find_binary_lets_a_retryable_failure_through_only_for_a_paired_config",
+            "tests/test_launch_paired_m13.py::test_rp190_a_503_twice_then_the_binary_is_waited_for_not_exit_2",
         ),
     ),
     Mutant(
-        # 앞단이 hello 와 판정 없이 바이너리를 받으러 간다
+        # 앞단이 hello 와 판정 없이 바이너리를 받으러 간다(m13-follow-before-hello 를 합쳤다)
         name="rs-front-end-skips-the-gate",
         path="src/remote_ci_monitor/worker_launch.py",
         old=("                worker.check_protocol()  # mutcheck: rs-front-end-skips-the-gate\n"),
         new=("                pass\n"),
         tests=(
             "tests/test_launch_paired_m13.py::test_rp42_a_verified_401_before_the_download_ends_the_front_end_with_exit_0",
+            "tests/test_launch_paired_m13.py::test_rp36_an_impostor_that_announces_a_newer_version_is_not_followed",
         ),
     ),
     Mutant(
@@ -29524,16 +29820,6 @@ MUTANTS = (
         ),
     ),
     Mutant(
-        # 앞단의 Rust 갈래가 관문 없이 health 를 묻는다
-        name="m13-follow-before-hello",
-        path="src/remote_ci_monitor/worker_launch.py",
-        old=("                worker.check_protocol()  # mutcheck: rs-front-end-skips-the-gate\n"),
-        new=("                pass\n"),
-        tests=(
-            "tests/test_launch_paired_m13.py::test_rp36_an_impostor_that_announces_a_newer_version_is_not_followed",
-        ),
-    ),
-    Mutant(
         # 짝지은 설정의 앞단이 서버에 닿지 않으면 종료 2 로 끝난다
         name="m13-front-exits-when-server-is-down",
         path="src/remote_ci_monitor/remote_worker.py",
@@ -29630,18 +29916,6 @@ MUTANTS = (
         ),
         tests=(
             "tests/test_launch_paired_m13.py::test_rp48_b_the_exec_argv_and_environment_never_carry_the_pair_secret",
-        ),
-    ),
-    Mutant(
-        # `find_binary` 가 다시 해 볼 오류도 `LaunchError` 로 싼다
-        name="m13-retry-lost-in-find-binary",
-        path="src/remote_ci_monitor/worker_launch.py",
-        old=(
-            "        if e.retry and cfg.pair_secret:  # mutcheck: rs-paired-fetch-failure-exits-2\n"
-        ),
-        new=("        if False:\n"),
-        tests=(
-            "tests/test_launch_paired_m13.py::test_rp190_a_503_twice_then_the_binary_is_waited_for_not_exit_2",
         ),
     ),
     Mutant(
@@ -32138,6 +32412,555 @@ MUTANTS = (
         tests=(
             "tests/test_irreversible_hold_m5tb.py::test_ho28_d_an_open_hold_keeps_the_target_row",
         ),
+    ),
+    # ── M15 PR1 — 긴 입력 선언 (docs/m15-workplan.md §7.2) ──
+    Mutant(
+        # 선언한 max_length 를 무시하고 옛 규칙(256 · 65536)으로 돌아간다
+        name="m15-input-declared-limit-ignored",
+        path="src/remote_ci_monitor/core/inputs.py",
+        old="    if spec.max_length is not None:  # mutcheck: m15-input-declared-limit-ignored\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_inputs_long_m15.py::" + "test_rq2_new_document_lets_the_client_send_4096",
+            "tests/test_inputs_long_m15.py::"
+            + "test_rq34_status_document_carries_the_effective_max_length",
+            "tests/test_e2e_long_inputs_m15.py::"
+            + "test_rq1_declared_4096_runs_and_4097_is_refused_everywhere",
+        ),
+    ),
+    Mutant(
+        # 선언한 프리셋의 입력 길이 합을 검사하지 않는다
+        name="m15-input-total-unchecked",
+        path="src/remote_ci_monitor/config.py",
+        old="    if total > MAX_DECLARED_INPUT_LENGTH:  # mutcheck: m15-input-total-unchecked\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_inputs_long_m15.py::" + "test_rq33_bad_max_length_values_are_config_errors",
+        ),
+    ),
+    Mutant(
+        # 선언 없는 string 입력을 합에서 0 으로 센다
+        name="m15-input-total-undeclared-uncounted",
+        path="src/remote_ci_monitor/config.py",
+        old=(
+            "            total += MAX_INPUT_LENGTH"
+            "  # mutcheck: m15-input-total-undeclared-uncounted\n"
+        ),
+        new="            total += 0\n",
+        tests=(
+            "tests/test_inputs_long_m15.py::" + "test_rq33_bad_max_length_values_are_config_errors",
+        ),
+    ),
+    Mutant(
+        # 선언 없는 listing_json 을 합에서 65536 이 아니라 256 으로 센다
+        name="m15-input-total-long-input-as-256",
+        path="src/remote_ci_monitor/config.py",
+        old=(
+            "            total += MAX_LONG_INPUT_LENGTH"
+            "  # mutcheck: m15-input-total-long-input-as-256\n"
+        ),
+        new="            total += MAX_INPUT_LENGTH\n",
+        tests=(
+            "tests/test_inputs_long_m15.py::" + "test_rq33_bad_max_length_values_are_config_errors",
+        ),
+    ),
+    Mutant(
+        # duration_key_inputs 가 256 을 넘는 입력을 가리켜도 받는다
+        name="m15-duration-key-long-input-allowed",
+        path="src/remote_ci_monitor/config.py",
+        old=(
+            "        if declared_length > MAX_INPUT_LENGTH:"
+            "  # mutcheck: m15-duration-key-long-input-allowed\n"
+        ),
+        new="        if False:\n",
+        tests=(
+            "tests/test_inputs_long_m15.py::"
+            + "test_rq33_duration_key_inputs_may_not_name_a_long_input",
+        ),
+    ),
+    Mutant(
+        # /api/status 의 입력에서 max_length 칸을 뺀다
+        name="m15-status-max-length-dropped",
+        path="src/remote_ci_monitor/core/status.py",
+        old=(
+            '                "max_length": effective_max_length(i),'
+            "  # mutcheck: m15-status-max-length-dropped\n"
+        ),
+        new="",
+        tests=(
+            "tests/test_inputs_long_m15.py::"
+            + "test_rq34_status_document_carries_the_effective_max_length",
+            "tests/test_inputs_long_m15.py::"
+            + "test_rq2_new_status_document_keeps_the_six_old_input_keys",
+        ),
+    ),
+    Mutant(
+        # bool · int 입력의 max_length 가 null 이 아니라 숫자(256)로 실린다
+        name="m15-status-max-length-bool-int-number",
+        path="src/remote_ci_monitor/core/inputs.py",
+        old=(
+            '    if spec.type in ("bool", "int"):'
+            "  # mutcheck: m15-status-max-length-bool-int-number\n"
+        ),
+        new="    if False:\n",
+        tests=(
+            "tests/test_inputs_long_m15.py::"
+            + "test_rq34_status_document_carries_the_effective_max_length",
+        ),
+    ),
+    Mutant(
+        # 클라이언트가 상태 문서의 max_length 를 읽지 않는다
+        name="m15-client-max-length-ignored",
+        path="src/remote_ci_monitor/client.py",
+        old=(
+            '            max_length=_pos_int(i.get("max_length")),'
+            "  # mutcheck: m15-client-max-length-ignored\n"
+        ),
+        new="            max_length=None,\n",
+        tests=(
+            "tests/test_inputs_long_m15.py::" + "test_rq2_new_document_lets_the_client_send_4096",
+            "tests/test_inputs_long_m15.py::" + "test_rq34_client_reads_only_positive_integers",
+        ),
+    ),
+    Mutant(
+        # RCM_INPUTS 를 64 KiB 가 아니라 오늘처럼 4096 바이트에서 자른다
+        name="m15-notify-inputs-cut",
+        path="src/remote_ci_monitor/core/notify.py",
+        old=(
+            '    if len(text.encode("utf-8")) > INPUTS_ENV_LIMIT:'
+            "  # mutcheck: m15-notify-inputs-cut\n"
+            '        return ""\n'
+        ),
+        new="    return sanitize_text(text)\n",
+        tests=(
+            "tests/test_notify_inputs_m15.py::"
+            + "test_rq57_the_limit_is_65536_bytes_of_json_inclusive",
+            "tests/test_notify_inputs_m15.py::"
+            + "test_rq57_a_hook_gets_the_whole_inputs_and_the_url_body_always_does",
+        ),
+    ),
+    # ── M15 PR2 — 세션 이름표 · 취소 보호 · 전체 ref · 감시기 · 드라이버 (m15-workplan §7.2) ──
+    Mutant(
+        # RCM_LABEL 이 있어도 `--mine` 이 세션으로 좁히지 않는다
+        name="m15-mine-label-ignored",
+        path="src/remote_ci_monitor/cli.py",
+        old="    return [r for r in rows if _is_session_job(r, label, ids)]  # mutcheck: m15-mine-label-ignored\n",  # noqa: E501
+        new="    return [r for r in rows if True]\n",
+        tests=(
+            "tests/test_cli_session_label_m15.py::"
+            "test_rq7_two_sessions_with_one_token_see_only_their_own_jobs",
+            "tests/test_cli_session_label_m15.py::"
+            "test_rq51_the_label_is_taken_as_is_with_its_spaces",
+        ),
+    ),
+    Mutant(
+        # 이름표를 받은 그대로 쓰지 않고 앞뒤 공백을 자른다
+        name="m15-session-label-stripped",
+        path="src/remote_ci_monitor/cli.py",
+        old='    raw = os.environ.get("RCM_LABEL")  # mutcheck: m15-session-label-stripped\n',  # noqa: E501
+        new='    raw = (os.environ.get("RCM_LABEL") or "").strip()\n',
+        tests=(
+            "tests/test_cli_session_label_m15.py::"
+            "test_rq51_the_label_is_taken_as_is_with_its_spaces",
+        ),
+    ),
+    Mutant(
+        # 빈 RCM_LABEL 을 「설정 안 함」이 아니라 빈 이름표로 쓴다
+        name="m15-session-label-blank-set",
+        path="src/remote_ci_monitor/cli.py",
+        old="    return raw if raw else None  # mutcheck: m15-session-label-blank-set\n",  # noqa: E501
+        new="    return raw\n",
+        tests=("tests/test_cli_session_label_m15.py::test_rq52_an_empty_label_is_no_label",),
+    ),
+    Mutant(
+        # `rcm run` 이 상태 파일 항목에 이름표를 적지 않는다
+        name="m15-run-session-label-not-saved",
+        path="src/remote_ci_monitor/cli.py",
+        old="            session_label=_session_label(),  # mutcheck: m15-run-session-label-not-saved\n",  # noqa: E501
+        new="            session_label=None,\n",
+        tests=(
+            "tests/test_cli_session_label_m15.py::"
+            "test_rq42_a_job_sent_with_by_stays_the_sessions_job",
+            "tests/test_cli_session_label_m15.py::"
+            "test_rq44_a_same_token_join_is_in_the_joiners_mine",
+        ),
+    ),
+    Mutant(
+        # 세션 기록(상태 파일)을 세션의 잡 판정에 쓰지 않는다
+        name="m15-session-record-ignored",
+        path="src/remote_ci_monitor/cli.py",
+        old='    in_record = row.get("id") in ids or chain in ids  # mutcheck: m15-session-record-ignored\n',  # noqa: E501
+        new="    in_record = False\n",
+        tests=(
+            "tests/test_cli_session_label_m15.py::"
+            "test_rq42_a_job_sent_with_by_stays_the_sessions_job",
+            "tests/test_cli_session_label_m15.py::"
+            "test_rq43_the_session_cancels_its_by_job_once_and_the_second_is_refused",
+            "tests/test_cli_session_label_m15.py::"
+            "test_rq44_a_same_token_join_is_in_the_joiners_mine",
+        ),
+    ),
+    Mutant(
+        # 남의 세션 잡이어도 주인 확인이 거절하지 않는다
+        name="m15-cancel-guard-skipped",
+        path="src/remote_ci_monitor/cli.py",
+        old="    if not _is_session_job(doc, label, ids):  # mutcheck: m15-cancel-guard-skipped\n",  # noqa: E501
+        new="    if False:\n",
+        tests=(
+            "tests/test_cli_session_label_m15.py::"
+            "test_rq9_a_session_cannot_cancel_another_sessions_job_by_number",
+        ),
+    ),
+    Mutant(
+        # `--any-requester` 가 주인 확인을 건너뛰지 않는다
+        name="m15-any-requester-ignored",
+        path="src/remote_ci_monitor/cli.py",
+        old='    if getattr(args, "any_requester", False):  # mutcheck: m15-any-requester-ignored\n',  # noqa: E501
+        new="    if False:\n",
+        tests=(
+            "tests/test_cli_session_label_m15.py::"
+            "test_rq9_a_session_cannot_cancel_another_sessions_job_by_number",
+        ),
+    ),
+    Mutant(
+        # 주인 확인을 읽지 못해도 취소를 보낸다
+        name="m15-cancel-unread-sends",
+        path="src/remote_ci_monitor/cli.py",
+        old="        return code  # mutcheck: m15-cancel-unread-sends\n",  # noqa: E501
+        new="        return None\n",
+        tests=(
+            "tests/test_cli_session_label_m15.py::"
+            "test_rq37_an_owner_check_that_fails_sends_nothing",
+        ),
+    ),
+    Mutant(
+        # 401 · 403 같은 거절도 닿지 않음과 같은 종료 3 으로 끝낸다
+        name="m15-cancel-auth-refusal-exits-3",
+        path="src/remote_ci_monitor/cli.py",
+        old="        code = USAGE_EXIT if refusal else EXIT_UNKNOWN  # mutcheck: m15-cancel-auth-refusal-exits-3\n",  # noqa: E501
+        new="        code = EXIT_UNKNOWN\n",
+        tests=(
+            "tests/test_cli_session_label_m15.py::"
+            "test_rq37_an_owner_check_that_fails_sends_nothing",
+        ),
+    ),
+    Mutant(
+        # `--cancel-token` · `--submission-id` 를 줘도 주인 확인을 거친다
+        name="m15-cancel-explicit-secret-guarded",
+        path="src/remote_ci_monitor/cli.py",
+        old="    if explicit:  # mutcheck: m15-cancel-explicit-secret-guarded\n",  # noqa: E501
+        new="    if False:\n",
+        tests=("tests/test_cli_session_label_m15.py::test_rq54_naming_the_secret_skips_the_guard",),
+    ),
+    Mutant(
+        # 주인 확인 GET 이 짝짓기 판정(J2)을 거치지 않고 「확인 못 함」으로 말한다
+        name="m15-cancel-guard-pair-verdict-skipped",
+        path="src/remote_ci_monitor/cli.py",
+        old="        if paired is not None:  # mutcheck: m15-cancel-guard-pair-verdict-skipped\n",  # noqa: E501
+        new="        if False:\n",
+        tests=(
+            "tests/test_pairing_worker_e2e.py::"
+            "test_rq37_f_the_owner_check_ends_a_j2_before_sending_with_2",
+        ),
+    ),
+    Mutant(
+        # `rcm jobs` 가 ident 칸을 다시 32자에서 자른다
+        name="m15-jobs-ident-cut",
+        path="src/remote_ci_monitor/cli.py",
+        old='        ident = source_ident(r.get("source"), limit=None)  # mutcheck: m15-jobs-ident-cut\n',  # noqa: E501
+        new='        ident = source_ident(r.get("source"))\n',
+        tests=(
+            "tests/test_cli_session_label_m15.py::"
+            "test_rq11_jobs_prints_the_whole_ref_and_top_still_cuts",
+        ),
+    ),
+    Mutant(
+        # 비밀을 고를 때 이 세션의 항목을 먼저 집지 않는다
+        name="m15-cancel-lookup-ignores-session",
+        path="src/remote_ci_monitor/submissions.py",
+        old='        if e.get("session_label") == session_label:  # mutcheck: m15-cancel-lookup-ignores-session\n',  # noqa: E501
+        new="        if False:\n",
+        tests=(
+            "tests/test_cli_session_label_m15.py::"
+            "test_rq50_the_requester_session_sends_its_own_secret_after_a_later_join",
+            "tests/test_cli_session_label_m15.py::"
+            "test_rq56_the_session_picks_the_unlabelled_old_entry_over_another_sessions",
+        ),
+    ),
+    Mutant(
+        # 감시기가 취소에 `--any-requester` 를 붙이지 않는다
+        name="m15-ci-watch-no-any-requester",
+        path=T + "rcm_ci_watch.py",
+        old='        proc = self.rcm("cancel", jid, "--any-requester")  # mutcheck: m15-ci-watch-no-any-requester\n',  # noqa: E501
+        new='        proc = self.rcm("cancel", jid)\n',
+        tests=(
+            "tests/test_ci_connect_watch.py::"
+            "test_rq68_the_watcher_cancels_with_any_requester_and_reads_the_exit_code",
+        ),
+    ),
+    Mutant(
+        # 감시기가 rcm cancel 의 0 아닌 종료를 성공으로 본다
+        name="m15-ci-watch-cancel-exit-ignored",
+        path=T + "rcm_ci_watch.py",
+        old="        if proc.returncode != 0:  # mutcheck: m15-ci-watch-cancel-exit-ignored\n",  # noqa: E501
+        new="        if False:\n",
+        tests=(
+            "tests/test_ci_connect_watch.py::"
+            "test_rq68_the_watcher_cancels_with_any_requester_and_reads_the_exit_code",
+        ),
+    ),
+    Mutant(
+        # 감시기가 시한을 넘기거나 실행하지 못한 취소를 성공으로 본다
+        name="m15-ci-watch-cancel-none-as-success",
+        path=T + "rcm_ci_watch.py",
+        old=(
+            "        if proc is None:  # mutcheck: m15-ci-watch-cancel-none-as-success\n"
+            "            # 시한을 넘겼거나 실행하지 못했다 — `rcm()` 이 이유를 이미 남겼다\n"
+            "            self.log(self.repo.github, "
+            'f"cancel #{job_id} failed (no answer from rcm) {why}")\n'
+            "            return False\n"
+        ),
+        new="        if proc is None:\n            return True\n",
+        tests=(
+            "tests/test_ci_connect_watch.py::"
+            "test_rq68_the_watcher_cancels_with_any_requester_and_reads_the_exit_code",
+        ),
+    ),
+    Mutant(
+        # taken-over 취소가 실패해도 처리한 것으로 적어 다시 하지 않는다
+        name="m15-ci-watch-taken-over-marked-after-failed-cancel",
+        path=T + "rcm_ci_watch.py",
+        old="                if not ok:  # mutcheck: m15-ci-watch-taken-over-marked-after-failed-cancel\n",  # noqa: E501
+        new="                if not ok and False:\n",
+        tests=(
+            "tests/test_ci_connect_watch.py::"
+            "test_rq72_a_failed_cancel_is_tried_again_on_the_next_round",
+        ),
+    ),
+    Mutant(
+        # 닫힌 PR 의 잡 취소가 실패해도 gone 으로 적어 다시 하지 않는다
+        name="m15-ci-watch-gone-marked-after-failed-cancel",
+        path=T + "rcm_ci_watch.py",
+        old="                if ok:  # mutcheck: m15-ci-watch-gone-marked-after-failed-cancel\n",  # noqa: E501
+        new="                if ok or True:\n",
+        tests=(
+            "tests/test_ci_connect_watch.py::"
+            "test_rq72_a_failed_cancel_is_tried_again_on_the_next_round",
+        ),
+    ),
+    Mutant(
+        # unavailable 취소가 실패해도 다음 바퀴에 다시 하지 않는다
+        name="m15-ci-watch-unavailable-cancel-not-retried",
+        path=T + "rcm_ci_watch.py",
+        old="                    if not ok:  # mutcheck: m15-ci-watch-unavailable-cancel-not-retried\n",  # noqa: E501
+        new="                    if False:\n",
+        tests=(
+            "tests/test_ci_connect_watch.py::"
+            "test_rq72_a_failed_cancel_is_tried_again_on_the_next_round",
+        ),
+    ),
+    Mutant(
+        # 드라이버의 취소가 `--any-requester` 를 붙이지 않는다
+        name="m15-driver-cancel-no-any-requester",
+        path="src/remote_ci_monitor/skills/rcm-release-driver/templates/release_driver.sh",
+        old='  err="$(${RCM} cancel "${jid}" --any-requester 2>&1 >/dev/null)" || rc=$?   # mutcheck: m15-driver-cancel-no-any-requester\n',  # noqa: E501
+        new='  err="$(${RCM} cancel "${jid}" 2>&1 >/dev/null)" || rc=$?\n',
+        tests=(
+            "tests/test_release_driver_cancel_m15.py::"
+            "test_rq71_abort_cancels_both_cached_jobs_and_keeps_the_cache_when_one_fails",
+        ),
+    ),
+    Mutant(
+        # `--abort` 가 취소 실패를 삼키고 캐시를 지우고 0 으로 끝난다
+        name="m15-driver-abort-cancel-failure-swallowed",
+        path="src/remote_ci_monitor/skills/rcm-release-driver/templates/release_driver.sh",
+        old='  [ -z "${failed}" ] || die "could not cancel ${failed} — cache kept (${STATE_FILE}); run --abort again, or rcm cancel <N> --any-requester" 3   # mutcheck: m15-driver-abort-cancel-failure-swallowed\n',  # noqa: E501
+        new="  true\n",
+        tests=(
+            "tests/test_release_driver_cancel_m15.py::"
+            "test_rq71_abort_cancels_both_cached_jobs_and_keeps_the_cache_when_one_fails",
+        ),
+    ),
+    Mutant(
+        # 이미 끝난 잡의 취소를 실패로 센다
+        name="m15-driver-finished-job-not-ok",
+        path="src/remote_ci_monitor/skills/rcm-release-driver/templates/release_driver.sh",
+        old="  if grep -q 'job already finished' <<<\"${err}\"; then return 0; fi   # mutcheck: m15-driver-finished-job-not-ok\n",  # noqa: E501
+        new="  :\n",
+        tests=(
+            "tests/test_release_driver_cancel_m15.py::"
+            "test_rq71_abort_cancels_both_cached_jobs_and_keeps_the_cache_when_one_fails",
+        ),
+    ),
+    # ── M15 PR4 — 어느 워커에서 돌든 서버 로그가 같은 바이트 ──
+    Mutant(
+        # rcm logs 가 한 조각만 읽고 끝낸다 — 4 MiB 를 넘는 로그가 잘린다
+        name="m15-logs-single-read",
+        path="src/remote_ci_monitor/cli.py",
+        old="                if not data:  # mutcheck: m15-logs-single-read\n",
+        new="                if True:\n",
+        tests=(
+            "tests/test_logs_paths_m15.py::test_rq31_logs_reads_a_finished_log_past_4_mib_to_the_end",
+        ),
+    ),
+    Mutant(
+        # 앞으로 가지 않는 다음 offset 에서 멈추지 않는다 — 같은 조각을 되풀이해 읽는다
+        name="m15-logs-no-progress-loops",
+        path="src/remote_ci_monitor/cli.py",
+        old="                if nxt <= offset:  # mutcheck: m15-logs-no-progress-loops\n",
+        new="                if False:\n",
+        tests=(
+            "tests/test_logs_paths_m15.py::test_rq65_logs_stops_when_the_next_offset_does_not_move",
+            "tests/test_logs_paths_m15.py::test_rq65_logs_stops_when_the_offset_header_is_missing",
+        ),
+    ),
+    Mutant(
+        # Python 원격 워커가 자재화 줄을 자기 로그 파일에만 쓰고 서버 로그로 보내지 않는다
+        name="m15-remote-materialize-lines-local-only",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old=(
+            "                    observer.output(data)"
+            "  # mutcheck: m15-remote-materialize-lines-local-only\n"
+        ),
+        new="                    pass\n",
+        tests=(
+            "tests/test_logs_paths_m15.py::"
+            "test_rq32_python_worker_sends_the_materialize_lines_to_the_server",
+        ),
+    ),
+    Mutant(
+        # Rust 워커가 git 이 남기는 줄을 자기 로그 파일에만 쓰고 서버 로그로 보내지 않는다
+        name="rs-m15-git-lines-local-only",
+        path="rust/rcmw/src/worker.rs",
+        old=(
+            "            let _ = ob.output(bytes.as_bytes());"
+            " // mutcheck: rs-m15-git-lines-local-only\n"
+        ),
+        new="            let _ = &ob;\n",
+        tests=(
+            "worker::tests::rq32_worker_git_ref_lines_reach_the_server",
+            "worker::tests::rw17_worker_c_a_token_file_never_reaches_the_server",
+        ),
+        runner="cargo",
+    ),
+    # ── M15 PR3 — presets --keys · skills install 사본 갱신 (docs/m15-workplan.md §7.2) ──
+    Mutant(
+        # 서버 판이 달라도 키 목록을 찍는다
+        name="m15-keys-version-mismatch-passes",
+        path="src/remote_ci_monitor/cli.py",
+        old="    if server_v != __version__:  # mutcheck: m15-keys-version-mismatch-passes\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_cli_preset_keys_m15.py::test_rq13_a_different_server_version_is_refused",
+            "tests/test_cli_preset_keys_m15.py::"
+            "test_rq13_a_server_that_does_not_say_its_version_is_refused",
+        ),
+    ),
+    Mutant(
+        # editable · source 설치도 키 목록을 찍는다
+        name="m15-keys-dev-install-passes",
+        path="src/remote_ci_monitor/cli.py",
+        old="    if not released:  # mutcheck: m15-keys-dev-install-passes\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_cli_preset_keys_m15.py::test_rq45_editable_and_source_installs_are_refused",
+        ),
+    ),
+    Mutant(
+        # 표식 없는 사본을 --force 없이 덮어쓴다
+        name="m15-skills-unmarked-copy-overwritten",
+        path="src/remote_ci_monitor/cli.py",
+        old="    if not marked and not force:  # mutcheck: m15-skills-unmarked-copy-overwritten\n",
+        new="    if False:\n",
+        tests=("tests/test_skills_refresh_m15.py::test_rq15d_unmarked_copy_needs_force",),
+    ),
+    Mutant(
+        # 링크 · 폴더인 경로도 보통 파일처럼 따라가서 쓴다
+        name="m15-skills-symlink-followed",
+        path="src/remote_ci_monitor/cli.py",
+        old="    if not (dirs_ok and stat.S_ISREG(target_mode)):  # mutcheck: m15-skills-symlink-followed\n",  # noqa: E501
+        new="    if False:\n",
+        tests=(
+            "tests/test_skills_refresh_m15.py::"
+            "test_rq69_paths_that_are_not_regular_files_are_left_alone",
+        ),
+    ),
+    Mutant(
+        # 옛 바이트를 .bak 에 쓰지 않는다(빈 .bak 만 생긴다)
+        name="m15-skills-bak-not-written",
+        path="src/remote_ci_monitor/cli.py",
+        old="        _write_bak(bak_fd, old)  # mutcheck: m15-skills-bak-not-written\n",
+        new="        pass\n",
+        tests=(
+            "tests/test_skills_refresh_m15.py::test_rq15c_marked_old_copy_is_updated_with_a_bak",
+            "tests/test_skills_refresh_m15.py::test_rq15d_unmarked_copy_needs_force",
+        ),
+    ),
+    Mutant(
+        # 늘 .bak 한 이름만 고른다(이미 있으면 다음 이름으로 가지 않는다)
+        name="m15-skills-bak-overwritten",
+        path="src/remote_ci_monitor/cli.py",
+        old="    for bak in _bak_names(target):  # mutcheck: m15-skills-bak-overwritten\n",
+        new='    for bak in [target.with_name(target.name + ".bak")]:\n',
+        tests=(
+            "tests/test_skills_refresh_m15.py::"
+            "test_rq70_existing_bak_is_never_overwritten_and_modes_carry",
+        ),
+    ),
+    Mutant(
+        # 새 사본이 옛 권한을 잇지 않고 mkstemp 의 0600 으로 남는다
+        name="m15-skills-mode-dropped",
+        path="src/remote_ci_monitor/cli.py",
+        old="            os.fchmod(fd, mode)  # mutcheck: m15-skills-mode-dropped\n",
+        new="            pass\n",
+        tests=(
+            "tests/test_skills_refresh_m15.py::"
+            "test_rq70_existing_bak_is_never_overwritten_and_modes_carry",
+        ),
+    ),
+    Mutant(
+        # 보통 파일이 아닌 경로의 끝줄이 --force 로 다시 하라고 말한다
+        name="m15-skills-nonregular-says-force",
+        path="src/remote_ci_monitor/cli.py",
+        old="            nonregular.append(rel)  # mutcheck: m15-skills-nonregular-says-force\n",
+        new="            refused.append(rel)\n",
+        tests=(
+            "tests/test_skills_refresh_m15.py::"
+            "test_rq69_paths_that_are_not_regular_files_are_left_alone",
+        ),
+    ),
+    Mutant(
+        # 쓰기가 실패해도 임시 파일을 지우지 않는다
+        name="m15-skills-temp-left-on-failure",
+        path="src/remote_ci_monitor/cli.py",
+        old="            os.unlink(tmp)  # mutcheck: m15-skills-temp-left-on-failure\n",
+        new="            pass\n",
+        tests=(
+            "tests/test_skills_refresh_m15.py::"
+            "test_rq70_existing_bak_is_never_overwritten_and_modes_carry",
+        ),
+    ),
+    Mutant(
+        # 임시 파일에 일부만 쓰여도 모른 체하고 잘린 사본을 올린다
+        name="m15-skills-short-write-accepted",
+        path="src/remote_ci_monitor/cli.py",
+        old=(
+            "            if os.write(fd, data) != len(data):"
+            "  # mutcheck: m15-skills-short-write-accepted\n"
+        ),
+        new="            if False:\n",
+        tests=(
+            "tests/test_skills_refresh_m15.py::"
+            "test_rq70e_a_short_write_never_leaves_a_truncated_copy",
+        ),
+    ),
+    Mutant(
+        # 옛 권한의 setuid · setgid · sticky 비트까지 새 사본에 잇는다
+        name="m15-skills-mode-high-bits-kept",
+        path="src/remote_ci_monitor/cli.py",
+        old="    mode = stat.S_IMODE(st.st_mode) & 0o777  # mutcheck: m15-skills-mode-high-bits-kept\n",  # noqa: E501
+        new="    mode = stat.S_IMODE(st.st_mode) & 0o7777\n",
+        tests=("tests/test_skills_refresh_m15.py::test_rq70d_high_mode_bits_are_not_carried",),
     ),
 )
 

@@ -17,18 +17,18 @@
 | `rcm wait --job N [--timeout S] [--poll] [--return-on-action] [--notify]` | 이벤트 스트림으로 따라간다. 스트림이 막히면 2초 폴링. `--return-on-action` 은 작업에 사람의 손이 필요해지면 종료 코드 4 로 돌아오고, `--notify` 는 기다림이 끝날 때 데스크톱 알림을 띄운다 |
 | `rcm eta PRESET [-f k=v] [--priority P] [--pool NAME] [--json]` / `rcm eta --job N` | 대기 순번 · 앞 작업 수 · 대기 시간 · 예상 소요 · 끝나는 시각 · 그 추정의 confidence. 이미 도는 작업은 대기 대신 상태와 경과 |
 | `rcm top [--watch N] [--json]` | 한 화면: 이유와 ETA 가 붙은 큐 · 최근 결과 · 중앙값 · 호스트 부하(CPU · 메모리 · 디스크 · GPU · top 프로세스) |
-| `rcm jobs [--mine] [--state S] [--pool NAME] [--ref REF] [--json]` | 대기 · 실행 · 최근 작업. `--mine` 은 토큰이 필요하고 합류한 작업도 포함한다 |
-| `rcm logs N [--follow]` | 작업 로그(내 작업 · 내가 합류한 작업, 관리자 토큰이면 아무 작업) |
+| `rcm jobs [--mine] [--state S] [--pool NAME] [--ref REF] [--json]` | 대기 · 실행 · 최근 작업. `--mine` 은 토큰이 필요하고 합류한 작업도 포함한다. `RCM_LABEL` 이 있으면 `--mine` 은 이 세션의 작업만 보인다: 요청자나 합류자의 라벨이 그 이름이거나, 이 머신의 상태 파일이 그 세션이 냈거나 합류했다고 적은 작업이다. 브랜치나 ref 는 자르지 않고 다 찍는다(`rcm top` 은 여전히 32자에서 자른다) |
+| `rcm logs N [--follow]` | 작업 로그(내 작업 · 내가 합류한 작업, 관리자 토큰이면 아무 작업). stdout 에는 작업의 로그 바이트만 나오고, 끝난 작업이면 4 MiB 를 넘어도 끝까지 읽은 로그 전체가 나온다. `server = "auto"` 의 `server: found … on this network` 줄 같은 나머지는 stderr 로 간다 |
 | `rcm artifacts N [--fetch --output DIR] [--force] [--dry-run] [--resume]` | 작업이 만든 파일을 보고, 받는다. `rcm run --fetch-artifacts` 는 제출한 트리로 한 번에 가져온다 |
 | `rcm keep N [--json]` | 묶음이 남아 있는 작업을 [보관함](configuration.md#keeping-a-jobs-files-the-shelf)에 넣고 링크를 찍는다(도는 작업은 끝나면 들어간다) |
 | `rcm shelf [--state active\|stale\|all] [--preset P] [--json]` · `rcm shelf get N\|URL --output DIR` · `rcm shelf rm N` | 보관함 목록과 각 항목이 정리 대기로 넘어가는 날. `get` 은 보관한 파일을 어느 컴퓨터에서든 토큰 없이 다시 받는다(`--latest PRESET [--branch B]`, `--file PATH`). `rm` 은 그 자리에서 지운다(관리자) |
-| `rcm check [--config PATH]` | 서버, 이 컴퓨터의 토큰, 프리셋, 디스크가 준비됐는지 확인한다. 행마다 `ok` · `warn` · `FAIL` 이고 `FAIL` 이 하나라도 있으면 종료 코드 1 이다. `--config server.toml` 이면 그 서버의 데이터 폴더도 본다 |
+| `rcm check [--config PATH] [--preset NAME]… [--json]` | 서버, 이 컴퓨터의 토큰, 프리셋, 디스크가 준비됐는지 확인한다. 행마다 `ok` · `warn` · `FAIL` 이고 `FAIL` 이 하나라도 있으면 종료 코드 1 이다. `--config server.toml` 이면 그 서버의 데이터 폴더도 본다. `--preset NAME`(여러 번)은 그 프리셋이 필요로 하는 것만 따진다. 다른 프리셋이나 레포에만 속한 `FAIL` 은 `warn` 으로 보이고 종료 코드의 규칙은 그대로다. `--json` 은 줄을 문서 하나로 찍는다([키](usage.ko.md#프리셋-하나만-json-으로)) |
 | `rcm version [--json]` | 설치된 판과, 따라가는 서버의 판 |
-| `rcm presets [--json]` | 서버가 제공하는 프리셋과 입력 |
+| `rcm presets [--json \| --keys]` | 서버가 제공하는 프리셋과 입력. `--keys` 는 대신 이 rcm 이 받는 설정 키를 JSON 문서 하나로 찍는다(`keys_version` · `rcm_version` · `preset_keys` · `input_keys` · `input_types` · `needs_keys` · `retry_keys`). `--json` 과 함께 쓸 수 없다([자세히](#이-rcm-이-받는-키-rcm-presets---keys)) |
 | `rcm discover [--json] [--timeout S]` | 이 네트워크의 rcm 서버들(mDNS). 발견으로 정해지면 `rcm check` 가 `(found on this network)` 를 붙인다 |
 | `rcm machines [--json] [--machine ID] [--decisions [--days N]] [--repo-share NAME=on\|off]` | 잡을 돌리는 머신 전부: 호스트 · 풀 · 레인 · 환경 지문(`xcode 27.2 · flutter 3.47.8`) · 돌릴 수 있는 프리셋 수와 나머지의 사유. `--machine` 은 한 머신의 프리셋별 판정과 점검([머신](configuration.md#which-machine-runs-a-job)). `--decisions` 는 프리셋마다 `any-capable` 잡이 가장 빨리 끝날 머신으로 갔다면 어디로 갔을지를 센다. 기록만 하고 아무것도 옮기지 않는다(`--days` 1~45, 기본 14, [어디로 보냈을지](configuration.md#where-a-job-would-go-recorded-not-applied)). `--repo-share app=on`(또는 `off`)만 서버의 값을 바꾼다: 그 저장소의 코드를 다른 컴퓨터에도 보낼지의 스위치다(관리자 토큰, [배치를 적지 않은 프리셋](configuration.md#presets-with-no-placement-written)) |
 | `rcm recheck MACHINE [CHECK…]` | 머신을 고친 뒤 그 머신의 점검 프리셋을 다시 건다(관리자) |
-| `rcm cancel N` · `rcm pause` · `rcm resume` | 취소(합류자는 합류만 취소된다) · 큐 일시정지·재개(관리자). `rcm cancel` 은 `rcm run` 이 저장해 둔 취소 토큰을 쓴다. `--cancel-token T` 나 `--submission-id ID` 로 다른 것을 고른다 |
+| `rcm cancel N [--any-requester]` · `rcm pause` · `rcm resume` | 취소(합류자는 합류만 취소된다) · 큐 일시정지·재개(관리자). `rcm cancel` 은 `rcm run` 이 저장해 둔 취소 토큰을 쓴다. `--cancel-token T` 나 `--submission-id ID` 로 다른 것을 고른다. `RCM_LABEL`(세션 이름, 받은 그대로 쓴다. 라벨이 120 글자를 넘는 제출은 서버가 거절한다)이 있으면 `rcm cancel N` 은 먼저 그 작업을 읽어, 이 세션의 작업이 아니면 아무것도 보내지 않고 종료 코드 2 로 끝난다. 이 머신의 상태 파일이 그 세션이 냈거나 합류했다고 적은 작업은 예외다. `--any-requester` 는 그 확인을 건너뛰고, `--cancel-token` 이나 `--submission-id` 로 비밀을 직접 주면 확인을 거치지 않는다. 확인 자체가 실패하면 아무것도 보내지 않는다: 서버가 거절하면(401 · 403 등 404 를 뺀 4xx) 종료 코드 2, 서버에 닿지 않거나 5xx 면 종료 코드 3 이다. 한 번 취소한 작업은 상태 파일에서 지워지므로 다시 보내려면 `--any-requester` 가 필요하다. 저장된 취소 토큰은 이 세션의 항목을 먼저 고른다. `RCM_LABEL` 이 없으면 아무것도 달라지지 않는다 |
 | `rcm reload [--dry-run] [--json]` | 설정 파일과 `include` 파일 다시 읽기 — 프리셋·저장소만, 재시작 없이(관리자). `--dry-run` 은 바뀔 것의 이름만 보이고 아무것도 안 바꾼다 |
 | `rcm gc [--dry-run] [--json] [--timeout S] [--config PATH]` | 서버의 디스크 공간을 지금 비운다(관리자). `--dry-run` 은 지울 것만 보인다. `--config server.toml` 을 함께 주면 서버가 돌지 않아도 된다 |
 | `rcm bump N [--priority high]` | 대기 중인 작업의 우선순위 변경(관리자) |
@@ -60,7 +60,42 @@
 | `rcm worker [--server URL] [--pool P] [--lanes N] [--name NAME] [--config PATH] [--data DIR] [--check] [--once] [--no-follow]` | 이 터미널에서 워커를 돌린다. `--check` 는 서버 · 토큰 · 풀 · 저장소만 확인하고, `--once` 는 작업 하나만 하고 끝난다 |
 | `rcm leave [--config PATH] [--yes] [--json]` | 워커 컴퓨터에서: 이 워커가 연결된 코디네이터와의 연결을 끊고 이 컴퓨터의 워커 설정과 서비스를 지운다. 먼저 묻고, 취소할 작업을 이름으로 보여 준다(`--yes` 는 묻지 않는다. 터미널이 없고 `--yes` 도 없으면 묻지 못하므로 아무것도 하지 않고 종료 2). 종료 코드 **0** 은 코디네이터가 확인한 때, **1** 은 코디네이터가 거절해 이 컴퓨터에 바뀐 것이 없는 때, **2** 는 사용법 오류나 「아니오」, **3** 은 코디네이터에 닿지 못한 때다. 3 이면 이 컴퓨터는 이미 멈췄고, 코디네이터가 답할 때 알리미가 알린다. `--json` 은 키 열 개를 한 줄로 낸다. 자세한 것은 [워커가 떠날 때](operating.md#a-worker-leaves-rcm-leave) |
 | `rcm init server\|client\|worker [--path PATH] [--force]` | 틀에서 설정 파일만 쓴다. `client` 에는 `--server URL` 이 있어야 한다. `worker` 는 `--server` `--pool` `--lanes` `--name` 도 받고, `--service-file` 을 주면 설정 대신 서비스 파일을 쓴다 |
-| `rcm skills list` · `rcm skills install --into DIR [--force]` | [프로젝트를 연결](usage.ko.md#스토어-탭-프로젝트-연결)할 때 쓰는, rcm 이 싣고 있는 Claude Code 스킬 |
+| `rcm skills list` · `rcm skills install --into DIR [--force]` | [프로젝트를 연결](usage.ko.md#스토어-탭-프로젝트-연결)할 때 쓰는, rcm 이 싣고 있는 Claude Code 스킬. `install` 은 프로젝트에 있는 `scripts/rcm/rcm_candidate.py` 도 새로 쓴다([자세히](#후보-도우미-새로-쓰기-rcm-skills-install)) |
+
+### 이 rcm 이 받는 키: `rcm presets --keys`
+
+`rcm presets --keys` 는 이 rcm 의 설정 읽기가 받는 키를 JSON 한 줄로 찍는다. `server.toml` 이나 프리셋 파일을 쓰는 도구가 그 파일을 읽을 빌드의 키로 자기 키를 확인할 수 있다(여기서는 `preset_keys` 를 줄여 보인다).
+
+```json
+{"input_keys":["choices","default","description","max_length","name","pattern","type"],"input_types":["string","choice","bool","int"],"keys_version":1,"needs_keys":["disk_gb","gpu_max_percent","memory_gb","os"],"preset_keys":["argv","artifacts","artifacts_on","check_ref","checks","…"],"rcm_version":"1.0.0","retry_keys":["interval_seconds","max_attempts","on_exit"]}
+```
+
+`preset_keys` 는 `[[presets]]` 표의 키, `input_keys` 는 `[[presets.inputs]]` 표의 키(`input_types` 는 그 `type` 이 받는 값), `needs_keys` 는 `[presets.needs]` 의 키, `retry_keys` 는 `[presets.retry]` 의 키다. 키 목록은 정렬되어 있고 `keys_version` 은 1 이다.
+
+이 목록은 서버가 읽는 목록일 때만 쓸모가 있다. 그래서 서버의 `/api/health` 에서 판만 물어보고(다른 것은 묻지 않는다), 아래 경우에는 종료 코드 2 로 거절하며 표준 출력에는 아무것도 내지 않는다.
+
+- 이 rcm 의 판이 서버의 판과 다르다. `--no-follow` 없이 다시 돌려 설치된 `rcm` 이 서버의 판을 따라가게 한다.
+- 이 rcm 이 같은 판 번호의 `editable` 이나 `source` 설치다. 개발 트리에는 서버 릴리스에 없는 키가 있을 수 있으므로 릴리스 설치를 쓴다.
+
+서버에 닿지 못하면 종료 코드 3 이다. 릴리스 판 번호로 도는 개발 트리나 `pip install .` 로 설치한 개발 트리는 `wheel` 설치와 구별되지 않아 알아채지 못한다.
+
+### 후보 도우미 새로 쓰기: `rcm skills install`
+
+`rcm skills install --into DIR` 은 `.claude/skills/` 밖의 파일 하나도 본다. 프로젝트가 따로 들고 있는 후보 도우미 사본 `scripts/rcm/rcm_candidate.py` 다. 이 파일을 만들지는 않고, 있을 때만 새로 쓴다. 실행할 때마다 이 파일에 대해 한 줄을 찍는다.
+
+- `kept     scripts/rcm/rcm_candidate.py`: 사본이 패키지 템플릿과 같다. 아무것도 쓰지 않는다
+- `updated  scripts/rcm/rcm_candidate.py (generated copy; old bytes in scripts/rcm/rcm_candidate.py.bak)`: 처음 다섯 줄에 표식 `# generated by rcm-store-connect` 가 있어 새로 썼고 옛 바이트를 남겼다
+- `skipped  scripts/rcm/rcm_candidate.py (differs; use --force to overwrite)`: 표식이 없다. 프로젝트가 손본 파일로 보고 두며, 종료 코드는 1 이다
+- `updated  scripts/rcm/rcm_candidate.py (forced; old bytes in …)`: 같은 파일에 `--force` 를 준 경우다
+- `skipped  scripts/rcm/rcm_candidate.py (not a regular file; left as is)`: 아래를 본다. 종료 코드는 1 이다
+
+- 옛 바이트는 `scripts/rcm/rcm_candidate.py.bak` 에 둔다. 이미 있는 `.bak` 은 덮어쓰지 않고 다음 빈 이름 `.bak.1`, `.bak.2` … 를 쓰며, 그 이름이 줄에 나온다.
+- 새 파일은 옛 파일의 권한 비트(`0o777` 부분)를 이어받는다. setuid · setgid · sticky 는 잇지 않는다. 옆에 임시 파일로 쓴 뒤 옮겨 놓으므로 쓰기가 실패하면 옛 파일은 그대로 남고 종료 코드는 2 다.
+- 경로는 따라가지 않는다. `scripts/rcm/rcm_candidate.py` 가 심볼릭 링크(`symlink`)이거나 `scripts` · `scripts/rcm` 가 `symlink` 이거나 보통 파일이거나 파일 자리에 폴더가 있으면 `--force` 로도 쓰지 않고 그대로 둔다. 이때 표준 오류의 마지막 줄은 `rcm: skills: N path(s) are not regular files — left as is; --force does not write through them` 이다.
+- 표식 줄을 지우면 그 사본은 지켜진다. `--force` 를 줄 때까지 `skipped` 로 남는다.
+- `.claude/skills/` 아래 복사는 전과 같다. `written` · `kept`, `--force` 없이 다르면 `skipped` 다.
+
+서버를 따라가는 rcm 으로 돌린다. 판을 고정했거나 `--no-follow` 로 돌린 옛 rcm 은 자기 옛 템플릿을 쓰므로 사본이 옛 도우미로 돌아간다(더 새 바이트는 `.bak` 에 남는다). `rcm-connect` 스킬이 템플릿의 위치 `rcm-store-connect/templates/rcm_candidate.py` 를 알려 준다.
 
 ## 종료 코드
 
@@ -105,3 +140,13 @@ command was waiting for` 와 함께 3 으로 끝난다. 워커가 옮긴 곳을 
 `RCM_CLIENT_VERSION=installed` 를 두면 따라가지 않는다. 처음 설치할 때와 설치한 `rcm` 자체를
 올릴 때는 `examples/session/update-client.sh` 를 쓴다
 ([클라이언트를 서버 판에 맞추기](operating.md#keeping-clients-on-the-servers-version)).
+
+`rcm check` 의 `client` 줄은 클라이언트가 서버의 `min_client_version` 밑일 때만 실패한다. 기본
+하한은 와이어 계약이 깨질 때만 오른다. 서버가 보내는 값은 그 기본 하한과, 서버가 켠 기능의 하한
+가운데 가장 높은 것이다. 제출 토큰으로 취소하면 0.2.7, `[presets.retry]` 가 있는 프리셋이
+하나라도 있으면 0.10.0 이다. 여러 판 뒤처졌어도 그 값 위면 실패가 아니라 `warn` 이고, 하한은 그
+자리에 둔다. 실패한 줄은 서버가 클라이언트보다 새로우면 `older` 를, 아니면
+`below min client v<F>`(`<F>` 는 하한)를 말한다. 서버 판을 따라가는
+(`RCM_CLIENT_VERSION` 을 두지 않은) `rcm` 은 줄의 꼬리로 말한다. 따라갔으면 `following`,
+따라가지 말라고 했거나 못 따라갔으면 `not following (...)`(`--no-follow` ·
+`RCM_CLIENT_VERSION=installed`), 판을 고정했으면 `pinned by ...` 다.

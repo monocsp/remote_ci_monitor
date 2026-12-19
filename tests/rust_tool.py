@@ -5,6 +5,11 @@ cargo 는 `PATH` 에서만 찾는다. 운영 프리셋 `rcm-ci` 는 cargo 가 �
 - `RCM_REQUIRE_RUST` 가 비어 있지 않고 `0` 이 아니면(rcm-ci 는 `1`) cargo 가 없을 때 이 모듈을
   들여오는 순간 `RustRequired` 를 낸다. Rust 시험 모듈은 맨 위에서 이 모듈을 들여오므로 skip 이
   아니라 수집 오류로 끝난다.
+- `RCM_SKIP_RUST` 가 비어 있지 않고 `0` 이 아니면(rcm-ci 가 Rust 와 상관없는 변경에서 켠다) cargo 가
+  있든 없든 `AVAILABLE` 이 거짓이다. `RCM_REQUIRE_RUST` 와 함께 있어도 수집 오류가 아니다 — 요구는
+  「cargo 가 사라진 머신이 초록이 되지 않게」이고, 이 손잡이는 「이 판은 Rust 를 시험하지 않는다」를
+  스크립트가 증명하고 켠 것이다. 이유(`SKIP_REASON`)가 달라 요약의 빨간 구역(cargo 없음)에
+  들지 않는다.
 - 그 env 가 없으면 `AVAILABLE` 이 거짓이고, Rust 시험 모듈은 맨 위의
   `pytestmark = pytest.mark.skipif(not rust_tool.AVAILABLE, reason=rust_tool.SKIP_REASON)` 한 줄로
   건너뛴다. 본문 안의 `pytest.skip()` 은 쓰지 않는다(F63).
@@ -39,9 +44,16 @@ ROOT = Path(__file__).resolve().parents[1]
 RUST_DIR = ROOT / "rust"
 MANIFEST = RUST_DIR / "Cargo.toml"
 REQUIRE_ENV = "RCM_REQUIRE_RUST"
-SKIP_REASON = (
+SKIP_ENV = "RCM_SKIP_RUST"
+#: cargo 가 없어 건너뛴 이유. 첫머리를 `tests/conftest.py` 의 `RUST_SKIP_MARK` 가 센다
+CARGO_SKIP_REASON = (
     "cargo is not on PATH — the Rust tests are skipped (set RCM_REQUIRE_RUST=1 to make this a "
     "failure; rcm-ci does)"
+)
+#: 손잡이로 건너뛴 이유. 첫머리를 `tests/conftest.py` 의 `RUST_KNOB_MARK` 가 센다
+KNOB_SKIP_REASON = (
+    "Rust tests skipped by RCM_SKIP_RUST=1 — rcm-ci found no change the Rust tests depend on "
+    "(RCM_CI_RUST=on or plan=full runs them)"
 )
 #: cargo 빌드 한 번 · cargo 시험 한 판의 상한(초). 차가운 릴리스 빌드도 이 안에 끝난다
 CARGO_TIMEOUT_SECONDS = 600
@@ -57,8 +69,17 @@ def required(environ: Mapping[str, str]) -> bool:
     return environ.get(REQUIRE_ENV, "") not in ("", "0")
 
 
+def skipped(environ: Mapping[str, str]) -> bool:
+    """`RCM_SKIP_RUST` 가 켜졌는가 — Rust 시험을 건너뛰라는 말(`RCM_REQUIRE_RUST` 보다 앞선다)."""
+    return environ.get(SKIP_ENV, "") not in ("", "0")
+
+
 def find_cargo(environ: Mapping[str, str]) -> str | None:
-    """cargo 의 경로. 없으면 None. `RCM_REQUIRE_RUST` 가 켜졌는데 없으면 `RustRequired`."""
+    """cargo 의 경로. 없으면 None. `RCM_REQUIRE_RUST` 가 켜졌는데 없으면 `RustRequired`.
+
+    `RCM_SKIP_RUST` 가 켜졌으면 cargo 가 있어도 None 이고 `RustRequired` 도 내지 않는다."""
+    if skipped(environ):
+        return None
     cargo = shutil.which("cargo", path=environ.get("PATH", ""))
     if cargo is None and required(environ):
         raise RustRequired(
@@ -70,6 +91,7 @@ def find_cargo(environ: Mapping[str, str]) -> str | None:
 
 CARGO = find_cargo(os.environ)
 AVAILABLE = CARGO is not None
+SKIP_REASON = KNOB_SKIP_REASON if skipped(os.environ) else CARGO_SKIP_REASON
 
 
 def target_dir() -> Path:

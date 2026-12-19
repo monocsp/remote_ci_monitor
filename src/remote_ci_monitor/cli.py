@@ -27,6 +27,7 @@ if sys.platform == "win32":
 import argparse
 import contextlib
 import dataclasses
+import errno
 import hashlib
 import importlib.resources
 import ipaddress
@@ -50,7 +51,7 @@ import time
 import urllib.error
 import urllib.parse
 import zipfile
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -86,6 +87,10 @@ from remote_ci_monitor.client import (
     wait_for_job,
 )
 from remote_ci_monitor.config import (
+    _INPUT_KEYS,
+    _NEEDS_KEYS,
+    _PRESET_KEYS,
+    _RETRY_KEYS,
     RELEASE_REQUIRED_ROLES,
     RELEASE_ROLES,
     ConfigError,
@@ -97,6 +102,7 @@ from remote_ci_monitor.config import (
     user_config_dir,
 )
 from remote_ci_monitor.core import artifacts as art_core
+from remote_ci_monitor.core import check_scope
 from remote_ci_monitor.core import doctor as doctor_core
 from remote_ci_monitor.core import pairing as cpair
 from remote_ci_monitor.core import shelf as shelf_rules
@@ -109,6 +115,7 @@ from remote_ci_monitor.core.model import (
     CANCELLING,
     EXIT_CODE_BY_STATE,
     EXIT_UNKNOWN,
+    INPUT_TYPES,
     PLACEMENT_CAPABLE,
     REASON_WORKER_UNREACHABLE_GRACE,
     RETRIED,
@@ -397,6 +404,31 @@ def _no_wait_json(
     return body
 
 
+def _session_label() -> str | None:
+    """세션 이름표 `L`(M15 결정 731) — 프로세스 환경 `RCM_LABEL` 을 **받은 그대로** 쓴다(자르지
+    않는다). 없음과 빈 문자열은 「설정 안 함」이다. client.toml 의 `label` 이나 `user@host` 기본값은
+    이름표가 아니다."""
+    raw = os.environ.get("RCM_LABEL")  # mutcheck: m15-session-label-stripped
+    return raw if raw else None  # mutcheck: m15-session-label-blank-set
+
+
+def _is_session_job(row: dict[str, Any], label: str, ids: set[int]) -> bool:
+    """이 잡이 이름표 `label` 세션의 것인가 — (a) 요청자 · 합류자의 라벨이 그 이름표이거나
+    (b) 이 머신의 상태 파일이 그 세션이 낸 · 합류한 잡으로 적었다(`ids`; 반복 사슬은 뿌리 id).
+    `rcm jobs --mine` 과 `rcm cancel` 이 같이 쓴다."""
+    labels = [(row.get("requester") or {}).get("label")]
+    labels += [j.get("label") for j in row.get("joiners") or [] if isinstance(j, dict)]
+    by_label = label in labels
+    chain = row.get("chain_id")
+    in_record = row.get("id") in ids or chain in ids  # mutcheck: m15-session-record-ignored
+    return by_label or in_record
+
+
+def _session_rows(rows: list[dict[str, Any]], label: str, ids: set[int]) -> list[dict[str, Any]]:
+    """`rcm jobs --mine` 을 이 세션의 잡으로 좁힌다."""
+    return [r for r in rows if _is_session_job(r, label, ids)]  # mutcheck: m15-mine-label-ignored
+
+
 def _keep_submission(client: Client, job_id: int, resp: dict[str, Any]) -> str | None:
     """제출 응답의 `submission` 을 상태 파일에 둔다(M5j G5) — 나중의 `rcm cancel N` 이 쓴다.
 
@@ -439,6 +471,7 @@ def _keep_submission(client: Client, job_id: int, resp: dict[str, Any]) -> str |
             tok,
             role=role,
             token_fingerprint=submissions.fingerprint(client.token),
+            session_label=_session_label(),  # mutcheck: m15-run-session-label-not-saved
             finished=finished,
         )
     except OSError as e:
@@ -2023,15 +2056,60 @@ def _chain_root(client: Client, job_id: int) -> int | None:
     return root if isinstance(root, int) and not isinstance(root, bool) else None
 
 
+def _cancel_owner_check(client: Client, job_id: int, label: str) -> int | None:
+    """`rcm cancel N` 앞의 주인 확인(M15 §4.2) — 이 세션의 잡이면 None(계속), 아니면 종료 코드.
+    잡 문서를 **먼저** 읽는다. 읽지 못하면 취소를 보내지 않는다: 404 면 지워진 잡이니 오늘처럼
+    보내고(None), 그 밖의 4xx 는 2, 닿지 않음 · 5xx 는 3 이다(모르는 것은 성공이 아니다)."""
+    try:
+        doc = client.job(job_id, timeout=5)
+    except ClientError as e:
+        paired = _pair_client_fail(e, after_send=False)
+        if paired is not None:  # mutcheck: m15-cancel-guard-pair-verdict-skipped
+            return paired
+        if e.status == 404:
+            return None
+        why = f"HTTP {e.status}: {e.message}" if e.status else e.message
+        _err(f"cancel: could not check who owns job #{job_id} ({why}) — nothing was sent")
+        refusal = 400 <= (e.status or 0) < 500
+        code = USAGE_EXIT if refusal else EXIT_UNKNOWN  # mutcheck: m15-cancel-auth-refusal-exits-3
+        return code  # mutcheck: m15-cancel-unread-sends
+    ids = submissions.session_job_ids(client.server, submissions.fingerprint(client.token), label)
+    if not _is_session_job(doc, label, ids):  # mutcheck: m15-cancel-guard-skipped
+        who = (doc.get("requester") or {}).get("label") or "?"
+        _err(
+            f"cancel: job #{job_id} is not this session's (RCM_LABEL={label}; submitted by "
+            f"{who}) and this machine has no record that this session submitted or joined it "
+            "— pass --any-requester to cancel it anyway"
+        )
+        return USAGE_EXIT
+    return None
+
+
 def cmd_cancel(args: argparse.Namespace) -> int:
     """`rcm cancel N [--cancel-token T | --submission-id S]` — 비밀은 플래그 > 상태 파일 순.
     상태 파일에서는 **이 토큰**으로 낸 그 잡의 가장 최근 제출(`--submission-id` 로 특정)이다
     (M5l S5 — 다른 세션의 항목으로 넘어가는 폴백은 없다). 둘 다 없으면
     어느 쪽이 없는지 말하고 **그래도 보낸다**(키가 꺼진 서버·admin 토큰은 오늘처럼 받는다).
-    비밀 자체도 상태 파일의 경로도 어디에도 찍지 않는다."""
+    비밀 자체도 상태 파일의 경로도 어디에도 찍지 않는다.
+
+    `RCM_LABEL`(세션 이름표)이 있으면 번호로 부른 잡이 이 세션의 것인지 먼저 서버에 읽어 확인한다
+    (M15 결정 731) — 아니면 아무것도 보내지 않고 종료 2, `--any-requester` 가 그 확인을 건너뛴다.
+    `--cancel-token` · `--submission-id` 로 비밀을 직접 주면 확인이 없다. 확인을 못 하면(닿지
+    않음 · 5xx 는 3, 404 밖의 4xx 는 2) 보내지 않는다. 비밀은 이 세션의 항목을 먼저 고른다."""
     client = _client(args)
     cancel_token = getattr(args, "cancel_token", None) or None
     submission_id = getattr(args, "submission_id", None) or None
+    label = _session_label()
+    explicit = bool(cancel_token or submission_id)
+    guard = label is not None
+    if getattr(args, "any_requester", False):  # mutcheck: m15-any-requester-ignored
+        guard = False
+    if explicit:  # mutcheck: m15-cancel-explicit-secret-guarded
+        guard = False
+    if guard and label is not None:
+        refused = _cancel_owner_check(client, args.job, label)
+        if refused is not None:
+            return refused
     entry: dict[str, Any] | None = None
     if not cancel_token:
         entry = submissions.find(
@@ -2039,6 +2117,7 @@ def cmd_cancel(args: argparse.Namespace) -> int:
             args.job,
             submission_id=submission_id,
             token_fingerprint=submissions.fingerprint(client.token),
+            session_label=label,
         )
         if entry is None:
             # 반복 사슬(M5s 결정 228) — 비밀은 뿌리 잡으로 받았다. 뒤 시도 id 로 부르면
@@ -2050,6 +2129,7 @@ def cmd_cancel(args: argparse.Namespace) -> int:
                     root,
                     submission_id=submission_id,
                     token_fingerprint=submissions.fingerprint(client.token),
+                    session_label=label,
                 )
         cancel_token = (entry or {}).get("cancel_token")
     if not cancel_token:
@@ -3163,11 +3243,20 @@ def cmd_jobs(args: argparse.Namespace) -> int:
             if (r.get("requester") or {}).get("name") == me
             or any(j.get("name") == me for j in r.get("joiners") or [])
         ]
+        # `RCM_LABEL` 이 있으면 `--mine` 은 그 세션의 잡이다(M15 결정 731) — 같은 토큰을 나눠 쓰는
+        # 세션들이 서로의 잡을 보지 않는다. 없으면 위 뜻 그대로다
+        session = _session_label()
+        if session is not None:
+            ids = submissions.session_job_ids(
+                client.server, submissions.fingerprint(client.token), session
+            )
+            rows = _session_rows(rows, session, ids)
     if args.state:
         rows = [r for r in rows if r.get("state") == args.state]
     if getattr(args, "ref", None):
         # 한 기계의 세션들이 토큰을 나눠 쓰면 `--mine` 은 「이 기계의 잡」이다. 브랜치·ref 는
-        # 세션이 자기 잡을 알아보는 가장 가까운 칸이다(M5h §4.3).
+        # 세션이 자기 잡을 알아보는 가장 가까운 칸이다(M5h §4.3). `RCM_LABEL` 이 있으면 `--mine` 은
+        # 그 세션의 잡이다(M15 결정 731). 없으면 위 뜻 그대로다.
         want = args.ref
         rows = [r for r in rows if want in _row_ref(r)]
     if args.json:
@@ -3206,9 +3295,10 @@ def cmd_jobs(args: argparse.Namespace) -> int:
             summary = f"{summary}  {placed}" if summary else placed
         jid = f"#{r.get('id')}"
         key = str(r.get("key") or "?")
+        ident = source_ident(r.get("source"), limit=None)  # mutcheck: m15-jobs-ident-cut
         print(
             f"{jid:<6} {state:<10} {_cut(key, 16):<16} {label:<20} "
-            f"{source_ident(r.get('source')):<{MAX_IDENT}} {pos}{timing:<16} "
+            f"{ident:<{MAX_IDENT}} {pos}{timing:<16} "
             f"{fmt_clock(when, tz)}  {summary}".rstrip()
         )
     return 0
@@ -3508,19 +3598,27 @@ def _machine_check_rows(
 ) -> list[tuple[str, bool | None, str]]:
     """`rcm check` 의 `machines` · `placement` 두 행. `/api/machines` 가 없는 옛 서버면 행도
     없다(FAIL 이 아니다)."""
+    return _machine_check_rows_with_list(client, status)[0]
+
+
+def _machine_check_rows_with_list(
+    client: Client, status: dict[str, Any]
+) -> tuple[list[tuple[str, bool | None, str]], list[dict[str, Any]] | None]:
+    """`_machine_check_rows` 와 같은 행에 가져온 머신 목록을 함께 — `--preset` 의 귀속이 같은
+    목록을 읽는다(M14 결정 724). 404 나 오류면 목록은 None 이다."""
     try:
         machines = [m for m in _machines_doc(client)["machines"] if isinstance(m, dict)]
     except ClientError as e:
         if e.status == 404:
-            return []
-        return [("machines", None, f"cannot read /api/machines: {e.message}")]
+            return [], None
+        return [("machines", None, f"cannot read /api/machines: {e.message}")], None
     rows: list[tuple[str, bool | None, str]] = [_machines_check_row(machines)]
     placed = _placement_check_row(
         [p for p in status.get("presets") or [] if isinstance(p, dict)], machines
     )
     if placed is not None:
         rows.append(placed)
-    return rows
+    return rows, machines
 
 
 _PENDING_CODES = ("check_running", "check_needed")
@@ -3643,9 +3741,19 @@ def cmd_logs(args: argparse.Namespace) -> int:
                 sys.stdout.buffer.write(chunk)
                 sys.stdout.buffer.flush()
         else:
-            data, _, _ = client.log(args.job, 0)
-            sys.stdout.buffer.write(data)
-            sys.stdout.buffer.flush()
+            # 서버가 더 줄 게 없을 때까지 읽는다 — 4 MiB 한 조각에서 끊지 않는다(M15 §4.5).
+            # 멈춤은 둘뿐: 빈 읽기, 앞으로 가지 않는 다음 offset
+            offset = 0
+            while True:
+                data, nxt, _ = client.log(args.job, offset)
+                if data:
+                    sys.stdout.buffer.write(data)
+                    sys.stdout.buffer.flush()
+                if not data:  # mutcheck: m15-logs-single-read
+                    break
+                if nxt <= offset:  # mutcheck: m15-logs-no-progress-loops
+                    break
+                offset = nxt
     except ClientError as e:
         origin = e.body.get("reused_from") if e.body.get("code") == "log_reused" else None
         if isinstance(origin, dict) and isinstance(origin.get("job_id"), int):
@@ -3674,8 +3782,51 @@ def cmd_logs(args: argparse.Namespace) -> int:
     return 0
 
 
+def _presets_keys(client: Client) -> int:
+    """`rcm presets --keys` — 이 rcm 이 받는 설정 키를 JSON 문서 하나로 찍는다(M15 §4.3).
+
+    서버 판과 다르거나 개발 설치(editable · source)면 거절한다 — 그 목록은 서버가 읽는 목록이
+    아닐 수 있다. 서버에는 `/api/health` 하나만 묻는다.
+    """
+    try:
+        h = client.health()
+    except ClientError as e:
+        return _client_fail(client, "presets --keys failed", e)
+    raw = h.get("version") if isinstance(h, dict) else None
+    server_v = raw if isinstance(raw, str) and raw else None
+    if server_v != __version__:  # mutcheck: m15-keys-version-mismatch-passes
+        shown_v = f"v{follow.clean(server_v)}" if server_v else "an unknown version"
+        _err(
+            f"presets --keys: this rcm is v{__version__} and the server runs {shown_v}"
+            " — the list would be this build's; run it without --no-follow"
+        )
+        return USAGE_EXIT
+    st = follow.current_state()
+    released = (st is not None and st.followed) or follow.install_kind() == "wheel"
+    if not released:  # mutcheck: m15-keys-dev-install-passes
+        _err(
+            f"presets --keys: this rcm is a {follow.install_kind()} install of v{__version__};"
+            f" a development tree can carry keys the server's v{server_v} does not"
+            f" — use a release install of v{server_v}"
+        )
+        return USAGE_EXIT
+    doc = {
+        "keys_version": 1,
+        "rcm_version": __version__,
+        "preset_keys": sorted(_PRESET_KEYS),
+        "input_keys": sorted(_INPUT_KEYS),
+        "input_types": list(INPUT_TYPES),
+        "needs_keys": sorted(_NEEDS_KEYS),
+        "retry_keys": sorted(_RETRY_KEYS),
+    }
+    print(json.dumps(doc, sort_keys=True, separators=(",", ":"), ensure_ascii=False), flush=True)
+    return 0
+
+
 def cmd_presets(args: argparse.Namespace) -> int:
     client = _client(args, need_token=False)
+    if args.keys:
+        return _presets_keys(client)
     try:
         doc = client.status()
     except ClientError as e:
@@ -4570,7 +4721,9 @@ def _held_too_long(workers: list[dict[str, Any]], now: datetime | None) -> list[
 POOLS_UNKNOWN_TEXT = "could not tell which pools have no worker"
 
 
-def _pools_row(doc: dict[str, Any], client: Client) -> tuple[str, bool | None, str]:
+def _pools_row(
+    doc: dict[str, Any], client: Client, *, health: dict[str, Any] | None = None
+) -> tuple[str, bool | None, str]:
     """`rcm check` 의 pools 행(M5b-4): `default (1 lane) · linux (build-02/1 idle · build-03 down)`.
     받을 워커가 없는 풀이 있으면 FAIL(`/api/health.pools_without_workers`). 워커 행도 없는 풀은
     `linux (no workers)` 로 적는다(M5z 결정 511).
@@ -4580,7 +4733,10 @@ def _pools_row(doc: dict[str, Any], client: Client) -> tuple[str, bool | None, s
     거기서는 워커 행이 없는 풀이 보이지 않는다. 키가 없으면 옛 서버이고 빈 목록으로 본다.
 
     부하로 보류된 레인은 세어서 보이되 **FAIL 이 아니다**(의도된 동작). 다만 오래 막혀 있으면
-    경고한다 — 「게이트가 제 일을 하는 중」과 「누가 두 시간째 잡고 있음」은 다르다(M5f)."""
+    경고한다 — 「게이트가 제 일을 하는 중」과 「누가 두 시간째 잡고 있음」은 다르다(M5f).
+
+    `health` 를 주면(`--preset` 모드, M14 결정 724) 다시 가져오지 않고 그 답을 읽는다 — 귀속이
+    이 줄과 같은 답을 읽게 한다. None 이면 지금처럼 가져온다."""
     server = doc.get("server") or {}
     now = parse_iso(doc.get("generated_at"))
     lanes = server.get("lanes") or 0
@@ -4614,7 +4770,8 @@ def _pools_row(doc: dict[str, Any], client: Client) -> tuple[str, bool | None, s
         parts.append(f"{name} ({' · '.join(pills)})")
     dead: Any = None
     try:
-        dead = client.health().get("pools_without_workers", [])
+        answer = client.health() if health is None else health
+        dead = answer.get("pools_without_workers", [])
     except (ClientError, AttributeError, ValueError):
         pass  # 모름으로 남는다
     if not isinstance(dead, list):  # mutcheck: check-pools-null-as-ok
@@ -4681,6 +4838,39 @@ def _capacity_row(health: Any, *, has_presets: bool) -> tuple[str, bool | None, 
     return ("capacity", False if reachable == 0 else None, detail)
 
 
+def _runs_on_other_pool(placement: Any, pool: Any, pools: Any) -> bool:
+    """서버의 로컬 레인이 돌리지 않는 풀의 프리셋인가(M14 결정 718, doctor 의 `other_pool` 규칙).
+
+    `pool` 프리셋이고 그 `pool` 이 `default` 가 아니며 `pools` 에도 `default` 가 없을 때만 참이다.
+    값이 하나라도 없거나 꼴이 다르면 거짓이다 — 모르면 면제하지 않고 지금처럼 매긴다.
+    """
+    if placement != "pool":  # mutcheck: m14-other-pool-ignores-placement
+        return False
+    if not isinstance(pool, str):  # mutcheck: m14-other-pool-ignores-missing-pool
+        return False
+    if not isinstance(pools, (list, tuple)):
+        return False
+    if pool == "default":  # mutcheck: m14-default-pool-tools-exempt
+        return False
+    if "default" in pools:  # mutcheck: m14-other-pool-extra-default-exempt
+        return False
+    return True  # mutcheck: m14-other-pool-tools-still-fail
+
+
+def _other_pool_of(status_presets: list[Any] | None) -> dict[str, str]:
+    """`/api/status` 의 프리셋 가운데 다른 풀에서만 도는 것 → 그 풀(결정 718).
+
+    답이 없거나 항목에 `pool` · `pools` · `placement` 가 하나라도 없으면 그 이름은 빠진다.
+    """
+    out: dict[str, str] = {}
+    for p in status_presets or []:
+        if isinstance(p, dict) and _runs_on_other_pool(
+            p.get("placement"), p.get("pool"), p.get("pools")
+        ):
+            out[str(p.get("name"))] = str(p["pool"])
+    return out
+
+
 def _local_preset_tools_row(cfg: Any) -> tuple[str, bool, str] | None:
     """`local preset tools` — `requires` 를 선언한 프리셋마다 **이 셸**에서 도구를 찾아 본다.
 
@@ -4689,7 +4879,7 @@ def _local_preset_tools_row(cfg: Any) -> tuple[str, bool, str] | None:
     잡 시작 전 검사다(M5j G4 · Codex: 셸의 ok 가 서비스의 ok 로 읽히면 fail-open). PATH 값은
     찍지 않고, 절대경로로 선언한 항목도 잡 로그와 같은 규칙으로 basename 만 찍는다(M5l S3).
     """
-    from remote_ci_monitor.runner import missing_tools, public_tool_name
+    from remote_ci_monitor.runner import public_tool_name
 
     lanes = getattr(getattr(cfg, "server", None), "lanes", None)
     if lanes == 0 and any(p.requires for p in cfg.presets):
@@ -4697,18 +4887,17 @@ def _local_preset_tools_row(cfg: Any) -> tuple[str, bool, str] | None:
         return ("local preset tools", True, NO_LOCAL_LANES_TEXT)
     parts: list[str] = []
     all_ok = True
-    for preset in cfg.presets:
-        if not preset.requires:
-            continue
-        env = {k: os.environ[k] for k in preset.env_passthrough if k in os.environ}
-        env.update(preset.env)
-        missing = set(missing_tools(tuple(preset.requires), env))
+    for preset, missing in _local_tool_lookups(cfg):
         verdicts = " · ".join(
             f"{public_tool_name(n)} {'missing' if n in missing else 'ok'}" for n in preset.requires
         )
-        if preset.placement == PLACEMENT_CAPABLE:
+        if not _counts_locally(preset):
             # 도구가 있는 머신으로 간다 — 여기 없는 것은 정상이다. 판정은 `placement` 행이 한다
             parts.append(f"{preset.name} ({verdicts} · any machine)")
+            continue
+        if _runs_on_other_pool(preset.placement, preset.pool, preset.pools):
+            # 서버의 로컬 레인이 돌리지 않는 풀이다 — 그 풀의 머신에 도구가 있으면 된다(결정 718)
+            parts.append(f"{preset.name} ({verdicts} · pool {preset.pool})")
             continue
         all_ok = all_ok and not missing
         parts.append(f"{preset.name} ({verdicts})")
@@ -4718,8 +4907,31 @@ def _local_preset_tools_row(cfg: Any) -> tuple[str, bool, str] | None:
     return ("local preset tools", all_ok, detail)
 
 
+def _local_tool_lookups(cfg: Any) -> list[tuple[Any, set[str]]]:
+    """`requires` 를 선언한 프리셋마다 이 셸에서 빠진 도구. `local preset tools` 줄과 그 귀속이
+    함께 쓰는 하나의 규칙이다(잡과 같은 환경 규칙, 환경은 이 프로세스의 것)."""
+    from remote_ci_monitor.runner import missing_tools
+
+    found: list[tuple[Any, set[str]]] = []
+    for preset in cfg.presets:
+        if not preset.requires:
+            continue
+        env = {k: os.environ[k] for k in preset.env_passthrough if k in os.environ}
+        env.update(preset.env)
+        found.append((preset, set(missing_tools(tuple(preset.requires), env))))
+    return found
+
+
+def _counts_locally(preset: Any) -> bool:
+    """any-capable 은 도구가 있는 머신으로 가므로 이 셸의 판정에 들지 않는다."""
+    return preset.placement != PLACEMENT_CAPABLE
+
+
 def _service_preset_env_row(
-    health: Any, capable: frozenset[str] = frozenset()
+    health: Any,
+    capable: frozenset[str] = frozenset(),
+    *,
+    other_pool_of: dict[str, str] | None = None,
 ) -> tuple[str, bool, str] | None:
     """`service preset tools` — **서버가 자기 환경으로 잰 것**을 그대로 읽는다(M5m).
 
@@ -4730,7 +4942,11 @@ def _service_preset_env_row(
 
     옛 서버는 이 키를 안 보낸다 — 그러면 줄을 아예 그리지 않는다(없는 것을 FAIL 로 그리면
     업그레이드가 안 된 서버가 고장으로 보인다).
+
+    `other_pool_of` 는 서버의 로컬 레인이 돌리지 않는 풀의 프리셋 이름 → 그 풀이다(`/api/status`
+    에서, M14 결정 718). 그 프리셋은 `· pool <name>` 을 붙여 적고 줄을 실패시키지 않는다.
     """
+    other_pool_of = other_pool_of or {}
     facts = health.get("preset_env") if isinstance(health, dict) else None
     if not isinstance(facts, dict) or not facts:
         return None
@@ -4748,6 +4964,11 @@ def _service_preset_env_row(
         if name in capable:
             # any-capable — 도구가 있는 머신으로 간다. 서버에 없는 것은 정상(`placement` 행이 판정)
             parts.append(f"{name} ({', '.join(notes) if notes else 'ok'} · any machine)")
+            continue
+        if name in other_pool_of:
+            # 다른 풀 — 서버의 로컬 레인이 돌리지 않는다(결정 718)
+            said = ", ".join(notes) if notes else "ok"
+            parts.append(f"{name} ({said} · pool {other_pool_of[name]})")
             continue
         all_ok = all_ok and not tools and not unset
         parts.append(f"{name} ({', '.join(notes) if notes else 'ok'})")
@@ -5063,6 +5284,70 @@ def _config_port_row(
 def cmd_check(args: argparse.Namespace) -> int:
     # ok 는 True(ok) · False(FAIL, 종료 코드 1) · None(warn — 알려는 주되 실패는 아니다)
     rows: list[tuple[str, bool | None, str]] = [python_row()]
+    want_json = bool(getattr(args, "json", False))
+    try:
+        return _check_body(args, rows, want_json)
+    except Exception as e:  # mutcheck: m14-json-catchall-missing
+        # `--json` 만(M14 결정 725) — 새어 나온 오류도 문서 하나로 끝낸다. 그 밖에는 지금처럼
+        # `_main` 이 traceback · 3 · 130 으로 끝낸다
+        if not want_json:
+            raise
+        if isinstance(e, ClientError):
+            why = e.message
+        else:
+            import traceback
+
+            traceback.print_exc(file=sys.stderr)
+            why = f"internal error ({type(e).__name__})"
+        scoped = [check_scope.ScopedRow(n, check_scope.state_of(ok), d, False) for n, ok, d in rows]
+        scoped.append(
+            check_scope.ScopedRow("check", check_scope.STATE_FAIL, f"stopped early: {why}", False)
+        )
+        _print_check_json(scoped, _check_named(args), 1)
+        return 1  # mutcheck: m14-json-catchall-exit-zero
+
+
+def _check_named(args: argparse.Namespace) -> list[str] | None:
+    """`--preset` 이름을 겹친 것을 접어서 — 주지 않았으면 None."""
+    raw = getattr(args, "preset", None)
+    return check_scope.fold_names(raw) if raw else None
+
+
+def _print_check_json(
+    rows: list[check_scope.ScopedRow], named: list[str] | None, code: int
+) -> None:
+    """`rcm check --json` 의 문서 하나(M14 §4.3, `check_version` 1). 키는 더하기만 한다."""
+    _print_json(
+        {
+            "check_version": 1,
+            "ok": code == 0,  # mutcheck: m14-json-ok-ignores-fail
+            "exit": code,
+            "presets": named,
+            "rows": [
+                {"name": r.name, "state": r.state, "detail": r.detail, "downgraded": r.downgraded}
+                for r in rows
+            ],
+        }
+    )
+
+
+def _check_body(
+    args: argparse.Namespace, rows: list[tuple[str, bool | None, str]], want_json: bool
+) -> int:
+    """`cmd_check` 의 본문 — 줄을 `rows` 에 더해 가며 만든다(새어 나온 오류 뒤에도 남는다)."""
+    named_presets = _check_named(args)
+    #: `--preset` 의 귀속(줄 번호 → 대상). 플래그가 없으면 셈하지 않는다(결정 716)
+    targets: dict[int, check_scope.Target] = {}
+
+    def attribute(kind: str, names: Callable[[], frozenset[str] | None]) -> None:
+        # 대상은 부를 때만 센다 — 플래그 없는 점검은 귀속 함수를 하나도 부르지 않는다(P6 GAP-1)
+        if named_presets:  # mutcheck: m14-attribution-plain-computes
+            targets[len(rows) - 1] = check_scope.Target(kind, names())
+
+    #: `/api/status` 의 프리셋 — 읽지 못했으면 None(여섯 줄의 FAIL 이 그대로 남는다)
+    status_presets: list[Any] | None = None
+    #: 첫 `/api/health` 가 객체로 답했을 때만 그 답 — `pools` 줄과 그 귀속이 같은 답을 읽는다
+    held_health: dict[str, Any] | None = None  # mutcheck: m14-pools-unanswered-health-as-empty
     client = None
     cfg = None
     #: `--config` 로 이름 지은 서버 설정 — 주소가 없을 때 점검할 서버를 정한다(결정 2A).
@@ -5128,6 +5413,8 @@ def cmd_check(args: argparse.Namespace) -> int:
         try:
             h = client.health()  # 503 이어도 본문이 온다 — server 행은 FAIL, client 행은 그대로
             health_body = h if isinstance(h, dict) else {}
+            if isinstance(h, dict):
+                held_health = h
             unwell = "" if h.get("ok") else f" · {h.get('error') or 'not ok'}"
             rows.append(
                 (
@@ -5166,12 +5453,41 @@ def cmd_check(args: argparse.Namespace) -> int:
             doc = client.status()
             names = ", ".join(p["name"] for p in doc.get("presets", [])) or "(none)"
             rows.append(("presets", bool(doc.get("presets")), names))
-            rows.append(_pools_row(doc, client))
+            # 도구 줄 둘의 다른 풀 면제(결정 718)도 이 답을 읽는다 — 플래그가 없어도 받아 둔다
+            status_presets = list(doc.get("presets") or [])
+            if named_presets:
+                local_names = [p.name for p in server_cfg.presets] if server_cfg else []
+                rows.extend(
+                    check_scope.unknown_preset_rows(
+                        named_presets,
+                        [str(p.get("name")) for p in status_presets if isinstance(p, dict)],
+                        config_names=local_names,
+                        config_path=str(server_cfg.path)
+                        if server_cfg and server_cfg.path
+                        else None,
+                    )
+                )
+                pools_health = held_health  # mutcheck: m14-pools-attribution-refetch
+                rows.append(_pools_row(doc, client, health=pools_health))
+                attribute(check_scope.KIND_POOLS, lambda: check_scope.pools_targets(pools_health))
+            else:
+                rows.append(_pools_row(doc, client))
             capacity_row = _capacity_row(health_body, has_presets=bool(doc.get("presets")))
             if capacity_row is not None:
                 rows.append(capacity_row)
+                attribute(
+                    check_scope.KIND_CAPACITY,
+                    lambda: check_scope.capacity_targets(health_body),
+                )
             rows.append(("timezone", True, doc.get("display_timezone") or "server local"))
-            rows.extend(_machine_check_rows(client, doc))
+            machine_rows, machine_list = _machine_check_rows_with_list(client, doc)
+            for machine_row in machine_rows:
+                rows.append(machine_row)
+                if machine_row[0] == "machines":
+                    attribute(
+                        check_scope.KIND_MACHINES,
+                        lambda: check_scope.machines_targets(machine_list),
+                    )
             storage = (doc.get("server") or {}).get("job_storage")
             row = storage_row(storage, now=doc.get("generated_at")) if storage else None
             if row is not None:  # 옛 서버엔 키가 없고, 갓 뜬 서버는 아직 잰 게 없다
@@ -5209,24 +5525,63 @@ def cmd_check(args: argparse.Namespace) -> int:
             tools_row = _local_preset_tools_row(cfg)
             if tools_row is not None:
                 rows.append(tools_row)
+                attribute(check_scope.KIND_TOOLS, lambda: _local_tools_missing(cfg))
+            capable = frozenset(p.name for p in cfg.presets if p.placement == PLACEMENT_CAPABLE)
             service_row = _service_preset_env_row(
-                health_body,
-                frozenset(p.name for p in cfg.presets if p.placement == PLACEMENT_CAPABLE),
+                health_body, capable, other_pool_of=_other_pool_of(status_presets)
             )
             if service_row is not None:
                 rows.append(service_row)
+                attribute(
+                    check_scope.KIND_TOOLS,
+                    lambda: check_scope.service_tools_targets(health_body, capable),
+                )
             if cfg.repos:
                 rows.append(_git_tool_row()[0])
             for repo in cfg.repos:
                 if repo.release is not None:
                     rows.append(_release_row(cfg, repo.name, repo.release))
+                    attribute(check_scope.KIND_RELEASE, lambda n=repo.name: frozenset({n}))
     except ConfigError as e:
         rows.append(("server config", False, str(e)))
-    ok_all = all(ok is not False for _, ok, _ in rows)
-    for name, ok, detail in rows:
-        label = "ok " if ok else ("warn" if ok is None else "FAIL")
-        print(f"{label}  {name:<13} {detail}")
-    return 0 if ok_all else 1
+    if named_presets is None and not want_json:
+        # 플래그가 없으면 지금과 바이트까지 같다(결정 716, CJ15)
+        ok_all = all(ok is not False for _, ok, _ in rows)
+        for name, ok, detail in rows:
+            label = "ok " if ok else ("warn" if ok is None else "FAIL")
+            print(f"{label}  {name:<13} {detail}")
+        return 0 if ok_all else 1
+    if named_presets:
+        local = server_cfg if server_cfg is not None and server_cfg.path is not None else None
+        scoped = check_scope.rescope(
+            rows,
+            targets,
+            named_presets,
+            status_presets,
+            config_repo_of={p.name: p.repo for p in local.presets if p.repo} if local else {},
+            release_presets={
+                r.name: set(r.release.presets.values())
+                for r in (local.repos if local else ())
+                if r.release is not None
+            },
+        )
+    else:
+        scoped = [check_scope.ScopedRow(n, check_scope.state_of(ok), d, False) for n, ok, d in rows]
+    code = 1 if any(r.state == check_scope.STATE_FAIL for r in scoped) else 0
+    if want_json:
+        _print_check_json(scoped, named_presets, code)
+        return code
+    labels = {"ok": "ok ", "warn": "warn", "fail": "FAIL"}
+    for r in scoped:
+        print(f"{labels[r.state]}  {r.name:<13} {r.detail}")
+    return code
+
+
+def _local_tools_missing(cfg: Any) -> frozenset[str] | None:
+    """`local preset tools` 줄의 귀속 — any-capable 이 아니고 이 셸에서 도구가 없는 프리셋.
+    줄과 같은 규칙으로 다시 찾는다(요청은 없다). 하나도 없으면 모름이다."""
+    names = {p.name for p, missing in _local_tool_lookups(cfg) if missing and _counts_locally(p)}
+    return frozenset(names) or None
 
 
 def cmd_discover(args: argparse.Namespace) -> int:
@@ -6920,12 +7275,123 @@ def _skill_description(folder: Any) -> str:
     return re.split(r"(?<=[.!?])\s+", desc, maxsplit=1)[0]
 
 
+# 스킬 밖에서 프로젝트가 따로 들고 있는 생성 사본(M15 §4.4)
+# 키는 `skills_root()` 기준, 값은 `DIR` 기준 상대 경로
+SKILL_PROJECT_COPIES: dict[str, str] = {
+    "rcm-store-connect/templates/rcm_candidate.py": "scripts/rcm/rcm_candidate.py",
+}
+# 생성 사본의 처음 다섯 줄 가운데 이 바이트로 시작하는 줄이 있으면 rcm 이 쓴 사본이다
+SKILL_COPY_MARKER = b"# generated by rcm-store-connect"
+_BAK_LIMIT = 1000
+
+
+def _bak_names(target: Path) -> Any:
+    """`<name>.bak`, `<name>.bak.1`, `<name>.bak.2` … — 끝없이 내지 않고 상한에서 멈춘다."""
+    yield target.with_name(target.name + ".bak")
+    for n in range(1, _BAK_LIMIT):
+        yield target.with_name(f"{target.name}.bak.{n}")
+
+
+def _write_bak(fd: int, old: bytes) -> None:
+    view = memoryview(old)
+    while view:
+        view = view[os.write(fd, view) :]
+
+
+def _write_project_copy(target: Path, old: bytes, data: bytes, mode: int) -> Path:
+    """옛 바이트를 `.bak` 로 남기고 새 바이트를 임시 파일에 써 `os.replace` 한다.
+
+    돌려주는 것은 `.bak` 경로다.
+
+    `.bak` 는 덮어쓰지 않는다(`lexists` 가 거짓인 첫 이름을 `O_EXCL` 로 만든다). 새 사본은 옛 권한
+    중 `0o777` 부분을 지닌다. 임시 파일 단계가 실패하면 임시 파일을 지우고 `OSError` 를 올린다.
+    """
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    for bak in _bak_names(target):  # mutcheck: m15-skills-bak-overwritten
+        if os.path.lexists(bak):
+            continue
+        try:
+            bak_fd = os.open(bak, os.O_CREAT | os.O_EXCL | os.O_WRONLY | nofollow, mode)
+        except FileExistsError:
+            continue
+        break
+    else:
+        raise OSError(f"no free {target.name}.bak name")
+    try:
+        _write_bak(bak_fd, old)  # mutcheck: m15-skills-bak-not-written
+        os.fchmod(bak_fd, mode)
+    finally:
+        os.close(bak_fd)
+    fd, tmp = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.", suffix=".tmp")
+    try:
+        try:
+            if os.write(fd, data) != len(data):  # mutcheck: m15-skills-short-write-accepted
+                raise OSError(errno.ENOSPC, "short write")  # 잘린 사본을 올리지 않는다
+            os.fchmod(fd, mode)  # mutcheck: m15-skills-mode-dropped
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(tmp, target)
+    except BaseException:  # Ctrl-C 에도 임시 파일을 남기지 않는다
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(tmp)  # mutcheck: m15-skills-temp-left-on-failure
+        raise
+    return bak
+
+
+def _refresh_project_copy(into: Path, rel: str, data: bytes, force: bool) -> tuple[str, str]:
+    """프로젝트의 생성 사본 `DIR/<rel>` 을 새로 쓴다. `(결과, 찍을 줄)` — 결과는 `absent` ·
+    `kept` · `updated` · `skipped` · `not_regular`.
+    경로는 `lstat` 으로만 본다(링크를 따라가지 않는다). 쓰기 실패는 `OSError` 로 올린다."""
+    target = into / rel
+    dir_modes: list[int] = []
+    parts = Path(rel).parts[:-1]
+    for i in range(len(parts)):
+        try:
+            m = os.lstat(into.joinpath(*parts[: i + 1])).st_mode
+        except FileNotFoundError:
+            return "absent", ""
+        dir_modes.append(m)
+        if not stat.S_ISDIR(m):  # 링크 · 파일 · 그 밖: 따라가지 않고 `not_regular`
+            break
+    dirs_ok = all(stat.S_ISDIR(m) for m in dir_modes)
+    target_mode = 0
+    if dirs_ok:
+        try:
+            st = os.lstat(target)
+        except FileNotFoundError:
+            return "absent", ""
+        target_mode = st.st_mode
+    if not (dirs_ok and stat.S_ISREG(target_mode)):  # mutcheck: m15-skills-symlink-followed
+        return "not_regular", f"skipped  {rel} (not a regular file; left as is)"
+    old = target.read_bytes()
+    if old == data:
+        return "kept", f"kept     {rel}"
+    marked = any(line.startswith(SKILL_COPY_MARKER) for line in old.splitlines()[:5])
+    if not marked and not force:  # mutcheck: m15-skills-unmarked-copy-overwritten
+        return "skipped", f"skipped  {rel} (differs; use --force to overwrite)"
+    mode = stat.S_IMODE(st.st_mode) & 0o777  # mutcheck: m15-skills-mode-high-bits-kept
+    bak = _write_project_copy(target, old, data, mode)
+    bak_rel = bak.relative_to(into).as_posix()
+    why = "generated copy" if marked else "forced"
+    return "updated", f"updated  {rel} ({why}; old bytes in {bak_rel})"
+
+
 def cmd_skills(args: argparse.Namespace) -> int:
     """`rcm skills list` · `rcm skills install --into DIR [--force]`.
 
     install 은 `skills/<name>/` 마다 `DIR/.claude/skills/<name>/` 로 파일을 복사한다. 이미 있는
     파일은 같으면 `kept`, 다르면 `--force` 없이는 `skipped` 로 두고 끝에 1 로 나간다 — 프로젝트가
-    손본 스킬을 조용히 되돌리지 않는다.
+    손본 스킬을 조용히 되돌리지 않는다. `.claude/skills/` 아래 복사는 이 동작 그대로다.
+
+    그 밖에 `.claude/skills/` 밖 파일 하나, 프로젝트의 생성 사본 `DIR/scripts/rcm/rcm_candidate.py`
+    를 새로 쓴다(`SKILL_PROJECT_COPIES`). 그 사본이 없으면 아무것도 만들지 않는다. 같으면 `kept`,
+    처음 다섯 줄에 `# generated by rcm-store-connect` 표식이 있는 옛 사본은 옛 바이트를 `.bak`
+    (있으면 `.bak.1` …, 덮어쓰지 않는다)에 남기고 새로 써 `updated` 로 찍으며
+    옛 권한(`0o777` 부분)을 지닌다. 표식이 없으면 `--force` 없이는 `skipped`(끝에 1)다.
+    경로는 따라가지 않는다 — 링크이거나
+    보통 파일이 아닌 경로(조상 폴더 포함)는 `--force` 로도 쓰지 않고 `skipped … (not a regular file;
+    left as is)` 로 두고 1 로 나간다. 쓰지 못하면 종료 2 다.
     """
     root = skills_root()
     skills = _skill_dirs(root) if root is not None else []
@@ -6944,6 +7410,7 @@ def cmd_skills(args: argparse.Namespace) -> int:
         _err("no skills are packaged in this build of rcm")
         return 1
     refused: list[str] = []
+    nonregular: list[str] = []
     for folder in skills:
         for rel, entry in _skill_files(folder):
             target = into / ".claude" / "skills" / folder.name / rel
@@ -6967,8 +7434,31 @@ def cmd_skills(args: argparse.Namespace) -> int:
             except OSError as e:
                 return _usage(f"cannot write {target}: {e.strerror or e}")
             print(f"written  {shown}", flush=True)
+    for src_rel, rel in SKILL_PROJECT_COPIES.items():
+        src = root
+        for part in src_rel.split("/"):
+            src = src / part
+        if not src.is_file():
+            continue
+        target = into / rel
+        try:
+            outcome, line = _refresh_project_copy(into, rel, src.read_bytes(), args.force)
+        except OSError as e:
+            return _usage(f"cannot write {target}: {e.strerror or e}")
+        if line:
+            print(line, flush=True)
+        if outcome == "not_regular":
+            nonregular.append(rel)  # mutcheck: m15-skills-nonregular-says-force
+        elif outcome == "skipped":
+            refused.append(rel)
     if refused:
         _err(f"skills: {len(refused)} file(s) differ from the packaged copy — rerun with --force")
+    if nonregular:
+        _err(
+            f"skills: {len(nonregular)} path(s) are not regular files — left as is; "
+            "--force does not write through them"
+        )
+    if refused or nonregular:
         return 1
     return 0
 
@@ -7227,6 +7717,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="use the saved cancel token of this submission (the id from the --no-wait JSON) "
         "when two sessions of this user are on the same job",
     )
+    cancel.add_argument(
+        "--any-requester",
+        action="store_true",
+        help="cancel even when RCM_LABEL is set and the job is not this session's",
+    )
     client_opts(cancel)
     cancel.set_defaults(func=cmd_cancel)
 
@@ -7320,7 +7815,16 @@ def build_parser() -> argparse.ArgumentParser:
     logs.set_defaults(func=cmd_logs)
 
     presets = sub.add_parser("presets", help="list presets and their inputs")
-    presets.add_argument("--json", action="store_true")
+    presets_fmt = presets.add_mutually_exclusive_group()
+    presets_fmt.add_argument("--json", action="store_true")
+    presets_fmt.add_argument(
+        "--keys",
+        action="store_true",
+        help=(
+            "print the config keys this rcm accepts, as one JSON document "
+            "(refused unless this rcm is the server's release)"
+        ),
+    )
     client_opts(presets)
     presets.set_defaults(func=cmd_presets)
 
@@ -7403,6 +7907,18 @@ def build_parser() -> argparse.ArgumentParser:
     check = sub.add_parser("check", help="verify server, token, presets, timezone and data dir")
     client_opts(check)
     check.add_argument("--config", help="server.toml to check the data dir of")
+    check.add_argument(
+        "--preset",
+        action="append",
+        metavar="NAME",
+        help="check only what this preset needs (repeat for more); a FAIL that belongs only to "
+        "other presets or repos is shown as warn and does not change the exit code",
+    )
+    check.add_argument(
+        "--json",
+        action="store_true",
+        help="print one JSON document (check_version 1) instead of text; same rows and exit code",
+    )
     check.set_defaults(func=cmd_check)
 
     token = sub.add_parser("token", help="manage client/worker tokens (run on the server)")

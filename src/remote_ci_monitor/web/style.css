@@ -581,6 +581,16 @@ table.mtab .mdown { color: var(--bad); font: 600 11.5px var(--sans); }
 table.mtab .mcell:has(> .mrole) > .mn { max-width: calc(100% - 12px - 4ch - 5em); }
 table.mtab .mcell:has(> .mrole):not(:has(> .mid)) > .mn { max-width: calc(100% - 6px - 5em); }
 table.mtab .mrole { flex: none; color: var(--muted); font: 600 11.5px var(--sans); }
+/* 같은 컴퓨터(M15) — 같은 host_key 묶음의 둘째 줄부터. 「레인 없음」보다 한 글자 길어 6em */
+table.mtab .mcell:has(> .msame) > .mn { max-width: calc(100% - 12px - 4ch - 6em); }
+table.mtab .mcell:has(> .msame):not(:has(> .mid)) > .mn { max-width: calc(100% - 6px - 6em); }
+table.mtab .msame { flex: none; color: var(--muted); font: 600 11.5px var(--sans); }
+/* 칩이 둘인 줄 — 꺼진 워커(3em)나 「레인 없음」(5em)이 같은 컴퓨터 묶음의 둘째 줄이면 「같은 컴퓨터」(6em)
+   와 함께 붙는다. 칩 몫을 둘 다 비우고 사이 틈도 하나 더(18px · 12px) 센다 */
+table.mtab .mcell:has(> .mdown):has(> .msame) > .mn { max-width: calc(100% - 18px - 4ch - 9em); }
+table.mtab .mcell:has(> .mdown):has(> .msame):not(:has(> .mid)) > .mn { max-width: calc(100% - 12px - 9em); }
+table.mtab .mcell:has(> .mrole):has(> .msame) > .mn { max-width: calc(100% - 18px - 4ch - 11em); }
+table.mtab .mcell:has(> .mrole):has(> .msame):not(:has(> .mid)) > .mn { max-width: calc(100% - 12px - 11em); }
 /* 기다리는 행의 펼침 — 머신마다 한 줄. 가능한 머신은 흐리게, 못 하는 머신은 그대로 */
 .place-list { margin: 0; padding: 2px 0 4px 18px; font: 12.5px var(--mono); color: var(--ink); }
 .place-list li { overflow-wrap: anywhere; }

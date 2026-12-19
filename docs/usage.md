@@ -753,7 +753,9 @@ terminal, a CI wrapper or an agent session.
    keeps running.
 7. **Cancel.** `rcm cancel N` stops your own job (`rcm run` saved the submission's cancel token in
    `~/.local/state/rcm/submissions.json`); if you only joined someone else's job it removes you
-   from the list and the job goes on. Admin tokens cancel anything.
+   from the list and the job goes on. Admin tokens cancel anything. Sessions that share one
+   token can tell themselves apart with `RCM_LABEL`: with it set, `rcm jobs --mine` and
+   `rcm cancel N` act only on this session's jobs (`--any-requester` overrides the check).
 8. **Two sessions, one commit.** A second `rcm run` with the same preset, inputs and tree joins
    the first job and gets the same result; `--no-join` forces a separate run.
 9. **Faster passes.** If the preset defines a lighter scope (`-f scope=fast` · `commit`), use it
@@ -761,6 +763,38 @@ terminal, a CI wrapper or an agent session.
 10. **Keep the client current.** From 0.8.0 the installed `rcm` follows the server; see
     [3. Your machine](#3-your-machine) and
     [keeping clients on the server's version](operating.md#keeping-clients-on-the-servers-version).
+
+#### Checking for one preset, as JSON
+
+On a shared server a gate does not need every preset to be healthy, only its own. `rcm check
+--preset gate` checks what `gate` needs: its pool, its tools, its `checks` and the release
+profile of its repository. A `FAIL` row that belongs only to other presets or other repositories
+is printed as `warn`, with its text unchanged and ` · not needed by --preset gate` at the end, and
+it no longer makes the exit code 1. Rows that every preset needs (`python`, `server`, `token`,
+`presets`, `storage` and the like) and rows whose cause rcm cannot tell stay `FAIL`. A name the
+server does not have adds a `preset` row that is `FAIL`. Repeat `--preset` for more than one
+preset.
+
+`rcm check --json` prints the same rows, in the same order, as one JSON document on stdout; notes
+such as `server moved` stay on stderr. The exit code is the same as without `--json`: `0` when no
+row is `fail`, `1` when one is, `2` for a usage error. If the check stops on an unexpected error,
+`--json` still prints a document whose last row is `check` with state `fail`, and exits 1.
+
+| key | what it holds |
+|---|---|
+| `check_version` | `1`; a later version only adds keys |
+| `ok` | `true` exactly when `exit` is `0` |
+| `exit` | the process exit code: `0` no `fail` row, `1` any `fail` row |
+| `presets` | the `--preset` names after folding duplicates, or `null` without `--preset` |
+| `rows` | the rows in the plain output's order, each an object with `name`, `state`, `detail`, `downgraded` |
+| `rows[].name` | the row name as printed (names repeat, e.g. `irreversible hold`) |
+| `rows[].state` | `ok`, `warn` or `fail` |
+| `rows[].detail` | the row text as printed, with ` · not needed by --preset <names>` on a downgraded row |
+| `rows[].downgraded` | `true` only for a `fail` row that `--preset` turned into `warn` |
+
+Both flags need a server that runs this release. The installed `rcm` follows the server's
+version, and an older client refuses both flags with exit code 2 (a usage error, never 0). To use
+them earlier, pin the client with `--no-follow` or `RCM_CLIENT_VERSION=installed`.
 
 ## 5. Not waiting
 
@@ -835,7 +869,9 @@ the action stays on the job, so the flag would return at once
 different user, or a different machine — cannot, even with the same client token. Two sessions of
 the same user share that file: `rcm cancel N` then sends the token of the **newest** submission
 of that job made with this client token — never one another token saved — so a session that
-joined only leaves the join list and never cancels the job; pass
+joined only leaves the join list and never cancels the job. With `RCM_LABEL` set it is this
+session's newest entry first, then an entry an older rcm wrote (no `session_label`); never
+another session's. Pass
 `--submission-id` (the `submission.id` from the `--no-wait` JSON) to pick a specific one. From
 another machine, or from a wrapper that kept the `--no-wait` JSON (it carries
 `submission.cancel_token`), pass it with `--cancel-token`: `rcm cancel N --cancel-token …`. Without either, the
@@ -901,6 +937,22 @@ A failed job is not an error in the tool, so the output stays calm and specific.
    there is `log_unavailable`, where the log file is what could not be opened.
 
 A cancelled job has no failed step and no last step: you stopped it, it did not break.
+
+### Jobs that run at the same time
+
+Jobs run at the same time on one computer, including two of one preset: when `lanes` is above 1,
+or when the server and a worker share one Mac. rcm does not hand out ports, so a script that binds a fixed
+port works alone and breaks when two jobs meet. The one that binds second fails with
+`Address already in use`. That job is `failed` and carries the script's own exit code; it is not
+`lost`, because nothing went wrong with rcm.
+
+There are two ways out:
+
+- Bind `port 0` and let the operating system pick a free port, then pass the number it picked to
+  whatever needs it (a test client, a second process).
+- Put the presets that need the same port in one `concurrency_group` and set
+  `concurrency_scope = "host"`, so only one of them runs on a computer at a time
+  ([concurrency groups across machines](configuration.md#concurrency-groups-across-machines-concurrency_scope)).
 
 ## 7. Two sessions, one tree
 

@@ -15,6 +15,7 @@ from remote_ci_monitor import SCHEMA_VERSION
 from remote_ci_monitor.core import artifacts as _art
 from remote_ci_monitor.core import shelf as _shelf
 from remote_ci_monitor.core.hostparse import stale as _stale
+from remote_ci_monitor.core.inputs import effective_max_length
 from remote_ci_monitor.core.model import (
     LOCAL_MACHINE_NAME,
     REASON_BLOCKED_BY_GROUP,
@@ -556,6 +557,9 @@ def preset_json(p: Preset) -> dict[str, Any]:
                 "default": i.default,
                 "pattern": i.pattern,
                 "description": i.description,
+                # M15 — 실효 길이 상한(선언값 · 65536 · 256, bool · int 는 null). 클라이언트가
+                # 제출 전에 이 값으로 거른다. 키만 더했다 — schema_version 은 그대로
+                "max_length": effective_max_length(i),  # mutcheck: m15-status-max-length-dropped
             }
             for i in p.inputs
         ],

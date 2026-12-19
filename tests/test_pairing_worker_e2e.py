@@ -1609,6 +1609,25 @@ def test_g2_a_commands_with_their_own_handler_end_j2_before_sending_with_2(
     assert rec.with_authorization() == []
 
 
+def test_rq37_f_the_owner_check_ends_a_j2_before_sending_with_2(
+    home, rec, coord, capsys, monkeypatch
+):
+    """M15 PR2 RQ37 (f): `RCM_LABEL` 이 있으면 `rcm cancel` 은 취소 앞에 주인 확인 GET 을 한다.
+    그 GET 이 J2(위장 서버)를 만나면 짝짓기 판정이 이긴다 — 종료 2 와 「nothing was sent」,
+    워커 문장(「retrying」)도 「could not check who owns」 도 아니다. 위장 서버에는 토큰 0.
+    기준 커밋에서도 초록이다(오늘 POST 의 J2 가 2). 변이
+    `m15-cancel-guard-pair-verdict-skipped` 가 이 행을 빨갛게 한다."""
+    monkeypatch.setenv("RCM_LABEL", "a")
+    rec.routes[("POST", "/pair/hello")] = impostor_hello
+    cfg = paired_client_toml(home, coord, rec.url)
+    code, out, err = cli_run(capsys, ["cancel", "5", "--client-config", str(cfg)])
+    assert code == 2, err
+    assert "could not prove it is the coordinator" in err and "nothing was sent" in err, err
+    assert "retrying" not in err, err
+    assert "could not check who owns" not in err, err
+    assert rec.with_authorization() == []
+
+
 def test_g2_b_run_ends_a_j2_at_the_submit_with_2_after_its_reads(home, rec, coord, capsys):
     """P6 G2 · 클라이언트 표의 「rcm run(제출 전)」: 프리셋 · whoami 를 읽은 뒤 제출 직전에 위장
     서버가 그 URL 을 차지하면(J2) 잡은 생기지 않았다 — 종료 2 와 「nothing was sent」. 읽기를 했다고
