@@ -36,6 +36,11 @@ class Sec:
         self.sddls: dict[str, str] = {}
         self.mutex_calls: list[tuple] = []
         self.wait_result = "ok"
+        #: 이름이 `installed.MUTEX_NAME` 이 아닌 뮤텍스(작업 잠금 등)의 기다림 결과. 없으면 「ok」
+        self.wait_results: dict[str, str] = {}
+        #: (open · acquire · release, 뮤텍스 이름)의 차례 — 어느 잠금이 어느 잠금을 감싸나
+        self.mutex_log: list[tuple[str, str]] = []
+        self.handles: dict[int, str] = {}
         self.open_error: OSError | None = None
         self.moved: list[tuple[str, str]] = []
 
@@ -83,11 +88,25 @@ def make_sec(monkeypatch) -> Sec:
         state.mutex_calls.append(("open", name, sddl))
         if state.open_error is not None:
             raise state.open_error
-        return 77
+        handle = 77 + len(state.handles)
+        state.handles[handle] = name
+        state.mutex_log.append(("open", name))
+        return handle
 
     def wait_mutex(handle, seconds):
         state.mutex_calls.append(("wait", seconds))
-        return state.wait_result
+        name = state.handles.get(handle, "")
+        if name == installed.MUTEX_NAME:
+            result = state.wait_results.get(name, state.wait_result)
+        else:
+            result = state.wait_results.get(name, "ok")
+        if result != "timeout":
+            state.mutex_log.append(("acquire", name))
+        return result
+
+    def release_mutex(handle):
+        state.mutex_calls.append(("release",))
+        state.mutex_log.append(("release", state.handles.get(handle, "")))
 
     monkeypatch.setattr(winapi, "make_folder", make_folder)
     monkeypatch.setattr(winapi, "create_file", create_file)
@@ -96,7 +115,7 @@ def make_sec(monkeypatch) -> Sec:
     monkeypatch.setattr(winapi, "full_sid", full_sid)
     monkeypatch.setattr(winapi, "open_mutex", open_mutex)
     monkeypatch.setattr(winapi, "wait_mutex", wait_mutex)
-    monkeypatch.setattr(winapi, "release_mutex", lambda h: state.mutex_calls.append(("release",)))
+    monkeypatch.setattr(winapi, "release_mutex", release_mutex)
     monkeypatch.setattr(winapi, "close_handle", lambda h: state.mutex_calls.append(("close",)))
     monkeypatch.setattr(winfiles, "replace", replace)
     monkeypatch.setattr(winfiles, "rename", rename)

@@ -31,7 +31,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, TextIO
 
-from remote_ci_monitor import __version__, elevated, leave_marker, winapi, winfiles
+from remote_ci_monitor import __version__, elevated, leave_marker, winapi, winfiles, winnet
 from remote_ci_monitor import setup as rcm_setup
 from remote_ci_monitor.core import install as ci
 from remote_ci_monitor.core import setup as core_setup
@@ -78,6 +78,10 @@ class System:
     task_xml: Callable[[str], bytes | None] = field(
         default_factory=lambda: lambda label: rcm_setup._task_xml(label)  # noqa: SLF001
     )
+    #: 작업의 상태(`Running` · `Ready` …) — 없으면 None, 못 읽어도 None
+    task_state: Callable[[str], str | None] = field(
+        default_factory=lambda: lambda label: _task_state(label)
+    )
     #: 이 계정의 SID
     sid: Callable[[], str] = field(default_factory=lambda: lambda: winapi.user_sid())
     #: 이름 → SID. 못 풀면 `OSError`
@@ -86,6 +90,13 @@ class System:
     rcm_python: Callable[[str], bool] = field(default_factory=lambda: _is_rcm_python)
     #: `C:\Windows\System32` — `schtasks` · `cmd` 의 자리(PATH 를 믿지 않는다)
     system_folder: Callable[[], str] = field(default_factory=lambda: winapi.system_folder)
+
+
+def _task_state(label: str) -> str | None:
+    try:
+        return winnet.Real().task_state(label) if winapi.IS_WINDOWS else None
+    except OSError:
+        return None
 
 
 def _is_rcm_python(command: str) -> bool:

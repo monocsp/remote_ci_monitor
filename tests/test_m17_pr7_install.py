@@ -49,10 +49,15 @@ class Wire:
         self.outcome = elevated.Outcome(0, ["registered the task"], done=["registered"])
         self.cmd_code = 0
         self.read_error: OSError | None = None
+        self.states: dict[str, str | None] = {}  # 작업 이름 → 읽히는 상태. 없으면 Ready
+        self.elevated_ends = False  # 승격된 /End 가 작업을 멈추나
 
     def run(self, argv):
         self.runs.append(list(argv))
         return self.codes.get(argv[1], 0), ""
+
+    def task_state(self, label):
+        return self.states.get(label, "Ready")
 
     def elevate(self, req):
         self.requests.append(req)
@@ -60,6 +65,9 @@ class Wire:
 
     def run_elevated(self, program, arguments):
         self.elevated_cmds.append((program, arguments))
+        if self.elevated_ends and "/End" in arguments:
+            for label in list(self.states):
+                self.states[label] = "Ready"
         return self.cmd_code
 
     def task_xml(self, label):
@@ -83,6 +91,7 @@ def wire(monkeypatch, tmp_path):
             elevate=w.elevate,
             run_elevated=w.run_elevated,
             task_xml=w.task_xml,
+            task_state=w.task_state,
             sid=lambda: ME,
             rcm_python=lambda command: command == PYTHONW,
             system_folder=lambda: r"C:\Windows\System32",

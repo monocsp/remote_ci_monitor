@@ -51,6 +51,10 @@ FILE_NAME = "installed.json"
 RESULT_NAME = "last-elevated.json"
 MUTEX_NAME = "Global\\rcm-programdata"
 MUTEX_SECONDS = 30.0
+#: 기계 전체 「작업」 잠금 — 승격된 단계가 하는 일 전체를 한 번에 하나만 하게 한다(H14). 기록을
+#: 한 번 읽고 쓰는 짧은 잠금(`MUTEX_NAME`)과 다르다
+OPERATION_MUTEX_NAME = "Global\\rcm-elevated-operation"
+OPERATION_SECONDS = 20.0
 #: 폴더와 파일의 읽기 권한(읽기 · 실행 · 속성 · 접근 목록 읽기 · 동기화)
 READ_RIGHTS = "0x1200a9"
 #: 기계 전체 뮤텍스는 SYSTEM 과 Administrators 만 쥔다
