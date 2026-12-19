@@ -35079,6 +35079,33 @@ MUTANTS = (
         ),
         runner="cargo",
     ),
+    Mutant(
+        # R2-F2 — MiB 를 바이트로 옮길 때 i128 을 감싸 돈다(2^108 MiB 가 0 바이트)
+        name="rs-windows-gpu-mib-wraps-into-bytes",
+        path="rust/rcmw/src/host.rs",
+        old=(
+            "    let bytes = |mib: i128| mib.saturating_mul(1 << 20);"
+            " // mutcheck: rs-windows-gpu-mib-wraps-into-bytes\n"
+        ),
+        new="    let bytes = |mib: i128| mib.wrapping_mul(1 << 20);\n",
+        tests=("host::tests::f2_a_reading_that_wraps_when_shifted_into_bytes_is_not_trusted",),
+        runner="cargo",
+    ),
+    Mutant(
+        # R2-F2 — 메모리 상한이 닫힌 구간이다(2^43 MiB = 2^63 바이트가 `i64` 를 넘는데도 믿는다)
+        name="rs-windows-gpu-bytes-bound-inclusive",
+        path="rust/rcmw/src/host.rs",
+        old=(
+            "    let bytes_ok = |k: &str| int(k).is_some_and"
+            "(|n| (0..MAX_MIB << 20).contains(&n));\n"
+        ),
+        new=(
+            "    let bytes_ok = |k: &str| int(k).is_some_and"
+            "(|n| (0..=MAX_MIB << 20).contains(&n));\n"
+        ),
+        tests=("host::tests::f2_a_reading_that_wraps_when_shifted_into_bytes_is_not_trusted",),
+        runner="cargo",
+    ),
 
 )
 

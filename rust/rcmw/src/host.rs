@@ -546,13 +546,13 @@ pub fn nvidia_smi_argv0(system_root: Option<&str>, exists: &dyn Fn(&str) -> bool
 
 /// 읽은 GPU 칸이 말이 되는가 — 사용률은 0..=100, 메모리는 음수가 아니고 `i64` 안이다. 아니면 믿지 않는다
 pub fn plausible_gpu(gpu: &Value) -> bool {
-    // 메모리는 MiB 로 읽어 바이트로 옮긴다 — `i64` 바이트 안(`2^43` MiB 미만)이어야 옮길 때 넘치지 않는다
+    // 메모리는 MiB 로 읽어 바이트로 옮긴다 — `i64` 바이트 안(`2^43` MiB 미만, 열린 구간)이어야 옮길 때 넘치지 않는다
     const MAX_MIB: i128 = 1 << 43;
     let int = |k: &str| match gpu.get(k) {
         Some(Value::Int(n)) => Some(*n),
         _ => None,
     };
-    let bytes_ok = |k: &str| int(k).is_some_and(|n| (0..=MAX_MIB << 20).contains(&n));
+    let bytes_ok = |k: &str| int(k).is_some_and(|n| (0..MAX_MIB << 20).contains(&n));
     int("util_pct").is_some_and(|n| (0..=100).contains(&n)) && bytes_ok("mem_used_bytes") && bytes_ok("mem_total_bytes") // mutcheck: rs-windows-gpu-reading-trusted
 }
 
@@ -968,10 +968,13 @@ pub fn parse_nvidia_smi(text: &str) -> Option<Value> {
     }
     let num = |s: &str| s.parse::<f64>().ok().filter(|f| f.is_finite()).map(|f| f.trunc() as i128);
     let (util, used, total) = (num(parts[0])?, num(parts[1])?, num(parts[2])?);
+    // MiB → 바이트. `<< 20` 은 i128 을 넘으면 감싸 돌아(2^108 MiB 가 0 바이트) 말이 되는 값으로 보인다 — 넘치면 끝값에 붙여 두어
+    // `plausible_gpu` 가 거른다(Python 은 큰 정수를 그대로 쓰지만 i64 를 넘는 값은 어느 쪽도 믿지 않는다)
+    let bytes = |mib: i128| mib.saturating_mul(1 << 20); // mutcheck: rs-windows-gpu-mib-wraps-into-bytes
     Some(json::object(vec![
         ("util_pct", Value::Int(util)),
-        ("mem_used_bytes", Value::Int(used << 20)),
-        ("mem_total_bytes", Value::Int(total << 20)),
+        ("mem_used_bytes", Value::Int(bytes(used))),
+        ("mem_total_bytes", Value::Int(bytes(total))),
         ("source", Value::Str("nvidia-smi".into())),
     ]))
 }
@@ -1712,6 +1715,22 @@ mod tests {
         assert!(!plausible_gpu(&read("5, -1, 2")));
         assert!(!plausible_gpu(&read("5, 1, 1e30")), "a total that overflows when shifted into bytes");
         assert!(!plausible_gpu(&read("5, 1e300, 2")));
+    }
+
+    #[test]
+    fn f2_a_reading_that_wraps_when_shifted_into_bytes_is_not_trusted() {
+        let read = |t: &str| parse_nvidia_smi(t).expect("parsed");
+        // 3.2451855e32 MiB 는 2^108 에 가깝다 — `<< 20` 은 i128 을 감싸 돈다. 꼭 2^108 이면 0 바이트가 되어 말이 되는 값으로 보인다
+        assert!(!plausible_gpu(&read("5, 1, 324518553658426726783156020576256")), "2^108 MiB wraps to 0 bytes");
+        assert!(!plausible_gpu(&read("5, 324518553658426726783156020576256, 2")));
+        assert!(!plausible_gpu(&read("5, 1, 3.2451855e32")), "a total that wraps around i128");
+        assert!(!plausible_gpu(&read("5, 3.2451855e32, 2")), "a used value that wraps around i128");
+        let doc = read("5, 1, 3.2451855e32");
+        assert!(matches!(doc.get("mem_total_bytes"), Some(Value::Int(n)) if *n > i128::from(i64::MAX)), "{doc:?}");
+        // 상한은 열린 구간이다 — 2^43 MiB 는 `i64` 바이트(2^63)를 넘는다
+        assert!(plausible_gpu(&read("5, 1, 8796093022207")), "2^43 - 1 MiB still fits i64 bytes");
+        assert!(!plausible_gpu(&read("5, 1, 8796093022208")), "2^43 MiB is 2^63 bytes");
+        assert!(!plausible_gpu(&read("5, 8796093022208, 8796093022207")));
     }
 
     #[cfg(windows)]
