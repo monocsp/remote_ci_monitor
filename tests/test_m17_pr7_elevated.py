@@ -63,6 +63,7 @@ def expected_rule(name: str, /, **kw) -> dict:
         "protocol": "TCP" if port else "UDP",
         "local_port": str(port or 5353),
         "program": "Any",
+        "remote_address": "Any",
     }
     rule.update(kw)
     return rule
@@ -80,6 +81,8 @@ class FakeWorld:
         self.fail: dict[str, BaseException] = {}
         self.sids = {"PC\\me": ME}
         self.run_fails = False
+        self.states: dict[str, str] = {}
+        self.end_fails = False
 
     def _maybe(self, op: str) -> None:
         if op in self.fail:
@@ -103,10 +106,30 @@ class FakeWorld:
         self.calls.append(("task_create", label, replace))
         self._maybe("task_create")
         self.tasks[label] = xml
+        self.states[label] = "Ready"
 
     def task_run(self, label: str) -> bool:
         self.calls.append(("task_run", label))
+        if not self.run_fails:
+            self.states[label] = "Running"
         return not self.run_fails
+
+    def task_state(self, label: str) -> str | None:
+        """작업 스케줄러가 답하는 상태. 미리 놓은 작업은 돌고 있다."""
+        self.calls.append(("task_state", label))
+        self._maybe("task_state")
+        return self.states.get(label, "Running" if label in self.tasks else None)
+
+    def task_end(self, label: str) -> bool:
+        self.calls.append(("task_end", label))
+        if self.end_fails:
+            return False
+        if label in self.tasks:
+            self.states[label] = "Ready"
+        return True
+
+    def sleep(self, seconds: float) -> None:
+        self.calls.append(("sleep", seconds))
 
     def firewall_rule(self, name: str) -> dict | None:
         self.calls.append(("firewall_rule", name))
@@ -130,6 +153,7 @@ class FakeWorld:
             "protocol": protocol,
             "local_port": str(port),
             "program": program,
+            "remote_address": "Any",
         }
         return True, ""
 

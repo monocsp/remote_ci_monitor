@@ -38,6 +38,16 @@ _SUCCESS = 0
 # ── DLL 과 오류 ──────────────────────────────────────────────────────────────
 
 
+class MayHaveHappened(OSError):
+    """바깥 일을 시작했는데 끝을 보지 못했다 — 일이 일어났을 수도 있다(M17 PR7 R4). 시작조차 못 한
+    오류(`OSError`)와 다르다: 부른 쪽은 「아무것도 안 바뀌었다」고 말할 수 없다."""
+
+
+def clean_environment() -> dict[str, str]:
+    """승격된 쪽이 띄우는 자식에게 줄 환경 — 아직 비었다(N2)."""
+    return {}
+
+
 def error_code(error: OSError) -> int:
     """Windows 오류 번호. 번호가 없는 오류(POSIX 의 것)는 0."""
     return getattr(error, "winerror", None) or 0

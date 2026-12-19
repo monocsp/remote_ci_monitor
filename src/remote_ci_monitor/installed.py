@@ -96,6 +96,11 @@ def guid_problem(text: object) -> str | None:
     return None
 
 
+def shape_problem(doc: Mapping[str, Any]) -> str | None:
+    """알려진 구역의 꼴이 맞지 않는 까닭 한 줄 — 맞으면 None(H12). 아직 검사하지 않는다."""
+    return None
+
+
 # ── 접근 목록 ────────────────────────────────────────────────────────────────
 
 

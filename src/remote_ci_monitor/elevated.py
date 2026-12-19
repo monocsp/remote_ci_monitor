@@ -122,6 +122,14 @@ class Outcome:
     finished: list[str] = field(default_factory=list)
     """끝까지 한 단계의 이름(`the revert` …). 되돌리기가 끝났으면 뒤 단계가 실패해도 그 경고를
     말한다(R2-6)."""
+    unknown_steps: list[str] = field(default_factory=list)
+    """결과를 모르는 단계의 이름 — 바뀌었을 수도 있다. 하나라도 있으면 `unknown` 이고 기록 · 파일을
+    그대로 둔다(R4 세 상태: 바뀌지 않음이 확인됨 · 됨이 확인됨 · 모름)."""
+    tasks: dict[str, str] = field(default_factory=dict)
+    """작업 이름 → `running`(상태를 읽어 돌고 있음을 봤다) · `start-requested`(시작을 요청했으나
+    확인 못 함) · `registered`(등록만 됐다)."""
+    unwritten: bool = False
+    """요약을 쓰지 못했다 — 기록을 믿을 수 없어 거절했고 아무것도 바꾸지 않았다(M13)."""
 
 
 def encode(req: Request) -> str:
