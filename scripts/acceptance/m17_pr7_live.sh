@@ -180,6 +180,8 @@ if [ -n "$AFTER" ]; then
   . "$AFTER/state.env"
   D=$AFTER
 else
+  REGISTERED=0
+  MADE_NET=""
   PORT=${M17_PORT:-$(pick_port)} || die "no free port in $PORT_LO-$PORT_HI"
   case "$PORT" in "" | *[!0-9]*) die "bad port $PORT" ;; esac
   { [ "$PORT" -ge "$PORT_LO" ] && [ "$PORT" -le "$PORT_HI" ]; } || die "port $PORT is outside $PORT_LO-$PORT_HI (8787 is production)"
@@ -188,6 +190,12 @@ else
   LABEL="com.example.rcm-test-m17pr7-$NAME"
   D="$HOME/.local/share/${PREFIX}${NAME}"
   preflight
+  # 이 실행이 쓸 작업 라벨도 비어 있어야 한다 — 있는 작업은 이 실행의 것이 아니니 거두다 지우면 안 된다
+  task_state "$LABEL"
+  case $? in
+    0) die "the task $LABEL already exists — pick another M17_NAME (nothing was made)" ;;
+    2) die "cannot read the scheduled tasks (nothing was made)" ;;
+  esac
   if [ "${M17_DRY:-}" = 1 ]; then
     echo "dry run: would use port $PORT, folder $D, task $LABEL; nothing was made"
     exit 0
@@ -217,6 +225,26 @@ mac_ready=1
 pass() { echo "PASS $1 $2" | tee -a "$SUMMARY"; }
 fail() { echo "FAIL $1 $2" | tee -a "$SUMMARY"; }
 unknown() { echo "UNKNOWN $1 $2" | tee -a "$SUMMARY"; }
+
+# 같은 항목의 마지막 판정이 이긴다 — 첫 실행의 UNKNOWN(재부팅을 기다린다)이 재부팅 뒤의 PASS 로
+# 바뀐다(A4). FAIL 이 하나라도 남으면 1, 남은 UNKNOWN 이 있으면 3, 아니면 0
+verdict() {
+  awk '
+    $1 == "PASS" || $1 == "FAIL" || $1 == "UNKNOWN" { last[$2] = $1 }
+    END {
+      for (id in last) {
+        if (last[id] == "FAIL") bad = 1
+        else if (last[id] != "PASS") open = 1
+      }
+      if (bad) exit 1
+      if (open) exit 3
+      exit 0
+    }' "$SUMMARY"
+}
+
+# 이 실행이 등록한 작업인가 · 바꾼 망이 있나 — 거두기가 이 실행의 것만 지우도록 state.env 에 남긴다(A3 · A6)
+REGISTERED=${REGISTERED:-0}
+MADE_NET=${MADE_NET:-}
 
 trap 'echo "evidence: $D"' EXIT
 
@@ -277,10 +305,13 @@ for r in rows:
 cleanup() {
   # 이 실행이 만든 것만 거둔다. 시작 전 검사가 규칙 · 기록 · 서버 작업이 없음을 보였으니 지금 적힌 것은
   # 이 실행의 것이다 — 그래도 이 실행의 규칙 이름이 아닌 것이 적혀 있으면 되돌리지 않는다
+  # 망 항목은 이 실행이 바꾼 망(MADE_NET) 하나만 받는다 — 사전 검사 뒤에 다른 곳이 더한 항목은 이 실행의
+  # 것이 아니다(A3)
   local stray="" entry
   while IFS= read -r entry; do
     case "$entry" in
-      "" | "rule rcm-tcp-$PORT" | "rule rcm-mdns" | "network "*) ;;
+      "" | "rule rcm-tcp-$PORT" | "rule rcm-mdns") ;;
+      "network "*) [ -n "$MADE_NET" ] && [ "$entry" = "network $MADE_NET" ] || stray="$stray [$entry]" ;;
       *) stray="$stray [$entry]" ;;
     esac
   done < <(recorded_entries)
@@ -288,8 +319,14 @@ cleanup() {
     fail CLEANUP "installed.json lists entries this run did not make:$stray — nothing was reverted; look at it by hand"
     return
   fi
-  rcmcmd setup --revert-network >"$OUT/revert.txt" 2>&1 || true
-  "$PY" -c "
+  local left="" listed state revert_code
+  rcmcmd setup --revert-network >"$OUT/revert.txt" 2>&1
+  revert_code=$?
+  # 되돌리기가 실패하면 규칙이 지워졌어도 거두기는 실패다(A2)
+  [ "$revert_code" = 0 ] || left="$left revert(exit $revert_code)"
+  # 작업은 이 실행이 등록한 것만 지운다 — 사전 검사가 이 라벨이 비었음을 봤고, 등록한 것을 본 뒤에만 REGISTERED 다(A6)
+  if [ "$REGISTERED" = 1 ]; then
+    "$PY" -c "
 from remote_ci_monitor import install
 from remote_ci_monitor.core import setup as c
 try:
@@ -297,11 +334,21 @@ try:
 except install.ServiceError as e:
     print(e)
 " >"$OUT/remove-task.txt" 2>&1 || true
+  fi
   sleep 2
-  local left="" listed state
   # 읽지 못한 것은 「남지 않았다」가 아니다 — 없음은 읽는 데 성공하고 비었을 때뿐이다
   listed=$(rules) || left="$left rules(unreadable)"
   [ -z "$listed" ] || left="$left rules"
+  # 기록에 이 실행의 항목이 남지 않았고 망의 범주가 시작할 때와 같아야 한다(A2)
+  local record
+  record=$(recorded_entries | tr '\n' ' ')
+  [ -z "${record// /}" ] || left="$left record($record)"
+  if [ -f "$OUT/profiles0.jsonl" ]; then
+    profiles | sort >"$OUT/profiles-end.jsonl" || left="$left networks(unreadable)"
+    sort "$OUT/profiles0.jsonl" | cmp -s - "$OUT/profiles-end.jsonl" || left="$left network-categories"
+  else
+    left="$left network-baseline(missing)"
+  fi
   task_state "$LABEL"
   state=$?
   [ "$state" != 0 ] || left="$left task"
@@ -318,7 +365,7 @@ if [ -n "$AFTER" ]; then
   # ── WM40 — 재부팅 뒤 ───────────────────────────────────────────────
   if health_ok; then
     if [ "$mac_ready" = 1 ]; then
-      code=$(ssh -o BatchMode=yes -o ConnectTimeout=10 "$M17_MAC_SSH" "curl -s -m 10 -o /dev/null -w %{http_code} $LAN_URL/api/health" 2>/dev/null || true)
+      code=$("${M17_SSH_CMD:-ssh}" -o BatchMode=yes -o ConnectTimeout=10 "$M17_MAC_SSH" "curl -s -m 10 -o /dev/null -w %{http_code} $LAN_URL/api/health" 2>/dev/null || true)
       if [ "$code" = 200 ]; then
         pass WM40 "재부팅 뒤 서버가 답하고 맥에서도 /api/health 200 이다(로그인 여부는 시험하는 사람이 확인: 로그인 없이 기다렸나)"
       else
@@ -333,9 +380,8 @@ if [ -n "$AFTER" ]; then
   cleanup
   echo "--- $SUMMARY"
   cat "$SUMMARY"
-  if grep -q '^FAIL' "$SUMMARY"; then exit 1; fi
-  if grep -q '^UNKNOWN' "$SUMMARY"; then exit 3; fi
-  exit 0
+  verdict
+  exit $?
 fi
 
 printf 'PORT=%s\nLABEL=%s\nNAME=%s\nBIND=%s\nM17_LAN_IP=%s\nM17_MAC_SSH=%s\n' \
@@ -345,11 +391,18 @@ SETUP=(setup --role coordinator-worker --bind "$BIND" --port "$PORT" --label "$L
   --config "$(win_path "$D/server.toml")" --data-dir "$(win_path "$D/data")" --no-advertise)
 
 before_rules=$(rules | wc -l | tr -d ' ')
+# 거두기가 되돌아갔는지 견줄 시작 때의 망 범주(A2)
+profiles | sort >"$OUT/profiles0.jsonl" || die "cannot read the network profiles (nothing was made)"
 echo ">>> 관리자 승인 창이 뜬다. 승인한다." >&2
 
 # ── WM39 — 등록과 기동 ─────────────────────────────────────────────────
 rcmcmd "${SETUP[@]}" --yes >"$OUT/setup1.txt" 2>&1
 code=$?
+# 사전 검사가 이 라벨이 비었음을 봤다 — 지금 있는 작업은 이 실행이 등록한 것이다(A6)
+if task_exists; then
+  REGISTERED=1
+  echo "REGISTERED=1" >>"$D/state.env"
+fi
 if [ "$code" != 0 ]; then
   if grep -q "refused" "$OUT/setup1.txt"; then
     unknown WM39 "관리자 승인이 거절되었다(종료 $code) — out/setup1.txt"
@@ -361,8 +414,8 @@ if [ "$code" != 0 ]; then
   cleanup
   echo "--- $SUMMARY"
   cat "$SUMMARY"
-  grep -q '^FAIL' "$SUMMARY" && exit 1
-  exit 3
+  verdict
+  exit $?
 fi
 if task_exists && wait_health 90; then
   pass WM39 "setup 이 종료 0 으로 끝났고 작업 $LABEL 이 있으며 재부팅 없이 $URL/api/health 가 답한다"
@@ -404,11 +457,15 @@ print(' '.join(sorted(r.get('name', '') for r in (doc.get('firewall') or {}).get
 case " $recorded " in *" $tcp "*) ;; *) bad="$bad installed.json($recorded)" ;; esac
 case " $recorded " in *" rcm-mdns "*) ;; *) bad="$bad installed.json(rcm-mdns)" ;; esac
 echo ">>> 다시 실행한다(승인 창이 한 번 더 뜬다)." >&2
-rcmcmd "${SETUP[@]}" --force all --yes >"$OUT/setup2.txt" 2>&1 || true
+rcmcmd "${SETUP[@]}" --force all --reuse-data-dir --yes >"$OUT/setup2.txt" 2>&1
+code2=$?
+[ "$code2" = 0 ] || bad="$bad rerun-exit($code2)"
 rules >"$OUT/rules2.jsonl"
 n1=$(wc -l <"$OUT/rules1.jsonl" | tr -d ' ')
 n2=$(wc -l <"$OUT/rules2.jsonl" | tr -d ' ')
 [ "$n1" = "$n2" ] || bad="$bad rerun($n1->$n2)"
+# 개수만이 아니라 규칙 하나하나가 같아야 한다(이름 · 방향 · 프로필 · 포트 · 프로그램)
+sort "$OUT/rules1.jsonl" | cmp -s - <(sort "$OUT/rules2.jsonl") || bad="$bad rerun-rules-differ"
 if [ -z "$bad" ]; then
   pass WM43 "두 규칙이 Inbound Allow Private,Domain Program=Any 로 있고 installed.json 에 적혔으며 다시 실행해도 $n2 개다(실행 전 rcm-* 규칙 $before_rules 개)"
 else
@@ -425,7 +482,7 @@ elif [ "$mac_ready" = 0 ]; then
 elif grep -q '"category":"Public"' "$OUT/profiles1.jsonl"; then
   unknown WM108 "프로그램 조건은 Any 이다. 연결된 망이 Public 이라 닿지 않는 것이 맞다 — Private 으로 바꾼 뒤 다시 본다"
 else
-  code=$(ssh -o BatchMode=yes -o ConnectTimeout=10 "$M17_MAC_SSH" "curl -s -m 10 -o /dev/null -w %{http_code} $LAN_URL/api/health" 2>/dev/null || true)
+  code=$("${M17_SSH_CMD:-ssh}" -o BatchMode=yes -o ConnectTimeout=10 "$M17_MAC_SSH" "curl -s -m 10 -o /dev/null -w %{http_code} $LAN_URL/api/health" 2>/dev/null || true)
   if [ "$code" = 200 ]; then
     pass WM108 "규칙의 프로그램 조건이 Any 이고 맥이 $LAN_URL/api/health 에서 200 을 받았다"
   else
@@ -434,33 +491,81 @@ else
 fi
 
 # ── WM44 · WM90 — Public 망의 물음 ─────────────────────────────────────
-pub=$(grep '"category":"Public"' "$OUT/profiles1.jsonl" | sed -n 1p)
-if [ -z "$pub" ]; then
-  unknown WM44 "연결된 망 중 Public 이 없다 — 이 PC 의 망을 Public 으로 두고 다시 돌린다"
-  unknown WM90 "연결된 망 중 Public 이 없다"
+# 묻는 것은 서버가 쓰는 인터페이스의 망 하나다 — bind 주소를 가진 어댑터, 모든 주소에 묶었으면 기본
+# 경로의 어댑터. 아무 Public 망이나 고르지 않는다(A5)
+cat >"$OUT/planned.ps1" <<'EOF'
+$ErrorActionPreference = 'Stop'
+$bind = '__BIND__'
+if ($bind -eq '0.0.0.0') {
+  $r = Get-NetRoute -DestinationPrefix '0.0.0.0/0' | Sort-Object RouteMetric | Select-Object -First 1
+  if ($r) { [string]$r.InterfaceIndex }
+} else {
+  $a = Get-NetIPAddress -IPAddress $bind -AddressFamily IPv4 | Select-Object -First 1
+  if ($a) { [string]$a.InterfaceIndex }
+}
+EOF
+sed -i "s/__BIND__/$BIND/" "$OUT/planned.ps1"
+planned=$(ps "$OUT/planned.ps1" 2>/dev/null | tr -d '\r' | sed -n 1p)
+pub=""
+if [ -n "$planned" ]; then
+  pub=$(grep '"category":"Public"' "$OUT/profiles1.jsonl" | "$PY" -c "
+import json, sys
+for line in sys.stdin:
+    row = json.loads(line)
+    if str(row.get('index')) == sys.argv[1]:
+        print(line.strip())
+        break
+" "$planned")
+fi
+if [ -z "$planned" ]; then
+  unknown WM44 "서버가 쓰는 인터페이스를 알 수 없다(가상 · 터널 어댑터가 기본 경로일 수 있다) — M17_BIND 를 이 PC 의 주소로 두고 다시 돌린다"
+  unknown WM90 "같은 까닭"
+elif [ -z "$pub" ]; then
+  unknown WM44 "서버가 쓰는 인터페이스($planned)의 망이 Public 이 아니다 — 그 망을 Public 으로 두고 다시 돌린다"
+  unknown WM90 "같은 까닭"
 elif [ -z "${M17_ANSWER:-}" ] || [ ! -t 0 ] || [ ! -t 1 ]; then
   unknown WM44 "Public 망이 있지만 물음에 답할 터미널이 없거나 M17_ANSWER 가 없다(--yes 는 묻지도 바꾸지도 않는다)"
   unknown WM90 "같은 까닭"
 else
   netname=$(echo "$pub" | "$PY" -c "import json,sys; print(json.loads(sys.stdin.read())['name'])")
+  # 예라고 답하면 이 망의 항목이 기록에 남는다 — 거두기가 이 한 항목만 이 실행의 것으로 받는다(A3)
+  if [ "$M17_ANSWER" = y ]; then
+    MADE_NET=$netname
+    printf 'MADE_NET=%q\n' "$MADE_NET" >>"$D/state.env"
+  fi
   rules >"$OUT/rules3.jsonl"
   echo ">>> 이제 setup 이 「Change $netname to Private」 를 묻는다. '$M17_ANSWER' 를 입력한다." >&2
-  rcmcmd "${SETUP[@]}" --force all
+  rcmcmd "${SETUP[@]}" --force all --reuse-data-dir
+  scode=$?
   profiles >"$OUT/profiles2.jsonl"
   read -r -p "setup 이 Public 망을 Private 으로 바꿀지 물었나? (y/n) " asked
   now=$(grep -F "\"name\":\"$netname\"" "$OUT/profiles2.jsonl" | sed -n 1p | "$PY" -c "import json,sys; print(json.loads(sys.stdin.read() or '{}').get('category',''))")
-  if [ "$asked" = y ]; then
-    pass WM44 "setup 이 물었다(시험하는 사람이 확인했다). 물음 앞의 규칙은 $(wc -l <"$OUT/rules3.jsonl" | tr -d ' ') 개였다"
+  if [ "$scode" != 0 ]; then
+    fail WM44 "물음을 거친 setup 이 종료 $scode 로 끝났다"
+  elif [ "$asked" = y ]; then
+    pass WM44 "setup 이 서버의 망 $netname(인터페이스 $planned)에 대해 물었다(시험하는 사람이 확인했다). 물음 앞의 규칙은 $(wc -l <"$OUT/rules3.jsonl" | tr -d ' ') 개였다"
   else
     fail WM44 "setup 이 Public 망을 바꿀지 묻지 않았다고 했다"
   fi
   want=Public
   [ "$M17_ANSWER" = y ] && want=Private
   rules >"$OUT/rules4.jsonl"
-  if [ "$now" = "$want" ] && [ -n "$(rules | sed -n 1p)" ]; then
-    pass WM90 "답 $M17_ANSWER 뒤 $netname 은 $now 이고 규칙은 그대로 $(wc -l <"$OUT/rules4.jsonl" | tr -d ' ') 개다"
+  bad90=""
+  [ "$scode" = 0 ] || bad90="$bad90 setup-exit($scode)"
+  [ "$now" = "$want" ] || bad90="$bad90 category(${now:-?}!=$want)"
+  # 두 규칙이 모두 있고 물음 앞과 같아야 한다 — 아무 규칙 하나가 남은 것으로는 통과하지 않는다
+  for need in "$tcp" rcm-mdns; do
+    [ -n "$(jfield "$need" name <"$OUT/rules4.jsonl")" ] || bad90="$bad90 missing($need)"
+  done
+  sort "$OUT/rules3.jsonl" | cmp -s - <(sort "$OUT/rules4.jsonl") || bad90="$bad90 rules-changed"
+  if [ "$M17_ANSWER" != y ]; then
+    read -r -p "아니요라고 답한 뒤 setup 이 다른 컴퓨터가 닿지 못할 수 있다는 경고를 찍었나? (y/n) " warned
+    [ "$warned" = y ] || bad90="$bad90 no-reachability-warning"
+  fi
+  if [ -z "$bad90" ]; then
+    pass WM90 "답 $M17_ANSWER 뒤 $netname 은 $now 이고 규칙 둘이 그대로 있다($(wc -l <"$OUT/rules4.jsonl" | tr -d ' ') 개)"
   else
-    fail WM90 "답 $M17_ANSWER 뒤 $netname 은 ${now:-?} 인데 $want 이어야 한다(out/profiles2.jsonl)"
+    fail WM90 "맞지 않는 것:$bad90(out/profiles2.jsonl · out/rules3.jsonl · out/rules4.jsonl)"
   fi
 fi
 
@@ -470,14 +575,13 @@ if [ "${M17_KEEP:-}" = 1 ]; then
   echo "--- $SUMMARY"
   cat "$SUMMARY"
   echo "(거두지 않았다: 작업 $LABEL · 규칙 · 서버가 남아 있다)"
-  if grep -q '^FAIL' "$SUMMARY"; then exit 1; fi
-  exit 3
+  verdict
+  exit $?
 fi
 unknown WM40 "재부팅 시험은 하지 않았다(M17_KEEP=1 로 돌리고 --after-reboot 로 본다)"
 
 cleanup
 echo "--- $SUMMARY"
 cat "$SUMMARY"
-if grep -q '^FAIL' "$SUMMARY"; then exit 1; fi
-if grep -q '^UNKNOWN' "$SUMMARY"; then exit 3; fi
-exit 0
+verdict
+exit $?

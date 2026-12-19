@@ -61,12 +61,20 @@ FAKE_SCHTASKS = (
 )
 
 
+#: 맥에서 부른 `curl` 이 늘 200 을 받는다
+FAKE_SSH = "#!/usr/bin/env bash\necho 200\n"
+
+
 @pytest.fixture
 def machine(tmp_path):
     """가짜 컴퓨터. `run(**env)` 가 시작 전 검사까지 돌려 (종료 코드, 글)을 준다."""
     shim = tmp_path / "shim"
     shim.mkdir()
-    for name, text in (("powershell.exe", FAKE_POWERSHELL), ("schtasks", FAKE_SCHTASKS)):
+    for name, text in (
+        ("powershell.exe", FAKE_POWERSHELL),
+        ("schtasks", FAKE_SCHTASKS),
+        ("ssh", FAKE_SSH),
+    ):
         (shim / name).write_bytes(text.encode("utf-8"))
         (shim / name).chmod(0o755)
     # 대본은 자기 위치에서 `.venv/Scripts/python.exe` 를 찾는다 — 작은 나무에 대본의 사본과
@@ -100,20 +108,32 @@ def machine(tmp_path):
                 "#!/usr/bin/env bash\n"
                 f'case "$2" in *"import json"*) exec "{exe}" "$@" ;; esac\n'
                 'echo "$@" >>"$FAKE_LOG"\n'
-                'case "$2" in *urlopen*) exit 1 ;; esac\n'
+                'case "$*" in *--revert-network*) exit "${FAKE_REVERT_EXIT:-0}" ;; esac\n'
+                'case "$2" in *urlopen*)\n'
+                '  n=$(cat "$FAKE_COUNT" 2>/dev/null || echo 0); echo $((n + 1)) >"$FAKE_COUNT"\n'
+                '  [ "$n" -lt "${FAKE_HEALTH_UP:-0}" ] && exit 0; exit 1 ;;\n'
+                "esac\n"
                 "exit 0\n"
             )
             self.python_shim.write_bytes(text.encode("utf-8"))
 
-        def after_reboot(self, **env: str) -> tuple[int, str]:
-            """`--after-reboot` 로 거두기까지 돌린다(서버는 없고, 승격 쪽은 껍데기다)."""
+        def after_reboot(
+            self, state_extra: str = "", summary: str = "", baseline: str | None = None, **env: str
+        ) -> tuple[int, str]:
+            """`--after-reboot` 로 거두기까지 돌린다(서버는 없고, 승격 쪽은 껍데기다).
+            `summary` 는 첫 실행이 남긴 판정 줄, `baseline` 은 시작 때의 망 범주 목록이다."""
             self.log_calls()
             (self.folder / "out").mkdir(parents=True)
+            if summary:
+                (self.folder / "out" / "summary.txt").write_text(summary, encoding="utf-8")
+            if baseline is not None:
+                (self.folder / "out" / "profiles0.jsonl").write_text(baseline, encoding="utf-8")
             state = "PORT=8899\nLABEL=com.example.rcm-test-m17pr7-x\nNAME=x\nBIND=0.0.0.0\n"
+            state += state_extra
             (self.folder / "state.env").write_bytes(state.encode("utf-8"))
             done = subprocess.run(
                 [BASH, str(script), "--after-reboot", str(self.folder)],
-                env=self.env(FAKE_LOG=str(self.log), **env),
+                env=self.env(FAKE_LOG=str(self.log), FAKE_COUNT=str(self.log) + ".n", **env),
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
@@ -132,6 +152,7 @@ def machine(tmp_path):
                 "PATH": f"{shim}{os.pathsep}{os.environ['PATH']}",
                 "HOME": str(home),
                 "PROGRAMDATA": str(data),
+                "M17_SSH_CMD": str(shim / "ssh"),
                 **env,
             }
 
@@ -284,3 +305,104 @@ def test_r25_a_cleanup_that_cannot_read_the_firewall_or_the_scheduler_does_not_p
     code, text = machine.after_reboot(**env)
     assert "PASS CLEANUP" not in text and "FAIL CLEANUP" in text, text
     assert code == 1
+
+
+# ── R4 Group 4 — 실기 대본이 틀린 초록을 내지 않는다(A1 ~ A6) ───────────────────────
+
+
+@needs_bash
+def test_a6_a_test_label_that_is_already_registered_stops_the_run_with_exit_2(machine):
+    code, text = machine.run(FAKE_TASKS="com.example.rcm-test-m17pr7-preflight")
+    assert code == 2 and "already exists" in text and "nothing was made" in text, text
+    assert not (machine.home_dir / ".local").exists()
+
+
+@needs_bash
+def test_a6_the_cleanup_deletes_only_a_task_this_run_registered(machine):
+    code, text = machine.after_reboot(baseline="")
+    assert "remove_service" not in machine.calls(), text  # REGISTERED 가 없다 — 지우지 않는다
+
+
+@needs_bash
+def test_a6_the_cleanup_deletes_the_task_it_registered(machine):
+    code, text = machine.after_reboot(state_extra="REGISTERED=1\n", baseline="")
+    assert "remove_service" in machine.calls(), text
+
+
+@needs_bash
+def test_a2_a_revert_that_fails_makes_the_cleanup_fail(machine):
+    code, text = machine.after_reboot(baseline="", FAKE_REVERT_EXIT="1")
+    assert "FAIL CLEANUP" in text and "revert(exit 1)" in text, text
+    assert code == 1
+
+
+@needs_bash
+def test_a2_a_network_category_that_was_not_put_back_makes_the_cleanup_fail(machine):
+    before = '{"name":"Cafe","index":7,"category":"Public"}\n'
+    code, text = machine.after_reboot(baseline=before)  # 가짜 PowerShell 은 빈 목록을 읽는다
+    assert "FAIL CLEANUP" in text and "network-categories" in text, text
+    assert code == 1
+
+
+@needs_bash
+def test_a2_a_cleanup_with_no_baseline_cannot_vouch_for_the_networks(machine):
+    code, text = machine.after_reboot()
+    assert "FAIL CLEANUP" in text and "network-baseline(missing)" in text, text
+
+
+@needs_bash
+def test_a2_a_clean_cleanup_passes(machine):
+    code, text = machine.after_reboot(baseline="")
+    assert "PASS CLEANUP" in text, text
+
+
+@needs_bash
+def test_a3_a_network_entry_this_run_did_not_make_is_not_reverted(machine):
+    machine.record({"v": 1, "network": {"profiles": [{"name": "Cafe", "guid": "{x}"}]}})
+    code, text = machine.after_reboot(baseline="")
+    assert "did not make" in text and "[network Cafe]" in text, text
+    assert "--revert-network" not in machine.calls() and code == 1
+
+
+@needs_bash
+def test_a3_the_network_this_run_changed_is_reverted(machine):
+    machine.record({"v": 1, "network": {"profiles": [{"name": "Cafe", "guid": "{x}"}]}})
+    code, text = machine.after_reboot(state_extra="MADE_NET=Cafe\n", baseline="")
+    assert "--revert-network" in machine.calls(), text
+    assert "did not make" not in text
+
+
+@needs_bash
+def test_a4_a_pending_unknown_is_replaced_by_the_pass_after_the_reboot(machine):
+    first = "PASS WM39 up\nUNKNOWN WM40 waiting for the reboot\n"
+    state = "M17_LAN_IP=192.0.2.9\nM17_MAC_SSH=me@mac\n"
+    code, text = machine.after_reboot(
+        state_extra=state, summary=first, baseline="", FAKE_HEALTH_UP="1"
+    )
+    assert "PASS WM40" in text and "PASS CLEANUP" in text, text
+    assert code == 0, text  # 같은 항목의 마지막 판정이 이긴다
+
+
+@needs_bash
+def test_a4_a_fail_that_is_the_latest_verdict_still_fails(machine):
+    code, text = machine.after_reboot(summary="FAIL WM43 rules differ\n", baseline="")
+    assert code == 1, text
+
+
+def _script_text() -> str:
+    return SCRIPT.read_text(encoding="utf-8")
+
+
+def test_a1_both_reruns_reuse_the_data_dir_and_their_exit_is_checked():
+    text = _script_text()
+    assert text.count("--force all --reuse-data-dir") >= 2
+    assert "rerun-exit(" in text and "rerun-rules-differ" in text
+    assert '--force all --yes >"$OUT/setup2.txt" 2>&1 || true' not in text
+
+
+def test_a5_the_question_is_about_the_planned_interface_and_both_rules_are_checked():
+    text = _script_text()
+    assert "planned.ps1" in text and "Get-NetRoute" in text and "Get-NetIPAddress" in text
+    assert "scode=$?" in text and "rules-changed" in text and "missing($need)" in text
+    assert "no-reachability-warning" in text
+    assert '| sed -n 1p)\nif [ -z "$pub" ]' not in text  # 첫 Public 망을 고르지 않는다
