@@ -35117,7 +35117,17 @@ MUTANTS = (
             "tests/test_m17_r3_trace.py::test_f3_wm83_is_tied_to_a_test_that_runs_a_paired_worker",
         ),
     ),
-
+    Mutant(
+        # R2-F4 — 실기 스크립트가 icacls 실패를 삼키고 토큰 파일을 연 채로 둔다
+        name="m17-live-script-icacls-failure-swallowed",
+        path="scripts/acceptance/m17_r3_live.sh",
+        old='    die "icacls failed on $1 (the file holds a live token)"\n',
+        new="    true\n",
+        tests=(
+            "tests/test_m17_r3_live_script.py::"
+            "test_f4_a_failed_icacls_is_written_to_the_evidence_and_stops_the_script",
+        ),
+    ),
 )
 
 

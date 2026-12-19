@@ -133,7 +133,11 @@ trap 'stop_all; exit 130' INT TERM
 slash() { echo "$1" | sed 's#\\#/#g'; }
 DW=$(slash "$(win_path "$D")")
 private() { # 토큰이 든 파일은 이 사용자만 열 수 있게 한다(Windows)
-  MSYS2_ARG_CONV_EXCL='*' icacls "$(win_path "$1")" /inheritance:r /grant:r "${USERNAME}:F" >/dev/null 2>&1 || true
+  # 실패하면 넘어가지 않는다 — 이 파일들에는 살아 있는 토큰이 있다. 증거 요약에 경고를 남기고 멈춘다
+  if ! MSYS2_ARG_CONV_EXCL='*' icacls "$(win_path "$1")" /inheritance:r /grant:r "${USERNAME}:F" >/dev/null 2>&1; then
+    echo "WARN private-failed $1: icacls could not restrict the file; it holds a live token" | tee -a "$SUMMARY"
+    die "icacls failed on $1 (the file holds a live token)"
+  fi
 }
 
 cat >"$D/server.toml" <<EOF

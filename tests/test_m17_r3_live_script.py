@@ -59,3 +59,22 @@ def test_s_f6_the_script_is_valid_bash():
         pytest.skip("no bash")
     done = subprocess.run([bash, "-n", str(SCRIPT)], capture_output=True, text=True, timeout=30)
     assert done.returncode == 0, done.stderr
+
+
+def private_body() -> str:
+    m = re.search(r"^private\(\) \{.*?^\}", text(), re.S | re.M)
+    assert m, "the private() function is gone"
+    return m.group(0)
+
+
+def test_f4_a_failed_icacls_is_written_to_the_evidence_and_stops_the_script():
+    # 토큰 파일을 이 사용자만 열게 하는 데 실패하면 넘어가지 않는다 — 요약에 경고를 남기고 멈춘다
+    body = private_body()
+    assert "|| true" not in body, "icacls failure is swallowed"
+    assert "icacls" in body
+    assert "$SUMMARY" in body, "the failure is not written to the evidence summary"
+    assert re.search(r"\bdie\b", body), "the script goes on after icacls failed"
+    # 요약 파일은 private() 를 부르기 전에 만들어져 있다
+    assert text().index(': >"$SUMMARY"') < text().index('private "$D/client.token"')
+    # die 는 요약을 쓴 뒤에 부른다
+    assert body.index("$SUMMARY") < re.search(r"\bdie\b", body).start()
