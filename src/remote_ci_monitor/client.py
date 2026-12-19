@@ -2697,6 +2697,14 @@ def upload_cached(
     return out
 
 
+def _pos_int(value: Any) -> int | None:
+    """양의 정수만 그대로, 그 밖(null · 키 없음 · 0 · 음수 · bool · 문자열)은 None.
+    None 이면 `core/inputs.py` 가 옛 규칙(256 · 65536)을 쓴다 — 옛 서버의 문서도 그렇게 읽힌다."""
+    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+        return value
+    return None
+
+
 def preset_from_json(p: dict[str, Any]) -> Preset:
     """`/api/status.presets[]` 항목 → Preset(입력 스키마 검증용. argv 는 서버에만 있다)."""
     inputs = tuple(
@@ -2707,6 +2715,7 @@ def preset_from_json(p: dict[str, Any]) -> Preset:
             default=i.get("default"),
             pattern=i.get("pattern"),
             description=i.get("description", ""),
+            max_length=_pos_int(i.get("max_length")),  # mutcheck: m15-client-max-length-ignored
         )
         for i in p.get("inputs", [])
     )

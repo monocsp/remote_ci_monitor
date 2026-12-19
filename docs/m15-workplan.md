@@ -599,19 +599,19 @@ PR4 는 `rust/` 를 고치므로 `rcm/ci` 가 Rust 시험을 돌린다. PR1 의 
 
 | # | 할 일 | PR | 의존 | 상태 |
 |---|---|---|---|---|
-| 1 | 결정 페이지 답(Q11 포함)을 §11 에 옮김 · 명세 PR 머지 · PLAN.md 머리 줄 v2.23, M15 항목, 122 · 178 · 503 · 770 · 811 · 876 줄 | PR0 | — | 대기 |
-| 2 | `max_length` 설정 키와 검증, 입력 길이 합 검사(`listing_json` 65536), `duration_key_inputs` 검사, 예시 파일과 템플릿 `server.toml`(같은 바이트, 입력 키 설명 줄), `docs/configuration.md`(되돌리기 · `pattern` 주의 포함) (RQ33 · RQ38 · RQ49) | PR1 | 1 | 대기 |
-| 3 | 입력 검증 · `/api/status` 키(bool · int 는 null) · 클라이언트 읽기 · 판 섞임 · 본문 한도 (RQ1 · RQ2 · RQ4 · RQ5 · RQ34 · RQ46) | PR1 | 2 | 대기 |
-| 4 | 알림 훅 `RCM_INPUTS` 64 KiB · 빈 값 · 글자 정리 그대로 (RQ57) | PR1 | 2 | 대기 |
-| 5 | 세 실행 경로의 입력 환경(astral 글자 포함), 상태 문서 크기 · 줄 길이 · 390px (RQ3 · RQ6 · RQ58 · RQ59 · RQ60 · RQ61) | PR1 | 3 | 대기 |
-| 6 | 세션 기록(`session_label`), `RCM_LABEL` 의 `--mine`, 취소 보호, `--any-requester`, 주인 확인 실패(404 밖 4xx 는 2, 짝지은 클라이언트의 J2 는 2, 닿지 않음 · 5xx 는 3), 이름표 그대로 · 빈 값 · 사슬 · 기록이 사라진 잡 · 두 번째 취소, `tests/conftest.py` 의 `RCM_LABEL` 격리 (RQ7 · RQ8 · RQ9 · RQ10 · RQ37 · RQ42 · RQ43 · RQ44 · RQ48 · RQ51 · RQ52 · RQ53 · RQ55) | PR2 | 1 | 대기 |
-| 7 | 세션의 비밀 먼저 고르기, 비밀을 직접 준 취소, 감시기 템플릿과 릴리스 드라이버 템플릿의 `--any-requester` · 종료 코드 · 옛 rcm 폴백, 감시기의 실패 줄과 다시 하기(세 자리), 드라이버의 끝난 잡 · `--abort` 실패 (RQ50 · RQ54 · RQ56 · RQ68 · RQ71 · RQ72) | PR2 | 6 | 대기 |
-| 8 | `rcm jobs` 전체 ref, 문서와 한국어 거울(종료 코드 · 두 번째 취소 포함), `docs/configuration.md` 의 `RCM_LABEL` (RQ11 · RQ39) | PR2 | 1 | 대기 |
-| 9 | 웹 머신 절 묶기 · 낱말 · node 시험 · 브라우저 시험 (RQ24 · RQ25 · RQ35 · RQ62 · RQ63) | PR5 | 1 | 대기 |
-| 10 | `rcm presets --keys`, 개발 설치 거절, `--json` 과 배타 (RQ12 · RQ13 · RQ14 · RQ45) | PR3 | PR1 · PR2 머지, 짓는 PR 셋 미만 | 대기 |
-| 11 | `rcm skills install` 의 사본 갱신(경로 `lstat` · `.bak` 이름 고르기 · 권한 `0o777` · 실패 때 임시 파일 지우기 · 보통 파일이 아닌 경로의 끝줄) · docstring · include 이름 불일치 잠금 · 한국어 거울 (RQ15 · RQ16 · RQ40 · RQ69 · RQ70) | PR3 | 10 | 대기 |
-| 12 | 원격 워커 두 구현의 자재화 줄 전송, Rust 시험 단언 고침 · 자격 시험, `rcm logs` 끝까지 읽기와 멈춤 조건, 찾기 줄 잠금, 한국어 거울 (RQ17 · RQ18 · RQ31 · RQ32 · RQ41 · RQ64 · RQ65 · RQ66 · RQ67) | PR4 | PR2 머지, 짓는 PR 셋 미만 | 대기 |
-| 13 | 병렬 포트 문서 · 하한 문서(영어 · 한국어) · 그 시험 (RQ19 · RQ20 · RQ21 · RQ47). `git diff --stat origin/dev...HEAD -- src/` 가 비어 있음을 P3 검토가 확인 | PR6 | PR2 머지, 짓는 PR 셋 미만 | 대기 |
+| 1 | 결정 페이지 답(Q11 포함)을 §11 에 옮김 · 명세 PR 머지 · PLAN.md 머리 줄 v2.23, M15 항목, 122 · 178 · 503 · 770 · 811 · 876 줄 | PR0 | — | 끝 (#386) |
+| 2 | `max_length` 설정 키와 검증, 입력 길이 합 검사(`listing_json` 65536), `duration_key_inputs` 검사, 예시 파일과 템플릿 `server.toml`(같은 바이트, 입력 키 설명 줄), `docs/configuration.md`(되돌리기 · `pattern` 주의 포함) (RQ33 · RQ38 · RQ49) | PR1 | 1 | 구현 · 격리 검증 끝, 통합 PR 의 rcm/ci 대기 |
+| 3 | 입력 검증 · `/api/status` 키(bool · int 는 null) · 클라이언트 읽기 · 판 섞임 · 본문 한도 (RQ1 · RQ2 · RQ4 · RQ5 · RQ34 · RQ46) | PR1 | 2 | 구현 · 격리 검증 끝, 통합 PR 의 rcm/ci 대기 |
+| 4 | 알림 훅 `RCM_INPUTS` 64 KiB · 빈 값 · 글자 정리 그대로 (RQ57) | PR1 | 2 | 구현 · 격리 검증 끝, 통합 PR 의 rcm/ci 대기 |
+| 5 | 세 실행 경로의 입력 환경(astral 글자 포함), 상태 문서 크기 · 줄 길이 · 390px (RQ3 · RQ6 · RQ58 · RQ59 · RQ60 · RQ61) | PR1 | 3 | 구현 · 격리 검증 끝, 통합 PR 의 rcm/ci 대기 |
+| 6 | 세션 기록(`session_label`), `RCM_LABEL` 의 `--mine`, 취소 보호, `--any-requester`, 주인 확인 실패(404 밖 4xx 는 2, 짝지은 클라이언트의 J2 는 2, 닿지 않음 · 5xx 는 3), 이름표 그대로 · 빈 값 · 사슬 · 기록이 사라진 잡 · 두 번째 취소, `tests/conftest.py` 의 `RCM_LABEL` 격리 (RQ7 · RQ8 · RQ9 · RQ10 · RQ37 · RQ42 · RQ43 · RQ44 · RQ48 · RQ51 · RQ52 · RQ53 · RQ55) | PR2 | 1 | 끝 (#387) |
+| 7 | 세션의 비밀 먼저 고르기, 비밀을 직접 준 취소, 감시기 템플릿과 릴리스 드라이버 템플릿의 `--any-requester` · 종료 코드 · 옛 rcm 폴백, 감시기의 실패 줄과 다시 하기(세 자리), 드라이버의 끝난 잡 · `--abort` 실패 (RQ50 · RQ54 · RQ56 · RQ68 · RQ71 · RQ72) | PR2 | 6 | 끝 (#387) |
+| 8 | `rcm jobs` 전체 ref, 문서와 한국어 거울(종료 코드 · 두 번째 취소 포함), `docs/configuration.md` 의 `RCM_LABEL` (RQ11 · RQ39) | PR2 | 1 | 끝 (#387) |
+| 9 | 웹 머신 절 묶기 · 낱말 · node 시험 · 브라우저 시험 (RQ24 · RQ25 · RQ35 · RQ62 · RQ63) | PR5 | 1 | 구현 · 격리 검증 끝, 통합 PR 의 rcm/ci 대기 |
+| 10 | `rcm presets --keys`, 개발 설치 거절, `--json` 과 배타 (RQ12 · RQ13 · RQ14 · RQ45) | PR3 | PR1 · PR2 머지, 짓는 PR 셋 미만 | 구현 · 격리 검증 끝, 통합 PR 의 rcm/ci 대기 |
+| 11 | `rcm skills install` 의 사본 갱신(경로 `lstat` · `.bak` 이름 고르기 · 권한 `0o777` · 실패 때 임시 파일 지우기 · 보통 파일이 아닌 경로의 끝줄) · docstring · include 이름 불일치 잠금 · 한국어 거울 (RQ15 · RQ16 · RQ40 · RQ69 · RQ70) | PR3 | 10 | 구현 · 격리 검증 끝, 통합 PR 의 rcm/ci 대기 |
+| 12 | 원격 워커 두 구현의 자재화 줄 전송, Rust 시험 단언 고침 · 자격 시험, `rcm logs` 끝까지 읽기와 멈춤 조건, 찾기 줄 잠금, 한국어 거울 (RQ17 · RQ18 · RQ31 · RQ32 · RQ41 · RQ64 · RQ65 · RQ66 · RQ67) | PR4 | PR2 머지, 짓는 PR 셋 미만 | 구현 · 격리 검증 끝, 통합 PR 의 rcm/ci 대기 |
+| 13 | 병렬 포트 문서 · 하한 문서(영어 · 한국어) · 그 시험 (RQ19 · RQ20 · RQ21 · RQ47). `git diff --stat origin/dev...HEAD -- src/` 가 비어 있음을 P3 검토가 확인 | PR6 | PR2 머지, 짓는 PR 셋 미만 | 구현 · 격리 검증 끝, 통합 PR 의 rcm/ci 대기 |
 | 14 | 1.0.1 판 올림 · CHANGELOG · 설치 표식 | PR7 | 2~13 | 대기 |
 | 15 | dev → main · 태그 · 운영 반영(오너 승인 Q12) | PR7 | 14 | 대기 |
 | 16 | CJ25 실기 (RQ30) | PR7 | 15 | 대기 |
@@ -1050,4 +1050,21 @@ RQ36 은 쓰지 않는다.
 
 ## 13. 구현하며 바뀐 것 (Changed while implementing)
 
-비어 있다. 명세가 승인된 뒤 메인 세션만 이 절을 채운다.
+명세가 승인된 뒤 메인 세션만 이 절을 채운다.
+
+| PR | 바뀐 것 | 까닭 |
+|---|---|---|
+| PR2 (#387) | §7.2 의 `die … 1` 한 줄과 달리 `--abort` 의 취소 실패는 종료 3 이다 | §4.2 · §4.11 · RQ71 이 3 이고, 1 이면 릴리스 화면이 아직 도는 잡을 「그 단계에서 실패」로 가린다 |
+| PR2 (#387) | 감시기는 잡이 `retried` 가 되어도 다시 하기 키를 지운다 | 검토에서 찾았다. `TERMINAL` 에 `retried` 가 없어 보관 기한까지 매 회차 취소를 다시 보냈다 |
+| PR2 (#387) | 몇 변이의 닻을 짧은 줄로 옮기고 `--mine` 은 `_session_rows` 도우미를 거친다. `m15-cancel-unread-sends` 는 `return None` 으로 바꾼다 | 줄 길이 100 · `pass` 는 동작이 아니라 `UnboundLocalError` 로 실패한다 |
+| PR1 | F58 의 「`json.dumps` 가 0x7F 를 그대로 두고 `sanitize_text` 가 지운다」는 틀렸다. `json.dumps` 는 `\u007f` 로 적고 아무것도 지우지 않는다. RQ57 (d) 는 그 바이트를 기대한다 | 원칙(상한 아래는 기준 커밋과 같은 바이트)을 따랐다 |
+| PR1 | 비공개 도우미 둘 대신 `core/inputs.py` 의 `effective_max_length` 하나를 쓴다. 변이 `m15-status-max-length-bool-int-number` 는 `core/status.py` 가 아니라 `core/inputs.py` 에 걸린다 | 검증과 `/api/status` 가 한 곳에서 한도를 읽는다 |
+| PR1 | `docs/configuration.md` 의 긴 입력 절은 프리셋 예시 아래로 옮기지 않고, 예시 아래에 안내 두 줄과 링크를 둔다 | 옮기면 `tests/test_docs_m5s.py` 의 마커 목록 범위가 깨진다 |
+| PR5 | 머신 문서가 아직 오지 않았거나 실패했을 때 머리줄은 예전 「N machines」다 | 상태 요약에는 `host_key` 가 없어 컴퓨터 수를 모른다(검토 F1) |
+| PR5 | node 결과를 잇는 pytest 를 `tests/test_web_machines_group_m15.py` 에 둔다 | 명세에 자리가 없었다 |
+| PR3 | 짧은 쓰기를 실패로 다루고(종료 2) 바꿔 넣기 전에 `fsync` 한다. 변이 둘을 더했다 | 검토에서 찾았다. 디스크가 차면 잘린 사본이 들어갔다 |
+| PR3 | `--keys` · `skills install` 문서의 줄 목록은 표가 아니라 목록이다 | `tests/test_docs_front_door.py` 가 commands 절의 표를 명령 줄로 읽는다 |
+| PR4 | RQ65 가짜 서버는 같은 경로 · 위치를 두 번째로 받으면 500 을 준다 | 그래야 `m15-logs-no-progress-loops` 변이가 시험 시간 제한이 아니라 곧바로 종료 2로 죽는다 |
+| PR6 | 하한 문단은 「통신 규약이 깨질 때만 오른다」를 기본 하한에만 말하고, 서버가 보내는 값은 기본 하한과 기능 하한(취소 0.2.7 · `[presets.retry]` 0.10.0) 가운데 가장 높은 값이라고 쓴다. §4.6 의 같은 문장도 이렇게 읽는다 | 검토에서 찾았다. `server.py` 의 `_min_client_version` 이 그렇게 고른다 |
+| PR6 | RQ19 장치는 `Stack` 이 아니라 lanes 2 인 프로세스 안 서버다 | `Stack` 의 워커는 lanes 1 이다 |
+| 묶음 | PR1 · PR5 · PR3 · PR4 · PR6 은 겹쳐 쌓아 통합 PR 하나로 `rcm/ci` 를 한 번 돌린다 | 오너 지시(2026-12-16): CI 가 너무 오래 걸린다. 덧붙임 충돌이 PR 마다 전체 검사를 다시 부르고 있었다 |

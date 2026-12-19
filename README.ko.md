@@ -46,7 +46,7 @@
 돌릴 수도 있습니다. [Windows 에 바로](docs/usage.ko.md#windows) 깔거나
 [WSL 안에](docs/usage.ko.md#windows-wsl) 깝니다.
 
-Status: **v1.0.0**. 바뀐 내용은 [변경 이력](CHANGELOG.md)에 있습니다.
+Status: **v1.0.1**. 바뀐 내용은 [변경 이력](CHANGELOG.md)에 있습니다.
 
 ## 동작 방식
 

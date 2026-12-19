@@ -178,6 +178,53 @@ def test_machines_table_and_new_reasons_never_scroll_sideways(page, tmp_path):
     )
 
 
+LONG_WORKER = "build-farm-mac-studio-m4-ultra-rack3-slot12-" + "x" * 40  # 끊김 없는 84자
+
+# 이름 칸(`.mcell`) 안의 자식이 칸 오른쪽을 넘는지 — 넘친 칩은 옆 칸 위에 그려진다
+CELL_JS = """
+[...document.querySelectorAll('#machines td.mname .mcell')].map((cell) => {
+  const c = cell.getBoundingClientRect();
+  const row = cell.closest('tr');
+  return {
+    id: row.dataset.machine,
+    down: row.classList.contains('down'),
+    same: !!cell.querySelector('.msame'),
+    cellRight: c.right,
+    kids: [...cell.children].map((k) => ({
+      cls: k.className.replace(/\\s+/g, ' '), left: k.getBoundingClientRect().left,
+      right: k.getBoundingClientRect().right, width: k.getBoundingClientRect().width,
+    })),
+  };
+})
+"""
+
+
+def test_a_down_worker_in_a_group_with_a_long_name_keeps_its_chips_inside_its_cell(page, tmp_path):
+    """M15 F2 — 꺼진 워커(`.mdown`)가 같은 컴퓨터 묶음의 둘째 줄(`.msame`)이면 칩이 둘이다.
+    이름이 긴 줄에서 이름 몫을 한 칩 폭만 비우면 둘째 칩이 칸 밖으로 나가 옆 칸 위에 그려진다."""
+    machines = json.loads((FIXTURES / "machines-m5n.json").read_text())
+    worker = next(m for m in machines["machines"] if m["id"] == "mac2-worker")
+    worker["alive"] = False
+    worker["display_name"] = LONG_WORKER
+    delta = datetime.now(UTC).replace(microsecond=0) - FIXTURE_NOW
+    page.route("GET", "/api/machines", shifted(machines, delta))
+    got: dict[tuple[int, str], list[dict]] = {}
+    with Chrome(tmp_path / "chrome-m5n-down-same", window="1280,900") as c:
+        for width, lang in CASES:
+            c.viewport(width, 900, mobile=width <= PHONE_MAX)
+            c.open(url(page, lang), ready_js=ready(lang))
+            assert c.eval(OPEN_JS) is True
+            time.sleep(0.2)
+            got[(width, lang)] = c.eval(CELL_JS)
+    for (width, lang), cells in got.items():
+        row = next(x for x in cells if x["id"] == "mac2-worker")
+        assert row["down"] and row["same"], (lang, width, row)
+        assert any("mdown" in k["cls"] for k in row["kids"]), (lang, width, row)
+        for k in row["kids"]:
+            over = k["right"] - row["cellRight"]
+            assert over <= 1, (f"{lang}@{width}: {k['cls']} 이 이름 칸 밖으로 {over:.1f}px", row)
+
+
 def test_machines_table_is_collapsed_and_has_no_recheck_without_admin(page, tmp_path):
     with Chrome(tmp_path / "chrome-m5n-collapsed", window="1240,900") as c:
         c.open(url(page, "ko"), ready_js=ready("ko"))

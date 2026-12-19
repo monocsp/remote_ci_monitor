@@ -1776,7 +1776,9 @@ def _claim_of(job_id: int, argv: list[str], *, irreversible: bool) -> dict[str, 
 
 
 def _run_claimed(w: RemoteWorker, claim: dict[str, Any]) -> None:
-    w._materialize = lambda spec, job: spec.workspace.mkdir(parents=True, exist_ok=True)
+    w._materialize = lambda spec, job, observer=None: spec.workspace.mkdir(
+        parents=True, exist_ok=True
+    )
     t = threading.Thread(target=w.run_claimed, args=(1, claim), daemon=True)
     t.start()
     t.join(20)
@@ -1957,7 +1959,7 @@ def test_rl43_a_worker_error_before_anything_was_launched_says_the_group_is_gone
     w = _worker(tmp_path, fake)
     w.prepare_sessions()
 
-    def broken(spec: Any, job: Any) -> None:
+    def broken(spec: Any, job: Any, observer: Any = None) -> None:
         raise RuntimeError("materialize broke")
 
     w._materialize = broken  # type: ignore[method-assign]

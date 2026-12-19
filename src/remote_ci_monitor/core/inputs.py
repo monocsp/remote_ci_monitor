@@ -26,6 +26,18 @@ class InputError(ValueError):
     """입력이 스키마에 맞지 않는다. 메시지는 사용자에게 그대로 보여도 된다."""
 
 
+def effective_max_length(spec: InputSpec) -> int | None:
+    """입력 하나의 실효 길이 상한. 상한을 정하는 곳은 여기 하나다(검증 · `/api/status`).
+
+    bool · int 는 길이 상한이 없어 None. 그 밖은 선언값(M15 결정 727), 없으면 이름 규칙이다.
+    """
+    if spec.type in ("bool", "int"):  # mutcheck: m15-status-max-length-bool-int-number
+        return None
+    if spec.max_length is not None:  # mutcheck: m15-input-declared-limit-ignored
+        return spec.max_length
+    return MAX_LONG_INPUT_LENGTH if spec.name in LONG_INPUTS else MAX_INPUT_LENGTH
+
+
 def _coerce(preset: str, spec: InputSpec, raw: Any) -> str | bool | int:
     where = f"preset '{preset}' input '{spec.name}'"
     if spec.type == "bool":
@@ -53,8 +65,8 @@ def _coerce(preset: str, spec: InputSpec, raw: Any) -> str | bool | int:
     if isinstance(raw, bool) or not isinstance(raw, str | int):
         raise InputError(f"{where}: expected a string, got {type(raw).__name__}")
     value = str(raw)
-    limit = MAX_LONG_INPUT_LENGTH if spec.name in LONG_INPUTS else MAX_INPUT_LENGTH
-    if len(value) > limit:
+    limit = effective_max_length(spec)
+    if limit is not None and len(value) > limit:
         raise InputError(f"{where}: value longer than {limit} characters")
     if "\0" in value or "\n" in value:
         raise InputError(f"{where}: value must not contain newlines or NUL")

@@ -3875,7 +3875,10 @@ class RemoteWorker:
                 self._tree_cache = cache
         return self._tree_cache
 
-    def _materialize(self, spec: RunSpec, job: Job) -> None:
+    def _materialize(
+        self, spec: RunSpec, job: Job, observer: _RemoteObserver | None = None
+    ) -> None:
+        # `observer` 가 있으면 git_ref 갈래의 줄을 서버 로그에도 준다(M15 §4.5).
         if spec.workspace.exists():
             shutil.rmtree(spec.workspace, ignore_errors=True)
             _clear_windows(spec.workspace)
@@ -3893,6 +3896,10 @@ class RemoteWorker:
                         fh.write(line.encode("utf-8", errors="replace") + b"\n")
                 except OSError:
                     pass
+                if observer is not None:
+                    # 같은 바이트를 서버 로그로도 보낸다 — 로컬 레인의 로그와 같은 꼴(M15 결정 737)
+                    data = (line + "\n").encode("utf-8", errors="replace")
+                    observer.output(data)  # mutcheck: m15-remote-materialize-lines-local-only
 
             prepare_git_ref(
                 job,
@@ -4032,7 +4039,7 @@ class RemoteWorker:
                 observer,
                 now_fn=self.now_fn,
                 environ=self.environ,
-                materialize=lambda s: self._materialize(s, job),
+                materialize=lambda s: self._materialize(s, job, observer=observer),
                 mono_fn=self.mono_fn,  # mutcheck: runner-own-monotonic-clock
             )
             observer.result = result

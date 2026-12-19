@@ -81,7 +81,9 @@ web UI after the profile exists (`rcm-store-connect` lists which ones).
   The live `server.toml` on the build machine is **never** edited by a skill. Verification always
   runs on a candidate: `python3 scripts/rcm/rcm_candidate.py --server <server.toml> --repo <name>
   --check` (installed by `rcm-store-connect`) merges the two fragments into a temporary copy and runs
-  `rcm check` on it.
+  `rcm check` on it. The helper's template lives at `rcm-store-connect/templates/rcm_candidate.py`
+  (not under `rcm-connect/templates/`); `rcm skills install --into .` rewrites the project's marked
+  copy `scripts/rcm/rcm_candidate.py` from it and keeps the old bytes in `rcm_candidate.py.bak`.
 
 ## What the human still fills in
 

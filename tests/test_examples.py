@@ -364,3 +364,25 @@ def test_docs_show_both_ways_to_name_a_failure():
     assert "examples/preset/name-failures.sh" in sec
     assert "by design" in sec
     assert "never parses" in sec
+
+
+# ── M15 PR1: max_length (RQ38) ───────────────────────────────────────────────
+
+TEMPLATE_TOML = ROOT / "src" / "remote_ci_monitor" / "templates" / "server.toml"
+
+
+@needs_git
+def test_rq38_example_declares_max_length_and_matches_the_template():
+    cfg = load_server_config(SERVER_TOML, environ={})
+    device = next(i for i in cfg.preset("qa-smoke").inputs if i.name == "device")
+    assert device.max_length == 64
+    # 「Input keys」 주석 묶음이 새 키를 적는다
+    lines = SERVER_TOML.read_text().splitlines()
+    start = next(n for n, ln in enumerate(lines) if ln.startswith("# Input keys:"))
+    block = [lines[start]]
+    for ln in lines[start + 1 :]:
+        if not ln.startswith("#"):
+            break
+        block.append(ln)
+    assert "max_length" in " ".join(block), block
+    assert SERVER_TOML.read_bytes() == TEMPLATE_TOML.read_bytes()

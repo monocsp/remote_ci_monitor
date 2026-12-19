@@ -2599,7 +2599,7 @@ impl Worker {
         let failed_tree: Mutex<Option<tree::Failure>> = Mutex::new(None);
         let materialize = |s: &RunSpec| -> Result<(), RunFailure> {
             let made = if s.source.mode == "git_ref" {
-                self.materialize_git(s, job_id)
+                self.materialize_git(s, o)
             } else {
                 tree::materialize_tree(&self.client, self.data(), job_id, &s.workspace)
             };
@@ -2673,8 +2673,11 @@ impl Worker {
 
     /// git_ref 잡의 워크스페이스(Python `_materialize` 의 git_ref 갈래). 저장소는 **이 워커의**
     /// `[[repos]]` 에서 찾는다 — 토큰은 선을 타지 않는다. 없으면 고칠 설정이 워커 쪽이라
-    /// `repo_missing` + `where = worker`. git 이 남기는 줄은 그 잡의 로그 파일로 간다
-    fn materialize_git(&self, s: &RunSpec, job_id: u64) -> Result<(), tree::Failure> {
+    /// `repo_missing` + `where = worker`. git 이 남기는 줄은 그 잡의 로그 파일과 관찰자(서버 로그)로
+    /// 간다(M15 §4.5)
+    fn materialize_git(&self, s: &RunSpec, o: &Arc<Observed>) -> Result<(), tree::Failure> {
+        use runner::Observer as _;
+        let job_id = o.job_id;
         if s.workspace.exists() {
             let _ = std::fs::remove_dir_all(&s.workspace);
         }
@@ -2696,11 +2699,15 @@ impl Worker {
             std::fs::create_dir_all(parent).map_err(tree::Failure::Io)?;
         }
         let log_path = s.log_path.clone();
+        let ob = Arc::clone(o);
         let log = move |line: &str| {
             use std::io::Write as _;
+            let bytes = format!("{line}\n");
             if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&log_path) {
-                let _ = f.write_all(format!("{line}\n").as_bytes());
+                let _ = f.write_all(bytes.as_bytes());
             }
+            // 같은 바이트를 서버 로그로도 보낸다 — 파일 열기가 실패해도 보낸다
+            let _ = ob.output(bytes.as_bytes()); // mutcheck: rs-m15-git-lines-local-only
         };
         let home = std::env::var("HOME").ok();
         let sha = field("sha");
@@ -7310,10 +7317,35 @@ mod tests {
         let log = log_of(&srv);
         assert!(log.contains(&format!("one\n{first}\n")), "{log:?}");
         assert!(data.join("mirrors/app/HEAD").is_file());
-        // git 이 남긴 줄은 그 잡의 로그 파일로(Python `_materialize` 의 `_log`)
+        // git 이 남긴 줄은 그 잡의 로그 파일과 서버 로그로(Python `_materialize` 의 `_log`)
         let local = std::fs::read_to_string(data.join("jobs/1/log.txt")).unwrap();
         assert!(local.starts_with("[rcm] fetching main from app\n"), "{local}");
         assert!(!srv.requests().iter().any(|r| r.request_line().contains("/tree ")), "a git_ref job asked for a snapshot");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn rq32_worker_git_ref_lines_reach_the_server() {
+        // M15 RQ32 — 워커가 자재화하며 남기는 줄은 서버 로그에도 간다. 로컬 레인의 로그와 같은 꼴로
+        // 첫 줄이 가져오는 줄이고, 체크아웃 줄은 스크립트 출력보다 앞에 온다. 워커 쪽 파일에도 그대로 남는다
+        let d = git::tests::tmp("worker-rq32");
+        let (remote, first, _second) = git::tests::remote(&d);
+        let srv = job_server(git_claim("app", "main", &first), Vec::new());
+        let data = d.join("data");
+        let repos = vec![handoff::Repo { name: "app".into(), url: remote.display().to_string(), token_file: None }];
+        let (w, logs) = git_worker(&srv.url(), &data, repos);
+        assert_eq!(run_worker(&w), Ok(0));
+        let fin = finish_of(&srv);
+        assert!(fin.contains(r#""outcome": "succeeded", "exit_code": 0"#), "{fin} {:?}", logs.lock().unwrap());
+        let log = log_of(&srv);
+        assert!(log.starts_with("[rcm] fetching main from app\n"), "{log:?}");
+        let checked = format!("[rcm] checked out {}\n", &first[..7]);
+        let at = log.find(&checked).unwrap_or_else(|| panic!("no checkout line in {log:?}"));
+        assert_eq!(log.matches(&checked).count(), 1, "{log:?}");
+        let out = log.find("one\n").unwrap_or_else(|| panic!("no script output in {log:?}"));
+        assert!(at < out, "the checkout line must come before the script output: {log:?}");
+        let local = std::fs::read_to_string(data.join("jobs/1/log.txt")).unwrap();
+        assert!(local.starts_with("[rcm] fetching main from app\n"), "{local}");
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -7365,7 +7397,9 @@ mod tests {
         );
         assert!(!fin.contains(gone.to_str().unwrap()), "the remote path is in the public summary");
         let log = log_of(&srv);
-        assert!(log.starts_with("[rcm] git fetch failed (exit 128) — see the job log\n"), "{log:?}");
+        // 자재화 줄이 서버 로그의 첫 줄이 되고(M15 §4.5), 실패 줄은 그 뒤에 온다
+        assert!(log.starts_with("[rcm] fetching main from app\n"), "{log:?}");
+        assert!(log.contains("[rcm] git fetch failed (exit 128) — see the job log\n"), "{log:?}");
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -7384,6 +7418,8 @@ mod tests {
         let (w, _logs) = git_worker(&srv.url(), &d.join("data"), repos);
         assert_eq!(run_worker(&w), Ok(0));
         assert!(finish_of(&srv).contains(r#""outcome": "succeeded""#));
+        // 자재화 줄이 서버 로그에 간다 — 저장소 이름만 있고 URL 도 토큰도 없다(M15 RQ67)
+        assert!(log_of(&srv).contains("[rcm] fetching main from app\n"), "{}", log_of(&srv));
         for r in srv.requests() {
             assert!(!String::from_utf8_lossy(&r.body).contains(&secret), "{}", r.request_line());
             assert!(!r.request_line().contains(&secret));
@@ -7466,6 +7502,7 @@ mod tests {
         assert!(fin.contains(r#""outcome": "succeeded""#), "{fin}");
         let log = log_of(&srv);
         assert!(log.contains("one\n") && log.contains("ws-clean\n"), "{log:?}");
+        assert!(log.contains("[rcm] fetching main from app\n"), "{log:?}");
         let check = |srv: &crate::http::testserver::Server, logs: &Logs, data: &Path| {
             for r in srv.requests() {
                 let body = String::from_utf8_lossy(&r.body).into_owned();

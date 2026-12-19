@@ -623,13 +623,14 @@ def _golden_digest() -> str:
     return digest.hexdigest()
 
 
-#: 이 PR 이 시작할 때(`7febfe5`) `tests/golden/worker/` 의 내용 해시 — 한 바이트도 고치지 않았다
+#: `tests/golden/worker/` 의 내용 해시 — M13 PR 은 한 바이트도 고치지 않았다. M15 PR4 가 원격 워커의
+#: 자재화 줄을 서버 로그로 보내며 git_ref 골든의 `log_bytes` 를 다시 기록해 값이 바뀌었다
 GOLDEN_WORKER_DIGEST = "".join(
     [
-        "37e40ce999a1e372",
-        "a919be26620a580b",
-        "014b668846221372",
-        "9fa8373d63c9d530",
+        "9d238fa7a3d53b60",
+        "4030e4e94696e77e",
+        "a39a4de5e0853a08",
+        "ba921e12e18a14b1",
     ]
 )
 
