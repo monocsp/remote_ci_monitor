@@ -426,3 +426,32 @@ def test_the_operation_lock_name_is_not_the_record_lock_name():
     assert installed.OPERATION_MUTEX_NAME.startswith("Global\\")
     assert installed.OPERATION_MUTEX_NAME != installed.MUTEX_NAME
     assert installed.OPERATION_SECONDS > 0
+
+
+def test_an_unknown_step_with_nothing_done_keeps_the_files_and_does_not_say_nothing_changed(
+    home,  # noqa: F811
+    tmp_path,
+):
+    # R4: `done` 이 비어도 「아무것도 안 바뀌었다」가 아니다 — 모름이면 파일을 되돌리지 않는다
+    def unknown(req):
+        return elevated.Outcome(
+            1,
+            ["result unknown: the task t — registering did not finish"],
+            failed=["result unknown: the task t — registering did not finish"],
+            unknown=True,
+            unknown_steps=["the task t"],
+        )
+
+    win = Win(tmp_path, outcome=unknown)
+    assert win.setup() == 1
+    assert win.config.exists() and win.service.exists()
+    assert "result unknown" in win.text and "nothing was changed" not in win.text, win.text
+
+
+def test_token_commands_in_windows_mode_quote_only_what_powershell_needs():
+    plain = core.token_commands(
+        Path(r"C:\Tools\rcm.exe"), Path(r"C:\cfg\server.toml"), windows=True
+    )
+    assert plain[0] == r"C:\Tools\rcm.exe token --config C:\cfg\server.toml add CLIENT_NAME"
+    quoted = core.token_commands(Path(r"C:\O'Neil\rcm.exe"), Path(r"C:\cfg\s.toml"), windows=True)
+    assert quoted[0].startswith(r"& 'C:\O''Neil\rcm.exe' token --config ")

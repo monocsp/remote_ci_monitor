@@ -1381,9 +1381,7 @@ def launch(
         )
     try:
         code = run_elevated(python, arguments)
-    except (
-        winapi.MayHaveHappened
-    ) as e:  # 프로세스는 떴다 — 끝을 보지 못했다. 시작 실패가 아니다(H2)
+    except winapi.MayHaveHappened as e:  # H2: 프로세스는 떴다 — 시작 실패가 아니다
         return Outcome(
             1,
             [

@@ -3046,9 +3046,8 @@ def _network_plan(
     if reverting:
         try:
             recorded = world.recorded_networks()
-        except (
-            OSError
-        ) as e:  # 읽지 못한 기록으로는 어느 망을 둘지 정하지 못한다 — 건드리지 않는다(H8)
+        except OSError as e:
+            # 읽지 못한 기록으로는 어느 망을 둘지 정하지 못한다 — 건드리지 않는다(H8)
             plan.keep_all = True
             reverting = False
             plan.warnings.append(
@@ -3248,9 +3247,8 @@ def _apply_boot(plan: Plan, world: World, written: list[tuple[Planned, bytes | N
     if outcome.refused or not outcome.done:
         with _config_held(plan, world):  # 되돌리는 동안 다른 setup 이 같은 파일을 쓰지 못하게
             _restore(plan, written, _plain_write())
-        if (
-            plan.unrestored
-        ):  # 되돌리지 못한 파일이 있으면 「아무것도 안 바뀌었다」고 하지 않는다(M6)
+        # 되돌리지 못한 파일이 있으면 「아무것도 안 바뀌었다」고 하지 않는다(M6)
+        if plan.unrestored:
             raise SetupFailed(
                 f"{lines}\n{_left(plan)}; the administrator step itself changed nothing"
             )

@@ -270,10 +270,14 @@ def test_wm39_a_worker_role_never_asks_for_the_administrator_step(home, tmp_path
     assert win.requests == [] and "profiles" not in win.events
 
 
-def test_wm39_other_platforms_are_unchanged(home, tmp_path):
-    win = Win(tmp_path, platform="darwin", elevate=lambda req: pytest.fail("no elevation here"))
+@pytest.mark.parametrize("platform", ["darwin", "linux"])
+def test_wm39_other_platforms_are_unchanged(home, tmp_path, platform):
+    win = Win(tmp_path, platform=platform, elevate=lambda req: pytest.fail("no elevation here"))
     assert win.setup() == 0
     assert win.requests == []
+    # 서비스 파일은 그 플랫폼의 것이다 — 작업 스케줄러 XML 이 아니다
+    if win.service.exists():
+        assert "<Task" not in win.service.read_text(encoding="utf-8")
 
 
 def test_a_store_python_writes_nothing_for_a_server_either(home, tmp_path):
