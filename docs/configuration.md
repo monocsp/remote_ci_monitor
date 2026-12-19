@@ -1918,18 +1918,25 @@ worker_binaries_dir = "~/.local/share/rcm/worker-binaries"
 ```
 
 The folder holds one subfolder per rcm version, laid out like the release assets
-(`rcmw-aarch64-apple-darwin` and `SHA256SUMS` on the release page):
+(`rcmw-aarch64-apple-darwin`, `rcmw-x86_64-pc-windows-msvc.exe` and `SHA256SUMS` on the release page):
 
 ```
 worker-binaries/
   0.14.0/
-    SHA256SUMS                    # <sha256>  aarch64-apple-darwin/rcmw
-    aarch64-apple-darwin/rcmw     # the release asset rcmw-aarch64-apple-darwin, chmod +x
+    SHA256SUMS                          # two lines, one per binary below
+    aarch64-apple-darwin/rcmw           # <sha256>  aarch64-apple-darwin/rcmw
+                                        # the release asset rcmw-aarch64-apple-darwin, chmod +x
+    x86_64-pc-windows-msvc/rcmw.exe     # <sha256>  x86_64-pc-windows-msvc/rcmw.exe
+                                        # the release asset rcmw-x86_64-pc-windows-msvc.exe
 ```
+
+A coordinator on any operating system serves both: the folder is for the workers, not for the
+machine the coordinator runs on. A folder with only one of the two lines serves only that one;
+a worker on the other platform gets the `404 no_worker_binary` below and runs the Python worker.
 
 The one-line installer does this for a coordinator it sets up and upgrades: it writes
 `worker_binaries_dir` (`~/.local/share/rcm-install/worker-binaries`) when the key is missing and
-puts the release's `rcmw` and `SHA256SUMS` in the version folder
+puts the release's two `rcmw` binaries and `SHA256SUMS` in the version folder
 ([what it does](operating.md#the-coordinator-role-of-the-one-line-installer)).
 
 `shasum -a 256 -c SHA256SUMS`, run inside the version folder, checks the copy. A binary built
@@ -1937,8 +1944,9 @@ with `cargo build --release --locked` in `rust/` works the same way, with its ow
 A file downloaded with a browser carries the quarantine attribute; remove it with
 `xattr -d com.apple.quarantine aarch64-apple-darwin/rcmw`.
 
-The server serves only its own version, at `GET /worker/binary/aarch64-apple-darwin`, to worker
-tokens; the answer carries the sha256 from `SHA256SUMS`. With no file, a file the server cannot
+The server serves only its own version, at `GET /worker/binary/<target>` (for example
+`GET /worker/binary/aarch64-apple-darwin`), to worker tokens; the answer carries the sha256 from
+`SHA256SUMS`. With no file, a file the server cannot
 open (check its mode and owner), no `SHA256SUMS` line or no `worker_binaries_dir`, it answers
 `404` with the code `no_worker_binary`. Only macOS on Apple
 silicon (`aarch64-apple-darwin`, the file `rcmw`) and Windows on x64 (`x86_64-pc-windows-msvc`, the
@@ -1967,7 +1975,7 @@ place, from the same check the route uses:
 
 ```
 warn  local rcmw    no rcmw 0.14.0 for aarch64-apple-darwin in /…/worker-binaries — Rust workers will run the Python worker
-ok    local rcmw    0.14.0 · aarch64-apple-darwin · /…/worker-binaries
+ok    local rcmw    0.14.0 · aarch64-apple-darwin · x86_64-pc-windows-msvc · /…/worker-binaries
 ```
 
 When the file is there but the server cannot open it, the row names the file and the reason, and
@@ -1979,9 +1987,11 @@ warn  local rcmw    no rcmw 0.14.0 for aarch64-apple-darwin: cannot read /…/wo
 ```
 
 The row is a warning, not a failure, so the exit code does not change, and there is no row when
-`worker_binaries_dir` is not set. Each tagged release builds `rcmw` on a macOS runner, runs the
-smoke test on that exact file and only then attaches it to the release with `SHA256SUMS`; when the
-smoke test fails, neither the release nor the wheel is published.
+`worker_binaries_dir` is not set. A row is `ok` only when every served target is in place (the
+`ok` line above lists both); a missing Windows binary is a `warn` of its own. Each tagged release
+builds `rcmw` on a macOS runner and `rcmw.exe` on a Windows x64 runner, runs the smoke test on
+each exact file and only then attaches the two files to the release with a two-line `SHA256SUMS`;
+when either smoke test fails, neither the release nor the wheel is published.
 
 **Following the server's version.** A worker installed from a wheel runs the server's version
 of `rcm`, as a session does. When it starts, it asks the server for its version (always afresh)

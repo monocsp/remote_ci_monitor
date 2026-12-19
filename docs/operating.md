@@ -421,13 +421,16 @@ Run with `--role coordinator` or `--role coordinator-worker` — or with no role
 nobody answers, when the installer becomes the coordinator by itself — the installer also does
 this, and nothing else, for the coordinator:
 
-- **The Rust worker binary.** It fetches `rcmw-aarch64-apple-darwin` and `SHA256SUMS` of its own
-  release from GitHub, compares the binary with the `aarch64-apple-darwin/rcmw` line (and each
-  asset with the `digest` GitHub reports; `SHA256SUMS` is not taken without one), and puts them in
-  `~/.local/share/rcm-install/worker-binaries/<version>/` with mode 0755, after looking at every
-  folder on the way: a symbolic link, a path that is not a folder or a folder that is not yours
-  stops it. The same folder is written to `worker_binaries_dir` in `server.toml`. When anything
-  fails it prints `Rust workers will run the Python worker` and the exit code stays what it was.
+- **The Rust worker binaries.** It fetches `rcmw-aarch64-apple-darwin`,
+  `rcmw-x86_64-pc-windows-msvc.exe` and `SHA256SUMS` of its own release from GitHub, compares each
+  binary with its line (`aarch64-apple-darwin/rcmw`, `x86_64-pc-windows-msvc/rcmw.exe`; and each
+  asset with the `digest` GitHub reports; `SHA256SUMS` is not taken without one), and puts the
+  ones that match in `~/.local/share/rcm-install/worker-binaries/<version>/` with mode 0755, after
+  looking at every folder on the way: a symbolic link, a path that is not a folder or a folder that
+  is not yours stops it. The same folder is written to `worker_binaries_dir` in `server.toml`. The
+  macOS binary is required; the Windows one is placed when the release has it, and a release from
+  before it existed is installed without a word about it. When anything fails it prints `Rust
+  workers will run the Python worker` and the exit code stays what it was.
 - **Version probes.** For each commented `[[probes]]` and `[[tools]]` group of the template whose
   program is found on the service's `PATH`, the comment is removed. A `server.toml` that already
   holds a `[[probes]]` table is left as it is.

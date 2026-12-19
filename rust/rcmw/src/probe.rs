@@ -223,8 +223,7 @@ pub fn run_probe(probe: &Probe, env: &[(String, String)], _shim: &Shim<'_>, live
     let missing = || normalize(None, None, true, false);
     let var = |name: &str| env.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.clone());
     let Some(exe) = probe.argv.first() else { return missing() };
-    let here = std::env::current_dir().unwrap_or_default();
-    let resolved = crate::runner::windows_candidates(exe, var("PATH").as_deref(), var("PATHEXT").as_deref(), &here)
+    let resolved = crate::runner::windows_candidates(exe, var("PATH").as_deref(), var("PATHEXT").as_deref())
         .into_iter()
         .find(|c| c.is_file());
     let Some(resolved) = resolved else { return missing() };

@@ -875,6 +875,13 @@ def _clean(
         state, fds = _check_workers(data, own_session, log)
         if state is not None:
             return CleanResult(state, kept=[str(config), str(data)])
+        if winapi.IS_WINDOWS:  # mutcheck: win-leave-keeps-session-locks-while-moving
+            # 폴더 안에 열린 핸들이 있으면 Windows 는 그 폴더를 옮기지 못한다(액세스 거부).
+            # 죽은 세션의 잠금을 쥔 채로는 `worker-sessions` 를 못 옮기므로 놓고 옮긴다.
+            # 그 틈에 누가 열면 옮기기가 막혀 `in_use` 로 남는다(결정 754 — 제자리 삭제는 없다)
+            for fd in fds:
+                os.close(fd)
+            fds.clear()
         try:
             with config_lock.hold(config, say=log, stop=stop):
                 if _still_ours(config, token_sha256) is None:

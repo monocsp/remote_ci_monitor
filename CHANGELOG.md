@@ -56,6 +56,12 @@ of a key bumps that number and is listed here.
 - **The host sample of a Windows machine.** `os` is `windows`, `load` is always `null` because Windows
   has no load average, and `cpu` is `null` in the first sample after a start. Memory, disk and an
   NVIDIA GPU are measured; the list of top processes is empty.
+- **Each tagged release builds, tests and publishes `rcmw.exe` for Windows.** The release workflow builds it
+  on a Windows x64 runner with the same pinned toolchain and `--locked`, strips the build machine's paths
+  from the file, and runs a smoke test on that exact file (its version, a registration, one job, no
+  paths left). The file is attached as `rcmw-x86_64-pc-windows-msvc.exe` next to the macOS one, and
+  `SHA256SUMS` has a line for each (`x86_64-pc-windows-msvc/rcmw.exe` is the one a coordinator serves).
+  Neither the release nor the wheel is published unless both smoke tests pass. (M17)
 
 ### Changed
 
@@ -98,6 +104,11 @@ of a key bumps that number and is listed here.
   a Windows executable is refused. Jobs get the same base environment (`SystemRoot`, `TEMP`, ...) as
   under the Python worker, and the worker's configuration travels in a private file that disappears once
   `rcmw.exe` has read it. (M17)
+- **The one-line installer puts both `rcmw` binaries on a coordinator, and `rcm check` looks for both.**
+  A coordinator serves the Windows worker whatever system it runs on, so the installer now fetches
+  `rcmw-x86_64-pc-windows-msvc.exe` too, checks it against its `SHA256SUMS` line and places it in the
+  version folder. A release from before the Windows file is installed as before, without a word. The
+  `local rcmw` row of `rcm check --config` lists both targets and warns when either is missing. (M17)
 
 ### Fixed
 
@@ -107,6 +118,29 @@ of a key bumps that number and is listed here.
 - **The 1.0.0 modules import on Windows.** `rcm` itself, the leave command and the worker helper failed
   with `No module named 'fcntl'`. On Windows their locks now use a byte past the end of the lock file,
   so another process can still read a locked file's contents. (M17)
+- **On Windows, a worker that leaves its coordinator removes its `worker-sessions` folder.** The cleanup
+  kept its own lock files open while it moved the folder aside, and Windows refuses to move a folder with
+  an open file in it (`access denied`), so the folder stayed and the leave ended with a list of kept
+  files. The cleanup now closes those locks first (the worker's own session lock and the locks of dead
+  sessions); if another program opens a file in that moment, the folder is still not deleted in place:
+  the result names it, the marker stays, and the next start or `rcm leave` finishes. (M17)
+- **On Windows, `rcmw.exe` reports the same host facts and host sample as the Python worker.** The
+  registration and the capability report carry the Windows release (`11`, `10`, `2022Server`), the
+  architecture (`x86_64`, `arm64`) and `null` for Rosetta, container, package manager and `os_like`;
+  the heartbeat carries the host sample (memory, CPU from the second sample on, `nvidia-smi` when it is
+  there; no load average, as before). Its host key is the machine's own id (`MachineGuid`), the same as
+  the Python worker's, so one machine is one host whichever worker runs. (M17)
+- **On Windows, `rcmw.exe` no longer starts a tool found through a relative `PATH` entry.** A `PATH`
+  entry such as `.` or `tools` (anything that does not start with a drive letter and a backslash, or
+  `\\server\share`) used to be searched under the job's folder, so a file of the same name in a
+  checkout could run in place of `git`, a probe or a preset's program. Only absolute entries are
+  searched now, the same as the Python worker. `nvidia-smi` is looked for in `%SystemRoot%\System32`
+  and `C:\Program Files\NVIDIA Corporation\NVSMI` before `PATH`, its output is read up to 64 KiB, and a
+  GPU reading that cannot be true (utilization above 100, a negative or overflowing memory size) is
+  dropped. When the process token cannot be read, `root` is sent as `null`, not `false`. (M17)
+- **`rcm check` says which line is missing when a served `rcmw` has no `SHA256SUMS` entry.** A binary that
+  is in the folder but has no `<target>/rcmw[.exe]` line used to look like a missing binary; the
+  `local rcmw` row and the server log now name the file and the missing line. (M17)
 
 ## [1.0.1] - 2026-12-16
 

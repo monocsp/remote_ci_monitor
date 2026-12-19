@@ -486,6 +486,9 @@ def clean_inside(args: Any, cfg: Any, worker: Any, env: Env | None = None) -> in
     log = env.log or _stderr
     worker.release_session_locks()
     worker.release_leave()
+    own = getattr(worker, "release_own_session", None)
+    if own is not None:  # mutcheck: leave-inside-keeps-the-own-session-lock
+        own()
     from remote_ci_monitor.leave import _CleanArgs
 
     sha = leave_marker.token_sha256(cfg.token)

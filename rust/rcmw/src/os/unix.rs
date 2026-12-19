@@ -84,9 +84,9 @@ pub fn home_dir() -> Option<PathBuf> {
 }
 
 /// 루트로 도는가(`euid == 0`)
-pub fn is_root() -> bool {
+pub fn is_root() -> Option<bool> {
     // SAFETY: geteuid 는 실패하지 않는다
-    unsafe { libc::geteuid() == 0 }
+    Some(unsafe { libc::geteuid() == 0 })
 }
 
 /// 논리 프로세서 수(`host.rs` 에서 옮겼다)
@@ -102,6 +102,26 @@ pub fn loadavg() -> Option<[f64; 3]> {
     // SAFETY: 세 칸 배열
     let n = unsafe { libc::getloadavg(l.as_mut_ptr(), 3) };
     (n == 3).then_some(l)
+}
+
+/// Windows 의 CPU 시간 — POSIX 에는 없다(리눅스는 `/proc/stat`, macOS 는 `top`)
+pub fn system_times() -> Option<(u64, u64, u64)> {
+    None
+}
+
+/// Windows 의 판 번호 — POSIX 에는 없다
+pub fn os_version() -> Option<(u32, u32, u32, bool)> {
+    None
+}
+
+/// Windows 의 `MachineGuid` — POSIX 는 `ioreg` · `machine-id` 를 쓴다
+pub fn machine_guid() -> Option<String> {
+    None
+}
+
+/// Windows 의 CPU 구조 이름 — POSIX 는 `uname -m` 을 쓴다
+pub fn machine() -> Option<String> {
+    None
 }
 
 /// 물리 메모리의 (전체, 쓸 수 있는) 바이트 — POSIX 는 `/proc` · `vm_stat` 으로 읽으므로 여기서는 모른다

@@ -623,14 +623,15 @@ def _golden_digest() -> str:
     return digest.hexdigest()
 
 
-#: `tests/golden/worker/` 의 내용 해시 — M13 PR 은 한 바이트도 고치지 않았다. M15 PR4 가 원격 워커의
-#: 자재화 줄을 서버 로그로 보내며 git_ref 골든의 `log_bytes` 를 다시 기록해 값이 바뀌었다
+#: `tests/golden/worker/` 의 내용 해시. M13 은 한 바이트도 고치지 않았다. M15 PR4 가 git_ref 골든의
+#: `log_bytes` 를 다시 기록했고, M17 R3 이 `allowed.json` 에 Windows 줄을 더했다(F50).
+#: LF 체크아웃 기준이다
 GOLDEN_WORKER_DIGEST = "".join(
     [
-        "9d238fa7a3d53b60",
-        "4030e4e94696e77e",
-        "a39a4de5e0853a08",
-        "ba921e12e18a14b1",
+        "f9038b16dbabe460",
+        "7ef4ae6c49707a12",
+        "14e3f7b53e55859a",
+        "646dd8299fd756cb",
     ]
 )
 

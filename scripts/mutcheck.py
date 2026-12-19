@@ -16821,7 +16821,10 @@ MUTANTS = (
         # (결정 391 · RW33 · PLAN 「fail-open 금지」)
         name="m5u-release-ignores-rcmw-smoke",
         path=".github/workflows/release.yml",
-        old="    needs: [smoke, rcmw-smoke]  # mutcheck: m5u-release-ignores-rcmw-smoke\n",
+        old=(
+            "    needs: [smoke, rcmw-smoke, rcmw-smoke-windows]"
+            "  # mutcheck: m5u-release-ignores-rcmw-smoke\n"
+        ),
         new="    needs: smoke\n",
         tests=(
             "tests/test_ci_release_workflow.py::"
@@ -16879,7 +16882,10 @@ MUTANTS = (
         # `pypi` 가 `rcmw-smoke` 를 기다리지 않는다 — 스모크가 빨개도 wheel 이 나간다(결정 391)
         name="m5u-pypi-ignores-rcmw-smoke",
         path=".github/workflows/release.yml",
-        old="    needs: [smoke, rcmw-smoke]  # mutcheck: m5u-pypi-ignores-rcmw-smoke\n",
+        old=(
+            "    needs: [smoke, rcmw-smoke, rcmw-smoke-windows]"
+            "  # mutcheck: m5u-pypi-ignores-rcmw-smoke\n"
+        ),
         new="    needs: smoke\n",
         tests=(
             "tests/test_ci_release_workflow.py::"
@@ -34971,6 +34977,468 @@ MUTANTS = (
         old="    mode = stat.S_IMODE(st.st_mode) & 0o777  # mutcheck: m15-skills-mode-high-bits-kept\n",  # noqa: E501
         new="    mode = stat.S_IMODE(st.st_mode) & 0o7777\n",
         tests=("tests/test_skills_refresh_m15.py::test_rq70d_high_mode_bits_are_not_carried",),
+    ),
+    # ── M17 R3 — 릴리스가 Windows rcmw.exe 를 싣고 설치기가 둘 다 둔다 ──
+    Mutant(
+        # `rcm check` 의 `local rcmw` 행이 macOS 만 본다 — Windows 판이 없어도 ok 다(WM81)
+        name="m17-check-targets-macos-only",
+        path="src/remote_ci_monitor/worker_binaries.py",
+        old="CHECK_TARGETS = SERVED_TARGETS\n",
+        new='CHECK_TARGETS = ("aarch64-apple-darwin",)\n',
+        tests=(
+            "tests/test_m17_r3_targets.py::test_wm81_the_check_targets_are_the_served_targets",
+            "tests/test_m17_r3_targets.py::"
+            "test_wm81_the_check_row_warns_for_a_windows_binary_the_release_did_not_place",
+        ),
+    ),
+    Mutant(
+        # Windows 러너가 아닌 arch 에서도 rcmw.exe 를 지어 x86_64 이름으로 올린다(WM84)
+        name="m17-rcmw-build-windows-takes-any-arch",
+        path=".github/workflows/release.yml",
+        old=(
+            '[ "$ARCH" = x86_64 ] || { echo "::error::rcmw-build-windows runs on $ARCH; the '
+            'published target is x86_64"; exit 1; }  '
+            "# mutcheck: m17-rcmw-build-windows-takes-any-arch\n"
+        ),
+        new="true\n",
+        tests=(
+            "tests/test_m17_r3_release.py::"
+            "test_wm84_the_windows_build_refuses_a_runner_that_is_not_x86_64",
+        ),
+    ),
+    Mutant(
+        # SHA256SUMS 에 Windows 줄이 없다 — 서버는 `no_worker_binary` 로 Python 워커를 돌린다(WM84)
+        name="m17-sha256sums-without-the-windows-line",
+        path=".github/workflows/release.yml",
+        old=(
+            "          sha256sum aarch64-apple-darwin/rcmw x86_64-pc-windows-msvc/rcmw.exe"
+            " | tee SHA256SUMS\n"
+        ),
+        new="          sha256sum aarch64-apple-darwin/rcmw | tee SHA256SUMS\n",
+        tests=(
+            "tests/test_m17_r3_release.py::"
+            "test_wm84_the_sums_step_writes_one_line_per_target_that_the_server_and_installer_read",
+        ),
+    ),
+    Mutant(
+        # Release 가 Windows 자산을 올리지 않는다 — 설치기가 받을 `….exe` 가 없다(WM84)
+        name="m17-release-uploads-no-windows-asset",
+        path=".github/workflows/release.yml",
+        old=(
+            '            gh release upload "$TAG" dist/* rcmw-out/rcmw-aarch64-apple-darwin '
+            "rcmw-out/rcmw-x86_64-pc-windows-msvc.exe rcmw-out/SHA256SUMS --clobber\n"
+        ),
+        new=(
+            '            gh release upload "$TAG" dist/* rcmw-out/rcmw-aarch64-apple-darwin '
+            "rcmw-out/SHA256SUMS --clobber\n"
+        ),
+        tests=(
+            "tests/test_m17_r3_release.py::"
+            "test_wm84_the_release_uploads_the_exe_asset_named_like_the_installer_asks_for_it",
+        ),
+    ),
+    Mutant(
+        # 설치기가 macOS 바이너리만 둔다 — Windows 메인에서 `rcm check` 가 warn 이다(WM81)
+        name="m17-installer-places-only-the-first-binary",
+        path="src/remote_ci_monitor/install.py",
+        old="    for t in ci.RUST_TARGETS:\n        body = _release_binary(",
+        new="    for t in ci.RUST_TARGETS[:1]:\n        body = _release_binary(",
+        tests=(
+            "tests/test_m17_r3_install.py::"
+            "test_wm81_the_installer_places_the_macos_and_the_windows_binary_with_one_sums_file",
+        ),
+    ),
+    Mutant(
+        # 골든의 `win32` 줄이 없다 — Windows 의 Python 워커가 보내는 꼴이 모두 차이가 된다(WM74)
+        name="m17-golden-win32-lines-missing",
+        path="tests/golden/worker/allowed.json",
+        old='    "win32": [\n',
+        new='    "win32-off": [\n',
+        tests=(
+            "tests/test_m17_r3_golden.py::"
+            "test_wm74_a_windows_python_worker_matches_the_golden_recorded_on_macos",
+        ),
+    ),
+    Mutant(
+        # D2 — Windows 에서 치우기가 죽은 세션의 잠금을 쥔 채 `worker-sessions` 를 옮기려 한다. 열린
+        # 핸들이 든 폴더는 옮겨지지 않아(액세스 거부) 떠난 뒤에도 폴더가 남는다
+        name="win-leave-keeps-session-locks-while-moving",
+        path="src/remote_ci_monitor/leave_cleanup.py",
+        old=(
+            "        if winapi.IS_WINDOWS:"
+            "  # mutcheck: win-leave-keeps-session-locks-while-moving\n"
+        ),
+        new="        if False:  # mutcheck: win-leave-keeps-session-locks-while-moving\n",
+        tests=(
+            "tests/test_m17_r3_leave_handles.py::"
+            "test_d2_the_cleanup_lets_go_of_the_dead_session_locks_before_it_moves_worker_sessions",
+        ),
+    ),
+    Mutant(
+        # D2 — 도는 워커가 끝난 뒤의 치우기(`clean_inside`)가 자기 세션 폴더의 잠금을 쥔 채 부른다
+        name="leave-inside-keeps-the-own-session-lock",
+        path="src/remote_ci_monitor/leave_notifier.py",
+        old="    if own is not None:  # mutcheck: leave-inside-keeps-the-own-session-lock\n",
+        new="    if False:  # mutcheck: leave-inside-keeps-the-own-session-lock\n",
+        tests=(
+            "tests/test_m17_r3_leave_handles.py::"
+            "test_d2_clean_inside_gives_up_the_own_session_lock_before_the_cleanup",
+        ),
+    ),
+    Mutant(
+        # D1 — Windows 판 이름이 경계(빌드 22000)를 한 칸 넘겨 읽어 11 이 10 으로 보인다
+        name="rs-windows-release-name",
+        path="rust/rcmw/src/host.rs",
+        old=(
+            "    table.iter().find(|(v, _)| *v <= (major, minor, build))"
+            ".map(|(_, name)| name.to_string())"
+            " // mutcheck: rs-windows-release-name\n"
+        ),
+        new=(
+            "    table.iter().find(|(v, _)| *v < (major, minor, build))"
+            ".map(|(_, name)| name.to_string())\n"
+        ),
+        tests=(
+            "host::tests::d1_windows_release_names_the_edition_the_way_pythons_platform_release_does",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # D1 — Windows 의 CPU `sys` 가 유휴를 품은 커널 시간 그대로다(유휴를 빼지 않는다)
+        name="rs-windows-cpu-sys-keeps-idle",
+        path="rust/rcmw/src/host.rs",
+        old=(
+            '        ("sys", Value::Float(pct(kernel - idle))),'
+            " // mutcheck: rs-windows-cpu-sys-keeps-idle\n"
+        ),
+        new='        ("sys", Value::Float(pct(kernel))),\n',
+        tests=("host::tests::d1_windows_cpu_is_the_difference_of_two_system_time_readings",),
+        runner="cargo",
+    ),
+    Mutant(
+        # D1 — Windows 의 쓴 메모리가 총량이다(쓸 수 있는 양을 빼지 않는다)
+        name="rs-windows-memory-used-is-total",
+        path="rust/rcmw/src/host.rs",
+        old=(
+            "    let used = status.map(|(total, available)| "
+            "i128::from(total) - i128::from(available));"
+            " // mutcheck: rs-windows-memory-used-is-total\n"
+        ),
+        new="    let used = status.map(|(total, _available)| i128::from(total));\n",
+        tests=("host::tests::d1_windows_memory_is_total_minus_available_and_unknown_when_unread",),
+        runner="cargo",
+    ),
+    Mutant(
+        # D1 — Windows 의 `AMD64` 가 다른 플랫폼의 이름(`x86_64`)으로 바뀌지 않는다
+        name="rs-windows-arch-keeps-amd64",
+        path="rust/rcmw/src/host.rs",
+        old=(
+            '        "AMD64" => Some("x86_64".into()), // mutcheck: rs-windows-arch-keeps-amd64\n'
+        ),
+        new='        "AMD64" => Some("AMD64".into()),\n',
+        tests=("host::tests::d1_windows_arch_uses_the_names_the_other_platforms_use",),
+        runner="cargo",
+    ),
+    Mutant(
+        # B-F1 — POSIX 의 워커도 자기 세션 잠금을 치우기 앞에 놓는다(Windows 에서만 놓아야 한다)
+        name="own-session-lock-released-on-posix",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old="        if not winapi.IS_WINDOWS:  # mutcheck: own-session-lock-released-on-posix\n",
+        new="        if False:  # mutcheck: own-session-lock-released-on-posix\n",
+        tests=(
+            "tests/test_m17_r3_leave_handles.py::"
+            "test_b_f1_only_on_windows_a_worker_gives_up_its_own_session_lock",
+        ),
+    ),
+    Mutant(
+        # S-F1 — Windows 의 PATH 에서 `.` · `rel` 같은 상대 칸도 찾는다(현재 폴더의 같은 이름 파일이
+        # 도구로 뜬다)
+        name="rs-win-relative-path-entry-searched",
+        path="rust/rcmw/src/runner.rs",
+        old=(
+            "        if !crate::host::is_fixed_folder(dir) {"
+            " // mutcheck: rs-win-relative-path-entry-searched\n"
+        ),
+        new="        if false {\n",
+        tests=("runner::tests::s_f1_a_relative_path_entry_is_never_searched",),
+        runner="cargo",
+    ),
+    Mutant(
+        # S-F2 — `nvidia-smi` 를 PATH 로만 찾는다(시스템 폴더 · NVIDIA 폴더를 먼저 보지 않는다)
+        name="rs-windows-nvidia-path-before-fixed-folders",
+        path="rust/rcmw/src/host.rs",
+        old=(
+            "    nvidia_smi_locations(system_root).into_iter().find(|p| exists(p))"
+            '.unwrap_or_else(|| "nvidia-smi".to_string())'
+            " // mutcheck: rs-windows-nvidia-path-before-fixed-folders\n"
+        ),
+        new='    let _ = (system_root, exists);\n    "nvidia-smi".to_string()\n',
+        tests=("host::tests::s_f2_nvidia_smi_is_looked_for_in_the_fixed_folders_before_path",),
+        runner="cargo",
+    ),
+    Mutant(
+        # S-F2 — 말이 안 되는 GPU 값(사용률 101 · 음수 · 넘치는 메모리)도 믿는다
+        name="rs-windows-gpu-reading-trusted",
+        path="rust/rcmw/src/host.rs",
+        old=(
+            '    int("util_pct").is_some_and(|n| (0..=100).contains(&n))'
+            ' && bytes_ok("mem_used_bytes") && bytes_ok("mem_total_bytes")'
+            " // mutcheck: rs-windows-gpu-reading-trusted\n"
+        ),
+        new="    let _ = (&int, &bytes_ok);\n    true\n",
+        tests=("host::tests::s_f2_a_gpu_reading_that_cannot_be_true_is_not_trusted",),
+        runner="cargo",
+    ),
+    Mutant(
+        # B-F5 — 첫 표본의 CPU 가 null 이 아니라 0 들이다(모르는 것을 0 % 로 그린다)
+        name="rs-windows-cpu-first-sample-is-zeros",
+        path="rust/rcmw/src/host.rs",
+        old=(
+            "    let (a, b) = (first?, second?);"
+            " // mutcheck: rs-windows-cpu-first-sample-is-zeros\n"
+        ),
+        new=(
+            "    let Some(b) = second else { return None };\n"
+            "    let Some(a) = first else {\n"
+            "        return Some(json::object(vec![\n"
+            '            ("user", Value::Float(0.0)),\n'
+            '            ("sys", Value::Float(0.0)),\n'
+            '            ("idle", Value::Float(0.0)),\n'
+            '            ("busy", Value::Float(0.0)),\n'
+            "        ]));\n"
+            "    };\n"
+        ),
+        tests=("host::tests::d1_windows_cpu_is_the_difference_of_two_system_time_readings",),
+        runner="cargo",
+    ),
+    Mutant(
+        # B-F5 — 못 읽은 메모리의 총량이 null 이 아니라 0 이다
+        name="rs-windows-memory-unread-is-zero",
+        path="rust/rcmw/src/host.rs",
+        old=(
+            "    let total = status.map(|(total, _)| i128::from(total));"
+            " // mutcheck: rs-windows-memory-unread-is-zero\n"
+        ),
+        new="    let total = Some(status.map_or(0, |(total, _)| i128::from(total)));\n",
+        tests=("host::tests::d1_windows_memory_is_total_minus_available_and_unknown_when_unread",),
+        runner="cargo",
+    ),
+    Mutant(
+        # B-F5 — 모르는 Windows 판(표에 없는 빌드)을 `10` 으로 짐작해 말한다
+        name="rs-windows-release-guessed",
+        path="rust/rcmw/src/host.rs",
+        old=(
+            "    table.iter().find(|(v, _)| *v <= (major, minor, build))"
+            ".map(|(_, name)| name.to_string())"
+        ),
+        new=(
+            "    table.iter().find(|(v, _)| *v <= (major, minor, build))"
+            '.map(|(_, name)| name.to_string()).or_else(|| Some("10".to_string()))'
+        ),
+        tests=(
+            "host::tests::d1_windows_release_names_the_edition_the_way_pythons_platform_release_does",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # B-F5 — Windows 의 머신 신원이 레지스트리 MachineGuid 가 아니라 Linux 의 파일 경로로 간다
+        name="rs-windows-id-not-the-machine-guid",
+        path="rust/rcmw/src/host.rs",
+        old="        return guid(); // mutcheck: rs-windows-id-not-the-machine-guid\n",
+        new="        return hardware_id_from(platform, ioreg, read);\n",
+        tests=("host::tests::b_f5_the_machine_id_on_windows_is_the_guid_and_no_other_source",),
+        runner="cargo",
+    ),
+    Mutant(
+        # B-F5 — Windows 의 container 가 null 이 아니라 false 다(「컨테이너 아님」을 지어낸다)
+        name="rs-windows-container-not-null",
+        path="rust/rcmw/src/host.rs",
+        old='        ("container", Value::Null), // mutcheck: rs-windows-container-not-null\n',
+        new='        ("container", Value::Bool(false)),\n',
+        tests=("host::tests::b_f5_the_windows_facts_never_invent_what_windows_has_no_word_for",),
+        runner="cargo",
+    ),
+    Mutant(
+        # B-F5 — Windows 의 rosetta 가 null 이 아니라 false 다
+        name="rs-windows-rosetta-not-null",
+        path="rust/rcmw/src/host.rs",
+        old='        ("rosetta", Value::Null), // mutcheck: rs-windows-rosetta-not-null\n',
+        new='        ("rosetta", Value::Bool(false)),\n',
+        tests=("host::tests::b_f5_the_windows_facts_never_invent_what_windows_has_no_word_for",),
+        runner="cargo",
+    ),
+    Mutant(
+        # B-F7 — 승격 여부를 못 읽으면 null 이 아니라 false 로 싣는다
+        name="rs-windows-root-unread-is-false",
+        path="rust/rcmw/src/host.rs",
+        old=(
+            '        ("root", root.map_or(Value::Null, Value::Bool)),'
+            " // mutcheck: rs-windows-root-unread-is-false\n"
+        ),
+        new='        ("root", Value::Bool(root.unwrap_or(false))),\n',
+        tests=("host::tests::b_f7_a_token_that_cannot_be_read_is_unknown_not_not_elevated",),
+        runner="cargo",
+    ),
+    Mutant(
+        # B-F7 — 토큰을 못 열거나 못 읽어도 「승격 아님」(false)이라 말한다
+        name="rs-windows-token-failure-is-not-elevated",
+        path="rust/rcmw/src/host.rs",
+        old=(
+            "    (opened && read).then_some(elevated)"
+            " // mutcheck: rs-windows-token-failure-is-not-elevated\n"
+        ),
+        new="    Some(opened && read && elevated)\n",
+        tests=("host::tests::b_f7_a_token_that_cannot_be_read_is_unknown_not_not_elevated",),
+        runner="cargo",
+    ),
+    Mutant(
+        # B-F5 — 설치기가 Windows 판은 이미 두었어도 늘 다시 받는다(첫 target 만 맞춰 본다)
+        name="m17-already-placed-false-for-windows",
+        path="src/remote_ci_monitor/install.py",
+        old=(
+            "    try:\n"
+            "        # mutcheck: m17-already-placed-false-for-windows\n"
+            "        return hashlib.sha256((base / t.target / t.file).read_bytes())"
+            ".hexdigest() == want\n"
+        ),
+        new=(
+            "    try:\n"
+            "        if t is not ci.RUST_TARGETS[0]:\n"
+            "            return False\n"
+            "        return hashlib.sha256((base / t.target / t.file).read_bytes())"
+            ".hexdigest() == want\n"
+        ),
+        tests=(
+            "tests/test_m17_r3_install.py::"
+            "test_wm81_a_folder_with_both_binaries_is_already_placed_"
+            "and_one_without_the_windows_one_is_not",
+        ),
+    ),
+    Mutant(
+        # B-F3 — ci.yml 의 Windows 빌드가 빌드 머신 경로를 지우지 않는다(릴리스와 다른 종류의 빌드)
+        name="m17-ci-windows-build-not-remapped",
+        path=".github/workflows/ci.yml",
+        old=(
+            '          export RUSTFLAGS="--remap-path-prefix=$WS=/rcm --remap-path-prefix=$HM=~"\n'
+            "          cargo build --release --locked -p rcmw\n"
+        ),
+        new="          cargo build --release --locked -p rcmw\n",
+        tests=(
+            "tests/test_m17_r3_release.py::"
+            "test_b_f3_the_windows_ci_build_remaps_the_build_machine_paths_like_the_release_build",
+        ),
+    ),
+    Mutant(
+        # S-F4 — CI 러너에서 스모크할 파일 경로가 비어도 새로 지어 통과한다
+        name="m17-smoke-on-ci-builds-its-own-binary",
+        path="tests/test_rust_smoke_win_m17.py",
+        old="    if on_ci:  # mutcheck: m17-smoke-on-ci-builds-its-own-binary\n",
+        new="    if False:  # mutcheck: m17-smoke-on-ci-builds-its-own-binary\n",
+        tests=(
+            "tests/test_m17_r3_release.py::"
+            "test_s_f4_the_smoke_on_a_ci_runner_never_builds_a_binary_of_its_own",
+        ),
+    ),
+    Mutant(
+        # S-F7 — 파일은 있는데 SHA256SUMS 에 줄이 없을 때 까닭을 말하지 않는다
+        name="m17-sums-line-missing-says-nothing",
+        path="src/remote_ci_monitor/worker_binaries.py",
+        old=(
+            "        # mutcheck: m17-sums-line-missing-says-nothing\n"
+            "        return None, "
+            'f"{path} is there but {sums_path} has no line for {target}/{name}"\n'
+        ),
+        new="        return None, None\n",
+        tests=(
+            "tests/test_m17_r3_targets.py::"
+            "test_s_f7_a_binary_that_is_there_without_its_sums_line_names_the_missing_line",
+        ),
+    ),
+    Mutant(
+        # S-F6 — 실기 스크립트가 TEMP 를 시험 폴더로 옮기지 않는다(진짜 임시 폴더에 쓴다)
+        name="m17-live-script-temp-not-isolated",
+        path="scripts/acceptance/m17_r3_live.sh",
+        old='  "TEMP=$(win_path "$D/temp")"\n',
+        new="",
+        tests=(
+            "tests/test_m17_r3_live_script.py::"
+            "test_s_f6_the_live_script_moves_every_user_folder_variable_into_its_own_folder",
+        ),
+    ),
+    Mutant(
+        # S-F6 — 실기 스크립트의 Rust 워커 토큰 파일을 이 사용자만 열게 하지 않는다
+        name="m17-live-script-rs-token-world-readable",
+        path="scripts/acceptance/m17_r3_live.sh",
+        old='private "$D/rs.token"\n',
+        new="",
+        tests=(
+            "tests/test_m17_r3_live_script.py::"
+            "test_s_f6_the_token_files_are_private_as_soon_as_they_are_written",
+        ),
+    ),
+    Mutant(
+        # R2-F1 — 도구를 못 찾은 경로 없는 이름을 그대로 `Command::new` 에 넘긴다
+        # (std 가 자식의 PATH 의 상대 칸으로 다시 찾는다)
+        name="rs-win-job-bare-name-falls-back-to-std-search",
+        path="rust/rcmw/src/runner.rs",
+        old=(
+            "        None if !argv0.contains(['\\\\', '/', ':']) => {"
+            " // mutcheck: rs-win-job-bare-name-falls-back-to-std-search\n"
+        ),
+        new="        None if false => {\n",
+        tests=(
+            "runner::tests::f1_a_bare_name_is_not_found_through_a_relative_path_entry_of_the_job",
+        ),
+        runner="cargo",
+    ),
+    Mutant(
+        # R2-F2 — MiB 를 바이트로 옮길 때 i128 을 감싸 돈다(2^108 MiB 가 0 바이트)
+        name="rs-windows-gpu-mib-wraps-into-bytes",
+        path="rust/rcmw/src/host.rs",
+        old=(
+            "    let bytes = |mib: i128| mib.saturating_mul(1 << 20);"
+            " // mutcheck: rs-windows-gpu-mib-wraps-into-bytes\n"
+        ),
+        new="    let bytes = |mib: i128| mib.wrapping_mul(1 << 20);\n",
+        tests=("host::tests::f2_a_reading_that_wraps_when_shifted_into_bytes_is_not_trusted",),
+        runner="cargo",
+    ),
+    Mutant(
+        # R2-F2 — 메모리 상한이 닫힌 구간이다(2^43 MiB = 2^63 바이트가 `i64` 를 넘는데도 믿는다)
+        name="rs-windows-gpu-bytes-bound-inclusive",
+        path="rust/rcmw/src/host.rs",
+        old=(
+            "    let bytes_ok = |k: &str| int(k).is_some_and"
+            "(|n| (0..MAX_MIB << 20).contains(&n));\n"
+        ),
+        new=(
+            "    let bytes_ok = |k: &str| int(k).is_some_and"
+            "(|n| (0..=MAX_MIB << 20).contains(&n));\n"
+        ),
+        tests=("host::tests::f2_a_reading_that_wraps_when_shifted_into_bytes_is_not_trusted",),
+        runner="cargo",
+    ),
+    Mutant(
+        # R2-F3 — 짝지은 워커의 떠나기 시험이 WM83 이름을 잃는다
+        # (scenario_trace 가 WM83 을 짝지지 않은 시험에 묶는다)
+        name="m17-wm83-not-tied-to-the-paired-leave-test",
+        path="tests/test_e2e_rcmw_win_m17.py",
+        old="def test_wm83_b_f4_a_paired_windows_worker_leaves_the_same_with_a_proven_answer(",
+        new="def test_b_f4_a_paired_windows_worker_leaves_the_same_with_a_proven_answer(",
+        tests=(
+            "tests/test_m17_r3_trace.py::test_f3_wm83_is_tied_to_a_test_that_runs_a_paired_worker",
+        ),
+    ),
+    Mutant(
+        # R2-F4 — 실기 스크립트가 icacls 실패를 삼키고 토큰 파일을 연 채로 둔다
+        name="m17-live-script-icacls-failure-swallowed",
+        path="scripts/acceptance/m17_r3_live.sh",
+        old='    die "icacls failed on $1 (the file holds a live token)"\n',
+        new="    true\n",
+        tests=(
+            "tests/test_m17_r3_live_script.py::"
+            "test_f4_a_failed_icacls_is_written_to_the_evidence_and_stops_the_script",
+        ),
     ),
 )
 

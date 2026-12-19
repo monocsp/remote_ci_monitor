@@ -63,6 +63,62 @@
           {"gpu": "<null>", "gpu_note": "<str>", "gpu_note_code": "<str>"}
         ]
       }
+    ],
+    "win32": [
+      {
+        "at": "body.host",
+        "any_of": [
+          {
+            "os_release": "<digits>", "os_like": "<null>", "rosetta": "<null>",
+            "container": "<null>", "package_manager": "<null>"
+          },
+          {
+            "os_release": "<str>", "os_like": "<null>", "rosetta": "<null>",
+            "container": "<null>", "package_manager": "<null>"
+          }
+        ]
+      },
+      {
+        "at": "body.host_sample.memory",
+        "any_of": [{"compressed_bytes": "<null>"}]
+      },
+      {
+        "at": "body.host_sample",
+        "any_of": [
+          {
+            "load": "<null>", "cpu": "<null>",
+            "gpu": {
+              "util_pct": "<int>",
+              "mem_used_bytes": "<int>",
+              "mem_total_bytes": "<int>",
+              "source": "<str>"
+            },
+            "gpu_note": "<null>",
+            "gpu_note_code": "<null>"
+          },
+          {
+            "load": "<null>", "cpu": "<null>",
+            "gpu": "<null>", "gpu_note": "<str>", "gpu_note_code": "<str>"
+          },
+          {
+            "load": "<null>",
+            "cpu": {"user": "<float>", "sys": "<float>", "idle": "<float>", "busy": "<float>"},
+            "gpu": {
+              "util_pct": "<int>",
+              "mem_used_bytes": "<int>",
+              "mem_total_bytes": "<int>",
+              "source": "<str>"
+            },
+            "gpu_note": "<null>",
+            "gpu_note_code": "<null>"
+          },
+          {
+            "load": "<null>",
+            "cpu": {"user": "<float>", "sys": "<float>", "idle": "<float>", "busy": "<float>"},
+            "gpu": "<null>", "gpu_note": "<str>", "gpu_note_code": "<str>"
+          }
+        ]
+      }
     ]
   }
 }

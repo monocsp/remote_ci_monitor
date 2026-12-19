@@ -83,6 +83,42 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+  # Windows 의 rcmw.exe(M17 결정 773 · 783). 손으로만 돈다 — 집계 잡 `test` 의 needs 에 넣지 않는다(필수 체크를
+  # 늘리지 않는다). 릴리스 때 처음 지어 보는 일이 없도록 한 번 돌려 본다: rust/ 를 짓고 cargo 시험을 돌리고,
+  # 지은 그 파일에 릴리스의 rcmw-smoke-windows 와 같은 스모크를 돌린다.
+  rcmw-windows:
+    name: rcmw-windows
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust 툴체인 (rust/rust-toolchain.toml 의 버전)
+        working-directory: rust
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          cargo --version
+      - name: rcmw 빌드 (릴리스와 같이 빌드 머신 경로를 지운다)
+        working-directory: rust
+        run: |
+          # 릴리스의 rcmw-build-windows 와 같은 플래그 — 스모크가 패닉 메시지에 소스 경로가 없는지 그 바이트로 본다.
+          # rustc 는 Windows 꼴 접두사만 알아보므로 cygpath 로 바꾼다
+          WS=$(cygpath -w "$GITHUB_WORKSPACE")
+          HM=$(cygpath -w "$HOME")
+          export RUSTFLAGS="--remap-path-prefix=$WS=/rcm --remap-path-prefix=$HM=~"
+          cargo build --release --locked -p rcmw
+      - name: cargo 시험
+        working-directory: rust
+        run: cargo test --locked
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: 스모크 (지은 그 파일)
+        run: |
+          python -m pip install -q -e . pytest
+          RCMW_SMOKE_BINARY="$(cygpath -w "$PWD/rust/target/release/rcmw.exe")" python -m pytest tests/test_rust_smoke_win_m17.py -p no:cacheprovider
+
   # 집계 잡. 룰셋 필수 체크는 이 이름(`test`)으로 잡혀 있다.
   test:
     name: test

@@ -198,8 +198,7 @@ fn spawn_git(argv: &[String], env: &[(String, String)], cwd: Option<&Path>, time
     let var = |name: &str| env.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.clone());
     let path = var("PATH");
     let pathext = var("PATHEXT");
-    let here = cwd.map(Path::to_path_buf).or_else(|| std::env::current_dir().ok()).unwrap_or_default();
-    let found = crate::runner::windows_candidates("git", path.as_deref(), pathext.as_deref(), &here)
+    let found = crate::runner::windows_candidates("git", path.as_deref(), pathext.as_deref())
         .into_iter()
         .find(|c| c.is_file());
     let Some(exe) = found else { return Spawned::Missing };

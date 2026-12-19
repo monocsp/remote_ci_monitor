@@ -254,8 +254,9 @@ def test_run_blocks_parse_as_bash(path: Path):
     assert scripts, "no `run: |` blocks"
     for script in scripts:
         assert "${{" not in script, "expressions go through `env:`, not into the script"
-        proc = subprocess.run(["bash", "-n"], input=script, capture_output=True, text=True)
-        assert proc.returncode == 0, f"{proc.stderr}\n---\n{script}"
+        # 바이트로 넘긴다 — 글 모드는 Windows 에서 줄 끝을 CRLF 로 바꿔 bash 가 못 읽는다
+        proc = subprocess.run(["bash", "-n"], input=script.encode(), capture_output=True)
+        assert proc.returncode == 0, f"{proc.stderr.decode()}\n---\n{script}"
 
 
 # ── 태그 단계를 가짜 git 아래서 실제로 돌린다 (리뷰 C-1) ─────────────────────
@@ -421,7 +422,7 @@ def test_rw33_github_release_and_pypi_wait_for_the_rcmw_smoke():
 
 def test_rw33_github_release_uploads_the_smoked_file_with_sha256sums():
     gh = job_block(read(RELEASE), "github-release")
-    assert _artifact_names(gh, "download-artifact") == {"dist", RCMW_ARTIFACT}
+    assert _artifact_names(gh, "download-artifact") == {"dist", RCMW_ARTIFACT, "rcmw-windows"}
     # SHA256SUMS 의 줄은 운영자가 worker_binaries_dir/<버전>/ 에 그대로 두는 꼴이다
     assert has(gh, r"sha256sum aarch64-apple-darwin/rcmw[^\n]*SHA256SUMS")
     for line in re.findall(r"^\s*gh release (?:upload|create) [^\n]*$", gh, re.M):

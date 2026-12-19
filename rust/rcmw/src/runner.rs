@@ -697,9 +697,11 @@ pub fn tree_action(sig: libc::c_int) -> TreeAction {
 }
 
 /// Windows 에서 `argv[0]` 을 찾는 후보 — 경로가 있으면(`\` · `/` · `:`) 그것 하나(+ 확장자 붙인 것),
-/// 없으면 `PATH` 의 칸마다(상대 칸은 `cwd` 기준) 이름 그대로와 `PATHEXT` 의 확장자를 붙인 것 순서로.
-/// 이름에 이미 확장자가 있으면 그대로가 먼저다. 순수 계산이라 어느 OS 에서나 시험한다
-pub fn windows_candidates(argv0: &str, path: Option<&str>, pathext: Option<&str>, cwd: &Path) -> Vec<PathBuf> {
+/// 없으면 `PATH` 의 칸마다 이름 그대로와 `PATHEXT` 의 확장자를 붙인 것 순서로. 칸은 드라이브 문자와 뿌리가 있거나
+/// UNC 인 절대 폴더만 본다 — `.` · `rel` · `D:rel` 같은 상대 칸은 건너뛴다(Python `windows_tool` · 결정 458,
+/// 현재 폴더에 놓인 같은 이름의 파일이 도구로 뜨지 않게). 이름에 이미 확장자가 있으면 그대로가 먼저다.
+/// 순수 계산이라 어느 OS 에서나 시험한다
+pub fn windows_candidates(argv0: &str, path: Option<&str>, pathext: Option<&str>) -> Vec<PathBuf> {
     let exts: Vec<&str> = pathext.unwrap_or(".COM;.EXE;.BAT;.CMD").split(';').filter(|e| e.starts_with('.')).collect();
     let with_exts = |base: PathBuf| -> Vec<PathBuf> {
         let mut out = vec![base.clone()];
@@ -713,8 +715,10 @@ pub fn windows_candidates(argv0: &str, path: Option<&str>, pathext: Option<&str>
     let mut out = Vec::new();
     for dir in path.unwrap_or("").split(';').filter(|d| !d.is_empty()) {
         let dir = dir.trim_matches('"');
-        let dir = if Path::new(dir).is_absolute() || dir.contains(':') { PathBuf::from(dir) } else { cwd.join(dir) };
-        out.extend(with_exts(dir.join(argv0)));
+        if !crate::host::is_fixed_folder(dir) { // mutcheck: rs-win-relative-path-entry-searched
+            continue;
+        }
+        out.extend(with_exts(PathBuf::from(dir).join(argv0)));
     }
     out
 }
@@ -745,10 +749,15 @@ fn spawn(argv: &[String], env: &[(OsString, OsString)], cwd: &Path, shown: &str)
     let var = |name: &str| env.iter().find(|(k, _)| k.to_string_lossy().eq_ignore_ascii_case(name)).map(|(_, v)| v.to_string_lossy().into_owned());
     let path = var("PATH").or_else(|| std::env::var("PATH").ok());
     let pathext = var("PATHEXT").or_else(|| std::env::var("PATHEXT").ok());
-    let program = windows_candidates(argv0, path.as_deref(), pathext.as_deref(), cwd)
-        .into_iter()
-        .find(|c| c.is_file())
-        .unwrap_or_else(|| PathBuf::from(argv0));
+    let program = match windows_candidates(argv0, path.as_deref(), pathext.as_deref()).into_iter().find(|c| c.is_file()) {
+        Some(found) => found,
+        // 경로 없는 이름이 후보에서 안 나왔으면 도구가 없다 — 이름 그대로 넘기면 std 가 자식의 PATH(상대 칸 포함)로 다시
+        // 찾는다(Python `_popen`: `windows_tool` 이 None 이면 ENOENT)
+        None if !argv0.contains(['\\', '/', ':']) => { // mutcheck: rs-win-job-bare-name-falls-back-to-std-search
+            return Err(fail(launch_error(&io::Error::from_raw_os_error(libc::ENOENT), shown)));
+        }
+        None => PathBuf::from(argv0),
+    };
     let _spawning = SPAWN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let (reader, writer) = io::pipe().map_err(|e| fail(launch_error(&e, shown)))?;
     let err_writer = writer.try_clone().map_err(|e| fail(launch_error(&e, shown)))?;
@@ -1570,21 +1579,32 @@ mod tests {
 
     #[test]
     fn wm74_the_program_is_looked_for_in_path_then_with_each_pathext() {
-        let cwd = Path::new("work");
         let names = |v: Vec<PathBuf>| -> Vec<String> {
             v.iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect()
         };
-        let got = windows_candidates("npm", Some("C:\\a;rel"), Some(".EXE;.CMD"), cwd);
+        let got = windows_candidates("npm", Some("C:\\a;D:\\b"), Some(".EXE;.CMD"));
         assert_eq!(names(got.clone()), ["npm", "npm.EXE", "npm.CMD", "npm", "npm.EXE", "npm.CMD"]);
-        // 상대 칸은 잡의 작업 폴더 기준이다
-        assert!(got[3].starts_with("work"), "{:?}", got[3]);
+        assert!(got[3].to_string_lossy().starts_with("D:"), "{:?}", got[3]);
         // 이름에 경로가 있으면 PATH 를 보지 않는다
-        let got = windows_candidates("tools\\run", Some("C:\\a"), Some(".CMD"), cwd);
+        let got = windows_candidates("tools\\run", Some("C:\\a"), Some(".CMD"));
         assert_eq!(got.len(), 2, "{got:?}");
         // PATHEXT 가 없으면 기본 넷
-        assert_eq!(windows_candidates("x", Some("C:\\a"), None, cwd).len(), 5);
+        assert_eq!(windows_candidates("x", Some("C:\\a"), None).len(), 5);
         // PATH 가 없거나 비면 후보가 없다 — 그때는 이름 그대로 OS 가 찾는다
-        assert!(windows_candidates("x", None, None, cwd).is_empty());
+        assert!(windows_candidates("x", None, None).is_empty());
+    }
+
+    #[test]
+    fn s_f1_a_relative_path_entry_is_never_searched() {
+        // Python `windows_tool`(결정 458) — PATH 의 절대 폴더만 본다. `.` · `rel` · `..\x` 는 현재 폴더에 기대는 칸이다
+        let got = windows_candidates("npm", Some(r".;rel;..\x;C:\a;\\srv\share\t;D:rel;E:/b"), Some(".EXE"));
+        let dirs: Vec<String> = got.iter().map(|p| p.parent().unwrap().to_string_lossy().replace('/', "\\")).collect();
+        let mut dirs = dirs;
+        dirs.dedup();
+        assert_eq!(dirs, [r"C:\a", r"\\srv\share\t", r"E:\b"], "{got:?}");
+        assert!(windows_candidates("npm", Some(".;rel"), Some(".EXE")).is_empty());
+        // 이름에 경로가 있으면 PATH 를 보지 않는다 — 그 이름 그대로다
+        assert_eq!(windows_candidates(r"tools\run", Some(r".;C:\a"), Some(".CMD")).len(), 2);
     }
 
     #[test]
@@ -1630,6 +1650,38 @@ mod tests {
         let e = runner_err(run(&win_spec(&dir, vec!["no-such-program-rcmw".into()]), &obs));
         assert_eq!(e.code, "launch_executable_missing", "{e:?}");
         assert!(obs.pid().is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn f1_a_bare_name_is_not_found_through_a_relative_path_entry_of_the_job() {
+        // 후보가 없을 때 이름 그대로 `Command::new` 에 넘기면 std 가 자식의 PATH 로 다시 찾는다 — `.` 같은 상대 칸은
+        // rcmw 의 현재 폴더에 기댄다. 경로 없는 이름이 후보에서 안 나왔으면 도구가 없는 것이다(Python `windows_tool`)
+        let dir = scratch("win-f1");
+        let cmd_exe = PathBuf::from(std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into())).join(r"System32\cmd.exe");
+        let here = std::env::current_dir().unwrap();
+        let planted = here.join("rcmw_f1_planted_tool.exe");
+        struct Gone(PathBuf);
+        impl Drop for Gone {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+        let _gone = Gone(planted.clone());
+        std::fs::copy(&cmd_exe, &planted).expect("plant a runnable file in rcmw's current folder");
+        let mut s = win_spec(&dir, vec!["rcmw_f1_planted_tool".into(), "/c".into(), "exit 0".into()]);
+        s.env = vec![("PATH".into(), ".".into()), ("PATHEXT".into(), ".EXE".into())];
+        let obs = Obs::default();
+        let e = runner_err(run(&s, &obs));
+        assert_eq!(e.code, "launch_executable_missing", "{e:?}");
+        assert!(e.log.contains("cannot start 'rcmw_f1_planted_tool'"), "{e:?}");
+        assert!(obs.pid().is_none(), "the file of the current folder was started");
+        // 같은 파일이 PATH 의 절대 칸에 있으면 뜬다 — 시험이 파일을 못 띄워서 통과하는 것을 막는다
+        s.env = vec![("PATH".into(), here.display().to_string()), ("PATHEXT".into(), ".EXE".into())];
+        let obs = Obs::default();
+        let r = run(&s, &obs).unwrap();
+        assert_eq!(r.rc, Some(0), "{}", obs.text());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

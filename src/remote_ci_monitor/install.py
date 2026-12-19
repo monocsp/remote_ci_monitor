@@ -1991,59 +1991,90 @@ def _binaries_folder(config: Path) -> Path | None:
     return Path(raw).expanduser() if raw else None
 
 
-def _already_placed(base: Path, binary: Path) -> bool:
-    """이미 있고 `SHA256SUMS` 의 줄과 맞는가 — 맞으면 다시 받지 않는다(IN123)."""
+def _already_placed(base: Path, t: ci.RustTarget) -> bool:
+    """이미 있고 `SHA256SUMS` 의 줄과 맞는가 — 맞으면 다시 받지 않는다(IN123). 첫 target(macOS)
+    이 아닌 것은 놓아 둔 `SHA256SUMS` 에 줄이 없으면 그 릴리스가 싣지 않은 것이라 둔 것으로 본다."""
     try:
         sums = ci.parse_sums((base / ci.SUMS_ASSET).read_text(encoding="utf-8"))
-        want = sums.get(ci.SUMS_KEY)
-        return bool(want) and hashlib.sha256(binary.read_bytes()).hexdigest() == want
+    except OSError:
+        return False
+    want = sums.get(t.sums_key)
+    if not want:
+        return t is not ci.RUST_TARGETS[0]
+    try:
+        # mutcheck: m17-already-placed-false-for-windows
+        return hashlib.sha256((base / t.target / t.file).read_bytes()).hexdigest() == want
     except OSError:
         return False
 
 
+def _release_binary(
+    env: Env, version: str, sums: dict[str, str], t: ci.RustTarget, *, required: bool
+) -> bytes | None:
+    """한 target 의 자산을 받아 `SHA256SUMS` 의 줄과 맞으면 그 바이트, 아니면 None(줄은 이미 냈다).
+    `required` 가 아닌 target 은 릴리스에 자산도 줄도 없으면 말없이 건너뛴다 — 그 target 을 싣기
+    전의 릴리스다(M17 R3)."""
+    body = env.release_asset(version, t.asset)
+    if body is None:
+        if required or t.sums_key in sums:
+            env.say(ci.rust_fallback_line(f"the release v{version} has no matching assets"))
+        return None
+    want = sums.get(t.sums_key)
+    if want != hashlib.sha256(body).hexdigest():  # mutcheck: m8-rcmw-placed-without-sum
+        env.say(ci.rust_fallback_line("its checksum does not match SHA256SUMS"))
+        return None
+    return body
+
+
 def place_binaries(env: Env, config: Path, version: str) -> bool:
-    """이 판의 Rust 워커 바이너리와 `SHA256SUMS` 를 `worker_binaries_dir` 아래에 둔다(§4.7).
-    둘 곳이 설정에 없으면 하지 않는다. 지문이 틀리거나 자리가 안전하지 않거나 받지 못하면 아무것도
-    두지 않고 줄 하나를 낸다 — 설치는 계속되고 종료 코드는 그대로다(IN48). 두었으면 참."""
+    """이 판의 Rust 워커 바이너리(`ci.RUST_TARGETS` — macOS arm64 와 Windows x64)와 `SHA256SUMS` 를
+    `worker_binaries_dir` 아래에 둔다(§4.7). 이 바이너리는 메인이 어느 OS 든 내준다(M17 R3). 둘
+    곳이 설정에 없으면 하지 않는다. 지문이 틀리거나 자리가 안전하지 않거나 받지 못하면 그 바이너리는
+    두지 않고 줄 하나를 낸다 — 설치는 계속되고 종료 코드는 그대로다(IN48). 하나라도 두었으면 참."""
     folder = _binaries_folder(config)
     if folder is None:
         return False
     base = folder / version
-    target = base / ci.RUST_TARGET
-    binary = target / "rcmw"
-    for part in (folder, base, target):  # 쓰기 전에 마디마다 본다
+    leaves = [base / t.target for t in ci.RUST_TARGETS]
+    for part in (folder, base, *leaves):  # 쓰기 전에 마디마다 본다
         problem = _unsafe_folder(part)
         if problem is not None:
             env.say(ci.rust_fallback_line(problem))
             return False
-    if _already_placed(base, binary):
+    if all(_already_placed(base, t) for t in ci.RUST_TARGETS):
         return True
     sums = env.release_asset(version, ci.SUMS_ASSET)
-    body = env.release_asset(version, ci.RUST_ASSET)
-    if sums is None or body is None:
+    if sums is None:
         env.say(ci.rust_fallback_line(f"the release v{version} has no matching assets"))
         return False
-    want = ci.parse_sums(sums.decode("utf-8", "replace")).get(ci.SUMS_KEY)
-    if want != hashlib.sha256(body).hexdigest():  # mutcheck: m8-rcmw-placed-without-sum
-        env.say(ci.rust_fallback_line("its checksum does not match SHA256SUMS"))
+    table = ci.parse_sums(sums.decode("utf-8", "replace"))
+    bodies: dict[ci.RustTarget, bytes] = {}
+    for t in ci.RUST_TARGETS:
+        body = _release_binary(env, version, table, t, required=t is ci.RUST_TARGETS[0])
+        if body is not None:
+            bodies[t] = body
+    if not bodies:
         return False
     try:
-        target.mkdir(parents=True, exist_ok=True)
+        for t in bodies:
+            (base / t.target).mkdir(parents=True, exist_ok=True)
         for part in (
             folder,
             base,
-            target,
+            *leaves,
         ):  # 만든 뒤 다시 본다 — 그 사이에 바뀐 자리에는 쓰지 않는다
             problem = _unsafe_folder(part)
             if problem is not None:
                 env.say(ci.rust_fallback_line(problem))
                 return False
-        _write_new(binary, body, 0o755)
+        for t, body in bodies.items():
+            _write_new(base / t.target / t.file, body, 0o755)
         _write_new(base / ci.SUMS_ASSET, sums, 0o644)
     except OSError as e:
-        env.say(ci.rust_fallback_line(f"cannot write {binary} ({e.strerror or e})"))
+        env.say(ci.rust_fallback_line(f"cannot write {base} ({e.strerror or e})"))
         return False
-    _drop_quarantine(env, binary)
+    for t in bodies:
+        _drop_quarantine(env, base / t.target / t.file)
     return True
 
 

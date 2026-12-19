@@ -10,6 +10,10 @@
 # 버전으로 빌드하고, rcmw-smoke 가 그 같은 파일로 tests/test_rust_smoke_m5u.py 를 돈 뒤에만 github-release 가
 # 그 파일을 자산과 SHA256SUMS 로 올린다. github-release · pypi 는 rcmw-smoke 를 기다린다 — 스모크가 빨가면
 # Release 도 wheel 도 나가지 않는다(fail-open 금지). 두 잡이 그 파일의 sha256 을 각각 찍는다.
+# Windows 바이너리(M17 결정 776 · 783): rcmw-build-windows 가 windows-latest(x86_64)에서 같은 툴체인으로
+# rcmw.exe 를 빌드하고, rcmw-smoke-windows 가 그 같은 파일로 tests/test_rust_smoke_win_m17.py 를 돈다.
+# github-release · pypi 는 두 스모크를 모두 기다린다. SHA256SUMS 는 두 줄(맥 · Windows)이고, 자산은
+# rcmw-aarch64-apple-darwin 과 rcmw-x86_64-pc-windows-msvc.exe 다 — 줄의 이름은 서버가 읽는 `<target>/<파일>` 이다.
 name: Release
 
 on:
@@ -161,9 +165,73 @@ jobs:
           python -m pip install -q -e . pytest
           RCMW_SMOKE_BINARY="$PWD/rcmw-out/aarch64-apple-darwin/rcmw" python -m pytest tests/test_rust_smoke_m5u.py -p no:cacheprovider
 
+  rcmw-build-windows:
+    name: rcmw-build-windows
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.TAG }}
+      - name: Rust 툴체인 (rust/rust-toolchain.toml 의 버전)
+        working-directory: rust
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          cargo --version
+      - name: rcmw.exe 빌드 (--locked · 빌드 머신 경로를 지운다)
+        working-directory: rust
+        run: |
+          # 그 러너의 arch 를 찍고 x86_64 가 아니면 멈춘다 — 다른 arch 의 바이너리가 x86_64 이름으로 나가지 않게
+          ARCH=$(uname -m); echo "$ARCH"; [ "$ARCH" = x86_64 ] || { echo "::error::rcmw-build-windows runs on $ARCH; the published target is x86_64"; exit 1; }  # mutcheck: m17-rcmw-build-windows-takes-any-arch
+          # 패닉 메시지에 박히는 소스 경로(D:\a\…, C:\Users\runneradmin\.cargo\…)를 지운다. rustc 는 Windows 꼴
+          # 접두사만 알아보므로 cygpath 로 바꾼다. 스모크가 그 바이트를 본다
+          WS=$(cygpath -w "$GITHUB_WORKSPACE")
+          HM=$(cygpath -w "$HOME")
+          export RUSTFLAGS="--remap-path-prefix=$WS=/rcm --remap-path-prefix=$HM=~"
+          cargo build --release --locked
+          mkdir -p ../rcmw-out/x86_64-pc-windows-msvc
+          cp target/release/rcmw.exe ../rcmw-out/x86_64-pc-windows-msvc/rcmw.exe
+          ../rcmw-out/x86_64-pc-windows-msvc/rcmw.exe --version
+          sha256sum ../rcmw-out/x86_64-pc-windows-msvc/rcmw.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rcmw-windows
+          path: rcmw-out/
+          if-no-files-found: error
+
+  rcmw-smoke-windows:
+    name: rcmw-smoke-windows
+    needs: rcmw-build-windows
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.TAG }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/download-artifact@v4
+        with:
+          name: rcmw-windows
+          path: rcmw-out
+      - name: 스모크 (같은 파일 — --version · supervise · 등록 · 잡 · 경로)
+        run: |
+          sha256sum rcmw-out/x86_64-pc-windows-msvc/rcmw.exe
+          python -m pip install -q -e . pytest
+          RCMW_SMOKE_BINARY="$(cygpath -w "$PWD/rcmw-out/x86_64-pc-windows-msvc/rcmw.exe")" python -m pytest tests/test_rust_smoke_win_m17.py -p no:cacheprovider
+
   github-release:
     name: github-release
-    needs: [smoke, rcmw-smoke]  # mutcheck: m5u-release-ignores-rcmw-smoke
+    needs: [smoke, rcmw-smoke, rcmw-smoke-windows]  # mutcheck: m5u-release-ignores-rcmw-smoke
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -181,12 +249,17 @@ jobs:
         with:
           name: rcmw
           path: rcmw-out
-      - name: rcmw 자산과 SHA256SUMS (스모크한 그 파일)
+      - uses: actions/download-artifact@v4
+        with:
+          name: rcmw-windows
+          path: rcmw-out
+      - name: rcmw 자산과 SHA256SUMS (스모크한 그 두 파일)
         run: |
           cd rcmw-out
-          # 줄의 이름은 운영자가 worker_binaries_dir/<버전>/ 아래에 두는 자리 그대로다
-          sha256sum aarch64-apple-darwin/rcmw | tee SHA256SUMS
+          # 줄의 이름은 운영자가 worker_binaries_dir/<버전>/ 아래에 두는 자리 그대로다 — 두 줄(맥 · Windows)
+          sha256sum aarch64-apple-darwin/rcmw x86_64-pc-windows-msvc/rcmw.exe | tee SHA256SUMS
           cp aarch64-apple-darwin/rcmw rcmw-aarch64-apple-darwin
+          cp x86_64-pc-windows-msvc/rcmw.exe rcmw-x86_64-pc-windows-msvc.exe
       - name: CHANGELOG 의 해당 절을 릴리스 노트로
         run: |
           python - "$TAG" <<'PY' > notes.md
@@ -203,14 +276,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/* rcmw-out/rcmw-aarch64-apple-darwin rcmw-out/SHA256SUMS --clobber
+            gh release upload "$TAG" dist/* rcmw-out/rcmw-aarch64-apple-darwin rcmw-out/rcmw-x86_64-pc-windows-msvc.exe rcmw-out/SHA256SUMS --clobber
           else
-            gh release create "$TAG" dist/* rcmw-out/rcmw-aarch64-apple-darwin rcmw-out/SHA256SUMS --title "$TAG" --notes-file notes.md
+            gh release create "$TAG" dist/* rcmw-out/rcmw-aarch64-apple-darwin rcmw-out/rcmw-x86_64-pc-windows-msvc.exe rcmw-out/SHA256SUMS --title "$TAG" --notes-file notes.md
           fi
 
   pypi:
     name: pypi
-    needs: [smoke, rcmw-smoke]  # mutcheck: m5u-pypi-ignores-rcmw-smoke
+    needs: [smoke, rcmw-smoke, rcmw-smoke-windows]  # mutcheck: m5u-pypi-ignores-rcmw-smoke
     if: vars.PYPI_PUBLISH == 'true'
     runs-on: ubuntu-latest
     environment: pypi

@@ -4,8 +4,8 @@ M5u 결정 364 · 365 · 370, 오너 Q3 (a) · Q4 (a) · Q8 (d).
 
 서버 쪽. `[server] worker_binaries_dir` 아래에 운영자가 릴리스 자산(또는 `cargo build`)으로
 
-    <버전>/<target>/rcmw
-    <버전>/SHA256SUMS          # `<sha256>  <target>/rcmw` 줄(sha256sum 꼴)
+    <버전>/<target>/rcmw       # Windows target 은 `rcmw.exe`
+    <버전>/SHA256SUMS          # `<sha256>  <target>/rcmw` 줄(sha256sum 꼴). Windows 는 `…/rcmw.exe`
 
 을 둔다. 라우트 `GET /worker/binary/<target>`(워커 토큰)은 **서버 자기 버전**의 그 파일을 내주고
 `X-RCM-SHA256`(SHA256SUMS 의 값) · `X-RCM-Version` 을 머리에 싣는다. 결정 81 의 「서버가 도는 것과
@@ -51,12 +51,13 @@ from typing import Any, BinaryIO
 
 from remote_ci_monitor import winapi
 
-#: 내주는 target(Q8 (d) — 증거가 있는 macOS arm64 하나). 증거가 없는 target 은 이 목록과
-#: `SHA256SUMS` 에 없다(RW30). 앞단은 이 목록 밖의 머신에서 서버에 묻지 않고 종료 2 다
+#: 내주는 target(Q8 (d) — 증거가 있는 macOS arm64 와 Windows x86_64 둘, M17 R3). 증거가 없는
+#: target 은 이 목록과 `SHA256SUMS` 에 없다(RW30). 앞단은 이 목록 밖의 머신에서 서버에 묻지 않고
+#: 종료 2 다
 SERVED_TARGETS = ("aarch64-apple-darwin", "x86_64-pc-windows-msvc")
-#: `rcm check --config` 의 `local rcmw` 행이 모두 있어야 하는 target. 릴리스가 Windows 판을 싣기
-#: 전(M17 R3)에는 macOS 하나다 — 서버가 Windows 판이 없다고 새 warn 을 내지 않게 한다
-CHECK_TARGETS = ("aarch64-apple-darwin",)
+#: `rcm check --config` 의 `local rcmw` 행이 모두 있어야 하는 target — 서버가 내주는 target 전부다
+#: (M17 R3: 릴리스가 Windows 판을 싣고 설치기가 둘 다 둔다. R2 까지는 POSIX 출력 보존으로 하나)
+CHECK_TARGETS = SERVED_TARGETS
 BINARY_NAME = "rcmw"
 #: Windows 판의 파일 이름(M17 R2) — 서버의 폴더 · `SHA256SUMS` · 캐시 모두 이 이름이다
 WINDOWS_BINARY_NAME = "rcmw.exe"
@@ -206,9 +207,10 @@ def judge(
 ) -> tuple[Served | None, str | None]:
     """`folder/<version>/<target>/rcmw` 를 열 수 있고, 연 것이 보통 파일이고, `SHA256SUMS` 에 그
     줄이 있으면 (그것, None). 아니면 (None, 까닭) — 라우트의 404 `no_worker_binary` 와
-    `local rcmw` 의 warn 이 이 하나로 정해진다. 까닭은 파일이 있는데 못 열 때만 있다(모드 ·
-    소유자 · 보통 파일 아님 · `SHA256SUMS` 를 못 읽음). 그냥 없으면 None 이다 — 올린 뒤 아직
-    옮기지 않은 서버의 정상 상태라서(Q4 (a)) 행의 「no rcmw … in <폴더>」 로 충분하다.
+    `local rcmw` 의 warn 이 이 하나로 정해진다. 까닭은 파일이 있는데 쓸 수 없을 때만 있다(모드 ·
+    소유자 · 보통 파일 아님 · `SHA256SUMS` 를 못 읽음 · 그 파일은 있는데 `SHA256SUMS` 에 줄이 없음).
+    그냥 없으면 None 이다 — 올린 뒤 아직 옮기지 않은 서버의 정상 상태라서(Q4 (a)) 행의
+    「no rcmw … in <폴더>」 로 충분하다.
 
     「내준다」 는 열 수 있다는 뜻이다(P6-1 G5). 있기만 하고 못 여는 파일(모드 000 · 남의 소유)을
     행은 ok 로, 라우트는 일반 500 으로 말하면 모든 Rust 워커가 종료 2 인데 점검은 정상으로
@@ -243,7 +245,10 @@ def judge(
     if not sha or not keep_open:
         fh.close()
     if not sha:
-        return None, None
+        # 파일은 있는데 그 줄이 없다 — 운영자가 고칠 것은 줄이다(S-F7). 파일이 없는 경우와
+        # 글이 같으면 어디를 봐야 할지 모른다
+        # mutcheck: m17-sums-line-missing-says-nothing
+        return None, f"{path} is there but {sums_path} has no line for {target}/{name}"
     return Served(path, sha, fh if keep_open else None), None
 
 
