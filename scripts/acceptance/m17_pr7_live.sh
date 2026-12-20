@@ -261,7 +261,7 @@ preflight() {
   [ -z "$entries" ] || found="$found; installed.json lists $(echo $entries | tr '\n' ',')"
   task_state com.remote-ci-monitor.server
   state=$?
-  [ "$state" != 2 ] || die "cannot read the scheduled tasks (nothing was made)"
+  [ "$state" != 2 ] || die "cannot read the scheduled tasks to look for the production task (nothing was made)"
   [ "$state" != 0 ] || found="$found; the task com.remote-ci-monitor.server exists"
   [ -z "$found" ] || die "pre-flight: this machine already has rcm state${found} — this run reverts what it made, so it needs a machine without any (nothing was made)"
 }

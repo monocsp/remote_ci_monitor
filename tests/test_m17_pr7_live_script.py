@@ -401,6 +401,8 @@ def test_r25_a_firewall_read_that_fails_stops_the_run(machine):
 def test_r25_a_scheduler_that_cannot_be_read_stops_the_run(machine):
     code, text = machine.run(FAKE_SCHTASKS_EXIT="1")
     assert code == 2 and "cannot read the scheduled tasks" in text, text
+    # 운영 작업을 찾는 사전 검사가 먼저 멈춘다 — 시험 라벨을 찾는 뒤의 검사가 아니다
+    assert "to look for the production task" in text, text
     assert not (machine.home_dir / ".local").exists()
 
 

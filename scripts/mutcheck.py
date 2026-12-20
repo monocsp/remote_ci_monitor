@@ -35233,7 +35233,7 @@ MUTANTS = (
         # 시작 전 검사가 작업 스케줄러를 못 읽은 것을 「작업 없음」으로 센다(R2-5)
         name="m17-live-scheduler-unreadable-is-absent",
         path="scripts/acceptance/m17_pr7_live.sh",
-        old='  [ "$state" != 2 ] || die "cannot read the scheduled tasks (nothing was made)"\n',
+        old='  [ "$state" != 2 ] || die "cannot read the scheduled tasks to look for the production task (nothing was made)"\n',  # noqa: E501
         new="",
         tests=(
             "tests/test_m17_pr7_live_script.py::"
@@ -35392,7 +35392,7 @@ MUTANTS = (
         name="win-old-rule-removed-before-the-restart-is-confirmed",
         path="src/remote_ci_monitor/elevated.py",
         old="                if self.restart_unconfirmed or not self.servers_run():\n",
-        new="                if not self.servers_run():\n",
+        new="                if False:\n",
         tests=(
             "tests/test_m17_pr7_round4.py::"
             "test_h11_an_unconfirmed_restart_keeps_both_rules_and_says_restart_required",
@@ -35775,8 +35775,8 @@ MUTANTS = (
         old='rcmcmd "${SETUP[@]}" --force all --reuse-data-dir --yes >"$OUT/setup2.txt" 2>&1\n',
         new='rcmcmd "${SETUP[@]}" --force all --yes >"$OUT/setup2.txt" 2>&1\n',
         tests=(
-            "tests/test_m17_pr7_live_script.py::"
-            "test_a1_both_reruns_reuse_the_data_dir_and_their_exit_is_checked",
+            "tests/test_m17_pr7_round6_live.py::"
+            "test_r6e_a1_both_runs_reuse_the_data_dir_and_the_rerun_exit_is_checked",
         ),
     ),
     Mutant(
