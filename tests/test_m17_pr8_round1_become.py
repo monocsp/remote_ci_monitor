@@ -213,5 +213,6 @@ def test_b3_the_staging_folder_is_made_private_before_anything_is_downloaded(
     monkeypatch.setattr(winfiles, "make_private_folder", spy)
     bed = windows_bed(tmp_path, srv, win_target)
     assert bed.run() == "committed"
-    (path, _) = next(item for item in made if become.STAGING_PREFIX in item[0])
-    assert path.startswith(str(bed.server_data))
+    staging = [item for item in made if become.STAGING_PREFIX in item[0]]
+    assert staging, "the staging folder was never made private"
+    assert staging[0][0].startswith(str(bed.server_data))
