@@ -378,3 +378,18 @@ def test_r13_the_recovery_command_carries_the_retired_port_and_a_custom_config(
     command = " ".join(str(m.get("path")) for m in missing)
     assert "--port 9411" in command  # 옛 포트로만 다시 뜰 수 있다
     assert f'--config "{bed.config_dir / "server.toml"}"' in command  # 기본이 아닌 자리다
+
+
+def test_r14_a_retired_main_that_becomes_main_again_drops_the_stale_revert_reminder(
+    win_target, srv, tmp_path, fake_services
+):
+    from remote_ci_monitor import setup as rcm_setup
+
+    bed = windows_bed(tmp_path, srv, win_target)
+    install_retired_main(bed, fake_services, 9411)
+    win_target.ports.append(9411)
+    bed.deps.port_free = lambda port: port != 9411
+    rcm_setup.mark_revert()  # 옛 은퇴가 남긴 「규칙을 걷어라」 표시
+    assert bed.run() == "committed"
+    # 이 컴퓨터는 다시 메인이다 — 지금 쓰는 규칙을 걷으라고 하지 않는다
+    assert not rcm_setup.revert_wanted()

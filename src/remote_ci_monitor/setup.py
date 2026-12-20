@@ -62,6 +62,7 @@ import urllib.parse
 import urllib.request
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any, TextIO
 
@@ -993,13 +994,47 @@ def mark_revert() -> None:
         path.write_bytes(data)
 
 
-def clear_revert() -> None:
-    """승격된 단계가 되돌리기를 마쳤다 — 표시를 지운다. 없으면 조용하고, 지우지 못하면 `OSError`
-    다(M12) — 표시가 남아 있으면 다음 setup 이 되돌리기를 또 한다."""
+#: 되돌리기를 마친 때를 적는 상태 파일 — 은퇴 표식의 `revert_noted` 가 아니라 이것이 되돌린 일의
+#: 기록이다(그 갱신은 실패할 수 있다, R14)
+REVERT_DONE = "revert-done"
+
+
+def _revert_done() -> Path:
+    return paths.state_dir(xdg=False, name=REVERT_DONE) / REVERT_DONE
+
+
+def reverted_since(at: Any) -> bool:
+    """`at`(은퇴한 때의 ISO 시각) 뒤에 되돌리기가 끝난 적이 있나. 읽지 못하거나 시각이 깨졌으면
+    아니다 — 모르면 표시를 다시 둔다."""
+    try:
+        done = datetime.fromisoformat(_revert_done().read_text(encoding="utf-8").strip())
+        then = datetime.fromisoformat(str(at))
+    except (OSError, ValueError, TypeError, paths.Moving):
+        return False
+    if done.tzinfo is None or then.tzinfo is None:
+        return False
+    return done >= then
+
+
+def clear_revert(*, record: bool = True) -> None:
+    """승격된 단계가 되돌리기를 마쳤다 — 표시를 지우고 되돌린 때를 적는다(`record`). 없으면
+    조용하고, 지우지 못하면 `OSError` 다(M12) — 표시가 남아 있으면 다음 setup 이 되돌리기를 또 한다.
+    이 컴퓨터가 다시 메인이 되어 표시만 거두는 길은 `record=False` — 되돌린 것이 아니다."""
     try:
         _revert_mark().unlink(missing_ok=True)
     except paths.Moving as e:
         raise OSError(f"the state folder is being moved ({e})") from None
+    if not record:
+        return
+    # 기록은 표시를 지운 뒤 적는다 — 못 적어도 되돌리기는 끝났다(은퇴 표식이 한 번 더 보게 된다)
+    with contextlib.suppress(OSError, paths.Moving):
+        done = _revert_done()
+        done.parent.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now().astimezone().isoformat().encode("utf-8")
+        if winapi.IS_WINDOWS:
+            winfiles.write_private(done, stamp)
+        else:
+            done.write_bytes(stamp)
 
 
 def _profiles() -> list[dict]:

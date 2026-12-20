@@ -60,3 +60,48 @@ def test_r3_a_startup_recovery_without_the_preparation_stays_retired_and_says_wh
     text = "\n".join(said)
     assert win_main.problem in text and core.PREPARE_WORKER_COMMAND in text
     assert win_main.started == []
+
+
+# ── R14: 확정된 모든 길에서 「망은 그대로」와 명령을 말하고 되돌린 일은 남는다 ─────────────
+
+
+def test_r14_the_confirm_itself_says_the_network_is_unchanged_before_any_later_step(win_main, srv):
+    said = logged(srv)
+    retire(srv)  # 확인까지만 — 유예 중에 서버가 멈춰 `finish_retirement` 가 안 돈다
+    text = "\n".join(said)
+    assert "unchanged" in text and core.REVERT_NETWORK_COMMAND in text
+
+
+def test_r14_a_restart_that_recovers_the_retirement_says_it_too(win_main, srv):
+    from remote_ci_monitor.handover import pre_serve
+
+    win_main.fail_start = True
+    hid, _ = retire(srv)
+    assert srv.app.finish_retirement(hid) is True
+    win_main.fail_start = False
+    said: list[str] = []
+    pre = pre_serve(srv.cfg, lambda: srv.pair_key, said.append)
+    assert pre.retired is not None
+    text = "\n".join(said)
+    assert "unchanged" in text and core.REVERT_NETWORK_COMMAND in text
+
+
+def test_r14_a_reversion_that_was_done_is_not_marked_again_when_the_marker_update_failed(
+    win_main, srv, monkeypatch
+):
+    from remote_ci_monitor import handover as handover_mod
+    from remote_ci_monitor import setup as rcm_setup
+
+    real = handover_mod.update_marker
+
+    def fails(data_dir, **changes):
+        if "revert_noted" in changes:
+            raise OSError("handed-over.json is locked")
+        return real(data_dir, **changes)
+
+    monkeypatch.setattr(handover_mod, "update_marker", fails)
+    retire(srv)
+    assert rcm_setup.revert_wanted()  # 표시는 썼다 — 마커에 적지는 못했다
+    rcm_setup.clear_revert()  # `rcm setup --revert-network` 가 끝났다
+    handover_mod.ensure_revert_mark(srv.cfg.data_dir, lambda m: None)
+    assert not rcm_setup.revert_wanted()  # 되돌린 것을 다시 표시하지 않는다

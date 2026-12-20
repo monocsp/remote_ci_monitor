@@ -334,6 +334,13 @@ def ensure_revert_mark(data_dir: Path, log: Callable[[str], None]) -> bool:
     from remote_ci_monitor import paths
     from remote_ci_monitor import setup as rcm_setup
 
+    # 은퇴한 뒤 `rcm setup --revert-network` 가 끝났다면 되돌린 일을 다시 표시하지 않는다 — 마커에
+    # `revert_noted` 를 못 적었어도 되돌린 기록이 따로 남는다(R14)
+    if rcm_setup.reverted_since(marker.get("at")):  # mutcheck: win-reverted-network-marked-again
+        with contextlib.suppress(OSError):
+            update_marker(data_dir, revert_noted=True)
+        return True
+
     try:  # mutcheck: win-retirement-skips-revert-mark
         rcm_setup.mark_revert()
     except (OSError, paths.Moving) as e:
@@ -583,7 +590,7 @@ def pre_serve(
         return PreServe()
     # mutcheck: m9-stale-marker-ignores-sub-mark
     if marker.get("became_sub_at"):  # ⑥ 이 끝났다 — 지워지지 않는 증거다(A-9)
-        ensure_revert_mark(data_dir, log)  # 앞서 못 쓴 표시를 다시 써 본다
+        note_network_unchanged(log, data_dir)  # 앞서 못 쓴 표시를 다시 써 보고 다시 말한다
         return _retired_or_gone(config, marker)
     hid = str(marker["id"])
     row: dict[str, Any] | None = None
@@ -605,7 +612,7 @@ def pre_serve(
     if row is None and not has_sealed_worker:  # 낡은 표식(A-8) — 메인으로 뜬다
         move_marker_stale(data_dir, marker, log)
         return PreServe()
-    ensure_revert_mark(data_dir, log)  # 은퇴가 확정됐다 — 워커를 띄우기 전에(C1)
+    note_network_unchanged(log, data_dir)  # 은퇴가 확정됐다 — 워커를 띄우기 전에(C1 · R14)
     try:
         # mutcheck: m9-retired-restart-skips-sub
         become_sub(config, marker, pair_key_loader(), log)
@@ -1405,7 +1412,8 @@ class HandoverMixin:
                 raise _api_error(409, "no such handover", code=ch.CODE_NO_HANDOVER)
         self._handover_retired_here = True
         self.log(f"handover {hid}: retired ({via})")
-        ensure_revert_mark(self.config.data_dir, self.log)  # 확정됐다 — 유예 중에 죽어도 남는다(C1)
+        # 확정됐다 — 유예 중에 죽어도 남도록 표시를 두고, 그 자리에서 말한다(C1 · R14)
+        note_network_unchanged(self.log, self.config.data_dir)
         self._after_retire(hid)
         return secret
 

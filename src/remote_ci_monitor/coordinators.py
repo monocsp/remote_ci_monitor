@@ -50,7 +50,6 @@ from remote_ci_monitor.handover import (
     _not_prepared,
     activate_worker_task,
     config_folder,
-    ensure_revert_mark,
     leave_worker_role,
     note_network_unchanged,
     read_marker,
@@ -323,7 +322,7 @@ def retire_on_start(
             cur["state"] = ch.RETIRED
             tx.put(cur)
     log(f"handover {hid}: retired (seen_target)")
-    ensure_revert_mark(config.data_dir, log)  # 확정됐다 — 워커를 띄우기 전에(C1)
+    note_network_unchanged(log, config.data_dir)  # 확정됐다 — 워커를 띄우기 전에(C1 · R14)
     become_sub(config, marker, pair_key, log)
     return read_marker(config.data_dir) or marker
 
