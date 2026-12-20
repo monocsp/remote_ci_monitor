@@ -32,6 +32,10 @@ def pc(monkeypatch) -> SimpleNamespace:
             winfiles, "try_lock", lambda path: os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
         )
         monkeypatch.setattr(winfiles, "unlock", os.close)
+        # 설정 잠금(`config_lock`)이 쓰는 `lock_attempt` 도 `_lock` 을 거쳐 `msvcrt` 를 부른다
+        monkeypatch.setattr(
+            winfiles, "_lock", lambda path: os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+        )
 
     def write_private(path, data, **kw):
         seen.private.append(str(path))
