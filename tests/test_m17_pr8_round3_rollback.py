@@ -75,6 +75,7 @@ def test_x1_every_outward_call_has_a_hard_timeout(monkeypatch):
     install._run_real(["schtasks"])
     monkeypatch.setattr(winnet.subprocess, "run", fake_run)
     monkeypatch.setattr(winnet.winapi, "system_folder", lambda: r"C:\Windows\System32")
+    monkeypatch.setattr(winnet.winapi, "clean_environment", lambda: {})
     winnet.Real()._ps(winnet.PREAMBLE + "Get-Date\n")
     assert len(seen) == 2 and all(isinstance(t, (int, float)) and 0 < t <= 120 for t in seen)
 
