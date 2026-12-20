@@ -100,6 +100,88 @@ of a key bumps that number and is listed here.
   open is retried for two seconds instead of failing, in every module of the server. mDNS advertises
   and searches on every IPv4 interface, because the default route on a Windows PC is often
   Tailscale. The service logs of a Windows worker go to `%LOCALAPPDATA%\rcm\logs`. (M17)
+- **`rcm setup --role coordinator` and `coordinator-worker` work on Windows 11.** Setup writes
+  `server.toml` and a Task Scheduler file, then asks for one administrator prompt. That step registers
+  the boot task `com.remote-ci-monitor.server`, which runs `rcm serve` under the keeper without a
+  password and without administrator rights, opens the firewall for the server's port and for mDNS on
+  Private and Domain networks (bound to the port, not to Python), and, only if you answer yes (the
+  default is no, and `--yes` never changes it), changes the Public network that carries the server
+  (the adapter that holds `--bind`, or the default route's) to Private and no other. A task of that
+  name that is not the one setup writes is never overwritten: setup stops with exit 1 and prints the
+  `schtasks /End` and `schtasks /Delete` lines. "No" at the prompt changes nothing and exits 1. What
+  was done is recorded in `%ProgramData%\rcm\installed.json`, a folder only administrators can write
+  and the only file the administrator step trusts. `rcm setup --revert-network` undoes the rules and
+  the network change, from the account that runs the worker; a recorded network that is not connected,
+  or whose adapter is on another network now, is not reverted and the command exits 1. If the
+  administrator step leaves no result, setup says `result unknown`, keeps its files and exits 1. Before
+  the administrator step does anything it checks every Python file of rcm against what you saw at the
+  prompt, inside the command line the prompt shows; rcm then runs only the bytes it checked, held
+  in memory, and a compiled file inside the package makes it refuse; if one changed it exits 2 and
+  setup says nothing was done. The Python installation itself is not covered. When setup
+  cannot tell which network carries the server, a revert that would make a recorded network Public
+  again asks first (Enter keeps it Private); a virtual or tunnel adapter on the default route does not
+  count as the server's network. `rcm init worker --service-file` also works on Windows. This
+  replaces the earlier entries that say setup for a coordinator stops on Windows. Not yet run against a
+  real Windows restart. (M17)
+- **Windows coordinator setup tells what it knows and what it does not.** Each step of the
+  administrator step ends as not changed, done (read back and checked) or unknown. A time-out or a
+  change that could not be read back is `result unknown: <the step>`: setup keeps every file and
+  every record and exits 1, and only a run in which every step was seen not to change anything
+  puts its files back (and names any file it could not put back). Setup says the server runs only
+  when it read the task's state back as running, restarts a running task when the port changed
+  (the old port's rule stays until the restart is confirmed, else `restart required`), refuses
+  `--config` and `--service-file` that are the same file, and takes one machine-wide lock for the
+  whole administrator step so two setups cannot run it together. A firewall rule is removed only
+  if the record says rcm made or adopted it; a record that only says "about to make it" deletes
+  nothing. A recorded network is kept by its adapter and its name, so a second network on the same
+  adapter cannot overwrite it, and a recorded network that is not the one connected now keeps its
+  record. An unreadable `installed.json` no longer counts as an empty one: while a revert is
+  waiting, setup sets no network back in that run. A task of the same name is the same only if its
+  actions, triggers and settings match too; ending a task is checked before it is started again
+  or deleted. The token lines are written for PowerShell, and the removal lines end with
+  `rcm setup --revert-network`. (M17)
+- **Windows coordinator setup is stricter about what it trusts and what it undoes.** A step that
+  started something and could not read the result back is `unknown`, also when it was the read
+  that failed. Setup puts its files back only when no step changed anything, refuses to put back a
+  config that another setup has written since, and says so when it cannot take the config lock
+  (exit 4 of the administrator step: another step holds the lock). A record with a malformed
+  entry is refused whole and left as it is; a summary that does not name every step or task state
+  that was asked for is `unknown`, and a summary that could not be written is never a success. A
+  network record left by an earlier run is settled by reading the profile (adapter and name)
+  before anything else, and the `Public again` warning is given only for a network that was set
+  back. A task of the same name must match in program arguments (case-sensitive), working folder,
+  priority, restart-on-failure and trigger properties. A missing task state is `unreported`, not
+  `registered`. The `rcm setup --config … --service-file …` refusal of two files for one place
+  applies on every platform. The keeper restarts a failed server every 10 seconds (the worker
+  keeps its growing delay). (M17)
+- **Windows coordinator setup keeps its lock while it waits for the prompt, and counts every
+  change it makes.** A second setup that starts while the first one waits for the administrator
+  prompt stops with `another setup is running` before it writes anything. Setup puts its files back
+  after the prompt only when a file is still the one it wrote, and says whether a file it left was
+  changed, deleted or could not be read. A change of a network category alone is a valid result, a
+  worker claim that could not be undone is reported, and an intent withdrawn in the same run is not
+  counted as a change. A restart that was not seen through is asked for again on the next run, and
+  the old port's rule is removed only after the new server task was seen running. The task
+  comparison also looks at settings that can stop a start (run only if idle, only if the network is
+  available, start when available, start on demand), and the firewall error "rule exists" is told
+  apart by its kind, not its text. The administrator step says `the administrator step changed
+  nothing`; exit code 4 covers a busy lock and a lock that could not be opened. The acceptance
+  script (`scripts/acceptance/m17_pr7_live.sh`) takes a network or a task as its own only on
+  proof, and asks about the same network interface that setup picks. (M17)
+- **A restart that setup asked for survives a failure in an earlier step, and an unresolved network
+  record is never reverted on a guess.** The administrator step writes the "restart this task"
+  note before its first change, so a revert that changed the machine and then failed on the task
+  does not lose it; a run that changed nothing takes the note back. A failed attempt to withdraw
+  a network or rule record is reported as `result unknown`, not as `nothing was changed`. The
+  revert leaves a network that reads Private for a record that only says setup was about to change
+  it, because the user may have set it: it keeps the record, exits 1 and says how to drop it.
+  An accepted `/End` is recorded as asked to stop; "stopped" is written after the stopped state
+  was read. The exit code 4 line says `the administrator step changed nothing`, so a failed
+  restore of a file cannot contradict it. (M17)
+- **An ordinary setup never turns an unresolved network record into a change either.** A record
+  that only says setup was about to set a network to Private stays as it is when the network reads
+  Private, with a line saying so; only the change this run made and confirmed is recorded as
+  changed, so a later revert cannot set a network Public that the user made Private. (M17)
 - **`rcm leave` works on a Windows worker.** It removes the worker's settings and data under
   `%LOCALAPPDATA%\rcm` like on macOS and Linux. A file that another program holds open is not deleted
   in place: the result names it, the leave marker stays, and the next start of the worker or the next

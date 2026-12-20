@@ -4831,8 +4831,8 @@ MUTANTS = (
         # setup 이 쓰다 멈춘 뒤 이미 쓴 파일을 되돌리지 않는다 — 반쪽 설정이 남는다(TR7)
         name="setup-partial-write-not-rolled-back",
         path="src/remote_ci_monitor/setup.py",
-        old="        for written, old, mode in reversed(done):\n",
-        new="        for written, old, mode in []:\n",
+        old="    for written, old, mode in reversed(done):\n",
+        new="    for written, old, mode in []:\n",
         tests=("tests/test_setup.py::test_tr7_a_failure_part_way_leaves_no_half_written_config",),
     ),
     Mutant(
@@ -5029,8 +5029,8 @@ MUTANTS = (
         # 되돌리지 못한 파일을 삼킨다 — 「nothing was written」이라고 거짓말한다(P3 v1-6)
         name="setup-rollback-failure-swallowed",
         path="src/remote_ci_monitor/setup.py",
-        old="                plan.unrestored.append(written.path)\n",
-        new="                pass\n",
+        old="            plan.unrestored.append(written.path)\n",
+        new="            pass\n",
         tests=("tests/test_setup.py::test_tr7_a_rollback_that_fails_is_named",),
     ),
     Mutant(
@@ -20081,6 +20081,8 @@ MUTANTS = (
         tests=(
             "tests/test_win_primitives.py::"
             "test_nw32_the_job_kills_on_close_before_anything_is_assigned",
+            "tests/test_m17_pr7_keeper.py::"
+            "test_wm41_ending_the_keeper_like_schtasks_end_ends_its_child_through_the_job_object",
         ),
     ),
     Mutant(
@@ -20923,23 +20925,15 @@ MUTANTS = (
         # M17 PR4 — 연 코디네이터 명령(`serve` · `token`)을 Windows 에서 다시 거절한다(WM11)
         name="win-coordinator-command-refused-again",
         path="src/remote_ci_monitor/cli.py",
-        old='    what = None\n    if args.command == "setup"',
+        old='    데이터 폴더 · DB · 키 · 서비스 파일을 만들기 전에 부른다."""\n    return None\n',
         new=(
-            '    what = f"rcm {args.command}" if args.command in ("serve", "token") else None\n'
-            '    if args.command == "setup"'
+            '    데이터 폴더 · DB · 키 · 서비스 파일을 만들기 전에 부른다."""\n'
+            '    return f"rcm {args.command}" if args.command in ("serve", "token") else None\n'
         ),
         tests=(
             "tests/test_m17_pr4_gate.py::"
             "test_wm11_the_windows_gate_lets_every_coordinator_command_through",
         ),
-    ),
-    Mutant(
-        # 물어서 고른 코디네이터 역할을 거절하지 않는다 — 설치가 서버를 세우려 한다(§4.10)
-        name="win-chosen-server-role-not-refused",
-        path="src/remote_ci_monitor/setup.py",
-        old='    if world.platform == "win32" and role in core.SERVER_ROLES:',
-        new="    if False and role in core.SERVER_ROLES:",
-        tests=("tests/test_win_commands.py::test_nw30_a_role_chosen_at_the_prompt_is_refused_too",),
     ),
     Mutant(
         # M17 R2 — Windows 용 rcmw 가 생겼으니 관문은 거절하지 않는다. 다시 거절하면
@@ -25052,9 +25046,11 @@ MUTANTS = (
         # 말을 쓰기와 같은 try 안에서 한다 — 쓴 뒤의 Ctrl-C 가 「아무것도 안 썼다」 가 된다
         name="m9-announce-inside-write-try",
         path="src/remote_ci_monitor/setup.py",
-        old="        _write(plan)  # ⑤\n",
+        old="            written = _write(plan)  # ⑤\n",
         new=(
-            "        _write(plan)  # ⑤\n        if auto:\n            _announce_main(world, plan)\n"
+            "            written = _write(plan)  # ⑤\n"
+            "            if auto:\n"
+            "                _announce_main(world, plan)\n"
         ),
         tests=(
             "tests/test_setup_first_install.py::test_ho21_ctrl_c_while_announcing_the_main_is_not_nothing_was_written",
@@ -29440,11 +29436,14 @@ MUTANTS = (
         name="setup-writes-the-config-without-the-lock",
         path="src/remote_ci_monitor/setup.py",
         old=(
-            "    with config_lock.hold(\n        plan.config, say=lambda line: "
-            '_say(world, f"rcm: {line}"), required=False\n    ):  # mutcheck: '
-            "setup-writes-without-the-config-lock\n        yield\n"
+            "        stack.enter_context(\n            config_lock.hold(\n"
+            "                plan.config,\n"
+            '                say=lambda line: _say(world, f"rcm: {line}"),\n'
+            "                required=required or boot,\n"
+            "                stop=(lambda: True) if boot else (lambda: False),\n"
+            "            )  # mutcheck: setup-writes-without-the-config-lock\n        )\n"
         ),
-        new="    yield\n",
+        new="        pass\n",
         tests=(
             "tests/test_setup_leave_m10.py::test_lv153_a_worker_setup_holds_the_config_lock_from_the_last_check_to_the_end_of_the_write",
         ),
@@ -35594,6 +35593,2198 @@ MUTANTS = (
         new="",
         tests=(
             "tests/test_m17_pr9a_tools.py::test_f5_vswhere_runs_from_an_absolute_place_in_the_system_folder",
+        ),
+    ),
+    # ── M17 PR7 — 승격된 단계(`elevated.py` · `installed.py`)의 안전 규칙 여덟 ──────────────
+    Mutant(
+        # 같은 이름의 다른 작업을 거절하지 않고 덮어쓴다(WM42)
+        name="win-task-overwrites-foreign",
+        path="src/remote_ci_monitor/elevated.py",
+        old="        elif found is not None:  # mutcheck: win-task-overwrites-foreign\n",
+        new="        elif False:\n",
+        tests=(
+            "tests/test_m17_pr7_elevated.py::"
+            "test_wm42_a_task_whose_program_is_another_is_never_overwritten",
+            "tests/test_m17_pr7_elevated.py::"
+            "test_wm42_a_task_of_another_account_is_never_overwritten",
+        ),
+    ),
+    Mutant(
+        # 방화벽 규칙을 포트가 아니라 파이썬 프로그램에 묶는다 — 업그레이드로 경로가 바뀌면 규칙이
+        # 맞지 않는다(WM108)
+        name="win-firewall-rule-bound-to-program",
+        path="src/remote_ci_monitor/elevated.py",
+        old='                "Any",  # mutcheck: win-firewall-rule-bound-to-program\n',
+        new='                __import__("sys").executable,\n',
+        tests=(
+            "tests/test_m17_pr7_elevated.py::"
+            "test_wm108_a_rule_is_bound_to_a_port_and_never_to_a_program",
+        ),
+    ),
+    Mutant(
+        # 포트가 바뀌면 기록한 규칙이 아니라 표시 이름이 같은 규칙을 지운다 — 남의 규칙이 지워진다
+        # (WM127)
+        name="win-firewall-removes-unrecorded-rule",
+        path="src/remote_ci_monitor/elevated.py",
+        old="                self.unmake(entry)  # mutcheck: win-firewall-removes-unrecorded-rule\n",  # noqa: E501
+        new='                self.world.firewall_remove(display=f"rcm {installed.tcp_port(name)}")\n',  # noqa: E501
+        tests=(
+            "tests/test_m17_pr7_elevated.py::"
+            "test_wm127_a_new_port_removes_only_the_recorded_rule_and_never_an_unrecorded_one",
+        ),
+    ),
+    Mutant(
+        # 승격된 쪽이 사용자가 쓸 수 있는 `%LOCALAPPDATA%` 의 파일을 믿고 그 이름의 규칙을 지운다
+        # (WM138)
+        name="win-elevated-trusts-user-state",
+        path="src/remote_ci_monitor/elevated.py",
+        old="        doc = self.store.snapshot()  # mutcheck: win-elevated-trusts-user-state\n",
+        new=(
+            "        doc = self.store.snapshot()\n"
+            "        import os as _os\n"
+            '        _user = Path(_os.environ.get("LOCALAPPDATA", "")) / "rcm" / "state"\n'
+            "        try:\n"
+            '            for _n in json.loads((_user / "firewall.json").read_text("utf-8"))["rules"]:\n'  # noqa: E501
+            '                if _n != "*":\n'
+            "                    self.world.firewall_remove(_n)\n"
+            "        except (OSError, ValueError, KeyError):\n"
+            "            pass\n"
+        ),
+        tests=(
+            "tests/test_m17_pr7_elevated.py::"
+            "test_wm138_the_elevated_side_reads_the_record_and_nothing_a_user_can_write",
+            "tests/test_m17_pr7_round4.py::"
+            "test_wm138_no_file_of_the_user_state_is_read_during_a_run",
+        ),
+    ),
+    Mutant(
+        # 기록된 이름이 rcm 규칙 이름인지 보지 않고 찾아 지운다 — `*` 같은 이름이 닿는다(WM139)
+        name="win-firewall-name-not-validated",
+        path="src/remote_ci_monitor/elevated.py",
+        old="        why = installed.rule_problem(name)  # mutcheck: win-firewall-name-not-validated\n",  # noqa: E501
+        new="        why = None\n",
+        tests=(
+            "tests/test_m17_pr7_round6.py::"
+            "test_r6f_the_name_check_before_removal_holds_when_the_record_check_is_skipped",
+        ),
+    ),
+    Mutant(
+        # 망 범주를 바꾸는 명령에 프로필 이름을 싣는다 — 이름은 남이 정한 글자다(WM140)
+        name="win-profile-name-in-command",
+        path="src/remote_ci_monitor/elevated.py",
+        old="            self.world.set_category(index, want)  # mutcheck: win-profile-name-in-command\n",  # noqa: E501
+        new="            self.world.set_category(name, want)\n",
+        tests=(
+            "tests/test_m17_pr7_elevated.py::"
+            "test_wm140_the_profile_name_never_reaches_a_command_and_one_profile_changes",
+        ),
+    ),
+    Mutant(
+        # `%ProgramData%\rcm` 가 있으면 누가 만들었든 그대로 믿는다 — 사용자가 쓸 수 있는 폴더의
+        # `installed.json` 을 승격된 쪽이 읽는다(WM161)
+        name="win-programdata-folder-trusted-as-is",
+        path="src/remote_ci_monitor/installed.py",
+        old="            problem = self._problem(base)  # mutcheck: win-programdata-folder-trusted-as-is\n",  # noqa: E501
+        new="            problem = None\n",
+        tests=(
+            "tests/test_m17_pr7_installed.py::"
+            "test_wm161_a_folder_the_user_owns_is_moved_aside_and_made_again",
+            "tests/test_m17_pr7_installed.py::"
+            "test_wm161_a_link_is_moved_aside_and_what_it_points_to_is_left_alone",
+        ),
+    ),
+    Mutant(
+        # 되돌리기를 기록한 계정과 다른 관리자에게도 해 준다(WM178)
+        name="win-different-admin-accepted",
+        path="src/remote_ci_monitor/elevated.py",
+        old="            if not _same_sid(recorded, token):  # mutcheck: win-different-admin-accepted\n",  # noqa: E501
+        new="            if False:\n",
+        tests=(
+            "tests/test_m17_pr7_elevated.py::"
+            "test_wm178_a_revert_from_another_administrator_changes_nothing",
+        ),
+    ),
+    # ── M17 PR7 라운드 1 검토 ──
+    Mutant(
+        # 요약을 못 읽은 결과를 「아무것도 안 바뀌었다」로 센다 — setup 이 파일을 되돌린다(F1)
+        name="win-missing-summary-is-nothing-changed",
+        path="src/remote_ci_monitor/elevated.py",
+        old=(
+            "            unknown=True,  # mutcheck: win-missing-summary-is-nothing-changed\n"
+            '            unknown_steps=["the administrator step"],\n'
+        ),
+        new="            unknown=False,\n            unknown_steps=[],\n",
+        tests=(
+            "tests/test_m17_pr7_elevated.py::test_f1_a_missing_summary_says_the_result_is_unknown",
+            "tests/test_m17_pr7_setup.py::"
+            "test_f1_a_missing_summary_keeps_the_files_and_says_the_result_is_unknown",
+        ),
+    ),
+    Mutant(
+        # 승격된 쪽이 쪽지(SHA-256)를 견주지 않는다 — 승인 뒤 바뀐 파일로도 일한다(F2)
+        name="win-digest-not-checked",
+        path="src/remote_ci_monitor/elevated.py",
+        old=(
+            "        same = bool(digest) and hmac.compare_digest(  # mutcheck: win-digest-not-checked\n"  # noqa: E501
+            "            digest, package_digest(root)\n"
+            "        )\n"
+        ),
+        new="        same = True\n",
+        tests=(
+            "tests/test_m17_pr7_elevated.py::"
+            "test_f2_a_changed_file_stops_the_elevated_side_before_it_does_anything",
+            "tests/test_m17_pr7_elevated.py::"
+            "test_f2_one_function_judges_the_digest_and_the_files_it_covers_are_every_importable_one",
+        ),
+    ),
+    Mutant(
+        # 부트스트랩이 쪽지를 견주고도 결과를 안 쓴다 — 바뀐 꾸러미를 가져온다(R2-1)
+        name="win-bootstrap-digest-not-compared",
+        path="src/remote_ci_monitor/elevated.py",
+        old=(
+            '    "and hmac.compare_digest(d,HS(S)) "'
+            "  # mutcheck: win-bootstrap-digest-not-compared\n"
+        ),
+        new='    "and True "\n',
+        tests=(
+            "tests/test_m17_pr7_bootstrap.py::"
+            "test_r21_a_swapped_imported_module_is_refused_and_its_import_never_runs",
+            "tests/test_m17_pr7_bootstrap.py::test_r21_a_changed_elevated_file_is_refused",
+        ),
+    ),
+    Mutant(
+        # 쪽지를 견주기 전에 rcm 을 가져온다 — 바뀐 모듈의 가져오기 부작용이 승격된 채로 돈다(R2-1)
+        name="win-bootstrap-imports-before-check",
+        path="src/remote_ci_monitor/elevated.py",
+        old='    "q=sys.argv[1];"  # mutcheck: win-bootstrap-imports-before-check\n',
+        new='    "sys.path.insert(0,R);import remote_ci_monitor.elevated as e;q=sys.argv[1];"\n',
+        tests=(
+            "tests/test_m17_pr7_bootstrap.py::"
+            "test_r21_a_swapped_imported_module_is_refused_and_its_import_never_runs",
+        ),
+    ),
+    Mutant(
+        # 쪽지가 하위 폴더를 세지 않는다 — `core/` 같은 곳의 파일을 바꿔도 모른다(R2-1)
+        name="win-digest-not-recursive",
+        path="src/remote_ci_monitor/elevated.py",
+        old='    "for a,_,fs in os.walk(r) "  # mutcheck: win-digest-not-recursive\n',
+        new='    "for a,_,fs in list(os.walk(r))[:1] "\n',
+        tests=(
+            "tests/test_m17_pr7_bootstrap.py::"
+            "test_r21_a_file_added_in_a_subfolder_changes_the_digest_and_is_refused",
+            "tests/test_m17_pr7_bootstrap.py::"
+            "test_r21_a_changed_file_in_a_subfolder_changes_the_digest",
+        ),
+    ),
+    Mutant(
+        # 꾸러미의 부모 폴더를 `sys.path` 에 넣는다 — 곁 파일이 표준 라이브러리를 가린다(R3)
+        name="win-parent-folder-on-sys-path",
+        path="src/remote_ci_monitor/elevated.py",
+        old='    "sys.dont_write_bytecode=True;"  # mutcheck: win-parent-folder-on-sys-path\n',
+        new='    "sys.dont_write_bytecode=True;sys.path.insert(0,R);"\n',
+        tests=(
+            "tests/test_m17_pr7_bootstrap.py::"
+            "test_r3_a_file_next_to_the_package_cannot_shadow_the_standard_library",
+        ),
+    ),
+    Mutant(
+        # 찾기가 읽어 둔 바이트가 아니라 디스크의 파일을 컴파일한다 — 쪽지 뒤에 바뀐 파일이 돈다(R3)
+        name="win-finder-reads-from-disk",
+        path="src/remote_ci_monitor/elevated.py",
+        old=(
+            "    \"exec(compile(S[K(m.__spec__.name)[0]],m.__spec__.origin,'exec'),m.__dict__))\""
+            "  # mutcheck: win-finder-reads-from-disk  # noqa: E501\n"
+        ),
+        new=(
+            "    \"exec(compile(open(m.__spec__.origin,'rb').read(),m.__spec__.origin,'exec'),"
+            'm.__dict__))"\n'
+        ),
+        tests=(
+            "tests/test_m17_pr7_bootstrap.py::"
+            "test_r3_the_code_that_runs_is_the_bytes_the_digest_was_made_from",
+        ),
+    ),
+    Mutant(
+        # 찾기가 꾸러미 밖의 이름도 맡는다 — 표준 라이브러리가 「없다」가 된다(R3)
+        name="win-finder-serves-other-names",
+        path="src/remote_ci_monitor/elevated.py",
+        old=(
+            "    \"None if not (n=='remote_ci_monitor' or n.startswith('remote_ci_monitor.')) \""
+            "  # mutcheck: win-finder-serves-other-names  # noqa: E501\n"
+        ),
+        new='    "None if False "\n',
+        tests=(
+            "tests/test_m17_pr7_bootstrap.py::"
+            "test_r3_a_name_the_package_does_not_hold_is_not_found",
+        ),
+    ),
+    Mutant(
+        # 찾기를 `sys.meta_path` 맨 앞이 아니라 맨 뒤에 둔다 — 앞선 찾기가 먼저 답한다(R3 · R4)
+        name="win-finder-not-first",
+        path="src/remote_ci_monitor/elevated.py",
+        old='    "sys.meta_path.insert(0,F());"  # mutcheck: win-finder-not-first\n',
+        new='    "sys.meta_path.append(F());"\n',
+        tests=(
+            "tests/test_m17_pr7_bootstrap.py::test_r4_the_rcm_finder_is_the_first_one_on_the_import_path",
+        ),
+    ),
+    Mutant(
+        # 찾기는 맨 앞인데 꾸러미의 부모 폴더도 `sys.path` 에 둔다 — 찾기가 모르는 이름은 곁 파일이
+        # 표준 라이브러리를 가린다(R3 · R4)
+        name="win-parent-folder-on-sys-path-with-the-finder-first",
+        path="src/remote_ci_monitor/elevated.py",
+        old='    "sys.meta_path.insert(0,F());"  # mutcheck: win-finder-not-first\n',
+        new='    "sys.path.insert(0,R);sys.meta_path.insert(0,F());"\n',
+        tests=(
+            "tests/test_m17_pr7_bootstrap.py::"
+            "test_r3_a_file_next_to_the_package_cannot_shadow_the_standard_library",
+        ),
+    ),
+    Mutant(
+        # 컴파일된 파일이 꾸러미 안에 있어도 받는다 — 읽은 바이트 밖의 코드가 돈다(R3)
+        name="win-compiled-file-allowed",
+        path="src/remote_ci_monitor/elevated.py",
+        old=(
+            "    \"[k for k in S if not k.endswith('.py')] and die('\""
+            "  # mutcheck: win-compiled-file-allowed\n"
+        ),
+        new='    "[] and die(\'"\n',
+        tests=(
+            "tests/test_m17_pr7_bootstrap.py::"
+            "test_r3_a_compiled_file_inside_the_package_makes_the_bootstrap_exit_2",
+        ),
+    ),
+    Mutant(
+        # 연결돼 있지 않은 기록된 망을 성공으로 말한다 — 되돌렸다고 믿게 한다(F3)
+        name="win-not-connected-network-succeeds",
+        path="src/remote_ci_monitor/elevated.py",
+        old="            self.soft(  # mutcheck: win-not-connected-network-succeeds\n",
+        new="            self.say(\n",
+        tests=(
+            "tests/test_m17_pr7_elevated.py::"
+            "test_f3_a_recorded_network_that_is_not_connected_now_is_kept_and_the_run_fails",
+        ),
+    ),
+    Mutant(
+        # 연결돼 있지 않은 기록된 망의 기록을 지운다 — 붙은 뒤에 되돌릴 수 없다(F3)
+        name="win-not-connected-network-forgotten",
+        path="src/remote_ci_monitor/elevated.py",
+        old="            return  # mutcheck: win-not-connected-network-forgotten\n",
+        new='            self.drop("network", "profiles", entry)\n            return\n',
+        tests=(
+            "tests/test_m17_pr7_elevated.py::"
+            "test_f3_a_recorded_network_that_is_not_connected_now_is_kept_and_the_run_fails",
+        ),
+    ),
+    Mutant(
+        # 바꾸다 만(intent) 기록도 되돌린다 — 바뀌었는지 모르는 망을 건드린다(S9)
+        name="win-intent-network-reverted",
+        path="src/remote_ci_monitor/elevated.py",
+        old='        if item["state"] == "intent":  # 바꾸려다 만 기록 — 프로필을 읽어 매듭짓는다(HIGH-2)\n',  # noqa: E501
+        new="        if False:\n",
+        tests=(
+            "tests/test_m17_pr7_elevated.py::"
+            "test_s9_a_network_change_that_never_finished_is_never_reverted_in_the_same_run",
+        ),
+    ),
+    Mutant(
+        # 되돌릴 때 「Private 로 둬 달라」는 요청을 무시한다 — 서버의 망이 Public 이 된다(S5)
+        name="win-keep-ignored",
+        path="src/remote_ci_monitor/elevated.py",
+        old="        if self.req.keep_all or _identity(item, _NETWORK_BY) in kept:  # mutcheck: win-keep-ignored\n",  # noqa: E501
+        new="        if False:\n",
+        tests=(
+            "tests/test_m17_pr7_elevated.py::"
+            "test_s5_a_network_the_server_still_needs_stays_private_and_keeps_its_record",
+        ),
+    ),
+    Mutant(
+        # Any · Public 이 낀 프로필의 규칙도 rcm 이 만든 규칙으로 센다(S8)
+        name="win-rule-any-profile-in-place",
+        path="src/remote_ci_monitor/elevated.py",
+        old="    if profile != _PROFILES_MADE:  # mutcheck: win-rule-any-profile-in-place\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_m17_pr7_elevated.py::"
+            "test_s8_a_rule_for_other_profiles_or_switched_off_is_a_conflict_not_in_place",
+        ),
+    ),
+    Mutant(
+        # 꺼진 규칙도 rcm 이 만든 규칙으로 센다(S8)
+        name="win-rule-disabled-in-place",
+        path="src/remote_ci_monitor/elevated.py",
+        old='    if str(rule.get("enabled", "")).strip().casefold() != "true":\n',
+        new="    if False:\n",
+        tests=(
+            "tests/test_m17_pr7_elevated.py::"
+            "test_s8_a_rule_for_other_profiles_or_switched_off_is_a_conflict_not_in_place",
+        ),
+    ),
+    Mutant(
+        # 작업이 어떤 프로그램이든 돌린다 — UNC · `\\?\` · 다른 exe(S6)
+        name="win-task-program-not-checked",
+        path="src/remote_ci_monitor/elevated.py",
+        old="    if not isinstance(t.command, str) or _PYTHON.fullmatch(t.command) is None:\n",
+        new="    if not isinstance(t.command, str):\n",
+        tests=(
+            "tests/test_m17_pr7_elevated.py::test_s6_a_task_must_be_the_keeper_run_by_a_local_python",
+        ),
+    ),
+    Mutant(
+        # 작업의 인자가 지킴이의 것이 아니어도 받는다(S6)
+        name="win-task-arguments-not-checked",
+        path="src/remote_ci_monitor/elevated.py",
+        old="    if not _is_keeper_line(t.arguments, t.role):\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_m17_pr7_elevated.py::test_s6_a_task_must_be_the_keeper_run_by_a_local_python",
+        ),
+    ),
+    Mutant(
+        # 멈춘 뒤 시도하지 못한 일을 요약에 적지 않는다(F7)
+        name="win-not-done-not-listed",
+        path="src/remote_ci_monitor/elevated.py",
+        old="        out.not_done = list(runner.pending)\n",
+        new="        out.not_done = []\n",
+        tests=(
+            "tests/test_m17_pr7_elevated.py::test_f7_the_summary_lists_the_steps_that_were_never_tried",
+        ),
+    ),
+    Mutant(
+        # PowerShell 모듈을 시스템 폴더로 고정하지 않는다 — 사용자 `PSModulePath` 가 먼저 읽힌다(S7)
+        name="win-module-path-not-pinned",
+        path="src/remote_ci_monitor/winnet.py",
+        old='    MODULE_PATH_LINE + "\\n"\n',
+        new="",
+        tests=(
+            "tests/test_m17_pr7_elevated.py::"
+            "test_s7_every_script_first_pins_the_module_path_to_the_system_folder",
+        ),
+    ),
+    Mutant(
+        # 규칙 조회의 모든 오류를 「없다」로 읽는다 — 못 읽은 것을 없는 것으로 센다
+        name="win-rule-read-error-is-no-rule",
+        path="src/remote_ci_monitor/winnet.py",
+        old="""        + f"try {{ $r = Get-NetFirewallRule -Name '{name}' -ErrorAction Stop }}\\n"\n""",  # noqa: E501
+        new="""        + f"try {{ $r = Get-NetFirewallRule -Name '{name}' -ErrorAction SilentlyContinue }}\\n"\n""",  # noqa: E501
+        tests=(
+            "tests/test_m17_pr7_elevated.py::"
+            "test_unknown2_a_rule_that_cannot_be_read_is_not_a_rule_that_is_not_there",
+        ),
+    ),
+    Mutant(
+        # 승격된 쪽이 ProgramData 를 환경 변수에서 찾는다(S1)
+        name="win-programdata-from-environment",
+        path="src/remote_ci_monitor/installed.py",
+        old="                raw = winapi.program_data_folder()  # mutcheck: win-programdata-from-environment\n",  # noqa: E501
+        new='                raw = os.environ.get("ProgramData", "")\n',
+        tests=(
+            "tests/test_m17_pr7_elevated.py::"
+            "test_s1_the_store_asks_windows_for_programdata_and_never_the_environment",
+        ),
+    ),
+    Mutant(
+        # 승인을 받는 쪽이 요약을 환경 변수의 ProgramData 에서 읽는다(S1)
+        name="win-summary-read-from-environment",
+        path="src/remote_ci_monitor/setup.py",
+        old="        environ = _program_data_environ()\n",
+        new="        environ = os.environ\n",
+        tests=(
+            "tests/test_m17_pr7_setup.py::"
+            "test_s1_the_installer_reads_the_summary_where_windows_says_programdata_is",
+        ),
+    ),
+    Mutant(
+        # 범주 질문이 연결된 Public 망 모두에 간다 — 서버가 쓰지 않는 망까지 바꾼다(S3)
+        name="win-every-public-network-asked",
+        path="src/remote_ci_monitor/setup.py",
+        old='    here = [p for p in carried if p.get("category") == "Public"]\n',
+        new="    here = public\n",
+        tests=(
+            "tests/test_m17_pr7_setup.py::test_s3_only_the_network_that_carries_the_server_is_asked_about",
+        ),
+    ),
+    Mutant(
+        # 되돌리면 서버의 망이 Public 이 되는데도 묻지 않는다(S5)
+        name="win-revert-makes-server-network-public-silently",
+        path="src/remote_ci_monitor/setup.py",
+        old="    hits = _revert_hits(recorded, carried) if reverting else []\n",
+        new="    hits: list[dict] = []\n",
+        tests=(
+            "tests/test_m17_pr7_setup.py::"
+            "test_s5_a_revert_that_would_make_the_server_network_public_is_asked_about_once",
+        ),
+    ),
+    Mutant(
+        # `--revert-network` 가 다른 setup 옵션을 받는다
+        name="win-revert-network-takes-options",
+        path="src/remote_ci_monitor/setup.py",
+        old="    if other:\n",
+        new="    if False:\n",
+        tests=("tests/test_m17_pr7_cli.py::test_wm126_revert_network_takes_no_other_setup_option",),
+    ),
+    Mutant(
+        # 작업 설명을 두 줄로 쓴다 — 워커 작업의 바이트가 바뀐다(F5)
+        name="win-task-description-two-lines",
+        path="src/remote_ci_monitor/core/setup.py",
+        old="    <Description>{described}</Description>\n",
+        new="    <Description>{described}\n    </Description>\n",
+        tests=(
+            "tests/test_m17_pr7_elevated.py::"
+            "test_f5_the_task_description_stays_on_one_line_and_the_worker_task_is_unchanged",
+        ),
+    ),
+    Mutant(
+        # 실기 대본이 시작 전 검사를 건너뛴다 — 이미 있는 규칙 · 기록 · 작업을 거두다 지운다(S4)
+        name="m17-live-preflight-not-run",
+        path="scripts/acceptance/m17_pr7_live.sh",
+        old="  preflight\n  # 이 실행이 쓸 작업 라벨도",
+        new="  # 이 실행이 쓸 작업 라벨도",
+        tests=(
+            "tests/test_m17_pr7_live_script.py::"
+            "test_s4_a_recorded_firewall_rule_stops_the_run_with_exit_2",
+            "tests/test_m17_pr7_live_script.py::"
+            "test_s4_the_production_server_task_stops_the_run_with_exit_2",
+        ),
+    ),
+    Mutant(
+        # 실기 대본의 거두기가 이 실행이 만들지 않은 항목이 있어도 되돌린다(S4)
+        name="m17-live-cleanup-reverts-foreign-entries",
+        path="scripts/acceptance/m17_pr7_live.sh",
+        old='  if [ -n "$stray" ]; then\n',
+        new="  if false; then\n",
+        tests=(
+            "tests/test_m17_pr7_live_script.py::"
+            "test_s4_the_cleanup_does_not_revert_entries_this_run_did_not_make",
+        ),
+    ),
+    Mutant(
+        # 같은 어댑터에 다른 망이 붙어 있으면 기록된 망의 기록을 지운다 — 그 망의 상태를 모르는데
+        # 「없는 것」으로 센다(R2-2 · R4 M1)
+        name="win-renamed-network-forgotten",
+        path="src/remote_ci_monitor/elevated.py",
+        old="            elif here:  # mutcheck: win-renamed-network-forgotten\n",
+        new='            elif here and self.drop("network", "profiles", entry) is None:\n',
+        tests=(
+            "tests/test_m17_pr7_elevated.py::"
+            "test_wm128_the_same_adapter_on_another_network_is_left_alone",
+            "tests/test_m17_pr7_round4.py::"
+            "test_m1_a_recorded_network_that_is_not_the_one_connected_now_keeps_its_record",
+        ),
+    ),
+    Mutant(
+        # 되돌릴 망을 어댑터의 GUID 만으로 찾는다 — 이름을 견주지 않아, 이름이 다른 망의 범주를
+        # 증거로 삼거나 그 망을 되돌린다(R3 F4 · R4 M1 · H5)
+        name="win-network-matched-by-guid-alone",
+        path="src/remote_ci_monitor/elevated.py",
+        old='        same = [p for p in here if p["name"] == name]  # mutcheck: win-network-matched-by-guid-alone\n',  # noqa: E501
+        new="        same = here\n",
+        tests=(
+            "tests/test_m17_pr7_elevated.py::"
+            "test_m1_a_renamed_network_with_another_category_keeps_its_record",
+            "tests/test_m17_pr7_round4.py::"
+            "test_h5_the_revert_restores_the_connected_one_and_keeps_the_other",
+        ),
+    ),
+    Mutant(
+        # 승격된 쪽이 요청도 모르면서 「as you asked」 라고 말한다(R3)
+        name="win-kept-line-claims-request",
+        path="src/remote_ci_monitor/elevated.py",
+        old='stays Private (kept); its record was kept"  # mutcheck: win-kept-line-claims-request',
+        new='stays Private as you asked; its record was kept"',
+        tests=(
+            "tests/test_m17_pr7_elevated.py::"
+            "test_r3_a_kept_network_line_does_not_claim_the_user_asked_for_it",
+        ),
+    ),
+    Mutant(
+        # 서버의 망을 모를 때 기록된 「바꾼」 망을 묻지도 않고 Public 으로 되돌린다(R2-3)
+        name="win-unknown-server-network-reverts-silently",
+        path="src/remote_ci_monitor/setup.py",
+        old="    names = _names(entries)\n    guids = [elevated.NetworkChange(",
+        new="    return []\n    names = _names(entries)\n    guids = [elevated.NetworkChange(",
+        tests=(
+            "tests/test_m17_pr7_setup.py::"
+            "test_r23_a_revert_with_an_unknown_server_network_asks_once_and_keeps_private",
+            "tests/test_m17_pr7_setup.py::"
+            "test_r23_with_yes_the_recorded_network_stays_private_and_a_line_says_so",
+        ),
+    ),
+    Mutant(
+        # 와일드카드 bind 의 기본 경로가 가상 · 터널(Tailscale)이어도 서버의 것으로 센다(R2-4)
+        name="win-virtual-default-route-is-the-server-network",
+        path="src/remote_ci_monitor/setup.py",
+        old="            if wildcard and one.kind in _NOT_COUNTED:",
+        new="            if False:",
+        tests=(
+            "tests/test_m17_pr7_setup.py::"
+            "test_r24_a_default_route_adapter_that_is_virtual_or_tunnel_counts_as_unknown",
+        ),
+    ),
+    Mutant(
+        # 세는 Public 인터페이스가 둘이어도 아무거나 서버의 것으로 고른다(R2-4)
+        name="win-counted-fallback-takes-the-first-of-several",
+        path="src/remote_ci_monitor/setup.py",
+        old="    return next(iter(here)) if len(here) == 1 else None\n",
+        new="    return next(iter(here)) if here else None\n",
+        tests=(
+            "tests/test_m17_pr7_setup.py::"
+            "test_r24_without_exactly_one_counted_public_adapter_the_wildcard_stays_unknown",
+        ),
+    ),
+    Mutant(
+        # 되돌리기는 끝났는데 뒤 단계가 실패하면 「다시 Public」 경고를 잃는다(R2-6)
+        name="win-warn-after-lost-when-a-later-step-fails",
+        path="src/remote_ci_monitor/setup.py",
+        old='    if "the revert" in outcome.finished and later:',
+        new="    if False:",
+        tests=(
+            "tests/test_m17_pr7_setup.py::"
+            "test_r26_the_warning_for_a_declined_keep_is_said_when_a_later_step_fails",
+        ),
+    ),
+    Mutant(
+        # 승격된 쪽이 끝낸 단계를 요약에 적지 않는다(R2-6)
+        name="win-finished-steps-not-listed",
+        path="src/remote_ci_monitor/elevated.py",
+        old="                self.out.finished.append(name)\n",
+        new="                pass\n",
+        tests=(
+            "tests/test_m17_pr7_elevated.py::"
+            "test_r26_the_summary_lists_the_steps_that_ran_to_the_end",
+        ),
+    ),
+    Mutant(
+        # 시작 전 검사가 방화벽을 못 읽은 것을 「규칙 없음」으로 삼킨다(R2-5)
+        name="m17-live-firewall-read-fails-open",
+        path="scripts/acceptance/m17_pr7_live.sh",
+        old="    \"try { Get-NetFirewallRule -Name 'rcm-*' -ErrorAction Stop |",
+        new="    \"try { Get-NetFirewallRule -Name 'rcm-*' -ErrorAction SilentlyContinue |",
+        tests=(
+            "tests/test_m17_pr7_live_script.py::"
+            "test_r25_the_preflight_reads_the_firewall_so_that_only_not_found_means_none",
+        ),
+    ),
+    Mutant(
+        # 시작 전 검사가 작업 스케줄러를 못 읽은 것을 「작업 없음」으로 센다(R2-5)
+        name="m17-live-scheduler-unreadable-is-absent",
+        path="scripts/acceptance/m17_pr7_live.sh",
+        old='  [ "$state" != 2 ] || die "cannot read the scheduled tasks to look for the production task (nothing was made)"\n',  # noqa: E501
+        new="",
+        tests=(
+            "tests/test_m17_pr7_live_script.py::"
+            "test_r25_a_scheduler_that_cannot_be_read_stops_the_run",
+        ),
+    ),
+    Mutant(
+        # 꼴이 예상과 다른 installed.json 을 「항목 없음」으로 센다(R2-5)
+        name="m17-live-unexpected-record-shape-is-empty",
+        path="scripts/acceptance/m17_pr7_live.sh",
+        old="except Exception:\n    lines = ['?']\n",
+        new="except Exception:\n    lines = []\n",
+        tests=(
+            "tests/test_m17_pr7_live_script.py::"
+            "test_r25_an_installed_json_of_an_unexpected_shape_stops_the_run",
+        ),
+    ),
+    Mutant(
+        # 거두기가 방화벽을 못 읽은 것을 「규칙이 사라졌다」로 센다(R2-5)
+        name="m17-live-cleanup-unreadable-firewall-is-gone",
+        path="scripts/acceptance/m17_pr7_live.sh",
+        old='  listed=$(rules) || left="$left rules(unreadable)"\n',
+        new="  listed=$(rules) || true\n",
+        tests=(
+            "tests/test_m17_pr7_live_script.py::"
+            "test_r25_a_cleanup_that_cannot_read_the_firewall_or_the_scheduler_does_not_pass",
+        ),
+    ),
+    Mutant(
+        # 거두기가 작업 스케줄러를 못 읽은 것을 「작업이 사라졌다」로 센다(R2-5)
+        name="m17-live-cleanup-unreadable-scheduler-is-gone",
+        path="scripts/acceptance/m17_pr7_live.sh",
+        old='  [ "$state" != 2 ] || left="$left task(unreadable)"\n',
+        new="",
+        tests=(
+            "tests/test_m17_pr7_live_script.py::"
+            "test_r25_a_cleanup_that_cannot_read_the_firewall_or_the_scheduler_does_not_pass",
+        ),
+    ),
+    Mutant(
+        # 스크립트의 첫 줄이 시스템 폴더에서 만든 모듈 경로로 바뀌지 않고 자리 표시로 간다(S7 · R2)
+        name="win-module-path-line-not-sent",
+        path="src/remote_ci_monitor/winnet.py",
+        old='        script = module_path_line(system) + "\\n" + rest\n',
+        new="        script = script\n",
+        tests=(
+            "tests/test_m17_pr7_elevated.py::"
+            "test_r2s7_the_module_path_comes_from_windows_and_never_from_the_environment",
+            "tests/test_m17_pr7_elevated.py::test_r2s7_every_script_the_real_shell_sends_is_pinned",
+        ),
+    ),
+    Mutant(
+        # 모듈 경로 줄이 따옴표를 막지 않는다 — 시스템 폴더 이름의 `'` 가 줄을 벗어난다(S7 · R2)
+        name="win-module-path-quote-not-doubled",
+        path="src/remote_ci_monitor/winnet.py",
+        old="""    return "$env:PSModulePath = '" + str(modules).replace("'", "''") + "'"\n""",
+        new="""    return "$env:PSModulePath = '" + str(modules) + "'"\n""",
+        tests=(
+            "tests/test_m17_pr7_elevated.py::"
+            "test_r2s7_a_system_folder_with_a_quote_cannot_break_out_of_the_line",
+        ),
+    ),
+    Mutant(
+        # 승격된 쪽이 요청을 거절하고 끝난 것(종료 2)을 「결과를 모른다」로 말한다(R2)
+        name="win-exit-2-without-summary-is-unknown",
+        path="src/remote_ci_monitor/elevated.py",
+        old="    if result is None and code == 2:",
+        new="    if False:",
+        tests=(
+            "tests/test_m17_pr7_elevated.py::"
+            "test_r2_exit_2_with_no_summary_says_nothing_was_done_and_is_not_result_unknown",
+        ),
+    ),
+    Mutant(
+        # `/` 로 시작하는 경로를 Windows 작업의 절대 설정 경로로 받는다(R2)
+        name="win-posix-path-is-an-absolute-config",
+        path="src/remote_ci_monitor/elevated.py",
+        old="    return _CONFIG.match(path) is not None\n",
+        new='    return _CONFIG.match(path) is not None or path.startswith("/")\n',
+        tests=(
+            "tests/test_m17_pr7_elevated.py::"
+            "test_r2_a_posix_path_is_not_an_absolute_config_for_a_windows_task",
+        ),
+    ),
+    Mutant(
+        # 모름인 단계가 있어도 파일을 되돌린다 — 이미 있을 수 있는 작업을 가리키던 설정이 사라진다(R4 H1)  # noqa: E501
+        name="win-unknown-step-rolls-the-files-back",
+        path="src/remote_ci_monitor/setup.py",
+        old="    if outcome.unknown or outcome.unknown_steps:\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_m17_pr7_round4.py::test_h1_the_parent_keeps_its_files_when_the_task_may_exist",
+            "tests/test_m17_pr7_round4_setup.py::"
+            "test_an_unknown_step_with_nothing_done_keeps_the_files_and_does_not_say_nothing_changed",
+        ),
+    ),
+    Mutant(
+        # 읽어 읽은 규칙이 만든 모양이어도, 만들었다고 끝까지 적히지 않은(의도만 남은) 항목을 지운다(R4 H6)  # noqa: E501
+        name="win-intent-rule-removed-like-a-made-one",
+        path="src/remote_ci_monitor/elevated.py",
+        old='        if entry.get("state") not in ("created", "adopted"):\n',
+        new="        if False:\n",
+        tests=(
+            "tests/test_m17_pr7_round4.py::"
+            "test_h6_an_intent_only_entry_is_never_removed_even_when_a_matching_rule_is_there",
+        ),
+    ),
+    Mutant(
+        # 만들기 오류가 같은 이름의 중복이 아니어도 같은 모양의 규칙이 있으면 받아들인다(R4 H7)
+        name="win-any-create-error-adopts-the-rule",
+        path="src/remote_ci_monitor/elevated.py",
+        old="        if duplicate and rule is not None and not rule_differences(name, rule):\n",
+        new="        if rule is not None and not rule_differences(name, rule):\n",
+        tests=(
+            "tests/test_m17_pr7_round4.py::"
+            "test_h7_only_a_confirmed_duplicate_is_adopted_and_recorded_as_adopted",
+            "tests/test_m17_pr7_round4.py::"
+            "test_h7_a_creation_error_that_is_not_a_duplicate_is_unknown_when_a_rule_is_there",
+        ),
+    ),
+    Mutant(
+        # 새 규칙을 다시 읽지 않고 「만들었다」로 적는다(R4 M10)
+        name="win-new-rule-recorded-without-a-read-back",
+        path="src/remote_ci_monitor/elevated.py",
+        old="        if rule is None or rule_differences(name, rule):  # 읽어 보고서야 「만들었다」다(M10)\n",  # noqa: E501
+        new="        if False:  # 읽은 규칙을 보지 않는다\n",
+        tests=(
+            "tests/test_m17_pr7_round4.py::"
+            "test_m10_a_new_rule_is_read_back_before_it_is_recorded_as_made",
+        ),
+    ),
+    Mutant(
+        # 실패를 더한 단계도 끝까지 한 단계로 적는다 — 되돌리기가 틀어졌는데 「끝났다」(R4 H9)
+        name="win-failed-step-counts-as-finished",
+        path="src/remote_ci_monitor/elevated.py",
+        old="            if len(self.out.failed) == failures:  # 실패를 더한 단계는 끝까지 한 것이 아니다(H9)\n",  # noqa: E501
+        new="            if True:\n",
+        tests=(
+            "tests/test_m17_pr7_round4.py::"
+            "test_h9_the_revert_is_finished_only_when_it_added_no_failure",
+        ),
+    ),
+    Mutant(
+        # 포트가 바뀌어도 돌고 있는 서버를 다시 띄우지 않는다 — 옛 포트로 도는 채 옛 규칙을 지운다(R4 H11)  # noqa: E501
+        name="win-port-change-does-not-restart-the-server",
+        path="src/remote_ci_monitor/elevated.py",
+        old="        restart = existed and (replaced or self.port_changed or self.req.restart or pending)\n",  # noqa: E501
+        new="        restart = existed and (replaced or self.req.restart or pending)\n",
+        tests=(
+            "tests/test_m17_pr7_round4.py::"
+            "test_h11_a_new_port_restarts_the_running_task_and_then_removes_the_old_rule",
+        ),
+    ),
+    Mutant(
+        # 다시 띄우지 못했는데도 옛 포트의 규칙을 지운다(R4 H11)
+        name="win-old-rule-removed-before-the-restart-is-confirmed",
+        path="src/remote_ci_monitor/elevated.py",
+        old="                if self.restart_unconfirmed or not self.servers_run():\n",
+        new="                if False:\n",
+        tests=(
+            "tests/test_m17_pr7_round4.py::"
+            "test_h11_an_unconfirmed_restart_keeps_both_rules_and_says_restart_required",
+        ),
+    ),
+    Mutant(
+        # 시작을 요청했을 뿐인데 도는 것으로 적는다(R4 H10)
+        name="win-start-request-counts-as-running",
+        path="src/remote_ci_monitor/elevated.py",
+        old=(
+            '        if state == "Running":\n'
+            '            self.out.tasks[label] = "running"\n'
+            "            # 새로 띄운 작업은 새 설정으로 돈다 — 쪽지가 있었으면 거둔다\n"
+        ),
+        new=(
+            '        if state == "Running" or started:\n'
+            '            self.out.tasks[label] = "running"\n'
+            "            # 새로 띄운 작업은 새 설정으로 돈다 — 쪽지가 있었으면 거둔다\n"
+        ),
+        tests=(
+            "tests/test_m17_pr7_round4.py::"
+            "test_h10_a_start_that_was_requested_but_not_seen_running_is_not_running",
+        ),
+    ),
+    Mutant(
+        # 설치기가 작업 상태를 읽지 않고 「서버가 돈다」고 말한다(R4 H10)
+        name="win-installer-says-the-server-runs-unread",
+        path="src/remote_ci_monitor/setup.py",
+        old='    if state == "running":\n        return (\n',
+        new="    if True:\n        return (\n",
+        tests=(
+            "tests/test_m17_pr7_round4.py::"
+            "test_h10_the_installer_says_the_server_runs_only_when_it_was_read_as_running",
+        ),
+    ),
+    Mutant(
+        # 아무것도 못 바꾸고 끝나도 이번에 잡은 워커 계정을 놓지 않는다(R4 M5)
+        name="win-worker-claim-kept-when-nothing-changed",
+        path="src/remote_ci_monitor/elevated.py",
+        old="    if runner.claimed and out.failed and not out.changed and not out.unknown_steps:\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_m17_pr7_round4.py::"
+            "test_m5_a_first_setup_that_changed_nothing_leaves_no_worker_claim",
+        ),
+    ),
+    Mutant(
+        # 요약의 앞뒤를 맞춰 보지 않는다 — 「done」 이라면서 못 한 일이 있어도 성공이다(R4 M7)
+        name="win-summary-shape-not-checked",
+        path="src/remote_ci_monitor/elevated.py",
+        old="    why = _summary_problem(result, req)\n",
+        new="    why = None\n",
+        tests=(
+            "tests/test_m17_pr7_round4.py::"
+            "test_m7_an_inconsistent_or_malformed_summary_is_result_unknown",
+        ),
+    ),
+    Mutant(
+        # 거절한 뒤의 요약이 폴더를 옮겨 새로 만든다 — 거절한 것을 말없이 덮는다(R4 M13)
+        name="win-quarantine-after-a-refused-read",
+        path="src/remote_ci_monitor/installed.py",
+        old="        if self.refused and not self._prepared:\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_m17_pr7_round4.py::"
+            "test_m13_a_refused_read_is_not_followed_by_a_quarantine_when_the_summary_is_written",
+        ),
+    ),
+    Mutant(
+        # 알려진 구역의 꼴이 틀려도 기록을 고친다(R4 H12)
+        name="win-malformed-known-section-is-edited",
+        path="src/remote_ci_monitor/installed.py",
+        old="        why = shape_problem(doc)  # 알려진 구역이 틀렸으면 아무것도 고치지 않는다(H12)\n",  # noqa: E501
+        new="        why = None\n",
+        tests=(
+            "tests/test_m17_pr7_round4.py::"
+            "test_h12_a_malformed_known_section_refuses_and_leaves_the_file_untouched",
+        ),
+    ),
+    Mutant(
+        # 망 기록을 어댑터의 GUID 만으로 가른다 — 같은 어댑터의 두 번째 망이 첫 기록을 덮는다(R4 H5)
+        name="win-network-record-keyed-by-guid-only",
+        path="src/remote_ci_monitor/elevated.py",
+        old='_NETWORK_BY = ("guid", "name")\n',
+        new='_NETWORK_BY = ("guid",)\n',
+        tests=(
+            "tests/test_m17_pr7_round4.py::"
+            "test_h5_a_second_network_on_the_same_adapter_keeps_the_first_ones_record",
+        ),
+    ),
+    Mutant(
+        # 읽을 수 없는 기록을 「기록 없음」으로 보고 망을 되돌린다(R4 H8)
+        name="win-unreadable-record-is-no-record",
+        path="src/remote_ci_monitor/setup.py",
+        old="            plan.keep_all = True\n",
+        new="            plan.keep_all = False\n",
+        tests=(
+            "tests/test_m17_pr7_round4_setup.py::"
+            "test_h8_an_unreadable_record_keeps_every_network_private_this_run",
+        ),
+    ),
+    Mutant(
+        # 설정과 서비스 파일이 같은 파일이어도 쓴다(R4 H13)
+        name="win-same-destination-accepted",
+        path="src/remote_ci_monitor/setup.py",
+        old="        if other is not None and other.kind != f.kind:\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_m17_pr7_round4_setup.py::"
+            "test_h13_a_service_file_that_is_the_config_file_is_refused_before_anything_is_written",
+        ),
+    ),
+    Mutant(
+        # `rcm init worker --service-file` 이 설정과 같은 파일에도 XML 을 쓴다(R4 H13)
+        name="win-init-worker-task-same-destination-accepted",
+        path="src/remote_ci_monitor/cli.py",
+        old="    if core.place_key(setup_cmd.real_path(config), fold_case=fold) == core.place_key(\n",  # noqa: E501
+        new="    if False and core.place_key(setup_cmd.real_path(config), fold_case=fold) == core.place_key(\n",  # noqa: E501
+        tests=(
+            "tests/test_m17_pr7_round4_setup.py::"
+            "test_h13_rcm_init_worker_task_refuses_a_target_that_is_the_config",
+        ),
+    ),
+    Mutant(
+        # 승격된 일 전체를 감싸는 작업 잠금이 없다 — 두 실행이 같은 기록을 보고 각자 규칙을 만든다(R4 H14)  # noqa: E501
+        name="win-no-operation-lock",
+        path="src/remote_ci_monitor/elevated.py",
+        old="        with store.operation():  # 한 번에 하나의 승격된 일만(H14)\n",
+        new="        if True:\n",
+        tests=(
+            "tests/test_m17_pr7_round4_setup.py::"
+            "test_h14_one_operation_lock_wraps_every_record_lock_of_the_run",
+            "tests/test_m17_pr7_round4_setup.py::"
+            "test_h14_a_second_run_that_cannot_get_the_lock_changes_nothing_and_writes_no_summary",
+        ),
+    ),
+    Mutant(
+        # 서버 역할은 설정 잠금을 쥐지 않고 쓴다(R4 H14)
+        name="win-coordinator-writes-without-the-config-lock",
+        path="src/remote_ci_monitor/setup.py",
+        old="    if plan.role != dc.ROLE_WORKER and plan.boot is None:",
+        new="    if plan.role != dc.ROLE_WORKER:",
+        tests=(
+            "tests/test_m17_pr7_round4_setup.py::"
+            "test_h14_the_coordinator_holds_the_config_lock_for_the_write_and_for_the_rollback",
+        ),
+    ),
+    Mutant(
+        # 승인을 기다린 뒤의 롤백이 설정 잠금 밖에서 돈다 — 그 사이에 다른 setup 이 쓴 파일을
+        # 되돌린다(R4 H14 → R6 N2)
+        name="win-rollback-without-the-config-lock",
+        path="src/remote_ci_monitor/setup.py",
+        old=(
+            "            if plan.boot is not None:  # UAC 한 번 — 잠금을 쥔 채로 "
+            "되돌릴지 정할 때까지(N2)\n"
+            "                _apply_boot(plan, world, written)\n"
+        ),
+        new=(
+            "            pass\n        if plan.boot is not None:\n"
+            "            _apply_boot(plan, world, written)\n"
+        ),
+        tests=(
+            "tests/test_m17_pr7_round4_setup.py::"
+            "test_h14_the_coordinator_holds_the_config_lock_for_the_write_and_for_the_rollback",
+        ),
+    ),
+    Mutant(
+        # 작업에 동작이 더 있어도 같은 작업으로 센다(R4 M2)
+        name="win-task-extra-actions-ignored",
+        path="src/remote_ci_monitor/elevated.py",
+        old="    if found.actions != wanted.actions:\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_m17_pr7_round4_setup.py::"
+            "test_m2_a_task_that_differs_in_more_than_the_program_is_not_the_same_task",
+        ),
+    ),
+    Mutant(
+        # 방아쇠가 꺼져 있어도 같은 작업으로 센다(R4 M2)
+        name="win-task-disabled-triggers-ignored",
+        path="src/remote_ci_monitor/elevated.py",
+        old="    if found.triggers != wanted.triggers or found.trigger_props != wanted.trigger_props:\n",  # noqa: E501
+        new="    if False:\n",
+        tests=(
+            "tests/test_m17_pr7_round4_setup.py::"
+            "test_m2_a_task_that_differs_in_more_than_the_program_is_not_the_same_task",
+        ),
+    ),
+    Mutant(
+        # 작업의 설정이 달라도(꺼짐 · 시간 제한) 같은 작업으로 센다(R4 M2)
+        name="win-task-settings-ignored",
+        path="src/remote_ci_monitor/elevated.py",
+        old="    if tuple((k, v.casefold()) for k, v in found.settings) != tuple(\n",
+        new="    if False and tuple((k, v.casefold()) for k, v in found.settings) != tuple(\n",
+        tests=(
+            "tests/test_m17_pr7_round4_setup.py::"
+            "test_m2_a_task_that_differs_in_more_than_the_program_is_not_the_same_task",
+        ),
+    ),
+    Mutant(
+        # 멈췄는지 읽지 않고 다시 띄우거나 지운다(R4 M3 · M4)
+        name="win-task-stop-not-verified",
+        path="src/remote_ci_monitor/install.py",
+        old="    if _stopped(label):  # `/End` 가 0 으로 끝났어도 읽는다. 돌고 있지 않은 작업의 /End 는 실패한다\n        return\n",  # noqa: E501
+        new="    if code == 0 or _stopped(label):\n        return\n",
+        tests=(
+            "tests/test_m17_pr7_round5_setup.py::"
+            "test_r5b_an_end_that_exits_0_while_the_task_still_runs_is_not_a_stop_for_restart",
+            "tests/test_m17_pr7_round5_setup.py::"
+            "test_r5b_an_end_that_exits_0_while_the_task_still_runs_is_not_a_stop_for_delete",
+            "tests/test_m17_pr7_round4_setup.py::"
+            "test_m3_a_task_that_cannot_be_stopped_is_not_restarted",
+            "tests/test_m17_pr7_round4_setup.py::"
+            "test_m4_a_task_that_cannot_be_stopped_is_not_deleted",
+        ),
+    ),
+    Mutant(
+        # Windows 의 토큰 줄이 PowerShell 따옴표 · 호출 연산자를 쓰지 않는다(R4)
+        name="win-token-lines-use-posix-quoting",
+        path="src/remote_ci_monitor/core/setup.py",
+        old="    quoted = _windows_quote(str(rcm)) if windows else shlex.quote(str(rcm))\n",
+        new="    quoted = shlex.quote(str(rcm))\n",
+        tests=(
+            "tests/test_m17_pr7_round4_setup.py::"
+            "test_token_commands_in_windows_mode_use_powershell_quoting_and_the_call_operator",
+            "tests/test_m17_pr7_round4_setup.py::"
+            "test_token_commands_in_windows_mode_quote_only_what_powershell_needs",
+        ),
+    ),
+    Mutant(
+        # 제거 안내가 rcm 이 만든 규칙이 아니라 이름으로 방화벽 규칙을 지우라고 한다(R4)
+        name="win-removal-lists-raw-firewall-rules",
+        path="src/remote_ci_monitor/setup.py",
+        old='            lines.insert(2, f"{who} setup --revert-network")\n',
+        new="            lines.insert(2, \"Remove-NetFirewallRule -Name 'rcm-mdns'\")\n",
+        tests=(
+            "tests/test_m17_pr7_round4_setup.py::"
+            "test_the_removal_instructions_use_the_revert_command_not_raw_firewall_lines",
+        ),
+    ),
+    Mutant(
+        # 되돌리기 표시를 지우지 못해도 모른 체한다(R4 M12)
+        name="win-revert-mark-delete-failure-ignored",
+        path="src/remote_ci_monitor/setup.py",
+        old="    try:\n        _revert_mark().unlink(missing_ok=True)\n",
+        new="    try:\n        pass\n",
+        tests=(
+            "tests/test_m17_pr7_round4_setup.py::"
+            "test_m12_the_real_marker_removal_reports_a_failure_and_ignores_a_missing_file",
+        ),
+    ),
+    Mutant(
+        # 되돌리지 못한 파일이 있어도 「아무것도 안 바뀌었다」고 한다(R4 M6)
+        name="win-failed-rollback-says-nothing-changed",
+        path="src/remote_ci_monitor/setup.py",
+        old="        if plan.unrestored or plan.left_changed:\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_m17_pr7_round4_setup.py::"
+            "test_m6_a_failed_rollback_does_not_say_nothing_was_changed",
+        ),
+    ),
+    Mutant(
+        # 승격된 프로세스를 띄운 뒤의 관찰 실패를 「시작하지 못했다」로 센다(R4 H2)
+        name="win-observation-failure-is-a-failed-start",
+        path="src/remote_ci_monitor/elevated.py",
+        old="    except winapi.MayHaveHappened as e:  # H2: 프로세스는 떴다 — 시작 실패가 아니다\n",
+        new="    except KeyError as e:\n",
+        tests=(
+            "tests/test_m17_pr7_round4.py::"
+            "test_h2_the_installer_calls_an_observation_failure_unknown_and_not_a_failed_start",
+        ),
+    ),
+    Mutant(
+        # 범주를 바꾼 뒤 다시 읽지 않고 「바뀌었다」로 적는다(R4 H3 · H4)
+        name="win-category-change-not-read-back",
+        path="src/remote_ci_monitor/elevated.py",
+        old='        if len(now) == 1 and now[0]["category"] == want:\n',
+        new="        if True:\n",
+        tests=(
+            "tests/test_m17_pr7_round4.py::"
+            "test_h4_a_revert_whose_setter_does_nothing_keeps_the_record_and_says_so",
+            "tests/test_m17_pr7_round4.py::test_h3_a_setter_that_does_nothing_is_confirmed_not_changed",
+        ),
+    ),
+    Mutant(
+        # `schtasks` 가 사용자의 환경을 물려받는다(R4 N2)
+        name="win-schtasks-inherits-the-environment",
+        path="src/remote_ci_monitor/elevated.py",
+        old="                env=environment,\n",
+        new="                env=None,\n",
+        tests=(
+            "tests/test_m17_pr7_round4.py::"
+            "test_n2_the_schtasks_and_powershell_calls_pass_that_environment",
+        ),
+    ),
+    Mutant(
+        # 규칙의 원격 주소 제한을 보지 않는다 — 좁혀진 규칙도 rcm 이 만든 것으로 센다(R4 M11)
+        name="win-rule-remote-address-ignored",
+        path="src/remote_ci_monitor/elevated.py",
+        old='        "remote_address": "Any",\n    }\n',
+        new="    }\n",
+        tests=(
+            "tests/test_m17_pr7_round4.py::"
+            "test_m11_the_rule_script_reads_the_remote_address_and_the_rule_wants_any",
+        ),
+    ),
+    Mutant(
+        # 등록한 뒤 다시 읽지 못하면 「바뀌지 않았다」로 멈춘다 — 등록은 일어났다(R4 H1)
+        name="win-registered-task-unreadable-is-nothing-changed",
+        path="src/remote_ci_monitor/elevated.py",
+        old='            self.unsure(\n                f"the task {label} was registered but cannot be read back ({e.strerror or e})"\n',  # noqa: E501
+        new='            self.stop(\n                f"the task {label} was registered but cannot be read back ({e.strerror or e})"\n',  # noqa: E501
+        tests=(
+            "tests/test_m17_pr7_round4.py::"
+            "test_h1_a_task_registered_but_unreadable_afterwards_is_unknown_not_nothing",
+        ),
+    ),
+    Mutant(
+        # 실기 대본의 판정이 같은 항목의 마지막 줄이 아니라 아무 FAIL/UNKNOWN 줄로 정해진다(R4 A4)
+        name="m17-live-verdict-ignores-the-latest-line",
+        path="scripts/acceptance/m17_pr7_live.sh",
+        old='    $1 == "PASS" || $1 == "FAIL" || $1 == "UNKNOWN" { last[$2] = $1 }\n',
+        new='    $1 == "PASS" || $1 == "FAIL" || $1 == "UNKNOWN" { if (!($2 in last)) last[$2] = $1 }\n',  # noqa: E501
+        tests=(
+            "tests/test_m17_pr7_live_script.py::"
+            "test_a4_a_pending_unknown_is_replaced_by_the_pass_after_the_reboot",
+        ),
+    ),
+    Mutant(
+        # 거두기가 되돌리기의 실패를 세지 않는다(R4 A2)
+        name="m17-live-cleanup-ignores-a-failed-revert",
+        path="scripts/acceptance/m17_pr7_live.sh",
+        old='  [ "$revert_code" = 0 ] || left="$left revert(exit $revert_code)"\n',
+        new="",
+        tests=(
+            "tests/test_m17_pr7_live_script.py::test_a2_a_revert_that_fails_makes_the_cleanup_fail",
+        ),
+    ),
+    Mutant(
+        # 거두기가 망 범주가 시작 때로 돌아갔는지 보지 않는다(R4 A2)
+        name="m17-live-cleanup-skips-the-network-category-check",
+        path="scripts/acceptance/m17_pr7_live.sh",
+        old='    sort "$OUT/profiles0.jsonl" | cmp -s - "$OUT/profiles-end.jsonl" || left="$left network-categories"\n',  # noqa: E501
+        new="    true\n",
+        tests=(
+            "tests/test_m17_pr7_live_script.py::"
+            "test_a2_a_network_category_that_was_not_put_back_makes_the_cleanup_fail",
+        ),
+    ),
+    Mutant(
+        # 거두기가 이 실행이 만들지 않은 작업도 지운다(R4 A6)
+        name="m17-live-cleanup-deletes-a-task-it-did-not-register",
+        path="scripts/acceptance/m17_pr7_live.sh",
+        old='  if [ "$REGISTERED" = 1 ]; then\n',
+        new="  if true; then\n",
+        tests=(
+            "tests/test_m17_pr7_live_script.py::"
+            "test_a6_the_cleanup_deletes_only_a_task_this_run_registered",
+        ),
+    ),
+    Mutant(
+        # 시작 전 검사가 이미 있는 시험 라벨의 작업을 그냥 지나친다(R4 A6)
+        name="m17-live-preflight-accepts-an-existing-test-label",
+        path="scripts/acceptance/m17_pr7_live.sh",
+        old='    0) die "the task $LABEL already exists',
+        new='    0) true "the task $LABEL already exists',
+        tests=(
+            "tests/test_m17_pr7_live_script.py::"
+            "test_a6_a_test_label_that_is_already_registered_stops_the_run_with_exit_2",
+        ),
+    ),
+    Mutant(
+        # 거두기가 사전 검사 뒤에 더해진 망 항목도 이 실행의 것으로 되돌린다(R4 A3)
+        name="m17-live-cleanup-reverts-any-network-entry",
+        path="scripts/acceptance/m17_pr7_live.sh",
+        old='        [ -n "$MADE_NET" ] && [ "$MADE_NET" != "?" ] && [ "$entry" = "network $MADE_NET" ] || stray="$stray [$entry]"\n',  # noqa: E501
+        new="        :\n",
+        tests=(
+            "tests/test_m17_pr7_live_script.py::"
+            "test_a3_a_network_entry_this_run_did_not_make_is_not_reverted",
+        ),
+    ),
+    Mutant(
+        # 다시 돌린 setup 이 데이터 폴더를 재사용하지 않는다(R4 A1)
+        name="m17-live-rerun-forgets-reuse-data-dir",
+        path="scripts/acceptance/m17_pr7_live.sh",
+        old='rcmcmd "${SETUP[@]}" --force all --reuse-data-dir --yes >"$OUT/setup2.txt" 2>&1\n',
+        new='rcmcmd "${SETUP[@]}" --force all --yes >"$OUT/setup2.txt" 2>&1\n',
+        tests=(
+            "tests/test_m17_pr7_round6_live.py::"
+            "test_r6e_a1_both_runs_reuse_the_data_dir_and_the_rerun_exit_is_checked",
+        ),
+    ),
+    Mutant(
+        # 읽기가 틀어졌을 때 바꾸는 호출 뒤인지 보지 않고 평범한 실패로 센다(R5 A)
+        name="win-risky-read-failure-is-a-plain-failure",
+        path="src/remote_ci_monitor/elevated.py",
+        old='            if self.risky:\n                self.unsure(f"{what} ({e.strerror or e})")\n',  # noqa: E501
+        new='            if False:\n                self.unsure(f"{what} ({e.strerror or e})")\n',
+        tests=(
+            "tests/test_m17_pr7_round5.py::test_r5a_a_removal_followed_by_an_unreadable_rule_is_unknown_not_a_plain_failure",
+        ),
+    ),
+    Mutant(
+        # 설치 쪽이 장부에 바뀐 것이 있어도 한 일 글이 비면 파일을 되돌린다(R5 A)
+        name="win-parent-rolls-back-when-only-the-ledger-has-entries",
+        path="src/remote_ci_monitor/setup.py",
+        old="    if not (outcome.changed or outcome.done):",
+        new="    if not outcome.done:",
+        tests=(
+            "tests/test_m17_pr7_round5.py::test_r5a_the_parent_keeps_its_files_when_a_task_was_started_and_a_later_step_failed",
+        ),
+    ),
+    Mutant(
+        # 모르는 단계가 있어도 `unknown` 이 서지 않는다(R5 A)
+        name="win-seal-ignores-unknown-steps",
+        path="src/remote_ci_monitor/elevated.py",
+        old="        self.unknown = self.unknown or bool(self.unknown_steps)\n",
+        new="        pass\n",
+        tests=(
+            "tests/test_m17_pr7_round5.py::test_r5a_unknown_follows_the_unknown_steps_on_the_direct_path_too",
+        ),
+    ),
+    Mutant(
+        # `/Run` 이 시간 안에 답하지 않은 것을 「시작하지 못함」으로 센다(R5 A)
+        name="win-real-timeout-is-a-failed-call",
+        path="src/remote_ci_monitor/elevated.py",
+        old='            return self._schtasks("/Run", "/TN", label).returncode == 0\n        except winapi.MayHaveHappened:\n            raise\n',  # noqa: E501
+        new='            return self._schtasks("/Run", "/TN", label).returncode == 0\n        except winapi.MayHaveHappened:\n            return False\n',  # noqa: E501
+        tests=(
+            "tests/test_m17_pr7_round5.py::test_r5a_the_real_world_does_not_turn_a_timed_out_start_or_stop_into_false",
+        ),
+    ),
+    Mutant(
+        # 한 일은 있는데 장부가 빈 요약을 믿는다(R5 A)
+        name="win-summary-work-without-ledger-believed",
+        path="src/remote_ci_monitor/elevated.py",
+        old='    if result["done"] and not result["changed"]:',
+        new="    if False:",
+        tests=(
+            "tests/test_m17_pr7_round5.py::test_r5a_a_summary_that_lists_work_but_no_change_is_not_believed",
+        ),
+    ),
+    Mutant(
+        # 되돌리기 표시가 있을 때 첫 되돌리기가 돌고 있는 서버의 옛 TCP 규칙을 지운다(R5 B → R6 N16)
+        name="win-old-rule-removed-while-the-restart-is-unconfirmed",
+        path="src/remote_ci_monitor/elevated.py",
+        old="            if self.deferred(entry):\n                continue\n",
+        new="            if False:\n                continue\n",
+        tests=(
+            "tests/test_m17_pr7_round5.py::test_r5b_an_unreadable_state_after_the_stop_is_not_a_confirmed_restart",
+            "tests/test_m17_pr7_round5.py::test_r5b_the_first_revert_does_not_delete_the_old_tcp_rule_of_a_server_that_still_runs",
+        ),
+    ),
+    Mutant(
+        # 멈춘 상태를 읽지 못해도 멈춘 것으로 센다(R5 B)
+        name="win-unreadable-state-after-stop-counts-as-stopped",
+        path="src/remote_ci_monitor/elevated.py",
+        old="            if state not in _STOPPED:\n",
+        new='            if state == "Running":\n',
+        tests=(
+            "tests/test_m17_pr7_round5.py::test_r5b_an_unreadable_state_after_the_stop_is_not_a_confirmed_restart",
+        ),
+    ),
+    Mutant(
+        # `/End` 뒤 멈춘 상태를 기다려 읽지 않고 한 번만 읽는다(R5 B)
+        name="win-install-stop-not-waited-for",
+        path="src/remote_ci_monitor/install.py",
+        old="_STOP_LOOKS = 6\n",
+        new="_STOP_LOOKS = 1\n",
+        tests=(
+            "tests/test_m17_pr7_round5_setup.py::test_r5b_a_stop_that_takes_a_moment_is_waited_for_with_the_injected_sleep",
+        ),
+    ),
+    Mutant(
+        # 옛 설정과 포트나 bind 가 다르다는 말을 승격된 쪽에 보내지 않는다(R5 B)
+        name="win-restart-word-not-sent",
+        path="src/remote_ci_monitor/setup.py",
+        old="            restart=_restart_wanted(plan),\n",
+        new="            restart=False,\n",
+        tests=(
+            "tests/test_m17_pr7_round5_setup.py::test_r5b_a_new_port_or_bind_in_the_old_config_asks_for_a_restart",
+        ),
+    ),
+    Mutant(
+        # 새 규칙을 읽어 확인하지 않고 만들었다고 적는다(R4 M10 → R5 G)
+        name="win-new-rule-read-back-skipped",
+        path="src/remote_ci_monitor/elevated.py",
+        old='        try:\n            rule = self.world.firewall_rule(name)\n        except OSError as e:\n            self.unsure(\n                f"the firewall rule {name} was made but cannot be read back',  # noqa: E501
+        new='        try:\n            rule = dict(_rule_wants(name), profile="Private, Domain", enabled="True")\n        except OSError as e:\n            self.unsure(\n                f"the firewall rule {name} was made but cannot be read back',  # noqa: E501
+        tests=(
+            "tests/test_m17_pr7_round4.py::test_m10_a_new_rule_is_read_back_before_it_is_recorded_as_made",
+        ),
+    ),
+    Mutant(
+        # 범주를 바꾼 뒤 다시 읽지 않고 바뀌었다고 적는다 — 읽는 호출을 건너뛴다(R5 G → R6 N16)
+        name="win-category-read-back-ignored",
+        path="src/remote_ci_monitor/elevated.py",
+        old="                for p in self.world.profiles()\n",
+        new='                for p in [{"guid": guid, "name": name, "category": want}]\n',
+        tests=(
+            "tests/test_m17_pr7_round4.py::test_h3_a_setter_that_does_nothing_is_confirmed_not_changed",
+        ),
+    ),
+    Mutant(
+        # 망 프로필 질의가 어댑터를 못 읽는 오류를 삼켜 목록이 줄어든다(R5 G)
+        name="win-profile-adapter-query-swallows-errors",
+        path="src/remote_ci_monitor/winnet.py",
+        old="-InterfaceIndex $_.InterfaceIndex -ErrorAction Stop",
+        new="-InterfaceIndex $_.InterfaceIndex -ErrorAction SilentlyContinue",
+        tests=(
+            "tests/test_m17_pr7_round4.py::test_m9_the_profile_script_does_not_skip_an_adapter_it_cannot_query",
+        ),
+    ),
+    Mutant(
+        # PowerShell 이 사용자가 바꿀 수 있는 환경을 물려받는다(R5 G)
+        name="win-powershell-inherits-the-environment",
+        path="src/remote_ci_monitor/winnet.py",
+        old="                env=environment,\n",
+        new="                env=None,\n",
+        tests=(
+            "tests/test_m17_pr7_round4.py::test_n2_the_schtasks_and_powershell_calls_pass_that_environment",
+        ),
+    ),
+    Mutant(
+        # 보통의 setup 이 풀지 못한 의도를 Private 으로 읽어도 바꾼 것으로 올리지 않는다(R5 C, R8-1)
+        # (되돌리기 쪽은 `win-revert-promotes-…`, 요청에 든 망 쪽은 `win-network-path-promotes-…`)
+        name="win-intent-read-private-is-not-promoted",
+        path="src/remote_ci_monitor/elevated.py",
+        old='            else:\n                self.say(text)\n            return\n        self.net(guid, name, "left")\n',  # noqa: E501
+        new='            else:\n                self.record_network(guid, name, "changed")\n            return\n        self.net(guid, name, "left")\n',  # noqa: E501
+        tests=(
+            "tests/test_m17_pr7_round5.py::test_r5c_an_ordinary_setup_keeps_an_intent_it_reads_as_private_without_a_request",
+            "tests/test_m17_pr7_round6.py::test_r6a_an_intent_read_as_private_is_kept_and_adds_nothing_to_the_ledger",
+            "tests/test_m17_pr7_round8.py::test_r8a_an_ordinary_setup_keeps_an_intent_it_reads_as_private_and_says_so",
+            "tests/test_m17_pr7_round8.py::test_r8a_the_whole_chain_never_turns_a_private_network_public",
+        ),
+    ),
+    Mutant(
+        # 연결돼 있지 않은 망의 의도를 되돌리기가 실패로 말하지 않는다(R5 C)
+        name="win-intent-not-connected-is-not-a-failure",
+        path="src/remote_ci_monitor/elevated.py",
+        old='            if reverting:\n                self.soft(text + " — connect to it',
+        new='            if False:\n                self.soft(text + " — connect to it',
+        tests=(
+            "tests/test_m17_pr7_round5.py::test_r5c_an_intent_for_a_network_that_is_not_connected_is_kept_and_fails",
+        ),
+    ),
+    Mutant(
+        # 보통의 setup 이 요청이 말하지 않은 망 의도를 매듭짓지 않는다(R5 C)
+        name="win-ordinary-setup-leaves-network-intents",
+        path="src/remote_ci_monitor/elevated.py",
+        old="            self.settle_networks()\n",
+        new="            pass\n",
+        tests=(
+            "tests/test_m17_pr7_round5.py::test_r5c_an_ordinary_setup_keeps_an_intent_it_reads_as_private_without_a_request",
+        ),
+    ),
+    Mutant(
+        # 되돌리지 않은 망에도 「다시 Public 이 된다」고 경고한다(R5 C)
+        name="win-public-again-warned-for-networks-left-alone",
+        path="src/remote_ci_monitor/setup.py",
+        old="        hit = [(g, n) for g, n in networks if (g.casefold(), n) in restored]\n",
+        new="        hit = list(networks)\n",
+        tests=(
+            "tests/test_m17_pr7_round5.py::test_r5c_the_public_again_warning_follows_what_the_revert_observed",
+        ),
+    ),
+    Mutant(
+        # 승격된 쪽이 망마다 읽은 결과를 요약에 싣지 않는다(R5 C)
+        name="win-per-network-results-not-reported",
+        path="src/remote_ci_monitor/elevated.py",
+        old='        if self.out.networks is not None:\n            self.out.networks.append({"guid": guid, "name": name, "result": result})\n',  # noqa: E501
+        new="        pass\n",
+        tests=("tests/test_m17_pr7_round5.py::test_r5c_the_summary_names_each_networks_result",),
+    ),
+    Mutant(
+        # 기록의 항목을 하나하나 보지 않는다(R5 D)
+        name="win-record-entries-not-validated",
+        path="src/remote_ci_monitor/installed.py",
+        old="            why = check(item)\n",
+        new="            why = None\n",
+        tests=("tests/test_m17_pr7_round5.py::test_r5d_the_shape_check_refuses_a_malformed_entry",),
+    ),
+    Mutant(
+        # `done` 요약이 요청이 시킨 단계를 다 끝냈다고 적었는지 보지 않는다(R5 D)
+        name="win-summary-steps-not-matched-to-the-request",
+        path="src/remote_ci_monitor/elevated.py",
+        old="        if missing:\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_m17_pr7_round5.py::test_r5d_a_done_summary_that_misses_what_was_asked_is_unknown",
+        ),
+    ),
+    Mutant(
+        # `done` 요약이 요청한 작업의 상태를 말했는지 보지 않는다(R5 D)
+        name="win-summary-task-state-not-required",
+        path="src/remote_ci_monitor/elevated.py",
+        old="        if silent:\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_m17_pr7_round5.py::test_r5d_a_done_summary_that_misses_what_was_asked_is_unknown",
+        ),
+    ),
+    Mutant(
+        # 실패 때 다시 띄우는 간격 · 횟수와 우선순위를 견주지 않는다(R5 D)
+        name="win-task-restart-settings-not-compared",
+        path="src/remote_ci_monitor/core/setup.py",
+        old='    "Priority",\n    "RestartOnFailure/Count",\n    "RestartOnFailure/Interval",\n    "RunOnlyIfIdle",\n',  # noqa: E501
+        new='    "RunOnlyIfIdle",\n',
+        tests=(
+            "tests/test_m17_pr7_round5.py::test_r5d_a_task_that_differs_in_a_property_rcm_writes_is_not_the_same",
+        ),
+    ),
+    Mutant(
+        # 프로그램에 주는 인자의 대소문자를 가리지 않는다(R5 D)
+        name="win-task-arguments-compared-ignoring-case",
+        path="src/remote_ci_monitor/elevated.py",
+        old="    if found.command.strip().casefold() != wanted.command.strip().casefold() or tuple(\n        found.arguments\n    ) != tuple(wanted.arguments):\n",  # noqa: E501
+        new="    if found.command.strip().casefold() != wanted.command.strip().casefold() or tuple(\n        a.casefold() for a in found.arguments\n    ) != tuple(a.casefold() for a in wanted.arguments):\n",  # noqa: E501
+        tests=(
+            "tests/test_m17_pr7_round5.py::test_r5d_the_program_path_ignores_case_but_the_arguments_do_not",
+        ),
+    ),
+    Mutant(
+        # 작업의 작업 폴더가 달라도 같은 작업으로 센다(R5 D)
+        name="win-task-working-directory-ignored",
+        path="src/remote_ci_monitor/elevated.py",
+        old="    if found.working_directory.strip().casefold() != wanted.working_directory.strip().casefold():\n",  # noqa: E501
+        new="    if False:\n",
+        tests=(
+            "tests/test_m17_pr7_round5.py::test_r5d_a_task_that_differs_in_a_property_rcm_writes_is_not_the_same",
+        ),
+    ),
+    Mutant(
+        # 규칙이 이미 있다는 오류를 오류 글자로도 알아본다(R5 D)
+        name="win-duplicate-rule-recognised-by-message",
+        path="src/remote_ci_monitor/winnet.py",
+        old='        " -or $_.Exception.HResult -eq -2147023673"\n',
+        new="        \" -or $_.Exception.Message -match 'already exists'\"\n",
+        tests=(
+            "tests/test_m17_pr7_round5.py::test_r5d_the_new_rule_script_does_not_read_the_error_message_text",
+        ),
+    ),
+    Mutant(
+        # 어댑터가 없는 연결 프로필을 오류로 던지지 않고 건너뛴다(R5 D)
+        name="win-profile-without-an-adapter-is-skipped",
+        path="src/remote_ci_monitor/winnet.py",
+        old='if (-not $a) { throw "no adapter answered for the connection profile $($_.Name)" }',
+        new="if (-not $a) { return }",
+        tests=(
+            "tests/test_m17_pr7_round5.py::test_r5d_the_profile_script_stops_on_a_profile_without_an_adapter",
+        ),
+    ),
+    Mutant(
+        # 승격된 쪽이 작업 상태를 말하지 않았을 때 등록만 됐다고 한다(R5 D)
+        name="win-missing-task-state-reads-as-registered",
+        path="src/remote_ci_monitor/setup.py",
+        old='    return tasks.get(plan.label or "", "unreported")\n',
+        new='    return tasks.get(plan.label or "", "registered")\n',
+        tests=(
+            "tests/test_m17_pr7_round5_setup.py::test_r5d_a_missing_task_state_is_not_reported_as_registered",
+        ),
+    ),
+    Mutant(
+        # 되돌릴 때 이 실행이 쓴 그대로인지 보지 않고 다른 setup 이 쓴 파일을 덮는다(R5 E)
+        name="win-rollback-restores-a-file-another-setup-wrote",
+        path="src/remote_ci_monitor/setup.py",
+        old="            why = _not_ours(written) if verify else None\n",
+        new="            why = None\n",
+        tests=(
+            "tests/test_m17_pr7_round5_setup.py::test_r5e_a_rollback_leaves_a_config_that_another_setup_wrote_since",
+        ),
+    ),
+    Mutant(
+        # 코디네이터 setup 이 설정 잠금을 못 쥐어도, 승인을 기다리는 동안 쥐지 않아도 쓴다
+        # (R5 E → R6 N2). R7: 같은 줄을 겨눈 변이 둘 가운데 하나를 지웠다 — 이 하나가 두 시험을 건다
+        name="win-rollback-lock-not-required",
+        path="src/remote_ci_monitor/setup.py",
+        old="                required=required or boot,\n",
+        new="                required=required,\n",
+        tests=(
+            "tests/test_m17_pr7_round5_setup.py::test_r5e_a_lock_that_cannot_be_taken_stops_before_the_first_write",
+            "tests/test_m17_pr7_round6_setup.py::test_r6c_the_config_lock_is_held_while_the_administrator_step_runs",
+        ),
+    ),
+    Mutant(
+        # 잠금 거절이 자기 종료 코드를 갖지 못한다(R5 E)
+        name="win-lock-refusal-has-no-exit-code-of-its-own",
+        path="src/remote_ci_monitor/elevated.py",
+        old="    if out.lock_refused:\n",
+        new="    if False:\n",
+        tests=("tests/test_m17_pr7_round5.py::test_r5e_main_exits_with_the_code_that_says_why",),
+    ),
+    Mutant(
+        # 설치 쪽이 잠금 거절의 종료 코드를 모름으로 읽는다(R5 E)
+        name="win-launch-reads-the-lock-code-as-unknown",
+        path="src/remote_ci_monitor/elevated.py",
+        old="    if result is None and code == 4:",
+        new="    if False:",
+        tests=(
+            "tests/test_m17_pr7_round5.py::test_r5e_launch_says_another_step_holds_the_lock_not_that_the_record_is_untrusted",
+        ),
+    ),
+    Mutant(
+        # 잠금 놓기 오류가 결과를 잃게 하며 새 나간다(R5 E)
+        name="win-lock-release-error-escapes",
+        path="src/remote_ci_monitor/elevated.py",
+        old="    except (installed.Refused, OSError) as e:\n        if out is None:",
+        new="    except installed.Refused as e:\n        if out is None:",
+        tests=(
+            "tests/test_m17_pr7_round5.py::test_r5e_a_failed_release_of_the_operation_lock_does_not_lose_the_outcome",
+        ),
+    ),
+    Mutant(
+        # 믿지 못한 폴더를 옮겼다는 알림을 남기지 않는다(R5 E)
+        name="win-quarantine-notice-dropped",
+        path="src/remote_ci_monitor/installed.py",
+        old="            self.notes.append(note)",
+        new="            pass",
+        tests=(
+            "tests/test_m17_pr7_round5.py::test_r5e_the_quarantine_notice_is_kept_when_the_folder_cannot_be_made_again",
+        ),
+    ),
+    Mutant(
+        # 요약을 쓰지 못한 실행이 성공으로 끝난다(R5 E)
+        name="win-unwritten-summary-is-a-success",
+        path="src/remote_ci_monitor/elevated.py",
+        old="        if not out.code:",
+        new="        if False:",
+        tests=(
+            "tests/test_m17_pr7_round5.py::test_r5e_a_summary_that_cannot_be_written_is_not_a_success",
+            "tests/test_m17_pr7_round5.py::test_r5e_a_revert_with_an_unwritten_summary_is_not_a_success",
+        ),
+    ),
+    Mutant(
+        # 표시 경로를 말로 옮기다 `Moving` 이 새 나간다(R5 E)
+        name="win-moving-escapes-the-revert-mark-message",
+        path="src/remote_ci_monitor/setup.py",
+        old='    except (OSError, paths.Moving):\n        return f"the {REVERT_MARK} file in the rcm state folder"\n',  # noqa: E501
+        new='    except OSError:\n        return f"the {REVERT_MARK} file in the rcm state folder"\n',  # noqa: E501
+        tests=(
+            "tests/test_m17_pr7_round5_setup.py::test_r5e_a_state_folder_being_moved_does_not_escape_the_message_about_the_mark",
+            "tests/test_m17_pr7_round5_setup.py::test_r5e_the_direct_revert_with_a_moving_state_folder_ends_with_its_message",
+        ),
+    ),
+    Mutant(
+        # 요약을 쓰지 못한 직접 되돌리기가 표시를 지운다(R5 E)
+        name="win-direct-revert-clears-the-mark-without-a-summary",
+        path="src/remote_ci_monitor/setup.py",
+        old="    if outcome.code == 0 and outcome.unwritten:",
+        new="    if False:",
+        tests=(
+            "tests/test_m17_pr7_round5_setup.py::test_r5e_a_direct_revert_whose_summary_was_not_written_keeps_the_mark",
+        ),
+    ),
+    Mutant(
+        # 쓸 파일 둘이 같은 파일이어도 거절하지 않는다(어느 플랫폼에서나, 결정)
+        name="setup-two-files-one-destination",
+        path="src/remote_ci_monitor/setup.py",
+        old="        _refuse_same_destination(plan, world)  # mutcheck: setup-two-files-one-destination\n",  # noqa: E501
+        new="        pass\n",
+        tests=(
+            "tests/test_m17_pr7_round5_setup.py::test_r5e_two_files_for_one_destination_are_refused_before_anything_is_written",
+        ),
+    ),
+    Mutant(
+        # 서버 지킴이도 기다림을 늘린다(결정: 서버는 10초 고정)
+        name="win-server-keeper-backs-off",
+        path="src/remote_ci_monitor/worker_keeper.py",
+        old='            if not settled and role != "serve":',
+        new="            if not settled:",
+        tests=(
+            "tests/test_m17_pr7_keeper.py::test_wm41_a_server_that_keeps_failing_is_started_again_every_ten_seconds",
+        ),
+    ),
+    Mutant(
+        # WM40 이 같은 부팅 시각에서도 통과한다(R5 F)
+        name="m17-live-boot-time-not-compared",
+        path="scripts/acceptance/m17_pr7_live.sh",
+        old='    elif [ "$now_boot" = "$BOOT0" ]; then\n',
+        new="    elif false; then\n",
+        tests=(
+            "tests/test_m17_pr7_live_script.py::test_r5f_a_server_that_answers_on_the_same_boot_is_not_a_reboot_pass",
+        ),
+    ),
+    Mutant(
+        # 저장한 작업 정의가 이 실행의 것인지 보지 않고 작업을 지운다(R5 F · R6 N8 로 겨냥을 옮겼다)
+        name="m17-live-task-deleted-without-evidence",
+        path="scripts/acceptance/m17_pr7_live.sh",
+        old='      task_is_ours "$OUT/task.xml" "$OUT/task-now.xml" "$CONFIG"\n      case $? in\n',
+        new='      task_is_ours "$OUT/task.xml" "$OUT/task-now.xml" "$CONFIG"\n      case 0 in\n',
+        tests=(
+            "tests/test_m17_pr7_live_script.py::test_r5f_a_saved_definition_of_another_folder_is_not_evidence",
+            "tests/test_m17_pr7_round6_live.py::test_r6e_n8_a_task_replaced_by_another_run_before_the_removal_is_left_alone",
+        ),
+    ),
+    Mutant(
+        # 작업을 지우다 난 오류가 판정에 오르지 않는다(R5 F)
+        name="m17-live-task-removal-error-not-in-verdict",
+        path="scripts/acceptance/m17_pr7_live.sh",
+        old='      [ ! -s "$OUT/remove-task.txt" ] || left="$left task-removal(',
+        new='      true || left="$left task-removal(',
+        tests=(
+            "tests/test_m17_pr7_live_script.py::test_r5f_an_error_while_removing_the_task_is_part_of_the_verdict",
+        ),
+    ),
+    Mutant(
+        # 망 소유를 어댑터 GUID 없이 이름만으로 본다(R5 F)
+        name="m17-live-network-matched-by-name-only",
+        path="scripts/acceptance/m17_pr7_live.sh",
+        old='        [ -n "$MADE_NET" ] && [ "$MADE_NET" != "?" ] && [ "$entry" = "network $MADE_NET" ] || stray="$stray [$entry]"\n',  # noqa: E501
+        new='        [ -n "$MADE_NET" ] && [ "$MADE_NET" != "?" ] && [ "${entry##* }" = "${MADE_NET##* }" ] || stray="$stray [$entry]"\n',  # noqa: E501
+        tests=(
+            "tests/test_m17_pr7_live_script.py::test_r5f_the_network_is_owned_by_its_guid_and_name_not_by_the_name_alone",
+        ),
+    ),
+    Mutant(
+        # 누구의 망인지 모호해도 되돌린다(R5 F)
+        name="m17-live-ambiguous-ownership-reverted",
+        path="scripts/acceptance/m17_pr7_live.sh",
+        old='  if [ "$nets" = 1 ] && [ "$MADE_NET" = "?" ]; then\n',
+        new="  if false; then\n",
+        tests=(
+            "tests/test_m17_pr7_live_script.py::test_r5f_an_ambiguous_ownership_refuses_the_cleanup",
+        ),
+    ),
+    Mutant(
+        # 망 프로필 질의가 오류를 삼킨다(R5 F)
+        name="m17-live-profile-errors-swallowed",
+        path="scripts/acceptance/m17_pr7_live.sh",
+        old="$ErrorActionPreference = 'Stop'\ntry {\n  $found = @(Get-NetConnectionProfile)\n",
+        new="$ErrorActionPreference = 'SilentlyContinue'\ntry {\n  $found = @(Get-NetConnectionProfile)\n",  # noqa: E501
+        tests=(
+            "tests/test_m17_pr7_live_script.py::test_r5f_the_profile_query_stops_on_an_error_and_reads_the_adapter_guid",
+        ),
+    ),
+    # ── R6 N7 · N8 · N13 — 실기 대본의 소유 증거와 고르는 길 ─────────────────────────────────
+    Mutant(
+        # 망 소유를 정할 때 setup 이 0 으로 끝났는지 보지 않는다(R6 N7)
+        name="m17-live-network-owner-ignores-the-setup-exit",
+        path="scripts/acceptance/m17_pr7_live.sh",
+        old='  elif [ "$code" != 0 ] || [ "$(echo "$new" | grep -c .)" != 1 ]',
+        new='  elif false || [ "$(echo "$new" | grep -c .)" != 1 ]',
+        tests=(
+            "tests/test_m17_pr7_round6_live.py::"
+            "test_r6e_n7_the_network_is_this_runs_only_on_complete_evidence",
+        ),
+    ),
+    Mutant(
+        # 새로 생긴 망 항목이 물은 망(GUID 와 이름)과 같은지 보지 않는다(R6 N7)
+        name="m17-live-network-owner-skips-the-exact-match",
+        path="scripts/acceptance/m17_pr7_live.sh",
+        old=' || [ "$new" != "$want" ]; then\n',
+        new="; then\n",
+        tests=(
+            "tests/test_m17_pr7_round6_live.py::"
+            "test_r6e_n7_the_network_is_this_runs_only_on_complete_evidence",
+        ),
+    ),
+    Mutant(
+        # 읽지 못한 기록을 「항목 없음」으로 삼킨다(R6 N7)
+        name="m17-live-network-owner-reads-an-unreadable-record-as-empty",
+        path="scripts/acceptance/m17_pr7_live.sh",
+        old=' || [ ! -f "$after" ] || grep -qx \'?\' "$before" "$after"; then\n',
+        new=' || [ ! -f "$after" ]; then\n',
+        tests=(
+            "tests/test_m17_pr7_round6_live.py::"
+            "test_r6e_n7_the_network_is_this_runs_only_on_complete_evidence",
+        ),
+    ),
+    Mutant(
+        # 범주를 바꾼(changed) 망만이 아니라 뜻만 적힌 망도 센다(R6 N7)
+        name="m17-live-recorded-networks-not-filtered-by-state",
+        path="scripts/acceptance/m17_pr7_live.sh",
+        old="            if only == 'changed' and (label != 'network' or i.get('state') != 'changed'):\n",  # noqa: E501
+        new="            if False:\n",
+        tests=(
+            "tests/test_m17_pr7_round6_live.py::"
+            "test_r6e_n7_only_networks_that_were_changed_count_and_they_carry_the_guid",
+        ),
+    ),
+    Mutant(
+        # 질문 앞뒤의 망 소유를 부르는 자리에서 setup 의 종료 코드를 넘기지 않는다(R6 N7)
+        name="m17-live-network-owner-called-without-the-setup-exit",
+        path="scripts/acceptance/m17_pr7_live.sh",
+        old='"$OUT/record-after.txt" "$scode" "$netguid" "$netname")',
+        new='"$OUT/record-after.txt" 0 "$netguid" "$netname")',
+        tests=(
+            "tests/test_m17_pr7_round6_live.py::"
+            "test_r6e_n7_the_interactive_part_asks_the_owner_with_the_exit_of_setup",
+        ),
+    ),
+    Mutant(
+        # setup 이 0 으로 끝나지 않았는데도 작업을 이 실행의 것으로 적는다(R6 N8)
+        name="m17-live-task-registration-ignores-the-setup-exit",
+        path="scripts/acceptance/m17_pr7_live.sh",
+        old='  if [ "$code" = 0 ] && [ "$qcode" = 0 ] && task_is_ours',
+        new='  if [ "$qcode" = 0 ] && task_is_ours',
+        tests=(
+            "tests/test_m17_pr7_round6_live.py::"
+            "test_r6e_n8_a_setup_that_failed_is_no_evidence_even_if_the_task_looks_ours",
+        ),
+    ),
+    Mutant(
+        # 지우기 바로 앞에서 작업을 다시 읽지 않고 저장해 둔 정의끼리 견준다(R6 N8)
+        name="m17-live-task-not-requeried-before-the-removal",
+        path="scripts/acceptance/m17_pr7_live.sh",
+        old='task_is_ours "$OUT/task.xml" "$OUT/task-now.xml" "$CONFIG"',
+        new='task_is_ours "$OUT/task.xml" "" "$CONFIG"',
+        tests=(
+            "tests/test_m17_pr7_round6_live.py::"
+            "test_r6e_n8_a_task_replaced_by_another_run_before_the_removal_is_left_alone",
+        ),
+    ),
+    Mutant(
+        # 작업 정의가 이 실행의 설정 경로를 가리키는지 보지 않는다(R6 N8)
+        name="m17-live-task-evidence-ignores-the-config-path",
+        path="scripts/acceptance/m17_pr7_live.sh",
+        old="if not same(args[args.index('--config') + 1], sys.argv[3]) or current != saved:",
+        new="if current != saved:",
+        tests=(
+            "tests/test_m17_pr7_round6_live.py::"
+            "test_r6e_n8_a_definition_of_another_config_is_no_evidence",
+        ),
+    ),
+    Mutant(
+        # 설정 경로만 같으면 작업 정의의 나머지가 바뀌어도 이 실행의 것으로 본다(R6 N8)
+        name="m17-live-task-evidence-compares-only-the-config-path",
+        path="scripts/acceptance/m17_pr7_live.sh",
+        old=" or current != saved:\n",
+        new=":\n",
+        tests=(
+            "tests/test_m17_pr7_round6_live.py::"
+            "test_r6e_n8_a_task_with_another_definition_of_the_same_config_is_left_alone",
+        ),
+    ),
+    Mutant(
+        # 등록한 증거가 없는데 작업이 남아 있어도 판정에 증거 없음을 싣지 않는다(R6 N8)
+        name="m17-live-leftover-task-without-evidence-not-reported",
+        path="scripts/acceptance/m17_pr7_live.sh",
+        old='    [ "$REGISTERED" = 1 ] || left="$left registration-evidence(none)"\n',
+        new='    true || left="$left registration-evidence(none)"\n',
+        tests=(
+            "tests/test_m17_pr7_round6_live.py::"
+            "test_r6e_n8_a_setup_that_failed_is_no_evidence_even_if_the_task_looks_ours",
+        ),
+    ),
+    Mutant(
+        # 실기 대본이 setup 의 고르는 길 전부가 아니라 bind 주소의 어댑터만 부른다(R6 N13)
+        name="m17-live-interface-selection-copied-in-part",
+        path="scripts/acceptance/m17_pr7_live.sh",
+        old="index = setup.server_interface(setup.World(), sys.argv[1], public)\n",
+        new="index = setup._bind_index(sys.argv[1])\n",
+        tests=(
+            "tests/test_m17_pr7_round6_live.py::"
+            "test_r6e_n13_the_interface_is_picked_by_the_production_selection_including_its_fallback",
+        ),
+    ),
+    Mutant(
+        # 와일드카드 bind 에서 세는 어댑터 가운데 Public 하나로 가는 길이 사라진다(R6 N13)
+        name="m17-interface-selection-loses-the-counted-fallback",
+        path="src/remote_ci_monitor/setup.py",
+        old="    if index is None and _wildcard(bind):\n        index = _one_counted_public(world, public)\n    return index\n",  # noqa: E501
+        new="    return index\n",
+        tests=(
+            "tests/test_m17_pr7_round6_live.py::"
+            "test_r6e_n13_the_interface_is_picked_by_the_production_selection_including_its_fallback",
+            "tests/test_m17_pr7_setup.py::"
+            "test_r24_with_a_wildcard_bind_the_one_counted_adapter_on_a_public_network_is_used",
+        ),
+    ),
+    # ── R6 §6 — 겨냥을 따로 두는 변이 ────────────────────────────────────────────────────
+    Mutant(
+        # 승격 한 번 뒤에도 멈춘 것을 읽지 않고 멈췄다고 친다(R6 N14)
+        name="win-task-stop-not-verified-after-the-prompt",
+        path="src/remote_ci_monitor/install.py",
+        old='    if not _stopped(label):\n        raise ServiceError(\n            f"cannot stop the task {label}: it was not seen',  # noqa: E501
+        new='    if False:\n        raise ServiceError(\n            f"cannot stop the task {label}: it was not seen',  # noqa: E501
+        tests=(
+            "tests/test_m17_pr7_round5_setup.py::"
+            "test_r5b_an_end_that_exits_0_while_the_task_still_runs_is_not_a_stop_for_restart",
+        ),
+    ),
+    Mutant(
+        # 기록의 꼴 검사가 규칙 이름을 보지 않는다 — 지우는 쪽의 두 번째 검사와 따로 겨눈다(R6 N15)
+        name="win-firewall-record-check-skips-the-rule-name",
+        path="src/remote_ci_monitor/installed.py",
+        old='    why = rule_problem(item.get("name"))\n    if why is not None:\n        return why',
+        new="    why = None\n    if why is not None:\n        return why",
+        tests=(
+            "tests/test_m17_pr7_elevated.py::"
+            "test_wm139_a_recorded_name_that_is_not_a_rule_rcm_makes_is_never_looked_up_or_removed",
+        ),
+    ),
+    Mutant(
+        # 서버 유닛의 재시작 정책이 바뀐다 — 서비스 파일을 통째로 견줄 때만 보인다(R6 §6)
+        name="m17-posix-unit-restart-policy-changed",
+        path="src/remote_ci_monitor/core/setup.py",
+        old='ExecStart={exec_start([rcm, "serve", "--config", config])}\nRestart=on-failure\n',
+        new='ExecStart={exec_start([rcm, "serve", "--config", config])}\nRestart=always\n',
+        tests=(
+            "tests/test_m17_pr7_round6_setup.py::"
+            "test_r6g_the_systemd_file_is_exactly_the_unit_the_server_needs",
+        ),
+    ),
+    Mutant(
+        # 서버 plist 의 재시작 간격이 바뀐다 — 서비스 파일을 통째로 견줄 때만 보인다(R6 §6)
+        name="m17-posix-plist-throttle-changed",
+        path="src/remote_ci_monitor/core/setup.py",
+        old='        "ThrottleInterval": 10,\n',
+        new='        "ThrottleInterval": 5,\n',
+        tests=(
+            "tests/test_m17_pr7_round6_setup.py::"
+            "test_r6g_the_launchd_file_is_exactly_the_plist_the_server_needs",
+        ),
+    ),
+    # ── R6 §1~§4 — 새 규칙마다 변이 하나 ─────────────────────────────────────────────────
+    Mutant(
+        # 망 기록을 매듭지은 일이 장부에 오르지 않는다(N1)
+        name="win-settled-network-not-in-the-ledger",
+        path="src/remote_ci_monitor/elevated.py",
+        old='        if state == "changed":  # 의도는 아직 바뀐 것이 아니다. 매듭지은 기록은 바꾼 일이다(N1)\n',  # noqa: E501
+        new="        if False:\n",
+        tests=(
+            "tests/test_m17_pr7_round6.py::"
+            "test_r6a_a_network_only_change_is_a_valid_summary_for_the_parent",
+        ),
+    ),
+    Mutant(
+        # 이 실행이 방금 적은 망 의도를 거두는 일을 되돌릴 일로 센다(N6)
+        name="win-fresh-network-intent-withdrawal-is-a-change",
+        path="src/remote_ci_monitor/elevated.py",
+        old="        had = self.has_network_record(guid, name)  # 이 실행이 처음 적는 의도인가(N6)\n",  # noqa: E501
+        new="        had = True\n",
+        tests=(
+            "tests/test_m17_pr7_round6.py::"
+            "test_r6a_withdrawing_an_intent_this_run_just_wrote_is_not_a_change_for_a_network",
+        ),
+    ),
+    Mutant(
+        # 이 실행이 방금 적은 규칙 의도를 거두는 일을 되돌릴 일로 센다(N6)
+        name="win-fresh-rule-intent-withdrawal-is-a-change",
+        path="src/remote_ci_monitor/elevated.py",
+        old="        had = bool(entry)  # 이 실행이 처음 적는 의도인가(N6)\n",
+        new="        had = True\n",
+        tests=(
+            "tests/test_m17_pr7_round6.py::"
+            "test_r6a_withdrawing_an_intent_this_run_just_wrote_is_not_a_change_for_a_rule",
+        ),
+    ),
+    Mutant(
+        # 풀지 못한 워커 계정 표시가 「바꾼 것 없음」으로 남는다(N6)
+        name="win-failed-unclaim-is-nothing-changed",
+        path="src/remote_ci_monitor/elevated.py",
+        old='            runner.mark("the worker account claim stays in the record")\n',
+        new="            pass\n",
+        tests=(
+            "tests/test_m17_pr7_round6.py::"
+            "test_r6a_a_worker_claim_that_cannot_be_undone_is_an_outstanding_change",
+        ),
+    ),
+    Mutant(
+        # 종료 3(바꾼 것 없음)이 장부를 보지 않고 일이 끝났는지만 본다(N12)
+        name="win-exit-3-ignores-the-ledger",
+        path="src/remote_ci_monitor/elevated.py",
+        old="    quiet = not (out.done or out.changed or out.unknown_steps)  # 아무것도 바꾸지 않았다\n",  # noqa: E501
+        new="    quiet = not (out.done or out.unknown_steps)\n",
+        tests=(
+            "tests/test_m17_pr7_round6.py::test_r6a_main_exits_3_only_when_the_ledger_is_empty",
+        ),
+    ),
+    Mutant(
+        # 앞선 실행이 다시 띄우다 만 쪽지를 읽지 않는다(N4)
+        name="win-restart-pending-not-read",
+        path="src/remote_ci_monitor/elevated.py",
+        old="        pending = self.restart_pending(label)  # 앞선 실행이 다시 띄우다 만 것(N4)\n",
+        new="        pending = False\n",
+        tests=(
+            "tests/test_m17_pr7_round6.py::"
+            "test_r6b_a_restart_that_was_not_seen_through_is_asked_for_again_on_a_retry",
+        ),
+    ),
+    Mutant(
+        # 다시 띄우기를 시작하며 쪽지를 적지 않는다(N4)
+        name="win-restart-pending-not-written",
+        path="src/remote_ci_monitor/elevated.py",
+        old="            self.set_pending(label, True)  # 멈춘 뒤 도는 것을 읽을 때까지 지우지 않는다(N4)\n",  # noqa: E501
+        new="            pass\n",
+        tests=(
+            "tests/test_m17_pr7_round6.py::"
+            "test_r6b_a_restart_that_was_not_seen_through_is_asked_for_again_on_a_retry",
+            "tests/test_m17_pr7_round7.py::"
+            "test_r7a_a_restart_the_step_decides_for_itself_is_noted_too",
+        ),
+    ),
+    Mutant(
+        # 멈췄다 도는 것을 읽어도 쪽지를 지우지 않는다(N4)
+        name="win-restart-pending-never-cleared",
+        path="src/remote_ci_monitor/elevated.py",
+        old=(
+            "            # 새로 띄운 작업은 새 설정으로 돈다 — 쪽지가 있었으면 거둔다\n"
+            "            self.set_pending(label, False)\n"
+        ),
+        new="            pass\n",
+        tests=(
+            "tests/test_m17_pr7_round6.py::"
+            "test_r6b_a_restart_that_is_confirmed_leaves_no_pending_mark",
+        ),
+    ),
+    Mutant(
+        # 요청한 서버 작업이 돈다고 읽지 않았는데도 옛 TCP 규칙을 거둔다(N3)
+        name="win-old-rule-retired-without-positive-evidence",
+        path="src/remote_ci_monitor/elevated.py",
+        old='        return all(self.out.tasks.get(label) == "running" for label in labels)\n',
+        new="        return True\n",
+        tests=(
+            "tests/test_m17_pr7_round6.py::"
+            "test_r6b_a_new_task_that_cannot_start_does_not_retire_the_running_servers_rule",
+        ),
+    ),
+    Mutant(
+        # 같은 글을 단 보통의 오류도 「규칙이 이미 있다」로 읽는다(N10)
+        name="win-duplicate-recognised-by-its-text",
+        path="src/remote_ci_monitor/elevated.py",
+        old="        duplicate = isinstance(why, winnet.Duplicate)  # 글이 아니라 구조로 안다(N10)\n",  # noqa: E501
+        new="        duplicate = why == winnet.DUPLICATE\n",
+        tests=(
+            "tests/test_m17_pr7_round6.py::"
+            "test_r6d_a_failure_whose_text_equals_the_duplicate_text_does_not_adopt_a_matching_rule",
+        ),
+    ),
+    Mutant(
+        # 작업 인자를 견줄 때 앞뒤 공백을 떼어 낸다(N9)
+        name="win-task-arguments-stripped-when-compared",
+        path="src/remote_ci_monitor/elevated.py",
+        old="        found.arguments\n    ) != tuple(wanted.arguments):",
+        new="        a.strip() for a in found.arguments\n    ) != tuple(a.strip() for a in wanted.arguments):",  # noqa: E501
+        tests=(
+            "tests/test_m17_pr7_round6.py::test_r6d_an_argument_with_a_space_is_not_the_same_argument",
+        ),
+    ),
+    Mutant(
+        # 잠금을 놓다 난 실패가 설치 쪽이 읽는 요약에 오르지 않는다(N12)
+        name="win-lock-release-failure-not-in-the-summary",
+        path="src/remote_ci_monitor/elevated.py",
+        old="        _write_summary(req, store, out)  # 설치 쪽이 읽는 요약에도 정리 실패를 싣는다(N12)\n",  # noqa: E501
+        new="        pass\n",
+        tests=(
+            "tests/test_m17_pr7_round6.py::"
+            "test_r6d_a_lock_release_failure_after_the_summary_reaches_the_parent",
+        ),
+    ),
+    Mutant(
+        # 종료 4 의 글이 잠금이 바쁜 경우만 말한다(R6-4)
+        name="win-exit-4-text-names-only-a-busy-lock",
+        path="src/remote_ci_monitor/elevated.py",
+        old='                "administrator step of rcm holds it, or the lock could not be opened (exit code 4; "\n',  # noqa: E501
+        new='                "administrator step of rcm holds it (exit code 4; "\n',
+        tests=(
+            "tests/test_m17_pr7_round6.py::"
+            "test_r6c_the_parent_words_exit_4_so_that_it_covers_a_busy_and_an_unopenable_lock",
+        ),
+    ),
+    Mutant(
+        # 기록의 restart_pending 이 작업 이름 목록인지 보지 않는다(N4)
+        name="win-restart-pending-shape-not-checked",
+        path="src/remote_ci_monitor/installed.py",
+        old='            return "restart_pending is not a list of task names"\n',
+        new="            return None\n",
+        tests=(
+            "tests/test_m17_pr7_round6.py::test_r6b_the_pending_mark_must_be_a_list_of_task_names",
+        ),
+    ),
+    Mutant(
+        # 승격된 쪽의 거절이 스스로 「아무것도 안 바꿨다」고 하지 않고 부모의 말을 빌린다(R6-3)
+        name="win-refusal-claims-nothing-was-changed",
+        path="src/remote_ci_monitor/installed.py",
+        old='                f"{path} cannot be trusted ({problem}); the administrator step changed nothing"\n',  # noqa: E501
+        new='                f"{path} cannot be trusted ({problem}); nothing was changed"\n',
+        tests=(
+            "tests/test_m17_pr7_round6.py::"
+            "test_r6c_a_record_file_that_cannot_be_trusted_says_the_step_changed_nothing_too",
+        ),
+    ),
+    Mutant(
+        # 승격된 쪽의 기록 폴더 거절도 스스로 「아무것도 안 바꿨다」고 하지 않는다(R6-3)
+        name="win-folder-refusal-claims-nothing-was-changed",
+        path="src/remote_ci_monitor/installed.py",
+        old='                    f"{base} cannot be trusted ({problem}); the administrator step changed nothing"\n',  # noqa: E501
+        new='                    f"{base} cannot be trusted ({problem}); nothing was changed"\n',
+        tests=(
+            "tests/test_m17_pr7_round6.py::"
+            "test_r6c_a_record_that_cannot_be_trusted_says_the_step_changed_nothing_too",
+        ),
+    ),
+    Mutant(
+        # 시작을 막을 수 있는 설정(RunOnlyIfIdle)을 작업 비교에서 뺀다(N9)
+        name="win-task-run-only-if-idle-not-compared",
+        path="src/remote_ci_monitor/core/setup.py",
+        old='    "RunOnlyIfIdle",\n',
+        new="",
+        tests=(
+            "tests/test_m17_pr7_round6.py::"
+            "test_r6d_a_setting_that_can_stop_a_start_is_a_difference",
+        ),
+    ),
+    Mutant(
+        # 빠진 설정을 스케줄러가 읽는 값이 아니라 빈 글로 본다(N9)
+        name="win-task-missing-setting-read-as-empty",
+        path="src/remote_ci_monitor/core/setup.py",
+        old='            text("Settings/" + name) or TASK_SETTING_DEFAULTS.get(name, ""),\n',
+        new='            text("Settings/" + name) or ("true" if name == "Enabled" else ""),\n',
+        tests=(
+            "tests/test_m17_pr7_round6.py::"
+            "test_r6d_the_defaults_of_those_settings_are_what_rcm_writes",
+        ),
+    ),
+    Mutant(
+        # 다른 setup 이 쥔 잠금을 거절하지 않고 끝없이 기다린다(N2)
+        name="win-setup-waits-for-a-held-lock-without-end",
+        path="src/remote_ci_monitor/setup.py",
+        old="                stop=(lambda: True) if boot else (lambda: False),\n",
+        new="                stop=lambda: False,\n",
+        tests=(
+            "tests/test_m17_pr7_round6_setup.py::"
+            "test_r6c_a_second_setup_during_the_approval_is_refused_and_does_not_interleave",
+        ),
+    ),
+    Mutant(
+        # 늦은 되돌리기가 파일이 아직 이 실행의 것인지 보지 않는다(N2)
+        name="win-delayed-rollback-does-not-check-the-files",
+        path="src/remote_ci_monitor/setup.py",
+        old="        _restore(plan, written, _plain_write(), verify=True)\n",
+        new="        _restore(plan, written, _plain_write(), verify=False)\n",
+        tests=(
+            "tests/test_m17_pr7_round6_setup.py::"
+            "test_r6c_the_delayed_rollback_says_what_is_wrong_with_each_file_it_leaves",
+        ),
+    ),
+    Mutant(
+        # 쓰다 멈춘 보통의 되돌리기도 확인을 거쳐 읽지 못하는 파일을 둔다(N17)
+        name="win-ordinary-rollback-verifies-the-files-too",
+        path="src/remote_ci_monitor/setup.py",
+        old="            why = _not_ours(written) if verify else None\n",
+        new="            why = _not_ours(written)\n",
+        tests=(
+            "tests/test_m17_pr7_round6_setup.py::"
+            "test_r6c_an_ordinary_write_failure_restores_a_file_it_cannot_read_back",
+        ),
+    ),
+    Mutant(
+        # 읽지 못한 파일을 다른 setup 이 바꿨다고 말한다(N17)
+        name="win-unreadable-file-said-to-be-changed",
+        path="src/remote_ci_monitor/setup.py",
+        old='        return f"unreadable: {e.strerror or e}"\n',
+        new='        return "changed"\n',
+        tests=(
+            "tests/test_m17_pr7_round6_setup.py::"
+            "test_r6c_a_file_that_cannot_be_read_is_not_said_to_be_changed_by_another_setup",
+        ),
+    ),
+    Mutant(
+        # 읽을 수 없는 설정을 다시 띄울 이유로 보지 않는다(N5)
+        name="win-malformed-config-needs-no-restart",
+        path="src/remote_ci_monitor/setup.py",
+        old="    except (tomllib.TOMLDecodeError, ValueError):\n        return True\n",
+        new="    except (tomllib.TOMLDecodeError, ValueError):\n        return False\n",
+        tests=(
+            "tests/test_m17_pr7_round6_setup.py::"
+            "test_r6b_the_restart_check_reads_the_server_section_only",
+        ),
+    ),
+    Mutant(
+        # 다시 띄울지 보는 글이 [server] 구역이 아니라 아무 구역의 port 를 본다(N5)
+        name="win-restart-check-reads-any-section",
+        path="src/remote_ci_monitor/setup.py",
+        old='        server = tomllib.loads(text).get("server")\n',
+        new=(
+            "        server = {\n"
+            '            "port": int(core.template_value(text, "port") or 0),\n'
+            '            "bind": core.template_value(text, "bind"),\n'
+            "        }\n"
+        ),
+        tests=(
+            "tests/test_m17_pr7_round6_setup.py::"
+            "test_r6b_the_restart_check_reads_the_server_section_only",
+        ),
+    ),
+    Mutant(
+        # 「다시 Public 이 된다」 경고가 되돌렸다고 읽은 망이 아니라 계획한 모든 망을 부른다(N11)
+        name="win-public-again-warning-names-planned-networks",
+        path="src/remote_ci_monitor/setup.py",
+        old="        if hit:  # 되돌렸다고 읽은 망만 이름에 넣는다\n",
+        new="        if networks:\n            hit = networks\n",
+        tests=(
+            "tests/test_m17_pr7_round6_setup.py::"
+            "test_r6c_the_public_again_warning_names_only_the_networks_the_revert_restored",
+        ),
+    ),
+    # ── R7 — 새 규칙마다 변이 하나 ───────────────────────────────────────────────────────
+    Mutant(
+        # 다시 띄우라는 쪽지를 첫 변경 앞에 적지 않는다(N4)
+        name="win-restart-note-not-written-before-the-first-change",
+        path="src/remote_ci_monitor/elevated.py",
+        old="        self.note_restart()\n",
+        new="        pass\n",
+        tests=(
+            "tests/test_m17_pr7_round7.py::"
+            "test_r7a_a_failure_before_the_task_step_does_not_lose_the_requested_restart",
+        ),
+    ),
+    Mutant(
+        # 아무것도 바꾸지 못하고 끝나도 앞에 적은 쪽지를 거두지 않는다(N4)
+        name="win-restart-note-outlives-a-run-that-changed-nothing",
+        path="src/remote_ci_monitor/elevated.py",
+        old="            runner.take_back_notes()\n",
+        new="            pass\n",
+        tests=(
+            "tests/test_m17_pr7_round7.py::"
+            "test_r7a_a_run_that_changed_nothing_leaves_no_restart_mark_behind",
+        ),
+    ),
+    Mutant(
+        # 새로 띄운 작업이 돈다고 읽어도 앞에 적은 쪽지를 거두지 않는다(N4)
+        name="win-restart-note-not-cleared-for-a-new-task",
+        path="src/remote_ci_monitor/elevated.py",
+        old=(
+            "            self.set_pending(label, False)\n"
+            '            self.say(f"the task {label} was started and is running")\n'
+        ),
+        new=(
+            "            if restart:\n"
+            "                self.set_pending(label, False)\n"
+            '            self.say(f"the task {label} was started and is running")\n'
+        ),
+        tests=(
+            "tests/test_m17_pr7_round7.py::test_r7a_a_new_task_that_runs_leaves_no_restart_mark",
+        ),
+    ),
+    Mutant(
+        # 거두지 못한 쪽지가 장부에 오르지 않아 「바뀐 것 없음」이 된다(N4)
+        name="win-restart-note-left-in-the-record-is-not-a-change",
+        path="src/remote_ci_monitor/elevated.py",
+        old='            runner.mark("the restart note stays in the record")\n',
+        new="            pass\n",
+        tests=(
+            "tests/test_m17_pr7_round7.py::test_r7a_a_mark_that_cannot_be_taken_back_is_a_change",
+        ),
+    ),
+    Mutant(
+        # 망 의도를 거두는 기록 고침이 실패해도 「바뀌지 않았다」로 센다(N6)
+        name="win-failed-network-intent-withdrawal-is-nothing-changed",
+        path="src/remote_ci_monitor/elevated.py",
+        old=(
+            '            self.drop("network", "profiles", intent, ledger=had)\n'
+            "            # 의도를 거두지 못하면 기록이 남는다 — 바뀌지 않았다고 말하지 않는다(N6)\n"
+            "            self.risky = False\n"
+        ),
+        new=(
+            "            self.risky = False\n"
+            '            self.drop("network", "profiles", intent, ledger=had)\n'
+        ),
+        tests=(
+            "tests/test_m17_pr7_round7.py::"
+            "test_r7b_a_withdrawal_of_an_intent_that_fails_is_not_nothing_changed",
+            "tests/test_m17_pr7_round7.py::"
+            "test_r7b_the_whole_sequence_never_turns_a_private_network_public",
+        ),
+    ),
+    Mutant(
+        # 규칙 의도를 거두는 기록 고침이 실패해도 「바뀌지 않았다」로 센다(N6)
+        name="win-failed-rule-intent-withdrawal-is-nothing-changed",
+        path="src/remote_ci_monitor/elevated.py",
+        old=(
+            "        if rule is None:\n"
+            '            self.drop("firewall", "rules", mark, ledger=had)\n'
+            "            # 의도를 거두지 못하면 기록이 남는다 — 바뀌지 않았다고 말하지 않는다(N6)\n"
+            "            self.risky = False\n"
+        ),
+        new=(
+            "        if rule is None:\n"
+            "            self.risky = False\n"
+            '            self.drop("firewall", "rules", mark, ledger=had)\n'
+        ),
+        tests=(
+            "tests/test_m17_pr7_round7.py::"
+            "test_r7b_a_withdrawal_of_a_rule_intent_that_fails_is_not_nothing_changed",
+        ),
+    ),
+    Mutant(
+        # 같은 이름의 다른 규칙 때문에 의도를 거두다 실패해도 「바뀌지 않았다」로 센다(N6)
+        name="win-failed-rule-intent-withdrawal-after-a-duplicate-is-nothing-changed",
+        path="src/remote_ci_monitor/elevated.py",
+        old=(
+            "        if duplicate:  # 같은 이름의 다른 규칙 — 건드리지 않는다\n"
+            '            self.drop("firewall", "rules", mark, ledger=had)\n'
+            "            self.risky = False\n"
+        ),
+        new=(
+            "        if duplicate:  # 같은 이름의 다른 규칙 — 건드리지 않는다\n"
+            "            self.risky = False\n"
+            '            self.drop("firewall", "rules", mark, ledger=had)\n'
+        ),
+        tests=(
+            "tests/test_m17_pr7_round7.py::"
+            "test_r7b_a_withdrawal_after_a_different_rule_of_that_name_is_not_nothing_changed",
+        ),
+    ),
+    Mutant(
+        # 되돌리기가 풀지 못한 의도를 Private 이라는 이유만으로 바꾼 것으로 올린다(N6)
+        name="win-revert-promotes-an-unresolved-intent-read-as-private",
+        path="src/remote_ci_monitor/elevated.py",
+        old="            if reverting:\n                self.soft(text)\n            else:\n",
+        new='            if reverting:\n                self.record_network(guid, name, "changed")\n                self.soft(text)\n            else:\n',  # noqa: E501
+        tests=(
+            "tests/test_m17_pr7_round7.py::"
+            "test_r7b_an_unresolved_intent_read_as_private_is_reported_and_kept",
+            "tests/test_m17_pr7_round7.py::"
+            "test_r7b_the_whole_sequence_never_turns_a_private_network_public",
+        ),
+    ),
+    Mutant(
+        # 받아들인 /End 만으로 「작업을 멈췄다」고 장부에 적는다(MED)
+        name="win-accepted-end-is-recorded-as-stopped",
+        path="src/remote_ci_monitor/elevated.py",
+        old="                if ended and state in _STOPPED:\n",
+        new="                if ended:\n",
+        tests=(
+            "tests/test_m17_pr7_round7.py::"
+            "test_r7d_an_accepted_stop_is_not_recorded_as_stopped_until_it_is_seen",
+        ),
+    ),
+    Mutant(
+        # 종료 4 의 줄이 파일 복구 전에 「아무것도 안 바뀌었다」고 말한다(MED)
+        name="win-exit-4-line-says-nothing-was-changed",
+        path="src/remote_ci_monitor/elevated.py",
+        old='                "the administrator window says which), so the administrator step changed nothing "\n',  # noqa: E501
+        new='                "the administrator window says which), so nothing was changed "\n',
+        tests=(
+            "tests/test_m17_pr7_round7.py::"
+            "test_r7c_a_failed_restore_after_exit_4_does_not_say_nothing_was_changed",
+            "tests/test_m17_pr7_round7.py::"
+            "test_r7c_the_exit_4_line_leaves_the_last_word_on_the_files_to_the_parent",
+        ),
+    ),
+    Mutant(
+        # 요청에 든 망의 풀지 못한 의도를 이미 Private 이라는 이유로 바꾼 것으로 올린다(R8-1)
+        name="win-network-path-promotes-a-private-intent",
+        path="src/remote_ci_monitor/elevated.py",
+        old="                if self.intent_of(guid, name):  # 앞선 실행이 못 매듭진 기록(H3)\n",
+        new='                if self.intent_of(guid, name):\n                    self.record_network(guid, name, "changed")\n',  # noqa: E501
+        tests=(
+            "tests/test_m17_pr7_round8.py::"
+            "test_r8a_a_request_for_a_network_with_an_unresolved_intent_does_not_promote_it",
         ),
     ),
 )

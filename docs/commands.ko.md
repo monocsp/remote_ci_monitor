@@ -50,7 +50,7 @@
 
 | 명령 | 하는 일 |
 |---|---|
-| `rcm setup --role ROLE [--yes\|-y]` | 설정 파일을 쓰고, `client` 가 아닌 역할이면 서비스 파일도 쓴 뒤 실행할 줄을 찍는다. 옵션은 모두 [머신 설정하기](operating.md#set-a-machine-up-rcm-setup)에 있다: `--bind` `--port` `--data-dir` `--reuse-data-dir` `--advertise` `--no-advertise`(코디네이터 역할), `--server` `--pair` `--knock`(워커와 클라이언트), `--pool` `--lanes`(워커), `--by`(클라이언트), `--label` `--service-file`(`client` 가 아닌 역할), `--config` `--force`(모든 역할) |
+| `rcm setup --role ROLE [--yes\|-y]` | 설정 파일을 쓰고, `client` 가 아닌 역할이면 서비스 파일도 쓴 뒤 실행할 줄을 찍는다. 옵션은 모두 [머신 설정하기](operating.md#set-a-machine-up-rcm-setup)에 있다: `--bind` `--port` `--data-dir` `--reuse-data-dir` `--advertise` `--no-advertise`(코디네이터 역할), `--server` `--pair` `--knock`(워커와 클라이언트), `--pool` `--lanes`(워커), `--by`(클라이언트), `--label` `--service-file`(`client` 가 아닌 역할), `--config` `--force`(모든 역할), `--revert-network`(Windows: 방화벽 규칙과 네트워크 변경을 되돌린다) |
 | `rcm doctor [--role ROLE] [--json] [--offline] [--server URL] [--config PATH] [--service-file PATH] [--shell-path]` | 이 머신이 무엇을 빌드하고 시험할 수 있는지, 먼저 무엇을 깔아야 하는지([rcm doctor](operating.md#check-a-machine-before-you-use-it-rcm-doctor)) |
 | `rcm pair --worker\|--client [--pool P] [--name N] [--replace] [--ttl MINUTES] [--cancel]` | 코디네이터에서 관리자 토큰으로 짝짓기 창을 열고 한 번 쓰는 코드를 찍는다 |
 | `rcm web [--config PATH]` | 코디네이터의 웹 화면을 이 컴퓨터로 로그인한 채 여는 링크를 찍는다. 링크에는 토큰이 아니라 10분 동안 한 번만 쓰이는 표가 실린다. 브라우저를 로그인시킬 컴퓨터에서 실행한다 |
@@ -98,10 +98,11 @@
 서버를 따라가는 rcm 으로 돌린다. 판을 고정했거나 `--no-follow` 로 돌린 옛 rcm 은 자기 옛 템플릿을 쓰므로 사본이 옛 도우미로 돌아간다(더 새 바이트는 `.bak` 에 남는다). `rcm-connect` 스킬이 템플릿의 위치 `rcm-store-connect/templates/rcm_candidate.py` 를 알려 준다.
 
 Windows 에 바로 깐 rcm 에서 코디네이터의 명령을 쓸 수 있다: `rcm serve`, `rcm token`, `rcm init server`,
-`rcm gc --dry-run --config`, `rcm check --config`, 코디네이터 역할의 `rcm doctor`. 둘은 아직 한 줄을 찍고
-종료 코드 2 로 멈춘다. 역할이 `coordinator` 나 `coordinator-worker` 인 `rcm setup` 과
-`rcm init worker --service-file` 이다(`rcm setup --role worker` 를 쓴다). `implementation = "rust"` 인 워커도
-뜨지 않는다. 나머지 명령은 쓸 수 있다([Windows](usage.ko.md#windows)).
+`rcm gc --dry-run --config`, `rcm check --config`, 코디네이터 역할의 `rcm doctor`. 역할이 `coordinator` 나
+`coordinator-worker` 인 `rcm setup` 도 쓸 수 있다. 관리자 승인 창을 한 번 띄워 부팅 작업을 등록하고, 방화벽을
+열고, 동의하면 서버가 쓰는 공용 네트워크를 개인 네트워크로 바꾼다. `rcm init worker --service-file` 은 작업 스케줄러 파일을
+쓰고 그 파일을 등록하는 `schtasks` 줄을 찍는다. `rcm setup --revert-network` 는 방화벽 규칙과 네트워크 변경을
+되돌린다. `implementation = "rust"` 인 워커는 뜨지 않는다. 나머지 명령은 쓸 수 있다([Windows](usage.ko.md#windows)).
 
 ## 종료 코드
 

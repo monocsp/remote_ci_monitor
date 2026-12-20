@@ -808,15 +808,27 @@ def remove_line(
     return line
 
 
-def token_commands(rcm: Path, config: Path) -> list[str]:
+def rcm_invocation(rcm: Path | None, *, windows: bool = False) -> str:
+    """`rcm` 을 부르는 말머리 — 절대 경로면 그 경로(Windows 는 PowerShell 따옴표, 따옴표로 시작하면
+    `&` 로 띄운다), 모르면 `rcm`."""
+    if rcm is None:
+        return "rcm"
+    quoted = _windows_quote(str(rcm)) if windows else shlex.quote(str(rcm))
+    return ("& " if windows and quoted.startswith("'") else "") + quoted
+
+
+def token_commands(rcm: Path, config: Path, *, windows: bool = False) -> list[str]:
     """coordinator 계열의 토큰 명령 — 서비스와 같은 빌드로 실행한다(다른 빌드는 DB 를 열면서
     마이그레이션한다). client 권한이고 `--admin` 은 붙이지 않는다. `--config` 는 하위 명령
     앞이다. 워커는 짝짓기(`rcm pair --worker`)가 먼저이고 토큰 명령은 「without pairing」 이다
-    (M5t-c R12 · TR27 개정, docs/m5tc-workplan.md §4.6)."""
-    head = f"{shlex.quote(str(rcm))} token --config {shlex.quote(str(config))} add"
+    (M5t-c R12 · TR27 개정, docs/m5tc-workplan.md §4.6). Windows 면 PowerShell 에 칠 꼴이다 —
+    `doctor_command` 처럼 따옴표로 시작하는 명령은 `&` 로 띄운다."""
+    q = _windows_quote if windows else shlex.quote
+    call = rcm_invocation(rcm, windows=windows)
+    head = f"{call} token --config {q(str(config))} add"
     return [
         f"{head} CLIENT_NAME",
-        f"add a worker: {shlex.quote(str(rcm))} pair --worker (then on the worker: rcm setup "
+        f"add a worker: {call} pair --worker (then on the worker: rcm setup "
         "--role worker --pair --server <URL>)",
         f"without pairing: {head} WORKER_NAME --worker",
     ]
@@ -892,6 +904,57 @@ class TaskFacts:
     run_level: str
     command: str
     arguments: tuple[str, ...]
+    #: 동작의 개수 — rcm 의 작업은 프로그램 하나만 띄운다(M2)
+    actions: int = 1
+    #: 켜져 있는 방아쇠의 종류(정렬) — 부팅 · 등록 때 시작한다
+    triggers: tuple[str, ...] = ("BootTrigger", "RegistrationTrigger")
+    #: 작업의 동작을 정하는 설정(이름, 값)을 이름순으로. 빠진 `Enabled` 는 「true」다. 실패하면 다시
+    #: 띄우는 간격 · 횟수와 우선순위도 rcm 이 쓰는 값이다(HIGH-12)
+    settings: tuple[tuple[str, str], ...] = (
+        ("AllowStartOnDemand", "true"),
+        ("DisallowStartIfOnBatteries", "false"),
+        ("Enabled", "true"),
+        ("ExecutionTimeLimit", "PT0S"),
+        ("MultipleInstancesPolicy", "IgnoreNew"),
+        ("Priority", "5"),
+        ("RestartOnFailure/Count", "255"),
+        ("RestartOnFailure/Interval", "PT1M"),
+        ("RunOnlyIfIdle", "false"),
+        ("RunOnlyIfNetworkAvailable", "false"),
+        ("StartWhenAvailable", "false"),
+        ("StopIfGoingOnBatteries", "false"),
+    )
+    #: 동작의 작업 폴더 — rcm 은 쓰지 않는다. 있으면 `python -m` 이 그 폴더의 모듈을 먼저 찾는다
+    working_directory: str = ""
+    #: 켜져 있는 방아쇠마다 종류와 그 속성(지연 · 반복 …)을 한 줄로 — 종류만 보면 지연이 붙은
+    #: 방아쇠도 같아 보인다
+    trigger_props: tuple[str, ...] = ("BootTrigger", "RegistrationTrigger")
+
+
+#: `task_facts` 가 읽어 견주는 설정의 이름
+TASK_SETTING_NAMES = (
+    "AllowStartOnDemand",
+    "DisallowStartIfOnBatteries",
+    "Enabled",
+    "ExecutionTimeLimit",
+    "MultipleInstancesPolicy",
+    "Priority",
+    "RestartOnFailure/Count",
+    "RestartOnFailure/Interval",
+    "RunOnlyIfIdle",
+    "RunOnlyIfNetworkAvailable",
+    "StartWhenAvailable",
+    "StopIfGoingOnBatteries",
+)
+#: 빠진 설정을 스케줄러가 읽는 값 — 쓴 파일에는 없고 읽어 온 파일에는 적혀 있어도 같게 본다.
+#: 시작을 막을 수 있는 설정(`RunOnlyIfIdle` …)이 켜져 있으면 다르다(N9)
+TASK_SETTING_DEFAULTS = {
+    "AllowStartOnDemand": "true",
+    "Enabled": "true",
+    "RunOnlyIfIdle": "false",
+    "RunOnlyIfNetworkAvailable": "false",
+    "StartWhenAvailable": "false",
+}
 
 
 def store_python(base_prefix: str) -> bool:
@@ -908,9 +971,16 @@ def console_python(executable: str) -> str:
     return str(path.with_name("python.exe")) if path.name.lower() == "pythonw.exe" else executable
 
 
-def keeper_arguments(config: str | Path) -> list[str]:
-    """지킴이의 인자. 설정은 절대 경로다 — 작업의 환경에 `USERPROFILE` 이 없을 수 있다."""
-    return ["-m", KEEPER_MODULE, "--config", str(config)]
+def keeper_arguments(config: str | Path, role: str = "worker") -> list[str]:
+    """지킴이의 인자. 설정은 절대 경로다 — 작업의 환경에 `USERPROFILE` 이 없을 수 있다.
+
+    워커의 인자는 `--role` 을 싣지 않는다 — 이미 등록된 작업과 글자까지 같아야 견줄 수 있다.
+    서버(`role="serve"`)만 `--role serve` 를 더한다."""
+    if role == "worker":
+        return ["-m", KEEPER_MODULE, "--config", str(config)]
+    if role == "serve":
+        return ["-m", KEEPER_MODULE, "--role", "serve", "--config", str(config)]
+    raise ValueError(f"the role {role!r} is not worker or serve")
 
 
 def _task_text(value: str) -> str:
@@ -925,17 +995,20 @@ def _task_text(value: str) -> str:
     return escape(value)
 
 
-def task_xml(*, command: str, arguments: Sequence[str], user: str, label: str) -> bytes:
+def task_xml(
+    *, command: str, arguments: Sequence[str], user: str, label: str, role: str = "worker"
+) -> bytes:
     """부팅 작업 XML(§4.8 의 표). 암호 없이(`S4U`) 관리자 권한 없이(`LeastPrivilege`) 돈다.
 
     `WorkingDirectory` 는 쓰지 않는다. `python -m` 은 작업 폴더에서 먼저 모듈을 찾으므로, 일반
     사용자가 쓸 수 없는 기본 폴더(`System32`)에 둔다."""
     exe = _task_text(command)
     line = _task_text(subprocess.list2cmdline(list(arguments)))
+    described = f"remote_ci_monitor {_task_text(role)} ({_task_text(label)}), written by rcm setup"
     text = f"""<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="{TASK_NS}">
   <RegistrationInfo>
-    <Description>remote_ci_monitor worker ({_task_text(label)}), written by rcm setup</Description>
+    <Description>{described}</Description>
   </RegistrationInfo>
   <Triggers>
     <BootTrigger>
@@ -999,13 +1072,52 @@ def task_facts(raw: bytes | str) -> TaskFacts:
     if root.tag != f"{{{TASK_NS}}}Task" or not command:
         raise ValueError("the task file starts no program")
     principal = "Principals/Principal/"
+    ns = f"{{{TASK_NS}}}"
+    actions = root.find(f"{ns}Actions")
+    triggers = root.find(f"{ns}Triggers")
+    enabled = [
+        t
+        for t in (list(triggers) if triggers is not None else [])
+        if (t.findtext(f"{ns}Enabled") or "true").strip().casefold() != "false"
+    ]
+    on = sorted(t.tag.removeprefix(ns) for t in enabled)
+    props = sorted(_trigger_line(t, ns) for t in enabled)
+    settings = tuple(
+        (
+            name,
+            text("Settings/" + name) or TASK_SETTING_DEFAULTS.get(name, ""),
+        )
+        for name in TASK_SETTING_NAMES
+    )
     return TaskFacts(
         user=text(principal + "UserId"),
         logon=text(principal + "LogonType"),
         run_level=text(principal + "RunLevel"),
         command=command,
         arguments=split_arguments(text("Actions/Exec/Arguments")),
+        actions=len(list(actions)) if actions is not None else 0,
+        triggers=tuple(on),
+        settings=settings,
+        working_directory=text("Actions/Exec/WorkingDirectory"),
+        trigger_props=tuple(props),
     )
+
+
+def _trigger_line(trigger: ET.Element, ns: str) -> str:
+    """방아쇠 하나를 종류와 속성(`Enabled` 말고, 안쪽까지)을 이름순으로 이은 한 줄로."""
+    found: list[str] = []
+
+    def walk(node: ET.Element, prefix: str) -> None:
+        for child in node:
+            name = prefix + child.tag.removeprefix(ns)
+            if len(child):
+                walk(child, name + "/")
+            elif name != "Enabled":
+                found.append(f"{name}={(child.text or '').strip()}")
+
+    walk(trigger, "")
+    kind = trigger.tag.removeprefix(ns)
+    return kind + (":" + ";".join(sorted(found)) if found else "")
 
 
 def split_arguments(line: str) -> tuple[str, ...]:
@@ -1085,6 +1197,13 @@ def add_arguments(p: argparse.ArgumentParser) -> None:
         help="where to write the service file (default: <config dir>/service/)",
     )
     p.add_argument("--port", type=int, metavar="N", help="server port (coordinator roles)")
+    p.add_argument(
+        "--revert-network",
+        dest="revert_network",
+        action="store_true",
+        help="Windows: undo what setup did to the firewall and the network category "
+        "(asks for administrator rights once)",
+    )
     p.add_argument(
         "--data-dir", dest="data_dir", metavar="PATH", help="server data_dir (coordinator roles)"
     )

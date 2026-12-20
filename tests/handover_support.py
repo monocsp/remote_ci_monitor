@@ -24,6 +24,7 @@ from remote_ci_monitor import setup as rcm_setup
 from remote_ci_monitor.config import ServerConfig
 from remote_ci_monitor.core import handover as ch
 from remote_ci_monitor.core import pairing as cp
+from remote_ci_monitor.core import setup as core_setup
 from remote_ci_monitor.core.model import DEFAULT_POOL
 from remote_ci_monitor.core.pairing import derive_pair_secret
 from remote_ci_monitor.server import App, make_server
@@ -70,6 +71,15 @@ def fake_services(tmp_path, monkeypatch) -> FakeServices:
     home = tmp_path / "home"
     home.mkdir()
     f = FakeServices(home)
+    # 이 대역은 launchd · systemd 를 흉내 낸다. Windows 에서 시험이 돌아도 서비스 관리자는 POSIX 의
+    # 것이어야 한다 — `manager_of(sys.platform)` 이 작업 스케줄러를 주면 PR7 의 TASK 갈래가
+    # POSIX 서비스 파일을 작업 XML 이 아니라고 거절한다
+    posix = core_setup.manager_of
+    monkeypatch.setattr(
+        core_setup,
+        "manager_of",
+        lambda platform: posix("linux" if platform == "win32" else platform),
+    )
     monkeypatch.setattr(install, "SYSTEM", f.system())
     monkeypatch.setattr(rcm_setup, "SYSTEM_SERVICE_PLACES", (tmp_path / "system" / "agents",))
     monkeypatch.setattr(rcm_setup, "account_home", lambda: None)

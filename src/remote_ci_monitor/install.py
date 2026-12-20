@@ -12,8 +12,10 @@ import contextlib
 import getpass
 import hashlib
 import json
+import ntpath
 import os
 import re
+import secrets
 import shutil
 import signal
 import socket
@@ -22,6 +24,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import tomllib
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -29,7 +32,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, TextIO
 
-from remote_ci_monitor import __version__, leave_marker, winapi, winfiles
+from remote_ci_monitor import __version__, elevated, leave_marker, winapi, winfiles, winnet
 from remote_ci_monitor import setup as rcm_setup
 from remote_ci_monitor.core import install as ci
 from remote_ci_monitor.core import setup as core_setup
@@ -64,6 +67,48 @@ class System:
     home: Callable[[], Path] = Path.home
     uid: Callable[[], int] = _getuid
     scan: Callable[[], list[Any]] = rcm_setup.scan_services
+    #: Windows 작업 스케줄러 갈래(`core_setup.TASK`)가 쓴다. 승격 한 번에 요청을 맡긴다
+    elevate: Callable[[elevated.Request], elevated.Outcome] = field(
+        default_factory=lambda: lambda req: rcm_setup._elevate(req)  # noqa: SLF001
+    )
+    #: 프로그램 하나를 승인(UAC)을 받아 돌리고 종료 코드를 준다. 「아니요」면 `OSError`
+    run_elevated: Callable[[str, str], int] = field(
+        default_factory=lambda: lambda program, arguments: winapi.run_elevated(program, arguments)
+    )
+    #: 등록된 작업의 XML — 없으면 None, 못 읽으면 `OSError`
+    task_xml: Callable[[str], bytes | None] = field(
+        default_factory=lambda: lambda label: rcm_setup._task_xml(label)  # noqa: SLF001
+    )
+    #: 작업의 상태(`Running` · `Ready` …) — 없으면 None, 못 읽어도 None
+    task_state: Callable[[str], str | None] = field(
+        default_factory=lambda: lambda label: _task_state(label)
+    )
+    #: 이 계정의 SID
+    sid: Callable[[], str] = field(default_factory=lambda: lambda: winapi.user_sid())
+    #: 이름 → SID. 못 풀면 `OSError`
+    account_sid: Callable[[str], str] = field(default_factory=lambda: winapi.account_sid)
+    #: 작업의 프로그램이 rcm 의 파이썬(이 실행의 것이거나 `rcm.exe` 가 옆에 있는 가상환경)인가
+    rcm_python: Callable[[str], bool] = field(default_factory=lambda: _is_rcm_python)
+    #: `C:\Windows\System32` — `schtasks` · `cmd` 의 자리(PATH 를 믿지 않는다)
+    system_folder: Callable[[], str] = field(default_factory=lambda: winapi.system_folder)
+    #: 작업이 멈추기를 기다리는 사이(초) — 시험은 시계를 손으로 민다
+    sleep: Callable[[float], None] = time.sleep
+
+
+def _task_state(label: str) -> str | None:
+    try:
+        return winnet.Real().task_state(label) if winapi.IS_WINDOWS else None
+    except OSError:
+        return None
+
+
+def _is_rcm_python(command: str) -> bool:
+    """`pythonw.exe` · `python.exe` 가 rcm 의 가상환경 것인가. 이 실행의 것이거나 같은 폴더에
+    `rcm.exe` 가 있다."""
+    folder = ntpath.dirname(command)
+    if ntpath.normcase(folder) == ntpath.normcase(os.path.dirname(sys.executable)):
+        return True
+    return os.path.exists(ntpath.join(folder, "rcm.exe"))
 
 
 SYSTEM = System()
@@ -108,6 +153,9 @@ def register_service(service_file: Path, *, label: str, manager: str) -> None:
     `bootstrap` 한다(IN171). systemd 는 `enable --now` 가 아니라 `enable` + `restart` 다 — 도는 옛
     프로세스를 새것으로 바꾼다(IN172)."""
     data = Path(service_file).read_bytes()
+    if manager == core_setup.TASK:
+        _register_task(data, label)
+        return
     dest = core_setup.install_path(label, manager, SYSTEM.home())
     dest.parent.mkdir(parents=True, exist_ok=True)
     _make_log_folder(data, manager)
@@ -140,13 +188,201 @@ def register_service(service_file: Path, *, label: str, manager: str) -> None:
 
 
 def restart_service(label: str, *, manager: str) -> None:
-    """서비스를 다시 띄운다 — launchd `kickstart -k`, systemd `restart`."""
+    """서비스를 다시 띄운다 — launchd `kickstart -k`, systemd `restart`, 작업 스케줄러 `/End` 다음
+    `/Run`."""
+    if manager == core_setup.TASK:
+        _restart_task(label)
+        return
     if manager == core_setup.LAUNCHD:
         code, out = SYSTEM.run(["launchctl", "kickstart", "-k", _gui(label)])
     else:
         code, out = SYSTEM.run(["systemctl", "--user", "restart", core_setup.unit_name(label)])
     if code != 0:
         raise ServiceError(ci.restart_failed_line(label, out))
+
+
+# ── Windows 작업 스케줄러(`core_setup.TASK`, M17 PR7 · F23) ──────────────────────────────────────
+
+_TASK_LABEL = re.compile(r"[A-Za-z0-9._-]{1,80}")
+
+
+def _task_label(label: str) -> str:
+    """명령 줄에 들어가는 이름이다 — 평범한 글자만 받는다."""
+    if _TASK_LABEL.fullmatch(label) is None:
+        raise ServiceError(f"{label!r} is not a plain task name")
+    return label
+
+
+_SID_FORM = re.compile(r"S-1-\d+(?:-\d+)+")
+
+
+def _keeper_facts(raw: bytes) -> core_setup.TaskFacts:
+    """작업 XML 이 이 계정의 rcm 지킴이 작업의 꼴인가. 아니면 `ServiceError`."""
+    try:
+        facts = core_setup.task_facts(raw)
+    except ValueError as e:
+        raise ServiceError(f"the task is not a task file ({e})") from None
+    head = ("-m", core_setup.KEEPER_MODULE)
+    if facts.arguments[:2] != head or Path(facts.command.replace("\\", "/")).name.lower() not in (
+        "pythonw.exe",
+        "python.exe",
+    ):
+        raise ServiceError("the task is not an rcm keeper task (python -m …worker_keeper)")
+    return facts
+
+
+def _task_failure(out: elevated.Outcome) -> ServiceError:
+    parts = [*out.failed, *(line for line in out.lines if line not in out.failed)]
+    return ServiceError("\n".join(parts) or "the administrator step failed")
+
+
+def _register_task(data: bytes, label: str) -> None:
+    """작업 파일을 승격 한 번으로 등록한다. 파일은 rcm 이 쓴 그대로여야 한다 — 다시 만든 바이트와
+    다르면 (누가 고쳤으면) 등록하지 않는다. 같은 이름의 남의 작업은 승격된 쪽이 덮지 않는다
+    (WM42); rcm 지킴이 작업이 인자만 다르면 바꾼다(RC15)."""
+    _task_label(label)
+    facts = _keeper_facts(data)
+    serve = "--role" in facts.arguments and "serve" in facts.arguments
+    role = "server" if serve else "worker"
+    try:
+        again = core_setup.task_xml(
+            command=facts.command,
+            arguments=facts.arguments,
+            user=facts.user,
+            label=label,
+            role=role,
+        )
+    except ValueError as e:
+        raise ServiceError(f"the task file cannot be written again ({e})") from None
+    if again != data:
+        raise ServiceError("the task file is not the one rcm writes; it was not registered")
+    spec = elevated.TaskSpec(
+        label=label,
+        role=role,
+        user=facts.user,
+        command=facts.command,
+        arguments=tuple(facts.arguments),
+        replace=True,
+    )
+    request = elevated.Request(run_id=secrets.token_hex(16), user_sid=SYSTEM.sid(), tasks=(spec,))
+    why = elevated.problem(request)
+    if why is not None:
+        raise ServiceError(f"cannot ask for the administrator step: {why}")
+    out = SYSTEM.elevate(request)
+    if out.code != 0:
+        raise _task_failure(out)
+
+
+def _schtasks_argv(*words: str) -> list[str]:
+    return [str(Path(SYSTEM.system_folder()) / "schtasks.exe"), *words]
+
+
+def _elevated_cmd(*steps: Sequence[str]) -> int:
+    """`cmd /c` 하나에 `schtasks` 단계들을 이어 승인(UAC)을 한 번만 받는다."""
+    chain = " & ".join(" ".join([f'"{step[0]}"', *step[1:]]) for step in steps)
+    cmd = str(Path(SYSTEM.system_folder()) / "cmd.exe")
+    return SYSTEM.run_elevated(cmd, f'/d /s /c "{chain}"')
+
+
+#: 멈췄다고 읽는 상태와, 돌고 있는 동안 읽는 횟수 · 사이(초)
+_STOPPED_STATES = ("Ready", "Disabled")
+_STOP_LOOKS = 6
+_STOP_PAUSE = 1.0
+
+
+def _stopped(label: str) -> bool:
+    """작업이 멈췄다고 **읽었나**. 돌고 있는 동안은 몇 번 기다려 읽고, 읽지 못하면 아니다(M3 ·
+    M4 · HIGH-7)."""
+    for look in range(_STOP_LOOKS):
+        state = SYSTEM.task_state(label)
+        if state != "Running":
+            return state in _STOPPED_STATES
+        if look + 1 < _STOP_LOOKS:
+            SYSTEM.sleep(_STOP_PAUSE)
+    return False
+
+
+def _stop_task(label: str) -> None:
+    """돌고 있는 작업을 멈춘다 — 먼저 승격 없이 `/End`, 그래도 돌고 있으면(또는 읽지 못하면) 승격
+    한 번으로 다시. 멈췄다고 읽지 못하면 `ServiceError` — 멈추지 못한 작업을 다시 띄우거나 지우지
+    않는다(M3 · M4)."""
+    code, out = SYSTEM.run(_schtasks_argv("/End", "/TN", label))
+    if _stopped(label):  # `/End` 가 0 으로 끝났어도 읽는다. 돌고 있지 않은 작업의 /End 는 실패한다
+        return
+    try:
+        _elevated_cmd(_schtasks_argv("/End", "/TN", label))
+    except OSError as e:
+        raise ServiceError(
+            f"cannot stop the task {label}: {out.strip() or 'it is still running'} ({e})"
+        ) from None
+    if not _stopped(label):
+        raise ServiceError(
+            f"cannot stop the task {label}: it was not seen stopped after /End; end it by hand "
+            f"(schtasks /End /TN {label}) and try again"
+        )
+
+
+def _restart_task(label: str) -> None:
+    """멈추고 `/Run`. 멈췄다고 읽은 뒤에만 시작한다. 먼저 승격 없이 해 보고, 안 되면 승격 한 번으로
+    다시 해 본다."""
+    _task_label(label)
+    _stop_task(label)
+    code, out = SYSTEM.run(_schtasks_argv("/Run", "/TN", label))
+    if code == 0:
+        return
+    try:  # 멈춤은 위에서 읽어 확인했다 — 승격된 쪽은 `/Run` 하나만 한다(HIGH-7)
+        again = _elevated_cmd(_schtasks_argv("/Run", "/TN", label))
+    except OSError as e:
+        raise ServiceError(ci.restart_failed_line(label, f"{out.strip()} ({e})")) from None
+    if again != 0:
+        raise ServiceError(ci.restart_failed_line(label, out))
+
+
+def _remove_task(label: str, from_inside: bool) -> None:
+    """이 계정의 rcm 지킴이 작업이면 멈추고(안에서 부르면 빼고) `/Delete`. 낯선 것은 거절."""
+    _task_label(label)
+    try:
+        raw = SYSTEM.task_xml(label)
+    except OSError as e:
+        raise ServiceError(f"cannot read the task {label} ({e}); it was not removed") from None
+    if raw is None:
+        return  # 이미 없다
+    facts = _keeper_facts_of(label, raw)
+    if not SYSTEM.rcm_python(facts.command) or not _same_account(facts.user):
+        raise ServiceError(
+            f"the task {label} is not an rcm keeper task of this account; it was not removed"
+        )
+    if not from_inside:
+        _stop_task(label)
+    code, out = SYSTEM.run(_schtasks_argv("/Delete", "/TN", label, "/F"))
+    if code == 0:
+        return
+    try:
+        again = _elevated_cmd(_schtasks_argv("/Delete", "/TN", label, "/F"))
+    except OSError as e:
+        raise ServiceError(f"cannot remove the task {label}: {out.strip()} ({e})") from None
+    if again != 0:
+        raise ServiceError(f"cannot remove the task {label}: {out.strip()}")
+
+
+def _keeper_facts_of(label: str, raw: bytes) -> core_setup.TaskFacts:
+    try:
+        return _keeper_facts(raw)
+    except ServiceError:
+        raise ServiceError(
+            f"the task {label} is not an rcm keeper task of this account; it was not removed"
+        ) from None
+
+
+def _same_account(user: str) -> bool:
+    if not user:
+        return False
+    try:
+        mine = SYSTEM.sid()
+        theirs = user if _SID_FORM.fullmatch(user) else SYSTEM.account_sid(user)
+    except OSError:
+        return False
+    return theirs.casefold() == mine.casefold()
 
 
 def _in_system_place(entry: Path) -> Path | None:
@@ -179,7 +415,11 @@ def remove_service(label: str, *, manager: str, from_inside: bool = False) -> No
     아무것도 부르지 않고 거절한다(IN136). 스캔이 rcm 서비스로 알아본 사용자 자리의 파일은 누가
     두었든 받는다. 알아보지 못한 낯선 파일이면 거절한다(`_is_ours`).
     `from_inside=True` 는 그 서비스 자신의 프로세스가 부를 때라 `bootout` 도 정지도 하지 않고
-    `disable` 만 한다(IN135) — 종료 0 은 다시 띄우지 않는다."""
+    `disable` 만 한다(IN135) — 종료 0 은 다시 띄우지 않는다. 작업 스케줄러(Windows)는 이 계정의
+    rcm 지킴이 작업만 `/End` · `/Delete` 한다(`_remove_task`)."""
+    if manager == core_setup.TASK:
+        _remove_task(label, from_inside)
+        return
     _remove_service(label, manager, from_inside, ())
 
 

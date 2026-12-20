@@ -28,10 +28,8 @@ from remote_ci_monitor import (
     cli,
     follow,
     hostsample,
-    mdns,
     remote_worker,
     runner,
-    setup,
     submissions,
     winapi,
     winfiles,
@@ -43,12 +41,6 @@ from test_m17_pr1_locks import fake_windows
 
 SRC = Path(remote_ci_monitor.__file__).resolve().parents[1]
 windows_only = pytest.mark.skipif(sys.platform != "win32", reason="real Windows API")
-
-ELSEWHERE = "run it on macOS or Linux, or inside WSL"
-
-
-def sentence(what: str, instead: str = ELSEWHERE) -> str:
-    return f"rcm: '{what}' is not supported on Windows — {instead} (see docs/usage.md «Windows»)\n"
 
 
 @pytest.fixture
@@ -100,35 +92,9 @@ def files_under(root: Path) -> list[str]:
 
 # ── NW30 거절 ────────────────────────────────────────────────────────────────
 
-REFUSED = [
-    # M17 PR4 가 코디네이터 명령(serve · token · init server · gc/check --config · doctor)을 열었다
-    # — `tests/test_m17_pr4_gate.py`. 남은 것은 PR7 이 여는 둘이다
-    (["setup", "--role", "coordinator", "--yes"], "rcm setup --role coordinator", ELSEWHERE),
-    (
-        ["setup", "--role", "coordinator-worker", "--yes"],
-        "rcm setup --role coordinator-worker",
-        ELSEWHERE,
-    ),
-    (
-        ["init", "worker", "--service-file", "worker.xml"],
-        "rcm init worker --service-file",
-        "use rcm setup --role worker, which writes the task that starts the worker at boot",
-    ),
-]
-
-
-@pytest.mark.parametrize(
-    ("argv", "what", "instead"), REFUSED, ids=[" ".join(argv) for argv, _, _ in REFUSED]
-)
-def test_nw30_a_coordinator_command_is_refused_before_it_makes_a_file(
-    home, on_windows, tmp_path, capsys, argv, what, instead
-):
-    data = tmp_path / "data"
-    Path("server.toml").write_text(
-        f"[server]\nport = 1\nadvertise = false\ndata_dir = '{data}'\n", encoding="utf-8"
-    )
-    assert run(capsys, argv) == (2, "", sentence(what, instead))
-    assert files_under(tmp_path) == ["work/server.toml"] and not data.exists()
+# 서버 역할의 `setup` 과 `init worker --service-file` 의 거절은 M17 PR7 이 열면서 없어졌다 — 열린
+# 쪽의 시험은 `tests/test_m17_pr4_gate.py`(관문) · `tests/test_m17_pr7_setup.py` ·
+# `tests/test_m17_pr7_cli.py`(동작)다. 이제 이 관문이 거절하는 명령은 없다.
 
 
 @pytest.mark.parametrize(
@@ -151,49 +117,12 @@ def test_nw30_the_commands_of_a_client_and_a_worker_are_not_refused(argv):
     assert cli._refused_on_windows(cli.build_parser().parse_args(argv)) is None
 
 
-def test_nw30_a_role_chosen_at_the_prompt_is_refused_too(home, tmp_path):
-    out, err = io.StringIO(), io.StringIO()
-    world = setup.World(
-        platform="win32",
-        stdin=io.StringIO("coordinator\n"),
-        stdout=out,
-        stderr=err,
-        interactive=lambda: True,
-        # 역할 없는 setup 은 묻기 전에 이 컴퓨터의 서비스를 훑고 망에서 코디네이터를 찾는다.
-        # 기본값은 진짜 홈(`~/.config/rcm`)과 진짜 mDNS 를 건드린다
-        services=lambda: [],
-        search=lambda: mdns.ServerSearch(found=(), error=None),
-    )
-    args = setup.build_parser().parse_args([])
-    assert setup.run(args, world) == 2
-    assert sentence("rcm setup --role coordinator") in err.getvalue()
-    assert files_under(tmp_path) == []
-
-
 def test_nw30_the_rust_worker_is_not_refused_any_more(on_windows):
     # M17 R2 — Windows 용 rcmw 가 있다(결정 749). 관문이 거절하지 않는다. 짝 시험은
     # tests/test_worker_launch_m5u.py 의 test_wm63_*
     cfg = WorkerConfig(server="http://192.0.2.10:8787", implementation="rust")
     worker_launch.refuse_unsupported(cfg)
     worker_launch.refuse_unsupported(WorkerConfig(server="http://192.0.2.10:8787"))
-
-
-@windows_only
-def test_nw30_the_console_script_refuses_on_a_real_windows(home, tmp_path):
-    done = subprocess.run(
-        [sys.executable, "-m", "remote_ci_monitor.cli", "init", "worker", "--service-file", "x"],
-        env={**os.environ, "PYTHONPATH": str(SRC)},
-        capture_output=True,
-        timeout=60,
-    )
-    err = done.stderr.decode("utf-8").replace("\r\n", "\n")
-    instead = "use rcm setup --role worker, which writes the task that starts the worker at boot"
-    assert (done.returncode, done.stdout, err) == (
-        2,
-        b"",
-        sentence("rcm init worker --service-file", instead),
-    )
-    assert files_under(tmp_path) == []
 
 
 # ── NW27 버전이 다른 서버 ────────────────────────────────────────────────────

@@ -51,7 +51,7 @@ of [the server's version](#keeping-the-client-current). So does `rcm pair` below
 
 | command | what it does |
 |---|---|
-| `rcm setup --role ROLE [--yes\|-y]` | writes the config, and a service file for every role but `client`, then prints the lines to run. [Set a machine up](operating.md#set-a-machine-up-rcm-setup) has every option: `--bind` `--port` `--data-dir` `--reuse-data-dir` `--advertise` `--no-advertise` (coordinator roles), `--server` `--pair` `--knock` (worker and client), `--pool` `--lanes` (worker), `--by` (client), `--label` `--service-file` (every role but `client`), `--config` `--force` (every role) |
+| `rcm setup --role ROLE [--yes\|-y]` | writes the config, and a service file for every role but `client`, then prints the lines to run. [Set a machine up](operating.md#set-a-machine-up-rcm-setup) has every option: `--bind` `--port` `--data-dir` `--reuse-data-dir` `--advertise` `--no-advertise` (coordinator roles), `--server` `--pair` `--knock` (worker and client), `--pool` `--lanes` (worker), `--by` (client), `--label` `--service-file` (every role but `client`), `--config` `--force` (every role), `--revert-network` (Windows: undo the firewall rules and the network change) |
 | `rcm doctor [--role ROLE] [--json] [--offline] [--server URL] [--config PATH] [--service-file PATH] [--shell-path]` | what this machine can build and test, and what to install first ([rcm doctor](operating.md#check-a-machine-before-you-use-it-rcm-doctor)) |
 | `rcm pair --worker\|--client [--pool P] [--name N] [--replace] [--ttl MINUTES] [--cancel]` | on the coordinator, with an admin token: open a pairing window and print a one-time code |
 | `rcm web [--config PATH]` | print a link that opens the coordinator's web page signed in as this computer: a one-time ticket good for 10 minutes, never a token. Run it on the computer whose browser you want signed in |
@@ -99,10 +99,13 @@ Besides the files under `.claude/skills/`, `rcm skills install --into DIR` looks
 Run it with an rcm that follows the server. A pinned or `--no-follow` rcm of an older version uses its own older template, so the file goes back to an older helper (the newer bytes are kept in the `.bak`). The skill `rcm-connect` points at the template, `rcm-store-connect/templates/rcm_candidate.py`.
 
 On Windows itself the coordinator's commands work: `rcm serve`, `rcm token`, `rcm init server`,
-`rcm gc --dry-run --config`, `rcm check --config` and `rcm doctor` with a coordinator role. Two things
-still stop with one line and exit 2: `rcm setup` with the role `coordinator` or `coordinator-worker`,
-and `rcm init worker --service-file` (use `rcm setup --role worker`). A worker with
-`implementation = "rust"` stops too. Everything else works there; see [Windows](usage.md#windows).
+`rcm gc --dry-run --config`, `rcm check --config` and `rcm doctor` with a coordinator role. So do
+`rcm setup` with the role `coordinator` or `coordinator-worker`, which asks for one administrator
+prompt to register the boot task, open the firewall and (if you agree) change the Public network
+that carries the server to Private, and `rcm init worker --service-file`, which writes the Task Scheduler file and prints the
+`schtasks` line that registers it. `rcm setup --revert-network` undoes the firewall rules and the
+network change. A worker with `implementation = "rust"` stops. Everything else works there; see
+[Windows](usage.md#windows).
 
 ## Exit codes
 

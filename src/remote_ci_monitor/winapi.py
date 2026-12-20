@@ -14,6 +14,7 @@ from __future__ import annotations
 import ctypes
 import dataclasses
 import functools
+import ntpath
 import os
 import sys
 from ctypes import POINTER, byref, c_int32, c_size_t, c_uint32, c_uint64, c_void_p, c_wchar_p
@@ -36,6 +37,38 @@ _INVALID_HANDLE = c_void_p(-1).value
 _SUCCESS = 0
 
 # ── DLL 과 오류 ──────────────────────────────────────────────────────────────
+
+
+class MayHaveHappened(OSError):
+    """바깥 일을 시작했는데 끝을 보지 못했다 — 일이 일어났을 수도 있다(M17 PR7 R4). 시작조차 못 한
+    오류(`OSError`)와 다르다: 부른 쪽은 「아무것도 안 바뀌었다」고 말할 수 없다."""
+
+
+def _unseen(error: OSError) -> MayHaveHappened:
+    """시작한 일의 끝을 보지 못한 오류 — 같은 번호 · 글로 `MayHaveHappened` 를 만든다."""
+    raised = MayHaveHappened(error.errno, error.strerror, error.filename)
+    code = error_code(error)
+    if code:
+        raised.winerror = code  # type: ignore[attr-defined]
+    return raised
+
+
+def clean_environment() -> dict[str, str]:
+    """승격된 쪽이 띄우는 자식(`powershell.exe` · `schtasks.exe`)에게 줄 환경 — 허용 목록뿐이다
+    (N2). 사용자가 바꿀 수 있는 환경 변수(`PSModulePath` · `TEMP` · `PATH` …)를 물려주지 않는다.
+    값은 환경 변수가 아니라 Windows 에 물어 얻는다. `TEMP` · `TMP` 는 Windows 폴더의 `Temp` 다.
+    사용자의 폴더가 아니다."""
+    system = system_folder()
+    root = ntpath.dirname(system.rstrip("\\"))
+    temp = ntpath.join(root, "Temp")
+    return {
+        "SystemRoot": root,
+        "windir": root,
+        "ProgramData": program_data_folder(),
+        "TEMP": temp,
+        "TMP": temp,
+        "PATH": system,
+    }
 
 
 def error_code(error: OSError) -> int:
@@ -716,21 +749,25 @@ def run_elevated(program: str, arguments: str, *, verb: str = "runas") -> int:
     finally:
         if joined:
             _function("ole32", "CoUninitialize", None)()
-    if not info.hProcess:
-        raise _error(ERROR_NOT_FOUND, program)
+    # 여기부터는 프로세스가 이미 떴다. 보지 못한 것은 「시작하지 못했다」가 아니라 「모른다」다(H2)
     try:
-        wait = _kernel32("WaitForSingleObject", c_uint32, c_void_p, c_uint32)
-        while (result := wait(info.hProcess, 200)) == 258:  # WAIT_TIMEOUT
-            pass
-        if result:
-            raise _last_error()
-        code = c_uint32()
-        call = _kernel32("GetExitCodeProcess", c_int32, c_void_p, c_void_p)
-        if not call(info.hProcess, byref(code)):
-            raise _last_error()
-        return code.value
-    finally:
-        close_handle(info.hProcess)
+        if not info.hProcess:
+            raise _error(ERROR_NOT_FOUND, program)
+        try:
+            wait = _kernel32("WaitForSingleObject", c_uint32, c_void_p, c_uint32)
+            while (result := wait(info.hProcess, 200)) == 258:  # WAIT_TIMEOUT
+                pass
+            if result:
+                raise _last_error()
+            code = c_uint32()
+            call = _kernel32("GetExitCodeProcess", c_int32, c_void_p, c_void_p)
+            if not call(info.hProcess, byref(code)):
+                raise _last_error()
+            return code.value
+        finally:
+            close_handle(info.hProcess)
+    except OSError as e:
+        raise _unseen(e) from None
 
 
 def announce_environment() -> None:
@@ -933,3 +970,84 @@ def is_admin_member() -> bool:
         return ADMINISTRATORS_SID in _token_group_sids()
     except (OSError, ValueError):
         return True
+
+
+# ── 기계 전체 뮤텍스와 알려진 폴더(M17 §4.5, 결정 784) ────────────────────────
+
+ERROR_ALREADY_EXISTS = 183
+_WAIT_ABANDONED = 0x80
+_WAIT_OBJECT_0 = 0
+_WAIT_TIMEOUT = 0x102
+#: `FOLDERID_ProgramData` — 환경 변수 `%ProgramData%` 를 믿지 않고 Windows 에 묻는다
+_FOLDERID_PROGRAMDATA = "{62AB5D82-FDC1-4DC3-A9DD-070D1D495D97}"
+
+
+def open_mutex(name: str, sddl: str) -> int:
+    """이름 있는 뮤텍스의 핸들. 없으면 접근 목록 `sddl` 로 만들고, 있으면 그것을 연다. 쥐지는
+    않는다. 열 권한이 없으면 winerror 5 의 `OSError` 다."""
+    descriptor = _descriptor(sddl)
+    try:
+        call = _kernel32("CreateMutexW", c_void_p, c_void_p, c_int32, c_wchar_p)
+        handle = call(byref(_attributes(descriptor)), 0, name)
+    finally:
+        _local_free(descriptor)
+    if not handle:
+        raise _last_error()
+    return handle
+
+
+def wait_mutex(handle: int, seconds: float) -> str:
+    """뮤텍스를 쥔다: `ok` · `abandoned`(쥐던 프로세스가 놓지 않고 죽었다 — 쥔 것이다) · `timeout`.
+
+    조금씩 기다리므로 Ctrl-C 는 듣는다."""
+    wait = _kernel32("WaitForSingleObject", c_uint32, c_void_p, c_uint32)
+    end = seconds * 1000.0
+    waited = 0.0
+    while True:
+        result = wait(handle, 200)
+        if result == _WAIT_OBJECT_0:
+            return "ok"
+        if result == _WAIT_ABANDONED:
+            return "abandoned"
+        if result != _WAIT_TIMEOUT:
+            raise _last_error()
+        waited += 200.0
+        if waited >= end:
+            return "timeout"
+
+
+def release_mutex(handle: int) -> None:
+    """쥔 뮤텍스를 놓는다. 쥐지 않은 것이면 `OSError`."""
+    if not _kernel32("ReleaseMutex", c_int32, c_void_p)(handle):
+        raise _last_error()
+
+
+def program_data_folder() -> str:
+    """`C:\\ProgramData`. 환경 변수가 아니라 Windows 에 묻는다 — 승격된 쪽이 쓰는 자리다."""
+
+    class _Guid(ctypes.Structure):
+        _fields_ = [
+            ("Data1", c_uint32),
+            ("Data2", ctypes.c_uint16),
+            ("Data3", ctypes.c_uint16),
+            ("Data4", ctypes.c_ubyte * 8),
+        ]
+
+    guid = _Guid()
+    if (
+        _function("ole32", "CLSIDFromString", c_int32, c_wchar_p, c_void_p)(
+            _FOLDERID_PROGRAMDATA, byref(guid)
+        )
+        != 0
+    ):
+        raise _error(ERROR_INVALID_PARAMETER)
+    out = c_wchar_p()
+    call = _function(
+        "shell32", "SHGetKnownFolderPath", c_int32, c_void_p, c_uint32, c_void_p, c_void_p
+    )
+    if call(byref(guid), 0, None, byref(out)) != 0 or not out.value:
+        raise _error(ERROR_NOT_FOUND)
+    try:
+        return out.value
+    finally:
+        _function("ole32", "CoTaskMemFree", None, c_void_p)(out)

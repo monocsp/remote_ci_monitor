@@ -21,6 +21,7 @@ import sys
 import threading
 import time
 import urllib.request
+import uuid
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -180,17 +181,48 @@ def test_wm10_two_real_servers_on_one_port_the_second_is_refused_and_the_first_g
     tmp_path,
 ):
     cfg, port = real_config(tmp_path)
-    first = start(cfg, tmp_path, "first")
+    started: list[subprocess.Popen] = []
     try:
+        first = start(cfg, tmp_path, "first")
+        started.append(first)
         wait_health(port, first)
         second = start(cfg, tmp_path, "second")
+        started.append(second)
         out, err = second.communicate(timeout=60)
         assert second.returncode == 2, (out, err)
         assert IN_USE_LINE in err.decode("utf-8", "replace"), err
         assert health(port) is not None  # 첫째는 계속 응답한다
         assert first.poll() is None
     finally:
-        stop(first)
+        for proc in reversed(started):
+            stop(proc)
+        left = pids_with(str(cfg))  # 이 시험이 띄운 서버는 하나도 남지 않는다
+        kill_pids(left)
+    assert not left, f"a server of this test outlived it: {left}"
+    assert health(port) is None
+
+
+@windows_only
+def test_wm10_stop_takes_down_a_process_and_everything_it_started(tmp_path):
+    # 가상환경의 python.exe 는 진짜 파이썬을 자식으로 띄운다 — `terminate()` 만 하면 자식이 남는다
+    marker = f"rcm-tree-{uuid.uuid4().hex}"
+    child = f"import time; time.sleep(120)  # {marker}"
+    parent = (
+        f"import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', {child!r}]); "
+        f"time.sleep(120)  # {marker}"
+    )
+    proc = subprocess.Popen([sys.executable, "-c", parent])
+    try:
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline and len(pids_with(marker)) < 2:
+            time.sleep(0.3)
+        assert len(pids_with(marker)) >= 2  # 부모와 자식이 다 떴다
+        stop(proc)
+        left = pids_with(marker)
+    finally:
+        kill_pids(pids_with(marker))
+        stop(proc)
+    assert not left, f"stop() left processes behind: {left}"
 
 
 # ── WM97 다시 바인드 ─────────────────────────────────────────────────────────
@@ -412,9 +444,44 @@ def wait_health(port: int, proc: subprocess.Popen, seconds: float = 40.0) -> Non
     raise AssertionError("the server did not come up")
 
 
+def pids_with(marker: str) -> list[int]:
+    """명령 줄에 `marker` 가 든 프로세스(Windows). 묻는 PowerShell 자신은 뺀다."""
+    quoted = marker.replace("'", "''")
+    script = (
+        "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and "
+        f"$_.CommandLine.Contains('{quoted}') -and $_.ProcessId -ne $PID }} | "
+        "ForEach-Object { $_.ProcessId }"
+    )
+    done = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    return [int(word) for word in done.stdout.split() if word.isdigit()]
+
+
+def kill_pids(pids: list[int]) -> None:
+    for pid in pids:
+        subprocess.run(
+            ["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, check=False, timeout=30
+        )
+
+
 def stop(proc: subprocess.Popen) -> None:
+    """프로세스와 그것이 띄운 것을 모두 내린다 — 가상환경의 `python.exe` 는 진짜 파이썬을 자식으로
+    띄우므로 `terminate()` 만으로는 자식이 남는다."""
     if proc.poll() is None:
-        proc.terminate()
+        if sys.platform == "win32":
+            subprocess.run(
+                ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                capture_output=True,
+                check=False,
+                timeout=30,
+            )
+        else:
+            proc.terminate()
         try:
             proc.wait(timeout=15)
         except subprocess.TimeoutExpired:

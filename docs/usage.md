@@ -453,14 +453,106 @@ Every row must say `ok`. A `warn` row is a heads-up, not a failure: `rcm check` 
 rcm runs on Windows 11 itself: it can send jobs, it can run them as a worker, and it can be the
 coordinator, the machine that keeps the queue. The coordinator's commands work there: `rcm init
 server`, `rcm serve`, `rcm token`, `rcm gc --dry-run --config`, `rcm check --config` and `rcm doctor`
-with a coordinator role. You start the coordinator in a terminal; the boot task that starts it for
-you, and `rcm setup` for a coordinator role, come with a later release. Until then `rcm setup` with
-the role `coordinator` or `coordinator-worker` stops at once, before it writes anything, with one line
-and exit 2 (so does `rcm init worker --service-file`; use `rcm setup --role worker`):
+with a coordinator role. You can start the coordinator in a terminal, or let `rcm setup` set it up:
 
 ```
-rcm: 'rcm setup --role coordinator' is not supported on Windows — run it on macOS or Linux, or inside WSL (see docs/usage.md «Windows»)
+rcm setup --role coordinator --bind 192.0.2.10 --yes
+rcm setup --revert-network
 ```
+
+**Setting up a coordinator.** `rcm setup --role coordinator` (or `coordinator-worker`, which also runs
+jobs on this computer: one `server.toml` with lanes, and one task) writes the `server.toml`, writes
+the Task Scheduler file, and then asks Windows for **one administrator prompt**. That one step does
+three things, and stops at the first that fails:
+
+- It registers a boot task, `com.remote-ci-monitor.server`, that runs for your account without a
+  password and without administrator rights. The task runs the keeper that starts `rcm serve` again
+  when it dies, and writes `server.log` in rcm's logs folder. If a task of that name is already
+  registered and is not the one setup writes (another program, another account, another config), setup
+  does not overwrite it: it stops with exit 1 and prints the two lines that end and delete that task,
+  `schtasks /End /TN <name>` and `schtasks /Delete /TN <name>`, for you to type in an administrator's
+  PowerShell if you do not need it.
+- It opens the Windows firewall for the coordinator: an inbound rule for its TCP port and one for
+  mDNS discovery, on Private and Domain networks only. The rules are bound to the port, not to a
+  program, so an upgrade that moves Python does not break them. Setup removes only a rule it made or
+  adopted, and only by the name it recorded. If a rule of that name and that exact shape is already
+  there, setup adopts it and records it as adopted; a rule of that name that differs is never touched
+  (setup stops). A record that only says "about to make this rule" never deletes anything: setup reads
+  the rule first, and records it as made only if it is the one rcm makes. If the setup is run again
+  with another port, setup restarts the running task so that it listens on the new port, and removes the
+  old port's rule only after it saw the task running again (the new server task, also when it was not
+  registered before). If it cannot confirm the restart, it says `restart required` and keeps both
+  rules, and the next run with the same config restarts the task again (the administrator step
+  writes that note into the record before its first change, so a failure in an earlier step does
+  not lose it). Setup reads the `[server]`
+  table of an existing config to decide whether the port or the address changed; a config it cannot
+  read counts as changed.
+- If the network that carries the server is **Public**, setup asks whether to change it to Private
+  (the answer is no by default; with `--yes` it does not ask and changes nothing, and says so). The
+  network that carries the server is the one on the adapter that holds the `--bind` address, or, when
+  you bind to every address, on the adapter the default route uses. If that adapter is virtual or a tunnel
+  (Tailscale, for example) it does not count: setup then takes the one counted adapter that sits on a
+  Public network, if there is exactly one, and otherwise cannot tell. A Public network blocks the other
+  computers whatever the rules say. It changes that one network and nothing else: any other Public network is
+  named in one line and left alone, and if setup cannot tell which network carries the server it asks
+  nothing and changes nothing.
+- If you left the coordinator role earlier and a revert is waiting, and undoing it would make the
+  network that carries the server Public again, setup asks once whether to keep that network Private.
+  Yes: the revert skips that network and keeps its record. No: the revert runs, and setup warns that
+  the server cannot be reached from other computers. With `--yes` the network stays Private and setup
+  says so. If setup cannot tell which network carries the server, it asks the same question for every
+  recorded network the revert would make Public again (Enter keeps them Private; `--yes` keeps them
+  Private and says so), because a revert must never cut the server off without asking.
+
+If you press "No" at the prompt, nothing is changed and setup exits 1. If the administrator step ends
+without leaving a result for this run, setup prints `result unknown`, keeps the files it wrote (the task
+and the rules may already exist) and exits 1: run `rcm doctor`, or run setup again. The same happens
+for one step that cannot tell what it did (for example a time-out, or a change it could not read back):
+setup prints `result unknown: <the step>` with the reason, keeps every file and every record, and
+exits 1. Only when every step was seen not to change anything does setup put its files back, and
+then it says `nothing was changed`; if a file cannot be put back, setup names it instead. Setup says
+the server runs now only when it read the task's state back as running; otherwise it says that the
+task was asked to start, or that it starts at the next boot. If another administrator step is running
+(a second setup, or a revert), this one waits a short time, then stops with a line naming the lock and
+changes nothing. A setup that starts while another one waits at the prompt does not wait for it: it
+stops with `another setup is running` before it writes anything, because the first one holds the config
+lock from its first write until it knows whether to put its files back. `--config` and `--service-file` must be two different files; setup refuses before it
+writes anything if they are the same file, on every platform. A task of the same name counts as the one
+setup writes only when its program, arguments (letter for letter), working folder, account, rights,
+actions, triggers (and their properties) and settings (priority and restart on failure too) all match
+(a task whose triggers are switched off is not the same). If the administrator step cannot write its
+result, or finds a malformed entry in `installed.json`, setup exits 1 and leaves the record as it is.
+If a step fails after another one changed something, setup keeps its files and says what it left. When
+setup puts its files back after the prompt it leaves a file that was changed, deleted or cannot be read
+since it wrote it, and says which of the three it is. The administrator step's own lines say `the
+administrator step changed nothing`; `nothing was changed` is setup's word, after it saw that no step
+changed anything. A task state the administrator step did not report is shown as `unreported`. Before it does anything, the
+administrator step checks every Python file of rcm against what you saw at the prompt. The check is
+part of the command line the prompt shows. rcm runs only the bytes it checked: it loads its Python
+files from the copy it checked and holds in memory, and the administrator step checks the package once
+more before it starts, so a file placed next to rcm cannot take their place. A compiled file inside the package makes it refuse with
+`rcm cannot run its administrator step with compiled files inside the package` and exit 2. If anything changed it prints `the rcm files changed between the prompt and the run; nothing
+was done` and exits 2, and setup then says nothing was done instead of `result unknown`. The check does
+not cover the Python installation itself (the interpreter and its standard library). What setup did is written to
+`%ProgramData%\rcm\installed.json`, a folder only administrators can write, and **that file is the only
+thing the administrator step trusts**. `rcm setup --revert-network` undoes the firewall rules and the
+network change from that record, with one more prompt. It works only from the account that runs the
+worker; from another administrator it says so and changes nothing. It takes no other option. A
+recorded network that is not connected now, or whose adapter is on another network now, is not
+reverted: its record stays, the line says `not reverted`, and the command exits 1; connect to that
+network and run it again. A record that only says "about to set this network to Private" is not
+reverted either when the network reads Private: the user may have set it, so the revert leaves the
+network as it is, keeps the record and exits 1; set the network back to Public in the Windows network
+settings yourself if rcm set it, then run the revert again to drop the record. An ordinary setup
+does the same: it keeps such a record when the network reads Private, says so, and does not record
+the network as changed. If setup cannot read `installed.json` while a revert is waiting, it does
+not set any network back in that run, keeps the revert mark and says to run `rcm setup
+--revert-network` later; if the mark cannot be deleted after a revert, setup says so and exits 1.
+The removal lines setup prints end with `rcm setup --revert-network`, not with firewall commands. To
+remove a stuck network entry by hand, an administrator opens
+`%ProgramData%\rcm\installed.json` and deletes that entry from the list under the key `network.profiles`
+(`network`, then `profiles`). `rcm init worker --service-file`
+writes a Task Scheduler file too and prints the `schtasks /Create … /XML` line that registers it.
 
 **On Windows itself, or inside WSL?** Decide by what the jobs need:
 
@@ -695,7 +787,9 @@ against a test coordinator: pairing, jobs, artifacts, cancelling, and following 
 version and back. The installer was run only with stand-ins for winget, the download from GitHub, the
 administrator prompt and the task. The task has not been registered for real yet, so starting without
 a sign-in is written but not verified over a real restart of Windows, and neither are sign-out, sleep
-and a battery. Windows 10, Windows Server and ARM were not tried.
+and a battery. The same holds for the coordinator's boot task, its firewall rules and the network
+change: they are checked with stand-ins for the administrator prompt, the scheduler and the
+firewall, not yet by a real run. Windows 10, Windows Server and ARM were not tried.
 
 ### Windows (WSL)
 

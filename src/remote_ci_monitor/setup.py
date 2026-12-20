@@ -39,6 +39,7 @@ import argparse
 import contextlib
 import errno
 import getpass
+import hashlib
 import http.client
 import json
 import os
@@ -64,10 +65,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, TextIO
 
-from remote_ci_monitor import paths, winapi, winfiles
+from remote_ci_monitor import elevated, installed, paths, winapi, winfiles, winnet
 from remote_ci_monitor.core import doctor as dc
 from remote_ci_monitor.core import pairing as cpair
-from remote_ci_monitor.core import pick, winrules
+from remote_ci_monitor.core import pick
 from remote_ci_monitor.core import setup as core
 
 #: sqlite 파일의 첫 16바이트 — 헤더만 읽고 연결하지 않는다
@@ -722,6 +723,178 @@ class World:
     #: 새 `server.toml` 의 `worker_binaries_dir` — 한 줄 설치가 Rust 워커용 바이너리를 둘 폴더를
     #: 준다(M8 §4.7). 기본은 없다: 템플릿의 주석 줄이 그대로 남는다
     worker_binaries_dir: str | None = None
+    #: Windows 의 서버 역할(M17 §4.5): 관리자 권한이 필요한 일(작업 · 방화벽 · 망 범주 · 되돌리기)을
+    #: UAC 한 번으로 승격된 단계에 맡긴다. 시험은 이것을 바꿔 끼운다
+    elevate: Callable[[elevated.Request], elevated.Outcome] = field(
+        default_factory=lambda: _elevate
+    )
+    #: 연결된 망 프로필(승격 없이 읽는다). 못 읽으면 `OSError`
+    profiles: Callable[[], list[dict]] = field(default_factory=lambda: _profiles)
+    #: 등록된 작업의 XML — 없으면 None, 못 읽으면 `OSError`
+    task_xml: Callable[[str], bytes | None] = field(default_factory=lambda: _task_xml)
+    #: `revert-wanted` 표시가 있나 · 지운다. 표시는 「있다 / 없다」만 뜻한다(WM138)
+    revert_wanted: Callable[[], bool] = field(default_factory=lambda: revert_wanted)
+    clear_revert: Callable[[], None] = field(default_factory=lambda: clear_revert)
+    #: 이 창이 이미 승격됐나 — 그러면 `--revert-network` 이 UAC 없이 여기서 한다
+    is_elevated: Callable[[], bool] = field(default_factory=lambda: _is_elevated)
+    #: 승격된 창에서 요청을 이 프로세스 안에서 한다(UAC 없이)
+    run_here: Callable[[elevated.Request], elevated.Outcome] = field(
+        default_factory=lambda: _run_here
+    )
+    #: 서버의 bind 주소를 가진 인터페이스의 색인 — 0.0.0.0 이면 기본 경로의 인터페이스. 모르면 None,
+    #: 못 읽으면 `OSError`(S3)
+    bind_index: Callable[[str], int | None] = field(default_factory=lambda: _bind_index)
+    #: `installed.json` 에 기록된 망 프로필 목록(승격 없이 읽는다 — 믿을 수 없으면 비었다)
+    recorded_networks: Callable[[], list[dict]] = field(default_factory=lambda: _recorded_networks)
+    #: §4.6 이 세는 인터페이스의 색인 — 와일드카드 bind 에서 기본 경로가 가상일 때의 마지막 길(R2-4)
+    counted_indexes: Callable[[], list[int]] = field(default_factory=lambda: _counted_indexes)
+
+
+#: 승격 없는 쪽이 남기는 「되돌릴 것이 있다」 표시(떠나기가 쓴다). 내용은 읽지 않는다
+REVERT_MARK = "revert-wanted"
+
+
+def _revert_mark() -> Path:
+    return paths.state_dir(xdg=False, name=REVERT_MARK) / REVERT_MARK
+
+
+def _revert_mark_text() -> str:
+    """표시의 경로를 사람에게 말할 글로 — 상태 폴더를 옮기는 중이면 경로를 풀 수 없다(`Moving`).
+    오류를 다루는 길에서 부르므로 또 새 나가지 않게 한다(R5)."""
+    try:
+        return str(_revert_mark())
+    except (OSError, paths.Moving):
+        return f"the {REVERT_MARK} file in the rcm state folder"
+
+
+def revert_wanted() -> bool:
+    """`%LOCALAPPDATA%\\rcm\\state\\revert-wanted` 가 있나. 있다 / 없다만 본다 — 승격된 쪽은 이
+    파일의 내용을 믿지 않으므로 여기서도 읽지 않는다(WM138)."""
+    try:
+        return os.path.lexists(_revert_mark())
+    except (OSError, paths.Moving):
+        return False
+
+
+def clear_revert() -> None:
+    """승격된 단계가 되돌리기를 마쳤다 — 표시를 지운다. 없으면 조용하고, 지우지 못하면 `OSError`
+    다(M12) — 표시가 남아 있으면 다음 setup 이 되돌리기를 또 한다."""
+    try:
+        _revert_mark().unlink(missing_ok=True)
+    except paths.Moving as e:
+        raise OSError(f"the state folder is being moved ({e})") from None
+
+
+def _profiles() -> list[dict]:
+    """연결된 망 프로필. Windows 가 아니면 읽을 것이 없다."""
+    return winnet.Real().profiles() if winapi.IS_WINDOWS else []
+
+
+def _task_xml(label: str) -> bytes | None:
+    return winnet.Real().task_xml(label) if winapi.IS_WINDOWS else None
+
+
+def _program_data_environ() -> dict[str, str]:
+    """`%ProgramData%` — 환경 변수가 아니라 Windows 에 묻는다(S1). 못 물으면 `OSError`."""
+    return {"ProgramData": winapi.program_data_folder()}
+
+
+def _default_route_address() -> str | None:
+    """기본 경로로 나갈 때 쓰는 이 컴퓨터의 IPv4 주소. UDP 소켓을 `connect` 만 한다 — 패킷은 나가지
+    않는다. 경로가 없으면 None."""
+    probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        probe.connect(("192.0.2.1", 9))  # TEST-NET-1 — 기본 경로를 고를 뿐이다
+        return str(probe.getsockname()[0])
+    except OSError:
+        return None
+    finally:
+        probe.close()
+
+
+def _bind_index(host: str) -> int | None:
+    """그 bind 주소를 가진 켜진 인터페이스의 색인(§4.6 이 인터페이스를 세는 길). `0.0.0.0` 이면 기본
+    경로의 인터페이스다. 찾지 못하면 None, 읽지 못하면 `OSError`."""
+    if not winapi.IS_WINDOWS:
+        return None
+    wildcard = _wildcard(host)
+    address = _default_route_address() if wildcard else host
+    if address is None:
+        return None
+    for one in winapi.ipv4_adapters():
+        if one.up and one.address == address:
+            if wildcard and one.kind in _NOT_COUNTED:  # 가상 · 터널은 세지 않는다 — 모른다(R2-4)
+                return None
+            return one.index
+    return None
+
+
+#: §4.6 이 세지 않는 `IfType` — 루프백 · 가상 · 터널(예: Tailscale)
+_NOT_COUNTED = (winapi.IF_TYPE_LOOPBACK, 53, winapi.IF_TYPE_TUNNEL)
+
+
+def _wildcard(host: str | None) -> bool:
+    return host in ("0.0.0.0", "", None)
+
+
+def _counted_indexes() -> list[int]:
+    """§4.6 이 세는 인터페이스의 색인 — 켜져 있고, 루프백 · 가상 · 터널이 아니고, 링크 로컬 주소
+    (169.254/16)가 아닌 IPv4 주소를 가진 것. 읽지 못하면 `OSError`."""
+    if not winapi.IS_WINDOWS:
+        return []
+    found: list[int] = []
+    for one in winapi.ipv4_adapters():
+        counted = one.up and one.kind not in _NOT_COUNTED
+        if counted and not one.address.startswith("169.254.") and one.index not in found:
+            found.append(one.index)
+    return found
+
+
+def _recorded_networks() -> list[dict]:
+    """`installed.json` 에 적힌 바꾼 망 목록. 파일이 없으면 비었고, 믿을 수 없거나 읽을 수 없거나
+    꼴이 틀리면 `OSError` 다(H8) — 「기록 없음」과 「기록을 못 읽음」은 다른 일이다."""
+    if not winapi.IS_WINDOWS:
+        return []
+    doc = installed.read_checked(_program_data_environ())
+    part = doc.get("network")
+    items = part.get("profiles") if isinstance(part, dict) else None
+    return [e for e in items if isinstance(e, dict)] if isinstance(items, list) else []
+
+
+def _is_elevated() -> bool:
+    if not winapi.IS_WINDOWS:
+        return False
+    try:
+        return winapi.is_elevated()
+    except OSError:
+        return False
+
+
+def _run_here(req: elevated.Request) -> elevated.Outcome:
+    """이미 승격된 이 프로세스가 요청을 한다 — `python -m remote_ci_monitor.elevated` 와 같은 길."""
+    if not winapi.IS_WINDOWS:
+        return elevated.Outcome(1, ["the administrator step runs only on Windows"])
+    store = installed.Store()
+    return elevated.run(req, elevated.RealWorld(store), store)
+
+
+def _elevate(req: elevated.Request) -> elevated.Outcome:
+    """UAC 를 한 번 띄워 요청을 승격된 단계에 맡긴다. Windows 가 아니면 띄우지 않는다."""
+    if not winapi.IS_WINDOWS:
+        return elevated.Outcome(1, ["the administrator step runs only on Windows"])
+    try:
+        environ = _program_data_environ()
+    except OSError as e:
+        return elevated.Outcome(
+            1,
+            [f"cannot ask Windows where ProgramData is ({e.strerror or e}); {elevated.NOT_RUN}"],
+        )
+    return elevated.launch(
+        req,
+        run_elevated=winapi.run_elevated,
+        python=core.console_python(sys.executable),
+        environ=environ,
+    )
 
 
 def _discover() -> list[Any]:
@@ -1012,6 +1185,10 @@ class Plan:
     tokens: list[str] = field(default_factory=list)
     #: 쓰다 멈춘 뒤 되돌리지 못한 파일
     unrestored: list[Path] = field(default_factory=list)
+    #: 되돌릴 때 이 실행이 쓴 그대로가 아니어서 건드리지 않은 파일 — 그 사이 다른 setup 이 썼다
+    left_changed: list[Path] = field(default_factory=list)
+    #: 그 파일을 왜 두었나 — `changed` · `missing` · 읽지 못한 까닭(N17)
+    left_why: dict[Path, str] = field(default_factory=dict)
     #: 올라간 서비스를 바꿔 끼우는 순서를 찍나 — 같은 라벨이 올라가 있거나 `--force service` 로
     #: 있던 서비스 파일을 다시 쓸 때(P5 B-E2)
     replacing: bool = False
@@ -1025,6 +1202,29 @@ class Plan:
     doctor_service: Path | None = None
     #: `--pair` 일 때만
     pair: PairJob | None = None
+    #: 서버 역할의 포트 — 방화벽 규칙이 이 포트에 묶인다
+    port: int | None = None
+    #: 서버 역할의 bind 주소 — 어느 인터페이스의 망을 물을지 정한다(S3)
+    bind: str | None = None
+    #: 승격된 단계가 끝난 뒤에 보일 경고 — 되돌리면 서버의 망이 Public 이 된다(S5)
+    warn_after: list[str] = field(default_factory=list)
+    #: 그 경고가 말하는 망(GUID, 이름) — 승격된 쪽이 그 망을 되돌렸다고 읽은 때만 경고한다
+    warn_after_for: dict[str, tuple[Callable[[str], str], list[tuple[str, str]]]] = field(
+        default_factory=dict
+    )
+    #: Windows 의 서버 역할: 승격된 단계에 맡길 일(M17 §4.5)
+    boot: BootJob | None = None
+    #: 기록을 읽을 수 없어 이번에는 어느 망의 범주도 되돌리지 않는다(H8)
+    keep_all: bool = False
+
+
+@dataclass
+class BootJob:
+    """Windows 서버 역할의 승격 요청 — 계획 때 만들고, 파일을 쓴 뒤 UAC 한 번으로 보낸다."""
+
+    request: elevated.Request
+    #: 승격된 단계가 돌려준 결과 — 보내기 전에는 None
+    outcome: elevated.Outcome | None = None
 
 
 def _url(raw: str) -> str:
@@ -1179,8 +1379,6 @@ def _plan(args: argparse.Namespace, world: World, chosen: Chosen | None = None) 
         if not asking:
             raise SetupUsage(f"pass --role ROLE ({', '.join(dc.ROLES)}) — there is no one to ask")
         role = _ask_role(ask)
-    if world.platform == "win32" and role in core.SERVER_ROLES:  # 물어서 고른 역할도 본다
-        raise SetupUsage(winrules.not_supported(f"rcm setup --role {role}"))
     knocking = bool(getattr(args, "knock", False))
     problem = core.knock_problem(role, pair=bool(getattr(args, "pair", False)), knock=knocking)
     if problem is not None:
@@ -1204,7 +1402,7 @@ def _plan(args: argparse.Namespace, world: World, chosen: Chosen | None = None) 
         raise SetupUsage(f"--lanes must be 1-64 (got {args.lanes})")
     if args.label is not None and (problem := core.label_problem(args.label)):
         raise SetupUsage(problem)
-    if role == dc.ROLE_WORKER and world.platform == "win32":
+    if world.platform == "win32" and role != dc.ROLE_CLIENT:  # 작업이 `pythonw` 로 띄운다
         if core.store_python(world.base_prefix):
             raise SetupFailed(STORE_PYTHON)
     if role == dc.ROLE_CLIENT:
@@ -1764,17 +1962,37 @@ def _left_replaceable(plan: Plan) -> set[Path]:
 
 
 @contextlib.contextmanager
-def _config_held(plan: Plan, world: World):
+def _config_held(plan: Plan, world: World, *, required: bool = False):
     """`worker.toml` 을 쓰는 실행(역할 `worker`)만 설정 잠금을 쥔다(§13 4 행). 잠글 수 없으면
-    한 줄을 쓰고 그대로 쓴다."""
-    if plan.role != dc.ROLE_WORKER:
+    한 줄을 쓰고 그대로 쓴다. 파일을 되돌리는 쪽은 `required=True` 로 잠금을 반드시 쥔다 —
+    못 쥐면 `config_lock.CannotLock` 이다(R5).
+
+    Windows 의 서버 역할(승격된 단계가 있는 쪽)은 첫 쓰기부터 되돌릴지 정할 때까지, 승인을 기다리는
+    동안도 쥔다 — 반드시 쥐고, 이미 다른 setup 이 쥐고 있으면 기다리지 않고 거절한다(N2)."""
+    if plan.role != dc.ROLE_WORKER and plan.boot is None:  # 서버 역할도 승격된 일을 하면 쥔다(H14)
         yield
         return
     from remote_ci_monitor import config_lock
 
-    with config_lock.hold(
-        plan.config, say=lambda line: _say(world, f"rcm: {line}"), required=False
-    ):  # mutcheck: setup-writes-without-the-config-lock
+    boot = plan.boot is not None
+    stack = contextlib.ExitStack()
+    try:
+        stack.enter_context(
+            config_lock.hold(
+                plan.config,
+                say=lambda line: _say(world, f"rcm: {line}"),
+                required=required or boot,
+                stop=(lambda: True) if boot else (lambda: False),
+            )  # mutcheck: setup-writes-without-the-config-lock
+        )
+    except config_lock.Interrupted:
+        raise SetupFailed(
+            f"another setup is running: it holds the lock of {plan.config} — wait for it to "
+            "finish, then run the command again (nothing was written)"
+        ) from None
+    except config_lock.CannotLock as e:
+        raise SetupFailed(f"{e} — nothing was written") from None
+    with stack:
         yield
 
 
@@ -2568,6 +2786,8 @@ def _server(
         worker_binaries_dir=world.worker_binaries_dir,
     )
     plan = Plan(role=role, config=path, label=label, warnings=warnings, data_dir=data_dir)
+    plan.port = port
+    plan.bind = bind
     plan.files.append(Planned(path, text.encode("utf-8"), 0o644, "config"))
     db = data_dir / DB_FILE
     try:
@@ -2651,15 +2871,20 @@ def _render_service(
     )
 
 
-def _boot_task(args: argparse.Namespace, world: World, plan: Plan, staged: Path) -> None:
-    """Windows 의 부팅 작업 XML 을 계획에 더한다(§4.8). 등록은 사람이 관리자 창에서 한다 — 여기서는
-    파일을 만들고 같은 이름의 작업이 있는지만 본다."""
+def _boot_task(
+    args: argparse.Namespace, ask: _Ask | None, world: World, plan: Plan, staged: Path
+) -> None:
+    """Windows 의 부팅 작업 XML 을 계획에 더한다(§4.8). 워커 역할은 등록을 사람이 관리자 창에서
+    한다 — 여기서는 파일을 만들고 같은 이름의 작업이 있는지만 본다. 서버 역할은 같은 파일을 두고
+    UAC 한 번으로 승격된 단계가 등록한다(M17 §4.5)."""
     label = plan.label or ""
+    serve = plan.role in core.SERVER_ROLES
     pythonw = world.pythonw()
     if pythonw is None:
         raise SetupFailed(
-            "there is no pythonw.exe next to this Python, and the boot task starts the worker "
-            "with it — run rcm from a Python that has one (nothing was written)"
+            "there is no pythonw.exe next to this Python, and the boot task starts "
+            f"the {'server' if serve else 'worker'} with it — run rcm from a Python that has one "
+            "(nothing was written)"
         )
     try:
         user = world.task_user()
@@ -2668,16 +2893,49 @@ def _boot_task(args: argparse.Namespace, world: World, plan: Plan, staged: Path)
             f"cannot tell which account the boot task would run as ({_one_line(e)}) — nothing "
             "was written"
         ) from e
-    words = core.keeper_arguments(plan.config)
+    words = core.keeper_arguments(plan.config, "serve" if serve else "worker")
     try:
-        data = core.task_xml(command=pythonw, arguments=words, user=user, label=label)
+        data = core.task_xml(
+            command=pythonw,
+            arguments=words,
+            user=user,
+            label=label,
+            role="server" if serve else "worker",
+        )
     except ValueError as e:
         raise SetupUsage(f"cannot write the boot task: {e}") from None
+    if serve:
+        _check_other_task(world, label, data)
     plan.files.append(Planned(staged, data, 0o644, "service"))
     plan.manager, plan.service = core.TASK, staged
-    plan.log = paths.keeper_log()
+    plan.log = _server_log() if serve else paths.keeper_log()
     loaded = world.service_loaded(core.TASK, label)
     plan.preloaded = bool(loaded)
+    if serve:
+        rcm, _ = world.find_rcm()
+        plan.rcm = rcm
+        plan.tokens = core.token_commands(rcm or Path("rcm"), plan.config, windows=True)
+        spec = elevated.TaskSpec(
+            label=label, role="server", user=user, command=pythonw, arguments=tuple(words)
+        )
+        reverting = world.revert_wanted()
+        changes, keep = _network_plan(ask, world, plan, reverting)
+        request = elevated.Request(
+            run_id=secrets.token_hex(16),
+            user_sid=user,
+            tasks=(spec,),
+            port=plan.port,
+            network=tuple(changes),
+            revert=reverting,
+            keep=tuple(keep),
+            keep_all=plan.keep_all,
+            restart=_restart_wanted(plan),
+        )
+        why = elevated.problem(request)
+        if why is not None:  # 계획이 만든 요청이 꼴에 맞지 않는다 — 쓰기 전에 멈춘다
+            raise SetupFailed(f"cannot ask for the administrator step: {why} (nothing was written)")
+        plan.boot = BootJob(request)
+        return
     forced = set(args.force or ()) & {"service", "all"}
     plan.replacing = loaded is True or (bool(forced) and staged.exists())
     if loaded:
@@ -2694,13 +2952,299 @@ def _boot_task(args: argparse.Namespace, world: World, plan: Plan, staged: Path)
         )
 
 
+def _restart_wanted(plan: Plan) -> bool:
+    """이미 있는 설정의 포트나 bind 가 새 설정과 다르면 돌고 있는 서버를 다시 띄워야 한다 — 방화벽
+    기록과 따로 정한다. 설정이 없으면 다시 띄울 것도 없고, 읽을 수 없으면 다시 띄운다."""
+    try:
+        text = plan.config.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError):
+        return True
+    try:  # `[server]` 만 본다 — 프리셋의 환경 같은 다른 구역의 `port` 에 속지 않는다(N5)
+        server = tomllib.loads(text).get("server")
+    except (tomllib.TOMLDecodeError, ValueError):
+        return True
+    if not isinstance(server, dict):
+        return True
+    port, bind = server.get("port"), server.get("bind")
+    if isinstance(port, bool) or not isinstance(port, int) or not isinstance(bind, str):
+        return True  # 읽을 수 없는 꼴 — 모르면 다시 띄운다
+    return (port, bind) != (plan.port, plan.bind)
+
+
+def _server_log() -> Path:
+    from remote_ci_monitor import worker_keeper
+
+    return paths.logs_dir() / worker_keeper.SERVER_LOG
+
+
+def _shown(text: object) -> str:
+    """사용자에게 보일 이름 — 제어 문자를 걷어 내고 길이를 줄인다. 망 이름은 남이 정한 글자다."""
+    clean = re.sub(r"[\x00-\x1f\x7f]", "?", str(text))
+    return clean if len(clean) <= 60 else clean[:57] + "..."
+
+
+def _check_other_task(world: World, label: str, data: bytes) -> None:
+    """같은 이름의 다른 작업이 있으면 아무것도 쓰기 전에 멈춘다(WM42). 덮지 않고, 지우는 줄을 준다.
+    작업을 읽을 수 없으면 승격된 단계가 같은 검사를 한다."""
+    try:
+        raw = world.task_xml(label)
+    except (OSError, ValueError):
+        return
+    if raw is None:
+        return
+    wanted = core.task_facts(data)  # 쓸 파일이 말하는 것 — 승격된 쪽과 같은 읽기로 견준다(HIGH-12)
+    try:
+        found = core.task_facts(raw)
+    except ValueError:
+        found = core.TaskFacts("", "", "", "", ())
+    different = elevated.task_differences(found, wanted, winapi.account_sid)
+    if not different:
+        return
+    raise SetupFailed(
+        f"a task named {label} is already registered and is not the one this setup registers "
+        f"({', '.join(different)} differ) — nothing was written\n"
+        "If you do not need that task, type these in an administrator's PowerShell, then run "
+        "setup again (the first line ends the program and its jobs):\n"
+        f"  schtasks /End /TN {label}\n"
+        f"  schtasks /Delete /TN {label}"
+    )
+
+
+def _names(profiles: Sequence[dict]) -> str:
+    return ", ".join(_shown(p["name"]) for p in profiles)
+
+
+def _revert_hits(recorded: Sequence[dict], carried: Sequence[dict]) -> list[dict]:
+    """기록된 「바꾼 망」 가운데 서버가 쓰는 인터페이스의 것이고 지금 범주가 기록의 「바꾼 뒤」
+    라서 되돌리면 Public 이 되는 프로필(S5)."""
+    hits: list[dict] = []
+    for entry in recorded:
+        if not isinstance(entry, dict) or entry.get("state") != "changed":
+            continue
+        if entry.get("before") != "Public" or not isinstance(entry.get("guid"), str):
+            continue
+        for p in carried:
+            same = p["guid"].casefold() == entry["guid"].casefold()
+            if same and p["name"] == entry.get("name") and p["category"] == entry.get("after"):
+                hits.append(p)
+    return hits
+
+
+_REACH = (
+    "other computers may not reach this server on it — Windows blocks incoming connections "
+    "on a Public network, and the firewall rules setup makes are for Private and Domain "
+    "networks"
+)
+
+
+def _one_counted_public(world: World, public: Sequence[dict]) -> int | None:
+    """와일드카드 bind 인데 기본 경로가 가상 · 터널이라 서버의 인터페이스를 모를 때의 마지막 길:
+    §4.6 이 세는 인터페이스 가운데 Public 망에 있는 것이 정확히 하나면 그것이다(R2-4)."""
+    try:
+        counted = set(world.counted_indexes())
+    except OSError:
+        return None
+    here = {p.get("index") for p in public if p.get("index") in counted}
+    return next(iter(here)) if len(here) == 1 else None
+
+
+def server_interface(world: World, bind: str | None, public: Sequence[dict]) -> int | None:
+    """서버가 쓰는 인터페이스의 색인 — setup 이 망 물음에서 쓰는 고르는 길 전부다: bind 주소를 가진
+    어댑터, 와일드카드면 기본 경로의 어댑터, 그것도 모르면 세는 어댑터 가운데 Public 하나(R2-4).
+    실기 대본도 이 함수를 불러 같은 인터페이스를 묻는다."""
+    try:
+        index = world.bind_index(bind or "")
+    except OSError:
+        index = None
+    if index is None and _wildcard(bind):
+        index = _one_counted_public(world, public)
+    return index
+
+
+def _warn_later(
+    plan: Plan, build: Callable[[str], str], networks: Sequence[tuple[str, str]]
+) -> None:
+    """되돌린 뒤에 할 경고를 둔다 — `build` 는 망 이름들을 받아 글을 만든다. 승격된 쪽이 되돌렸다고
+    읽은 망의 이름만 넣어 다시 만든다(N11)."""
+    text = build(", ".join(_shown(name) for _, name in networks))
+    plan.warn_after.append(text)
+    plan.warn_after_for[text] = (build, list(networks))
+
+
+def _later(plan: Plan, outcome: elevated.Outcome) -> list[str]:
+    """승격된 쪽이 읽은 결과로 걸러 낸 경고 — 「다시 Public 이 된다」는 그 망을 되돌렸다고 읽었을
+    때만 한다(그 사이 다른 범주로 바뀐 망은 되돌리지 않았다). 결과를 모르면 모두 한다."""
+    if outcome.networks is None:
+        return list(plan.warn_after)
+    restored = {
+        (str(n.get("guid", "")).casefold(), n.get("name"))
+        for n in outcome.networks
+        if n.get("result") == "restored"
+    }
+    lines: list[str] = []
+    for text in plan.warn_after:
+        if text not in plan.warn_after_for:
+            lines.append(text)
+            continue
+        build, networks = plan.warn_after_for[text]
+        hit = [(g, n) for g, n in networks if (g.casefold(), n) in restored]
+        if hit:  # 되돌렸다고 읽은 망만 이름에 넣는다
+            lines.append(build(", ".join(_shown(n) for _, n in hit)))
+    return lines
+
+
+def _keep_unknown(
+    ask: _Ask | None, recorded: Sequence[dict], plan: Plan, reverting: bool
+) -> list[elevated.NetworkChange]:
+    """서버의 망을 알 수 없는데 되돌리기가 「바꾼」 망을 Public 으로 돌릴 때(R2-3): 말없이
+    돌리지 않는다. 한 번 묻고 기본은 Private 로 둔다. 물을 사람이 없으면(`--yes`) 두고 한 줄로
+    말한다. 돌려주는 것은 Private 로 둘 망의 GUID 다."""
+    if not reverting:
+        return []
+    entries = [
+        e
+        for e in recorded
+        if isinstance(e, dict)
+        and e.get("state") == "changed"
+        and e.get("before") == "Public"
+        and isinstance(e.get("name"), str)
+        and isinstance(e.get("guid"), str)
+        and installed.guid_problem(e["guid"]) is None
+    ]
+    if not entries:
+        return []
+    names = _names(entries)
+    guids = [elevated.NetworkChange(guid=e["guid"], name=e["name"]) for e in entries]
+    unsure = "setup could not tell which network carries this server"
+    if ask is None:
+        plan.warnings.append(
+            f"{unsure}, so the network {names} stays Private — an earlier setup changed it from "
+            "Public; `rcm setup --revert-network` undoes that later"
+        )
+        return guids
+    ask.say(
+        f"{unsure}, and the network {names} was changed from Public to Private by an earlier "
+        f"setup — rcm is about to undo that. If this server uses it, {_REACH}."
+    )
+    if ask.yes_no(f"Keep {names} Private", True):
+        return guids
+    _warn_later(
+        plan,
+        lambda names: (
+            f"the network {names} is Public again — if this server uses it, other computers "
+            "cannot reach it until it is set to Private (Windows settings, or setup)"
+        ),
+        [(e["guid"], e["name"]) for e in entries],
+    )
+    return []
+
+
+def _network_plan(
+    ask: _Ask | None, world: World, plan: Plan, reverting: bool
+) -> tuple[list[elevated.NetworkChange], list[elevated.NetworkChange]]:
+    """망 범주 질문을 정한다 — 서버 역할을 정한 뒤 한 번만, 아무것도 바꾸기 전에(WM44 ·
+    WM90). 묻는 것은 서버의 bind 주소를 가진 인터페이스의 망 하나다(S3). 다른 Public 망은
+    건드리지 않고 한 줄로 말한다. `reverting` 이고 그 망을 되돌리면 Public 이 되면 되돌릴지
+    한 번 묻는다(S5). `--yes` 나 물을
+    사람이 없으면 묻지 않고 바꾸지도 않는다 — 말만 한다. 돌려주는 것은 (바꿀 망, Private 로 둘 망의
+    GUID)다."""
+    recorded: list[dict] = []
+    if reverting:
+        try:
+            recorded = world.recorded_networks()
+        except OSError as e:
+            # 읽지 못한 기록으로는 어느 망을 둘지 정하지 못한다 — 건드리지 않는다(H8)
+            plan.keep_all = True
+            reverting = False
+            plan.warnings.append(
+                f"could not read what an earlier setup changed ({_one_line(e)}) — no network "
+                "is set back to Public in this run, and the revert mark stays; run "
+                "`rcm setup --revert-network` later to finish the revert"
+            )
+    try:
+        found = world.profiles()
+    except OSError as e:
+        plan.warnings.append(
+            f"could not read the network profiles ({_one_line(e)}) — a Public network is "
+            "not changed, and other computers may not reach this server on one"
+        )
+        return [], _keep_unknown(ask, recorded, plan, reverting)
+    public = [p for p in found if p.get("category") == "Public"]
+    index = server_interface(world, plan.bind, public)
+    reach = _REACH
+    if index is None or not found:
+        if public and index is None:
+            plan.warnings.append(
+                f"could not tell which network carries this server (--bind {plan.bind}) — the "
+                f"Public network {_names(public)} is not changed; {reach}; set it to Private in "
+                "Windows settings if it is the one"
+            )
+        return [], _keep_unknown(ask, recorded, plan, reverting)
+    carried = [p for p in found if p.get("index") == index]
+    others = [p for p in public if p not in carried]
+    if others:
+        plan.warnings.append(
+            f"the Public network {_names(others)} is left alone — setup only asks about the "
+            "network that carries this server"
+        )
+    changes: list[elevated.NetworkChange] = []
+    keep: list[elevated.NetworkChange] = []
+    here = [p for p in carried if p.get("category") == "Public"]
+    if here:
+        names = _names(here)
+        if ask is None:
+            plan.warnings.append(
+                f"the network {names} is Public and was not changed (without questions setup "
+                f"never changes it) — {reach}; set it to Private in Windows settings, or run rcm "
+                "setup again without --yes to be asked"
+            )
+        else:
+            ask.say(f"The network {names} is set to Public, and {reach}.")
+            ask.say(
+                "Private is for networks you trust; rcm records the change so it can be undone."
+            )
+            if ask.yes_no(f"Change {names} to Private", False):
+                changes = [elevated.NetworkChange(guid=p["guid"], name=p["name"]) for p in here]
+            else:
+                plan.warnings.append(f"the network {names} stays Public — {reach}")
+    hits = _revert_hits(recorded, carried) if reverting else []
+    if hits:
+        names = _names(hits)
+        if ask is None:
+            keep = [elevated.NetworkChange(guid=p["guid"], name=p["name"]) for p in hits]
+            plan.warnings.append(
+                f"the network {names} stays Private — an earlier setup changed it from Public, "
+                "and this server needs it; `rcm setup --revert-network` undoes that later"
+            )
+        else:
+            ask.say(
+                f"The network {names} was changed from Public to Private by an earlier setup, "
+                f"and rcm is about to undo that — {reach}."
+            )
+            if ask.yes_no(f"Keep {names} Private", True):
+                keep = [elevated.NetworkChange(guid=p["guid"], name=p["name"]) for p in hits]
+            else:
+                _warn_later(
+                    plan,
+                    lambda names: (
+                        f"the network {names} is Public again — this server cannot be reached "
+                        "from other computers until it is set to Private (Windows settings, or "
+                        "setup)"
+                    ),
+                    [(p["guid"], p["name"]) for p in hits],
+                )
+    return changes, keep
+
+
 def _service(args: argparse.Namespace, ask: _Ask | None, world: World, plan: Plan) -> None:
     """서비스 파일 하나를 계획에 더한다 — 설정 폴더 아래 `service/` 에, 등록하지 않는다."""
 
     if plan.label is None:
         plan.label = _label(args, ask, plan.role)
     manager = core.manager_of(world.platform)
-    if manager is None or (manager == core.TASK and plan.role in core.SERVER_ROLES):
+    if manager is None:
         # 서비스 파일은 없어도 토큰 명령(TR21 · TR27)은 찍는다 — 서버를 띄우는 빌드로(P5 A-E3)
         rcm, _ = world.find_rcm()
         plan.rcm = rcm
@@ -2728,7 +3272,7 @@ def _service(args: argparse.Namespace, ask: _Ask | None, world: World, plan: Pla
             "the printed command"
         )
     if manager == core.TASK:
-        _boot_task(args, world, plan, staged)
+        _boot_task(args, ask, world, plan, staged)
         return
     rcm, via_path = world.find_rcm()
     if rcm is None:
@@ -2772,6 +3316,59 @@ def _service(args: argparse.Namespace, ask: _Ask | None, world: World, plan: Pla
         )
 
 
+def _apply_boot(plan: Plan, world: World, written: list[tuple[Planned, bytes | None, int]]) -> None:
+    """파일을 쓴 뒤 승격된 단계를 한 번 부른다. 아무것도 바꾸지 못했으면(「아니요」 · 첫 단계에서
+    실패) 쓴 파일을 되돌리고 종료 1 이다(WM45). 일부를 했으면 파일을 둔다 — 등록된 작업이 이
+    설정을 가리킨다(WM154). 표시(`revert-wanted`)는 되돌리기가 끝난 뒤에만 지운다(WM126)."""
+    job = plan.boot
+    assert job is not None
+    try:
+        outcome = world.elevate(job.request)
+    except KeyboardInterrupt:
+        raise SetupFailed(
+            "interrupted while the administrator step ran — it may have finished; the files "
+            "were kept (run rcm doctor to see where it stands)"
+        ) from None
+    job.outcome = outcome
+    if outcome.code == 0:
+        if job.request.revert and not job.request.keep_all:
+            try:
+                world.clear_revert()
+            except OSError as e:  # 표시가 남으면 다음 setup 이 되돌리기를 또 한다(M12)
+                tail = "\n".join(_later(plan, outcome))
+                raise SetupFailed(
+                    "the revert is done, but its mark could not be deleted "
+                    f"({_one_line(e)}) — delete {_revert_mark_text()} yourself, or the next setup "
+                    "asks for the revert again" + (f"\n{tail}" if tail else "")
+                ) from None
+        plan.warnings.extend(_later(plan, outcome))
+        return
+    lines = "\n".join(outcome.lines) or "the administrator step failed"
+    later = _later(plan, outcome)
+    if "the revert" in outcome.finished and later:  # 되돌리기는 끝났다(R2-6)
+        lines += "\n" + "\n".join(later)
+    if outcome.unknown or outcome.unknown_steps:
+        # 돌았는지 모른다 — 작업 · 규칙이 이미 있을 수 있다. 파일을 되돌리지 않는다(F1)
+        raise SetupFailed(
+            f"{lines}\nthe files were kept: the task and the firewall rules may already exist, "
+            "and the task points at this config"
+        )
+    if not (outcome.changed or outcome.done):  # 장부가 비었다 — 바뀐 것이 없다(R5)
+        # 잠금은 첫 쓰기부터 쥐고 있다. 늦은 되돌리기만 파일이 아직 이 실행의 것인지 본다(N2 · N17)
+        _restore(plan, written, _plain_write(), verify=True)
+        # 되돌리지 못한 파일이 있으면 「아무것도 안 바뀌었다」고 하지 않는다(M6)
+        if plan.unrestored or plan.left_changed:
+            raise SetupFailed(
+                f"{lines}\n{_left(plan)}; the administrator step itself changed nothing"
+            )
+        raise SetupFailed(f"{lines}\nnothing was changed — {_left(plan)}")
+    raise SetupFailed(
+        f"{lines}\nwhat was done above stays done; the files were kept — fix the cause, then "
+        "run the same command again with --force all (and --reuse-data-dir once the server has "
+        "run): the administrator step skips what is already in place"
+    )
+
+
 def _check_free(args: argparse.Namespace, plan: Plan) -> None:
     forced = set(args.force or ())
     if "all" in forced:
@@ -2785,6 +3382,23 @@ def _check_free(args: argparse.Namespace, plan: Plan) -> None:
             "; ".join(f"{f.path} exists — pass --force {f.kind} to replace it" for f in blocked)
             + " (nothing was written)"
         )
+
+
+def _refuse_same_destination(plan: Plan, world: World) -> None:
+    """쓸 파일 둘이 같은 파일이면 쓰기 전에 거절한다(H13) — `--config` 와 `--service-file` 이 같은
+    경로면 나중에 쓴 XML 이 설정을 덮고, 부팅 작업은 XML 을 설정으로 읽는다. 심볼릭 링크는 풀고,
+    대소문자를 가리지 않는 플랫폼(Windows · macOS)은 접어서 견준다."""
+    fold = core.folds_case(world.platform)
+    seen: dict[str, Planned] = {}
+    for f in plan.files:
+        key = core.place_key(real_path(f.path), fold_case=fold)
+        other = seen.get(key)
+        if other is not None and other.kind != f.kind:
+            raise SetupUsage(
+                f"the {other.kind} file and the {f.kind} file are the same file ({f.path}) — "
+                f"give each its own path (nothing was written)"
+            )
+        seen[key] = f
 
 
 def _refuse_symlinked_pair_config(plan: Plan) -> None:
@@ -2812,9 +3426,51 @@ def _plain_write() -> Callable[[Path, bytes, int], None]:
     return cli.write_private
 
 
-def _write(plan: Plan) -> None:
+def _restore(
+    plan: Plan,
+    done: list[tuple[Planned, bytes | None, int]],
+    plain: Callable[[Path, bytes, int], None],
+    *,
+    verify: bool = False,
+) -> None:
+    """쓴 파일을 되돌린다 — 새로 만든 파일은 지우고 덮은 파일은 옛 내용과 권한으로 돌린다.
+    되돌리지 못한 파일은 삼키지 않고 `plan.unrestored` 에 남긴다(P3 v1-6). `verify` 면(승인을
+    기다린 뒤의 늦은 되돌리기) 지금 내용이 이 실행이 쓴 것(sha256)과 같은 파일만 되돌린다 — 그 사이
+    다른 setup 이 쓴 파일은 두고 까닭과 함께 `plan.left_changed` 에 남긴다(R5 · N17). 쓰다 멈춘
+    보통의 되돌리기는 확인 없이 되돌린다."""
+    for written, old, mode in reversed(done):
+        try:
+            why = _not_ours(written) if verify else None
+            if why is not None:
+                plan.left_changed.append(written.path)
+                plan.left_why[written.path] = why
+                continue
+            if old is None:
+                written.path.unlink(missing_ok=True)
+            else:
+                plain(written.path, old, mode)
+        except OSError:
+            plan.unrestored.append(written.path)
+
+
+def _not_ours(written: Planned) -> str | None:
+    """파일이 아직 이 실행이 쓴 내용이 아니면 그 까닭 — `missing` · `changed` · 읽지 못한 까닭.
+    이 실행의 것이면 None 이다. 읽지 못한 것을 다른 setup 이 바꿨다고 말하지 않는다(N17)."""
+    try:
+        now = written.path.read_bytes()
+    except FileNotFoundError:
+        return "missing"
+    except OSError as e:
+        return f"unreadable: {e.strerror or e}"
+    if hashlib.sha256(now).digest() == hashlib.sha256(written.data).digest():
+        return None
+    return "changed"
+
+
+def _write(plan: Plan) -> list[tuple[Planned, bytes | None, int]]:
     """모두 쓰거나 아무것도 쓰지 않는다. 중간에 실패하면 이미 쓴 파일을 되돌린다 — 새로 만든
-    파일은 지우고 덮은 파일은 옛 내용과 권한으로 돌린다(TR7)."""
+    파일은 지우고 덮은 파일은 옛 내용과 권한으로 돌린다(TR7). 쓴 것의 목록을 돌려준다 —
+    승격된 단계가 아무것도 바꾸지 못하면 부른 쪽이 `_restore` 로 되돌린다."""
     plain = _plain_write()
     done: list[tuple[Planned, bytes | None, int]] = []
     current: Planned | None = None
@@ -2828,20 +3484,13 @@ def _write(plan: Plan) -> None:
             write(current.path, current.data, current.mode)
             done.append((current, old, mode))
     except BaseException as e:
-        # Ctrl-C 도 되돌린다 — 반쪽 설정을 남기지 않는다. 되돌리지 못한 파일은 삼키지 않고
-        # 이름을 댄다(P3 v1-6)
-        for written, old, mode in reversed(done):
-            try:
-                if old is None:
-                    written.path.unlink(missing_ok=True)
-                else:
-                    plain(written.path, old, mode)
-            except OSError:
-                plan.unrestored.append(written.path)
+        # Ctrl-C 도 되돌린다 — 반쪽 설정을 남기지 않는다
+        _restore(plan, done, plain)
         if not isinstance(e, OSError):
             raise
         where = current.path if current is not None else "?"
         raise SetupFailed(f"cannot write {where}: {e.strerror or e} — {_left(plan)}") from e
+    return done
 
 
 def _write_synced_windows(path: Path, data: bytes, *, exclusive: bool) -> None:
@@ -2920,9 +3569,22 @@ def _write_synced_new(path: Path, data: bytes, mode: int) -> None:
 
 def _left(plan: Plan) -> str:
     """되돌린 뒤 디스크에 남은 것."""
-    if not plan.unrestored:
-        return "nothing was written"
-    return "could not restore " + ", ".join(str(p) for p in plan.unrestored)
+    parts = []
+    if plan.unrestored:
+        parts.append("could not restore " + ", ".join(str(p) for p in plan.unrestored))
+    for path in plan.left_changed:
+        why = plan.left_why.get(path, "changed")
+        if why == "missing":
+            parts.append(f"{path} is gone, so there was nothing to put back")
+        elif why.startswith("unreadable"):
+            detail = why.partition(": ")[2]
+            parts.append(
+                f"{path} could not be read to check that it is still the one this setup wrote "
+                f"({detail}), so it was left as it is"
+            )
+        else:
+            parts.append(f"{path} was changed since this setup wrote it, so it was left as it is")
+    return "; ".join(parts) or "nothing was written"
 
 
 # ── 마지막: 서버 없이 도는 진단 ──────────────────────────────────────────────
@@ -2990,10 +3652,51 @@ def advice(plan: Plan, world: World) -> list[str]:
     return lines
 
 
+def _boot_task_state(plan: Plan) -> str:
+    """승격된 단계가 읽어서 확인한 서버 작업의 상태 — `running` · `start-requested` ·
+    `registered`. 요약이 말하지 않으면 등록만 확인된 것으로 친다(H10)."""
+    outcome = plan.boot.outcome if plan.boot is not None else None
+    tasks = outcome.tasks if outcome is not None else {}
+    return tasks.get(plan.label or "", "unreported")
+
+
+def _boot_task_line(plan: Plan) -> str:
+    """부팅 작업의 상태를 읽은 만큼만 말한다 — 「돈다」는 `Running` 으로 읽었을 때만(H10)."""
+    state = _boot_task_state(plan)
+    who = "as this account, with no password and no administrator rights"
+    if state == "running":
+        return (
+            "the boot task is registered and started — the server runs now and at every boot, "
+            f"{who}.\n"
+        )
+    if state == "start-requested":
+        return (
+            "the boot task is registered and was asked to start, but it was not seen running yet "
+            f"(not confirmed) — it runs at every boot, {who}; check the status below.\n"
+        )
+    if state == "unreported":  # 승격된 쪽이 작업 상태를 말하지 않았다 — 등록만 됐다고도 하지 않는다
+        return (
+            "the boot task was handled by the administrator step, but it did not report the "
+            f"task's state — check it with the lines below; it runs at every boot, {who}.\n"
+        )
+    return (
+        "the boot task is registered but it was not started now — the server starts at the next "
+        f"boot, {who}; start it with the line below.\n"
+    )
+
+
 def _task_report(plan: Plan, err: TextIO) -> None:
     """부팅 작업을 등록하고 다루는 줄 — 사람이 친다(setup 은 아무것도 등록하지 않는다)."""
     assert plan.service is not None
     task = core.task_lines(plan.label or "", plan.service)
+    if plan.boot is not None:  # 서버 역할: 승격된 단계가 등록하고 시작했다
+        err.write(_boot_task_line(plan))
+        err.write("later, in an administrator PowerShell window:\n")
+        err.write(f"  status:  {task['status']}\n")
+        err.write(f"  stop:    {task['end']}   (running jobs are killed)\n")
+        err.write(f"  start:   {task['start']}\n")
+        err.write(f"  log:     {plan.log}\n")
+        return
     err.write("next — register the boot task yourself (setup registers nothing).\n")
     err.write("type this line in an administrator PowerShell window:\n")
     err.write(f"  {task['register']}\n")
@@ -3032,6 +3735,10 @@ def _report(plan: Plan, world: World) -> None:
     out.flush()
     for w in plan.warnings:
         err.write(f"warning: {w}\n")
+    if plan.boot is not None and plan.boot.outcome is not None:
+        err.write("the administrator step (one prompt) did:\n")
+        for line in plan.boot.outcome.lines:
+            err.write(f"  {line}\n")
     job = plan.pair
     if job is not None:
         if job.problem is not None:  # ⑥ 주소 확인 실패 — 파일은 남았다
@@ -3094,6 +3801,10 @@ def _report(plan: Plan, world: World) -> None:
     windows = world.platform == "win32"
     if windows:
         lines = core.task_remove_lines(plan.label, plan.service, [f.path for f in plan.files])
+        if plan.boot is not None and plan.port:
+            # 규칙을 이름으로 지우지 않는다 — 기록이 말하는 rcm 의 것만 지우는 것은 이 명령이다
+            who = core.rcm_invocation(plan.rcm, windows=True)
+            lines.insert(2, f"{who} setup --revert-network")
         removal = "\n  ".join(["to remove, in this order:", *lines])
     if plan.manager is not None and plan.installed is not None and plan.service is not None:
         err.write(f"{core.REMOVE_NOTE}\n")
@@ -3114,6 +3825,8 @@ def _report(plan: Plan, world: World) -> None:
         err.write(f"then: add your token and run `{doctor}`\n")
     elif token_first:
         err.write(f"then: put the worker token in, {start}, and run `{doctor}`\n")
+    elif plan.boot is not None:
+        err.write(f"then: add a token and run `{doctor}`\n")  # 서버는 이미 떠 있다
     else:
         err.write(f"then: start the service, add a token, and run `{doctor}`\n")
     err.flush()
@@ -3166,6 +3879,56 @@ def _one_line(e: BaseException) -> str:
     return f"{type(e).__name__}: {first}" if first else type(e).__name__
 
 
+def _revert_network(args: argparse.Namespace, world: World) -> int:
+    """`rcm setup --revert-network`(M17 §4.5, WM126 · WM178) — setup 이 방화벽 · 망 범주에 한 일을
+    되돌린다. 이미 승격된 창이면 여기서 하고, 아니면 UAC 를 한 번 띄운다. 무엇을 되돌릴지는 승격된
+    쪽이 `%ProgramData%\\rcm\\installed.json` 으로 정한다 — 여기서는 「되돌려라」 만 보낸다. 끝나면
+    표시(`revert-wanted`)를 지운다."""
+    if world.platform != "win32":
+        _say(world, "rcm: --revert-network is for Windows — there is nothing to revert here")
+        return EXIT_USAGE
+    plain = build_parser().parse_args(["--revert-network"])
+    other = sorted(
+        "--" + dest.replace("_", "-")
+        for dest, value in vars(args).items()
+        if dest != "revert_network" and value != getattr(plain, dest, value)
+    )
+    if other:
+        _say(
+            world,
+            f"rcm: --revert-network takes no other option ({', '.join(other)}) — it only undoes "
+            "what setup changed",
+        )
+        return EXIT_USAGE
+    request = elevated.Request(run_id=secrets.token_hex(16), user_sid="", mode="revert")
+    try:
+        outcome = world.run_here(request) if world.is_elevated() else world.elevate(request)
+    except KeyboardInterrupt:
+        _say(world, "\nrcm: interrupted — the administrator step may have finished")
+        return EXIT_INTERRUPTED
+    for line in outcome.lines:
+        _say(world, line)
+    if outcome.code == 0 and outcome.unwritten:  # 요약이 없으면 되돌렸는지 읽어 확인하지 못했다
+        _say(
+            world,
+            "rcm: the revert ran, but its summary could not be written — the mark was kept; "
+            "run `rcm setup --revert-network` again to see where it stands",
+        )
+        return EXIT_FAILED
+    if outcome.code == 0:
+        try:
+            world.clear_revert()
+        except OSError as e:  # 표시가 남으면 다음 setup 이 또 되돌리려 한다(M12)
+            _say(
+                world,
+                f"rcm: the revert is done, but its mark could not be deleted ({_one_line(e)}) — "
+                f"delete {_revert_mark_text()} yourself",
+            )
+            return EXIT_FAILED
+        return EXIT_OK
+    return EXIT_FAILED
+
+
 def run(args: argparse.Namespace, world: World, _redo: _Redo | None = None) -> int:
     """setup 의 맨 바깥 경계. 예상 못 한 예외도 traceback 이 아니라 한 줄이고, 그 한 줄은 디스크에
     남은 것을 말한다(P3 v2-3 · v2-11).
@@ -3184,6 +3947,8 @@ def run(args: argparse.Namespace, world: World, _redo: _Redo | None = None) -> i
     묻지 않고 메인이 되는 실행은 계획 · 서비스 조회 · 포트 조회를 모두 마친 뒤 쓰기 바로 앞에서
     한 번 더 찾는다(M9 §4.1 8). 그 사이에 메인이 보였으면 쓰지 않고 `_Redo` 로 M8 의 길을 다시
     탄다 — 메인이 되었다는 말은 쓴 뒤에만 한다."""
+    if getattr(args, "revert_network", False):
+        return _revert_network(args, world)
     plan: Plan | None = None
     chosen: Chosen | None = None
     original = args
@@ -3213,6 +3978,7 @@ def run(args: argparse.Namespace, world: World, _redo: _Redo | None = None) -> i
         return EXIT_USAGE
     try:
         plan = _plan(args, world, chosen)
+        _refuse_same_destination(plan, world)  # mutcheck: setup-two-files-one-destination
         _refuse_symlinked_pair_config(plan)  # mutcheck: setup-pair-writes-over-a-link
         if knocking:
             _knock_check_free(args, plan)  # ① 알리기 · 신청 전에(LF81, 종료 2)
@@ -3232,11 +3998,13 @@ def run(args: argparse.Namespace, world: World, _redo: _Redo | None = None) -> i
             if auto:
                 _recheck_before_write(world)  # 쓰기 바로 앞 — 메인이 보이면 `_Redo`
                 _check_free(args, plan)  # 그 찾기 동안 다른 실행이 파일을 만들었으면 덮지 않는다
-            _write(plan)  # ⑤
+            written = _write(plan)  # ⑤
             if plan.pair is not None:
                 plan.pair.written = True
             if world.on_written is not None:
                 world.on_written(plan)
+            if plan.boot is not None:  # UAC 한 번 — 잠금을 쥔 채로 되돌릴지 정할 때까지(N2)
+                _apply_boot(plan, world, written)
     except _Redo as again:
         return run(original, world, again)
     except SetupUsage as e:
