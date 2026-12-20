@@ -108,9 +108,12 @@ class MoveSpec:
 
 @dataclass(frozen=True)
 class SshdSpec:
-    """OpenSSH 서버를 깔고 키 전용으로 설정한다(§4.4). `user` 는 `sshd -T` 가 보는 계정이다."""
+    """OpenSSH 서버를 깔고 키 전용으로 설정한다(§4.4). `user` 는 `sshd -T` 가 보는 계정이다.
+    `remove` 는 `-Uninstall` 이 「OpenSSH 서버도 지울까요」에 예라고 했을 때다 — rcm 이 깐 것만
+    지운다(WM100)."""
 
     user: str
+    action: str = "install"
 
 
 @dataclass(frozen=True)
@@ -322,8 +325,8 @@ def problem(req: object) -> str | None:
         or req.network
         or req.restart
         or req.move
-        or req.sshd
-        or req.admin_key
+        or (req.sshd and req.sshd.action != "remove")
+        or (req.admin_key and req.admin_key.action != "remove")
     ):
         return "a revert asks for nothing else"
     if req.mode == "key" and (
@@ -394,6 +397,8 @@ def _install_problem(req: Request) -> str | None:
     if req.sshd is not None:
         if not isinstance(req.sshd, SshdSpec) or _SSHD_USER.fullmatch(req.sshd.user or "") is None:
             return "the sshd account is not a plain name"
+        if req.sshd.action not in ("install", "remove"):
+            return "the sshd action is not install or remove"
     spec = req.admin_key
     if spec is not None:
         if not isinstance(spec, AdminKeySpec) or spec.action not in _ACTIONS:
@@ -745,7 +750,7 @@ class _Run:
         if req.mode == "revert" or req.revert:
             found.append(("the revert", self.revert))
         if req.mode == "revert":
-            return found
+            return found + self.tail()
         for spec in req.tasks:
             found.append((f"the task {spec.label}", lambda spec=spec: self.task(spec)))
         for spec in req.prepare:
@@ -757,9 +762,14 @@ class _Run:
             found.append(("the firewall rules", lambda: self.firewall(port)))
         if req.network:
             found.append(("the network category", self.network))
-        if req.sshd is not None:
+        return found + self.tail()
+
+    def tail(self) -> list[tuple[str, Callable[[], None]]]:
+        """sshd 와 관리자 키 — 키는 sshd 가 뜬 뒤에 받는다(`fetch_main_key` 는 sshd 가 먼저다)."""
+        found: list[tuple[str, Callable[[], None]]] = []
+        if self.req.sshd is not None:
             found.append(("the OpenSSH server", self.sshd))
-        if req.admin_key is not None:
+        if self.req.admin_key is not None:
             found.append(("the administrator key", self.admin_key))
         return found
 
@@ -918,7 +928,13 @@ class _Run:
             self.store.update(lambda d: d.setdefault("ssh", {}).__setitem__("sshd", dict(doc)))
 
         self.risky = True
-        res = win_sshd.run(self.world.sshd_world(), win_sshd.Record(get, put), spec.user)
+        if spec.action == "remove":
+            res = win_sshd.remove(self.world.sshd_world(), win_sshd.Record(get, put))
+            if res.removed:
+                self.store.update(lambda d: d.get("ssh", {}).pop("sshd", None))
+                res.changed.append("dropped the OpenSSH server from the record")
+        else:
+            res = win_sshd.run(self.world.sshd_world(), win_sshd.Record(get, put), spec.user)
         self.risky = False
         for text in res.changed:
             self.mark(text)
@@ -927,7 +943,11 @@ class _Run:
         if not res.ok:
             self.stop(res.lines[-1] if res.lines else "the OpenSSH server could not be set up")
         if res.changed:
-            self.did("set up the OpenSSH server for keys only")
+            self.did(
+                "removed the OpenSSH server"
+                if spec.action == "remove"
+                else "set up the OpenSSH server for keys only"
+            )
 
     def admin_key(self) -> None:
         spec = self.req.admin_key
@@ -2196,13 +2216,18 @@ def step_names(req: Request) -> list[str]:
     names = ["the move"] if req.move is not None else []
     names += ["the revert"] if req.mode == "revert" or req.revert else []
     if req.mode == "revert":
-        return names
+        return names + _tail_names(req)
     names += [f"the task {spec.label}" for spec in req.tasks]
     names += [f"the prepared task {spec.label}" for spec in req.prepare]
     if req.port is not None:
         names.append("the firewall rules")
     if req.network:
         names.append("the network category")
+    return names + _tail_names(req)
+
+
+def _tail_names(req: Request) -> list[str]:
+    names = []
     if req.sshd is not None:
         names.append("the OpenSSH server")
     if req.admin_key is not None:

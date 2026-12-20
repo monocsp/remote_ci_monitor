@@ -342,3 +342,42 @@ def test_wm173_the_revert_runs_before_the_new_rules_are_made(pd, sec):
     assert kinds == ["firewall_remove", "firewall_remove", "firewall_new", "firewall_new"]
     assert set(world.rules) == set(names)  # 새로 만든 규칙이 남는다
     assert installed.shape_problem(record(pd)) is None
+
+
+# ── -Uninstall(WM100 · WM137) ────────────────────────────────────────────────
+
+
+def test_wm100_the_uninstall_request_removes_the_rcm_sshd_and_its_key_line_in_one_step(pd, sec):
+    seed(pd, sec, {"worker_sid": ME, "ssh": {"sshd": {"state": "installed", "before": "absent"}}})
+    world = World()
+    world.keys.text = "ssh-rsa AAAAother keep\n"
+    go(pd, world, request(mode="key", admin_key=good_spec()))
+    world.sshd = SshdWorld(feature="present", config=b"Include rcm.conf\nPort 22\n")
+    world.sshd.files["rcm.conf"] = b"x"
+    req = request(
+        mode="revert",
+        sshd=elevated.SshdSpec(user="me", action="remove"),
+        admin_key=elevated.AdminKeySpec(action="remove"),
+    )
+    assert elevated.problem(req) is None
+    out = go(pd, world, req)
+    assert out.code == 0, out.lines
+    assert world.sshd.state == "absent" and "rcm.conf" not in world.sshd.files
+    assert world.keys.text == "ssh-rsa AAAAother keep\n"
+    got = record(pd)
+    assert "sshd" not in got.get("ssh", {}) and "admin_key" not in got.get("ssh", {})
+
+
+def test_wm100_the_uninstall_leaves_an_sshd_that_rcm_did_not_install(pd, sec):
+    seed(pd, sec, {"worker_sid": ME})
+    world = World()
+    world.sshd = SshdWorld(feature="present", config=b"Port 22\n")
+    req = request(mode="revert", sshd=elevated.SshdSpec(user="me", action="remove"))
+    out = go(pd, world, req)
+    assert out.code == 0, out.lines
+    assert world.sshd.state == "present" and "remove_feature" not in world.sshd.calls
+
+
+def test_wm100_a_revert_that_asks_to_install_an_sshd_is_still_refused():
+    req = request(mode="revert", sshd=elevated.SshdSpec(user="me"))
+    assert "revert asks for nothing else" in (elevated.problem(req) or "")

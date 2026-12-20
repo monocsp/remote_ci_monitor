@@ -80,6 +80,11 @@ class Sshd:
             winnet.PREAMBLE + f"Add-WindowsCapability -Online -Name '{CAPABILITY}' | Out-Null\n"
         )
 
+    def remove_feature(self) -> None:
+        self.world._ps(
+            winnet.PREAMBLE + f"Remove-WindowsCapability -Online -Name '{CAPABILITY}' | Out-Null\n"
+        )
+
     def _service(self, script: str) -> None:
         self.world._ps(winnet.PREAMBLE + script + "\n")
 

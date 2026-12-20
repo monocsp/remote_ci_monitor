@@ -268,3 +268,11 @@ class KeyWorld:
     def confirm(self, text: str) -> bool:
         self.shown.append(text)
         return self.answer
+
+
+def _remove_feature(self) -> None:
+    self.calls.append("remove_feature")
+    self.state = "absent"
+
+
+SshdWorld.remove_feature = _remove_feature

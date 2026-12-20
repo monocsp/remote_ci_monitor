@@ -76,6 +76,8 @@ class Result:
     """이번 실행이 `rcm.conf` · `Include` 를 썼다"""
     foreign: bool = False
     """사람의 sshd 다 — 설정을 쓰지 않았다"""
+    removed: bool = False
+    """`remove` 가 기능까지 지웠다 — 기록을 지울 때다"""
 
 
 def with_include(text: str) -> str:
@@ -196,3 +198,43 @@ def _undo(world: Any, config: bytes | None, conf: bytes | None, res: Result) -> 
         world.service_restart()
     except OSError:
         res.lines.append("sshd could not be restarted with the old settings; restart it by hand")
+
+
+def without_include(text: str) -> str:
+    """`Include rcm.conf` 줄을 뺀다. 다른 줄은 바이트 그대로다."""
+    return _drop(text)
+
+
+def _drop(text: str) -> str:
+    lines = text.splitlines(keepends=True)
+    return "".join(ln for ln in lines if not _INCLUDE.match(ln.rstrip("\r\n")))
+
+
+def remove(world: Any, record: Record) -> Result:
+    """`-Uninstall` 이 「OpenSSH 서버도 지울까요」에 예라고 했을 때(WM100). rcm 이 깐 sshd 만
+    지운다 — 사람의 것은 건드리지 않는다. `rcm.conf` 와 `Include` 줄을 먼저 치우고 서비스를
+    멈춘 뒤 기능을 지운다. 기록은 부르는 쪽이 `res.removed` 를 보고 지운다."""
+    res = Result()
+    if not rcm_installed(record.get()):
+        res.lines.append("the OpenSSH server was not installed by rcm; it was left as it is")
+        return res
+    try:
+        config = world.read("sshd_config")
+        if config is not None:
+            text = _decode(config)
+            if without_include(text) != text:
+                world.write("sshd_config", without_include(text).encode("utf-8"))
+                res.changed.append("took the Include line out of sshd_config")
+        if world.read(CONF) is not None:
+            world.delete(CONF)
+            res.changed.append(f"deleted {CONF}")
+        world.service_stop()
+        world.remove_feature()
+        res.changed.append("removed the OpenSSH server feature")
+    except OSError as e:
+        res.ok = False
+        res.lines.append(f"cannot remove the OpenSSH server ({e.strerror or e})")
+        return res
+    res.removed = True
+    res.lines.append("removed the OpenSSH server that rcm had installed")
+    return res

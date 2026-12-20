@@ -352,3 +352,35 @@ def test_wm34_a_second_holder_of_the_state_lock_waits_and_then_gives_up(tmp_path
                 raise AssertionError("the lock was taken twice")
     with ssh_offer.state_lock(tmp_path):  # 놓은 뒤에는 쥘 수 있다
         pass
+
+
+# ── 지우기(WM100) ────────────────────────────────────────────────────────────
+
+
+def test_wm100_the_uninstall_takes_the_include_and_the_conf_out_and_removes_the_feature():
+    world, rec = SshdWorld(), Rec()
+    win_sshd.run(world, rec.handle(), USER)
+    world.files["sshd_config"] += b"Match User x\n  X11Forwarding no\n"
+    out = win_sshd.remove(world, rec.handle())
+    assert out.ok and out.removed, out.lines
+    assert b"Include rcm.conf" not in world.files["sshd_config"]
+    assert b"Match User x\n  X11Forwarding no\n" in world.files["sshd_config"]
+    assert "rcm.conf" not in world.files and world.state == "absent"
+    calls = world.calls
+    assert calls[::-1].index("service_stop") < calls[::-1].index("delete:rcm.conf")
+
+
+def test_wm100_an_sshd_that_rcm_did_not_install_is_not_removed():
+    world = SshdWorld(feature="present", config=b"Port 22\n")
+    out = win_sshd.remove(world, Rec().handle())
+    assert out.ok and not out.removed
+    assert world.state == "present" and "remove_feature" not in world.calls
+    assert world.files["sshd_config"] == b"Port 22\n"
+    before = Rec({"state": "installed", "before": "present"})
+    assert not win_sshd.remove(world, before.handle()).removed
+
+
+def test_wm100_an_installing_record_is_not_taken_for_an_installed_one():
+    world = SshdWorld(feature="present", config=b"Port 22\n")
+    rec = Rec({"state": "installing", "before": "absent"})
+    assert not win_sshd.remove(world, rec.handle()).removed
