@@ -1,4 +1,4 @@
-"""M17 PR8 — the live script `scripts/acceptance/m17_pr8_live.sh` lists exactly the live rows of the PR."""
+"""M17 PR8 — the live script `m17_pr8_live.sh` lists exactly the live rows of the PR."""
 
 from __future__ import annotations
 
