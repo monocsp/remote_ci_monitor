@@ -180,3 +180,99 @@ def test_r7_a_task_of_another_config_or_role_is_not_a_twin():
     assert not elevated.keeper_twins(
         standby, standby, lambda name: name
     )  # 같은 꼴은 쌍둥이가 아니다
+
+
+# ── R5: 준비됐다는 것은 PR7 의 비교가 같다고 본다는 뜻이다 ──────────────────────────────
+
+from remote_ci_monitor import install  # noqa: E402
+from test_m17_pr7_setup import SID  # noqa: E402
+from test_m17_pr8_round1_prepare import FakeTasks, forbidden, prepared_xml  # noqa: E402,F401
+
+
+@pytest.fixture
+def tasks(monkeypatch):
+    fake = FakeTasks()
+    monkeypatch.setattr(
+        install,
+        "SYSTEM",
+        install.System(
+            run=fake.run,
+            task_xml=fake.xml,
+            task_state=lambda label: fake.state.get(
+                label, "Ready" if label in fake.tasks else None
+            ),
+            sid=lambda: SID,
+            account_sid=lambda name: SID,
+            rcm_python=lambda command: (
+                True
+            ),  # 옆에 rcm.exe 가 있는 다른 파이썬도 「rcm 의」로 읽는다
+            pythonw=lambda: PYTHONW,
+            system_folder=lambda: r"C:\Windows\System32",
+            sleep=lambda seconds: None,
+            elevate=forbidden,
+            run_elevated=forbidden,
+        ),
+    )
+    return fake
+
+
+def retell(raw: bytes, old: str, new: str) -> bytes:
+    text = raw.decode("utf-16")
+    assert old in text, old
+    return b"\xff\xfe" + text.replace(old, new, 1).replace("\ufeff", "").encode("utf-16-le")
+
+
+@pytest.mark.parametrize(
+    ("change", "word"),
+    [
+        (lambda raw: retell(raw, PYTHONW, r"C:\Other\venv\Scripts\pythonw.exe"), "program"),
+        (lambda raw: retell(raw, "</Settings>", "<Enabled>false</Enabled></Settings>"), "settings"),
+        (
+            lambda raw: retell(
+                raw, "</Actions>", "<Exec><Command>calc.exe</Command></Exec></Actions>"
+            ),
+            "actions",
+        ),
+        (lambda raw: retell(raw, "LeastPrivilege", "HighestAvailable"), "rights"),
+        (lambda raw: retell(raw, "S4U", "InteractiveToken"), "logon"),
+        (
+            lambda raw: retell(
+                raw, "<Arguments>", r"<WorkingDirectory>C:\x</WorkingDirectory><Arguments>"
+            ),
+            "directory",
+        ),
+        (
+            lambda raw: retell(
+                raw,
+                "<MultipleInstancesPolicy>IgnoreNew",
+                "<AllowStartOnDemand>false</AllowStartOnDemand><MultipleInstancesPolicy>IgnoreNew",
+            ),
+            "settings",
+        ),
+        (
+            lambda raw: retell(
+                raw,
+                "</Triggers>",
+                "<LogonTrigger><Enabled>true</Enabled></LogonTrigger></Triggers>",
+            ),
+            "triggers",
+        ),
+    ],
+)
+def test_r5_a_task_that_is_not_what_rcm_registers_is_not_prepared(tasks, tmp_path, change, word):
+    cfg = tmp_path / "server.toml"
+    raw = prepared_xml(cfg)
+    assert install.prepared_task_problem(SERVER, role="serve", config=cfg) is not None  # 등록 전
+    tasks.tasks[SERVER] = raw
+    assert install.prepared_task_problem(SERVER, role="serve", config=cfg) is None  # 대조
+    tasks.tasks[SERVER] = change(raw)
+    why = install.prepared_task_problem(SERVER, role="serve", config=cfg)
+    assert why is not None and word in why, why
+
+
+def test_r5_without_a_known_python_nothing_is_called_prepared(tasks, tmp_path, monkeypatch):
+    cfg = tmp_path / "server.toml"
+    tasks.tasks[SERVER] = prepared_xml(cfg)
+    monkeypatch.setattr(install.SYSTEM, "pythonw", lambda: None)
+    why = install.prepared_task_problem(SERVER, role="serve", config=cfg)
+    assert why is not None and "pythonw" in why

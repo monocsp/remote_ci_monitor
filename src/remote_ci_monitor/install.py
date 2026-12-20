@@ -89,6 +89,10 @@ class System:
     account_sid: Callable[[str], str] = field(default_factory=lambda: winapi.account_sid)
     #: 작업의 프로그램이 rcm 의 파이썬(이 실행의 것이거나 `rcm.exe` 가 옆에 있는 가상환경)인가
     rcm_python: Callable[[str], bool] = field(default_factory=lambda: _is_rcm_python)
+    #: 이 설치가 작업에 쓰는 `pythonw.exe` — 준비된 작업은 정확히 이것을 띄운다(R5). 없으면 None
+    pythonw: Callable[[], str | None] = field(
+        default_factory=lambda: lambda: rcm_setup.find_pythonw()
+    )
     #: `C:\Windows\System32` — `schtasks` · `cmd` 의 자리(PATH 를 믿지 않는다)
     system_folder: Callable[[], str] = field(default_factory=lambda: winapi.system_folder)
     #: 작업이 멈추기를 기다리는 사이(초) — 시험은 시계를 손으로 민다
@@ -370,7 +374,42 @@ def prepared_task_problem(label: str, *, role: str, config: Path | str) -> str |
         return f"the task {label} does not run {what} the way rcm sets it up"
     if not _same_config(line.config, str(config)):
         return f"the task {label} points at {line.config}, not at {config}"
-    return None
+    return _differs_from_registered(label, facts, role=role, config=config)
+
+
+def _differs_from_registered(
+    label: str, facts: core_setup.TaskFacts, *, role: str, config: Path | str
+) -> str | None:
+    """등록된 작업이 이 설치가 등록하는 작업과 PR7 의 비교(`elevated.task_differences`)로 같은가 —
+    같은 파이썬 · 계정 · 설정 · 권한 · 방아쇠 · 설정값 · 동작 하나. 대기 꼴과 보통 꼴만 달라도
+    된다(R5). 다르거나 이 설치가 쓰는 `pythonw.exe` 를 모르면 까닭 한 줄이다."""
+    try:
+        pythonw = SYSTEM.pythonw()
+        mine = SYSTEM.sid()
+    except OSError as e:
+        return f"cannot tell which account and python rcm registers the task for ({e})"
+    if not pythonw:
+        return f"cannot tell which pythonw.exe rcm registers, so the task {label} is unchecked"
+    kind = "server" if role == "serve" else "worker"
+    forms = []
+    for standby in (True, False):
+        try:
+            xml = core_setup.task_xml(
+                command=pythonw,
+                arguments=core_setup.keeper_arguments(config, role, standby=standby),
+                user=mine,
+                label=label,
+                role=kind,
+            )
+        except ValueError as e:
+            return f"the task {label} cannot be checked ({e})"
+        forms.append(
+            elevated.task_differences(facts, core_setup.task_facts(xml), SYSTEM.account_sid)
+        )
+    if any(not words for words in forms):
+        return None
+    words = min(forms, key=len)
+    return f"the task {label} is not the one rcm registers ({', '.join(words)} differ)"
 
 
 def start_prepared_task(label: str, *, role: str, config: Path | str) -> None:

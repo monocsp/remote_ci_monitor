@@ -339,6 +339,7 @@ def tasks(monkeypatch):
             sid=lambda: SID,
             account_sid=lambda name: SID,
             rcm_python=lambda command: True,
+            pythonw=lambda: PYTHONW,
             system_folder=lambda: r"C:\Windows\System32",
             sleep=lambda seconds: None,
             elevate=forbidden,
