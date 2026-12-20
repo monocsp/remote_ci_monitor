@@ -160,6 +160,10 @@ of a key bumps that number and is listed here.
   An accepted `/End` is recorded as asked to stop; "stopped" is written after the stopped state
   was read. The exit code 4 line says `the administrator step changed nothing`, so a failed
   restore of a file cannot contradict it. (M17)
+- **An ordinary setup never turns an unresolved network record into a change either.** A record
+  that only says setup was about to set a network to Private stays as it is when the network reads
+  Private, with a line saying so; only the change this run made and confirmed is recorded as
+  changed, so a later revert cannot set a network Public that the user made Private. (M17)
 - **`rcm leave` works on a Windows worker.** It removes the worker's settings and data under
   `%LOCALAPPDATA%\rcm` like on macOS and Linux. A file that another program holds open is not deleted
   in place: the result names it, the leave marker stays, and the next start of the worker or the next

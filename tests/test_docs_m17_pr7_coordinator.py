@@ -71,6 +71,8 @@ EN = [
     # R7: 쪽지는 첫 변경 앞에 · 풀지 못한 의도는 되돌리지 않는다
     "writes that note into the record before its first change",
     "the revert leaves the network as it is, keeps the record and exits 1",
+    # R8
+    "does not record the network as changed",
     "end with `rcm setup --revert-network`, not with firewall commands",
     # R3: 막힌 항목을 손으로 지우는 법
     "To remove a stuck network entry by hand, an administrator opens "
@@ -111,6 +113,8 @@ KO = [
     # R7
     "관리자 단계가 첫 변경 앞에 그 쪽지를 기록에 적으므로",
     "네트워크를 그대로 두고 기록을 남기며 종료 코드 1 로 끝난다",
+    # R8
+    "그 네트워크를 바꾼 것으로 기록하지 않는다",
     "끝은 방화벽 명령이 아니라 `rcm setup --revert-network` 이다",
     "다른 옵션은 받지 않는다.",
     "그 어댑터가 지금 다른 네트워크에 있으면 되돌리지 않고",

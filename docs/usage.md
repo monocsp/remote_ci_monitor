@@ -543,7 +543,9 @@ reverted: its record stays, the line says `not reverted`, and the command exits 
 network and run it again. A record that only says "about to set this network to Private" is not
 reverted either when the network reads Private: the user may have set it, so the revert leaves the
 network as it is, keeps the record and exits 1; set the network back to Public in the Windows network
-settings yourself if rcm set it, then run the revert again to drop the record. If setup cannot read `installed.json` while a revert is waiting, it does
+settings yourself if rcm set it, then run the revert again to drop the record. An ordinary setup
+does the same: it keeps such a record when the network reads Private, says so, and does not record
+the network as changed. If setup cannot read `installed.json` while a revert is waiting, it does
 not set any network back in that run, keeps the revert mark and says to run `rcm setup
 --revert-network` later; if the mark cannot be deleted after a revert, setup says so and exits 1.
 The removal lines setup prints end with `rcm setup --revert-network`, not with firewall commands. To
