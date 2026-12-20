@@ -9,8 +9,12 @@ from __future__ import annotations
 
 import pytest
 
-from remote_ci_monitor import install, winnet
+from handover_support import fake_services  # noqa: F401
+from remote_ci_monitor import become, install, winnet
+from test_e2e_handover import LOGS, Bed, seed_files, srv  # noqa: F401
 from test_m17_pr7_elevated import pd, sec  # noqa: F401 — 픽스처
+from test_m17_pr8_become import fake_private, iso, win_target, windows_bed  # noqa: F401
+from test_m17_pr8_round2_staging import link_dir
 from test_m17_pr8_round2_standby import reader, two_rules
 
 # ── O2: 준비 확인은 ActiveStore(합쳐진 정책)에서 읽는다 ──────────────────────────────────────
@@ -56,3 +60,137 @@ def test_o2_a_rule_present_in_the_active_store_is_prepared(pd, sec, monkeypatch)
     monkeypatch.setattr(install.SYSTEM, "firewall_rule", lambda name: None)  # 저장소는 안 본다
     monkeypatch.setattr(install.SYSTEM, "active_firewall_rule", reader(rules))
     assert install.prepared_ports_live(pd.env) == [9100]
+
+
+# ── O3: 받는 폴더 안의 어느 링크도 따라가지 않고, 임시 파일은 전용 폴더에만 둔다 ─────────────────
+
+
+def test_o3_a_link_in_the_middle_of_the_download_path_is_not_followed(srv, tmp_path):
+    seed_files(srv, LOGS)
+    bed = Bed(tmp_path, srv)
+    bed.make_runner()
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    files = bed.runner._staging() / "files"
+    files.mkdir(parents=True)
+    link_dir(files / "jobs", outside)  # 이어 받는 폴더 안의 한 단계 아래가 링크다
+    assert bed.runner.run() == "rolled_back"
+    assert list(outside.iterdir()) == []  # 링크를 따라 무엇도 쓰지 않았다
+    assert bed.last()["code"] == become.CODE_FETCH
+
+
+def test_o3_a_staging_link_is_refused_before_anything_is_changed_through_it(
+    srv, tmp_path, monkeypatch
+):
+    seed_files(srv, LOGS)
+    bed = Bed(tmp_path, srv)
+    bed.make_runner()
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    staging = bed.runner._staging()
+    bed.server_data.mkdir(parents=True, exist_ok=True)
+    link_dir(staging, outside)
+    touched: list[bool] = []
+    real_private = become.private_folder
+
+    def private(folder):
+        touched.append(become._is_link(folder))  # 링크인 채 권한을 바꾸면 밖의 폴더가 바뀐다
+        real_private(folder)
+
+    monkeypatch.setattr(become, "private_folder", private)
+    assert bed.runner.run() == "rolled_back"
+    assert touched == [] or not any(touched)
+
+
+def test_o3_a_real_file_named_dot_part_is_never_deleted_by_the_sweep(srv, tmp_path):
+    seed_files(srv, LOGS)
+    bed = Bed(tmp_path, srv)
+    bed.make_runner()
+    bed.server_data.mkdir(parents=True, exist_ok=True)
+    staging = bed.runner._staging()
+    files = staging / "files" / "jobs" / "1"
+    files.mkdir(parents=True)
+    real = files / "report.part"  # 받은 트리에 원래 있던 파일이다
+    real.write_bytes(b"belongs to the tree")
+    longer = files / "report.part-0123456789ab"
+    longer.write_bytes(b"also the tree's")
+    bed.runner._check_staging()
+    assert real.read_bytes() == b"belongs to the tree"
+    assert longer.read_bytes() == b"also the tree's"
+
+
+def test_o3_leftovers_in_the_part_folder_are_swept_and_a_link_there_is_not_followed(srv, tmp_path):
+    seed_files(srv, LOGS)
+    bed = Bed(tmp_path, srv)
+    bed.make_runner()
+    bed.server_data.mkdir(parents=True, exist_ok=True)
+    staging = bed.runner._staging()
+    folder = staging / "files" / "jobs" / ".rcm-part"
+    folder.mkdir(parents=True)
+    (folder / "aaaaaaaaaaaa.part").write_bytes(b"half")
+    (folder / "cccccccccccc").write_bytes(b"half too")  # 이 폴더 안은 이름을 가리지 않고 치운다
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    (outside / "keep.txt").write_bytes(b"outside")
+    link_dir(folder / "bbbbbbbbbbbb.part", outside)
+    bed.runner._check_staging()
+    assert list(folder.iterdir()) == []
+    assert (outside / "keep.txt").read_bytes() == b"outside"  # 링크의 대상은 건드리지 않았다
+
+
+def test_o3_a_download_leaves_no_temp_file_and_keeps_to_the_part_folder(srv, tmp_path):
+    seed_files(srv, LOGS)
+    bed = Bed(tmp_path, srv)
+    real = bed.client.inner.handover_fetch
+    parts: list[str] = []
+
+    def fetch(what, hid, dest, *, path=None, on_bytes=None):
+        before = {p for p in dest.parent.rglob("*") if p.is_file()}
+        got = real(what, hid, dest, path=path, on_bytes=on_bytes)
+        parts.append(path or what)
+        assert {p for p in dest.parent.rglob("*") if p.is_file()} - before <= {dest}
+        return got
+
+    bed.client.handover_fetch = fetch
+    assert bed.run() == "committed"
+    assert len(parts) >= 3
+    leftovers = [p for p in bed.runner._staging().rglob("*") if ".part" in p.name]
+    assert all(p.parent.name == ".rcm-part" or p.name == ".rcm-part" for p in leftovers)
+
+
+def test_o3_a_part_name_taken_by_someone_else_is_never_written_into_or_deleted(
+    srv, tmp_path, monkeypatch
+):
+    import types
+
+    from remote_ci_monitor import client as client_module
+
+    real_hex = client_module.secrets.token_hex
+    monkeypatch.setattr(
+        client_module,
+        "secrets",
+        types.SimpleNamespace(token_hex=lambda n=32: "0123456789ab" if n == 6 else real_hex(n)),
+    )
+    seed_files(srv, LOGS)
+    bed = Bed(tmp_path, srv)
+    real = bed.client.inner.handover_fetch
+    planted: list = []
+    kept: list[bytes] = []
+
+    def fetch(what, hid, dest, *, path=None, on_bytes=None):
+        taken = dest.parent / ".rcm-part" / "0123456789ab.part"
+        if not planted:
+            taken.parent.mkdir(parents=True, exist_ok=True)
+            taken.write_bytes(b"SOMEONE ELSE")  # 첫 받기 직전에 남이 그 이름을 먼저 차지했다
+            planted.append(taken)
+        try:
+            return real(what, hid, dest, path=path, on_bytes=on_bytes)
+        except FileExistsError:
+            kept.append(taken.read_bytes())  # 우리가 만들지 않은 파일을 지우지 않았다
+            raise
+
+    bed.client.handover_fetch = fetch
+    bed.run()
+    assert planted and kept == [
+        b"SOMEONE ELSE"
+    ]  # 있는 이름 위에는 쓰지 않고 실패했고 지우지 않았다

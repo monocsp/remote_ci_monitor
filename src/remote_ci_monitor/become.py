@@ -12,7 +12,6 @@ import dataclasses
 import hashlib
 import json
 import os
-import re
 import secrets
 import shutil
 import sqlite3
@@ -29,7 +28,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from remote_ci_monitor import __version__, fsops, paths, winapi, winfiles
-from remote_ci_monitor.client import ClientError
+from remote_ci_monitor.client import PART_FOLDER, ClientError
 from remote_ci_monitor.core import handover as ch
 from remote_ci_monitor.core import setup as core_setup
 from remote_ci_monitor.core.status import iso
@@ -128,10 +127,6 @@ def port_is_free(port: int) -> bool:
     finally:
         probe.close()
     return True
-
-
-#: 받다 만 임시 파일의 이름 — `<이름>.part` 나 `<이름>.part-<16진수>`
-_PART_NAME = re.compile(r"\.part(-[0-9a-f]+)?$")
 
 
 def _is_link(path: Path) -> bool:
@@ -850,10 +845,9 @@ class HandoverRunner:
         doc = read_json_file(self._manifest_path()) or {}
         return {k: list(v) for k, v in doc.items() if isinstance(v, list)}
 
-    def _check_staging(self) -> None:
-        """받는 폴더를 지금 다시 믿을 수 있나 본다 — 복사의 처음만이 아니라 이어 받을 때와 봉인 뒤
-        받기도 들어갈 때마다. 링크(심볼릭 링크 · 정션)나 남의 폴더는 거절하고, 이 계정만 여는지
-        다시 읽고, 지난 러너가 남긴 `.part` 는 치운다(R12). 못 믿으면 `OSError`."""
+    def _guard_staging(self) -> None:
+        """받는 폴더의 링크 · 소유자만 본다 — 권한은 바꾸지 않는다. 링크를 따라가 권한을 바꾸기
+        전에 거절하려는 것이다(O3). 못 믿으면 `OSError`."""
         staging = self._staging()
         for folder in (staging, staging / "files"):
             if _is_link(folder):  # mutcheck: win-staging-link-accepted
@@ -862,11 +856,57 @@ class HandoverRunner:
             raise OSError(f"{staging.name} is not a folder")
         if not winapi.IS_WINDOWS and staging.exists() and staging.stat().st_uid != os.getuid():
             raise OSError(f"{staging.name} is owned by someone else")
+
+    def _check_staging(self) -> None:
+        """받는 폴더를 지금 다시 믿을 수 있나 본다 — 복사의 처음만이 아니라 이어 받을 때와 봉인 뒤
+        받기도 들어갈 때마다. 링크(심볼릭 링크 · 정션)나 남의 폴더는 거절하고, 이 계정만 여는지
+        다시 읽고, 지난 러너가 남긴 임시 파일(`.rcm-part/` 안)은 치운다(R12 · O3). 못 믿으면
+        `OSError`."""
+        self._guard_staging()
+        staging = self._staging()
         private_folder(staging)  # mutcheck: win-staging-not-checked-on-resume
         if staging.is_dir():
-            for stale in staging.rglob("*.part*"):
-                if _PART_NAME.search(stale.name) and (_is_link(stale) or stale.is_file()):
-                    fsops.unlink(stale, missing_ok=True)
+            self._sweep_parts(staging)
+
+    @staticmethod
+    def _sweep_parts(root: Path) -> None:
+        """받는 폴더 아래의 모든 임시 폴더(`.rcm-part/`) 안을 비운다 — 링크는 따라가지 않고 그것만
+        지운다. 그 밖의 이름(받은 트리의 `foo.part` 따위)은 건드리지 않는다(O3)."""
+        for here, dirs, _files in os.walk(root, followlinks=False):
+            for name in list(dirs):
+                folder = Path(here) / name
+                if _is_link(folder):
+                    dirs.remove(name)  # 링크 폴더 안으로 들어가지 않는다
+                    if name == PART_FOLDER:
+                        fsops.unlink(folder, missing_ok=True)
+                elif name == PART_FOLDER:
+                    dirs.remove(name)
+                    for stale in folder.iterdir():
+                        if _is_link(stale) or stale.is_file():
+                            fsops.unlink(stale, missing_ok=True)
+
+    def _checked_dest(self, rel: str, *, create: bool) -> Path:
+        """`files/<rel>` — 그 위의 모든 폴더가 링크 · 재해석 지점이 아닌 폴더인지 한 단계씩 본다.
+        `create` 면 없는 폴더는 하나씩 만들고 다시 본다. 이어 받는 폴더에 심어 둔 링크를 따라
+        밖에 쓰지 않으려는 것이다(O3). 못 믿으면 `_Rollback(CODE_FETCH)`."""
+        here = self._staging() / "files"
+        try:
+            self._guard_staging()
+            steps = [
+                here,
+                *(here.joinpath(*Path(rel).parts[:i]) for i in range(1, len(Path(rel).parts))),
+            ]
+            for folder in steps:
+                if create and not folder.exists() and not _is_link(folder):
+                    folder.mkdir()
+                if not folder.exists() and not create:
+                    break
+                if _is_link(folder) or not folder.is_dir():  # mutcheck: win-staging-ancestor-link
+                    raise OSError(f"{folder.name} is not a plain folder")
+        except OSError as e:
+            self._log(f"handover {self.hid}: the download folder cannot be trusted — {e}")
+            raise _Rollback(CODE_FETCH) from e
+        return here / rel
 
     def _sync_files(self, phase: str) -> None:
         """`copy` 는 목록의 파일을 받는다(받은 것은 크기와 sum 이 맞으면 건너뛴다). `final` 은
@@ -878,7 +918,6 @@ class HandoverRunner:
             self._log(f"handover {hid}: the download folder cannot be trusted — {e}")
             raise _Rollback(CODE_FETCH) from e
         listing = self._a(self.client.handover_files, hid, phase)
-        files = self._staging() / "files"
         manifest = self._read_manifest()
         want: dict[str, tuple[int, int]] = {}
         for entry in listing:
@@ -892,8 +931,8 @@ class HandoverRunner:
         for rel, (size, mtime) in want.items():
             if self.deps.stopped():  # mutcheck: m13-copy-ignores-stop-per-file
                 raise _Stopped
-            local = files / rel
-            have = local.is_file() and local.stat().st_size == size
+            local = self._checked_dest(rel, create=False)
+            have = not _is_link(local) and local.is_file() and local.stat().st_size == size
             if have and phase == "final":
                 # mutcheck: m9-final-refetches-all
                 skip = manifest.get(rel) == [size, mtime]
@@ -912,13 +951,15 @@ class HandoverRunner:
             if n % 64 == 0:
                 write_json_private(self._manifest_path(), manifest)
         for rel in [r for r in manifest if r not in want]:
-            fsops.unlink((files / rel), missing_ok=True)
+            fsops.unlink(self._checked_dest(rel, create=False), missing_ok=True)
             del manifest[rel]
         write_json_private(self._manifest_path(), manifest)
         if phase == "copy":
             self._done = self._total
 
     def _download(self, rel: str, dest: Path) -> None:
+        dest = self._checked_dest(rel, create=True)  # 받기 직전에 위의 폴더를 한 단계씩 본다(O3)
+
         def count(n: int) -> None:
             if self.deps.stopped():  # mutcheck: m13-copy-ignores-stop-per-chunk
                 raise _Stopped  # `.part` 는 남고 다음 러너가 이 파일을 다시 받는다
@@ -951,6 +992,11 @@ class HandoverRunner:
     def _do_copy(self) -> None:
         self._await(("copying", "draining", "sealed"))
         self._begin_finishing()
+        try:  # 링크를 따라가 권한을 바꾸기 전에 거절한다(O3)
+            self._guard_staging()
+        except OSError as e:
+            self._log(f"handover {self.hid}: the download folder cannot be trusted — {e}")
+            raise _Rollback(CODE_FETCH) from e
         # 평문 DB 와 파일을 받는 곳이다 — Windows 는 첫 바이트부터 이 계정만 연다(B3)
         private_folder(self._staging())  # mutcheck: win-staging-folder-is-public
         self._sync_files("copy")  # 들어갈 때 다시 점검한다(R12)

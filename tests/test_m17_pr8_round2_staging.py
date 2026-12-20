@@ -106,7 +106,7 @@ def test_r12_a_part_name_that_is_already_taken_is_never_written_into(srv, tmp_pa
     refused: list[bool] = []
 
     def fetch(what, hid, dest, *, path=None, on_bytes=None):
-        part = dest.with_name(dest.name + ".part-0123456789ab")
+        part = dest.parent / ".rcm-part" / "0123456789ab.part"  # 3라운드 O3: 전용 폴더의 이름이다
         if refused:
             return real(what, hid, dest, path=path, on_bytes=on_bytes)
         part.parent.mkdir(parents=True, exist_ok=True)
