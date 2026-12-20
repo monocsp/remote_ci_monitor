@@ -153,9 +153,9 @@ def local_health(url: str) -> dict[str, Any] | None:
 
 
 def _prepared_ports() -> list[int]:
-    from remote_ci_monitor import installed
+    from remote_ci_monitor import install
 
-    return installed.prepared_ports()
+    return install.prepared_ports_live()
 
 
 def _task_problem(label: str, role: str, config: Path) -> str | None:
@@ -640,7 +640,7 @@ class HandoverRunner:
             ports = self.deps.prepared_ports()
         except OSError as e:
             raise self._unprepared(
-                f"the record of the administrator step cannot be read ({e})"
+                f"the prepared firewall rules cannot be read or are not as setup made them ({e})"
             ) from None
         if not ports:
             raise self._unprepared("no firewall rule is prepared for a server port")
@@ -1210,6 +1210,14 @@ class HandoverRunner:
         why = self.deps.task_problem(label, "serve", config)
         if why is not None:  # 점검 뒤에 준비가 사라졌다 — 승인으로 물러서지 않고 되돌린다
             self._log(f"handover {self.hid}: the prepared task is not usable now — {why}")
+            raise _Rollback(CODE_NOT_PENDING)
+        try:  # 점검 뒤에 규칙이 사라졌을 수 있다 — 그 포트로 띄우지 않는다(R6)
+            ports = self.deps.prepared_ports()
+        except OSError as e:
+            self._log(f"handover {self.hid}: the firewall rules cannot be read now — {e}")
+            raise _Rollback(CODE_NOT_PENDING) from e
+        if int(self.state["port"]) not in ports:
+            self._log(f"handover {self.hid}: port {self.state['port']} has no prepared rule now")
             raise _Rollback(CODE_NOT_PENDING)
         if self.state.get("retired_main") is not None:
             self.state["retired_service_removed"] = True  # 되돌릴 때 은퇴 모드로 다시 띄울 표시

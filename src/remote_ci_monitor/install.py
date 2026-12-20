@@ -89,6 +89,10 @@ class System:
     account_sid: Callable[[str], str] = field(default_factory=lambda: winapi.account_sid)
     #: 작업의 프로그램이 rcm 의 파이썬(이 실행의 것이거나 `rcm.exe` 가 옆에 있는 가상환경)인가
     rcm_python: Callable[[str], bool] = field(default_factory=lambda: _is_rcm_python)
+    #: 방화벽 규칙 하나를 지금 읽는다 — 없으면 None, 읽지 못하면 `OSError`. 승격은 부르지 않는다(R6)
+    firewall_rule: Callable[[str], dict | None] = field(
+        default_factory=lambda: lambda name: winnet.Real().firewall_rule(name)
+    )
     #: 이 설치가 작업에 쓰는 `pythonw.exe` — 준비된 작업은 정확히 이것을 띄운다(R5). 없으면 None
     pythonw: Callable[[], str | None] = field(
         default_factory=lambda: lambda: rcm_setup.find_pythonw()
@@ -410,6 +414,41 @@ def _differs_from_registered(
         return None
     words = min(forms, key=len)
     return f"the task {label} is not the one rcm registers ({', '.join(words)} differ)"
+
+
+def prepared_ports_live(
+    environ: Mapping[str, str] | None = None,
+    *,
+    read_rule: Callable[[str], dict | None] | None = None,
+) -> list[int]:
+    """메인 교체가 승인 없이 쓸 수 있는 서버 포트 — 기록(`installed.json`)이 만들었다고 적은 규칙이
+    **지금도** rcm 이 만든 모양으로 있는 포트(오름차순). 기록은 설치했었다는 증거일 뿐이다 — 규칙을
+    밖에서 지우거나 프로필을 바꿨으면 그 포트는 준비된 것이 아니다(R6). 규칙을 읽지 못하면
+    `OSError`, 기록에는 있으나 지금 맞지 않는 규칙 때문에 쓸 수 있는 포트가 하나도 없으면 까닭을
+    `OSError` 로 말한다. 승격은 부르지 않는다."""
+    from remote_ci_monitor import installed
+
+    read = read_rule or SYSTEM.firewall_rule
+    recorded = installed.prepared_ports(environ)
+    ready: list[int] = []
+    spoiled: list[str] = []
+    for port in recorded:
+        why = None
+        for name in (f"rcm-tcp-{port}", "rcm-mdns"):
+            rule = read(name)  # 읽지 못하면 `OSError` — 준비됐다고 하지 않는다
+            if rule is None:
+                why = f"firewall rule {name} is gone"
+            elif elevated.rule_differences(name, rule):
+                why = f"firewall rule {name} is not as rcm made it"
+            if why:
+                break
+        if why is None:
+            ready.append(port)
+        else:
+            spoiled.append(why)
+    if recorded and not ready:
+        raise OSError("; ".join(spoiled))
+    return ready
 
 
 def start_prepared_task(label: str, *, role: str, config: Path | str) -> None:

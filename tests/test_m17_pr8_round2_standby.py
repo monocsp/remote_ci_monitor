@@ -276,3 +276,80 @@ def test_r5_without_a_known_python_nothing_is_called_prepared(tasks, tmp_path, m
     monkeypatch.setattr(install.SYSTEM, "pythonw", lambda: None)
     why = install.prepared_task_problem(SERVER, role="serve", config=cfg)
     assert why is not None and "pythonw" in why
+
+
+# ── R6: 방화벽 규칙은 지금 있는 것을 읽어 본다 ─────────────────────────────────────────
+
+from test_m17_pr7_elevated import expected_rule, seed  # noqa: E402
+
+
+def two_rules(pd, sec, port=9100):
+    seed(
+        pd,
+        sec,
+        {
+            "firewall": {
+                "rules": [
+                    {"name": f"rcm-tcp-{port}", "state": "created"},
+                    {"name": "rcm-mdns", "state": "created"},
+                ]
+            }
+        },
+    )
+    return {name: expected_rule(name) for name in (f"rcm-tcp-{port}", "rcm-mdns")}
+
+
+def reader(rules):
+    return lambda name: dict(rules[name]) if name in rules else None
+
+
+def test_r6_a_port_whose_rules_are_there_as_rcm_made_them_is_prepared(pd, sec):
+    rules = two_rules(pd, sec)
+    assert install.prepared_ports_live(pd.env, read_rule=reader(rules)) == [9100]
+
+
+@pytest.mark.parametrize(
+    "spoil",
+    [
+        lambda rules: rules.pop("rcm-tcp-9100"),  # 규칙을 밖에서 지웠다
+        lambda rules: rules.pop("rcm-mdns"),
+        lambda rules: rules["rcm-tcp-9100"].update(enabled="False"),
+        lambda rules: rules["rcm-tcp-9100"].update(profile="Public"),  # 허용 프로필이 바뀌었다
+        lambda rules: rules["rcm-tcp-9100"].update(local_port="9101"),
+        lambda rules: rules["rcm-mdns"].update(action="Block"),
+    ],
+)
+def test_r6_a_rule_removed_or_changed_behind_rcms_back_makes_the_port_unprepared(pd, sec, spoil):
+    rules = two_rules(pd, sec)
+    spoil(rules)
+    with pytest.raises(OSError, match="firewall rule"):
+        install.prepared_ports_live(pd.env, read_rule=reader(rules))
+
+
+def test_r6_a_rule_that_cannot_be_read_is_not_ready(pd, sec):
+    two_rules(pd, sec)
+
+    def broken(name):
+        raise OSError("the firewall did not answer")
+
+    with pytest.raises(OSError, match="did not answer"):
+        install.prepared_ports_live(pd.env, read_rule=broken)
+
+
+def test_r6_only_the_ports_with_live_rules_are_listed(pd, sec):
+    seed(
+        pd,
+        sec,
+        {
+            "firewall": {
+                "rules": [
+                    {"name": "rcm-tcp-9100", "state": "created"},
+                    {"name": "rcm-tcp-9101", "state": "created"},
+                    {"name": "rcm-mdns", "state": "created"},
+                ]
+            }
+        },
+    )
+    rules = {n: expected_rule(n) for n in ("rcm-tcp-9100", "rcm-tcp-9101", "rcm-mdns")}
+    del rules["rcm-tcp-9100"]
+    assert install.prepared_ports_live(pd.env, read_rule=reader(rules)) == [9101]
