@@ -1807,7 +1807,7 @@ def coordinator_here(roles_here: list[str], unreadable: str | None) -> bool:
     return (
         bool(set(roles_here) & set(core.SERVER_ROLES))
         or unreadable is not None
-        or os.path.lexists(server_toml)  # mutcheck: m8-config-flag-is-not-server-toml
+        or os.path.lexists(server_toml)  # mutcheck: m8-every-computer-counts-as-a-coordinator
     )
 
 

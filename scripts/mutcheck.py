@@ -21977,13 +21977,13 @@ MUTANTS = (
     Mutant(
         # `--config` 가 가리키는 파일을 서버 설정으로 본다 — 이미 있는 워커 설정을 갈아 쓰는 서브가
         # 메인으로 읽혀 찾지 않는다(3라운드 Opus #2)
-        name="m8-config-flag-is-not-server-toml",
+        name="m8-every-computer-counts-as-a-coordinator",
         path="src/remote_ci_monitor/setup.py",
         old=(
             "        or os.path.lexists(server_toml)"
-            "  # mutcheck: m8-config-flag-is-not-server-toml\n"
+            "  # mutcheck: m8-every-computer-counts-as-a-coordinator\n"
         ),
-        new="        or True  # mutcheck: m8-config-flag-is-not-server-toml\n",
+        new="        or True  # mutcheck: m8-every-computer-counts-as-a-coordinator\n",
         tests=(
             "tests/test_setup_pick_m8.py::"
             "test_in5_a_worker_config_named_with_config_does_not_make_a_sub_a_main",
@@ -38293,7 +38293,7 @@ MUTANTS = (
         name="win-rollback-stops-a-foreign-task",
         path="src/remote_ci_monitor/become.py",
         old='    # mutcheck: win-rollback-stops-a-foreign-task\n    if not install.end_owned_task(label, role="serve", config=config):\n',  # noqa: E501
-        new="    install.end_prepared_task(label)\n    if False:\n",
+        new="    if not (install.end_prepared_task(label) is None):\n",
         tests=(
             "tests/test_m17_pr8_round2_become.py::test_r11_a_task_that_is_not_ours_is_not_stopped_by_the_rollback",
         ),
@@ -39390,6 +39390,30 @@ MUTANTS = (
         tests=(
             "tests/test_m17_pr8_round6_files.py::test_g1_a_rename_that_only_changes_case_does_not_delete_the_new_file",
             "tests/test_m17_pr8_round6_files.py::test_g1_a_stale_name_that_is_really_gone_is_still_deleted",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 6라운드 G12 — 취소된 launchd 등록이 bootout 뒤에도 enable 을 부른다
+        name="win-launchd-enable-after-cancel",
+        path="src/remote_ci_monitor/install.py",
+        old="""        cancel_point()  # mutcheck: win-launchd-enable-after-cancel
+""",
+        new="""        pass
+""",
+        tests=(
+            "tests/test_m17_pr8_round4_cancel.py::test_mb_a_cancelled_launchd_registration_starts_no_further_call",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 6라운드 G12 — 취소된 launchd 등록이 enable 뒤에도 bootstrap 을 부른다
+        name="win-launchd-bootstrap-after-cancel",
+        path="src/remote_ci_monitor/install.py",
+        old="""        cancel_point()  # mutcheck: win-launchd-bootstrap-after-cancel
+""",
+        new="""        pass
+""",
+        tests=(
+            "tests/test_m17_pr8_round4_cancel.py::test_mb_a_cancelled_launchd_registration_starts_no_further_call",
         ),
     ),
 )

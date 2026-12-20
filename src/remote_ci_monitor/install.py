@@ -213,11 +213,11 @@ def register_service(service_file: Path, *, label: str, manager: str) -> None:
         if loaded == 0:
             cancel_point()  # mutcheck: win-launchd-calls-after-cancel
             SYSTEM.run(["launchctl", "bootout", _gui(label)])  # 올라간 옛 일은 먼저 내린다
-        cancel_point()
+        cancel_point()  # mutcheck: win-launchd-enable-after-cancel
         code, out = SYSTEM.run(["launchctl", "enable", _gui(label)])  # 끊을 때 `disable` 했다
         if code != 0:  # 켜지 않으면 다시 띄워도 재부팅 뒤에 돌아오지 않는다
             raise ServiceError(ci.enable_failed_line(label, out))
-        cancel_point()
+        cancel_point()  # mutcheck: win-launchd-bootstrap-after-cancel
         code, _ = SYSTEM.run(["launchctl", "bootstrap", domain, str(dest)])
         if code != 0:
             raise ServiceError(ci.NO_LOGIN_SESSION)
