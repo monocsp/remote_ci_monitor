@@ -1,18 +1,19 @@
 # M16 작업 명세: rcm-ci 를 [오너 기기](linux 풀)에서도 돌린다
 
-> 이 문서는 M16 의 작업 명세 4판이다. 1판은 격리 검증 1라운드에서 검증자 둘에게 반박 HIGH 2건, MED 7건, LOW 5건을 받았고 2판이 그것을 고쳤다. 2판은 2라운드에서 검증자 둘에게 HIGH 1건, MED 8건, LOW 7건(두 검증자의 합)을 받았고 3판이 그것을 고쳤다(§12.1 의 2라운드 표). 3판은 3라운드에서 검증자 둘에게 HIGH 0건, MED 4건, LOW 9건(두 검증자의 합)을 받았고 이 판이 그것을 고쳤다(§12.1 의 3라운드 표). 4판도 오너가 확인하기 전의 판이다. §11 에서 ⛔ 로 표시한 결정은 오너가 결정 페이지에서 답해야 한다. 이 판은 그 결정들을 기본값으로 두고 썼다.
+> 이 문서는 M16 의 작업 명세 4판이다. 1판은 격리 검증 1라운드에서 검증자 둘에게 반박 HIGH 2건, MED 7건, LOW 5건을 받았고 2판이 그것을 고쳤다. 2판은 2라운드에서 검증자 둘에게 HIGH 1건, MED 8건, LOW 7건(두 검증자의 합)을 받았고 3판이 그것을 고쳤다(§12.1 의 2라운드 표). 3판은 3라운드에서 검증자 둘에게 HIGH 0건, MED 4건, LOW 9건(두 검증자의 합)을 받았고 이 판이 그것을 고쳤다(§12.1 의 3라운드 표). 오너는 2026-12-20 에 결정 페이지의 질문에 모두 답했고 답은 모두 기본값과 같았다. 그래서 질문이 걸린 결정은 확정 2026-12-20 이다(§1, §11). 그 뒤 마지막 라운드의 검증이 MED 2건과 LOW 5건을 냈고 이 판이 그것도 고쳤다(§12.1 의 마지막 라운드 표).
 >
 > 출처는 in 파일 `.verify/handoff/m16/P1-1-in.md` 와 M15 명세(`docs/m15-workplan.md`)의 §3 F32~F35, §4.9, §12, §6 #17 이다. in 파일은 git 이 무시하는 폴더에 있어서 레포에 들어가지 않는다. M15 §12 가 이 명세로 넘긴 시나리오 RQ26~RQ29 는 LC 행으로 받았다(§12.2). M15 §6 #17 은 이 명세를 여는 일을 「대기」로 남겨 두었고 이 명세가 그 일을 연다.
 >
-> 오너의 말을 옮긴다. 오너의 말은 아래 셋뿐이다. 대괄호 안은 이 명세가 가린 기기 이름이다. 공개 레포이기 때문이다(§8).
+> 오너의 말을 옮긴다. 오너의 말은 아래 넷뿐이다. 대괄호 안은 이 명세가 가린 기기 이름이다. 공개 레포이기 때문이다(§8).
 >
 > - 2026-12-16(M15 도중): 「아니면 이 ci 들을 윈도우에서 [오너 기기]에 맡겨서 진행해보는거는 어때?」 in 파일에 따르면 오너는 이 말에 앞서 CI 가 느리다고 했다. [빌드 머신]을 하류 프로젝트의 게이트 잡과 나눠 쓰기 때문이다.
 > - 2026-12-16: M15 의 Q11 에 a 로 답했다. 요청 10 을 1.0.1 에 넣지 않고 1.0.1 뒤에 따로 M16 명세로 나눈다는 답이다.
 > - 2026-12-20: 「M16 명세 진행해」
+> - 2026-12-20: 결정 페이지에 답했다. Q1~Q8 · Q10 · 레인에는 「추천대로」, Q9 에는 「a: 막지 않음」이다.
 >
 > 오너가 늘 지키라고 한 규칙도 이 명세에 걸린다. CI 는 최소로 돌리고 push 는 묶어서 한다. 사람 손이 되도록 적게 들게 한다. 공개 레포에는 오너의 기기 이름과 빌드 머신의 호스트 이름을 쓰지 않는다.
 >
-> 결정 번호는 748 부터 772 까지다. 1판은 765 까지였고 2판이 766~770 을, 3판이 771 을, 4판이 772 를 더했고 771 을 ⛔ 로 바꿨다(§11). M15 §11 은 747 에서 끝나고 `docs` 와 `PLAN.md` 에서 `^| 74[5-9] ` 를 `git grep` 하면 M15 의 745~747 만 나온다. 2026-12-20 에 받아 온 `origin/dev`(기준 커밋과 같다)에서 `git grep -n -E '^[|] ?(76[6-9]|77[0-9]) ' origin/dev -- docs PLAN.md` 를 돌리면 아무 줄도 나오지 않는다. 시나리오 접두어는 `LC` 다. 기준 커밋에서 이 워크트리의 `./.venv/bin/python tools/scenario_trace.py --prefix-usage LC` 를 돌리자 `prefix LC: no test uses it — free for a new workplan` 이라고 답했다.
+> 결정 번호는 748 부터 772 까지다. 1판은 765 까지였고 2판이 766~770 을, 3판이 771 을, 4판이 772 를 더했고 771 을 ⛔ 로 바꿨다. ⛔ 였던 결정은 2026-12-20 오너의 답으로 모두 확정됐다(§11). M15 §11 은 747 에서 끝나고 `docs` 와 `PLAN.md` 에서 `^| 74[5-9] ` 를 `git grep` 하면 M15 의 745~747 만 나온다. 2026-12-20 에 받아 온 `origin/dev`(기준 커밋과 같다)에서 `git grep -n -E '^[|] ?(76[6-9]|77[0-9]) ' origin/dev -- docs PLAN.md` 를 돌리면 아무 줄도 나오지 않는다. 시나리오 접두어는 `LC` 다. 기준 커밋에서 이 워크트리의 `./.venv/bin/python tools/scenario_trace.py --prefix-usage LC` 를 돌리자 `prefix LC: no test uses it — free for a new workplan` 이라고 답했다.
 >
 > 기준 커밋은 `3f4be5eb6804122253fe09081b2a095cf4b3ae5e` 다. 1.0.1 뒤의 origin/dev 이고 명세를 시작할 때 이 워크트리의 HEAD 와 같았다. 이 문서의 `파일:줄` 은 모두 이 커밋의 줄이다. `src/remote_ci_monitor/` 아래의 파일은 헷갈리지 않으면 `config.py` 처럼 파일 이름만 적는다. 감시기 템플릿은 `src/remote_ci_monitor/skills/rcm-ci-connect/templates/` 에 있고 `templates/` 로 줄여 적는다. 명세 PR 의 브랜치는 `docs/m16-rcm-ci-on-linux-pool-workplan` 이다.
 
@@ -36,7 +37,7 @@ M16 은 `rcm-ci` 잡이 [오너 기기](풀 `linux`)에서도 돌 수 있게 한
 - 2단계가 약속하는 것은 하나다. 같은 컴퓨터에서 `rcm-ci` 가 한 번에 하나만 돈다(`concurrency_scope = "host"`). 이 약속에 들지 않는 것이 둘 있다. 하나는 `@local` 레인이다. 하류 프로젝트의 게이트 잡이 쓰는 이 레인도 `rcm-ci` 를 집을 수 있게 되므로 2단계는 M5r 의 결정 188 이 정한 「[하류 프로젝트]의 레인 둘을 건드리지 않는다」를 뒤집는다(Q9). 다른 하나는 [빌드 머신]의 `full` 계획이다. [오너 기기]의 초록은 조상이 되지 않으므로 `full` 계획이 늘 수 있다(E12, Q3). [오너 기기]가 실제로 얼마나 덜어 주는지는 2단계를 켠 뒤 한 주 동안 재고 지금 값은 모두 `—` 다(결정 766).
 - [빌드 머신](macOS)에서는 새 도구 검사, PATH 앞에 `$HOME/.local/bin` 을 두는 일, `umask 022` 가 돌지 않는다. 그것들은 Linux 길에만 걸린다. 도구가 하나라도 빠졌거나 판이 모자라면(Python 3.11 · 3.14, node 22 계열, gitleaks 8.19 이상, 그리고 Rust 시험이나 `mutcheck` 가 도는 판의 cargo 와 cc) 종료 75 이고 상태는 `unavailable` 이다. 토큰이 있는 기기는 `error` 를 올려 `pending` 을 남기지 않는다. 토큰이 없는 기기는 아무것도 올리지 않는다(결정 767 · 772). [빌드 머신]에서 바뀌는 것은 넷이고 단계와 상태 글과 종료 1 은 그대로다. 넷은 `uname` 한 번, `--preflight` 인자, 토큰을 못 읽는 `mutcheck=only` 의 75, 런처가 설치된 스크립트를 못 찾을 때의 75 다(§4.3, 결정 754).
 - [오너 기기]가 꺼져 있으면 잡은 [빌드 머신]으로 간다(2단계). 도는 도중에 죽으면 PR 에 `unavailable · #N · lost` 가 오른다. 그때는 사람이 다시 push 하거나 `rcm run rcm-ci --pool mac2` 로 낸다.
-- 2단계에서 [오너 기기]가 도구를 잃거나 판이 어긋나면 그 기기가 집은 PR 에 `error · unavailable · #N · infra at tools` 가 오른다. 틀린 초록은 아니다. 그때 사람은 그 PR 을 `rcm run rcm-ci --pool mac2 …` 로 다시 낸다. 누가 언제 보고 어떻게 멈추는지는 오너가 Q10 에서 고른다. 기본은 첫 한 주만 메인 세션이 읽고 그 뒤로는 읽지 않는 것이고, 멈추는 첫 걸음은 프리셋의 2단계 키를 지우고 `rcm reload` 하는 일이다(결정 771).
+- 2단계에서 [오너 기기]가 도구를 잃거나 판이 어긋나면 그 기기가 집은 PR 에 `error · unavailable · #N · infra at tools` 가 오른다. 틀린 초록은 아니다. 그때 사람은 그 PR 을 `rcm run rcm-ci --pool mac2 …` 로 다시 낸다. 누가 언제 보고 어떻게 멈추는지는 오너가 Q10 에서 기본인 a 로 정했다(확정 2026-12-20). 첫 한 주만 메인 세션이 읽고 그 뒤로는 읽지 않는다. 멈추는 첫 걸음은 프리셋의 2단계 키를 지우고 `rcm reload` 하는 일이다(결정 771).
 - 오너가 [오너 기기]를 다 갖췄는지는 `rcm machines` 가 아니라 스크립트 자신이 알려 준다. `rcm-ci.sh --preflight` 가 도구와 판을 한 줄씩 찍고 모자라면 75 로 끝난다(결정 768).
 - GitHub 로그인이 없는 Linux 길의 기기는 공개 상태를 읽어 계획을 세운다(`tools/ci_plan.py --anonymous`). Rust 시험을 건너뛸 수 있는지 볼 때 쓰는 `rust_clock` 도 같은 길로 읽는다. Mac 길은 토큰이 없을 때도 오늘 그대로이고 계획은 `full` 이다(결정 757).
 
@@ -55,16 +56,16 @@ M16 은 `rcm-ci` 잡이 [오너 기기](풀 `linux`)에서도 돌 수 있게 한
 | 3 | M15 §4.9 의 뼈대 네 가지: 프리셋에 풀을 더함 · 토큰이 없는 기기의 상태는 중계 · 인터프리터는 기기마다 · 조상 이어짐은 중계 글을 어떻게 쓰느냐에 달림 | 1번은 결정 749 · 759. 2번은 결정 751 · 752(중계 그대로, 조상으로는 안 침). 3번은 프리셋 env 가 아니라 스크립트가 기기에서 고른다(결정 753). 4번은 결정 752 · 757 |
 | 4 | 「M16 명세 진행해」(2026-12-20) | 명세만 쓴다. 코드와 운영 설정은 이 PR 에 없다 |
 
-오너가 글자로 확정한 것은 M15 Q11 에 한 답 a(2026-12-16)와 방향을 정한 「M16 명세 진행해」(2026-12-20) 둘이다. 그 밖의 결정은 2026-12-20 오너가 「추천대로」와 Q9 「a」로 모두 확정했다(§11).
+오너가 글자로 확정한 것은 셋이다. M15 Q11 에 한 답 a(2026-12-16), 방향을 정한 「M16 명세 진행해」(2026-12-20), 그리고 2026-12-20 의 결정 페이지 답이다. 결정 페이지에서 오너는 Q1~Q8 · Q10 · 레인에 「추천대로」, Q9 에 「a: 막지 않음」이라고 답했다. 답이 모두 기본값과 같아서 설계는 바뀌지 않았다. 질문이 걸린 결정은 확정 2026-12-20 이다(§11). 질문이 걸리지 않은 결정은 추천 그대로이고 머지로 승인된다.
 
-요청이나 앞선 명세와 이 명세가 다른 곳은 아래 일곱이다. 어느 것도 오너가 아직 확정하지 않았다.
+요청이나 앞선 명세와 이 명세가 다른 곳은 아래 일곱이다. 질문이 걸린 여섯 줄은 2026-12-20 오너의 답으로 확정됐다. 종료 코드 75 의 줄은 질문이 걸리지 않은 결정 754 · 756 · 759 에도 기대므로 그 부분은 머지로 승인된다.
 
 | 무엇 | 요청 · 앞선 명세 | 이 명세 | 까닭 | 결정 |
 |---|---|---|---|---|
 | `rcm-ci` 를 [오너 기기]로 보내는 방식 | 「아니면 이 ci 들을 윈도우에서 [오너 기기]에 맡겨서 진행해보는거는 어때?」(맡긴다) | 두 단계로 나눈다. 1단계는 사람이 `--pool linux` 로 낸 증명 실행뿐이라 실제 PR 의 부담을 옮기지 않는다. 2단계 `any-capable` 은 같은 결과 열 번과 #353 뒤에 켜고, 같은 컴퓨터에서 `rcm-ci` 가 한 번에 하나만 돌게 묶는다 | 한 번도 초록을 낸 적이 없는 기기(그 잡 실패)가 증명 없이 머지를 열면 안 된다. 감시기와 `.rcm/ci.toml` 을 바꾸지 않아야 옛 설치본이 안전하다. 묶지 않으면 [빌드 머신]의 두 풀에서 `rcm-ci` 가 둘 돌 수 있다 | 749 · 766, Q1 · Q9 |
 | [오너 기기]의 초록을 이미 검사한 파일의 조상으로 치나 | M15 RQ29: [빌드 머신]의 초록과 [오너 기기]의 초록을 서로의 조상으로 쓴다 | [오너 기기]의 초록은 머지를 열지만 조상은 되지 않는다 | 중계 글 `passed · #N · …` 은 `tools/ci_plan.py` 가 받는 두 꼴에 맞지 않는다. 잡이 그 글을 쓰게 하는 것은 안전하지 않다 | 752, Q3 |
 | [오너 기기]가 갖춰야 할 도구 | 정의가 없다 | Linux 길의 실행은 Python 3.11 과 3.14, git, gitleaks 8.19 이상, node 22 계열, Chrome(`full`), cargo 와 cc(Rust 시험이 돌거나 `mutcheck` 가 도는 `full`)가 없거나 판이 모자라면 종료 75(`unavailable · infra at tools`)로 끝난다. 판을 읽지 못해도 같다. 3.12 는 받지 않는다. 이 도구들은 `$HOME/.local/bin` 을 앞세운 PATH 에서 찾는다. [빌드 머신](macOS)에서는 이 검사를 하지 않는다 | 다른 도구나 낡은 판으로 낸 초록은 [빌드 머신]의 초록보다 덜 증명한다. 이름만 보면 판이 어긋난 기기가 75 가 아니라 1 로 끝나 코드 탓처럼 보인다. [빌드 머신]의 길은 §4.3 의 넷 말고는 그대로여야 한다 | 753 · 754 · 772, Q4 |
-| `rcm-ci.sh` 의 종료 코드 75 | 정의가 없다. 모든 단계가 1 로 끝난다 | 75 는 셋이다: 도구 검사(Linux 길), 상태만 올리는 실행(`mutcheck=only`)이 상태를 못 올릴 때(토큰을 읽지 못함, `RCM_TRIAL=1` 아님), 런처가 설치된 스크립트를 못 찾을 때. 첫째는 [빌드 머신]에서 돌지 않는다. 둘째와 셋째는 [빌드 머신]에서도 나올 수 있다(토큰을 못 읽을 때 · 스크립트가 없을 때) | 없는 도구가 코드의 실패처럼 보이면 안 된다. 상태만 올리는 실행이 아무것도 올리지 않고 초록으로 끝나도 안 된다 | 753 · 754 · 756 · 759 |
+| `rcm-ci.sh` 의 종료 코드 75 | 정의가 없다. 모든 단계가 1 로 끝난다 | 75 는 넷이다: 도구 검사(Linux 길), `--preflight` 가 도구를 못 찾을 때, 상태만 올리는 실행(`mutcheck=only`)이 상태를 못 올릴 때(토큰을 읽지 못함, `RCM_TRIAL=1` 아님), 런처가 설치된 스크립트를 못 찾을 때. 첫째는 [빌드 머신]에서 돌지 않는다. 둘째는 사람이 `--preflight` 로 부를 때만 나온다. 셋째와 넷째는 [빌드 머신]에서도 나올 수 있다(토큰을 못 읽을 때 · 스크립트가 없을 때) | 없는 도구가 코드의 실패처럼 보이면 안 된다. 상태만 올리는 실행이 아무것도 올리지 않고 초록으로 끝나도 안 된다 | 753 · 754 · 756 · 759 |
 | `tools/ci_plan.py --anonymous` | 정의가 없다 | 토큰이 없는 기기도 공개 상태를 읽는다 | 이것이 없으면 문서만 바뀐 PR 도 느린 기기에서 모든 단계를 돈다 | 757, Q5 |
 | `CONTRIBUTING.md:167-168` 의 `only the Mac's job may post it` | [빌드 머신]의 잡만 `rcm/ci` 를 올린다 | [빌드 머신]의 감시기가 [오너 기기] 잡의 결과를 필수 `rcm/ci` 로 중계할 수 있다 | 오너의 요청이 바로 그것이다 | 752, Q3 |
 | `rcm-ci` 가 쓰는 레인(M5r 결정 188, `docs/m5r-workplan.md:571-612`, `:696-705`, `:1175`) | M5r 결정 188(오너 확정 2026-11-20): `pool = "mac2"` 로 두어 「[하류 프로젝트]의 레인 둘을 건드리지 않는다. 이 표에서 가장 큰 장치다」 | 1단계는 188 을 그대로 둔다. 2단계(`placement = "any-capable"`)는 `@local`(하류 게이트 잡이 쓰는 레인)도 `rcm-ci` 를 집을 수 있게 하므로 **188 의 그 장치를 뒤집는다**. 같은 컴퓨터에서 `rcm-ci` 는 하나(`host` 범위)이고 그동안 게이트 잡이 `@local` 의 레인 하나를 못 쓸 수 있다. 188 의 보장을 지키려면 Q9 의 b(서버 전체 `local_accept_any = false`)다 | 프리셋 단위로 `@local` 만 빼는 길이 없다(F27). 오늘도 `rcm-ci` 559개 가운데 96개가 `@local` 에서 돌았으므로(F3) 188 이 지금 지켜지고 있는지부터 읽어야 한다(E13) | 766, Q9 |
@@ -75,7 +76,7 @@ M16 은 `rcm-ci` 잡이 [오너 기기](풀 `linux`)에서도 돌 수 있게 한
 |---|---|
 | rcm(이 레포) | PR1~PR3(§5): `scripts/ci/rcm-ci.sh` 가 Linux 에서 틀린 초록 없이 돌게 하고, `tools/ci_plan.py` 가 토큰 없이 공개 상태를 읽게 하고, 예시 프리셋 · 설치 절차 · 문서를 둔다. 감시기 · 알림 훅 · `.rcm/ci.toml` · 서버는 안 바뀐다 |
 | 오너 | 두 기기에 새 `rcm-ci.sh` 를 설치하고(§4.5 의 명령), [오너 기기]에 Python 3.11 · 3.14, 판을 고정한 node 22 · gitleaks 와 cargo 를 루트 없이 깔고, 고정한 판의 Chrome 을 깔고(§4.5.3 의 순서. 이미 있는 도구는 건너뛰고 `~/.local/bin` 에 이미 있던 항목은 `.pre-m16` 으로 옮겨 둔다) `worker.toml` 에 `[[repos]]` 를 확인하고(고치기 전에 사본을 만든다), 예시 프리셋을 운영 설정에 적용해 `rcm reload`, 2단계를 켜는 일. 멈춤 규칙(S7w)이 말하면 운영 프리셋에서 2단계 키를 지우고 `rcm reload` 하는 일(Q10 의 a. 운영 설정은 세션이 고치지 않는다). [오너 기기]에 닿을 수 있으면 `worker.toml` 에 `accept_any = false` 를 적고 워커를 다시 시작해도 된다 |
-| 메인 세션 | 운영 읽기(E1~E14, E16, 읽기 전용. E12 의 기준선은 로그가 지워지기 전에 S0 에서, E14 는 S7w 에서, E16 은 PR3 를 push 하기 전에 읽는다. E15 는 4판에서 없어졌다. Q10 의 c 를 고르면 E17), 설치 직후 [빌드 머신]의 첫 잡을 보는 문 G1 · G2, 증명 열 번을 [오너 기기]에서 돌리고 결과를 견주는 일, 2단계 직전의 문 S6b 와 2단계 뒤의 문 S7w, 첫 한 주의 매 영업일 읽기(Q10 의 a. b 면 그 뒤에도), 결정 페이지, 머지 |
+| 메인 세션 | 운영 읽기(E1~E14, E16, 읽기 전용. E12 의 기준선은 로그가 지워지기 전에 S0 에서, E14 는 S6b 의 (5) 와 S7w 에서, E16 은 PR3 를 push 하기 전에 읽는다. E15 는 4판에서 없어졌다. Q10 의 c 를 고르면 E17), 설치 직후 [빌드 머신]의 첫 잡을 보는 문 G1 · G2, 증명 열 번을 [오너 기기]에서 돌리고 결과를 견주는 일, 2단계 직전의 문 S6b 와 2단계 뒤의 문 S7w, 첫 한 주의 매 영업일 읽기(Q10 의 a. b 면 그 뒤에도), 결정 페이지, 머지 |
 | 하류 프로젝트 | 없다. 그쪽 레포 · 게이트 · 프리셋은 건드리지 않는다 |
 
 ## 3. 실측과 코드 제약
@@ -181,7 +182,7 @@ F53~F57 은 3라운드 격리 반박을 확인하려고 기준 커밋에서 다�
 |---|---|---|
 | F53 | 도구가 있는데 판이 어긋난 [오너 기기]는 75 가 아니라 1 로 끝난다(R3B1). `fail()` 은 1 로 끝난다(`scripts/ci/rcm-ci.sh:122-123`). node 는 `:488` 의 `step node`, gitleaks 는 `:498` 의 `step secrets`(`gitleaks git . --no-banner --redact`)에서 쓰이고 둘 다 도구 검사 뒤다. `CONTRIBUTING.md:174-177` 이 node 22, cc, gitleaks 8.19 이상(그보다 옛것에는 `gitleaks git` 이 없다)을 요구한다. 3판의 검사는 이름만 보았다. [오너 기기]의 유일한 지난 잡은 `test` 에서 죽어 `secrets` 까지 못 갔으므로 그 gitleaks 의 판은 한 번도 쓰이지 않았다(F4). cc 가 없으면 cargo 가 링크하지 못해 Rust 시험이 1 로 끝난다(F40 의 `requires` 는 cc 의 이름만 본다) | 검사가 판까지 본다: node 22 계열, gitleaks 8.19 이상, cargo 가 필요한 판에서는 cc 도(결정 772). 판이 어긋나거나 읽을 수 없으면 1 이 아니라 75 와 `infra at tools` 라서 멈춤 규칙의 75 갈래가 본다. `--preflight` 도 같은 함수를 쓴다. 그래도 75 로 안 잡히는 어긋남(예: 뜨지 않는 Chrome 의 시험 실패)은 남는다. 그것은 멈춤 규칙의 둘째 갈래(같은 sha 가 [빌드 머신]에서는 초록)가 본다(F50, Q10). gitleaks 의 `version` 출력 꼴은 이 명세가 실행해 보지 못했다. E16 이 고정한 판으로 읽어 §4.3 에 한 줄로 적는다 |
 | F54 | PATH 에서 시스템 도구가 설치한 도구를 가릴 수 있다(R3B2). 3판의 Linux 길은 `$HOME/.local/bin` 을 PATH **끝에** 붙였고, 3번 설치 단계는 `node` 가 22 가 아닐 때만 `~/.local/bin` 에 22 를 깐다. 그런데 [오너 기기]의 서비스 PATH 에는 이미 `node` 라는 이름이 있다(F40: `linux-checks` eligible). 그 시스템 node 의 판은 `—` 이다(E3). Ubuntu 24.04 의 `nodejs` 패키지가 18 계열이라고 알려져 있으나 이 명세는 확인하지 못했다. 같은 레포에 사용자 영역 폴더를 PATH **앞에** 붙인 선례가 있다: `scripts/ci/rcm-ci.sh:53-56` 의 `$HOME/.cargo/bin` | `$HOME/.local/bin` 을 PATH 맨 앞에 둔다(결정 772). 대가: 오너가 `~/.local/bin` 에 둔 다른 실행 파일도 시스템의 같은 이름보다 앞선다. `--preflight` 가 도구마다 찾은 경로를 찍는다. 이 순서가 깐 이름은 일곱뿐이다(F55). LC60 이 순서를, 변이 `m16-ci-local-bin-appended-last` 가 그것을 잠근다. 설치도 node 와 gitleaks 를 판 하나로 고정한다(Chrome 처럼) |
-| F55 | 설치 순서가 `~/.local/bin` 에 쓰는 이름: `python3.11`, `python3.14`(`ln -sf`), `node`, `npm`, `npx`(`ln -sf`), `gitleaks`(`tar -x`), `google-chrome`(`printf >`). uv 설치 스크립트가 `uv`, `uvx`, `env` 를 더 쓴다. 3판의 순서는 어느 것도 미리 있는지 보지 않고 덮어썼고, 3판의 되돌림 2(a)는 그 이름을 지웠다. 오너가 같은 이름의 파일을 이미 갖고 있었다면 오너 자신의 파일이 사라진다(R3B3). 3판의 되돌림 2(d)는 「5 번에서 더한 `[[repos]]`」라고 적었으나 `[[repos]]` 는 7번 단계다 | 순서가 쓰기 전에 `save` 로 옛 항목을 `<이름>.pre-m16` 으로 옮기고(이 순서가 만든 것이면 건너뛴다) 되돌림이 그것을 원래 이름으로 되돌린다. uv · rustup 은 이 순서가 깔았을 때만 표지 파일을 남기고 되돌림은 표지가 있을 때만 지운다. `worker.toml` 은 고치기 전에 `.bak-` 사본을 만든다. 번호는 7번으로 고친다 |
+| F55 | 설치 순서가 `~/.local/bin` 에 쓰는 이름: `python3.11`, `python3.14`(`ln -sf`), `node`, `npm`, `npx`(`ln -sf`), `gitleaks`(`tar -x`), `google-chrome`(`printf >`). uv 설치 스크립트는 기본으로 같은 폴더에 `uv`, `uvx`, `env` 를 더 쓴다. Linux 길이 그 폴더를 PATH 맨 앞에 두므로 `scripts/ci/rcm-ci.sh:457` 의 맨 `env`(`step mutcheck env -u RCM_SKIP_RUST …`)가 그 `env` 로 풀릴 수 있다(RF1). 3판의 순서는 어느 것도 미리 있는지 보지 않고 덮어썼고, 3판의 되돌림 2(a)는 그 이름을 지웠다. 오너가 같은 이름의 파일을 이미 갖고 있었다면 오너 자신의 파일이 사라진다(R3B3). 3판의 되돌림 2(d)는 「5 번에서 더한 `[[repos]]`」라고 적었으나 `[[repos]]` 는 7번 단계다 | 순서가 쓰기 전에 `save` 로 옛 항목을 `<이름>.pre-m16` 으로 옮기고(이 순서가 만든 것이면 건너뛴다) 되돌림이 그것을 원래 이름으로 되돌린다. uv · rustup 은 이 순서가 깔았을 때만 표지 파일을 남기고 되돌림은 표지가 있을 때만 지운다. `worker.toml` 은 고치기 전에 `.bak-` 사본을 만든다. 번호는 7번으로 고친다. uv 는 2번이 `UV_INSTALL_DIR="$HOME/.local/share/uv/bin"` 으로 `~/.local/bin` 밖에 깔고 그 전체 경로로 부른다. 그래서 `~/.local/bin` 에는 이 순서가 까는 일곱 이름만 있다(F54). 그래도 그 폴더에 다른 `env` 가 있으면 도구 검사가 75 로 멈춘다(LC64) |
 | F56 | `umask 022` 를 Mac 길에도 걸면 서비스의 umask 가 022 보다 엄격할 때(예: 077) 새 파일이 더 열린다. 지금 값은 읽은 적이 없다(3판의 E15). `scripts/ci/linux_checks.sh:86-88` 의 `umask 022` 는 Linux 워커 서비스의 0002 를 고치려는 것이다(F4). Mac 길의 자식은 서비스의 umask 를 그대로 물려받는다 | `umask 022` 는 Linux 길에서만 건다(결정 755). Mac 길은 오늘과 같다. E15 는 읽을 것이 없어져 지운다. Mac 길에서 바뀌는 것은 넷이다(F47) |
 | F57 | 이 레포의 코드에는 실패가 이어진 워커를 스스로 빼는 장치가 없다. 찾은 것: `admission_cooldown_seconds`(`config.py:106`)는 CPU 게이트 뒤의 쉬는 시간이지 실패를 세지 않는다. 자동으로 워커마다 거는 문은 점검 장치 하나다(`docs/configuration.md:2666-2712`): 프리셋의 `checks = [...]` 가 이름 붙인 점검 프리셋이 그 워커에서 **현재 지문으로** 통과해야 그 워커가 프리셋을 집고(`:2666-2692`), 점검은 `[[probes]]` 가 만드는 지문이 바뀔 때 rcm 이 스스로 한 번 다시 건다(워커·점검·지문마다 한 번, 하루 세 번까지 `:2695-2701`). 프로브가 없으면 지문이 늘 같아서 도구가 바뀐 것을 알 수 없다(`:2385`). `checks` 는 풀 프리셋에도 걸리므로(`:2692`) [빌드 머신]의 레인도 점검이 통과해야 `rcm-ci` 를 집는다. 프로브는 워커의 **서비스 환경**(잡과 같은 PATH 규칙)에서 돈다(`:2366`; `hostsample.py:234`) | 이 장치가 사람이 읽지 않는 유일한 자동 멈춤이다. 그러나 (1) 점검이 `lost` 이면 그 레인의 `rcm-ci` 가 `check failed` 로 기다린다(`:2708-2712`, 복구는 사람이 하는 `rcm recheck`)는 [빌드 머신]에 새 멈춤 길을 내고 (2) 프로브가 서비스 PATH 로 돌아 스크립트가 쓰는 `$HOME/.local/bin` 의 node 와 다른 것을 볼 수 있으며 (3) 새 프리셋 · 프로브 · 점검 시험이 M16 의 시험 범위 밖이다. 그래서 Q10 의 c 로 두고 기본으로 하지 않는다. 운영에 프로브와 `checks` 가 이미 있는지는 `—` 이다(E17) |
 
@@ -195,7 +196,7 @@ F53~F57 은 3라운드 격리 반박을 확인하려고 기준 커밋에서 다�
 
 이 배치는 [오너 기기]가 일을 가져가는 것까지 보장하지 않는다. 먼저 묻는 레인이 잡을 가져가므로 [빌드 머신]이 놀고 있으면 [빌드 머신]이 집을 수 있다(F26). 약속은 [빌드 머신]에서 동시에 도는 `rcm-ci` 의 수가 늘지 않는다는 데까지다(결정 766). 얼마나 덜어 주는지는 2단계를 켠 뒤 한 주 동안 `rcm jobs --json` 에서 `rcm-ci` 잡을 워커별로 세어 잰다. 지금 값은 `—` 다(LC18, E4). 더 덜어야 한다면 빠른 기기를 고르는 규칙이 있어야 한다. 그런데 `rcm-ci` 는 `sample = false` 라서 그 규칙이 보는 중앙값에 들지 않는다(F26). 그 일은 M16 밖이다.
 
-프리셋 쪽에서 `@local` 만 빼는 길은 없다(F27). 188 의 보장을 지키는 길은 서버 전체의 `local_accept_any = false` 하나다. 그 키는 다른 `any-capable` 프리셋 모두에 걸리고 서버를 다시 시작해야 바뀐다(Q9 의 b). 기본인 Q9 의 a 는 188 을 2단계에서 뒤집는 것이므로 오너가 직접 답해야 한다. 2단계를 켠 직후 `rcm machines --json` 으로 `@local` 의 `rcm-ci` 판정을 읽는다. 한 주 뒤에는 `@local` 이 집은 `rcm-ci` 잡, 곧 워커 이름이 없는 잡의 개수를 오너에게 보인다(E5, E13). 많으면 오너가 Q9 의 b 를 고른다.
+프리셋 쪽에서 `@local` 만 빼는 길은 없다(F27). 188 의 보장을 지키는 길은 서버 전체의 `local_accept_any = false` 하나다. 그 키는 다른 `any-capable` 프리셋 모두에 걸리고 서버를 다시 시작해야 바뀐다(Q9 의 b). Q9 의 a 는 188 을 2단계에서 뒤집는 것이라 오너가 직접 답해야 했다. 오너는 2026-12-20 에 a 를 골랐다(「a: 막지 않음」). 2단계를 켠 직후 `rcm machines --json` 으로 `@local` 의 `rcm-ci` 판정을 읽는다. 한 주 뒤에는 `@local` 이 집은 `rcm-ci` 잡, 곧 워커 이름이 없는 잡의 개수를 오너에게 보인다(E5, E13). 많으면 오너가 Q9 의 b 를 고른다.
 
 제출할 때 [오너 기기]가 꺼져 있으면 잡은 그 기기를 기다리지 않고 `mac2-worker` 가 집는다(LC17). 도는 도중에 죽으면 `disconnect_grace_seconds` 뒤에 잡이 `lost` 가 되고 상태는 `error · unavailable · #N · lost` 다(LC4). 되살리려면 새로 push 하거나 `rcm run rcm-ci --pool mac2 --source git_ref --ref <branch>` 를 낸다. 이 방법은 `CONTRIBUTING.md` 에 적는다. M16 에서는 잃은 잡을 자동으로 다시 내지 않는다.
 
@@ -239,13 +240,13 @@ Q3 의 d 를 고르면(기본은 아니다) 바뀌는 것은 이렇다. [오너 
 
 그 밖에 새 로그 줄이나 새 상태 글이나 새 종료 코드는 Mac 길에 없다(LC33).
 
-**Linux 길이 하는 일.** PATH 맨 앞에 `$HOME/.local/bin` 을 붙인다(결정 772). 오너가 사용자 영역에 깐 도구를 서비스 PATH 를 고치지 않고 찾으면서 시스템에 있는 옛 도구(예: 18 계열 node)가 22 를 가리지 못하게 하려는 것이다. 3판은 끝에 붙였고 3라운드가 그러면 시스템의 옛 도구가 먼저 불린다고 반박했다(R3B2). 대가는 `$HOME/.local/bin` 에 오너가 둔 다른 실행 파일도 시스템의 같은 이름보다 앞선다는 것이다. `rcm-ci.sh --preflight` 가 도구마다 찾은 경로를 찍으므로 가려진 도구가 보이고 이 순서가 깐 이름은 일곱뿐이다(F55). `$HOME/.cargo/bin` 은 오늘처럼 스크립트가 따로 앞에 붙인다(`scripts/ci/rcm-ci.sh:53-56`). 이 명세가 잠그는 것은 `$HOME/.local/bin` 이 시스템 PATH 보다 앞이라는 것뿐이다(LC60). 또 Linux 길은 시작할 때 `umask 022` 를 건다(결정 755, F56). `PY` 는 PATH 의 `python3.11` 이다. `SMOKE_PY` 는 사람이 `RCM_CI_SMOKE_PYTHON` 을 주지 않았으면 PATH 의 `python3.14` 다. `RCM_CI_PYTHON` · `RCM_CI_SMOKE_PYTHON` 의 글자 기본값(`scripts/ci/rcm-ci.sh:41-42`)은 그대로 둔다. `tests/test_rcm_ci_script.py:1165-1170` 이 그 글자를 잠그기 때문이다. 무엇을 어디서 가져왔는지는 도구마다 `rcm-ci: python3.11 from PATH: <경로> (3.11)` 꼴의 로그 한 줄로 남긴다(node · gitleaks 도 같은 꼴이고 Mac 길에는 이 줄이 없다). 판 번호는 각 도구가 답한 글에서 처음 나오는 `숫자.숫자.숫자` 로 읽고 Python 은 `"$PY" -I -c` 로 묻는다. 묻는 글에 `sys.version_info` 가 들어 있어서 시험 대역이 그 글을 알아본다. 판을 읽지 못하면 없는 것과 같다. 견주는 방법(문자열이 아니라 숫자)은 P2 가 정한다.
+**Linux 길이 하는 일.** PATH 맨 앞에 `$HOME/.local/bin` 을 붙인다(결정 772). 오너가 사용자 영역에 깐 도구를 서비스 PATH 를 고치지 않고 찾으면서 시스템에 있는 옛 도구(예: 18 계열 node)가 22 를 가리지 못하게 하려는 것이다. 3판은 끝에 붙였고 3라운드가 그러면 시스템의 옛 도구가 먼저 불린다고 반박했다(R3B2). 대가는 `$HOME/.local/bin` 에 오너가 둔 다른 실행 파일도 시스템의 같은 이름보다 앞선다는 것이다. uv 설치 스크립트가 기본으로 그 폴더에 쓰는 `env` 가 한 예다. 그 `env` 가 있으면 `scripts/ci/rcm-ci.sh:457` 의 맨 `env`(`step mutcheck env -u RCM_SKIP_RUST …`)가 uv 의 것으로 풀릴 수 있다. 그래서 설치 2번은 uv 를 `~/.local/bin` 밖에 깔고(F55) 도구 검사는 `env` 의 경로를 본다(LC64). `rcm-ci.sh --preflight` 가 도구마다 찾은 경로를 찍으므로 가려진 도구가 보이고 이 순서가 깐 이름은 일곱뿐이다(F55). `$HOME/.cargo/bin` 은 오늘처럼 스크립트가 따로 앞에 붙인다(`scripts/ci/rcm-ci.sh:53-56`). 이 명세가 잠그는 것은 `$HOME/.local/bin` 이 시스템 PATH 보다 앞이라는 것뿐이다(LC60). 또 Linux 길은 시작할 때 `umask 022` 를 건다(결정 755, F56). `PY` 는 PATH 의 `python3.11` 이다. `SMOKE_PY` 는 사람이 `RCM_CI_SMOKE_PYTHON` 을 주지 않았으면 PATH 의 `python3.14` 다. `RCM_CI_PYTHON` · `RCM_CI_SMOKE_PYTHON` 의 글자 기본값(`scripts/ci/rcm-ci.sh:41-42`)은 그대로 둔다. `tests/test_rcm_ci_script.py:1165-1170` 이 그 글자를 잠그기 때문이다. 무엇을 어디서 가져왔는지는 도구마다 `rcm-ci: python3.11 from PATH: <경로> (3.11)` 꼴의 로그 한 줄로 남긴다(node · gitleaks 도 같은 꼴이고 Mac 길에는 이 줄이 없다). 판 번호는 각 도구가 답한 글에서 처음 나오는 `숫자.숫자.숫자` 로 읽고 Python 은 `"$PY" -I -c` 로 묻는다. 묻는 글에 `sys.version_info` 가 들어 있어서 시험 대역이 그 글을 알아본다. 판을 읽지 못하면 없는 것과 같다. 견주는 방법(문자열이 아니라 숫자)은 P2 가 정한다.
 
 **무엇을 검사하나.** 검사하는 도구는 계획과 때에 따라 다르다.
 
 | 때 | 검사하는 것 |
 |---|---|
-| 어느 계획이든, `post pending` 앞 | `python3.11` 이 3.11.x 인가, `git`, `gitleaks` 가 8.19 이상인가 |
+| 어느 계획이든, `post pending` 앞 | `python3.11` 이 3.11.x 인가, `git`, `gitleaks` 가 8.19 이상인가, `command -v env` 가 `/usr/bin/env` 나 `/bin/env` 인가(아니면 `env` 를 빠진 도구로 본다) |
 | `docs` · `full`, `ask_plan` 뒤 | 위에 더해 `node` 가 22 계열인가, `python3.14` 가 3.14.x 인가 |
 | `full` 이고 Rust 시험이 도는 판(`== rust runs` 뒤), **또는 `full` 이고 `mutcheck` 가 도는 판**(`MUTCHECK_MODE` 가 `changed` · `on`, 계획이 `docs` · `reuse` 가 아닌 것) | 위에 더해 `cargo`(스크립트가 붙이는 `$HOME/.cargo/bin` 을 포함한 PATH 에서)와 `cc`. `mutcheck` 는 Rust 시험을 건너뛰지 않으므로(`env -u RCM_SKIP_RUST`, `scripts/ci/rcm-ci.sh:456-457`) Rust 시험을 건너뛴 `full` 도 cargo 와 cc 가 필요하다(R2A6 · R3B1) |
 | `full`, 같은 자리 | 위에 더해 Chrome(이름 목록에서 PATH 의 첫 것을 `RCM_CHROME` 으로 내보낸다. 없으면 빠진 이름은 `chrome`) |
@@ -253,7 +254,7 @@ Q3 의 d 를 고르면(기본은 아니다) 바뀌는 것은 이렇다. [오너 
 
 빠진 이름과 모자란 판은 한 번에 모두 댄다. 쓰지도 않을 도구 때문에 `reuse` 실행이 거절되면 안 된다.
 
-**`--preflight`.** `rcm-ci.sh --preflight` 는 체크아웃도 GitHub 도 쓰지 않는다. 같은 검사 함수를 가장 넓은 계획, 곧 Rust 시험과 `mutcheck` 가 모두 도는 `full` 로 돌려 도구마다 한 줄을 찍는다. 줄의 꼴은 `rcm-ci preflight: <이름> ok <경로> <판>` 이거나 `… missing`(판이 모자라면 찾은 판과 필요한 판)이다. 판은 정보가 아니라 검사의 일부다(node 22 계열, gitleaks 8.19 이상, Python 3.11 · 3.14). 모자라면 75, 다 있으면 0 으로 끝난다. `--preflight` 는 `uname` 만 본다. 그래서 Linux 에서는 `RCM_CI_PYTHON` 이 설정돼 있어도 Linux 길의 검사를 한다. `uname` 이 `Linux` 가 아니면 「build machine path: nothing to check here」 한 줄을 찍고 0 으로 끝난다(LC45). 런처를 거쳐 부르면 런처가 스크립트를 `exec` 하므로 런처와 스크립트가 있는지, 도구가 있는지, 판이 맞는지를 한 번에 본다(결정 768, LC44). 판정표(`rcm machines`)의 `ok` 는 이 확인을 대신하지 않는다(F32). 런처를 거쳐 부르는 명령은 §4.5.3 의 8번에 있다.
+**`--preflight`.** `rcm-ci.sh --preflight` 는 체크아웃도 GitHub 도 쓰지 않는다. 같은 검사 함수를 가장 넓은 계획, 곧 Rust 시험과 `mutcheck` 가 모두 도는 `full` 로 돌려 도구마다 한 줄을 찍는다. 줄의 꼴은 `rcm-ci preflight: <이름> ok <경로> <판>` 이거나 `… missing`(판이 모자라면 찾은 판과 필요한 판)이다. 판은 정보가 아니라 검사의 일부다(node 22 계열, gitleaks 8.19 이상, Python 3.11 · 3.14). `env` 는 판이 아니라 경로가 `/usr/bin/env` 나 `/bin/env` 인지를 본다. 모자라면 75, 다 있으면 0 으로 끝난다. `--preflight` 는 `uname` 만 본다. 그래서 Linux 에서는 `RCM_CI_PYTHON` 이 설정돼 있어도 Linux 길의 검사를 한다. `uname` 이 `Linux` 가 아니면 「build machine path: nothing to check here」 한 줄을 찍고 0 으로 끝난다(LC45). 런처를 거쳐 부르면 런처가 스크립트를 `exec` 하므로 런처와 스크립트가 있는지, 도구가 있는지, 판이 맞는지를 한 번에 본다(결정 768, LC44). 판정표(`rcm machines`)의 `ok` 는 이 확인을 대신하지 않는다(F32). 런처를 거쳐 부르는 명령은 §4.5.3 의 8번에 있다.
 
 **75 가 올리는 것**(결정 767). 도구 검사가 막으면 스크립트는 `::rcm::fail::tools` 와 `::rcm::summary::cannot run rcm-ci here: <빠진 이름들>` 을 찍고 `post error "rcm job N unavailable at tools"` 를 한 번 하고 75 로 끝난다. 토큰이 있는 기기는 `error` 가 그 커밋의 마지막 `rcm/ci` 가 되므로 `pending` 이 남지 않는다. `post pending` 앞에서 막혀도 뒤에서 막혀도 같다. 토큰이 없는 기기의 `post()` 는 아무것도 올리지 않으므로(F11, F39) 올라가는 것이 없고, 감시기가 낸 잡은 끝나고 120초 뒤 감시기가 `error · unavailable · #N · infra at tools` 로 중계한다(`rcm_ci_config.py:313-314`). 손으로 낸 토큰 없는 잡은 아무 상태도 안 남는다(문서가 `--pool mac2` 로 내라고 적는다). `error` 의 글(`rcm job N unavailable at tools`)은 `tools/ci_plan.py` 가 받는 두 꼴에 맞지 않고 state 가 `success` 가 아니라서 조상도 머지도 열지 않는다. 이 75 는 다시 시도하지 않는다(F29: 예시에 `[presets.retry]` 가 없다).
 
@@ -339,12 +340,14 @@ curl -fsSL https://raw.githubusercontent.com/monocsp/remote_ci_monitor/dev/scrip
   && mv -f "$D/rcm-ci.sh.new" "$D/rcm-ci.sh"
 
 # 2. Python 3.11 과 3.14: uv 가 자기 빌드를 ~/.local/share/uv 에 깐다. 셸 프로필은 건드리지 않게 한다.
-#    uv 가 이미 있으면 깔지 않는다. 이 순서가 깔았으면 표지 파일을 남긴다(되돌림이 그것을 본다)
-command -v uv >/dev/null 2>&1 || { curl -LsSf https://astral.sh/uv/install.sh | UV_NO_MODIFY_PATH=1 sh && : > ~/.local/share/rcm-m16-made-uv; }
+#    uv 자신은 ~/.local/bin 밖(~/.local/share/uv/bin)에 깔고 그 전체 경로로 부른다. 그래야 uv 의 env 가 ~/.local/bin 에 생기지 않는다.
+#    그 자리에 uv 가 이미 있으면 깔지 않는다. 이 순서가 깔았으면 표지 파일을 남긴다(되돌림이 그것을 본다)
+UV="$HOME/.local/share/uv/bin/uv"
+[ -x "$UV" ] || { curl -LsSf https://astral.sh/uv/install.sh | UV_INSTALL_DIR="$HOME/.local/share/uv/bin" UV_NO_MODIFY_PATH=1 sh && : > ~/.local/share/rcm-m16-made-uv; }
 export PATH="$HOME/.local/bin:$PATH"
-uv python install 3.11 3.14
-save python3.11; ln -sf "$(uv python find 3.11)" ~/.local/bin/python3.11
-save python3.14; ln -sf "$(uv python find 3.14)" ~/.local/bin/python3.14
+"$UV" python install 3.11 3.14
+save python3.11; ln -sf "$("$UV" python find 3.11)" ~/.local/bin/python3.11
+save python3.14; ln -sf "$("$UV" python find 3.14)" ~/.local/bin/python3.14
 
 # 3. node: 판 하나로 고정한다. 이미 그 판이면 건너뛴다. 위 2번이 PATH 앞에 ~/.local/bin 을 두었으므로 시스템의 옛 node 가 앞서지 않는다
 NV=<E16 이 쓴 판: 22 로 시작하는 점으로 이은 숫자 셋>
@@ -399,18 +402,18 @@ env -i HOME="$HOME" PATH="$SVC_PATH" /usr/bin/nice -n 10 /bin/bash -c "$L" rcm-c
 - 이 순서에는 서비스 PATH 를 고치는 단계가 없다. Linux 길이 PATH 맨 앞에 `~/.local/bin` 을 붙이고 `~/.cargo/bin` 은 스크립트가 앞에 붙인다. 8번이 `env -i` 와 서비스 PATH 로 돌므로 오너의 로그인 셸에만 있는 도구는 여기서 잡힌다. 서비스의 형태와 HOME 은 `—`(E10).
 - 운영 `requires` 는 서비스 PATH 에서 **이름**을 찾는다. 그 이름(예: `node`, `gitleaks`)이 서비스 PATH 에 없고 `~/.local/bin` 에만 있으면 판정표가 `tool_missing` 이다. 그것은 S5 의 (3)이 보인다(R3A6). 판은 판정표가 아니라 8번의 `--preflight` 가 보증한다.
 - 시스템에 옛 node 가 있어도 3번이 22 를 `~/.local/bin` 에 깔고 Linux 길이 그것을 앞세워 쓴다(LC60). 3번의 마지막 줄 `node --version` 이 `v$NV` 를 보여야 한다.
-- `save` 는 이미 있던 `~/.local/bin` 의 항목을 `<이름>.pre-m16` 으로 옮겨 둔다. 이 순서가 만든 링크와 Chrome 실행 글은 건너뛴다. 이 글은 실행해 보지 못했다. E16 이 돌려 본다.
+- `save` 는 이미 있던 `~/.local/bin` 의 항목을 `<이름>.pre-m16` 으로 옮겨 둔다. 이 순서가 만든 링크와 Chrome 실행 글은 건너뛴다. 이 글은 실행해 보지 못했다. E16 이 돌려 본다. `save` 는 이 순서가 앞서 깐 파일을 옮기지 않아야 하고 그 파일은 표지로 알아본다. 위 글의 `save` 는 링크 대상과 Chrome 실행 글만 보므로 5번이 `tar` 로 푼 `gitleaks` 는 알아보지 못한다. 오너에게 원래 `gitleaks` 가 없었다면 `GV` 를 바꿔 순서를 다시 돌릴 때 이 순서의 옛 `gitleaks` 가 `.pre-m16` 으로 옮겨지고 되돌림이 그것을 오너의 것처럼 되살린다. 표지를 보는 줄은 E16 이 임시 홈에서 `save` 를 돌려 볼 때 함께 확인한다(RF7).
 - 8번의 글(런처 글)은 §4.5.2 와 **글자까지 같아야** 한다(LC38 의 문서 잠금).
 - **안 될 때.** 6번의 `ldd` 가 모자란 라이브러리를 보이면 루트 없이 띄울 수 있는 Chrome 이 없다. 그때 [오너 기기]는 `full` 을 낼 수 없으므로 증명과 2단계를 하지 않고 오너에게 알린다(§9). 2 · 3 · 4 · 5 · 6번의 주소가 컨테이너 밖으로 막혀 있어도 같다(E10).
 - 4번의 `cc` 가 없으면 cargo 가 링크하지 못한다(루트 없이는 해결되지 않을 수 있다). 그때도 [오너 기기]는 `full` 을 낼 수 없다. 스크립트도 `cc` 가 없으면 75 로 멈춘다(LC62).
-- 이 순서의 주소, `uv python find` 의 동작, `UV_NO_MODIFY_PATH`, `gitleaks version` 의 출력 꼴, Chrome 의 폴더 모양은 plan-lead 가 실행해 보지 못했다. 첫 증명(LC44 · LC20)이 확인한다.
+- 이 순서의 주소, `uv python find` 의 동작, `UV_NO_MODIFY_PATH`, `UV_INSTALL_DIR`, `gitleaks version` 의 출력 꼴, Chrome 의 폴더 모양은 plan-lead 가 실행해 보지 못했다. 첫 증명(LC44 · LC20)이 확인한다.
 
 #### 4.5.4 되돌리는 순서
 
 오너가 한 일을 거꾸로 되돌린다(운영 순서 S8). 손대는 곳은 사용자 영역뿐이다.
 
 1. 프리셋: 더한 키(`pools`, 런처 argv, 2단계 키)를 지우고 `rcm reload --dry-run` 뒤 `rcm reload`.
-2. [오너 기기]: (a) 이 순서가 만든 링크와 실행 글: `~/.local/bin` 의 `google-chrome`, `python3.11`, `python3.14`, `node`, `npm`, `npx`, `gitleaks` 를 지운 **뒤에**, 같은 이름의 `<이름>.pre-m16` 이 있으면 `mv` 로 원래 이름으로 되돌린다(오너가 이미 갖고 있던 것을 되살린다). (b) 받은 것: `~/.local/share/node`, `~/.local/share/chrome-for-testing`, `~/.config/rcm/scripts/rcm-ci.sh` 와 `.bak-` 사본. uv 와 rustup 은 표지 파일이 있을 때만: `~/.local/share/rcm-m16-made-uv` 가 있으면 `~/.local/share/uv`, `~/.local/bin/uv`, `~/.local/bin/uvx`, `~/.local/bin/env`(와 `env.fish`)를 지우고 표지도 지운다. `~/.local/share/rcm-m16-made-rust` 가 있으면 `~/.cargo` 와 `~/.rustup` 을 지우고 표지도 지운다. 표지가 없으면 그 도구는 이 순서 전에 있던 것이라 건드리지 않는다. (c) 캐시 `~/.cache/uv`, `~/.npm` 은 지워도 두어도 된다. (d) uv 설치 스크립트가 만들었을 수 있는 셸 프로필 줄(`~/.profile` · `~/.bashrc` · `~/.zshrc` 에 더해진 PATH 줄. `UV_NO_MODIFY_PATH=1` 로 막았지만 생겼으면 지운다)은 uv 의 표지가 있을 때만 지운다. 7번에서 더한 `[[repos]]` 는 이 순서가 더한 것일 때만 되돌린다: 7번이 만든 `worker.toml.bak-…` 사본으로 `worker.toml` 을 되돌리고 워커 서비스를 다시 시작한다. 멈춤 규칙이 적은 `accept_any = false` 는 지운다.
+2. [오너 기기]: (a) 이 순서가 만든 링크와 실행 글: `~/.local/bin` 의 `google-chrome`, `python3.11`, `python3.14`, `node`, `npm`, `npx`, `gitleaks` 를 지운 **뒤에**, 같은 이름의 `<이름>.pre-m16` 이 있으면 `mv` 로 원래 이름으로 되돌린다(오너가 이미 갖고 있던 것을 되살린다). (b) 받은 것: `~/.local/share/node`, `~/.local/share/chrome-for-testing`, `~/.config/rcm/scripts/rcm-ci.sh` 와 `.bak-` 사본. uv 와 rustup 은 표지 파일이 있을 때만: `~/.local/share/rcm-m16-made-uv` 가 있으면 `~/.local/share/uv` 를 지우고 표지도 지운다. 2번이 uv 를 그 안의 `bin` 에 깔았으므로 `uv` · `uvx` · `env` 도 함께 지워진다. `~/.local/share/rcm-m16-made-rust` 가 있으면 `~/.cargo` 와 `~/.rustup` 을 지우고 표지도 지운다. 표지가 없으면 그 도구는 이 순서 전에 있던 것이라 건드리지 않는다. (c) 캐시 `~/.cache/uv`, `~/.npm` 은 지워도 두어도 된다. (d) uv 설치 스크립트가 만들었을 수 있는 셸 프로필 줄(`~/.profile` · `~/.bashrc` · `~/.zshrc` 에 더해진 PATH 줄. `UV_NO_MODIFY_PATH=1` 로 막았지만 생겼으면 지운다)은 uv 의 표지가 있을 때만 지운다. 7번에서 더한 `[[repos]]` 는 이 순서가 더한 것일 때만 되돌린다: 7번이 만든 `worker.toml.bak-…` 사본으로 `worker.toml` 을 되돌리고 워커 서비스를 다시 시작한다. 멈춤 규칙이 적은 `accept_any = false` 는 지운다.
 3. [빌드 머신]: `.bak-` 사본을 설치와 같은 `mv` 로 되돌린다(`CONTRIBUTING.md` 의 설치 글, 「Never copy over」).
 
 되돌려도 잃는 데이터는 없다(상태는 GitHub 에 있고 새 push 가 새 상태를 올린다).
@@ -452,7 +455,7 @@ PR 코드를 따로 격리하는 장치는 더하지 않는다(결정 762, Q8). 
 | `.rcm/ci.toml` 키 · 템플릿 세 스크립트 | 안 바뀐다 | 결정 758 |
 | 커밋 상태 글(`rcm job N running`, `rcm job N passed…`, `same files as …`, `documents only since …`) | 안 바뀐다 | [빌드 머신] 길의 바이트가 그대로다(LC33). 조상 판정은 이 글을 읽는다 |
 | 새 상태 글 `rcm job N unavailable at tools`(state `error`) | 더한다 | Linux 길의 75 에서 토큰이 있을 때만 올라간다. 조상 판정의 두 꼴에 맞지 않고 `success` 가 아니다(LC48) |
-| `scripts/ci/rcm-ci.sh` 의 종료 코드 | 더한다: 75 = 이 머신이 못 돌렸다 | 셋이다: 새 도구 검사(Linux 길), 상태만 올리는 실행이 토큰을 못 읽을 때, 런처가 설치된 스크립트를 못 찾을 때. 그 밖의 모든 실패는 두 기기 다 1 이다. [빌드 머신]에서 75 가 나올 수 있는 것은 뒤의 둘이다(결정 754) |
+| `scripts/ci/rcm-ci.sh` 의 종료 코드 | 더한다: 75 = 이 머신이 못 돌렸다 | 넷이다: 새 도구 검사(Linux 길), `--preflight` 가 도구나 판이 모자라다고 볼 때(Linux 에서만), 상태만 올리는 실행이 토큰을 못 읽을 때, 런처가 설치된 스크립트를 못 찾을 때. 그 밖의 모든 실패는 두 기기 다 1 이다. [빌드 머신]에서 75 가 나올 수 있는 것은 뒤의 둘이다(결정 754) |
 | [빌드 머신](Mac 길)에서 바뀌는 것 | 넷(§4.3 의 표): `uname` 한 번 · `--preflight` 인자 · 토큰 없는 `mutcheck=only` 의 75 · 런처의 75 | 상태 글 · 계획 · 단계 이름 · 종료 1 은 안 바뀐다(LC33). `umask 022` · PATH 앞의 `$HOME/.local/bin` · 도구 검사는 Linux 길에만 있다 |
 | `scripts/ci/rcm-ci.sh` 의 인자 | 더한다: `--preflight` | 체크아웃 없이 도구만 본다. 잡은 인자 없이 돈다 |
 | `scripts/ci/rcm-ci.sh` 의 환경 변수 | 안 바뀐다 | `RCM_CI_PYTHON` · `RCM_CI_SMOKE_PYTHON` 의 글자 기본값 그대로, 새 변수 없음. `RCM_CHROME` 은 Linux 길이 내보낸다(읽는 것은 시험) |
@@ -472,7 +475,7 @@ M16 뒤에는 두 기기가 각자 설치한 `rcm-ci.sh` 사본을 돌린다. �
 | PR | 브랜치(제안) | 내용 | 시작 조건 | 물결 | 같이 도는 것 | 겹치는 파일과 머지 순서 | 검사 레인(추천 · 까닭) |
 |---|---|---|---|---|---|---|---|
 | PR0 | `docs/m16-rcm-ci-on-linux-pool-workplan`(이 명세 PR) | 이 명세 + `PLAN.md`: 머리 줄 v2.24, v2.24 문단, M16 마일스톤 항목(M15 항목 `PLAN.md:690` 뒤), 결정 범위 줄(`PLAN.md:813` 에 「748~772 는 M16 명세 §11」). 결정 페이지의 답이 기본값과 다르면 글은 답을 따른다 | 결정 페이지 답 | 0 | — | `PLAN.md` 를 여는 다른 명세 PR 과 → 늦게 머지하는 쪽이 dev 를 받는다 | —(명세 PR) |
-| PR1 | `feat/rcm-ci-script-runs-on-linux` | §4.3: Linux 길(`uname` · `RCM_CI_PYTHON` 으로 가른다; 변수 `PORTABLE`), PATH 맨 앞의 `$HOME/.local/bin`(결정 772), 새 조용한 검사 `tools`(종료 75, 토큰이 있으면 `error`; 판까지: Python 3.11 · 3.14, node 22 계열, gitleaks 8.19 이상; cargo 와 cc 는 Rust 시험이 돌거나 `mutcheck` 가 도는 `full`), PATH 에서 인터프리터와 Chrome 찾기, `--preflight`, Linux 길에서만 `umask 022`, 상태만 올리는 실행의 75. Mac 길에서 바뀌는 것은 넷(§4.3)뿐이다. 기존 시험은 한 줄도 안 고친다. 감시기 중계가 풀 `linux` 잡에 그대로 맞는지 잠그는 시험(코드 변경 없음) | PR0 머지 | 1 | — | `scripts/ci/rcm-ci.sh` · `scripts/mutcheck.py` · `CHANGELOG.md`. PR1 이 먼저 머지된다. `tests/test_rcm_ci_script.py` 는 아무도 안 고친다 | **full** · 머지를 여는 판정 스크립트를 고친다(틀린 초록 = 되돌릴 수 없는 머지, edge-scope) · 토큰을 다룬다(보안 조건) · 프로세스 · 시그널(워커 끊김, LC4 · LC9 실기) |
+| PR1 | `feat/rcm-ci-script-runs-on-linux` | §4.3: Linux 길(`uname` · `RCM_CI_PYTHON` 으로 가른다; 변수 `PORTABLE`), PATH 맨 앞의 `$HOME/.local/bin`(결정 772), 새 조용한 검사 `tools`(종료 75, 토큰이 있으면 `error`; 판까지: Python 3.11 · 3.14, node 22 계열, gitleaks 8.19 이상; `env` 는 경로가 `/usr/bin/env` · `/bin/env` 인가; cargo 와 cc 는 Rust 시험이 돌거나 `mutcheck` 가 도는 `full`), PATH 에서 인터프리터와 Chrome 찾기, `--preflight`, Linux 길에서만 `umask 022`, 상태만 올리는 실행의 75. Mac 길에서 바뀌는 것은 넷(§4.3)뿐이다. 기존 시험은 한 줄도 안 고친다. 감시기 중계가 풀 `linux` 잡에 그대로 맞는지 잠그는 시험(코드 변경 없음) | PR0 머지 | 1 | — | `scripts/ci/rcm-ci.sh` · `scripts/mutcheck.py` · `CHANGELOG.md`. PR1 이 먼저 머지된다. `tests/test_rcm_ci_script.py` 는 아무도 안 고친다 | **full** · 머지를 여는 판정 스크립트를 고친다(틀린 초록 = 되돌릴 수 없는 머지, edge-scope) · 토큰을 다룬다(보안 조건) · 프로세스 · 시그널(워커 끊김, LC4 · LC9 실기) |
 | PR2 | `feat/ci-plan-reads-public-statuses` | §4.4: `tools/ci_plan.py --anonymous` 와 `public_statuses`, `rcm-ci.sh` 의 `ask_plan` · `rust_clock` 이 **`PORTABLE=1` 이면서 토큰이 없을 때만** 그 길을 쓴다(Mac 길은 오늘 그대로) | PR1 머지 | 2 | PR3 | `scripts/ci/rcm-ci.sh`(PR1 다음) · `scripts/mutcheck.py` · `CHANGELOG.md`. `tools/ci_plan.py` · `tests/test_ci_plan.py` 는 이 명세에서 PR2 만. PR2 가 고치는 기존 시험 케이스는 없다. `tests/test_rcm_ci_script.py::test_a_gh_that_cannot_post_does_not_change_the_exit_code` 의 `no-token` · `empty-token` 은 그대로 초록이어야 한다(LC53) | **full** · 틀린 건너뛰기는 틀린 초록이다 · 밖(GitHub)에서 읽은 글을 믿는다(보안 조건) |
 | PR3 | `docs/rcm-ci-linux-preset-and-install` | §4.5: `examples/preset/rcm-ci-linux.toml`(두 단계 · 런처), `CONTRIBUTING.md` 의 새 절(설치 순서 · 되돌림 · 문 · `rcm machines` 의 `ok` 가 말하지 않는 것)과 고친 문장(F6), `CLAUDE.md` · `AGENTS.md` 의 한 문장씩, `CHANGELOG.md`, 예시의 시험(읽힘 · 런처 · 두 단계의 배치 · 호스트 범위 · `accept_any = false` 워커의 배치, LC57 · 서버 쪽 되돌림의 효과, LC63) | PR1 머지 | 2 | PR2 | `CONTRIBUTING.md` · `AGENTS.md` · `CLAUDE.md` · `CHANGELOG.md` · `scripts/mutcheck.py` 는 더하기만이어도 글자가 겹친다 → PR2 와 먼저 머지되는 쪽이 이기고 다른 쪽은 dev 를 합친다 | **short** · 문서와 예시 파일과 시험뿐, `src/` 변경 없음, 다섯 조건에 안 걸린다. 운영의 안전은 레인이 아니라 오너와 메인 세션이 하는 문 G1 · G2 · S6b 가 진다(§4.5.6). 두 풀의 배치 시험은 가짜 워커의 e2e 로 잠그고, 진짜 기기의 확인은 운영 순서의 몫이다. 런처 argv 는 S4 에서 [빌드 머신]의 모든 PR 실행의 argv 가 된다. 틀리면 모든 PR 이 75 로 멈추므로(G2 가 적용 직후 한 번 본다) 오너가 full 을 고를 수 있다(LANE) |
 
@@ -499,7 +502,7 @@ PR 마다 고치는 파일은 아래와 같다.
 | S4 | 1단계 예시(런처 argv 와 `pools`, env 는 그대로)를 운영 `rcm-ci` 에 적용(`rcm reload --dry-run` 이 `argv` · `pools` 만 바뀌었다고 말하는지 보고 `rcm reload`) | 오너 | S3 |
 | G2 | 적용 직후 [빌드 머신]의 첫 잡을 본다(§4.5.6, LC43) | 메인 세션 | S4 |
 | S5 | `rcm check` · `rcm machines --json` 으로 [오너 기기]의 `rcm-ci` 판정이 `ok` 인지 보고(도구는 이것이 아니라 S3 가 보증한다), 증명 열 번(LC20, **S6 뒤**), 시간 기록 | 메인 세션 | G2 · S6 |
-| S6 | #353 머지. 머지하기 **전에** LC27 을 한 번 재고, 머지한 **뒤에** LC28 을 잰다. S5 보다 먼저 한다 | 오너 · 메인 세션 | — |
+| S6 | #353 머지. 머지하기 **전에** LC27 을 한 번 재고, 머지한 **뒤에** LC28 을 잰다. S5 보다 먼저 한다 | 오너 · 메인 세션 | S2(LC27 은 [오너 기기]에서 잰다) |
 | S6b | 2단계 직전의 문(§4.5.6, LC42): E12 기준선 · E13 · E14 가 읽혀 있어야 한다 | 메인 세션 | S5 · S6 · Q9 와 Q10 의 답 |
 | S7 | 2단계 켜기(`placement`, `concurrency_group`, `concurrency_scope`), 직후와 한 주 보기(S7w: 첫 한 주의 매 영업일 멈춤 규칙, LC18 · LC55 · LC56 · LC58 · LC63) | 오너 · 메인 세션 | S6b |
 | S8 | 되돌리기(§4.5.4): 프리셋 줄을 지우고 `rcm reload`, 필요하면 [오너 기기]의 사용자 영역 설치(`.pre-m16` 복원 포함)와 [빌드 머신]의 `.bak-`. 멈춤 규칙이 적은 `accept_any = false` 도 되돌린다 | 오너 | 언제든 |
@@ -509,7 +512,7 @@ PR 마다 고치는 파일은 아래와 같다.
 | # | 할 일 | PR | 의존 | 상태 |
 |---|---|---|---|---|
 | 1 | 결정 페이지 답을 §11 에 옮김 · 명세 PR 머지 · PLAN.md 머리 줄 v2.24, M16 항목, 결정 범위 줄(748~772) | PR0 | — | 대기 |
-| 2 | Linux 길 판정과 새 검사 `tools`: Python 3.11 · 3.14 판 번호, node 22 계열 · gitleaks 8.19 이상 · git, cargo 와 cc(Rust 시험이 돌거나 `mutcheck` 가 도는 `full`), Chrome, PATH 맨 앞의 `$HOME/.local/bin`, 종료 75 와 `::rcm::fail::tools`, 계획별 범위, 토큰이 있으면 `error`(LC21 · LC24 · LC25 · LC26 · LC46 · LC47 · LC48 · LC49 · LC54 · LC60 · LC61 · LC62) | PR1 | 1 | 대기 |
+| 2 | Linux 길 판정과 새 검사 `tools`: Python 3.11 · 3.14 판 번호, node 22 계열 · gitleaks 8.19 이상 · git, `env` 의 경로, cargo 와 cc(Rust 시험이 돌거나 `mutcheck` 가 도는 `full`), Chrome, PATH 맨 앞의 `$HOME/.local/bin`, 종료 75 와 `::rcm::fail::tools`, 계획별 범위, 토큰이 있으면 `error`(LC21 · LC24 · LC25 · LC26 · LC46 · LC47 · LC48 · LC49 · LC54 · LC60 · LC61 · LC62 · LC64) | PR1 | 1 | 대기 |
 | 3 | Mac 길은 넷(§4.3)만 빼고 그대로: 기존 시험 한 줄도 안 고침, 도구가 없으면 1, 상태 글 바이트 그대로, `--preflight` 의 Mac 한 줄, `umask 022` 는 Linux 길에서만(LC22 · LC23 · LC33 · LC39 · LC45) | PR1 | 2 | 대기 |
 | 4 | 상태만 올리는 실행: 토큰 없으면 75, 있으면 오늘대로, 시운전은 오늘대로, 감시기가 안 낸 잡은 0건(LC6 · LC7 · LC8 · LC52) | PR1 | 2 | 대기 |
 | 5 | `--preflight`: Linux 길의 표와 Mac 길의 한 줄(LC44 · LC45) | PR1 | 2 | 대기 |
@@ -523,14 +526,14 @@ PR 마다 고치는 파일은 아래와 같다.
 | 13 | S0~S1 과 문 G1(LC40) | — (오너 · 메인 세션) | PR1 · PR2 머지 | 대기 |
 | 14 | S2~S4 와 문 G2: [오너 기기] 설치 · `--preflight` · 1단계 적용(LC43) | — (오너 · 메인 세션) | 13 · PR3 머지 | 대기 |
 | 15 | S5: 증명 열 번과 시간 기록(LC20; S6 뒤) | — (메인 세션) | 14 · 16 | 대기 |
-| 16 | S6: #353 머지, 그 전에 LC27 을 한 번, 뒤에 LC28(S5 보다 먼저) | — | #353 머지 | 대기 |
+| 16 | S6: #353 머지, 그 전에 LC27 을 한 번, 뒤에 LC28(S5 보다 먼저) | — | #353 머지 · S2 | 대기 |
 | 17 | S6b · S7 · S7w: 2단계 직전의 문 · 켜기 · 첫 한 주 보기와 멈춤 규칙(LC42 · LC18 · LC55 · LC56 · LC58 · LC63) | — (메인 세션 · 오너) | 15 · 16 · Q9 · Q10 | 대기 |
 
 ## 7. 시험 계획
 
 ### 7.1 시나리오 표
 
-이 표는 `scenario-author` 의 표(`.verify/handoff/m16/scenarios-LC.md`)로 만들었다. 그 표는 LC1~LC25 와 뺀 줄 셋, 오너에게 물을 질문 아홉으로 되어 있었다. 4판의 표는 LC1~LC58 과 LC60~LC63 이다. LC59 는 Q3 의 d 를 고를 때만 표에 든다(아래 「Q3 의 d 를 고를 때만 더하는 것」). 번호를 비워 둔 까닭이다. 작성자의 표에서 온 것은 LC1~LC38 이고 LC39~LC52 는 1라운드 격리 반박(§12.1)에서 생긴 행이라 작성자 표에 없다. LC53~LC58 은 2라운드 격리 반박(§12.1 의 2라운드 표)에서 생긴 행이다. LC60~LC63 은 3라운드 격리 반박(§12.1 의 3라운드 표)에서 생겼다. LC60 은 R3A8 · R3B2, LC61 · LC62 는 R3B1, LC63 은 R3A4 · R3B1 에서 왔다. 2라운드에서 바뀐 행은 LC6 · LC9 · LC18 · LC23 · LC30 · LC31 · LC33 · LC34 · LC37 · LC38 · LC50 · LC51 이다. 3라운드에서 바뀐 행은 LC3 · LC4 · LC6 · LC9 · LC18 · LC20 · LC21 · LC23 · LC27 · LC33 · LC38 · LC44 · LC55 · LC56 · LC58 이다. 바뀐 것은 §12.2 에 있다. 한 행은 관찰할 수 있는 결과 하나다.
+이 표는 `scenario-author` 의 표(`.verify/handoff/m16/scenarios-LC.md`)로 만들었다. 그 표는 LC1~LC25 와 뺀 줄 셋, 오너에게 물을 질문 아홉으로 되어 있었다. 4판의 표는 LC1~LC58 과 LC60~LC64 다. LC59 는 Q3 의 d 를 고를 때만 표에 든다(아래 「Q3 의 d 를 고를 때만 더하는 것」). 번호를 비워 둔 까닭이다. 작성자의 표에서 온 것은 LC1~LC38 이고 LC39~LC52 는 1라운드 격리 반박(§12.1)에서 생긴 행이라 작성자 표에 없다. LC53~LC58 은 2라운드 격리 반박(§12.1 의 2라운드 표)에서 생긴 행이다. LC60~LC63 은 3라운드 격리 반박(§12.1 의 3라운드 표)에서 생겼다. LC60 은 R3A8 · R3B2, LC61 · LC62 는 R3B1, LC63 은 R3A4 · R3B1 에서 왔다. LC64 는 마지막 라운드의 RF1 에서 생겼고 같은 라운드에서 LC38 이 바뀌었다. 2라운드에서 바뀐 행은 LC6 · LC9 · LC18 · LC23 · LC30 · LC31 · LC33 · LC34 · LC37 · LC38 · LC50 · LC51 이다. 3라운드에서 바뀐 행은 LC3 · LC4 · LC6 · LC9 · LC18 · LC20 · LC21 · LC23 · LC27 · LC33 · LC38 · LC44 · LC55 · LC56 · LC58 이다. 바뀐 것은 §12.2 에 있다. 한 행은 관찰할 수 있는 결과 하나다.
 
 시나리오 칸 끝의 `(live)` 는 pytest 가 아니라 실기로 증명하는 행이다. 실기는 시험 워커를 띄운 시험 서버이거나 오너의 기기다. `(live)` 행은 LC4, LC9, LC18, LC20, LC27, LC28, LC40, LC42, LC43, LC55, LC56, LC58 열둘이다. LC4 와 LC9 는 PR1 이 시험 서버에서 증명한다. LC18 · LC20 · LC27 · LC28 · LC40 · LC42 · LC43 · LC55 · LC56 · LC58 은 PR 칸이 「운영」인 행이고 오너와 메인 세션이 실제 기기에서 증명한다. PR3 은 short 레인이지만 두 풀의 배치 행(LC16 · LC17 · LC19 · LC29)은 가짜 워커를 쓰는 e2e 로 잠근다. 실제 두 기기가 잡을 다투는 경우(LC18)는 2단계를 켠 뒤의 운영 확인이다.
 
@@ -574,7 +577,7 @@ PR 마다 고치는 파일은 아래와 같다.
 | LC35 | [중계 지연의 위아래] 잡이 [오너 기기]에서 끝났는데 알림 훅이 안 올렸다 | 끝난 뒤 120초까지는 아무 상태도 안 올라가고 그동안 `running · #N` 이 최신이다. 120초를 넘긴 첫 바퀴에 `success` 나 `failure` 가 한 번 올라가고 그다음 바퀴에는 더 안 올라간다 | 단위: 주입한 시계로 `finished_at + 120` 초와 `+121` 초 바퀴(`HOOK_GRACE_SECONDS`) | PR1 |
 | LC36 | [예시 프리셋] `examples/preset/rcm-ci-linux.toml` 의 1단계와 2단계를 차례로 시험 서버 설정에 합친다 | `load_server_config` 가 경고 없이 읽고, 합친 프리셋은 `[presets.retry]` 를 갖지 않으며 `sample = false` 와 `supersede = "all"` 을 그대로 지니고 `[presets.env]` 와 `requires` 를 바꾸지 않는다 | 단위: `tests/test_e2e_rcm_ci_pools_m16.py`(`tests/test_linux_checks_job.py` 가 `linux-checks.toml` 을 읽는 꼴) | PR3 |
 | LC37 | [런처 · 스크립트가 없는 기기] 예시의 argv 런처(TOML 의 `'''` 글을 `tomllib` 으로 읽어 꺼낸다)를 `$HOME/.config/rcm/scripts/rcm-ci.sh` 가 없는 홈에서 돌린다. `uname` 대역이 `Linux` 인 곳과 `Darwin` 인 곳 둘 다 | 두 곳 모두 종료 75 이고 `::rcm::summary::` 가 설치되지 않았다고 말한다. 127 이 아니다. 스크립트가 있는 홈에서는 그 스크립트를 인자(`--preflight`)와 함께 `exec` 한다 | 단위: 임시 홈 둘로 런처 글을 `bash -c` 로(argv 의 끝 `rcm-ci` 가 `$0` 이다) | PR3 |
-| LC38 | [문서 · 이름] M16 의 문서 · 예시 · 상태 글 | `CONTRIBUTING.md` 의 「only the Mac's job may post it」이 고른 답과 모순이 없게 바뀌고, 손으로 낼 때는 `--pool mac2` 로 내라고 적힌다. 새 절에 설치 순서 **여덟** 단계와 되돌림 목록과 문(G1 · G2 · S6b · S7w)이 있다. 설치 순서에는 node · cargo · gitleaks 의 명령이 있고, node(`NV=`)와 gitleaks(`GV=`)와 6번의 Chrome(`chrome@`)은 판이 점으로 이은 숫자로 글자로 적혀 있다(`stable` · `latest` · `latest-v22.x` · `releases/latest` 가 아니다). 쓰기 전에 옛 항목을 `.pre-m16` 으로 옮기는 `save` 와 7번의 `worker.toml` 사본이 있고, uv 와 rustup 은 표지 파일이 있을 때만 지운다고 적힌다. 8번은 명령이다(런처 글 + `--preflight`, `env -i`). 되돌림 목록에 `.pre-m16` 복원과 uv 설치 스크립트가 더했을 수 있는 셸 프로필 줄과 `~/.local/bin/env`, `~/.cache/uv`, `~/.npm`, `~/.cargo`, `~/.rustup` 이 있고 `[[repos]]` 의 번호는 7번이다. 「`rcm machines` 의 `ok` 는 스크립트와 도구를 보증하지 않는다 · `--preflight` 로 본다」, 「한 PR 에 `infra at tools` 가 보이면 `--pool mac2` 로 다시 내고 `--preflight` 를 돌린다」, 멈춤 규칙(첫 걸음은 서버 쪽 되돌림, 둘째는 `accept_any = false`)이 적힌다. 새 절의 런처 글이 예시 파일의 것과 글자까지 같다. 공개 저장소의 문서 · 예시 · 상태 글에 [오너 기기]의 워커 이름이나 호스트 이름이 없다 | 단위: `tests/test_docs_rcm_ci_linux_m16.py`(문서 잠금) + 메인 세션의 개인정보 패턴 grep | PR3 |
+| LC38 | [문서 · 이름] M16 의 문서 · 예시 · 상태 글 | `CONTRIBUTING.md` 의 「only the Mac's job may post it」이 고른 답과 모순이 없게 바뀌고, 손으로 낼 때는 `--pool mac2` 로 내라고 적힌다. 새 절에 설치 순서 **여덟** 단계와 되돌림 목록과 문(G1 · G2 · S6b · S7w)이 있다. 설치 순서에는 node · cargo · gitleaks 의 명령이 있고, node(`NV=`)와 gitleaks(`GV=`)와 6번의 Chrome(`chrome@`)은 판이 점으로 이은 숫자로 글자로 적혀 있다(`stable` · `latest` · `latest-v22.x` · `releases/latest` 가 아니다). 쓰기 전에 옛 항목을 `.pre-m16` 으로 옮기는 `save` 와 7번의 `worker.toml` 사본이 있고, uv 와 rustup 은 표지 파일이 있을 때만 지운다고 적힌다. 2번은 `UV_INSTALL_DIR` 로 uv 를 `~/.local/bin` 밖에 깐다. 8번은 명령이다(런처 글 + `--preflight`, `env -i`). 되돌림 목록에 `.pre-m16` 복원과 uv 설치 스크립트가 더했을 수 있는 셸 프로필 줄과 `~/.local/share/uv`, `~/.cache/uv`, `~/.npm`, `~/.cargo`, `~/.rustup` 이 있고 `[[repos]]` 의 번호는 7번이다. 「`rcm machines` 의 `ok` 는 스크립트와 도구를 보증하지 않는다 · `--preflight` 로 본다」, 「한 PR 에 `infra at tools` 가 보이면 `--pool mac2` 로 다시 내고 `--preflight` 를 돌린다」, 멈춤 규칙(첫 걸음은 서버 쪽 되돌림, 둘째는 `accept_any = false`)이 적힌다. 새 절의 런처 글이 예시 파일의 것과 글자까지 같다. 공개 저장소의 문서 · 예시 · 상태 글에 [오너 기기]의 워커 이름이나 호스트 이름이 없다 | 단위: `tests/test_docs_rcm_ci_linux_m16.py`(문서 잠금) + 메인 세션의 개인정보 패턴 grep | PR3 |
 | LC39 | [Mac 길 · 없는 도구는 1] `uname` 대역이 `Darwin` 이고 `node` 가 없다. 같은 시험을 `uname` 이 실패하는 대역으로도 돈다 | 종료 1 이고 `failure rcm job 77 failed at node` 를 올리려 한다. 75 가 아니고 `::rcm::fail::tools` 도 `from PATH` 줄도 없다(결정 754) | 단위: `tests/test_rcm_ci_linux_m16.py` | PR1 |
 | LC40 | [S1 뒤 첫 잡] 새 `rcm-ci.sh` 를 [빌드 머신]에 설치한 직후(프리셋은 그대로) 감시기가 낸 첫 잡 (live) | 그 sha 의 상태 글이 설치 전과 같은 꼴이고(`rcm job N running` → `rcm job N passed…` · `same files as …` · `documents only since …`) 로그에 `tools` · `from PATH` · `preflight` 줄이 없다. 어긋나면 `.bak-` 로 되돌린다 | live: 운영, 메인 세션이 `rcm jobs --json` 과 상태 목록으로 | 운영 |
 | LC41 | [2단계 예시 · 호스트 범위] 예시의 2단계를 시험 서버 설정에 합친다 | 합친 `rcm-ci` 는 `placement = "any-capable"`, `concurrency_group = "rcm-ci"`, `concurrency_scope = "host"` 이다. 호스트 범위가 한 컴퓨터 위의 두 풀을 막는다는 것은 기존 시험이 이미 본다(`tests/test_store_m5n.py:475`, `tests/test_queue_m5n.py:456`) | 단위: `tests/test_e2e_rcm_ci_pools_m16.py` | PR3 |
@@ -599,6 +602,7 @@ PR 마다 고치는 파일은 아래와 같다.
 | LC61 | [도구의 판 · node · gitleaks] Linux 길에서 `node` 대역이 20 계열을 답한다 / `gitleaks` 대역이 8.18 을 답한다 / `gitleaks` 대역이 판을 읽을 수 없는 글을 찍는다 / 둘 다 맞는 판(22 계열 · 8.19)이다 | 앞의 셋은 종료 75 이고 `::rcm::fail::tools` 가 찍히고 요약이 도구 이름과 찾은 판(읽지 못했으면 「판을 못 읽음」)과 필요한 판을 댄다. 맞는 판은 통과한다. `reuse` 판에서는 node 가 20 계열이어도 통과하고 gitleaks 8.18 은 `reuse` 에서도 75 이다 | 단위: `tests/test_rcm_ci_linux_m16.py`(판을 답하는 대역) | PR1 |
 | LC62 | [cc] Linux 길 `full` 에서 Rust 시험이 도는 판(또는 `mutcheck` 가 도는 판)인데 PATH 에 `cc` 가 없다. 같은 일을 `docs` 판과 `reuse` 판으로도 | Rust 시험이 도는 판은 종료 75 이고 요약이 `cc` 를 댄다(`cargo` 대역이 있어도). `docs` 와 `reuse` 는 `cc` 가 없어도 통과한다 | 단위: `tests/test_rcm_ci_linux_m16.py`(시험 호스트의 `/usr/bin/cc` 가 안 보이게 줄인 PATH: `tests/test_linux_checks_job.py:37` 의 `BASICS` 꼴) | PR1 |
 | LC63 | [멈춤 규칙 · 서버 쪽 되돌림] 시험 서버가 2단계 설정(`placement = "any-capable"`, `concurrency_group` 과 `concurrency_scope = "host"`, `pools = ["linux"]`)으로 떠 있고 풀 `linux` 시험 워커와 풀 `mac2` 시험 워커가 있다. 설정에서 2단계 키 셋만 지우고 서버를 다시 시작하지 않은 채 reload 한다(`POST /reload`) | reload 뒤 `--pool` 없이 낸 잡은 풀 `mac2` 워커가 집고 풀 `linux` 워커는 집지 않는다. `--pool linux` 로 낸 잡은 풀 `linux` 워커가 그대로 집는다. 두 워커를 다시 띄우지 않았다 | e2e: `tests/test_e2e_rcm_ci_pools_m16.py`(`POST /reload`, 가짜 워커 둘. 앞선 예 `tests/test_e2e_m5n.py:391`) | PR3 |
+| LC64 | [uv 의 env 가 가림] Linux 길에서 `$HOME/.local/bin/env` 에 가짜 `env` 가 있다. 나머지 도구는 다 맞는 판이다 | 종료 75 이고 `::rcm::fail::tools` 가 찍히며 요약이 빠진 이름에 `env` 를 넣는다. 어느 계획에서도 초록으로 끝나지 않는다 | 단위: `tests/test_rcm_ci_linux_m16.py`(시험마다 임시 `HOME`, `$HOME/.local/bin/env` 대역) | PR1 |
 
 표 아래의 줄은 뺀 경계다.
 
@@ -654,6 +658,7 @@ Excluded (rare): 같은 스크립트를 [빌드 머신]은 옛 판으로, [오�
 | `m16-ci-gitleaks-min-unchecked` | `scripts/ci/rcm-ci.sh` | gitleaks 의 판을 보지 않고 이름만 본다 | LC61 · LC44 |
 | `m16-ci-version-unreadable-passes` | `scripts/ci/rcm-ci.sh` | 판 글을 읽지 못하면 통과한다 | LC61 |
 | `m16-ci-cc-unchecked` | `scripts/ci/rcm-ci.sh` | Rust 시험이 도는 판에서 `cc` 를 보지 않는다 | LC62 |
+| `m16-ci-env-shadow-unchecked` | `scripts/ci/rcm-ci.sh` | Linux 길의 도구 검사에서 `env` 의 경로를 보는 줄을 뺀다 | LC64 |
 
 1판의 `m16-ci-tools-checks-docs-run-fully` 는 이름이 망가뜨리는 것과 반대를 말해서 `m16-ci-tools-reuse-needs-full-tools` 로 바꿨다(§12.1 의 A8).
 
@@ -678,7 +683,7 @@ Excluded (rare): 같은 스크립트를 [빌드 머신]은 옛 판으로, [오�
 | [오너 기기]가 꺼지거나 잠든다 | 제출 때 꺼져 있으면 빈 `mac2` 가 집는다(2단계, LC17). 도는 중에 끊기면 서버의 시한 뒤 `lost` → `error`, 사람이 다시 push 하거나 `--pool mac2` 로 낸다(LC4). 자동 재제출은 이 마일스톤 밖이다 |
 | 3.12 만으로 낸 초록이 3.11 이나 3.14 에서 깨질 코드를 통과시킨다 | 새 검사 `tools` 가 3.11 과 3.14 가 아니면 75 로 멈춘다(LC26). 오너가 두 판을 깐다. 3.12 로 가는 길은 오너가 Q4 에서 따로 열어야 한다 |
 | [오너 기기]에서 도구가 사라지거나 판이 어긋난 뒤 그 기기가 집는 모든 PR 이 `error · unavailable · infra at tools` 로 멈춘다 | 검사가 판까지 보므로(node 22 계열 · gitleaks 8.19 이상 · cc, 결정 772) 낡은 도구도 몇 초 안에 75 가 된다. 75 는 레인을 곧 비워 먼저 묻는 레인이 다음 PR 도 그 기기에 준다(F50). 스크립트의 75 는 닫힌 실패이고 다시 시도하지 않는다(F29). `requires` 는 기기마다 다른 도구를 못 건다(F41). 막는 것은 `--preflight`(S3, S6b)와 멈춤 규칙(결정 771, Q10)이다. 기본(Q10 의 a)은 첫 한 주 매 영업일 읽고 같은 날 서버 쪽 되돌림(프리셋의 2단계 키 삭제와 `rcm reload`, [오너 기기]에 닿지 않아도 됨)을 하는 것이다. 그 뒤로는 읽는 일이 없고 신호는 PR 의 그 줄이다. 75 가 아닌 1 로 끝나는 어긋남은 스크립트가 못 본다. 첫 주에는 실패한 잡을 [빌드 머신]에서 다시 돌려 견주고(LC58) 그 뒤로는 사람이 의심할 때 본다. 틀린 초록은 생기지 않는다(LC21 · LC61 · LC62 · LC63) |
-| 시스템의 옛 node 가 오너가 깐 22 를 가린다 | Linux 길이 `$HOME/.local/bin` 을 PATH 맨 앞에 둔다(결정 772, LC60). 설치 3번이 `node --version` 으로 `v$NV` 를 보인다. `--preflight` 가 찾은 경로와 판을 찍고 판이 22 계열이 아니면 75 다(LC44 · LC61). 변이 `m16-ci-local-bin-appended-last` 가 순서를 잠근다. 대가: `~/.local/bin` 의 다른 실행 파일도 시스템의 같은 이름보다 앞선다(경로가 `--preflight` 에 보인다) |
+| 시스템의 옛 node 가 오너가 깐 22 를 가린다 | Linux 길이 `$HOME/.local/bin` 을 PATH 맨 앞에 둔다(결정 772, LC60). 설치 3번이 `node --version` 으로 `v$NV` 를 보인다. `--preflight` 가 찾은 경로와 판을 찍고 판이 22 계열이 아니면 75 다(LC44 · LC61). 변이 `m16-ci-local-bin-appended-last` 가 순서를 잠근다. 대가: `~/.local/bin` 의 다른 실행 파일도 시스템의 같은 이름보다 앞선다(경로가 `--preflight` 에 보인다). uv 의 `env` 는 설치 2번이 `~/.local/bin` 밖에 깔아 그 폴더에 생기지 않는다. 그 폴더에 다른 `env` 가 있으면 도구 검사가 75 로 멈춘다(LC64) |
 | [오너 기기]가 반쯤 갖춰졌는데 판정표는 `ok` 라서 PR 을 집는다 | `rcm machines` 의 `ok` 는 스크립트도 도구의 판도 보증하지 않는다(F32). `rcm-ci.sh --preflight` 가 런처와 스크립트와 도구와 판을 한 번에 본다(S3, S6b, LC44) |
 | 루트 없이는 [오너 기기]에 Chrome 이 안 뜬다(라이브러리가 모자라거나 컨테이너가 받기를 막는다) | §4.5.3 의 6번이 `ldd` 와 headless 로 확인한다. 안 되면 [오너 기기]는 `full` 을 낼 수 없으므로 증명과 2단계를 하지 않는다. Chrome 이 빠진 채 초록이 되는 길은 없다(LC21 · LC46) |
 | 문서만 바뀐 PR 도 [오너 기기]에서 전체를 돌아 느려진다 | 익명 계획(PR2, LC30). 못 읽으면 full 이라 느릴 수는 있어도 틀린 건너뛰기는 없다(LC31). 계획별 비율은 `—`(E4)이며 2단계 뒤 한 주 보고 오너가 본다 |
@@ -687,7 +692,7 @@ Excluded (rare): 같은 스크립트를 [빌드 머신]은 옛 판으로, [오�
 | 설치된 사본이 두 기기에서 어긋난다 | 같은 명령으로 둘 다 갱신한다. 옛 판은 빨강으로 닫힌다(§4.7). 새 판 안 깔린 기기는 런처가 75 로 막는다(LC37) |
 | #353 이 머지되기 전에 켠다 | 2단계의 선행 조건이다(결정 761, LC27 · LC28). 안 되면 mutcheck 에 걸리는 PR 만 `--pool mac2` |
 | 오너의 개인 컴퓨터에서 PR 코드가 돈다 | 같은 저장소의 PR 만 낸다(포크 가드, LC10). 워커는 컨테이너 · 루트 아님(F1). [빌드 머신]과 같은 신뢰이며 추가 격리는 안 한다(결정 762, Q8) |
-| 2단계에서 `@local` 레인이 `rcm-ci` 를 집어 하류 게이트의 레인을 쓰거나 [빌드 머신]에서 `rcm-ci` 가 둘 돈다 | `concurrency_scope = "host"` 로 한 컴퓨터에 하나다(결정 766, LC41, 기존 시험 F31). 이것이 막는 것은 **동시 실행의 수**뿐이다. `@local` 이 레인 하나를 쓰는 것 자체는 결정 188 의 장치를 뒤집는 일이고 오너가 Q9 에서 정한다(b 면 `local_accept_any = false`). 프리셋 쪽에서 `@local` 만 빼는 길은 없다(F27). 켠 직후 판정표를 읽고(S7w) 한 주 뒤 `@local` 이 집은 개수를 오너에게 보인다(E5 · E13) |
+| 2단계에서 `@local` 레인이 `rcm-ci` 를 집어 하류 게이트의 레인을 쓰거나 [빌드 머신]에서 `rcm-ci` 가 둘 돈다 | `concurrency_scope = "host"` 로 한 컴퓨터에 하나다(결정 766, LC41, 기존 시험 F31). 이것이 막는 것은 **동시 실행의 수**뿐이다. `@local` 이 레인 하나를 쓰는 것 자체는 결정 188 의 장치를 뒤집는 일이고 오너가 Q9 에서 a 로 받아들였다(확정 2026-12-20). b 로 바꾸면 `local_accept_any = false` 다. 프리셋 쪽에서 `@local` 만 빼는 길은 없다(F27). 켠 직후 판정표를 읽고(S7w) 한 주 뒤 `@local` 이 집은 개수를 오너에게 보인다(E5 · E13) |
 | 2단계가 [빌드 머신]을 덜어 주지 못한다(먼저 묻는 레인이 가져간다) | 약속은 동시 실행이 늘지 않는 것까지다. 덜어 준 정도는 한 주 뒤 워커별 개수와 [오너 기기]와 [빌드 머신]이 겹쳐 돈 쌍의 수로 잰다(LC56). 안 덜어지면 오너가 알고 2단계를 되돌린다(S8) |
 | [오너 기기]의 초록이 조상이 아니라 [빌드 머신]의 `full` 계획이 는다 | 틀린 건너뛰기는 없다(안전한 쪽). 시간만 든다. 크기는 `—` 이고 E12 가 켜기 전 4주(읽을 수 있는 만큼)와 켠 뒤 한 주를 센다(LC55). 켠 뒤 한 주의 [빌드 머신] 잡당 시간이 기준선 이상이면 덜어 준 것이 없으니 오너가 Q3 의 d 를 먼저 고르거나 S8 로 되돌린다. 한 주는 표본이 작다 |
 | 한 번 켠 것을 못 되돌린다 | 2단계는 프리셋 한 줄이다. 그 줄을 지우고 `rcm reload`(S8) |
@@ -696,7 +701,7 @@ Excluded (rare): 같은 스크립트를 [빌드 머신]은 옛 판으로, [오�
 | 새 `rcm-ci.sh` 가 [빌드 머신]에서 어긋난다 | Mac 길은 넷의 변경(§4.3) 말고는 그대로다(LC33 · LC39). `umask 022` · PATH 앞의 `$HOME/.local/bin` · 도구 검사는 Linux 길에만 있으므로 서비스의 umask 를 읽을 일이 없다(F56). G1 이 S1 직후의 첫 실제 잡을 본다(LC40). `.bak-` 로 되돌린다 |
 | 오너가 [오너 기기]에 까는 순서의 주소가 바뀌었거나 틀렸다 | 메인 세션이 push 전에 모든 주소(uv · nodejs.org · rustup · gitleaks 릴리스 · Chrome for Testing)를 열어 보고 node · gitleaks · Chrome 의 판 번호를 글자로 적는다(E16). 순서의 끝(8번 `--preflight`)이 틀린 것을 잡는다. 이 순서는 plan-lead 가 실행해 보지 못했다 |
 | 설치 순서가 오너의 `~/.local/bin` 항목을 덮어쓰거나 되돌림이 그것을 지운다 | 쓰기 전에 `save` 가 옛 항목을 `<이름>.pre-m16` 으로 옮기고 되돌림이 복원한다. uv · rustup 은 이 순서가 깔았을 때만 표지 파일이 있고 되돌림이 표지가 있을 때만 지운다. `worker.toml` 은 사본을 만든 뒤 고친다(§4.5.3 · §4.5.4, LC38). 이 글은 실행해 보지 못했고 E16 이 돌려 본다 |
-| uv 설치 스크립트가 셸 프로필을 바꾼다 | `UV_NO_MODIFY_PATH=1` 로 막는다(실행해 보지 못했다). 생겼으면 되돌림 목록이 그 줄들과 `~/.local/bin/env` 를 적고, uv 가 이 순서 전에 있었으면(표지가 없으면) 건드리지 않는다(§4.5.4) |
+| uv 설치 스크립트가 셸 프로필을 바꾼다 | `UV_NO_MODIFY_PATH=1` 로 막는다(실행해 보지 못했다). 생겼으면 되돌림 목록이 그 줄들을 적고, uv 가 이 순서 전에 있었으면(표지가 없으면) 건드리지 않는다(§4.5.4) |
 | 운영 프리셋을 틀리게 적용한다 | 예시 머리에 순서와 `rcm reload --dry-run` 을 적고, 예시를 읽는 시험이 있다(LC36). 적용은 오너다 |
 
 ## 10. 요청서에 돌려줄 것
@@ -714,8 +719,8 @@ Excluded (rare): 같은 스크립트를 [빌드 머신]은 옛 판으로, [오�
 | 750 | 꺼졌을 때 · 끊겼을 때 | 제출 때 꺼져 있으면 기다리지 않고 `mac2` 가 집는다(2단계, 새 코드 없음). 도는 중에 끊기면 서버의 `disconnect_grace_seconds` 뒤 `lost` → `error` · `unavailable · #N · lost`, 자동으로 다시 내지 않는다(새 push 나 `--pool mac2`). 버린 안: 자동 재제출 | 확정 2026-12-20 (Q2 추천안) | 요청에 없음 |
 | 751 | 상태를 올리는 길 | 토큰은 [빌드 머신]에만 둔다. [오너 기기] 잡은 아무것도 못 올리고(오늘의 `post()`), 감시기가 끝난 뒤 120초를 넘기면 중계한다. 새 코드 없음. 버린 안: [오너 기기]에 쓰기 토큰, 새 알림 훅 | 추천 | — |
 | 752 | 초록의 쓰임 | [오너 기기]의 초록(중계된 `success`)은 머지를 여는 필수 `rcm/ci` 로 센다. 「이미 검사한 파일」의 조상으로는 안 센다(`tools/ci_plan.py:99-108`). 코드를 안 바꾼다. **대가: [빌드 머신]의 `full` 계획이 늘 수 있다(F49, E12 가 잰다).** 버린 안: 중계 글을 `rcm job N passed…` 로 바꾸기(잡이 찍은 글이 계획 도구가 믿는 글이 된다). 줄이는 안은 Q3 의 d(스크립트가 자기 상태 글을 요약의 끝 줄로 찍는다; 읽게 하는 일은 별도 명세) | 확정 2026-12-20 (Q3 추천안) | 요청에 없음 |
-| 753 | 같은 검사만 초록 | Linux 길(`uname -s` 가 `Linux` 이고 `RCM_CI_PYTHON` 이 비어 있음)에서만 새 조용한 검사 `tools`: Python 3.11 · 3.14(판 번호까지), git, gitleaks 8.19 이상, node 22 계열, Rust 시험이 돌거나 `mutcheck` 가 도는 `full` 과 `mutcheck=only` 는 cargo 와 cc, `full` 판이면 Chrome(시험이 쓰는 이름 목록에서 PATH 의 첫 것을 `RCM_CHROME` 으로 내보낸다. 스크립트에 Chrome 의 기본 경로는 없다). 판을 읽지 못하면 없는 것과 같다. 하나라도 없거나 판이 모자라면 종료 75 와 `::rcm::fail::tools`, 이름과 찾은 판을 모두 댄다. 찾는 PATH 의 순서는 결정 772. Mac 길은 오늘과 같다. 글자 기본값(`/opt/homebrew/bin/python3.11` · `…3.14`)은 그대로. 사람이 준 `RCM_CI_PYTHON` 은 바꾸지 않는다. 버린 안: 모든 기기에 검사, `RCM_CI_TOOLS` 같은 새 변수, `uname != Darwin`, Chrome 기본 경로, 3.12 로 대신 돌기, `linux_checks.sh` 를 `rcm/ci` 로 쓰기, 이름만 보는 검사(3판) | 확정 2026-12-20 (Q4 추천안) | 요청에 없음 |
-| 754 | 종료 코드 | 75 는 셋에서만 나온다: Linux 길의 `tools`, 상태만 올리는 실행이 토큰을 못 읽을 때(결정 756; 두 길 모두), 런처가 설치된 스크립트를 못 찾을 때(결정 759; 두 길 모두). [빌드 머신]에서 75 가 나올 수 있는 것은 뒤의 둘이다. 기존 단계의 실패와 Mac 길의 모든 실패는 종료 1 · `failure` 그대로다. Mac 길에서 바뀌는 것은 넷이고 §4.3 이 전부를 적었다. 기존 시험은 한 줄도 안 고친다 | 추천 | — |
+| 753 | 같은 검사만 초록 | Linux 길(`uname -s` 가 `Linux` 이고 `RCM_CI_PYTHON` 이 비어 있음)에서만 새 조용한 검사 `tools`: Python 3.11 · 3.14(판 번호까지), git, gitleaks 8.19 이상, `env`(`command -v env` 가 `/usr/bin/env` 나 `/bin/env` 가 아니면 빠진 것으로 본다), node 22 계열, Rust 시험이 돌거나 `mutcheck` 가 도는 `full` 과 `mutcheck=only` 는 cargo 와 cc, `full` 판이면 Chrome(시험이 쓰는 이름 목록에서 PATH 의 첫 것을 `RCM_CHROME` 으로 내보낸다. 스크립트에 Chrome 의 기본 경로는 없다). 판을 읽지 못하면 없는 것과 같다. 하나라도 없거나 판이 모자라면 종료 75 와 `::rcm::fail::tools`, 이름과 찾은 판을 모두 댄다. 찾는 PATH 의 순서는 결정 772. Mac 길은 오늘과 같다. 글자 기본값(`/opt/homebrew/bin/python3.11` · `…3.14`)은 그대로. 사람이 준 `RCM_CI_PYTHON` 은 바꾸지 않는다. 버린 안: 모든 기기에 검사, `RCM_CI_TOOLS` 같은 새 변수, `uname != Darwin`, Chrome 기본 경로, 3.12 로 대신 돌기, `linux_checks.sh` 를 `rcm/ci` 로 쓰기, 이름만 보는 검사(3판) | 확정 2026-12-20 (Q4 추천안) | 요청에 없음 |
+| 754 | 종료 코드 | 75 는 넷에서만 나온다: Linux 길의 `tools`, `--preflight` 가 도구나 판이 모자라다고 볼 때(결정 768; Linux 에서만, 잡이 아니라 사람이 부른다), 상태만 올리는 실행이 토큰을 못 읽을 때(결정 756; 두 길 모두), 런처가 설치된 스크립트를 못 찾을 때(결정 759; 두 길 모두). [빌드 머신]에서 75 가 나올 수 있는 것은 뒤의 둘이다. 기존 단계의 실패와 Mac 길의 모든 실패는 종료 1 · `failure` 그대로다. Mac 길에서 바뀌는 것은 넷이고 §4.3 이 전부를 적었다. 기존 시험은 한 줄도 안 고친다 | 추천 | — |
 | 755 | umask | 스크립트가 **Linux 길에서만** 시작에서 `umask 022`. 워커 서비스의 0002 가 [오너 기기]의 시험 일곱을 깼다(F4). Mac 길은 서비스의 umask 를 그대로 물려받는다. 버린 안: 두 길 모두에 거는 안(3판. 서비스의 지금 umask 를 읽지 않은 채 [빌드 머신]의 새 파일 모드를 바꾼다, F56) | 추천 | — |
 | 756 | 상태만 올리는 실행 | `-f mutcheck=only` 가 상태를 못 올리면(토큰 없음) 종료 75. 토큰이 있으면 오늘 그대로. 손으로 낼 때는 `--pool mac2` 를 문서에 적는다 | 추천 | — |
 | 757 | 토큰 없는 계획 | `tools/ci_plan.py --anonymous`: 토큰 없이 공개 저장소의 상태를 읽는다. `rcm-ci.sh` 는 **Linux 길이면서 토큰이 없을 때만** 그 깃발을 쓴다. Mac 길은 토큰이 없어도 오늘 그대로(계획 `full`, `rust_clock` 1)다. 읽기가 막히면 full, `creator` 확인은 그대로. 버린 안: [오너 기기]에 읽기 토큰, 늘 full, 조건 없이 토큰이 없을 때(기존 시험 `no-token` · `empty-token` 이 깨진다) | 확정 2026-12-20 (Q5 추천안) | 요청에 없음 |
@@ -737,7 +742,7 @@ Excluded (rare): 같은 스크립트를 [빌드 머신]은 옛 판으로, [오�
 
 ### 11.1 오너에게 물을 것
 
-결정 페이지에 올릴 질문이다. 위의 계획은 기본값으로 썼다. 답이 기본값과 다르면 §4 의 각 절이 적은 대로 고쳐 넣는다. 검사 레인(LANE) 질문은 다른 질문이 없어도 늘 페이지에 오른다.
+결정 페이지에 올린 질문이다. 위의 계획은 기본값으로 썼다. 답이 기본값과 다르면 §4 의 각 절이 적은 대로 고쳐 넣는다. 검사 레인(LANE) 질문은 다른 질문이 없어도 늘 페이지에 오른다. 오너는 2026-12-20 에 답했다. Q1~Q8 · Q10 · LANE 에는 「추천대로」, Q9 에는 「a: 막지 않음」이고 모두 기본값과 같다.
 
 | id | 질문 | 선택지 | 기본값 | 까닭 |
 |---|---|---|---|---|
@@ -749,8 +754,8 @@ Excluded (rare): 같은 스크립트를 [빌드 머신]은 옛 판으로, [오�
 | Q6 | 2단계 전의 증명 | a: [빌드 머신]에서 초록이던 서로 다른 커밋 열 개가 모두 같다(`succeeded` · 0), 하나라도 다르면 처음부터, 75 는 고쳐 다시 · b: 다섯 · c: 증명 없이 | a | M7 이 정한 「열 번 같으면 맡긴다」(결정 542)와 같은 규칙이고, 이 기기는 한 번도 초록을 낸 적이 없다(F4) |
 | Q7 | #353(Linux 에서 못 잡던 변이 11개)은 | a: 증명(S5)과 2단계를 켜기 전에 머지한다. 증명이 mutcheck 로 빨개지지 않도록 S6 이 S5 보다 먼저다. 코드 PR 은 기다리지 않는다 · b: 머지 안 하고 mutcheck 에 걸리는 PR 만 `--pool mac2`. 증명의 열 개는 #353 의 대상 파일을 건드리지 않은 커밋에서 고른다 | a | 안 머지하면 [오너 기기]에서 코드 탓이 아닌 빨강이 난다(LC27) |
 | Q8 | [오너 기기]에서 도는 PR 코드의 격리 | a: 더하지 않는다(컨테이너 · 루트 아님 · 같은 저장소 PR 만) · b: 잡의 홈을 임시 폴더로(`linux_checks.sh` 의 `isolate` 꼴) | a | [빌드 머신]도 같은 코드를 자기 홈에서 돈다. b 는 cargo · 도구 자리를 따로 챙겨야 한다 |
-| Q9 | 2단계에서 [빌드 머신] 안의 `@local` 레인(하류 프로젝트의 게이트 잡이 쓰는 레인)이 `rcm-ci` 를 집을 수 있는 것을. 결정 188(M5r, 오너 확정 2026-11-20)은 `pool = "mac2"` 로 「[하류 프로젝트]의 레인 둘을 건드리지 않는다」고 했다. a 는 그것을 뒤집는다 | a: 막지 않는다. 같은 컴퓨터에서 `rcm-ci` 가 한 번에 하나만 돌게 묶는다(`concurrency_scope = "host"`). 188 을 2단계에서 뒤집는 것이고 `rcm-ci` 가 `@local` 에서 도는 동안 게이트 잡이 그 레인을 기다릴 수 있다 · b: **`@local` 을 뺀다**: 서버 설정 `[server] local_accept_any = false` 도 더한다. 188 의 보장을 지키고 `mac2-worker` 와 [오너 기기]만 `rcm-ci` 를 집는다. 서버를 다시 시작해야 하고 다른 `any-capable` 프리셋 전부가 `@local` 에서 안 돈다(E5) · c: 이 질문에 답하기 전에는 2단계를 켜지 않는다 | a | 프리셋 단위로 `@local` 만 빼는 길이 없다(`config.py:164`, `:567`). a 는 오너가 확정한 결정을 뒤집으므로 답 없이는 머지할 수 없다. 오늘도 `rcm-ci` 559개 가운데 96개가 `@local` 에서 돌았다(F3). 그 시기가 `pool = "mac2"` 가 있던 때인지는 `—` 이고(E13) 있던 때라면 188 은 이미 지켜지지 않은 것이다. 켠 뒤 한 주 동안 `@local` 이 집은 개수를 재고(E5) 많으면 b 를 고른다 |
-| Q10 | 2단계에서 [오너 기기]가 도구를 잃거나 판이 어긋나 PR 을 잘못 막기 시작하면 누가 어떻게 알아채고 멈추나. 오너가 늘 정해 둔 「사람 손 최소」와 3판의 멈춤 규칙(매 영업일 읽기)이 부딪힌다 | a: **첫 한 주만** 메인 세션이 매 영업일 읽는다(종료 75 로 끝난 잡 · 같은 sha 가 [빌드 머신]에서는 초록인 실패 잡). 그 뒤로는 읽지 않고 PR 에 뜨는 `error · unavailable · #N · infra at tools` 한 줄이 신호다. 멈추는 첫 걸음은 서버 쪽 되돌림(운영 프리셋에서 2단계 키를 지우고 `rcm reload`)이라 [오너 기기]에 닿지 않아도 된다. 둘째 걸음은 닿을 수 있을 때 `accept_any = false` · b: 계속 매 영업일 읽는다(3판의 규칙을 넓힌 것) · c: rcm 의 점검 장치(`checks` 와 `[[probes]]`)로 자동화한다. 사람이 읽지 않는다. 별도 명세가 필요하고 그 명세가 머지되기 전에는 2단계를 켜지 않는다 · d: 2단계를 켜지 않고 1단계에서 멈춘다 | a | 코드에는 워커를 스스로 빼는 장치가 없다(F57). 검사가 판까지 보므로(결정 772) 낡은 node · gitleaks 와 빠진 cc 는 몇 초 안에 75 가 되어 신호가 분명하다. 그러나 75 가 아닌 1 로 끝나는 어긋남(예: 뜨지 않는 Chrome 의 시험 실패)은 스크립트가 못 본다. **a 의 값**: 첫 주 닷새의 읽기와, 그 주에 [오너 기기]에서 실패한 잡마다 [빌드 머신]에서 한 번 더 도는 일이 든다(첫 주만). 오너는 한 일이 없다. 그 뒤에는 어긋남이 생겨도 알려 주는 것이 없어서 오너가 PR 의 그 줄을 볼 때까지 [오너 기기]가 집은 PR 이 빨갛게 멈춘다(틀린 초록은 아니다). 되돌릴 때 오너가 운영 설정을 고치는 일이 한 번 든다. **b 의 값**: 읽기가 끝없이 든다. **c 의 값**: 새 명세 한 건과 [빌드 머신]의 새 멈춤 길(`checks` 는 풀 프리셋에도 걸려 점검이 `lost` 이면 그 레인의 `rcm-ci` 가 `check failed` 로 기다린다, `docs/configuration.md:2692`, `:2708-2712`)이다. 프로브는 서비스 PATH 로 돈다(`:2366`). 운영에 프로브가 있는지는 `—` 이다(E17). **d 의 값**: [빌드 머신]의 부담이 줄지 않는다 |
+| Q9 | 2단계에서 [빌드 머신] 안의 `@local` 레인(하류 프로젝트의 게이트 잡이 쓰는 레인)이 `rcm-ci` 를 집을 수 있는 것을. 결정 188(M5r, 오너 확정 2026-11-20)은 `pool = "mac2"` 로 「[하류 프로젝트]의 레인 둘을 건드리지 않는다」고 했다. a 는 그것을 뒤집는다 | a: 막지 않는다. 같은 컴퓨터에서 `rcm-ci` 가 한 번에 하나만 돌게 묶는다(`concurrency_scope = "host"`). 188 을 2단계에서 뒤집는 것이고 `rcm-ci` 가 `@local` 에서 도는 동안 게이트 잡이 그 레인을 기다릴 수 있다 · b: **`@local` 을 뺀다**: 서버 설정 `[server] local_accept_any = false` 도 더한다. 188 의 보장을 지키고 `mac2-worker` 와 [오너 기기]만 `rcm-ci` 를 집는다. 서버를 다시 시작해야 하고 다른 `any-capable` 프리셋 전부가 `@local` 에서 안 돈다(E5) · c: 이 질문에 답하기 전에는 2단계를 켜지 않는다 | a | 프리셋 단위로 `@local` 만 빼는 길이 없다(`config.py:164`, `:567`). a 는 오너가 확정한 결정을 뒤집으므로 오너의 답이 있어야 했다. 오너는 2026-12-20 에 「a: 막지 않음」으로 답했다. 오늘도 `rcm-ci` 559개 가운데 96개가 `@local` 에서 돌았다(F3). 그 시기가 `pool = "mac2"` 가 있던 때인지는 `—` 이고(E13) 있던 때라면 188 은 이미 지켜지지 않은 것이다. 켠 뒤 한 주 동안 `@local` 이 집은 개수를 재고(E5) 많으면 b 를 고른다 |
+| Q10 | 2단계에서 [오너 기기]가 도구를 잃거나 판이 어긋나 PR 을 잘못 막기 시작하면 누가 어떻게 알아채고 멈추나. 오너가 늘 정해 둔 「사람 손 최소」와 3판의 멈춤 규칙(매 영업일 읽기)이 부딪힌다 | a: **첫 한 주만** 메인 세션이 매 영업일 읽는다(종료 75 로 끝난 잡 · 같은 sha 가 [빌드 머신]에서는 초록인 실패 잡). 그 뒤로는 읽지 않고 PR 에 뜨는 `error · unavailable · #N · infra at tools` 한 줄이 신호다. 멈추는 첫 걸음은 서버 쪽 되돌림(운영 프리셋에서 2단계 키를 지우고 `rcm reload`)이라 [오너 기기]에 닿지 않아도 된다. 둘째 걸음은 닿을 수 있을 때 `accept_any = false` · b: 계속 매 영업일 읽는다(3판의 규칙을 넓힌 것) · c: rcm 의 점검 장치(`checks` 와 `[[probes]]`)로 자동화한다. 사람이 읽지 않는다. 별도 명세가 필요하고 그 명세가 머지되기 전에는 2단계를 켜지 않는다 · d: 2단계를 켜지 않고 1단계에서 멈춘다 | a | 코드에는 워커를 스스로 빼는 장치가 없다(F57). 검사가 판까지 보므로(결정 772) 낡은 node · gitleaks 와 빠진 cc 는 몇 초 안에 75 가 되어 신호가 분명하다. 그러나 75 가 아닌 1 로 끝나는 어긋남(예: 뜨지 않는 Chrome 의 시험 실패)은 스크립트가 못 본다. **a 의 값**: 첫 주 닷새의 읽기와, 그 주에 [오너 기기]에서 실패한 잡마다 [빌드 머신]에서 한 번 더 도는 일이 든다(첫 주만). 오너는 한 일이 없다. 그 뒤에는 어긋남이 생겨도 알려 주는 것이 없다. 오너가 PR 의 그 줄을 볼 때까지 [오너 기기]는 레인이 빌 때마다 먼저 묻는 레인이 될 수 있어서 다음 PR 도 집을 수 있다. 그래서 이미 집은 PR 만이 아니라 그동안 들어오는 PR 도 하나씩 빨갛게 멈출 수 있다(틀린 초록은 아니다). 되돌릴 때 오너가 운영 설정을 고치는 일이 한 번 든다. **b 의 값**: 읽기가 끝없이 든다. **c 의 값**: 새 명세 한 건과 [빌드 머신]의 새 멈춤 길(`checks` 는 풀 프리셋에도 걸려 점검이 `lost` 이면 그 레인의 `rcm-ci` 가 `check failed` 로 기다린다, `docs/configuration.md:2692`, `:2708-2712`)이다. 프로브는 서비스 PATH 로 돈다(`:2366`). 운영에 프로브가 있는지는 `—` 이다(E17). **d 의 값**: [빌드 머신]의 부담이 줄지 않는다 |
 | LANE | PR 마다 검사 레인 | PR1 full · PR2 full · PR3 short(대안: PR3 full) | 추천대로 | 판정 스크립트와 읽는 도구는 틀린 초록과 틀린 건너뛰기가 머지를 연다. PR3 은 문서와 예시 파일과 시험뿐이다. 그러나 PR3 의 런처 argv 는 S4 에서 [빌드 머신]의 모든 PR 실행의 argv 가 되어 틀리면 모든 PR 이 75 로 멈춘다. G2 가 적용 직후 한 번 보고 `.bak-` 와 argv 되돌림이 있으므로 short 를 추천하지만 오너가 full 을 고를 수 있다 |
 
 E1~E17 은 오너가 아니라 메인 세션이 읽기 전용으로 채울 바깥 사실이다. 지금 값은 모두 `—` 다. E15 는 4판에서 없어졌다.
@@ -778,7 +783,7 @@ E1~E17 은 오너가 아니라 메인 세션이 읽기 전용으로 채울 바�
 
 ## 12. 격리 반박에서 바뀐 것
 
-이 절은 두 소절이다. 12.1 은 명세 검증이 낸 반박과 이 판이 그에 맞춰 한 일을 담고 12.2 는 시나리오 작성자의 표에서 바뀐 것을 담는다. 12.1 은 1라운드와 2라운드와 3라운드를 나눠 적는다. 1라운드 검증은 `3582b13efb7c1c6cd756cfac892f02ba0cc8a1ee` 에서 검증자 둘이 했다. 2라운드 검증은 `ef1c1db72983c06e7eb31469dfc2fcea94d1cd3f` 에서 검증자 둘이 했고 HIGH 1건, MED 8건, LOW 7건을 냈다. 3라운드 검증은 `d78c736ca41c551c5add15d14de360ff896bcad8` 에서 검증자 둘이 했고 HIGH 0건, MED 4건, LOW 9건을 냈다(두 검증자의 합).
+이 절은 두 소절이다. 12.1 은 명세 검증이 낸 반박과 이 판이 그에 맞춰 한 일을 담고 12.2 는 시나리오 작성자의 표에서 바뀐 것을 담는다. 12.1 은 1라운드, 2라운드, 3라운드, 마지막 라운드를 나눠 적는다. 1라운드 검증은 `3582b13efb7c1c6cd756cfac892f02ba0cc8a1ee` 에서 검증자 둘이 했다. 2라운드 검증은 `ef1c1db72983c06e7eb31469dfc2fcea94d1cd3f` 에서 검증자 둘이 했고 HIGH 1건, MED 8건, LOW 7건을 냈다. 3라운드 검증은 `d78c736ca41c551c5add15d14de360ff896bcad8` 에서 검증자 둘이 했고 HIGH 0건, MED 4건, LOW 9건을 냈다(두 검증자의 합). 마지막 라운드의 검증은 MED 2건, LOW 5건을 냈다. 그 커밋과 검증자 수는 `—` 다.
 
 ### 12.1 명세 검증
 
@@ -822,7 +827,7 @@ E1~E17 은 오너가 아니라 메인 세션이 읽기 전용으로 채울 바�
 | R2B7 [오너 기기]의 `host_key` 를 아무도 읽지 않고 함께 돌았음을 보는 행이 없다 | LOW | LC18 이 같은 컴퓨터만 | F51 · E14 · LC56 · LC18 의 「다른 컴퓨터가 비면 동시에」 | 766 |
 | R2B8 PR3 의 레인이 short 다 | LOW | short | 추천은 그대로 두고 LANE 질문에 PR3 full 이라는 대안과 까닭(런처 argv 가 모든 PR 의 argv 가 된다)을 적음. 정하는 것은 오너다 | LANE |
 
-3라운드의 반박은 아래 표다. 반박 번호 R3A1~R3A8 과 R3B1~R3B5 는 3라운드의 두 검증자가 낸 발견의 번호다. 고치지 않고 남긴 것은 하나다(R3B5 의 둘째). 오너의 답이 필요한 것은 Q1 · Q9 · Q10(⛔)이다.
+3라운드의 반박은 아래 표다. 반박 번호 R3A1~R3A8 과 R3B1~R3B5 는 3라운드의 두 검증자가 낸 발견의 번호다. 고치지 않고 남긴 것은 하나다(R3B5 의 둘째). 오너의 답이 필요했던 것은 Q1 · Q9 · Q10(⛔)이고 오너는 2026-12-20 에 모두 답했다(§11.1).
 
 | 반박 | 등급 | 3판 | 4판 | 결정 |
 |---|---|---|---|---|
@@ -840,6 +845,18 @@ E1~E17 은 오너가 아니라 메인 세션이 읽기 전용으로 채울 바�
 | R3B4 S4 의 런처 argv 가 [빌드 머신]의 서비스 HOME 에서 도는지 읽지 않았고 S3 의 Mac 확인은 오너의 셸 HOME 에서 돈다 | LOW | S3 가 셸에서 | S3 의 [빌드 머신] 확인을 `env -i` 와 서비스의 HOME · PATH(E11 · E9)로 돌린다. G2 가 적용 직후 첫 실제 잡을 보는 것은 그대로다 | 770 |
 | R3B5(첫째) LC56 이 일주일 안에 겹침이 있어야만 통과한다 | LOW | 겹침이 있어야 함 | 겹칠 기회(한 잡이 도는 동안 다른 잡이 제출됨)가 있을 때만 판정한다. 없으면 「해당 없음」으로 보고하고 LC18 의 초안 PR 둘이 기회를 만든다 | 본문 |
 | R3B5(둘째) LC4 · LC9 는 가짜 워커의 시험 서버를 쓰니 pytest 로 옮길 수 있다 | LOW | live | **고치지 않았다.** `(live)` 는 돌아가는 서버와 워커가 필요한 것에 쓴다(`scenario-trace.md`). LC4 는 `kill -9` 와 서버의 `disconnect_grace_seconds` 대기를, LC9 는 두 제출 사이의 `running` 을 본다. 이 둘이 시험 서버에서 돈다는 점은 그대로다 | — |
+
+마지막 라운드의 반박은 아래 표다. 반박 번호 RF1~RF7 은 이 라운드의 발견 번호다. 고치지 않고 남긴 것은 없다.
+
+| 반박 | 등급 | 고치기 전 | 고친 뒤 | 결정 |
+|---|---|---|---|---|
+| RF1 uv 설치 스크립트가 `~/.local/bin` 에 `uv` · `uvx` · `env` 를 쓰고 Linux 길이 그 폴더를 PATH 맨 앞에 두므로 `scripts/ci/rcm-ci.sh:457` 의 맨 `env`(`step mutcheck env -u RCM_SKIP_RUST …`)가 uv 의 `env` 로 풀릴 수 있다 | MED | uv 를 기본 자리에 깔고 `env` 의 경로를 보지 않음 | 설치 2번이 `UV_INSTALL_DIR="$HOME/.local/share/uv/bin"` 으로 uv 를 `~/.local/bin` 밖에 깔고 그 전체 경로로 부른다. `~/.local/bin` 에는 이 순서가 까는 일곱 이름만 남는다(F54 는 그대로이고 F55 를 고쳤다). 도구 검사와 `--preflight` 는 Linux 길에서 `command -v env` 가 `/usr/bin/env` 나 `/bin/env` 가 아니면 빠진 도구로 보고 75 로 끝낸다(§4.3). 되돌림 목록과 LC38 의 uv 항목을 고쳤다. LC64 · 변이 `m16-ci-env-shadow-unchecked` | 753 |
+| RF2 오너가 2026-12-20 에 답했는데 머리 · §0 · §1 · §4.1 · §9 · Q9 · §12.1 에 아직 답이 없다는 글이 남았다 | MED | 「오너가 아직 확정하지 않았다」 · 「답 없이는 머지할 수 없다」 | 확정 2026-12-20 으로 고쳤다. 오너의 말(Q1~Q8 · Q10 · 레인 「추천대로」, Q9 「a: 막지 않음」)을 머리와 §1 과 §11.1 에 옮겼다 | 본문 |
+| RF3 S6 의 「앞서야 하는 것」이 비어 있는데 S6 의 LC27 은 [오너 기기]에서 잰다 | LOW | 앞서야 하는 것 없음 | S2 를 더했다(§5 의 운영 순서 표, §6 의 16) | 본문 |
+| RF4 §2 가 E14 를 S7w 에서 읽는다고만 적었는데 S6b 의 (5)도 E14 를 읽는다 | LOW | S7w | S6b 의 (5) 와 S7w | 본문 |
+| RF5 결정 754 와 §4.6 이 75 가 나오는 곳을 셋으로 적었는데 `--preflight` 도 모자라면 75 로 끝난다 | LOW | 셋 | 넷. `--preflight` 의 75 는 Linux 에서만 나고 잡이 아니라 사람이 부를 때 난다 | 754 |
+| RF6 Q10 의 a 의 값이 [오너 기기]가 이미 집은 PR 만 말한다. 그 기기는 먼저 묻는 레인인 동안 다음 PR 도 집을 수 있다 | LOW | 이미 집은 PR 이 멈춘다 | 그동안 들어오는 PR 도 하나씩 멈출 수 있다 | 771 |
+| RF7 `save` 가 이 순서가 앞서 깐 파일을 오너의 것으로 보고 옮길 수 있다 | LOW | 링크 대상과 Chrome 실행 글만 봄 | §4.5.3 에 `save` 는 이 순서가 앞서 깐 파일을 옮기지 않아야 하고 그 파일은 표지로 알아본다고 적었다. 표지를 보는 줄은 E16 이 임시 홈에서 돌려 볼 때 함께 확인한다 | 768 |
 
 ### 12.2 시나리오 작성자 표에서 바뀐 것
 
@@ -898,6 +915,8 @@ RQ26~RQ29 의 원문은 `.verify/handoff/m15/scenarios-RQ.md` 에 있고 레포 
 2라운드 격리 반박이 낳은 행은 LC53~LC58 이다. 작성자의 표에서 뺀 행은 없다. 2라운드에서 바뀐 행은 LC6 · LC9 · LC18 · LC23 · LC30 · LC31 · LC33 · LC34 · LC37 · LC38 · LC50 · LC51 이고 까닭은 §12.1 의 R2A1 · R2A5 · R2B1 · R2B4 · R2B6 · R2B7 · R2B3 이다. LC53 은 R2A1, LC54 는 R2A6, LC55 는 R2A3 · R2B2, LC56 은 R2B7, LC57 · LC58 은 R2A4 · R2B5 에서 왔다. `(live)` 행은 열둘이다(LC4, LC9, LC18, LC20, LC27, LC28, LC40, LC42, LC43, LC55, LC56, LC58).
 
 3라운드 격리 반박이 낳은 행은 LC60~LC63 이다. 작성자의 표에서 뺀 행은 없다. 3라운드에서 바뀐 행은 LC3 · LC4 · LC6 · LC9 · LC18 · LC20 · LC21 · LC23 · LC27 · LC33 · LC38 · LC44 · LC55 · LC56 · LC58 이고 까닭은 §12.1 의 R3A1 · R3A2 · R3A3 · R3A4 · R3A5 · R3A7 · R3B1 · R3B2 · R3B3 · R3B5 다. LC60 은 R3A8 · R3B2, LC61 · LC62 는 R3B1, LC63 은 R3A4 · R3B1 에서 왔다. LC59 는 Q3 의 d 를 고를 때만 표에 든다. `(live)` 행은 열둘로 그대로다(LC4, LC9, LC18, LC20, LC27, LC28, LC40, LC42, LC43, LC55, LC56, LC58).
+
+마지막 라운드가 낳은 행은 LC64 다(RF1). 작성자의 표에서 뺀 행은 없다. 마지막 라운드에서 바뀐 행은 LC38 이고 까닭은 RF1 이다. `(live)` 행은 열둘로 그대로다.
 
 ## 13. 구현하며 바뀐 것 (Changed while implementing)
 
