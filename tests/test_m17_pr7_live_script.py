@@ -38,10 +38,21 @@ def _git_bash() -> str | None:
 
 
 BASH = _git_bash()
+GUID = "{1A2B3C4D-5E6F-7081-92A3-B4C5D6E7F801}"
+#: 대본이 GUID 를 비교하려고 쓰는 꼴 — 중괄호 없이 소문자
+NORM_GUID = "1a2b3c4d-5e6f-7081-92a3-b4c5d6e7f801"
+#: 등록 때 저장한 작업 정의 — 이 실행의 시험 폴더(`after`)를 설정 경로로 가리킨다
+OURS = (
+    "<Task><Arguments>-m remote_ci_monitor.worker_keeper "
+    "--config C:\\x\\after\\server.toml</Arguments></Task>"
+)
 needs_bash = pytest.mark.skipif(BASH is None, reason="the live script needs bash")
 
 FAKE_POWERSHELL = (
     "#!/usr/bin/env bash\n"
+    'case "$*" in *LastBootUpTime*)\n'
+    '  [ -z "${FAKE_BOOT_EXIT:-}" ] || exit "$FAKE_BOOT_EXIT"\n'
+    "  printf '%s\\n' \"${FAKE_BOOT:-}\"; exit 0 ;; esac\n"
     '[ -z "${FAKE_PS_LOG:-}" ] || printf \'%s\\n\' "$*" >>"$FAKE_PS_LOG"\n'
     "printf '%s' \"${FAKE_RULES:-}\"\n"
     'exit "${FAKE_PS_EXIT:-0}"\n'
@@ -109,6 +120,8 @@ def machine(tmp_path):
                 f'case "$2" in *"import json"*) exec "{exe}" "$@" ;; esac\n'
                 'echo "$@" >>"$FAKE_LOG"\n'
                 'case "$*" in *--revert-network*) exit "${FAKE_REVERT_EXIT:-0}" ;; esac\n'
+                'case "$2" in *remove_service*) [ -z "${FAKE_REMOVE_OUT:-}" ]'
+                ' || echo "$FAKE_REMOVE_OUT" ;; esac\n'
                 'case "$2" in *urlopen*)\n'
                 '  n=$(cat "$FAKE_COUNT" 2>/dev/null || echo 0); echo $((n + 1)) >"$FAKE_COUNT"\n'
                 '  [ "$n" -lt "${FAKE_HEALTH_UP:-0}" ] && exit 0; exit 1 ;;\n'
@@ -118,12 +131,20 @@ def machine(tmp_path):
             self.python_shim.write_bytes(text.encode("utf-8"))
 
         def after_reboot(
-            self, state_extra: str = "", summary: str = "", baseline: str | None = None, **env: str
+            self,
+            state_extra: str = "",
+            summary: str = "",
+            baseline: str | None = None,
+            task_xml: str | None = None,
+            **env: str,
         ) -> tuple[int, str]:
             """`--after-reboot` 로 거두기까지 돌린다(서버는 없고, 승격 쪽은 껍데기다).
-            `summary` 는 첫 실행이 남긴 판정 줄, `baseline` 은 시작 때의 망 범주 목록이다."""
+            `summary` 는 첫 실행이 남긴 판정 줄, `baseline` 은 시작 때의 망 범주 목록, `task_xml`
+            은 등록 때 저장한 작업 정의다."""
             self.log_calls()
             (self.folder / "out").mkdir(parents=True)
+            if task_xml is not None:
+                (self.folder / "out" / "task.xml").write_text(task_xml, encoding="utf-8")
             if summary:
                 (self.folder / "out" / "summary.txt").write_text(summary, encoding="utf-8")
             if baseline is not None:
@@ -194,10 +215,10 @@ def test_s4_a_recorded_firewall_rule_stops_the_run_with_exit_2(machine):
 
 @needs_bash
 def test_s4_a_recorded_network_profile_stops_the_run_with_exit_2(machine):
-    entry = {"guid": "{1A2B3C4D-5E6F-7081-92A3-B4C5D6E7F801}", "name": "Cafe"}
+    entry = {"guid": GUID, "name": "Cafe"}
     machine.record({"v": 1, "network": {"profiles": [entry]}})
     code, text = machine.run()
-    assert code == 2 and "installed.json lists network Cafe" in text, text
+    assert code == 2 and f"installed.json lists network {NORM_GUID} Cafe" in text, text
 
 
 @needs_bash
@@ -325,7 +346,7 @@ def test_a6_the_cleanup_deletes_only_a_task_this_run_registered(machine):
 
 @needs_bash
 def test_a6_the_cleanup_deletes_the_task_it_registered(machine):
-    code, text = machine.after_reboot(state_extra="REGISTERED=1\n", baseline="")
+    code, text = machine.after_reboot(state_extra="REGISTERED=1\n", baseline="", task_xml=OURS)
     assert "remove_service" in machine.calls(), text
 
 
@@ -358,16 +379,16 @@ def test_a2_a_clean_cleanup_passes(machine):
 
 @needs_bash
 def test_a3_a_network_entry_this_run_did_not_make_is_not_reverted(machine):
-    machine.record({"v": 1, "network": {"profiles": [{"name": "Cafe", "guid": "{x}"}]}})
+    machine.record({"v": 1, "network": {"profiles": [{"name": "Cafe", "guid": GUID}]}})
     code, text = machine.after_reboot(baseline="")
-    assert "did not make" in text and "[network Cafe]" in text, text
+    assert "did not make" in text and f"[network {NORM_GUID} Cafe]" in text, text
     assert "--revert-network" not in machine.calls() and code == 1
 
 
 @needs_bash
 def test_a3_the_network_this_run_changed_is_reverted(machine):
-    machine.record({"v": 1, "network": {"profiles": [{"name": "Cafe", "guid": "{x}"}]}})
-    code, text = machine.after_reboot(state_extra="MADE_NET=Cafe\n", baseline="")
+    machine.record({"v": 1, "network": {"profiles": [{"name": "Cafe", "guid": GUID}]}})
+    code, text = machine.after_reboot(state_extra=f"MADE_NET={NORM_GUID}\\ Cafe\n", baseline="")
     assert "--revert-network" in machine.calls(), text
     assert "did not make" not in text
 
@@ -375,9 +396,13 @@ def test_a3_the_network_this_run_changed_is_reverted(machine):
 @needs_bash
 def test_a4_a_pending_unknown_is_replaced_by_the_pass_after_the_reboot(machine):
     first = "PASS WM39 up\nUNKNOWN WM40 waiting for the reboot\n"
-    state = "M17_LAN_IP=192.0.2.9\nM17_MAC_SSH=me@mac\n"
+    state = "M17_LAN_IP=192.0.2.9\nM17_MAC_SSH=me@mac\nBOOT0=2026-12-01T00:00:00Z\n"
     code, text = machine.after_reboot(
-        state_extra=state, summary=first, baseline="", FAKE_HEALTH_UP="1"
+        state_extra=state,
+        summary=first,
+        baseline="",
+        FAKE_HEALTH_UP="1",
+        FAKE_BOOT="2026-12-20T00:00:00Z",
     )
     assert "PASS WM40" in text and "PASS CLEANUP" in text, text
     assert code == 0, text  # 같은 항목의 마지막 판정이 이긴다
@@ -402,7 +427,116 @@ def test_a1_both_reruns_reuse_the_data_dir_and_their_exit_is_checked():
 
 def test_a5_the_question_is_about_the_planned_interface_and_both_rules_are_checked():
     text = _script_text()
-    assert "planned.ps1" in text and "Get-NetRoute" in text and "Get-NetIPAddress" in text
+    assert "_bind_index" in text and "planned.ps1" not in text  # R5-F3: rcm 의 고르는 길을 부른다
     assert "scode=$?" in text and "rules-changed" in text and "missing($need)" in text
     assert "no-reachability-warning" in text
     assert '| sed -n 1p)\nif [ -z "$pub" ]' not in text  # 첫 Public 망을 고르지 않는다
+
+
+# ── R5 Group F — 실기 대본의 소유 증거 · 읽기 실패 · 재부팅 ────────────────────────────────────
+
+
+def _section(start: str, end: str) -> str:
+    text = _script_text()
+    head = text.index(start)
+    return text[head : text.index(end, head)]
+
+
+def test_r5f_the_profile_query_stops_on_an_error_and_reads_the_adapter_guid():
+    section = _section('cat >"$OUT/profiles.ps1"', "\nEOF\n")
+    assert "$ErrorActionPreference = 'Stop'" in section and "SilentlyContinue" not in section
+    assert "InterfaceGuid" in section and "guid" in section
+
+
+@needs_bash
+def test_r5f_a_profile_read_that_fails_does_not_pass_the_cleanup(machine):
+    code, text = machine.after_reboot(baseline="", FAKE_PS_EXIT="3")
+    assert "PASS CLEANUP" not in text and "networks(unreadable)" in text, text
+
+
+@needs_bash
+def test_r5f_the_network_is_owned_by_its_guid_and_name_not_by_the_name_alone(machine):
+    other = "{00000000-0000-0000-0000-000000000009}"
+    machine.record({"v": 1, "network": {"profiles": [{"name": "Cafe", "guid": other}]}})
+    code, text = machine.after_reboot(state_extra=f"MADE_NET={NORM_GUID}\\ Cafe\n", baseline="")
+    assert "did not make" in text and "--revert-network" not in machine.calls(), text
+
+
+@needs_bash
+def test_r5f_an_ambiguous_ownership_refuses_the_cleanup(machine):
+    machine.record({"v": 1, "network": {"profiles": [{"name": "Cafe", "guid": GUID}]}})
+    code, text = machine.after_reboot(state_extra="MADE_NET=?\n", baseline="")
+    assert "ambiguous" in text and "--revert-network" not in machine.calls(), text
+    assert "FAIL CLEANUP" in text and code == 1
+
+
+def test_r5f_the_ownership_is_taken_from_the_record_before_and_after_the_question():
+    text = _script_text()
+    assert "record-before.txt" in text and "record-after.txt" in text
+    assert "comm -13" in text and "MADE_NET=$netname" not in text
+
+
+@needs_bash
+def test_r5f_a_task_without_saved_evidence_of_this_run_is_not_deleted(machine):
+    code, text = machine.after_reboot(state_extra="REGISTERED=1\n", baseline="")
+    assert "remove_service" not in machine.calls(), text
+    assert "FAIL CLEANUP" in text and "registration-evidence" in text, text
+
+
+@needs_bash
+def test_r5f_a_saved_definition_of_another_folder_is_not_evidence(machine):
+    elsewhere = "<Task><Arguments>--config C:\\other\\place\\server.toml</Arguments></Task>"
+    code, text = machine.after_reboot(state_extra="REGISTERED=1\n", baseline="", task_xml=elsewhere)
+    assert "remove_service" not in machine.calls(), text
+    assert "registration-evidence" in text
+
+
+@needs_bash
+def test_r5f_an_error_while_removing_the_task_is_part_of_the_verdict(machine):
+    code, text = machine.after_reboot(
+        state_extra="REGISTERED=1\n",
+        baseline="",
+        task_xml=OURS,
+        FAKE_REMOVE_OUT="cannot delete the task: access is denied",
+    )
+    assert "FAIL CLEANUP" in text and "task-removal" in text and "access is denied" in text, text
+    assert code == 1
+
+
+def test_r5f_the_registration_is_saved_when_it_happens():
+    text = _script_text()
+    assert 'schtasks /Query /TN "$LABEL" /XML' in text and "task.xml" in text
+    assert "setup-exit" in text
+
+
+def _reboot(machine, **kw):
+    state = "M17_LAN_IP=192.0.2.9\nM17_MAC_SSH=me@mac\n" + kw.pop("state", "")
+    return machine.after_reboot(
+        state_extra=state, summary="UNKNOWN WM40 waiting\n", baseline="", FAKE_HEALTH_UP="1", **kw
+    )
+
+
+@needs_bash
+def test_r5f_a_server_that_answers_on_the_same_boot_is_not_a_reboot_pass(machine):
+    code, text = _reboot(
+        machine, state="BOOT0=2026-12-20T00:00:00Z\n", FAKE_BOOT="2026-12-20T00:00:00Z"
+    )
+    assert "PASS WM40" not in text and "UNKNOWN WM40" in text and "not rebooted" in text, text
+    assert code == 3
+
+
+@needs_bash
+def test_r5f_a_run_without_a_saved_boot_time_cannot_pass_the_reboot_check(machine):
+    code, text = _reboot(machine, FAKE_BOOT="2026-12-20T00:00:00Z")
+    assert "PASS WM40" not in text and "UNKNOWN WM40" in text and code == 3, text
+
+
+@needs_bash
+def test_r5f_a_boot_time_that_cannot_be_read_cannot_pass_the_reboot_check(machine):
+    code, text = _reboot(machine, state="BOOT0=2026-12-01T00:00:00Z\n", FAKE_BOOT_EXIT="1")
+    assert "PASS WM40" not in text and "UNKNOWN WM40" in text, text
+
+
+def test_r5f_the_boot_time_is_saved_when_the_run_starts():
+    text = _script_text()
+    assert "LastBootUpTime" in text and "BOOT0=" in text
