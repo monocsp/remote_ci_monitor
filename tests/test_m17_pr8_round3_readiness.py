@@ -263,3 +263,14 @@ def test_o5_a_keeper_with_python_options_before_the_module_is_not_read_as_no_kee
 
 def test_o5_a_foreign_action_that_only_mentions_nothing_of_the_keeper_is_still_skipped():
     assert rcm_setup.parse_task_inventory(other_task()) == []
+
+
+def test_t4_a_task_start_that_no_closed_task_accounts_for_is_unreadable_not_one_task():
+    # 닫힌 작업 하나가 시작을 둘 품는다(주석 안의 시작 · 닫히지 않은 작업이 삼킨 다음 작업). 남는
+    # 글은 없으므로 이 경우를 잡는 것은 시작 수와 닫힌 작업 수의 비교뿐이다
+    inner = keeper_xml("rcm-worker").replace(
+        "<RegistrationInfo>", "<RegistrationInfo><!-- <Task version='1.4'> -->", 1
+    )
+    assert inner.count("<Task") == 2
+    with pytest.raises(ValueError):
+        rcm_setup.parse_task_inventory(inner)

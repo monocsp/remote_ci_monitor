@@ -762,6 +762,7 @@ def network_unchanged_lines(*, marked: bool) -> tuple[str, ...]:
     lines = [
         "the firewall rules and the network category rcm set up on this computer are unchanged "
         "— changing them needs an administrator, and this step has none",
+        # mutcheck: win-network-unchanged-omits-the-command
         f"to remove them, run `{REVERT_NETWORK_COMMAND}` (it asks for administrator "
         "permission once)",
     ]

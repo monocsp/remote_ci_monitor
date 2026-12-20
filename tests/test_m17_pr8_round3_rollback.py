@@ -18,7 +18,7 @@ from remote_ci_monitor import become, install, worker_keeper
 from test_e2e_handover import Bed, install_retired_main, srv  # noqa: F401
 from test_m17_pr8_become import fake_private, iso, win_target, windows_bed  # noqa: F401
 from test_m17_pr8_round1_prepare import prepared_xml
-from test_m17_pr8_round2_become import SERVER_LABEL, real_task_bed
+from test_m17_pr8_round2_become import SERVER_LABEL, gate, real_task_bed  # noqa: F401
 
 # ── X1: 서비스 단계의 바깥 호출은 시간 제한이 있고 취소 표시를 보며 되돌림은 끝까지 기다린다 ────
 
@@ -467,3 +467,21 @@ def test_t3_a_start_that_completes_after_the_rollback_leaves_the_task_off_and_th
     assert not worker_keeper.is_active("serve", config)
     assert not config.exists()
     assert boot(config) == []
+
+
+def test_x1_a_stop_while_the_rollback_waits_keeps_the_runner_lock_until_the_call_ends(
+    win_target, srv, tmp_path, gate, monkeypatch
+):
+    """워커가 멈추는 동안 서비스 호출이 아직 돌면 이 러너의 잠금을 놓지 않는다 — 다른 러너가 같은
+    폴더를 그 사이에 만지지 못한다. 호출이 끝나면 기록이 남아 다음 러너가 이어 간다."""
+    from test_m17_pr8_round2_become import settle_services
+
+    monkeypatch.setattr(become, "SERVICES_SECONDS", 5.0)
+    bed = windows_bed(tmp_path, srv, win_target)
+    bed.deps.start_task = gate
+    bed.stop_when = lambda: any("rolling back" in m for m in bed.logs)
+    assert bed.run() == "stopped"
+    assert bed.runner._lock_fd is not None  # 호출이 도는 동안 잠금을 쥐고 있다
+    assert bed.run_file() is not None  # 다음 러너가 이어 갈 기록도 그대로다
+    gate.gate.set()
+    settle_services()
