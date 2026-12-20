@@ -161,6 +161,7 @@ class FakeWorld:
             "local_port": str(port),
             "program": program,
             "remote_address": "Any",
+            "local_address": "Any",  # PowerShell 이 읽어 주는 모양에는 로컬 주소가 늘 있다(G8)
         }
         return True, ""
 

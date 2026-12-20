@@ -39280,6 +39280,32 @@ MUTANTS = (
             "tests/test_m17_pr8_round6_cancel.py::test_g5_the_comparison_callback_checks_the_cancel_flag_before_each_lookup",
         ),
     ),
+    Mutant(
+        # M17 PR8 6라운드 G8 — 준비가 이미 만든 규칙의 좁혀진 로컬 주소를 못 보고 "있다" 고 한다
+        name="win-prepare-accepts-a-restricted-recorded-rule",
+        path="src/remote_ci_monitor/elevated.py",
+        old="""                # mutcheck: win-prepare-accepts-a-restricted-recorded-rule
+                if rule_differences(name, rule, local_address=True):
+""",
+        new="""                if rule_differences(name, rule):
+""",
+        tests=(
+            "tests/test_m17_pr8_round6_prepare.py::test_g8_a_recorded_rule_that_was_restricted_afterwards_is_not_reported_in_place",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 6라운드 G8 — 준비가 로컬 주소가 좁혀진 같은 이름의 규칙을 받아들인다
+        name="win-prepare-adopts-a-restricted-rule",
+        path="src/remote_ci_monitor/elevated.py",
+        old="""        # mutcheck: win-prepare-adopts-a-restricted-rule
+        if duplicate and rule is not None and not rule_differences(name, rule, local_address=True):
+""",
+        new="""        if duplicate and rule is not None and not rule_differences(name, rule):
+""",
+        tests=(
+            "tests/test_m17_pr8_round6_prepare.py::test_g8_an_existing_rule_restricted_to_a_local_address_is_a_conflict",
+        ),
+    ),
 )
 
 

@@ -1282,7 +1282,9 @@ class _Run:
         if entry.get("state") in ("created", "adopted"):
             rule = self.read(lambda: self.world.firewall_rule(name), f"cannot read rule {name}")
             if rule is not None:
-                if rule_differences(name, rule):
+                # 있는 규칙은 로컬 주소도 제한이 없어야 준비된 것이다 — 준비 확인과 같다(G8)
+                # mutcheck: win-prepare-accepts-a-restricted-recorded-rule
+                if rule_differences(name, rule, local_address=True):
                     self.stop(
                         f"firewall rule {name} was changed by someone else; it was left alone"
                     )
@@ -1329,7 +1331,8 @@ class _Run:
                 f"({e.strerror or e})"
             )
         duplicate = isinstance(why, winnet.Duplicate)  # 글이 아니라 구조로 안다(N10)
-        if duplicate and rule is not None and not rule_differences(name, rule):
+        # mutcheck: win-prepare-adopts-a-restricted-rule
+        if duplicate and rule is not None and not rule_differences(name, rule, local_address=True):
             self.record_rule(name, "adopted")
             self.risky = False
             self.say(f"firewall rule {name} was already there and is the same; it was adopted")
