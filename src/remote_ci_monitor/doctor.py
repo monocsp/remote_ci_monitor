@@ -700,7 +700,7 @@ def server_task_requirement(
         return requirement(
             SERVER_TASK_ROW,
             "warn",
-            f"the task {label} does not start the server (it starts: {' '.join(words[:4])})",
+            f"the task {label} does not start the server",  # 남의 작업의 인자는 찍지 않는다(D-3)
             SERVER_TASK_NEEDED,
             "run rcm setup for this config again",
         )
@@ -708,7 +708,7 @@ def server_task_requirement(
         return requirement(
             SERVER_TASK_ROW,
             "warn",
-            f"the task {label} starts {facts.command}, which is not rcm's Python",
+            f"the task {label} starts a program that is not rcm's Python",
             SERVER_TASK_NEEDED,
             "run rcm setup for this config again",
         )
@@ -721,12 +721,16 @@ def server_task_requirement(
             SERVER_TASK_NEEDED,
             "run rcm setup for this config again",
         )
+    if state is None:  # 읽지 못한 상태를 괜찮다고 하지 않는다(D-4)
+        return requirement(
+            SERVER_TASK_ROW,
+            "unknown",
+            f"the task {label} is registered but its state cannot be read",
+            SERVER_TASK_NEEDED,
+        )
     return requirement(
-        SERVER_TASK_ROW,
-        "ok",
-        f"{label} is registered ({state or 'state unknown'})",
-        SERVER_TASK_NEEDED,
-    )
+        SERVER_TASK_ROW, "ok", f"{label} is registered ({state})", SERVER_TASK_NEEDED
+    )  # mutcheck: win-doctor-unreadable-state-is-ok
 
 
 def revert_requirement(marked: bool) -> dict[str, Any] | None:
@@ -1249,10 +1253,14 @@ def _read_task(p: Path) -> ServiceFile:
     except ValueError as e:
         raise ServiceFileUnreadable(p, "not a task Task Scheduler can start") from e
     program, launch = facts.command, None
-    if facts.arguments[:2] == ("-m", setup_core.KEEPER_MODULE):
+    line = setup_core.keeper_line(facts.arguments)
+    if (
+        line is not None
+    ):  # 지킴이의 역할이 띄우는 하위 명령을 정한다 — 서버 작업은 `rcm serve` 다(D-1)
         program = setup_core.console_python(facts.command)
-        worker = ["-m", "remote_ci_monitor.cli", "worker", *facts.arguments[2:]]
-        launch = rcm_launch("python.exe", ["python.exe", *worker])
+        sub = "serve" if line.role == "serve" else "worker"
+        argv = ["-m", "remote_ci_monitor.cli", sub, "--config", line.config]
+        launch = rcm_launch("python.exe", ["python.exe", *argv])
     return ServiceFile(
         p,
         dc.TASK,
@@ -1665,6 +1673,16 @@ def pick_service_file(
 # ── 역할 읽기 ────────────────────────────────────────────────────────────────
 
 
+def _server_retired(section: Mapping[str, Any]) -> bool:
+    """그 서버 설정의 `data_dir` 에 메인 교체가 남긴 `handed-over.json` 이 있다 — 은퇴했다."""
+    given = section.get("data_dir")
+    try:
+        data = Path(str(given)).expanduser() if given else paths.server_data_dir()
+    except (OSError, paths.Moving):
+        return False
+    return (data / "handed-over.json").is_file()
+
+
 def infer_roles(environ: Mapping[str, str]) -> list[str]:
     """있는 설정에서 역할을 읽어 낸다(결정 239). 환경변수만 쓰는 워커 · 클라이언트도
     「설정 있음」이다(TD49)."""
@@ -1683,16 +1701,20 @@ def infer_roles(environ: Mapping[str, str]) -> list[str]:
         raw = _read_toml(server) if server is not None else {}
     except ConfigError as e:
         raise DoctorUsage(str(e)) from e
+    has_worker = (user_config_dir("worker.toml") / "worker.toml").is_file() or bool(
+        environ.get("RCM_WORKER_TOKEN")
+    )
     if server is not None:
         section = raw.get("server", {})
         if not isinstance(section, dict):
             raise DoctorUsage(f"{server}: [server] must be a table")
         lanes = section.get("lanes", 1)
         coordinator_only = isinstance(lanes, int) and lanes == 0
-        roles.append(dc.ROLE_COORDINATOR if coordinator_only else dc.ROLE_COORDINATOR_WORKER)
-    if (user_config_dir("worker.toml") / "worker.toml").is_file() or environ.get(
-        "RCM_WORKER_TOKEN"
-    ):
+        # 은퇴한 옛 메인은 서버 설정이 남아 있어도 워커다 — 둘로 읽으면 역할을 못 골라 「되돌릴 것이
+        # 있다」는 알림도 못 낸다(D-2). 워커 설정이 없으면(끊었다) 그대로 서버로 본다
+        if not (has_worker and _server_retired(section)):
+            roles.append(dc.ROLE_COORDINATOR if coordinator_only else dc.ROLE_COORDINATOR_WORKER)
+    if has_worker:
         roles.append(dc.ROLE_WORKER)
     try:
         client = find_client_config(None)
@@ -3138,7 +3160,8 @@ class _Run:
 
         if self.role in (dc.ROLE_COORDINATOR, dc.ROLE_COORDINATOR_WORKER):
             sf = self._service_file
-            label = sf.label if sf is not None and sf.label else setup_core.default_label("server")
+            label = sf.label if sf is not None and sf.label else None
+            label = label or setup_core.default_label(dc.ROLE_COORDINATOR)
             label = label or "com.remote-ci-monitor.server"
             try:
                 raw: bytes | OSError | None = install.SYSTEM.task_xml(label)

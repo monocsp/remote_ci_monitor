@@ -192,3 +192,26 @@ def test_b2_a_stalled_posix_service_step_is_bounded_too(srv, tmp_path, stall, mo
     bed = Bed(tmp_path, srv)
     assert bed.run() == "rolled_back"
     assert bed.last()["code"] == become.CODE_NOT_PENDING
+
+
+# ── B3: 받는 중인 평문 폴더는 처음부터 비공개다 ───────────────────────────────────────
+
+
+def test_b3_the_staging_folder_is_made_private_before_anything_is_downloaded(
+    win_target, srv, tmp_path, monkeypatch
+):
+    from remote_ci_monitor import winfiles
+
+    made: list[tuple[str, list[str]]] = []
+    real = winfiles.make_private_folder
+
+    def spy(path):
+        made.append((str(path), sorted(p.name for p in path.parent.glob("*"))))
+        real(path)
+
+    # 이 호스트가 Windows 가 아니면 `win_target` 이 비공개 쓰기를 가짜로 바꿔 두었다
+    monkeypatch.setattr(winfiles, "make_private_folder", spy)
+    bed = windows_bed(tmp_path, srv, win_target)
+    assert bed.run() == "committed"
+    (path, _) = next(item for item in made if become.STAGING_PREFIX in item[0])
+    assert path.startswith(str(bed.server_data))
