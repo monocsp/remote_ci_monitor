@@ -1106,9 +1106,8 @@ class _Run:
         self.risky = False
         if state == "Running":
             self.out.tasks[label] = "running"
-            self.set_pending(
-                label, False
-            )  # 새로 띄운 작업은 새 설정으로 돈다 — 쪽지가 있었으면 거둔다
+            # 새로 띄운 작업은 새 설정으로 돈다 — 쪽지가 있었으면 거둔다
+            self.set_pending(label, False)
             self.say(f"the task {label} was started and is running")
         elif started:
             self.out.tasks[label] = "start-requested"
@@ -1251,9 +1250,8 @@ class _Run:
             return True
         if rule is None:
             self.drop("firewall", "rules", mark, ledger=had)
-            self.risky = (
-                False  # 의도를 거두지 못하면 기록이 남는다 — 바뀌지 않았다고 말하지 않는다(N6)
-            )
+            # 의도를 거두지 못하면 기록이 남는다 — 바뀌지 않았다고 말하지 않는다(N6)
+            self.risky = False
             self.stop(f"cannot make the firewall rule {name} ({_clean(why)})")
         if duplicate:  # 같은 이름의 다른 규칙 — 건드리지 않는다
             self.drop("firewall", "rules", mark, ledger=had)
@@ -1339,9 +1337,8 @@ class _Run:
                 "state": "intent",
             }
             self.drop("network", "profiles", intent, ledger=had)
-            self.risky = (
-                False  # 의도를 거두지 못하면 기록이 남는다 — 바뀌지 않았다고 말하지 않는다(N6)
-            )
+            # 의도를 거두지 못하면 기록이 남는다 — 바뀌지 않았다고 말하지 않는다(N6)
+            self.risky = False
             self.stop(f"cannot set the network {_clean(name)} to Private ({_clean(why)})")
         self.unsure(
             f"the network {_clean(name)} may have been set to Private ({_clean(why)}); "

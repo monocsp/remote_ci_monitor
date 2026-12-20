@@ -35402,8 +35402,16 @@ MUTANTS = (
         # 시작을 요청했을 뿐인데 도는 것으로 적는다(R4 H10)
         name="win-start-request-counts-as-running",
         path="src/remote_ci_monitor/elevated.py",
-        old='        if state == "Running":\n            self.out.tasks[label] = "running"\n            if restart:',  # noqa: E501
-        new='        if state == "Running" or started:\n            self.out.tasks[label] = "running"\n            if restart:',  # noqa: E501
+        old=(
+            '        if state == "Running":\n'
+            '            self.out.tasks[label] = "running"\n'
+            "            # 새로 띄운 작업은 새 설정으로 돈다 — 쪽지가 있었으면 거둔다\n"
+        ),
+        new=(
+            '        if state == "Running" or started:\n'
+            '            self.out.tasks[label] = "running"\n'
+            "            # 새로 띄운 작업은 새 설정으로 돈다 — 쪽지가 있었으면 거둔다\n"
+        ),
         tests=(
             "tests/test_m17_pr7_round4.py::"
             "test_h10_a_start_that_was_requested_but_not_seen_running_is_not_running",
@@ -35911,14 +35919,15 @@ MUTANTS = (
         ),
     ),
     Mutant(
-        # 풀지 못한 의도가 Private 으로 읽혀도 바꾼 것으로 올리지 않는다(R5 C)
+        # 보통의 setup 이 풀지 못한 의도를 Private 으로 읽어도 바꾼 것으로 올리지 않는다(R5 C)
+        # (R7: 되돌리기 쪽의 같은 규칙은 `win-revert-promotes-…` 가 건다)
         name="win-intent-read-private-is-not-promoted",
         path="src/remote_ci_monitor/elevated.py",
         old="        if category == after:\n",
         new="        if False:\n",
         tests=(
-            "tests/test_m17_pr7_round5.py::test_r5c_a_revert_that_reads_private_for_an_intent_keeps_it_as_changed_and_fails",
-            "tests/test_m17_pr7_round5.py::test_r5c_the_failed_verification_then_the_revert_never_forgets_the_network",
+            "tests/test_m17_pr7_round5.py::test_r5c_an_ordinary_setup_settles_an_intent_the_request_does_not_mention",
+            "tests/test_m17_pr7_round6.py::test_r6a_settling_an_intent_that_took_effect_is_a_valid_summary_for_the_parent",
         ),
     ),
     Mutant(
@@ -36058,7 +36067,8 @@ MUTANTS = (
         ),
     ),
     Mutant(
-        # 코디네이터 setup 이 설정 잠금을 못 쥐어도 잠금 없이 쓴다(R5 E → R6 N2)
+        # 코디네이터 setup 이 설정 잠금을 못 쥐어도, 승인을 기다리는 동안 쥐지 않아도 쓴다
+        # (R5 E → R6 N2). R7: 같은 줄을 겨눈 변이 둘 가운데 하나를 지웠다 — 이 하나가 두 시험을 건다
         name="win-rollback-lock-not-required",
         path="src/remote_ci_monitor/setup.py",
         old="                required=required or boot,\n",
@@ -36482,8 +36492,11 @@ MUTANTS = (
         # 멈췄다 도는 것을 읽어도 쪽지를 지우지 않는다(N4)
         name="win-restart-pending-never-cleared",
         path="src/remote_ci_monitor/elevated.py",
-        old="            if restart:  # 멈춘 것을 읽었고 다시 도는 것도 읽었다\n                self.set_pending(label, False)\n",  # noqa: E501
-        new="            if restart:\n                pass\n",
+        old=(
+            "            # 새로 띄운 작업은 새 설정으로 돈다 — 쪽지가 있었으면 거둔다\n"
+            "            self.set_pending(label, False)\n"
+        ),
+        new="            pass\n",
         tests=(
             "tests/test_m17_pr7_round6.py::"
             "test_r6b_a_restart_that_is_confirmed_leaves_no_pending_mark",
@@ -36598,17 +36611,6 @@ MUTANTS = (
         ),
     ),
     Mutant(
-        # 설정 잠금을 승인을 기다리는 동안 반드시 쥐지 않는다(N2)
-        name="win-setup-lock-not-required-while-waiting-for-approval",
-        path="src/remote_ci_monitor/setup.py",
-        old="                required=required or boot,\n",
-        new="                required=required,\n",
-        tests=(
-            "tests/test_m17_pr7_round6_setup.py::"
-            "test_r6c_the_config_lock_is_held_while_the_administrator_step_runs",
-        ),
-    ),
-    Mutant(
         # 다른 setup 이 쥔 잠금을 거절하지 않고 끝없이 기다린다(N2)
         name="win-setup-waits-for-a-held-lock-without-end",
         path="src/remote_ci_monitor/setup.py",
@@ -36688,6 +36690,152 @@ MUTANTS = (
         tests=(
             "tests/test_m17_pr7_round6_setup.py::"
             "test_r6c_the_public_again_warning_names_only_the_networks_the_revert_restored",
+        ),
+    ),
+    # ── R7 — 새 규칙마다 변이 하나 ───────────────────────────────────────────────────────
+    Mutant(
+        # 다시 띄우라는 쪽지를 첫 변경 앞에 적지 않는다(N4)
+        name="win-restart-note-not-written-before-the-first-change",
+        path="src/remote_ci_monitor/elevated.py",
+        old="        self.note_restart()\n",
+        new="        pass\n",
+        tests=(
+            "tests/test_m17_pr7_round7.py::"
+            "test_r7a_a_failure_before_the_task_step_does_not_lose_the_requested_restart",
+        ),
+    ),
+    Mutant(
+        # 아무것도 바꾸지 못하고 끝나도 앞에 적은 쪽지를 거두지 않는다(N4)
+        name="win-restart-note-outlives-a-run-that-changed-nothing",
+        path="src/remote_ci_monitor/elevated.py",
+        old="            runner.take_back_notes()\n",
+        new="            pass\n",
+        tests=(
+            "tests/test_m17_pr7_round7.py::"
+            "test_r7a_a_run_that_changed_nothing_leaves_no_restart_mark_behind",
+        ),
+    ),
+    Mutant(
+        # 새로 띄운 작업이 돈다고 읽어도 앞에 적은 쪽지를 거두지 않는다(N4)
+        name="win-restart-note-not-cleared-for-a-new-task",
+        path="src/remote_ci_monitor/elevated.py",
+        old=(
+            "            self.set_pending(label, False)\n"
+            '            self.say(f"the task {label} was started and is running")\n'
+        ),
+        new=(
+            "            if restart:\n"
+            "                self.set_pending(label, False)\n"
+            '            self.say(f"the task {label} was started and is running")\n'
+        ),
+        tests=(
+            "tests/test_m17_pr7_round7.py::test_r7a_a_new_task_that_runs_leaves_no_restart_mark",
+        ),
+    ),
+    Mutant(
+        # 거두지 못한 쪽지가 장부에 오르지 않아 「바뀐 것 없음」이 된다(N4)
+        name="win-restart-note-left-in-the-record-is-not-a-change",
+        path="src/remote_ci_monitor/elevated.py",
+        old='            runner.mark("the restart note stays in the record")\n',
+        new="            pass\n",
+        tests=(
+            "tests/test_m17_pr7_round7.py::test_r7a_a_mark_that_cannot_be_taken_back_is_a_change",
+        ),
+    ),
+    Mutant(
+        # 망 의도를 거두는 기록 고침이 실패해도 「바뀌지 않았다」로 센다(N6)
+        name="win-failed-network-intent-withdrawal-is-nothing-changed",
+        path="src/remote_ci_monitor/elevated.py",
+        old=(
+            '            self.drop("network", "profiles", intent, ledger=had)\n'
+            "            # 의도를 거두지 못하면 기록이 남는다 — 바뀌지 않았다고 말하지 않는다(N6)\n"
+            "            self.risky = False\n"
+        ),
+        new=(
+            "            self.risky = False\n"
+            '            self.drop("network", "profiles", intent, ledger=had)\n'
+        ),
+        tests=(
+            "tests/test_m17_pr7_round7.py::"
+            "test_r7b_a_withdrawal_of_an_intent_that_fails_is_not_nothing_changed",
+            "tests/test_m17_pr7_round7.py::"
+            "test_r7b_the_whole_sequence_never_turns_a_private_network_public",
+        ),
+    ),
+    Mutant(
+        # 규칙 의도를 거두는 기록 고침이 실패해도 「바뀌지 않았다」로 센다(N6)
+        name="win-failed-rule-intent-withdrawal-is-nothing-changed",
+        path="src/remote_ci_monitor/elevated.py",
+        old=(
+            "        if rule is None:\n"
+            '            self.drop("firewall", "rules", mark, ledger=had)\n'
+            "            # 의도를 거두지 못하면 기록이 남는다 — 바뀌지 않았다고 말하지 않는다(N6)\n"
+            "            self.risky = False\n"
+        ),
+        new=(
+            "        if rule is None:\n"
+            "            self.risky = False\n"
+            '            self.drop("firewall", "rules", mark, ledger=had)\n'
+        ),
+        tests=(
+            "tests/test_m17_pr7_round7.py::"
+            "test_r7b_a_withdrawal_of_a_rule_intent_that_fails_is_not_nothing_changed",
+        ),
+    ),
+    Mutant(
+        # 같은 이름의 다른 규칙 때문에 의도를 거두다 실패해도 「바뀌지 않았다」로 센다(N6)
+        name="win-failed-rule-intent-withdrawal-after-a-duplicate-is-nothing-changed",
+        path="src/remote_ci_monitor/elevated.py",
+        old=(
+            "        if duplicate:  # 같은 이름의 다른 규칙 — 건드리지 않는다\n"
+            '            self.drop("firewall", "rules", mark, ledger=had)\n'
+            "            self.risky = False\n"
+        ),
+        new=(
+            "        if duplicate:  # 같은 이름의 다른 규칙 — 건드리지 않는다\n"
+            "            self.risky = False\n"
+            '            self.drop("firewall", "rules", mark, ledger=had)\n'
+        ),
+        tests=(
+            "tests/test_m17_pr7_round7.py::"
+            "test_r7b_a_withdrawal_after_a_different_rule_of_that_name_is_not_nothing_changed",
+        ),
+    ),
+    Mutant(
+        # 되돌리기가 풀지 못한 의도를 Private 이라는 이유만으로 바꾼 것으로 올린다(N6)
+        name="win-revert-promotes-an-unresolved-intent-read-as-private",
+        path="src/remote_ci_monitor/elevated.py",
+        old="        if category == after and reverting:\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_m17_pr7_round7.py::"
+            "test_r7b_an_unresolved_intent_read_as_private_is_reported_and_kept",
+            "tests/test_m17_pr7_round7.py::"
+            "test_r7b_the_whole_sequence_never_turns_a_private_network_public",
+        ),
+    ),
+    Mutant(
+        # 받아들인 /End 만으로 「작업을 멈췄다」고 장부에 적는다(MED)
+        name="win-accepted-end-is-recorded-as-stopped",
+        path="src/remote_ci_monitor/elevated.py",
+        old="                if ended and state in _STOPPED:\n",
+        new="                if ended:\n",
+        tests=(
+            "tests/test_m17_pr7_round7.py::"
+            "test_r7d_an_accepted_stop_is_not_recorded_as_stopped_until_it_is_seen",
+        ),
+    ),
+    Mutant(
+        # 종료 4 의 줄이 파일 복구 전에 「아무것도 안 바뀌었다」고 말한다(MED)
+        name="win-exit-4-line-says-nothing-was-changed",
+        path="src/remote_ci_monitor/elevated.py",
+        old='                "the administrator window says which), so the administrator step changed nothing "\n',  # noqa: E501
+        new='                "the administrator window says which), so nothing was changed "\n',
+        tests=(
+            "tests/test_m17_pr7_round7.py::"
+            "test_r7c_a_failed_restore_after_exit_4_does_not_say_nothing_was_changed",
+            "tests/test_m17_pr7_round7.py::"
+            "test_r7c_the_exit_4_line_leaves_the_last_word_on_the_files_to_the_parent",
         ),
     ),
 )
