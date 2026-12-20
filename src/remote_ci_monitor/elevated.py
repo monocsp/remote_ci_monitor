@@ -531,6 +531,8 @@ class _Run:
         self.restart_unconfirmed = False
         #: 이전 기록의 TCP 규칙 포트가 이번 포트와 다르다(H11)
         self.port_changed = False
+        #: 이번 실행이 첫 변경 앞에 적은 다시 띄움 쪽지 — 아무것도 바꾸지 못하고 끝나면 거둔다(N4)
+        self.noted: list[str] = []
 
     # 말하기
 
@@ -596,6 +598,7 @@ class _Run:
         todo = self.steps()
         self.pending = [name for name, _ in todo]
         self.account()
+        self.note_restart()
         self.port_changed = self.old_port_recorded()
         if (
             self.req.mode == "setup" and not self.req.revert
@@ -611,6 +614,23 @@ class _Run:
             if len(self.out.failed) == failures:  # 실패를 더한 단계는 끝까지 한 것이 아니다(H9)
                 self.out.finished.append(name)
             self.current = None
+
+    def note_restart(self) -> None:
+        """설치 쪽이 서버를 다시 띄워야 한다고 했으면 쪽지를 **첫 변경 앞에** 적는다 — 그 앞 단계
+        (되돌리기)가 기계를 바꾸고 실패해도 다음 실행이 이유를 잃지 않는다(N4). 장부에는 올리지
+        않는다: 아무것도 바꾸지 못하고 끝나면 설치 쪽이 설정을 되돌리므로 쪽지도 같이 거둔다
+        (`take_back_notes`)."""
+        if self.req.mode != "setup" or not self.req.restart:
+            return
+        for spec in self.req.tasks:
+            if spec.role == "server" and not self.restart_pending(spec.label):
+                self.set_pending(spec.label, True)
+                self.noted.append(spec.label)
+
+    def take_back_notes(self) -> None:
+        for label in list(self.noted):
+            self.set_pending(label, False)
+            self.noted.remove(label)
 
     def old_port_recorded(self) -> bool:
         """기록한 TCP 규칙 가운데 이번 포트가 아닌 것이 있나(H11)."""
@@ -876,17 +896,24 @@ class _Run:
                 self.say(text)
             return
         category = same[0]["category"]
+        if category == after and reverting:
+            # 풀지 못한 의도는 「지금 Private 이다」만으로 rcm 이 바꿨다는 증거가 아니다 — 사용자가
+            # 바꿨을 수도 있다. 바꾼 것으로 올려 다음 되돌리기가 돌리게 하지 않는다(N6)
+            self.net(guid, name, "unresolved")
+            self.soft(
+                f"network {_clean(name)} is {after}, and an earlier setup stopped before it knew "
+                "whether it set it; it was left as it is and its record was kept — if rcm set "
+                f"it, set it back to {before} in the Windows network settings, then run "
+                "`rcm setup --revert-network` again to drop the record"
+            )
+            return
         if category == after:
             self.record_network(guid, name, "changed")
             self.net(guid, name, "unresolved")
-            text = (
+            self.did(
                 f"network {_clean(name)} is {after}, and an earlier setup stopped before it knew "
                 "whether it set it; it is now recorded as changed"
             )
-            if reverting:
-                self.soft(text + f" — run `rcm setup --revert-network` again to set it to {before}")
-            else:
-                self.did(text)
             return
         self.net(guid, name, "left")
         if category == before:
@@ -1046,15 +1073,18 @@ class _Run:
             return
         if restart:
             self.set_pending(label, True)  # 멈춘 뒤 도는 것을 읽을 때까지 지우지 않는다(N4)
+            self.mark(f"recorded that the task {label} still has to be restarted")
             if state == "Running":
                 self.risky = True
                 try:
                     ended = self.world.task_end(label)
                 except winapi.MayHaveHappened as e:
                     self.unsure(f"stopping the task {label} did not finish ({e.strerror or e})")
-                if ended:
-                    self.mark(f"stopped the task {label}")
+                if ended:  # 받아들인 것은 시도다 — 멈춘 것을 읽어야 「멈췄다」다
+                    self.mark(f"asked the task {label} to stop")
                 state = self.stopped_state(label)
+                if ended and state in _STOPPED:
+                    self.mark(f"stopped the task {label}")
                 self.risky = False
             if state not in _STOPPED:
                 self.restart_unconfirmed = True
@@ -1076,8 +1106,9 @@ class _Run:
         self.risky = False
         if state == "Running":
             self.out.tasks[label] = "running"
-            if restart:  # 멈춘 것을 읽었고 다시 도는 것도 읽었다
-                self.set_pending(label, False)
+            self.set_pending(
+                label, False
+            )  # 새로 띄운 작업은 새 설정으로 돈다 — 쪽지가 있었으면 거둔다
             self.say(f"the task {label} was started and is running")
         elif started:
             self.out.tasks[label] = "start-requested"
@@ -1111,8 +1142,6 @@ class _Run:
                 doc.pop("restart_pending", None)
 
         self.store.update(edit)
-        if on:
-            self.mark(f"recorded that the task {label} still has to be restarted")
 
     @staticmethod
     def is_our_keeper(found: core.TaskFacts, wanted: core.TaskFacts, words: list[str]) -> bool:
@@ -1221,12 +1250,14 @@ class _Run:
             self.say(f"firewall rule {name} was already there and is the same; it was adopted")
             return True
         if rule is None:
-            self.risky = False
             self.drop("firewall", "rules", mark, ledger=had)
+            self.risky = (
+                False  # 의도를 거두지 못하면 기록이 남는다 — 바뀌지 않았다고 말하지 않는다(N6)
+            )
             self.stop(f"cannot make the firewall rule {name} ({_clean(why)})")
         if duplicate:  # 같은 이름의 다른 규칙 — 건드리지 않는다
-            self.risky = False
             self.drop("firewall", "rules", mark, ledger=had)
+            self.risky = False
             self.stop(
                 f"a firewall rule named {name} is already there and is not the one rcm "
                 "makes; it was left alone"
@@ -1300,7 +1331,6 @@ class _Run:
             self.did(f"network {_clean(name)} is Private now (it was Public)")
             return
         if state == "same":  # 다시 읽으니 아직 Public 이다 — 바뀌지 않았다. 의도를 버린다
-            self.risky = False
             intent = {
                 "guid": guid,
                 "name": name,
@@ -1309,6 +1339,9 @@ class _Run:
                 "state": "intent",
             }
             self.drop("network", "profiles", intent, ledger=had)
+            self.risky = (
+                False  # 의도를 거두지 못하면 기록이 남는다 — 바뀌지 않았다고 말하지 않는다(N6)
+            )
             self.stop(f"cannot set the network {_clean(name)} to Private ({_clean(why)})")
         self.unsure(
             f"the network {_clean(name)} may have been set to Private ({_clean(why)}); "
@@ -1377,6 +1410,12 @@ def _run_locked(req: Request, world: Any, store: installed.Store) -> Outcome:
     if runner.pending and out.failed:  # 멈춘 뒤 시도하지 못한 일(WM154 · F7)
         out.not_done = list(runner.pending)
         out.lines.append(f"not done: {', '.join(out.not_done)}")
+    if runner.noted and out.failed and not out.changed and not out.unknown_steps:
+        try:  # 장부가 비었다 — 설치 쪽이 설정을 되돌리니 다시 띄우라는 쪽지도 거둔다(N4)
+            runner.take_back_notes()
+        except (installed.Refused, OSError) as e:  # 쪽지가 기록에 남았다 — 바뀐 채다
+            runner.mark("the restart note stays in the record")
+            out.lines.append(_clean(f"the restart note could not be taken back ({e})"))
     if runner.claimed and out.failed and not out.changed and not out.unknown_steps:
         try:  # 장부가 비었다 — 아무것도 바꾸지 못했다. 처음 적은 워커 계정을 풀어 준다(M5)
             runner.unclaim()
@@ -1681,8 +1720,8 @@ def launch(
             [
                 "the administrator step did not start: it could not take its lock — another "
                 "administrator step of rcm holds it, or the lock could not be opened (exit code 4; "
-                "the administrator window says which), so nothing was changed — wait for it to "
-                "finish or fix what it says, then run the command again"
+                "the administrator window says which), so the administrator step changed nothing "
+                "— wait for it to finish or fix what it says, then run the command again"
             ],
             refused=True,
         )

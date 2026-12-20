@@ -561,17 +561,18 @@ def intent_entry(**kw) -> dict:
     return entry
 
 
-def test_r5c_a_revert_that_reads_private_for_an_intent_keeps_it_as_changed_and_fails(pd, sec):
+def test_r5c_a_revert_that_reads_private_for_an_intent_keeps_it_as_an_intent_and_fails(pd, sec):
+    # R7 N6: 풀지 못한 의도는 「지금 Private」만으로 바꾼 것이 되지 않는다 — 두 번째도 같다
     recorded_state(pd, sec, ports=(), mdns=False, profiles=[intent_entry()])
     world = World5()
     world.profile_list = [profile(name=SSID, category="Private")]
     out = go(pd, world, revert_request())
     assert out.code == 1 and not world.ops("set_category")
-    assert [e["state"] for e in profiles_of(pd)] == ["changed"]
+    assert [e["state"] for e in profiles_of(pd)] == ["intent"]
     assert "revert-network" in text_of(out) and "the revert" not in out.finished
     again = go(pd, world, revert_request(run_id="b" * 32))
-    assert again.code == 0, text_of(again)
-    assert world.profile_list[0]["category"] == "Public" and "network" not in record(pd)
+    assert again.code == 1 and not world.ops("set_category"), text_of(again)
+    assert world.profile_list[0]["category"] == "Private" and profiles_of(pd)
 
 
 def test_r5c_a_revert_that_reads_public_for_an_intent_drops_it(pd, sec):
@@ -1011,7 +1012,8 @@ def test_r5e_launch_says_another_step_holds_the_lock_not_that_the_record_is_untr
     out = elevated.launch(req, run_elevated=Launcher(code=4), python="py", environ=pd.env)
     text = text_of(out)
     assert out.code == 1 and out.refused and not out.unknown
-    assert "lock" in text and "nothing was changed" in text and "cannot trust" not in text
+    assert "lock" in text and "cannot trust" not in text
+    assert "the administrator step changed nothing" in text and "nothing was changed" not in text
 
 
 def test_r5e_a_failed_release_of_the_operation_lock_does_not_lose_the_outcome(pd, sec, monkeypatch):

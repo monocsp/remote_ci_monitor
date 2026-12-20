@@ -187,31 +187,45 @@ def test_r7b_after_the_user_sets_it_back_the_intent_is_dropped(pd, sec):
     assert out.code == 0 and "network" not in record(pd), text_of(out)
 
 
-def test_r7b_a_withdrawal_of_a_rule_intent_that_fails_is_not_nothing_changed(pd, sec):
-    class DeniesRuleWithdrawal(installed.Store):
-        armed = False
+class DeniesRuleWithdrawal(installed.Store):
+    armed = False
 
-        def update(self, change_it):
-            if self.armed:
-                raise OSError(5, "access is denied")
-            return super().update(change_it)
+    def update(self, change_it):
+        if self.armed:
+            raise OSError(5, "access is denied")
+        return super().update(change_it)
 
-    class World(World5):
-        store: DeniesRuleWithdrawal | None = None
 
-        def firewall_new(self, *args, **kwargs):
-            assert self.store is not None
-            self.store.armed = True  # 만들기가 실패했다고 답한 뒤의 기록 고침은 거절한다
-            return super().firewall_new(*args, **kwargs)
+class RuleWorld(World5):
+    store: DeniesRuleWithdrawal | None = None
 
-    world = World()
-    world.fail["firewall_new"] = OSError(0, "access denied", None, 5)
+    def firewall_new(self, *args, **kwargs):
+        assert self.store is not None
+        self.store.armed = True  # 만들기가 실패했다고 답한 뒤의 기록 고침은 거절한다
+        return super().firewall_new(*args, **kwargs)
+
+
+def rule_withdrawal_that_fails(pd, world) -> elevated.Outcome:
     clock = Clock()
     world.store = DeniesRuleWithdrawal(
         pd.env, stamp=lambda: "20261216T010203", clock=clock, sleep=clock.sleep
     )
-    out = elevated.run(request(port=8787), world, world.store)
+    return elevated.run(request(port=8787), world, world.store)
+
+
+def test_r7b_a_withdrawal_of_a_rule_intent_that_fails_is_not_nothing_changed(pd, sec):
+    world = RuleWorld()
+    world.fail["firewall_new"] = OSError(0, "access denied", None, 5)
+    out = rule_withdrawal_that_fails(pd, world)
     assert out.code == 1 and out.unknown_steps == ["the firewall rules"], text_of(out)
+
+
+def test_r7b_a_withdrawal_after_a_different_rule_of_that_name_is_not_nothing_changed(pd, sec):
+    world = RuleWorld()
+    world.rules["rcm-tcp-8787"] = expected_rule("rcm-tcp-8787", action="Block")  # 남의 규칙
+    out = rule_withdrawal_that_fails(pd, world)
+    assert out.code == 1 and out.unknown_steps == ["the firewall rules"], text_of(out)
+    assert world.rules["rcm-tcp-8787"]["action"] == "Block", "the other rule was left alone"
 
 
 # ── MED: 종료 4 의 줄은 「아무것도 안 바뀌었다」고 하지 않는다 ───────────────────────────────

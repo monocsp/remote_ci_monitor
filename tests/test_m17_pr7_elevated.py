@@ -1274,15 +1274,16 @@ def test_f3_a_record_that_is_not_the_known_form_refuses_the_run(pd, sec):
 
 
 def test_s9_a_network_change_that_never_finished_is_never_reverted_in_the_same_run(pd, sec):
-    # R5(HIGH-2): 읽어 보니 Private 이면 바뀌었을 수도 있다 — 이번 되돌리기는 건드리지 않고, 기록은
-    # 「바꿈」으로 올려 두며, 실패로 말해 한 번 더 하게 한다. 기록을 지우고 0 으로 끝내지 않는다
+    # R5(HIGH-2): 읽어 보니 Private 이면 바뀌었을 수도 있다 — 이번 되돌리기는 건드리지 않고,
+    # 실패로 말한다. 기록을 지우고 0 으로 끝내지 않는다. R7(N6): 기록은 의도로 둔다 — 「바꿈」으로
+    # 올리면 다음 되돌리기가 사용자가 바꾼 망을 Public 으로 돌린다
     entry = {"guid": GUID, "name": SSID, "before": "Public", "after": "Private", "state": "intent"}
     recorded_state(pd, sec, ports=(), mdns=False, profiles=[entry])
     world = FakeWorld()
     world.profile_list = [profile(name=SSID, category="Private")]
     out = go(pd, world, revert_request())
     assert not world.ops("set_category") and world.profile_list[0]["category"] == "Private"
-    assert out.code == 1 and record(pd)["network"]["profiles"][0]["state"] == "changed"
+    assert out.code == 1 and record(pd)["network"]["profiles"][0]["state"] == "intent"
     assert sum("stopped before it knew" in line for line in out.lines) == 1
 
 

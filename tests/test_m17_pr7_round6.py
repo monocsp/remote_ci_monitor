@@ -434,7 +434,8 @@ def test_r6c_the_parent_words_exit_4_so_that_it_covers_a_busy_and_an_unopenable_
         environ=pd.env,
     )
     text = text_of(out)
-    assert "holds" in text and "could not be opened" in text and "nothing was changed" in text
+    assert "holds" in text and "could not be opened" in text
+    assert "the administrator step changed nothing" in text and "nothing was changed" not in text
 
 
 # ── N15: 이름 검사의 두 겹을 따로 겨눈다 ─────────────────────────────────────────────
