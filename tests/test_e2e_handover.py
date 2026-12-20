@@ -1779,6 +1779,7 @@ def test_review1_l7_a_rollback_after_services_puts_the_retired_service_back(
     srv,
     tmp_path,
     fake_services,  # noqa: F811
+    monkeypatch,
 ):  # HO50 HO159
     bed = Bed(tmp_path, srv)
     old = install_retired_main(bed, fake_services, 9415)
@@ -1788,8 +1789,24 @@ def test_review1_l7_a_rollback_after_services_puts_the_retired_service_back(
         label, core_setup.manager_of(os.sys.platform), fake_services.home
     )
     assert place.is_file()
+    # 파일이 그대로 있었다는 것만으로는 되돌렸다는 증거가 못 된다 — 내리고 다시 올린 순서를 본다
+    events: list[tuple[str, str]] = []
+    real_remove, real_register = install.remove_service, install.register_service
+
+    def remove(label, *, manager, from_inside=False):
+        events.append(("remove", label))
+        return real_remove(label, manager=manager, from_inside=from_inside)
+
+    def register(service_file, *, label, manager):
+        events.append(("register", label))
+        return real_register(service_file, label=label, manager=manager)
+
+    monkeypatch.setattr(install, "remove_service", remove)
+    monkeypatch.setattr(install, "register_service", register)
     bed.health_answer = None
     assert bed.run() == "rolled_back"
+    mine = [kind for kind, name in events if name == label]
+    assert "remove" in mine and "register" in mine[mine.index("remove") :], events
     assert place.is_file() and str(old) in place.read_text()
     assert (bed.server_data / "handed-over.json").is_file()
     assert old.read_text().startswith("[server]")
