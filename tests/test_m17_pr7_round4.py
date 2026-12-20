@@ -350,7 +350,7 @@ def test_h3_an_unsettled_intent_is_settled_by_the_next_setup(home, tmp_path, mon
     win = Win(tmp_path, outcome=outcome, profiles=[win_profile("Private", name=CAFE)])
     assert win.setup() == 0, win.text
     assert win.requests[0].network == ()  # 계획은 이미 Private 인 망을 요청하지 않는다
-    assert [e["state"] for e in profiles_of(pd)] == ["changed"]
+    assert [e["state"] for e in profiles_of(pd)] == ["intent"]  # R8-1: 승격하지 않는다
     assert sec is not None
 
 

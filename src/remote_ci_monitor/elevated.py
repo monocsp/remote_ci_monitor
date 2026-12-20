@@ -873,7 +873,7 @@ class _Run:
     def settle_intent(self, item: dict[str, Any], entry: Any, *, reverting: bool) -> None:
         """바꾸려다 만 기록(의도)을 그 망의 프로필을 읽어 매듭짓는다 — 읽지 않고 지우면 망이
         Private 인 채로 복구 기록만 사라진다(HIGH-2). 지금 Private 이면 바꾼 것으로 올려
-        두고(되돌리기는 실패로 말해 한 번 더 하게 한다), Public 이면 효과가 없었으니 지우고,
+        두지 않고 의도로 둔 채 말한다(되돌리기는 실패로 말한다), Public 이면 효과가 없었으니 지우고,
         연결돼 있지 않거나 읽지 못하면 기록을 둔다."""
         guid, name, before, after = (item[k] for k in ("guid", "name", "before", "after"))
         here = [p for p in self.profiles() if p["guid"].casefold() == guid.casefold()]
@@ -896,24 +896,21 @@ class _Run:
                 self.say(text)
             return
         category = same[0]["category"]
-        if category == after and reverting:
+        if category == after:
             # 풀지 못한 의도는 「지금 Private 이다」만으로 rcm 이 바꿨다는 증거가 아니다 — 사용자가
-            # 바꿨을 수도 있다. 바꾼 것으로 올려 다음 되돌리기가 돌리게 하지 않는다(N6)
+            # 바꿨을 수도 있다. 어느 길로도 바꾼 것으로 올리지 않는다. 바꿈은 이번 실행이 직접
+            # 확인한 `set_private` 만 적는다(N6 · R8-1)
             self.net(guid, name, "unresolved")
-            self.soft(
+            text = (
                 f"network {_clean(name)} is {after}, and an earlier setup stopped before it knew "
                 "whether it set it; it was left as it is and its record was kept — if rcm set "
                 f"it, set it back to {before} in the Windows network settings, then run "
                 "`rcm setup --revert-network` again to drop the record"
             )
-            return
-        if category == after:
-            self.record_network(guid, name, "changed")
-            self.net(guid, name, "unresolved")
-            self.did(
-                f"network {_clean(name)} is {after}, and an earlier setup stopped before it knew "
-                "whether it set it; it is now recorded as changed"
-            )
+            if reverting:
+                self.soft(text)
+            else:
+                self.say(text)
             return
         self.net(guid, name, "left")
         if category == before:
@@ -1283,9 +1280,11 @@ class _Run:
                     f"network {guid} is not the one you were asked about; it was left as it is"
                 )
             elif profile["category"] == "Private":
-                if self.intent_of(guid, name):  # 앞선 실행이 바꾸고 기록을 못 매듭지었다(H3)
-                    self.record_network(guid, name, "changed")
-                    self.did(f"network {_clean(name)} is Private (an earlier setup changed it)")
+                if self.intent_of(guid, name):  # 앞선 실행이 못 매듭진 기록(H3)
+                    self.say(
+                        f"network {_clean(name)} is already Private; an earlier unresolved record "
+                        "of it was kept as it was"
+                    )
                 else:
                     self.say(f"network {_clean(name)} is already Private")
             elif profile["category"] != "Public":

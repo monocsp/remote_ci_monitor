@@ -78,13 +78,14 @@ def test_r6a_a_network_only_change_is_a_valid_summary_for_the_parent(pd, sec):
     assert any("network" in c for c in out.changed)
 
 
-def test_r6a_settling_an_intent_that_took_effect_is_a_valid_summary_for_the_parent(pd, sec):
+def test_r6a_an_intent_read_as_private_is_kept_and_adds_nothing_to_the_ledger(pd, sec):
     world = steady(pd, sec, profiles=[intent_entry()])
     world.profile_list = [profile(name=SSID, category="Private")]
     out = launched(pd, world, request(tasks=(spec(),), port=8787))
     assert out.code == 0 and not out.unknown, text_of(out)
-    assert [e["state"] for e in record(pd)["network"]["profiles"]] == ["changed"]
-    assert any("network" in c for c in out.changed)
+    # R8-1: 풀지 못한 의도는 Private 으로 읽어도 바꿈으로 오르지 않는다 — 장부에도 없다
+    assert [e["state"] for e in record(pd)["network"]["profiles"]] == ["intent"]
+    assert not any("network" in c for c in out.changed), out.changed
 
 
 def test_r6a_unclaim_does_not_run_after_a_network_change(pd, sec):

@@ -620,13 +620,16 @@ def test_r5c_the_failed_verification_then_the_revert_never_forgets_the_network(p
     assert profiles_of(pd), "the recovery record was dropped"
 
 
-def test_r5c_an_ordinary_setup_settles_an_intent_the_request_does_not_mention(pd, sec):
+def test_r5c_an_ordinary_setup_keeps_an_intent_it_reads_as_private_without_a_request(pd, sec):
     recorded_state(pd, sec, ports=(), mdns=False, profiles=[intent_entry()])
     world = World5()
     world.profile_list = [profile(name=SSID, category="Private")]
     out = go(pd, world, request(tasks=(spec(),)))
     assert out.code == 0, text_of(out)
-    assert [e["state"] for e in profiles_of(pd)] == ["changed"]
+    # R8-1: 풀지 못한 의도는 Private 으로 읽어도 바꿈으로 오르지 않는다 — 두고 말한다
+    assert [e["state"] for e in profiles_of(pd)] == ["intent"]
+    assert "was kept" in text_of(out), text_of(out)
+    assert not any("network" in c for c in out.changed), out.changed
 
 
 def test_r5c_an_ordinary_setup_drops_an_intent_that_never_took_effect(pd, sec):
@@ -644,7 +647,7 @@ def test_r5c_an_ordinary_setup_keeps_an_intent_whose_network_is_not_connected(pd
     assert out.code == 0 and [e["state"] for e in profiles_of(pd)] == ["intent"]
 
 
-def test_r5c_the_next_setup_through_the_real_planner_settles_the_intent(
+def test_r5c_the_next_setup_through_the_real_planner_keeps_the_intent_it_reads_as_private(
     home,  # noqa: F811
     tmp_path,
     monkeypatch,
@@ -667,7 +670,7 @@ def test_r5c_the_next_setup_through_the_real_planner_settles_the_intent(
     win = Win(tmp_path, outcome=outcome, profiles=[win_profile("Private", name=CAFE)])
     assert win.setup() == 0, win.text
     assert win.requests[0].network == ()  # 이미 Private 인 망은 바꾸자고 하지 않는다
-    assert [e["state"] for e in profiles_of(pd)] == ["changed"]
+    assert [e["state"] for e in profiles_of(pd)] == ["intent"]  # R8-1: 승격하지 않는다
 
 
 # ── 되돌린 결과를 망마다 읽은 대로 말한다(MED DomainAuthenticated) ─────────────────────────
