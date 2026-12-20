@@ -90,11 +90,13 @@ def test_r8_a_genuinely_ambiguous_refusal_still_leaves_the_run_file_for_the_serv
         srv.app.handover_confirm = real
 
 
-# ── R9: 확인에 답을 받은 뒤의 지역 I/O 오류는 이미 확정됐을 수 있는 교체를 되돌리지 않는다 ─────────
+# ── R9: 확인에 답을 받은 뒤의 지역 I/O 오류는 확정됐을 수 있는 교체를 되돌리지 않는다 ───────────
 
 
 def failing_proof_writes(monkeypatch, times: int | None):
-    """증명을 쓰는 `update_in_file`(`retired_proof` 가 든 호출)을 `times` 번(None 이면 늘) 실패시킨다."""
+    """증명을 쓰는 `update_in_file` 호출(`retired_proof` 가 든 것)을 `times` 번 실패시킨다.
+
+    None 이면 계속 실패시킨다."""
     real = become.update_in_file
     calls = {"failed": 0}
 
