@@ -103,9 +103,9 @@ WSL_SEARCH_LINE = (
     "inside WSL the search may not reach this network (WSL 2 in NAT mode does not pass mDNS) — "
     "choose a role yourself"
 )
-WINDOWS_MAIN_LINE = (
-    "this machine cannot be the coordinator on Windows — install rcm on a Mac or Linux machine "
-    "first"
+WINDOWS_UNSURE_LINE = (
+    "no coordinator answered, but on Windows that does not prove there is none — not making this "
+    "machine the coordinator on my own"
 )
 
 
@@ -187,13 +187,19 @@ def is_local_address(address: str) -> bool:
 def port_in_use(host: str, port: int) -> bool | None:
     """고른 주소와 포트에 묶어 본다(6-B-V9). 연결하지 않는다 — 다른 서버에 요청이 가지 않는다.
     `SO_REUSEADDR` 없이 묶으므로 다른 프로세스가 `0.0.0.0` 이든 그 주소든 그 포트를 잡고 있으면
-    EADDRINUSE 다. 다른 이유로 못 묶으면 모른다(None)."""
+    EADDRINUSE 다. Windows 는 독점으로 묶는다. 다른 이유로 못 묶으면 모른다(None)."""
     family = socket.AF_INET6 if ":" in host else socket.AF_INET
     try:
         with socket.socket(family, socket.SOCK_STREAM) as s:
+            if winapi.IS_WINDOWS:
+                # 독점으로 묶어야 같은 포트의 다른 주소(127.0.0.1)나 `SO_REUSEADDR` 로 잡은 서버도
+                # 막는다(M17 §4.6 · WM49)
+                winapi.exclusive_bind(s)
             s.bind((host, port))
     except OSError as e:
-        return True if e.errno == errno.EADDRINUSE else None
+        # Windows 의 독점 바인드는 남이 쥔 포트에 「접근 거부」(WSAEACCES, errno 13)로도 실패한다
+        held = e.errno == errno.EADDRINUSE or (winapi.IS_WINDOWS and e.errno == errno.EACCES)
+        return True if held else None
     return False
 
 
@@ -748,6 +754,94 @@ class World:
     recorded_networks: Callable[[], list[dict]] = field(default_factory=lambda: _recorded_networks)
     #: §4.6 이 세는 인터페이스의 색인 — 와일드카드 bind 에서 기본 경로가 가상일 때의 마지막 길(R2-4)
     counted_indexes: Callable[[], list[int]] = field(default_factory=lambda: _counted_indexes)
+    #: Windows 에서 「메인 없음」을 믿어도 되나 보려고 읽는 망 · 방화벽 조회의 JSON(§4.6).
+    #: 못 읽으면 `OSError`
+    network_view: Callable[[], str] = field(default_factory=lambda: network_view)
+    #: 찾기가 질의를 보낸 인터페이스의 IPv4 주소 · rcm 의 Python 실행 파일(§4.6 3)
+    queried_ips: Callable[[], list[str]] = field(default_factory=lambda: _queried_ips)
+    rcm_pythons: Callable[[], tuple[str, ...]] = field(default_factory=lambda: _rcm_pythons)
+    #: 마지막 판정이 「믿을 수 없다」고 한 까닭(`_proposal_of` 가 채운다) — 묻기 전에 보여 준다
+    unsure_reasons: tuple[str, ...] = ()
+
+
+# ── Windows 에서 「메인 없음」을 믿을 수 있나 — 망 · 방화벽 조회(M17 §4.6) ────────
+
+#: 읽기만 하는 PowerShell 한 번. `Get-NetAdapter` · `Get-NetIPConfiguration` ·
+#: `Get-NetConnectionProfile` 을 인터페이스 GUID 로 묶고 `Get-NetFirewallProfile -PolicyStore
+#: ActiveStore`(그룹 정책 · MDM 이 합쳐진 실제 값)와 켜진 UDP 차단 규칙, `SecurityCenter2` 의
+#: 방화벽 제품을 더해 JSON 으로 낸다. `netsh` 가 찍는 지역화된 글은 읽지 않는다. 결과는 표준
+#: 출력으로 온다(`winnet.PREAMBLE` 이 출력을 UTF-8 로 고정한다) — 한국어 별칭도 그대로다.
+NETWORK_VIEW_SCRIPT = winnet.PREAMBLE + (
+    r"""
+$cfg = @(Get-NetIPConfiguration -All)
+$profiles = @(Get-NetConnectionProfile)
+$ifs = @(Get-NetAdapter | ForEach-Object {
+  $a = $_
+  $c = $cfg | Where-Object { $_.InterfaceIndex -eq $a.InterfaceIndex } | Select-Object -First 1
+  $p = $profiles | Where-Object { $_.InterfaceIndex -eq $a.InterfaceIndex } | Select-Object -First 1
+  [pscustomobject]@{
+    guid = [string]$a.InterfaceGuid; index = [int]$a.InterfaceIndex; alias = [string]$a.Name
+    type = [int]$a.InterfaceType; up = ([string]$a.Status -eq 'Up')
+    ipv4 = @($c.IPv4Address | ForEach-Object { [string]$_.IPAddress })
+    gateway = [bool]($c.IPv4DefaultGateway)
+    category = $(if ($p) { [int]$p.NetworkCategory } else { $null })
+  }
+})
+$fw = @(Get-NetFirewallProfile -PolicyStore ActiveStore | ForEach-Object {
+  [pscustomobject]@{ profile = [string]$_.Name; enabled = [int]$_.Enabled
+    inbound = [int]$_.AllowInboundRules; unicast = [int]$_.AllowUnicastResponseToMulticast }
+})
+try {
+  $found = @(Get-NetFirewallRule -PolicyStore ActiveStore -Direction Inbound -Action Block `
+    -Enabled True)
+} catch {
+  if ($_.CategoryInfo.Category -eq 'ObjectNotFound') { $found = @() } else { throw }
+}
+$rules = @($found | ForEach-Object {
+  $port = $_ | Get-NetFirewallPortFilter
+  $app = $_ | Get-NetFirewallApplicationFilter
+  [pscustomobject]@{ name = [string]$_.Name; profile = [string]$_.Profile
+    protocol = [string]$port.Protocol; local_port = [string]$port.LocalPort
+    program = [string]$app.Program }
+})
+try {
+  $products = @(Get-CimInstance -Namespace root/SecurityCenter2 -ClassName FirewallProduct |
+    ForEach-Object { [string]$_.displayName })
+} catch { $products = $null }
+ConvertTo-Json -Compress -Depth 4 -InputObject ([pscustomobject]@{
+  interfaces = $ifs; firewall = $fw; rules = $rules; products = $products })
+"""
+)
+
+
+def network_view() -> str:
+    """이 컴퓨터의 망 · 방화벽 상태를 읽은 JSON 글. 못 읽으면 `OSError`. 읽기만 한다."""
+    return winnet.Real()._ps(NETWORK_VIEW_SCRIPT)
+
+
+def _rcm_pythons() -> tuple[str, ...]:
+    """rcm 의 Python 이 될 수 있는 실행 파일 — 도는 것과 그 옆의 `python.exe` · `pythonw.exe`."""
+    here = Path(sys.executable)
+    names = (here.name, "python.exe", "pythonw.exe")
+    return tuple(dict.fromkeys(str(here.with_name(n)) for n in names))
+
+
+def _queried_ips() -> list[str]:
+    """찾기가 질의를 보낸 인터페이스의 IPv4 주소 — `mdns.interface_ips` 와 같다(Windows)."""
+    from remote_ci_monitor import mdns
+
+    return mdns.interface_ips()
+
+
+def _windows_verdict(world: World) -> core.WindowsVerdict:
+    """찾기가 0대였을 때 Windows 컴퓨터가 「메인 없음」을 믿어도 되나(§4.6). 조회가 실패하거나 읽을
+    수 없으면 믿지 않는다."""
+    try:
+        view = core.parse_network_view(world.network_view())
+    except (OSError, ValueError, winapi.MayHaveHappened) as e:
+        text = str(e).strip().splitlines()[0] if str(e).strip() else type(e).__name__
+        return core.WindowsVerdict(False, (f"could not read the network state ({text})",))
+    return core.windows_main_verdict(view, world.queried_ips(), world.rcm_pythons())
 
 
 #: 승격 없는 쪽이 남기는 「되돌릴 것이 있다」 표시(떠나기가 쓴다). 내용은 읽지 않는다
@@ -1080,12 +1174,12 @@ def _whole_number(answer: str) -> int | None:
     return None
 
 
-def _ask_role(ask: _Ask) -> str:
+def _ask_role(ask: _Ask, default: str | None = None) -> str:
     ask.say("Which role does this machine take?")
     for i, role in enumerate(dc.ROLES, 1):
         ask.say(f"{i}) {role} — {ROLE_HELP[role]}")
     while True:
-        answer = ask.line("role")
+        answer = ask.line("role", default)
         index = _whole_number(answer)
         if index is not None and 1 <= index <= len(dc.ROLES):
             return dc.ROLES[index - 1]
@@ -1378,7 +1472,7 @@ def _plan(args: argparse.Namespace, world: World, chosen: Chosen | None = None) 
     if role is None:
         if not asking:
             raise SetupUsage(f"pass --role ROLE ({', '.join(dc.ROLES)}) — there is no one to ask")
-        role = _ask_role(ask)
+        role = _ask_role(ask, getattr(args, "role_default", None))
     knocking = bool(getattr(args, "knock", False))
     problem = core.knock_problem(role, pair=bool(getattr(args, "pair", False)), knock=knocking)
     if problem is not None:
@@ -1513,6 +1607,9 @@ def _find_first(
 
 #: `_first_install` 의 갈래: 메인이 된다 · 사람에게 역할을 묻는다 · 찾은 코디네이터를 따른다
 _MAIN, _ASK, _FOUND = "main", "ask", "found"
+#: `_ASK` 의 덧붙임: Windows 에서 「메인 없음」을 믿지 못해 묻는다 — 역할 질문의 기본 답이
+#: 이 컴퓨터를 메인으로 만드는 것이다(§4.6)
+_UNSURE = "windows_unsure"
 
 
 class _Redo(Exception):
@@ -1614,7 +1711,11 @@ def _resolve(
     if how == _MAIN:
         return got, None  # 묻지 않고 메인(결정 581)
     if how == _ASK:
-        return args, None  # 막힘 · WSL · Windows: 지금의 역할 질문(비대화형은 종료 2)
+        if got == _UNSURE:  # Windows: 묻되 기본 답은 이 컴퓨터를 메인으로
+            return argparse.Namespace(
+                **{**vars(args), "role_default": dc.ROLE_COORDINATOR_WORKER}
+            ), None
+        return args, None  # 막힘 · WSL · 다른 OS: 지금의 역할 질문(비대화형은 종료 2)
     return _follow_found(args, world, got, explicit)
 
 
@@ -1685,7 +1786,13 @@ def _proposal_of(search: Any, world: World) -> core.RoleProposal:
     kind = pick.classify(search)
     count = {pick.NONE: 0, pick.ONE: 1}.get(kind, 2)
     error = _blocked_code(search) if kind == pick.BLOCKED else None
-    return core.first_role_proposal(count, error, world.platform, bool(world.in_wsl()))
+    verdict = None
+    if world.platform == "win32" and count == 0 and error is None:
+        verdict = _windows_verdict(world)  # 오류 없이 0대일 때만 묻는다(조회는 읽기뿐이다)
+    proposal = core.first_role_proposal(count, error, world.platform, bool(world.in_wsl()), verdict)
+    if proposal.kind == core.PROPOSAL_WINDOWS_UNSURE and verdict is not None:
+        world.unsure_reasons = verdict.reasons
+    return proposal
 
 
 def _main_args(args: argparse.Namespace) -> argparse.Namespace:
@@ -1745,9 +1852,11 @@ def _outcome(world: World, search: Any, saw: bool, *, appeared: bool) -> tuple[s
             "rcm makes a machine the coordinator on its own only on macOS and Linux "
             f"(this is {world.platform}) — choose a role yourself",
         )
-    else:  # windows_none
-        world.stdout.write(f"{WINDOWS_MAIN_LINE}\n")
-        world.stdout.flush()
+    else:  # windows_unsure
+        _say(world, WINDOWS_UNSURE_LINE)
+        for reason in world.unsure_reasons or ("the network state was not read",):
+            _say(world, f"  - {reason}")
+        return _ASK, _UNSURE
     return _ASK, None
 
 

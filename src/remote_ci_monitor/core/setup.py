@@ -173,7 +173,7 @@ def missing_for_yes(role: str, given: Mapping[str, Any]) -> list[str]:
 PROPOSAL_BLOCKED = "blocked"  # 찾기가 막혔다: 「없다」고 말할 수 없다
 PROPOSAL_WSL_UNKNOWN = "wsl_unknown"  # WSL 안: 없어도 「없다」고 말할 수 없다(F49)
 PROPOSAL_NONE_SEEN = "none_seen"  # 오류 없이 0대: 이 컴퓨터가 메인
-PROPOSAL_WINDOWS_NONE = "windows_none"  # 0대인데 Windows: 메인이 될 수 없다(결정 585)
+PROPOSAL_WINDOWS_UNSURE = "windows_unsure"  # 0대인데 Windows: 「없다」고 믿을 수 없다 — 묻는다
 PROPOSAL_OTHER_NONE = "other_none"  # 0대인데 darwin · linux 가 아닌 곳: 저절로 메인이 되지 않는다
 PROPOSAL_ONE = "one"  # 한 대: 그 메인에 신청(M8 의 한 대 길)
 PROPOSAL_SEVERAL = "several"  # 여러 대: 고른다(M8 의 고르기)
@@ -181,8 +181,6 @@ PROPOSAL_SEVERAL = "several"  # 여러 대: 고른다(M8 의 고르기)
 
 #: 묻지 않고 메인이 되는 플랫폼은 이 둘뿐이다(`sys.platform`). 그 밖은 묻는다(M9 §4.1 2)
 AUTO_MAIN_PLATFORMS = ("darwin", "linux")
-#: 윈도우 계열의 `sys.platform` — 메인이 될 수 없다고 말한다(결정 585)
-WINDOWS_LIKE = ("win32", "cygwin", "msys")
 
 
 @dataclass(frozen=True)
@@ -193,15 +191,29 @@ class RoleProposal:
     kind: str
 
 
-def first_role_proposal(found: int, error: str | None, platform: str, in_wsl: bool) -> RoleProposal:
+def first_role_proposal(
+    found: int,
+    error: str | None,
+    platform: str,
+    in_wsl: bool,
+    windows: WindowsVerdict | None = None,
+) -> RoleProposal:
     """`--role` 없는 setup 이 같은 망을 찾은 결과를 읽는다. `found` 는 목록에 낼 수 있는 서버 수
     (여러 대는 2 이상)이고 `error` 는 찾기가 막혔다는 errno 이름이다. 오류가 있으면 찾은 것이
-    있어도 막힘이다 — 막힘을 0대로 읽으면 망에 메인이 둘이 된다(fail-open 금지)."""
+    있어도 막힘이다 — 막힘을 0대로 읽으면 망에 메인이 둘이 된다(fail-open 금지).
+
+    `win32` 에서 0대는 `windows` 판정(§4.6, 결정 780)이 믿을 만할 때만 「없다」(`none_seen`)다.
+    판정을 주지 않았거나 믿을 수 없으면 `windows_unsure` 다 — 묻는다. cygwin · msys 는 다른 OS 와
+    같이 `other_none` 이다(F58)."""
     if error is not None:  # mutcheck: m9-search-error-read-as-none
         return RoleProposal(None, PROPOSAL_BLOCKED)
     if found <= 0:
-        if platform in WINDOWS_LIKE or platform.startswith(("win", "cygwin", "msys")):
-            return RoleProposal(None, PROPOSAL_WINDOWS_NONE)
+        if platform == "win32":
+            if (
+                windows is None or not windows.reliable
+            ):  # mutcheck: win-first-main-trusts-unsure-search
+                return RoleProposal(None, PROPOSAL_WINDOWS_UNSURE)
+            return RoleProposal(dc.ROLE_COORDINATOR_WORKER, PROPOSAL_NONE_SEEN)
         if in_wsl:  # mutcheck: m9-wsl-becomes-coordinator
             return RoleProposal(None, PROPOSAL_WSL_UNKNOWN)
         if platform not in AUTO_MAIN_PLATFORMS:  # mutcheck: m9-other-platform-becomes-main
@@ -210,6 +222,376 @@ def first_role_proposal(found: int, error: str | None, platform: str, in_wsl: bo
     if found == 1:
         return RoleProposal(dc.ROLE_WORKER, PROPOSAL_ONE)
     return RoleProposal(dc.ROLE_WORKER, PROPOSAL_SEVERAL)
+
+
+# ── Windows 에서 「메인 없음」을 믿을 수 있나(M17 §4.6, 결정 780) ─────────────────
+
+#: 센 인터페이스에서 빼는 `InterfaceType` — 53 가상, 131 터널(Tailscale · VPN). 24 는 루프백이다
+IF_TYPE_LOOPBACK = 24
+IF_TYPES_NOT_COUNTED = (53, 131)
+#: 인터페이스가 있는 쪽 프로필 이름 → 방화벽 프로필 이름
+_FIREWALL_OF = {"Private": "Private", "DomainAuthenticated": "Domain"}
+_CATEGORIES = {0: "Public", 1: "Private", 2: "DomainAuthenticated"}
+_GPO = {0: "False", 1: "True", 2: "NotConfigured"}
+_PROFILE_BITS = {"Domain": 1, "Private": 2, "Public": 4}
+#: 찾기의 답이 오는 임시 포트의 범위 — 이보다 낮은 고정 포트만 막는 규칙은 답을 막지 않는다
+_EPHEMERAL_FLOOR = 49152
+#: Windows 방화벽 자신의 제품 이름 — 그 밖의 제품이 `SecurityCenter2` 에 있으면 제3자 방화벽이다
+_OWN_FIREWALL = ("windows firewall", "windows defender firewall")
+
+
+@dataclass(frozen=True)
+class NetworkInterface:
+    """`Get-NetAdapter` · `Get-NetIPConfiguration` · `Get-NetConnectionProfile` 을 `InterfaceGuid`
+    로 묶은 한 줄. `category` 는 연결 프로필이 없으면 None 이다."""
+
+    guid: str
+    index: int
+    alias: str
+    kind: int
+    up: bool
+    ipv4: tuple[str, ...]
+    gateway: bool
+    category: str | None
+
+
+@dataclass(frozen=True)
+class FirewallProfile:
+    """`Get-NetFirewallProfile -PolicyStore ActiveStore` 한 줄. 값은 `True` · `False` ·
+    `NotConfigured` 글이다."""
+
+    name: str
+    enabled: str
+    inbound: str  # AllowInboundRules
+    unicast: str  # AllowUnicastResponseToMulticast
+
+
+@dataclass(frozen=True)
+class BlockRule:
+    """켜져 있는 들어오는 차단 규칙 하나."""
+
+    name: str
+    profiles: frozenset[str]
+    protocol: str
+    program: str
+    local_port: str
+
+
+@dataclass(frozen=True)
+class NetworkView:
+    """망 · 방화벽 조회의 읽은 결과. `products` 가 None 이면 `SecurityCenter2` 를 읽지 못했다."""
+
+    interfaces: tuple[NetworkInterface, ...]
+    firewall: tuple[FirewallProfile, ...]
+    rules: tuple[BlockRule, ...]
+    products: tuple[str, ...] | None
+
+
+@dataclass(frozen=True)
+class WindowsVerdict:
+    """`windows_main_verdict` 의 답 — `reasons` 는 믿을 수 없는 까닭(사람이 읽는 영어 한 줄씩)."""
+
+    reliable: bool
+    reasons: tuple[str, ...]
+
+
+def _items(value: Any, what: str) -> list[Any]:
+    """객체 하나는 목록으로, 빈 값(null · 빈 글)은 빈 목록으로 — `ConvertTo-Json` 이 그렇게 낸다."""
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return []
+    if isinstance(value, dict):
+        return [value]
+    if isinstance(value, list):
+        return value
+    raise ValueError(f"{what} is not a list")
+
+
+def _int(value: Any, what: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"{what} is not a number")
+    return value
+
+
+def _text(value: Any, what: str) -> str:
+    if not isinstance(value, str):
+        raise ValueError(f"{what} is not text")
+    return value
+
+
+def _flag(value: Any, what: str) -> bool:
+    """참 · 거짓. 목록(`IPv4DefaultGateway`)은 비었는지로 읽는다."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int) and value in (0, 1):
+        return bool(value)
+    if isinstance(value, str) and value.strip().lower() in ("true", "up", "1"):
+        return True
+    if isinstance(value, str) and value.strip().lower() in ("false", "down", "0", ""):
+        return False
+    if isinstance(value, list):
+        return bool(value)
+    if value is None:
+        return False
+    raise ValueError(f"{what} is not a yes or no")
+
+
+def _category(value: Any) -> str | None:
+    if value is None or value == "":
+        return None
+    if isinstance(value, int) and not isinstance(value, bool) and value in _CATEGORIES:
+        return _CATEGORIES[value]
+    if isinstance(value, str):
+        for name in ("Public", "Private", "DomainAuthenticated"):
+            if value.strip().lower() == name.lower():
+                return name
+        if value.strip().lower() == "domain":
+            return "DomainAuthenticated"
+    raise ValueError("a network category it does not know")
+
+
+def _gpo(value: Any, what: str) -> str:
+    """`GpoBoolean`: False 0 · True 1 · NotConfigured 2 — 정수도 이름도 읽는다."""
+    if isinstance(value, bool):
+        return "True" if value else "False"
+    if isinstance(value, int) and value in _GPO:
+        return _GPO[value]
+    if isinstance(value, str):
+        for name in _GPO.values():
+            if value.strip().lower() == name.lower():
+                return name
+    raise ValueError(f"{what} is a value it does not know")
+
+
+def _profile_set(value: Any) -> frozenset[str]:
+    """규칙의 `Profile`: `Any` · 이름 · `Domain, Private` · 비트 합(1 · 2 · 4, 0 은 모두)."""
+    everything = frozenset(_PROFILE_BITS)
+    if isinstance(value, bool) or value is None:
+        raise ValueError("a rule profile it does not know")
+    if isinstance(value, int):
+        if not 0 <= value <= 7:
+            raise ValueError("a rule profile it does not know")
+        return (
+            everything
+            if value in (0, 7)
+            else frozenset(n for n, bit in _PROFILE_BITS.items() if value & bit)
+        )
+    if not isinstance(value, str):
+        raise ValueError("a rule profile it does not know")
+    names: set[str] = set()
+    for token in re.split(r"[,\s]+", value.strip()):
+        if not token:
+            continue
+        low = token.lower()
+        if low in ("any", "all"):
+            return everything
+        for name in _PROFILE_BITS:
+            if low == name.lower():
+                names.add(name)
+                break
+        else:
+            raise ValueError("a rule profile it does not know")
+    if not names:
+        raise ValueError("a rule profile it does not know")
+    return frozenset(names)
+
+
+def parse_network_view(raw: str) -> NetworkView:
+    """`rcm setup` 의 망 조회가 낸 JSON 글. 읽을 수 없거나 모르는 값이 있으면 `ValueError` —
+    부르는 쪽은 그것을 「모른다」(`windows_unsure`)로 읽는다. 객체 하나 · 빈 값 · 정수 열거형 ·
+    이름 글 · 한국어 별칭을 모두 읽는다(WM144)."""
+    try:
+        doc = json.loads(raw)
+    except (TypeError, ValueError):
+        raise ValueError("the network answer is not JSON") from None
+    if not isinstance(doc, dict) or not {"interfaces", "firewall"} <= set(doc):
+        raise ValueError("the network answer is not of the known form")
+    interfaces = []
+    for one in _items(doc["interfaces"], "the interface list"):
+        if not isinstance(one, dict):
+            raise ValueError("an interface is not an object")
+        ips = one.get("ipv4")
+        addresses = [ips] if isinstance(ips, str) else _items(ips, "an interface's addresses")
+        interfaces.append(
+            NetworkInterface(
+                guid=_text(one.get("guid", ""), "an interface guid"),
+                index=_int(one.get("index"), "an interface index"),
+                alias=_text(one.get("alias"), "an interface name"),
+                kind=_int(one.get("type"), "an interface type"),
+                up=_flag(one.get("up"), "an interface state"),
+                ipv4=tuple(_text(a, "an address") for a in addresses if a),
+                gateway=_flag(one.get("gateway"), "a gateway"),
+                category=_category(one.get("category")),
+            )
+        )
+    firewall = []
+    for one in _items(doc["firewall"], "the firewall profile list"):
+        if not isinstance(one, dict):
+            raise ValueError("a firewall profile is not an object")
+        name = _text(one.get("profile"), "a firewall profile name").strip().title()
+        if name not in _PROFILE_BITS:
+            raise ValueError("a firewall profile it does not know")
+        firewall.append(
+            FirewallProfile(
+                name=name,
+                enabled=_gpo(one.get("enabled"), "a firewall state"),
+                inbound=_gpo(one.get("inbound"), "AllowInboundRules"),
+                unicast=_gpo(one.get("unicast"), "AllowUnicastResponseToMulticast"),
+            )
+        )
+    rules = []
+    for one in _items(doc.get("rules"), "the block rule list"):
+        if not isinstance(one, dict):
+            raise ValueError("a firewall rule is not an object")
+        port = one.get("local_port", "Any")
+        if isinstance(port, list):
+            port = ",".join(str(p) for p in port)
+        rules.append(
+            BlockRule(
+                name=str(one.get("name", "")),
+                profiles=_profile_set(one.get("profile", "Any")),
+                protocol=str(one.get("protocol", "Any")),
+                program=str(one.get("program", "Any")),
+                local_port=str(port),
+            )
+        )
+    products: tuple[str, ...] | None
+    if doc.get("products") is None:
+        products = None
+    else:
+        raw_products = doc["products"]
+        listed = (
+            [raw_products]
+            if isinstance(raw_products, str)
+            else _items(raw_products, "the firewall product list")
+        )
+        products = tuple(_text(p, "a firewall product name") for p in listed if p)
+    return NetworkView(tuple(interfaces), tuple(firewall), tuple(rules), products)
+
+
+def _only_low_ports(spec: str) -> bool:
+    """로컬 포트 조건이 임시 포트(49152~)에 닿지 않는 고정 포트만인가. `Any` · 모르는 글(`RPC`)은
+    아니다 — 그런 규칙은 답을 막을 수 있다."""
+    tokens = [t for t in re.split(r"[,\s]+", spec.strip()) if t]
+    if not tokens or any(t.lower() in ("any", "*") for t in tokens):
+        return False
+    for token in tokens:
+        match = re.fullmatch(r"(\d{1,5})(?:-(\d{1,5}))?", token)
+        if match is None:
+            return False
+        high = int(match.group(2) or match.group(1))
+        if high >= _EPHEMERAL_FLOOR:
+            return False
+    return True
+
+
+def _same_program(a: str, b: str) -> bool:
+    import ntpath
+
+    return ntpath.normcase(ntpath.normpath(a)) == ntpath.normcase(ntpath.normpath(b))
+
+
+def _rule_hits(rule: BlockRule, profile: str, pythons: Sequence[str]) -> bool:
+    """이 차단 규칙이 그 프로필에서 rcm 의 찾기 응답(UDP, 임시 포트)을 막을 수 있나."""
+    if rule.protocol.strip().lower() not in ("udp", "any", "17"):
+        return False
+    if profile not in rule.profiles:
+        return False
+    program = rule.program.strip()
+    if program.lower() not in ("any", "*", "") and not any(
+        _same_program(program, python) for python in pythons
+    ):
+        return False
+    return not _only_low_ports(rule.local_port)
+
+
+def windows_main_verdict(
+    view: NetworkView | None, queried: Sequence[str], pythons: Sequence[str]
+) -> WindowsVerdict:
+    """같은 망에서 메인을 못 찾은 Windows 컴퓨터가 「메인 없음」을 믿어도 되나(§4.6 의 셋째
+    조건까지, 첫째는 찾기가 오류 없이 끝났다는 것으로 `first_role_proposal` 이 본다).
+
+    - 센 인터페이스: 켜져 있고 IPv4 가 있으며 루프백 · 가상(53) · 터널(131)이 아니다. 연결 프로필도
+      기본 게이트웨이도 없으면 뺀다(WSL 의 `vEthernet`). 게이트웨이는 있는데 프로필이 없으면(식별
+      중) 믿을 수 없다. 센 것이 없거나 하나라도 Public 이거나 찾기가 질의를 보낸 곳(`queried`)에
+      없으면 믿을 수 없다.
+    - 방화벽: 센 인터페이스의 프로필마다 꺼져 있거나, 들어오는 연결 전부 차단이 아니고 멀티캐스트
+      유니캐스트 응답을 허용하고 rcm 의 응답을 막는 켜진 UDP 차단 규칙이 없다.
+    - 제3자 방화벽이 있거나 `SecurityCenter2` 를 읽지 못했으면 믿을 수 없다.
+
+    `reasons` 는 믿을 수 없는 까닭 한 줄씩이고, 비어 있으면 믿는다."""
+    if view is None:
+        return WindowsVerdict(False, ("could not read the network state",))
+    reasons: list[str] = []
+    if view.products is None:
+        reasons.append("could not tell which firewall products are installed")
+    else:
+        others = [p for p in view.products if p.strip().lower() not in _OWN_FIREWALL]
+        if others:
+            reasons.append(f"a firewall from another vendor is installed ({', '.join(others)})")
+    counted: list[NetworkInterface] = []
+    for nic in view.interfaces:
+        usable = [a for a in nic.ipv4 if not a.startswith(("127.", "169.254."))]
+        if not nic.up or not usable or nic.kind == IF_TYPE_LOOPBACK:
+            continue
+        if nic.kind in IF_TYPES_NOT_COUNTED:  # mutcheck: win-first-main-counts-tunnel-interface
+            continue
+        if nic.category is None:
+            if nic.gateway:  # mutcheck: win-first-main-ignores-unidentified-lan
+                reasons.append(f"{nic.alias} has a gateway but its network is not identified yet")
+            continue
+        counted.append(nic)
+    if not counted and not reasons:
+        reasons.append("no connected network interface to judge")
+    asked = set(queried)
+    profiles = {p.name: p for p in view.firewall}
+    judged: set[str] = set()
+    for nic in counted:
+        if nic.category == "Public":
+            reasons.append(f"{nic.alias} is on a Public network")
+            continue
+        if not asked.intersection(nic.ipv4):
+            reasons.append(f"the search did not ask on {nic.alias}")
+        name = _FIREWALL_OF[nic.category]
+        if name in judged:
+            continue
+        judged.add(name)
+        row = profiles.get(name)
+        if row is None:
+            reasons.append(f"no firewall settings were read for the {name} profile")
+        elif row.enabled == "False":
+            continue  # 방화벽이 꺼져 있다 — 막는 것이 없다
+        elif row.enabled != "True":
+            reasons.append(f"the {name} firewall state is not configured clearly")
+        else:
+            if row.inbound == "False":
+                reasons.append(f"the {name} profile blocks all inbound connections")
+            if row.unicast == "False":
+                reasons.append(
+                    f"the {name} profile does not allow unicast replies to multicast queries"
+                )
+            for rule in view.rules:
+                if _rule_hits(rule, name, pythons):  # mutcheck: win-first-main-ignores-block-rule
+                    reasons.append(f"a firewall rule ({rule.name}) blocks inbound UDP on {name}")
+    return WindowsVerdict(not reasons, tuple(reasons))
+
+
+#: 은퇴한 Windows 메인이 쓰는 표시 — 규칙 · 범주는 승격 없이 못 바꾼다(M17 §4.5 · WM99)
+REVERT_NETWORK_COMMAND = "rcm setup --revert-network"
+
+
+def network_unchanged_lines(*, marked: bool) -> tuple[str, ...]:
+    """은퇴 결과와 `rcm doctor` 가 Windows 에서 하는 말: 방화벽 규칙과 망 범주는 그대로 있고
+    (되돌리지 않았다) 되돌리는 명령은 이것이다. `marked` 는 `revert-wanted` 표시가 있다는 뜻이다."""
+    lines = [
+        "the firewall rules and the network category rcm set up on this computer are unchanged "
+        "— changing them needs an administrator, and this step has none"
+    ]
+    if marked:
+        lines.append(
+            f"to remove them, run `{REVERT_NETWORK_COMMAND}` (it asks for administrator "
+            "permission once)"
+        )
+    return tuple(lines)
 
 
 # ── `--knock`(M5w §4.5) — 순수 판정 ─────────────────────────────────────────
