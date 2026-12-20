@@ -338,6 +338,72 @@ def _restart_task(label: str) -> None:
         raise ServiceError(ci.restart_failed_line(label, out))
 
 
+def _same_config(a: str, b: str) -> bool:
+    def fold(text: str) -> str:
+        return ntpath.normcase(ntpath.normpath(text))
+
+    return fold(a) == fold(b)
+
+
+def prepared_task_problem(label: str, *, role: str, config: Path | str) -> str | None:
+    """메인 교체가 승인 없이 `/Run` 할 수 있는 준비된 작업인가 — 맞으면 None, 아니면 까닭 한 줄.
+
+    작업 스케줄러의 XML 을 읽는다(사용자는 자기 작업을 읽는다). 이 계정의 rcm 지킴이 작업이고,
+    `role`(`serve` · `worker`)의 줄(대기든 보통이든)이 `config` 를 지켜야 한다. 읽을 수 없으면
+    맞다고 하지 않는다. 아무것도 바꾸지 않는다."""
+    try:
+        _task_label(label)
+        raw = SYSTEM.task_xml(label)
+    except (OSError, ServiceError) as e:
+        return f"cannot read the task {label} ({e})"
+    if raw is None:
+        return f"no task {label} is registered"
+    try:
+        facts = _keeper_facts(raw)
+    except ServiceError:
+        return f"the task {label} is not an rcm keeper task"
+    if not SYSTEM.rcm_python(facts.command) or not _same_account(facts.user):
+        return f"the task {label} is not an rcm keeper task of this account"
+    line = core_setup.keeper_line(facts.arguments)
+    if line is None or line.role != role:
+        what = "the server" if role == "serve" else "the worker"
+        return f"the task {label} does not run {what} the way rcm sets it up"
+    if not _same_config(line.config, str(config)):
+        return f"the task {label} points at {line.config}, not at {config}"
+    return None
+
+
+def start_prepared_task(label: str, *, role: str, config: Path | str) -> None:
+    """준비된 작업을 `config` 로 띄운다 — 돌고 있으면 먼저 멈추고(옛 설정으로 돌던 것), `/Run` 하고,
+    돈다고 읽는다. 승인(UAC)은 부르지 않는다: 이 계정의 작업이라 사용자 권한으로 된다. 안 되면
+    `ServiceError` — 승격으로 물러서지 않는다(메인 교체 때는 승격을 받을 길이 없다)."""
+    why = prepared_task_problem(label, role=role, config=config)
+    if why is not None:
+        raise ServiceError(why)
+    end_prepared_task(label)
+    code, out = SYSTEM.run(_schtasks_argv("/Run", "/TN", label))  # mutcheck: win-handover-elevates
+    if code != 0:
+        raise ServiceError(ci.restart_failed_line(label, out))
+    for look in range(_STOP_LOOKS):
+        if SYSTEM.task_state(label) == "Running":
+            return
+        if look + 1 < _STOP_LOOKS:
+            SYSTEM.sleep(_STOP_PAUSE)
+    raise ServiceError(f"the task {label} was started but not seen running")
+
+
+def end_prepared_task(label: str) -> None:
+    """작업을 `/End` 하고 멈췄다고 읽는다. 승인은 부르지 않는다 — 멈췄다고 읽지 못하면
+    `ServiceError`."""
+    _task_label(label)
+    SYSTEM.run(_schtasks_argv("/End", "/TN", label))
+    if not _stopped(label):
+        raise ServiceError(
+            f"cannot stop the task {label}: it was not seen stopped after /End; end it by hand "
+            f"(schtasks /End /TN {label}) and try again"
+        )
+
+
 def _remove_task(label: str, from_inside: bool) -> None:
     """이 계정의 rcm 지킴이 작업이면 멈추고(안에서 부르면 빼고) `/Delete`. 낯선 것은 거절."""
     _task_label(label)

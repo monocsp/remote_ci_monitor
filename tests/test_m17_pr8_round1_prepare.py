@@ -277,3 +277,201 @@ def test_d1_a_prepared_task_without_its_state_in_the_summary_is_not_a_done_summa
 
 
 _ = GUID
+
+
+# ── 승인 없이 쓰는 쪽: 준비된 작업을 읽고 /Run · /End 한다 ──────────────────────────
+
+from pathlib import Path  # noqa: E402
+
+from remote_ci_monitor import install, installed  # noqa: E402
+from test_m17_pr7_setup import PYTHONW, SID  # noqa: E402
+
+
+class FakeTasks:
+    """작업 스케줄러 한 대 — `schtasks` 를 받아 상태를 바꾼다. 승인(UAC)을 부르면 시험이 깨진다."""
+
+    def __init__(self) -> None:
+        self.tasks: dict[str, bytes] = {}
+        self.state: dict[str, str] = {}
+        self.argv: list[list[str]] = []
+        self.run_code = 0
+        self.end_stops = True
+        self.run_starts = True
+
+    def xml(self, label: str) -> bytes | None:
+        return self.tasks.get(label)
+
+    def run(self, argv):
+        self.argv.append(list(argv))
+        word, label = argv[1], argv[argv.index("/TN") + 1]
+        if word == "/End":
+            if self.end_stops and self.state.get(label) == "Running":
+                self.state[label] = "Ready"
+            return 0, ""
+        if word == "/Run":
+            if self.run_code == 0 and self.run_starts:
+                self.state[label] = "Running"
+            return self.run_code, "ERROR: denied" if self.run_code else ""
+        raise AssertionError(f"unexpected schtasks {word}")
+
+    def words(self) -> list[str]:
+        return [a[1] for a in self.argv]
+
+
+def forbidden(*_a, **_k):
+    raise AssertionError("an administrator step was asked for at handover time")
+
+
+@pytest.fixture
+def tasks(monkeypatch):
+    fake = FakeTasks()
+    monkeypatch.setattr(
+        install,
+        "SYSTEM",
+        install.System(
+            run=fake.run,
+            task_xml=fake.xml,
+            task_state=lambda label: fake.state.get(
+                label, "Ready" if label in fake.tasks else None
+            ),
+            sid=lambda: SID,
+            account_sid=lambda name: SID,
+            rcm_python=lambda command: True,
+            system_folder=lambda: r"C:\Windows\System32",
+            sleep=lambda seconds: None,
+            elevate=forbidden,
+            run_elevated=forbidden,
+        ),
+    )
+    return fake
+
+
+def prepared_xml(cfg: Path | str, role="serve", standby=True, label=SERVER, user=SID) -> bytes:
+    return core.task_xml(
+        command=PYTHONW,
+        arguments=core.keeper_arguments(cfg, role, standby=standby),
+        user=user,
+        label=label,
+        role="server" if role == "serve" else "worker",
+    )
+
+
+def test_d1_a_prepared_task_that_matches_has_no_problem(tasks, tmp_path):
+    cfg = tmp_path / "server.toml"
+    tasks.tasks[SERVER] = prepared_xml(cfg)
+    assert install.prepared_task_problem(SERVER, role="serve", config=cfg) is None
+    tasks.tasks[SERVER] = prepared_xml(cfg, standby=False)  # 보통 지킴이도 같은 일을 한다
+    assert install.prepared_task_problem(SERVER, role="serve", config=cfg) is None
+
+
+@pytest.mark.parametrize(
+    ("make", "word"),
+    [
+        (lambda cfg: None, "no task"),
+        (lambda cfg: prepared_xml(cfg.with_name("other.toml")), "points at"),
+        (lambda cfg: prepared_xml(cfg, role="worker"), "does not run the server"),
+        (lambda cfg: prepared_xml(cfg, user="S-1-5-21-9-9-9-9"), "of this account"),
+        (lambda cfg: b"<Task/>", "not an rcm keeper"),
+    ],
+)
+def test_d1_a_task_that_is_missing_or_not_the_one_is_a_problem_with_a_reason(
+    tasks, tmp_path, make, word, monkeypatch
+):
+    cfg = tmp_path / "server.toml"
+    xml = make(cfg)
+    if xml is not None:
+        tasks.tasks[SERVER] = xml
+    monkeypatch.setattr(install.SYSTEM, "account_sid", lambda name: name)
+    why = install.prepared_task_problem(SERVER, role="serve", config=cfg)
+    assert why is not None and word in why
+
+
+def test_d1_a_task_that_cannot_be_read_is_a_problem_and_never_ready(tasks, tmp_path, monkeypatch):
+    def broken(label):
+        raise OSError("the scheduler did not answer")
+
+    monkeypatch.setattr(install.SYSTEM, "task_xml", broken)
+    why = install.prepared_task_problem(SERVER, role="serve", config=tmp_path / "server.toml")
+    assert why is not None and "cannot read" in why
+
+
+def test_d1_start_ends_a_running_one_then_runs_it_and_reads_it_running_without_asking_for_uac(
+    tasks, tmp_path
+):
+    cfg = tmp_path / "server.toml"
+    tasks.tasks[SERVER] = prepared_xml(cfg)
+    tasks.state[SERVER] = "Running"  # 은퇴 모드로 돌던 옛 서버
+    install.start_prepared_task(SERVER, role="serve", config=cfg)
+    assert tasks.words() == ["/End", "/Run"] and tasks.state[SERVER] == "Running"
+
+
+def test_d1_start_of_a_task_that_is_not_prepared_runs_nothing(tasks, tmp_path):
+    with pytest.raises(install.ServiceError, match="no task"):
+        install.start_prepared_task(SERVER, role="serve", config=tmp_path / "server.toml")
+    assert tasks.argv == []
+
+
+def test_d1_a_run_the_scheduler_denies_is_an_error_that_says_what_to_do_and_never_asks_for_uac(
+    tasks, tmp_path
+):
+    cfg = tmp_path / "server.toml"
+    tasks.tasks[SERVER] = prepared_xml(cfg)
+    tasks.run_code = 1
+    with pytest.raises(install.ServiceError, match="denied"):
+        install.start_prepared_task(SERVER, role="serve", config=cfg)
+
+
+def test_d1_a_task_that_is_never_read_running_after_run_is_an_error(tasks, tmp_path):
+    cfg = tmp_path / "server.toml"
+    tasks.tasks[SERVER] = prepared_xml(cfg)
+    tasks.run_starts = False
+    with pytest.raises(install.ServiceError, match="not seen running"):
+        install.start_prepared_task(SERVER, role="serve", config=cfg)
+
+
+def test_d1_end_stops_a_running_task_and_reads_it_stopped(tasks):
+    tasks.tasks[SERVER] = b"x"
+    tasks.state[SERVER] = "Running"
+    install.end_prepared_task(SERVER)
+    assert tasks.state[SERVER] == "Ready" and tasks.words() == ["/End"]
+
+
+def test_d1_end_that_does_not_stop_the_task_is_an_error_not_a_uac_prompt(tasks):
+    tasks.tasks[SERVER] = b"x"
+    tasks.state[SERVER] = "Running"
+    tasks.end_stops = False
+    with pytest.raises(install.ServiceError, match="stop"):
+        install.end_prepared_task(SERVER)
+
+
+# ── 준비된 방화벽 규칙(installed.json) ──────────────────────────────────────────
+
+
+def test_d1_the_prepared_ports_are_those_with_both_rules_in_the_record(pd, sec):
+    seed(
+        pd,
+        sec,
+        {
+            "firewall": {
+                "rules": [
+                    {"name": "rcm-tcp-8787", "state": "created"},
+                    {"name": "rcm-tcp-9000", "state": "intent"},
+                    {"name": "rcm-tcp-8788", "state": "adopted"},
+                    {"name": "rcm-mdns", "state": "created"},
+                ]
+            }
+        },
+    )
+    assert installed.prepared_ports(pd.env) == [8787, 8788]
+
+
+def test_d1_without_the_mdns_rule_no_port_is_prepared(pd, sec):
+    seed(pd, sec, {"firewall": {"rules": [{"name": "rcm-tcp-8787", "state": "created"}]}})
+    assert installed.prepared_ports(pd.env) == []
+
+
+def test_d1_no_record_means_nothing_is_prepared_and_a_broken_one_cannot_be_read(pd, sec):
+    assert installed.prepared_ports(pd.env) == []
+    seed(pd, sec, {"firewall": {"rules": [{"name": "nope", "state": "created"}]}})
+    with pytest.raises(OSError, match="not usable"):
+        installed.prepared_ports(pd.env)

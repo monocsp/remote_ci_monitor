@@ -324,6 +324,25 @@ def read_checked(environ: Mapping[str, str] | None = None, name: str = FILE_NAME
     raise OSError(f"{name} cannot be read ({last})")
 
 
+def prepared_ports(environ: Mapping[str, str] | None = None) -> list[int]:
+    """메인 교체가 승인 없이 쓸 수 있는 서버 포트 — 기록에 그 포트의 TCP 규칙과 mDNS 규칙이 둘 다
+    만들어졌거나 받아들여진 것으로 적힌 포트(오름차순). 기록이 없으면 비었고, 믿을 수 없거나 읽을
+    수 없거나 꼴이 틀리면 `OSError` 다(`read_checked`) — 읽지 못한 것을 「준비 안 됨」으로 읽지
+    않는다."""
+    doc = read_checked(environ)
+    part = doc.get("firewall")
+    items = part.get("rules") if isinstance(part, dict) else None
+    ready: set[str] = set()
+    if isinstance(items, list):
+        for entry in items:
+            if isinstance(entry, dict) and entry.get("state") in ("created", "adopted"):
+                ready.add(str(entry.get("name")))
+    if "rcm-mdns" not in ready:
+        return []
+    ports = (tcp_port(name) for name in ready)
+    return sorted(port for port in ports if port is not None)
+
+
 # ── 쓰기: 승격된 쪽 ──────────────────────────────────────────────────────────
 
 
