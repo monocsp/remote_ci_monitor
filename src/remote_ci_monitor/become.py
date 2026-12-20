@@ -197,7 +197,11 @@ def _end_task(label: str, config: Path) -> None:
     except OSError as e:
         off = e  # 그래도 멈춘다 — 못 지운 것은 아래에서 알린다
     # mutcheck: win-rollback-stops-a-foreign-task
-    install.end_owned_task(label, role="serve", config=config)
+    if not install.end_owned_task(label, role="serve", config=config):
+        # 등록이 사라졌다 — 지워도 떠 있는 프로그램은 남을 수 있다. 멈췄다고 읽은 것이 아니다(H3)
+        raise install.ServiceError(  # mutcheck: win-vanished-task-counts-as-stopped
+            f"the task {label} is no longer registered; the server it started may still be running"
+        )
     if off is not None:
         raise install.ServiceError(f"could not turn the server task off ({off})")
 
@@ -1665,8 +1669,16 @@ class HandoverRunner:
         if not self._rb_done("before"):
             if before.exists() and not data.exists():
                 fsops.replace(before, data)
-            if not before.exists():
-                self._drop_ours(data)  # 옮겨 둔 폴더 안에 있던 이 교체의 파일
+            elif before.exists():
+                # 제자리에 뜻밖의 폴더가 있다 — 옛 폴더가 돌아오지 못했으니 이 걸음을 마친 것으로
+                # 적지도 설정을 돌리지도 않고 복구를 남긴다(H2)
+                self._log(
+                    f"handover {hid}: the original data folder is still at {before} and "
+                    f"{data} already exists — move one of them away by hand; the next worker "
+                    "start retries"
+                )
+                return False  # mutcheck: win-before-step-done-with-the-original-aside
+            self._drop_ours(data)  # 옮겨 둔 폴더 안에 있던 이 교체의 파일
             self._rb_mark("before")
         # ④ 옛 설정은 데이터가 돌아온 **뒤에** — 그 전에 설정이 먼저 서면 빈 폴더에 새 DB 를 만든다
         if not self._rb_done("config"):

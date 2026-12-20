@@ -38289,8 +38289,8 @@ MUTANTS = (
         # M17 PR8 3라운드 R11 — 되돌림이 우리 것이 아닌 작업도 멈춘다
         name="win-rollback-stops-a-foreign-task",
         path="src/remote_ci_monitor/become.py",
-        old='    # mutcheck: win-rollback-stops-a-foreign-task\n    install.end_owned_task(label, role="serve", config=config)\n',  # noqa: E501
-        new="    install.end_prepared_task(label)\n",
+        old='    # mutcheck: win-rollback-stops-a-foreign-task\n    if not install.end_owned_task(label, role="serve", config=config):\n',  # noqa: E501
+        new="    install.end_prepared_task(label)\n    if False:\n",
         tests=(
             "tests/test_m17_pr8_round2_become.py::test_r11_a_task_that_is_not_ours_is_not_stopped_by_the_rollback",
         ),
@@ -38872,6 +38872,31 @@ MUTANTS = (
         new="""        # mutcheck: m9-merge-before-queue-empty""",
         tests=(
             "tests/test_m17_pr8_round4_merge.py::test_s7_a_retired_marker_stops_the_merge_tick",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 5라운드 H2 — 옛 폴더가 돌아오지 못했는데 before 걸음을 마친 것으로 적는다
+        name="win-before-step-done-with-the-original-aside",
+        path="src/remote_ci_monitor/become.py",
+        old="""                return False  # mutcheck: win-before-step-done-with-the-original-aside
+""",  # noqa: E501
+        new="""                pass
+""",
+        tests=(
+            "tests/test_m17_pr8_round4_rollback.py::test_h2_a_recreated_destination_keeps_the_rollback_pending_and_the_config_unrestored",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 5라운드 H3 — 등록이 사라진 작업을 멈춘 것으로 읽는다
+        name="win-vanished-task-counts-as-stopped",
+        path="src/remote_ci_monitor/become.py",
+        old="""        raise install.ServiceError(  # mutcheck: win-vanished-task-counts-as-stopped
+""",
+        new="""        return  # mutcheck: win-vanished-task-counts-as-stopped
+        raise install.ServiceError(
+""",
+        tests=(
+            "tests/test_m17_pr8_round4_rollback.py::test_h3_a_task_registration_that_vanished_is_an_unconfirmed_stop",
         ),
     ),
 )
