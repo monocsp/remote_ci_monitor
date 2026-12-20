@@ -172,7 +172,7 @@ F47~F52 는 2라운드 격리 반박(§12.1 의 2라운드 표)을 확인하려�
 | F49 | 중계 초록의 비용(R2A3 · R2B2): (a) 중계 초록은 조상이 아니다(F20). (b) `push = ["dev"]` 잡이 [오너 기기]로 가면 `dev` 끝의 `rcm/ci` 가 중계 초록이 되고, `rust_clock` 은 그 끝의 상태에서 시각을 읽으므로(`scripts/ci/rcm-ci.sh:363-370`, `DEV_CLOCK` `:351-361`) 읽지 못해 1 이고 Rust 시험이 돈다(결정 757 이전부터 있던 보수적 동작). (c) 한 PR 의 앞 push 가 [오너 기기]에서 돌았으면 그 PR 의 다음 push 는 그 초록을 조상으로 못 쓴다 | 이것이 [빌드 머신]에서 `reuse` · `docs` 로 끝났을 일을 `full` 로 만들 수 있다. 크기는 **측정한 적이 없고 `—` 이다**. 잰다: 성공한 잡의 요약이 계획의 종류를 적는다(`SAME FILES AS` `scripts/ci/rcm-ci.sh:504`, `DOCS ONLY GREEN` `:508`, `ALL GREEN` `:514`; `rcm jobs --json` 의 `summary`, `core/status.py:438`). 잡 행은 `metadata_retention_days`(기본 180일, `config.py:134-135`)만큼 남는다. 사유는 로그의 `== plan` 줄(`:467`)이 적는데 로그는 성공한 잡이 14일, 실패한 잡이 30일 남으므로(`retention_days_success` · `retention_days_failure` 의 기본값 `config.py:112-113`, 운영 값은 `—`) 4주 전의 사유는 이미 없을 수 있다(R3A7). E12 가 켜기 전 4주(기준선)와 켠 뒤 한 주를 센다. 설계는 이것을 막지 않는다(결정 752 의 대가). 줄이는 안은 Q3 의 d |
 | F50 | 도구가 사라진 [오너 기기]는 PR 을 모은다(R2A4 · R2B5): 레인이 하나이고(F1) 75 는 몇 초 안에 난다. 레인이 곧 비므로 `first-free`(F26)는 다음 PR 도 그 기기에 준다. 75 는 재시도하지 않는다(`[presets.retry]` 없음 F29; 있어도 같은 풀에 다시 내므로 막지 못한다). `requires` 는 기기마다 다를 수 없다(F41). 워커 쪽의 한 줄 멈춤은 이미 있다: `worker.toml` 의 `accept_any = false` 는 그 워커를 「자기 풀의 잡과 자기에게 온 점검」에만 남긴다(`config.py:567`; `docs/configuration.md:2462-2464`; 워커가 서버에 보고한다 `capabilities.py:292`). `--pool linux` 로 낸 증명 실행은 그대로 집는다. 서버 쪽에도 같은 멈춤이 있다: 프리셋에서 2단계 키(`placement`, `concurrency_group`, `concurrency_scope`)를 지우고 `rcm reload` 하면 1단계로 돌아가 `--pool` 없는 잡은 풀 `mac2` 만 집는다(`docs/configuration.md:2983` 의 「`rcm reload` picks up … the preset keys」, F42) | 잡 쪽의 앞 단계(`--preflight` 를 먼저 돌려 실패하면 레인을 쥐기)는 집어 가는 것을 막지 못하고 PR 만 더 기다리게 한다. 막는 것은 **멈춤 규칙**(결정 771, Q10): 트리거는 3판의 「`failed_step = tools` 의 수」에서 넓어졌다. [오너 기기]에서 돈 `rcm-ci` 잡 가운데 종료 75 인 것 모두, 그리고 `failed` 이고 같은 sha 를 `--pool mac2` 로 다시 내 초록이 나온 것(F53: 판이 어긋나 1 로 끝나는 길). 첫 걸음은 **서버 쪽 되돌림**이다([오너 기기]에 접속하지 않는다). `accept_any = false` 는 [오너 기기]에 닿을 수 있을 때의 둘째 걸음이다. `accept_any` 가 워커 설정을 다시 읽어 바뀌는 시점(다시 시작해야 하는지)은 `—` 이고 LC57 이 e2e 로 보인다 |
 | F51 | [오너 기기]의 `host_key`(R2B7): 원격 워커가 보낸 `host_key` 는 `[A-Za-z0-9:._-]{1,80}` 꼴이면 그대로 쓰이고 아니면 `worker:<이름>` 으로 바뀐다(`capabilities.py:80`, `:289-291`). 그래서 [오너 기기]의 값은 NULL 이 아니다. claim 의 그룹 확인은 **쓰려는 잡의 `host_key` 가 NULL 이거나 도는 잡의 `host_key` 가 NULL 이면 막는다**(`store.py:4395`: `(? IS NULL OR b.host_key IS NULL OR b.host_key = ?)`). 같은 컴퓨터 판단은 `host_key` 일치뿐이다 | [오너 기기]의 `host_key` 가 [빌드 머신]과 다르면 두 기기가 같은 그룹 `rcm-ci` 를 동시에 돌 수 있다(오프로드의 본질). 같거나 NULL 인 오래된 행이 끼면 [오너 기기]는 한 번도 동시에 못 돈다(안전하지만 덜어 주지 못한다). 지금 값은 `—` 이다(E14). LC18 이 한 컴퓨터에 하나를, LC56 이 [오너 기기]가 [빌드 머신]과 **함께** 돌았음을 본다 |
-| F52 | 설치 순서가 건드리는 것들(R2B3): `curl … astral.sh/uv/install.sh \| sh` 는 기본으로 셸 프로필(`~/.profile`, `~/.bashrc` 등)에 PATH 줄을 더하고 `~/.local/bin/env` 를 쓴다(환경 변수 `UV_NO_MODIFY_PATH=1` 이 그것을 막는다고 알려져 있으나 **이 명세는 실행해 보지 못했다**). uv 는 `~/.cache/uv`, 받은 파이썬은 `~/.local/share/uv`, npm 은 `~/.npm` 에 캐시를 둔다. rustup 은 `~/.cargo` 와 `~/.rustup` 에 깔고 `--no-modify-path` 로 셸 설정을 안 건드린다. `scripts/ci/rcm-ci.sh:53-56` 은 `$HOME/.cargo/bin/cargo` 가 있으면 PATH 맨 앞에 붙인다(3판의 `:49-52` 인용은 주석 줄이었다). 2판의 Chrome 줄 `chrome@stable` 은 움직이는 이름이었고 3판의 node(`latest-v22.x`)와 gitleaks(`releases/latest`)의 주소도 움직이는 이름이다 | 되돌림 목록(§4.5.4)이 이것들을 다 적어야 한다. Chrome · node · gitleaks 는 정확한 판 하나를 문서에 글자로 적는다(E16 이 쓴다) — 두 기기와 시간이 지나도 같은 판이어야 초록이 같은 뜻이다(F54 · 결정 772) |
+| F52 | 설치 순서가 건드리는 것들(R2B3): `curl … astral.sh/uv/install.sh \| sh` 는 기본으로 셸 프로필(`~/.profile`, `~/.bashrc` 등)에 PATH 줄을 더하고 설치 폴더에 `env` 를 쓴다(이 순서는 `UV_INSTALL_DIR` 로 그 폴더를 `~/.local/share/uv/bin` 으로 옮긴다, F55)(환경 변수 `UV_NO_MODIFY_PATH=1` 이 그것을 막는다고 알려져 있으나 **이 명세는 실행해 보지 못했다**). uv 는 `~/.cache/uv`, 받은 파이썬은 `~/.local/share/uv`, npm 은 `~/.npm` 에 캐시를 둔다. rustup 은 `~/.cargo` 와 `~/.rustup` 에 깔고 `--no-modify-path` 로 셸 설정을 안 건드린다. `scripts/ci/rcm-ci.sh:53-56` 은 `$HOME/.cargo/bin/cargo` 가 있으면 PATH 맨 앞에 붙인다(3판의 `:49-52` 인용은 주석 줄이었다). 2판의 Chrome 줄 `chrome@stable` 은 움직이는 이름이었고 3판의 node(`latest-v22.x`)와 gitleaks(`releases/latest`)의 주소도 움직이는 이름이다 | 되돌림 목록(§4.5.4)이 이것들을 다 적어야 한다. Chrome · node · gitleaks 는 정확한 판 하나를 문서에 글자로 적는다(E16 이 쓴다) — 두 기기와 시간이 지나도 같은 판이어야 초록이 같은 뜻이다(F54 · 결정 772) |
 
 ### 4판에서 더한 사실
 
@@ -343,7 +343,8 @@ curl -fsSL https://raw.githubusercontent.com/monocsp/remote_ci_monitor/dev/scrip
 #    uv 자신은 ~/.local/bin 밖(~/.local/share/uv/bin)에 깔고 그 전체 경로로 부른다. 그래야 uv 의 env 가 ~/.local/bin 에 생기지 않는다.
 #    그 자리에 uv 가 이미 있으면 깔지 않는다. 이 순서가 깔았으면 표지 파일을 남긴다(되돌림이 그것을 본다)
 UV="$HOME/.local/share/uv/bin/uv"
-[ -x "$UV" ] || { curl -LsSf https://astral.sh/uv/install.sh | UV_INSTALL_DIR="$HOME/.local/share/uv/bin" UV_NO_MODIFY_PATH=1 sh && : > ~/.local/share/rcm-m16-made-uv; }
+[ -e ~/.local/share/uv ] || : > ~/.local/share/rcm-m16-made-uv   # 표지는 그 폴더가 이 순서 전에 없었을 때만 남긴다
+[ -x "$UV" ] || curl -LsSf https://astral.sh/uv/install.sh | UV_INSTALL_DIR="$HOME/.local/share/uv/bin" UV_NO_MODIFY_PATH=1 sh
 export PATH="$HOME/.local/bin:$PATH"
 "$UV" python install 3.11 3.14
 save python3.11; ln -sf "$("$UV" python find 3.11)" ~/.local/bin/python3.11
@@ -846,7 +847,7 @@ E1~E17 은 오너가 아니라 메인 세션이 읽기 전용으로 채울 바�
 | R3B5(첫째) LC56 이 일주일 안에 겹침이 있어야만 통과한다 | LOW | 겹침이 있어야 함 | 겹칠 기회(한 잡이 도는 동안 다른 잡이 제출됨)가 있을 때만 판정한다. 없으면 「해당 없음」으로 보고하고 LC18 의 초안 PR 둘이 기회를 만든다 | 본문 |
 | R3B5(둘째) LC4 · LC9 는 가짜 워커의 시험 서버를 쓰니 pytest 로 옮길 수 있다 | LOW | live | **고치지 않았다.** `(live)` 는 돌아가는 서버와 워커가 필요한 것에 쓴다(`scenario-trace.md`). LC4 는 `kill -9` 와 서버의 `disconnect_grace_seconds` 대기를, LC9 는 두 제출 사이의 `running` 을 본다. 이 둘이 시험 서버에서 돈다는 점은 그대로다 | — |
 
-마지막 라운드의 반박은 아래 표다. 반박 번호 RF1~RF7 은 이 라운드의 발견 번호다. 고치지 않고 남긴 것은 없다.
+마지막 라운드의 반박은 아래 표다. 반박 번호 RF1~RF7 은 이 라운드의 발견 번호이고 RF8 은 그 뒤 확인에서 나온 것이다. 고치지 않고 남긴 것은 없다.
 
 | 반박 | 등급 | 고치기 전 | 고친 뒤 | 결정 |
 |---|---|---|---|---|
@@ -857,6 +858,7 @@ E1~E17 은 오너가 아니라 메인 세션이 읽기 전용으로 채울 바�
 | RF5 결정 754 와 §4.6 이 75 가 나오는 곳을 셋으로 적었는데 `--preflight` 도 모자라면 75 로 끝난다 | LOW | 셋 | 넷. `--preflight` 의 75 는 Linux 에서만 나고 잡이 아니라 사람이 부를 때 난다 | 754 |
 | RF6 Q10 의 a 의 값이 [오너 기기]가 이미 집은 PR 만 말한다. 그 기기는 먼저 묻는 레인인 동안 다음 PR 도 집을 수 있다 | LOW | 이미 집은 PR 이 멈춘다 | 그동안 들어오는 PR 도 하나씩 멈출 수 있다 | 771 |
 | RF7 `save` 가 이 순서가 앞서 깐 파일을 오너의 것으로 보고 옮길 수 있다 | LOW | 링크 대상과 Chrome 실행 글만 봄 | §4.5.3 에 `save` 는 이 순서가 앞서 깐 파일을 옮기지 않아야 하고 그 파일은 표지로 알아본다고 적었다. 표지를 보는 줄은 E16 이 임시 홈에서 돌려 볼 때 함께 확인한다 | 768 |
+| RF8 uv 가 이미 다른 자리에 있는 기기에서 2번이 uv 를 하나 더 깔고 표지를 남겨, 되돌림이 이 순서 전부터 있던 `~/.local/share/uv`(오너의 파이썬 · 도구)를 지울 수 있다 | MED | 표지를 uv 를 깔 때 남김 | 표지는 `~/.local/share/uv` 가 2번 전에 없었을 때만 남긴다. 있었으면 되돌림이 그 폴더를 건드리지 않는다(§4.5.4 의 「표지가 없으면 건드리지 않는다」) | 받아들임 |
 
 ### 12.2 시나리오 작성자 표에서 바뀐 것
 
