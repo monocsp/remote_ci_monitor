@@ -654,6 +654,16 @@ SERVER_TASK_ROW = "server task"
 SERVER_TASK_NEEDED = "the server starting at logon"
 
 
+#: 작업 스케줄러가 돌 수 있는 작업에 쓰는 상태(`Disabled` 는 앞에서 따로 본다)
+_KNOWN_TASK_STATES = ("Ready", "Running", "Queued")
+
+
+def _same_path(a: str, b: str) -> bool:
+    import ntpath
+
+    return ntpath.normcase(ntpath.normpath(a)) == ntpath.normcase(ntpath.normpath(b))
+
+
 def server_task_requirement(
     label: str,
     raw: bytes | OSError | None,
@@ -661,10 +671,12 @@ def server_task_requirement(
     *,
     staged_argv: list[str] | None,
     rcm_python: Callable[[str], bool],
+    config: str | None = None,
 ) -> dict[str, Any]:
     """등록된 서버 작업(Windows)을 읽은 행. `raw` 는 작업 XML — 없으면 None, 못 읽었으면 그 오류다.
     가정하지 않고 읽은 것만 말한다: 없음 · 꺼짐 · 다른 파이썬 · 다른 명령은 경고, 못 읽음은 모름.
-    `staged_argv` 는 setup 이 쓴 작업 파일의 명령(있으면 등록된 것과 견준다)."""
+    `staged_argv` 는 setup 이 쓴 작업 파일의 명령(있으면 등록된 것과 견준다). `config` 는 지금
+    보는 서버의 설정 파일이다 — 알면 작업이 그 설정을 가리키는지 본다."""
     if isinstance(raw, OSError):
         detail = f"cannot read the registered task {label}: {type(raw).__name__}"
         return requirement(SERVER_TASK_ROW, "unknown", detail, SERVER_TASK_NEEDED)
@@ -696,11 +708,22 @@ def server_task_requirement(
             "enable it in Task Scheduler, or run rcm setup for this config again",
         )
     words = facts.arguments
-    if words[:2] != ("-m", setup_core.KEEPER_MODULE) or "serve" not in words:
+    keeper = setup_core.keeper_line(words)
+    # 글자 하나도 다른 줄은 지킴이의 줄이 아니다 — `serve` 가 어딘가에 든다고 서버 작업이 아니다
+    # (R17)
+    if keeper is None or keeper.role != "serve":  # mutcheck: win-doctor-loose-keeper-line
         return requirement(
             SERVER_TASK_ROW,
             "warn",
             f"the task {label} does not start the server",  # mutcheck: win-doctor-prints-foreign-args  # noqa: E501
+            SERVER_TASK_NEEDED,
+            "run rcm setup for this config again",
+        )
+    if config is not None and not _same_path(keeper.config, config):
+        return requirement(
+            SERVER_TASK_ROW,
+            "warn",
+            f"the task {label} starts the server with another config than this one",
             SERVER_TASK_NEEDED,
             "run rcm setup for this config again",
         )
@@ -726,6 +749,14 @@ def server_task_requirement(
             SERVER_TASK_ROW,
             "unknown",
             f"the task {label} is registered but its state cannot be read",
+            SERVER_TASK_NEEDED,
+        )
+    if state not in _KNOWN_TASK_STATES:  # mutcheck: win-doctor-unknown-state-is-ok
+        return requirement(
+            SERVER_TASK_ROW,
+            "unknown",
+            f"the task {label} is registered but its state ({state or 'empty'}) is not "
+            "one rcm knows",
             SERVER_TASK_NEEDED,
         )
     return requirement(
@@ -1681,6 +1712,19 @@ def _server_retired(section: Mapping[str, Any]) -> bool:
     except (OSError, paths.Moving):
         return False
     return (data / "handed-over.json").is_file()
+
+
+def _revert_reminder() -> str:
+    """역할을 못 골라 멈추는 Windows 컴퓨터에도 은퇴가 남긴 「되돌릴 것이 있다」를 알린다(R18).
+    표시가 없거나 Windows 가 아니면 빈 글이다."""
+    if PLATFORM != "win32":
+        return ""
+    from remote_ci_monitor import setup as rcm_setup
+
+    if not rcm_setup.revert_wanted():
+        return ""
+    lines = setup_core.network_unchanged_lines(marked=True)[:2]
+    return chr(10) + chr(10).join(lines)
 
 
 def infer_roles(environ: Mapping[str, str]) -> list[str]:
@@ -3175,7 +3219,12 @@ class _Run:
             staged = sf.argv if sf is not None and sf.manager == dc.TASK else None
             self.requirements.append(
                 server_task_requirement(
-                    label, raw, state, staged_argv=staged, rcm_python=install.SYSTEM.rcm_python
+                    label,
+                    raw,
+                    state,
+                    staged_argv=staged,
+                    rcm_python=install.SYSTEM.rcm_python,
+                    config=str(self.opts.config) if self.opts.config else None,
                 )
             )
         note = revert_requirement(rcm_setup.revert_wanted())
@@ -4016,6 +4065,7 @@ def run(opts: Options, ctx: Context) -> tuple[int, dict[str, Any] | None]:
             if len(roles) > 1:
                 raise DoctorUsage(
                     f"this machine has several roles ({', '.join(roles)}) — pass --role ROLE"
+                    + _revert_reminder()  # mutcheck: win-doctor-ambiguity-hides-reminder
                 )
             role = roles[0]
         r = _Run(opts, ctx, role, home)
