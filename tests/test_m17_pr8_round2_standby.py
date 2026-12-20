@@ -191,23 +191,93 @@ def test_r1_a_plain_keeper_of_a_role_the_computer_left_starts_nothing(tmp_path, 
     assert spawner.started == []  # 새 메인이 된 컴퓨터의 옛 워커는 부팅 때 다시 뜨지 않는다
 
 
-def test_r1_a_left_role_comes_back_when_its_config_is_written_again_or_it_is_activated(
-    tmp_path, khome
-):
+def test_r1_a_left_role_comes_back_only_by_an_explicit_role_change(tmp_path, khome):
+    """3라운드 X4: 설정 파일이 바뀌었다는 것만으로는 돌아오지 않는다 — 설치가 역할을 새로 쓰거나
+    교체가 켤 때만이다."""
     cfg = tmp_path / "worker.toml"
     cfg.write_text("server = 'http://old'" + chr(10), encoding="utf-8")
     worker_keeper.leave("worker", str(cfg), **at(khome))
     assert worker_keeper.is_left("worker", str(cfg), **at(khome))
-    cfg.write_text(
-        "server = 'http://new-coordinator'" + chr(10), encoding="utf-8"
-    )  # 다시 서브가 됐다
-    assert not worker_keeper.is_left("worker", str(cfg), **at(khome))
+    cfg.write_text("server = 'http://new-coordinator'" + chr(10), encoding="utf-8")
+    assert worker_keeper.is_left("worker", str(cfg), **at(khome))  # 시각이 바뀐 것은 역할이 아니다
     spawner = Spawner(Clock(), [(0.0, 0)])
+    assert keep(tmp_path, spawner, str(cfg), khome, role="worker") == 0
+    assert spawner.started == []
+    worker_keeper.clear_left("worker", **at(khome))  # 설치가 워커 역할을 새로 쓴다
+    assert not worker_keeper.is_left("worker", str(cfg), **at(khome))
     assert keep(tmp_path, spawner, str(cfg), khome, role="worker") == 0
     assert len(spawner.started) == 1
     worker_keeper.leave("worker", str(cfg), **at(khome))
     worker_keeper.activate("worker", str(cfg), **at(khome))  # 켜면 떠났다는 표시를 거둔다
     assert not worker_keeper.is_left("worker", str(cfg), **at(khome))
+
+
+def test_x4_an_unreadable_or_unknown_left_mark_counts_as_left(tmp_path, khome):
+    cfg = str(tmp_path / "worker.toml")
+    mark = worker_keeper._left_file("worker", **at(khome))
+    mark.parent.mkdir(parents=True, exist_ok=True)
+    mark.mkdir()  # 읽을 수 없는 꼴
+    assert worker_keeper.is_left("worker", cfg, **at(khome))
+    mark.rmdir()
+    mark.write_text("not json", encoding="utf-8")
+    assert worker_keeper.is_left("worker", cfg, **at(khome))
+    mark.write_text("[1]", encoding="utf-8")
+    assert worker_keeper.is_left("worker", cfg, **at(khome))
+    mark.unlink()
+    assert not worker_keeper.is_left("worker", cfg, **at(khome))  # 표시가 없으면 떠나지 않았다
+
+
+def test_x4_a_keeper_checks_again_before_every_respawn(tmp_path, khome):
+    cfg = tmp_path / "worker.toml"
+    cfg.write_text("server = 'http://x'" + chr(10), encoding="utf-8")
+    spawner = Spawner(Clock(), [(1.0, 1), (1.0, 1), (1.0, 1)])
+    clock = spawner.clock
+    real_sleep = clock.sleep
+
+    def sleep_then_leave(seconds):
+        real_sleep(seconds)
+        worker_keeper.leave("worker", str(cfg), **at(khome))  # 기다리는 사이 이 컴퓨터가 떠났다
+
+    assert (
+        worker_keeper.run(
+            str(cfg),
+            role="worker",
+            environ=khome,
+            spawn=spawner,
+            clock=clock,
+            sleep=sleep_then_leave,
+            python="py",
+        )
+        == 0
+    )
+    assert len(spawner.started) == 1  # 두 번째로 띄우지 않았다
+
+
+def test_x4_a_standby_keeper_deactivated_during_the_wait_does_not_respawn(tmp_path, khome):
+    cfg = tmp_path / "server.toml"
+    cfg.write_text("[server]" + chr(10), encoding="utf-8")
+    worker_keeper.activate("serve", str(cfg), **at(khome))
+    spawner = Spawner(Clock(), [(1.0, 1), (1.0, 1)])
+    real_sleep = spawner.clock.sleep
+
+    def sleep_then_deactivate(seconds):
+        real_sleep(seconds)
+        worker_keeper.deactivate("serve", **at(khome))
+
+    assert (
+        worker_keeper.run(
+            str(cfg),
+            role="serve",
+            environ=khome,
+            spawn=spawner,
+            clock=spawner.clock,
+            sleep=sleep_then_deactivate,
+            python="py",
+            standby=True,
+        )
+        == 0
+    )
+    assert len(spawner.started) == 1
 
 
 # ── R5: 준비됐다는 것은 PR7 의 비교가 같다고 본다는 뜻이다 ──────────────────────────────
@@ -480,3 +550,24 @@ def test_r7_a_standby_task_of_another_account_is_not_replaced_by_the_elevated_st
     out = go(pd, world, request(tasks=(spec(),)))
     assert out.code == 1 and world.tasks[SERVER] == other
     assert [c for c in world.calls if c[0] == "task_create"] == []
+
+
+def test_x4_setup_writing_the_worker_role_clears_the_left_mark(tmp_path, khome, monkeypatch):
+    """설치가 워커 역할을 새로 쓰면(승격된 단계가 0 으로 끝나면) 떠났다는 표시를 거둔다."""
+    from types import SimpleNamespace
+
+    from remote_ci_monitor import setup as rcm_setup
+
+    cfg = str(tmp_path / "worker.toml")
+    worker_keeper.leave("worker", cfg, **at(khome))
+    monkeypatch.setenv("USERPROFILE", khome["USERPROFILE"])
+    monkeypatch.setenv("HOME", khome["HOME"])
+    for name in ("XDG_STATE_HOME", "XDG_CONFIG_HOME", "LOCALAPPDATA", "APPDATA"):
+        monkeypatch.delenv(name, raising=False)
+    outcome = SimpleNamespace(code=0, lines=[], networks=None)
+    job = SimpleNamespace(request=SimpleNamespace(revert=False, keep_all=False), outcome=None)
+    plan = SimpleNamespace(boot=job, role="worker", warnings=[], warn_after=[], warn_after_for={})
+    world = SimpleNamespace(elevate=lambda request: outcome)
+    rcm_setup._apply_boot(plan, world, [])
+    assert not worker_keeper.is_left("worker", cfg, **at(khome))
+    assert plan.warnings == []

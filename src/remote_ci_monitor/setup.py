@@ -3663,6 +3663,20 @@ def _service(args: argparse.Namespace, ask: _Ask | None, world: World, plan: Pla
         )
 
 
+def _clear_left_mark(plan: Plan) -> None:
+    """이 컴퓨터가 워커 역할을 다시 맡았다 — 떠났다는 표시를 거둔다. 못 지우면 지킴이가 워커를
+    띄우지 않으니 경고로 알린다(X4)."""
+    from remote_ci_monitor import worker_keeper
+
+    try:
+        worker_keeper.clear_left("worker")
+    except (OSError, paths.Moving) as e:
+        plan.warnings.append(
+            "the mark that this computer left the worker role could not be removed "
+            f"({_one_line(e)}) — the keeper will not start the worker until it is deleted"
+        )
+
+
 def _apply_boot(plan: Plan, world: World, written: list[tuple[Planned, bytes | None, int]]) -> None:
     """파일을 쓴 뒤 승격된 단계를 한 번 부른다. 아무것도 바꾸지 못했으면(「아니요」 · 첫 단계에서
     실패) 쓴 파일을 되돌리고 종료 1 이다(WM45). 일부를 했으면 파일을 둔다 — 등록된 작업이 이
@@ -3689,6 +3703,8 @@ def _apply_boot(plan: Plan, world: World, written: list[tuple[Planned, bytes | N
                     "asks for the revert again" + (f"\n{tail}" if tail else "")
                 ) from None
         plan.warnings.extend(_later(plan, outcome))
+        if plan.role == dc.ROLE_WORKER:  # 설치가 워커 역할을 새로 쓴다 — 떠났다는 표시를 거둔다(X4)
+            _clear_left_mark(plan)
         return
     lines = "\n".join(outcome.lines) or "the administrator step failed"
     later = _later(plan, outcome)
