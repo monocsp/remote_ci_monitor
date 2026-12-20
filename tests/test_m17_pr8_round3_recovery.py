@@ -213,3 +213,125 @@ def test_d1r_a_plain_worker_machine_gets_no_preparation_row(windows, monkeypatch
     run = run_for(windows)
     run.windows_rows()
     assert "worker task" not in {r["name"] for r in run.requirements}
+
+
+# ── D3r: 다시 메인이 되면 낡은 되돌리기 알림을 거두고, 되돌린 일은 먼저 기록한다 ──────────────
+
+import json  # noqa: E402
+import sys  # noqa: E402
+
+from remote_ci_monitor import winapi  # noqa: E402
+from remote_ci_monitor.core import handover as ch  # noqa: E402
+from test_handover_retire import b_of  # noqa: E402,F401
+from test_m17_pr7_cli import Rev  # noqa: E402
+from test_m17_pr7_setup import home  # noqa: E402,F401
+from test_m17_pr8_become import fake_private, iso  # noqa: E402,F401
+
+
+def windows_b(request, monkeypatch):
+    if sys.platform != "win32":
+        request.getfixturevalue("fake_private")
+    monkeypatch.setattr(winapi, "IS_WINDOWS", True)
+    monkeypatch.setattr(install, "remove_service", lambda label, **kw: None)
+    monkeypatch.setattr(handover_mod, "_manager", lambda: None)  # 옛 워커 서비스는 다루지 않는다
+
+
+def returning_main(b) -> None:
+    """이 컴퓨터가 은퇴한 옛 메인이었다고 `handover-in.json` 에 적는다(러너가 쓴다)."""
+    doc = json.loads(b.infile_path().read_text())
+    b.infile_path().write_text(json.dumps({**doc, "retired_main": True}))
+
+
+from remote_ci_monitor import handover as handover_mod  # noqa: E402
+
+
+@pytest.mark.parametrize("path", ["proof", "resume", "self_token"])
+def test_d3r_every_live_path_drops_the_reminder_of_a_retired_main_that_is_main_again(
+    request, srv, tmp_path, monkeypatch, iso, path
+):
+    windows_b(request, monkeypatch)
+    rcm_setup.mark_revert()  # 옛 은퇴가 남긴 「규칙을 걷어라」
+    hid = srv.sealed_and_served()
+    b = b_of(
+        tmp_path,
+        srv,
+        hid,
+        live=(path == "resume"),
+        row_state=ch.PENDING if path == "resume" else "keep",
+        start=False,
+    )
+    try:
+        returning_main(b)
+        b.app.start()
+        if path == "proof":
+            secret = (srv.cfg.data_dir / "handover" / hid / "retire.secret").read_bytes()
+            doc = json.loads(b.infile_path().read_text())
+            b.infile_path().write_text(json.dumps({**doc, "retired_proof": secret.hex()}))
+            b.app.tick_pending()
+        elif path == "self_token":
+            sealed = json.loads(
+                (srv.cfg.data_dir / "handover" / hid / "self-worker.json").read_text()
+            )
+            b.req("POST", "/worker/register", token=sealed["token"], json_body={})
+        assert b.store.handover_row() is None  # live 가 됐다
+        assert (
+            not rcm_setup.revert_wanted()
+        )  # 이 컴퓨터는 다시 메인 — 지금 쓰는 규칙을 걷으라 않는다
+    finally:
+        b.close()
+
+
+def test_d3r_a_plain_target_that_was_never_a_retired_main_keeps_any_reminder(
+    request, srv, tmp_path, monkeypatch, iso
+):
+    windows_b(request, monkeypatch)
+    rcm_setup.mark_revert()  # 다른 까닭의 표시는 건드리지 않는다
+    hid = srv.sealed_and_served()
+    b = b_of(tmp_path, srv, hid, live=True, row_state=ch.PENDING, start=True)
+    try:
+        assert b.store.handover_row() is None
+        assert rcm_setup.revert_wanted()
+    finally:
+        b.close()
+
+
+def test_d3r_a_person_who_undoes_the_retirement_drops_the_reminder_too(
+    request, srv, monkeypatch, iso
+):
+    windows_b(request, monkeypatch)
+    monkeypatch.setattr(handover_mod, "_manager", lambda: None)
+    hid, _ = retire(srv)
+    rcm_setup.mark_revert()
+    (srv.cfg.data_dir / "handed-over.json").unlink()  # `handed-over.json` 을 지웠다
+    said: list[str] = []
+    handover_mod.startup_check(srv.store, srv.cfg, said.append)
+    assert hid in "\n".join(said) and "coordinator again" in "\n".join(said)
+    assert not rcm_setup.revert_wanted()
+
+
+def test_d3r_a_revert_whose_record_cannot_be_written_keeps_the_mark_and_fails(
+    home, tmp_path, monkeypatch
+):
+    blocked = tmp_path / "not-a-folder"
+    blocked.write_text("x", encoding="utf-8")
+    monkeypatch.setattr(rcm_setup, "_revert_done", lambda: blocked / "revert-done")
+    rev = Rev()
+    assert rev.run() == 1  # 기록하지 못한 채 표시를 지우지 않는다
+    assert rev.cleared == 0
+    assert "could not be recorded" in rev.err.getvalue()
+
+
+def test_d3r_the_record_is_written_before_the_mark_is_cleared(home, monkeypatch):
+    order: list[str] = []
+    real = rcm_setup.record_reverted
+
+    def record():
+        order.append("record")
+        real()
+
+    monkeypatch.setattr(rcm_setup, "record_reverted", record)
+    rev = Rev()
+    real_clear = rev.world.clear_revert
+    rev.world.clear_revert = lambda: (order.append("clear"), real_clear())[1]
+    assert rev.run() == 0
+    assert order == ["record", "clear"]

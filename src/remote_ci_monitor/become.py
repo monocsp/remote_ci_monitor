@@ -35,6 +35,7 @@ from remote_ci_monitor.core.status import iso
 from remote_ci_monitor.handover import (
     IN_FILE,
     MARKER_FILE,
+    drop_stale_revert,
     ensure_revert_mark,
     plain_file_index,
     private_folder,
@@ -1097,6 +1098,8 @@ class HandoverRunner:
                 "retire_hash": row.get("retire_hash"),
                 "self_token_name": row.get("self_token_name"),
                 "worker_service": self._worker_service_label(),
+                # 은퇴했던 옛 메인이 다시 메인이 되면 live 에서 낡은 되돌리기 알림을 거둔다(D3r)
+                "retired_main": self.state.get("retired_main") is not None,
                 "confirm_sent": False,
                 "retired_proof": None,
                 "old_main_last_seen": self.state.get("a_last_seen"),
@@ -1535,16 +1538,11 @@ class HandoverRunner:
 
     def _drop_stale_revert(self) -> None:
         """Windows 의 옛 메인이 다시 메인이 됐다 — 지금 쓰는 방화벽 규칙을 걷으라는 은퇴의
-        표시를 거둔다. 되돌린 것이 아니므로 `record_reverted` 는 부르지 않는다(R14)."""
+        표시를 거둔다. 되돌린 것이 아니므로 `record_reverted` 는 부르지 않는다(R14). live 가 되는 길
+        (`handover_go_live`)도 같은 일을 하므로 이 줄이 못 돌아도 어느 길로든 거둔다(D3r)."""
         if not (self._windows() and self.state.get("retired_main") is not None):
             return
-        from remote_ci_monitor import paths
-        from remote_ci_monitor import setup as rcm_setup
-
-        try:  # mutcheck: win-remain-main-keeps-revert-reminder
-            rcm_setup.clear_revert()
-        except (OSError, paths.Moving) as e:
-            self._log(f"handover {self.hid}: could not remove the old revert reminder — {e}")
+        drop_stale_revert(lambda line: self._log(f"handover {self.hid}: {line}"))
 
     def _write_proof(self, proof: str) -> None:
         """A 가 증명을 돌려줬다 — 은퇴가 확정됐다. 이 파일을 못 써도 되돌리지 않는다(되돌리면 A 는

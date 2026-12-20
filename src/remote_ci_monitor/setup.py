@@ -1043,9 +1043,10 @@ def clear_revert() -> None:
 
 
 def record_reverted() -> None:
-    """`rcm setup --revert-network` 가 끝났다 — 그 때를 상태 폴더에 적는다. 못 적어도 되돌리기는
-    끝난 것이므로 오류를 내지 않는다(은퇴 표식이 한 번 더 표시를 쓰게 될 뿐이다)."""
-    with contextlib.suppress(OSError, paths.Moving):
+    """`rcm setup --revert-network` 가 끝났다 — 그 때를 상태 폴더에 적는다. **표시를 지우기 전에**
+    부른다: 기록 없이 표시만 지우면 다음 은퇴 길이 되돌린 일을 모르고 표시를
+    되살린다(D3r). 못 적으면 `OSError` 다 — 부르는 쪽이 표시를 남기고 실패로 알린다."""
+    try:
         done = _revert_done()
         done.parent.mkdir(parents=True, exist_ok=True)
         stamp = datetime.now().astimezone().isoformat().encode("utf-8")
@@ -1053,6 +1054,8 @@ def record_reverted() -> None:
             winfiles.write_private(done, stamp)
         else:
             done.write_bytes(stamp)
+    except paths.Moving as e:
+        raise OSError(f"the state folder is being moved ({e})") from None
 
 
 def _profiles() -> list[dict]:
@@ -4285,6 +4288,16 @@ def _revert_network(args: argparse.Namespace, world: World) -> int:
         )
         return EXIT_FAILED
     if outcome.code == 0:
+        try:  # 되돌린 일을 먼저 기록한다 — 표시를 지운 뒤에 못 적으면 표시가 되살아난다(D3r)
+            record_reverted()  # mutcheck: win-revert-network-leaves-no-record
+        except OSError as e:
+            _say(
+                world,
+                f"rcm: the revert is done, but it could not be recorded ({_one_line(e)}) — the "
+                "mark was kept; run `rcm setup --revert-network` again once the state folder "
+                "can be written",
+            )
+            return EXIT_FAILED
         try:
             world.clear_revert()
         except OSError as e:  # 표시가 남으면 다음 setup 이 또 되돌리려 한다(M12)
@@ -4294,7 +4307,6 @@ def _revert_network(args: argparse.Namespace, world: World) -> int:
                 f"delete {_revert_mark_text()} yourself",
             )
             return EXIT_FAILED
-        record_reverted()  # mutcheck: win-revert-network-leaves-no-record
         return EXIT_OK
     return EXIT_FAILED
 

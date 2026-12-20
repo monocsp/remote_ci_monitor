@@ -353,6 +353,21 @@ def ensure_revert_mark(data_dir: Path, log: Callable[[str], None]) -> bool:
     return True
 
 
+def drop_stale_revert(log: Callable[[str], None]) -> None:
+    """Windows: 이 컴퓨터가 다시 메인이다 — 옛 은퇴가 남긴 「규칙을 걷어라」 표시를 거둔다. 지금
+    쓰는 규칙을 걷으라고 하면 안 된다. 되돌린 것이 아니므로 되돌린 기록은 쓰지 않는다. 표시가 없으면
+    조용하고 못 지우면 로그만 남긴다(D3r)."""
+    if not winapi.IS_WINDOWS:
+        return
+    from remote_ci_monitor import paths
+    from remote_ci_monitor import setup as rcm_setup
+
+    try:  # mutcheck: win-remain-main-keeps-revert-reminder
+        rcm_setup.clear_revert()
+    except (OSError, paths.Moving) as e:
+        log(f"could not remove the old revert reminder — {e}")
+
+
 def note_network_unchanged(log: Callable[[str], None], data_dir: Path) -> None:
     """Windows 의 옛 메인이 은퇴를 마쳤을 때(WM99): 방화벽 규칙과 망 범주는 그대로다 — 승격 없이는
     못 바꾼다. 표시를 두고, 은퇴 결과에 「바뀌지 않았다」와 되돌리는 명령을 **늘** 싣는다 — 표시를
@@ -722,6 +737,7 @@ def _undo(
         f"handover {hid} to {row.get('to_url')} was undone (handed-over.json removed) — "
         "this server is the coordinator again"
     )
+    drop_stale_revert(log)  # 이 서버는 다시 메인이다 — 은퇴가 남긴 되돌리기 알림은 낡았다(D3r)
     manager = _manager()
     if manager is not None:
         from remote_ci_monitor import install
@@ -1933,6 +1949,8 @@ class HandoverMixin:
             self._stage("live_row_cleared")
             # mutcheck: m9-live-resume-skips-old-worker
             finish_live_services(infile, self.log, worker_config_path(self.config))  # ③
+            if infile.get("retired_main"):  # 다시 메인이 된 옛 메인 — 어느 live 길이든 거둔다
+                drop_stale_revert(self.log)
             with contextlib.suppress(OSError):  # ④
                 fsops.unlink(in_file_path(data_dir))
             self._changed()
