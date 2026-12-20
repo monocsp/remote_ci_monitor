@@ -161,7 +161,7 @@ def stall():
 
 
 def release_when_rolling_back(stall):
-    """되돌림이 시작되면 막힌 호출을 풀어 준다 — 되돌림은 끝날 때까지 기다리므로 안 풀면 안 끝난다."""
+    """되돌림이 시작되면 막힌 호출을 풀어 준다 — 되돌림은 끝날 때까지 기다린다."""
     return lambda b: stall.gate.set() if any("rolling back" in m for m in b.logs) else None
 
 
