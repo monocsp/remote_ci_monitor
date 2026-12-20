@@ -39566,6 +39566,53 @@ MUTANTS = (
             "tests/test_m17_pr8_round8.py::test_p1_an_exists_error_still_warns_that_the_new_config_may_start_at_the_next_boot",
         ),
     ),
+    # ── M17 PR9 — 설치기의 파일 옮기기(§4.9) ──
+    Mutant(
+        # M17 PR9 — 표지를 믿을 수 있나 보지 않는다. 목록 밖 이름으로 옮기고 켠다(WM141)
+        name="win-move-trusts-marker-names",
+        path="src/remote_ci_monitor/win_move.py",
+        old="    if not paths._trusted(doc):  # mutcheck: win-move-trusts-marker-names\n",
+        new="    if False:  # mutcheck: win-move-trusts-marker-names\n",
+        tests=(
+            "tests/test_m17_pr9_move.py::test_wm141_a_marker_with_a_foreign_name_or_task_moves_nothing_and_starts_nothing",
+        ),
+    ),
+    Mutant(
+        # M17 PR9 — 이름을 옮기기 전에 「옮기는 중」 표지를 쓰지 않는다(WM131)
+        name="win-paths-move-before-marker",
+        path="src/remote_ci_monitor/win_move.py",
+        old="            _write_marker(root, doc)  # mutcheck: win-paths-move-before-marker\n",
+        new="            pass  # mutcheck: win-paths-move-before-marker\n",
+        tests=(
+            "tests/test_m17_pr9_move.py::test_wm131_the_marker_is_there_before_the_first_rename",
+        ),
+    ),
+    Mutant(
+        # M17 PR9 — 잠금을 못 쥔 첫 실행이 작업을 켜지 않은 채 둔다(WM117)
+        name="win-move-leaves-tasks-disabled",
+        path="src/remote_ci_monitor/win_move.py",
+        old=(
+            "            _give_back(world, doc, started, res)"
+            "  # mutcheck: win-move-leaves-tasks-disabled\n"
+        ),
+        new="            pass  # mutcheck: win-move-leaves-tasks-disabled\n",
+        tests=(
+            "tests/test_m17_pr9_move.py::test_wm117_a_lock_that_cannot_be_taken_on_a_first_run_removes_its_marker_and_enables",
+        ),
+    ),
+    Mutant(
+        # M17 PR9 — 쉬는지 보지 않고 도는 워커를 멈추고 옮긴다 — 도는 잡을 잃는다(WM172)
+        name="win-worker-move-without-idle",
+        path="src/remote_ci_monitor/win_move.py",
+        old=(
+            '            if main == "idle" and tree == "idle":'
+            "  # mutcheck: win-worker-move-without-idle\n"
+        ),
+        new="            if True:  # mutcheck: win-worker-move-without-idle\n",
+        tests=(
+            "tests/test_m17_pr9_move.py::test_wm172_one_side_that_does_not_say_idle_means_not_idle_and_nothing_is_stopped",
+        ),
+    ),
 )
 
 
