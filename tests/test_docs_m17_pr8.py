@@ -77,3 +77,25 @@ def test_c3_operating_says_the_retirement_always_prints_the_revert_command_and_t
 def test_commands_name_the_prepare_option_in_both_languages():
     for name in ("docs/commands.md", "docs/commands.ko.md"):
         assert "--prepare main" in read(name) and "--prepare worker" in read(name)
+
+
+# ── 4라운드(H4 · M-c · M-e) ───────────────────────────────────────────────────
+
+
+def test_h4_operating_says_a_windows_new_machine_refuses_clashing_file_names_before_it_downloads():
+    text = read("docs/operating.md")
+    assert "target_file_names" in text and "target_file_names" in read("CHANGELOG.md")
+    assert "before it downloads anything" in text
+    assert "a trailing dot or space" in text
+
+
+def test_me_operating_says_the_temporary_downloads_live_outside_the_copied_tree():
+    text = read("docs/operating.md")
+    assert "outside the tree it is copying" in text
+    assert "next to the destination" not in text  # 3라운드의 자리는 이제 틀리다
+
+
+def test_mc_operating_says_every_worker_setup_path_clears_the_left_mark_and_the_keeper_says_so():
+    text = read("docs/operating.md")
+    assert "with or without the administrator step" in text
+    assert "says so in its log" in text

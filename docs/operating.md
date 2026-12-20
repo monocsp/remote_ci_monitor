@@ -2774,7 +2774,9 @@ so a standby task never starts a server or a worker on its own, not even when th
 already there. A running keeper looks at the mark again before every restart, so turning the mark
 off stops it from starting the server or worker again. A computer that left a role (it became the
 new coordinator and its old worker is stopped) keeps a `standby-left-<role>` mark, and a mark that
-cannot be read counts as left; setting the worker up again on that computer clears it.
+cannot be read counts as left; setting the worker up again on that computer clears it (with
+`rcm setup`, with or without the administrator step, or with the Windows worker installer). A
+keeper that does not start because of that mark says so in its log.
 `--prepare` takes only `--port`, `--config` and `--yes`, and writes no config and no service
 file. While `--prepare` waits for the administrator it holds the config lock, so a second setup
 for the same config is refused instead of queued.
@@ -2797,9 +2799,17 @@ refusal that says what to run gives the command with the port and the config fil
 so running it fixes the refusal.
 
 A handover downloads the data into a private folder and keeps its temporary download files in a
-`.rcm-part` folder next to the destination, and a link in that path is refused instead of
-followed. A leftover from an earlier try is cleaned up, and a file that someone else made with a
-temporary name is never deleted or written into.
+`.rcm-part` folder of that private folder, outside the tree it is copying, so a file of the old
+coordinator that is itself called `.rcm-part` arrives like any other. A link in the destination
+path is refused instead of followed. A leftover from an earlier try is cleaned up, and a file that
+someone else made with a temporary name is never deleted or written into.
+
+A Windows new machine looks at the whole list of file names before it downloads anything, and
+refuses with `target_file_names` (nothing is sealed and nothing is kept on the new machine) when a
+name has a drive letter or a `:` (a drive or a stream), or when two names differ only in the case
+of their letters, a trailing dot or space, or one is a file where the other needs a folder:
+Windows would store them as one file and the second download would overwrite the first. Rename the
+files on the old coordinator and offer the handover again.
 
 **When the old coordinator is a Windows computer.** Its server task stays registered and keeps
 starting the server in the retired mode, as the service file does on Mac and Linux; a task of its
