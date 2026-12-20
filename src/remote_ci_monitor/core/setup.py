@@ -1465,16 +1465,44 @@ def console_python(executable: str) -> str:
     return str(path.with_name("python.exe")) if path.name.lower() == "pythonw.exe" else executable
 
 
-def keeper_arguments(config: str | Path, role: str = "worker") -> list[str]:
+def keeper_arguments(
+    config: str | Path, role: str = "worker", *, standby: bool = False
+) -> list[str]:
     """지킴이의 인자. 설정은 절대 경로다 — 작업의 환경에 `USERPROFILE` 이 없을 수 있다.
 
     워커의 인자는 `--role` 을 싣지 않는다 — 이미 등록된 작업과 글자까지 같아야 견줄 수 있다.
-    서버(`role="serve"`)만 `--role serve` 를 더한다."""
+    서버(`role="serve"`)만 `--role serve` 를 더한다. `standby` 는 설정 앞에 `--standby` 를 더한다
+    — 설정 파일이 없으면 아무것도 띄우지 않고 0 으로 끝나는 대기 작업이다(메인 교체가 미리 둔다)."""
     if role == "worker":
-        return ["-m", KEEPER_MODULE, "--config", str(config)]
-    if role == "serve":
-        return ["-m", KEEPER_MODULE, "--role", "serve", "--config", str(config)]
-    raise ValueError(f"the role {role!r} is not worker or serve")
+        head = ["-m", KEEPER_MODULE]
+    elif role == "serve":
+        head = ["-m", KEEPER_MODULE, "--role", "serve"]
+    else:
+        raise ValueError(f"the role {role!r} is not worker or serve")
+    return [*head, *(["--standby"] if standby else []), "--config", str(config)]
+
+
+@dataclass(frozen=True)
+class KeeperLine:
+    """지킴이 인자 한 줄이 말하는 것 — 역할(`worker` · `serve`) · 대기인가 · 지키는 설정 경로."""
+
+    role: str
+    standby: bool
+    config: str
+
+
+def keeper_line(arguments: Sequence[str]) -> KeeperLine | None:
+    """`keeper_arguments` 가 만든 꼴이면 그것이 말하는 것, 아니면 None. 글자 하나도 다른 줄은
+    지킴이의 줄이 아니다 — 작업이 돌리는 것은 정확히 이 꼴뿐이다."""
+    words = list(arguments)
+    if not words:
+        return None
+    config = words[-1]
+    for role in ("worker", "serve"):
+        for standby in (False, True):
+            if words == keeper_arguments(config, role, standby=standby):
+                return KeeperLine(role, standby, config)
+    return None
 
 
 def _task_text(value: str) -> str:

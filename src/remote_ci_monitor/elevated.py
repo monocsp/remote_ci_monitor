@@ -112,6 +112,9 @@ class Request:
     restart: bool = False
     """설치 쪽이 옛 설정과 새 설정의 포트나 bind 가 다르다고 봤다 — 돌고 있는 서버를 다시 띄워야
     한다(R5). 방화벽 기록과 따로 정한다."""
+    prepare: tuple[TaskSpec, ...] = ()
+    """메인 교체가 승인 없이 쓸 대기 작업(`--standby`) — 등록하고 읽어 확인만 한다. 시작하지 않는다.
+    교체는 이 작업을 사용자 권한의 `/Run` 으로 띄운다(M17 PR8 D1)."""
 
 
 @dataclass
@@ -156,6 +159,28 @@ class Outcome:
         return self
 
 
+def _task_doc(t: TaskSpec) -> dict[str, Any]:
+    return {
+        "label": t.label,
+        "role": t.role,
+        "user": t.user,
+        "command": t.command,
+        "arguments": list(t.arguments),
+        "replace": t.replace,
+    }
+
+
+def _task_of(t: Mapping[str, Any]) -> TaskSpec:
+    return TaskSpec(
+        label=t["label"],
+        role=t["role"],
+        user=t["user"],
+        command=t["command"],
+        arguments=tuple(t["arguments"]),
+        replace=t.get("replace", False),
+    )
+
+
 def encode(req: Request) -> str:
     """명령 줄에 실을 글. URL 안전 base64(패딩 없음)이라 따옴표 · 공백이 없다."""
     doc = {
@@ -169,17 +194,8 @@ def encode(req: Request) -> str:
         "digest": req.digest,
         "restart": req.restart,
         "port": req.port,
-        "tasks": [
-            {
-                "label": t.label,
-                "role": t.role,
-                "user": t.user,
-                "command": t.command,
-                "arguments": list(t.arguments),
-                "replace": t.replace,
-            }
-            for t in req.tasks
-        ],
+        "tasks": [_task_doc(t) for t in req.tasks],
+        "prepare": [_task_doc(t) for t in req.prepare],
         "network": [{"guid": n.guid, "name": n.name, "before": n.before} for n in req.network],
     }
     raw = json.dumps(doc, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
@@ -196,17 +212,8 @@ def decode(text: str) -> Request:
         doc = json.loads(raw.decode("utf-8"))
         if not isinstance(doc, dict) or doc.get("v") != 1:
             raise ValueError("not a version 1 request")
-        tasks = tuple(
-            TaskSpec(
-                label=t["label"],
-                role=t["role"],
-                user=t["user"],
-                command=t["command"],
-                arguments=tuple(t["arguments"]),
-                replace=t.get("replace", False),
-            )
-            for t in doc["tasks"]
-        )
+        tasks = tuple(_task_of(t) for t in doc["tasks"])
+        prepare = tuple(_task_of(t) for t in doc.get("prepare", ()))
         network = tuple(
             NetworkChange(guid=n["guid"], name=n["name"], before=n["before"])
             for n in doc["network"]
@@ -223,6 +230,7 @@ def decode(text: str) -> Request:
             keep_all=doc.get("keep_all", False),
             digest=doc.get("digest", ""),
             restart=doc.get("restart", False),
+            prepare=prepare,
         )
     except (ValueError, KeyError, TypeError, binascii.Error) as e:
         raise BadRequest(f"the request cannot be read ({type(e).__name__})") from None
@@ -255,9 +263,15 @@ def problem(req: object) -> str | None:
         return "the port is not a number from 1 to 65535"
     if not isinstance(req.restart, bool):
         return "restart is not true or false"
-    if req.mode == "revert" and (req.tasks or req.port is not None or req.network or req.restart):
+    if req.mode == "revert" and (
+        req.tasks or req.prepare or req.port is not None or req.network or req.restart
+    ):
         return "a revert asks for nothing else"
-    if not isinstance(req.tasks, tuple) or not isinstance(req.network, tuple):
+    if (
+        not isinstance(req.tasks, tuple)
+        or not isinstance(req.prepare, tuple)
+        or not isinstance(req.network, tuple)
+    ):
         return "tasks and networks are not lists"
     if not isinstance(req.keep, tuple) or any(
         not isinstance(k, NetworkChange)
@@ -272,11 +286,15 @@ def problem(req: object) -> str | None:
         return "networks to keep are given but nothing is reverted"
     if not isinstance(req.digest, str) or (req.digest and _DIGEST.fullmatch(req.digest) is None):
         return "the files digest is not a SHA-256"
-    labels = [t.label for t in req.tasks if isinstance(t, TaskSpec)]
-    if len(set(labels)) != len(req.tasks):
+    everything = (*req.tasks, *req.prepare)
+    labels = [t.label for t in everything if isinstance(t, TaskSpec)]
+    if len(set(labels)) != len(everything):
         return "a task label is given twice"
     for t in req.tasks:
         if why := _task_problem(t):
+            return why
+    for t in req.prepare:
+        if why := _task_problem(t, standby=True):
             return why
     for n in req.network:
         if not isinstance(n, NetworkChange):
@@ -295,14 +313,17 @@ def _absolute_config(path: str) -> bool:
     return _CONFIG.match(path) is not None
 
 
-def _is_keeper_line(arguments: tuple[str, ...], role: str) -> bool:
-    """인자가 정확히 `keeper_arguments(<절대 경로 설정>, 역할)` 이다 — 작업은 지킴이만 돌린다."""
+def _is_keeper_line(arguments: tuple[str, ...], role: str, *, standby: bool = False) -> bool:
+    """인자가 정확히 `keeper_arguments(<절대 경로 설정>, 역할)` 이다 — 작업은 지킴이만 돌린다.
+    `standby` 는 대기 작업의 줄(`--standby`)이어야 하고, 아니면 대기 표시가 없어야 한다."""
     config = arguments[-1] if arguments else ""
     wanted = "serve" if role == "server" else "worker"
-    return _absolute_config(config) and list(arguments) == core.keeper_arguments(config, wanted)
+    return _absolute_config(config) and list(arguments) == core.keeper_arguments(
+        config, wanted, standby=standby
+    )
 
 
-def _task_problem(t: object) -> str | None:
+def _task_problem(t: object, *, standby: bool = False) -> str | None:
     if not isinstance(t, TaskSpec):
         return "a task is not a task"
     if not isinstance(t.label, str) or _LABEL.fullmatch(t.label) is None:
@@ -319,7 +340,7 @@ def _task_problem(t: object) -> str | None:
         isinstance(a, str) and len(a) <= 2000 for a in t.arguments
     ):
         return "the task arguments are not a list of text"
-    if not _is_keeper_line(t.arguments, t.role):
+    if not _is_keeper_line(t.arguments, t.role, standby=standby):
         return "the task arguments are not the rcm keeper's with an absolute config path"
     try:
         core.task_xml(
@@ -587,6 +608,10 @@ class _Run:
             return found
         for spec in req.tasks:
             found.append((f"the task {spec.label}", lambda spec=spec: self.task(spec)))
+        for spec in req.prepare:
+            found.append(
+                (f"the prepared task {spec.label}", lambda spec=spec: self.task(spec, prepare=True))
+            )
         if req.port is not None:
             port = req.port
             found.append(("the firewall rules", lambda: self.firewall(port)))
@@ -956,7 +981,7 @@ class _Run:
 
     # 작업(WM42)
 
-    def task(self, spec: TaskSpec) -> None:
+    def task(self, spec: TaskSpec, *, prepare: bool = False) -> None:
         label, user = spec.label, spec.user
         if not _same_sid(self.sid_of(user), self.req.user_sid):
             self.stop(f"the task {label} is for another account than this setup runs for")
@@ -976,6 +1001,8 @@ class _Run:
             except ValueError:
                 found = core.TaskFacts("", "", "", "", ())
         words = self.differences(found, wanted) if found is not None else []
+        if words and prepare and found is not None and self.plain_form(spec, found):
+            words = []  # 대기 줄이 아닌 같은 설정의 보통 지킴이 — 설정이 놓이면 같은 일을 한다
         existed, replaced = found is not None, False
         if found is not None and not words:
             self.say(f"the task {label} is already registered")
@@ -998,7 +1025,27 @@ class _Run:
                     *(f"  {line}" for line in by_hand),
                 )
             self.register(label, xml, wanted, existed)
+        if prepare:  # 등록해 두기만 한다 — 시작은 메인 교체가 사용자 권한으로 한다(D1)
+            self.out.tasks[label] = "registered"
+            self.say(f"the task {label} is prepared; it was not started")
+            return
         self.start(label, existed=existed, replaced=replaced)
+
+    def plain_form(self, spec: TaskSpec, found: core.TaskFacts) -> bool:
+        """같은 설정을 지키는 **보통** 지킴이 작업(대기 표시만 없다)이 이미 있다."""
+        line = core.keeper_line(spec.arguments)
+        if line is None:
+            return False
+        plain = core.task_facts(
+            core.task_xml(
+                command=spec.command,
+                arguments=core.keeper_arguments(line.config, line.role, standby=False),
+                user=spec.user,
+                label=spec.label,
+                role=spec.role,
+            )
+        )
+        return not self.differences(found, plain)
 
     def register(self, label: str, xml: bytes, wanted: core.TaskFacts, replace: bool) -> None:
         """작업을 등록하고 **다시 읽어** 확인한다. 만들기가 끝난 바로 뒤에 적는다 — 읽기가 틀어져도
@@ -1183,7 +1230,7 @@ class _Run:
     def servers_run(self) -> bool:
         """요청한 서버 작업이 모두 돈다고 읽었다 — 옛 TCP 규칙을 거둘 수 있는 증거다. 작업이 전에
         있었든 없었든 같다(N3). 서버 작업이 요청에 없으면 증거를 따질 대상이 없다."""
-        labels = [t.label for t in self.req.tasks if t.role == "server"]
+        labels = [t.label for t in (*self.req.tasks, *self.req.prepare) if t.role == "server"]
         return all(self.out.tasks.get(label) == "running" for label in labels)
 
     def make(self, name: str, display: str, protocol: str, port: int) -> None:
@@ -1784,6 +1831,7 @@ def step_names(req: Request) -> list[str]:
     if req.mode == "revert":
         return names
     names += [f"the task {spec.label}" for spec in req.tasks]
+    names += [f"the prepared task {spec.label}" for spec in req.prepare]
     if req.port is not None:
         names.append("the firewall rules")
     if req.network:
@@ -1817,7 +1865,7 @@ def _summary_problem(result: Mapping[str, Any], req: Request | None = None) -> s
         missing = [n for n in step_names(req) if n not in result["finished"]]
         if missing:
             return f"it says done but does not list {', '.join(missing)} as finished"
-        silent = [s.label for s in req.tasks if s.label not in tasks]
+        silent = [s.label for s in (*req.tasks, *req.prepare) if s.label not in tasks]
         if silent:
             return f"it says done but gives no state for the task {', '.join(silent)}"
     networks = result.get("networks")

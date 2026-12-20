@@ -162,10 +162,17 @@ def run(
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
     python: str | None = None,
+    standby: bool = False,
 ) -> int:
-    """워커(`role="serve"` 면 서버)가 종료 0 으로 끝날 때까지 지킨다."""
+    """워커(`role="serve"` 면 서버)가 종료 0 으로 끝날 때까지 지킨다.
+
+    `standby` 는 메인 교체가 미리 등록해 둔 대기 작업이다: 설정 파일이 없으면 아무것도 띄우지 않고
+    0 으로 끝난다(부팅마다 실패를 되풀이하지 않는다). 교체가 설정을 놓은 뒤 이 작업을 `/Run` 하면
+    그때부터는 보통 지킴이와 같다."""
     if role not in ROLES:
         raise ValueError(f"the role {role!r} is not one of {', '.join(ROLES)}")
+    if standby and not Path(config).is_file():  # mutcheck: win-standby-keeper-starts-without-config
+        return 0
     name = "server" if role == "serve" else "worker"
     source = os.environ if environ is None else environ
     try:
@@ -217,7 +224,15 @@ def main(argv: list[str] | None = None) -> int:
         default="worker",
         help="what to keep running: the worker (default) or the server (`rcm serve`)",
     )
+    p.add_argument(
+        "--standby",
+        action="store_true",
+        help="a task registered ahead of a coordinator handover: do nothing while the config is "
+        "missing",
+    )
     args = p.parse_args(argv)
+    if args.standby:
+        return run(args.config, role=args.role, standby=True)
     return run(args.config, role=args.role)
 
 
