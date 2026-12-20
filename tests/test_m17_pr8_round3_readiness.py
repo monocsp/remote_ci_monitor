@@ -194,3 +194,30 @@ def test_o3_a_part_name_taken_by_someone_else_is_never_written_into_or_deleted(
     assert planted and kept == [
         b"SOMEONE ELSE"
     ]  # 있는 이름 위에는 쓰지 않고 실패했고 지우지 않았다
+
+
+# ── O4: 찾기가 아는 목록과 조회는 양쪽으로 맞아야 한다 ─────────────────────────────────────────
+
+from test_m17_pr8_first_main import LAN, TAILSCALE, WSL, view  # noqa: E402
+from test_m17_pr8_round1_first_main import unsure  # noqa: E402
+
+
+def test_o4_a_queried_up_interface_missing_from_the_inventory_is_unsure():
+    queried = (LAN, WSL, TAILSCALE)
+    full = [(2, LAN), (27, WSL), (8, TAILSCALE)]
+    assert not unsure(view(), queried=queried, inventory=full)
+    # 찾기가 질의를 보냈고 조회도 켜져 있다고 하는데 찾기의 활성 목록은 비어 있다
+    assert unsure(view(), queried=queried, inventory=[])
+    # 하나만 빠져도 그 인터페이스는 어느 쪽이 맞는지 모른다
+    for missing in full:
+        assert unsure(view(), queried=queried, inventory=[x for x in full if x != missing])
+
+
+def test_o4_the_inventory_check_is_off_when_no_inventory_is_supplied():
+    assert not unsure(view(), queried=(LAN, WSL, TAILSCALE))  # 목록이 없으면 이 비교는 하지 않는다
+
+
+def test_o4_an_interface_the_search_did_not_ask_on_is_not_required_in_the_inventory():
+    # 질의를 보내지 않은 인터페이스(WSL · Tailscale)는 목록에 없어도 된다 — 그것까지 요구하면
+    # 가상 어댑터가 있는 모든 PC 가 믿을 수 없게 된다
+    assert not unsure(view(), queried=(LAN,), inventory=[(2, LAN)])

@@ -347,8 +347,25 @@ def first_world(tmp_path, doc: Any, *, found_result=NOBODY, answers=None, querie
     win.world.search = Search(found_result)
     win.world.network_view = lambda: doc if isinstance(doc, str) else text(doc)
     win.world.queried_ips = lambda: list(queried)
+    if "active_adapters" not in kw:  # 찾기가 질의를 보낸 켜진 인터페이스는 찾기의 목록에도 있다(O4)
+        win.world.active_adapters = lambda: _inventory_of(doc, queried)
     win.clock = clock
     return win
+
+
+def _inventory_of(doc: Any, queried: tuple[str, ...]) -> list[tuple[int, str]]:
+    """조회 결과에서 켜져 있고 질의를 보낸 주소를 가진 인터페이스 — 실제 찾기의 목록과 같은 모양."""
+    try:
+        found = json.loads(doc) if isinstance(doc, str) else doc
+        return [
+            (one["index"], address)
+            for one in found["interfaces"]
+            if one.get("up") and isinstance(one.get("ipv4"), list)
+            for address in one["ipv4"]
+            if address in queried
+        ]
+    except (ValueError, KeyError, TypeError):
+        return []
 
 
 def run_first(win: Win, *extra: str) -> int:

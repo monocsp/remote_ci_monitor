@@ -563,10 +563,14 @@ def _rule_hits(
 
 
 def _reconcile(
-    view: NetworkView, inventory: Sequence[tuple[int, str]] | None
+    view: NetworkView,
+    inventory: Sequence[tuple[int, str]] | None,
+    queried: Sequence[str] = (),
 ) -> tuple[dict[int, list[NetworkInterface]], list[str]]:
-    """어댑터를 색인으로 묶고, 찾기가 아는 활성 인터페이스(`inventory`: 색인 · 주소)가 조회에 하나씩
-    맞는지 본다. 둘이 다르면 어느 인터페이스를 건너뛰었는지 알 수 없다(§4.6, 검토 1.2)."""
+    """어댑터를 색인으로 묶고, 찾기가 아는 활성 인터페이스(`inventory`: 색인 · 주소)와 조회가
+    양쪽으로 맞는지 본다 — 목록의 것이 조회에 하나씩 맞아야 하고, 찾기가 질의를 보낸 주소를 가진
+    켜진 인터페이스는 목록에도 있어야 한다. 둘이 다르면 어느 인터페이스를 건너뛰었는지 알 수
+    없다(§4.6, 검토 1.2 · 3라운드 O4)."""
     by_index: dict[int, list[NetworkInterface]] = {}
     for nic in view.interfaces:
         by_index.setdefault(nic.index, []).append(nic)
@@ -593,6 +597,20 @@ def _reconcile(
             reasons.append(
                 f"{group[0].alias} is up with {address}, which its IP configuration does not list"
             )
+    if inventory is not None:  # 반대쪽: 질의를 보낸 켜진 인터페이스가 목록에 없다(O4)
+        known = {(index, address) for index, address in inventory}
+        asked = set(queried)
+        for nic in view.interfaces:
+            if not nic.up or nic.kind == IF_TYPE_LOOPBACK:
+                continue
+            for address in nic.ipv4:
+                missing = (nic.index, address) not in known
+                if address in asked and not address.startswith("127.") and missing:
+                    # mutcheck: win-first-main-inventory-one-way
+                    reasons.append(
+                        f"{nic.alias} is up with {address} and the search asked on it, but the "
+                        "search's own list of active interfaces does not have it"
+                    )
     return by_index, reasons
 
 
@@ -628,7 +646,7 @@ def windows_main_verdict(
         others = [p for p in view.products if p.strip().lower() not in _OWN_FIREWALL]
         if others:
             reasons.append(f"a firewall from another vendor is installed ({', '.join(others)})")
-    _by_index, found = _reconcile(view, inventory)
+    _by_index, found = _reconcile(view, inventory, queried)
     reasons.extend(found)
     active = {index for index, _ in (inventory or ())}
     counted: list[NetworkInterface] = []
