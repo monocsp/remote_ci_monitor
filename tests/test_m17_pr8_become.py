@@ -54,10 +54,12 @@ def iso(tmp_path, monkeypatch) -> None:
 
 
 @pytest.fixture
-def win_target(request, monkeypatch, iso, fake_services) -> SimpleNamespace:  # noqa: F811
+def win_target(request, monkeypatch, iso, fake_services, srv) -> SimpleNamespace:  # noqa: F811
     """대상 B 가 Windows. `registered` 는 올린 서비스(라벨 · 관리자 · 파일 바이트), `removed` 는
     내린 서비스(라벨 · 관리자)다."""
-    if sys.platform != "win32":  # 다른 OS 의 호스트: 비공개 쓰기도 가짜로 둔다
+    # 다른 OS 의 호스트: 서버(`srv`)가 먼저 서야 한다 — Windows 인 척하면 `pair.key` 의 접근 목록을
+    # 읽으려 든다. 그 뒤에 비공개 쓰기도 가짜로 둔다
+    if sys.platform != "win32":
         request.getfixturevalue("fake_private")
     seen = SimpleNamespace(registered=[], removed=[], fail_register=False)
     seen.sid = winapi.user_sid() if sys.platform == "win32" else SID  # 진짜 접근 목록은 진짜 SID
