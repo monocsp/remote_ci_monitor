@@ -986,7 +986,7 @@ def mark_revert() -> None:
     if os.path.lexists(path):
         return
     path.parent.mkdir(parents=True, exist_ok=True)
-    data = b"revert-wanted" + bytes([10])
+    data = b""  # 있다 / 없다만 본다(§4.5) — 내용이 없다
     if winapi.IS_WINDOWS:
         winfiles.write_private(path, data)
     else:

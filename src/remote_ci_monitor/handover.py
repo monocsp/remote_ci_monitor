@@ -89,12 +89,17 @@ def _fsync_dir(folder: Path) -> None:
 
 def private_folder(folder: Path) -> None:
     """비공개 폴더 — POSIX 는 0700, Windows 는 이 계정 · SYSTEM · Administrators 만 여는 접근 목록
-    (`chmod` 는 Windows 에서 아무것도 지키지 않는다, F22). 이미 있으면 그대로 둔다 — 안의 파일은
-    `write_private` 가 하나씩 비공개로 쓴다."""
+    (`chmod` 는 Windows 에서 아무것도 지키지 않는다, F22). 새로 만든 폴더는 첫 바이트부터 비공개고
+    안에 만드는 파일이 그 목록을 물려받는다. Windows 에서 이미 있는 폴더는 비공개인지 읽어 보고
+    아니면 `OSError` 다(B3)."""
     folder.parent.mkdir(parents=True, exist_ok=True)
     if winapi.IS_WINDOWS:
-        with contextlib.suppress(FileExistsError):
+        try:
             winfiles.make_private_folder(folder)
+        except FileExistsError:  # 이미 있는 폴더를 믿지 않는다 — 남이 열 수 있으면 거절한다(B3)
+            problem = winfiles.private_problem(folder)
+            if problem is not None:
+                raise OSError(f"{folder.name} exists and is not private ({problem})") from None
         return
     folder.mkdir(parents=True, exist_ok=True)
     os.chmod(folder, 0o700)
@@ -313,24 +318,71 @@ def worker_config_path(config: ServerConfig) -> Path:
     return config_folder(config) / "worker.toml"
 
 
-def note_network_unchanged(log: Callable[[str], None]) -> None:
-    """Windows 의 옛 메인이 은퇴를 마쳤을 때(WM99): 방화벽 규칙과 망 범주는 그대로다 — 승격 없이는
-    못 바꾼다. `revert-wanted` 표시를 쓰고, 은퇴 결과에 「바뀌지 않았다」와 되돌리는 명령을 싣는다.
-    「되돌렸다」고는 말하지 않는다. Windows 가 아니면 아무것도 하지 않는다."""
+def ensure_revert_mark(data_dir: Path, log: Callable[[str], None]) -> bool:
+    """Windows 의 옛 메인이 은퇴를 확정했으면 「되돌릴 것이 있다」 표시(`revert-wanted`)를 둔다 —
+    은퇴가 확정되는 모든 길(확인 · 시작할 때 이어 하기 · 은퇴 모드로 다시 뜸 · 정리)이 부른다.
+
+    `handed-over.json` 의 `revert_noted` 가 이미 있으면 다시 쓰지 않는다 — 사용자가
+    `rcm setup --revert-network` 으로 되돌려 표시를 지운 뒤에 되살리지 않는다(C1). 표시를 못 쓰면
+    `revert_noted` 를 적지 않고 거짓을 돌려준다 — 다음 길이 다시 해 본다. Windows 가 아니면 할 일이
+    없다."""
     if not winapi.IS_WINDOWS:
-        return
+        return True
+    marker = read_marker(data_dir)
+    if marker is None or marker.get("revert_noted") is True:
+        return marker is not None
     from remote_ci_monitor import paths
     from remote_ci_monitor import setup as rcm_setup
-    from remote_ci_monitor.core import setup as core_setup
 
-    marked = False
-    try:
+    try:  # mutcheck: win-retirement-skips-revert-mark
         rcm_setup.mark_revert()
-        marked = True
     except (OSError, paths.Moving) as e:
         log(f"retirement: could not write the revert-wanted mark ({e})")
+        return False
+    try:
+        update_marker(data_dir, revert_noted=True)
+    except OSError as e:
+        log(f"retirement: the mark is written, but handed-over.json does not say so ({e})")
+    return True
+
+
+def note_network_unchanged(log: Callable[[str], None], data_dir: Path) -> None:
+    """Windows 의 옛 메인이 은퇴를 마쳤을 때(WM99): 방화벽 규칙과 망 범주는 그대로다 — 승격 없이는
+    못 바꾼다. 표시를 두고, 은퇴 결과에 「바뀌지 않았다」와 되돌리는 명령을 **늘** 싣는다 — 표시를
+    못 썼어도 명령은 말한다(C3). 「되돌렸다」고는 말하지 않는다. Windows 가 아니면 아무것도 하지
+    않는다."""
+    if not winapi.IS_WINDOWS:
+        return
+    from remote_ci_monitor.core import setup as core_setup
+
+    marked = ensure_revert_mark(data_dir, log)
     for line in core_setup.network_unchanged_lines(marked=marked):
         log(f"retirement: {line}")
+
+
+def retirement_unprepared(config: ServerConfig) -> str | None:
+    """Windows 의 메인이 승인 없이 은퇴할 수 없는 까닭 — 서브가 될 때 띄울 워커 작업이 미리 등록돼
+    있지 않다. 준비됐으면(또는 Windows 가 아니면) None. 읽지 못하면 준비됐다고 하지 않는다."""
+    if not winapi.IS_WINDOWS:
+        return None
+    from remote_ci_monitor import install
+
+    return install.prepared_task_problem(
+        worker_service_label(), role="worker", config=worker_config_path(config)
+    )
+
+
+def _not_prepared(why: str) -> Exception:
+    from remote_ci_monitor.core import setup as core_setup
+
+    return _api_error(
+        409,
+        f"this computer cannot retire as the coordinator without administrator rights: {why}; "
+        f"run `{core_setup.PREPARE_WORKER_COMMAND}` once (it asks for administrator permission), "
+        "then offer the handover again",
+        code="handover_not_prepared",
+        reason=why,
+    )
 
 
 def _manager() -> str | None:
@@ -380,7 +432,7 @@ def become_sub(
     marker: dict[str, Any],
     pair_key: bytes,
     log: Callable[[str], None],
-) -> None:
+) -> bool:
     """은퇴 ⑥ — `self-worker.json` 으로 `worker.toml` 을 쓰고 워커 서비스를 올린다(결정 592).
 
     여러 번 해도 결과가 같다: 이미 같은 `worker.toml` 이 있으면 다시 쓰지 않고, 다른 것이면
@@ -406,7 +458,7 @@ def become_sub(
         to_url=to_url,
         token=sealed["token"],
         pair_secret=secret,
-        lanes=config.server.lanes,
+        lanes=max(1, int(config.server.lanes)),  # 서버만 돌던 컴퓨터는 0 이다 — 워커는 1 이상(B4)
         name=sealed["name"],
         data_dir=str(worker_data),
     )
@@ -445,6 +497,8 @@ def become_sub(
     if manager is None:
         raise OSError("no service manager on this computer — cannot start the worker service")
     label = worker_service_label()
+    if manager == core_setup.TASK:
+        return _activate_worker_task(hid, label, target, to_url, data_dir, log)
     rcm, _ = rcm_setup.find_rcm()
     home = install.SYSTEM.home()
     log_file = rcm_setup.service_log_dir(manager, home) / core_setup.log_file_name(label)
@@ -464,6 +518,34 @@ def become_sub(
     # mutcheck: m9-retired-server-service-disabled
     update_marker(data_dir, became_sub_at=iso(datetime.now().astimezone()))
     log(f"handover {hid}: this computer is now a worker of {to_url}")
+    return True
+
+
+def _activate_worker_task(
+    hid: str, label: str, target: Path, to_url: str, data_dir: Path, log: Callable[[str], None]
+) -> bool:
+    """Windows: 미리 등록된 워커 작업을 승인 없이 띄운다(D1). 못 띄우면 복구 방법을 로그에 남기고
+    거짓이다 — 예외로 서버를 끝내지 않는다."""
+    from remote_ci_monitor import install
+    from remote_ci_monitor.core import setup as core_setup
+
+    why = install.prepared_task_problem(label, role="worker", config=target)
+    if why is None:
+        try:  # mutcheck: win-retirement-activation-raises
+            install.start_prepared_task(label, role="worker", config=target)
+        except install.ServiceError as e:
+            why = str(e)
+    if why is not None:
+        log(
+            f"handover {hid}: could not start the worker task ({why}); the worker config is "
+            f"written, so the task starts at the next boot — start it now with "
+            f"`schtasks /Run /TN {label}`, or run `{core_setup.PREPARE_WORKER_COMMAND}` once if "
+            "the task is missing"
+        )
+        return False
+    update_marker(data_dir, became_sub_at=iso(datetime.now().astimezone()))
+    log(f"handover {hid}: this computer is now a worker of {to_url}")
+    return True
 
 
 # ── 서버가 뜨기 전(⓪)과 DB 를 연 뒤(③) ─────────────────────────────────────────
@@ -489,6 +571,7 @@ def pre_serve(
         return PreServe()
     # mutcheck: m9-stale-marker-ignores-sub-mark
     if marker.get("became_sub_at"):  # ⑥ 이 끝났다 — 지워지지 않는 증거다(A-9)
+        ensure_revert_mark(data_dir, log)  # 앞서 못 쓴 표시를 다시 써 본다
         return _retired_or_gone(config, marker)
     hid = str(marker["id"])
     row: dict[str, Any] | None = None
@@ -510,6 +593,7 @@ def pre_serve(
     if row is None and not has_sealed_worker:  # 낡은 표식(A-8) — 메인으로 뜬다
         move_marker_stale(data_dir, marker, log)
         return PreServe()
+    ensure_revert_mark(data_dir, log)  # 은퇴가 확정됐다 — 워커를 띄우기 전에(C1)
     try:
         # mutcheck: m9-retired-restart-skips-sub
         become_sub(config, marker, pair_key_loader(), log)
@@ -677,6 +761,8 @@ class HandoverMixin:
         self.handover_grace_seconds = ch.GRACE_SECONDS
         #: `serve()` 가 채운다 — 은퇴가 끝나면 서버 루프를 멈추라고 알린다
         self.handover_on_retired: Callable[[str, int | None], None] | None = None
+        #: Windows 의 메인이 승인 없이 서브가 될 수 없는 까닭(없으면 None) — `serve()` 가 채운다
+        self.handover_windows_problem: Callable[[], str | None] = lambda: None
         self.handover_result: tuple[str, int | None] | None = None
         self.handover_self_name_fn: Callable[[], str] = self._default_self_name
         #: ③ 의 판정 — `serve()` 가 DB 를 연 뒤 채운다. 비어 있으면(직접 만든 App) `start` 가 채운다
@@ -906,6 +992,9 @@ class HandoverMixin:
                 code="handover_bad_target",
                 reason=reason,
             )
+        why = self.handover_windows_problem()
+        if why is not None:  # Windows 의 메인은 승인 없이 서브가 될 준비가 돼 있어야 한다(D1)
+            raise _not_prepared(why)
         hid = secrets.token_hex(8)
         folder = handover_dir(self.config.data_dir, hid)
         retire = secrets.token_bytes(32)
@@ -1232,6 +1321,9 @@ class HandoverMixin:
             secret = self._read_secret(hid, RETIRE_SECRET_FILE)
             if secret is None:
                 raise _api_error(409, "no such handover", code=ch.CODE_NO_HANDOVER)
+            why = self.handover_windows_problem()  # mutcheck: win-retire-skips-preparation-check
+            if why is not None:  # 승인 없이 서브가 될 수 없으면 은퇴를 확정하지 않는다(C2)
+                raise _not_prepared(why)
             marker = {
                 "v": 1,
                 "kind": ch.KIND_HANDOVER,
@@ -1261,6 +1353,7 @@ class HandoverMixin:
                 raise _api_error(409, "no such handover", code=ch.CODE_NO_HANDOVER)
         self._handover_retired_here = True
         self.log(f"handover {hid}: retired ({via})")
+        ensure_revert_mark(self.config.data_dir, self.log)  # 확정됐다 — 유예 중에 죽어도 남는다(C1)
         self._after_retire(hid)
         return secret
 
@@ -1292,7 +1385,7 @@ class HandoverMixin:
             self.log(f"handover {hid}: could not become a worker — {type(e).__name__}: {e}")
             self._finished("exit", 1)  # mutcheck: m9-sub-service-failure-exits-0
             return False
-        note_network_unchanged(self.log)  # type: ignore[attr-defined]
+        note_network_unchanged(self.log, self.config.data_dir)  # type: ignore[attr-defined]
         self._finished("retired", None)
         return True
 

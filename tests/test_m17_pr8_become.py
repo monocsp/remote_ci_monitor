@@ -304,7 +304,9 @@ def test_wm99_the_wording_never_claims_a_revert_and_names_the_elevated_command()
     text = " ".join(lines).lower()
     assert "unchanged" in text and "rcm setup --revert-network" in text
     assert "reverted" not in text and "were removed" not in text
-    assert "rcm setup --revert-network" not in " ".join(core.network_unchanged_lines(marked=False))
+    # 표시를 못 써도 명령은 말한다(C3) — 표시가 없다는 말은 따로 한다
+    unmarked = " ".join(core.network_unchanged_lines(marked=False))
+    assert "rcm setup --revert-network" in unmarked and "could not be written" in unmarked
 
 
 def test_wm99_the_mark_is_written_where_the_next_setup_looks_for_it(iso, tmp_path):

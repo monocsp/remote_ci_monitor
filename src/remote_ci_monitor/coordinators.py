@@ -47,6 +47,7 @@ from remote_ci_monitor.handover import (
     _config_guard,
     _manager,
     config_folder,
+    ensure_revert_mark,
     read_marker,
     worker_config_path,
     worker_service_label,
@@ -317,6 +318,7 @@ def retire_on_start(
             cur["state"] = ch.RETIRED
             tx.put(cur)
     log(f"handover {hid}: retired (seen_target)")
+    ensure_revert_mark(config.data_dir, log)  # 확정됐다 — 워커를 띄우기 전에(C1)
     become_sub(config, marker, pair_key, log)
     return read_marker(config.data_dir) or marker
 

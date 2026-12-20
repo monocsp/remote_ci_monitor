@@ -219,6 +219,7 @@ from remote_ci_monitor.handover import (
     HandoverHandlerMixin,
     HandoverMixin,
     pre_serve,
+    retirement_unprepared,
     startup_check,
 )
 from remote_ci_monitor.hostsample import HostSampler
@@ -8902,6 +8903,7 @@ def serve(
         threading.Thread(target=httpd.shutdown, daemon=True).start()
 
     app.handover_on_retired = _retired
+    app.handover_windows_problem = lambda: retirement_unprepared(config)
     progress.step("presets", _presets_detail(config))
     app.start(progress=progress)
     host, port = httpd.server_address[0], httpd.server_address[1]

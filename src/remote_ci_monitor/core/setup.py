@@ -696,15 +696,20 @@ PREPARE_WORKER_COMMAND = "rcm setup --prepare worker"
 
 def network_unchanged_lines(*, marked: bool) -> tuple[str, ...]:
     """은퇴 결과와 `rcm doctor` 가 Windows 에서 하는 말: 방화벽 규칙과 망 범주는 그대로 있고
-    (되돌리지 않았다) 되돌리는 명령은 이것이다. `marked` 는 `revert-wanted` 표시가 있다는 뜻이다."""
+    (되돌리지 않았다) 되돌리는 명령은 이것이다. 명령은 늘 말한다. `marked` 는 `revert-wanted` 표시가
+    있다는 뜻이고 아니면 표시를 못 썼다는 말을 따로 더한다(C3)."""
     lines = [
         "the firewall rules and the network category rcm set up on this computer are unchanged "
-        "— changing them needs an administrator, and this step has none"
+        "— changing them needs an administrator, and this step has none",
+        f"to remove them, run `{REVERT_NETWORK_COMMAND}` (it asks for administrator "
+        "permission once)",
     ]
     if marked:
+        lines.append("the next `rcm setup` on this computer will remind you of it")
+    else:
         lines.append(
-            f"to remove them, run `{REVERT_NETWORK_COMMAND}` (it asks for administrator "
-            "permission once)"
+            "the revert-wanted mark could not be written, so nothing will remind you — "
+            "run the command above yourself"
         )
     return tuple(lines)
 

@@ -34,7 +34,9 @@ from remote_ci_monitor.core.status import iso
 from remote_ci_monitor.handover import (
     IN_FILE,
     MARKER_FILE,
+    ensure_revert_mark,
     plain_file_index,
+    private_folder,
     read_json_file,
     read_marker,
     update_in_file,
@@ -842,7 +844,8 @@ class HandoverRunner:
     def _do_copy(self) -> None:
         self._await(("copying", "draining", "sealed"))
         self._begin_finishing()
-        self._staging().mkdir(parents=True, exist_ok=True)
+        # 평문 DB 와 파일을 받는 곳이다 — Windows 는 첫 바이트부터 이 계정만 연다(B3)
+        private_folder(self._staging())  # mutcheck: win-staging-folder-is-public
         self._sync_files("copy")
         self._phase = "copied"
         self.deps.stage("copy_done")
@@ -1440,6 +1443,7 @@ def clean_retired_server(path: Path, log: Callable[[str], None] | None = None) -
     if marker is None:
         say("retired server cleanup: handed-over.json is missing — nothing was removed")
         return False
+    ensure_revert_mark(data, say)  # 앞서 못 쓴 「되돌릴 것이 있다」 표시를 마지막으로 다시 써 본다
     # mutcheck: m9-cleanup-skips-sub-mark
     if not marker.get("became_sub_at"):
         try:
