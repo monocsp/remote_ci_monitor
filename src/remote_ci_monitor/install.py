@@ -378,7 +378,9 @@ def prepared_task_problem(label: str, *, role: str, config: Path | str) -> str |
         return f"the task {label} does not run {what} the way rcm sets it up"
     if not _same_config(line.config, str(config)):
         return f"the task {label} points at {line.config}, not at {config}"
-    return _differs_from_registered(label, facts, role=role, config=config)
+    return _differs_from_registered(  # mutcheck: win-prepared-ignores-registered-differences
+        label, facts, role=role, config=config
+    )
 
 
 def _differs_from_registered(
@@ -438,7 +440,7 @@ def prepared_ports_live(
             rule = read(name)  # 읽지 못하면 `OSError` — 준비됐다고 하지 않는다
             if rule is None:
                 why = f"firewall rule {name} is gone"
-            elif elevated.rule_differences(name, rule):
+            elif elevated.rule_differences(name, rule):  # mutcheck: win-ports-changed-rule-ok
                 why = f"firewall rule {name} is not as rcm made it"
             if why:
                 break
@@ -446,7 +448,7 @@ def prepared_ports_live(
             ready.append(port)
         else:
             spoiled.append(why)
-    if recorded and not ready:
+    if recorded and not ready:  # mutcheck: win-prepared-ports-all-spoiled-is-ready
         raise OSError("; ".join(spoiled))
     return ready
 

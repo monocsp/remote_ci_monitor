@@ -201,7 +201,7 @@ def _end_task(label: str) -> None:
         worker_keeper.deactivate("serve")
     except OSError as e:
         off = e  # 그래도 멈춘다 — 못 지운 것은 아래에서 알린다
-    install.end_owned_task(label)
+    install.end_owned_task(label)  # mutcheck: win-rollback-stops-a-foreign-task
     if off is not None:
         raise install.ServiceError(f"could not turn the server task off ({off})")
 
@@ -680,10 +680,12 @@ class HandoverRunner:
         """준비를 마치려고 돌릴 명령 — 옛 메인이 쓰던 기본이 아닌 포트와 기본이 아닌 설정 자리를
         싣는다(명령이 다른 설정이나 포트를 준비하면 거절이 되풀이된다, R13)."""
         command = core_setup.PREPARE_MAIN_COMMAND
-        if port is not None and int(port) != PORT_FIRST:
-            command += f" --port {int(port)}"
+        other_port = port is not None and int(port) != PORT_FIRST
+        if other_port:  # mutcheck: win-prepare-command-lacks-the-port
+            command += f" --port {int(port or 0)}"
         target = self.config_dir / "server.toml"
         default = paths.config_dir() / "server.toml"
+        # mutcheck: win-prepare-command-lacks-the-config
         if os.path.normcase(os.path.normpath(target)) != os.path.normcase(
             os.path.normpath(default)
         ):
@@ -705,11 +707,11 @@ class HandoverRunner:
         하지 않는다(D1)."""
         try:
             ports = self.deps.prepared_ports()
-        except OSError as e:
+        except OSError as e:  # mutcheck: win-prepared-ports-unreadable-is-prepared
             raise self._unprepared(
                 f"the prepared firewall rules cannot be read or are not as setup made them ({e})"
             ) from None
-        if not ports:
+        if not ports:  # mutcheck: win-prepared-ports-empty-is-prepared
             raise self._unprepared("no firewall rule is prepared for a server port")
         why = self.deps.task_problem(
             self._server_label(), "serve", self.config_dir / "server.toml"
@@ -1338,7 +1340,8 @@ class HandoverRunner:
         except OSError as e:
             self._log(f"handover {self.hid}: the firewall rules cannot be read now — {e}")
             raise _Rollback(CODE_NOT_PENDING) from e
-        if int(self.state["port"]) not in ports:
+        unprepared_port = int(self.state["port"]) not in ports
+        if unprepared_port:  # mutcheck: win-services-step-skips-the-port-recheck
             self._log(f"handover {self.hid}: port {self.state['port']} has no prepared rule now")
             raise _Rollback(CODE_NOT_PENDING)
         if self.state.get("retired_main") is not None:
@@ -1468,14 +1471,12 @@ class HandoverRunner:
                         f"({e.strerror or e}) — the old coordinator retired, so nothing is "
                         "rolled back; trying again"
                     )
-                if (
-                    now - failing_since >= CONFIRM_GIVE_UP_SECONDS
-                ):  # mutcheck: m9-proof-write-rolls-back
+                if now - failing_since >= CONFIRM_GIVE_UP_SECONDS:
                     self._log(
                         f"handover {self.hid}: still cannot write it — the run file stays, the "
                         "next run asks the old coordinator for the proof again"
                     )
-                    raise _Stopped from e
+                    raise _Stopped from e  # mutcheck: m9-proof-write-rolls-back
                 self._sleep(RETRY_SECONDS)
 
     def _leave_run(self, why: str) -> None:
@@ -1831,7 +1832,7 @@ def _watch(
             waited += CLI_POLL_SECONDS
             doc = admin.handover_get()
             cur = doc.get("handover")
-            if cur is None:
+            if cur is None:  # mutcheck: win-cli-ignores-the-refusal-in-last
                 # 대상이 거절해 서버가 이 교체를 접었다 — 결과는 `last` 에 있다(R13)
                 done = doc.get("last") or {}
                 if done.get("id") == hid and done.get("code"):

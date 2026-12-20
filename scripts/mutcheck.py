@@ -20172,8 +20172,12 @@ MUTANTS = (
         # 부팅이 아니라 로그인할 때 뜬다(NW58)
         name="win-task-logon-trigger",
         path="src/remote_ci_monitor/core/setup.py",
-        old=("    <BootTrigger>\n      <Enabled>true</Enabled>\n    </BootTrigger>\n"),
-        new=("    <LogonTrigger>\n      <Enabled>true</Enabled>\n    </LogonTrigger>\n"),
+        old=(
+            "    <BootTrigger>\n      <Enabled>true</Enabled>\n    </BootTrigger>{registration}\n"
+        ),
+        new=(
+            "    <LogonTrigger>\n      <Enabled>true</Enabled>\n    </LogonTrigger>{registration}\n"
+        ),
         tests=(
             "tests/test_win_autostart.py::test_nw58_setup_writes_a_boot_task_and_registers_nothing",
         ),
@@ -28199,7 +28203,7 @@ MUTANTS = (
             "            # mutcheck: m9-live-resume-s"
             "kips-old-worker\n"
             "            finish_live_services(infile,"
-            " self.log)  # ③\n"
+            " self.log, worker_config_path(self.config))  # ③\n"
         ),
         new="            pass\n",
         tests=(
@@ -29025,7 +29029,8 @@ MUTANTS = (
             "        if usable(plan_port) and self.deps.port_free(plan_port):\n"
             "            return plan_port\n"
         ),
-        new=("        if True:\n            return plan_port\n"),
+        # 한 조건만 뺀다(`port_free`) — 준비된 규칙을 보는 `usable` 은 그대로다
+        new=("        if usable(plan_port):\n            return plan_port\n"),
         tests=(
             "tests/test_e2e_handover.py::test_ho111_a_busy_port_is_not_reused_and_the_chosen_one_can_be_bound",
         ),
@@ -37943,7 +37948,8 @@ MUTANTS = (
         name="win-first-main-ignores-rule-port",
         path="src/remote_ci_monitor/core/setup.py",
         old="    return _port_hit(rule.local_port, local_port)  # mutcheck: win-first-main-ignores-rule-port\n",  # noqa: E501
-        new="    return True\n",
+        # 5353 만 막는 규칙을 보지 않는 예외는 그대로 두고 응답 포트와의 견줌만 뺀다
+        new="    return _port_hit(rule.local_port, None)\n",
         tests=(
             "tests/test_m17_pr8_round1_first_main.py::test_wm162_a_rule_on_a_single_low_port_matters_only_when_that_is_the_port",
         ),
@@ -38023,8 +38029,8 @@ MUTANTS = (
         # M17 PR8 1라운드 B1 — 물려 내리는 교체가 미리 등록된 작업을 지운다
         name="win-rollback-deletes-prepared-task",
         path="src/remote_ci_monitor/become.py",
-        old='            if self.state.get("task_touched"):  # mutcheck: win-rollback-deletes-prepared-task\n                with contextlib.suppress(Exception):\n                    self.deps.end_task(self._server_label())\n',  # noqa: E501
-        new='            if self.state.get("task_touched"):\n                with contextlib.suppress(Exception):\n                    install.remove_service(self._server_label(), manager="task")\n',  # noqa: E501
+        old='            if self.state.get("task_touched"):  # mutcheck: win-rollback-deletes-prepared-task\n                try:\n                    self.deps.end_task(self._server_label())\n',  # noqa: E501
+        new='            if self.state.get("task_touched"):\n                with contextlib.suppress(Exception):\n                    install.remove_service(self._server_label(), manager=core_setup.TASK)\n                try:\n                    self.deps.end_task(self._server_label())\n',  # noqa: E501
         tests=(
             "tests/test_m17_pr8_round1_become.py::test_b1_a_rolled_back_windows_handover_stops_the_prepared_task_and_never_deletes_it",
         ),
@@ -38053,8 +38059,8 @@ MUTANTS = (
         # M17 PR8 1라운드 B — 워커 작업을 못 띄운 은퇴가 서버를 예외로 끝낸다
         name="win-retirement-activation-raises",
         path="src/remote_ci_monitor/handover.py",
-        old='        try:  # mutcheck: win-retirement-activation-raises\n            install.start_prepared_task(label, role="worker", config=target)\n        except install.ServiceError as e:\n',  # noqa: E501
-        new='        try:\n            install.start_prepared_task(label, role="worker", config=target)\n        except KeyError as e:\n',  # noqa: E501
+        old="    try:  # mutcheck: win-retirement-activation-raises\n        activate_worker_task(label, target)\n    except (install.ServiceError, OSError) as e:\n",  # noqa: E501
+        new="    try:\n        activate_worker_task(label, target)\n    except KeyError as e:\n",
         tests=(
             "tests/test_m17_pr8_round1_handover.py::test_d1_an_activation_that_fails_does_not_end_the_server_and_says_how_to_recover",
         ),
@@ -38117,6 +38123,447 @@ MUTANTS = (
         new='            label = label or setup_core.default_label("worker")\n',
         tests=(
             "tests/test_m17_pr8_round1_doctor.py::test_d5_without_a_staged_file_the_standard_server_label_is_asked",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 3라운드 R1 — 새 메인이 된 컴퓨터의 옛 워커 지킴이가 다시 뜬다
+        name="win-left-worker-keeper-restarts",
+        path="src/remote_ci_monitor/worker_keeper.py",
+        old="        # mutcheck: win-left-worker-keeper-restarts\n        if is_left(role, config, environ=source, home=Path(profile)):\n",  # noqa: E501
+        new="        if False:\n",
+        tests=(
+            "tests/test_m17_pr8_round2_standby.py::test_r1_a_plain_keeper_of_a_role_the_computer_left_starts_nothing",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 3라운드 R4 — 활성 표시가 없는 대기 지킴이도 뜬다
+        name="win-standby-keeper-starts-without-activation",
+        path="src/remote_ci_monitor/worker_keeper.py",
+        old="        # mutcheck: win-standby-keeper-starts-without-activation\n        if standby and not is_active(role, config, environ=source, home=Path(profile)):\n",  # noqa: E501
+        new="        if False:\n",
+        tests=(
+            "tests/test_m17_pr8_round2_standby.py::test_r4_a_standby_keeper_whose_config_is_there_but_is_not_activated_starts_nothing",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 3라운드 R4 — 준비된 작업을 띄우기 전에 활성 표시를 쓰지 않는다
+        name="win-activation-mark-not-written",
+        path="src/remote_ci_monitor/install.py",
+        old="        worker_keeper.activate(role, config)  # mutcheck: win-activation-mark-not-written\n",  # noqa: E501
+        new="        pass\n",
+        tests=(
+            "tests/test_m17_pr8_round2_become.py::test_r11_the_services_step_activates_the_standby_server_task_before_it_runs_it",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 3라운드 R5 — 등록된 작업과 다른 점을 보지 않고 준비됐다고 한다
+        name="win-prepared-ignores-registered-differences",
+        path="src/remote_ci_monitor/install.py",
+        old="    return _differs_from_registered(  # mutcheck: win-prepared-ignores-registered-differences\n        label, facts, role=role, config=config\n    )\n",  # noqa: E501
+        new="    return None\n",
+        tests=(
+            "tests/test_m17_pr8_round2_standby.py::test_r5_a_task_that_is_not_what_rcm_registers_is_not_prepared",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 3라운드 R6 — 바뀐 방화벽 규칙을 준비됐다고 한다
+        name="win-ports-changed-rule-ok",
+        path="src/remote_ci_monitor/install.py",
+        old="            elif elevated.rule_differences(name, rule):  # mutcheck: win-ports-changed-rule-ok\n",  # noqa: E501
+        new="            elif False:\n",
+        tests=(
+            "tests/test_m17_pr8_round2_standby.py::test_r6_a_rule_removed_or_changed_behind_rcms_back_makes_the_port_unprepared",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 3라운드 R6 — 기록된 포트의 규칙이 모두 망가져도 준비된 포트 목록을 돌려준다
+        name="win-prepared-ports-all-spoiled-is-ready",
+        path="src/remote_ci_monitor/install.py",
+        old="    if recorded and not ready:  # mutcheck: win-prepared-ports-all-spoiled-is-ready\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_m17_pr8_round2_standby.py::test_r6_a_rule_removed_or_changed_behind_rcms_back_makes_the_port_unprepared",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 3라운드 R6 — 준비된 포트를 서비스 단계에서 다시 읽지 않는다
+        name="win-services-step-skips-the-port-recheck",
+        path="src/remote_ci_monitor/become.py",
+        old="        if unprepared_port:  # mutcheck: win-services-step-skips-the-port-recheck\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_m17_pr8_round2_become.py::test_r6_a_port_whose_rule_vanishes_after_the_check_is_not_started",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 3라운드 R6 — 읽지 못한 규칙을 준비됐다고 읽는다
+        name="win-prepared-ports-unreadable-is-prepared",
+        path="src/remote_ci_monitor/become.py",
+        old="        except OSError as e:  # mutcheck: win-prepared-ports-unreadable-is-prepared\n",
+        new="        except KeyError as e:\n",
+        tests=(
+            "tests/test_m17_pr8_round1_become.py::test_d1_a_record_that_cannot_be_read_is_not_read_as_prepared",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 3라운드 R6 — 준비된 포트가 하나도 없는데 거절하지 않는다
+        name="win-prepared-ports-empty-is-prepared",
+        path="src/remote_ci_monitor/become.py",
+        old="        if not ports:  # mutcheck: win-prepared-ports-empty-is-prepared\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_m17_pr8_round1_become.py::test_d1_a_windows_target_with_no_prepared_port_is_refused_and_told_what_to_run",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 3라운드 R7 — 처음 설치가 --prepare 가 둔 대기 작업을 낯선 작업으로 거절한다
+        name="win-prepared-twin-refused-by-first-install",
+        path="src/remote_ci_monitor/setup.py",
+        old="    if twin:  # mutcheck: win-prepared-twin-refused-by-first-install\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_m17_pr8_round2_standby.py::test_r7_a_normal_server_setup_accepts_the_standby_task_prepare_left_behind",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 3라운드 R7 — 승격된 단계가 대기 작업을 보통 작업으로 바꾸지 않는다
+        name="win-elevated-twin-not-replaced",
+        path="src/remote_ci_monitor/elevated.py",
+        old="            twin = found is not None and keeper_twins(  # mutcheck: win-elevated-twin-not-replaced\n                found, wanted, self.world.account_sid\n            )\n",  # noqa: E501
+        new="            twin = False\n",
+        tests=(
+            "tests/test_m17_pr8_round2_standby.py::test_r7_the_elevated_step_replaces_a_standby_server_task_with_the_plain_one",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 3라운드 R7 — --prepare 가 설정 잠금을 쥐지 않는다
+        name="win-prepare-skips-the-config-lock",
+        path="src/remote_ci_monitor/setup.py",
+        old='        # mutcheck: win-prepare-skips-the-config-lock\n        with config_lock.hold(\n            config,\n            say=lambda line: _say(world, f"rcm: {line}"),\n            required=True,\n            stop=lambda: True,\n        ):\n',  # noqa: E501
+        new="        with contextlib.nullcontext():\n",
+        tests=(
+            "tests/test_m17_pr8_round2_standby.py::test_r7_prepare_holds_the_config_lock_through_the_administrator_wait",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 3라운드 R8 — 은퇴할 때의 준비 거절이 봉인을 그대로 둔다
+        name="win-late-refusal-keeps-the-seal",
+        path="src/remote_ci_monitor/handover.py",
+        old="                    self._cancel(hid, code=refusal)  # mutcheck: win-late-refusal-keeps-the-seal\n",  # noqa: E501
+        new="                    pass\n",
+        tests=(
+            "tests/test_m17_pr8_round2_become.py::test_r8_the_old_coordinator_cancels_by_itself_when_the_targets_abort_never_arrives",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 3라운드 R9 — 확정된 교체의 증명을 못 써도 대상을 되돌린다
+        name="m9-proof-write-rolls-back",
+        path="src/remote_ci_monitor/become.py",
+        old="                    raise _Stopped from e  # mutcheck: m9-proof-write-rolls-back\n",
+        new="                    raise _Rollback(CODE_NOT_PENDING) from e\n",
+        tests=(
+            "tests/test_m17_pr8_round2_become.py::test_r9_a_failure_that_does_not_clear_does_not_roll_back_a_committed_handover",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 3라운드 R10 — 되돌림이 멈춘 서비스 호출을 기다리지 않고 작업을 멈춘다
+        name="win-rollback-does-not-wait-for-the-call",
+        path="src/remote_ci_monitor/become.py",
+        old="            if self.deps.mono_fn() >= deadline:  # mutcheck: win-rollback-does-not-wait-for-the-call\n",  # noqa: E501
+        new="            if True:\n",
+        tests=(
+            "tests/test_m17_pr8_round2_become.py::test_r10_a_rollback_waits_for_the_stuck_call_before_it_stops_the_task",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 3라운드 R11 — 되돌림이 활성 표시를 끄지 않는다
+        name="win-rollback-leaves-the-activation",
+        path="src/remote_ci_monitor/become.py",
+        old='    try:  # mutcheck: win-rollback-leaves-the-activation\n        worker_keeper.deactivate("serve")\n',  # noqa: E501
+        new="    try:\n        pass\n",
+        tests=(
+            "tests/test_m17_pr8_round2_become.py::test_r11_the_rollback_turns_the_activation_off_before_it_stops_the_task",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 3라운드 R11 — 되돌림이 우리 것이 아닌 작업도 멈춘다
+        name="win-rollback-stops-a-foreign-task",
+        path="src/remote_ci_monitor/become.py",
+        old="    install.end_owned_task(label)  # mutcheck: win-rollback-stops-a-foreign-task\n",
+        new="    install.end_prepared_task(label)\n",
+        tests=(
+            "tests/test_m17_pr8_round2_become.py::test_r11_a_task_that_is_not_ours_is_not_stopped_by_the_rollback",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 3라운드 R11 — 되돌리지 못한 것이 남았는데 실행 기록을 지운다
+        name="win-rollback-drops-the-record-unrestored",
+        path="src/remote_ci_monitor/become.py",
+        old="        if not restored:  # mutcheck: win-rollback-drops-the-record-unrestored\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_m17_pr8_round2_become.py::test_r11_a_restore_that_fails_keeps_the_run_file_and_the_next_runner_finishes_it",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 3라운드 R12 — 받는 폴더가 링크여도 쓴다
+        name="win-staging-link-accepted",
+        path="src/remote_ci_monitor/become.py",
+        old="            if _is_link(folder):  # mutcheck: win-staging-link-accepted\n",
+        new="            if False:\n",
+        tests=(
+            "tests/test_m17_pr8_round2_staging.py::test_r12_a_staging_folder_that_is_a_link_is_refused_and_nothing_is_written_through_it",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 3라운드 R12 — 이어 받을 때 받는 폴더를 다시 비공개로 하지 않는다
+        name="win-staging-not-checked-on-resume",
+        path="src/remote_ci_monitor/become.py",
+        old="        private_folder(staging)  # mutcheck: win-staging-not-checked-on-resume\n",
+        new="        pass\n",
+        tests=(
+            "tests/test_m17_pr8_round2_staging.py::test_r12_the_staging_folder_is_checked_again_before_the_sealed_fetch",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 3라운드 R12 — 다운로드가 이미 있는 임시 이름을 잘라 쓴다
+        name="handover-part-reuses-the-name",
+        path="src/remote_ci_monitor/client.py",
+        old='                with part.open("xb") as fh:  # mutcheck: handover-part-reuses-the-name\n',  # noqa: E501
+        new='                with part.open("wb") as fh:\n',
+        tests=(
+            "tests/test_m17_pr8_round2_staging.py::test_r12_a_part_name_that_is_already_taken_is_never_written_into",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 3라운드 R13 — CLI 가 `last` 에 있는 대상의 거절을 읽지 않는다
+        name="win-cli-ignores-the-refusal-in-last",
+        path="src/remote_ci_monitor/become.py",
+        old="            if cur is None:  # mutcheck: win-cli-ignores-the-refusal-in-last\n",
+        new="            if False:\n",
+        tests=(
+            "tests/test_m17_pr8_round2_become.py::test_r13_a_refusal_that_moved_to_last_is_shown_with_its_reason_and_command",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 3라운드 R13 — 준비 명령에 옛 메인의 포트를 싣지 않는다
+        name="win-prepare-command-lacks-the-port",
+        path="src/remote_ci_monitor/become.py",
+        old="        if other_port:  # mutcheck: win-prepare-command-lacks-the-port\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_m17_pr8_round2_become.py::test_r13_the_recovery_command_carries_the_retired_port_and_a_custom_config",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 3라운드 R13 — 준비 명령에 기본이 아닌 설정 자리를 싣지 않는다
+        name="win-prepare-command-lacks-the-config",
+        path="src/remote_ci_monitor/become.py",
+        old="        # mutcheck: win-prepare-command-lacks-the-config\n        if os.path.normcase(os.path.normpath(target)) != os.path.normcase(\n",  # noqa: E501
+        new="        if False and os.path.normcase(os.path.normpath(target)) != os.path.normcase(\n",  # noqa: E501
+        tests=(
+            "tests/test_m17_pr8_round2_become.py::test_r13_the_recovery_command_carries_the_retired_port_and_a_custom_config",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 3라운드 R14 — 다시 메인으로 남은 컴퓨터가 낡은 되돌리기 알림을 지우지 않는다
+        name="win-remain-main-keeps-revert-reminder",
+        path="src/remote_ci_monitor/become.py",
+        old="        try:  # mutcheck: win-remain-main-keeps-revert-reminder\n            rcm_setup.clear_revert()\n",  # noqa: E501
+        new="        try:\n            pass\n",
+        tests=(
+            "tests/test_m17_pr8_round2_become.py::test_r14_a_retired_main_that_becomes_main_again_drops_the_stale_revert_reminder",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 3라운드 R14 — 은퇴 확정이 망이 그대로라는 말과 표시를 남기지 않는다
+        name="win-confirm-says-nothing-about-the-network",
+        path="src/remote_ci_monitor/handover.py",
+        old="        note_network_unchanged(  # mutcheck: win-confirm-says-nothing-about-the-network\n            self.log, self.config.data_dir\n        )\n",  # noqa: E501
+        new="        pass\n",
+        tests=(
+            "tests/test_m17_pr8_round2_retire.py::test_r14_the_confirm_itself_says_the_network_is_unchanged_before_any_later_step",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 3라운드 R14 — 되돌린 망을 다시 되돌리라고 표시한다
+        name="win-reverted-network-marked-again",
+        path="src/remote_ci_monitor/handover.py",
+        old='    if rcm_setup.reverted_since(marker.get("at")):  # mutcheck: win-reverted-network-marked-again\n',  # noqa: E501
+        new="    if False:\n",
+        tests=(
+            "tests/test_m17_pr8_round2_retire.py::test_r14_a_reversion_that_was_done_is_not_marked_again_when_the_marker_update_failed",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 3라운드 R14 — --revert-network 가 끝났다는 기록을 남기지 않는다
+        name="win-revert-network-leaves-no-record",
+        path="src/remote_ci_monitor/setup.py",
+        old="        record_reverted()  # mutcheck: win-revert-network-leaves-no-record\n",
+        new="        pass\n",
+        tests=(
+            "tests/test_m17_pr8_round2_retire.py::test_r14_the_revert_command_itself_records_that_it_finished",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 3라운드 R2 — 메인 교체(합치기)가 준비를 보지 않고 행을 만든다
+        name="win-merge-skips-the-preparation-check",
+        path="src/remote_ci_monitor/coordinators.py",
+        old="        why = self.handover_windows_problem()  # type: ignore[attr-defined]  # mutcheck: win-merge-skips-the-preparation-check\n",  # noqa: E501
+        new="        why = None\n",
+        tests=(
+            "tests/test_m17_pr8_round2_merge.py::test_r2_a_merge_without_the_prepared_task_is_refused_before_a_row_is_made",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 3라운드 R2 — 합친 뒤 망이 그대로라는 말과 표시를 남기지 않는다
+        name="win-merge-says-nothing-about-the-network",
+        path="src/remote_ci_monitor/coordinators.py",
+        old="        note_network_unchanged(  # mutcheck: win-merge-says-nothing-about-the-network\n            self.log, self.config.data_dir\n        )\n",  # noqa: E501
+        new="        pass\n",
+        tests=(
+            "tests/test_m17_pr8_round2_merge.py::test_r2_a_finished_merge_writes_the_revert_mark_and_says_the_network_is_unchanged",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 3라운드 R2 — 서버만 돌던 컴퓨터의 합친 워커가 레인 0 을 받는다
+        name="win-merge-worker-gets-zero-lanes",
+        path="src/remote_ci_monitor/coordinators.py",
+        old="        lanes = max(1, int(config.server.lanes))  # mutcheck: win-merge-worker-gets-zero-lanes\n",  # noqa: E501
+        new="        lanes = int(config.server.lanes)\n",
+        tests=(
+            "tests/test_m17_pr8_round2_merge.py::test_r2_the_merge_worker_gets_at_least_one_lane_even_if_the_coordinator_ran_none",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 3라운드 R1 — 서버가 live 가 되면 옛 워커 작업을 지운다
+        name="win-live-removes-the-task",
+        path="src/remote_ci_monitor/handover.py",
+        old="    if task_here and worker_config is not None:  # mutcheck: win-live-removes-the-task\n",  # noqa: E501
+        new="    if False:\n",
+        tests=(
+            "tests/test_m17_pr8_round2_handover.py::test_r1_going_live_stops_the_old_worker_task_and_never_deletes_or_elevates_it",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 3라운드 — 메인이 될 준비를 보지 않고 교체를 제안한다
+        name="win-offer-skips-preparation-check",
+        path="src/remote_ci_monitor/handover.py",
+        old="        why = self.handover_windows_problem()  # mutcheck: win-offer-skips-preparation-check\n",  # noqa: E501
+        new="        why = None\n",
+        tests=(
+            "tests/test_m17_pr8_round1_handover.py::test_d1_a_main_that_is_not_prepared_cannot_even_be_offered_a_handover",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 3라운드 C3 — 표시를 못 쓴 은퇴가 알림이 있을 거라고 약속한다
+        name="win-unmarked-retirement-promises-a-reminder",
+        path="src/remote_ci_monitor/core/setup.py",
+        old="    if marked:  # mutcheck: win-unmarked-retirement-promises-a-reminder\n",
+        new="    if True:\n",
+        tests=(
+            "tests/test_m17_pr8_round1_handover.py::test_c3_the_wording_names_the_command_with_and_without_the_mark",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 3라운드 R15 — 조회에서 내려간 어댑터를 활성으로 믿는다
+        name="win-first-main-ignores-down-adapter",
+        path="src/remote_ci_monitor/core/setup.py",
+        old="        elif not group[0].up:  # mutcheck: win-first-main-ignores-down-adapter\n",
+        new="        elif False:\n",
+        tests=(
+            "tests/test_m17_pr8_round2_network.py::test_r15_an_adapter_the_discovery_calls_active_but_powershell_calls_down_is_unsure",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 3라운드 R15 — 프로필 수와 어긋난 범주를 믿는다
+        name="win-first-main-category-without-profile",
+        path="src/remote_ci_monitor/core/setup.py",
+        old="        # mutcheck: win-first-main-category-without-profile\n        if nic.profile_count is not None and (nic.profile_count == 1) != (nic.category is not None):\n",  # noqa: E501
+        new="        if False:\n",
+        tests=(
+            "tests/test_m17_pr8_round2_network.py::test_r15_a_category_without_a_matching_profile_count_is_unsure",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 3라운드 R15 — 같은 프로필의 방화벽 행이 둘이어도 마지막 것을 믿는다
+        name="win-first-main-last-profile-wins",
+        path="src/remote_ci_monitor/core/setup.py",
+        old="        if (\n            sum(1 for p in view.firewall if p.name == name) > 1\n        ):  # mutcheck: win-first-main-last-profile-wins\n",  # noqa: E501
+        new="        if False:\n",
+        tests=(
+            "tests/test_m17_pr8_round2_network.py::test_r15_two_firewall_rows_for_the_same_profile_are_unsure_not_last_wins",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 3라운드 R15 — 5353 만 막는 규칙도 응답을 막는다고 센다
+        name="win-first-main-5353-rule-counts",
+        path="src/remote_ci_monitor/core/setup.py",
+        old='    if all(t == "5353" for t in tokens):  # mutcheck: win-first-main-5353-rule-counts\n',  # noqa: E501
+        new="    if False:\n",
+        tests=(
+            "tests/test_m17_pr8_first_main.py::test_wm113_the_mdns_5353_inbound_rule_is_not_consulted",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 3라운드 R16 — 작업 목록이 둘째 동작의 지킴이를 보지 않는다
+        name="win-task-inventory-first-action-only",
+        path="src/remote_ci_monitor/setup.py",
+        old="        for _command, arguments in actions:  # mutcheck: win-task-inventory-first-action-only\n",  # noqa: E501
+        new="        for _command, arguments in actions[:1]:\n",
+        tests=(
+            "tests/test_m17_pr8_round2_network.py::test_r16_a_keeper_that_is_the_second_action_of_a_task_is_still_in_the_inventory",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 3라운드 R16 — 잘린 작업 목록을 빈 목록으로 읽는다
+        name="win-task-inventory-partial-is-empty",
+        path="src/remote_ci_monitor/setup.py",
+        old='        len(re.findall(r"<Task\\b", raw)) != len(elements) or core.KEEPER_MODULE in rest\n    ):  # mutcheck: win-task-inventory-partial-is-empty\n',  # noqa: E501
+        new="        False\n    ):\n",
+        tests=(
+            "tests/test_m17_pr8_round2_network.py::test_r16_a_truncated_list_after_a_complete_unrelated_task_is_unreadable_not_empty",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 3라운드 R17 — 글자가 다른 줄도 서버 지킴이로 읽는다
+        name="win-doctor-loose-keeper-line",
+        path="src/remote_ci_monitor/doctor.py",
+        old='    if keeper is None or keeper.role != "serve":  # mutcheck: win-doctor-loose-keeper-line\n',  # noqa: E501
+        new="    if keeper is None:\n",
+        tests=(
+            "tests/test_m17_pr8_round2_doctor.py::test_r17_a_task_whose_arguments_only_mention_serve_is_not_healthy",
+            "tests/test_m17_pr8_round2_doctor.py::test_r17_a_worker_keeper_line_is_not_a_healthy_server_task",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 3라운드 R17 — 모르는 작업 상태를 건강하다고 한다
+        name="win-doctor-unknown-state-is-ok",
+        path="src/remote_ci_monitor/doctor.py",
+        old="    if state not in _KNOWN_TASK_STATES:  # mutcheck: win-doctor-unknown-state-is-ok\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_m17_pr8_round2_doctor.py::test_r17_a_scheduler_state_rcm_does_not_know_is_unknown_not_ok",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 3라운드 R17 — 검사하는 설정과 다른 설정을 지키는 작업을 건강하다고 한다
+        name="win-doctor-ignores-the-checked-config",
+        path="src/remote_ci_monitor/doctor.py",
+        old="    if elsewhere:  # mutcheck: win-doctor-ignores-the-checked-config\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_m17_pr8_round2_doctor.py::test_r17_a_task_pointing_at_another_config_than_the_one_checked_is_reported",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 3라운드 R18 — 역할이 여럿인 Windows 컴퓨터가 되돌리기 알림을 숨긴다
+        name="win-doctor-ambiguity-hides-reminder",
+        path="src/remote_ci_monitor/doctor.py",
+        old="                    + _revert_reminder()  # mutcheck: win-doctor-ambiguity-hides-reminder\n",  # noqa: E501
+        new='                    + ""\n',
+        tests=(
+            "tests/test_m17_pr8_round2_doctor.py::test_r18_a_windows_machine_that_stays_ambiguous_still_shows_the_revert_reminder",
         ),
     ),
 )

@@ -719,7 +719,8 @@ def server_task_requirement(
             SERVER_TASK_NEEDED,
             "run rcm setup for this config again",
         )
-    if config is not None and not _same_path(keeper.config, config):
+    elsewhere = config is not None and not _same_path(keeper.config, config)
+    if elsewhere:  # mutcheck: win-doctor-ignores-the-checked-config
         return requirement(
             SERVER_TASK_ROW,
             "warn",

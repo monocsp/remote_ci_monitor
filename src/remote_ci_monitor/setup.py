@@ -3346,7 +3346,8 @@ def _check_other_task(world: World, label: str, data: bytes) -> None:
         return
     # `rcm setup --prepare main` 이 미리 둔 대기 작업은 rcm 자신의 것이다 — 승격된 단계가
     # 보통 작업으로 바꾼다(R7). 낯선 작업만 거절한다
-    if elevated.keeper_twins(found, wanted, winapi.account_sid):
+    twin = elevated.keeper_twins(found, wanted, winapi.account_sid)
+    if twin:  # mutcheck: win-prepared-twin-refused-by-first-install
         return
     raise SetupFailed(
         f"a task named {label} is already registered and is not the one this setup registers "
@@ -4330,12 +4331,13 @@ def _prepare(args: argparse.Namespace, world: World) -> int:
     try:
         # 승인을 기다리는 동안도 설정 잠금을 쥔다 — 서버 설치와 같다(R7). 이미 쥐고 있으면 기다리지
         # 않고 거절한다
+        # mutcheck: win-prepare-skips-the-config-lock
         with config_lock.hold(
             config,
             say=lambda line: _say(world, f"rcm: {line}"),
             required=True,
             stop=lambda: True,
-        ):  # mutcheck: win-prepare-skips-the-config-lock
+        ):
             outcome = world.run_here(request) if world.is_elevated() else world.elevate(request)
     except config_lock.Interrupted:
         _say(

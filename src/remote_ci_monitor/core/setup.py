@@ -524,7 +524,7 @@ def _port_hit(spec: str, port: int | None) -> bool:
     tokens = [t for t in re.split(r"[,\s]+", spec.strip()) if t]
     if not tokens:
         return True  # 조건을 읽지 못했다
-    if all(t == "5353" for t in tokens):
+    if all(t == "5353" for t in tokens):  # mutcheck: win-first-main-5353-rule-counts
         return False
     if port is None:
         return True
@@ -724,7 +724,7 @@ def network_unchanged_lines(*, marked: bool) -> tuple[str, ...]:
         f"to remove them, run `{REVERT_NETWORK_COMMAND}` (it asks for administrator "
         "permission once)",
     ]
-    if marked:
+    if marked:  # mutcheck: win-unmarked-retirement-promises-a-reminder
         lines.append("the next `rcm setup` on this computer will remind you of it")
     else:
         lines.append(

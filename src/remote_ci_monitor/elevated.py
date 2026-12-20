@@ -1039,7 +1039,9 @@ class _Run:
         if found is not None and not words:
             self.say(f"the task {label} is already registered")
         else:
-            twin = found is not None and keeper_twins(found, wanted, self.world.account_sid)
+            twin = found is not None and keeper_twins(  # mutcheck: win-elevated-twin-not-replaced
+                found, wanted, self.world.account_sid
+            )
             if found is not None and (
                 twin or (spec.replace and self.is_our_keeper(found, wanted, words))
             ):

@@ -533,7 +533,7 @@ class CoordinatorsMixin:
             raise _api_error(400, 'body must be {"url": "http://<host>:<port>"}')
         now = self.now_fn()
         hid = _new_id()
-        why = self.handover_windows_problem()  # type: ignore[attr-defined]
+        why = self.handover_windows_problem()  # type: ignore[attr-defined]  # mutcheck: win-merge-skips-the-preparation-check
         if why is not None:  # Windows 메인은 승인 없이 서브가 될 준비가 돼 있어야 한다(D1 · R2)
             raise _not_prepared(why)
         with self.store.handover_tx() as tx:
@@ -804,7 +804,9 @@ class CoordinatorsMixin:
         self._handover_retired_here = True  # type: ignore[attr-defined]
         self.log(f"merge {hid}: this computer is now a worker of {to_url}")
         # Windows: 규칙과 망 범주는 그대로다 — 표시와 되돌리는 명령을 은퇴와 똑같이 남긴다(R2)
-        note_network_unchanged(self.log, self.config.data_dir)
+        note_network_unchanged(  # mutcheck: win-merge-says-nothing-about-the-network
+            self.log, self.config.data_dir
+        )
         self._changed()  # type: ignore[attr-defined]
         self._finished("retired", None)  # type: ignore[attr-defined]
 
@@ -818,11 +820,12 @@ class CoordinatorsMixin:
                 raise OSError(f"the knock answer has no {key}")
         pool = doc.get("pool") if isinstance(doc.get("pool"), str) else DEFAULT_POOL
         worker_data = data_dir.with_name(data_dir.name + "-worker")
+        lanes = max(1, int(config.server.lanes))  # mutcheck: win-merge-worker-gets-zero-lanes
         text = worker_toml_text(
             to_url=to_url,
             token=doc["token"],
             pair_secret=doc["pair_secret"],
-            lanes=max(1, int(config.server.lanes)),  # 서버만 돌던 컴퓨터는 0 이다(B4)
+            lanes=lanes,
             name=doc["name"],
             data_dir=str(worker_data),
         )

@@ -742,9 +742,8 @@ def finish_live_services(
         return
     from remote_ci_monitor.core import setup as core_setup
 
-    if (
-        manager == core_setup.TASK and worker_config is not None
-    ):  # mutcheck: win-live-removes-the-task
+    task_here = manager == core_setup.TASK
+    if task_here and worker_config is not None:  # mutcheck: win-live-removes-the-task
         leave_worker_role(label, worker_config, log)
         return
     from remote_ci_monitor import install
@@ -1045,7 +1044,7 @@ class HandoverMixin:
                 code="handover_bad_target",
                 reason=reason,
             )
-        why = self.handover_windows_problem()
+        why = self.handover_windows_problem()  # mutcheck: win-offer-skips-preparation-check
         if why is not None:  # Windows 의 메인은 승인 없이 서브가 될 준비가 돼 있어야 한다(D1)
             raise _not_prepared(why)
         hid = secrets.token_hex(8)
@@ -1379,9 +1378,8 @@ class HandoverMixin:
                 if via == "confirm":
                     # 확정 전의 확실한 거절이다 — 대상의 러너가 되돌리므로 이 교체도 여기서 접는다.
                     # 그냥 두면 대상은 모호한 거절로 읽어 봉인된 옛 메인과 대기 대상만 남는다(R8)
-                    self._cancel(
-                        hid, code="handover_not_prepared"
-                    )  # mutcheck: win-late-refusal-keeps-the-seal
+                    refusal = "handover_not_prepared"
+                    self._cancel(hid, code=refusal)  # mutcheck: win-late-refusal-keeps-the-seal
                 raise _not_prepared(why)
             marker = {
                 "v": 1,
@@ -1413,7 +1411,9 @@ class HandoverMixin:
         self._handover_retired_here = True
         self.log(f"handover {hid}: retired ({via})")
         # 확정됐다 — 유예 중에 죽어도 남도록 표시를 두고, 그 자리에서 말한다(C1 · R14)
-        note_network_unchanged(self.log, self.config.data_dir)
+        note_network_unchanged(  # mutcheck: win-confirm-says-nothing-about-the-network
+            self.log, self.config.data_dir
+        )
         self._after_retire(hid)
         return secret
 
