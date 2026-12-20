@@ -69,9 +69,16 @@ def test_wm41_a_server_that_ended_with_0_stays_down(tmp_path):
     assert len(spawner.started) == 1
 
 
-def test_wm41_failures_that_come_quickly_wait_longer_up_to_five_minutes(tmp_path):
+def test_wm41_a_server_that_keeps_failing_is_started_again_every_ten_seconds(tmp_path):
+    # R5(결정): 명세 §4.5 는 서버 지킴이의 기다림을 10초로 못 박는다 — 늘리지 않는다
     spawner = Spawner(Clock(), [(5.0, 2)] * 8)
     assert keep(tmp_path, spawner) == 0
+    assert spawner.waits() == [10] * 8
+
+
+def test_wm41_a_worker_that_keeps_failing_waits_longer_up_to_five_minutes(tmp_path):
+    spawner = Spawner(Clock(), [(5.0, 2)] * 8)
+    assert keep(tmp_path, spawner, role="worker", python="py") == 0
     assert spawner.waits() == [10, 20, 40, 80, 160, 300, 300, 300]
 
 
