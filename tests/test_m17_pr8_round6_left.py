@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from m17_pr7_support import Clock, Spawner
@@ -46,8 +47,10 @@ def test_g3_clear_left_removes_an_unreadable_mark_and_the_same_configs_mark(khom
     worker_keeper.clear_left("worker", config="C:/x/worker.toml", **at(khome))
     assert not mark.exists()
     worker_keeper.leave("worker", "C:/x/worker.toml", **at(khome))
-    worker_keeper.clear_left("worker", config="C:/X/WORKER.toml", **at(khome))
-    assert not mark.exists()  # 같은 설정(대소문자만 다른 Windows 경로)이다
+    # 같은 설정이다 — Windows 에서는 대소문자만 다른 경로도 같다
+    same = "C:/X/WORKER.toml" if os.name == "nt" else "C:/x/worker.toml"
+    worker_keeper.clear_left("worker", config=same, **at(khome))
+    assert not mark.exists()
 
 
 def test_g3_activating_another_config_leaves_the_mark_of_the_old_one(khome):
