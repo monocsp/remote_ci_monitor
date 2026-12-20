@@ -126,6 +126,35 @@ class ServiceError(Exception):
     """서비스를 등록 · 내리기 · 지우지 못했다 — 글은 사람에게 보일 한 줄이다."""
 
 
+class TaskConflict(ServiceError):
+    """같은 이름의 작업이 우리가 놓은 것이 아니다(다른 설정 · 역할 · 모양) — 아무것도 멈추지 않았다
+    (M17 PR8 O1)."""
+
+
+#: 바깥 호출을 하는 스레드마다 「취소됐나」를 묻는 곳 — 메인 교체의 서비스 단계가 자기 스레드에
+#: 건다(`cancellable`). 호출이 시작되기 전에 `cancel_point` 가 본다(M17 PR8 X1)
+_cancel_local = threading.local()
+
+
+@contextlib.contextmanager
+def cancellable(is_cancelled: Callable[[], bool]):
+    """이 스레드의 바깥 호출들이 `is_cancelled()` 가 참이면 시작하지 않게 한다."""
+    previous = getattr(_cancel_local, "check", None)
+    _cancel_local.check = is_cancelled
+    try:
+        yield
+    finally:
+        _cancel_local.check = previous
+
+
+def cancel_point() -> None:
+    """바깥 호출(서비스 관리자 · 작업 스케줄러) 하나를 시작하기 전에 부른다 — 취소됐으면 시작하지
+    않고 `ServiceError` 다."""
+    check = getattr(_cancel_local, "check", None)
+    if check is not None and check():  # mutcheck: win-services-cancel-not-checked
+        raise ServiceError("cancelled — the handover is rolling back, so nothing more was started")
+
+
 def _gui(label: str) -> str:
     return f"{core_setup.gui_domain(SYSTEM.uid())}/{label}"
 
@@ -161,6 +190,7 @@ def register_service(service_file: Path, *, label: str, manager: str) -> None:
     `bootstrap` 한다(IN171). systemd 는 `enable --now` 가 아니라 `enable` + `restart` 다 — 도는 옛
     프로세스를 새것으로 바꾼다(IN172)."""
     data = Path(service_file).read_bytes()
+    cancel_point()
     if manager == core_setup.TASK:
         _register_task(data, label)
         return
@@ -172,6 +202,7 @@ def register_service(service_file: Path, *, label: str, manager: str) -> None:
     if dest.read_bytes() != data:
         raise ServiceError(ci.service_differs_line(str(dest)))
     domain = core_setup.gui_domain(SYSTEM.uid())
+    cancel_point()
     if manager == core_setup.LAUNCHD:
         loaded, _ = SYSTEM.run(["launchctl", "print", _gui(label)])
         if loaded == 0:
@@ -187,9 +218,11 @@ def register_service(service_file: Path, *, label: str, manager: str) -> None:
     code, _ = SYSTEM.run(["systemctl", "--user", "daemon-reload"])
     if code != 0:
         raise ServiceError(ci.NO_USER_MANAGER)
+    cancel_point()
     code, out = SYSTEM.run(["systemctl", "--user", "enable", unit])
     if code != 0:
         raise ServiceError(ci.enable_failed_line(label, out))
+    cancel_point()
     code, out = SYSTEM.run(["systemctl", "--user", "restart", unit])  # 도는 옛 프로세스를 바꾼다
     if code != 0:
         raise ServiceError(ci.systemd_start_line(out))
@@ -459,18 +492,23 @@ def start_prepared_task(label: str, *, role: str, config: Path | str) -> None:
     `ServiceError` — 승격으로 물러서지 않는다(메인 교체 때는 승격을 받을 길이 없다)."""
     from remote_ci_monitor import worker_keeper
 
+    cancel_point()
     why = prepared_task_problem(label, role=role, config=config)
     if why is not None:
         raise ServiceError(why)
+    cancel_point()
     end_prepared_task(label)
+    cancel_point()
     try:  # 대기 지킴이는 이 표시가 있어야 뜬다 — `/Run` 직전에 쓴다(R4 · R11)
         worker_keeper.activate(role, config)  # mutcheck: win-activation-mark-not-written
     except OSError as e:
         raise ServiceError(f"cannot turn the task {label} on ({e}); it was not started") from None
+    cancel_point()
     code, out = SYSTEM.run(_schtasks_argv("/Run", "/TN", label))  # mutcheck: win-handover-elevates
     if code != 0:
         raise ServiceError(ci.restart_failed_line(label, out))
     for look in range(_STOP_LOOKS):
+        cancel_point()
         if SYSTEM.task_state(label) == "Running":
             return
         if look + 1 < _STOP_LOOKS:
@@ -482,6 +520,7 @@ def end_prepared_task(label: str) -> None:
     """작업을 `/End` 하고 멈췄다고 읽는다. 승인은 부르지 않는다 — 멈췄다고 읽지 못하면
     `ServiceError`."""
     _task_label(label)
+    cancel_point()
     SYSTEM.run(_schtasks_argv("/End", "/TN", label))
     if not _stopped(label):
         raise ServiceError(
@@ -490,23 +529,23 @@ def end_prepared_task(label: str) -> None:
         )
 
 
-def end_owned_task(label: str) -> bool:
-    """이 계정의 rcm 지킴이 작업이면 `/End` 하고 멈췄다고 읽는다 — 지우지도 승인을 부르지도 않는다.
-    남의 작업이거나 없으면 아무것도 하지 않고 False 다. 멈췄다고 읽지 못하면 `ServiceError`.
-    메인이 된 컴퓨터가 옛 워커 작업을 멈출 때 쓴다(R1)."""
+def end_owned_task(label: str, *, role: str, config: Path | str) -> bool:
+    """우리가 놓은 작업이면 `/End` 하고 멈췄다고 읽는다 — 지우지도 승인을 부르지도 않는다. 없으면
+    아무것도 하지 않고 False 다. `role` · `config` 가 준비된 작업과 같아야 한다
+    (`prepared_task_problem` — 계정 · 파이썬 · 설정 · 역할 · 모양): 다르면 같은 이름의 다른
+    작업이므로 `TaskConflict` 이고 아무것도 멈추지 않는다(O1). 멈췄다고 읽지 못하면
+    `ServiceError`."""
     _task_label(label)
+    cancel_point()
     try:
         raw = SYSTEM.task_xml(label)
     except OSError as e:
         raise ServiceError(f"cannot read the task {label} ({e}); it was not stopped") from None
     if raw is None:
         return False
-    try:
-        facts = _keeper_facts(raw)
-    except ServiceError:
-        return False
-    if not SYSTEM.rcm_python(facts.command) or not _same_account(facts.user):
-        return False
+    why = prepared_task_problem(label, role=role, config=config)
+    if why is not None:  # mutcheck: win-end-owned-task-skips-the-comparison
+        raise TaskConflict(f"{why}; it was not stopped")
     end_prepared_task(label)
     return True
 

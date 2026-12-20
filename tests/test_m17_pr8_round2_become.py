@@ -242,7 +242,7 @@ def test_r10_a_rollback_waits_for_the_stuck_call_before_it_stops_the_task(
     monkeypatch.setattr(become, "SERVICES_SECONDS", 5.0)
     bed = windows_bed(tmp_path, srv, win_target)
     bed.deps.start_task = gate
-    bed.deps.end_task = lambda label: gate.events.append("end")
+    bed.deps.end_task = lambda label, config: gate.events.append("end")
     # 되돌림이 시작되면 그 사이에 막힌 호출이 끝난다
     bed.on_wait = lambda b: gate.gate.set() if any("rolling back" in m for m in b.logs) else None
     assert bed.run() == "rolled_back"
@@ -251,19 +251,31 @@ def test_r10_a_rollback_waits_for_the_stuck_call_before_it_stops_the_task(
     assert gate.events == ["start-done", "end"]  # 멈추는 것이 띄우는 것보다 뒤다
 
 
-def test_r10_a_call_that_never_returns_is_undone_when_it_finally_finishes(
+def test_r10_a_call_that_takes_very_long_is_waited_for_never_abandoned(
     win_target, srv, tmp_path, gate, monkeypatch
 ):
+    """3라운드 X1: 되돌림은 막힌 호출을 포기하지 않는다 — 옛 한도(30초)가 지나도 끝날 때까지
+    기다리고, 그동안 기록도 잠금도 놓지 않는다. 호출이 끝난 **뒤에** 멈추고 복원한다."""
     monkeypatch.setattr(become, "SERVICES_SECONDS", 5.0)
-    monkeypatch.setattr(become, "SERVICES_JOIN_SECONDS", 3.0)
     bed = windows_bed(tmp_path, srv, win_target)
     bed.deps.start_task = gate
-    bed.deps.end_task = lambda label: gate.events.append("end")
-    assert bed.run() == "rolled_back"  # 기다리다 포기하고 되돌렸다
-    assert gate.events == ["end"]
-    gate.gate.set()  # 막혔던 호출이 뒤늦게 끝난다
+    bed.deps.end_task = lambda label, config: gate.events.append("end")
+    seen: list[tuple[bool, bool]] = []
+
+    def release_late(b) -> None:
+        if not any("rolling back" in m for m in b.logs):
+            return
+        b.rb_waits = getattr(b, "rb_waits", 0) + 1
+        if b.rb_waits == 40:  # 옛 한도(30초)보다 오래 기다린 뒤에야 풀린다
+            seen.append((b.run_file() is not None, b.runner._lock_fd is not None))
+            gate.gate.set()
+
+    bed.on_wait = release_late
+    assert bed.run() == "rolled_back"
     settle_services()
-    assert gate.events == ["end", "start-done", "end"]  # 뒤늦은 시작을 곧 다시 멈췄다
+    assert seen == [(True, True)]  # 호출이 도는 동안 기록도 잠금도 그대로였다
+    assert gate.events == ["start-done", "end"]  # 몰래 뜬 것을 늦게 멈추는 일이 없다
+    assert bed.run_file() is None
 
 
 # ── R11: 되돌림은 표시를 먼저 끄고 우리 작업만 멈추며 복원 전에 기록을 지우지 않는다 ────────────
@@ -350,6 +362,7 @@ def test_r11_a_restore_that_fails_keeps_the_run_file_and_the_next_runner_finishe
     assert run is not None and run.get("rolling_back")  # 복원이 끝나지 않았다 — 기록을 남긴다
     assert not worker_keeper.is_active("serve", config)  # 새 서버는 되살아나지 않는다
     monkeypatch.setattr(become, "_move", real_move)
+    win_target.sched.run_code = 0  # 이제 `/Run` 이 받아진다 — 옛 서버도 다시 올라온다
     assert bed.resume() == "rolled_back"  # 다음 러너가 되돌림을 이어서 끝낸다
     assert bed.run_file() is None
 

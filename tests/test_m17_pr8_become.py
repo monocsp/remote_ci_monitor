@@ -97,7 +97,7 @@ def win_target(request, monkeypatch, iso, fake_services, srv) -> SimpleNamespace
             raise install.ServiceError("the task was not started")
         seen.started.append((label, role, Path(config)))
 
-    def end(label):
+    def end(label, config):
         seen.ended.append(label)
 
     def ports():

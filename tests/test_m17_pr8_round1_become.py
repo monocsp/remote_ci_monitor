@@ -160,12 +160,18 @@ def stall():
     box.gate.set()
 
 
+def release_when_rolling_back(stall):
+    """되돌림이 시작되면 막힌 호출을 풀어 준다 — 되돌림은 끝날 때까지 기다리므로 안 풀면 안 끝난다."""
+    return lambda b: stall.gate.set() if any("rolling back" in m for m in b.logs) else None
+
+
 def test_b2_a_stalled_service_step_is_rolled_back_when_the_bound_passes(
     win_target, srv, tmp_path, stall, monkeypatch
 ):
     monkeypatch.setattr(become, "SERVICES_SECONDS", 5.0)
     bed = windows_bed(tmp_path, srv, win_target)
     bed.deps.start_task = stall
+    bed.on_wait = release_when_rolling_back(stall)  # 되돌림이 막힌 호출을 기다린다(3라운드 X1)
     assert bed.run() == "rolled_back"  # 하트비트는 내내 살아 있었다 — 시간이 끊었다
     assert stall.entered.is_set() and win_target.ended == [LABEL]
     assert bed.last()["code"] == become.CODE_NOT_PENDING
@@ -190,6 +196,7 @@ def test_b2_a_stalled_posix_service_step_is_bounded_too(srv, tmp_path, stall, mo
         install, "register_service", lambda staged, *, label, manager: stall(label, "", staged)
     )
     bed = Bed(tmp_path, srv)
+    bed.on_wait = release_when_rolling_back(stall)
     assert bed.run() == "rolled_back"
     assert bed.last()["code"] == become.CODE_NOT_PENDING
 

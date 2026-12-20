@@ -723,7 +723,7 @@ def leave_worker_role(label: str, worker_config: Path, log: Callable[[str], None
     except (OSError, paths.Moving) as e:
         log(f"could not mark the worker role as left ({e}) — it may start again at the next boot")
     try:
-        install.end_owned_task(label)
+        install.end_owned_task(label, role="worker", config=worker_config)
     except Exception as e:  # noqa: BLE001 — 서버가 live 가 되는 것을 막지 않는다
         log(
             f"could not stop the old worker task ({e}); stop it with `schtasks /End /TN {label}` — "

@@ -869,7 +869,7 @@ class CoordinatorsMixin:
             except BaseException:
                 if registering:
                     with contextlib.suppress(Exception):
-                        _unregister_worker_service()  # mutcheck: m9-join-service-left-up
+                        _unregister_worker_service(target)  # mutcheck: m9-join-service-left-up
                 with contextlib.suppress(OSError):
                     fsops.unlink(target)
                 if aside is not None:
@@ -916,7 +916,7 @@ def _register_worker_service(config: ServerConfig, target: Path) -> None:
     install.register_service(staged, label=label, manager=manager)
 
 
-def _unregister_worker_service() -> None:
+def _unregister_worker_service(target: Path) -> None:
     """`_register_worker_service` 가 올린 워커 서비스를 같은 관리자 · 같은 라벨로 내린다."""
     from remote_ci_monitor import install
 
@@ -927,7 +927,7 @@ def _unregister_worker_service() -> None:
         from remote_ci_monitor import worker_keeper
 
         worker_keeper.deactivate("worker")
-        install.end_owned_task(worker_service_label())
+        install.end_owned_task(worker_service_label(), role="worker", config=target)
         return
     install.remove_service(worker_service_label(), manager=manager)
 

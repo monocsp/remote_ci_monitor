@@ -112,8 +112,6 @@ CODE_NOT_PREPARED = "target_windows_not_prepared"
 CODE_OLD_NOT_PREPARED = "handover_not_prepared"
 #: 서비스 단계가 이보다 오래 걸리면 되돌린다(초) — 하트비트가 살아 있어도 멈춘 단계를 끝낸다
 SERVICES_SECONDS = 120.0
-#: 되돌림이 막힌 서비스 호출을 기다리는 한도(초) — 그 뒤에는 포기하고 뒤늦은 끝을 되돌린다(R10)
-SERVICES_JOIN_SECONDS = 30.0
 
 
 def port_is_free(port: int) -> bool:
@@ -191,9 +189,10 @@ def _start_task(label: str, role: str, config: Path) -> None:
     install.start_prepared_task(label, role=role, config=config)
 
 
-def _end_task(label: str) -> None:
+def _end_task(label: str, config: Path) -> None:
     """되돌림이 서버 작업을 멈춘다: 활성 표시를 **먼저** 지워 멈춘 뒤 부팅이나 지킴이가 되살리지
-    못하게 하고, 이 계정의 rcm 작업일 때만 `/End` 한다 — 같은 이름의 남의 작업은 두고 본다(R11)."""
+    못하게 하고, 우리가 놓은 작업(같은 계정 · 역할 · 설정 — 준비된 작업의 엄격한 비교)일 때만
+    `/End` 한다. 같은 이름의 다른 작업이면 `TaskConflict` 이고 아무것도 멈추지 않는다(R11 · O1)."""
     from remote_ci_monitor import install, worker_keeper
 
     off: OSError | None = None
@@ -201,7 +200,8 @@ def _end_task(label: str) -> None:
         worker_keeper.deactivate("serve")
     except OSError as e:
         off = e  # 그래도 멈춘다 — 못 지운 것은 아래에서 알린다
-    install.end_owned_task(label)  # mutcheck: win-rollback-stops-a-foreign-task
+    # mutcheck: win-rollback-stops-a-foreign-task
+    install.end_owned_task(label, role="serve", config=config)
     if off is not None:
         raise install.ServiceError(f"could not turn the server task off ({off})")
 
@@ -248,7 +248,7 @@ class RunnerDeps:
     start_task: Callable[[str, str, Path], None] = lambda label, role, config: _start_task(
         label, role, config
     )
-    end_task: Callable[[str], None] = lambda label: _end_task(label)
+    end_task: Callable[[str, Path], None] = lambda label, config: _end_task(label, config)
 
 
 @dataclasses.dataclass
@@ -542,7 +542,12 @@ class HandoverRunner:
             return True
 
     def _drop_lock(self) -> None:
-        if self._lock_fd is not None:
+        # 서비스 단계의 스레드가 아직 돌면 잠금을 놓지 않는다 — 다른 러너가 그 사이에 같은 폴더를
+        # 만지지 못하게 한다(워커가 멈추는 중이므로 프로세스가 끝나면 풀린다, X1)
+        alive = self._services_alive()
+        if (
+            self._lock_fd is not None and not alive
+        ):  # mutcheck: win-lock-released-with-service-alive
             if not self._run_path.exists():  # 남길 진행이 없으면 잠금 파일도 남기지 않는다
                 fsops.unlink((self.worker_data / LOCK_FILE), missing_ok=True)
             _release(self._lock_fd)  # 닫으면 잠금도 풀린다
@@ -566,8 +571,7 @@ class HandoverRunner:
                 self._save()  # 러너를 띄울 때부터 있다(§4.5 1)
             code = self.state.get("rolling_back")
             if code:  # 되돌림이 끝나지 않은 채 멈췄다 — 앞으로 가지 않고 되돌림을 이어서 한다(R11)
-                self._rollback(str(code))
-                return "rolled_back"
+                return self._do_rollback(str(code))
             if STEPS.index(self.state["step"]) >= STEPS.index(STEP_COPY):
                 self._begin_finishing()
             return self._drive()
@@ -575,14 +579,12 @@ class HandoverRunner:
             self._refuse(r)
             return "refused"
         except _Rollback as r:
-            self._rollback(r.code)
-            return "rolled_back"
+            return self._do_rollback(r.code)
         except _Stopped:
             return "stopped"
         except ClientError as e:
             self._log(f"handover {self.hid}: the old coordinator refused — {e.message}")
-            self._rollback(CODE_FETCH)
-            return "rolled_back"
+            return self._do_rollback(CODE_FETCH)
         # mutcheck: m9-place-error-not-rolled-back
         except (OSError, sqlite3.Error, ValueError) as e:
             # 디스크가 찼거나 폴더가 읽기 전용이거나 DB 가 아프다. A 는 봉인됐을 수 있어 둘 다
@@ -594,8 +596,16 @@ class HandoverRunner:
                     f"handover {self.hid}: the confirm may have gone through — not rolled back"
                 )
                 return "stopped"
-            self._rollback(CODE_PLACE)
-            return "rolled_back"
+            return self._do_rollback(CODE_PLACE)
+
+    def _do_rollback(self, code: str) -> str:
+        """되돌림을 하고 결과를 돌려준다. 서비스 스레드를 기다리다 워커가 멈추면 `stopped` — 기록에
+        `rolling_back` 이 적혀 있어 다음 러너가 이어 간다(X1)."""
+        try:
+            self._rollback(code)
+        except _Stopped:
+            return "stopped"
+        return "rolled_back"
 
     def _confirm_may_have_been_sent(self) -> bool:
         """확인(`confirm`)을 A 에 보냈을 수 있나 — 확인 단계이고, 디스크의 `confirm_sent` 가
@@ -1242,26 +1252,29 @@ class HandoverRunner:
         staged.write_bytes(data)
         return staged
 
-    def _bounded(self, call: Callable[[], None]) -> None:
+    def _bounded(self, call: Callable[[], Any]) -> Any:
         """서비스 단계의 바깥 호출 하나를 시간 안에서만 기다린다. 하트비트가 살아 있어도 멈춘 호출은
         `SERVICES_SECONDS` 가 지나면 `_Rollback` 이다(B2). 기다리는 동안 워커가 멈추는 중이면
-        `_Stopped` — 단계를 적어 두었으니 다음에 같은 단계에서 이어 간다."""
-        box: dict[str, BaseException] = {}
+        `_Stopped` — 단계를 적어 두었으니 다음에 같은 단계에서 이어 간다.
+
+        호출은 자기 스레드에서 돌고 그 안의 모든 바깥 호출(`schtasks` · `systemctl` · PowerShell)은
+        하드 시간 제한이 있어 스레드는 반드시 끝난다. 시간이 끊으면 취소 표시를 세워 다음 바깥
+        호출을 시작하지 않게 하고, 되돌림이 그 스레드가 끝나기를 **끝까지** 기다린 뒤에야 파일 ·
+        기록에 손댄다(`_settle_services`, X1)."""
+        from remote_ci_monitor import install
+
+        box: dict[str, Any] = {}
         cancel = threading.Event()
         self._svc_cancel = cancel
-        self._svc_abandoned = False
 
         def body() -> None:
             if cancel.is_set():  # 시간이 끊은 세대는 시작하지도 않는다(R10)
                 return
             try:
-                call()
+                with install.cancellable(cancel.is_set):
+                    box["value"] = call()
             except BaseException as e:  # noqa: BLE001 — 부르는 쪽에서 다시 던진다
                 box["error"] = e
-            if cancel.is_set() and self._svc_abandoned:
-                # 되돌림이 기다리다 포기한 뒤에야 호출이 끝났다 — 뒤늦은 시작을 곧 멈춘다(R10)
-                with contextlib.suppress(Exception):
-                    self.deps.end_task(self._server_label())
 
         thread = threading.Thread(target=body, name="rcm-handover-services", daemon=True)
         self._svc_thread = thread
@@ -1272,33 +1285,36 @@ class HandoverRunner:
             if not thread.is_alive():
                 break
             if self.deps.mono_fn() >= deadline:  # mutcheck: win-services-step-unbounded
+                cancel.set()
                 self._log(f"handover {self.hid}: the service step did not finish in time")
                 raise _Rollback(CODE_NOT_PENDING)
             if self.deps.wait(1.0):
+                cancel.set()
                 raise _Stopped
         if "error" in box:
             raise box["error"]
+        return box.get("value")
 
     def _settle_services(self) -> None:
-        """되돌림의 첫 일: 시간이 끊은 서비스 호출이 아직 돌면 끝나기를 `SERVICES_JOIN_SECONDS` 까지
-        기다린다. 끝난 뒤에야 작업을 멈추므로 되돌림 뒤에 몰래 뜨는 일이 없다. 그래도 안 끝나면
-        포기하고, 호출이 뒤늦게 끝날 때 스스로 멈추게 표시한다(R10)."""
+        """되돌림의 첫 일: 서비스 단계의 스레드가 아직 돌면 **끝날 때까지** 기다린다 — 포기하지
+        않는다. 바깥 호출마다 하드 시간 제한이 있어 반드시 끝나고, 취소 표시가 서 있으니 새 호출은
+        시작하지 않는다. 끝난 뒤에야 작업을 멈추므로 되돌림 뒤에 몰래 뜨거나 복원된 서버를 멈추는
+        일이 없다. 기다리는 동안 워커가 멈추면 `_Stopped` — 기록에 되돌림이 적혀 있어 다음 러너가
+        이어 가고, 그동안 이 러너의 잠금은 놓지 않는다(X1)."""
         thread = getattr(self, "_svc_thread", None)
         if thread is None or not thread.is_alive():
             return
         self._svc_cancel.set()
-        deadline = self.deps.mono_fn() + SERVICES_JOIN_SECONDS
-        while thread.is_alive():
+        while thread.is_alive():  # mutcheck: win-rollback-does-not-wait-for-the-call
             thread.join(0.01)
             if not thread.is_alive():
                 return
-            if self.deps.mono_fn() >= deadline:  # mutcheck: win-rollback-does-not-wait-for-the-call
-                self._svc_abandoned = True
-                self._log(f"handover {self.hid}: the service call is still stuck — rolling back")
-                if not thread.is_alive():  # 포기를 적는 사이에 끝났다 — 직접 멈춘다
-                    self._svc_abandoned = False
-                return
-            self.deps.wait(1.0)
+            if self.deps.wait(1.0):
+                raise _Stopped
+
+    def _services_alive(self) -> bool:
+        thread = getattr(self, "_svc_thread", None)
+        return thread is not None and thread.is_alive()
 
     def _do_services(self) -> None:
         from remote_ci_monitor import install
@@ -1333,14 +1349,23 @@ class HandoverRunner:
 
     def _do_services_windows(self, label: str) -> None:
         """Windows: 승인을 받지 않는다 — 설치가 미리 등록한 작업을 놓은 설정으로 띄운다(D1). 작업을
-        등록하지도 지우지도 않는다. 은퇴 모드로 돌던 옛 서버도 같은 작업이라 멈췄다 다시 뜬다."""
+        등록하지도 지우지도 않는다. 은퇴 모드로 돌던 옛 서버도 같은 작업이라 멈췄다 다시 뜬다.
+        작업 조회 · 규칙 재확인 · 띄우기 모두 시간으로 묶은 스레드에서 돈다(X1)."""
         config = self.config_dir / "server.toml"
-        why = self.deps.task_problem(label, "serve", config)
+        try:
+            why = self._bounded(lambda: self.deps.task_problem(label, "serve", config))
+        except (_Rollback, _Stopped):
+            raise
+        except Exception as e:  # noqa: BLE001
+            self._log(f"handover {self.hid}: the prepared task cannot be read now — {e}")
+            raise _Rollback(CODE_NOT_PENDING) from e
         if why is not None:  # 점검 뒤에 준비가 사라졌다 — 승인으로 물러서지 않고 되돌린다
             self._log(f"handover {self.hid}: the prepared task is not usable now — {why}")
             raise _Rollback(CODE_NOT_PENDING)
         try:  # 점검 뒤에 규칙이 사라졌을 수 있다 — 그 포트로 띄우지 않는다(R6)
-            ports = self.deps.prepared_ports()
+            ports = self._bounded(lambda: self.deps.prepared_ports())
+        except (_Rollback, _Stopped):
+            raise
         except OSError as e:
             self._log(f"handover {self.hid}: the firewall rules cannot be read now — {e}")
             raise _Rollback(CODE_NOT_PENDING) from e
@@ -1534,59 +1559,113 @@ class HandoverRunner:
     # ── 되돌림(§4.5 9) ──────────────────────────────────────────────────────
 
     def _drop_ours(self, data: Path) -> None:
-        """이 교체가 `data` 안에 둔 것 — 받는 중인 임시 폴더와 `handover-in.json` — 만 지운다."""
+        """이 교체가 `data` 안에 둔 것 — 받는 중인 임시 폴더와 이 교체의 `handover-in.json` — 만
+        지운다. 다른 교체의 파일이면 건드리지 않는다."""
         fsops.rmtree(self._staging(), ignore_errors=True)
-        fsops.unlink((data / IN_FILE), missing_ok=True)
+        doc = read_json_file(data / IN_FILE)
+        if doc is not None and doc.get("id") == self.hid:
+            fsops.unlink((data / IN_FILE), missing_ok=True)
         with contextlib.suppress(OSError):
             data.rmdir()  # 비었을 때만 지워진다
 
-    def _restore_local(self) -> None:
+    def _rb_done(self, step: str) -> bool:
+        return step in (self.state.get("rb_done") or [])
+
+    def _rb_mark(self, step: str) -> None:
+        """되돌림의 한 걸음을 마쳤다고 곧바로 기록에 적는다 — 이어 하기가 끝난 걸음을 다시 하지
+        않는다(X2). 적지 못하면 `OSError` — 다음 이어 하기는 증거로 다시 가려낸다."""
+        done = self.state.setdefault("rb_done", [])
+        if step not in done:
+            done.append(step)
+            self._save()
+
+    def _incoming(self, data: Path) -> bool:
+        """`data` 가 이 교체가 놓은 폴더인가 — `handover-in.json` 이 이 교체의 것이거나 받는 임시
+        폴더가 들어 있다. 되돌림이 이미 돌려놓은 옛 폴더를 다시 치우지 않게 하는 증거다(X2)."""
+        doc = read_json_file(data / IN_FILE)
+        if doc is not None and doc.get("id") == self.hid:
+            return True
+        return (data / f"{STAGING_PREFIX}{self.hid}").exists()
+
+    def _restore_local(self, stopped: bool) -> bool:
+        """이 교체가 놓은 것을 치우고 옛 것을 돌려놓는다 — 걸음마다 기록하고 이어 해도 같다(X2).
+        먼저 받은 `server.toml` 을 쓰이지 않게 하고(X3) 서버가 멈췄다고 **읽은** 뒤에야 DB 를
+        옮긴다. 끝났으면 True, 서버가 멈췄는지 확인하지 못해 DB 를 그대로 두었으면 False."""
         hid = self.hid
         data = self.server_data_dir
         before = data.with_name(data.name + f".before-{hid}")
-        moved_aside = before.exists()
-        # mutcheck: m9-rollback-before-aside-moves-data
-        if 2 in self.state["place_done"] or moved_aside:
-            # 자리에 놓은 것(또는 옮겨 두는 중이던 것)이 있다 — 새로 놓은 폴더를 통째로 치운다
-            if data.exists():
-                fsops.replace(data, _unique(data.with_name(data.name + f".failed-{hid}")))
-        elif data.exists():
-            # ② 앞이다. 폴더는 아직 옛 서버의 것일 수 있어 우리 것만 지우고 옮기지 않는다
-            self._drop_ours(data)
-        mine = self.config_dir / f"handover-failed-{hid}"
-        for name in self.state.get("placed") or []:
-            p = Path(name)
-            if p.exists():
-                _move(p, _unique(mine / p.relative_to(self.config_dir)))
-        replaced = self.config_dir / f"handover-replaced-{hid}" / "server.toml"
-        if replaced.is_file():
-            _move(replaced, self.config_dir / "server.toml")
-        if before.exists() and not data.exists():
-            fsops.replace(before, data)
-            self._drop_ours(data)  # 옮겨 둔 폴더 안에 있던 이 교체의 파일
+        # ① 받은 설정부터 쓰이지 않게 한다 — DB 를 쓸 수 없게 하기 전에 그 설정으로 뜨는 길을 닫는다
+        if not self._rb_done("placed"):
+            mine = self.config_dir / f"handover-failed-{hid}"
+            for name in self.state.get("placed") or []:
+                p = Path(name)
+                if p.exists():
+                    _move(p, _unique(mine / p.relative_to(self.config_dir)))
+            self._rb_mark("placed")
+        if not stopped:  # mutcheck: win-rollback-moves-data-of-a-running-server
+            self._log(
+                f"handover {hid}: the server was not seen stopped — its data stays where it is"
+            )
+            return False
+        # ② 새로 놓은 폴더를 치운다 — 이 교체의 것이라는 증거가 있을 때만(이미 돌려놓은 옛 폴더가
+        # 아니다)
+        if not self._rb_done("data"):
+            moved_aside = before.exists()
+            # mutcheck: m9-rollback-before-aside-moves-data
+            if 2 in self.state["place_done"] or moved_aside:
+                if data.exists() and (moved_aside or self._incoming(data)):
+                    fsops.replace(data, _unique(data.with_name(data.name + f".failed-{hid}")))
+            elif data.exists():
+                # ② 앞이다. 폴더는 아직 옛 서버의 것일 수 있어 우리 것만 지우고 옮기지 않는다
+                self._drop_ours(data)
+            self._rb_mark("data")
+        # ③ 옮겨 둔 옛 폴더를 제자리로
+        if not self._rb_done("before"):
+            if before.exists() and not data.exists():
+                fsops.replace(before, data)
+            if not before.exists():
+                self._drop_ours(data)  # 옮겨 둔 폴더 안에 있던 이 교체의 파일
+            self._rb_mark("before")
+        # ④ 옛 설정은 데이터가 돌아온 **뒤에** — 그 전에 설정이 먼저 서면 빈 폴더에 새 DB 를 만든다
+        if not self._rb_done("config"):
+            replaced = self.config_dir / f"handover-replaced-{hid}" / "server.toml"
+            if replaced.is_file():
+                _move(replaced, self.config_dir / "server.toml")
+            self._rb_mark("config")
+        return True
 
-    def _rollback_services_down(self, manager: str | None) -> None:
+    def _rollback_services_down(self, manager: str | None) -> bool:
         """① 이 교체가 올린 서버를 내린다. POSIX 는 서비스를 지우고, Windows 는 미리 등록된 작업을
-        멈추기만 한다 — 있던 작업을 지우지 않는다(B1)."""
+        멈추기만 한다 — 있던 작업을 지우지 않는다(B1). 멈췄다고 **읽었으면** True, 못 읽었거나 같은
+        이름의 다른 작업이라 멈추지 못했으면 False — 그러면 데이터를 옮기지 않는다(X3)."""
         from remote_ci_monitor import install
 
-        if STEPS.index(self.state["step"]) < STEPS.index(STEP_SERVICES):
-            return
+        if STEPS.index(self.state["step"]) < STEPS.index(STEP_SERVICES) or self._rb_done("down"):
+            return True
         self._settle_services()
         if self._windows():
             if self.state.get("task_touched"):  # mutcheck: win-rollback-deletes-prepared-task
                 try:
-                    self.deps.end_task(self._server_label())
-                except Exception as e:  # noqa: BLE001 — 되돌림은 계속한다
-                    self._log(f"handover {self.hid}: could not stop the server task — {e}")
+                    self.deps.end_task(self._server_label(), self.config_dir / "server.toml")
+                except Exception as e:  # noqa: BLE001 — 멈췄다고 읽지 못했다
+                    self._log(
+                        f"handover {self.hid}: could not confirm the server task stopped — {e}"
+                    )
+                    return False
         elif manager is not None:
             with contextlib.suppress(Exception):
                 install.remove_service(self._server_label(), manager=manager)
+        with contextlib.suppress(OSError):
+            self._rb_mark("down")
+        return True
 
-    def _rollback_retired_back(self, manager: str | None, restored: bool) -> None:
-        """④ 은퇴 모드로 돌던 서버를 다시 올린다(R19)."""
+    def _rollback_retired_back(self, manager: str | None, restored: bool) -> bool:
+        """④ 은퇴 모드로 돌던 서버를 다시 올린다(R19). 올릴 필요가 없었거나 올렸으면 True, 올리지
+        못했으면 False — 되돌림 기록을 남겨 다음 러너가 다시 해 본다."""
         from remote_ci_monitor import install
 
+        if self._rb_done("retired"):
+            return True
         # mutcheck: m9-retired-service-not-restored
         if not (
             manager is not None
@@ -1596,7 +1675,7 @@ class HandoverRunner:
             # mutcheck: m9-retired-service-needs-the-marker
             and (self.server_data_dir / MARKER_FILE).is_file()
         ):
-            return
+            return True
         try:
             if self._windows():  # 같은 작업을 옛 설정으로 다시 띄운다
                 self.deps.start_task(self._server_label(), "serve", self.config_dir / "server.toml")
@@ -1605,9 +1684,15 @@ class HandoverRunner:
                 install.register_service(staged, label=self._server_label(), manager=manager)
         except Exception as e:  # noqa: BLE001
             self._log(f"handover {self.hid}: could not put the retired server back — {e}")
+            return False
+        with contextlib.suppress(OSError):
+            self._rb_mark("retired")
+        return True
 
     def _rollback(self, code: str) -> None:
-        """① 서버 서비스 ② data_dir ③ 설정 ④ 옮겨 둔 것 ⑤ A 에 알림 ⑥ 상태 파일 ⑦ 평소 워커."""
+        """① 서버 서비스 ② 받은 설정 · data_dir ③ 옮겨 둔 것 ④ 옛 서버 ⑤ A 에 알림 ⑥ 상태 파일
+        ⑦ 평소 워커. 걸음마다 기록하므로 어디서 죽어도 이어 한다. 서버를 멈췄다고 읽지 못했거나
+        옛 서버를 못 올렸으면 기록을 남기고 남은 것을 말한 뒤 워커는 평소로 돌아간다(S6)."""
         hid = self.hid
         self._log(f"handover {hid}: rolling back ({code})")
         # 되돌림이 끝나기 전에 죽어도 다음 러너가 이어서 끝낼 수 있게 먼저 적는다(R11)
@@ -1615,22 +1700,33 @@ class HandoverRunner:
         with contextlib.suppress(OSError):
             self._save()
         manager = self.deps.manager()
-        self._rollback_services_down(manager)
+        stopped = self._rollback_services_down(manager)
         restored = False
         try:
-            self._restore_local()
-            restored = True
+            restored = self._restore_local(stopped)
         except OSError as e:  # 못 옮겨도 A 에는 알린다 — A 가 봉인된 채 남지 않게
             self._log(f"handover {hid}: could not restore everything here — {e}")
-        self._rollback_retired_back(manager, restored)
+        back = self._rollback_retired_back(manager, restored)
         try:
             self.client.handover_abort({"id": hid, "code": code})
         except ClientError as e:
             if e.status:
                 self._log(f"handover {hid}: the old coordinator answered {e.status} to the abort")
-        if not restored:  # mutcheck: win-rollback-drops-the-record-unrestored
+        if not (restored and back):  # mutcheck: win-rollback-drops-the-record-unrestored
             # 되돌리지 못한 것이 남았다 — 기록을 지우지 않는다. 다음 러너가 이어서 한다(R11)
-            self._log(f"handover {hid}: not everything is restored — keeping the run file to retry")
+            pending = []
+            if not stopped:
+                pending.append("the server was not seen stopped")
+            if restored and not back:
+                pending.append("the retired server is not back up")
+            if stopped and not restored:
+                pending.append("a local restore step failed")
+            self._log(
+                f"handover {hid}: not everything is restored ({'; '.join(pending)}) — keeping "
+                "the run file; the next worker start retries"
+            )
+            if self._finishing:  # 워커는 평소로 돌아간다 — 남은 것은 다음 시작이 이어 한다(S6)
+                self.deps.restart()
             return
         fsops.unlink(self._run_path, missing_ok=True)
         if self._finishing:
