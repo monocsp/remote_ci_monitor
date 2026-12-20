@@ -466,7 +466,8 @@ def test_r5f_the_network_is_owned_by_its_guid_and_name_not_by_the_name_alone(mac
 def test_r5f_an_ambiguous_ownership_refuses_the_cleanup(machine):
     machine.record({"v": 1, "network": {"profiles": [{"name": "Cafe", "guid": GUID}]}})
     code, text = machine.after_reboot(state_extra="MADE_NET=?\n", baseline="")
-    assert "ambiguous" in text and "--revert-network" not in machine.calls(), text
+    assert "which one this run changed is ambiguous" in text, text
+    assert "--revert-network" not in machine.calls(), text
     assert "FAIL CLEANUP" in text and code == 1
 
 

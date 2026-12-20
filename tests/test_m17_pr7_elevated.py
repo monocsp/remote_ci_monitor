@@ -1108,9 +1108,15 @@ def test_a_nonzero_exit_is_never_a_success_whatever_the_file_says(pd, sec):
 
 @windows_only
 def test_the_real_profile_lookup_returns_guids_names_and_categories():
+    from remote_ci_monitor import setup as setup_module
+
     found = winnet.Real().profiles()
-    if not found:  # 읽을 망이 없는 기계에서 빈 목록이 통과하지 않게 한다
-        pytest.skip("this Windows has no connected network profile to read")
+    # 연결된 어댑터가 있는지는 시험하는 코드와 다른 길(`GetAdaptersAddresses`)로 가린다 — 있는데도
+    # 목록이 비었으면 빈 목록이 통과하는 것이 아니라 실패다(R5)
+    connected = setup_module._counted_indexes()
+    if not found:
+        assert not connected, f"adapters {connected} are up but the profile lookup found nothing"
+        pytest.skip("this Windows has no connected network adapter to read")
     for one in found:
         assert installed.guid_problem(one["guid"]) is None
         assert one["category"] in {"Public", "Private", "DomainAuthenticated"}

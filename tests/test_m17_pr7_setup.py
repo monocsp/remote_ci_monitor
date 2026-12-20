@@ -275,9 +275,22 @@ def test_wm39_other_platforms_are_unchanged(home, tmp_path, platform):
     win = Win(tmp_path, platform=platform, elevate=lambda req: pytest.fail("no elevation here"))
     assert win.setup() == 0
     assert win.requests == []
-    # 서비스 파일은 그 플랫폼의 것이다 — 작업 스케줄러 XML 이 아니다
-    if win.service.exists():
-        assert "<Task" not in win.service.read_text(encoding="utf-8")
+    # 서비스 파일은 그 플랫폼의 것이다 — 있어야 하고, 내용은 그 플랫폼이 읽는 글이다(R5)
+    assert win.service.is_file(), "the service file was not written"
+    data = win.service.read_bytes()
+    assert b"<Task" not in data and b"RegistrationTrigger" not in data
+    if platform == "darwin":
+        import plistlib
+
+        plist = plistlib.loads(data)
+        assert plist["Label"] == LABEL and plist["RunAtLoad"] is True
+        assert plist["ProgramArguments"][1:] == ["serve", "--config", str(win.config)]
+    else:
+        text = data.decode("utf-8")
+        (start,) = [ln for ln in text.splitlines() if ln.startswith("ExecStart=")]
+        assert "serve --config" in start and "server.toml" in start
+        assert f"Description=remote_ci_monitor job server ({LABEL})" in text
+        assert "[Service]" in text and "WantedBy=default.target" in text
 
 
 def test_a_store_python_writes_nothing_for_a_server_either(home, tmp_path):

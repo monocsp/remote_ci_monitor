@@ -289,3 +289,16 @@ def test_r5e_a_direct_revert_whose_summary_was_not_written_keeps_the_mark(home):
     )
     assert rev.run() == 1
     assert rev.cleared == 0 and "summary" in rev.err.getvalue()
+
+
+# ── 결정: 두 파일이 같은 파일이면 어느 플랫폼에서나 쓰기 전에 거절한다 ────────────────────────────
+
+
+def test_r5e_two_files_for_one_destination_are_refused_before_anything_is_written(home, tmp_path):  # noqa: F811
+    from remote_ci_monitor import setup
+
+    win = Win(tmp_path)
+    argv = [*win.argv(), "--yes", "--service-file", str(win.config)]
+    assert setup.run(setup.build_parser().parse_args(argv), win.world) == 2
+    assert not win.config.exists() and win.requests == []
+    assert "same file" in win.err.getvalue()
