@@ -331,7 +331,19 @@ def run(
                 return f"this computer left the {name} role"  # 새 메인이 된 컴퓨터의 옛 워커(R1)
             return None
 
-        if off() is not None:
+        gone = off()
+        if gone is not None:
+            if is_left(role, config, environ=source, home=home):
+                # 떠난 역할이라 뜨지 않는다 — 왜 아무것도 안 뜨는지 로그에 남긴다(M-c). 켜지지 않은
+                # 대기 작업은 부팅마다 로그를 만들지 않으려고 조용히 끝난다
+                place = paths.logs_dir(environ=source, home=home)
+                said = Log(place / (SERVER_LOG if role == "serve" else paths.KEEPER_LOG))
+                # mutcheck: win-keeper-silent-about-the-left-role
+                said.say(
+                    f"{gone} — not starting it (rcm setup writing the {name} role again turns "
+                    "it back on)"
+                )
+                said.close()
             return 0
         place = paths.logs_dir(environ=source, home=home)
         log = Log(place / (SERVER_LOG if role == "serve" else paths.KEEPER_LOG))

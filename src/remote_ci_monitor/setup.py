@@ -4485,6 +4485,10 @@ def run(args: argparse.Namespace, world: World, _redo: _Redo | None = None) -> i
                 world.on_written(plan)
             if plan.boot is not None:  # UAC 한 번 — 잠금을 쥔 채로 되돌릴지 정할 때까지(N2)
                 _apply_boot(plan, world, written)
+            elif plan.role == dc.ROLE_WORKER and world.platform == "win32":
+                # 승격 없이 워커 설정을 새로 썼다 — 떠났다는 표시를 거둔다(M-c). 승격이 있는 길은
+                # `_apply_boot` 가 같은 일을 한다
+                _clear_left_mark(plan)  # mutcheck: win-plain-worker-setup-keeps-the-left-mark
     except _Redo as again:
         return run(original, world, again)
     except SetupUsage as e:

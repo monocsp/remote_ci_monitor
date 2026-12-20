@@ -38998,6 +38998,47 @@ MUTANTS = (
             "tests/test_m17_pr8_round4_cancel.py::test_mb_every_firewall_rule_read_checks_the_cancel_flag_first",
         ),
     ),
+    Mutant(
+        # M17 PR8 5라운드 M-c — 떠난 역할이라 뜨지 않는 지킴이가 이유를 로그에 남기지 않는다
+        name="win-keeper-silent-about-the-left-role",
+        path="src/remote_ci_monitor/worker_keeper.py",
+        old="""                # mutcheck: win-keeper-silent-about-the-left-role
+                said.say(
+""",
+        new="""                (lambda text: None)(
+""",
+        tests=(
+            "tests/test_m17_pr8_round4_left.py::test_mc_the_keeper_says_in_its_log_that_it_left_the_role",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 5라운드 M-c — 승격 없는 워커 설정이 떠났다는 표시를 거두지 않는다
+        name="win-plain-worker-setup-keeps-the-left-mark",
+        path="src/remote_ci_monitor/setup.py",
+        old="""            elif plan.role == dc.ROLE_WORKER and world.platform == "win32":
+                # 승격 없이 워커 설정을 새로 썼다 — 떠났다는 표시를 거둔다(M-c). 승격이 있는 길은
+                # `_apply_boot` 가 같은 일을 한다
+                _clear_left_mark(plan)  # mutcheck: win-plain-worker-setup-keeps-the-left-mark
+""",
+        new="""            elif False:
+                pass
+""",
+        tests=(
+            "tests/test_m17_pr8_round4_left.py::test_mc_setup_run_writing_a_worker_clears_the_left_mark",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 5라운드 M-c — 워커 설치기가 떠났다는 표시를 거두지 않는다
+        name="win-install-keeps-the-left-mark",
+        path="src/remote_ci_monitor/worker_install.py",
+        old="""    clear_left_mark(world)  # mutcheck: win-install-keeps-the-left-mark
+""",
+        new="""    pass
+""",
+        tests=(
+            "tests/test_m17_pr8_round4_left.py::test_mc_the_worker_installer_clears_the_left_mark",
+        ),
+    ),
 )
 
 
