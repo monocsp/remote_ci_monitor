@@ -2760,19 +2760,27 @@ asks for administrator permission and that you run yourself:
 `rcm setup` for a coordinator also prepares the standby worker task, in the same administrator
 step that registers the server task, so a Windows coordinator set up on this version can retire
 without more preparation (the second row). A standby task starts the same keeper as the real task
-with `--standby`, and exits at once, with success, while the config file it names does not exist,
-so it never starts a server or a worker on its own. `--prepare` takes only `--port`, `--config`
-and `--yes`, and writes no config and no service file.
+with `--standby`, and is not started when it is registered or at boot. If it is started anyway
+it exits at once, with success, unless an activation mark in the state folder
+(`standby-active-<role>`, which names the config file) says to run. The handover writes that mark
+right before it starts the task and removes it first when it rolls back, so a standby task never
+starts a server or a worker on its own, not even when the config file is already there.
+`--prepare` takes only `--port`, `--config` and `--yes`, and writes no config and no service
+file. While `--prepare` waits for the administrator it holds the config lock, so a second setup
+for the same config is refused instead of queued.
 
 If the preparation is missing the handover refuses before it changes anything, with the reason and
 the command to run. A Windows new machine answers `target_windows_not_prepared` in the check (the
 reason and the command are in its `missing` list as an entry of kind `preparation`); a Windows
 coordinator that is not prepared to retire answers `handover_not_prepared` when you offer the
 handover, and again right before it commits the retirement, in case the task was removed in
-between. "Prepared" is read, not assumed: the task is registered under the standard label, it
-starts rcm's Python with the keeper and the config file of this installation, and for the main the
-firewall rules of the port are in `installed.json`. Nothing at handover time calls the
-administrator step.
+between. "Prepared" is read, not assumed: the task is registered under the standard label and is
+the one rcm would register (the same account, rcm's Python, the keeper line with the role and the
+config file of this installation, the same triggers and settings), and for the main the firewall
+rules of the port are read from Windows now and must be as rcm made them; a rule that was removed
+or changed since `installed.json` was written does not count, and a rule that cannot be read is not
+ready. Merging two coordinators into one is refused the same way. Nothing at handover time calls
+the administrator step.
 
 **When the old coordinator is a Windows computer.** Its server task stays registered and keeps
 starting the server in the retired mode, as the service file does on Mac and Linux; a task of its
@@ -2781,13 +2789,16 @@ task is only stopped, never deleted. If that computer is ever made the main agai
 server there replaces the retired one. The retired server becomes a worker by starting the
 prepared worker task (`/Run`); if that fails the retired server keeps running and the log says to
 run `schtasks /Run /TN <label>` or `rcm setup --prepare worker`, and it tries again the next
-time it starts. What rcm did to the firewall and to the network category (the rules and the
+time it starts. When the new coordinator goes live, the old worker task of the new main is stopped
+and turned off, never deleted, and it does not come back at the next boot. What rcm did to the firewall and to the network category (the rules and the
 Private setting from `rcm setup`) is not undone at retirement, because that needs an
 administrator prompt the retiring server cannot ask for. The retirement writes a `revert-wanted`
-mark (an empty file in the config folder) before the worker starts, so a crash in between still
+mark (an empty file in the state folder) before the worker starts, so a crash in between still
 leaves it. The server log says that the rules and the category are unchanged and always prints
-`rcm setup --revert-network`, which undoes them; if the mark could not be written the log says that
-too, and that nothing will remind you. The next `rcm setup` on that computer, and `rcm doctor` on
+`rcm setup --revert-network`, which undoes them, and says it again when the confirmation arrives
+and after a restart that finds the retirement; if the mark could not be written the log says that
+too, and that nothing will remind you. A computer that becomes the main again drops the mark, and
+one that has run `rcm setup --revert-network` is not marked again. The next `rcm setup` on that computer, and `rcm doctor` on
 its `network` row, say it again, and an ordinary `rcm doctor` there reads the computer as a
 worker. It never says they were reverted.
 
@@ -2847,7 +2858,15 @@ old coordinator that this machine had retired comes back too), tells the old coo
 restarts the worker. An error the worker did not expect while placing, such as a read-only folder,
 undoes the move the same way (`runner_place_failed`). Before anything was set aside, only the
 copy in `.handover-<id>/` and `handover-in.json` are removed and the data folder stays where it
-was. The old coordinator is still the coordinator.
+was. The old coordinator is still the coordinator. On Windows the undoing turns the task's
+activation off first, stops only a task that is rcm's own, waits for a service call that ran out
+of time before it stops anything, and keeps `handover-run.json` while something could not be put
+back, so the next start finishes it.
+
+**The copy folder.** The folder `.handover-<id>/` is made private to your account every time the
+worker enters it again, also on a resume, and a link in its place is refused. A file is downloaded
+under a name that is new for every attempt and renamed when its checksum is right, so an old
+partial file is never extended or truncated.
 
 **The old machine.** When the old coordinator's own worker has joined the new one, it deletes
 what no longer belongs there: `pair.key`, `ssh/`, the database, `handover/`, the copied job

@@ -230,6 +230,22 @@ of a key bumps that number and is listed here.
 
 ### Fixed
 
+- A handover to or from Windows no longer asks for administrator permission, deletes a task or
+  starts something on its own. A standby task starts only when the handover has written its
+  activation mark, so it cannot start at boot or on registration; a computer that went live as the
+  main stops its old worker task and turns it off instead of deleting it; a merge of two coordinators
+  needs the same preparation as a handover and gives the worker at least one lane. "Prepared" now
+  means the task is the one rcm registers and the firewall rules are there as rcm made them,
+  read from Windows now and not from `installed.json`. A refusal at the time of retirement undoes
+  the handover on both sides, a service call that ran out of time can no longer start the task
+  after the rollback, the rollback stops only a task that is rcm's own and keeps its record until
+  everything is put back, and a local error after the old coordinator confirmed the retirement does
+  not undo a handover that happened. The copy folder is checked again on every resume and a
+  download never reuses a partial file. `rcm doctor` accepts only the exact keeper line and a
+  known task state for the server task, and a Windows computer that retired or merged says the
+  network is unchanged, prints `rcm setup --revert-network` and is not told to revert twice.
+  The first-main decision does not trust a network view that disagrees with itself, and the task
+  list reads every action of a task. (M17)
 - A Windows computer no longer becomes the first main on a search it could not have been
   answered on: a counted network the search did not ask on, an adapter that matches several IP
   settings or profiles, an unreadable list, a link-local network, a rule on the answering port or an
