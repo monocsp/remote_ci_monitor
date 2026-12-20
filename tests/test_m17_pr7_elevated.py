@@ -144,7 +144,7 @@ class FakeWorld:
         if "firewall_new" in self.fail:
             return False, str(self.fail["firewall_new"])
         if name in self.rules:
-            return False, "a rule with that name already exists"
+            return False, winnet.DUPLICATE
         self.rules[name] = {
             "name": name,
             "display": display,

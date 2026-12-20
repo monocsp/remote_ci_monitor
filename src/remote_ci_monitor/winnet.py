@@ -27,9 +27,17 @@ _CATEGORY_NAMES = {0: "Public", 1: "Private", 2: "DomainAuthenticated"}
 CATEGORIES = frozenset(_CATEGORY_NAMES.values())
 PROTOCOLS = frozenset({"TCP", "UDP"})
 MDNS_PORT = 5353
-#: `Real.firewall_new` 가 「같은 이름의 규칙이 이미 있다」(Windows 오류 183)를 알아봤을 때 돌려주는
-#: 글. 이 글만이 WM153 의 받아들이기(adopt)로 간다 — 다른 만들기 오류는 모르는 결과다(H7)
-DUPLICATE = "a rule with that name already exists"
+
+
+class Duplicate(str):
+    """`Real.firewall_new` 가 「같은 이름의 규칙이 이미 있다」(Windows 오류 183)를 알아봤을 때
+    돌려주는 **종류**다. 글이 같다고 중복이 아니다 — 보통의 오류가 같은 글을 달고 와도 이 종류가
+    아니다(N10)."""
+
+
+#: 그 결과의 글. 이 종류만이 WM153 의 받아들이기(adopt)로 간다 — 다른 만들기 오류는 모르는
+#: 결과다(H7)
+DUPLICATE = Duplicate("a rule with that name already exists")
 #: `rule_script_new` 가 같은 이름의 규칙 오류(Windows 오류 183)를 알아봤을 때 표준 출력에 쓰는 표지
 DUPLICATE_MARK = "rcm-duplicate-rule"
 _DISPLAY = re.compile(r"rcm [0-9a-z]{1,5}")

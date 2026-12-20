@@ -911,6 +911,7 @@ class TaskFacts:
     #: 작업의 동작을 정하는 설정(이름, 값)을 이름순으로. 빠진 `Enabled` 는 「true」다. 실패하면 다시
     #: 띄우는 간격 · 횟수와 우선순위도 rcm 이 쓰는 값이다(HIGH-12)
     settings: tuple[tuple[str, str], ...] = (
+        ("AllowStartOnDemand", "true"),
         ("DisallowStartIfOnBatteries", "false"),
         ("Enabled", "true"),
         ("ExecutionTimeLimit", "PT0S"),
@@ -918,6 +919,9 @@ class TaskFacts:
         ("Priority", "5"),
         ("RestartOnFailure/Count", "255"),
         ("RestartOnFailure/Interval", "PT1M"),
+        ("RunOnlyIfIdle", "false"),
+        ("RunOnlyIfNetworkAvailable", "false"),
+        ("StartWhenAvailable", "false"),
         ("StopIfGoingOnBatteries", "false"),
     )
     #: 동작의 작업 폴더 — rcm 은 쓰지 않는다. 있으면 `python -m` 이 그 폴더의 모듈을 먼저 찾는다
@@ -929,6 +933,7 @@ class TaskFacts:
 
 #: `task_facts` 가 읽어 견주는 설정의 이름
 TASK_SETTING_NAMES = (
+    "AllowStartOnDemand",
     "DisallowStartIfOnBatteries",
     "Enabled",
     "ExecutionTimeLimit",
@@ -936,8 +941,20 @@ TASK_SETTING_NAMES = (
     "Priority",
     "RestartOnFailure/Count",
     "RestartOnFailure/Interval",
+    "RunOnlyIfIdle",
+    "RunOnlyIfNetworkAvailable",
+    "StartWhenAvailable",
     "StopIfGoingOnBatteries",
 )
+#: 빠진 설정을 스케줄러가 읽는 값 — 쓴 파일에는 없고 읽어 온 파일에는 적혀 있어도 같게 본다.
+#: 시작을 막을 수 있는 설정(`RunOnlyIfIdle` …)이 켜져 있으면 다르다(N9)
+TASK_SETTING_DEFAULTS = {
+    "AllowStartOnDemand": "true",
+    "Enabled": "true",
+    "RunOnlyIfIdle": "false",
+    "RunOnlyIfNetworkAvailable": "false",
+    "StartWhenAvailable": "false",
+}
 
 
 def store_python(base_prefix: str) -> bool:
@@ -1068,7 +1085,7 @@ def task_facts(raw: bytes | str) -> TaskFacts:
     settings = tuple(
         (
             name,
-            text("Settings/" + name) or ("true" if name == "Enabled" else ""),
+            text("Settings/" + name) or TASK_SETTING_DEFAULTS.get(name, ""),
         )
         for name in TASK_SETTING_NAMES
     )

@@ -267,8 +267,10 @@ def test_r6b_an_accepted_stop_that_was_never_seen_is_not_a_confirmed_stop(pd, se
 def test_r6b_the_pending_mark_must_be_a_list_of_task_names(pd, sec):
     for bad in ("x", [1], ["a b"], {"a": 1}, None):
         seed(pd, sec, {"worker_sid": ME, "restart_pending": bad})
-        out = go(pd, World5(), request(tasks=(spec(),)))
-        assert out.code == 1 and out.unwritten, (bad, text_of(out))
+        world = World5()
+        out = go(pd, world, request(tasks=(spec(),)))
+        assert out.code == 1 and "restart_pending" in text_of(out), (bad, text_of(out))
+        assert not world.calls  # 기록을 믿지 못해 아무것도 하지 않았다
 
 
 # ── 비교(N9): 인자는 있는 그대로, 시작을 막는 설정도 본다 ────────────────────────────────

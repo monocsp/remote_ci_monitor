@@ -104,6 +104,7 @@ def guid_problem(text: object) -> str | None:
 _RULE_STATES = ("created", "adopted", "intent")
 _NETWORK_STATES = ("changed", "intent")
 _SID_FORM = re.compile(r"S-1-\d+(?:-\d+)+")
+_TASK_LABEL = re.compile(r"[A-Za-z0-9._-]{1,80}")
 _ADMIN_KEY_FIELDS = ("fingerprint", "pair_id", "inserted_at", "expires_at")
 
 
@@ -138,6 +139,12 @@ def shape_problem(doc: Mapping[str, Any]) -> str | None:
             why = check(item)
             if why is not None:
                 return f"{name}.{key}[{i}]: {why}"
+    if "restart_pending" in doc:
+        pending = doc["restart_pending"]
+        if not isinstance(pending, list) or not all(
+            isinstance(n, str) and _TASK_LABEL.fullmatch(n) for n in pending
+        ):
+            return "restart_pending is not a list of task names"
     if "ssh" not in doc:
         return None
     ssh = doc["ssh"]
@@ -447,7 +454,8 @@ class Store:
             handle = winapi.open_mutex(name, MUTEX_SDDL)
         except OSError as e:
             raise Refused(
-                f"cannot open {what} {name} ({e.strerror or e}); nothing was changed"
+                f"cannot open {what} {name} ({e.strerror or e}); "
+                "the administrator step changed nothing"
             ) from e
         try:
             try:
@@ -457,7 +465,7 @@ class Store:
             if state == "timeout":
                 raise Refused(
                     f"another program holds {what} {name}; it was not free within "
-                    f"{seconds:g} seconds, so nothing was changed"
+                    f"{seconds:g} seconds, so the administrator step changed nothing"
                 )
             try:
                 yield state
@@ -475,25 +483,33 @@ class Store:
         problem = self._problem(path)
         if problem is not None:
             self.refused = True
-            raise Refused(f"{path} cannot be trusted ({problem}); nothing was changed")
+            raise Refused(
+                f"{path} cannot be trusted ({problem}); the administrator step changed nothing"
+            )
         try:
             doc = json.loads(_read_text(path))
         except (OSError, ValueError) as e:
             self.refused = True
-            raise Refused(f"installed.json cannot be read ({e}); nothing was changed") from None
+            raise Refused(
+                f"installed.json cannot be read ({e}); the administrator step changed nothing"
+            ) from None
         if not isinstance(doc, dict):
             self.refused = True
-            raise Refused("installed.json is not a JSON object; nothing was changed")
+            raise Refused(
+                "installed.json is not a JSON object; the administrator step changed nothing"
+            )
         if doc.get("v") != VERSION:
             self.refused = True
             raise Refused(
                 f"installed.json is version {doc.get('v')!r} and this rcm writes version "
-                f"{VERSION}; nothing was changed"
+                f"{VERSION}; the administrator step changed nothing"
             )
         why = shape_problem(doc)  # 알려진 구역이 틀렸으면 아무것도 고치지 않는다(H12)
         if why is not None:
             self.refused = True
-            raise Refused(f"installed.json is not usable ({why}); nothing was changed")
+            raise Refused(
+                f"installed.json is not usable ({why}); the administrator step changed nothing"
+            )
         return doc
 
     def _write(self, path: Path, doc: Mapping[str, Any]) -> None:
@@ -535,7 +551,9 @@ class Store:
                 problem = "it is not a folder"
             if problem is not None:
                 self.refused = True
-                raise Refused(f"{base} cannot be trusted ({problem}); nothing was changed")
+                raise Refused(
+                    f"{base} cannot be trusted ({problem}); the administrator step changed nothing"
+                )
             self._prepared = True
             if not os.path.lexists(self.file):
                 return {}

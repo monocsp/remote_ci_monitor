@@ -491,9 +491,10 @@ def task_differences(
         words.append("rights")
     # 프로그램 경로는 윈도가 대소문자를 가리지 않는다. 파이썬에 주는 인자는 가린다 — `--role SERVE`
     # 는 `--role serve` 가 아니다(HIGH-12)
-    if found.command.strip().casefold() != wanted.command.strip().casefold() or [
-        a.strip() for a in found.arguments
-    ] != [a.strip() for a in wanted.arguments]:
+    # 인자는 읽은 그대로 — 앞뒤 공백도 다른 인자다. 경로만 윈도의 규칙으로 정규화한다(N9)
+    if found.command.strip().casefold() != wanted.command.strip().casefold() or tuple(
+        found.arguments
+    ) != tuple(wanted.arguments):
         words.append("program")
     if found.working_directory.strip().casefold() != wanted.working_directory.strip().casefold():
         words.append("directory")
@@ -1036,12 +1037,15 @@ class _Run:
         포트로 바뀌었거나 작업을 바꿨거나 설치 쪽이 옛 설정과 다르다고 했으면 멈췄다 다시 띄운다
         (H11). 다시 띄웠다는 것은 **멈춘 상태를 읽고** 나서 **돈다는 상태를 읽은** 것이다(HIGH-5).
         「돈다」는 상태를 읽은 뒤에만 말한다(H10)."""
-        restart = existed and (replaced or self.port_changed or self.req.restart)
+        pending = self.restart_pending(label)  # 앞선 실행이 다시 띄우다 만 것(N4)
+        restart = existed and (replaced or self.port_changed or self.req.restart or pending)
         state = self.state_of(label)
         if state == "Running" and not restart:
             self.out.tasks[label] = "running"
+            self.set_pending(label, False)
             return
         if restart:
+            self.set_pending(label, True)  # 멈춘 뒤 도는 것을 읽을 때까지 지우지 않는다(N4)
             if state == "Running":
                 self.risky = True
                 try:
@@ -1072,6 +1076,8 @@ class _Run:
         self.risky = False
         if state == "Running":
             self.out.tasks[label] = "running"
+            if restart:  # 멈춘 것을 읽었고 다시 도는 것도 읽었다
+                self.set_pending(label, False)
             self.say(f"the task {label} was started and is running")
         elif started:
             self.out.tasks[label] = "start-requested"
@@ -1085,6 +1091,28 @@ class _Run:
                 f"restart required: the task {label} was not seen running again with its new "
                 "settings; start it (schtasks /Run) and check it runs"
             )
+
+    def restart_pending(self, label: str) -> bool:
+        items = self.store.snapshot().get("restart_pending")
+        return isinstance(items, list) and label in items
+
+    def set_pending(self, label: str, on: bool) -> None:
+        """다시 띄워야 한다는 쪽지를 기록에 적거나 지운다 — 멈췄다 도는 것을 읽어야 지운다(N4)."""
+        if self.restart_pending(label) is on:
+            return
+
+        def edit(doc: dict[str, Any]) -> None:
+            items = [name for name in doc.get("restart_pending", ()) if name != label]
+            if on:
+                items.append(label)
+            if items:
+                doc["restart_pending"] = items
+            else:
+                doc.pop("restart_pending", None)
+
+        self.store.update(edit)
+        if on:
+            self.mark(f"recorded that the task {label} still has to be restarted")
 
     @staticmethod
     def is_our_keeper(found: core.TaskFacts, wanted: core.TaskFacts, words: list[str]) -> bool:
@@ -1118,7 +1146,8 @@ class _Run:
             name = entry.get("name") if isinstance(entry, dict) else None
             # 포트가 바뀌면 기록된 옛 규칙 하나만 지운다. 표시 이름이 같은 남의 규칙은 둔다
             if isinstance(name, str) and installed.tcp_port(name) not in (None, port):
-                if self.restart_unconfirmed:  # 옛 포트로 도는 서버가 아직 있을 수 있다(H11)
+                # 옛 포트로 도는 서버가 아직 있을 수 있다 — 새 서버가 돈다고 읽은 뒤에만 거둔다(H11 · N3)
+                if self.restart_unconfirmed or not self.servers_run():
                     self.say(
                         f"firewall rule {name} (the old port) was kept: the server was not seen "
                         "running on the new port yet"
@@ -1126,9 +1155,16 @@ class _Run:
                     continue
                 self.unmake(entry)  # mutcheck: win-firewall-removes-unrecorded-rule
 
+    def servers_run(self) -> bool:
+        """요청한 서버 작업이 모두 돈다고 읽었다 — 옛 TCP 규칙을 거둘 수 있는 증거다. 작업이 전에
+        있었든 없었든 같다(N3). 서버 작업이 요청에 없으면 증거를 따질 대상이 없다."""
+        labels = [t.label for t in self.req.tasks if t.role == "server"]
+        return all(self.out.tasks.get(label) == "running" for label in labels)
+
     def make(self, name: str, display: str, protocol: str, port: int) -> None:
         recorded = [e for e in _section(self.store.snapshot(), "firewall", "rules")]
         entry = next((e for e in recorded if isinstance(e, dict) and e.get("name") == name), {})
+        had = bool(entry)  # 이 실행이 처음 적는 의도인가(N6)
         if entry.get("state") in ("created", "adopted"):
             rule = self.read(lambda: self.world.firewall_rule(name), f"cannot read rule {name}")
             if rule is not None:
@@ -1153,7 +1189,7 @@ class _Run:
         except OSError as e:
             ok, why = False, str(e.strerror or e)
         if not ok:
-            if self.refused(name, why):
+            if self.refused(name, why, had=had):
                 return
         try:
             rule = self.world.firewall_rule(name)
@@ -1167,7 +1203,7 @@ class _Run:
         where = "Private and Domain networks"
         self.did(f"made the firewall rule {name} ({protocol} {port}, {where})")
 
-    def refused(self, name: str, why: str) -> bool:
+    def refused(self, name: str, why: str, *, had: bool = True) -> bool:
         """만들기가 실패했다고 답했다. 같은 이름의 같은 규칙이 이미 있다는 오류만 받아들인다(WM153,
         True). 다른 오류는 규칙을 읽어 없을 때만 「바뀌지 않았다」고 하고, 있으면 모른다(H7)."""
         mark = {"name": name, "state": "intent"}
@@ -1178,18 +1214,19 @@ class _Run:
                 f"making the firewall rule {name} failed ({_clean(why)}) and it cannot be read "
                 f"({e.strerror or e})"
             )
-        if why == winnet.DUPLICATE and rule is not None and not rule_differences(name, rule):
+        duplicate = isinstance(why, winnet.Duplicate)  # 글이 아니라 구조로 안다(N10)
+        if duplicate and rule is not None and not rule_differences(name, rule):
             self.record_rule(name, "adopted")
             self.risky = False
             self.say(f"firewall rule {name} was already there and is the same; it was adopted")
             return True
         if rule is None:
             self.risky = False
-            self.drop("firewall", "rules", mark)
+            self.drop("firewall", "rules", mark, ledger=had)
             self.stop(f"cannot make the firewall rule {name} ({_clean(why)})")
-        if why == winnet.DUPLICATE:  # 같은 이름의 다른 규칙 — 건드리지 않는다
+        if duplicate:  # 같은 이름의 다른 규칙 — 건드리지 않는다
             self.risky = False
-            self.drop("firewall", "rules", mark)
+            self.drop("firewall", "rules", mark, ledger=had)
             self.stop(
                 f"a firewall rule named {name} is already there and is not the one rcm "
                 "makes; it was left alone"
@@ -1241,8 +1278,19 @@ class _Run:
     def record_network(self, guid: str, name: str, state: str) -> None:
         entry = {"guid": guid, "name": name, "before": "Public", "after": "Private", "state": state}
         self.store.update(lambda d: _upsert(d, "network", "profiles", entry, _NETWORK_BY))
+        if state == "changed":  # 의도는 아직 바뀐 것이 아니다. 매듭지은 기록은 바꾼 일이다(N1)
+            self.mark(f"recorded the network {_clean(name)} as changed")
+
+    def has_network_record(self, guid: str, name: str) -> bool:
+        who = _identity({"guid": guid, "name": name}, _NETWORK_BY)
+        return any(
+            _identity(e, _NETWORK_BY) == who
+            for e in _section(self.store.snapshot(), "network", "profiles")
+            if isinstance(e, dict)
+        )
 
     def set_private(self, guid: str, name: str, profile: dict) -> None:
+        had = self.has_network_record(guid, name)  # 이 실행이 처음 적는 의도인가(N6)
         self.record_network(guid, name, "intent")
         index = profile["index"]  # 방금 다시 읽은 정수 색인 — 이름은 명령에 가지 않는다
         self.risky = True
@@ -1260,7 +1308,7 @@ class _Run:
                 "after": "Private",
                 "state": "intent",
             }
-            self.drop("network", "profiles", intent)
+            self.drop("network", "profiles", intent, ledger=had)
             self.stop(f"cannot set the network {_clean(name)} to Private ({_clean(why)})")
         self.unsure(
             f"the network {_clean(name)} may have been set to Private ({_clean(why)}); "
@@ -1290,6 +1338,7 @@ def run(req: Request, world: Any, store: installed.Store) -> Outcome:
         out.failed.append(text)
         out.lines.append(text)
         out.code = 1
+        _write_summary(req, store, out)  # 설치 쪽이 읽는 요약에도 정리 실패를 싣는다(N12)
     assert out is not None
     return out
 
@@ -1331,10 +1380,18 @@ def _run_locked(req: Request, world: Any, store: installed.Store) -> Outcome:
     if runner.claimed and out.failed and not out.changed and not out.unknown_steps:
         try:  # 장부가 비었다 — 아무것도 바꾸지 못했다. 처음 적은 워커 계정을 풀어 준다(M5)
             runner.unclaim()
-        except (installed.Refused, OSError) as e:
+        except (installed.Refused, OSError) as e:  # 계정 표시가 기록에 남았다 — 바뀐 채다(N6)
+            runner.mark("the worker account claim stays in the record")
             out.lines.append(_clean(f"the worker account claim could not be undone ({e})"))
     out.code = 1 if out.failed else 0
     out.seal()
+    _write_summary(req, store, out)
+    return out
+
+
+def _write_summary(req: Request, store: installed.Store, out: Outcome) -> None:
+    """요약(`last-elevated.json`)을 쓴다. 잠금을 놓다 실패해 `out` 이 바뀌면 같은 곳이 다시
+    쓴다."""
     for note in store.notes:  # 믿지 못한 폴더를 옮겼다는 알림도 요약에 싣는다(M13)
         if _clean(note) not in out.lines:
             out.lines.append(_clean(note))
@@ -1361,7 +1418,8 @@ def _run_locked(req: Request, world: Any, store: installed.Store) -> Outcome:
         if not out.code:  # 요약이 없으면 설치 쪽이 결과를 읽지 못한다 — 성공이 아니다(R5)
             out.failed.append(text)
             out.code = 1
-    return out
+    else:
+        out.unwritten = False
 
 
 # ── 진짜 세계 ────────────────────────────────────────────────────────────────
@@ -1621,9 +1679,10 @@ def launch(
         return Outcome(
             1,
             [
-                "the administrator step did not start: another administrator step of rcm holds "
-                "the lock (exit code 4), so nothing was changed — wait for it to finish, then run "
-                "the command again"
+                "the administrator step did not start: it could not take its lock — another "
+                "administrator step of rcm holds it, or the lock could not be opened (exit code 4; "
+                "the administrator window says which), so nothing was changed — wait for it to "
+                "finish or fix what it says, then run the command again"
             ],
             refused=True,
         )
@@ -1762,7 +1821,8 @@ def main(argv: list[str] | None = None) -> int:
         return (
             4  # 다른 승격된 일이 잠금을 쥐고 있다 — 아무것도 바꾸지 않았다. 설치기에 그렇게 말한다
         )
-    if out.code and out.unwritten and out.refused and not out.done and not out.unknown_steps:
+    quiet = not (out.done or out.changed or out.unknown_steps)  # 아무것도 바꾸지 않았다
+    if out.code and out.unwritten and out.refused and quiet:
         return 3  # 기록을 믿지 못해 아무것도 바꾸지 않았고 요약도 못 썼다 — 설치기에 그렇게 말한다
     return out.code
 
