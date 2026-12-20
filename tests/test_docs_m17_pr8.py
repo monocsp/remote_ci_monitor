@@ -99,3 +99,27 @@ def test_mc_operating_says_every_worker_setup_path_clears_the_left_mark_and_the_
     text = read("docs/operating.md")
     assert "with or without the administrator step" in text
     assert "says so in its log" in text
+
+
+# ── 6라운드(G1 · G2 · G3 · G4 · G8) ───────────────────────────────────────────
+
+
+def test_g1_operating_says_every_name_that_lands_on_the_new_machine_is_checked():
+    text = read("docs/operating.md")
+    assert "the names under `ssh/`" in text and "right before" in text
+    assert "only renamed in case" in text
+    assert "every name that lands on the new Windows machine" in read("CHANGELOG.md")
+
+
+def test_g2_g3_operating_says_the_left_mark_is_kept_for_another_config_and_set_on_a_failed_merge():
+    text = read("docs/operating.md")
+    assert "only when the mark names the config being set up" in text
+    assert "marked as having left the worker role before the restore" in text
+    assert "cannot restore the old worker config" in read("CHANGELOG.md")
+
+
+def test_g4_g8_operating_says_a_narrowed_rule_is_a_conflict_and_a_done_record_ends_a_resume():
+    text = read("docs/operating.md")
+    assert "narrowed to one address or a subnet" in text and "as a conflict" in text
+    assert "recorded this handover as done" in text
+    assert "restricted to a local address" in read("CHANGELOG.md")

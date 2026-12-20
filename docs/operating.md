@@ -2775,8 +2775,11 @@ already there. A running keeper looks at the mark again before every restart, so
 off stops it from starting the server or worker again. A computer that left a role (it became the
 new coordinator and its old worker is stopped) keeps a `standby-left-<role>` mark, and a mark that
 cannot be read counts as left; setting the worker up again on that computer clears it (with
-`rcm setup`, with or without the administrator step, or with the Windows worker installer). A
-keeper that does not start because of that mark says so in its log.
+`rcm setup`, with or without the administrator step, or with the Windows worker installer), but
+only when the mark names the config being set up: a mark that was written for another worker
+config stays, so the old task of that config still does not start. A keeper that does not start
+because of that mark says so in its log, and when the task is also not turned on, the log gives
+the left reason.
 `--prepare` takes only `--port`, `--config` and `--yes`, and writes no config and no service
 file. While `--prepare` waits for the administrator it holds the config lock, so a second setup
 for the same config is refused instead of queued.
@@ -2792,7 +2795,9 @@ config file of this installation, the same triggers and settings), and for the m
 rules of the port are read from Windows now and must be as rcm made them; a rule that was removed
 or changed since `installed.json` was written does not count, and a rule that cannot be read is not
 ready. The rules are read from the policy Windows applies now (the active store), not only the
-one stored on disk, so a rule that group policy overrides does not count. Merging two coordinators
+one stored on disk, so a rule that group policy overrides does not count, and neither does a rule
+whose local address is narrowed to one address or a subnet: `--prepare` reports such a rule that is
+already there as a conflict and leaves it alone, instead of saying it is in place. Merging two coordinators
 into one is refused the same way. Nothing at handover time calls the administrator step. Every
 refusal that says what to run gives the command with the port and the config file it needs
 (`rcm setup --prepare main --port 9411`, or `--config "<path>"` for a config in another place),
@@ -2808,8 +2813,20 @@ A Windows new machine looks at the whole list of file names before it downloads 
 refuses with `target_file_names` (nothing is sealed and nothing is kept on the new machine) when a
 name has a drive letter or a `:` (a drive or a stream), or when two names differ only in the case
 of their letters, a trailing dot or space, or one is a file where the other needs a folder:
-Windows would store them as one file and the second download would overwrite the first. Rename the
-files on the old coordinator and offer the handover again.
+Windows would store them as one file and the second download would overwrite the first. The list
+is not only the copied files: the names under `ssh/`, the release secrets, the repository token
+files and the included config files go to the same machine and are checked with them, also
+against each other. The names that arrive in the sealed boxes are checked once more right before
+anything is placed, and a problem there rolls the handover back. At the last sync a file that was
+only renamed in case is not deleted under its old spelling. Rename the files on the old
+coordinator and offer the handover again.
+
+If a merge fails and the old worker config cannot be put back (the file is locked), the computer is
+marked as having left the marked as having left the worker role before the restore is tried, so the new, unwanted config
+does not start at the next boot; the log names the file to move back by hand, and setting the
+worker up again clears the mark. A confirmed restore puts the mark back as it was. A resumed handover
+whose incoming marker is gone finishes when the new server recorded this handover as done, even if
+the run record never got the proof flag.
 
 **When the old coordinator is a Windows computer.** Its server task stays registered and keeps
 starting the server in the retired mode, as the service file does on Mac and Linux; a task of its

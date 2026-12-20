@@ -295,6 +295,10 @@ of a key bumps that number and is listed here.
 - **A Windows new machine checks every file name before it downloads (M17).** A name with a drive letter or `:`, or two names that Windows would store as one file, refuse the handover with `target_file_names`; the temporary download files live in `.rcm-part` outside the copied tree, so a file of that name arrives too. (M17)
 - **Setting the worker up again clears the "left the role" mark on every path, and the cancel flag is checked before every outward call (M17).** `rcm setup` without the administrator step and the Windows worker installer clear it, a keeper that stays down because of it says so in its log, a firewall rule restricted to another local address is not "prepared", and a merge of a worker whose state cannot be read changes nothing and puts the old config back before it turns the old worker on again. (M17)
 
+- **The file-name check covers every name that lands on the new Windows machine (M17).** `ssh/`, release secret, repository token and included config names are checked with the copied files, before the download and again before anything is placed, and a rename that only changes case is not undone by the last sync. (M17)
+- **A failed merge that cannot restore the old worker config leaves the computer marked as having left the worker role, and setting up another config no longer clears that mark (M17).** The mark is cleared only for the config it names; an unknown scheduler state is not read as "stopped"; the repair command is chosen before the new config is written and also covers a scheduler error. (M17)
+- **`--prepare` no longer calls a firewall rule restricted to a local address "in place" (M17).** It reports the conflict and leaves the rule alone; a resumed handover finishes when the new server recorded it as done; a cancelled install starts no further account lookup. (M17)
+
 ## [1.0.1] - 2026-12-16
 
 rcm 1.0.1 serves what projects that use rcm asked for. A string input can declare `max_length`
