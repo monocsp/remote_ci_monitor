@@ -291,10 +291,12 @@ def test_k5_the_same_file_under_two_spellings_is_kept(win_target, srv, tmp_path,
     assert set(runner._read_manifest()) == {"shelf/report.zip"}
 
 
-def test_k5_the_windows_key_does_not_fold_what_windows_keeps_apart():
-    # casefold 는 ß 와 ss 를 같게 보지만 Windows(CompareStringOrdinal)는 다르다
-    assert become._windows_key("shelf/straße.zip") != become._windows_key("shelf/strasse.zip")
-    assert become._windows_key("Shelf/A.ZIP.") == become._windows_key("shelf/a.zip")
+def test_k5_the_windows_keys_ignore_case_and_trailing_dots():
+    # 8라운드(P2): ß 와 ss 도 키가 맞는다(넓게 잡고 마지막 동기화가 samefile 로 거른다)
+    keys = become._windows_keys
+    assert set(keys("Shelf/A.ZIP.")) & set(keys("shelf/a.zip"))
+    assert set(keys("shelf/straße.zip")) & set(keys("shelf/strasse.zip"))
+    assert not set(keys("shelf/a.zip")) & set(keys("shelf/b.zip"))
 
 
 def test_k5_a_rename_to_a_name_with_another_spelling_keeps_both_when_windows_keeps_them_apart(

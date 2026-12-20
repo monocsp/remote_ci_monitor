@@ -317,7 +317,7 @@ def _windows_name_problem(text: str) -> str | None:
 
 def _ordinal_upper(text: str) -> str:
     """글자마다 대문자 하나로만 바꾼다 — Windows 의 순서 비교(`CompareStringOrdinal`)가 쓰는 단순
-    대문자 대응에 가깝다. `casefold` 는 `ß` 와 `ss` 를 같게 보지만 Windows 는 서로 다른 이름이다."""
+    대문자 대응에 가깝다. 대문자가 여러 글자로 늘어나는 글자(`ß` · `ᾀ`)는 그대로 둔다."""
     out = []
     for ch_ in text:
         up = ch_.upper()
@@ -325,26 +325,46 @@ def _ordinal_upper(text: str) -> str:
     return "".join(out)
 
 
-def _windows_key(text: str) -> tuple[str, ...]:
-    """Windows 가 같은 파일로 보는 이름 — 대소문자를 가리지 않고 끝의 점과 공백은 버려진다."""
-    return tuple(_ordinal_upper(p.rstrip(". ")) for p in text.split("/"))
+def _fold_parts(text: str, fold: Callable[[str], str]) -> tuple[str, ...]:
+    return tuple(fold(p.rstrip(". ")) for p in text.split("/"))
+
+
+def _windows_keys(text: str) -> tuple[tuple[str, ...], ...]:
+    """Windows 가 같은 파일로 볼 수 있는 이름의 키들 — 대소문자를 가리지 않고 끝의 점과 공백은
+    버려진다. 두 이름은 키 **하나라도** 맞으면 같다고 본다(P2): casefold 키(`ß` = `ss` ·
+    `ᾀ` = `ᾈ`)와 글자별 대문자 키(`ı` = `I`)가 서로 다른 짝을 잡는다. 넓게 잡아 틀려도 안전하다 —
+    검사는 더 거부하고, 마지막 동기화는 `samefile` 로 한 번 더 묻는다."""
+    return (
+        _fold_parts(text, str.casefold),  # mutcheck: win-key-drops-the-casefold-twin
+        _fold_parts(text, _ordinal_upper),  # mutcheck: win-key-drops-the-upper-twin
+    )
+
+
+def _landed_twins(landed: dict[tuple[int, tuple[str, ...]], list[str]], rel: str) -> list[str]:
+    """`rel` 과 키 하나라도 맞는, 방금 받은 이름들(중복 없이)."""
+    found: dict[str, None] = {}
+    for i, key in enumerate(_windows_keys(rel)):
+        found.update(dict.fromkeys(landed.get((i, key), ())))
+    return list(found)
 
 
 def windows_name_clash(names: list[str]) -> tuple[str, str] | None:
     """한 도착 자리가 되는 서로 다른 이름 둘(또는 한쪽이 파일이고 다른 쪽이 그 이름의 폴더 안인
     둘)을 찾는다 — 둘 다 받으면 나중 것이 앞의 것을 덮는다(H4). 없으면 None."""
-    seen: dict[tuple[str, ...], str] = {}
+    seen: list[dict[tuple[str, ...], str]] = [{}, {}]
     for name in names:
-        key = _windows_key(name)
-        other = seen.get(key)
-        if other is not None and other != name:  # mutcheck: win-name-clash-not-seen
-            return other, name
-        seen[key] = name
-    for key, name in seen.items():
-        for i in range(1, len(key)):
-            other = seen.get(key[:i])
-            if other is not None:
+        keys = _windows_keys(name)
+        for table, key in zip(seen, keys, strict=True):
+            other = table.get(key)
+            if other is not None and other != name:  # mutcheck: win-name-clash-not-seen
                 return other, name
+            table[key] = name
+    for table in seen:
+        for key, name in table.items():
+            for i in range(1, len(key)):
+                other = table.get(key[:i])
+                if other is not None:
+                    return other, name
     return None
 
 
@@ -362,16 +382,18 @@ _DESTINATION_ROOTS = {
 #: 인계가 대상 data_dir 바로 아래에 쓰는 파일(`handover-in.json` · 표식 · DB 와 곁 파일 · 키 ·
 #: 받는 폴더). 복사되는 파일이 같은 자리에 떨어지면 그 파일을 덮는다(K1). Windows 키로 견준다
 _RESERVED_ROOT_NAMES = frozenset(
-    _windows_key(n)[0] for n in ("handover-in.json", "handed-over.json", "pair.key")
+    k[0] for n in ("handover-in.json", "handed-over.json", "pair.key") for k in _windows_keys(n)
 )
 _RESERVED_ROOT_PREFIXES = tuple(
-    _windows_key(n)[0] for n in ("rcm.sqlite3", "pair.key.tmp-", ".handover-")
+    k[0] for n in ("rcm.sqlite3", "pair.key.tmp-", ".handover-") for k in _windows_keys(n)
 )
 
 
 def _reserved_root_name(text: str) -> bool:
-    first = _windows_key(text)[0]
-    return first in _RESERVED_ROOT_NAMES or first.startswith(_RESERVED_ROOT_PREFIXES)
+    return any(
+        first in _RESERVED_ROOT_NAMES or first.startswith(_RESERVED_ROOT_PREFIXES)
+        for first in (k[0] for k in _windows_keys(text))
+    )
 
 
 def windows_destination_problem(names: dict[str, Any]) -> tuple[str, str] | None:
@@ -1106,15 +1128,16 @@ class HandoverRunner:
             n += 1
             if n % 64 == 0:
                 write_json_private(self._manifest_path(), manifest)
-        landed: dict[tuple[str, ...], list[str]] = {}
+        landed: dict[tuple[int, tuple[str, ...]], list[str]] = {}
         if self._windows():
             for r in want:
-                landed.setdefault(_windows_key(r), []).append(r)
+                for i, key in enumerate(_windows_keys(r)):
+                    landed.setdefault((i, key), []).append(r)
         for rel in [r for r in manifest if r not in want]:
             # Windows 는 대소문자 · 끝 점으로만 바뀐 이름을 같은 파일로 본다 — 새 이름으로 방금 받은
             # 그 파일을 옛 이름으로 지우지 않는다. 키가 같아도 둘이 한 파일일 때만이다(G1 · K5)
             # mutcheck: win-final-sync-deletes-by-old-spelling
-            if not self._is_landed_file(rel, landed.get(_windows_key(rel), ())):
+            if not self._is_landed_file(rel, _landed_twins(landed, rel) if landed else []):
                 fsops.unlink(self._checked_dest(rel, create=False), missing_ok=True)
             del manifest[rel]
         write_json_private(self._manifest_path(), manifest)
@@ -1124,7 +1147,7 @@ class HandoverRunner:
     def _is_landed_file(self, rel: str, landed: Any) -> bool:
         """옛 이름 `rel` 의 파일이 방금 받은 같은 키의 새 이름 파일과 **한 파일**인가(K5). 같은
         키여도 폴더가 대소문자를 가리지 않을 때만 한 파일이다 — 아니면 옛것은 지운다. 확인하지
-        못하면 방금 받은 파일을 잃지 않으려 지우지 않는다."""
+        못하면(없음 말고 다른 OSError) 맞다고 치지 않고 멈춘다(P3)."""
         if not landed:
             return False
         old = self._checked_dest(rel, create=False)
@@ -1136,8 +1159,11 @@ class HandoverRunner:
             except FileNotFoundError:
                 continue  # 지울 것이 없다
             except OSError as e:
-                self._log(f"handover {self.hid}: cannot tell if {rel} is {new} ({e}) — kept")
-                return True
+                # 한 파일인지 모르면 옛 항목과 파일을 두고 멈춘다 — 확인 못 한 옛 파일을 받은 것으로
+                # 놓지 않는다(P3). 봉인 앞이라 되돌릴 수 있는 멈춤이다
+                self._log(f"handover {self.hid}: cannot tell if {rel} is {new} ({e})")
+                # mutcheck: win-final-sync-trusts-an-unverified-twin
+                raise _Rollback(CODE_FETCH) from e
         return False
 
     def _download(self, rel: str, dest: Path) -> None:

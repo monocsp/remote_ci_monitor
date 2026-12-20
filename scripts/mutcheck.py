@@ -39384,7 +39384,7 @@ MUTANTS = (
         name="win-final-sync-deletes-by-old-spelling",
         path="src/remote_ci_monitor/become.py",
         old="""            # mutcheck: win-final-sync-deletes-by-old-spelling
-            if not self._is_landed_file(rel, landed.get(_windows_key(rel), ())):
+            if not self._is_landed_file(rel, _landed_twins(landed, rel) if landed else []):
 """,
         new="""            if True:
 """,
@@ -39505,17 +39505,65 @@ MUTANTS = (
         ),
     ),
     Mutant(
-        # M17 PR8 7라운드 K5 — 이름 키가 casefold 라 ß 와 ss 를 같은 파일로 본다
-        name="win-key-folds-like-casefold",
+        # M17 PR8 8라운드 P2 — 이름 키에서 casefold 키를 뺀다(ß = ss · ᾀ = ᾈ 를 놓친다)
+        name="win-key-drops-the-casefold-twin",
         path="src/remote_ci_monitor/become.py",
-        old="""        up = ch_.upper()
-        out.append(up if len(up) == 1 else ch_)
+        old="""        _fold_parts(text, str.casefold),  # mutcheck: win-key-drops-the-casefold-twin
 """,
-        new="""        out.append(ch_.casefold())
+        new="""        _fold_parts(text, _ordinal_upper),
 """,
         tests=(
-            "tests/test_m17_pr8_round7.py::test_k5_the_windows_key_does_not_fold_what_windows_keeps_apart",
-            "tests/test_m17_pr8_round7.py::test_k5_a_rename_to_a_name_with_another_spelling_keeps_both_when_windows_keeps_them_apart",
+            "tests/test_m17_pr8_round8.py::test_p2_validation_refuses_two_names_one_key_matches",
+            "tests/test_m17_pr8_round8.py::test_p2_the_final_sync_asks_samefile_for_a_twin_found_by_either_key",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 8라운드 P2 — 이름 키에서 글자별 대문자 키를 뺀다(ı = I 를 놓친다)
+        name="win-key-drops-the-upper-twin",
+        path="src/remote_ci_monitor/become.py",
+        old="""        _fold_parts(text, _ordinal_upper),  # mutcheck: win-key-drops-the-upper-twin
+""",
+        new="""        _fold_parts(text, str.casefold),
+""",
+        tests=(
+            "tests/test_m17_pr8_round8.py::test_p2_validation_refuses_two_names_one_key_matches",
+            "tests/test_m17_pr8_round8.py::test_p2_the_final_sync_asks_samefile_for_a_twin_found_by_either_key",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 8라운드 P3 — 같은 파일인지 확인 못 해도 맞다고 치고 마지막 동기화를 잇는다
+        name="win-final-sync-trusts-an-unverified-twin",
+        path="src/remote_ci_monitor/become.py",
+        old="""                # mutcheck: win-final-sync-trusts-an-unverified-twin
+                raise _Rollback(CODE_FETCH) from e
+""",
+        new="""                return True
+""",
+        tests=(
+            "tests/test_m17_pr8_round8.py::test_p3_an_unverifiable_identity_stops_the_final_sync_and_keeps_the_old_entry",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 8라운드 P1 — 새 설정이 있는지 보는 일이 try 밖이라 실패하면 되돌림이 끊긴다
+        name="win-sideline-exists-outside-the-try",
+        path="src/remote_ci_monitor/coordinators.py",
+        old="""    aside = Path(f"{target}.merge-failed-{hid}")
+    try:
+        # 있는지 보는 일도 실패할 수 있다 — 그래도 등록 해제 · 복원 · 경고는 이어져야 한다(P1)
+        # mutcheck: win-sideline-exists-outside-the-try
+        if not target.exists():
+            return None
+        n = 2
+""",
+        new="""    aside = Path(f"{target}.merge-failed-{hid}")
+    if not target.exists():
+        return None
+    try:
+        n = 2
+""",
+        tests=(
+            "tests/test_m17_pr8_round8.py::test_p1_an_exists_error_on_the_incoming_config_still_restores_the_old_one",
+            "tests/test_m17_pr8_round8.py::test_p1_an_exists_error_still_warns_that_the_new_config_may_start_at_the_next_boot",
         ),
     ),
 )

@@ -1051,10 +1051,12 @@ def _mark_left_before_restoring(
 def _sideline_incoming(target: Path, hid: str, log: Callable[[str], None]) -> Path | None:
     """떠남 표시를 못 썼을 때 — 새 설정(`target`)을 같은 폴더의 다른 이름으로 옮겨 둔다(K2).
     옛 설정을 못 되돌려도 그 자리가 비어 지킴이가 새 설정을 띄우지 못한다. 못 옮기면 None."""
-    if not target.exists():
-        return None
     aside = Path(f"{target}.merge-failed-{hid}")
     try:
+        # 있는지 보는 일도 실패할 수 있다 — 그래도 등록 해제 · 복원 · 경고는 이어져야 한다(P1)
+        # mutcheck: win-sideline-exists-outside-the-try
+        if not target.exists():
+            return None
         n = 2
         while aside.exists():
             aside = Path(f"{target}.merge-failed-{hid}-{n}")
