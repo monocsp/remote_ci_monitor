@@ -29,3 +29,62 @@ def test_r6_a_port_whose_rule_vanishes_after_the_check_is_not_started(win_target
 def test_r6_the_default_dependency_reads_the_live_rules(iso, monkeypatch):
     monkeypatch.setattr(install, "prepared_ports_live", lambda *a, **k: [9100], raising=False)
     assert become.RunnerDeps().prepared_ports() == [9100]
+
+
+# ── R8: 은퇴 때의 준비 거절은 확정 전의 확실한 거절이다 ─────────────────────────────────────
+
+
+def test_r8_a_refusal_at_retirement_time_rolls_the_target_back_and_cancels_the_handover(
+    srv, tmp_path
+):
+    from test_e2e_handover import Bed
+
+    bed = Bed(tmp_path, srv)
+    srv.app.handover_windows_problem = lambda: None  # 제안 때는 준비돼 있었다
+
+    def removed_meanwhile() -> None:  # DB 를 내준 뒤 · 확인을 보내기 전에 준비된 작업이 사라졌다
+        srv.app.handover_windows_problem = lambda: "no task com.remote-ci-monitor.worker"
+
+    bed.hooks["confirm_marked"] = removed_meanwhile
+    assert bed.run() == "rolled_back"  # 「확정됐다」고 하지 않는다
+    assert srv.marker() is None and srv.row() is None  # 옛 메인이 그대로 메인이고 행도 치웠다
+    assert bed.last()["code"] == "handover_not_prepared"
+    assert not (bed.server_data / "rcm.sqlite3").exists()  # B 는 가져온 것을 치웠다
+    assert bed.run_file() is None
+    status, _ = srv.submit()
+    assert status == 201  # 옛 메인이 다시 잡을 받는다
+
+
+def test_r8_the_runner_log_says_the_reason_and_the_command_not_only_the_code(srv, tmp_path):
+    from remote_ci_monitor.core import setup as core
+    from test_e2e_handover import Bed
+
+    bed = Bed(tmp_path, srv)
+    srv.app.handover_windows_problem = lambda: None
+    bed.hooks["confirm_marked"] = lambda: setattr(
+        srv.app, "handover_windows_problem", lambda: "no task com.remote-ci-monitor.worker"
+    )
+    assert bed.run() == "rolled_back"
+    text = "\n".join(bed.logs)
+    assert "no task com.remote-ci-monitor.worker" in text
+    assert core.PREPARE_WORKER_COMMAND in text
+
+
+def test_r8_a_genuinely_ambiguous_refusal_still_leaves_the_run_file_for_the_server_to_decide(
+    srv, tmp_path
+):
+    from test_e2e_handover import Bed
+
+    bed = Bed(tmp_path, srv)
+    real = srv.app.handover_confirm
+
+    def odd(token, body):
+        from remote_ci_monitor.handover import _api_error
+
+        raise _api_error(409, "something else", code="handover_something_else")
+
+    srv.app.handover_confirm = odd
+    try:
+        assert bed.run() == "committed"  # 확인을 보낸 뒤라 되돌리지 않는다 — 지금까지의 길
+    finally:
+        srv.app.handover_confirm = real

@@ -106,6 +106,8 @@ CODE_NOT_PENDING = "runner_server_not_pending"
 CODE_UNREACHABLE = "runner_a_unreachable"
 #: Windows 대상이 승인 없이 메인이 될 준비(대기 서버 작업 · 포트 규칙)를 하지 않았다(M17 PR8 D1)
 CODE_NOT_PREPARED = "target_windows_not_prepared"
+#: 옛 메인이 서브가 될 준비(미리 등록한 워커 작업)를 하지 않아 은퇴를 확정하지 못했다(R8)
+CODE_OLD_NOT_PREPARED = "handover_not_prepared"
 #: 서비스 단계가 이보다 오래 걸리면 되돌린다(초) — 하트비트가 살아 있어도 멈춘 단계를 끝낸다
 SERVICES_SECONDS = 120.0
 
@@ -1296,6 +1298,11 @@ class HandoverRunner:
                         )
                     self._sleep(RETRY_SECONDS)
                     continue
+                if e.status == 409 and code == "handover_not_prepared":
+                    # 은퇴를 확정하기 전의 확실한 거절이다(A 가 이 교체를 접었다) — 까닭과 명령을
+                    # 로그에 남기고 되돌린다(R8)
+                    self._log(f"handover {hid}: the old coordinator cannot retire — {e.message}")
+                    raise _Rollback(CODE_OLD_NOT_PREPARED) from e
                 # 확인을 보낸 뒤라 A 는 은퇴했을 수 있다 — 되돌리면 어느 쪽도 못 선다
                 # mutcheck: m9-commit-refusal-rolls-back
                 self._leave_run(f"the old coordinator answered {e.status} ({code or e.message})")

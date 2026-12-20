@@ -1370,6 +1370,12 @@ class HandoverMixin:
                 raise _api_error(409, "no such handover", code=ch.CODE_NO_HANDOVER)
             why = self.handover_windows_problem()  # mutcheck: win-retire-skips-preparation-check
             if why is not None:  # 승인 없이 서브가 될 수 없으면 은퇴를 확정하지 않는다(C2)
+                if via == "confirm":
+                    # 확정 전의 확실한 거절이다 — 대상의 러너가 되돌리므로 이 교체도 여기서 접는다.
+                    # 그냥 두면 대상은 모호한 거절로 읽어 봉인된 옛 메인과 대기 대상만 남는다(R8)
+                    self._cancel(
+                        hid, code="handover_not_prepared"
+                    )  # mutcheck: win-late-refusal-keeps-the-seal
                 raise _not_prepared(why)
             marker = {
                 "v": 1,
