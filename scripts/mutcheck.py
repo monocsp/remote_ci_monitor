@@ -35919,15 +35919,17 @@ MUTANTS = (
         ),
     ),
     Mutant(
-        # 보통의 setup 이 풀지 못한 의도를 Private 으로 읽어도 바꾼 것으로 올리지 않는다(R5 C)
-        # (R7: 되돌리기 쪽의 같은 규칙은 `win-revert-promotes-…` 가 건다)
+        # 보통의 setup 이 풀지 못한 의도를 Private 으로 읽어도 바꾼 것으로 올리지 않는다(R5 C, R8-1)
+        # (되돌리기 쪽은 `win-revert-promotes-…`, 요청에 든 망 쪽은 `win-network-path-promotes-…`)
         name="win-intent-read-private-is-not-promoted",
         path="src/remote_ci_monitor/elevated.py",
-        old="        if category == after:\n",
-        new="        if False:\n",
+        old='            else:\n                self.say(text)\n            return\n        self.net(guid, name, "left")\n',  # noqa: E501
+        new='            else:\n                self.record_network(guid, name, "changed")\n            return\n        self.net(guid, name, "left")\n',  # noqa: E501
         tests=(
-            "tests/test_m17_pr7_round5.py::test_r5c_an_ordinary_setup_settles_an_intent_the_request_does_not_mention",
-            "tests/test_m17_pr7_round6.py::test_r6a_settling_an_intent_that_took_effect_is_a_valid_summary_for_the_parent",
+            "tests/test_m17_pr7_round5.py::test_r5c_an_ordinary_setup_keeps_an_intent_it_reads_as_private_without_a_request",
+            "tests/test_m17_pr7_round6.py::test_r6a_an_intent_read_as_private_is_kept_and_adds_nothing_to_the_ledger",
+            "tests/test_m17_pr7_round8.py::test_r8a_an_ordinary_setup_keeps_an_intent_it_reads_as_private_and_says_so",
+            "tests/test_m17_pr7_round8.py::test_r8a_the_whole_chain_never_turns_a_private_network_public",
         ),
     ),
     Mutant(
@@ -35947,7 +35949,7 @@ MUTANTS = (
         old="            self.settle_networks()\n",
         new="            pass\n",
         tests=(
-            "tests/test_m17_pr7_round5.py::test_r5c_an_ordinary_setup_settles_an_intent_the_request_does_not_mention",
+            "tests/test_m17_pr7_round5.py::test_r5c_an_ordinary_setup_keeps_an_intent_it_reads_as_private_without_a_request",
         ),
     ),
     Mutant(
@@ -36419,8 +36421,6 @@ MUTANTS = (
         tests=(
             "tests/test_m17_pr7_round6.py::"
             "test_r6a_a_network_only_change_is_a_valid_summary_for_the_parent",
-            "tests/test_m17_pr7_round6.py::"
-            "test_r6a_settling_an_intent_that_took_effect_is_a_valid_summary_for_the_parent",
         ),
     ),
     Mutant(
@@ -36807,8 +36807,8 @@ MUTANTS = (
         # 되돌리기가 풀지 못한 의도를 Private 이라는 이유만으로 바꾼 것으로 올린다(N6)
         name="win-revert-promotes-an-unresolved-intent-read-as-private",
         path="src/remote_ci_monitor/elevated.py",
-        old="        if category == after and reverting:\n",
-        new="        if False:\n",
+        old="            if reverting:\n                self.soft(text)\n            else:\n",
+        new='            if reverting:\n                self.record_network(guid, name, "changed")\n                self.soft(text)\n            else:\n',  # noqa: E501
         tests=(
             "tests/test_m17_pr7_round7.py::"
             "test_r7b_an_unresolved_intent_read_as_private_is_reported_and_kept",
@@ -36838,6 +36838,17 @@ MUTANTS = (
             "test_r7c_a_failed_restore_after_exit_4_does_not_say_nothing_was_changed",
             "tests/test_m17_pr7_round7.py::"
             "test_r7c_the_exit_4_line_leaves_the_last_word_on_the_files_to_the_parent",
+        ),
+    ),
+    Mutant(
+        # 요청에 든 망의 풀지 못한 의도를 이미 Private 이라는 이유로 바꾼 것으로 올린다(R8-1)
+        name="win-network-path-promotes-a-private-intent",
+        path="src/remote_ci_monitor/elevated.py",
+        old="                if self.intent_of(guid, name):  # 앞선 실행이 못 매듭진 기록(H3)\n",
+        new='                if self.intent_of(guid, name):\n                    self.record_network(guid, name, "changed")\n',  # noqa: E501
+        tests=(
+            "tests/test_m17_pr7_round8.py::"
+            "test_r8a_a_request_for_a_network_with_an_unresolved_intent_does_not_promote_it",
         ),
     ),
 )
