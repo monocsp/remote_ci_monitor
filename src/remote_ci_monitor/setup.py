@@ -1194,6 +1194,8 @@ class Plan:
     bind: str | None = None
     #: 승격된 단계가 끝난 뒤에 보일 경고 — 되돌리면 서버의 망이 Public 이 된다(S5)
     warn_after: list[str] = field(default_factory=list)
+    #: 그 경고가 말하는 망(GUID, 이름) — 승격된 쪽이 그 망을 되돌렸다고 읽은 때만 경고한다
+    warn_after_for: dict[str, list[tuple[str, str]]] = field(default_factory=dict)
     #: Windows 의 서버 역할: 승격된 단계에 맡길 일(M17 §4.5)
     boot: BootJob | None = None
     #: 기록을 읽을 수 없어 이번에는 어느 망의 범주도 되돌리지 않는다(H8)
@@ -3006,6 +3008,30 @@ def _one_counted_public(world: World, public: Sequence[dict]) -> int | None:
     return next(iter(here)) if len(here) == 1 else None
 
 
+def _warn_later(plan: Plan, text: str, networks: Sequence[tuple[str, str]]) -> None:
+    """되돌린 뒤에 할 경고를 둔다 — 어느 망의 것인지 함께."""
+    plan.warn_after.append(text)
+    plan.warn_after_for[text] = list(networks)
+
+
+def _later(plan: Plan, outcome: elevated.Outcome) -> list[str]:
+    """승격된 쪽이 읽은 결과로 걸러 낸 경고 — 「다시 Public 이 된다」는 그 망을 되돌렸다고 읽었을
+    때만 한다(그 사이 다른 범주로 바뀐 망은 되돌리지 않았다). 결과를 모르면 모두 한다."""
+    if outcome.networks is None:
+        return list(plan.warn_after)
+    restored = {
+        (str(n.get("guid", "")).casefold(), n.get("name"))
+        for n in outcome.networks
+        if n.get("result") == "restored"
+    }
+    return [
+        text
+        for text in plan.warn_after
+        if text not in plan.warn_after_for
+        or any((g.casefold(), n) in restored for g, n in plan.warn_after_for[text])
+    ]
+
+
 def _keep_unknown(
     ask: _Ask | None, recorded: Sequence[dict], plan: Plan, reverting: bool
 ) -> list[elevated.NetworkChange]:
@@ -3041,9 +3067,11 @@ def _keep_unknown(
     )
     if ask.yes_no(f"Keep {names} Private", True):
         return guids
-    plan.warn_after.append(
+    _warn_later(
+        plan,
         f"the network {names} is Public again — if this server uses it, other computers cannot "
-        "reach it until it is set to Private (Windows settings, or setup)"
+        "reach it until it is set to Private (Windows settings, or setup)",
+        [(e["guid"], e["name"]) for e in entries],
     )
     return []
 
@@ -3138,9 +3166,11 @@ def _network_plan(
             if ask.yes_no(f"Keep {names} Private", True):
                 keep = [elevated.NetworkChange(guid=p["guid"], name=p["name"]) for p in hits]
             else:
-                plan.warn_after.append(
+                _warn_later(
+                    plan,
                     f"the network {names} is Public again — this server cannot be reached from "
-                    "other computers until it is set to Private (Windows settings, or setup)"
+                    "other computers until it is set to Private (Windows settings, or setup)",
+                    [(p["guid"], p["name"]) for p in hits],
                 )
     return changes, keep
 
@@ -3242,17 +3272,18 @@ def _apply_boot(plan: Plan, world: World, written: list[tuple[Planned, bytes | N
             try:
                 world.clear_revert()
             except OSError as e:  # 표시가 남으면 다음 setup 이 되돌리기를 또 한다(M12)
-                tail = "\n".join(plan.warn_after)
+                tail = "\n".join(_later(plan, outcome))
                 raise SetupFailed(
                     "the revert is done, but its mark could not be deleted "
                     f"({_one_line(e)}) — delete {_revert_mark()} yourself, or the next setup "
                     "asks for the revert again" + (f"\n{tail}" if tail else "")
                 ) from None
-        plan.warnings.extend(plan.warn_after)
+        plan.warnings.extend(_later(plan, outcome))
         return
     lines = "\n".join(outcome.lines) or "the administrator step failed"
-    if "the revert" in outcome.finished and plan.warn_after:  # 되돌리기는 끝났다(R2-6)
-        lines += "\n" + "\n".join(plan.warn_after)
+    later = _later(plan, outcome)
+    if "the revert" in outcome.finished and later:  # 되돌리기는 끝났다(R2-6)
+        lines += "\n" + "\n".join(later)
     if outcome.unknown or outcome.unknown_steps:
         # 돌았는지 모른다 — 작업 · 규칙이 이미 있을 수 있다. 파일을 되돌리지 않는다(F1)
         raise SetupFailed(

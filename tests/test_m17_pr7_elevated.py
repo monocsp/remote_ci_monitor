@@ -1261,14 +1261,26 @@ def test_f3_a_record_that_is_not_the_known_form_is_still_dropped(pd, sec):
     assert out.code == 0 and "network" not in record(pd)
 
 
-def test_s9_a_network_change_that_never_finished_is_dropped_and_never_reverted(pd, sec):
+def test_s9_a_network_change_that_never_finished_is_never_reverted_in_the_same_run(pd, sec):
+    # R5(HIGH-2): 읽어 보니 Private 이면 바뀌었을 수도 있다 — 이번 되돌리기는 건드리지 않고, 기록은
+    # 「바꿈」으로 올려 두며, 실패로 말해 한 번 더 하게 한다. 기록을 지우고 0 으로 끝내지 않는다
     entry = {"guid": GUID, "name": SSID, "before": "Public", "after": "Private", "state": "intent"}
     recorded_state(pd, sec, ports=(), mdns=False, profiles=[entry])
     world = FakeWorld()
     world.profile_list = [profile(name=SSID, category="Private")]
     out = go(pd, world, revert_request())
     assert not world.ops("set_category") and world.profile_list[0]["category"] == "Private"
-    assert out.code == 0 and "network" not in record(pd)
+    assert out.code == 1 and record(pd)["network"]["profiles"][0]["state"] == "changed"
+    assert sum("stopped before it knew" in line for line in out.lines) == 1
+
+
+def test_s9_a_network_change_that_never_took_effect_is_dropped(pd, sec):
+    entry = {"guid": GUID, "name": SSID, "before": "Public", "after": "Private", "state": "intent"}
+    recorded_state(pd, sec, ports=(), mdns=False, profiles=[entry])
+    world = FakeWorld()
+    world.profile_list = [profile(name=SSID, category="Public")]
+    out = go(pd, world, revert_request())
+    assert not world.ops("set_category") and out.code == 0 and "network" not in record(pd)
     assert sum("never finished" in line for line in out.lines) == 1
 
 

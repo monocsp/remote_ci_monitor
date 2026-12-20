@@ -34938,11 +34938,11 @@ MUTANTS = (
         # 바꾸다 만(intent) 기록도 되돌린다 — 바뀌었는지 모르는 망을 건드린다(S9)
         name="win-intent-network-reverted",
         path="src/remote_ci_monitor/elevated.py",
-        old='        if item["state"] == "intent":  # 바꾸려다 만 기록 — 바뀌었는지 모른다. 되돌리지 않는다(S9)\n',  # noqa: E501
+        old='        if item["state"] == "intent":  # 바꾸려다 만 기록 — 프로필을 읽어 매듭짓는다(HIGH-2)\n',  # noqa: E501
         new="        if False:\n",
         tests=(
             "tests/test_m17_pr7_elevated.py::"
-            "test_s9_a_network_change_that_never_finished_is_dropped_and_never_reverted",
+            "test_s9_a_network_change_that_never_finished_is_never_reverted_in_the_same_run",
         ),
     ),
     Mutant(
@@ -35194,7 +35194,7 @@ MUTANTS = (
         # 되돌리기는 끝났는데 뒤 단계가 실패하면 「다시 Public」 경고를 잃는다(R2-6)
         name="win-warn-after-lost-when-a-later-step-fails",
         path="src/remote_ci_monitor/setup.py",
-        old='    if "the revert" in outcome.finished and plan.warn_after:',
+        old='    if "the revert" in outcome.finished and later:',
         new="    if False:",
         tests=(
             "tests/test_m17_pr7_setup.py::"

@@ -404,6 +404,17 @@ def _upsert(
 _NETWORK_BY = ("guid", "name")
 
 
+def _known_network(item: Mapping[str, Any]) -> bool:
+    """기록된 망 항목이 알려진 꼴인가 — GUID · 이름 · 범주 · 상태."""
+    return (
+        installed.guid_problem(item.get("guid")) is None
+        and isinstance(item.get("name"), str)
+        and item.get("before") in winnet.CATEGORIES
+        and item.get("after") in winnet.CATEGORIES
+        and item.get("state") in ("changed", "intent")
+    )
+
+
 def _rule_wants(name: str) -> dict[str, str]:
     port = installed.tcp_port(name)
     return {
@@ -577,6 +588,12 @@ class _Run:
         self.pending = [name for name, _ in todo]
         self.account()
         self.port_changed = self.old_port_recorded()
+        if (
+            self.req.mode == "setup" and not self.req.revert
+        ):  # 앞선 setup 이 매듭짓지 못한 망 의도(HIGH-2)
+            self.current, self.risky = "the unfinished network records", False
+            self.settle_networks()
+            self.current = None
         for name, call in todo:
             self.pending.pop(0)
             self.current, self.risky = name, False
@@ -741,25 +758,16 @@ class _Run:
         때만. 그 망이 지금 그 어댑터에 없으면 그 망의 상태는 모른다 — 기록을 둔다(M1)."""
         item = entry if isinstance(entry, dict) else {}
         guid, name, before, after = (item.get(k) for k in ("guid", "name", "before", "after"))
-        if (
-            installed.guid_problem(guid) is not None
-            or not isinstance(name, str)
-            or before not in winnet.CATEGORIES
-            or after not in winnet.CATEGORIES
-            or item.get("state") not in ("changed", "intent")
-        ):
+        if not _known_network(item):
             self.say("a recorded network is not of the known form; it was dropped from the record")
             self.drop("network", "profiles", entry)
             return
-        if item["state"] == "intent":  # 바꾸려다 만 기록 — 바뀌었는지 모른다. 되돌리지 않는다(S9)
-            self.say(
-                f"a network change that never finished ({_clean(name)}) is not reverted; it was "
-                "dropped from the record"
-            )
-            self.drop("network", "profiles", entry)
+        if item["state"] == "intent":  # 바꾸려다 만 기록 — 프로필을 읽어 매듭짓는다(HIGH-2)
+            self.settle_intent(item, entry, reverting=True)
             return
         kept = {_identity({"guid": k.guid, "name": k.name}, _NETWORK_BY) for k in self.req.keep}
         if self.req.keep_all or _identity(item, _NETWORK_BY) in kept:  # mutcheck: win-keep-ignored
+            self.net(guid, name, "kept")
             self.say(
                 f"network {_clean(name)} stays Private (kept); its record was kept"  # mutcheck: win-kept-line-claims-request  # noqa: E501
             )
@@ -773,6 +781,7 @@ class _Run:
                 detail = f"the adapter is on {_clean(here[0]['name'])} now"
             else:
                 detail = "no network is on that adapter now"
+            self.net(guid, name, "not-connected")
             self.soft(  # mutcheck: win-not-connected-network-succeeds
                 f"network {_clean(name)} {guid} not reverted: not connected now ({detail}); its "
                 "record was kept — connect to it and run `rcm setup --revert-network` again"
@@ -780,6 +789,7 @@ class _Run:
             return  # mutcheck: win-not-connected-network-forgotten
         found = same[0]
         if found["category"] != after:  # 같은 망의 범주가 이미 달라졌다 — 되돌릴 것이 없다
+            self.net(guid, name, "left")
             self.say(f"network {_clean(name)} is no longer {after}; it was left as it is")
             self.drop("network", "profiles", entry)
             return
@@ -787,19 +797,100 @@ class _Run:
         state, why = self.apply_category(found["index"], guid, name, before, after)
         if state == "done":
             self.risky = False
+            self.net(guid, name, "restored")
             self.mark(f"set the network {_clean(name)} back to {before}")
             self.did(f"network {_clean(name)} is {before} again")
             self.drop("network", "profiles", entry)
         elif state == "same":
             self.risky = False
+            self.net(guid, name, "failed")
             self.soft(
                 f"network {_clean(name)} not reverted ({_clean(why)}); it is still {after}, and "
                 "its record was kept"
             )
         else:
+            self.net(guid, name, "failed")
             self.soft_unknown(
                 f"the network {_clean(name)} may have been set to {before} ({_clean(why)})"
             )
+
+    def net(self, guid: str, name: str, result: str) -> None:
+        """망 하나의 되돌린 결과를 요약에 싣는다 — 설치 쪽이 읽은 대로 말한다."""
+        if self.out.networks is not None:
+            self.out.networks.append({"guid": guid, "name": name, "result": result})
+
+    def intents(self) -> list[dict[str, Any]]:
+        asked = {_identity({"guid": c.guid, "name": c.name}, _NETWORK_BY) for c in self.req.network}
+        return [
+            e
+            for e in _section(self.store.snapshot(), "network", "profiles")
+            if isinstance(e, dict)
+            and e.get("state") == "intent"
+            and _known_network(e)
+            and _identity(e, _NETWORK_BY) not in asked
+        ]
+
+    def settle_networks(self) -> None:
+        """보통의 setup 이 요청과 상관없이 매듭짓지 못한 망 의도를 읽어서 매듭짓는다(HIGH-2). 읽지
+        못하면 기록을 두고 말만 한다 — 이 setup 이 하려던 일은 계속한다."""
+        for entry in self.intents():
+            try:
+                self.settle_intent(entry, entry, reverting=False)
+            except _Unknown:
+                raise
+            except _Stop as e:
+                self.say(f"{e.text}; the unfinished network record was kept")
+
+    def settle_intent(self, item: dict[str, Any], entry: Any, *, reverting: bool) -> None:
+        """바꾸려다 만 기록(의도)을 그 망의 프로필을 읽어 매듭짓는다 — 읽지 않고 지우면 망이
+        Private 인 채로 복구 기록만 사라진다(HIGH-2). 지금 Private 이면 바꾼 것으로 올려
+        두고(되돌리기는 실패로 말해 한 번 더 하게 한다), Public 이면 효과가 없었으니 지우고,
+        연결돼 있지 않거나 읽지 못하면 기록을 둔다."""
+        guid, name, before, after = (item[k] for k in ("guid", "name", "before", "after"))
+        here = [p for p in self.profiles() if p["guid"].casefold() == guid.casefold()]
+        same = [p for p in here if p["name"] == name]
+        if len(same) != 1:
+            if same:
+                detail = "listed more than once now"
+            elif here:
+                detail = f"the adapter is on {_clean(here[0]['name'])} now"
+            else:
+                detail = "no network is on that adapter now"
+            self.net(guid, name, "not-connected")
+            text = (
+                f"network {_clean(name)} {guid}: an earlier setup stopped before it knew whether "
+                f"it set it to {after}, and it is not connected now ({detail}); its record was kept"
+            )
+            if reverting:
+                self.soft(text + " — connect to it and run `rcm setup --revert-network` again")
+            else:
+                self.say(text)
+            return
+        category = same[0]["category"]
+        if category == after:
+            self.record_network(guid, name, "changed")
+            self.net(guid, name, "unresolved")
+            text = (
+                f"network {_clean(name)} is {after}, and an earlier setup stopped before it knew "
+                "whether it set it; it is now recorded as changed"
+            )
+            if reverting:
+                self.soft(text + f" — run `rcm setup --revert-network` again to set it to {before}")
+            else:
+                self.did(text)
+            return
+        self.net(guid, name, "left")
+        if category == before:
+            self.say(
+                f"a network change that never finished ({_clean(name)}) did not take effect; the "
+                "unfinished record was dropped"
+            )
+        else:
+            self.say(
+                f"a network change that never finished ({_clean(name)}): the network is "
+                f"{category} now and was left as it is; the unfinished record was dropped"
+            )
+        self.drop("network", "profiles", entry)
 
     def apply_category(
         self, index: int, guid: str, name: str, want: str, was: str
@@ -1185,7 +1276,7 @@ def run(req: Request, world: Any, store: installed.Store) -> Outcome:
 
 
 def _run_locked(req: Request, world: Any, store: installed.Store) -> Outcome:
-    out = Outcome(0)
+    out = Outcome(0, networks=[])
     runner = _Run(req, world, store, out)
 
     def unknown(reason: str, *lines: str) -> None:
@@ -1237,6 +1328,7 @@ def _run_locked(req: Request, world: Any, store: installed.Store) -> Outcome:
         "finished": out.finished,
         "unknown": out.unknown_steps,
         "changed": out.changed,
+        "networks": out.networks,
         "tasks": out.tasks,
         "lines": out.lines,
     }
@@ -1543,6 +1635,7 @@ def launch(
         unknown_steps=texts("unknown"),
         tasks=dict(result["tasks"]),
         changed=texts("changed"),
+        networks=[dict(n) for n in result["networks"]],
     )
     out.seal()
     if code != 0 or result.get("status") != "done" or out.failed:
@@ -1554,6 +1647,7 @@ def launch(
 
 _SUMMARY_LISTS = ("lines", "done", "failed", "not_done", "finished", "unknown", "changed")
 _TASK_STATES = ("running", "start-requested", "registered")
+_NETWORK_RESULTS = ("restored", "kept", "left", "not-connected", "unresolved", "failed")
 
 
 def _summary_problem(result: Mapping[str, Any]) -> str | None:
@@ -1576,6 +1670,14 @@ def _summary_problem(result: Mapping[str, Any]) -> str | None:
         return "it says failed but lists no failure"
     if result["done"] and not result["changed"]:
         return "it lists work done but no change in its ledger"
+    networks = result.get("networks")
+    if not isinstance(networks, list) or not all(
+        isinstance(n, dict)
+        and all(isinstance(n.get(k), str) for k in ("guid", "name", "result"))
+        and n["result"] in _NETWORK_RESULTS
+        for n in networks
+    ):
+        return "networks is not a list of network results"
     return None
 
 

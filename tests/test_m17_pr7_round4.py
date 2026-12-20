@@ -324,15 +324,34 @@ def test_h3_a_setter_that_raised_after_it_changed_is_confirmed_by_the_read_back(
     assert [e["state"] for e in profiles_of(pd)] == ["changed"] and not out.unknown_steps
 
 
-def test_h3_an_unsettled_intent_is_settled_by_the_next_setup(pd, sec):
+def test_h3_an_unsettled_intent_is_settled_by_the_next_setup(home, tmp_path, monkeypatch):  # noqa: F811
+    # R5: 두 번째 실행의 요청은 손으로 짓지 않고 진짜 계획이 만든다 — 이미 Private 인 망은 바꾸자고
+    # 하지 않으므로 승격된 쪽이 요청과 상관없이 의도를 읽어 매듭지어야 한다
+    from test_m17_pr7_setup import CAFE
+    from test_m17_pr7_setup import profile as win_profile
+
+    sec = make_sec(monkeypatch)
+    root = tmp_path / "pdroot"
+    root.mkdir()
+    pd = make_pd(root)
     world = World4()
-    one_public(world)
+    world.profile_list = [profile(name=CAFE)]
     world.profiles_error_after_set = OSError(0, "no answer", None, 5)
-    go(pd, world, request(network=(change(),)))
+    first = go(pd, world, request(network=(elevated.NetworkChange(guid=GUID, name=CAFE),)))
+    assert first.unknown_steps == [STEP_NETWORK] and [e["state"] for e in profiles_of(pd)] == [
+        "intent"
+    ]
     world.profiles_error_after_set = None
-    out = go(pd, world, request(network=(change(),), run_id="b" * 32))
-    assert out.code == 0, out.lines
+    launcher = Launcher(world=world, pd=pd)
+
+    def outcome(req):
+        return elevated.launch(req, run_elevated=launcher, python="py", environ=pd.env)
+
+    win = Win(tmp_path, outcome=outcome, profiles=[win_profile("Private", name=CAFE)])
+    assert win.setup() == 0, win.text
+    assert win.requests[0].network == ()  # 계획은 이미 Private 인 망을 요청하지 않는다
     assert [e["state"] for e in profiles_of(pd)] == ["changed"]
+    assert sec is not None
 
 
 # ── H4 · H9: 되돌리기는 읽어 보고서야 되돌렸다고 말한다 ───────────────────────────
@@ -708,6 +727,7 @@ def good_summary(run_id: str, **kw) -> dict:
         "finished": [],
         "unknown": [],
         "changed": ["x"],
+        "networks": [],
         "lines": ["fine"],
         "tasks": {},
     }
