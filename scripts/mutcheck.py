@@ -29209,8 +29209,10 @@ MUTANTS = (
         path="src/remote_ci_monitor/become.py",
         old=(
             "            # mutcheck: m9-includes-share-a-name\n"
-            '            dest = self._config_file("included", str(int(inc["index"])), '
-            '_safe_rel(inc["name"]))\n'
+            "            dest = self._config_file(\n"
+            '                "included", str(int(inc["index"])), '
+            '_safe_rel(inc["name"], windows=self._windows())\n'
+            "            )\n"
         ),
         new=('            dest = self._config_file("included", _safe_rel(inc["name"]))\n'),
         tests=(
@@ -36282,7 +36284,10 @@ MUTANTS = (
             "        if duplicate and rule is not None and "
             "not rule_differences(name, rule, local_address=True):\n"
         ),
-        new="        if rule is not None and not rule_differences(name, rule, local_address=True):\n",
+        new=(
+            "        if rule is not None and "
+            "not rule_differences(name, rule, local_address=True):\n"
+        ),
         tests=(
             "tests/test_m17_pr7_round4.py::"
             "test_h7_only_a_confirmed_duplicate_is_adopted_and_recorded_as_adopted",
@@ -38927,7 +38932,7 @@ MUTANTS = (
         name="win-file-names-not-checked-before-the-copy",
         path="src/remote_ci_monitor/become.py",
         old="""            # mutcheck: win-file-names-not-checked-before-the-copy
-            self._check_file_names()  # 받기 전에 · 봉인 전에 도착 자리 전체를 본다(H4)
+            self._check_file_names(plan)  # 받기 전에 · 봉인 전에 도착 자리 전체를 본다(H4)
 """,
         new="""            pass
 """,
@@ -39332,6 +39337,59 @@ MUTANTS = (
 """,
         tests=(
             "tests/test_m17_pr8_round6_commit.py::test_g4_a_done_record_of_another_handover_is_no_evidence",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 6라운드 G1 — 점검 단계가 점검 답에 실린 상자 이름을 안 본다
+        name="win-box-names-not-read-from-the-plan",
+        path="src/remote_ci_monitor/become.py",
+        old="""        if isinstance(sent, dict):  # mutcheck: win-box-names-not-read-from-the-plan
+""",
+        new="""        if False:
+""",
+        tests=(
+            "tests/test_m17_pr8_round6_files.py::test_g1_the_check_step_refuses_colliding_or_unplaceable_box_names",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 6라운드 G1 — 다른 이름 공간의 같은 도착 자리(ssh/key 와 상자의 key)를 못 본다
+        name="win-destination-ignores-cross-namespace-twin",
+        path="src/remote_ci_monitor/become.py",
+        old="""            # mutcheck: win-destination-ignores-cross-namespace-twin
+            if dest in seen:
+""",
+        new="""            if False:
+""",
+        tests=(
+            "tests/test_m17_pr8_round6_files.py::test_g1_a_box_name_that_lands_on_a_file_of_the_copied_tree_is_a_collision",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 6라운드 G1 — 놓기 직전에 풀린 상자의 이름을 다시 보지 않는다
+        name="win-unpacked-names-not-checked-before-placing",
+        path="src/remote_ci_monitor/become.py",
+        old="""        # mutcheck: win-unpacked-names-not-checked-before-placing
+        if found is not None:
+""",
+        new="""        if False:
+""",
+        tests=(
+            "tests/test_m17_pr8_round6_files.py::test_g1_unpacked_box_names_are_checked_again_before_anything_is_placed",
+            "tests/test_m17_pr8_round6_files.py::test_g1_include_names_are_checked_like_every_other_name",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 6라운드 G1 — 마지막 동기화가 옛 이름을 Windows 도착 자리로 안 견주고 지운다
+        name="win-final-sync-deletes-by-old-spelling",
+        path="src/remote_ci_monitor/become.py",
+        old="""            # mutcheck: win-final-sync-deletes-by-old-spelling
+            if _windows_key(rel) not in landed:
+""",
+        new="""            if True:
+""",
+        tests=(
+            "tests/test_m17_pr8_round6_files.py::test_g1_a_rename_that_only_changes_case_does_not_delete_the_new_file",
+            "tests/test_m17_pr8_round6_files.py::test_g1_a_stale_name_that_is_really_gone_is_still_deleted",
         ),
     ),
 )

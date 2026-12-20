@@ -338,6 +338,47 @@ def windows_name_clash(names: list[str]) -> tuple[str, str] | None:
     return None
 
 
+#: 이름 공간마다 도착 폴더 — `files` 는 data_dir, `ssh` 는 data_dir/ssh, 나머지는 설정 폴더 아래다.
+#: 서로 다른 공간의 이름도 같은 도착 자리에 떨어질 수 있다(G1)
+_DESTINATION_ROOTS = {
+    "files": "data",
+    "ssh": "data/ssh",
+    "secrets": "config/secrets",
+    "creds": "config/repo-tokens",
+    "includes": "config/included",
+}
+
+
+def windows_destination_problem(names: dict[str, Any]) -> tuple[str, str] | None:
+    """Windows 대상에 놓일 모든 이름 공간(파일 · `ssh/` · 릴리스 비밀 · 자격 · 포함 파일)을 한꺼번에
+    본다 — 드라이브 · 절대 경로 · 스트림 표시나 `..` 가 있거나, 대소문자 · 끝 점 · 끝 공백으로만
+    다른 둘(다른 공간끼리도)이 한 자리에 떨어지면 `(이름, 까닭)`. 없으면 None(G1)."""
+    placed: list[str] = []
+    seen: dict[str, str] = {}
+    for kind, root in _DESTINATION_ROOTS.items():
+        values = names.get(kind)
+        if not isinstance(values, (list, tuple)):
+            continue
+        for name in values:
+            text = str(name)
+            why = _windows_name_problem(text)
+            if why is not None or not text or text.startswith("/") or "\\" in text:
+                return text, why or "it cannot be placed here"
+            dest = f"{root}/{text}.token" if kind == "creds" else f"{root}/{text}"
+            # 다른 공간의 같은 이름 — 둘 다 놓으면 나중 것이 덮는다
+            # mutcheck: win-destination-ignores-cross-namespace-twin
+            if dest in seen:
+                return seen[dest], f"{text} lands on the same file"
+            seen[dest] = text
+            placed.append(dest)
+    clash = windows_name_clash(placed)
+    if clash is not None:
+        first = seen.get(clash[0], clash[0])
+        second = seen.get(clash[1], clash[1])
+        return first, f"Windows treats {second} as it"
+    return None
+
+
 def _safe_rel(rel: Any, *, windows: bool = False) -> str:
     """옛 메인이 준 상대 경로 — 밖으로 나가는 꼴은 받지 않는다. Windows 대상이면 드라이브 · 스트림
     표시(`:`)도 받지 않는다(H4)."""
@@ -838,7 +879,7 @@ class HandoverRunner:
         ]
         if self._windows():
             # mutcheck: win-file-names-not-checked-before-the-copy
-            self._check_file_names()  # 받기 전에 · 봉인 전에 도착 자리 전체를 본다(H4)
+            self._check_file_names(plan)  # 받기 전에 · 봉인 전에 도착 자리 전체를 본다(H4)
         prepared = self._prepared(retired) if self._windows() else None
         port = self._choose_port(int(plan.get("port") or PORT_FIRST), retired, prepared)
         seen = str((self._latest or {}).get("seen_addr") or "127.0.0.1")
@@ -875,15 +916,23 @@ class HandoverRunner:
         self.deps.stage("check_answered")
         self._set_step(STEP_COPY)
 
-    def _check_file_names(self) -> None:
-        """Windows 대상: 옛 메인이 줄 파일 이름이 모두 이 기기의 받는 폴더 안에 따로따로 놓이는지
-        본다. 드라이브 · 절대 경로 · 스트림 표시나, 대소문자 · 끝 점으로만 다른 이름 둘이면 거절한다
-        — 아무것도 받거나 봉인하기 전이다(H4)."""
-        names = [
-            str((e or {}).get("path"))
-            for e in self._a(self.client.handover_files, self.hid, "copy")
-        ]
-        for name in names:
+    def _check_file_names(self, plan: dict[str, Any]) -> None:
+        """Windows 대상: 옛 메인이 줄 이름이 모두 이 기기의 도착 자리에 따로따로 놓이는지 본다 —
+        복사되는 파일만이 아니라 점검 답(`plan["names"]`)에 실린 `ssh/` · 릴리스 비밀 · 자격 ·
+        포함 파일 이름까지. 드라이브 · 절대 경로 · 스트림 표시나, 대소문자 · 끝 점으로만 다른 이름
+        둘이면 거절한다 — 아무것도 받거나 봉인하기 전이다(H4 · G1)."""
+        names = {
+            "files": [
+                str((e or {}).get("path"))
+                for e in self._a(self.client.handover_files, self.hid, "copy")
+            ]
+        }
+        sent = plan.get("names")
+        if isinstance(sent, dict):  # mutcheck: win-box-names-not-read-from-the-plan
+            names.update(
+                {k: v for k, v in sent.items() if k in _DESTINATION_ROOTS and k != "files"}
+            )
+        for name in names["files"]:
             try:
                 _safe_rel(name, windows=True)
             except _Rollback:
@@ -891,14 +940,9 @@ class HandoverRunner:
                     CODE_FILE_NAMES,
                     [{"kind": "file", "name": name, "path": "cannot be stored on Windows"}],
                 ) from None
-        clash = windows_name_clash(names)
-        if clash is not None:
-            raise _Refused(
-                CODE_FILE_NAMES,
-                [
-                    {"kind": "file", "name": clash[0], "path": f"Windows treats {clash[1]} as it"},
-                ],
-            )
+        found = windows_destination_problem(names)
+        if found is not None:
+            raise _Refused(CODE_FILE_NAMES, [{"kind": "file", "name": found[0], "path": found[1]}])
 
     def _refuse(self, r: _Refused) -> None:
         """점검 거절 — A 에 `ready: false` 로 답하고 이 기기에는 아무것도 남기지 않는다."""
@@ -1033,8 +1077,13 @@ class HandoverRunner:
             n += 1
             if n % 64 == 0:
                 write_json_private(self._manifest_path(), manifest)
+        landed = {_windows_key(r) for r in want} if self._windows() else set()
         for rel in [r for r in manifest if r not in want]:
-            fsops.unlink(self._checked_dest(rel, create=False), missing_ok=True)
+            # Windows 는 대소문자 · 끝 점으로만 바뀐 이름을 같은 파일로 본다 — 새 이름으로 방금 받은
+            # 그 파일을 옛 이름으로 지우지 않는다(G1)
+            # mutcheck: win-final-sync-deletes-by-old-spelling
+            if _windows_key(rel) not in landed:
+                fsops.unlink(self._checked_dest(rel, create=False), missing_ok=True)
             del manifest[rel]
         write_json_private(self._manifest_path(), manifest)
         if phase == "copy":
@@ -1158,6 +1207,8 @@ class HandoverRunner:
     def _do_place(self) -> None:
         if self._boxes is None:
             self._boxes = self._fetch_boxes()
+        if self._windows():
+            self._check_unpacked_names()  # 아무것도 놓기 전에 풀린 이름 전체를 다시 본다(G1)
         self.server_data_dir.mkdir(parents=True, exist_ok=True)
         # mutcheck: m9-place-marker-last
         self._placed(1, self._place_marker)
@@ -1167,6 +1218,41 @@ class HandoverRunner:
         self._placed(5, self._place_boxes)
         self.state["dh_b_secret"] = None  # 상자를 다시 열 일이 없다 — 같은 쓰기에서 지운다
         self._set_step(STEP_SERVICES)
+
+    def _unpacked_names(self) -> dict[str, list[str]]:
+        """받은 파일과 풀린 상자의 이름 — 놓일 모든 이름 공간(G1)."""
+        assert self._boxes is not None
+        conf = ch.unpack_files(self._boxes[ch.BOX_CONFIG])
+        try:
+            manifest = json.loads(conf.get("manifest.json", b"{}") or b"{}")
+        except ValueError as e:
+            raise _Rollback(CODE_PLACE) from e
+        includes = [
+            f"{int(inc['index'])}/{inc['name']}"
+            for inc in manifest.get("includes") or []
+            if f"include/{inc['index']}/{inc['name']}" in conf
+        ]
+        return {
+            "files": list(self._read_manifest()),
+            "ssh": list(ch.unpack_files(self._boxes[ch.BOX_SSH])),
+            "secrets": list(ch.unpack_files(self._boxes[ch.BOX_SECRETS])),
+            "creds": list(ch.unpack_files(self._boxes[ch.BOX_CREDS])),
+            "includes": includes,
+        }
+
+    def _check_unpacked_names(self) -> None:
+        try:
+            found = windows_destination_problem(self._unpacked_names())
+        except (KeyError, TypeError, ValueError) as e:
+            self._log(f"handover {self.hid}: the boxes name something unreadable — {e}")
+            raise _Rollback(CODE_PLACE) from e
+        # mutcheck: win-unpacked-names-not-checked-before-placing
+        if found is not None:
+            self._log(
+                f"handover {self.hid}: {found[0]} cannot be placed on Windows — {found[1]}; "
+                "nothing was placed"
+            )
+            raise _Rollback(CODE_PLACE)
 
     def _worker_service_label(self) -> str:
         want = (self.config_dir / "worker.toml").resolve()
@@ -1338,7 +1424,9 @@ class HandoverRunner:
             if raw is None:
                 continue
             # mutcheck: m9-includes-share-a-name
-            dest = self._config_file("included", str(int(inc["index"])), _safe_rel(inc["name"]))
+            dest = self._config_file(
+                "included", str(int(inc["index"])), _safe_rel(inc["name"], windows=self._windows())
+            )
             write_private(dest, raw)
             includes[str(inc["path"])] = str(dest)
         text = conf.get("server.toml", b"[server]\n").decode("utf-8")

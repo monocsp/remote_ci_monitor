@@ -226,6 +226,28 @@ def _walk(root: Path) -> Iterable[tuple[str, Path]]:
             yield full.relative_to(root).as_posix(), full
 
 
+def box_names(cfg: ServerConfig) -> dict[str, list[str]]:
+    """상자(`handover_boxes`)에 들어갈 이름 — 내용은 읽지 않는다. 새 메인이 Windows 면 이 이름들이
+    모두 같은 대상 폴더에 놓이므로 받기 전에 겹치거나 못 놓는 이름을 알아야 한다(G1).
+    `ssh` 는 `ssh/` 아래 상대 경로, `secrets` 는 `<저장소>/<상대 경로>`, `creds` 는 저장소 이름,
+    `includes` 는 `<번호>/<이름>` 이다."""
+    from remote_ci_monitor.release_secrets import secrets_dir
+
+    out: dict[str, list[str]] = {"ssh": [], "secrets": [], "creds": [], "includes": []}
+    out["ssh"] = [rel for rel, _ in _walk(cfg.data_dir / "ssh")]
+    for repo in cfg.repos:
+        folder = secrets_dir(cfg.path, repo.name)
+        if folder is not None:
+            out["secrets"] += [f"{repo.name}/{rel}" for rel, _ in _walk(folder)]
+        tf = repo.credential
+        if tf is not None and Path(tf).is_file():
+            out["creds"].append(repo.name)
+    for i, inc in enumerate(cfg.includes):
+        if Path(inc).is_file():
+            out["includes"].append(f"{i}/{inc.name}")
+    return out
+
+
 def plain_file_index(
     data_dir: Path,
     *,
@@ -1646,6 +1668,7 @@ class HandoverMixin:
             "sizes": {"db_bytes": db_bytes, "files_bytes": total, "files": len(index)},
             "scheduled_soon": self.store.scheduled_within(now, 3600),
             "paths": self._paths(),
+            "names": box_names(self.config),
         }
 
     def handover_files(self, token: TokenInfo, hid: Any, phase: str) -> list[dict[str, Any]]:
