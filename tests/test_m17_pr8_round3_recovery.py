@@ -120,3 +120,96 @@ def test_d1r_a_task_that_was_turned_on_but_did_not_start_may_start_by_boot_or_by
     text = "\n".join(said)
     assert "turned on" in text and "could not be turned on" not in text
     assert "at the next boot" in text and f"schtasks /Run /TN {WORKER}" in text
+
+
+# ── D4r: 평범한 doctor 는 서버 작업을 판정하기 전에 서버 설정을 정한다 ──────────────────────────
+
+from remote_ci_monitor import doctor  # noqa: E402
+from remote_ci_monitor import setup as rcm_setup  # noqa: E402
+from remote_ci_monitor.core import doctor as dc  # noqa: E402
+from test_m17_pr8_doctor import FakeTasks, task  # noqa: E402
+from test_win_doctor import run_for, windows  # noqa: E402,F401
+
+
+def standard_config(home, monkeypatch):
+    """표준 자리의 `server.toml` — 진짜 `%LOCALAPPDATA%` 가 아니라 임시 홈 안이다."""
+    from remote_ci_monitor.config import user_config_dir
+
+    for name in ("LOCALAPPDATA", "APPDATA", "XDG_CONFIG_HOME", "XDG_STATE_HOME"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("LOCALAPPDATA", str(home / "AppData" / "Local"))
+    monkeypatch.setenv("APPDATA", str(home / "AppData" / "Roaming"))
+    folder = user_config_dir("server.toml")
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / "server.toml"
+    path.write_text("[server]" + chr(10) + "port = 8787" + chr(10), encoding="utf-8")
+    return path
+
+
+def test_d4r_a_task_for_another_config_is_not_shown_healthy_by_a_plain_doctor(windows, monkeypatch):
+    here = standard_config(windows, monkeypatch)
+    other = r"C:\somewhere\else\server.toml"
+    fake = FakeTasks(task(config=other))  # 등록된 작업은 다른 설정을 가리킨다
+    monkeypatch.setattr(install, "SYSTEM", fake.system())
+    monkeypatch.setattr(rcm_setup, "revert_wanted", lambda: False)
+    monkeypatch.setattr(doctor, "_same_path", lambda a, b: str(a).lower() == str(b).lower())
+    run = run_for(windows)  # `--config` 도 서비스 파일도 없다
+    run.role = dc.ROLE_COORDINATOR
+    run.windows_rows()
+    row = {r["name"]: r for r in run.requirements}["server task"]
+    assert row["state"] == "warn" and "another config" in row["detail"], (row, here)
+
+
+def test_d4r_a_task_for_this_config_is_ok_and_the_config_is_decided_once(windows, monkeypatch):
+    here = standard_config(windows, monkeypatch)
+    fake = FakeTasks(task(config=str(here)))
+    monkeypatch.setattr(install, "SYSTEM", fake.system())
+    monkeypatch.setattr(rcm_setup, "revert_wanted", lambda: False)
+    run = run_for(windows)
+    run.role = dc.ROLE_COORDINATOR
+    run.windows_rows()
+    row = {r["name"]: r for r in run.requirements}["server task"]
+    assert row["state"] == "ok", row
+    assert run.server_config_target(run.service_env())[0] == here
+    before = list(run.requirements)
+    run.server_config_target(run.service_env())  # 두 번째는 새 줄을 만들지 않는다
+    assert run.requirements == before
+
+
+def retired_main_folder(home, monkeypatch):
+    """은퇴한 메인의 설정 폴더 — `server.toml` 의 `data_dir` 에 `handed-over.json` 이 있다."""
+    here = standard_config(home, monkeypatch)
+    data = home / "retired-data"
+    data.mkdir()
+    (data / "handed-over.json").write_text('{"v": 1}', encoding="utf-8")
+    here.write_text(
+        "[server]" + chr(10) + f"data_dir = {str(data)!r}" + chr(10),
+        encoding="utf-8",
+    )
+    worker = here.with_name("worker.toml")
+    worker.write_text('server = "http://192.0.2.9:8787"' + chr(10), encoding="utf-8")
+    return worker
+
+
+def test_d1r_a_retired_windows_main_without_a_worker_task_is_told_how_to_prepare_it(
+    windows, monkeypatch
+):
+    worker = retired_main_folder(windows, monkeypatch)
+    monkeypatch.setattr(install, "SYSTEM", FakeTasks(None).system())
+    monkeypatch.setattr(rcm_setup, "revert_wanted", lambda: False)
+    run = run_for(windows)  # 은퇴한 메인은 워커다
+    run.windows_rows()
+    row = {r["name"]: r for r in run.requirements}["worker task"]
+    assert row["state"] == "warn", row
+    assert "rcm setup --prepare worker" in row["install"], row
+    assert "worker" in row["detail"]  # 어느 작업이 왜 준비되지 않았는지 말한다
+    assert worker.is_file()
+
+
+def test_d1r_a_plain_worker_machine_gets_no_preparation_row(windows, monkeypatch):
+    standard_config(windows, monkeypatch)  # 서버 설정은 있으나 은퇴하지 않았다
+    monkeypatch.setattr(install, "SYSTEM", FakeTasks(None).system())
+    monkeypatch.setattr(rcm_setup, "revert_wanted", lambda: False)
+    run = run_for(windows)
+    run.windows_rows()
+    assert "worker task" not in {r["name"] for r in run.requirements}

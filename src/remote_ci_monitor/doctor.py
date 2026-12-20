@@ -2400,6 +2400,8 @@ class _Run:
         self.judged = False  # 프리셋 판정까지 갔나 — 못 갔으면 「올 프리셋 0개」 규칙을 걸지 않는다
         self.pool = dc.DEFAULT_POOL
         self._service_file: ServiceFile | None = None
+        #: `server_config_target` 가 한 번 정한 `(경로, 덮어쓰기, 서비스가 가리킨 것인가)` (D4r)
+        self._server_target: tuple[Path | str | None, dict[str, dict[str, Any]], bool] | None = None
         #: 서비스 파일 후보나 사람이 준 서비스 파일을 못 읽었다 — 서비스가 어느 설정으로 도는지
         #: 모른다
         self.service_unread = False
@@ -3146,15 +3148,14 @@ class _Run:
                 raise self.config_unknown(e) from e
             raise DoctorUsage(str(e)) from e
 
-    def server_config(self, env: Mapping[str, str]) -> Any:
-        """서버의 설정 — `rcm serve` 가 읽는 것. `--config` 가 먼저, 없으면 서비스 인자의
-        `--config` · `--bind` · `--port` 와 서비스 환경(`RCM_CONFIG` · `RCM_SERVER_*`) · 작업 폴더,
-        그것도 없으면 표준 자리. 환경 덮어쓰기(`RCM_SERVER_*`)는 언제나 서비스 환경의 것이다 —
-        doctor 셸의 것이 아니다. 어디에도 설정 파일이 없으면 doctor 는 무엇을 잴지(프리셋 · 포트)
-        모른다 — 기본값(프리셋 없음 · 8787)으로 그 포트의 아무 서버에 묻지 않고 사용법 오류다
-        (P3 4라운드 HIGH)."""
-        from remote_ci_monitor.config import ConfigError, load_server_config
-
+    def server_config_target(
+        self, env: Mapping[str, str]
+    ) -> tuple[Path | str | None, dict[str, dict[str, Any]], bool]:
+        """`rcm serve` 가 읽을 설정 파일의 자리 — `(경로, 덮어쓰기, 서비스가 가리킨 것인가)`. 파일은
+        읽지 않는다. 서버 작업 행이 어느 설정인지 알고 견주도록(D4r) `server_config` 와
+        `windows_rows` 가 함께 쓰므로 한 번만 정한다(`compare_config` 의 줄이 두 번 안 나온다)."""
+        if self._server_target is not None:
+            return self._server_target
         path: Path | str | None = self.opts.config
         overrides: dict[str, dict[str, Any]] = {}
         from_service = False
@@ -3175,6 +3176,19 @@ class _Run:
                 path = self.standard_server_config(env)
         else:
             self.compare_config()
+        self._server_target = (path, overrides, from_service)
+        return self._server_target
+
+    def server_config(self, env: Mapping[str, str]) -> Any:
+        """서버의 설정 — `rcm serve` 가 읽는 것. `--config` 가 먼저, 없으면 서비스 인자의
+        `--config` · `--bind` · `--port` 와 서비스 환경(`RCM_CONFIG` · `RCM_SERVER_*`) · 작업 폴더,
+        그것도 없으면 표준 자리. 환경 덮어쓰기(`RCM_SERVER_*`)는 언제나 서비스 환경의 것이다 —
+        doctor 셸의 것이 아니다. 어디에도 설정 파일이 없으면 doctor 는 무엇을 잴지(프리셋 · 포트)
+        모른다 — 기본값(프리셋 없음 · 8787)으로 그 포트의 아무 서버에 묻지 않고 사용법 오류다
+        (P3 4라운드 HIGH)."""
+        from remote_ci_monitor.config import ConfigError, load_server_config
+
+        path, overrides, from_service = self.server_config_target(env)
         if path is None:  # 서버 설정 파일이 어디에도 없다
             # `load_server_config(None)` 은 이 프로세스(doctor 셸)의 `RCM_CONFIG` 와 작업 폴더를
             # 본다 — 부르지 않는다
@@ -3225,12 +3239,69 @@ class _Run:
                     state,
                     staged_argv=staged,
                     rcm_python=install.SYSTEM.rcm_python,
-                    config=str(self.opts.config) if self.opts.config else None,
+                    config=self._known_server_config(),
                 )
             )
+        if self.role == dc.ROLE_WORKER:
+            prepared = self.retired_worker_requirement()
+            if prepared is not None:
+                self.requirements.append(prepared)
         note = revert_requirement(rcm_setup.revert_wanted())
         if note is not None:
             self.requirements.append(note)
+
+    def retired_worker_requirement(self) -> dict[str, Any] | None:
+        """은퇴한 Windows 메인(서버 설정의 `data_dir` 에 `handed-over.json` 이 있는 컴퓨터)의 워커는
+        다음 교체가 승인 없이 되도록 준비된 워커 작업이 있어야 한다 — 없거나 다르면 알린다(D1r).
+        은퇴하지 않은 워커 · 읽지 못하는 설정은 말하지 않는다."""
+        import tomllib
+
+        from remote_ci_monitor import install
+        from remote_ci_monitor.handover import worker_prepare_command
+
+        try:
+            worker = (
+                Path(self.opts.config)
+                if self.opts.config
+                else self.config_dirs(self.service_env(), "worker.toml")[0] / "worker.toml"
+            )
+            doc = tomllib.loads(worker.with_name("server.toml").read_text(encoding="utf-8"))
+        except (OSError, ValueError, ConfigUnknown):
+            return None
+        section = doc.get("server")
+        if not isinstance(section, dict) or not _server_retired(section):
+            return None
+        label = setup_core.default_label(dc.ROLE_WORKER) or "com.remote-ci-monitor.worker"
+        try:
+            why = install.prepared_task_problem(label, role="worker", config=worker)
+        except OSError as e:
+            return requirement(
+                "worker task",
+                "unknown",
+                f"cannot read the worker task {label}: {type(e).__name__}",
+                "the next coordinator handover without administrator permission",
+            )
+        if why is None:
+            return None
+        return requirement(
+            "worker task",
+            "warn",
+            f"{why} — this computer stood down as the coordinator, and the next handover needs "
+            "the worker task prepared",
+            "the next coordinator handover without administrator permission",
+            f"run {worker_prepare_command(worker)} (it asks for administrator permission once)",
+        )
+
+    def _known_server_config(self) -> str | None:
+        """지금 보는 서버의 설정 파일 — `--config` 가 먼저, 없으면 `rcm serve` 가 읽을 자리(D4r).
+        어디에도 없거나 정하지 못하면 None 이다(작업이 어느 설정을 가리키는지는 견주지 않는다)."""
+        if self.opts.config:
+            return str(self.opts.config)
+        try:
+            path, _overrides, _from_service = self.server_config_target(self.service_env())
+        except (ConfigUnknown, DoctorUsage):
+            return None
+        return str(path) if path is not None else None
 
     def worker(self) -> None:
         env = self.service_env()
