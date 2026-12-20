@@ -316,8 +316,9 @@ def reject_target(status: int, extra: dict[str, Any]) -> tuple[str, str] | None:
     """거절 MAC 을 다는 거절이면 (`code`, `reason`), 아니면 None(§4.2 「거절 MAC」 (a)~(f)).
 
     모든 라우트의 401 · 403 `pair_proof_required` · 403 `pair_proof_invalid` 의 `bad_mac` ·
-    409 `pool_mismatch` · M5t-b 의 409 `session_fenced` · `protocol_required`(343). 없는 칸은 빈
-    문자열이다."""
+    409 `pool_mismatch` · M5t-b 의 409 `session_fenced` · `protocol_required`(343) · 메인 교체의
+    409 `handover_not_prepared`(M17 PR8 C2 — 대상이 확정 전의 거절로 믿으려면 증명이 있어야
+    한다). 없는 칸은 빈 문자열이다."""
     code = extra.get("code") if isinstance(extra.get("code"), str) else ""
     reason = extra.get("reason") if isinstance(extra.get("reason"), str) else ""
     if status == 401:
@@ -325,7 +326,11 @@ def reject_target(status: int, extra: dict[str, Any]) -> tuple[str, str] | None:
     listed = (  # mutcheck: reject-mac-register-omitted
         (status == 403 and code == "pair_proof_required")
         or (status == 403 and code == "pair_proof_invalid" and reason == "bad_mac")
-        or (status == 409 and code in ("pool_mismatch", "session_fenced", "protocol_required"))
+        or (
+            status == 409
+            and code
+            in ("pool_mismatch", "session_fenced", "protocol_required", "handover_not_prepared")
+        )
     )
     return (code, reason) if listed else None
 

@@ -649,6 +649,136 @@ def sampler_requirement(env: Mapping[str, str], platform: str) -> dict[str, Any]
     return requirement("host sampler", "warn", detail, "host load and admission")
 
 
+#: Windows 서버 작업 행의 이름(M17 §4.6)
+SERVER_TASK_ROW = "server task"
+SERVER_TASK_NEEDED = "the server starting at logon"
+
+
+#: 작업 스케줄러가 돌 수 있는 작업에 쓰는 상태(`Disabled` 는 앞에서 따로 본다)
+_KNOWN_TASK_STATES = ("Ready", "Running", "Queued")
+
+
+def _same_path(a: str, b: str) -> bool:
+    import ntpath
+
+    return ntpath.normcase(ntpath.normpath(a)) == ntpath.normcase(ntpath.normpath(b))
+
+
+def server_task_requirement(
+    label: str,
+    raw: bytes | OSError | None,
+    state: str | None,
+    *,
+    staged_argv: list[str] | None,
+    rcm_python: Callable[[str], bool],
+    config: str | None = None,
+) -> dict[str, Any]:
+    """등록된 서버 작업(Windows)을 읽은 행. `raw` 는 작업 XML — 없으면 None, 못 읽었으면 그 오류다.
+    가정하지 않고 읽은 것만 말한다: 없음 · 꺼짐 · 다른 파이썬 · 다른 명령은 경고, 못 읽음은 모름.
+    `staged_argv` 는 setup 이 쓴 작업 파일의 명령(있으면 등록된 것과 견준다). `config` 는 지금
+    보는 서버의 설정 파일이다 — 알면 작업이 그 설정을 가리키는지 본다."""
+    if isinstance(raw, OSError):
+        detail = f"cannot read the registered task {label}: {type(raw).__name__}"
+        return requirement(SERVER_TASK_ROW, "unknown", detail, SERVER_TASK_NEEDED)
+    if raw is None:
+        return requirement(
+            SERVER_TASK_ROW,
+            "warn",
+            f"the task {label} is not registered — the server does not start when you log on",
+            SERVER_TASK_NEEDED,
+            "run rcm setup for this config (it asks for administrator permission once)",
+        )
+    try:
+        facts = setup_core.task_facts(raw)
+    except ValueError:
+        return requirement(
+            SERVER_TASK_ROW,
+            "warn",
+            f"the registered task {label} cannot be read as a task rcm wrote",
+            SERVER_TASK_NEEDED,
+            "run rcm setup for this config again",
+        )
+    settings = dict(facts.settings)
+    if settings.get("Enabled") == "false" or state == "Disabled" or not facts.triggers:
+        return requirement(
+            SERVER_TASK_ROW,
+            "warn",
+            f"the task {label} is disabled — the server does not start when you log on",
+            SERVER_TASK_NEEDED,
+            "enable it in Task Scheduler, or run rcm setup for this config again",
+        )
+    words = facts.arguments
+    keeper = setup_core.keeper_line(words)
+    # 글자 하나도 다른 줄은 지킴이의 줄이 아니다 — `serve` 가 어딘가에 든다고 서버 작업이 아니다
+    # (R17)
+    if keeper is None or keeper.role != "serve":  # mutcheck: win-doctor-loose-keeper-line
+        return requirement(
+            SERVER_TASK_ROW,
+            "warn",
+            f"the task {label} does not start the server",  # mutcheck: win-doctor-prints-foreign-args  # noqa: E501
+            SERVER_TASK_NEEDED,
+            "run rcm setup for this config again",
+        )
+    elsewhere = config is not None and not _same_path(keeper.config, config)
+    if elsewhere:  # mutcheck: win-doctor-ignores-the-checked-config
+        return requirement(
+            SERVER_TASK_ROW,
+            "warn",
+            f"the task {label} starts the server with another config than this one",
+            SERVER_TASK_NEEDED,
+            "run rcm setup for this config again",
+        )
+    if not rcm_python(facts.command):
+        return requirement(
+            SERVER_TASK_ROW,
+            "warn",
+            f"the task {label} starts a program that is not rcm's Python",
+            SERVER_TASK_NEEDED,
+            "run rcm setup for this config again",
+        )
+    if staged_argv is not None and [facts.command, *words] != staged_argv:
+        return requirement(
+            SERVER_TASK_ROW,
+            "warn",
+            f"the registered task {label} differs from the task file rcm setup wrote "
+            "(another Python or another config)",
+            SERVER_TASK_NEEDED,
+            "run rcm setup for this config again",
+        )
+    if state is None:  # mutcheck: win-doctor-unreadable-state-is-ok
+        return requirement(
+            SERVER_TASK_ROW,
+            "unknown",
+            f"the task {label} is registered but its state cannot be read",
+            SERVER_TASK_NEEDED,
+        )
+    if state not in _KNOWN_TASK_STATES:  # mutcheck: win-doctor-unknown-state-is-ok
+        return requirement(
+            SERVER_TASK_ROW,
+            "unknown",
+            f"the task {label} is registered but its state ({state or 'empty'}) is not "
+            "one rcm knows",
+            SERVER_TASK_NEEDED,
+        )
+    return requirement(
+        SERVER_TASK_ROW, "ok", f"{label} is registered ({state})", SERVER_TASK_NEEDED
+    )
+
+
+def revert_requirement(marked: bool) -> dict[str, Any] | None:
+    """`revert-wanted` 표시가 있는 Windows 컴퓨터(은퇴한 옛 메인)의 행. 규칙과 망 범주는 그대로이고
+    되돌리는 명령은 승격이 필요하다(WM99) — 「되돌렸다」고 말하지 않는다. 표시가 없으면 None."""
+    if not marked:
+        return None
+    return requirement(
+        "network",
+        "warn",
+        " ".join(setup_core.network_unchanged_lines(marked=True)[:1]),
+        "undoing what rcm set up in the firewall and the network category",
+        setup_core.REVERT_NETWORK_COMMAND,
+    )
+
+
 def local_network_requirement() -> dict[str, Any]:
     """macOS 15+ 의 Local Network 권한 — rcm 은 판정할 수 없다. 안내만 한다(TD50)."""
     return requirement(
@@ -1155,10 +1285,14 @@ def _read_task(p: Path) -> ServiceFile:
     except ValueError as e:
         raise ServiceFileUnreadable(p, "not a task Task Scheduler can start") from e
     program, launch = facts.command, None
-    if facts.arguments[:2] == ("-m", setup_core.KEEPER_MODULE):
+    line = setup_core.keeper_line(facts.arguments)
+    if (
+        line is not None
+    ):  # 지킴이의 역할이 띄우는 하위 명령을 정한다 — 서버 작업은 `rcm serve` 다(D-1)
         program = setup_core.console_python(facts.command)
-        worker = ["-m", "remote_ci_monitor.cli", "worker", *facts.arguments[2:]]
-        launch = rcm_launch("python.exe", ["python.exe", *worker])
+        sub = "serve" if line.role == "serve" else "worker"  # mutcheck: win-doctor-server-as-worker
+        argv = ["-m", "remote_ci_monitor.cli", sub, "--config", line.config]
+        launch = rcm_launch("python.exe", ["python.exe", *argv])
     return ServiceFile(
         p,
         dc.TASK,
@@ -1571,6 +1705,29 @@ def pick_service_file(
 # ── 역할 읽기 ────────────────────────────────────────────────────────────────
 
 
+def _server_retired(section: Mapping[str, Any]) -> bool:
+    """그 서버 설정의 `data_dir` 에 메인 교체가 남긴 `handed-over.json` 이 있다 — 은퇴했다."""
+    given = section.get("data_dir")
+    try:
+        data = Path(str(given)).expanduser() if given else paths.server_data_dir()
+    except (OSError, paths.Moving):
+        return False
+    return (data / "handed-over.json").is_file()
+
+
+def _revert_reminder() -> str:
+    """역할을 못 골라 멈추는 Windows 컴퓨터에도 은퇴가 남긴 「되돌릴 것이 있다」를 알린다(R18).
+    표시가 없거나 Windows 가 아니면 빈 글이다."""
+    if PLATFORM != "win32":
+        return ""
+    from remote_ci_monitor import setup as rcm_setup
+
+    if not rcm_setup.revert_wanted():
+        return ""
+    lines = setup_core.network_unchanged_lines(marked=True)[:2]
+    return chr(10) + chr(10).join(lines)
+
+
 def infer_roles(environ: Mapping[str, str]) -> list[str]:
     """있는 설정에서 역할을 읽어 낸다(결정 239). 환경변수만 쓰는 워커 · 클라이언트도
     「설정 있음」이다(TD49)."""
@@ -1589,16 +1746,20 @@ def infer_roles(environ: Mapping[str, str]) -> list[str]:
         raw = _read_toml(server) if server is not None else {}
     except ConfigError as e:
         raise DoctorUsage(str(e)) from e
+    has_worker = (user_config_dir("worker.toml") / "worker.toml").is_file() or bool(
+        environ.get("RCM_WORKER_TOKEN")
+    )
     if server is not None:
         section = raw.get("server", {})
         if not isinstance(section, dict):
             raise DoctorUsage(f"{server}: [server] must be a table")
         lanes = section.get("lanes", 1)
         coordinator_only = isinstance(lanes, int) and lanes == 0
-        roles.append(dc.ROLE_COORDINATOR if coordinator_only else dc.ROLE_COORDINATOR_WORKER)
-    if (user_config_dir("worker.toml") / "worker.toml").is_file() or environ.get(
-        "RCM_WORKER_TOKEN"
-    ):
+        # 은퇴한 옛 메인은 서버 설정이 남아 있어도 워커다 — 둘로 읽으면 역할을 못 골라 「되돌릴 것이
+        # 있다」는 알림도 못 낸다(D-2). 워커 설정이 없으면(끊었다) 그대로 서버로 본다
+        if not (has_worker and _server_retired(section)):  # mutcheck: win-doctor-retired-ambiguous
+            roles.append(dc.ROLE_COORDINATOR if coordinator_only else dc.ROLE_COORDINATOR_WORKER)
+    if has_worker:
         roles.append(dc.ROLE_WORKER)
     try:
         client = find_client_config(None)
@@ -2239,6 +2400,8 @@ class _Run:
         self.judged = False  # 프리셋 판정까지 갔나 — 못 갔으면 「올 프리셋 0개」 규칙을 걸지 않는다
         self.pool = dc.DEFAULT_POOL
         self._service_file: ServiceFile | None = None
+        #: `server_config_target` 가 한 번 정한 `(경로, 덮어쓰기, 서비스가 가리킨 것인가)` (D4r)
+        self._server_target: tuple[Path | str | None, dict[str, dict[str, Any]], bool] | None = None
         #: 서비스 파일 후보나 사람이 준 서비스 파일을 못 읽었다 — 서비스가 어느 설정으로 도는지
         #: 모른다
         self.service_unread = False
@@ -2985,15 +3148,14 @@ class _Run:
                 raise self.config_unknown(e) from e
             raise DoctorUsage(str(e)) from e
 
-    def server_config(self, env: Mapping[str, str]) -> Any:
-        """서버의 설정 — `rcm serve` 가 읽는 것. `--config` 가 먼저, 없으면 서비스 인자의
-        `--config` · `--bind` · `--port` 와 서비스 환경(`RCM_CONFIG` · `RCM_SERVER_*`) · 작업 폴더,
-        그것도 없으면 표준 자리. 환경 덮어쓰기(`RCM_SERVER_*`)는 언제나 서비스 환경의 것이다 —
-        doctor 셸의 것이 아니다. 어디에도 설정 파일이 없으면 doctor 는 무엇을 잴지(프리셋 · 포트)
-        모른다 — 기본값(프리셋 없음 · 8787)으로 그 포트의 아무 서버에 묻지 않고 사용법 오류다
-        (P3 4라운드 HIGH)."""
-        from remote_ci_monitor.config import ConfigError, load_server_config
-
+    def server_config_target(
+        self, env: Mapping[str, str]
+    ) -> tuple[Path | str | None, dict[str, dict[str, Any]], bool]:
+        """`rcm serve` 가 읽을 설정 파일의 자리 — `(경로, 덮어쓰기, 서비스가 가리킨 것인가)`. 파일은
+        읽지 않는다. 서버 작업 행이 어느 설정인지 알고 견주도록(D4r) `server_config` 와
+        `windows_rows` 가 함께 쓰므로 한 번만 정한다(`compare_config` 의 줄이 두 번 안 나온다)."""
+        if self._server_target is not None:
+            return self._server_target
         path: Path | str | None = self.opts.config
         overrides: dict[str, dict[str, Any]] = {}
         from_service = False
@@ -3014,6 +3176,19 @@ class _Run:
                 path = self.standard_server_config(env)
         else:
             self.compare_config()
+        self._server_target = (path, overrides, from_service)
+        return self._server_target
+
+    def server_config(self, env: Mapping[str, str]) -> Any:
+        """서버의 설정 — `rcm serve` 가 읽는 것. `--config` 가 먼저, 없으면 서비스 인자의
+        `--config` · `--bind` · `--port` 와 서비스 환경(`RCM_CONFIG` · `RCM_SERVER_*`) · 작업 폴더,
+        그것도 없으면 표준 자리. 환경 덮어쓰기(`RCM_SERVER_*`)는 언제나 서비스 환경의 것이다 —
+        doctor 셸의 것이 아니다. 어디에도 설정 파일이 없으면 doctor 는 무엇을 잴지(프리셋 · 포트)
+        모른다 — 기본값(프리셋 없음 · 8787)으로 그 포트의 아무 서버에 묻지 않고 사용법 오류다
+        (P3 4라운드 HIGH)."""
+        from remote_ci_monitor.config import ConfigError, load_server_config
+
+        path, overrides, from_service = self.server_config_target(env)
         if path is None:  # 서버 설정 파일이 어디에도 없다
             # `load_server_config(None)` 은 이 프로세스(doctor 셸)의 `RCM_CONFIG` 와 작업 폴더를
             # 본다 — 부르지 않는다
@@ -3034,11 +3209,106 @@ class _Run:
 
     # ── 역할: worker ──
 
+    def windows_rows(self) -> None:
+        """Windows 에서만: 서버 작업을 읽고(서버 역할) `revert-wanted` 표시를 알린다(은퇴한 메인은
+        워커다). PR7 의 서비스 모듈이 등록된 작업을 읽는다 — 가정하지 않는다."""
+        if PLATFORM != "win32":
+            return
+        from remote_ci_monitor import install
+        from remote_ci_monitor import setup as rcm_setup
+
+        if self.role in (dc.ROLE_COORDINATOR, dc.ROLE_COORDINATOR_WORKER):
+            sf = self._service_file
+            label = sf.label if sf is not None and sf.label else None
+            # mutcheck: win-doctor-label-of-worker
+            label = label or setup_core.default_label(dc.ROLE_COORDINATOR)
+            label = label or "com.remote-ci-monitor.server"
+            try:
+                raw: bytes | OSError | None = install.SYSTEM.task_xml(label)
+            except OSError as e:
+                raw = e
+            try:
+                state = install.SYSTEM.task_state(label)
+            except OSError:
+                state = None
+            staged = sf.argv if sf is not None and sf.manager == dc.TASK else None
+            self.requirements.append(
+                server_task_requirement(
+                    label,
+                    raw,
+                    state,
+                    staged_argv=staged,
+                    rcm_python=install.SYSTEM.rcm_python,
+                    config=self._known_server_config(),
+                )
+            )
+        if self.role == dc.ROLE_WORKER:
+            prepared = self.retired_worker_requirement()
+            if prepared is not None:
+                self.requirements.append(prepared)
+        note = revert_requirement(rcm_setup.revert_wanted())
+        if note is not None:
+            self.requirements.append(note)
+
+    def retired_worker_requirement(self) -> dict[str, Any] | None:
+        """은퇴한 Windows 메인(서버 설정의 `data_dir` 에 `handed-over.json` 이 있는 컴퓨터)의 워커는
+        다음 교체가 승인 없이 되도록 준비된 워커 작업이 있어야 한다 — 없거나 다르면 알린다(D1r).
+        은퇴하지 않은 워커 · 읽지 못하는 설정은 말하지 않는다."""
+        import tomllib
+
+        from remote_ci_monitor import install
+        from remote_ci_monitor.handover import worker_prepare_command
+
+        try:
+            worker = (
+                Path(self.opts.config)
+                if self.opts.config
+                else self.config_dirs(self.service_env(), "worker.toml")[0] / "worker.toml"
+            )
+            doc = tomllib.loads(worker.with_name("server.toml").read_text(encoding="utf-8"))
+        except (OSError, ValueError, ConfigUnknown):
+            return None
+        section = doc.get("server")
+        if not isinstance(section, dict) or not _server_retired(section):
+            return None
+        label = setup_core.default_label(dc.ROLE_WORKER) or "com.remote-ci-monitor.worker"
+        try:
+            why = install.prepared_task_problem(label, role="worker", config=worker)
+        except OSError as e:
+            return requirement(
+                "worker task",
+                "unknown",
+                f"cannot read the worker task {label}: {type(e).__name__}",
+                "the next coordinator handover without administrator permission",
+            )
+        if why is None:
+            return None
+        return requirement(
+            "worker task",
+            "warn",
+            f"{why} — this computer stood down as the coordinator, and the next handover needs "
+            "the worker task prepared",
+            "the next coordinator handover without administrator permission",
+            f"run {worker_prepare_command(worker)} (it asks for administrator permission once)",
+        )
+
+    def _known_server_config(self) -> str | None:
+        """지금 보는 서버의 설정 파일 — `--config` 가 먼저, 없으면 `rcm serve` 가 읽을 자리(D4r).
+        어디에도 없거나 정하지 못하면 None 이다(작업이 어느 설정을 가리키는지는 견주지 않는다)."""
+        if self.opts.config:
+            return str(self.opts.config)
+        try:
+            path, _overrides, _from_service = self.server_config_target(self.service_env())
+        except (ConfigUnknown, DoctorUsage):
+            return None
+        return str(path) if path is not None else None
+
     def worker(self) -> None:
         env = self.service_env()
         self.measured_in = "clean_service_env"
         self.host_facts(env.get("PATH"))
         self.base_requirements(env)
+        self.windows_rows()
         try:
             cfg = self.worker_config(env)
         except ConfigUnknown as e:
@@ -3463,6 +3733,7 @@ class _Run:
         self.base_requirements(env)
         self.requirements.append(sqlite_requirement())
         self.requirements.append(fd_requirement(self._service_file))
+        self.windows_rows()
         try:
             cfg = self.server_config(env)
         except ConfigUnknown as e:
@@ -3866,6 +4137,7 @@ def run(opts: Options, ctx: Context) -> tuple[int, dict[str, Any] | None]:
             if len(roles) > 1:
                 raise DoctorUsage(
                     f"this machine has several roles ({', '.join(roles)}) — pass --role ROLE"
+                    + _revert_reminder()  # mutcheck: win-doctor-ambiguity-hides-reminder
                 )
             role = roles[0]
         r = _Run(opts, ctx, role, home)

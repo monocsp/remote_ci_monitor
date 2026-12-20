@@ -40,15 +40,22 @@ from remote_ci_monitor.core import handover as ch
 from remote_ci_monitor.core import pairing as cpair
 from remote_ci_monitor.core.model import DEFAULT_POOL
 from remote_ci_monitor.core.pairing import derive_pair_secret
+from remote_ci_monitor.core.setup import TASK as TASK_MANAGER
 from remote_ci_monitor.core.status import iso
 from remote_ci_monitor.handover import (
     BEFORE_SUFFIX,
     _api_error,
     _config_guard,
     _manager,
+    _not_prepared,
+    activate_worker_task,
     config_folder,
+    note_network_unchanged,
     read_marker,
+    restore_worker_state,
+    snapshot_worker_state,
     worker_config_path,
+    worker_prepare_command,
     worker_service_label,
     worker_toml_text,
     write_marker_new,
@@ -317,6 +324,7 @@ def retire_on_start(
             cur["state"] = ch.RETIRED
             tx.put(cur)
     log(f"handover {hid}: retired (seen_target)")
+    note_network_unchanged(log, config.data_dir)  # 확정됐다 — 워커를 띄우기 전에(C1 · R14)
     become_sub(config, marker, pair_key, log)
     return read_marker(config.data_dir) or marker
 
@@ -527,6 +535,9 @@ class CoordinatorsMixin:
             raise _api_error(400, 'body must be {"url": "http://<host>:<port>"}')
         now = self.now_fn()
         hid = _new_id()
+        why = self.handover_windows_problem()  # type: ignore[attr-defined]  # mutcheck: win-merge-skips-the-preparation-check
+        if why is not None:  # Windows 메인은 승인 없이 서브가 될 준비가 돼 있어야 한다(D1 · R2)
+            raise _not_prepared(why, self.config)
         with self.store.handover_tx() as tx:
             if tx.row is not None:
                 raise _api_error(409, "a handover is already in progress", code="handover_active")
@@ -601,9 +612,14 @@ class CoordinatorsMixin:
             return
         if self._merge_busy:
             return
+        self._reopen_stale_closing()
         row = self.store.handover_row()
         if row is None or row.get("kind") != ch.KIND_MERGE or row.get("state") != ch.MERGING:
             return
+        if row.get("closing"):  # mutcheck: win-merge-tick-knocks-on-a-closing-row
+            return  # 서브가 되는 중인 스레드가 이 행의 주인이다 — 두 번째 노크를 보내지 않는다(H1)
+        if read_marker(self.config.data_dir) is not None:
+            return  # 이미 서브가 됐다 — 은퇴 쪽이 마친다(S7)
         # mutcheck: m9-merge-before-queue-empty
         if not self._merge_idle():
             return
@@ -615,6 +631,8 @@ class CoordinatorsMixin:
         others = [s for s in servers if not s["same_identity"]]
         if not others or self._merge_busy or self._merge_doc is not None:
             return
+        if self.handover_windows_problem() is not None:  # type: ignore[attr-defined]
+            return  # 승인 없이 서브가 될 수 없는 Windows 메인은 스스로 합치지 않는다(R2)
         counts = self.store.merge_counts()
         empty = (  # mutcheck: m9-auto-merge-nonempty
             counts["jobs"] == 0
@@ -677,7 +695,7 @@ class CoordinatorsMixin:
             self._merge_end()
             if not auto:
                 self._cancel(  # type: ignore[attr-defined]
-                    hid, code=CODE_KNOCK_FAILED, outcome="failed"
+                    hid, code=CODE_KNOCK_FAILED, outcome="failed", skip_closing=True
                 )
             return
         if not auto and (self.store.handover_row() or {}).get("id") != hid:
@@ -770,6 +788,11 @@ class CoordinatorsMixin:
                     f"'{doc.get('name')}' on {to_url} is not used; revoke it there"
                 )
                 return
+            if not self._close_admission(hid, to_url, auto):
+                # 마지막 점검에서 잡이 보였다 — 서브가 되지 않고 다음 고리에서 다시 본다(M1)
+                with self._merge_lock:
+                    self._merge_doc = pending
+                return
             try:
                 self._join(hid, to_url, doc)
             except Exception as e:  # noqa: BLE001 — 이 메인은 하던 일을 한다
@@ -778,26 +801,101 @@ class CoordinatorsMixin:
                     f"'{doc.get('name')}' was issued there: revoke it"
                 )
                 self._merge_info = None
-                if not auto:
+                if auto:
+                    self._open_admission(hid)  # 닫았던 문을 도로 연다
+                else:
                     self._cancel(  # type: ignore[attr-defined]
                         hid, code=CODE_JOIN_FAILED, outcome="failed"
                     )
                 return
-            if not auto:
-                with self.store.handover_tx() as tx:
-                    cur = tx.row
-                    if cur is not None and cur.get("id") == hid:
-                        cur["state"] = ch.RETIRED
-                        tx.put(cur)
+            with self.store.handover_tx() as tx:
+                cur = tx.row
+                if cur is not None and cur.get("id") == hid:
+                    cur["state"] = ch.RETIRED
+                    tx.put(cur)
         self._merge_info = None
         self._handover_retired_here = True  # type: ignore[attr-defined]
         self.log(f"merge {hid}: this computer is now a worker of {to_url}")
+        # Windows: 규칙과 망 범주는 그대로다 — 표시와 되돌리는 명령을 은퇴와 똑같이 남긴다(R2)
+        note_network_unchanged(  # mutcheck: win-merge-says-nothing-about-the-network
+            self.log, self.config.data_dir
+        )
         self._changed()  # type: ignore[attr-defined]
         self._finished("retired", None)  # type: ignore[attr-defined]
+
+    def _close_admission(self, hid: str, to_url: str, auto: bool) -> bool:
+        """마지막 빈 점검과 서브가 되는 일 사이에 잡을 받지 않게 닫는다(M1). 점검과 닫기가 한
+        트랜잭션(`BEGIN IMMEDIATE`)이라 그 사이에 들어올 잡이 없다. 닫힌 동안 HTTP 관문(합치는
+        중)과 저장소(`closing`)가 모두 잡을 막는다. 잡이 보이면 닫지 않고 거짓이다."""
+        with self.store.handover_tx() as tx:
+            cur = tx.row
+            if auto:
+                if cur is not None:
+                    return False
+                row: dict[str, Any] = {
+                    "v": 2,
+                    "kind": ch.KIND_MERGE,
+                    "id": hid,
+                    "state": ch.MERGING,
+                    "to_url": to_url,
+                    "started_at": iso(self.now_fn()),
+                    "by": "auto",
+                    "auto": True,
+                    "prior_paused": tx.paused_raw(),
+                }
+            else:
+                if cur is None or cur.get("id") != hid or cur.get("state") != ch.MERGING:
+                    return False
+                row = dict(cur)
+            # mutcheck: m1-close-without-recheck
+            if not self._merge_idle():
+                return False
+            row["closing"] = True
+            tx.put(row)
+        self._changed()  # type: ignore[attr-defined]
+        return True
+
+    def _open_admission(self, hid: str) -> None:
+        """자동 합치기가 접었다 — 닫았던 행을 지워 잡을 다시 받는다. 다른 행이면 건드리지 않는다."""
+        with self.store.handover_tx() as tx:
+            if tx.row is not None and tx.row.get("id") == hid and tx.row.get("auto"):
+                tx.clear()
+        self._changed()  # type: ignore[attr-defined]
+
+    def _reopen_stale_closing(self) -> None:
+        """서버가 서브가 되는 도중 죽었다면 닫힌 행이 남는다 — 다시 켜졌을 때 열어 준다(M1). 서브가
+        되는 중인 스레드가 `_handover_lock` 을 쥐고 있으면 건드리지 않는다."""
+        if self._merge_doc is not None or self._merge_busy:
+            return
+        row = self.store.handover_row()
+        if row is None or row.get("kind") != ch.KIND_MERGE or not row.get("closing"):
+            return
+        if not self._handover_lock.acquire(blocking=False):
+            return
+        try:
+            if read_marker(self.config.data_dir) is not None:
+                return  # 이미 서브가 됐다 — 은퇴 쪽이 마친다
+            with self.store.handover_tx() as tx:
+                cur = tx.row
+                if cur is None or cur.get("id") != row.get("id") or not cur.get("closing"):
+                    return
+                if cur.get("state") != ch.MERGING:
+                    return
+                if cur.get("auto"):
+                    tx.clear()
+                else:
+                    cur.pop("closing", None)
+                    tx.put(cur)
+            self.log(f"merge {row.get('id')}: reopened after an interrupted join")
+        finally:
+            self._handover_lock.release()
+        self._changed()  # type: ignore[attr-defined]
 
     def _join(self, hid: str, to_url: str, doc: dict[str, Any]) -> None:
         """받은 토큰으로 `worker.toml` 을 쓰고 워커 서비스를 올린 뒤 표식을 쓴다(표식이 맨
         끝이다)."""
+        from remote_ci_monitor import install
+
         config = self.config
         data_dir = config.data_dir
         for key in ("name", "token", "pair_secret"):
@@ -805,11 +903,12 @@ class CoordinatorsMixin:
                 raise OSError(f"the knock answer has no {key}")
         pool = doc.get("pool") if isinstance(doc.get("pool"), str) else DEFAULT_POOL
         worker_data = data_dir.with_name(data_dir.name + "-worker")
+        lanes = max(1, int(config.server.lanes))  # mutcheck: win-merge-worker-gets-zero-lanes
         text = worker_toml_text(
             to_url=to_url,
             token=doc["token"],
             pair_secret=doc["pair_secret"],
-            lanes=config.server.lanes,
+            lanes=lanes,
             name=doc["name"],
             data_dir=str(worker_data),
         )
@@ -820,6 +919,28 @@ class CoordinatorsMixin:
         # mutcheck: m9-join-marker-checked-late
         if read_marker(data_dir) is not None:  # 서비스를 건드리기 전에 본다(표식이 맨 끝이다)
             raise OSError("handed-over.json already exists")
+        # 고칠 명령은 임시 설정을 쓰기 **전에** 정한다 — 쓰고 나면 이름 조회가 그 자리를 기본으로
+        # 읽어 `--config` 가 빠진다(G6)
+        prepare = worker_prepare_command(target)
+        why = self.handover_windows_problem()  # type: ignore[attr-defined]
+        if why is not None:  # 승낙을 기다리는 사이 준비가 사라졌다 — 설정을 쓰기 전에 멈춘다(R2)
+            # 처음 거절과 같은 고칠 명령을 남긴다(M2) — 준비만 하면 다시 합칠 수 있다
+            raise OSError(
+                f"this computer cannot become a worker without administrator rights: {why}; "
+                f"run `{prepare}` once (it asks for administrator "
+                "permission), then merge again"
+            )
+        # 합치기가 틀어지면 있던 워커의 켜짐 · 떠남 · 돎을 그대로 돌려놓는다(M3)
+        task_world = _manager() == TASK_MANAGER  # Windows 작업 스케줄러가 서비스 관리자다
+        before = snapshot_worker_state(worker_service_label(), target) if task_world else {}
+        unknown = [name for name, value in before.items() if value is None]
+        if unknown:  # mutcheck: win-merge-proceeds-on-unknown-worker-state
+            # 있던 워커가 켜져 있었는지 · 돌고 있었는지 모르면 실패했을 때 돌려놓을 수 없다 —
+            # 아무것도 바꾸지 않는다(M-g)
+            raise OSError(
+                f"cannot tell the state of the worker on this computer ({', '.join(unknown)} "
+                "could not be read), so it was not changed; try again in a moment"
+            )
         with _config_guard(target, self.log):
             aside = None
             if target.exists():
@@ -833,7 +954,18 @@ class CoordinatorsMixin:
             try:
                 write_private(target, text.encode("utf-8"))
                 registering = True  # 서비스가 반쯤 올라가다 말아도 내린다
-                _register_worker_service(config, target)
+                try:
+                    _register_worker_service(config, target)
+                except (install.ServiceError, OSError) as e:
+                    if not task_world:
+                        raise
+                    # 점검 뒤에 작업이 사라지거나 스케줄러가 권한 오류 같은 `OSError` 로 답해도
+                    # 처음 거절과 같은 고칠 명령을 남긴다(M-f · G6)
+                    # mutcheck: win-merge-activation-failure-lacks-the-command
+                    raise OSError(
+                        f"{e}; run `{prepare}` once (it asks for administrator "
+                        "permission), then merge again"
+                    ) from None
                 at = iso(datetime.now().astimezone())
                 marker = {  # mutcheck: m9-merge-marker-without-sub-mark
                     "v": 1,
@@ -846,15 +978,103 @@ class CoordinatorsMixin:
                 if not write_marker_new(data_dir, marker):
                     raise OSError("handed-over.json already exists")
             except BaseException:
+                # 새 설정이 자리에 있는 채 옛 설정을 못 되돌릴 수도 있다 — 그러면 일반 지킴이가
+                # 부팅 때 새 설정을 띄운다. 되돌리기 **전에** 이 설정을 떠난 것으로 적어 둔다(G2)
+                prior_mark, marked = _mark_left_before_restoring(task_world, target, self.log)
+                # 표시를 못 썼으면 새 설정을 옆으로 치운다 — 못 되돌려도 부팅 때 뜨지 않게(K2)
+                # mutcheck: win-unmarked-incoming-config-stays-bootable
+                sidelined = (
+                    _sideline_incoming(target, hid, self.log) if task_world and not marked else None
+                )
                 if registering:
                     with contextlib.suppress(Exception):
-                        _unregister_worker_service()  # mutcheck: m9-join-service-left-up
-                with contextlib.suppress(OSError):
-                    fsops.unlink(target)
-                if aside is not None:
-                    with contextlib.suppress(OSError):
-                        fsops.replace(aside, target)
+                        _unregister_worker_service(target)  # mutcheck: m9-join-service-left-up
+                put_back = True
+                try:
+                    if aside is not None:
+                        fsops.replace(aside, target)  # 새 설정 위에 옛 설정을 도로 놓는다
+                    else:
+                        fsops.unlink(target, missing_ok=True)
+                except OSError as e:
+                    put_back = False
+                    if marked:
+                        after = " and this computer is marked as having left the worker role"
+                    elif sidelined is not None:
+                        after = f" (the new config was moved aside to {sidelined})"
+                    elif task_world:
+                        after = (
+                            "; the new config is still in place and may start "
+                            "at the next boot unless it is moved away"
+                        )
+                    else:
+                        after = ""
+                    self.log(
+                        f"merge {hid}: could not put the old worker config back ({e}) — the old "
+                        "worker is not turned on again"
+                        + after
+                        + f"; move {aside if aside is not None else 'the old config'} back to "
+                        f"{target} by hand, then run rcm setup --role worker"
+                    )
+                else:
+                    if marked:  # 되돌렸다고 읽었다 — 쓴 표시를 있던 것으로 돌린다
+                        _restore_left_mark(prior_mark, self.log)
+                    if sidelined is not None:  # 치워 둔 새 설정은 토큰이 든 쓸모없는 파일이다
+                        with contextlib.suppress(OSError):
+                            fsops.unlink(sidelined, missing_ok=True)
+                # 설정을 되돌렸다고 **읽은 뒤에** 이전 상태를 돌려놓는다 — 되돌린 설정의 표시여야
+                # 한다. 못 되돌렸으면 켜지 않는다(M-g)
+                # mutcheck: win-merge-reactivates-without-the-old-config
+                if registering and put_back and _manager() == TASK_MANAGER:
+                    restore_worker_state(worker_service_label(), target, before, self.log)
                 raise
+
+
+def _mark_left_before_restoring(
+    task_world: bool, target: Path, log: Callable[[str], None]
+) -> tuple[bytes | None, bool]:
+    """실패한 합치기의 되돌리기 앞에서 이 설정(`target`)을 위한 「떠남」 표시를 쓴다 — 못 되돌려도
+    지킴이가 새 설정을 띄우지 못한다(G2). (원래 있던 표시의 내용, 표시를 썼나)."""
+    if not task_world:
+        return None, False
+    from remote_ci_monitor import paths, worker_keeper
+
+    try:
+        prior = worker_keeper.left_snapshot("worker")
+        # mutcheck: win-failed-merge-leaves-the-incoming-config-bootable
+        worker_keeper.mark_left("worker", target)
+    except (OSError, paths.Moving) as e:
+        log(f"merge: could not mark the worker role as left before the restore ({e})")
+        return None, False
+    return prior, True
+
+
+def _sideline_incoming(target: Path, hid: str, log: Callable[[str], None]) -> Path | None:
+    """떠남 표시를 못 썼을 때 — 새 설정(`target`)을 같은 폴더의 다른 이름으로 옮겨 둔다(K2).
+    옛 설정을 못 되돌려도 그 자리가 비어 지킴이가 새 설정을 띄우지 못한다. 못 옮기면 None."""
+    aside = Path(f"{target}.merge-failed-{hid}")
+    try:
+        # 있는지 보는 일도 실패할 수 있다 — 그래도 등록 해제 · 복원 · 경고는 이어져야 한다(P1)
+        # mutcheck: win-sideline-exists-outside-the-try
+        if not target.exists():
+            return None
+        n = 2
+        while aside.exists():
+            aside = Path(f"{target}.merge-failed-{hid}-{n}")
+            n += 1
+        fsops.replace(target, aside)
+    except OSError as e:
+        log(f"merge {hid}: could not move the new worker config aside ({e})")
+        return None
+    return aside
+
+
+def _restore_left_mark(prior: bytes | None, log: Callable[[str], None]) -> None:
+    from remote_ci_monitor import paths, worker_keeper
+
+    try:
+        worker_keeper.restore_left("worker", prior)
+    except (OSError, paths.Moving) as e:
+        log(f"merge: could not put the worker's left mark back as it was ({e})")
 
 
 def _register_worker_service(config: ServerConfig, target: Path) -> None:
@@ -868,6 +1088,9 @@ def _register_worker_service(config: ServerConfig, target: Path) -> None:
     if manager is None:
         raise OSError("no service manager on this computer — cannot start the worker service")
     label = worker_service_label()
+    if manager == core_setup.TASK:  # Windows: 미리 등록된 작업을 켜고 띄운다 — 등록 · 승인 없이(R2)
+        activate_worker_task(label, target)  # 실패하면 `_join` 이 고칠 명령을 붙인다(G6)
+        return
     rcm, _ = rcm_setup.find_rcm()
     home = install.SYSTEM.home()
     log_file = rcm_setup.service_log_dir(manager, home) / core_setup.log_file_name(label)
@@ -886,12 +1109,18 @@ def _register_worker_service(config: ServerConfig, target: Path) -> None:
     install.register_service(staged, label=label, manager=manager)
 
 
-def _unregister_worker_service() -> None:
+def _unregister_worker_service(target: Path) -> None:
     """`_register_worker_service` 가 올린 워커 서비스를 같은 관리자 · 같은 라벨로 내린다."""
     from remote_ci_monitor import install
 
     manager = _manager()
     if manager is None:
+        return
+    if manager == TASK_MANAGER:  # Windows: 작업은 지우지 않는다 — 꺼 두고 멈추기만 한다(R2)
+        from remote_ci_monitor import worker_keeper
+
+        worker_keeper.deactivate("worker")
+        install.end_owned_task(worker_service_label(), role="worker", config=target)
         return
     install.remove_service(worker_service_label(), manager=manager)
 
@@ -904,4 +1133,4 @@ def _new_id() -> str:
 
 def _say(e: BaseException) -> str:
     text = f"{type(e).__name__}: {e}" if str(e) else type(e).__name__
-    return text.replace("\n", " ")[:200]
+    return text.replace("\n", " ")[:600]

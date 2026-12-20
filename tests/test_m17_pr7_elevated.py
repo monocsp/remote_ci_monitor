@@ -64,6 +64,7 @@ def expected_rule(name: str, /, **kw) -> dict:
         "local_port": str(port or 5353),
         "program": "Any",
         "remote_address": "Any",
+        "local_address": "Any",
     }
     rule.update(kw)
     return rule
@@ -83,6 +84,8 @@ class FakeWorld:
         self.run_fails = False
         self.states: dict[str, str] = {}
         self.end_fails = False
+        #: 등록하는 순간 `RegistrationTrigger` 가 시작시킨 작업 — 스케줄러가 하는 일(M17 PR8 R4)
+        self.trigger_started: list[str] = []
 
     def _maybe(self, op: str) -> None:
         if op in self.fail:
@@ -107,6 +110,8 @@ class FakeWorld:
         self._maybe("task_create")
         existed = label in self.tasks
         self.tasks[label] = xml
+        if "RegistrationTrigger" in core.task_facts(xml).triggers:
+            self.trigger_started.append(label)
         if not (replace and existed):  # 바꿔 등록해도 돌고 있던 프로세스는 그대로 돈다
             self.states[label] = "Ready"
 
@@ -156,6 +161,7 @@ class FakeWorld:
             "local_port": str(port),
             "program": program,
             "remote_address": "Any",
+            "local_address": "Any",  # PowerShell 이 읽어 주는 모양에는 로컬 주소가 늘 있다(G8)
         }
         return True, ""
 

@@ -89,6 +89,19 @@ class System:
     account_sid: Callable[[str], str] = field(default_factory=lambda: winapi.account_sid)
     #: 작업의 프로그램이 rcm 의 파이썬(이 실행의 것이거나 `rcm.exe` 가 옆에 있는 가상환경)인가
     rcm_python: Callable[[str], bool] = field(default_factory=lambda: _is_rcm_python)
+    #: 방화벽 규칙 하나를 지금 읽는다 — 없으면 None, 읽지 못하면 `OSError`. 승격은 부르지 않는다(R6)
+    firewall_rule: Callable[[str], dict | None] = field(
+        default_factory=lambda: lambda name: winnet.Real().firewall_rule(name)
+    )
+    #: 방화벽 규칙 하나를 **실제로 적용되는 정책**(`ActiveStore`)에서 읽는다(O2) — 메인 교체의 준비
+    #: 확인은 이것으로 한다. 그룹 정책이 덮거나 지운 규칙은 준비된 것이 아니다
+    active_firewall_rule: Callable[[str], dict | None] = field(
+        default_factory=lambda: lambda name: winnet.Real().active_firewall_rule(name)
+    )
+    #: 이 설치가 작업에 쓰는 `pythonw.exe` — 준비된 작업은 정확히 이것을 띄운다(R5). 없으면 None
+    pythonw: Callable[[], str | None] = field(
+        default_factory=lambda: lambda: rcm_setup.find_pythonw()
+    )
     #: `C:\Windows\System32` — `schtasks` · `cmd` 의 자리(PATH 를 믿지 않는다)
     system_folder: Callable[[], str] = field(default_factory=lambda: winapi.system_folder)
     #: 작업이 멈추기를 기다리는 사이(초) — 시험은 시계를 손으로 민다
@@ -116,6 +129,35 @@ SYSTEM = System()
 
 class ServiceError(Exception):
     """서비스를 등록 · 내리기 · 지우지 못했다 — 글은 사람에게 보일 한 줄이다."""
+
+
+class TaskConflict(ServiceError):
+    """같은 이름의 작업이 우리가 놓은 것이 아니다(다른 설정 · 역할 · 모양) — 아무것도 멈추지 않았다
+    (M17 PR8 O1)."""
+
+
+#: 바깥 호출을 하는 스레드마다 「취소됐나」를 묻는 곳 — 메인 교체의 서비스 단계가 자기 스레드에
+#: 건다(`cancellable`). 호출이 시작되기 전에 `cancel_point` 가 본다(M17 PR8 X1)
+_cancel_local = threading.local()
+
+
+@contextlib.contextmanager
+def cancellable(is_cancelled: Callable[[], bool]):
+    """이 스레드의 바깥 호출들이 `is_cancelled()` 가 참이면 시작하지 않게 한다."""
+    previous = getattr(_cancel_local, "check", None)
+    _cancel_local.check = is_cancelled
+    try:
+        yield
+    finally:
+        _cancel_local.check = previous
+
+
+def cancel_point() -> None:
+    """바깥 호출(서비스 관리자 · 작업 스케줄러) 하나를 시작하기 전에 부른다 — 취소됐으면 시작하지
+    않고 `ServiceError` 다."""
+    check = getattr(_cancel_local, "check", None)
+    if check is not None and check():  # mutcheck: win-services-cancel-not-checked
+        raise ServiceError("cancelled — the handover is rolling back, so nothing more was started")
 
 
 def _gui(label: str) -> str:
@@ -153,6 +195,7 @@ def register_service(service_file: Path, *, label: str, manager: str) -> None:
     `bootstrap` 한다(IN171). systemd 는 `enable --now` 가 아니라 `enable` + `restart` 다 — 도는 옛
     프로세스를 새것으로 바꾼다(IN172)."""
     data = Path(service_file).read_bytes()
+    cancel_point()
     if manager == core_setup.TASK:
         _register_task(data, label)
         return
@@ -164,13 +207,17 @@ def register_service(service_file: Path, *, label: str, manager: str) -> None:
     if dest.read_bytes() != data:
         raise ServiceError(ci.service_differs_line(str(dest)))
     domain = core_setup.gui_domain(SYSTEM.uid())
+    cancel_point()
     if manager == core_setup.LAUNCHD:
         loaded, _ = SYSTEM.run(["launchctl", "print", _gui(label)])
         if loaded == 0:
+            cancel_point()  # mutcheck: win-launchd-calls-after-cancel
             SYSTEM.run(["launchctl", "bootout", _gui(label)])  # 올라간 옛 일은 먼저 내린다
+        cancel_point()  # mutcheck: win-launchd-enable-after-cancel
         code, out = SYSTEM.run(["launchctl", "enable", _gui(label)])  # 끊을 때 `disable` 했다
         if code != 0:  # 켜지 않으면 다시 띄워도 재부팅 뒤에 돌아오지 않는다
             raise ServiceError(ci.enable_failed_line(label, out))
+        cancel_point()  # mutcheck: win-launchd-bootstrap-after-cancel
         code, _ = SYSTEM.run(["launchctl", "bootstrap", domain, str(dest)])
         if code != 0:
             raise ServiceError(ci.NO_LOGIN_SESSION)
@@ -179,9 +226,11 @@ def register_service(service_file: Path, *, label: str, manager: str) -> None:
     code, _ = SYSTEM.run(["systemctl", "--user", "daemon-reload"])
     if code != 0:
         raise ServiceError(ci.NO_USER_MANAGER)
+    cancel_point()
     code, out = SYSTEM.run(["systemctl", "--user", "enable", unit])
     if code != 0:
         raise ServiceError(ci.enable_failed_line(label, out))
+    cancel_point()
     code, out = SYSTEM.run(["systemctl", "--user", "restart", unit])  # 도는 옛 프로세스를 바꾼다
     if code != 0:
         raise ServiceError(ci.systemd_start_line(out))
@@ -294,6 +343,7 @@ def _stopped(label: str) -> bool:
     """작업이 멈췄다고 **읽었나**. 돌고 있는 동안은 몇 번 기다려 읽고, 읽지 못하면 아니다(M3 ·
     M4 · HIGH-7)."""
     for look in range(_STOP_LOOKS):
+        cancel_point()  # mutcheck: win-stopped-query-after-cancel
         state = SYSTEM.task_state(label)
         if state != "Running":
             return state in _STOPPED_STATES
@@ -338,6 +388,183 @@ def _restart_task(label: str) -> None:
         raise ServiceError(ci.restart_failed_line(label, out))
 
 
+def _same_config(a: str, b: str) -> bool:
+    def fold(text: str) -> str:
+        return ntpath.normcase(ntpath.normpath(text))
+
+    return fold(a) == fold(b)
+
+
+def prepared_task_problem(label: str, *, role: str, config: Path | str) -> str | None:
+    """메인 교체가 승인 없이 `/Run` 할 수 있는 준비된 작업인가 — 맞으면 None, 아니면 까닭 한 줄.
+
+    작업 스케줄러의 XML 을 읽는다(사용자는 자기 작업을 읽는다). 이 계정의 rcm 지킴이 작업이고,
+    `role`(`serve` · `worker`)의 줄(대기든 보통이든)이 `config` 를 지켜야 한다. 읽을 수 없으면
+    맞다고 하지 않는다. 아무것도 바꾸지 않는다."""
+    try:
+        _task_label(label)
+        raw = SYSTEM.task_xml(label)
+    except (OSError, ServiceError) as e:
+        return f"cannot read the task {label} ({e})"
+    if raw is None:
+        return f"no task {label} is registered"
+    try:
+        facts = _keeper_facts(raw)
+    except ServiceError:
+        return f"the task {label} is not an rcm keeper task"
+    if not SYSTEM.rcm_python(facts.command) or not _same_account(facts.user):
+        return f"the task {label} is not an rcm keeper task of this account"
+    line = core_setup.keeper_line(facts.arguments)
+    if line is None or line.role != role:
+        what = "the server" if role == "serve" else "the worker"
+        return f"the task {label} does not run {what} the way rcm sets it up"
+    if not _same_config(line.config, str(config)):
+        return f"the task {label} points at {line.config}, not at {config}"
+    return _differs_from_registered(  # mutcheck: win-prepared-ignores-registered-differences
+        label, facts, role=role, config=config
+    )
+
+
+def _differs_from_registered(
+    label: str, facts: core_setup.TaskFacts, *, role: str, config: Path | str
+) -> str | None:
+    """등록된 작업이 이 설치가 등록하는 작업과 PR7 의 비교(`elevated.task_differences`)로 같은가 —
+    같은 파이썬 · 계정 · 설정 · 권한 · 방아쇠 · 설정값 · 동작 하나. 대기 꼴과 보통 꼴만 달라도
+    된다(R5). 다르거나 이 설치가 쓰는 `pythonw.exe` 를 모르면 까닭 한 줄이다."""
+    try:
+        pythonw = SYSTEM.pythonw()
+        mine = SYSTEM.sid()
+    except OSError as e:
+        return f"cannot tell which account and python rcm registers the task for ({e})"
+    if not pythonw:
+        return f"cannot tell which pythonw.exe rcm registers, so the task {label} is unchecked"
+    kind = "server" if role == "serve" else "worker"
+
+    def account_sid(name: str) -> str:
+        cancel_point()  # mutcheck: win-comparison-lookup-after-cancel
+        return SYSTEM.account_sid(name)
+
+    forms = []
+    for standby in (True, False):
+        try:
+            xml = core_setup.task_xml(
+                command=pythonw,
+                arguments=core_setup.keeper_arguments(config, role, standby=standby),
+                user=mine,
+                label=label,
+                role=kind,
+            )
+        except ValueError as e:
+            return f"the task {label} cannot be checked ({e})"
+        forms.append(elevated.task_differences(facts, core_setup.task_facts(xml), account_sid))
+    if any(not words for words in forms):
+        return None
+    words = min(forms, key=len)
+    return f"the task {label} is not the one rcm registers ({', '.join(words)} differ)"
+
+
+def prepared_ports_live(
+    environ: Mapping[str, str] | None = None,
+    *,
+    read_rule: Callable[[str], dict | None] | None = None,
+) -> list[int]:
+    """메인 교체가 승인 없이 쓸 수 있는 서버 포트 — 기록(`installed.json`)이 만들었다고 적은 규칙이
+    **지금 실제로 적용되는 정책(ActiveStore)에서도** rcm 이 만든 모양으로 있는 포트(오름차순).
+    기록은 설치했었다는 증거일 뿐이다 — 규칙을 밖에서 지우거나 프로필을 바꿨으면 그 포트는
+    준비된 것이 아니다(R6). 규칙을 읽지 못하면 `OSError`, 기록에는 있으나 지금 맞지 않는 규칙
+    때문에 쓸 수 있는 포트가 하나도 없으면 까닭을 `OSError` 로 말한다. 승격은 부르지 않는다."""
+    from remote_ci_monitor import installed
+
+    # mutcheck: win-ports-read-persistent-store
+    read = read_rule or SYSTEM.active_firewall_rule
+    recorded = installed.prepared_ports(environ)
+    ready: list[int] = []
+    spoiled: list[str] = []
+    for port in recorded:
+        why = None
+        for name in (f"rcm-tcp-{port}", "rcm-mdns"):
+            cancel_point()  # mutcheck: win-firewall-read-after-cancel
+            rule = read(name)  # 읽지 못하면 `OSError` — 준비됐다고 하지 않는다
+            if rule is None:
+                why = f"firewall rule {name} is gone"
+            # mutcheck: win-ports-changed-rule-ok
+            elif elevated.rule_differences(name, rule, local_address=True):
+                why = f"firewall rule {name} is not as rcm made it"
+            if why:
+                break
+        if why is None:
+            ready.append(port)
+        else:
+            spoiled.append(why)
+    if recorded and not ready:  # mutcheck: win-prepared-ports-all-spoiled-is-ready
+        raise OSError("; ".join(spoiled))
+    return ready
+
+
+def start_prepared_task(label: str, *, role: str, config: Path | str) -> None:
+    """준비된 작업을 `config` 로 띄운다 — 돌고 있으면 먼저 멈추고(옛 설정으로 돌던 것), `/Run` 하고,
+    돈다고 읽는다. 승인(UAC)은 부르지 않는다: 이 계정의 작업이라 사용자 권한으로 된다. 안 되면
+    `ServiceError` — 승격으로 물러서지 않는다(메인 교체 때는 승격을 받을 길이 없다)."""
+    from remote_ci_monitor import worker_keeper
+
+    cancel_point()
+    why = prepared_task_problem(label, role=role, config=config)
+    if why is not None:
+        raise ServiceError(why)
+    cancel_point()
+    end_prepared_task(label)
+    cancel_point()
+    try:  # 대기 지킴이는 이 표시가 있어야 뜬다 — `/Run` 직전에 쓴다(R4 · R11)
+        worker_keeper.activate(role, config)  # mutcheck: win-activation-mark-not-written
+    except OSError as e:
+        raise ServiceError(f"cannot turn the task {label} on ({e}); it was not started") from None
+    cancel_point()
+    code, out = SYSTEM.run(_schtasks_argv("/Run", "/TN", label))  # mutcheck: win-handover-elevates
+    if code != 0:
+        raise ServiceError(ci.restart_failed_line(label, out))
+    for look in range(_STOP_LOOKS):
+        cancel_point()
+        if SYSTEM.task_state(label) == "Running":
+            return
+        if look + 1 < _STOP_LOOKS:
+            SYSTEM.sleep(_STOP_PAUSE)
+    raise ServiceError(f"the task {label} was started but not seen running")
+
+
+def end_prepared_task(label: str) -> None:
+    """작업을 `/End` 하고 멈췄다고 읽는다. 승인은 부르지 않는다 — 멈췄다고 읽지 못하면
+    `ServiceError`."""
+    _task_label(label)
+    cancel_point()
+    SYSTEM.run(_schtasks_argv("/End", "/TN", label))
+    if not _stopped(label):
+        raise ServiceError(
+            f"the task {label} was not seen stopped after /End (no administrator prompt is "
+            f"asked for here); end it by hand with `schtasks /End /TN {label}` and try again"
+        )
+
+
+def end_owned_task(label: str, *, role: str, config: Path | str) -> bool:
+    """우리가 놓은 작업이면 `/End` 하고 멈췄다고 읽는다 — 지우지도 승인을 부르지도 않는다. 없으면
+    아무것도 하지 않고 False 다. `role` · `config` 가 준비된 작업과 같아야 한다
+    (`prepared_task_problem` — 계정 · 파이썬 · 설정 · 역할 · 모양): 다르면 같은 이름의 다른
+    작업이므로 `TaskConflict` 이고 아무것도 멈추지 않는다(O1). 멈췄다고 읽지 못하면
+    `ServiceError`."""
+    _task_label(label)
+    cancel_point()
+    try:
+        raw = SYSTEM.task_xml(label)
+    except OSError as e:
+        raise ServiceError(f"cannot read the task {label} ({e}); it was not stopped") from None
+    if raw is None:
+        return False
+    why = prepared_task_problem(label, role=role, config=config)
+    if why is not None:  # mutcheck: win-end-owned-task-skips-the-comparison
+        raise TaskConflict(f"{why}; it was not stopped")
+    end_prepared_task(label)
+    return True
+
+
 def _remove_task(label: str, from_inside: bool) -> None:
     """이 계정의 rcm 지킴이 작업이면 멈추고(안에서 부르면 빼고) `/Delete`. 낯선 것은 거절."""
     _task_label(label)
@@ -377,9 +604,14 @@ def _keeper_facts_of(label: str, raw: bytes) -> core_setup.TaskFacts:
 def _same_account(user: str) -> bool:
     if not user:
         return False
+    cancel_point()  # mutcheck: win-account-lookup-after-cancel
     try:
         mine = SYSTEM.sid()
-        theirs = user if _SID_FORM.fullmatch(user) else SYSTEM.account_sid(user)
+        if _SID_FORM.fullmatch(user):
+            theirs = user
+        else:
+            cancel_point()  # mutcheck: win-account-lookup-after-sid-cancel
+            theirs = SYSTEM.account_sid(user)
     except OSError:
         return False
     return theirs.casefold() == mine.casefold()

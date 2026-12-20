@@ -164,7 +164,8 @@ Network permission is not granted) is never read as "nobody": setup searches aga
 seconds, twice, and if it is still blocked it says `cannot search this network: <error>` and asks
 for the role with no default answer (with no terminal it stops with exit 2). The same goes for
 a search that comes back empty inside WSL, where WSL 2 in NAT mode does not pass mDNS, so setup
-cannot say that nobody is there, and for Windows, which cannot be the main. Once a coordinator is
+cannot say that nobody is there, and for a Windows computer whose network setup rcm cannot be sure
+of (next paragraph). Once a coordinator is
 chosen there are no other questions (one lane unless `--lanes` says otherwise, the default
 service name). An existing config file or a missing `hashlib.scrypt` stops setup before the list
 is shown. It does not search when a `server.toml` already exists in the default config folder
@@ -173,12 +174,38 @@ flag (`--port`, `--bind`, `--data-dir`, `--advertise`) is given, or with `--role
 running it again on a machine that already is a main says so. A machine that already has a worker
 or client config (in the default folder, a broken link there, the file `--config` names,
 `./rcm.toml`, or `RCM_TOKEN`, `RCM_SERVER` and `RCM_WORKER_TOKEN` in the environment), an rcm
-service installed under any label, port 8787 in use, a system other than macOS or Linux (Cygwin
-and MSYS count as Windows), or a run with `--knock`, `--pair`, `--pool`, `--lanes` or `--by`
+service installed under any label, port 8787 in use, a system other than macOS, Linux or Windows
+(Cygwin and MSYS are not Windows here: they ask), or a run with `--knock`, `--pair`, `--pool`, `--lanes` or `--by`
 never becomes the main on its own: a blocked or empty search falls back to the role question.
 `--knock` and `--pair` runs search as often as the plain run does (three times, 10 seconds
 apart, saying why when blocked). WSL is recognised by the kernel name or by `WSL_DISTRO_NAME` or
 `WSL_INTEROP`.
+
+**A Windows computer as the first main.** An empty search on Windows is read as "nobody is there"
+only when rcm can tell that the search could have been answered. The search must have ended
+without an error, and every network rcm counts must be one it sent its question on. A network is
+counted when its adapter is up and has an IPv4 address (a link-local `169.254.x.x` one too) and is
+not one of these, which are left out: the loopback adapter, an adapter of interface type 53
+(virtual) or 131 (tunnel; Tailscale and most VPNs are one of these), and an adapter that has
+neither a connection profile nor a default gateway (the `vEthernet` of WSL and Hyper-V is that).
+Which adapters are left out is decided by that type and that test, not by the name. A counted
+network must be Private or Domain. A Public one makes the answer unsure, and so does one with a
+default gateway but no profile yet (Windows is still identifying it), however many other counted
+networks are Private. It is unsure as well when one adapter matches several IP configurations or
+profiles or none, when a counted network is not one the search asked on, and when any list it
+reads (adapters, firewall rules, products) is missing or has a value rcm does not know. A rule
+list that is genuinely empty is read as empty. For each counted network's firewall profile the
+firewall must be off or let multicast answers in: not blocking all inbound connections, not
+disabling unicast responses, and no enabled inbound UDP block rule that applies to the port the
+search answered on (or to every port when that is unknown), to rcm's Python or to every program.
+A firewall of another maker, or a value that cannot be read, is unsure too. When it is unsure
+setup says why on stdout and asks for the role, with `coordinator-worker` as the default answer
+(an empty answer takes it); with no terminal it stops with exit 2 and never makes the computer
+the main. A task of rcm's that is already registered in Task Scheduler, under any name, or a task
+list that cannot be read, also keeps the computer from becoming the main on its own, as an
+installed service does. Opening mDNS
+5353 in the firewall is not what is checked: it is the answer to the search that matters.
+
 The search ignores `0.0.0.0`, multicast and broadcast addresses, `localhost` and loopback
 addresses sent from another computer (also when they arrive as the server's host name), keeps at
 most 64 servers (answers that cannot be listed do not count) and 4 addresses per server, and
@@ -2645,7 +2672,13 @@ the summary). Three things can follow.
   `DELETE /api/handover`, lifts the merge up to the approval. A coordinator with no jobs and no
   paired machine knocks once, by itself, on every other coordinator it sees; if a scheduled job
   appears while that knock waits, it stays a coordinator instead of stranding the job. The worker
-  service is taken down again when the merge fails after it started.
+  service is taken down again when the merge fails after it started. The door to new jobs is
+  closed in the same step as the last check that no job is here, so a job cannot arrive in
+  between and be stranded; if the merge then fails, the door is opened again (an automatic merge)
+  or the request is cancelled and the door opened (an admin's), and a door left closed by a crash
+  is opened again by the next start. On Windows, a failed merge also puts the worker task back as
+  it was (running, turned off, or left), and the failure says which command prepares what is
+  missing.
 - **The same identity** (a copied `data_dir`). A server that sees this at start refuses with exit
   2 (`cannot start server: another server on this network proves this server's identity …`); one
   that is running pauses itself (`paused.reason = identity_conflict`, by `rcm`). A pause an
@@ -2720,18 +2753,141 @@ and comes back. This does not remove the worker service it installed for the new
 stop that yourself. Do this only when the new machine is really gone for good, because nothing
 checks that for you.
 
+**Handing over to or from Windows asks for no administrator permission.** Starting or stopping a
+registered task needs none, but registering a task and opening a firewall rule do, so the
+handover never does either. A Windows computer is prepared once, ahead of time, by a step that
+asks for administrator permission and that you run yourself:
+
+| computer | run once | what it registers |
+|---|---|---|
+| may become the new coordinator | `rcm setup --prepare main` (`--port N` for a port other than 8787) | a standby server task, never started, and the firewall rules for the server port and for mDNS |
+| is the coordinator and may retire | `rcm setup --prepare worker` | the worker task the retired coordinator starts |
+
+`rcm setup` for a coordinator also prepares the standby worker task, in the same administrator
+step that registers the server task, so a Windows coordinator set up on this version can retire
+without more preparation (the second row). A standby task starts the same keeper as the real task
+with `--standby`. It still has the boot trigger and the registration trigger of a real task, so
+it is started at boot, but then the keeper exits at once, with success, unless an activation mark
+in the state folder (`standby-active-<role>`, which names the config file) says to run. The
+handover writes that mark right before it starts the task and removes it first when it rolls back,
+so a standby task never starts a server or a worker on its own, not even when the config file is
+already there. A running keeper looks at the mark again before every restart, so turning the mark
+off stops it from starting the server or worker again. A computer that left a role (it became the
+new coordinator and its old worker is stopped) keeps a `standby-left-<role>` mark, and a mark that
+cannot be read counts as left; setting the worker up again on that computer clears it (with
+`rcm setup`, with or without the administrator step, or with the Windows worker installer), but
+only when the mark names the config being set up: a mark that was written for another worker
+config stays, so the old task of that config still does not start. A keeper that does not start
+because of that mark says so in its log, and when the task is also not turned on, the log gives
+the left reason.
+`--prepare` takes only `--port`, `--config` and `--yes`, and writes no config and no service
+file. While `--prepare` waits for the administrator it holds the config lock, so a second setup
+for the same config is refused instead of queued.
+
+If the preparation is missing the handover refuses before it changes anything, with the reason and
+the command to run. A Windows new machine answers `target_windows_not_prepared` in the check (the
+reason and the command are in its `missing` list as an entry of kind `preparation`); a Windows
+coordinator that is not prepared to retire answers `handover_not_prepared` when you offer the
+handover, and again right before it commits the retirement, in case the task was removed in
+between. "Prepared" is read, not assumed: the task is registered under the standard label and is
+the one rcm would register (the same account, rcm's Python, the keeper line with the role and the
+config file of this installation, the same triggers and settings), and for the main the firewall
+rules of the port are read from Windows now and must be as rcm made them; a rule that was removed
+or changed since `installed.json` was written does not count, and a rule that cannot be read is not
+ready. The rules are read from the policy Windows applies now (the active store), not only the
+one stored on disk, so a rule that group policy overrides does not count, and neither does a rule
+whose local address is narrowed to one address or a subnet: `--prepare` reports such a rule that is
+already there as a conflict and leaves it alone, instead of saying it is in place. Merging two coordinators
+into one is refused the same way. Nothing at handover time calls the administrator step. Every
+refusal that says what to run gives the command with the port and the config file it needs
+(`rcm setup --prepare main --port 9411`, or `--config "<path>"` for a config in another place),
+so running it fixes the refusal.
+
+A handover downloads the data into a private folder and keeps its temporary download files in a
+`.rcm-part` folder of that private folder, outside the tree it is copying, so a file of the old
+coordinator that is itself called `.rcm-part` arrives like any other. A link in the destination
+path is refused instead of followed. A leftover from an earlier try is cleaned up, and a file that
+someone else made with a temporary name is never deleted or written into.
+
+A Windows new machine looks at the whole list of file names before it downloads anything, and
+refuses with `target_file_names` (nothing is sealed and nothing is kept on the new machine) when a
+name has a drive letter or a `:` (a drive or a stream), or when two names differ only in the case
+of their letters, a trailing dot or space, or one is a file where the other needs a folder:
+Windows would store them as one file and the second download would overwrite the first. The list
+is not only the copied files: the names under `ssh/`, the release secrets, the repository token
+files and the included config files go to the same machine and are checked with them, also
+against each other. The names that arrive in the sealed boxes are checked once more right before
+anything is placed, and a problem there rolls the handover back. At the last sync a file that was
+only renamed in case is not deleted under its old spelling, and only when the old and the new name
+are one file on the disk (two files that Windows keeps apart are both settled by what the old
+coordinator lists now). Two names count as alike when either their case-folded form or their
+letter-by-letter upper-case form is equal, so `ß` and `ss`, or `ᾀ` and `ᾈ`, are refused as a clash
+up front; this errs on the side of refusing. If the last sync cannot tell whether an old and a new
+name are one file (the disk answers with an error other than "not found"), it keeps the old entry
+and file, stops and rolls the handover back after the seal, before the database is fetched or anything is placed. A copied file cannot take the name of a file the handover itself writes in
+the data folder (`handover-in.json`, `handed-over.json`, `rcm.sqlite3` and its side files,
+`pair.key`, a `.handover-` folder), in any letter case or with a trailing dot or space; such a name
+is refused like the other clashes. Rename the files on the old coordinator and offer the handover
+again.
+
+If a merge fails and the old worker config cannot be put back (the file is locked), the computer is
+marked as having left the worker role before the restore is tried, so the new, unwanted config
+does not start at the next boot; the log names the file to move back by hand, and setting the
+worker up again clears the mark. A confirmed restore puts the mark back as it was. If the mark itself
+cannot be written, the new config is moved aside (`worker.toml.merge-failed-<id>`) before the restore
+is tried and deleted again once the old one is back; if it cannot be moved either (or cannot even be
+looked at), the log says the new config may start at the next boot, and the rest of the rollback
+still runs. A resumed handover
+whose incoming marker is gone finishes when the new server recorded this handover as done, even if
+the run record never got the proof flag; when that database cannot be read, the handover is not
+rolled back and the run record stays.
+
+**When the old coordinator is a Windows computer.** Its server task stays registered and keeps
+starting the server in the retired mode, as the service file does on Mac and Linux; a task of its
+own is never deleted by a handover, and if the move is rolled back the new machine's prepared
+task is only stopped, never deleted. If that computer is ever made the main again, setting up the
+server there replaces the retired one. The retired server becomes a worker by starting the
+prepared worker task (`/Run`); if that fails the retired server keeps running and the log says to
+run `schtasks /Run /TN <label>` when the task was turned on but could not be started (it also
+starts at the next boot), or the command it prints (`rcm setup --prepare worker`, with the config
+that computer uses) when the task could not be turned on, and it tries again the next time it
+starts. When the new coordinator goes live, the old worker task of the new main is stopped
+and turned off, never deleted, and it does not come back at the next boot. What rcm did to the firewall and to the network category (the rules and the
+Private setting from `rcm setup`) is not undone at retirement, because that needs an
+administrator prompt the retiring server cannot ask for. The retirement writes a `revert-wanted`
+mark (an empty file in the state folder) before the worker starts, so a crash in between still
+leaves it. The server log says that the rules and the category are unchanged and always prints
+`rcm setup --revert-network`, which undoes them, and says it again when the confirmation arrives
+and after a restart that finds the retirement; if the mark could not be written the log says that
+too, and that nothing will remind you. A computer that becomes the main again drops the mark, whichever way
+it goes live (the retired proof, the old coordinator's worker token, a restart that finds the
+decision, or you deleting `handed-over.json`), and one that has run `rcm setup --revert-network`
+is not marked again. `rcm setup --revert-network` records that it finished before it deletes the
+mark, and if it cannot record that it keeps the mark and exits 1, so a later retirement does not
+bring the mark back. The next `rcm setup` on that computer, and `rcm doctor` on
+its `network` row, say it again, and an ordinary `rcm doctor` there reads the computer as a
+worker. It never says they were reverted. A retired Windows coordinator has to be able to take
+part in the next handover without administrator permission, so `rcm doctor` there adds a
+`worker task` row that warns, with the command to run, when the prepared worker task is missing
+or differs. An ordinary `rcm doctor` decides which server config it reads before it judges the
+server task, so a task for another config is not shown as healthy.
+
 ### What the new machine does
 
 Nobody types anything on the new machine. Its `rcm worker` hears from the old coordinator that it
 was chosen and runs the whole move itself; the steps are written to `handover-run.json` in the
 worker's data folder, so a worker that stops or restarts picks up where it was.
 
-1. **Check.** It refuses, and says why, when it is Windows (`target_windows`), runs another version
+1. **Check.** A Windows computer can be the new machine, and a Windows coordinator can hand over
+   to a Mac or Linux worker; the check no longer refuses Windows. A Windows machine that was not
+   prepared (above) is refused with `target_windows_not_prepared`. It refuses, and says why, when it
+   runs another version
    (`target_version_differs`), has a clock more than an hour off (`target_clock_skew`), has too
    little free disk (`target_disk_short`: the files, twice the database and `min_free_bytes`),
    would overwrite another service on this machine (`target_would_overwrite_service`) or would
    touch the folder a production service runs from (`target_production`). It chooses the port of
-   the old coordinator when that is free here, otherwise the first free one from 8787, and lists
+   the old coordinator when that is free here, otherwise the first free one from 8787 (on Windows,
+   one of the ports it was prepared for), and lists
    the commands and paths the presets need that this machine lacks as `missing`; that does not
    stop the move.
 2. **Copy.** While the old coordinator keeps working, the worker stops taking jobs, finishes the
@@ -2747,7 +2903,8 @@ worker's data folder, so a worker that stops or restarts picks up where it was.
    the repository token files (`<config dir>/repo-tokens/<repo>.token`, 0600), the included files
    (`<config dir>/included/<n>/<name>`, so two files of the same name both arrive) and a rewritten
    `server.toml`. A `public_url` that points at the old machine is dropped and the run says so.
-4. **Start and confirm.** It installs and starts the server service, waits up to 60 seconds for
+4. **Start and confirm.** It installs and starts the server service (on Windows it starts the
+   prepared standby task, within a time limit, and never registers one), waits up to 60 seconds for
    the server to say it is waiting (`handover.state` is `pending`), then sends the confirmation
    and keeps the proof the old coordinator returns. The server goes live by itself from there. A
    409 `handover_target_unreachable` is not a failure: the old coordinator could not reach this
@@ -2771,7 +2928,15 @@ old coordinator that this machine had retired comes back too), tells the old coo
 restarts the worker. An error the worker did not expect while placing, such as a read-only folder,
 undoes the move the same way (`runner_place_failed`). Before anything was set aside, only the
 copy in `.handover-<id>/` and `handover-in.json` are removed and the data folder stays where it
-was. The old coordinator is still the coordinator.
+was. The old coordinator is still the coordinator. On Windows the undoing turns the task's
+activation off first, stops only a task that is rcm's own, waits for a service call that ran out
+of time before it stops anything, and keeps `handover-run.json` while something could not be put
+back, so the next start finishes it.
+
+**The copy folder.** The folder `.handover-<id>/` is made private to your account every time the
+worker enters it again, also on a resume, and a link in its place is refused. A file is downloaded
+under a name that is new for every attempt and renamed when its checksum is right, so an old
+partial file is never extended or truncated.
 
 **The old machine.** When the old coordinator's own worker has joined the new one, it deletes
 what no longer belongs there: `pair.key`, `ssh/`, the database, `handover/`, the copied job

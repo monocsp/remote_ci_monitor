@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import json
 import os
 import subprocess
 import sys
@@ -31,7 +32,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import IO, Any
 
-from . import paths, winapi, winproc
+from . import paths, winapi, winfiles, winproc
 from .core import setup as core
 from .core import winrules
 
@@ -45,6 +46,205 @@ ROLES = ("worker", "serve")
 SERVER_LOG = "server.log"
 #: 워커가 끝난 뒤 남은 출력을 기다리는 초. 트리를 끝낸 뒤라 파이프는 곧 닫힌다
 DRAIN_SECONDS = 5.0
+
+
+#: 대기 작업(`--standby`)을 켜는 표시 — 상태 폴더의 `standby-active-<역할>`. 메인 교체가 `/Run` 하기
+#: 직전에 쓰고, 되돌릴 때와 그 역할을 떠날 때 지운다(M17 PR8 R4)
+ACTIVE_PREFIX = "standby-active-"
+
+
+def activation_file(
+    role: str, *, environ: Mapping[str, str] | None = None, home: Path | None = None
+) -> Path:
+    """`role`(`worker` · `serve`)의 활성 표시 경로. 상태 폴더를 옮기는 중이면 `paths.Moving`."""
+    if role not in ROLES:
+        raise ValueError(f"the role {role!r} is not one of {', '.join(ROLES)}")
+    name = ACTIVE_PREFIX + role
+    return paths.state_dir(environ=environ, home=home, xdg=False, name=name) / name
+
+
+#: 그 역할을 떠났다는 표시 — 상태 폴더의 `standby-left-<역할>`. 새 메인이 된 컴퓨터의 옛 워커 작업이
+#: 부팅 때 다시 워커로 뜨지 않게 한다(R1). 이 표시는 **역할이 바뀔 때만** 거둔다 — 설치가 그 역할을
+#: 새로 쓰거나(`clear_left`) 교체가 그 역할을 켤 때(`activate`)다. 설정 파일의 시각이 바뀐 것은
+#: 역할의 바뀜이 아니고, 표시를 읽지 못하면 떠난 것으로 본다(X4)
+LEFT_PREFIX = "standby-left-"
+
+
+def _left_file(
+    role: str, *, environ: Mapping[str, str] | None = None, home: Path | None = None
+) -> Path:
+    if role not in ROLES:
+        raise ValueError(f"the role {role!r} is not one of {', '.join(ROLES)}")
+    name = LEFT_PREFIX + role
+    return paths.state_dir(environ=environ, home=home, xdg=False, name=name) / name
+
+
+def _write_private(path: Path, data: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if winapi.IS_WINDOWS:
+        winfiles.write_private(path, data)
+        return
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    fd = os.open(tmp, os.O_CREAT | os.O_TRUNC | os.O_WRONLY, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as out:
+            out.write(data)
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+        raise
+
+
+def mark_left(
+    role: str,
+    config: str | Path,
+    *,
+    environ: Mapping[str, str] | None = None,
+    home: Path | None = None,
+) -> None:
+    """떠났다는 표시만 쓴다 — 활성 표시는 건드리지 않는다. 쓰지 못하면 `OSError`."""
+    doc = json.dumps({"config": str(config)})
+    _write_private(_left_file(role, environ=environ, home=home), doc.encode("utf-8"))
+
+
+def leave(
+    role: str,
+    config: str | Path,
+    *,
+    environ: Mapping[str, str] | None = None,
+    home: Path | None = None,
+) -> None:
+    """이 컴퓨터가 `role` 을 떠났다 — 지킴이(보통이든 대기든)가 지금의 `config` 로는 더 띄우지
+    않는다. 활성 표시도 지운다. 쓰지 못하면 `OSError`."""
+    mark_left(role, config, environ=environ, home=home)
+    deactivate(role, environ=environ, home=home)
+
+
+def left_snapshot(
+    role: str, *, environ: Mapping[str, str] | None = None, home: Path | None = None
+) -> bytes | None:
+    """떠났다는 표시 파일의 지금 내용 — 없으면 None. 읽지 못하면 `OSError`."""
+    try:
+        return _left_file(role, environ=environ, home=home).read_bytes()
+    except FileNotFoundError:
+        return None
+
+
+def restore_left(
+    role: str,
+    raw: bytes | None,
+    *,
+    environ: Mapping[str, str] | None = None,
+    home: Path | None = None,
+) -> None:
+    """`left_snapshot` 이 읽어 둔 대로 표시를 되돌린다 — 없었으면 지운다. 쓰지 못하면 `OSError`."""
+    path = _left_file(role, environ=environ, home=home)
+    if raw is None:
+        path.unlink(missing_ok=True)
+    else:
+        _write_private(path, raw)
+
+
+def left_mark_path(
+    role: str, *, environ: Mapping[str, str] | None = None, home: Path | None = None
+) -> Path:
+    """떠났다는 표시 파일의 자리 — 손으로 지워야 할 때 안내에 싣는다."""
+    return _left_file(role, environ=environ, home=home)
+
+
+def clear_left(
+    role: str,
+    *,
+    config: str | Path | None = None,
+    environ: Mapping[str, str] | None = None,
+    home: Path | None = None,
+) -> None:
+    """설치가 이 역할을 새로 쓴다 — 떠났다는 표시를 거둔다. `config` 를 주면 읽을 수 있는 표시가
+    **그 설정**의 것일 때만 거둔다 — 다른 설정을 위해 쓴 표시는 그 설정의 옛 작업을 계속 막아야
+    한다(G3). 읽지 못하는 · 꼴을 모르는 표시는 거둔다. 없으면 조용하고, 지우지 못하면 `OSError`."""
+    path = _left_file(role, environ=environ, home=home)
+    if config is not None:
+        try:
+            doc = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return
+        except (OSError, ValueError):
+            doc = None
+        # mutcheck: win-left-mark-cleared-for-another-config
+        if isinstance(doc, dict) and isinstance(doc.get("config"), str):
+            if not _same_config(doc["config"], str(config)):
+                return
+    path.unlink(missing_ok=True)
+
+
+def is_left(
+    role: str,
+    config: str | Path,
+    *,
+    environ: Mapping[str, str] | None = None,
+    home: Path | None = None,
+) -> bool:
+    """이 컴퓨터가 `config` 의 역할을 떠났나. 표시가 없으면 아니다. 표시가 있는데 읽지 못하거나 꼴을
+    모르겠으면 떠난 것으로 본다 — 모르면 띄우지 않는다. 설정 파일의 시각은 보지 않는다(X4)."""
+    try:
+        text = _left_file(role, environ=environ, home=home).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError, paths.Moving):
+        return True  # mutcheck: win-unreadable-left-mark-is-not-left
+    try:
+        doc = json.loads(text)
+    except ValueError:
+        return True
+    if not isinstance(doc, dict) or not isinstance(doc.get("config"), str):
+        return True
+    return _same_config(doc["config"], str(config))
+
+
+def _same_config(a: str, b: str) -> bool:
+    def fold(text: str) -> str:
+        return os.path.normcase(os.path.normpath(text))
+
+    return fold(a) == fold(b)
+
+
+def activate(
+    role: str,
+    config: str | Path,
+    *,
+    environ: Mapping[str, str] | None = None,
+    home: Path | None = None,
+) -> None:
+    """대기 작업이 `config` 로 뜨도록 켠다 — 이 계정만 여는 파일에 설정 경로를 적는다. 쓰지 못하면
+    `OSError`."""
+    _write_private(activation_file(role, environ=environ, home=home), str(config).encode("utf-8"))
+    with contextlib.suppress(OSError):  # 다시 그 역할이 된다 — 이 설정의 낡은 떠남 표시를 거둔다
+        clear_left(role, config=config, environ=environ, home=home)
+
+
+def deactivate(
+    role: str, *, environ: Mapping[str, str] | None = None, home: Path | None = None
+) -> None:
+    """활성 표시를 지운다 — 없으면 조용하고, 지우지 못하면 `OSError`."""
+    activation_file(role, environ=environ, home=home).unlink(missing_ok=True)
+
+
+def is_active(
+    role: str,
+    config: str | Path,
+    *,
+    environ: Mapping[str, str] | None = None,
+    home: Path | None = None,
+) -> bool:
+    """`config` 로 켜져 있나. 읽지 못하거나 다른 설정이면 아니다 — 모르면 띄우지 않는다."""
+    try:
+        text = activation_file(role, environ=environ, home=home).read_text(encoding="utf-8")
+    except (OSError, ValueError, paths.Moving):
+        return False
+    return _same_config(text.strip(), str(config))
 
 
 class Log:
@@ -162,15 +362,50 @@ def run(
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
     python: str | None = None,
+    standby: bool = False,
 ) -> int:
-    """워커(`role="serve"` 면 서버)가 종료 0 으로 끝날 때까지 지킨다."""
+    """워커(`role="serve"` 면 서버)가 종료 0 으로 끝날 때까지 지킨다.
+
+    `standby` 는 메인 교체가 미리 등록해 둔 대기 작업이다: 설정 파일이 없거나 교체가 켜지
+    않았으면(같은 계정의 활성 표시 `standby-active-<역할>` 이 이 설정을 가리키지 않으면)
+    아무것도 띄우지 않고 0 으로 끝난다 — 낡은 설정이 부팅 때 서버나 워커를 띄우지 못한다(R4).
+    교체가 설정을 놓고 표시를 쓴 뒤 이 작업을 `/Run` 하면 그때부터는 보통 지킴이와 같다."""
     if role not in ROLES:
         raise ValueError(f"the role {role!r} is not one of {', '.join(ROLES)}")
+    if standby and not Path(config).is_file():  # mutcheck: win-standby-keeper-starts-without-config
+        return 0
     name = "server" if role == "serve" else "worker"
     source = os.environ if environ is None else environ
     try:
         env, profile = _worker_env(source, profile_dir)
-        place = paths.logs_dir(environ=source, home=Path(profile))
+        home = Path(profile)
+
+        def off() -> str | None:
+            """띄우면 안 되는 까닭 — 떠난 역할(R1), 켜지지 않은 대기 작업(R4). 둘 다면 떠난 쪽이
+            까닭이다(G9). 띄우기 직전마다 다시 읽는다 — 재시도 사이에 꺼졌을 수 있다(X4)."""
+            # mutcheck: win-left-worker-keeper-restarts
+            if is_left(role, config, environ=source, home=home):
+                return f"this computer left the {name} role"  # 새 메인이 된 컴퓨터의 옛 워커(R1)
+            # mutcheck: win-standby-keeper-starts-without-activation
+            if standby and not is_active(role, config, environ=source, home=home):
+                return f"the {name} is not turned on"
+            return None
+
+        gone = off()
+        if gone is not None:
+            if is_left(role, config, environ=source, home=home):
+                # 떠난 역할이라 뜨지 않는다 — 왜 아무것도 안 뜨는지 로그에 남긴다(M-c). 켜지지 않은
+                # 대기 작업은 부팅마다 로그를 만들지 않으려고 조용히 끝난다
+                place = paths.logs_dir(environ=source, home=home)
+                said = Log(place / (SERVER_LOG if role == "serve" else paths.KEEPER_LOG))
+                # mutcheck: win-keeper-silent-about-the-left-role
+                said.say(
+                    f"{gone} — not starting it (rcm setup writing the {name} role again turns "
+                    "it back on)"
+                )
+                said.close()
+            return 0
+        place = paths.logs_dir(environ=source, home=home)
         log = Log(place / (SERVER_LOG if role == "serve" else paths.KEEPER_LOG))
     except paths.Moving:
         _say_moving()  # 옮기는 중이면 설치기가 끝내 줄 때까지 뜨지 않는다
@@ -180,8 +415,15 @@ def run(
     argv = [python or core.console_python(sys.executable), "-m", "remote_ci_monitor.cli"]
     argv += [role, "--config", config]
     wait = FIRST_WAIT
+    first = True
     try:
         while True:
+            if not first:  # 기다리는 사이 꺼졌거나 떠났다면 다시 띄우지 않는다(X4)
+                why = off()  # mutcheck: win-keeper-respawns-after-deactivation
+                if why is not None:
+                    log.say(f"{why} — not starting it again")
+                    return 0
+            first = False
             began = clock()
             log.say(f"starting the {name}")
             try:
@@ -217,7 +459,15 @@ def main(argv: list[str] | None = None) -> int:
         default="worker",
         help="what to keep running: the worker (default) or the server (`rcm serve`)",
     )
+    p.add_argument(
+        "--standby",
+        action="store_true",
+        help="a task registered ahead of a coordinator handover: do nothing while the config is "
+        "missing",
+    )
     args = p.parse_args(argv)
+    if args.standby:
+        return run(args.config, role=args.role, standby=True)
     return run(args.config, role=args.role)
 
 

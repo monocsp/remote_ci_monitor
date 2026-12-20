@@ -62,6 +62,7 @@ import urllib.parse
 import urllib.request
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any, TextIO
 
@@ -103,9 +104,9 @@ WSL_SEARCH_LINE = (
     "inside WSL the search may not reach this network (WSL 2 in NAT mode does not pass mDNS) — "
     "choose a role yourself"
 )
-WINDOWS_MAIN_LINE = (
-    "this machine cannot be the coordinator on Windows — install rcm on a Mac or Linux machine "
-    "first"
+WINDOWS_UNSURE_LINE = (
+    "no coordinator answered, but on Windows that does not prove there is none — not making this "
+    "machine the coordinator on my own"
 )
 
 
@@ -187,13 +188,19 @@ def is_local_address(address: str) -> bool:
 def port_in_use(host: str, port: int) -> bool | None:
     """고른 주소와 포트에 묶어 본다(6-B-V9). 연결하지 않는다 — 다른 서버에 요청이 가지 않는다.
     `SO_REUSEADDR` 없이 묶으므로 다른 프로세스가 `0.0.0.0` 이든 그 주소든 그 포트를 잡고 있으면
-    EADDRINUSE 다. 다른 이유로 못 묶으면 모른다(None)."""
+    EADDRINUSE 다. Windows 는 독점으로 묶는다. 다른 이유로 못 묶으면 모른다(None)."""
     family = socket.AF_INET6 if ":" in host else socket.AF_INET
     try:
         with socket.socket(family, socket.SOCK_STREAM) as s:
+            if winapi.IS_WINDOWS:
+                # 독점으로 묶어야 같은 포트의 다른 주소(127.0.0.1)나 `SO_REUSEADDR` 로 잡은 서버도
+                # 막는다(M17 §4.6 · WM49)
+                winapi.exclusive_bind(s)  # mutcheck: win-port-probe-not-exclusive
             s.bind((host, port))
     except OSError as e:
-        return True if e.errno == errno.EADDRINUSE else None
+        # Windows 의 독점 바인드는 남이 쥔 포트에 「접근 거부」(WSAEACCES, errno 13)로도 실패한다
+        held = e.errno == errno.EADDRINUSE or (winapi.IS_WINDOWS and e.errno == errno.EACCES)
+        return True if held else None
     return False
 
 
@@ -748,6 +755,220 @@ class World:
     recorded_networks: Callable[[], list[dict]] = field(default_factory=lambda: _recorded_networks)
     #: §4.6 이 세는 인터페이스의 색인 — 와일드카드 bind 에서 기본 경로가 가상일 때의 마지막 길(R2-4)
     counted_indexes: Callable[[], list[int]] = field(default_factory=lambda: _counted_indexes)
+    #: Windows 에서 「메인 없음」을 믿어도 되나 보려고 읽는 망 · 방화벽 조회의 JSON(§4.6).
+    #: 못 읽으면 `OSError`
+    network_view: Callable[[], str] = field(default_factory=lambda: network_view)
+    #: 찾기가 질의를 보낸 인터페이스의 IPv4 주소 · rcm 의 Python 실행 파일(§4.6 3). 찾기 결과가 보낸
+    #: 주소를 싣고 있으면(`ServerSearch.asked`) 그것이 앞선다 — 이 목록은 싣지 않은 결과의 길이다
+    queried_ips: Callable[[], list[str]] = field(default_factory=lambda: _queried_ips)
+    #: 찾기가 아는 활성 인터페이스 (색인, IPv4 주소) — 망 조회가 하나씩 맞아야 한다(검토 1.2)
+    active_adapters: Callable[[], list[tuple[int, str]]] = field(
+        default_factory=lambda: _active_adapters
+    )
+    #: 이 컴퓨터에 등록된 rcm 지킴이 작업(Windows, 어느 라벨이든). 못 읽으면 `OSError`
+    windows_tasks: Callable[[], list[WindowsTask]] = field(
+        default_factory=lambda: scan_windows_tasks
+    )
+    rcm_pythons: Callable[[], tuple[str, ...]] = field(default_factory=lambda: _rcm_pythons)
+    #: 마지막 판정이 「믿을 수 없다」고 한 까닭(`_proposal_of` 가 채운다) — 묻기 전에 보여 준다
+    unsure_reasons: tuple[str, ...] = ()
+
+
+# ── Windows 에서 「메인 없음」을 믿을 수 있나 — 망 · 방화벽 조회(M17 §4.6) ────────
+
+#: 읽기만 하는 PowerShell 한 번. `Get-NetAdapter -IncludeHidden` · `Get-NetIPConfiguration` ·
+#: `Get-NetConnectionProfile` 을 인터페이스 색인으로 묶되 몇 개가 맞았는지 세어 싣는다(하나만 맞아야
+#: 맞춘 것이고 여럿이 맞는 것을 하나로 고르지 않는다 — 판정이 본다). 설정이 말하는 GUID 도 싣는다.
+#: `Get-NetFirewallProfile -PolicyStore
+#: ActiveStore`(그룹 정책 · MDM 이 합쳐진 실제 값)와 켜진 UDP 차단 규칙, `SecurityCenter2` 의
+#: 방화벽 제품을 더해 JSON 으로 낸다. `netsh` 가 찍는 지역화된 글은 읽지 않는다. 결과는 표준
+#: 출력으로 온다(`winnet.PREAMBLE` 이 출력을 UTF-8 로 고정한다) — 한국어 별칭도 그대로다.
+NETWORK_VIEW_SCRIPT = winnet.PREAMBLE + (
+    r"""
+$cfg = @(Get-NetIPConfiguration -All)
+$profiles = @(Get-NetConnectionProfile)
+$ifs = @(Get-NetAdapter -IncludeHidden | ForEach-Object {
+  $a = $_
+  $c = @($cfg | Where-Object { $_.InterfaceIndex -eq $a.InterfaceIndex })
+  $p = @($profiles | Where-Object { $_.InterfaceIndex -eq $a.InterfaceIndex })
+  $cc = $(if ($c.Count -eq 1) { $c[0] } else { $null })
+  $pp = $(if ($p.Count -eq 1) { $p[0] } else { $null })
+  [pscustomobject]@{
+    guid = [string]$a.InterfaceGuid; index = [int]$a.InterfaceIndex; alias = [string]$a.Name
+    type = [int]$a.InterfaceType; up = ([string]$a.Status -eq 'Up'); hidden = [bool]$a.Hidden
+    ipv4 = @($cc.IPv4Address | ForEach-Object { [string]$_.IPAddress })
+    gateway = [bool]($cc.IPv4DefaultGateway)
+    category = $(if ($pp) { [int]$pp.NetworkCategory } else { $null })
+    cfg_count = [int]$c.Count; profile_count = [int]$p.Count
+    cfg_guid = $(if ($cc -and $cc.NetAdapter) { [string]$cc.NetAdapter.InterfaceGuid }
+      else { $null })
+  }
+})
+$fw = @(Get-NetFirewallProfile -PolicyStore ActiveStore | ForEach-Object {
+  [pscustomobject]@{ profile = [string]$_.Name
+    enabled = $(if ($null -eq $_.Enabled) { $null } else { [int]$_.Enabled })
+    inbound = $(if ($null -eq $_.AllowInboundRules) { $null } else { [int]$_.AllowInboundRules })
+    unicast = $(if ($null -eq $_.AllowUnicastResponseToMulticast) { $null }
+      else { [int]$_.AllowUnicastResponseToMulticast }) }
+})
+try {
+  $found = @(Get-NetFirewallRule -PolicyStore ActiveStore -Direction Inbound -Action Block `
+    -Enabled True)
+} catch {
+  if ($_.CategoryInfo.Category -eq 'ObjectNotFound') { $found = @() } else { throw }
+}
+$rules = @($found | ForEach-Object {
+  $port = $_ | Get-NetFirewallPortFilter
+  $app = $_ | Get-NetFirewallApplicationFilter
+  [pscustomobject]@{ name = [string]$_.Name; profile = [string]$_.Profile
+    protocol = [string]$port.Protocol; local_port = [string]$port.LocalPort
+    program = [string]$app.Program }
+})
+try {
+  $products = @(Get-CimInstance -Namespace root/SecurityCenter2 -ClassName FirewallProduct |
+    ForEach-Object { [string]$_.displayName })
+} catch { $products = $null }
+ConvertTo-Json -Compress -Depth 4 -InputObject ([pscustomobject]@{
+  interfaces = $ifs; firewall = $fw; rules = $rules; products = $products })
+"""
+)
+
+
+def network_view() -> str:
+    """이 컴퓨터의 망 · 방화벽 상태를 읽은 JSON 글. 못 읽으면 `OSError`. 읽기만 한다."""
+    return winnet.Real()._ps(NETWORK_VIEW_SCRIPT)
+
+
+def _rcm_pythons() -> tuple[str, ...]:
+    """rcm 의 Python 이 될 수 있는 실행 파일 — 도는 것과 그 옆의 `python.exe` · `pythonw.exe`."""
+    here = Path(sys.executable)
+    names = (here.name, "python.exe", "pythonw.exe")
+    return tuple(dict.fromkeys(str(here.with_name(n)) for n in names))
+
+
+def _queried_ips() -> list[str]:
+    """찾기가 질의를 보낸 인터페이스의 IPv4 주소 — `mdns.interface_ips` 와 같다(Windows)."""
+    from remote_ci_monitor import mdns
+
+    return mdns.interface_ips()
+
+
+def _active_adapters() -> list[tuple[int, str]]:
+    """찾기가 아는 활성 인터페이스 — 켜져 있고 루프백이 아닌 IPv4 주소마다 (색인, 주소). 못 읽으면
+    `OSError`."""
+    if not winapi.IS_WINDOWS:
+        return []
+    return [
+        (one.index, one.address)
+        for one in winapi.ipv4_adapters()
+        if one.up and one.kind != winapi.IF_TYPE_LOOPBACK and not one.address.startswith("127.")
+    ]
+
+
+def _windows_verdict(world: World, search: Any = None) -> core.WindowsVerdict:
+    """찾기가 0대였을 때 Windows 컴퓨터가 「메인 없음」을 믿어도 되나(§4.6). 조회가 실패하거나 읽을
+    수 없으면 믿지 않는다. 물은 인터페이스는 이 찾기가 **질의를 보낸** 주소(`search.asked`)다 —
+    실패한 인터페이스를 다시 세지 않는다. 주소를 싣지 않은 결과는 `world.queried_ips()` 를 쓴다."""
+    try:
+        view = core.parse_network_view(world.network_view())
+        inventory = world.active_adapters()
+    except (OSError, ValueError, winapi.MayHaveHappened) as e:
+        text = str(e).strip().splitlines()[0] if str(e).strip() else type(e).__name__
+        return core.WindowsVerdict(False, (f"could not read the network state ({text})",))
+    asked = getattr(search, "asked", None)
+    if asked is None:
+        asked = world.queried_ips()
+    return core.windows_main_verdict(
+        view,
+        asked,
+        world.rcm_pythons(),
+        local_port=getattr(search, "local_port", None),
+        inventory=inventory,
+    )
+
+
+# ── Windows 에 등록된 rcm 지킴이 작업(첫 설치 보호 · 되돌리기) ─────────────────────
+
+#: 루트 폴더의 작업 가운데 rcm 지킴이를 띄우는 것의 XML 을 모두 낸다 — 읽기만 한다
+TASK_INVENTORY_SCRIPT = winnet.PREAMBLE + (
+    r"""
+$found = @(Get-ScheduledTask -TaskPath '\' | Where-Object {
+  @($_.Actions | Where-Object {
+    $_.Arguments -like '*remote_ci_monitor.worker_keeper*' }).Count -gt 0
+})
+foreach ($t in $found) { Export-ScheduledTask -InputObject $t }
+"""
+)
+
+
+@dataclass(frozen=True)
+class WindowsTask:
+    """등록된 rcm 지킴이 작업 하나 — `role` 은 `server` · `worker`, `config` 는 지키는 설정 파일."""
+
+    label: str
+    role: str
+    config: str
+    standby: bool = False
+
+
+_TASK_ELEMENT = re.compile(r"<Task\b[^>]*>.*?</Task>", re.DOTALL)
+_TASK_START = re.compile(r"<Task\b")
+_XML_DECLARATION = re.compile(r"<\?xml\b[^>]*\?>")
+_TASK_URI = re.compile(r"<URI>\s*\\*([^<]*?)\s*</URI>")
+
+
+def parse_task_inventory(raw: str) -> list[WindowsTask]:
+    """`Export-ScheduledTask` 가 이어 낸 XML 에서 rcm 지킴이 작업을 뽑는다. 빈 글은 작업 없음이다.
+    작업 XML 이 하나도 없는 글이나 rcm 의 글자가 든 읽을 수 없는 작업은 `ValueError` — 부르는 쪽이
+    「모른다」로 읽는다. 지킴이가 아닌 작업(다른 프로그램)은 건너뛴다."""
+    if not raw.strip():
+        return []
+    elements = _TASK_ELEMENT.findall(raw)
+    if not elements:
+        raise ValueError("the task list is not task XML")
+    # 끝까지 닫힌 작업만 읽었는지 본다 — 작업 사이에 남는 것은 XML 선언과 빈칸뿐이어야 한다. 그 밖의
+    # 글(반쯤에서 끊긴 다음 작업 · 알 수 없는 꼬리)은 「없다」가 아니라 「읽지 못했다」다(R16 · O5)
+    rest = _XML_DECLARATION.sub("", _TASK_ELEMENT.sub("", raw))
+    # mutcheck: win-task-inventory-partial-is-empty
+    cut_off = len(_TASK_START.findall(raw)) != len(elements)
+    # mutcheck: win-task-inventory-tail-ignored
+    if cut_off or rest.strip():
+        raise ValueError("the task list ends in text that is not a complete task")
+    out: list[WindowsTask] = []
+    for element in elements:
+        try:
+            actions = core.task_exec_actions(element)
+        except ValueError:
+            if core.KEEPER_MODULE in element:
+                raise
+            continue
+        named = _TASK_URI.search(element)
+        for _command, arguments in actions:  # mutcheck: win-task-inventory-first-action-only
+            if arguments[:2] != ("-m", core.KEEPER_MODULE):
+                # 지킴이의 모듈 이름이 든 동작이 정해진 꼴(`-m <모듈> …`)이 아니면 PowerShell 의
+                # 걸러내기는 잡았는데 우리는 못 읽은 것이다 — 「없다」가 아니라 「모른다」(O5)
+                if any(core.KEEPER_MODULE in word for word in arguments):
+                    raise ValueError("a task action looks like the keeper but cannot be read")
+                continue
+            words = list(arguments)
+            config = words[words.index("--config") + 1] if "--config" in words[:-1] else ""
+            out.append(
+                WindowsTask(
+                    label=named.group(1) if named else "(unnamed)",
+                    role="server" if "serve" in words and "--role" in words else "worker",
+                    config=config,
+                    standby="--standby" in words,
+                )
+            )
+    return out
+
+
+def scan_windows_tasks() -> list[WindowsTask]:
+    """이 컴퓨터에 등록된 rcm 지킴이 작업. Windows 가 아니면 없다. 못 읽으면 `OSError` ·
+    `ValueError`."""
+    if not winapi.IS_WINDOWS:
+        return []
+    return parse_task_inventory(winnet.Real()._ps(TASK_INVENTORY_SCRIPT))
 
 
 #: 승격 없는 쪽이 남기는 「되돌릴 것이 있다」 표시(떠나기가 쓴다). 내용은 읽지 않는다
@@ -776,11 +997,64 @@ def revert_wanted() -> bool:
         return False
 
 
+def mark_revert() -> None:
+    """은퇴한 Windows 메인이 남기는 「되돌릴 것이 있다」 표시를 쓴다(WM99). 규칙과 범주는 승격 없이
+    못 바꾸므로 지금은 아무것도 바꾸지 않고 표시만 둔다 — 다음 `rcm setup` 이 승격해 되돌린다. 있는
+    표시는 그대로 둔다. 쓰지 못하면 `OSError`."""
+    path = _revert_mark()
+    if os.path.lexists(path):
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data = b""  # 있다 / 없다만 본다(§4.5) — 내용이 없다
+    if winapi.IS_WINDOWS:
+        winfiles.write_private(path, data)
+    else:
+        path.write_bytes(data)
+
+
+#: 되돌리기를 마친 때를 적는 상태 파일 — 은퇴 표식의 `revert_noted` 가 아니라 이것이 되돌린 일의
+#: 기록이다(그 갱신은 실패할 수 있다, R14)
+REVERT_DONE = "revert-done"
+
+
+def _revert_done() -> Path:
+    return paths.state_dir(xdg=False, name=REVERT_DONE) / REVERT_DONE
+
+
+def reverted_since(at: Any) -> bool:
+    """`at`(은퇴한 때의 ISO 시각) 뒤에 되돌리기가 끝난 적이 있나. 읽지 못하거나 시각이 깨졌으면
+    아니다 — 모르면 표시를 다시 둔다."""
+    try:
+        done = datetime.fromisoformat(_revert_done().read_text(encoding="utf-8").strip())
+        then = datetime.fromisoformat(str(at))
+    except (OSError, ValueError, TypeError, paths.Moving):
+        return False
+    if done.tzinfo is None or then.tzinfo is None:
+        return False
+    return done >= then
+
+
 def clear_revert() -> None:
-    """승격된 단계가 되돌리기를 마쳤다 — 표시를 지운다. 없으면 조용하고, 지우지 못하면 `OSError`
-    다(M12) — 표시가 남아 있으면 다음 setup 이 되돌리기를 또 한다."""
+    """표시를 지운다. 없으면 조용하고, 지우지 못하면 `OSError` 다(M12) — 표시가 남아 있으면 다음
+    setup 이 되돌리기를 또 한다. 되돌렸다는 기록은 `record_reverted` 가 따로 적는다."""
     try:
         _revert_mark().unlink(missing_ok=True)
+    except paths.Moving as e:
+        raise OSError(f"the state folder is being moved ({e})") from None
+
+
+def record_reverted() -> None:
+    """`rcm setup --revert-network` 가 끝났다 — 그 때를 상태 폴더에 적는다. **표시를 지우기 전에**
+    부른다: 기록 없이 표시만 지우면 다음 은퇴 길이 되돌린 일을 모르고 표시를
+    되살린다(D3r). 못 적으면 `OSError` 다 — 부르는 쪽이 표시를 남기고 실패로 알린다."""
+    try:
+        done = _revert_done()
+        done.parent.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now().astimezone().isoformat().encode("utf-8")
+        if winapi.IS_WINDOWS:
+            winfiles.write_private(done, stamp)
+        else:
+            done.write_bytes(stamp)
     except paths.Moving as e:
         raise OSError(f"the state folder is being moved ({e})") from None
 
@@ -1080,12 +1354,12 @@ def _whole_number(answer: str) -> int | None:
     return None
 
 
-def _ask_role(ask: _Ask) -> str:
+def _ask_role(ask: _Ask, default: str | None = None) -> str:
     ask.say("Which role does this machine take?")
     for i, role in enumerate(dc.ROLES, 1):
         ask.say(f"{i}) {role} — {ROLE_HELP[role]}")
     while True:
-        answer = ask.line("role")
+        answer = ask.line("role", default)
         index = _whole_number(answer)
         if index is not None and 1 <= index <= len(dc.ROLES):
             return dc.ROLES[index - 1]
@@ -1378,7 +1652,7 @@ def _plan(args: argparse.Namespace, world: World, chosen: Chosen | None = None) 
     if role is None:
         if not asking:
             raise SetupUsage(f"pass --role ROLE ({', '.join(dc.ROLES)}) — there is no one to ask")
-        role = _ask_role(ask)
+        role = _ask_role(ask, getattr(args, "role_default", None))
     knocking = bool(getattr(args, "knock", False))
     problem = core.knock_problem(role, pair=bool(getattr(args, "pair", False)), knock=knocking)
     if problem is not None:
@@ -1467,13 +1741,8 @@ def _find_first(
     from remote_ci_monitor.config import user_config_dir
 
     roles_here, unreadable = scan_roles(os.environ)
-    server_dir = user_config_dir("server.toml")  # 파일 이름을 줘서 그 파일이 있는 배치를 본다
-    server_toml = server_dir / "server.toml"  # mutcheck: m8-config-flag-is-not-server-toml
-    main_here = (
-        bool(set(roles_here) & set(core.SERVER_ROLES))
-        or unreadable is not None
-        or os.path.lexists(server_toml)
-    )
+    server_toml = user_config_dir("server.toml") / "server.toml"
+    main_here = coordinator_here(roles_here, unreadable)
     explicit = bool(getattr(args, "pair", False) or getattr(args, "knock", False))
     if main_here:  # mutcheck: m8-main-computer-searches
         if not explicit:  # 아무 말 없이 종료 2 가 되지 않게 — 이미 메인이라고 말한다
@@ -1513,6 +1782,9 @@ def _find_first(
 
 #: `_first_install` 의 갈래: 메인이 된다 · 사람에게 역할을 묻는다 · 찾은 코디네이터를 따른다
 _MAIN, _ASK, _FOUND = "main", "ask", "found"
+#: `_ASK` 의 덧붙임: Windows 에서 「메인 없음」을 믿지 못해 묻는다 — 역할 질문의 기본 답이
+#: 이 컴퓨터를 메인으로 만드는 것이다(§4.6)
+_UNSURE = "windows_unsure"
 
 
 class _Redo(Exception):
@@ -1522,6 +1794,21 @@ class _Redo(Exception):
     def __init__(self, search: Any, saw: bool):
         super().__init__("a coordinator showed up before the write")
         self.search, self.saw = search, saw
+
+
+def coordinator_here(roles_here: list[str], unreadable: str | None) -> bool:
+    """이 컴퓨터가 이미 코디네이터인가 — 서버 역할이 읽혔거나, 역할을 읽지 못했거나(깨진 TOML ·
+    권한 · 폴더 · 끊어진 링크), 기본 자리에 `server.toml` 이 있다. `--config` 는 쓸 설정의 자리라
+    여기서 보지 않는다. 실기 대본(`scripts/acceptance/m17_pr8_live.sh`)도 같은 판정을 쓴다."""
+    from remote_ci_monitor.config import user_config_dir
+
+    server_dir = user_config_dir("server.toml")  # 파일 이름을 줘서 그 파일이 있는 배치를 본다
+    server_toml = server_dir / "server.toml"
+    return (
+        bool(set(roles_here) & set(core.SERVER_ROLES))
+        or unreadable is not None
+        or os.path.lexists(server_toml)  # mutcheck: m8-every-computer-counts-as-a-coordinator
+    )
 
 
 def _why_not_main(
@@ -1564,6 +1851,21 @@ def _why_not_main(
         else:
             fix = _ANYWAY
         return f"this machine already has an rcm service ({installed[0].file})", fix
+    # 등록된 rcm 작업(Windows, 어느 라벨이든). 못 읽으면 있는지 모른다 — 메인이 되지 않는다
+    if world.platform == "win32":
+        try:
+            tasks = world.windows_tasks()
+        except (OSError, ValueError) as e:
+            return (
+                f"could not read the Task Scheduler to see whether an rcm task is registered "
+                f"({_one_line(e)})",
+                f"look at it yourself (schtasks /Query), then pass {HOW_MAIN}",
+            )
+        if tasks:  # mutcheck: win-registered-task-becomes-main
+            return (
+                f"this machine already has an rcm task ({tasks[0].label}) in Task Scheduler",
+                _ANYWAY,
+            )
     # 워커 · 클라이언트만 쓰는 깃발
     for name, who in (("pool", "a worker"), ("lanes", "a worker"), ("by", "a client")):
         if getattr(args, name, None) is not None:  # mutcheck: m9-worker-flag-becomes-main
@@ -1614,7 +1916,11 @@ def _resolve(
     if how == _MAIN:
         return got, None  # 묻지 않고 메인(결정 581)
     if how == _ASK:
-        return args, None  # 막힘 · WSL · Windows: 지금의 역할 질문(비대화형은 종료 2)
+        if got == _UNSURE:  # Windows: 묻되 기본 답은 이 컴퓨터를 메인으로
+            return argparse.Namespace(
+                **{**vars(args), "role_default": dc.ROLE_COORDINATOR_WORKER}
+            ), None
+        return args, None  # 막힘 · WSL · 다른 OS: 지금의 역할 질문(비대화형은 종료 2)
     return _follow_found(args, world, got, explicit)
 
 
@@ -1685,7 +1991,13 @@ def _proposal_of(search: Any, world: World) -> core.RoleProposal:
     kind = pick.classify(search)
     count = {pick.NONE: 0, pick.ONE: 1}.get(kind, 2)
     error = _blocked_code(search) if kind == pick.BLOCKED else None
-    return core.first_role_proposal(count, error, world.platform, bool(world.in_wsl()))
+    verdict = None
+    if world.platform == "win32" and count == 0 and error is None:
+        verdict = _windows_verdict(world, search)  # 오류 없이 0대일 때만(조회는 읽기뿐이다)
+    proposal = core.first_role_proposal(count, error, world.platform, bool(world.in_wsl()), verdict)
+    if proposal.kind == core.PROPOSAL_WINDOWS_UNSURE and verdict is not None:
+        world.unsure_reasons = verdict.reasons
+    return proposal
 
 
 def _main_args(args: argparse.Namespace) -> argparse.Namespace:
@@ -1745,9 +2057,11 @@ def _outcome(world: World, search: Any, saw: bool, *, appeared: bool) -> tuple[s
             "rcm makes a machine the coordinator on its own only on macOS and Linux "
             f"(this is {world.platform}) — choose a role yourself",
         )
-    else:  # windows_none
-        world.stdout.write(f"{WINDOWS_MAIN_LINE}\n")
-        world.stdout.flush()
+    else:  # windows_unsure
+        _say(world, WINDOWS_UNSURE_LINE)
+        for reason in world.unsure_reasons or ("the network state was not read",):
+            _say(world, f"  - {reason}")
+        return _ASK, _UNSURE
     return _ASK, None
 
 
@@ -2846,11 +3160,39 @@ def _worker_next_door(config: Path, world: World) -> str:
     )
 
 
+def _task_account() -> str:
+    """부팅 작업이 돌 계정의 SID — 이 프로세스의 계정이다."""
+    return winapi.user_sid()
+
+
+def _task_file(plan: Any, label: str) -> bytes:
+    """Windows 의 서버 · 워커 부팅 작업 XML(`_boot_task` 와 같은 모양). 메인 교체의 대상과 은퇴한
+    옛 메인이 서비스 파일을 만들 때 부른다."""
+    serve = plan.role in core.SERVER_ROLES
+    pythonw = find_pythonw()
+    if pythonw is None:
+        raise OSError(
+            "there is no pythonw.exe next to this Python, and the boot task starts the "
+            f"{'server' if serve else 'worker'} with it"
+        )
+    return core.task_xml(
+        command=pythonw,
+        arguments=core.keeper_arguments(plan.config, "serve" if serve else "worker"),
+        user=_task_account(),
+        label=label,
+        role="server" if serve else "worker",
+    )
+
+
 def _render_service(
     plan: Plan, manager: str, *, rcm: Path, home: Path, label: str, log: Path
 ) -> bytes:
     from remote_ci_monitor import cli
 
+    if (
+        manager == core.TASK
+    ):  # Windows: 작업 XML — systemd 유닛이 아니다(M17 §4.6, 메인 교체 · 은퇴)
+        return _task_file(plan, label)
     if plan.role in core.SERVER_ROLES:
         render = core.server_plist if manager == core.LAUNCHD else core.server_unit
         return render(
@@ -2920,10 +3262,15 @@ def _boot_task(
         )
         reverting = world.revert_wanted()
         changes, keep = _network_plan(ask, world, plan, reverting)
+        # 이 컴퓨터가 나중에 은퇴할 때 쓸 워커 작업 — 등록만 하고 시작하지 않는다(M17 PR8 D1)
+        standby = _prepared_spec(
+            "worker", plan.config.with_name("worker.toml"), user=user, pythonw=pythonw
+        )
         request = elevated.Request(
             run_id=secrets.token_hex(16),
             user_sid=user,
             tasks=(spec,),
+            prepare=(standby,),
             port=plan.port,
             network=tuple(changes),
             revert=reverting,
@@ -2950,6 +3297,21 @@ def _boot_task(
             "did not answer for this account; if schtasks asks to replace a task, answer N unless "
             "you mean to"
         )
+
+
+def _prepared_spec(kind: str, config: Path, *, user: str, pythonw: str) -> elevated.TaskSpec:
+    """메인 교체가 승인 없이 띄울 대기 작업 — `kind` 는 `server`(워커였던 컴퓨터가 메인이 된다) ·
+    `worker`(메인이었던 컴퓨터가 서브가 된다). 설정 파일이 놓일 때까지 아무것도 띄우지 않는다."""
+    serve = kind == "server"
+    return elevated.TaskSpec(
+        label=core.default_label("coordinator" if serve else "worker") or "",
+        role=kind,
+        user=user,
+        command=pythonw,
+        arguments=tuple(
+            core.keeper_arguments(config, "serve" if serve else "worker", standby=True)
+        ),
+    )
 
 
 def _restart_wanted(plan: Plan) -> bool:
@@ -3001,6 +3363,11 @@ def _check_other_task(world: World, label: str, data: bytes) -> None:
         found = core.TaskFacts("", "", "", "", ())
     different = elevated.task_differences(found, wanted, winapi.account_sid)
     if not different:
+        return
+    # `rcm setup --prepare main` 이 미리 둔 대기 작업은 rcm 자신의 것이다 — 승격된 단계가
+    # 보통 작업으로 바꾼다(R7). 낯선 작업만 거절한다
+    twin = elevated.keeper_twins(found, wanted, winapi.account_sid)
+    if twin:  # mutcheck: win-prepared-twin-refused-by-first-install
         return
     raise SetupFailed(
         f"a task named {label} is already registered and is not the one this setup registers "
@@ -3316,6 +3683,20 @@ def _service(args: argparse.Namespace, ask: _Ask | None, world: World, plan: Pla
         )
 
 
+def _clear_left_mark(plan: Plan) -> None:
+    """이 컴퓨터가 워커 역할을 다시 맡았다 — 떠났다는 표시를 거둔다. 못 지우면 지킴이가 워커를
+    띄우지 않으니 경고로 알린다(X4)."""
+    from remote_ci_monitor import worker_keeper
+
+    try:
+        worker_keeper.clear_left("worker", config=getattr(plan, "config", None))
+    except (OSError, paths.Moving) as e:
+        plan.warnings.append(
+            "the mark that this computer left the worker role could not be removed "
+            f"({_one_line(e)}) — the keeper will not start the worker until it is deleted"
+        )
+
+
 def _apply_boot(plan: Plan, world: World, written: list[tuple[Planned, bytes | None, int]]) -> None:
     """파일을 쓴 뒤 승격된 단계를 한 번 부른다. 아무것도 바꾸지 못했으면(「아니요」 · 첫 단계에서
     실패) 쓴 파일을 되돌리고 종료 1 이다(WM45). 일부를 했으면 파일을 둔다 — 등록된 작업이 이
@@ -3342,6 +3723,8 @@ def _apply_boot(plan: Plan, world: World, written: list[tuple[Planned, bytes | N
                     "asks for the revert again" + (f"\n{tail}" if tail else "")
                 ) from None
         plan.warnings.extend(_later(plan, outcome))
+        if plan.role == dc.ROLE_WORKER:  # 설치가 워커 역할을 새로 쓴다 — 떠났다는 표시를 거둔다(X4)
+            _clear_left_mark(plan)
         return
     lines = "\n".join(outcome.lines) or "the administrator step failed"
     later = _later(plan, outcome)
@@ -3916,6 +4299,17 @@ def _revert_network(args: argparse.Namespace, world: World) -> int:
         )
         return EXIT_FAILED
     if outcome.code == 0:
+        try:  # 되돌린 일을 먼저 기록한다 — 표시를 지운 뒤에 못 적으면 표시가 되살아난다(D3r)
+            record_reverted()  # mutcheck: win-revert-network-leaves-no-record
+        except OSError as e:
+            _say(
+                world,
+                f"rcm: the revert is done, but it could not be recorded ({_one_line(e)}) — the "
+                "mark was kept; run `rcm setup --revert-network` again once the state folder "
+                "can be written",
+            )
+            # mutcheck: win-revert-record-failure-ignored
+            return EXIT_FAILED
         try:
             world.clear_revert()
         except OSError as e:  # 표시가 남으면 다음 setup 이 또 되돌리려 한다(M12)
@@ -3927,6 +4321,90 @@ def _revert_network(args: argparse.Namespace, world: World) -> int:
             return EXIT_FAILED
         return EXIT_OK
     return EXIT_FAILED
+
+
+def _prepare(args: argparse.Namespace, world: World) -> int:
+    """`rcm setup --prepare main|worker`(M17 PR8 D1) — 메인 교체에 Windows 가 낄 때 교체가 승인을
+    받지 않도록 승격된 단계가 미리 대기 작업(`--standby`)을 등록하고 서버 포트의 방화벽 규칙을
+    만든다. 설정도 서비스 파일도 쓰지 않는다. 이미 승격된 창이면 여기서 하고, 아니면 UAC 를 한 번
+    띄운다."""
+    which = args.prepare
+    if world.platform != "win32":
+        _say(world, "rcm: --prepare is for Windows — a handover there needs it, not here")
+        return EXIT_USAGE
+    plain = build_parser().parse_args(["--prepare", which])
+    kept = ("prepare", "port", "config", "yes")
+    extra = sorted(
+        "--" + dest.replace("_", "-")
+        for dest, value in vars(args).items()
+        if dest not in kept and value != getattr(plain, dest, value)
+    )
+    if extra:
+        _say(
+            world,
+            f"rcm: --prepare takes no other option than --port, --config and --yes "
+            f"({', '.join(extra)}) — nothing was done",
+        )
+        return EXIT_USAGE
+    main = which == "main"
+    if args.port is not None and (not main or not 1 <= args.port <= 65535):
+        _say(world, "rcm: --port is for `--prepare main` and must be 1-65535 — nothing was done")
+        return EXIT_USAGE
+    name = "server.toml" if main else "worker.toml"
+    try:
+        config = Path(args.config) if args.config else paths.config_dir(name=name) / name
+        user, pythonw = world.task_user(), world.pythonw()
+    except (OSError, paths.Moving) as e:
+        _say(world, f"rcm: cannot tell where to prepare ({_one_line(e)}) — nothing was done")
+        return EXIT_FAILED
+    if pythonw is None:
+        _say(world, "rcm: there is no pythonw.exe next to this Python — nothing was done")
+        return EXIT_FAILED
+    request = elevated.Request(
+        run_id=secrets.token_hex(16),
+        user_sid=user,
+        prepare=(
+            _prepared_spec("server" if main else "worker", config, user=user, pythonw=pythonw),
+        ),
+        port=(args.port or _default_port()) if main else None,
+    )
+    why = elevated.problem(request)
+    if why is not None:
+        _say(world, f"rcm: cannot ask for the administrator step: {why} — nothing was done")
+        return EXIT_FAILED
+    from remote_ci_monitor import config_lock
+
+    try:
+        # 승인을 기다리는 동안도 설정 잠금을 쥔다 — 서버 설치와 같다(R7). 이미 쥐고 있으면 기다리지
+        # 않고 거절한다
+        # mutcheck: win-prepare-skips-the-config-lock
+        with config_lock.hold(
+            config,
+            say=lambda line: _say(world, f"rcm: {line}"),
+            required=True,
+            stop=lambda: True,
+        ):
+            outcome = world.run_here(request) if world.is_elevated() else world.elevate(request)
+    except config_lock.Interrupted:
+        _say(
+            world,
+            f"rcm: another setup is running: it holds the lock of {config} — wait for it to "
+            "finish, then run the command again (nothing was done)",
+        )
+        return EXIT_FAILED
+    except config_lock.CannotLock as e:
+        _say(world, f"rcm: {e} — nothing was done")
+        return EXIT_FAILED
+    except KeyboardInterrupt:
+        _say(world, "\nrcm: interrupted — the administrator step may have finished")
+        return EXIT_INTERRUPTED
+    for line in outcome.lines:
+        _say(world, line)
+    if outcome.code != 0:
+        return EXIT_FAILED
+    what = "the server task and the firewall rules" if main else "the worker task"
+    _say(world, f"rcm: prepared {what} — a coordinator handover needs no administrator now")
+    return EXIT_OK
 
 
 def run(args: argparse.Namespace, world: World, _redo: _Redo | None = None) -> int:
@@ -3949,6 +4427,8 @@ def run(args: argparse.Namespace, world: World, _redo: _Redo | None = None) -> i
     탄다 — 메인이 되었다는 말은 쓴 뒤에만 한다."""
     if getattr(args, "revert_network", False):
         return _revert_network(args, world)
+    if getattr(args, "prepare", None):
+        return _prepare(args, world)
     plan: Plan | None = None
     chosen: Chosen | None = None
     original = args
@@ -4005,6 +4485,10 @@ def run(args: argparse.Namespace, world: World, _redo: _Redo | None = None) -> i
                 world.on_written(plan)
             if plan.boot is not None:  # UAC 한 번 — 잠금을 쥔 채로 되돌릴지 정할 때까지(N2)
                 _apply_boot(plan, world, written)
+            elif plan.role == dc.ROLE_WORKER and world.platform == "win32":
+                # 승격 없이 워커 설정을 새로 썼다 — 떠났다는 표시를 거둔다(M-c). 승격이 있는 길은
+                # `_apply_boot` 가 같은 일을 한다
+                _clear_left_mark(plan)  # mutcheck: win-plain-worker-setup-keeps-the-left-mark
     except _Redo as again:
         return run(original, world, again)
     except SetupUsage as e:

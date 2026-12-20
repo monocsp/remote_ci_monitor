@@ -173,7 +173,7 @@ def missing_for_yes(role: str, given: Mapping[str, Any]) -> list[str]:
 PROPOSAL_BLOCKED = "blocked"  # 찾기가 막혔다: 「없다」고 말할 수 없다
 PROPOSAL_WSL_UNKNOWN = "wsl_unknown"  # WSL 안: 없어도 「없다」고 말할 수 없다(F49)
 PROPOSAL_NONE_SEEN = "none_seen"  # 오류 없이 0대: 이 컴퓨터가 메인
-PROPOSAL_WINDOWS_NONE = "windows_none"  # 0대인데 Windows: 메인이 될 수 없다(결정 585)
+PROPOSAL_WINDOWS_UNSURE = "windows_unsure"  # 0대인데 Windows: 「없다」고 믿을 수 없다 — 묻는다
 PROPOSAL_OTHER_NONE = "other_none"  # 0대인데 darwin · linux 가 아닌 곳: 저절로 메인이 되지 않는다
 PROPOSAL_ONE = "one"  # 한 대: 그 메인에 신청(M8 의 한 대 길)
 PROPOSAL_SEVERAL = "several"  # 여러 대: 고른다(M8 의 고르기)
@@ -181,8 +181,6 @@ PROPOSAL_SEVERAL = "several"  # 여러 대: 고른다(M8 의 고르기)
 
 #: 묻지 않고 메인이 되는 플랫폼은 이 둘뿐이다(`sys.platform`). 그 밖은 묻는다(M9 §4.1 2)
 AUTO_MAIN_PLATFORMS = ("darwin", "linux")
-#: 윈도우 계열의 `sys.platform` — 메인이 될 수 없다고 말한다(결정 585)
-WINDOWS_LIKE = ("win32", "cygwin", "msys")
 
 
 @dataclass(frozen=True)
@@ -193,15 +191,28 @@ class RoleProposal:
     kind: str
 
 
-def first_role_proposal(found: int, error: str | None, platform: str, in_wsl: bool) -> RoleProposal:
+def first_role_proposal(
+    found: int,
+    error: str | None,
+    platform: str,
+    in_wsl: bool,
+    windows: WindowsVerdict | None = None,
+) -> RoleProposal:
     """`--role` 없는 setup 이 같은 망을 찾은 결과를 읽는다. `found` 는 목록에 낼 수 있는 서버 수
     (여러 대는 2 이상)이고 `error` 는 찾기가 막혔다는 errno 이름이다. 오류가 있으면 찾은 것이
-    있어도 막힘이다 — 막힘을 0대로 읽으면 망에 메인이 둘이 된다(fail-open 금지)."""
+    있어도 막힘이다 — 막힘을 0대로 읽으면 망에 메인이 둘이 된다(fail-open 금지).
+
+    `win32` 에서 0대는 `windows` 판정(§4.6, 결정 780)이 믿을 만할 때만 「없다」(`none_seen`)다.
+    판정을 주지 않았거나 믿을 수 없으면 `windows_unsure` 다 — 묻는다. cygwin · msys 는 다른 OS 와
+    같이 `other_none` 이다(F58)."""
     if error is not None:  # mutcheck: m9-search-error-read-as-none
         return RoleProposal(None, PROPOSAL_BLOCKED)
     if found <= 0:
-        if platform in WINDOWS_LIKE or platform.startswith(("win", "cygwin", "msys")):
-            return RoleProposal(None, PROPOSAL_WINDOWS_NONE)
+        if platform == "win32":
+            trusted = windows is not None and windows.reliable
+            if not trusted:  # mutcheck: win-first-main-trusts-unsure-search
+                return RoleProposal(None, PROPOSAL_WINDOWS_UNSURE)
+            return RoleProposal(dc.ROLE_COORDINATOR_WORKER, PROPOSAL_NONE_SEEN)
         if in_wsl:  # mutcheck: m9-wsl-becomes-coordinator
             return RoleProposal(None, PROPOSAL_WSL_UNKNOWN)
         if platform not in AUTO_MAIN_PLATFORMS:  # mutcheck: m9-other-platform-becomes-main
@@ -210,6 +221,559 @@ def first_role_proposal(found: int, error: str | None, platform: str, in_wsl: bo
     if found == 1:
         return RoleProposal(dc.ROLE_WORKER, PROPOSAL_ONE)
     return RoleProposal(dc.ROLE_WORKER, PROPOSAL_SEVERAL)
+
+
+# ── Windows 에서 「메인 없음」을 믿을 수 있나(M17 §4.6, 결정 780) ─────────────────
+
+#: 센 인터페이스에서 빼는 `InterfaceType` — 53 가상, 131 터널(Tailscale · VPN). 24 는 루프백이다
+IF_TYPE_LOOPBACK = 24
+IF_TYPES_NOT_COUNTED = (53, 131)
+#: 인터페이스가 있는 쪽 프로필 이름 → 방화벽 프로필 이름
+_FIREWALL_OF = {"Private": "Private", "DomainAuthenticated": "Domain"}
+_CATEGORIES = {0: "Public", 1: "Private", 2: "DomainAuthenticated"}
+_GPO = {0: "False", 1: "True", 2: "NotConfigured"}
+_PROFILE_BITS = {"Domain": 1, "Private": 2, "Public": 4}
+#: Windows 방화벽 자신의 제품 이름 — 그 밖의 제품이 `SecurityCenter2` 에 있으면 제3자 방화벽이다
+_OWN_FIREWALL = ("windows firewall", "windows defender firewall")
+
+
+@dataclass(frozen=True)
+class NetworkInterface:
+    """`Get-NetAdapter` · `Get-NetIPConfiguration` · `Get-NetConnectionProfile` 을 `InterfaceGuid`
+    로 묶은 한 줄. `category` 는 연결 프로필이 없으면 None 이다."""
+
+    guid: str
+    index: int
+    alias: str
+    kind: int
+    up: bool
+    ipv4: tuple[str, ...]
+    gateway: bool
+    category: str | None
+    #: 숨은 어댑터인가(`Get-NetAdapter -IncludeHidden`)
+    hidden: bool = False
+    #: 이 어댑터의 색인에 맞은 IP 설정 · 연결 프로필의 수 — 하나여야 맞춘 것이다(스크립트가 센다)
+    cfg_count: int = 1
+    profile_count: int | None = None
+    #: IP 설정이 말하는 어댑터의 GUID — 있으면 어댑터의 것과 같아야 한다
+    cfg_guid: str | None = None
+
+
+@dataclass(frozen=True)
+class FirewallProfile:
+    """`Get-NetFirewallProfile -PolicyStore ActiveStore` 한 줄. 값은 `True` · `False` ·
+    `NotConfigured` 글이다."""
+
+    name: str
+    enabled: str
+    inbound: str  # AllowInboundRules
+    unicast: str  # AllowUnicastResponseToMulticast
+
+
+@dataclass(frozen=True)
+class BlockRule:
+    """켜져 있는 들어오는 차단 규칙 하나."""
+
+    name: str
+    profiles: frozenset[str]
+    protocol: str
+    program: str
+    local_port: str
+
+
+@dataclass(frozen=True)
+class NetworkView:
+    """망 · 방화벽 조회의 읽은 결과. `products` 가 None 이면 `SecurityCenter2` 를 읽지 못했다."""
+
+    interfaces: tuple[NetworkInterface, ...]
+    firewall: tuple[FirewallProfile, ...]
+    rules: tuple[BlockRule, ...]
+    products: tuple[str, ...] | None
+
+
+@dataclass(frozen=True)
+class WindowsVerdict:
+    """`windows_main_verdict` 의 답 — `reasons` 는 믿을 수 없는 까닭(사람이 읽는 영어 한 줄씩)."""
+
+    reliable: bool
+    reasons: tuple[str, ...]
+
+
+def _items(value: Any, what: str) -> list[Any]:
+    """객체 하나는 목록으로, 빈 값(null · 빈 글)은 빈 목록으로 — `ConvertTo-Json` 이 그렇게 낸다."""
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return []
+    if isinstance(value, dict):
+        return [value]
+    if isinstance(value, list):
+        return value
+    raise ValueError(f"{what} is not a list")
+
+
+def _int(value: Any, what: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"{what} is not a number")
+    return value
+
+
+def _text(value: Any, what: str) -> str:
+    if not isinstance(value, str):
+        raise ValueError(f"{what} is not text")
+    return value
+
+
+def _flag(value: Any, what: str, *, required: bool = False) -> bool:
+    """참 · 거짓. 목록(`IPv4DefaultGateway`)은 비었는지로 읽는다. `required` 면 `null` 은 모르는
+    값이다 — 거짓으로 읽지 않는다."""
+    if required and value is None:
+        raise ValueError(f"{what} is missing")
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int) and value in (0, 1):
+        return bool(value)
+    if isinstance(value, str) and value.strip().lower() in ("true", "up", "1"):
+        return True
+    if isinstance(value, str) and value.strip().lower() in ("false", "down", "0", ""):
+        return False
+    if isinstance(value, list):
+        return bool(value)
+    if value is None:
+        return False
+    raise ValueError(f"{what} is not a yes or no")
+
+
+def _category(value: Any) -> str | None:
+    if value is None or value == "":
+        return None
+    if isinstance(value, int) and not isinstance(value, bool) and value in _CATEGORIES:
+        return _CATEGORIES[value]
+    if isinstance(value, str):
+        for name in ("Public", "Private", "DomainAuthenticated"):
+            if value.strip().lower() == name.lower():
+                return name
+        if value.strip().lower() == "domain":
+            return "DomainAuthenticated"
+    raise ValueError("a network category it does not know")
+
+
+def _gpo(value: Any, what: str) -> str:
+    """`GpoBoolean`: False 0 · True 1 · NotConfigured 2 — 정수도 이름도 읽는다."""
+    if isinstance(value, bool):
+        return "True" if value else "False"
+    if isinstance(value, int) and value in _GPO:
+        return _GPO[value]
+    if isinstance(value, str):
+        for name in _GPO.values():
+            if value.strip().lower() == name.lower():
+                return name
+    raise ValueError(f"{what} is a value it does not know")
+
+
+def _profile_set(value: Any) -> frozenset[str]:
+    """규칙의 `Profile`: `Any` · 이름 · `Domain, Private` · 비트 합(1 · 2 · 4, 0 은 모두)."""
+    everything = frozenset(_PROFILE_BITS)
+    if isinstance(value, bool) or value is None:
+        raise ValueError("a rule profile it does not know")
+    if isinstance(value, int):
+        if not 0 <= value <= 7:
+            raise ValueError("a rule profile it does not know")
+        return (
+            everything
+            if value in (0, 7)
+            else frozenset(n for n, bit in _PROFILE_BITS.items() if value & bit)
+        )
+    if not isinstance(value, str):
+        raise ValueError("a rule profile it does not know")
+    names: set[str] = set()
+    for token in re.split(r"[,\s]+", value.strip()):
+        if not token:
+            continue
+        low = token.lower()
+        if low in ("any", "all"):
+            return everything
+        for name in _PROFILE_BITS:
+            if low == name.lower():
+                names.add(name)
+                break
+        else:
+            raise ValueError("a rule profile it does not know")
+    if not names:
+        raise ValueError("a rule profile it does not know")
+    return frozenset(names)
+
+
+#: 규칙의 `Protocol` — 이름이거나 번호다. 그 밖의 글은 모르는 프로토콜이다
+_PROTOCOLS = ("any", "tcp", "udp", "icmpv4", "icmpv6", "igmp", "gre", "esp", "ah", "l2tp")
+
+
+def _protocol(value: Any) -> str:
+    if isinstance(value, bool) or value is None:
+        raise ValueError("a rule protocol it does not know")
+    if isinstance(value, int):
+        if not 0 <= value <= 255:
+            raise ValueError("a rule protocol it does not know")
+        return str(value)
+    if not isinstance(value, str):
+        raise ValueError("a rule protocol it does not know")
+    word = value.strip()
+    if word.lower() in _PROTOCOLS or (word.isdigit() and int(word) <= 255):
+        return word
+    raise ValueError("a rule protocol it does not know")
+
+
+def _port_spec(value: Any) -> str:
+    if value is None:
+        raise ValueError("a rule port is missing")
+    if isinstance(value, list):
+        return ",".join(str(p) for p in value)
+    if isinstance(value, bool) or not isinstance(value, (str, int)):
+        raise ValueError("a rule port it does not know")
+    return str(value)
+
+
+def _product(value: Any) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("a firewall product has no name")
+    return value
+
+
+def parse_network_view(raw: str) -> NetworkView:
+    """`rcm setup` 의 망 조회가 낸 JSON 글. 읽을 수 없거나 모르는 값이 있으면 `ValueError` —
+    부르는 쪽은 그것을 「모른다」(`windows_unsure`)로 읽는다. 객체 하나 · 빈 값 · 정수 열거형 ·
+    이름 글 · 한국어 별칭을 모두 읽는다(WM144)."""
+    try:
+        doc = json.loads(raw)
+    except (TypeError, ValueError):
+        raise ValueError("the network answer is not JSON") from None
+    if not isinstance(doc, dict) or not {"interfaces", "firewall"} <= set(doc):
+        raise ValueError("the network answer is not of the known form")
+    interfaces = []
+    for one in _items(doc["interfaces"], "the interface list"):
+        if not isinstance(one, dict):
+            raise ValueError("an interface is not an object")
+        ips = one.get("ipv4")
+        addresses = [ips] if isinstance(ips, str) else _items(ips, "an interface's addresses")
+        guid_of = one.get("cfg_guid")
+        if guid_of is not None and not isinstance(guid_of, str):
+            raise ValueError("an interface configuration guid is not text")
+        interfaces.append(
+            NetworkInterface(
+                guid=_text(one.get("guid", ""), "an interface guid"),
+                index=_int(one.get("index"), "an interface index"),
+                alias=_text(one.get("alias"), "an interface name"),
+                kind=_int(one.get("type"), "an interface type"),
+                up=_flag(one.get("up"), "an interface state", required=True),
+                ipv4=tuple(_text(a, "an address") for a in addresses if a),
+                gateway=_flag(one.get("gateway"), "a gateway", required=True),
+                category=_category(one.get("category")),
+                hidden=_flag(one.get("hidden"), "an adapter's hidden flag", required=True),
+                cfg_count=_int(one.get("cfg_count"), "an interface configuration count"),
+                profile_count=_int(one.get("profile_count"), "an interface profile count"),
+                cfg_guid=guid_of or None,
+            )
+        )
+    firewall = []
+    for one in _items(doc["firewall"], "the firewall profile list"):
+        if not isinstance(one, dict):
+            raise ValueError("a firewall profile is not an object")
+        name = _text(one.get("profile"), "a firewall profile name").strip().title()
+        if name not in _PROFILE_BITS:
+            raise ValueError("a firewall profile it does not know")
+        firewall.append(
+            FirewallProfile(
+                name=name,
+                enabled=_gpo(one.get("enabled"), "a firewall state"),
+                inbound=_gpo(one.get("inbound"), "AllowInboundRules"),
+                unicast=_gpo(one.get("unicast"), "AllowUnicastResponseToMulticast"),
+            )
+        )
+    if "rules" not in doc:  # mutcheck: win-first-main-missing-rules-is-empty
+        # 빈 목록과 달리 「읽지 못함」이다
+        raise ValueError("the block rule list is missing")
+    rules = []
+    for one in _items(doc["rules"], "the block rule list"):
+        if not isinstance(one, dict):
+            raise ValueError("a firewall rule is not an object")
+        rules.append(
+            BlockRule(
+                name=_text(one.get("name"), "a firewall rule name"),
+                profiles=_profile_set(one.get("profile")),
+                protocol=_protocol(one.get("protocol")),
+                program=_text(one.get("program"), "a firewall rule program"),
+                local_port=_port_spec(one.get("local_port")),
+            )
+        )
+    products: tuple[str, ...] | None
+    if doc.get("products") is None:
+        products = None
+    else:
+        raw_products = doc["products"]
+        listed = (
+            [raw_products]
+            if isinstance(raw_products, str)
+            else _items(raw_products, "the firewall product list")
+        )
+        products = tuple(_product(p) for p in listed)
+    return NetworkView(tuple(interfaces), tuple(firewall), tuple(rules), products)
+
+
+def _port_hit(spec: str, port: int | None) -> bool:
+    """규칙의 로컬 포트 조건이 찾기의 응답(UDP, 질의 소켓의 지역 포트)을 막을 수 있나(§4.6, WM113 ·
+    WM162). 5353 만 막는 규칙은 mDNS 듣기 포트의 것이라 응답 포트가 아니다 — 보지 않는다. `port` 를
+    모르면(None) 5353 말고는 모두 막을 수 있는 규칙이다. `Any` · 모르는 글(`RPC`)도 그렇다."""
+    tokens = [t for t in re.split(r"[,\s]+", spec.strip()) if t]
+    if not tokens:
+        return True  # 조건을 읽지 못했다
+    if all(t == "5353" for t in tokens):  # mutcheck: win-first-main-5353-rule-counts
+        return False
+    if port is None:
+        return True
+    for token in tokens:
+        if token.lower() in ("any", "*"):
+            return True
+        match = re.fullmatch(r"(\d{1,5})(?:-(\d{1,5}))?", token)
+        if match is None:
+            return True  # 모르는 낱말 — 막지 않는다고 말할 수 없다
+        low, high = int(match.group(1)), int(match.group(2) or match.group(1))
+        if low <= port <= high:
+            return True
+    return False
+
+
+def _same_program(a: str, b: str) -> bool:
+    import ntpath
+
+    return ntpath.normcase(ntpath.normpath(a)) == ntpath.normcase(ntpath.normpath(b))
+
+
+def _rule_hits(
+    rule: BlockRule, profile: str, pythons: Sequence[str], local_port: int | None = None
+) -> bool:
+    """이 차단 규칙이 그 프로필에서 rcm 의 찾기 응답(UDP, 질의 소켓의 지역 포트)을 막을 수 있나."""
+    if rule.protocol.strip().lower() not in ("udp", "any", "17"):
+        return False
+    if profile not in rule.profiles:
+        return False
+    program = rule.program.strip()
+    if program.lower() not in ("any", "*", "") and not any(
+        _same_program(program, python) for python in pythons
+    ):
+        return False
+    return _port_hit(rule.local_port, local_port)  # mutcheck: win-first-main-ignores-rule-port
+
+
+def _reconcile(
+    view: NetworkView,
+    inventory: Sequence[tuple[int, str]] | None,
+    queried: Sequence[str] = (),
+) -> tuple[dict[int, list[NetworkInterface]], list[str]]:
+    """어댑터를 색인으로 묶고, 찾기가 아는 활성 인터페이스(`inventory`: 색인 · 주소)와 조회가
+    양쪽으로 맞는지 본다 — 목록의 것이 조회에 하나씩 맞아야 하고, 찾기가 질의를 보낸 주소를 가진
+    켜진 인터페이스는 목록에도 있어야 한다. 둘이 다르면 어느 인터페이스를 건너뛰었는지 알 수
+    없다(§4.6, 검토 1.2 · 3라운드 O4)."""
+    by_index: dict[int, list[NetworkInterface]] = {}
+    for nic in view.interfaces:
+        by_index.setdefault(nic.index, []).append(nic)
+    reasons: list[str] = []
+    active = {index for index, _ in (inventory or ())}
+    for index, group in by_index.items():
+        if len(group) > 1 and (any(n.up for n in group) or index in active):
+            names = ", ".join(n.alias for n in group)
+            reasons.append(f"{names} share the interface index {index}; they cannot be told apart")
+    for index, address in inventory or ():
+        group = by_index.get(index, [])
+        if len(group) != 1:
+            reasons.append(
+                f"the active interface {address} (index {index}) cannot be matched to one "
+                "adapter in the network view"
+            )
+        elif not group[0].up:  # mutcheck: win-first-main-ignores-down-adapter
+            # 찾기는 활성이라고 하는데 조회는 내려갔다고 한다 — 어느 쪽이 맞는지 모른다(R15)
+            reasons.append(
+                f"{group[0].alias} is down in the network view but the search sees it active "
+                f"({address})"
+            )
+        elif address not in group[0].ipv4:
+            reasons.append(
+                f"{group[0].alias} is up with {address}, which its IP configuration does not list"
+            )
+    if inventory is not None:  # 반대쪽: 질의를 보낸 켜진 인터페이스가 목록에 없다(O4)
+        known = {(index, address) for index, address in inventory}
+        asked = set(queried)
+        for nic in view.interfaces:
+            if not nic.up or nic.kind == IF_TYPE_LOOPBACK:
+                continue
+            for address in nic.ipv4:
+                missing = (nic.index, address) not in known
+                if address in asked and not address.startswith("127.") and missing:
+                    # mutcheck: win-first-main-inventory-one-way
+                    reasons.append(
+                        f"{nic.alias} is up with {address} and the search asked on it, but the "
+                        "search's own list of active interfaces does not have it"
+                    )
+    return by_index, reasons
+
+
+def windows_main_verdict(
+    view: NetworkView | None,
+    queried: Sequence[str],
+    pythons: Sequence[str],
+    *,
+    local_port: int | None = None,
+    inventory: Sequence[tuple[int, str]] | None = None,
+) -> WindowsVerdict:
+    """같은 망에서 메인을 못 찾은 Windows 컴퓨터가 「메인 없음」을 믿어도 되나(§4.6 의 셋째
+    조건까지, 첫째는 찾기가 오류 없이 끝났다는 것으로 `first_role_proposal` 이 본다).
+
+    - 센 인터페이스: 켜져 있고 IPv4 가 있으며 루프백 · 가상(53) · 터널(131)이 아니다. 링크 로컬
+      (169.254)만 가진 켜진 어댑터도 센다 — 연결 프로필도 기본 게이트웨이도 없으면(WSL 의
+      `vEthernet`) 뺀다. 게이트웨이는 있는데 프로필이 없으면(식별 중) 믿을 수 없다. 센 것이 없거나
+      하나라도 Public 이거나 찾기가 질의를 **보낸** 곳(`queried`)에 없으면 믿을 수 없다. 켜진
+      어댑터의 IP 설정이 정확히 하나로 맞지 않거나 프로필이 둘 이상 맞거나 GUID 가 다르거나
+      `inventory`(찾기가 아는 활성 인터페이스)가 조회와 맞지 않으면 믿을 수 없다.
+    - 방화벽: 센 인터페이스의 프로필마다 꺼져 있거나, 들어오는 연결 전부 차단이 아니고 멀티캐스트
+      유니캐스트 응답을 허용하고 rcm 의 응답(질의 소켓의 지역 포트 `local_port`)을 막는 켜진 UDP
+      차단 규칙이 없다. 포트를 모르면 5353 만 막는 규칙 말고는 막을 수 있는 규칙으로 본다.
+    - 제3자 방화벽이 있거나 `SecurityCenter2` 를 읽지 못했으면 믿을 수 없다.
+
+    `reasons` 는 믿을 수 없는 까닭 한 줄씩이고, 비어 있으면 믿는다."""
+    if view is None:
+        return WindowsVerdict(False, ("could not read the network state",))
+    reasons: list[str] = []
+    if view.products is None:
+        reasons.append("could not tell which firewall products are installed")
+    else:
+        others = [p for p in view.products if p.strip().lower() not in _OWN_FIREWALL]
+        if others:
+            reasons.append(f"a firewall from another vendor is installed ({', '.join(others)})")
+    _by_index, found = _reconcile(view, inventory, queried)
+    reasons.extend(found)
+    active = {index for index, _ in (inventory or ())}
+    counted: list[NetworkInterface] = []
+    for nic in view.interfaces:
+        if not nic.up or nic.kind == IF_TYPE_LOOPBACK:
+            continue
+        if nic.kind in IF_TYPES_NOT_COUNTED:  # mutcheck: win-first-main-counts-tunnel-interface
+            continue
+        if nic.cfg_count != 1:  # mutcheck: win-first-main-ignores-ambiguous-adapter
+            # 설정을 못 맞추면 주소가 없는 것이 아니라 모르는 것이다
+            if not nic.hidden or nic.index in active:
+                reasons.append(
+                    f"{nic.alias} is up but its IP configuration was found {nic.cfg_count} times"
+                )
+            continue
+        if nic.profile_count is not None and nic.profile_count > 1:
+            reasons.append(f"{nic.alias} matches {nic.profile_count} network profiles")
+            continue
+        # mutcheck: win-first-main-category-without-profile
+        if nic.profile_count is not None and (nic.profile_count == 1) != (nic.category is not None):
+            reasons.append(  # 범주와 프로필 수가 어긋난다 — 어느 쪽도 믿지 않는다(R15)
+                f"{nic.alias}: its network category and its profile count ({nic.profile_count}) "
+                "disagree"
+            )
+            continue
+        if nic.cfg_guid is not None and nic.cfg_guid.casefold() != nic.guid.casefold():
+            reasons.append(f"{nic.alias}: its IP configuration belongs to another adapter")
+            continue
+        # mutcheck: win-first-main-skips-link-local
+        usable = [a for a in nic.ipv4 if not a.startswith("127.")]
+        if not usable:
+            continue
+        if nic.category is None:
+            if nic.gateway:  # mutcheck: win-first-main-ignores-unidentified-lan
+                reasons.append(f"{nic.alias} has a gateway but its network is not identified yet")
+            continue
+        counted.append(nic)
+    if not counted and not reasons:
+        reasons.append("no connected network interface to judge")
+    asked = set(queried)
+    profiles = {p.name: p for p in view.firewall}
+    for name in sorted({p.name for p in view.firewall}):
+        if (
+            sum(1 for p in view.firewall if p.name == name) > 1
+        ):  # mutcheck: win-first-main-last-profile-wins
+            reasons.append(f"the {name} firewall profile was read as more than one row")
+    judged: set[str] = set()
+    for nic in counted:
+        if nic.category == "Public":
+            reasons.append(f"{nic.alias} is on a Public network")
+            continue
+        if not asked.intersection(nic.ipv4):  # mutcheck: win-first-main-counts-unasked-interface
+            reasons.append(f"the search did not ask on {nic.alias}")
+        name = _FIREWALL_OF[nic.category]
+        if name in judged:
+            continue
+        judged.add(name)
+        row = profiles.get(name)
+        if row is None:
+            reasons.append(f"no firewall settings were read for the {name} profile")
+        elif row.enabled == "False":
+            continue  # 방화벽이 꺼져 있다 — 막는 것이 없다
+        elif row.enabled != "True":
+            reasons.append(f"the {name} firewall state is not configured clearly")
+        else:
+            if row.inbound == "False":
+                reasons.append(f"the {name} profile blocks all inbound connections")
+            if row.unicast == "False":
+                reasons.append(
+                    f"the {name} profile does not allow unicast replies to multicast queries"
+                )
+            for rule in view.rules:
+                if _rule_hits(rule, name, pythons, local_port):
+                    # mutcheck: win-first-main-ignores-block-rule
+                    reasons.append(f"a firewall rule ({rule.name}) blocks inbound UDP on {name}")
+    return WindowsVerdict(not reasons, tuple(reasons))
+
+
+#: 은퇴한 Windows 메인이 쓰는 표시 — 규칙 · 범주는 승격 없이 못 바꾼다(M17 §4.5 · WM99)
+REVERT_NETWORK_COMMAND = "rcm setup --revert-network"
+#: 메인 교체가 Windows 컴퓨터에서 승인 없이 되도록 한 번 해 두는 준비(M17 PR8 D1)
+PREPARE_MAIN_COMMAND = "rcm setup --prepare main"
+PREPARE_WORKER_COMMAND = "rcm setup --prepare worker"
+
+
+def prepare_command(
+    which: str,
+    *,
+    config: Path | str | None = None,
+    default_config: Path | str | None = None,
+    port: int | None = None,
+    default_port: int | None = None,
+) -> str:
+    """`rcm setup --prepare main|worker` 를 사람이 그대로 칠 수 있게 쓴다(D2r). 기본과 다른 포트
+    · 설정 자리만 싣는다 — 명령이 다른 설정이나 포트를 준비하면 거절이 되풀이된다(R13). 메인 교체의
+    모든 거절이 같은 이 함수를 쓴다."""
+    command = PREPARE_MAIN_COMMAND if which == "main" else PREPARE_WORKER_COMMAND
+    if port is not None and default_port is not None and int(port) != int(default_port):
+        # mutcheck: win-prepare-command-lacks-the-port
+        command += f" --port {int(port)}"
+    if config is not None and default_config is not None:
+        here = os.path.normcase(os.path.normpath(config))
+        # mutcheck: win-prepare-command-lacks-the-config
+        if here != os.path.normcase(os.path.normpath(default_config)):
+            command += f' --config "{config}"'
+    return command
+
+
+def network_unchanged_lines(*, marked: bool) -> tuple[str, ...]:
+    """은퇴 결과와 `rcm doctor` 가 Windows 에서 하는 말: 방화벽 규칙과 망 범주는 그대로 있고
+    (되돌리지 않았다) 되돌리는 명령은 이것이다. 명령은 늘 말한다. `marked` 는 `revert-wanted` 표시가
+    있다는 뜻이고 아니면 표시를 못 썼다는 말을 따로 더한다(C3)."""
+    lines = [
+        "the firewall rules and the network category rcm set up on this computer are unchanged "
+        "— changing them needs an administrator, and this step has none",
+        # mutcheck: win-network-unchanged-omits-the-command
+        f"to remove them, run `{REVERT_NETWORK_COMMAND}` (it asks for administrator "
+        "permission once)",
+    ]
+    if marked:  # mutcheck: win-unmarked-retirement-promises-a-reminder
+        lines.append("the next `rcm setup` on this computer will remind you of it")
+    else:
+        lines.append(
+            "the revert-wanted mark could not be written, so nothing will remind you — "
+            "run the command above yourself"
+        )
+    return tuple(lines)
 
 
 # ── `--knock`(M5w §4.5) — 순수 판정 ─────────────────────────────────────────
@@ -971,16 +1535,44 @@ def console_python(executable: str) -> str:
     return str(path.with_name("python.exe")) if path.name.lower() == "pythonw.exe" else executable
 
 
-def keeper_arguments(config: str | Path, role: str = "worker") -> list[str]:
+def keeper_arguments(
+    config: str | Path, role: str = "worker", *, standby: bool = False
+) -> list[str]:
     """지킴이의 인자. 설정은 절대 경로다 — 작업의 환경에 `USERPROFILE` 이 없을 수 있다.
 
     워커의 인자는 `--role` 을 싣지 않는다 — 이미 등록된 작업과 글자까지 같아야 견줄 수 있다.
-    서버(`role="serve"`)만 `--role serve` 를 더한다."""
+    서버(`role="serve"`)만 `--role serve` 를 더한다. `standby` 는 설정 앞에 `--standby` 를 더한다
+    — 설정 파일이 없으면 아무것도 띄우지 않고 0 으로 끝나는 대기 작업이다(메인 교체가 미리 둔다)."""
     if role == "worker":
-        return ["-m", KEEPER_MODULE, "--config", str(config)]
-    if role == "serve":
-        return ["-m", KEEPER_MODULE, "--role", "serve", "--config", str(config)]
-    raise ValueError(f"the role {role!r} is not worker or serve")
+        head = ["-m", KEEPER_MODULE]
+    elif role == "serve":
+        head = ["-m", KEEPER_MODULE, "--role", "serve"]
+    else:
+        raise ValueError(f"the role {role!r} is not worker or serve")
+    return [*head, *(["--standby"] if standby else []), "--config", str(config)]
+
+
+@dataclass(frozen=True)
+class KeeperLine:
+    """지킴이 인자 한 줄이 말하는 것 — 역할(`worker` · `serve`) · 대기인가 · 지키는 설정 경로."""
+
+    role: str
+    standby: bool
+    config: str
+
+
+def keeper_line(arguments: Sequence[str]) -> KeeperLine | None:
+    """`keeper_arguments` 가 만든 꼴이면 그것이 말하는 것, 아니면 None. 글자 하나도 다른 줄은
+    지킴이의 줄이 아니다 — 작업이 돌리는 것은 정확히 이 꼴뿐이다."""
+    words = list(arguments)
+    if not words:
+        return None
+    config = words[-1]
+    for role in ("worker", "serve"):
+        for standby in (False, True):
+            if words == keeper_arguments(config, role, standby=standby):
+                return KeeperLine(role, standby, config)
+    return None
 
 
 def _task_text(value: str) -> str:
@@ -1005,6 +1597,17 @@ def task_xml(
     exe = _task_text(command)
     line = _task_text(subprocess.list2cmdline(list(arguments)))
     described = f"remote_ci_monitor {_task_text(role)} ({_task_text(label)}), written by rcm setup"
+    keeper = keeper_line(arguments)
+    # 대기 작업은 등록하는 순간 뜨지 않는다 — 낡은 설정을 읽어 띄울 수 있다(R4). 부팅 때 뜨는 길은
+    # 지킴이가 활성 표시를 보고 막는다
+    registration = (
+        ""
+        if keeper is not None and keeper.standby
+        else """
+    <RegistrationTrigger>
+      <Enabled>true</Enabled>
+    </RegistrationTrigger>"""
+    )
     text = f"""<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="{TASK_NS}">
   <RegistrationInfo>
@@ -1013,10 +1616,7 @@ def task_xml(
   <Triggers>
     <BootTrigger>
       <Enabled>true</Enabled>
-    </BootTrigger>
-    <RegistrationTrigger>
-      <Enabled>true</Enabled>
-    </RegistrationTrigger>
+    </BootTrigger>{registration}
   </Triggers>
   <Principals>
     <Principal id="Author">
@@ -1101,6 +1701,27 @@ def task_facts(raw: bytes | str) -> TaskFacts:
         working_directory=text("Actions/Exec/WorkingDirectory"),
         trigger_props=tuple(props),
     )
+
+
+def task_exec_actions(raw: str) -> list[tuple[str, tuple[str, ...]]]:
+    """작업 XML 의 실행 동작을 **모두** `(명령, 인자)` 로. 작업이 아니거나 읽을 수 없으면
+    `ValueError`. `task_facts` 는 첫 동작만 본다 — 지킴이가 둘째 동작인 작업을 놓치지 않으려는
+    목록 읽기용이다."""
+    body = re.sub(r"^\ufeff?\s*<\?xml[^>]*\?>", "", raw)
+    if "<!DOCTYPE" in body:
+        raise ValueError("the task file has a DOCTYPE")
+    try:
+        root = ET.fromstring(body)
+    except ET.ParseError as e:
+        raise ValueError(f"the task file is not XML ({e})") from e
+    ns = f"{{{TASK_NS}}}"
+    if root.tag != f"{ns}Task":
+        raise ValueError("the task file is not a task")
+    out: list[tuple[str, tuple[str, ...]]] = []
+    for exec_ in root.iterfind(f"{ns}Actions/{ns}Exec"):
+        command = (exec_.findtext(f"{ns}Command") or "").strip()
+        out.append((command, split_arguments((exec_.findtext(f"{ns}Arguments") or "").strip())))
+    return out
 
 
 def _trigger_line(trigger: ET.Element, ns: str) -> str:
@@ -1203,6 +1824,14 @@ def add_arguments(p: argparse.ArgumentParser) -> None:
         action="store_true",
         help="Windows: undo what setup did to the firewall and the network category "
         "(asks for administrator rights once)",
+    )
+    p.add_argument(
+        "--prepare",
+        choices=("main", "worker"),
+        help="Windows: get this computer ready for a coordinator handover, once, with "
+        "administrator rights — `main` prepares the server task and the firewall rules (a worker "
+        "that may become the main), `worker` prepares the worker task (a coordinator that may "
+        "retire)",
     )
     p.add_argument(
         "--data-dir", dest="data_dir", metavar="PATH", help="server data_dir (coordinator roles)"

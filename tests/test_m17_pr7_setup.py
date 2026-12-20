@@ -156,6 +156,9 @@ class Win:
             "bind_index": bind_index,
             "recorded_networks": lambda: list(self.recorded),
             "counted_indexes": lambda: list(self.counted),
+            # 진짜 작업 스케줄러 · 인터페이스 목록을 읽지 않는다(PR8 라운드 1)
+            "windows_tasks": lambda: [],
+            "active_adapters": lambda: [],
         }
         fields.update(kw)
         self.world = setup.World(**fields)

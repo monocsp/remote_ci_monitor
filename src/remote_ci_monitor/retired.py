@@ -18,6 +18,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import urlsplit
 
+from remote_ci_monitor import winapi
 from remote_ci_monitor.config import ServerConfig
 from remote_ci_monitor.core import handover as ch
 
@@ -200,12 +201,21 @@ def _make_handler(state: _State, log: Callable[[str], None]) -> type[BaseHTTPReq
 
 class _Server(ThreadingHTTPServer):
     daemon_threads = True
-    allow_reuse_address = True
     request_queue_size = 64
+
+    @property
+    def allow_reuse_address(self) -> bool:  # type: ignore[override]
+        """`server.RcmHTTPServer` 와 같다: POSIX 는 `SO_REUSEADDR`, Windows 는 쓰지 않고
+        `server_bind` 가 독점으로 묶는다(결정 763) — 은퇴한 옛 메인이 남아 있는 포트에 둘째 서버가
+        떠선 안 된다."""
+        return not winapi.IS_WINDOWS
 
     def server_bind(self) -> None:
         import socketserver
 
+        if winapi.IS_WINDOWS:
+            # 독점으로 묶지 못하면 뜨지 않는다 — 일반 바인드로 물러서지 않는다
+            winapi.exclusive_bind(self.socket)  # mutcheck: win-retired-bind-not-exclusive
         socketserver.TCPServer.server_bind(self)  # 역방향 DNS 조회를 건너뛴다
         self.server_name = str(self.server_address[0])
         self.server_port = int(self.server_address[1])

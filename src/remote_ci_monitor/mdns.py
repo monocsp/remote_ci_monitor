@@ -622,6 +622,13 @@ class ServerSearch:
     found: tuple[Found, ...]
     error: str | None
     dropped: int = 0
+    #: 질의가 **나간** 인터페이스의 IPv4 주소(Windows 만 — 인터페이스마다 따로 보낸다). 한 번도
+    #: 못 보낸 인터페이스는 없다: 「그 망에 없다」는 판정은 이 주소들로만 한다(M17 §4.6, 결정 780).
+    #: 만들 때 주지 않으면 None 이고, 그때는 어느 인터페이스로 물었는지 모른다
+    asked: tuple[str, ...] | None = None
+    #: 질의 소켓의 지역 포트 — 응답이 오는 포트다. 방화벽 규칙이 그 응답을 막는지 본다. 모르면
+    #: None
+    local_port: int | None = None
 
 
 #: 검색 한 번에서 남기는 서버 수의 상한 — 같은 망의 누군가가 이름을 바꿔 가며 답해도 목록이 끝없이
@@ -658,12 +665,17 @@ def search_servers(
     sent_any = False
     lan_ok = False  # 같은 망 송신이 한 번이라도 나갔다
     lan_error: OSError | None = None  # 같은 망 송신의 마지막 실패
+    asked: list[str] = []  # 질의가 나간 인터페이스 주소 — 실패한 인터페이스는 들어오지 않는다
+    try:
+        local_port: int | None = sock.getsockname()[1]
+    except (OSError, AttributeError, IndexError, TypeError):
+        local_port = None
     try:
         while True:
             now = clock()
             if sends < 2 and now >= next_send:
                 legs: dict[str, OSError | None] = {}
-                if _send_query(sock, query, (MDNS_GROUP, mdns_port), legs):
+                if _send_query(sock, query, (MDNS_GROUP, mdns_port), legs, asked):
                     sent_any = True
                 elif not sent_any:
                     failed = [e for e in legs.values() if e is not None]
@@ -747,7 +759,13 @@ def search_servers(
     if error is None and not found and unlisted:  # mutcheck: m8-unlisted-answers-read-as-nobody
         error = UNLISTABLE_ERROR
     ordered = sorted(found.values(), key=lambda f: (f.name, f.host, f.port))
-    return ServerSearch(found=tuple(ordered), error=error, dropped=len(overflow))
+    return ServerSearch(
+        found=tuple(ordered),
+        error=error,
+        dropped=len(overflow),
+        asked=tuple(asked),
+        local_port=local_port,
+    )
 
 
 def discover(
@@ -809,12 +827,14 @@ def _send_query(
     query: bytes,
     dest: tuple[str, int],
     legs: dict[str, OSError | None] | None = None,
+    asked: list[str] | None = None,
 ) -> bool:
     """질의를 소켓의 멀티캐스트 인터페이스(기본: LAN)로, 이어서 루프백 인터페이스로 한 번 더
     보내고 인터페이스를 원래 값으로 되돌린다. 이미 루프백이면 한 번만. 한쪽이 실패해도 다른 쪽은
     보낸다 — 하나라도 나갔으면 True. `legs` 를 주면 보낸 쪽마다(`"lan"` · `"loopback"`) 결과를
     남긴다: 나갔으면 None, 실패했으면 그 OSError(검색이 같은 망에 묻지 못한 것을 알리려고).
-    소켓이 처음부터 루프백이면 첫 송신은 `"loopback"` 이고 `"lan"` 은 남지 않는다."""
+    소켓이 처음부터 루프백이면 첫 송신은 `"loopback"` 이고 `"lan"` 은 남지 않는다. `asked` 를
+    주면 Windows 의 인터페이스별 송신이 **나간** 주소를 그 목록에 더한다(한 주소는 한 번만)."""
     sent = False
     first: OSError | None = None
     try:
@@ -837,6 +857,8 @@ def _send_query(
                 sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(ip))
                 sock.sendto(query, dest)
                 sent, first = True, None
+                if asked is not None and ip not in asked:  # mutcheck: win-first-main-counts-unsent
+                    asked.append(ip)
             except OSError:
                 pass
         with contextlib.suppress(OSError):

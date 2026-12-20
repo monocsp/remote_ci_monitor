@@ -75,6 +75,29 @@ of a key bumps that number and is listed here.
   paths left). The file is attached as `rcmw-x86_64-pc-windows-msvc.exe` next to the macOS one, and
   `SHA256SUMS` has a line for each (`x86_64-pc-windows-msvc/rcmw.exe` is the one a coordinator serves).
   Neither the release nor the wheel is published unless both smoke tests pass. (M17)
+- **A Windows computer can be the first main, and a main can be handed over to or from Windows
+  (M17).** When the search finds nobody, a Windows computer becomes the main only when rcm can tell
+  the search could have been answered: it ended without an error, every network it counts (up, IPv4,
+  not loopback or a virtual or tunnel adapter) is Private or Domain, and the firewall for those
+  networks is off or lets the answers in. A Public network, a network Windows is still identifying,
+  a firewall of another maker, an inbound block rule that applies to rcm or a value that cannot be
+  read is unsure: setup says why and asks, with `coordinator-worker` as the default, and with no
+  terminal it stops with exit 2. The check of a handover target no longer refuses Windows
+  (`target_windows` is gone), the new machine's files are written as private files on Windows, and
+  the retired server binds its port exclusively. A Windows computer that retires as the main
+  leaves the `revert-wanted` mark: it says the firewall rules and the
+  network category are unchanged and that `rcm setup --revert-network` undoes them, and
+  `rcm doctor` shows that on its `network` row and reads the registered server task (missing,
+  disabled, another Python and unreadable are each told apart). (M17)
+- **A handover to or from Windows asks for no administrator permission (M17).** The permission is
+  asked once, ahead of time, by `rcm setup --prepare main` (the new machine: a standby server task
+  that is never started, and the firewall rules for the port) or `rcm setup --prepare worker` (the
+  retiring coordinator: its worker task); `rcm setup` for a coordinator prepares the worker task as
+  well. A handover that finds the preparation missing refuses with the reason and the command
+  (`target_windows_not_prepared` from the new machine, `handover_not_prepared` from the old
+  coordinator), and the retired Windows coordinator keeps its server task in the retired mode. The
+  retirement always prints `rcm setup --revert-network` and leaves the revert-wanted mark before
+  it starts the worker, and `rcm doctor` there reads the computer as a worker. (M17)
 
 ### Changed
 
@@ -207,6 +230,32 @@ of a key bumps that number and is listed here.
 
 ### Fixed
 
+- A handover to or from Windows no longer asks for administrator permission, deletes a task or
+  starts something on its own. A standby task starts only when the handover has written its
+  activation mark, so it cannot start at boot or on registration; a computer that went live as the
+  main stops its old worker task and turns it off instead of deleting it; a merge of two coordinators
+  needs the same preparation as a handover and gives the worker at least one lane. "Prepared" now
+  means the task is the one rcm registers and the firewall rules are there as rcm made them,
+  read from Windows now and not from `installed.json`. A refusal at the time of retirement undoes
+  the handover on both sides, a service call that ran out of time can no longer start the task
+  after the rollback, the rollback stops only a task that is rcm's own and keeps its record until
+  everything is put back, and a local error after the old coordinator confirmed the retirement does
+  not undo a handover that happened. The copy folder is checked again on every resume and a
+  download never reuses a partial file. `rcm doctor` accepts only the exact keeper line and a
+  known task state for the server task, and a Windows computer that retired or merged says the
+  network is unchanged, prints `rcm setup --revert-network` and is not told to revert twice.
+  The first-main decision does not trust a network view that disagrees with itself, and the task
+  list reads every action of a task. (M17)
+- `rcm doctor` leaves out the server role of a computer that handed the coordinator over on every
+  system, not only on Windows: such a computer is read as a worker on a Mac or Linux machine too.
+  On Windows it shows the `rcm setup --revert-network` reminder even when `--role` is needed to
+  pick a role. The copy folder of a handover stays mode 0700 on Mac and Linux. (M17)
+- A Windows computer no longer becomes the first main on a search it could not have been
+  answered on: a counted network the search did not ask on, an adapter that matches several IP
+  settings or profiles, an unreadable list, a link-local network, a rule on the answering port or an
+  already registered rcm task each make it ask instead. `rcm doctor` reads the server task of a
+  Windows coordinator as the server's (not a worker's), shows nothing of an unrelated task's
+  arguments or program, and says unknown, not ok, when it cannot read the task's state. (M17)
 - **The bars on the host cards fill up again.** The page's own content security policy dropped their
   widths, so CPU, memory, disk and GPU bars looked empty while the numbers beside them were right.
   The upload bar in the queue had the same fault.
@@ -236,6 +285,21 @@ of a key bumps that number and is listed here.
 - **`rcm check` says which line is missing when a served `rcmw` has no `SHA256SUMS` entry.** A binary that
   is in the folder but has no `<target>/rcmw[.exe]` line used to look like a missing binary; the
   `local rcmw` row and the server log now name the file and the missing line. (M17)
+- **A rolled-back handover to Windows waits for the service call and moves data only after the server is seen stopped (M17).** The rollback no longer gives up on a stuck scheduler call and keeps the runner's lock until it ends; it stops only a task that is ours (same account, role and config) and leaves another config's task and data in place. Every outward call has a hard time limit and sees the cancel flag. (M17)
+- **A late refusal that cannot be verified, or a second confirm, never undoes a retirement that was decided (M17).** An overlapping confirm gets the same proof, a refusal without the server's signature is asked again, and the confirm is not sent unless the "about to send" record was written. (M17)
+- **A Windows standby task cannot start the server or the worker again once it is turned off, and its mark cannot be missed (M17).** The keeper checks the activation again before every restart, an unreadable or unknown `standby-left` mark counts as left, and setting the worker up again clears it. (M17)
+- **The preparation check reads the firewall policy Windows applies now, the download keeps to its own folder, and the first-main decision and task list fail closed (M17).** A rule overridden by policy is not prepared; temporary download files live in `.rcm-part` and a link in the path is refused; an interface the search asked on but its own list lacks, an unclosed or unknown tail in the task list and a keeper-like task action that cannot be read each make the answer "unsure" instead of "none". (M17)
+- **A merge closes the door in the same step as its last check, and a failed merge puts things back (M17).** No job can arrive between the check and the closing; a failed merge opens the door again, restores the worker task as it was, and names the command that prepares what is missing. (M17)
+- **Recovery advice is correct and the retirement reminder goes away when it should (M17).** The `schtasks /Run` advice is given only when the task was turned on, the command carries the port and config, a computer that becomes the main again drops the revert reminder whichever way it goes live, `rcm setup --revert-network` records its completion before clearing the mark, and `rcm doctor` reads the server config before judging the server task and warns about a missing worker preparation on a retired Windows coordinator. (M17)
+- **A second knock cannot reopen a merge that is joining, and a rollback does not repeat a handover that was decided (M17).** While a merge joins, the tick sends no second knock and a failed knock never cancels the closed row. A resumed rollback waits for the original folder to be back before it records that step or restores the config, a vanished task registration does not count as a stopped server, and a resumed confirm that finds its incoming marker gone is not rolled back. (M17)
+- **A Windows new machine checks every file name before it downloads (M17).** A name with a drive letter or `:`, or two names that Windows would store as one file, refuse the handover with `target_file_names`; the temporary download files live in `.rcm-part` outside the copied tree, so a file of that name arrives too. (M17)
+- **Setting the worker up again clears the "left the role" mark on every path, and the cancel flag is checked before every outward call (M17).** `rcm setup` without the administrator step and the Windows worker installer clear it, a keeper that stays down because of it says so in its log, a firewall rule restricted to another local address is not "prepared", and a merge of a worker whose state cannot be read changes nothing and puts the old config back before it turns the old worker on again. (M17)
+
+- **The file-name check covers every name that lands on the new Windows machine (M17).** `ssh/`, release secret, repository token and included config names are checked with the copied files, before the download and again before anything is placed, and a rename that only changes case is not undone by the last sync. (M17)
+- **A failed merge that cannot restore the old worker config leaves the computer marked as having left the worker role, and setting up another config no longer clears that mark (M17).** The mark is cleared only for the config it names; an unknown scheduler state is not read as "stopped"; the repair command is chosen before the new config is written and also covers a scheduler error. (M17)
+- **`--prepare` no longer calls a firewall rule restricted to a local address "in place" (M17).** It reports the conflict and leaves the rule alone; a resumed handover finishes when the new server recorded it as done; a cancelled install starts no further account lookup. (M17)
+- **A copied file cannot take the name of a handover control file, and an unreadable new-server database no longer rolls a finished handover back (M17).** On a Windows new machine a file called `handover-in.json`, `handed-over.json`, `rcm.sqlite3` (or a side file), `pair.key` or `.handover-…` in any letter case is refused with `target_file_names`; a failed merge whose left mark cannot be written moves the new worker config aside before it tries to restore the old one; the last sync keeps an old name only when it is the same file as the new one; and a cancelled install starts no account lookup after reading the current account. (M17)
+- **Names that Windows may see as one file are refused up front, an unverifiable file identity stops the last sync, and a failed look at the new config no longer cuts the rollback short (M17).** Two copied names count as alike when their case-folded or their letter-by-letter upper-case forms match (`ß`/`ss`, `ᾀ`/`ᾈ`, `ı`/`I`); the last sync asks whether an old and a new name are one file and, when the disk cannot tell, keeps the old entry and file and rolls back before the database is fetched or anything is placed instead of treating them as one; and a failed merge whose new config cannot be inspected still unregisters the worker, restores the old config and warns. (M17)
 
 ## [1.0.1] - 2026-12-16
 

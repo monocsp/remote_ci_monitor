@@ -20,6 +20,7 @@ import json
 import os
 import secrets
 import socket
+import stat
 import subprocess
 import tarfile
 import tempfile
@@ -73,6 +74,25 @@ SSE_WAKE_KINDS = frozenset({"hello", "job_changed", "job_finished", "marker", "r
 #: 워커 클라이언트 요청 하나의 소켓 시한(`WorkerClient` 의 기본값). 워커의 등록 대기가 빚진
 #: finish 를 기다리는 상한이 이 값으로 정해진다(remote_worker `OWED_FINISH_WAIT_SECONDS`)
 WORKER_REQUEST_TIMEOUT_SECONDS = 15.0
+
+
+#: 메인 교체가 받는 파일의 임시 자리 — 받는 자리 옆의 전용 폴더다(O3). 이 안은 통째로 임시다
+PART_FOLDER = ".rcm-part"
+
+
+def _is_link_or_reparse(path: Path) -> bool:
+    """심볼릭 링크나 Windows 재해석 지점(정션 따위)인가 — 따라가지 않고 본다."""
+    try:
+        st = path.lstat()
+    except OSError:
+        return False
+    return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) & 0x400)
+
+
+def _drop_part(part: Path, created: bool) -> None:
+    """이 부름이 만든 임시 파일만 지운다."""
+    if created:  # mutcheck: handover-part-deletes-what-it-did-not-create
+        part.unlink(missing_ok=True)
 
 
 @dataclass(frozen=True)
@@ -1367,7 +1387,16 @@ class WorkerClient:
             self.server + f"/worker/handover/{what}?{query}", method="GET", headers=headers
         )
         dest.parent.mkdir(parents=True, exist_ok=True)
-        part = dest.with_name(dest.name + ".part")
+        # 임시 파일은 받는 자리 옆의 전용 폴더에만 둔다(O3) — 받은 트리의 `foo.part` 와 섞이지 않고,
+        # 이름이 짧아 긴 경로에서도 늘지 않는다. 늘 새 이름이라 남이 미리 놓은 것을 따라 쓰거나
+        # 비우지 않는다(`xb` 는 있으면 실패)
+        # `dest` 가 이미 그 전용 폴더 안이면(러너가 옮기는 이름 공간 밖에서 받는다, M-e) 그대로 쓴다
+        folder = dest.parent if dest.parent.name == PART_FOLDER else dest.parent / PART_FOLDER
+        folder.mkdir(exist_ok=True)
+        if _is_link_or_reparse(folder) or not folder.is_dir():
+            raise OSError(f"{PART_FOLDER} is not a plain folder — nothing is downloaded into it")
+        part = folder / f"{secrets.token_hex(6)}.part"
+        created = False  # 이 부름이 만든 파일만 지운다 — 있던 이름에 실패했다면 남의 것이다
         digest = hashlib.sha256()
         received = 0
         try:
@@ -1375,7 +1404,8 @@ class WorkerClient:
                 raw = resp.headers.get("Content-Length")
                 expected = int(raw) if raw and raw.isdigit() else None
                 said = resp.headers.get("X-RCM-Sha256")
-                with part.open("wb") as fh:
+                with part.open("xb") as fh:  # mutcheck: handover-part-reuses-the-name
+                    created = True
                     while True:
                         chunk = resp.read(65536)
                         if not chunk:
@@ -1386,16 +1416,16 @@ class WorkerClient:
                         if on_bytes is not None:
                             on_bytes(len(chunk))
         except urllib.error.HTTPError as e:
-            part.unlink(missing_ok=True)
+            _drop_part(part, created)
             raise self._inner._http_error(e, "GET", req, nonce, b"") from e
         except (TimeoutError, urllib.error.URLError, http.client.HTTPException) as e:
-            part.unlink(missing_ok=True)
+            _drop_part(part, created)
             raise self._inner._unreachable(e) from e
         except OSError:
-            part.unlink(missing_ok=True)  # 디스크가 찼다 · 쓸 수 없다 — 부르는 쪽이 되돌린다
+            _drop_part(part, created)  # 디스크가 찼다 · 쓸 수 없다 — 부르는 쪽이 되돌린다
             raise
         if expected is not None and received != expected:
-            part.unlink(missing_ok=True)
+            _drop_part(part, created)
             raise ClientError(0, f"handover download incomplete: {received} of {expected} bytes")
         part.replace(dest)
         return received, digest.hexdigest(), said

@@ -88,7 +88,7 @@ def became_main(cfg: Path) -> bool:
         (0, None, "darwin", False, "none_seen", "coordinator-worker"),
         (0, None, "linux", False, "none_seen", "coordinator-worker"),
         (0, None, "linux", True, "wsl_unknown", None),
-        (0, None, "win32", False, "windows_none", None),
+        (0, None, "win32", False, "windows_unsure", None),
         (0, "EHOSTUNREACH", "darwin", False, "blocked", None),
         (3, "EPERM", "darwin", False, "blocked", None),  # 찾은 것이 있어도 막힘이 이긴다
         (0, "EHOSTUNREACH", "linux", True, "blocked", None),
@@ -318,11 +318,20 @@ def test_ho75_inside_wsl_without_a_terminal_is_exit_2(cfg):
     assert not became_main(cfg) and files_under(cfg.parent) == []
 
 
-def test_ho23_windows_cannot_be_the_main_and_says_so_on_stdout(cfg):
+def test_ho23_windows_that_cannot_read_its_network_asks_and_says_why(cfg):
+    """M17 §4.6: 결정 585(Windows 는 메인이 될 수 없다)는 뒤집혔다. 0대라도 망 · 방화벽을 읽지
+    못하면 믿지 않고 묻는다 — 이유를 말하고 기본 답은 이 컴퓨터를 메인으로 한다."""
     fake = tty(stdin=Stdin(), platform="win32")
     fake.world.search = Search(NOBODY)
+
+    def unreadable() -> str:
+        raise OSError("PowerShell could not be run")
+
+    fake.world.network_view = unreadable
     assert go(fake) == 2, fake.text
-    assert "this machine cannot be the coordinator on Windows" in fake.out.getvalue()
+    assert "cannot be the coordinator on Windows" not in fake.text
+    assert "could not read the network state" in fake.err.getvalue()
+    assert "role [coordinator-worker]" in fake.err.getvalue()
     assert not became_main(cfg)
 
 
@@ -704,8 +713,8 @@ def test_ho166_a_coordinator_seen_in_the_first_search_is_not_forgotten_by_the_se
 @pytest.mark.parametrize(
     ("platform", "kind"),
     [
-        ("cygwin", "windows_none"),
-        ("msys", "windows_none"),
+        ("cygwin", "other_none"),
+        ("msys", "other_none"),
         ("freebsd14", "other_none"),
         ("sunos5", "other_none"),
     ],
@@ -890,8 +899,8 @@ REASONS = {
     "flag-lanes": "--lanes is for a worker",
     "flag-by": "--by is for a client",
     "port-held": "port 8787 is already in use",
-    "platform-cygwin": "cannot be the coordinator on Windows",
-    "platform-msys": "cannot be the coordinator on Windows",
+    "platform-cygwin": "only on macOS and Linux",
+    "platform-msys": "only on macOS and Linux",
     "platform-freebsd": "only on macOS and Linux",
 }
 HOW_TO = "--role coordinator-worker --bind 0.0.0.0"
