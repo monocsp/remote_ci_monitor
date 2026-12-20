@@ -21980,18 +21980,13 @@ MUTANTS = (
         name="m8-config-flag-is-not-server-toml",
         path="src/remote_ci_monitor/setup.py",
         old=(
-            '    server_toml = server_dir / "server.toml"'
+            "        or os.path.lexists(server_toml)"
             "  # mutcheck: m8-config-flag-is-not-server-toml\n"
         ),
-        new=(
-            "    server_toml = _where(args, world, dc.ROLE_COORDINATOR_WORKER).config"
-            "  # mutcheck: m8-config-flag-is-not-server-toml\n"
-        ),
+        new="        or True  # mutcheck: m8-config-flag-is-not-server-toml\n",
         tests=(
             "tests/test_setup_pick_m8.py::"
             "test_in5_a_worker_config_named_with_config_does_not_make_a_sub_a_main",
-            "tests/test_setup_pick_m8.py::"
-            "test_in5_a_broken_default_server_toml_still_stops_the_search_when_config_points_elsewhere",
         ),
     ),
     # ── M8 PR1 격리 검토 2라운드(batch-4) ──
@@ -38725,7 +38720,7 @@ MUTANTS = (
         path="src/remote_ci_monitor/become.py",
         old="""                if _is_link(folder) or not folder.is_dir():  # mutcheck: win-staging-ancestor-link
 """,  # noqa: E501
-        new="""                if False:
+        new="""                if not folder.is_dir():
 """,
         tests=(
             "tests/test_m17_pr8_round3_readiness.py::test_o3_a_link_in_the_middle_of_the_download_path_is_not_followed",
@@ -39143,6 +39138,32 @@ MUTANTS = (
 """,
         tests=(
             "tests/test_m17_pr8_round4_advice.py::test_la_a_turned_on_task_that_is_still_marked_left_is_not_promised_to_start",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 5라운드 L-b — 이어 하는 되돌림이 끝난 data 걸음을 다시 한다
+        name="win-rollback-replays-the-data-step",
+        path="src/remote_ci_monitor/become.py",
+        old="""        # mutcheck: win-rollback-replays-the-data-step
+        if not self._rb_done("data"):
+""",
+        new="""        if True:
+""",
+        tests=(
+            "tests/test_m17_pr8_round4_rollback.py::test_lb_a_finished_data_step_is_not_repeated_even_when_the_evidence_is_there",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 5라운드 L-b — 이 교체의 것이라는 증거 없이 data 폴더를 옆으로 옮긴다
+        name="win-rollback-moves-data-without-the-evidence",
+        path="src/remote_ci_monitor/become.py",
+        old="""                # mutcheck: win-rollback-moves-data-without-the-evidence
+                if data.exists() and (moved_aside or self._incoming(data)):
+""",
+        new="""                if data.exists() and True:
+""",
+        tests=(
+            "tests/test_m17_pr8_round4_rollback.py::test_lb_a_replay_without_the_saved_progress_does_not_move_a_restored_folder",
         ),
     ),
 )

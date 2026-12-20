@@ -1778,10 +1778,12 @@ class HandoverRunner:
             return False
         # ② 새로 놓은 폴더를 치운다 — 이 교체의 것이라는 증거가 있을 때만(이미 돌려놓은 옛 폴더가
         # 아니다)
+        # mutcheck: win-rollback-replays-the-data-step
         if not self._rb_done("data"):
             moved_aside = before.exists()
             # mutcheck: m9-rollback-before-aside-moves-data
             if 2 in self.state["place_done"] or moved_aside:
+                # mutcheck: win-rollback-moves-data-without-the-evidence
                 if data.exists() and (moved_aside or self._incoming(data)):
                     fsops.replace(data, _unique(data.with_name(data.name + f".failed-{hid}")))
             elif data.exists():

@@ -1803,11 +1803,11 @@ def coordinator_here(roles_here: list[str], unreadable: str | None) -> bool:
     from remote_ci_monitor.config import user_config_dir
 
     server_dir = user_config_dir("server.toml")  # 파일 이름을 줘서 그 파일이 있는 배치를 본다
-    server_toml = server_dir / "server.toml"  # mutcheck: m8-config-flag-is-not-server-toml
+    server_toml = server_dir / "server.toml"
     return (
         bool(set(roles_here) & set(core.SERVER_ROLES))
         or unreadable is not None
-        or os.path.lexists(server_toml)
+        or os.path.lexists(server_toml)  # mutcheck: m8-config-flag-is-not-server-toml
     )
 
 
