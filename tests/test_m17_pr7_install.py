@@ -217,7 +217,8 @@ def test_f23_restart_asks_once_when_the_plain_try_is_refused(wire):
     install.restart_service(SERVER, manager=core.TASK)
     ((program, arguments),) = wire.elevated_cmds
     assert program.lower().endswith("cmd.exe")
-    assert arguments.count("/End") == 1 and arguments.count("/Run") == 1
+    # R5: 멈춤은 평범한 /End 뒤에 읽어 확인했다 — 승격된 쪽은 /Run 하나만 한다
+    assert arguments.count("/End") == 0 and arguments.count("/Run") == 1
     assert SERVER in arguments
 
 

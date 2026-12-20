@@ -12,6 +12,7 @@ import pytest
 from remote_ci_monitor import install
 from remote_ci_monitor.core import setup as core
 from test_m17_pr7_install import SERVER, task_bytes, wire  # noqa: F401 — `wire` fixture
+from test_m17_pr7_setup import Win, home  # noqa: F401 — `home` is a fixture
 
 # ── HIGH-7 · M3 · M4: `/End` 가 0 으로 끝나도 멈췄다고 읽어야 멈춘 것이다 ──────────────────────
 
@@ -46,15 +47,15 @@ def test_r5b_a_stop_that_takes_a_moment_is_waited_for_with_the_injected_sleep(wi
     assert wire.verbs() == ["/End", "/Run"] and wire.slept and wire.elevated_cmds == []
 
 
-def test_r5b_the_stop_is_read_even_when_the_end_exits_0_and_the_task_is_stopped(wire):  # noqa: F811
+def test_r5b_the_stop_is_read_even_when_the_end_exits_0_and_the_task_is_stopped(wire, monkeypatch):  # noqa: F811
     seen: list[str] = []
-    real = wire.task_state
+    real = install.SYSTEM.task_state
 
     def spy(label):
         seen.append(label)
         return real(label)
 
-    wire.task_state = spy
+    monkeypatch.setattr(install.SYSTEM, "task_state", spy)
     install.restart_service(SERVER, manager=core.TASK)
     assert seen, "the state was never read after /End"
 
@@ -85,3 +86,37 @@ def test_r5b_a_refused_plain_delete_is_elevated_alone(wire):  # noqa: F811
     install.remove_service(SERVER, manager=core.TASK)
     ((program, arguments),) = wire.elevated_cmds
     assert "/Delete" in arguments and "/End" not in arguments and "&" not in arguments
+
+
+# ── MED: 옛 설정과 새 설정의 포트 · bind 가 다르면 다시 띄우라고 묻는다 ────────────────────────
+
+
+def test_r5b_a_first_setup_asks_for_no_restart(home, tmp_path):  # noqa: F811
+    win = Win(tmp_path)
+    assert win.setup() == 0
+    assert win.requests[0].restart is False
+
+
+def test_r5b_the_same_port_and_bind_again_asks_for_no_restart(home, tmp_path):  # noqa: F811
+    assert Win(tmp_path).setup() == 0
+    again = Win(tmp_path)
+    assert again.setup("coordinator-worker", "--force", "all") == 0, again.text
+    assert again.requests[0].restart is False
+
+
+@pytest.mark.parametrize(
+    "change", [("--port", "18791"), ("--bind", "127.0.0.2")], ids=["port", "bind"]
+)
+def test_r5b_a_new_port_or_bind_in_the_old_config_asks_for_a_restart(home, tmp_path, change):  # noqa: F811
+    assert Win(tmp_path).setup() == 0
+    again = Win(tmp_path)
+    assert again.setup("coordinator-worker", "--force", "all", *change) == 0, again.text
+    assert again.requests[0].restart is True
+
+
+def test_r5b_an_old_config_that_cannot_be_read_asks_for_a_restart(home, tmp_path):  # noqa: F811
+    assert Win(tmp_path).setup() == 0
+    (tmp_path / "cfg" / "server.toml").write_bytes(b"\xff\xfe not text \x00")
+    again = Win(tmp_path)
+    assert again.setup("coordinator-worker", "--force", "all") == 0, again.text
+    assert again.requests[0].restart is True

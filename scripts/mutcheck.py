@@ -35374,8 +35374,8 @@ MUTANTS = (
         # 포트가 바뀌어도 돌고 있는 서버를 다시 띄우지 않는다 — 옛 포트로 도는 채 옛 규칙을 지운다(R4 H11)  # noqa: E501
         name="win-port-change-does-not-restart-the-server",
         path="src/remote_ci_monitor/elevated.py",
-        old="        restart = existed and (replaced or self.port_changed)\n",
-        new="        restart = existed and replaced\n",
+        old="        restart = existed and (replaced or self.port_changed or self.req.restart)\n",
+        new="        restart = existed and (replaced or self.req.restart)\n",
         tests=(
             "tests/test_m17_pr7_round4.py::"
             "test_h11_a_new_port_restarts_the_running_task_and_then_removes_the_old_rule",
@@ -35574,8 +35574,8 @@ MUTANTS = (
         # 멈췄는지 읽지 않고 다시 띄우거나 지운다(R4 M3 · M4)
         name="win-task-stop-not-verified",
         path="src/remote_ci_monitor/install.py",
-        old="    if code == 0 or _stopped(label):  # 돌고 있지 않은 작업의 /End 는 실패한다 — 괜찮다\n        return\n",  # noqa: E501
-        new="    if True:\n        return\n",
+        old="    if _stopped(label):  # `/End` 가 0 으로 끝났어도 읽는다. 돌고 있지 않은 작업의 /End 는 실패한다\n        return\n",  # noqa: E501
+        new="    if code == 0 or _stopped(label):\n        return\n",
         tests=(
             "tests/test_m17_pr7_round4_setup.py::"
             "test_m3_a_task_that_cannot_be_stopped_is_not_restarted",

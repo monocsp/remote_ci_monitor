@@ -160,6 +160,7 @@ def encode(req: Request) -> str:
         "keep": [{"guid": k.guid, "name": k.name} for k in req.keep],
         "keep_all": req.keep_all,
         "digest": req.digest,
+        "restart": req.restart,
         "port": req.port,
         "tasks": [
             {
@@ -214,6 +215,7 @@ def decode(text: str) -> Request:
             keep=tuple(NetworkChange(guid=k["guid"], name=k["name"]) for k in doc.get("keep", ())),
             keep_all=doc.get("keep_all", False),
             digest=doc.get("digest", ""),
+            restart=doc.get("restart", False),
         )
     except (ValueError, KeyError, TypeError, binascii.Error) as e:
         raise BadRequest(f"the request cannot be read ({type(e).__name__})") from None
@@ -244,7 +246,9 @@ def problem(req: object) -> str | None:
         isinstance(req.port, bool) or not isinstance(req.port, int) or not 1 <= req.port <= 65535
     ):
         return "the port is not a number from 1 to 65535"
-    if req.mode == "revert" and (req.tasks or req.port is not None or req.network):
+    if not isinstance(req.restart, bool):
+        return "restart is not true or false"
+    if req.mode == "revert" and (req.tasks or req.port is not None or req.network or req.restart):
         return "a revert asks for nothing else"
     if not isinstance(req.tasks, tuple) or not isinstance(req.network, tuple):
         return "tasks and networks are not lists"
@@ -484,6 +488,8 @@ def task_differences(
 #: 작업 상태를 읽어 돌고 있다고 보기까지 읽는 횟수와 사이(초) — 쉬는 것은 세계가 한다
 _RUNNING_LOOKS = 6
 _RUNNING_PAUSE = 1.0
+#: 멈췄다고 읽는 작업 상태. 읽지 못한 것(None) · `Queued` · `Unknown` 은 멈춘 것이 아니다(HIGH-5)
+_STOPPED = ("Ready", "Disabled")
 
 
 class _Run:
@@ -624,9 +630,22 @@ class _Run:
     def revert(self) -> None:
         doc = self.store.snapshot()  # mutcheck: win-elevated-trusts-user-state
         for entry in _section(doc, "firewall", "rules"):
+            if self.deferred(entry):
+                continue
             self.unmake(entry)
         for entry in _section(doc, "network", "profiles"):
             self.unchange(entry)
+
+    def deferred(self, entry: Any) -> bool:
+        """서버를 새 포트로 다시 설정하는 길이면 옛 TCP 규칙은 첫 되돌리기가 지우지 않는다 — 돌고
+        있는 옛 서버가 아직 그 포트로 듣는다. 방화벽 단계가 새 서버를 확인한 뒤에 지운다(HIGH-4)."""
+        name = entry.get("name") if isinstance(entry, dict) else None
+        if self.req.mode != "setup" or self.req.port is None or not isinstance(name, str):
+            return False
+        if installed.tcp_port(name) in (None, self.req.port):
+            return False
+        self.say(f"firewall rule {name} (the old port) stays until the server runs on the new port")
+        return True
 
     def drop(self, name: str, key: str, entry: Any, *, ledger: bool = True) -> None:
         """기록에서 항목을 지운다. 이번 실행이 방금 적은 의도를 거두는 것만 `ledger=False` 다 —
@@ -897,30 +916,46 @@ class _Run:
                 self.world.sleep(_RUNNING_PAUSE)
         return state
 
+    def stopped_state(self, label: str) -> str | None:
+        """돌고 있는 동안은 몇 번 기다려 읽는다. 읽지 못하면 거기서 멈춘다 — 멈춘 것을 본 것이
+        아니다(HIGH-5)."""
+        state = None
+        for look in range(_RUNNING_LOOKS):
+            state = self.state_of(label)
+            if state != "Running":
+                break
+            if look + 1 < _RUNNING_LOOKS:
+                self.world.sleep(_RUNNING_PAUSE)
+        return state
+
     def start(self, label: str, *, existed: bool, replaced: bool) -> None:
         """작업이 새 설정으로 돌게 한다. 이미 돌고 있고 바꿀 것이 없으면 그대로 둔다. 서버가 다른
-        포트로 바뀌었거나 작업을 바꿨으면 멈췄다 다시 띄운다(H11). 「돈다」는 상태를 읽은 뒤에만
-        말한다(H10)."""
-        restart = existed and (replaced or self.port_changed)
+        포트로 바뀌었거나 작업을 바꿨거나 설치 쪽이 옛 설정과 다르다고 했으면 멈췄다 다시 띄운다
+        (H11). 다시 띄웠다는 것은 **멈춘 상태를 읽고** 나서 **돈다는 상태를 읽은** 것이다(HIGH-5).
+        「돈다」는 상태를 읽은 뒤에만 말한다(H10)."""
+        restart = existed and (replaced or self.port_changed or self.req.restart)
         state = self.state_of(label)
         if state == "Running" and not restart:
             self.out.tasks[label] = "running"
             return
-        if state == "Running":
-            self.risky = True
-            try:
-                ended = self.world.task_end(label)
-            except winapi.MayHaveHappened as e:
-                self.unsure(f"stopping the task {label} did not finish ({e.strerror or e})")
-            if ended:
-                self.mark(f"stopped the task {label}")
-            if not ended or self.state_of(label) == "Running":
+        if restart:
+            if state == "Running":
+                self.risky = True
+                try:
+                    ended = self.world.task_end(label)
+                except winapi.MayHaveHappened as e:
+                    self.unsure(f"stopping the task {label} did not finish ({e.strerror or e})")
+                if ended:
+                    self.mark(f"stopped the task {label}")
+                state = self.stopped_state(label)
                 self.risky = False
+            if state not in _STOPPED:
                 self.restart_unconfirmed = True
                 self.out.tasks[label] = "registered"
                 self.soft(
-                    f"restart required: the task {label} is running with its old settings and "
-                    "could not be stopped — stop it (schtasks /End) and start it again"
+                    f"restart required: the task {label} was not seen stopped, so it may still "
+                    "run with its old settings — stop it (schtasks /End), check that it stopped, "
+                    "and start it again"
                 )
                 return
         self.risky = True
@@ -974,6 +1009,8 @@ class _Run:
 
     def firewall(self, port: int) -> None:
         tcp = (f"rcm-tcp-{port}", f"rcm {port}", "TCP", port)
+        for name, display, protocol, number in (tcp, FIREWALL_MDNS):
+            self.make(name, display, protocol, number)  # 새 규칙을 먼저 만들어 확인한다
         for entry in _section(self.store.snapshot(), "firewall", "rules"):
             name = entry.get("name") if isinstance(entry, dict) else None
             # 포트가 바뀌면 기록된 옛 규칙 하나만 지운다. 표시 이름이 같은 남의 규칙은 둔다
@@ -985,8 +1022,6 @@ class _Run:
                     )
                     continue
                 self.unmake(entry)  # mutcheck: win-firewall-removes-unrecorded-rule
-        for name, display, protocol, number in (tcp, FIREWALL_MDNS):
-            self.make(name, display, protocol, number)
 
     def make(self, name: str, display: str, protocol: str, port: int) -> None:
         recorded = [e for e in _section(self.store.snapshot(), "firewall", "rules")]

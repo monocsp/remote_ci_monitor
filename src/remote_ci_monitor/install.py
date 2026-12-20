@@ -284,10 +284,22 @@ def _elevated_cmd(*steps: Sequence[str]) -> int:
     return SYSTEM.run_elevated(cmd, f'/d /s /c "{chain}"')
 
 
+#: 멈췄다고 읽는 상태와, 돌고 있는 동안 읽는 횟수 · 사이(초)
+_STOPPED_STATES = ("Ready", "Disabled")
+_STOP_LOOKS = 6
+_STOP_PAUSE = 1.0
+
+
 def _stopped(label: str) -> bool:
-    """작업이 돌고 있지 않다고 **읽었나**. 읽지 못하면 아니다(M3 · M4)."""
-    state = SYSTEM.task_state(label)
-    return state is not None and state != "Running"
+    """작업이 멈췄다고 **읽었나**. 돌고 있는 동안은 몇 번 기다려 읽고, 읽지 못하면 아니다(M3 ·
+    M4 · HIGH-7)."""
+    for look in range(_STOP_LOOKS):
+        state = SYSTEM.task_state(label)
+        if state != "Running":
+            return state in _STOPPED_STATES
+        if look + 1 < _STOP_LOOKS:
+            SYSTEM.sleep(_STOP_PAUSE)
+    return False
 
 
 def _stop_task(label: str) -> None:
@@ -295,7 +307,7 @@ def _stop_task(label: str) -> None:
     한 번으로 다시. 멈췄다고 읽지 못하면 `ServiceError` — 멈추지 못한 작업을 다시 띄우거나 지우지
     않는다(M3 · M4)."""
     code, out = SYSTEM.run(_schtasks_argv("/End", "/TN", label))
-    if code == 0 or _stopped(label):  # 돌고 있지 않은 작업의 /End 는 실패한다 — 괜찮다
+    if _stopped(label):  # `/End` 가 0 으로 끝났어도 읽는다. 돌고 있지 않은 작업의 /End 는 실패한다
         return
     try:
         _elevated_cmd(_schtasks_argv("/End", "/TN", label))
@@ -318,10 +330,8 @@ def _restart_task(label: str) -> None:
     code, out = SYSTEM.run(_schtasks_argv("/Run", "/TN", label))
     if code == 0:
         return
-    try:
-        again = _elevated_cmd(
-            _schtasks_argv("/End", "/TN", label), _schtasks_argv("/Run", "/TN", label)
-        )
+    try:  # 멈춤은 위에서 읽어 확인했다 — 승격된 쪽은 `/Run` 하나만 한다(HIGH-7)
+        again = _elevated_cmd(_schtasks_argv("/Run", "/TN", label))
     except OSError as e:
         raise ServiceError(ci.restart_failed_line(label, f"{out.strip()} ({e})")) from None
     if again != 0:

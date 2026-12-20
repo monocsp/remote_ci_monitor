@@ -2891,6 +2891,7 @@ def _boot_task(
             revert=reverting,
             keep=tuple(keep),
             keep_all=plan.keep_all,
+            restart=_restart_wanted(plan),
         )
         why = elevated.problem(request)
         if why is not None:  # 계획이 만든 요청이 꼴에 맞지 않는다 — 쓰기 전에 멈춘다
@@ -2911,6 +2912,19 @@ def _boot_task(
             "did not answer for this account; if schtasks asks to replace a task, answer N unless "
             "you mean to"
         )
+
+
+def _restart_wanted(plan: Plan) -> bool:
+    """이미 있는 설정의 포트나 bind 가 새 설정과 다르면 돌고 있는 서버를 다시 띄워야 한다 — 방화벽
+    기록과 따로 정한다. 설정이 없으면 다시 띄울 것도 없고, 읽을 수 없으면 다시 띄운다."""
+    try:
+        text = plan.config.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError):
+        return True
+    old = (core.template_value(text, "port"), core.template_value(text, "bind"))
+    return old != (str(plan.port), plan.bind)
 
 
 def _server_log() -> Path:
