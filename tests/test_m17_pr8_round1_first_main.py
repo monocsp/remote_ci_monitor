@@ -292,3 +292,77 @@ def test_wm46_the_inventory_is_not_asked_off_windows(tmp_path):
 
 def test_the_json_helper_round_trips():
     assert json.loads(text(fw("Private")))["profile"] == "Private"
+
+
+# ── E3: 판정의 양쪽 끝을 시험으로 잡는다 ──────────────────────────────────────────
+
+
+def test_wm143_an_identifying_wifi_is_unsure_even_beside_a_private_counted_ethernet():  # WM143
+    doc = with_interface(view(), "Wi-Fi", category=None)  # 게이트웨이는 있고 프로필이 아직 없다
+    doc["interfaces"].append(
+        nic("이더넷 2", index=11, kind=6, ipv4=(ETH,), gateway=True, category=1)  # 센 Private
+    )
+    got = verdict(doc, queried=(LAN, WSL, TAILSCALE, ETH))
+    assert not got.reliable
+    assert any("Wi-Fi" in r for r in got.reasons), got.reasons
+    assert not any("이더넷 2" in r for r in got.reasons)  # 문제는 식별 중인 쪽 하나다
+    # 같은 PC 에서 Wi-Fi 가 식별을 마치면 믿는다 — 앞의 불확실은 Private 이웃 때문에 사라지지 않았다
+    done = with_interface(doc, "Wi-Fi", category=1)
+    assert verdict(done, queried=(LAN, WSL, TAILSCALE, ETH)).reliable
+
+
+def test_wm102_an_empty_answer_to_the_role_question_makes_this_the_coordinator_worker(
+    tmp_path, monkeypatch
+):  # WM102
+    doc = with_interface(view(), "Wi-Fi", category=0)  # Public: 묻는다
+    win = first_world(tmp_path, doc, answers=[""])
+    argv = ["--config", str(win.config), "--service-file", str(win.service), "--label", "x.y"]
+    chosen: list[str] = []
+    real = setup._ask_role
+
+    def spy(ask, default=None):
+        chosen.append(real(ask, default))
+        return chosen[-1]
+
+    monkeypatch.setattr(setup, "_ask_role", spy)
+    setup.run(setup.build_parser().parse_args(argv), win.world)
+    assert chosen == ["coordinator-worker"]  # 빈 답이 질문의 기본값을 그대로 받아 메인으로 간다
+
+
+@pytest.mark.parametrize("role", ["coordinator-worker", "worker"])
+def test_the_task_file_setup_renders_is_the_one_register_service_accepts_byte_for_byte(
+    tmp_path, monkeypatch, role
+):  # E3
+    """`_task_file` 의 바이트가 `install._register_task` 의 「rcm 이 쓴 그대로」 검사를 넘고 승격
+    요청의 작업 하나가 된다 — 다시 만든 바이트와 한 글자도 다르면 등록하지 않는 문이다."""
+    from remote_ci_monitor import elevated, install
+
+    pythonw = r"C:\Tools\rcm venv\Scripts\pythonw.exe"
+    sid = "S-1-5-21-1-2-3-1001"
+    monkeypatch.setattr(setup, "find_pythonw", lambda: pythonw)
+    monkeypatch.setattr(setup, "_task_account", lambda: sid)
+    config = r"C:\Users\me\AppData\Local\rcm\config\server.toml"
+    plan = type("P", (), {"role": role, "config": config})()
+    raw = setup._task_file(plan, "com.remote-ci-monitor.x")
+    asked: list[elevated.Request] = []
+
+    def elevate(req):
+        asked.append(req)
+        return elevated.Outcome(code=0, lines=(), failed=())
+
+    monkeypatch.setattr(install, "SYSTEM", install.System(elevate=elevate, sid=lambda: sid))
+    path = tmp_path / "t.xml"
+    path.write_bytes(raw)
+    install.register_service(path, label="com.remote-ci-monitor.x", manager=core.TASK)
+    (req,) = asked
+    (spec,) = req.tasks
+    assert spec.command == pythonw and spec.user == sid
+    assert spec.role == ("server" if role in core.SERVER_ROLES else "worker")
+    text_ = raw.decode("utf-16")  # 작업 XML 은 UTF-16 이다
+    assert "<Description>" in text_ or "<Command>" in text_
+    path.write_bytes(
+        text_.replace("<Command>", "<Command> ", 1).encode("utf-16")
+    )  # 공백 하나만 달라도
+    with pytest.raises(install.ServiceError, match="not the one rcm writes|not an rcm keeper"):
+        install.register_service(path, label="com.remote-ci-monitor.x", manager=core.TASK)
+    assert len(asked) == 1

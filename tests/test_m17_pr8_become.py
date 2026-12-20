@@ -232,12 +232,22 @@ def test_wm51_a_retired_windows_main_that_becomes_the_main_again_has_its_server_
 
 @pytest.mark.parametrize("stage", STAGES)
 def test_wm52_a_windows_runner_killed_at_any_boundary_ends_with_exactly_one_coordinator(
-    win_target, srv, tmp_path, stage
+    win_target, srv, tmp_path, monkeypatch, stage
 ):
+    """어느 경계에서 죽어도 메인은 하나이고, 살아남은 메인에 **같은 잡이 같은 모습으로** 있다.
+    알아볼 수 있는 잡(우선순위 · 요청자가 다르고 하나는 취소됨)을 심고 행 전체를 견준다. 새 메인이
+    섰으면 대기(pending)에서 살아(live) 나서도 같다."""
     from remote_ci_monitor.handover import Crash
+    from test_e2e_handover import StartedB
 
     seed_files(srv, LOGS)
+    srv.queued_job(priority="low")
+    srv.queued_job(token="admin", priority="high")
+    srv.queued_job(priority="normal")
+    gone = srv.queued_job()
+    srv.cancel(gone)
     jobs = job_rows(srv.store)
+    assert len(jobs) == 4 and {r["priority"] for r in jobs} >= {-1, 0, 1}
     bed = windows_bed(tmp_path, srv, win_target)
     bed.crash_at = stage
     with pytest.raises(Crash):
@@ -247,7 +257,22 @@ def test_wm52_a_windows_runner_killed_at_any_boundary_ends_with_exactly_one_coor
     b_main = srv.marker() is not None and (bed.infile() or {}).get("retired_proof") is not None
     b_files = (bed.server_data / "rcm.sqlite3").exists()
     assert a_main != b_main and a_main != b_files
-    assert job_rows(srv.store) == jobs  # 잡을 잃지 않았다
+    if a_main:
+        assert job_rows(srv.store) == jobs  # 옛 메인이 그대로 메인이다 — 행 전체가 같다
+        return
+    b = StartedB(bed, srv, monkeypatch)
+    try:
+        assert b.store.handover_row()["state"] == ch.PENDING  # 새 메인은 대기로 선다
+        assert job_rows(b.store) == jobs
+        b.go_live()  # pending → live
+        assert b.store.handover_row() is None
+        live = job_rows(b.store)  # 살아난 B 의 레인이 대기 중인 잡을 집을 수 있다 — 상태만 앞서간다
+        assert [{k: v for k, v in r.items() if k != "state"} for r in live] == [
+            {k: v for k, v in r.items() if k != "state"} for r in jobs
+        ]
+        assert [r["state"] for r in live if r["id"] == gone] == ["cancelled"]
+    finally:
+        b.close()
 
 
 def test_wm52_a_killed_windows_runner_leaves_a_silent_target_that_the_admin_can_cancel(
