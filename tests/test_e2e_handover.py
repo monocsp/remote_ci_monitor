@@ -34,6 +34,18 @@ from remote_ci_monitor.core import setup as core_setup
 from remote_ci_monitor.handover import Crash
 
 NAME = "build-02"
+
+
+def only_me(path: Path) -> bool:
+    """이 계정만 여는 파일인가 — POSIX 는 0600, Windows 는 접근 목록이다(`chmod` 는 Windows 에서
+    아무것도 지키지 않는다, M17 F22)."""
+    if sys.platform == "win32":
+        from remote_ci_monitor import winfiles
+
+        return winfiles.private_problem(path) is None
+    return stat.S_IMODE(path.stat().st_mode) == 0o600
+
+
 #: 키 교환 비밀 지수의 알려진 값 — HO13 이 어디에도 새지 않았는지 본다
 DH_SENTINEL = 0x5E17E1AB5E17E1AB5E17E1AB5E17E1AB5E17E1AB5E17E1AB5E17E1AB5E17E1AB
 
@@ -302,14 +314,16 @@ def test_ho111_a_busy_port_is_not_reused_and_the_chosen_one_can_be_bound(srv, tm
         holder.close()
 
 
-def test_ho62_a_windows_target_is_refused_and_nothing_is_created(srv, tmp_path):  # HO62
+def test_ho62_a_windows_target_is_no_longer_refused(srv, tmp_path):  # HO62
+    """M17 §4.6(F4): 결정 585 의 `target_windows` 거절은 뺐다 — Windows 대상도 점검을 통과한다.
+    Windows 대상의 서비스 · 파일 갈래는 `test_m17_pr8_become.py` 가 본다."""
     bed = Bed(tmp_path, srv)
     bed.deps.platform = "win32"
-    assert bed.run() == "refused"
-    assert bed.last()["code"] == "target_windows"
-    assert list(bed.worker_data.iterdir()) == []
-    assert list(bed.config_dir.iterdir()) == []
-    assert not bed.server_data.exists()
+    bed.stop_after = 1
+    bed.autostart = False
+    bed.run()
+    assert bed.last().get("code") != "target_windows"
+    assert srv.row() is not None  # 점검을 통과해 교체가 제안됐다
 
 
 # ── 복사 · 차이 · 상자 · 놓기 ─────────────────────────────────────────────────
@@ -647,7 +661,10 @@ def test_ho158_a_runner_before_the_seal_rolls_back_after_121_silent_seconds(srv,
 def install_retired_main(bed: Bed, fake_services, port: int) -> Path:  # noqa: F811
     """은퇴 모드로 도는 옛 메인의 흔적 — `server.toml` · `handed-over.json` · 서버 서비스 파일."""
     server_toml = bed.config_dir / "server.toml"
-    server_toml.write_text(f'[server]\nport = {port}\ndata_dir = "{bed.server_data}"\n')
+    # 경로는 슬래시로 — Windows 의 역슬래시는 TOML 문자열에서 이스케이프다
+    server_toml.write_text(
+        f'[server]\nport = {port}\ndata_dir = "{bed.server_data.as_posix()}"\n', encoding="utf-8"
+    )
     bed.server_data.mkdir(parents=True)
     (bed.server_data / "handed-over.json").write_text(
         json.dumps({"v": 1, "kind": "handover", "id": "old1", "to_url": "http://x:1", "at": "t"})
@@ -854,7 +871,7 @@ def test_ho61_the_placed_pair_key_is_a_32_byte_0600_regular_file_with_a_s_bytes(
     assert bed.run() == "committed"
     key = bed.server_data / "pair.key"
     assert key.is_file() and not key.is_symlink()
-    assert stat.S_IMODE(key.stat().st_mode) == 0o600
+    assert only_me(key)
     assert key.read_bytes() == srv.pair_key and len(srv.pair_key) == 32
 
 
@@ -1094,7 +1111,7 @@ def test_ho119_ho120_the_release_secrets_and_the_outside_token_file_are_placed_0
     assert bed.run() == "committed"
     for name, raw in keys.items():  # HO119
         placed = bed.config_dir / "secrets" / "app" / name
-        assert placed.read_bytes() == raw and stat.S_IMODE(placed.stat().st_mode) == 0o600
+        assert placed.read_bytes() == raw and only_me(placed)
     token_file = bed.config_dir / "repo-tokens" / "app.token"  # HO120
     assert token_file.read_bytes() == cred
     text = (bed.config_dir / "server.toml").read_text()
@@ -1778,7 +1795,7 @@ def test_review1_l7_a_rollback_after_services_puts_the_retired_service_back(
 def test_review1_the_received_database_is_0600(srv, tmp_path):  # HO61
     bed = Bed(tmp_path, srv)
     assert bed.run() == "committed"
-    assert stat.S_IMODE((bed.server_data / "rcm.sqlite3").stat().st_mode) == 0o600
+    assert only_me(bed.server_data / "rcm.sqlite3")
 
 
 def test_review1_a_link_in_the_data_folder_is_not_followed_when_placing(srv, tmp_path):  # HO58

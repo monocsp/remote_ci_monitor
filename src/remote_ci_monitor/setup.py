@@ -870,6 +870,21 @@ def revert_wanted() -> bool:
         return False
 
 
+def mark_revert() -> None:
+    """은퇴한 Windows 메인이 남기는 「되돌릴 것이 있다」 표시를 쓴다(WM99). 규칙과 범주는 승격 없이
+    못 바꾸므로 지금은 아무것도 바꾸지 않고 표시만 둔다 — 다음 `rcm setup` 이 승격해 되돌린다. 있는
+    표시는 그대로 둔다. 쓰지 못하면 `OSError`."""
+    path = _revert_mark()
+    if os.path.lexists(path):
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data = b"revert-wanted" + bytes([10])
+    if winapi.IS_WINDOWS:
+        winfiles.write_private(path, data)
+    else:
+        path.write_bytes(data)
+
+
 def clear_revert() -> None:
     """승격된 단계가 되돌리기를 마쳤다 — 표시를 지운다. 없으면 조용하고, 지우지 못하면 `OSError`
     다(M12) — 표시가 남아 있으면 다음 setup 이 되돌리기를 또 한다."""
@@ -2955,11 +2970,39 @@ def _worker_next_door(config: Path, world: World) -> str:
     )
 
 
+def _task_account() -> str:
+    """부팅 작업이 돌 계정의 SID — 이 프로세스의 계정이다."""
+    return winapi.user_sid()
+
+
+def _task_file(plan: Any, label: str) -> bytes:
+    """Windows 의 서버 · 워커 부팅 작업 XML(`_boot_task` 와 같은 모양). 메인 교체의 대상과 은퇴한
+    옛 메인이 서비스 파일을 만들 때 부른다."""
+    serve = plan.role in core.SERVER_ROLES
+    pythonw = find_pythonw()
+    if pythonw is None:
+        raise OSError(
+            "there is no pythonw.exe next to this Python, and the boot task starts the "
+            f"{'server' if serve else 'worker'} with it"
+        )
+    return core.task_xml(
+        command=pythonw,
+        arguments=core.keeper_arguments(plan.config, "serve" if serve else "worker"),
+        user=_task_account(),
+        label=label,
+        role="server" if serve else "worker",
+    )
+
+
 def _render_service(
     plan: Plan, manager: str, *, rcm: Path, home: Path, label: str, log: Path
 ) -> bytes:
     from remote_ci_monitor import cli
 
+    if (
+        manager == core.TASK
+    ):  # Windows: 작업 XML — systemd 유닛이 아니다(M17 §4.6, 메인 교체 · 은퇴)
+        return _task_file(plan, label)
     if plan.role in core.SERVER_ROLES:
         render = core.server_plist if manager == core.LAUNCHD else core.server_unit
         return render(

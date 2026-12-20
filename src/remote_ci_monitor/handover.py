@@ -26,7 +26,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
-from remote_ci_monitor import fsops
+from remote_ci_monitor import fsops, winapi, winfiles
 from remote_ci_monitor.core import handover as ch
 from remote_ci_monitor.core.model import DEFAULT_POOL, TOKEN_WORKER, UPLOADING
 from remote_ci_monitor.core.pairing import derive_pair_secret
@@ -87,9 +87,26 @@ def _fsync_dir(folder: Path) -> None:
             os.close(fd)
 
 
+def private_folder(folder: Path) -> None:
+    """비공개 폴더 — POSIX 는 0700, Windows 는 이 계정 · SYSTEM · Administrators 만 여는 접근 목록
+    (`chmod` 는 Windows 에서 아무것도 지키지 않는다, F22). 이미 있으면 그대로 둔다 — 안의 파일은
+    `write_private` 가 하나씩 비공개로 쓴다."""
+    folder.parent.mkdir(parents=True, exist_ok=True)
+    if winapi.IS_WINDOWS:
+        with contextlib.suppress(FileExistsError):
+            winfiles.make_private_folder(folder)
+        return
+    folder.mkdir(parents=True, exist_ok=True)
+    os.chmod(folder, 0o700)
+
+
 def write_private(path: Path, data: bytes, mode: int = 0o600) -> None:
-    """임시 파일 → `fsync` → `os.replace` → 폴더 `fsync`. 0600 으로 만든다."""
+    """임시 파일 → `fsync` → `os.replace` → 폴더 `fsync`. 0600 으로 만든다. Windows 는 `winfiles` 가
+    비공개 접근 목록으로 쓴다."""
     path.parent.mkdir(parents=True, exist_ok=True)
+    if winapi.IS_WINDOWS:
+        winfiles.write_private(path, data)
+        return
     fd, tmp_name = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=path.parent)
     tmp = Path(tmp_name)
     try:
@@ -133,14 +150,21 @@ def write_marker_new(data_dir: Path, doc: dict[str, Any]) -> bool:
     이 파일이 커밋 지점이다(§4.6 ①). 이미 있으면 쓰지 않고 False."""
     final = marker_path(data_dir)
     final.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=MARKER_FILE + ".", suffix=".tmp", dir=final.parent)
-    tmp = Path(tmp_name)
+    if (
+        winapi.IS_WINDOWS
+    ):  # 처음부터 비공개인 임시 파일(F22) — 링크는 같은 파일이라 접근 목록도 같다
+        tmp = final.with_name(f"{MARKER_FILE}.{secrets.token_hex(4)}.tmp")
+        fd = winfiles.create_private(tmp)
+    else:
+        fd, tmp_name = tempfile.mkstemp(prefix=MARKER_FILE + ".", suffix=".tmp", dir=final.parent)
+        tmp = Path(tmp_name)
     try:
         with os.fdopen(fd, "wb") as fh:
             fh.write(json.dumps(doc, sort_keys=True).encode("utf-8"))
             fh.flush()
             os.fsync(fh.fileno())
-        os.chmod(tmp, 0o600)
+        if not winapi.IS_WINDOWS:
+            os.chmod(tmp, 0o600)
         try:
             os.link(tmp, final)
         except FileExistsError:
@@ -287,6 +311,26 @@ def config_folder(config: ServerConfig) -> Path:
 
 def worker_config_path(config: ServerConfig) -> Path:
     return config_folder(config) / "worker.toml"
+
+
+def note_network_unchanged(log: Callable[[str], None]) -> None:
+    """Windows 의 옛 메인이 은퇴를 마쳤을 때(WM99): 방화벽 규칙과 망 범주는 그대로다 — 승격 없이는
+    못 바꾼다. `revert-wanted` 표시를 쓰고, 은퇴 결과에 「바뀌지 않았다」와 되돌리는 명령을 싣는다.
+    「되돌렸다」고는 말하지 않는다. Windows 가 아니면 아무것도 하지 않는다."""
+    if not winapi.IS_WINDOWS:
+        return
+    from remote_ci_monitor import paths
+    from remote_ci_monitor import setup as rcm_setup
+    from remote_ci_monitor.core import setup as core_setup
+
+    marked = False
+    try:
+        rcm_setup.mark_revert()
+        marked = True
+    except (OSError, paths.Moving) as e:
+        log(f"retirement: could not write the revert-wanted mark ({e})")
+    for line in core_setup.network_unchanged_lines(marked=marked):
+        log(f"retirement: {line}")
 
 
 def _manager() -> str | None:
@@ -874,8 +918,7 @@ class HandoverMixin:
             now=now.timestamp(),
             retire_hash_hex=ch.retire_hash(retire),
         )
-        folder.mkdir(parents=True, exist_ok=True)
-        os.chmod(folder, 0o700)
+        private_folder(folder)
         write_private(folder / RETIRE_SECRET_FILE, retire)
         write_private(folder / DH_SECRET_FILE, format(dh_secret, "x").encode())
         try:
@@ -1060,8 +1103,7 @@ class HandoverMixin:
         try:
             from remote_ci_monitor import store as store_mod
 
-            folder.mkdir(parents=True, exist_ok=True)
-            os.chmod(folder, 0o700)
+            private_folder(folder)
             copy = self.handover_copy_fn or store_mod._copy_database
             dst = folder / DB_COPY_FILE
             copy(self.config.data_dir / "rcm.sqlite3", dst)
@@ -1250,6 +1292,7 @@ class HandoverMixin:
             self.log(f"handover {hid}: could not become a worker — {type(e).__name__}: {e}")
             self._finished("exit", 1)  # mutcheck: m9-sub-service-failure-exits-0
             return False
+        note_network_unchanged(self.log)  # type: ignore[attr-defined]
         self._finished("retired", None)
         return True
 

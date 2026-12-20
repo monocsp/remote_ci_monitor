@@ -90,7 +90,6 @@ CONFIRM_GIVE_UP_SECONDS = ch.GRACE_SECONDS
 PORT_FIRST, PORT_TRIES = 8787, 200
 
 #: 점검 거절 코드와 되돌림 코드(§4.10)
-CODE_WINDOWS = "target_windows"
 CODE_VERSION = "target_version_differs"
 CODE_SKEW = "target_clock_skew"
 CODE_DISK = "target_disk_short"
@@ -110,6 +109,8 @@ def port_is_free(port: int) -> bool:
 
     probe = socket.socket()
     try:
+        if winapi.IS_WINDOWS:  # 독점으로 묶어야 127.0.0.1 에 묶인 서버도 잡힌다(M17 §4.6)
+            winapi.exclusive_bind(probe)
         probe.bind(("0.0.0.0", port))
     except OSError:
         return False
@@ -592,8 +593,6 @@ class HandoverRunner:
 
     def _do_check(self) -> None:
         hid = self.hid
-        if self.deps.platform.startswith("win"):
-            raise _Refused(CODE_WINDOWS)
         plan = self._a(self.client.handover_plan, hid)
         if str(plan.get("version")) != str(self.deps.version):
             raise _Refused(CODE_VERSION)
@@ -912,9 +911,14 @@ class HandoverRunner:
             dest = data / "rcm.sqlite3"
             fsops.unlink(dest, missing_ok=True)  # 링크면 링크 자체를 지운다
             # mutcheck: m9-db-world-readable
-            fd = os.open(
-                dest, os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0), 0o600
-            )
+            if winapi.IS_WINDOWS:  # 처음부터 이 계정만 여는 새 파일(F22) — 0600 은 Windows 에 없다
+                fd = winfiles.create_private(dest)
+            else:
+                fd = os.open(
+                    dest,
+                    os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0),
+                    0o600,
+                )
             with os.fdopen(fd, "wb") as out, db.open("rb") as src:
                 shutil.copyfileobj(src, out)
                 out.flush()
@@ -938,9 +942,13 @@ class HandoverRunner:
                 raise _Rollback(CODE_PLACE)
             return
         tmp = self.server_data_dir / f"pair.key.tmp-{os.getpid()}-{secrets.token_hex(4)}"
-        fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        if winapi.IS_WINDOWS:  # 처음부터 이 계정만 여는 새 파일(F22)
+            fd = winfiles.create_private(tmp)
+        else:
+            fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         try:
-            os.fchmod(fd, 0o600)
+            if not winapi.IS_WINDOWS:
+                os.fchmod(fd, 0o600)
             os.write(fd, raw)
             os.fsync(fd)
         finally:
