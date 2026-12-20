@@ -35743,8 +35743,8 @@ MUTANTS = (
         # 거두기가 사전 검사 뒤에 더해진 망 항목도 이 실행의 것으로 되돌린다(R4 A3)
         name="m17-live-cleanup-reverts-any-network-entry",
         path="scripts/acceptance/m17_pr7_live.sh",
-        old='      "network "*) [ -n "$MADE_NET" ] && [ "$entry" = "network $MADE_NET" ] || stray="$stray [$entry]" ;;\n',  # noqa: E501
-        new='      "network "*) ;;\n',
+        old='        [ -n "$MADE_NET" ] && [ "$MADE_NET" != "?" ] && [ "$entry" = "network $MADE_NET" ] || stray="$stray [$entry]"\n',  # noqa: E501
+        new='        :\n',
         tests=(
             "tests/test_m17_pr7_live_script.py::"
             "test_a3_a_network_entry_this_run_did_not_make_is_not_reverted",
