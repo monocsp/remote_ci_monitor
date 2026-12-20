@@ -1357,10 +1357,24 @@ class HandoverMixin:
 
     # ── 은퇴 ─────────────────────────────────────────────────────────────────
 
+    def _retired_secret_locked(self, hid: str, row: dict[str, Any] | None) -> str | None:
+        """같은 교체가 이미 은퇴했으면(행이 `retired` 이고 표식이 같은 id 다) 그 증명 R.
+        `_handover_lock` 안에서만 부른다. 아니면 None."""
+        if row is None or row.get("id") != hid or row.get("state") != ch.RETIRED:
+            return None
+        marker = read_marker(self.config.data_dir)
+        if marker is None or marker.get("id") != hid:
+            return None
+        return self._read_secret(hid, RETIRE_SECRET_FILE)
+
     def _retire(self, hid: str, *, via: str) -> str:
         """은퇴 ① · ② 를 `_handover_lock` 안에서 하고 R(16진)을 돌려준다(§4.6)."""
         with self._handover_lock:
             row = self._row()
+            # 겹친 확인 — 먼저 온 쪽이 이미 은퇴시켰다. 같은 증명이 답이다(C1)
+            again = self._retired_secret_locked(hid, row)
+            if again is not None:  # mutcheck: win-second-confirm-no-handover
+                return again
             gone = (
                 row is None
                 or row.get("id") != hid
@@ -1724,12 +1738,16 @@ class HandoverMixin:
         self._stage("hello_returned")
         reached = verdict is not None and getattr(verdict, "verdict", None) == "ok"
         if not reached:  # mutcheck: m9-confirm-skips-reach-check
-            with self.store.handover_tx() as tx:
-                cur = tx.row
-                if cur is None or cur.get("id") != hid or cur.get("state") != ch.SEALED:
-                    raise _api_error(409, "no such handover", code=ch.CODE_NO_HANDOVER)
-                cur["target_unreachable"] = True
-                tx.put(cur)
+            with self._handover_lock:  # 겹친 확인이 이미 은퇴시켰으면 그 증명이 답이다(C1)
+                again = self._retired_secret_locked(str(hid), self._row())
+                if again is not None:  # mutcheck: win-unreached-confirm-no-handover
+                    return {"state": ch.RETIRED, "retired_proof": again}
+                with self.store.handover_tx() as tx:
+                    cur = tx.row
+                    if cur is None or cur.get("id") != hid or cur.get("state") != ch.SEALED:
+                        raise _api_error(409, "no such handover", code=ch.CODE_NO_HANDOVER)
+                    cur["target_unreachable"] = True
+                    tx.put(cur)
             raise _api_error(
                 409,
                 "the old coordinator cannot reach the new one",

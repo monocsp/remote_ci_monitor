@@ -17,6 +17,7 @@ from remote_ci_monitor.core import setup as core
 from test_e2e_handover import Bed, Console, FakeAdmin, install_retired_main, srv  # noqa: F401
 from test_m17_pr8_become import fake_private, iso, win_target, windows_bed  # noqa: F401
 from test_m17_pr8_round1_prepare import prepared_xml
+from test_m17_pr8_round3_confirm import pair_the_client
 
 # ── R6: 준비된 포트는 실행 직전에 다시 읽는다 ──────────────────────────────────────────
 
@@ -46,6 +47,7 @@ def test_r8_a_refusal_at_retirement_time_rolls_the_target_back_and_cancels_the_h
     from test_e2e_handover import Bed
 
     bed = Bed(tmp_path, srv)
+    pair_the_client(bed, srv)  # 확정 전의 거절은 짝지은 인증이 있을 때만 믿는다(C2)
     srv.app.handover_windows_problem = lambda: None  # 제안 때는 준비돼 있었다
 
     def removed_meanwhile() -> None:  # DB 를 내준 뒤 · 확인을 보내기 전에 준비된 작업이 사라졌다
@@ -68,6 +70,7 @@ def test_r8_the_old_coordinator_cancels_by_itself_when_the_targets_abort_never_a
     from test_e2e_handover import Bed
 
     bed = Bed(tmp_path, srv)
+    pair_the_client(bed, srv)  # 확정 전의 거절은 짝지은 인증이 있을 때만 믿는다(C2)
     srv.app.handover_windows_problem = lambda: None
 
     def lost(*args, **kwargs):
@@ -91,6 +94,7 @@ def test_r8_the_runner_log_says_the_reason_and_the_command_not_only_the_code(srv
     from test_e2e_handover import Bed
 
     bed = Bed(tmp_path, srv)
+    pair_the_client(bed, srv)  # 확정 전의 거절은 짝지은 인증이 있을 때만 믿는다(C2)
     srv.app.handover_windows_problem = lambda: None
     bed.hooks["confirm_marked"] = lambda: setattr(
         srv.app, "handover_windows_problem", lambda: "no task com.remote-ci-monitor.worker"

@@ -372,6 +372,8 @@ class HandoverRunner:
         self._finishing = False
         self._boxes: dict[str, bytes] | None = None
         self._lock_fd: int | None = None
+        #: 확인을 보냈거나 보내는 중이다 — 디스크 기록이 흔들려도 이 러너는 안다(C3)
+        self._confirm_boundary = False
         existing = _read_run(self._run_path)
         if existing is not None:
             self.state: dict[str, Any] = existing
@@ -600,6 +602,8 @@ class HandoverRunner:
         켜져 있거나 읽지 못한다. 읽지 못하는 것을 「안 보냈다」로 읽지 않는다."""
         if self.state.get("step") != STEP_COMMIT:
             return False
+        if self._confirm_boundary:  # mutcheck: win-confirm-boundary-not-in-memory
+            return True
         try:
             doc = read_json_file(self.server_data_dir / IN_FILE)
         except OSError:
@@ -1384,11 +1388,20 @@ class HandoverRunner:
             return
         hid = self.hid
         to_url = str(self.state["to_url"])
-        update_in_file(data, confirm_sent=True, old_main_last_seen=self.state.get("a_last_seen"))
+        # 보낸다는 사실을 보내기 **전에** 남긴다 — 못 남겼으면(`None` 이거나 예외) 보내지 않는다.
+        # 보낸 뒤의 지역 오류가 되돌림이 되지 않게 메모리에도 같은 경계를 둔다(C3)
+        marked = update_in_file(
+            data, confirm_sent=True, old_main_last_seen=self.state.get("a_last_seen")
+        )
+        unrecorded = marked is None or marked.get("confirm_sent") is not True
+        if unrecorded:  # mutcheck: win-confirm-sent-unrecorded
+            raise OSError("cannot record that the confirm is about to be sent")
+        self._confirm_boundary = True
         self.deps.stage("confirm_marked")
         proof = ch.confirm_proof((data / "pair.key").read_bytes(), hid, to_url)
         said = -UNREACHABLE_LOG_SECONDS
         silent_since: float | None = None  # 답이 없거나 5xx 인 채로 흐른 시간의 시작
+        unverified_since: float | None = None  # 증명 없는 거절을 처음 받은 때
         while True:
             try:
                 answer = self.client.handover_confirm({"id": hid, "proof": proof})
@@ -1422,10 +1435,25 @@ class HandoverRunner:
                     self._sleep(RETRY_SECONDS)
                     continue
                 if e.status == 409 and code == "handover_not_prepared":
-                    # 은퇴를 확정하기 전의 확실한 거절이다(A 가 이 교체를 접었다) — 까닭과 명령을
-                    # 로그에 남기고 되돌린다(R8)
-                    self._log(f"handover {hid}: the old coordinator cannot retire — {e.message}")
-                    raise _Rollback(CODE_OLD_NOT_PREPARED) from e
+                    # 은퇴를 확정하기 전의 확실한 거절이다(A 가 이 교체를 접었다) — 그러나 짝지은
+                    # 거절 인증(`reject_verified`)이 있어야 믿는다. 증명이 없으면 다른 모호한 답처럼
+                    # 기다리며 다시 묻는다(C2)
+                    if e.reject_verified is True:  # mutcheck: win-late-refusal-unverified-trusted
+                        self._log(
+                            f"handover {hid}: the old coordinator cannot retire — {e.message}"
+                        )
+                        raise _Rollback(CODE_OLD_NOT_PREPARED) from e
+                    self._log(
+                        f"handover {hid}: a refusal that cannot be verified — asking again, "
+                        "nothing is rolled back"
+                    )
+                    if unverified_since is None:
+                        unverified_since = now
+                    if now - unverified_since >= CONFIRM_GIVE_UP_SECONDS:
+                        self._leave_run("an unverified refusal for as long as the grace period")
+                        return
+                    self._sleep(RETRY_SECONDS)
+                    continue
                 # 확인을 보낸 뒤라 A 는 은퇴했을 수 있다 — 되돌리면 어느 쪽도 못 선다
                 # mutcheck: m9-commit-refusal-rolls-back
                 self._leave_run(f"the old coordinator answered {e.status} ({code or e.message})")
@@ -1458,9 +1486,12 @@ class HandoverRunner:
         failing_since: float | None = None
         while True:
             try:
-                update_in_file(
+                done = update_in_file(
                     data, retired_proof=proof, old_main_last_seen=self.state.get("a_last_seen")
                 )
+                if done is None or done.get("retired_proof") != proof:
+                    # 읽지 못해 쓰지 못했다(예외가 없다) — 증명을 남기지 못한 것이다(C3)
+                    raise OSError("the proof could not be recorded")
                 return
             except OSError as e:
                 now = self.deps.mono_fn()
