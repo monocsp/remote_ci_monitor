@@ -610,6 +610,7 @@ class CoordinatorsMixin:
             return
         if self._merge_busy:
             return
+        self._reopen_stale_closing()
         row = self.store.handover_row()
         if row is None or row.get("kind") != ch.KIND_MERGE or row.get("state") != ch.MERGING:
             return
@@ -781,6 +782,11 @@ class CoordinatorsMixin:
                     f"'{doc.get('name')}' on {to_url} is not used; revoke it there"
                 )
                 return
+            if not self._close_admission(hid, to_url, auto):
+                # 마지막 점검에서 잡이 보였다 — 서브가 되지 않고 다음 고리에서 다시 본다(M1)
+                with self._merge_lock:
+                    self._merge_doc = pending
+                return
             try:
                 self._join(hid, to_url, doc)
             except Exception as e:  # noqa: BLE001 — 이 메인은 하던 일을 한다
@@ -789,17 +795,18 @@ class CoordinatorsMixin:
                     f"'{doc.get('name')}' was issued there: revoke it"
                 )
                 self._merge_info = None
-                if not auto:
+                if auto:
+                    self._open_admission(hid)  # 닫았던 문을 도로 연다
+                else:
                     self._cancel(  # type: ignore[attr-defined]
                         hid, code=CODE_JOIN_FAILED, outcome="failed"
                     )
                 return
-            if not auto:
-                with self.store.handover_tx() as tx:
-                    cur = tx.row
-                    if cur is not None and cur.get("id") == hid:
-                        cur["state"] = ch.RETIRED
-                        tx.put(cur)
+            with self.store.handover_tx() as tx:
+                cur = tx.row
+                if cur is not None and cur.get("id") == hid:
+                    cur["state"] = ch.RETIRED
+                    tx.put(cur)
         self._merge_info = None
         self._handover_retired_here = True  # type: ignore[attr-defined]
         self.log(f"merge {hid}: this computer is now a worker of {to_url}")
@@ -809,6 +816,74 @@ class CoordinatorsMixin:
         )
         self._changed()  # type: ignore[attr-defined]
         self._finished("retired", None)  # type: ignore[attr-defined]
+
+    def _close_admission(self, hid: str, to_url: str, auto: bool) -> bool:
+        """마지막 빈 점검과 서브가 되는 일 사이에 잡을 받지 않게 닫는다(M1). 점검과 닫기가 한
+        트랜잭션(`BEGIN IMMEDIATE`)이라 그 사이에 들어올 잡이 없다. 닫힌 동안 HTTP 관문(합치는
+        중)과 저장소(`closing`)가 모두 잡을 막는다. 잡이 보이면 닫지 않고 거짓이다."""
+        with self.store.handover_tx() as tx:
+            cur = tx.row
+            if auto:
+                if cur is not None:
+                    return False
+                row: dict[str, Any] = {
+                    "v": 2,
+                    "kind": ch.KIND_MERGE,
+                    "id": hid,
+                    "state": ch.MERGING,
+                    "to_url": to_url,
+                    "started_at": iso(self.now_fn()),
+                    "by": "auto",
+                    "auto": True,
+                    "prior_paused": tx.paused_raw(),
+                }
+            else:
+                if cur is None or cur.get("id") != hid or cur.get("state") != ch.MERGING:
+                    return False
+                row = dict(cur)
+            # mutcheck: m1-close-without-recheck
+            if not self._merge_idle():
+                return False
+            row["closing"] = True
+            tx.put(row)
+        self._changed()  # type: ignore[attr-defined]
+        return True
+
+    def _open_admission(self, hid: str) -> None:
+        """자동 합치기가 접었다 — 닫았던 행을 지워 잡을 다시 받는다. 다른 행이면 건드리지 않는다."""
+        with self.store.handover_tx() as tx:
+            if tx.row is not None and tx.row.get("id") == hid and tx.row.get("auto"):
+                tx.clear()
+        self._changed()  # type: ignore[attr-defined]
+
+    def _reopen_stale_closing(self) -> None:
+        """서버가 서브가 되는 도중 죽었다면 닫힌 행이 남는다 — 다시 켜졌을 때 열어 준다(M1). 서브가
+        되는 중인 스레드가 `_handover_lock` 을 쥐고 있으면 건드리지 않는다."""
+        if self._merge_doc is not None or self._merge_busy:
+            return
+        row = self.store.handover_row()
+        if row is None or row.get("kind") != ch.KIND_MERGE or not row.get("closing"):
+            return
+        if not self._handover_lock.acquire(blocking=False):
+            return
+        try:
+            if read_marker(self.config.data_dir) is not None:
+                return  # 이미 서브가 됐다 — 은퇴 쪽이 마친다
+            with self.store.handover_tx() as tx:
+                cur = tx.row
+                if cur is None or cur.get("id") != row.get("id") or not cur.get("closing"):
+                    return
+                if cur.get("state") != ch.MERGING:
+                    return
+                if cur.get("auto"):
+                    tx.clear()
+                else:
+                    cur.pop("closing", None)
+                    tx.put(cur)
+            self.log(f"merge {row.get('id')}: reopened after an interrupted join")
+        finally:
+            self._handover_lock.release()
+        self._changed()  # type: ignore[attr-defined]
 
     def _join(self, hid: str, to_url: str, doc: dict[str, Any]) -> None:
         """받은 토큰으로 `worker.toml` 을 쓰고 워커 서비스를 올린 뒤 표식을 쓴다(표식이 맨

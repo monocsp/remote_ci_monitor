@@ -7119,12 +7119,19 @@ class Store:
         if row is None:
             return
         try:
-            state = json.loads(row["value"]).get("state")
+            doc = json.loads(row["value"])
+            state = doc.get("state")
+            closing = bool(doc.get("closing"))
         except (ValueError, AttributeError):
             return
         gated = (handover_rules.SEALED, handover_rules.PENDING, handover_rules.RETIRED)
         if state in gated:  # mutcheck: m9-store-allows-job-after-seal
             raise StoreError("this coordinator is handing over — no new jobs")
+        # 합치기가 마지막 빈 점검을 마치고 서브가 되는 사이(`closing`)에는 잡 행을 넣지 않는다(M1)
+        if (
+            state == handover_rules.MERGING and closing
+        ):  # mutcheck: m1-store-allows-job-while-closing
+            raise StoreError("this coordinator is merging — no new jobs")
 
     @contextlib.contextmanager
     def handover_tx(self) -> Iterator[HandoverTx]:
