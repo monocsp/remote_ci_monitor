@@ -4277,8 +4277,28 @@ def _prepare(args: argparse.Namespace, world: World) -> int:
     if why is not None:
         _say(world, f"rcm: cannot ask for the administrator step: {why} — nothing was done")
         return EXIT_FAILED
+    from remote_ci_monitor import config_lock
+
     try:
-        outcome = world.run_here(request) if world.is_elevated() else world.elevate(request)
+        # 승인을 기다리는 동안도 설정 잠금을 쥔다 — 서버 설치와 같다(R7). 이미 쥐고 있으면 기다리지
+        # 않고 거절한다
+        with config_lock.hold(
+            config,
+            say=lambda line: _say(world, f"rcm: {line}"),
+            required=True,
+            stop=lambda: True,
+        ):  # mutcheck: win-prepare-skips-the-config-lock
+            outcome = world.run_here(request) if world.is_elevated() else world.elevate(request)
+    except config_lock.Interrupted:
+        _say(
+            world,
+            f"rcm: another setup is running: it holds the lock of {config} — wait for it to "
+            "finish, then run the command again (nothing was done)",
+        )
+        return EXIT_FAILED
+    except config_lock.CannotLock as e:
+        _say(world, f"rcm: {e} — nothing was done")
+        return EXIT_FAILED
     except KeyboardInterrupt:
         _say(world, "\nrcm: interrupted — the administrator step may have finished")
         return EXIT_INTERRUPTED

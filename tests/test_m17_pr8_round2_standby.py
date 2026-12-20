@@ -85,22 +85,22 @@ def test_r4_a_plain_task_is_still_started_by_its_registration_trigger(pd, sec):
 
 
 @pytest.fixture
-def home(tmp_path):
+def khome(tmp_path):
     folder = tmp_path / "home"
     folder.mkdir()
     return {"USERPROFILE": str(folder), "HOME": str(folder)}
 
 
-def at(home) -> dict:
+def at(khome) -> dict:
     """활성 표시 함수에 넘길 자리 — 환경과 홈이 같은 임시 폴더를 가리킨다."""
-    return {"environ": home, "home": Path(home["USERPROFILE"])}
+    return {"environ": khome, "home": Path(khome["USERPROFILE"])}
 
 
-def keep(tmp_path, spawner, config, home, role="serve", **kw) -> int:
+def keep(tmp_path, spawner, config, khome, role="serve", **kw) -> int:
     return worker_keeper.run(
         config,
         role=role,
-        environ=home,
+        environ=khome,
         spawn=spawner,
         clock=spawner.clock,
         sleep=spawner.clock.sleep,
@@ -111,54 +111,54 @@ def keep(tmp_path, spawner, config, home, role="serve", **kw) -> int:
 
 @pytest.mark.parametrize("role", ["worker", "serve"])
 def test_r4_a_standby_keeper_whose_config_is_there_but_is_not_activated_starts_nothing(
-    tmp_path, home, role
+    tmp_path, khome, role
 ):
     cfg = tmp_path / "server.toml"
     cfg.write_text("[server]\n", encoding="utf-8")  # 옛 설치가 남긴 낡은 설정
     spawner = Spawner(Clock(), [(0.0, 0)])
-    assert keep(tmp_path, spawner, str(cfg), home, role=role, standby=True) == 0
+    assert keep(tmp_path, spawner, str(cfg), khome, role=role, standby=True) == 0
     assert spawner.started == []
 
 
-def test_r4_an_activated_standby_keeper_runs_like_a_plain_one(tmp_path, home):
+def test_r4_an_activated_standby_keeper_runs_like_a_plain_one(tmp_path, khome):
     cfg = tmp_path / "server.toml"
     cfg.write_text("[server]\n", encoding="utf-8")
-    worker_keeper.activate("serve", str(cfg), **at(home))
+    worker_keeper.activate("serve", str(cfg), **at(khome))
     spawner = Spawner(Clock(), [(0.0, 0)])
-    assert keep(tmp_path, spawner, str(cfg), home, standby=True) == 0
+    assert keep(tmp_path, spawner, str(cfg), khome, standby=True) == 0
     assert [a[3] for a in spawner.argv] == ["serve"]
 
 
-def test_r4_an_activation_for_another_config_or_role_does_not_turn_this_one_on(tmp_path, home):
+def test_r4_an_activation_for_another_config_or_role_does_not_turn_this_one_on(tmp_path, khome):
     cfg = tmp_path / "server.toml"
     cfg.write_text("[server]\n", encoding="utf-8")
-    worker_keeper.activate("serve", str(tmp_path / "other.toml"), **at(home))
-    worker_keeper.activate("worker", str(cfg), **at(home))
+    worker_keeper.activate("serve", str(tmp_path / "other.toml"), **at(khome))
+    worker_keeper.activate("worker", str(cfg), **at(khome))
     spawner = Spawner(Clock(), [(0.0, 0)])
-    assert keep(tmp_path, spawner, str(cfg), home, standby=True) == 0
+    assert keep(tmp_path, spawner, str(cfg), khome, standby=True) == 0
     assert spawner.started == []
 
 
-def test_r4_the_activation_is_written_private_and_removed_by_deactivate(tmp_path, home):
+def test_r4_the_activation_is_written_private_and_removed_by_deactivate(tmp_path, khome):
     cfg = str(tmp_path / "worker.toml")
-    path = worker_keeper.activation_file("worker", **at(home))
+    path = worker_keeper.activation_file("worker", **at(khome))
     assert not path.exists()
-    worker_keeper.activate("worker", cfg, **at(home))
-    assert path.is_file() and worker_keeper.is_active("worker", cfg, **at(home))
+    worker_keeper.activate("worker", cfg, **at(khome))
+    assert path.is_file() and worker_keeper.is_active("worker", cfg, **at(khome))
     if sys.platform != "win32":
         assert os.stat(path).st_mode & 0o077 == 0
-    assert not worker_keeper.is_active("serve", cfg, **at(home))  # 역할마다 따로다
-    worker_keeper.deactivate("worker", **at(home))
-    assert not path.exists() and not worker_keeper.is_active("worker", cfg, **at(home))
-    worker_keeper.deactivate("worker", **at(home))  # 없어도 조용하다
+    assert not worker_keeper.is_active("serve", cfg, **at(khome))  # 역할마다 따로다
+    worker_keeper.deactivate("worker", **at(khome))
+    assert not path.exists() and not worker_keeper.is_active("worker", cfg, **at(khome))
+    worker_keeper.deactivate("worker", **at(khome))  # 없어도 조용하다
 
 
-def test_r4_an_activation_that_cannot_be_read_does_not_count(tmp_path, home):
+def test_r4_an_activation_that_cannot_be_read_does_not_count(tmp_path, khome):
     cfg = str(tmp_path / "server.toml")
-    path = worker_keeper.activation_file("serve", **at(home))
+    path = worker_keeper.activation_file("serve", **at(khome))
     path.parent.mkdir(parents=True, exist_ok=True)
     path.mkdir()  # 읽을 수 없는 꼴
-    assert not worker_keeper.is_active("serve", cfg, **at(home))
+    assert not worker_keeper.is_active("serve", cfg, **at(khome))
 
 
 # ── 이미 등록된 대기 작업과 보통 작업은 서로의 쌍둥이다(R7) ──────────────────────────
@@ -353,3 +353,102 @@ def test_r6_only_the_ports_with_live_rules_are_listed(pd, sec):
     rules = {n: expected_rule(n) for n in ("rcm-tcp-9100", "rcm-tcp-9101", "rcm-mdns")}
     del rules["rcm-tcp-9100"]
     assert install.prepared_ports_live(pd.env, read_rule=reader(rules)) == [9101]
+
+
+# ── R7: --prepare 도 설정 잠금을 쥐고, 준비한 뒤의 보통 설치가 그 작업을 거절하지 않는다 ─────────
+
+from remote_ci_monitor import setup as rcm_setup  # noqa: E402
+from test_m17_pr7_round6_setup import Locks, locks  # noqa: E402,F401
+from test_m17_pr7_setup import LABEL, PORT, Win, home, no_commands  # noqa: E402,F401
+
+
+def prepare_argv(win, which="main") -> list[str]:
+    cfg = win.config if which == "main" else win.config.with_name("worker.toml")
+    argv = ["--prepare", which, "--config", str(cfg), "--yes"]
+    return [*argv, "--port", str(PORT)] if which == "main" else argv
+
+
+def test_r7_prepare_holds_the_config_lock_through_the_administrator_wait(
+    home, tmp_path, locks, no_commands
+):
+    seen: list[bool] = []
+
+    def watching(req):
+        seen.append(str(win.config) in locks.held)
+        return elevated.Outcome(0, ["prepared"], ["prepared"])
+
+    win = Win(tmp_path, outcome=watching)
+    args = rcm_setup.build_parser().parse_args(prepare_argv(win))
+    assert rcm_setup.run(args, win.world) == 0
+    assert seen == [True], "the lock was not held while the administrator step ran"
+    assert locks.log[0][:2] == ("take", True) and locks.log[-1] == ("release",)
+    assert not locks.held
+
+
+def test_r7_a_second_setup_that_finds_the_lock_taken_is_refused_not_queued(
+    home, tmp_path, locks, no_commands
+):
+    win = Win(tmp_path)
+    locks.held.add(str(win.config))
+    args = rcm_setup.build_parser().parse_args(prepare_argv(win))
+    assert rcm_setup.run(args, win.world) == 1
+    assert "another setup is running" in win.text and win.requests == []
+
+
+def test_r7_a_normal_server_setup_accepts_the_standby_task_prepare_left_behind(
+    home, tmp_path, no_commands
+):
+    config = Win(tmp_path).config
+    standby = core.task_xml(
+        command=PYTHONW,
+        arguments=core.keeper_arguments(config, "serve", standby=True),
+        user=SID,
+        label=LABEL,
+        role="server",
+    )
+    win = Win(tmp_path, xml=standby)
+    assert win.setup("coordinator") == 0, win.text
+    assert "differ" not in win.text
+    (req,) = win.requests
+    assert [t.label for t in req.tasks] == [LABEL]  # 보통 작업으로 바꿔 등록하라고 요청한다
+
+
+def test_r7_a_foreign_task_of_that_name_is_still_refused_by_the_precheck(
+    home, tmp_path, no_commands
+):
+    config = Win(tmp_path).config
+    foreign = core.task_xml(
+        command=r"C:\Evil\pythonw.exe",
+        arguments=core.keeper_arguments(config, "serve", standby=True),
+        user=SID,
+        label=LABEL,
+        role="server",
+    )
+    win = Win(tmp_path, xml=foreign)
+    assert win.setup("coordinator") == 1
+    assert "differ" in win.text and win.requests == []
+
+
+def test_r7_the_elevated_step_replaces_a_standby_server_task_with_the_plain_one(pd, sec):
+    world = FakeWorld()
+    world.tasks[SERVER] = standby_xml(standby=True)
+    out = go(pd, world, request(tasks=(spec(),)))
+    assert out.code == 0, out.lines
+    facts = core.task_facts(world.tasks[SERVER])
+    assert core.keeper_line(facts.arguments) == core.KeeperLine("serve", False, SERVER_CFG)
+    assert [c[:2] for c in world.calls if c[0] == "task_create"] == [("task_create", SERVER)]
+
+
+def test_r7_a_standby_task_of_another_account_is_not_replaced_by_the_elevated_step(pd, sec):
+    world = FakeWorld()
+    other = core.task_xml(
+        command=PYTHONW,
+        arguments=core.keeper_arguments(SERVER_CFG, "serve", standby=True),
+        user="S-1-5-21-9-9-9-9",
+        label=SERVER,
+        role="server",
+    )
+    world.tasks[SERVER] = other
+    out = go(pd, world, request(tasks=(spec(),)))
+    assert out.code == 1 and world.tasks[SERVER] == other
+    assert [c for c in world.calls if c[0] == "task_create"] == []
