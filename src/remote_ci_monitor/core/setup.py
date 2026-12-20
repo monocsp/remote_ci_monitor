@@ -233,8 +233,6 @@ _FIREWALL_OF = {"Private": "Private", "DomainAuthenticated": "Domain"}
 _CATEGORIES = {0: "Public", 1: "Private", 2: "DomainAuthenticated"}
 _GPO = {0: "False", 1: "True", 2: "NotConfigured"}
 _PROFILE_BITS = {"Domain": 1, "Private": 2, "Public": 4}
-#: 찾기의 답이 오는 임시 포트의 범위 — 이보다 낮은 고정 포트만 막는 규칙은 답을 막지 않는다
-_EPHEMERAL_FLOOR = 49152
 #: Windows 방화벽 자신의 제품 이름 — 그 밖의 제품이 `SecurityCenter2` 에 있으면 제3자 방화벽이다
 _OWN_FIREWALL = ("windows firewall", "windows defender firewall")
 
@@ -252,6 +250,13 @@ class NetworkInterface:
     ipv4: tuple[str, ...]
     gateway: bool
     category: str | None
+    #: 숨은 어댑터인가(`Get-NetAdapter -IncludeHidden`)
+    hidden: bool = False
+    #: 이 어댑터의 색인에 맞은 IP 설정 · 연결 프로필의 수 — 하나여야 맞춘 것이다(스크립트가 센다)
+    cfg_count: int = 1
+    profile_count: int | None = None
+    #: IP 설정이 말하는 어댑터의 GUID — 있으면 어댑터의 것과 같아야 한다
+    cfg_guid: str | None = None
 
 
 @dataclass(frozen=True)
@@ -317,8 +322,11 @@ def _text(value: Any, what: str) -> str:
     return value
 
 
-def _flag(value: Any, what: str) -> bool:
-    """참 · 거짓. 목록(`IPv4DefaultGateway`)은 비었는지로 읽는다."""
+def _flag(value: Any, what: str, *, required: bool = False) -> bool:
+    """참 · 거짓. 목록(`IPv4DefaultGateway`)은 비었는지로 읽는다. `required` 면 `null` 은 모르는
+    값이다 — 거짓으로 읽지 않는다."""
+    if required and value is None:
+        raise ValueError(f"{what} is missing")
     if isinstance(value, bool):
         return value
     if isinstance(value, int) and value in (0, 1):
@@ -394,6 +402,41 @@ def _profile_set(value: Any) -> frozenset[str]:
     return frozenset(names)
 
 
+#: 규칙의 `Protocol` — 이름이거나 번호다. 그 밖의 글은 모르는 프로토콜이다
+_PROTOCOLS = ("any", "tcp", "udp", "icmpv4", "icmpv6", "igmp", "gre", "esp", "ah", "l2tp")
+
+
+def _protocol(value: Any) -> str:
+    if isinstance(value, bool) or value is None:
+        raise ValueError("a rule protocol it does not know")
+    if isinstance(value, int):
+        if not 0 <= value <= 255:
+            raise ValueError("a rule protocol it does not know")
+        return str(value)
+    if not isinstance(value, str):
+        raise ValueError("a rule protocol it does not know")
+    word = value.strip()
+    if word.lower() in _PROTOCOLS or (word.isdigit() and int(word) <= 255):
+        return word
+    raise ValueError("a rule protocol it does not know")
+
+
+def _port_spec(value: Any) -> str:
+    if value is None:
+        raise ValueError("a rule port is missing")
+    if isinstance(value, list):
+        return ",".join(str(p) for p in value)
+    if isinstance(value, bool) or not isinstance(value, (str, int)):
+        raise ValueError("a rule port it does not know")
+    return str(value)
+
+
+def _product(value: Any) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("a firewall product has no name")
+    return value
+
+
 def parse_network_view(raw: str) -> NetworkView:
     """`rcm setup` 의 망 조회가 낸 JSON 글. 읽을 수 없거나 모르는 값이 있으면 `ValueError` —
     부르는 쪽은 그것을 「모른다」(`windows_unsure`)로 읽는다. 객체 하나 · 빈 값 · 정수 열거형 ·
@@ -410,16 +453,23 @@ def parse_network_view(raw: str) -> NetworkView:
             raise ValueError("an interface is not an object")
         ips = one.get("ipv4")
         addresses = [ips] if isinstance(ips, str) else _items(ips, "an interface's addresses")
+        guid_of = one.get("cfg_guid")
+        if guid_of is not None and not isinstance(guid_of, str):
+            raise ValueError("an interface configuration guid is not text")
         interfaces.append(
             NetworkInterface(
                 guid=_text(one.get("guid", ""), "an interface guid"),
                 index=_int(one.get("index"), "an interface index"),
                 alias=_text(one.get("alias"), "an interface name"),
                 kind=_int(one.get("type"), "an interface type"),
-                up=_flag(one.get("up"), "an interface state"),
+                up=_flag(one.get("up"), "an interface state", required=True),
                 ipv4=tuple(_text(a, "an address") for a in addresses if a),
-                gateway=_flag(one.get("gateway"), "a gateway"),
+                gateway=_flag(one.get("gateway"), "a gateway", required=True),
                 category=_category(one.get("category")),
+                hidden=_flag(one.get("hidden"), "an adapter's hidden flag", required=True),
+                cfg_count=_int(one.get("cfg_count"), "an interface configuration count"),
+                profile_count=_int(one.get("profile_count"), "an interface profile count"),
+                cfg_guid=guid_of or None,
             )
         )
     firewall = []
@@ -437,20 +487,19 @@ def parse_network_view(raw: str) -> NetworkView:
                 unicast=_gpo(one.get("unicast"), "AllowUnicastResponseToMulticast"),
             )
         )
+    if "rules" not in doc:  # 빈 목록과 달리 「읽지 못함」이다
+        raise ValueError("the block rule list is missing")
     rules = []
-    for one in _items(doc.get("rules"), "the block rule list"):
+    for one in _items(doc["rules"], "the block rule list"):
         if not isinstance(one, dict):
             raise ValueError("a firewall rule is not an object")
-        port = one.get("local_port", "Any")
-        if isinstance(port, list):
-            port = ",".join(str(p) for p in port)
         rules.append(
             BlockRule(
-                name=str(one.get("name", "")),
-                profiles=_profile_set(one.get("profile", "Any")),
-                protocol=str(one.get("protocol", "Any")),
-                program=str(one.get("program", "Any")),
-                local_port=str(port),
+                name=_text(one.get("name"), "a firewall rule name"),
+                profiles=_profile_set(one.get("profile")),
+                protocol=_protocol(one.get("protocol")),
+                program=_text(one.get("program"), "a firewall rule program"),
+                local_port=_port_spec(one.get("local_port")),
             )
         )
     products: tuple[str, ...] | None
@@ -463,24 +512,31 @@ def parse_network_view(raw: str) -> NetworkView:
             if isinstance(raw_products, str)
             else _items(raw_products, "the firewall product list")
         )
-        products = tuple(_text(p, "a firewall product name") for p in listed if p)
+        products = tuple(_product(p) for p in listed)
     return NetworkView(tuple(interfaces), tuple(firewall), tuple(rules), products)
 
 
-def _only_low_ports(spec: str) -> bool:
-    """로컬 포트 조건이 임시 포트(49152~)에 닿지 않는 고정 포트만인가. `Any` · 모르는 글(`RPC`)은
-    아니다 — 그런 규칙은 답을 막을 수 있다."""
+def _port_hit(spec: str, port: int | None) -> bool:
+    """규칙의 로컬 포트 조건이 찾기의 응답(UDP, 질의 소켓의 지역 포트)을 막을 수 있나(§4.6, WM113 ·
+    WM162). 5353 만 막는 규칙은 mDNS 듣기 포트의 것이라 응답 포트가 아니다 — 보지 않는다. `port` 를
+    모르면(None) 5353 말고는 모두 막을 수 있는 규칙이다. `Any` · 모르는 글(`RPC`)도 그렇다."""
     tokens = [t for t in re.split(r"[,\s]+", spec.strip()) if t]
-    if not tokens or any(t.lower() in ("any", "*") for t in tokens):
+    if not tokens:
+        return True  # 조건을 읽지 못했다
+    if all(t == "5353" for t in tokens):
         return False
+    if port is None:
+        return True
     for token in tokens:
+        if token.lower() in ("any", "*"):
+            return True
         match = re.fullmatch(r"(\d{1,5})(?:-(\d{1,5}))?", token)
         if match is None:
-            return False
-        high = int(match.group(2) or match.group(1))
-        if high >= _EPHEMERAL_FLOOR:
-            return False
-    return True
+            return True  # 모르는 낱말 — 막지 않는다고 말할 수 없다
+        low, high = int(match.group(1)), int(match.group(2) or match.group(1))
+        if low <= port <= high:
+            return True
+    return False
 
 
 def _same_program(a: str, b: str) -> bool:
@@ -489,8 +545,10 @@ def _same_program(a: str, b: str) -> bool:
     return ntpath.normcase(ntpath.normpath(a)) == ntpath.normcase(ntpath.normpath(b))
 
 
-def _rule_hits(rule: BlockRule, profile: str, pythons: Sequence[str]) -> bool:
-    """이 차단 규칙이 그 프로필에서 rcm 의 찾기 응답(UDP, 임시 포트)을 막을 수 있나."""
+def _rule_hits(
+    rule: BlockRule, profile: str, pythons: Sequence[str], local_port: int | None = None
+) -> bool:
+    """이 차단 규칙이 그 프로필에서 rcm 의 찾기 응답(UDP, 질의 소켓의 지역 포트)을 막을 수 있나."""
     if rule.protocol.strip().lower() not in ("udp", "any", "17"):
         return False
     if profile not in rule.profiles:
@@ -500,21 +558,57 @@ def _rule_hits(rule: BlockRule, profile: str, pythons: Sequence[str]) -> bool:
         _same_program(program, python) for python in pythons
     ):
         return False
-    return not _only_low_ports(rule.local_port)
+    return _port_hit(rule.local_port, local_port)
+
+
+def _reconcile(
+    view: NetworkView, inventory: Sequence[tuple[int, str]] | None
+) -> tuple[dict[int, list[NetworkInterface]], list[str]]:
+    """어댑터를 색인으로 묶고, 찾기가 아는 활성 인터페이스(`inventory`: 색인 · 주소)가 조회에 하나씩
+    맞는지 본다. 둘이 다르면 어느 인터페이스를 건너뛰었는지 알 수 없다(§4.6, 검토 1.2)."""
+    by_index: dict[int, list[NetworkInterface]] = {}
+    for nic in view.interfaces:
+        by_index.setdefault(nic.index, []).append(nic)
+    reasons: list[str] = []
+    active = {index for index, _ in (inventory or ())}
+    for index, group in by_index.items():
+        if len(group) > 1 and (any(n.up for n in group) or index in active):
+            names = ", ".join(n.alias for n in group)
+            reasons.append(f"{names} share the interface index {index}; they cannot be told apart")
+    for index, address in inventory or ():
+        group = by_index.get(index, [])
+        if len(group) != 1:
+            reasons.append(
+                f"the active interface {address} (index {index}) cannot be matched to one "
+                "adapter in the network view"
+            )
+        elif address not in group[0].ipv4:
+            reasons.append(
+                f"{group[0].alias} is up with {address}, which its IP configuration does not list"
+            )
+    return by_index, reasons
 
 
 def windows_main_verdict(
-    view: NetworkView | None, queried: Sequence[str], pythons: Sequence[str]
+    view: NetworkView | None,
+    queried: Sequence[str],
+    pythons: Sequence[str],
+    *,
+    local_port: int | None = None,
+    inventory: Sequence[tuple[int, str]] | None = None,
 ) -> WindowsVerdict:
     """같은 망에서 메인을 못 찾은 Windows 컴퓨터가 「메인 없음」을 믿어도 되나(§4.6 의 셋째
     조건까지, 첫째는 찾기가 오류 없이 끝났다는 것으로 `first_role_proposal` 이 본다).
 
-    - 센 인터페이스: 켜져 있고 IPv4 가 있으며 루프백 · 가상(53) · 터널(131)이 아니다. 연결 프로필도
-      기본 게이트웨이도 없으면 뺀다(WSL 의 `vEthernet`). 게이트웨이는 있는데 프로필이 없으면(식별
-      중) 믿을 수 없다. 센 것이 없거나 하나라도 Public 이거나 찾기가 질의를 보낸 곳(`queried`)에
-      없으면 믿을 수 없다.
+    - 센 인터페이스: 켜져 있고 IPv4 가 있으며 루프백 · 가상(53) · 터널(131)이 아니다. 링크 로컬
+      (169.254)만 가진 켜진 어댑터도 센다 — 연결 프로필도 기본 게이트웨이도 없으면(WSL 의
+      `vEthernet`) 뺀다. 게이트웨이는 있는데 프로필이 없으면(식별 중) 믿을 수 없다. 센 것이 없거나
+      하나라도 Public 이거나 찾기가 질의를 **보낸** 곳(`queried`)에 없으면 믿을 수 없다. 켜진
+      어댑터의 IP 설정이 정확히 하나로 맞지 않거나 프로필이 둘 이상 맞거나 GUID 가 다르거나
+      `inventory`(찾기가 아는 활성 인터페이스)가 조회와 맞지 않으면 믿을 수 없다.
     - 방화벽: 센 인터페이스의 프로필마다 꺼져 있거나, 들어오는 연결 전부 차단이 아니고 멀티캐스트
-      유니캐스트 응답을 허용하고 rcm 의 응답을 막는 켜진 UDP 차단 규칙이 없다.
+      유니캐스트 응답을 허용하고 rcm 의 응답(질의 소켓의 지역 포트 `local_port`)을 막는 켜진 UDP
+      차단 규칙이 없다. 포트를 모르면 5353 만 막는 규칙 말고는 막을 수 있는 규칙으로 본다.
     - 제3자 방화벽이 있거나 `SecurityCenter2` 를 읽지 못했으면 믿을 수 없다.
 
     `reasons` 는 믿을 수 없는 까닭 한 줄씩이고, 비어 있으면 믿는다."""
@@ -527,12 +621,29 @@ def windows_main_verdict(
         others = [p for p in view.products if p.strip().lower() not in _OWN_FIREWALL]
         if others:
             reasons.append(f"a firewall from another vendor is installed ({', '.join(others)})")
+    _by_index, found = _reconcile(view, inventory)
+    reasons.extend(found)
+    active = {index for index, _ in (inventory or ())}
     counted: list[NetworkInterface] = []
     for nic in view.interfaces:
-        usable = [a for a in nic.ipv4 if not a.startswith(("127.", "169.254."))]
-        if not nic.up or not usable or nic.kind == IF_TYPE_LOOPBACK:
+        if not nic.up or nic.kind == IF_TYPE_LOOPBACK:
             continue
         if nic.kind in IF_TYPES_NOT_COUNTED:  # mutcheck: win-first-main-counts-tunnel-interface
+            continue
+        if nic.cfg_count != 1:  # 설정을 못 맞추면 주소가 없는 것이 아니라 모르는 것이다
+            if not nic.hidden or nic.index in active:
+                reasons.append(
+                    f"{nic.alias} is up but its IP configuration was found {nic.cfg_count} times"
+                )
+            continue
+        if nic.profile_count is not None and nic.profile_count > 1:
+            reasons.append(f"{nic.alias} matches {nic.profile_count} network profiles")
+            continue
+        if nic.cfg_guid is not None and nic.cfg_guid.casefold() != nic.guid.casefold():
+            reasons.append(f"{nic.alias}: its IP configuration belongs to another adapter")
+            continue
+        usable = [a for a in nic.ipv4 if not a.startswith("127.")]
+        if not usable:
             continue
         if nic.category is None:
             if nic.gateway:  # mutcheck: win-first-main-ignores-unidentified-lan
@@ -569,7 +680,9 @@ def windows_main_verdict(
                     f"the {name} profile does not allow unicast replies to multicast queries"
                 )
             for rule in view.rules:
-                if _rule_hits(rule, name, pythons):  # mutcheck: win-first-main-ignores-block-rule
+                if _rule_hits(
+                    rule, name, pythons, local_port
+                ):  # mutcheck: win-first-main-ignores-block-rule
                     reasons.append(f"a firewall rule ({rule.name}) blocks inbound UDP on {name}")
     return WindowsVerdict(not reasons, tuple(reasons))
 

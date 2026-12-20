@@ -757,8 +757,17 @@ class World:
     #: Windows 에서 「메인 없음」을 믿어도 되나 보려고 읽는 망 · 방화벽 조회의 JSON(§4.6).
     #: 못 읽으면 `OSError`
     network_view: Callable[[], str] = field(default_factory=lambda: network_view)
-    #: 찾기가 질의를 보낸 인터페이스의 IPv4 주소 · rcm 의 Python 실행 파일(§4.6 3)
+    #: 찾기가 질의를 보낸 인터페이스의 IPv4 주소 · rcm 의 Python 실행 파일(§4.6 3). 찾기 결과가 보낸
+    #: 주소를 싣고 있으면(`ServerSearch.asked`) 그것이 앞선다 — 이 목록은 싣지 않은 결과의 길이다
     queried_ips: Callable[[], list[str]] = field(default_factory=lambda: _queried_ips)
+    #: 찾기가 아는 활성 인터페이스 (색인, IPv4 주소) — 망 조회가 하나씩 맞아야 한다(검토 1.2)
+    active_adapters: Callable[[], list[tuple[int, str]]] = field(
+        default_factory=lambda: _active_adapters
+    )
+    #: 이 컴퓨터에 등록된 rcm 지킴이 작업(Windows, 어느 라벨이든). 못 읽으면 `OSError`
+    windows_tasks: Callable[[], list[WindowsTask]] = field(
+        default_factory=lambda: scan_windows_tasks
+    )
     rcm_pythons: Callable[[], tuple[str, ...]] = field(default_factory=lambda: _rcm_pythons)
     #: 마지막 판정이 「믿을 수 없다」고 한 까닭(`_proposal_of` 가 채운다) — 묻기 전에 보여 준다
     unsure_reasons: tuple[str, ...] = ()
@@ -766,8 +775,10 @@ class World:
 
 # ── Windows 에서 「메인 없음」을 믿을 수 있나 — 망 · 방화벽 조회(M17 §4.6) ────────
 
-#: 읽기만 하는 PowerShell 한 번. `Get-NetAdapter` · `Get-NetIPConfiguration` ·
-#: `Get-NetConnectionProfile` 을 인터페이스 GUID 로 묶고 `Get-NetFirewallProfile -PolicyStore
+#: 읽기만 하는 PowerShell 한 번. `Get-NetAdapter -IncludeHidden` · `Get-NetIPConfiguration` ·
+#: `Get-NetConnectionProfile` 을 인터페이스 색인으로 묶되 몇 개가 맞았는지 세어 싣는다(하나만 맞아야
+#: 맞춘 것이고 여럿이 맞는 것을 하나로 고르지 않는다 — 판정이 본다). 설정이 말하는 GUID 도 싣는다.
+#: `Get-NetFirewallProfile -PolicyStore
 #: ActiveStore`(그룹 정책 · MDM 이 합쳐진 실제 값)와 켜진 UDP 차단 규칙, `SecurityCenter2` 의
 #: 방화벽 제품을 더해 JSON 으로 낸다. `netsh` 가 찍는 지역화된 글은 읽지 않는다. 결과는 표준
 #: 출력으로 온다(`winnet.PREAMBLE` 이 출력을 UTF-8 로 고정한다) — 한국어 별칭도 그대로다.
@@ -775,16 +786,21 @@ NETWORK_VIEW_SCRIPT = winnet.PREAMBLE + (
     r"""
 $cfg = @(Get-NetIPConfiguration -All)
 $profiles = @(Get-NetConnectionProfile)
-$ifs = @(Get-NetAdapter | ForEach-Object {
+$ifs = @(Get-NetAdapter -IncludeHidden | ForEach-Object {
   $a = $_
-  $c = $cfg | Where-Object { $_.InterfaceIndex -eq $a.InterfaceIndex } | Select-Object -First 1
-  $p = $profiles | Where-Object { $_.InterfaceIndex -eq $a.InterfaceIndex } | Select-Object -First 1
+  $c = @($cfg | Where-Object { $_.InterfaceIndex -eq $a.InterfaceIndex })
+  $p = @($profiles | Where-Object { $_.InterfaceIndex -eq $a.InterfaceIndex })
+  $cc = $(if ($c.Count -eq 1) { $c[0] } else { $null })
+  $pp = $(if ($p.Count -eq 1) { $p[0] } else { $null })
   [pscustomobject]@{
     guid = [string]$a.InterfaceGuid; index = [int]$a.InterfaceIndex; alias = [string]$a.Name
-    type = [int]$a.InterfaceType; up = ([string]$a.Status -eq 'Up')
-    ipv4 = @($c.IPv4Address | ForEach-Object { [string]$_.IPAddress })
-    gateway = [bool]($c.IPv4DefaultGateway)
-    category = $(if ($p) { [int]$p.NetworkCategory } else { $null })
+    type = [int]$a.InterfaceType; up = ([string]$a.Status -eq 'Up'); hidden = [bool]$a.Hidden
+    ipv4 = @($cc.IPv4Address | ForEach-Object { [string]$_.IPAddress })
+    gateway = [bool]($cc.IPv4DefaultGateway)
+    category = $(if ($pp) { [int]$pp.NetworkCategory } else { $null })
+    cfg_count = [int]$c.Count; profile_count = [int]$p.Count
+    cfg_guid = $(if ($cc -and $cc.NetAdapter) { [string]$cc.NetAdapter.InterfaceGuid }
+      else { $null })
   }
 })
 $fw = @(Get-NetFirewallProfile -PolicyStore ActiveStore | ForEach-Object {
@@ -833,15 +849,107 @@ def _queried_ips() -> list[str]:
     return mdns.interface_ips()
 
 
-def _windows_verdict(world: World) -> core.WindowsVerdict:
+def _active_adapters() -> list[tuple[int, str]]:
+    """찾기가 아는 활성 인터페이스 — 켜져 있고 루프백이 아닌 IPv4 주소마다 (색인, 주소). 못 읽으면
+    `OSError`."""
+    if not winapi.IS_WINDOWS:
+        return []
+    return [
+        (one.index, one.address)
+        for one in winapi.ipv4_adapters()
+        if one.up and one.kind != winapi.IF_TYPE_LOOPBACK and not one.address.startswith("127.")
+    ]
+
+
+def _windows_verdict(world: World, search: Any = None) -> core.WindowsVerdict:
     """찾기가 0대였을 때 Windows 컴퓨터가 「메인 없음」을 믿어도 되나(§4.6). 조회가 실패하거나 읽을
-    수 없으면 믿지 않는다."""
+    수 없으면 믿지 않는다. 물은 인터페이스는 이 찾기가 **질의를 보낸** 주소(`search.asked`)다 —
+    실패한 인터페이스를 다시 세지 않는다. 주소를 싣지 않은 결과는 `world.queried_ips()` 를 쓴다."""
     try:
         view = core.parse_network_view(world.network_view())
+        inventory = world.active_adapters()
     except (OSError, ValueError, winapi.MayHaveHappened) as e:
         text = str(e).strip().splitlines()[0] if str(e).strip() else type(e).__name__
         return core.WindowsVerdict(False, (f"could not read the network state ({text})",))
-    return core.windows_main_verdict(view, world.queried_ips(), world.rcm_pythons())
+    asked = getattr(search, "asked", None)
+    if asked is None:
+        asked = world.queried_ips()
+    return core.windows_main_verdict(
+        view,
+        asked,
+        world.rcm_pythons(),
+        local_port=getattr(search, "local_port", None),
+        inventory=inventory,
+    )
+
+
+# ── Windows 에 등록된 rcm 지킴이 작업(첫 설치 보호 · 되돌리기) ─────────────────────
+
+#: 루트 폴더의 작업 가운데 rcm 지킴이를 띄우는 것의 XML 을 모두 낸다 — 읽기만 한다
+TASK_INVENTORY_SCRIPT = winnet.PREAMBLE + (
+    r"""
+$found = @(Get-ScheduledTask -TaskPath '\' | Where-Object {
+  @($_.Actions | Where-Object {
+    $_.Arguments -like '*remote_ci_monitor.worker_keeper*' }).Count -gt 0
+})
+foreach ($t in $found) { Export-ScheduledTask -InputObject $t }
+"""
+)
+
+
+@dataclass(frozen=True)
+class WindowsTask:
+    """등록된 rcm 지킴이 작업 하나 — `role` 은 `server` · `worker`, `config` 는 지키는 설정 파일."""
+
+    label: str
+    role: str
+    config: str
+    standby: bool = False
+
+
+_TASK_ELEMENT = re.compile(r"<Task\b[^>]*>.*?</Task>", re.DOTALL)
+_TASK_URI = re.compile(r"<URI>\s*\\*([^<]*?)\s*</URI>")
+
+
+def parse_task_inventory(raw: str) -> list[WindowsTask]:
+    """`Export-ScheduledTask` 가 이어 낸 XML 에서 rcm 지킴이 작업을 뽑는다. 빈 글은 작업 없음이다.
+    작업 XML 이 하나도 없는 글이나 rcm 의 글자가 든 읽을 수 없는 작업은 `ValueError` — 부르는 쪽이
+    「모른다」로 읽는다. 지킴이가 아닌 작업(다른 프로그램)은 건너뛴다."""
+    if not raw.strip():
+        return []
+    elements = _TASK_ELEMENT.findall(raw)
+    if not elements:
+        raise ValueError("the task list is not task XML")
+    out: list[WindowsTask] = []
+    for element in elements:
+        try:
+            facts = core.task_facts(element)
+        except ValueError:
+            if core.KEEPER_MODULE in element:
+                raise
+            continue
+        if facts.arguments[:2] != ("-m", core.KEEPER_MODULE):
+            continue
+        words = list(facts.arguments)
+        config = words[words.index("--config") + 1] if "--config" in words[:-1] else ""
+        named = _TASK_URI.search(element)
+        out.append(
+            WindowsTask(
+                label=named.group(1) if named else "(unnamed)",
+                role="server" if "serve" in words and "--role" in words else "worker",
+                config=config,
+                standby="--standby" in words,
+            )
+        )
+    return out
+
+
+def scan_windows_tasks() -> list[WindowsTask]:
+    """이 컴퓨터에 등록된 rcm 지킴이 작업. Windows 가 아니면 없다. 못 읽으면 `OSError` ·
+    `ValueError`."""
+    if not winapi.IS_WINDOWS:
+        return []
+    return parse_task_inventory(winnet.Real()._ps(TASK_INVENTORY_SCRIPT))
 
 
 #: 승격 없는 쪽이 남기는 「되돌릴 것이 있다」 표시(떠나기가 쓴다). 내용은 읽지 않는다
@@ -1676,6 +1784,21 @@ def _why_not_main(
         else:
             fix = _ANYWAY
         return f"this machine already has an rcm service ({installed[0].file})", fix
+    # 등록된 rcm 작업(Windows, 어느 라벨이든). 못 읽으면 있는지 모른다 — 메인이 되지 않는다
+    if world.platform == "win32":
+        try:
+            tasks = world.windows_tasks()
+        except (OSError, ValueError) as e:
+            return (
+                f"could not read the Task Scheduler to see whether an rcm task is registered "
+                f"({_one_line(e)})",
+                f"look at it yourself (schtasks /Query), then pass {HOW_MAIN}",
+            )
+        if tasks:  # mutcheck: win-registered-task-becomes-main
+            return (
+                f"this machine already has an rcm task ({tasks[0].label}) in Task Scheduler",
+                _ANYWAY,
+            )
     # 워커 · 클라이언트만 쓰는 깃발
     for name, who in (("pool", "a worker"), ("lanes", "a worker"), ("by", "a client")):
         if getattr(args, name, None) is not None:  # mutcheck: m9-worker-flag-becomes-main
@@ -1803,7 +1926,7 @@ def _proposal_of(search: Any, world: World) -> core.RoleProposal:
     error = _blocked_code(search) if kind == pick.BLOCKED else None
     verdict = None
     if world.platform == "win32" and count == 0 and error is None:
-        verdict = _windows_verdict(world)  # 오류 없이 0대일 때만 묻는다(조회는 읽기뿐이다)
+        verdict = _windows_verdict(world, search)  # 오류 없이 0대일 때만(조회는 읽기뿐이다)
     proposal = core.first_role_proposal(count, error, world.platform, bool(world.in_wsl()), verdict)
     if proposal.kind == core.PROPOSAL_WINDOWS_UNSURE and verdict is not None:
         world.unsure_reasons = verdict.reasons

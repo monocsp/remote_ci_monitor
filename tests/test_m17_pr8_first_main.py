@@ -59,6 +59,11 @@ def nic(
         "ipv4": list(ipv4) if isinstance(ipv4, tuple) else ipv4,
         "gateway": gateway,
         "category": category,
+        # 스크립트가 어댑터마다 세어 싣는 것 — 설정 · 프로필이 색인으로 몇 개 맞았나(A2)
+        "hidden": False,
+        "cfg_count": 1,
+        "profile_count": 0 if category is None else 1,
+        "cfg_guid": guid or f"{{{index:08X}-0000-0000-0000-000000000000}}",
     }
 
 
@@ -100,12 +105,18 @@ def text(doc: Any) -> str:
     return json.dumps(doc, ensure_ascii=False)
 
 
-def verdict(doc: Any, queried: tuple[str, ...] = (LAN, WSL, TAILSCALE)) -> core.WindowsVerdict:
-    return core.windows_main_verdict(core.parse_network_view(text(doc)), queried, RCM_PYTHONS)
+def verdict(
+    doc: Any, queried: tuple[str, ...] = (LAN, WSL, TAILSCALE), local_port: int | None = None
+) -> core.WindowsVerdict:
+    return core.windows_main_verdict(
+        core.parse_network_view(text(doc)), queried, RCM_PYTHONS, local_port=local_port
+    )
 
 
-def reliable(doc: Any, queried: tuple[str, ...] = (LAN, WSL, TAILSCALE)) -> bool:
-    return verdict(doc, queried).reliable
+def reliable(
+    doc: Any, queried: tuple[str, ...] = (LAN, WSL, TAILSCALE), local_port: int | None = None
+) -> bool:
+    return verdict(doc, queried, local_port).reliable
 
 
 def with_interface(doc: dict[str, Any], alias: str, **changes: Any) -> dict[str, Any]:
@@ -254,7 +265,9 @@ def test_wm162_a_block_rule_a_policy_denial_or_a_third_party_firewall_each_make_
     # 협정되지 않은 프로그램 · 쓰지 않는 프로필 · 낮은 고정 포트의 규칙은 통과한다
     assert reliable(view(rules=[block(program="C:\\Other\\x.exe")]))
     assert reliable(view(rules=[block(profile="Public")]))
-    assert reliable(view(rules=[block(port="53")]))
+    # 응답이 오는 포트(질의 소켓의 지역 포트)를 알면 그 포트를 막는 규칙만 막는다(검토 1.4). 포트를
+    # 모르면 막을 수 있는 규칙이다 — `test_m17_pr8_round1_first_main` 이 본다
+    assert reliable(view(rules=[block(port="53")]), local_port=54321)
     # 이 프로필에 걸리는 규칙: 목록 · 숫자 플래그
     assert not reliable(view(rules=[block(profile="Domain, Private")]))
     assert not reliable(view(rules=[block(profile=2)]))  # 1 Domain · 2 Private · 4 Public
