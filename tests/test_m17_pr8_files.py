@@ -27,6 +27,11 @@ def pc(monkeypatch) -> SimpleNamespace:
     if sys.platform != "win32":
         # 다른 OS 의 호스트: 서버가 독점 바인드를 부르면 `OSError` 이므로 보통 바인드로 대신한다
         monkeypatch.setattr(winapi, "exclusive_bind", lambda sock: None)
+        # 잠금도 `msvcrt` 가 없다 — 파일을 열고 fd 만 돌려주는 가짜(이 시험들은 러너 하나만 돈다)
+        monkeypatch.setattr(
+            winfiles, "try_lock", lambda path: os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+        )
+        monkeypatch.setattr(winfiles, "unlock", os.close)
 
     def write_private(path, data, **kw):
         seen.private.append(str(path))
