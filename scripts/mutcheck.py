@@ -36278,8 +36278,11 @@ MUTANTS = (
         # 만들기 오류가 같은 이름의 중복이 아니어도 같은 모양의 규칙이 있으면 받아들인다(R4 H7)
         name="win-any-create-error-adopts-the-rule",
         path="src/remote_ci_monitor/elevated.py",
-        old="        if duplicate and rule is not None and not rule_differences(name, rule):\n",
-        new="        if rule is not None and not rule_differences(name, rule):\n",
+        old=(
+            "        if duplicate and rule is not None and "
+            "not rule_differences(name, rule, local_address=True):\n"
+        ),
+        new="        if rule is not None and not rule_differences(name, rule, local_address=True):\n",
         tests=(
             "tests/test_m17_pr7_round4.py::"
             "test_h7_only_a_confirmed_duplicate_is_adopted_and_recorded_as_adopted",
@@ -39026,7 +39029,7 @@ MUTANTS = (
         # M17 PR8 5라운드 M-c — 워커 설치기가 떠났다는 표시를 거두지 않는다
         name="win-install-keeps-the-left-mark",
         path="src/remote_ci_monitor/worker_install.py",
-        old="""    clear_left_mark(world)  # mutcheck: win-install-keeps-the-left-mark
+        old="""    clear_left_mark(world, config)  # mutcheck: win-install-keeps-the-left-mark
 """,
         new="""    pass
 """,
