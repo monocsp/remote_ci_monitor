@@ -44,11 +44,18 @@ def pc(monkeypatch) -> SimpleNamespace:
 
     def make_private_folder(path):
         seen.folders.append(str(path))
-        os.mkdir(path)
+        os.mkdir(path, 0o700)
 
     monkeypatch.setattr(winfiles, "write_private", write_private)
     monkeypatch.setattr(winfiles, "create_private", create_private)
     monkeypatch.setattr(winfiles, "make_private_folder", make_private_folder)
+    if sys.platform != "win32":
+        # 이미 있는 폴더가 비공개인지 읽는 길(B3)도 접근 목록 대신 모드로 대신한다
+        def private_problem(target):
+            mode = os.stat(target).st_mode & 0o777
+            return None if mode & 0o077 == 0 else "other accounts can open it or own it: mode"
+
+        monkeypatch.setattr(winfiles, "private_problem", private_problem)
     real_chmod = os.chmod
 
     def chmod(path, mode, **kw):
