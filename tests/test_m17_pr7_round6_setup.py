@@ -259,3 +259,92 @@ def test_r6c_the_public_again_warning_names_only_the_networks_the_revert_restore
     assert win.setup(yes=False) == 0, win.text
     warnings = [line for line in win.err.getvalue().splitlines() if "Public again" in line]
     assert len(warnings) == 1 and CAFE in warnings[0] and "Library" not in warnings[0], warnings
+
+
+# ── §6: POSIX 서비스 파일은 통째로 맞는 글이다 ────────────────────────────────────────
+
+SERVICE_PATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+POSIX_RCM = Path("/opt/rcm/bin/rcm")
+
+
+def _unit_word(text: str) -> str:
+    """systemd 가 한 낱말로 읽도록 — 공백 · 따옴표 · 역슬래시가 있으면 따옴표로 감싼다."""
+    if any(c.isspace() or c in "\"'\\;" for c in text):
+        return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
+    return text
+
+
+def test_r6g_the_launchd_file_is_exactly_the_plist_the_server_needs(home, tmp_path):  # noqa: F811
+    import plistlib
+
+    from test_m17_pr7_setup import LABEL
+
+    win = Win(
+        tmp_path,
+        platform="darwin",
+        find_rcm=lambda: (POSIX_RCM, False),
+        elevate=lambda req: pytest.fail("no elevation here"),
+    )
+    assert win.setup() == 0
+    log = Path.home() / "Library" / "Logs" / "rcm" / f"{LABEL}.log"
+    assert plistlib.loads(win.service.read_bytes()) == {
+        "Label": LABEL,
+        "ProgramArguments": [str(POSIX_RCM), "serve", "--config", str(win.config)],
+        "RunAtLoad": True,
+        "KeepAlive": {"SuccessfulExit": False},
+        "ThrottleInterval": 10,
+        "SoftResourceLimits": {"NumberOfFiles": 4096},
+        "WorkingDirectory": str(Path.home()),
+        "StandardOutPath": str(log),
+        "StandardErrorPath": str(log),
+        "EnvironmentVariables": {
+            "PATH": SERVICE_PATH,
+            "HOME": str(Path.home()),
+            "LANG": "en_US.UTF-8",
+            "PYTHONUNBUFFERED": "1",
+        },
+    }
+
+
+def test_r6g_the_systemd_file_is_exactly_the_unit_the_server_needs(home, tmp_path):  # noqa: F811
+    from test_m17_pr7_setup import LABEL
+
+    win = Win(
+        tmp_path,
+        platform="linux",
+        find_rcm=lambda: (POSIX_RCM, False),
+        elevate=lambda req: pytest.fail("no elevation here"),
+    )
+    assert win.setup() == 0
+    home_dir = Path.home()
+    log = home_dir / ".local" / "state" / "rcm" / f"{LABEL}.log"
+    start = " ".join(_unit_word(a) for a in (str(POSIX_RCM), "serve", "--config", str(win.config)))
+    lines = [
+        f"# remote_ci_monitor server ({LABEL}) — written by `rcm setup`.",
+        "[Unit]",
+        f"Description=remote_ci_monitor job server ({LABEL})",
+        "After=network-online.target",
+        "Wants=network-online.target",
+        "",
+        "[Service]",
+        "Type=simple",
+        f"WorkingDirectory={home_dir}",
+        f"ExecStart={start}",
+        "Restart=on-failure",
+        "RestartSec=5",
+        "KillSignal=SIGTERM",
+        "KillMode=mixed",
+        "TimeoutStopSec=30",
+        "LimitNOFILE=4096",
+        "Environment=PYTHONUNBUFFERED=1",
+        "Environment=LANG=en_US.UTF-8",
+        f"Environment={_unit_word(f'HOME={home_dir}')}",
+        f"Environment=PATH={SERVICE_PATH}",
+        f"StandardOutput=append:{log}",
+        f"StandardError=append:{log}",
+        "",
+        "[Install]",
+        "WantedBy=default.target",
+        "",
+    ]
+    assert win.service.read_bytes().decode("utf-8").split("\n") == lines

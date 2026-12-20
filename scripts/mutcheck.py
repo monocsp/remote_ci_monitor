@@ -34728,8 +34728,8 @@ MUTANTS = (
         old="        why = installed.rule_problem(name)  # mutcheck: win-firewall-name-not-validated\n",  # noqa: E501
         new="        why = None\n",
         tests=(
-            "tests/test_m17_pr7_elevated.py::"
-            "test_wm139_a_recorded_name_that_is_not_a_rule_rcm_makes_is_never_looked_up_or_removed",
+            "tests/test_m17_pr7_round6.py::"
+            "test_r6f_the_name_check_before_removal_holds_when_the_record_check_is_skipped",
         ),
     ),
     Mutant(
@@ -35591,6 +35591,10 @@ MUTANTS = (
         old="    if _stopped(label):  # `/End` 가 0 으로 끝났어도 읽는다. 돌고 있지 않은 작업의 /End 는 실패한다\n        return\n",  # noqa: E501
         new="    if code == 0 or _stopped(label):\n        return\n",
         tests=(
+            "tests/test_m17_pr7_round5_setup.py::"
+            "test_r5b_an_end_that_exits_0_while_the_task_still_runs_is_not_a_stop_for_restart",
+            "tests/test_m17_pr7_round5_setup.py::"
+            "test_r5b_an_end_that_exits_0_while_the_task_still_runs_is_not_a_stop_for_delete",
             "tests/test_m17_pr7_round4_setup.py::"
             "test_m3_a_task_that_cannot_be_stopped_is_not_restarted",
             "tests/test_m17_pr7_round4_setup.py::"
@@ -36348,6 +36352,342 @@ MUTANTS = (
             "test_r6e_n13_the_interface_is_picked_by_the_production_selection_including_its_fallback",
             "tests/test_m17_pr7_setup.py::"
             "test_r24_with_a_wildcard_bind_the_one_counted_adapter_on_a_public_network_is_used",
+        ),
+    ),
+    # ── R6 §6 — 겨냥을 따로 두는 변이 ────────────────────────────────────────────────────
+    Mutant(
+        # 승격 한 번 뒤에도 멈춘 것을 읽지 않고 멈췄다고 친다(R6 N14)
+        name="win-task-stop-not-verified-after-the-prompt",
+        path="src/remote_ci_monitor/install.py",
+        old='    if not _stopped(label):\n        raise ServiceError(\n            f"cannot stop the task {label}: it was not seen',  # noqa: E501
+        new='    if False:\n        raise ServiceError(\n            f"cannot stop the task {label}: it was not seen',  # noqa: E501
+        tests=(
+            "tests/test_m17_pr7_round5_setup.py::"
+            "test_r5b_an_end_that_exits_0_while_the_task_still_runs_is_not_a_stop_for_restart",
+        ),
+    ),
+    Mutant(
+        # 기록의 꼴 검사가 규칙 이름을 보지 않는다 — 지우는 쪽의 두 번째 검사와 따로 겨눈다(R6 N15)
+        name="win-firewall-record-check-skips-the-rule-name",
+        path="src/remote_ci_monitor/installed.py",
+        old='    why = rule_problem(item.get("name"))\n    if why is not None:\n        return why',
+        new="    why = None\n    if why is not None:\n        return why",
+        tests=(
+            "tests/test_m17_pr7_elevated.py::"
+            "test_wm139_a_recorded_name_that_is_not_a_rule_rcm_makes_is_never_looked_up_or_removed",
+        ),
+    ),
+    Mutant(
+        # 서버 유닛의 재시작 정책이 바뀐다 — 서비스 파일을 통째로 견줄 때만 보인다(R6 §6)
+        name="m17-posix-unit-restart-policy-changed",
+        path="src/remote_ci_monitor/core/setup.py",
+        old='ExecStart={exec_start([rcm, "serve", "--config", config])}\nRestart=on-failure\n',
+        new='ExecStart={exec_start([rcm, "serve", "--config", config])}\nRestart=always\n',
+        tests=(
+            "tests/test_m17_pr7_round6_setup.py::"
+            "test_r6g_the_systemd_file_is_exactly_the_unit_the_server_needs",
+        ),
+    ),
+    Mutant(
+        # 서버 plist 의 재시작 간격이 바뀐다 — 서비스 파일을 통째로 견줄 때만 보인다(R6 §6)
+        name="m17-posix-plist-throttle-changed",
+        path="src/remote_ci_monitor/core/setup.py",
+        old='        "ThrottleInterval": 10,\n',
+        new='        "ThrottleInterval": 5,\n',
+        tests=(
+            "tests/test_m17_pr7_round6_setup.py::"
+            "test_r6g_the_launchd_file_is_exactly_the_plist_the_server_needs",
+        ),
+    ),
+    # ── R6 §1~§4 — 새 규칙마다 변이 하나 ─────────────────────────────────────────────────
+    Mutant(
+        # 망 기록을 매듭지은 일이 장부에 오르지 않는다(N1)
+        name="win-settled-network-not-in-the-ledger",
+        path="src/remote_ci_monitor/elevated.py",
+        old='        if state == "changed":  # 의도는 아직 바뀐 것이 아니다. 매듭지은 기록은 바꾼 일이다(N1)\n',  # noqa: E501
+        new="        if False:\n",
+        tests=(
+            "tests/test_m17_pr7_round6.py::"
+            "test_r6a_a_network_only_change_is_a_valid_summary_for_the_parent",
+            "tests/test_m17_pr7_round6.py::"
+            "test_r6a_settling_an_intent_that_took_effect_is_a_valid_summary_for_the_parent",
+        ),
+    ),
+    Mutant(
+        # 이 실행이 방금 적은 망 의도를 거두는 일을 되돌릴 일로 센다(N6)
+        name="win-fresh-network-intent-withdrawal-is-a-change",
+        path="src/remote_ci_monitor/elevated.py",
+        old="        had = self.has_network_record(guid, name)  # 이 실행이 처음 적는 의도인가(N6)\n",  # noqa: E501
+        new="        had = True\n",
+        tests=(
+            "tests/test_m17_pr7_round6.py::"
+            "test_r6a_withdrawing_an_intent_this_run_just_wrote_is_not_a_change_for_a_network",
+        ),
+    ),
+    Mutant(
+        # 이 실행이 방금 적은 규칙 의도를 거두는 일을 되돌릴 일로 센다(N6)
+        name="win-fresh-rule-intent-withdrawal-is-a-change",
+        path="src/remote_ci_monitor/elevated.py",
+        old="        had = bool(entry)  # 이 실행이 처음 적는 의도인가(N6)\n",
+        new="        had = True\n",
+        tests=(
+            "tests/test_m17_pr7_round6.py::"
+            "test_r6a_withdrawing_an_intent_this_run_just_wrote_is_not_a_change_for_a_rule",
+        ),
+    ),
+    Mutant(
+        # 풀지 못한 워커 계정 표시가 「바꾼 것 없음」으로 남는다(N6)
+        name="win-failed-unclaim-is-nothing-changed",
+        path="src/remote_ci_monitor/elevated.py",
+        old='            runner.mark("the worker account claim stays in the record")\n',
+        new="            pass\n",
+        tests=(
+            "tests/test_m17_pr7_round6.py::"
+            "test_r6a_a_worker_claim_that_cannot_be_undone_is_an_outstanding_change",
+        ),
+    ),
+    Mutant(
+        # 종료 3(바꾼 것 없음)이 장부를 보지 않고 일이 끝났는지만 본다(N12)
+        name="win-exit-3-ignores-the-ledger",
+        path="src/remote_ci_monitor/elevated.py",
+        old="    quiet = not (out.done or out.changed or out.unknown_steps)  # 아무것도 바꾸지 않았다\n",  # noqa: E501
+        new="    quiet = not (out.done or out.unknown_steps)\n",
+        tests=(
+            "tests/test_m17_pr7_round6.py::test_r6a_main_exits_3_only_when_the_ledger_is_empty",
+        ),
+    ),
+    Mutant(
+        # 앞선 실행이 다시 띄우다 만 쪽지를 읽지 않는다(N4)
+        name="win-restart-pending-not-read",
+        path="src/remote_ci_monitor/elevated.py",
+        old="        pending = self.restart_pending(label)  # 앞선 실행이 다시 띄우다 만 것(N4)\n",
+        new="        pending = False\n",
+        tests=(
+            "tests/test_m17_pr7_round6.py::"
+            "test_r6b_a_restart_that_was_not_seen_through_is_asked_for_again_on_a_retry",
+        ),
+    ),
+    Mutant(
+        # 다시 띄우기를 시작하며 쪽지를 적지 않는다(N4)
+        name="win-restart-pending-not-written",
+        path="src/remote_ci_monitor/elevated.py",
+        old="            self.set_pending(label, True)  # 멈춘 뒤 도는 것을 읽을 때까지 지우지 않는다(N4)\n",  # noqa: E501
+        new="            pass\n",
+        tests=(
+            "tests/test_m17_pr7_round6.py::"
+            "test_r6b_a_restart_that_was_not_seen_through_is_asked_for_again_on_a_retry",
+        ),
+    ),
+    Mutant(
+        # 멈췄다 도는 것을 읽어도 쪽지를 지우지 않는다(N4)
+        name="win-restart-pending-never-cleared",
+        path="src/remote_ci_monitor/elevated.py",
+        old="            if restart:  # 멈춘 것을 읽었고 다시 도는 것도 읽었다\n                self.set_pending(label, False)\n",  # noqa: E501
+        new="            if restart:\n                pass\n",
+        tests=(
+            "tests/test_m17_pr7_round6.py::"
+            "test_r6b_a_restart_that_is_confirmed_leaves_no_pending_mark",
+        ),
+    ),
+    Mutant(
+        # 요청한 서버 작업이 돈다고 읽지 않았는데도 옛 TCP 규칙을 거둔다(N3)
+        name="win-old-rule-retired-without-positive-evidence",
+        path="src/remote_ci_monitor/elevated.py",
+        old='        return all(self.out.tasks.get(label) == "running" for label in labels)\n',
+        new="        return True\n",
+        tests=(
+            "tests/test_m17_pr7_round6.py::"
+            "test_r6b_a_new_task_that_cannot_start_does_not_retire_the_running_servers_rule",
+        ),
+    ),
+    Mutant(
+        # 같은 글을 단 보통의 오류도 「규칙이 이미 있다」로 읽는다(N10)
+        name="win-duplicate-recognised-by-its-text",
+        path="src/remote_ci_monitor/elevated.py",
+        old="        duplicate = isinstance(why, winnet.Duplicate)  # 글이 아니라 구조로 안다(N10)\n",  # noqa: E501
+        new="        duplicate = why == winnet.DUPLICATE\n",
+        tests=(
+            "tests/test_m17_pr7_round6.py::"
+            "test_r6d_a_failure_whose_text_equals_the_duplicate_text_does_not_adopt_a_matching_rule",
+        ),
+    ),
+    Mutant(
+        # 작업 인자를 견줄 때 앞뒤 공백을 떼어 낸다(N9)
+        name="win-task-arguments-stripped-when-compared",
+        path="src/remote_ci_monitor/elevated.py",
+        old="        found.arguments\n    ) != tuple(wanted.arguments):",
+        new="        a.strip() for a in found.arguments\n    ) != tuple(a.strip() for a in wanted.arguments):",  # noqa: E501
+        tests=(
+            "tests/test_m17_pr7_round6.py::test_r6d_an_argument_with_a_space_is_not_the_same_argument",
+        ),
+    ),
+    Mutant(
+        # 잠금을 놓다 난 실패가 설치 쪽이 읽는 요약에 오르지 않는다(N12)
+        name="win-lock-release-failure-not-in-the-summary",
+        path="src/remote_ci_monitor/elevated.py",
+        old="        _write_summary(req, store, out)  # 설치 쪽이 읽는 요약에도 정리 실패를 싣는다(N12)\n",  # noqa: E501
+        new="        pass\n",
+        tests=(
+            "tests/test_m17_pr7_round6.py::"
+            "test_r6d_a_lock_release_failure_after_the_summary_reaches_the_parent",
+        ),
+    ),
+    Mutant(
+        # 종료 4 의 글이 잠금이 바쁜 경우만 말한다(R6-4)
+        name="win-exit-4-text-names-only-a-busy-lock",
+        path="src/remote_ci_monitor/elevated.py",
+        old='                "administrator step of rcm holds it, or the lock could not be opened (exit code 4; "\n',  # noqa: E501
+        new='                "administrator step of rcm holds it (exit code 4; "\n',
+        tests=(
+            "tests/test_m17_pr7_round6.py::"
+            "test_r6c_the_parent_words_exit_4_so_that_it_covers_a_busy_and_an_unopenable_lock",
+        ),
+    ),
+    Mutant(
+        # 기록의 restart_pending 이 작업 이름 목록인지 보지 않는다(N4)
+        name="win-restart-pending-shape-not-checked",
+        path="src/remote_ci_monitor/installed.py",
+        old='            return "restart_pending is not a list of task names"\n',
+        new="            return None\n",
+        tests=(
+            "tests/test_m17_pr7_round6.py::test_r6b_the_pending_mark_must_be_a_list_of_task_names",
+        ),
+    ),
+    Mutant(
+        # 승격된 쪽의 거절이 스스로 「아무것도 안 바꿨다」고 하지 않고 부모의 말을 빌린다(R6-3)
+        name="win-refusal-claims-nothing-was-changed",
+        path="src/remote_ci_monitor/installed.py",
+        old='                f"{path} cannot be trusted ({problem}); the administrator step changed nothing"\n',  # noqa: E501
+        new='                f"{path} cannot be trusted ({problem}); nothing was changed"\n',
+        tests=(
+            "tests/test_m17_pr7_round6.py::"
+            "test_r6c_a_record_file_that_cannot_be_trusted_says_the_step_changed_nothing_too",
+        ),
+    ),
+    Mutant(
+        # 승격된 쪽의 기록 폴더 거절도 스스로 「아무것도 안 바꿨다」고 하지 않는다(R6-3)
+        name="win-folder-refusal-claims-nothing-was-changed",
+        path="src/remote_ci_monitor/installed.py",
+        old='                    f"{base} cannot be trusted ({problem}); the administrator step changed nothing"\n',  # noqa: E501
+        new='                    f"{base} cannot be trusted ({problem}); nothing was changed"\n',
+        tests=(
+            "tests/test_m17_pr7_round6.py::"
+            "test_r6c_a_record_that_cannot_be_trusted_says_the_step_changed_nothing_too",
+        ),
+    ),
+    Mutant(
+        # 시작을 막을 수 있는 설정(RunOnlyIfIdle)을 작업 비교에서 뺀다(N9)
+        name="win-task-run-only-if-idle-not-compared",
+        path="src/remote_ci_monitor/core/setup.py",
+        old='    "RunOnlyIfIdle",\n',
+        new="",
+        tests=(
+            "tests/test_m17_pr7_round6.py::"
+            "test_r6d_a_setting_that_can_stop_a_start_is_a_difference",
+        ),
+    ),
+    Mutant(
+        # 빠진 설정을 스케줄러가 읽는 값이 아니라 빈 글로 본다(N9)
+        name="win-task-missing-setting-read-as-empty",
+        path="src/remote_ci_monitor/core/setup.py",
+        old='            text("Settings/" + name) or TASK_SETTING_DEFAULTS.get(name, ""),\n',
+        new='            text("Settings/" + name) or ("true" if name == "Enabled" else ""),\n',
+        tests=(
+            "tests/test_m17_pr7_round6.py::"
+            "test_r6d_the_defaults_of_those_settings_are_what_rcm_writes",
+        ),
+    ),
+    Mutant(
+        # 설정 잠금을 승인을 기다리는 동안 반드시 쥐지 않는다(N2)
+        name="win-setup-lock-not-required-while-waiting-for-approval",
+        path="src/remote_ci_monitor/setup.py",
+        old="                required=required or boot,\n",
+        new="                required=required,\n",
+        tests=(
+            "tests/test_m17_pr7_round6_setup.py::"
+            "test_r6c_the_config_lock_is_held_while_the_administrator_step_runs",
+        ),
+    ),
+    Mutant(
+        # 다른 setup 이 쥔 잠금을 거절하지 않고 끝없이 기다린다(N2)
+        name="win-setup-waits-for-a-held-lock-without-end",
+        path="src/remote_ci_monitor/setup.py",
+        old="                stop=(lambda: True) if boot else (lambda: False),\n",
+        new="                stop=lambda: False,\n",
+        tests=(
+            "tests/test_m17_pr7_round6_setup.py::"
+            "test_r6c_a_second_setup_during_the_approval_is_refused_and_does_not_interleave",
+        ),
+    ),
+    Mutant(
+        # 늦은 되돌리기가 파일이 아직 이 실행의 것인지 보지 않는다(N2)
+        name="win-delayed-rollback-does-not-check-the-files",
+        path="src/remote_ci_monitor/setup.py",
+        old="        _restore(plan, written, _plain_write(), verify=True)\n",
+        new="        _restore(plan, written, _plain_write(), verify=False)\n",
+        tests=(
+            "tests/test_m17_pr7_round6_setup.py::"
+            "test_r6c_the_delayed_rollback_says_what_is_wrong_with_each_file_it_leaves",
+        ),
+    ),
+    Mutant(
+        # 쓰다 멈춘 보통의 되돌리기도 확인을 거쳐 읽지 못하는 파일을 둔다(N17)
+        name="win-ordinary-rollback-verifies-the-files-too",
+        path="src/remote_ci_monitor/setup.py",
+        old="            why = _not_ours(written) if verify else None\n",
+        new="            why = _not_ours(written)\n",
+        tests=(
+            "tests/test_m17_pr7_round6_setup.py::"
+            "test_r6c_an_ordinary_write_failure_restores_a_file_it_cannot_read_back",
+        ),
+    ),
+    Mutant(
+        # 읽지 못한 파일을 다른 setup 이 바꿨다고 말한다(N17)
+        name="win-unreadable-file-said-to-be-changed",
+        path="src/remote_ci_monitor/setup.py",
+        old='        return f"unreadable: {e.strerror or e}"\n',
+        new='        return "changed"\n',
+        tests=(
+            "tests/test_m17_pr7_round6_setup.py::"
+            "test_r6c_a_file_that_cannot_be_read_is_not_said_to_be_changed_by_another_setup",
+        ),
+    ),
+    Mutant(
+        # 읽을 수 없는 설정을 다시 띄울 이유로 보지 않는다(N5)
+        name="win-malformed-config-needs-no-restart",
+        path="src/remote_ci_monitor/setup.py",
+        old="    except (tomllib.TOMLDecodeError, ValueError):\n        return True\n",
+        new="    except (tomllib.TOMLDecodeError, ValueError):\n        return False\n",
+        tests=(
+            "tests/test_m17_pr7_round6_setup.py::"
+            "test_r6b_the_restart_check_reads_the_server_section_only",
+        ),
+    ),
+    Mutant(
+        # 다시 띄울지 보는 글이 [server] 구역이 아니라 아무 구역의 port 를 본다(N5)
+        name="win-restart-check-reads-any-section",
+        path="src/remote_ci_monitor/setup.py",
+        old='        server = tomllib.loads(text).get("server")\n',
+        new=(
+            "        server = {\n"
+            '            "port": int(core.template_value(text, "port") or 0),\n'
+            '            "bind": core.template_value(text, "bind"),\n'
+            "        }\n"
+        ),
+        tests=(
+            "tests/test_m17_pr7_round6_setup.py::"
+            "test_r6b_the_restart_check_reads_the_server_section_only",
+        ),
+    ),
+    Mutant(
+        # 「다시 Public 이 된다」 경고가 되돌렸다고 읽은 망이 아니라 계획한 모든 망을 부른다(N11)
+        name="win-public-again-warning-names-planned-networks",
+        path="src/remote_ci_monitor/setup.py",
+        old="        if hit:  # 되돌렸다고 읽은 망만 이름에 넣는다\n",
+        new="        if networks:\n            hit = networks\n",
+        tests=(
+            "tests/test_m17_pr7_round6_setup.py::"
+            "test_r6c_the_public_again_warning_names_only_the_networks_the_revert_restored",
         ),
     ),
 )

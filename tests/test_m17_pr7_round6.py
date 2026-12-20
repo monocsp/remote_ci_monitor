@@ -435,3 +435,31 @@ def test_r6c_the_parent_words_exit_4_so_that_it_covers_a_busy_and_an_unopenable_
     )
     text = text_of(out)
     assert "holds" in text and "could not be opened" in text and "nothing was changed" in text
+
+
+# ── N15: 이름 검사의 두 겹을 따로 겨눈다 ─────────────────────────────────────────────
+
+
+def test_r6f_the_name_check_before_removal_holds_when_the_record_check_is_skipped(
+    pd, sec, monkeypatch
+):
+    """기록의 꼴 검사가 이름을 놓쳐도(여기서는 그 검사를 끈다) 지우는 쪽이 이름을 다시 본다 —
+    와일드카드 이름으로 규칙을 찾거나 지우지 않고 기록에서만 뺀다."""
+    monkeypatch.setattr(installed, "_rule_entry_problem", lambda item: None)
+    seed(pd, sec, {"worker_sid": ME, "firewall": {"rules": [{"name": "*", "state": "created"}]}})
+    world = FakeWorld()
+    world.rules = {"rcm-tcp-8787": expected_rule("rcm-tcp-8787")}
+    out = go(pd, world, revert_request())
+    assert not world.ops("firewall_remove") and not world.ops("firewall_rule"), out.lines
+    assert "left alone and dropped" in text_of(out), out.lines
+    assert set(world.rules) == {"rcm-tcp-8787"}
+
+
+def test_r6c_a_record_file_that_cannot_be_trusted_says_the_step_changed_nothing_too(pd, sec):
+    seed(pd, sec, {"worker_sid": ME})
+    sec.sddls[str(pd.file)] = "O:S-1-5-21-9-9-9-9D:P(A;;FA;;;S-1-5-21-9-9-9-9)(A;;FA;;;BA)"
+    out = go(pd, FakeWorld(), revert_request())
+    text = text_of(out)
+    assert out.code == 1 and "cannot be trusted" in text, text
+    assert "nothing was changed" not in text, text
+    assert "the administrator step changed nothing" in text, text
