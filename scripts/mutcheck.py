@@ -39566,6 +39566,19 @@ MUTANTS = (
             "tests/test_m17_pr8_round8.py::test_p1_an_exists_error_still_warns_that_the_new_config_may_start_at_the_next_boot",
         ),
     ),
+    Mutant(
+        # M17 지킴이 — 상태 폴더가 폴더가 될 수 없는 자리(`.local` 이 파일)를 떠난 것으로 읽는다
+        name="win-left-mark-in-a-non-folder-counts-as-left",
+        path="src/remote_ci_monitor/worker_keeper.py",
+        old="""    except (FileNotFoundError, NotADirectoryError):
+        return False  # 표시도 그 폴더도 없다""",
+        new="""    except FileNotFoundError:
+        return False  # 표시도 그 폴더도 없다""",
+        tests=(
+            "tests/test_m17_keeper_absent_state_folder.py::test_a_mark_whose_folder_cannot_exist_is_not_left",
+            "tests/test_m17_keeper_absent_state_folder.py::test_the_keeper_starts_a_plain_worker_when_the_state_folder_cannot_exist",
+        ),
+    ),
 )
 
 

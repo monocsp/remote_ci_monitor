@@ -187,12 +187,13 @@ def is_left(
     environ: Mapping[str, str] | None = None,
     home: Path | None = None,
 ) -> bool:
-    """이 컴퓨터가 `config` 의 역할을 떠났나. 표시가 없으면 아니다. 표시가 있는데 읽지 못하거나 꼴을
-    모르겠으면 떠난 것으로 본다 — 모르면 띄우지 않는다. 설정 파일의 시각은 보지 않는다(X4)."""
+    """이 컴퓨터가 `config` 의 역할을 떠났나. 표시가 없으면(그 폴더가 없거나 폴더가 아닌 것도 같다)
+    아니다. 표시가 있는데 읽지 못하거나 꼴을 모르겠으면 떠난 것으로 본다 — 모르면 띄우지 않는다.
+    설정 파일의 시각은 보지 않는다(X4)."""
     try:
         text = _left_file(role, environ=environ, home=home).read_text(encoding="utf-8")
-    except FileNotFoundError:
-        return False
+    except (FileNotFoundError, NotADirectoryError):
+        return False  # 표시도 그 폴더도 없다 — 상태 폴더가 폴더가 될 수 없는 자리(`.local` 이 파일)
     except (OSError, ValueError, paths.Moving):
         return True  # mutcheck: win-unreadable-left-mark-is-not-left
     try:
