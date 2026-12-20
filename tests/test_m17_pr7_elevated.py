@@ -1634,6 +1634,7 @@ def _sent_script(monkeypatch, system: str, run) -> str:
         return subprocess.CompletedProcess(argv, 0, stdout=b"", stderr=b"")
 
     monkeypatch.setattr(winapi, "system_folder", lambda: system)
+    monkeypatch.setattr(winapi, "program_data_folder", lambda: r"C:\ProgramData")
     monkeypatch.setattr(winnet.subprocess, "run", fake)
     run()
     encoded = seen[0][seen[0].index("-EncodedCommand") + 1]

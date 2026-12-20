@@ -1019,6 +1019,7 @@ def test_the_real_task_create_stages_the_xml_in_the_admin_folder_and_cleans_up(
         return Done()
 
     monkeypatch.setattr(winapi, "system_folder", lambda: r"C:\Windows\System32")
+    monkeypatch.setattr(winapi, "program_data_folder", lambda: r"C:\ProgramData")
     monkeypatch.setattr(elevated.subprocess, "run", fake_schtasks)
     store = store_for(pd)
     xml = the_task_xml()
@@ -1042,6 +1043,7 @@ def test_the_real_task_create_cleans_up_when_schtasks_fails(pd, sec, monkeypatch
         return Done()
 
     monkeypatch.setattr(winapi, "system_folder", lambda: r"C:\Windows\System32")
+    monkeypatch.setattr(winapi, "program_data_folder", lambda: r"C:\ProgramData")
     monkeypatch.setattr(elevated.subprocess, "run", fake_schtasks)
     with pytest.raises(OSError, match="denied"):
         elevated.RealWorld(store_for(pd)).task_create(SERVER, the_task_xml())
