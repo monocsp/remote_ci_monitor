@@ -399,8 +399,8 @@ def end_prepared_task(label: str) -> None:
     SYSTEM.run(_schtasks_argv("/End", "/TN", label))
     if not _stopped(label):
         raise ServiceError(
-            f"cannot stop the task {label}: it was not seen stopped after /End; end it by hand "
-            f"(schtasks /End /TN {label}) and try again"
+            f"the task {label} was not seen stopped after /End (no administrator prompt is "
+            f"asked for here); end it by hand with `schtasks /End /TN {label}` and try again"
         )
 
 

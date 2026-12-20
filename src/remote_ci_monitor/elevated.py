@@ -1025,7 +1025,8 @@ class _Run:
                     *(f"  {line}" for line in by_hand),
                 )
             self.register(label, xml, wanted, existed)
-        if prepare:  # 등록해 두기만 한다 — 시작은 메인 교체가 사용자 권한으로 한다(D1)
+        if prepare:  # mutcheck: win-prepared-task-is-started
+            # 등록해 두기만 한다 — 시작은 메인 교체가 사용자 권한으로 한다(D1)
             self.out.tasks[label] = "registered"
             self.say(f"the task {label} is prepared; it was not started")
             return

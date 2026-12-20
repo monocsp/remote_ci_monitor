@@ -857,7 +857,7 @@ def _send_query(
                 sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(ip))
                 sock.sendto(query, dest)
                 sent, first = True, None
-                if asked is not None and ip not in asked:
+                if asked is not None and ip not in asked:  # mutcheck: win-first-main-counts-unsent
                     asked.append(ip)
             except OSError:
                 pass

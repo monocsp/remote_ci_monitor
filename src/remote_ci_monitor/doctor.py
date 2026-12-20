@@ -700,7 +700,7 @@ def server_task_requirement(
         return requirement(
             SERVER_TASK_ROW,
             "warn",
-            f"the task {label} does not start the server",  # 남의 작업의 인자는 찍지 않는다(D-3)
+            f"the task {label} does not start the server",  # mutcheck: win-doctor-prints-foreign-args  # noqa: E501
             SERVER_TASK_NEEDED,
             "run rcm setup for this config again",
         )
@@ -721,7 +721,7 @@ def server_task_requirement(
             SERVER_TASK_NEEDED,
             "run rcm setup for this config again",
         )
-    if state is None:  # 읽지 못한 상태를 괜찮다고 하지 않는다(D-4)
+    if state is None:  # mutcheck: win-doctor-unreadable-state-is-ok
         return requirement(
             SERVER_TASK_ROW,
             "unknown",
@@ -730,7 +730,7 @@ def server_task_requirement(
         )
     return requirement(
         SERVER_TASK_ROW, "ok", f"{label} is registered ({state})", SERVER_TASK_NEEDED
-    )  # mutcheck: win-doctor-unreadable-state-is-ok
+    )
 
 
 def revert_requirement(marked: bool) -> dict[str, Any] | None:
@@ -1258,7 +1258,7 @@ def _read_task(p: Path) -> ServiceFile:
         line is not None
     ):  # 지킴이의 역할이 띄우는 하위 명령을 정한다 — 서버 작업은 `rcm serve` 다(D-1)
         program = setup_core.console_python(facts.command)
-        sub = "serve" if line.role == "serve" else "worker"
+        sub = "serve" if line.role == "serve" else "worker"  # mutcheck: win-doctor-server-as-worker
         argv = ["-m", "remote_ci_monitor.cli", sub, "--config", line.config]
         launch = rcm_launch("python.exe", ["python.exe", *argv])
     return ServiceFile(
@@ -1712,7 +1712,7 @@ def infer_roles(environ: Mapping[str, str]) -> list[str]:
         coordinator_only = isinstance(lanes, int) and lanes == 0
         # 은퇴한 옛 메인은 서버 설정이 남아 있어도 워커다 — 둘로 읽으면 역할을 못 골라 「되돌릴 것이
         # 있다」는 알림도 못 낸다(D-2). 워커 설정이 없으면(끊었다) 그대로 서버로 본다
-        if not (has_worker and _server_retired(section)):
+        if not (has_worker and _server_retired(section)):  # mutcheck: win-doctor-retired-ambiguous
             roles.append(dc.ROLE_COORDINATOR if coordinator_only else dc.ROLE_COORDINATOR_WORKER)
     if has_worker:
         roles.append(dc.ROLE_WORKER)
@@ -3161,6 +3161,7 @@ class _Run:
         if self.role in (dc.ROLE_COORDINATOR, dc.ROLE_COORDINATOR_WORKER):
             sf = self._service_file
             label = sf.label if sf is not None and sf.label else None
+            # mutcheck: win-doctor-label-of-worker
             label = label or setup_core.default_label(dc.ROLE_COORDINATOR)
             label = label or "com.remote-ci-monitor.server"
             try:

@@ -4235,16 +4235,16 @@ def _prepare(args: argparse.Namespace, world: World) -> int:
         return EXIT_USAGE
     plain = build_parser().parse_args(["--prepare", which])
     kept = ("prepare", "port", "config", "yes")
-    other = sorted(
+    extra = sorted(
         "--" + dest.replace("_", "-")
         for dest, value in vars(args).items()
         if dest not in kept and value != getattr(plain, dest, value)
     )
-    if other:
+    if extra:
         _say(
             world,
             f"rcm: --prepare takes no other option than --port, --config and --yes "
-            f"({', '.join(other)}) — nothing was done",
+            f"({', '.join(extra)}) — nothing was done",
         )
         return EXIT_USAGE
     main = which == "main"

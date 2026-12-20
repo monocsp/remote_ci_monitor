@@ -487,7 +487,8 @@ def parse_network_view(raw: str) -> NetworkView:
                 unicast=_gpo(one.get("unicast"), "AllowUnicastResponseToMulticast"),
             )
         )
-    if "rules" not in doc:  # 빈 목록과 달리 「읽지 못함」이다
+    if "rules" not in doc:  # mutcheck: win-first-main-missing-rules-is-empty
+        # 빈 목록과 달리 「읽지 못함」이다
         raise ValueError("the block rule list is missing")
     rules = []
     for one in _items(doc["rules"], "the block rule list"):
@@ -558,7 +559,7 @@ def _rule_hits(
         _same_program(program, python) for python in pythons
     ):
         return False
-    return _port_hit(rule.local_port, local_port)
+    return _port_hit(rule.local_port, local_port)  # mutcheck: win-first-main-ignores-rule-port
 
 
 def _reconcile(
@@ -630,7 +631,8 @@ def windows_main_verdict(
             continue
         if nic.kind in IF_TYPES_NOT_COUNTED:  # mutcheck: win-first-main-counts-tunnel-interface
             continue
-        if nic.cfg_count != 1:  # 설정을 못 맞추면 주소가 없는 것이 아니라 모르는 것이다
+        if nic.cfg_count != 1:  # mutcheck: win-first-main-ignores-ambiguous-adapter
+            # 설정을 못 맞추면 주소가 없는 것이 아니라 모르는 것이다
             if not nic.hidden or nic.index in active:
                 reasons.append(
                     f"{nic.alias} is up but its IP configuration was found {nic.cfg_count} times"
@@ -642,6 +644,7 @@ def windows_main_verdict(
         if nic.cfg_guid is not None and nic.cfg_guid.casefold() != nic.guid.casefold():
             reasons.append(f"{nic.alias}: its IP configuration belongs to another adapter")
             continue
+        # mutcheck: win-first-main-skips-link-local
         usable = [a for a in nic.ipv4 if not a.startswith("127.")]
         if not usable:
             continue
@@ -659,7 +662,7 @@ def windows_main_verdict(
         if nic.category == "Public":
             reasons.append(f"{nic.alias} is on a Public network")
             continue
-        if not asked.intersection(nic.ipv4):
+        if not asked.intersection(nic.ipv4):  # mutcheck: win-first-main-counts-unasked-interface
             reasons.append(f"the search did not ask on {nic.alias}")
         name = _FIREWALL_OF[nic.category]
         if name in judged:
@@ -680,9 +683,8 @@ def windows_main_verdict(
                     f"the {name} profile does not allow unicast replies to multicast queries"
                 )
             for rule in view.rules:
-                if _rule_hits(
-                    rule, name, pythons, local_port
-                ):  # mutcheck: win-first-main-ignores-block-rule
+                if _rule_hits(rule, name, pythons, local_port):
+                    # mutcheck: win-first-main-ignores-block-rule
                     reasons.append(f"a firewall rule ({rule.name}) blocks inbound UDP on {name}")
     return WindowsVerdict(not reasons, tuple(reasons))
 
