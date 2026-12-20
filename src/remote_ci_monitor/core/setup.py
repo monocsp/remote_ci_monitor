@@ -1661,6 +1661,27 @@ def task_facts(raw: bytes | str) -> TaskFacts:
     )
 
 
+def task_exec_actions(raw: str) -> list[tuple[str, tuple[str, ...]]]:
+    """작업 XML 의 실행 동작을 **모두** `(명령, 인자)` 로. 작업이 아니거나 읽을 수 없으면
+    `ValueError`. `task_facts` 는 첫 동작만 본다 — 지킴이가 둘째 동작인 작업을 놓치지 않으려는
+    목록 읽기용이다."""
+    body = re.sub(r"^\ufeff?\s*<\?xml[^>]*\?>", "", raw)
+    if "<!DOCTYPE" in body:
+        raise ValueError("the task file has a DOCTYPE")
+    try:
+        root = ET.fromstring(body)
+    except ET.ParseError as e:
+        raise ValueError(f"the task file is not XML ({e})") from e
+    ns = f"{{{TASK_NS}}}"
+    if root.tag != f"{ns}Task":
+        raise ValueError("the task file is not a task")
+    out: list[tuple[str, tuple[str, ...]]] = []
+    for exec_ in root.iterfind(f"{ns}Actions/{ns}Exec"):
+        command = (exec_.findtext(f"{ns}Command") or "").strip()
+        out.append((command, split_arguments((exec_.findtext(f"{ns}Arguments") or "").strip())))
+    return out
+
+
 def _trigger_line(trigger: ET.Element, ns: str) -> str:
     """방아쇠 하나를 종류와 속성(`Enabled` 말고, 안쪽까지)을 이름순으로 이은 한 줄로."""
     found: list[str] = []

@@ -69,3 +69,50 @@ def test_r15_the_script_keeps_a_missing_firewall_value_empty_instead_of_casting_
     script = setup.NETWORK_VIEW_SCRIPT
     assert "enabled = [int]$_.Enabled" not in script
     assert "$null -eq $_.Enabled" in script
+
+
+# ── R16: 작업 목록은 모든 실행 동작을 보고 반쯤 읽은 목록은 읽지 못한 것이다 ──────────────────
+
+
+def keeper_xml(label: str = "rcm-worker", *, other_first: bool = False) -> str:
+    raw = core.task_xml(
+        command=r"C:\Tools\v\Scripts\pythonw.exe",
+        arguments=core.keeper_arguments(r"C:\cfg\worker.toml", "worker"),
+        user="S-1-5-21-1-2-3-1001",
+        label=label,
+        role="worker",
+    ).decode("utf-16")
+    inner = raw.split("?>", 1)[1].strip()
+    named = inner.replace("<RegistrationInfo>", f"<RegistrationInfo><URI>\\{label}</URI>")
+    if other_first:
+        other = (
+            r"<Exec><Command>C:\Windows\notepad.exe</Command>"
+            "<Arguments>notes.txt</Arguments></Exec>"
+        )
+        named = named.replace('<Actions Context="Author">', '<Actions Context="Author">' + other)
+    return named
+
+
+def test_r16_a_keeper_that_is_the_second_action_of_a_task_is_still_in_the_inventory():
+    (one,) = setup.parse_task_inventory(keeper_xml(other_first=True))
+    assert (one.label, one.role, one.config) == ("rcm-worker", "worker", r"C:\cfg\worker.toml")
+
+
+def test_r16_a_truncated_list_after_a_complete_unrelated_task_is_unreadable_not_empty():
+    unrelated = keeper_xml("other").replace("remote_ci_monitor.worker_keeper", "other_tool")
+    cut = keeper_xml("rcm-worker")
+    cut = cut[: len(cut) // 2]  # 둘째 작업이 반쯤에서 끊겼다
+    with pytest.raises(ValueError):
+        setup.parse_task_inventory(unrelated + "\n" + cut)
+
+
+def test_r16_text_after_the_last_complete_task_that_looks_like_a_keeper_is_unreadable():
+    tail = "<Task version='1.4'><Actions><Exec><Arguments>-m remote_ci_monitor.worker_keeper"
+    with pytest.raises(ValueError):
+        setup.parse_task_inventory(keeper_xml("rcm-worker") + tail)
+
+
+def test_r16_two_complete_tasks_one_foreign_are_still_read_as_before():
+    foreign = keeper_xml("other").replace("remote_ci_monitor.worker_keeper", "other_tool")
+    (one,) = setup.parse_task_inventory(keeper_xml("rcm-worker") + "\n" + foreign)
+    assert one.label == "rcm-worker"

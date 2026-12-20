@@ -924,27 +924,35 @@ def parse_task_inventory(raw: str) -> list[WindowsTask]:
     elements = _TASK_ELEMENT.findall(raw)
     if not elements:
         raise ValueError("the task list is not task XML")
+    # 끝까지 닫힌 작업만 읽었는지 본다 — 반쯤에서 끊긴 목록이나 지킴이처럼 보이는 꼬리는 「없다」가
+    # 아니라 「읽지 못했다」다(R16)
+    rest = _TASK_ELEMENT.sub("", raw)
+    if (
+        len(re.findall(r"<Task\b", raw)) != len(elements) or core.KEEPER_MODULE in rest
+    ):  # mutcheck: win-task-inventory-partial-is-empty
+        raise ValueError("the task list ends in a task that is cut off")
     out: list[WindowsTask] = []
     for element in elements:
         try:
-            facts = core.task_facts(element)
+            actions = core.task_exec_actions(element)
         except ValueError:
             if core.KEEPER_MODULE in element:
                 raise
             continue
-        if facts.arguments[:2] != ("-m", core.KEEPER_MODULE):
-            continue
-        words = list(facts.arguments)
-        config = words[words.index("--config") + 1] if "--config" in words[:-1] else ""
         named = _TASK_URI.search(element)
-        out.append(
-            WindowsTask(
-                label=named.group(1) if named else "(unnamed)",
-                role="server" if "serve" in words and "--role" in words else "worker",
-                config=config,
-                standby="--standby" in words,
+        for _command, arguments in actions:  # mutcheck: win-task-inventory-first-action-only
+            if arguments[:2] != ("-m", core.KEEPER_MODULE):
+                continue
+            words = list(arguments)
+            config = words[words.index("--config") + 1] if "--config" in words[:-1] else ""
+            out.append(
+                WindowsTask(
+                    label=named.group(1) if named else "(unnamed)",
+                    role="server" if "serve" in words and "--role" in words else "worker",
+                    config=config,
+                    standby="--standby" in words,
+                )
             )
-        )
     return out
 
 
