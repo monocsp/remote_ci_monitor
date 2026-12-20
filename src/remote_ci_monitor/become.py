@@ -1536,6 +1536,9 @@ class HandoverRunner:
         data = self.server_data_dir
         if (read_json_file(data / IN_FILE) or {}).get("retired_proof"):
             return
+        if not (data / IN_FILE).exists():
+            self._commit_without_marker()
+            return
         hid = self.hid
         to_url = str(self.state["to_url"])
         # 보낸다는 사실을 보내기 **전에** 남긴다 — 못 남겼으면(`None` 이거나 예외) 보내지 않는다.
@@ -1614,6 +1617,24 @@ class HandoverRunner:
         self._write_proof(str(answer.get("retired_proof") or ""))
         self._drop_stale_revert()
 
+    def _commit_without_marker(self) -> None:
+        """이어 하는 확인 단계인데 받은 표식(`handover-in.json`)이 없다 — 서버가 떠서 거둔 것일 수
+        있고, 그러면 은퇴는 이미 확정됐다. 아직 되돌릴 일이 아니다: 증명을 받았다고 이 기록에 적혀
+        있으면 끝난 교체로 보고 그대로 마친다. 모르면 되돌리지도 확인을 다시 보내지도 않고 기록을
+        남긴 채 멈춘다(M-a)."""
+        # mutcheck: win-resumed-commit-trusts-no-evidence
+        if self.state.get("proof_written") is True:
+            self._log(
+                f"handover {self.hid}: the incoming marker is gone and the proof was recorded — "
+                "the new server took over; nothing is rolled back"
+            )
+            return
+        self._log(
+            f"handover {self.hid}: the incoming marker is gone and nothing here shows the "
+            "handover finished — nothing is rolled back and nothing is sent; keeping the run file"
+        )
+        raise _Stopped
+
     def _drop_stale_revert(self) -> None:
         """Windows 의 옛 메인이 다시 메인이 됐다 — 지금 쓰는 방화벽 규칙을 걷으라는 은퇴의
         표시를 거둔다. 되돌린 것이 아니므로 `record_reverted` 는 부르지 않는다(R14). live 가 되는 길
@@ -1637,6 +1658,9 @@ class HandoverRunner:
                 if done is None or done.get("retired_proof") != proof:
                     # 읽지 못해 쓰지 못했다(예외가 없다) — 증명을 남기지 못한 것이다(C3)
                     raise OSError("the proof could not be recorded")
+                self.state["proof_written"] = True  # 표식이 거둬진 뒤 이어 해도 끝난 교체임을 안다
+                with contextlib.suppress(OSError):
+                    self._save()
                 return
             except OSError as e:
                 now = self.deps.mono_fn()

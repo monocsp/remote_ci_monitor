@@ -38937,6 +38937,31 @@ MUTANTS = (
             "tests/test_m17_pr8_round4_files.py::test_h4_two_source_names_that_share_a_windows_destination_are_refused",
         ),
     ),
+    Mutant(
+        # M17 PR8 5라운드 M-a — 표식이 없는 이어 하기가 증거 없이 끝난 교체로 본다
+        name="win-resumed-commit-trusts-no-evidence",
+        path="src/remote_ci_monitor/become.py",
+        old="""        # mutcheck: win-resumed-commit-trusts-no-evidence
+        if self.state.get("proof_written") is True:
+""",
+        new="""        if True:
+""",
+        tests=(
+            "tests/test_m17_pr8_round4_commit.py::test_ma_with_the_marker_gone_and_no_evidence_it_stops_and_keeps_the_record",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 5라운드 M-a — 증명을 받았다는 사실을 실행 기록에 남기지 않는다
+        name="win-proof-written-not-recorded",
+        path="src/remote_ci_monitor/become.py",
+        old="""                self.state["proof_written"] = True  # 표식이 거둬진 뒤 이어 해도 끝난 교체임을 안다
+""",  # noqa: E501
+        new="""                pass
+""",
+        tests=(
+            "tests/test_m17_pr8_round4_commit.py::test_ma_a_resumed_commit_with_the_marker_gone_is_not_rolled_back",
+        ),
+    ),
 )
 
 
