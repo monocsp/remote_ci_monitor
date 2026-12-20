@@ -1654,11 +1654,38 @@ class HandoverRunner:
                 "the new server took over; nothing is rolled back"
             )
             return
+        # mutcheck: win-resumed-commit-skips-done-record
+        if self._new_server_finished():
+            self._log(
+                f"handover {self.hid}: the incoming marker is gone and the new server recorded "
+                "this handover as done — nothing is rolled back"
+            )
+            return
         self._log(
             f"handover {self.hid}: the incoming marker is gone and nothing here shows the "
             "handover finished — nothing is rolled back and nothing is sent; keeping the run file"
         )
         raise _Stopped
+
+    def _new_server_finished(self) -> bool:
+        """새 서버가 이 교체를 끝냈다고 DB 에 적었나(live ② 의 `handover_done`) — 증명을 받았다는
+        기록을 못 남기고 죽었어도 그 기록이 남는다(G4). 읽지 못하거나 다른 교체의 것이면 아니다."""
+        db = self.server_data_dir / "rcm.sqlite3"
+        if not db.is_file():
+            return False
+        try:
+            conn = sqlite3.connect(str(db), timeout=2)
+            try:
+                conn.execute("PRAGMA query_only=1")
+                row = conn.execute(
+                    "SELECT value FROM server_state WHERE key=?", (ch.KEY_HANDOVER_DONE,)
+                ).fetchone()
+            finally:
+                conn.close()
+            doc = json.loads(row[0]) if row else None
+        except (sqlite3.Error, OSError, ValueError, TypeError):
+            return False
+        return isinstance(doc, dict) and doc.get("id") == self.hid
 
     def _drop_stale_revert(self) -> None:
         """Windows 의 옛 메인이 다시 메인이 됐다 — 지금 쓰는 방화벽 규칙을 걷으라는 은퇴의

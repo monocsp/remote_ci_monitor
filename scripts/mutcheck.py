@@ -39306,6 +39306,31 @@ MUTANTS = (
             "tests/test_m17_pr8_round6_prepare.py::test_g8_an_existing_rule_restricted_to_a_local_address_is_a_conflict",
         ),
     ),
+    Mutant(
+        # M17 PR8 6라운드 G4 — 받은 표식이 없고 증명 기록도 없을 때 새 서버의 끝남 기록을 안 본다
+        name="win-resumed-commit-skips-done-record",
+        path="src/remote_ci_monitor/become.py",
+        old="""        # mutcheck: win-resumed-commit-skips-done-record
+        if self._new_server_finished():
+""",
+        new="""        if False:
+""",
+        tests=(
+            "tests/test_m17_pr8_round6_commit.py::test_g4_a_resumed_commit_finishes_when_the_new_server_recorded_this_handover",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 6라운드 G4 — 다른 교체의 끝남 기록도 이 교체의 증거로 믿는다
+        name="win-resumed-commit-trusts-another-handovers-record",
+        path="src/remote_ci_monitor/become.py",
+        old="""        return isinstance(doc, dict) and doc.get("id") == self.hid
+""",
+        new="""        return isinstance(doc, dict)
+""",
+        tests=(
+            "tests/test_m17_pr8_round6_commit.py::test_g4_a_done_record_of_another_handover_is_no_evidence",
+        ),
+    ),
 )
 
 
