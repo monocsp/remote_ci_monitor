@@ -2818,15 +2818,24 @@ is not only the copied files: the names under `ssh/`, the release secrets, the r
 files and the included config files go to the same machine and are checked with them, also
 against each other. The names that arrive in the sealed boxes are checked once more right before
 anything is placed, and a problem there rolls the handover back. At the last sync a file that was
-only renamed in case is not deleted under its old spelling. Rename the files on the old
-coordinator and offer the handover again.
+only renamed in case is not deleted under its old spelling, and only when the old and the new name
+are one file on the disk (two files that Windows keeps apart are both settled by what the old
+coordinator lists now). A copied file cannot take the name of a file the handover itself writes in
+the data folder (`handover-in.json`, `handed-over.json`, `rcm.sqlite3` and its side files,
+`pair.key`, a `.handover-` folder), in any letter case or with a trailing dot or space; such a name
+is refused like the other clashes. Rename the files on the old coordinator and offer the handover
+again.
 
 If a merge fails and the old worker config cannot be put back (the file is locked), the computer is
-marked as having left the marked as having left the worker role before the restore is tried, so the new, unwanted config
+marked as having left the worker role before the restore is tried, so the new, unwanted config
 does not start at the next boot; the log names the file to move back by hand, and setting the
-worker up again clears the mark. A confirmed restore puts the mark back as it was. A resumed handover
+worker up again clears the mark. A confirmed restore puts the mark back as it was. If the mark itself
+cannot be written, the new config is moved aside (`worker.toml.merge-failed-<id>`) before the restore
+is tried and deleted again once the old one is back; if it cannot be moved either, the log says the
+new config may start at the next boot. A resumed handover
 whose incoming marker is gone finishes when the new server recorded this handover as done, even if
-the run record never got the proof flag.
+the run record never got the proof flag; when that database cannot be read, the handover is not
+rolled back and the run record stays.
 
 **When the old coordinator is a Windows computer.** Its server task stays registered and keeps
 starting the server in the retired mode, as the service file does on Mac and Linux; a task of its

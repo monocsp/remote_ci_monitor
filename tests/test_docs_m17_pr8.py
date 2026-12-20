@@ -123,3 +123,16 @@ def test_g4_g8_operating_says_a_narrowed_rule_is_a_conflict_and_a_done_record_en
     assert "narrowed to one address or a subnet" in text and "as a conflict" in text
     assert "recorded this handover as done" in text
     assert "restricted to a local address" in read("CHANGELOG.md")
+
+
+# ── 7라운드(K1 · K2 · K3 · K5) ─────────────────────────────────────────────────
+
+
+def test_k_operating_says_control_names_are_reserved_and_an_unmarked_config_is_moved():
+    text = read("docs/operating.md")
+    assert "cannot take the name of a file the handover itself writes" in text
+    assert "moved aside" in text and "may start at the next boot" in text
+    assert "are one file on the disk" in text
+    assert "when that database cannot be read" in text
+    assert "marked as having left the marked as having left" not in text
+    assert "copied file cannot take the name of a handover control file" in read("CHANGELOG.md")
