@@ -117,6 +117,26 @@ def test_d1_a_posix_main_is_never_asked_about_a_worker_task(srv, monkeypatch):
     assert handover_mod.retirement_unprepared(srv.cfg) is None
 
 
+def test_d2_a_retired_windows_main_keeps_its_server_task_and_a_restart_comes_back_retired(
+    win_main, srv, monkeypatch
+):  # WM51
+    """은퇴한 Windows 메인의 서버 작업은 지우지 않는다 — 은퇴 모드로 계속 돈다. 지우거나 끄는 길
+    (`remove_service` · 승격)은 이 픽스처에서 부르면 시험이 깨진다. 다시 시작해도 은퇴 모드다."""
+    removed: list[str] = []
+    monkeypatch.setattr(
+        install.SYSTEM, "run", lambda argv: removed.append(" ".join(argv)) or (0, "")
+    )
+    hid, _ = retire(srv)
+    assert srv.app.finish_retirement(hid) is True
+    assert not any("/Delete" in line or "/Change" in line or "/End" in line for line in removed)
+    marker = read_marker(srv.cfg.data_dir)
+    assert marker is not None
+    # 서버 작업이 다시 `rcm serve` 를 띄워도 새 메인으로 서지 않고 은퇴 모드로 돈다
+    pre = pre_serve(srv.cfg, lambda: srv.pair_key, lambda m: None)
+    assert pre.exit is None and pre.retired is not None
+    assert read_marker(srv.cfg.data_dir) is not None  # 표시를 지우지 않았다
+
+
 # ── 되돌릴 것이 있다는 표시(C1 · C3 · C5) ──────────────────────────────────────────
 
 

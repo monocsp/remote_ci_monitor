@@ -51,7 +51,7 @@ of [the server's version](#keeping-the-client-current). So does `rcm pair` below
 
 | command | what it does |
 |---|---|
-| `rcm setup --role ROLE [--yes\|-y]` | writes the config, and a service file for every role but `client`, then prints the lines to run. [Set a machine up](operating.md#set-a-machine-up-rcm-setup) has every option: `--bind` `--port` `--data-dir` `--reuse-data-dir` `--advertise` `--no-advertise` (coordinator roles), `--server` `--pair` `--knock` (worker and client), `--pool` `--lanes` (worker), `--by` (client), `--label` `--service-file` (every role but `client`), `--config` `--force` (every role), `--revert-network` (Windows: undo the firewall rules and the network change) |
+| `rcm setup --role ROLE [--yes\|-y]` | writes the config, and a service file for every role but `client`, then prints the lines to run. [Set a machine up](operating.md#set-a-machine-up-rcm-setup) has every option: `--bind` `--port` `--data-dir` `--reuse-data-dir` `--advertise` `--no-advertise` (coordinator roles), `--server` `--pair` `--knock` (worker and client), `--pool` `--lanes` (worker), `--by` (client), `--label` `--service-file` (every role but `client`), `--config` `--force` (every role), `--revert-network` (Windows: undo the firewall rules and the network change), `--prepare main` or `--prepare worker` (Windows: prepare a coordinator handover to or from this computer, once, with one administrator prompt) |
 | `rcm doctor [--role ROLE] [--json] [--offline] [--server URL] [--config PATH] [--service-file PATH] [--shell-path]` | what this machine can build and test, and what to install first ([rcm doctor](operating.md#check-a-machine-before-you-use-it-rcm-doctor)) |
 | `rcm pair --worker\|--client [--pool P] [--name N] [--replace] [--ttl MINUTES] [--cancel]` | on the coordinator, with an admin token: open a pairing window and print a one-time code |
 | `rcm web [--config PATH]` | print a link that opens the coordinator's web page signed in as this computer: a one-time ticket good for 10 minutes, never a token. Run it on the computer whose browser you want signed in |
@@ -104,7 +104,8 @@ On Windows itself the coordinator's commands work: `rcm serve`, `rcm token`, `rc
 prompt to register the boot task, open the firewall and (if you agree) change the Public network
 that carries the server to Private, and `rcm init worker --service-file`, which writes the Task Scheduler file and prints the
 `schtasks` line that registers it. `rcm setup --revert-network` undoes the firewall rules and the
-network change. A worker with `implementation = "rust"` stops. Everything else works there; see
+network change, and `rcm setup --prepare main` or `--prepare worker` prepares the computer for a
+coordinator handover to or from it, so the handover itself asks for no administrator prompt. A worker with `implementation = "rust"` stops. Everything else works there; see
 [Windows](usage.md#windows).
 
 ## Exit codes

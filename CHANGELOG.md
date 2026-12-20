@@ -89,6 +89,15 @@ of a key bumps that number and is listed here.
   network category are unchanged and that `rcm setup --revert-network` undoes them, and
   `rcm doctor` shows that on its `network` row and reads the registered server task (missing,
   disabled, another Python and unreadable are each told apart). (M17)
+- **A handover to or from Windows asks for no administrator permission (M17).** The permission is
+  asked once, ahead of time, by `rcm setup --prepare main` (the new machine: a standby server task
+  that is never started, and the firewall rules for the port) or `rcm setup --prepare worker` (the
+  retiring coordinator: its worker task); `rcm setup` for a coordinator prepares the worker task as
+  well. A handover that finds the preparation missing refuses with the reason and the command
+  (`target_windows_not_prepared` from the new machine, `handover_not_prepared` from the old
+  coordinator), and the retired Windows coordinator keeps its server task in the retired mode. The
+  retirement always prints `rcm setup --revert-network` and leaves the revert-wanted mark before
+  it starts the worker, and `rcm doctor` there reads the computer as a worker. (M17)
 
 ### Changed
 
@@ -221,6 +230,12 @@ of a key bumps that number and is listed here.
 
 ### Fixed
 
+- A Windows computer no longer becomes the first main on a search it could not have been
+  answered on: a counted network the search did not ask on, an adapter that matches several IP
+  settings or profiles, an unreadable list, a link-local network, a rule on the answering port or an
+  already registered rcm task each make it ask instead. `rcm doctor` reads the server task of a
+  Windows coordinator as the server's (not a worker's), shows nothing of an unrelated task's
+  arguments or program, and says unknown, not ok, when it cannot read the task's state. (M17)
 - **The bars on the host cards fill up again.** The page's own content security policy dropped their
   widths, so CPU, memory, disk and GPU bars looked empty while the numbers beside them were right.
   The upload bar in the queue had the same fault.

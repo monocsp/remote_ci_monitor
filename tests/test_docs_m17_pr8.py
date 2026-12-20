@@ -36,3 +36,44 @@ def test_wm46_the_changelog_entry_for_the_windows_main_is_tagged_m17():
     text = read("CHANGELOG.md")
     start = text.index("A Windows computer can be the first main")
     assert "(M17)" in text[start : start + 2500]
+
+
+# ── 1라운드(D1 · D2 · E4 · E5) ────────────────────────────────────────────────
+
+
+def test_d1_operating_says_a_windows_handover_asks_for_no_administrator_and_how_to_prepare():
+    text = read("docs/operating.md")
+    assert core.PREPARE_MAIN_COMMAND in text and core.PREPARE_WORKER_COMMAND in text
+    assert "asks for no administrator permission" in text
+    for code in ("target_windows_not_prepared", "handover_not_prepared"):
+        assert code in text and code in read("CHANGELOG.md")
+
+
+def test_d2_operating_says_the_retired_windows_main_keeps_its_server_task():
+    text = read("docs/operating.md")
+    assert (
+        "Its server task stays registered and keeps starting the server in the retired mode" in text
+    )
+    assert "never deleted by a handover" in text
+
+
+def test_e4_operating_names_exactly_which_adapters_the_first_main_check_leaves_out():
+    text = read("docs/operating.md")
+    for word in (
+        "interface type 53",
+        "131",
+        "loopback",
+        "neither a connection profile nor a default gateway",
+    ):
+        assert word in text
+    assert "(Tailscale, VPN, Hyper-V, WSL)" not in text  # 이름으로 빼는 것처럼 읽히던 문장
+
+
+def test_c3_operating_says_the_retirement_always_prints_the_revert_command_and_the_empty_mark():
+    text = read("docs/operating.md")
+    assert "always prints" in text and "an empty file" in text
+
+
+def test_commands_name_the_prepare_option_in_both_languages():
+    for name in ("docs/commands.md", "docs/commands.ko.md"):
+        assert "--prepare main" in read(name) and "--prepare worker" in read(name)

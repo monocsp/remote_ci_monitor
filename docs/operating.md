@@ -183,15 +183,27 @@ apart, saying why when blocked). WSL is recognised by the kernel name or by `WSL
 
 **A Windows computer as the first main.** An empty search on Windows is read as "nobody is there"
 only when rcm can tell that the search could have been answered. The search must have ended
-without an error, and every network rcm counts must be one it asked on: up, with an IPv4 address,
-not loopback, not a virtual or tunnel adapter (Tailscale, VPN, Hyper-V, WSL) and with a Private
-or Domain category. A Public network, or one Windows is still identifying (a default gateway but
-no profile yet), makes the answer unsure. For each of those networks' firewall profiles the
-firewall must be off or let multicast answers in (inbound rules and unicast responses not
-disabled by policy, no enabled inbound UDP block rule that applies to rcm's Python or to every
-program); a firewall of another maker, or a value that cannot be read, is unsure too. When it is
-unsure setup says why on stdout and asks for the role, with `coordinator-worker` as the default
-answer; with no terminal it stops with exit 2 and never makes the computer the main. Opening mDNS
+without an error, and every network rcm counts must be one it sent its question on. A network is
+counted when its adapter is up and has an IPv4 address (a link-local `169.254.x.x` one too) and is
+not one of these, which are left out: the loopback adapter, an adapter of interface type 53
+(virtual) or 131 (tunnel; Tailscale and most VPNs are one of these), and an adapter that has
+neither a connection profile nor a default gateway (the `vEthernet` of WSL and Hyper-V is that).
+Which adapters are left out is decided by that type and that test, not by the name. A counted
+network must be Private or Domain. A Public one makes the answer unsure, and so does one with a
+default gateway but no profile yet (Windows is still identifying it), however many other counted
+networks are Private. It is unsure as well when one adapter matches several IP configurations or
+profiles or none, when a counted network is not one the search asked on, and when any list it
+reads (adapters, firewall rules, products) is missing or has a value rcm does not know. A rule
+list that is genuinely empty is read as empty. For each counted network's firewall profile the
+firewall must be off or let multicast answers in: not blocking all inbound connections, not
+disabling unicast responses, and no enabled inbound UDP block rule that applies to the port the
+search answered on (or to every port when that is unknown), to rcm's Python or to every program.
+A firewall of another maker, or a value that cannot be read, is unsure too. When it is unsure
+setup says why on stdout and asks for the role, with `coordinator-worker` as the default answer
+(an empty answer takes it); with no terminal it stops with exit 2 and never makes the computer
+the main. A task of rcm's that is already registered in Task Scheduler, under any name, or a task
+list that cannot be read, also keeps the computer from becoming the main on its own, as an
+installed service does. Opening mDNS
 5353 in the firewall is not what is checked: it is the answer to the search that matters.
 
 The search ignores `0.0.0.0`, multicast and broadcast addresses, `localhost` and loopback
@@ -2735,14 +2747,49 @@ and comes back. This does not remove the worker service it installed for the new
 stop that yourself. Do this only when the new machine is really gone for good, because nothing
 checks that for you.
 
+**Handing over to or from Windows asks for no administrator permission.** Starting or stopping a
+registered task needs none, but registering a task and opening a firewall rule do, so the
+handover never does either. A Windows computer is prepared once, ahead of time, by a step that
+asks for administrator permission and that you run yourself:
+
+| computer | run once | what it registers |
+|---|---|---|
+| may become the new coordinator | `rcm setup --prepare main` (`--port N` for a port other than 8787) | a standby server task, never started, and the firewall rules for the server port and for mDNS |
+| is the coordinator and may retire | `rcm setup --prepare worker` | the worker task the retired coordinator starts |
+
+`rcm setup` for a coordinator also prepares the standby worker task, in the same administrator
+step that registers the server task, so a Windows coordinator set up on this version can retire
+without more preparation (the second row). A standby task starts the same keeper as the real task
+with `--standby`, and exits at once, with success, while the config file it names does not exist,
+so it never starts a server or a worker on its own. `--prepare` takes only `--port`, `--config`
+and `--yes`, and writes no config and no service file.
+
+If the preparation is missing the handover refuses before it changes anything, with the reason and
+the command to run. A Windows new machine answers `target_windows_not_prepared` in the check (the
+reason and the command are in its `missing` list as an entry of kind `preparation`); a Windows
+coordinator that is not prepared to retire answers `handover_not_prepared` when you offer the
+handover, and again right before it commits the retirement, in case the task was removed in
+between. "Prepared" is read, not assumed: the task is registered under the standard label, it
+starts rcm's Python with the keeper and the config file of this installation, and for the main the
+firewall rules of the port are in `installed.json`. Nothing at handover time calls the
+administrator step.
+
 **When the old coordinator is a Windows computer.** Its server task stays registered and keeps
-starting the server in the retired mode, as the service file does on Mac and Linux; if that
-computer is ever made the main again, setting up the server there replaces the retired one. What
-rcm did to the firewall and to the network category (the rules and the Private setting from
-`rcm setup`) is not undone at retirement, because that needs an administrator prompt the retiring
-server cannot ask for. The retirement writes a `revert-wanted` mark, says that the rules and the
-category are unchanged and that `rcm setup --revert-network` undoes them, and `rcm doctor` shows
-that on its `network` row. It never says they were reverted.
+starting the server in the retired mode, as the service file does on Mac and Linux; a task of its
+own is never deleted by a handover, and if the move is rolled back the new machine's prepared
+task is only stopped, never deleted. If that computer is ever made the main again, setting up the
+server there replaces the retired one. The retired server becomes a worker by starting the
+prepared worker task (`/Run`); if that fails the retired server keeps running and the log says to
+run `schtasks /Run /TN <label>` or `rcm setup --prepare worker`, and it tries again the next
+time it starts. What rcm did to the firewall and to the network category (the rules and the
+Private setting from `rcm setup`) is not undone at retirement, because that needs an
+administrator prompt the retiring server cannot ask for. The retirement writes a `revert-wanted`
+mark (an empty file in the config folder) before the worker starts, so a crash in between still
+leaves it. The server log says that the rules and the category are unchanged and always prints
+`rcm setup --revert-network`, which undoes them; if the mark could not be written the log says that
+too, and that nothing will remind you. The next `rcm setup` on that computer, and `rcm doctor` on
+its `network` row, say it again, and an ordinary `rcm doctor` there reads the computer as a
+worker. It never says they were reverted.
 
 ### What the new machine does
 
@@ -2751,13 +2798,15 @@ was chosen and runs the whole move itself; the steps are written to `handover-ru
 worker's data folder, so a worker that stops or restarts picks up where it was.
 
 1. **Check.** A Windows computer can be the new machine, and a Windows coordinator can hand over
-   to a Mac or Linux worker; the check no longer refuses Windows. It refuses, and says why, when it
+   to a Mac or Linux worker; the check no longer refuses Windows. A Windows machine that was not
+   prepared (above) is refused with `target_windows_not_prepared`. It refuses, and says why, when it
    runs another version
    (`target_version_differs`), has a clock more than an hour off (`target_clock_skew`), has too
    little free disk (`target_disk_short`: the files, twice the database and `min_free_bytes`),
    would overwrite another service on this machine (`target_would_overwrite_service`) or would
    touch the folder a production service runs from (`target_production`). It chooses the port of
-   the old coordinator when that is free here, otherwise the first free one from 8787, and lists
+   the old coordinator when that is free here, otherwise the first free one from 8787 (on Windows,
+   one of the ports it was prepared for), and lists
    the commands and paths the presets need that this machine lacks as `missing`; that does not
    stop the move.
 2. **Copy.** While the old coordinator keeps working, the worker stops taking jobs, finishes the
@@ -2773,7 +2822,8 @@ worker's data folder, so a worker that stops or restarts picks up where it was.
    the repository token files (`<config dir>/repo-tokens/<repo>.token`, 0600), the included files
    (`<config dir>/included/<n>/<name>`, so two files of the same name both arrive) and a rewritten
    `server.toml`. A `public_url` that points at the old machine is dropped and the run says so.
-4. **Start and confirm.** It installs and starts the server service, waits up to 60 seconds for
+4. **Start and confirm.** It installs and starts the server service (on Windows it starts the
+   prepared standby task, within a time limit, and never registers one), waits up to 60 seconds for
    the server to say it is waiting (`handover.state` is `pending`), then sends the confirmation
    and keeps the proof the old coordinator returns. The server goes live by itself from there. A
    409 `handover_target_unreachable` is not a failure: the old coordinator could not reach this
