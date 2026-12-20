@@ -689,6 +689,9 @@ def windows_main_verdict(
 
 #: 은퇴한 Windows 메인이 쓰는 표시 — 규칙 · 범주는 승격 없이 못 바꾼다(M17 §4.5 · WM99)
 REVERT_NETWORK_COMMAND = "rcm setup --revert-network"
+#: 메인 교체가 Windows 컴퓨터에서 승인 없이 되도록 한 번 해 두는 준비(M17 PR8 D1)
+PREPARE_MAIN_COMMAND = "rcm setup --prepare main"
+PREPARE_WORKER_COMMAND = "rcm setup --prepare worker"
 
 
 def network_unchanged_lines(*, marked: bool) -> tuple[str, ...]:
@@ -1725,6 +1728,14 @@ def add_arguments(p: argparse.ArgumentParser) -> None:
         action="store_true",
         help="Windows: undo what setup did to the firewall and the network category "
         "(asks for administrator rights once)",
+    )
+    p.add_argument(
+        "--prepare",
+        choices=("main", "worker"),
+        help="Windows: get this computer ready for a coordinator handover, once, with "
+        "administrator rights — `main` prepares the server task and the firewall rules (a worker "
+        "that may become the main), `worker` prepares the worker task (a coordinator that may "
+        "retire)",
     )
     p.add_argument(
         "--data-dir", dest="data_dir", metavar="PATH", help="server data_dir (coordinator roles)"

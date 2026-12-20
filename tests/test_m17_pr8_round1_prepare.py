@@ -475,3 +475,72 @@ def test_d1_no_record_means_nothing_is_prepared_and_a_broken_one_cannot_be_read(
     seed(pd, sec, {"firewall": {"rules": [{"name": "nope", "state": "created"}]}})
     with pytest.raises(OSError, match="not usable"):
         installed.prepared_ports(pd.env)
+
+
+# ── rcm setup: 설치가 준비를 한 번의 승인에 싣는다 ───────────────────────────────
+
+from remote_ci_monitor import setup as rcm_setup  # noqa: E402
+from test_m17_pr7_setup import LABEL, PORT, Win, home, no_commands  # noqa: E402,F401
+
+
+def test_d1_a_server_setup_prepares_the_worker_standby_task_in_the_same_request(
+    home, tmp_path, no_commands
+):
+    win = Win(tmp_path)
+    assert win.setup("coordinator") == 0, win.err.getvalue()
+    (req,) = win.requests
+    assert [t.label for t in req.tasks] == [LABEL]  # 서버 작업은 그대로 하나다
+    (prep,) = req.prepare
+    assert (prep.label, prep.role) == (core.default_label("worker"), "worker")
+    worker_cfg = win.config.with_name("worker.toml")
+    assert prep.arguments == tuple(core.keeper_arguments(worker_cfg, "worker", standby=True))
+    assert elevated.problem(req) is None
+
+
+def test_d1_prepare_main_asks_once_for_the_server_standby_task_and_the_rules(
+    home, tmp_path, no_commands
+):
+    win = Win(tmp_path)
+    argv = ["--prepare", "main", "--port", str(PORT), "--config", str(win.config), "--yes"]
+    assert rcm_setup.run(rcm_setup.build_parser().parse_args(argv), win.world) == 0
+    (req,) = win.requests
+    assert req.tasks == () and req.port == PORT and req.network == ()
+    (prep,) = req.prepare
+    assert (prep.label, prep.role) == (core.default_label("coordinator"), "server")
+    assert prep.arguments == tuple(core.keeper_arguments(win.config, "serve", standby=True))
+    assert not win.config.exists()  # 설정도 서비스 파일도 쓰지 않는다 — 준비만 한다
+    assert "prepared" in win.text and no_commands == []
+
+
+def test_d1_prepare_worker_asks_once_for_the_worker_standby_task_and_no_rules(
+    home, tmp_path, no_commands
+):
+    win = Win(tmp_path)
+    cfg = win.config.with_name("worker.toml")
+    argv = ["--prepare", "worker", "--config", str(cfg), "--yes"]
+    assert rcm_setup.run(rcm_setup.build_parser().parse_args(argv), win.world) == 0
+    (req,) = win.requests
+    assert req.port is None and req.tasks == ()
+    (prep,) = req.prepare
+    assert prep.arguments == tuple(core.keeper_arguments(cfg, "worker", standby=True))
+
+
+def test_d1_prepare_takes_no_other_option_and_asks_for_nothing_then(home, tmp_path):
+    win = Win(tmp_path)
+    argv = ["--prepare", "main", "--role", "worker", "--yes"]
+    assert rcm_setup.run(rcm_setup.build_parser().parse_args(argv), win.world) == 2
+    assert win.requests == [] and "--role" in win.err.getvalue()
+
+
+def test_d1_prepare_is_for_windows_only(home, tmp_path):
+    win = Win(tmp_path, platform="linux")
+    argv = ["--prepare", "main", "--yes"]
+    assert rcm_setup.run(rcm_setup.build_parser().parse_args(argv), win.world) == 2
+    assert win.requests == []
+
+
+def test_d1_a_failed_administrator_step_is_reported_and_the_exit_code_is_1(home, tmp_path):
+    win = Win(tmp_path, outcome=lambda req: elevated.Outcome(1, ["the rules failed"], failed=["x"]))
+    argv = ["--prepare", "main", "--config", str(win.config), "--yes"]
+    assert rcm_setup.run(rcm_setup.build_parser().parse_args(argv), win.world) == 1
+    assert "the rules failed" in win.err.getvalue()

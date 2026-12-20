@@ -3195,10 +3195,15 @@ def _boot_task(
         )
         reverting = world.revert_wanted()
         changes, keep = _network_plan(ask, world, plan, reverting)
+        # 이 컴퓨터가 나중에 은퇴할 때 쓸 워커 작업 — 등록만 하고 시작하지 않는다(M17 PR8 D1)
+        standby = _prepared_spec(
+            "worker", plan.config.with_name("worker.toml"), user=user, pythonw=pythonw
+        )
         request = elevated.Request(
             run_id=secrets.token_hex(16),
             user_sid=user,
             tasks=(spec,),
+            prepare=(standby,),
             port=plan.port,
             network=tuple(changes),
             revert=reverting,
@@ -3225,6 +3230,21 @@ def _boot_task(
             "did not answer for this account; if schtasks asks to replace a task, answer N unless "
             "you mean to"
         )
+
+
+def _prepared_spec(kind: str, config: Path, *, user: str, pythonw: str) -> elevated.TaskSpec:
+    """메인 교체가 승인 없이 띄울 대기 작업 — `kind` 는 `server`(워커였던 컴퓨터가 메인이 된다) ·
+    `worker`(메인이었던 컴퓨터가 서브가 된다). 설정 파일이 놓일 때까지 아무것도 띄우지 않는다."""
+    serve = kind == "server"
+    return elevated.TaskSpec(
+        label=core.default_label("coordinator" if serve else "worker") or "",
+        role=kind,
+        user=user,
+        command=pythonw,
+        arguments=tuple(
+            core.keeper_arguments(config, "serve" if serve else "worker", standby=True)
+        ),
+    )
 
 
 def _restart_wanted(plan: Plan) -> bool:
@@ -4204,6 +4224,69 @@ def _revert_network(args: argparse.Namespace, world: World) -> int:
     return EXIT_FAILED
 
 
+def _prepare(args: argparse.Namespace, world: World) -> int:
+    """`rcm setup --prepare main|worker`(M17 PR8 D1) — 메인 교체에 Windows 가 낄 때 교체가 승인을
+    받지 않도록 승격된 단계가 미리 대기 작업(`--standby`)을 등록하고 서버 포트의 방화벽 규칙을
+    만든다. 설정도 서비스 파일도 쓰지 않는다. 이미 승격된 창이면 여기서 하고, 아니면 UAC 를 한 번
+    띄운다."""
+    which = args.prepare
+    if world.platform != "win32":
+        _say(world, "rcm: --prepare is for Windows — a handover there needs it, not here")
+        return EXIT_USAGE
+    plain = build_parser().parse_args(["--prepare", which])
+    kept = ("prepare", "port", "config", "yes")
+    other = sorted(
+        "--" + dest.replace("_", "-")
+        for dest, value in vars(args).items()
+        if dest not in kept and value != getattr(plain, dest, value)
+    )
+    if other:
+        _say(
+            world,
+            f"rcm: --prepare takes no other option than --port, --config and --yes "
+            f"({', '.join(other)}) — nothing was done",
+        )
+        return EXIT_USAGE
+    main = which == "main"
+    if args.port is not None and (not main or not 1 <= args.port <= 65535):
+        _say(world, "rcm: --port is for `--prepare main` and must be 1-65535 — nothing was done")
+        return EXIT_USAGE
+    name = "server.toml" if main else "worker.toml"
+    try:
+        config = Path(args.config) if args.config else paths.config_dir(name=name) / name
+        user, pythonw = world.task_user(), world.pythonw()
+    except (OSError, paths.Moving) as e:
+        _say(world, f"rcm: cannot tell where to prepare ({_one_line(e)}) — nothing was done")
+        return EXIT_FAILED
+    if pythonw is None:
+        _say(world, "rcm: there is no pythonw.exe next to this Python — nothing was done")
+        return EXIT_FAILED
+    request = elevated.Request(
+        run_id=secrets.token_hex(16),
+        user_sid=user,
+        prepare=(
+            _prepared_spec("server" if main else "worker", config, user=user, pythonw=pythonw),
+        ),
+        port=(args.port or _default_port()) if main else None,
+    )
+    why = elevated.problem(request)
+    if why is not None:
+        _say(world, f"rcm: cannot ask for the administrator step: {why} — nothing was done")
+        return EXIT_FAILED
+    try:
+        outcome = world.run_here(request) if world.is_elevated() else world.elevate(request)
+    except KeyboardInterrupt:
+        _say(world, "\nrcm: interrupted — the administrator step may have finished")
+        return EXIT_INTERRUPTED
+    for line in outcome.lines:
+        _say(world, line)
+    if outcome.code != 0:
+        return EXIT_FAILED
+    what = "the server task and the firewall rules" if main else "the worker task"
+    _say(world, f"rcm: prepared {what} — a coordinator handover needs no administrator now")
+    return EXIT_OK
+
+
 def run(args: argparse.Namespace, world: World, _redo: _Redo | None = None) -> int:
     """setup 의 맨 바깥 경계. 예상 못 한 예외도 traceback 이 아니라 한 줄이고, 그 한 줄은 디스크에
     남은 것을 말한다(P3 v2-3 · v2-11).
@@ -4224,6 +4307,8 @@ def run(args: argparse.Namespace, world: World, _redo: _Redo | None = None) -> i
     탄다 — 메인이 되었다는 말은 쓴 뒤에만 한다."""
     if getattr(args, "revert_network", False):
         return _revert_network(args, world)
+    if getattr(args, "prepare", None):
+        return _prepare(args, world)
     plan: Plan | None = None
     chosen: Chosen | None = None
     original = args
