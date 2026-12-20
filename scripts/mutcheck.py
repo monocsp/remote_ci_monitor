@@ -29414,11 +29414,14 @@ MUTANTS = (
         name="setup-writes-the-config-without-the-lock",
         path="src/remote_ci_monitor/setup.py",
         old=(
-            "    with config_lock.hold(\n        plan.config, say=lambda line: "
-            '_say(world, f"rcm: {line}"), required=required\n    ):  # mutcheck: '
-            "setup-writes-without-the-config-lock\n        yield\n"
+            "        stack.enter_context(\n            config_lock.hold(\n"
+            "                plan.config,\n"
+            '                say=lambda line: _say(world, f"rcm: {line}"),\n'
+            "                required=required or boot,\n"
+            "                stop=(lambda: True) if boot else (lambda: False),\n"
+            "            )  # mutcheck: setup-writes-without-the-config-lock\n        )\n"
         ),
-        new="    yield\n",
+        new="        pass\n",
         tests=(
             "tests/test_setup_leave_m10.py::test_lv153_a_worker_setup_holds_the_config_lock_from_the_last_check_to_the_end_of_the_write",
         ),
@@ -35342,7 +35345,7 @@ MUTANTS = (
         # 만들기 오류가 같은 이름의 중복이 아니어도 같은 모양의 규칙이 있으면 받아들인다(R4 H7)
         name="win-any-create-error-adopts-the-rule",
         path="src/remote_ci_monitor/elevated.py",
-        old="        if why == winnet.DUPLICATE and rule is not None and not rule_differences(name, rule):\n",  # noqa: E501
+        old="        if duplicate and rule is not None and not rule_differences(name, rule):\n",
         new="        if rule is not None and not rule_differences(name, rule):\n",
         tests=(
             "tests/test_m17_pr7_round4.py::"
@@ -35356,7 +35359,7 @@ MUTANTS = (
         name="win-new-rule-recorded-without-a-read-back",
         path="src/remote_ci_monitor/elevated.py",
         old="        if rule is None or rule_differences(name, rule):  # 읽어 보고서야 「만들었다」다(M10)\n",  # noqa: E501
-        new="        if False:\n",
+        new="        if False:  # 읽은 규칙을 보지 않는다\n",
         tests=(
             "tests/test_m17_pr7_round4.py::"
             "test_m10_a_new_rule_is_read_back_before_it_is_recorded_as_made",
@@ -35377,8 +35380,8 @@ MUTANTS = (
         # 포트가 바뀌어도 돌고 있는 서버를 다시 띄우지 않는다 — 옛 포트로 도는 채 옛 규칙을 지운다(R4 H11)  # noqa: E501
         name="win-port-change-does-not-restart-the-server",
         path="src/remote_ci_monitor/elevated.py",
-        old="        restart = existed and (replaced or self.port_changed or self.req.restart)\n",
-        new="        restart = existed and (replaced or self.req.restart)\n",
+        old="        restart = existed and (replaced or self.port_changed or self.req.restart or pending)\n",  # noqa: E501
+        new="        restart = existed and (replaced or self.req.restart or pending)\n",
         tests=(
             "tests/test_m17_pr7_round4.py::"
             "test_h11_a_new_port_restarts_the_running_task_and_then_removes_the_old_rule",
@@ -35388,8 +35391,8 @@ MUTANTS = (
         # 다시 띄우지 못했는데도 옛 포트의 규칙을 지운다(R4 H11)
         name="win-old-rule-removed-before-the-restart-is-confirmed",
         path="src/remote_ci_monitor/elevated.py",
-        old="                if self.restart_unconfirmed:  # 옛 포트로 도는 서버가 아직 있을 수 있다(H11)\n",  # noqa: E501
-        new="                if False:\n",
+        old="                if self.restart_unconfirmed or not self.servers_run():\n",
+        new="                if not self.servers_run():\n",
         tests=(
             "tests/test_m17_pr7_round4.py::"
             "test_h11_an_unconfirmed_restart_keeps_both_rules_and_says_restart_required",
@@ -35399,8 +35402,8 @@ MUTANTS = (
         # 시작을 요청했을 뿐인데 도는 것으로 적는다(R4 H10)
         name="win-start-request-counts-as-running",
         path="src/remote_ci_monitor/elevated.py",
-        old='        if state == "Running":\n            self.out.tasks[label] = "running"\n            self.say(',  # noqa: E501
-        new='        if state == "Running" or started:\n            self.out.tasks[label] = "running"\n            self.say(',  # noqa: E501
+        old='        if state == "Running":\n            self.out.tasks[label] = "running"\n            if restart:',  # noqa: E501
+        new='        if state == "Running" or started:\n            self.out.tasks[label] = "running"\n            if restart:',  # noqa: E501
         tests=(
             "tests/test_m17_pr7_round4.py::"
             "test_h10_a_start_that_was_requested_but_not_seen_running_is_not_running",
@@ -35530,11 +35533,19 @@ MUTANTS = (
         ),
     ),
     Mutant(
-        # 롤백이 설정 잠금 밖에서 돈다 — 그 사이에 다른 setup 이 쓴 파일을 되돌린다(R4 H14)
+        # 승인을 기다린 뒤의 롤백이 설정 잠금 밖에서 돈다 — 그 사이에 다른 setup 이 쓴 파일을
+        # 되돌린다(R4 H14 → R6 N2)
         name="win-rollback-without-the-config-lock",
         path="src/remote_ci_monitor/setup.py",
-        old="            with _config_held(plan, world, required=True):\n",
-        new="            if True:\n",
+        old=(
+            "            if plan.boot is not None:  # UAC 한 번 — 잠금을 쥔 채로 "
+            "되돌릴지 정할 때까지(N2)\n"
+            "                _apply_boot(plan, world, written)\n"
+        ),
+        new=(
+            "            pass\n        if plan.boot is not None:\n"
+            "            _apply_boot(plan, world, written)\n"
+        ),
         tests=(
             "tests/test_m17_pr7_round4_setup.py::"
             "test_h14_the_coordinator_holds_the_config_lock_for_the_write_and_for_the_rollback",
@@ -35815,11 +35826,11 @@ MUTANTS = (
         ),
     ),
     Mutant(
-        # 서버가 새 포트로 도는 것을 보기 전에 옛 포트 규칙을 지운다(R5 B)
+        # 되돌리기 표시가 있을 때 첫 되돌리기가 돌고 있는 서버의 옛 TCP 규칙을 지운다(R5 B → R6 N16)
         name="win-old-rule-removed-while-the-restart-is-unconfirmed",
         path="src/remote_ci_monitor/elevated.py",
-        old="                if self.restart_unconfirmed:",
-        new="                if False:",
+        old="            if self.deferred(entry):\n                continue\n",
+        new="            if False:\n                continue\n",
         tests=(
             "tests/test_m17_pr7_round5.py::test_r5b_an_unreadable_state_after_the_stop_is_not_a_confirmed_restart",
             "tests/test_m17_pr7_round5.py::test_r5b_the_first_revert_does_not_delete_the_old_tcp_rule_of_a_server_that_still_runs",
@@ -35859,18 +35870,18 @@ MUTANTS = (
         # 새 규칙을 읽어 확인하지 않고 만들었다고 적는다(R4 M10 → R5 G)
         name="win-new-rule-read-back-skipped",
         path="src/remote_ci_monitor/elevated.py",
-        old="        if rule is None or rule_differences(name, rule):",
-        new="        if False:",
+        old='        try:\n            rule = self.world.firewall_rule(name)\n        except OSError as e:\n            self.unsure(\n                f"the firewall rule {name} was made but cannot be read back',  # noqa: E501
+        new='        try:\n            rule = dict(_rule_wants(name), profile="Private, Domain", enabled="True")\n        except OSError as e:\n            self.unsure(\n                f"the firewall rule {name} was made but cannot be read back',  # noqa: E501
         tests=(
             "tests/test_m17_pr7_round4.py::test_m10_a_new_rule_is_read_back_before_it_is_recorded_as_made",
         ),
     ),
     Mutant(
-        # 범주를 바꾼 뒤 읽은 결과를 보지 않고 바뀌었다고 적는다(R5 G)
+        # 범주를 바꾼 뒤 다시 읽지 않고 바뀌었다고 적는다 — 읽는 호출을 건너뛴다(R5 G → R6 N16)
         name="win-category-read-back-ignored",
         path="src/remote_ci_monitor/elevated.py",
-        old='        if len(now) == 1 and now[0]["category"] == want:\n',
-        new="        if True:\n",
+        old="                for p in self.world.profiles()\n",
+        new='                for p in [{"guid": guid, "name": name, "category": want}]\n',
         tests=(
             "tests/test_m17_pr7_round4.py::test_h3_a_setter_that_does_nothing_is_confirmed_not_changed",
         ),
@@ -35930,8 +35941,8 @@ MUTANTS = (
         # 되돌리지 않은 망에도 「다시 Public 이 된다」고 경고한다(R5 C)
         name="win-public-again-warned-for-networks-left-alone",
         path="src/remote_ci_monitor/setup.py",
-        old="        if text not in plan.warn_after_for\n        or any((g.casefold(), n) in restored for g, n in plan.warn_after_for[text])\n",  # noqa: E501
-        new="        if True\n",
+        old="        hit = [(g, n) for g, n in networks if (g.casefold(), n) in restored]\n",
+        new="        hit = list(networks)\n",
         tests=(
             "tests/test_m17_pr7_round5.py::test_r5c_the_public_again_warning_follows_what_the_revert_observed",
         ),
@@ -35976,8 +35987,8 @@ MUTANTS = (
         # 실패 때 다시 띄우는 간격 · 횟수와 우선순위를 견주지 않는다(R5 D)
         name="win-task-restart-settings-not-compared",
         path="src/remote_ci_monitor/core/setup.py",
-        old='    "Priority",\n    "RestartOnFailure/Count",\n    "RestartOnFailure/Interval",\n    "StopIfGoingOnBatteries",\n)\n',  # noqa: E501
-        new='    "StopIfGoingOnBatteries",\n)\n',
+        old='    "Priority",\n    "RestartOnFailure/Count",\n    "RestartOnFailure/Interval",\n    "RunOnlyIfIdle",\n',  # noqa: E501
+        new='    "RunOnlyIfIdle",\n',
         tests=(
             "tests/test_m17_pr7_round5.py::test_r5d_a_task_that_differs_in_a_property_rcm_writes_is_not_the_same",
         ),
@@ -35986,8 +35997,8 @@ MUTANTS = (
         # 프로그램에 주는 인자의 대소문자를 가리지 않는다(R5 D)
         name="win-task-arguments-compared-ignoring-case",
         path="src/remote_ci_monitor/elevated.py",
-        old="        a.strip() for a in found.arguments\n    ] != [a.strip() for a in wanted.arguments]:\n",  # noqa: E501
-        new="        a.strip().casefold() for a in found.arguments\n    ] != [a.strip().casefold() for a in wanted.arguments]:\n",  # noqa: E501
+        old="    if found.command.strip().casefold() != wanted.command.strip().casefold() or tuple(\n        found.arguments\n    ) != tuple(wanted.arguments):\n",  # noqa: E501
+        new="    if found.command.strip().casefold() != wanted.command.strip().casefold() or tuple(\n        a.casefold() for a in found.arguments\n    ) != tuple(a.casefold() for a in wanted.arguments):\n",  # noqa: E501
         tests=(
             "tests/test_m17_pr7_round5.py::test_r5d_the_program_path_ignores_case_but_the_arguments_do_not",
         ),
@@ -36036,20 +36047,21 @@ MUTANTS = (
         # 되돌릴 때 이 실행이 쓴 그대로인지 보지 않고 다른 setup 이 쓴 파일을 덮는다(R5 E)
         name="win-rollback-restores-a-file-another-setup-wrote",
         path="src/remote_ci_monitor/setup.py",
-        old="            if not _still_ours(written):\n",
-        new="            if False:\n",
+        old="            why = _not_ours(written) if verify else None\n",
+        new="            why = None\n",
         tests=(
             "tests/test_m17_pr7_round5_setup.py::test_r5e_a_rollback_leaves_a_config_that_another_setup_wrote_since",
         ),
     ),
     Mutant(
-        # 되돌리는 쪽이 설정 잠금을 못 쥐어도 잠금 없이 한다(R5 E)
+        # 코디네이터 setup 이 설정 잠금을 못 쥐어도 잠금 없이 쓴다(R5 E → R6 N2)
         name="win-rollback-lock-not-required",
         path="src/remote_ci_monitor/setup.py",
-        old='        plan.config, say=lambda line: _say(world, f"rcm: {line}"), required=required\n',  # noqa: E501
-        new='        plan.config, say=lambda line: _say(world, f"rcm: {line}"), required=False\n',
+        old="                required=required or boot,\n",
+        new="                required=required,\n",
         tests=(
-            "tests/test_m17_pr7_round5_setup.py::test_r5e_a_rollback_that_cannot_take_the_config_lock_keeps_the_files_and_says_so",
+            "tests/test_m17_pr7_round5_setup.py::test_r5e_a_lock_that_cannot_be_taken_stops_before_the_first_write",
+            "tests/test_m17_pr7_round6_setup.py::test_r6c_the_config_lock_is_held_while_the_administrator_step_runs",
         ),
     ),
     Mutant(
