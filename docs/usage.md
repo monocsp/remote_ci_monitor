@@ -510,9 +510,13 @@ the server runs now only when it read the task's state back as running; otherwis
 task was asked to start, or that it starts at the next boot. If another administrator step is running
 (a second setup, or a revert), this one waits a short time, then stops with a line naming the lock and
 changes nothing. `--config` and `--service-file` must be two different files; setup refuses before it
-writes anything if they are the same file. A task of the same name counts as the one setup writes only
-when its program, arguments, account, rights, actions, triggers and settings all match (a task whose
-triggers are switched off is not the same). Before it does anything, the
+writes anything if they are the same file, on every platform. A task of the same name counts as the one
+setup writes only when its program, arguments (letter for letter), working folder, account, rights,
+actions, triggers (and their properties) and settings (priority and restart on failure too) all match
+(a task whose triggers are switched off is not the same). If the administrator step cannot write its
+result, or finds a malformed entry in `installed.json`, setup exits 1 and leaves the record as it is.
+If a step fails after another one changed something, setup keeps its files and says what it left. A
+task state the administrator step did not report is shown as `unreported`. Before it does anything, the
 administrator step checks every Python file of rcm against what you saw at the prompt. The check is
 part of the command line the prompt shows. rcm runs only the bytes it checked: it loads its Python
 files from the copy it checked and holds in memory, and the administrator step checks the package once

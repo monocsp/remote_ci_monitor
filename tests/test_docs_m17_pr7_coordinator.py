@@ -59,7 +59,8 @@ EN = [
     "Setup says the server runs now only when it read the task's state back as running",
     "writes anything if they are the same file",
     "this one waits a short time, then stops with a line naming the lock and changes nothing",
-    "its program, arguments, account, rights, actions, triggers and settings all match",
+    "its program, arguments (letter for letter), working folder, account, rights, actions, "
+    "triggers (and their properties) and settings (priority and restart on failure too) all match",
     "it does not set any network back in that run, keeps the revert mark",
     "Setup removes only a rule it made or adopted, and only by the name it recorded",
     "`restart required` and keeps both rules",
@@ -91,7 +92,8 @@ KO = [
     "setup 은 작업의 상태를 도는 중으로 읽었을 때만 서버가 지금 돈다고 말하고",
     "같은 파일이면 setup 은 아무것도 쓰기 전에 거절한다",
     "이 단계는 잠깐 기다린 뒤 잠금의 이름을 말하며 아무것도 바꾸지 않고 멈춘다",
-    "프로그램, 인자, 계정, 권한, 동작, 방아쇠, 설정이 모두 같을 때만",
+    "프로그램, 인자(글자 그대로), 작업 폴더, 계정, 권한, 동작, 방아쇠(속성까지), "
+    "설정(우선순위와 실패 때 다시 시작도)이 모두 같을 때만",
     "이번 실행에서는 어느 네트워크도 되돌리지 않고",
     "setup 은 자기가 만들었거나 받아들인 규칙만, 기록해 둔 이름으로 지운다",
     "`restart required` 라고 말하고 규칙 둘을 모두 둔다",

@@ -122,6 +122,20 @@ of a key bumps that number and is listed here.
   actions, triggers and settings match too; ending a task is checked before it is started again
   or deleted. The token lines are written for PowerShell, and the removal lines end with
   `rcm setup --revert-network`. (M17)
+- **Windows coordinator setup is stricter about what it trusts and what it undoes.** A step that
+  started something and could not read the result back is `unknown`, also when it was the read
+  that failed. Setup puts its files back only when no step changed anything, refuses to put back a
+  config that another setup has written since, and says so when it cannot take the config lock
+  (exit 4 of the administrator step: another step holds the lock). A record with a malformed
+  entry is refused whole and left as it is; a summary that does not name every step or task state
+  that was asked for is `unknown`, and a summary that could not be written is never a success. A
+  network record left by an earlier run is settled by reading the profile (adapter and name)
+  before anything else, and the `Public again` warning is given only for a network that was set
+  back. A task of the same name must match in program arguments (case-sensitive), working folder,
+  priority, restart-on-failure and trigger properties. A missing task state is `unreported`, not
+  `registered`. The `rcm setup --config … --service-file …` refusal of two files for one place
+  applies on every platform. The keeper restarts a failed server every 10 seconds (the worker
+  keeps its growing delay). (M17)
 - **`rcm leave` works on a Windows worker.** It removes the worker's settings and data under
   `%LOCALAPPDATA%\rcm` like on macOS and Linux. A file that another program holds open is not deleted
   in place: the result names it, the leave marker stays, and the next start of the worker or the next
