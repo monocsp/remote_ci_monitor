@@ -484,7 +484,8 @@ def prepared_ports_live(
             rule = read(name)  # 읽지 못하면 `OSError` — 준비됐다고 하지 않는다
             if rule is None:
                 why = f"firewall rule {name} is gone"
-            elif elevated.rule_differences(name, rule):  # mutcheck: win-ports-changed-rule-ok
+            # mutcheck: win-ports-changed-rule-ok
+            elif elevated.rule_differences(name, rule, local_address=True):
                 why = f"firewall rule {name} is not as rcm made it"
             if why:
                 break

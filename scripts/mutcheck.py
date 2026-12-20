@@ -38169,7 +38169,7 @@ MUTANTS = (
         # M17 PR8 3라운드 R6 — 바뀐 방화벽 규칙을 준비됐다고 한다
         name="win-ports-changed-rule-ok",
         path="src/remote_ci_monitor/install.py",
-        old="            elif elevated.rule_differences(name, rule):  # mutcheck: win-ports-changed-rule-ok\n",  # noqa: E501
+        old="            # mutcheck: win-ports-changed-rule-ok\n            elif elevated.rule_differences(name, rule, local_address=True):\n",  # noqa: E501
         new="            elif False:\n",
         tests=(
             "tests/test_m17_pr8_round2_standby.py::test_r6_a_rule_removed_or_changed_behind_rcms_back_makes_the_port_unprepared",
@@ -39037,6 +39037,20 @@ MUTANTS = (
 """,
         tests=(
             "tests/test_m17_pr8_round4_left.py::test_mc_the_worker_installer_clears_the_left_mark",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 5라운드 M-d — 로컬 주소가 좁혀진 활성 규칙도 준비된 것으로 읽는다
+        name="win-active-rule-local-address-ignored",
+        path="src/remote_ci_monitor/elevated.py",
+        old="""    if local_address:  # mutcheck: win-active-rule-local-address-ignored
+        wants["local_address"] = "Any"
+""",
+        new="""    if False:
+        wants["local_address"] = "Any"
+""",
+        tests=(
+            "tests/test_m17_pr8_round4_readiness.py::test_md_a_rule_restricted_to_another_local_address_is_not_prepared",
         ),
     ),
 )

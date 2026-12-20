@@ -111,7 +111,8 @@ def _rule_get(name: str, *, active: bool = False) -> str:
         " direction = [string]$r.Direction; action = [string]$r.Action;"
         " enabled = [string]$r.Enabled; profile = [string]$r.Profile;"
         " protocol = [string]$p.Protocol; local_port = [string]$p.LocalPort;"
-        " program = [string]$a.Program; remote_address = [string]$d.RemoteAddress }"
+        " program = [string]$a.Program; remote_address = [string]$d.RemoteAddress;"
+        " local_address = [string]$d.LocalAddress }"
         " | ConvertTo-Json -Compress\n"
         "}\n"
     )

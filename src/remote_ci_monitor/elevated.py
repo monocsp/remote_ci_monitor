@@ -470,14 +470,18 @@ def _profile_bits(text: object) -> int | None:
     return bits or None
 
 
-def rule_differences(name: str, rule: Mapping[str, Any]) -> list[str]:
+def rule_differences(
+    name: str, rule: Mapping[str, Any], *, local_address: bool = False
+) -> list[str]:
     """읽은 규칙이 rcm 이 만든 모양과 다른 점. 비면 rcm 이 만든 규칙이다(WM139). 프로필은 정확히
     Private 와 Domain 이고(`Any` · Public 이 낀 규칙은 아니다) 켜져 있어야 하며, 원격 주소는 제한이
-    없어야 한다(`Any`, M11)."""
+    없어야 한다(`Any`, M11). `local_address` 면 로컬 주소도 제한이 없어야 한다 — 실제 적용되는
+    정책을 읽는 준비 확인이 켠다(읽지 못했거나 좁혀졌으면 다르다, M-d)."""
+    wants = _rule_wants(name)
+    if local_address:  # mutcheck: win-active-rule-local-address-ignored
+        wants["local_address"] = "Any"
     found = [
-        key
-        for key, want in _rule_wants(name).items()
-        if str(rule.get(key, "")).casefold() != want.casefold()
+        key for key, want in wants.items() if str(rule.get(key, "")).casefold() != want.casefold()
     ]
     profile = _profile_bits(rule.get("profile", ""))
     if profile != _PROFILES_MADE:  # mutcheck: win-rule-any-profile-in-place

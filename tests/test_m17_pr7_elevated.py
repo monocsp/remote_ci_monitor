@@ -64,6 +64,7 @@ def expected_rule(name: str, /, **kw) -> dict:
         "local_port": str(port or 5353),
         "program": "Any",
         "remote_address": "Any",
+        "local_address": "Any",
     }
     rule.update(kw)
     return rule
