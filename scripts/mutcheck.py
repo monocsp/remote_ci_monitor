@@ -36165,14 +36165,14 @@ MUTANTS = (
         ),
     ),
     Mutant(
-        # 저장한 작업 정의가 이 실행의 것인지 보지 않고 작업을 지운다(R5 F)
+        # 저장한 작업 정의가 이 실행의 것인지 보지 않고 작업을 지운다(R5 F · R6 N8 로 겨냥을 옮겼다)
         name="m17-live-task-deleted-without-evidence",
         path="scripts/acceptance/m17_pr7_live.sh",
-        old='    if [ -s "$OUT/task.xml" ] && tr -d \'\\000\\r\' <"$OUT/task.xml" | grep -qF -- "$(basename "$D")"; then\n',  # noqa: E501
-        new="    if true; then\n",
+        old='      task_is_ours "$OUT/task.xml" "$OUT/task-now.xml" "$CONFIG"\n      case $? in\n',
+        new='      task_is_ours "$OUT/task.xml" "$OUT/task-now.xml" "$CONFIG"\n      case 0 in\n',
         tests=(
-            "tests/test_m17_pr7_live_script.py::test_r5f_a_task_without_saved_evidence_of_this_run_is_not_deleted",
             "tests/test_m17_pr7_live_script.py::test_r5f_a_saved_definition_of_another_folder_is_not_evidence",
+            "tests/test_m17_pr7_round6_live.py::test_r6e_n8_a_task_replaced_by_another_run_before_the_removal_is_left_alone",
         ),
     ),
     Mutant(
@@ -36213,6 +36213,141 @@ MUTANTS = (
         new="$ErrorActionPreference = 'SilentlyContinue'\ntry {\n  $found = @(Get-NetConnectionProfile)\n",  # noqa: E501
         tests=(
             "tests/test_m17_pr7_live_script.py::test_r5f_the_profile_query_stops_on_an_error_and_reads_the_adapter_guid",
+        ),
+    ),
+    # ── R6 N7 · N8 · N13 — 실기 대본의 소유 증거와 고르는 길 ─────────────────────────────────
+    Mutant(
+        # 망 소유를 정할 때 setup 이 0 으로 끝났는지 보지 않는다(R6 N7)
+        name="m17-live-network-owner-ignores-the-setup-exit",
+        path="scripts/acceptance/m17_pr7_live.sh",
+        old='  elif [ "$code" != 0 ] || [ "$(echo "$new" | grep -c .)" != 1 ]',
+        new='  elif false || [ "$(echo "$new" | grep -c .)" != 1 ]',
+        tests=(
+            "tests/test_m17_pr7_round6_live.py::"
+            "test_r6e_n7_the_network_is_this_runs_only_on_complete_evidence",
+        ),
+    ),
+    Mutant(
+        # 새로 생긴 망 항목이 물은 망(GUID 와 이름)과 같은지 보지 않는다(R6 N7)
+        name="m17-live-network-owner-skips-the-exact-match",
+        path="scripts/acceptance/m17_pr7_live.sh",
+        old=' || [ "$new" != "$want" ]; then\n',
+        new="; then\n",
+        tests=(
+            "tests/test_m17_pr7_round6_live.py::"
+            "test_r6e_n7_the_network_is_this_runs_only_on_complete_evidence",
+        ),
+    ),
+    Mutant(
+        # 읽지 못한 기록을 「항목 없음」으로 삼킨다(R6 N7)
+        name="m17-live-network-owner-reads-an-unreadable-record-as-empty",
+        path="scripts/acceptance/m17_pr7_live.sh",
+        old=' || [ ! -f "$after" ] || grep -qx \'?\' "$before" "$after"; then\n',
+        new=' || [ ! -f "$after" ]; then\n',
+        tests=(
+            "tests/test_m17_pr7_round6_live.py::"
+            "test_r6e_n7_the_network_is_this_runs_only_on_complete_evidence",
+        ),
+    ),
+    Mutant(
+        # 범주를 바꾼(changed) 망만이 아니라 뜻만 적힌 망도 센다(R6 N7)
+        name="m17-live-recorded-networks-not-filtered-by-state",
+        path="scripts/acceptance/m17_pr7_live.sh",
+        old="            if only == 'changed' and (label != 'network' or i.get('state') != 'changed'):\n",  # noqa: E501
+        new="            if False:\n",
+        tests=(
+            "tests/test_m17_pr7_round6_live.py::"
+            "test_r6e_n7_only_networks_that_were_changed_count_and_they_carry_the_guid",
+        ),
+    ),
+    Mutant(
+        # 질문 앞뒤의 망 소유를 부르는 자리에서 setup 의 종료 코드를 넘기지 않는다(R6 N7)
+        name="m17-live-network-owner-called-without-the-setup-exit",
+        path="scripts/acceptance/m17_pr7_live.sh",
+        old='"$OUT/record-after.txt" "$scode" "$netguid" "$netname")',
+        new='"$OUT/record-after.txt" 0 "$netguid" "$netname")',
+        tests=(
+            "tests/test_m17_pr7_round6_live.py::"
+            "test_r6e_n7_the_interactive_part_asks_the_owner_with_the_exit_of_setup",
+        ),
+    ),
+    Mutant(
+        # setup 이 0 으로 끝나지 않았는데도 작업을 이 실행의 것으로 적는다(R6 N8)
+        name="m17-live-task-registration-ignores-the-setup-exit",
+        path="scripts/acceptance/m17_pr7_live.sh",
+        old='  if [ "$code" = 0 ] && [ "$qcode" = 0 ] && task_is_ours',
+        new='  if [ "$qcode" = 0 ] && task_is_ours',
+        tests=(
+            "tests/test_m17_pr7_round6_live.py::"
+            "test_r6e_n8_a_setup_that_failed_is_no_evidence_even_if_the_task_looks_ours",
+        ),
+    ),
+    Mutant(
+        # 지우기 바로 앞에서 작업을 다시 읽지 않고 저장해 둔 정의끼리 견준다(R6 N8)
+        name="m17-live-task-not-requeried-before-the-removal",
+        path="scripts/acceptance/m17_pr7_live.sh",
+        old='task_is_ours "$OUT/task.xml" "$OUT/task-now.xml" "$CONFIG"',
+        new='task_is_ours "$OUT/task.xml" "" "$CONFIG"',
+        tests=(
+            "tests/test_m17_pr7_round6_live.py::"
+            "test_r6e_n8_a_task_replaced_by_another_run_before_the_removal_is_left_alone",
+        ),
+    ),
+    Mutant(
+        # 작업 정의가 이 실행의 설정 경로를 가리키는지 보지 않는다(R6 N8)
+        name="m17-live-task-evidence-ignores-the-config-path",
+        path="scripts/acceptance/m17_pr7_live.sh",
+        old="if not same(args[args.index('--config') + 1], sys.argv[3]) or current != saved:",
+        new="if current != saved:",
+        tests=(
+            "tests/test_m17_pr7_round6_live.py::"
+            "test_r6e_n8_a_definition_of_another_config_is_no_evidence",
+        ),
+    ),
+    Mutant(
+        # 설정 경로만 같으면 작업 정의의 나머지가 바뀌어도 이 실행의 것으로 본다(R6 N8)
+        name="m17-live-task-evidence-compares-only-the-config-path",
+        path="scripts/acceptance/m17_pr7_live.sh",
+        old=" or current != saved:\n",
+        new=":\n",
+        tests=(
+            "tests/test_m17_pr7_round6_live.py::"
+            "test_r6e_n8_a_task_with_another_definition_of_the_same_config_is_left_alone",
+        ),
+    ),
+    Mutant(
+        # 등록한 증거가 없는데 작업이 남아 있어도 판정에 증거 없음을 싣지 않는다(R6 N8)
+        name="m17-live-leftover-task-without-evidence-not-reported",
+        path="scripts/acceptance/m17_pr7_live.sh",
+        old='    [ "$REGISTERED" = 1 ] || left="$left registration-evidence(none)"\n',
+        new='    true || left="$left registration-evidence(none)"\n',
+        tests=(
+            "tests/test_m17_pr7_round6_live.py::"
+            "test_r6e_n8_a_setup_that_failed_is_no_evidence_even_if_the_task_looks_ours",
+        ),
+    ),
+    Mutant(
+        # 실기 대본이 setup 의 고르는 길 전부가 아니라 bind 주소의 어댑터만 부른다(R6 N13)
+        name="m17-live-interface-selection-copied-in-part",
+        path="scripts/acceptance/m17_pr7_live.sh",
+        old="index = setup.server_interface(setup.World(), sys.argv[1], public)\n",
+        new="index = setup._bind_index(sys.argv[1])\n",
+        tests=(
+            "tests/test_m17_pr7_round6_live.py::"
+            "test_r6e_n13_the_interface_is_picked_by_the_production_selection_including_its_fallback",
+        ),
+    ),
+    Mutant(
+        # 와일드카드 bind 에서 세는 어댑터 가운데 Public 하나로 가는 길이 사라진다(R6 N13)
+        name="m17-interface-selection-loses-the-counted-fallback",
+        path="src/remote_ci_monitor/setup.py",
+        old="    if index is None and _wildcard(bind):\n        index = _one_counted_public(world, public)\n    return index\n",  # noqa: E501
+        new="    return index\n",
+        tests=(
+            "tests/test_m17_pr7_round6_live.py::"
+            "test_r6e_n13_the_interface_is_picked_by_the_production_selection_including_its_fallback",
+            "tests/test_m17_pr7_setup.py::"
+            "test_r24_with_a_wildcard_bind_the_one_counted_adapter_on_a_public_network_is_used",
         ),
     ),
 )
