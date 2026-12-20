@@ -908,14 +908,23 @@ class TaskFacts:
     actions: int = 1
     #: 켜져 있는 방아쇠의 종류(정렬) — 부팅 · 등록 때 시작한다
     triggers: tuple[str, ...] = ("BootTrigger", "RegistrationTrigger")
-    #: 작업의 동작을 정하는 설정(이름, 값)을 이름순으로. 빠진 `Enabled` 는 「true」다
+    #: 작업의 동작을 정하는 설정(이름, 값)을 이름순으로. 빠진 `Enabled` 는 「true」다. 실패하면 다시
+    #: 띄우는 간격 · 횟수와 우선순위도 rcm 이 쓰는 값이다(HIGH-12)
     settings: tuple[tuple[str, str], ...] = (
         ("DisallowStartIfOnBatteries", "false"),
         ("Enabled", "true"),
         ("ExecutionTimeLimit", "PT0S"),
         ("MultipleInstancesPolicy", "IgnoreNew"),
+        ("Priority", "5"),
+        ("RestartOnFailure/Count", "255"),
+        ("RestartOnFailure/Interval", "PT1M"),
         ("StopIfGoingOnBatteries", "false"),
     )
+    #: 동작의 작업 폴더 — rcm 은 쓰지 않는다. 있으면 `python -m` 이 그 폴더의 모듈을 먼저 찾는다
+    working_directory: str = ""
+    #: 켜져 있는 방아쇠마다 종류와 그 속성(지연 · 반복 …)을 한 줄로 — 종류만 보면 지연이 붙은
+    #: 방아쇠도 같아 보인다
+    trigger_props: tuple[str, ...] = ("BootTrigger", "RegistrationTrigger")
 
 
 #: `task_facts` 가 읽어 견주는 설정의 이름
@@ -924,6 +933,9 @@ TASK_SETTING_NAMES = (
     "Enabled",
     "ExecutionTimeLimit",
     "MultipleInstancesPolicy",
+    "Priority",
+    "RestartOnFailure/Count",
+    "RestartOnFailure/Interval",
     "StopIfGoingOnBatteries",
 )
 
@@ -1046,11 +1058,13 @@ def task_facts(raw: bytes | str) -> TaskFacts:
     ns = f"{{{TASK_NS}}}"
     actions = root.find(f"{ns}Actions")
     triggers = root.find(f"{ns}Triggers")
-    on = sorted(
-        t.tag.removeprefix(ns)
+    enabled = [
+        t
         for t in (list(triggers) if triggers is not None else [])
         if (t.findtext(f"{ns}Enabled") or "true").strip().casefold() != "false"
-    )
+    ]
+    on = sorted(t.tag.removeprefix(ns) for t in enabled)
+    props = sorted(_trigger_line(t, ns) for t in enabled)
     settings = tuple(
         (
             name,
@@ -1067,7 +1081,26 @@ def task_facts(raw: bytes | str) -> TaskFacts:
         actions=len(list(actions)) if actions is not None else 0,
         triggers=tuple(on),
         settings=settings,
+        working_directory=text("Actions/Exec/WorkingDirectory"),
+        trigger_props=tuple(props),
     )
+
+
+def _trigger_line(trigger: ET.Element, ns: str) -> str:
+    """방아쇠 하나를 종류와 속성(`Enabled` 말고, 안쪽까지)을 이름순으로 이은 한 줄로."""
+    found: list[str] = []
+
+    def walk(node: ET.Element, prefix: str) -> None:
+        for child in node:
+            name = prefix + child.tag.removeprefix(ns)
+            if len(child):
+                walk(child, name + "/")
+            elif name != "Enabled":
+                found.append(f"{name}={(child.text or '').strip()}")
+
+    walk(trigger, "")
+    kind = trigger.tag.removeprefix(ns)
+    return kind + (":" + ";".join(sorted(found)) if found else "")
 
 
 def split_arguments(line: str) -> tuple[str, ...]:

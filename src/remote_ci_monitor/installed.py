@@ -100,35 +100,84 @@ def guid_problem(text: object) -> str | None:
     return None
 
 
+#: 기록에 적히는 규칙 · 망 항목의 상태 — `intent` 는 바꾸려다 만 것이다
+_RULE_STATES = ("created", "adopted", "intent")
+_NETWORK_STATES = ("changed", "intent")
+_SID_FORM = re.compile(r"S-1-\d+(?:-\d+)+")
+_ADMIN_KEY_FIELDS = ("fingerprint", "pair_id", "inserted_at", "expires_at")
+
+
 def shape_problem(doc: Mapping[str, Any]) -> str | None:
-    """알려진 구역의 꼴이 맞지 않는 까닭 한 줄 — 맞으면 None(H12). 이름 · 구역의 종류만 본다. 모르는
-    구역(`sshd` …)은 보지 않는다 — 그 구역은 PR9 의 것이다. 항목 하나의 꼴이 틀린 것은 그 항목을
-    다루는 쪽이 하나씩 말한다."""
+    """알려진 구역의 꼴이 맞지 않는 까닭 한 줄 — 맞으면 None(H12 · HIGH-8). 구역의 종류뿐
+    아니라 항목 하나하나를 본다: 망의 바뀜은 Public 에서 Private 으로만, GUID · 이름 · 상태,
+    규칙의 이름과 상태, 관리자 열쇠의 네 칸. 모르는 구역(`sshd` …)은 보지 않는다 — 그 구역은
+    PR9 의 것이다. 하나라도 틀리면 아무것도 고치지 않고 멈춘다 — 틀린 항목을 읽어 되돌리거나
+    지우는 일은 하지 않는다."""
     sid = doc.get("worker_sid")
-    if sid is not None and not isinstance(sid, str):
-        return "worker_sid is not text"
-    for name, key in (("firewall", "rules"), ("network", "profiles")):
+    if sid is not None and (not isinstance(sid, str) or _SID_FORM.fullmatch(sid) is None):
+        return "worker_sid is not an account SID"
+    for name, key, check in (
+        ("firewall", "rules", _rule_entry_problem),
+        ("network", "profiles", _network_entry_problem),
+    ):
         part = doc.get(name)
         if part is None:
+            if name in doc:
+                return f"{name} is null"
             continue
         if not isinstance(part, dict):
             return f"{name} is not an object"
+        if key in part and part[key] is None:
+            return f"{name}.{key} is null"
         items = part.get(key)
-        if items is not None and not isinstance(items, list):
+        if items is None:
+            continue
+        if not isinstance(items, list):
             return f"{name}.{key} is not a list"
-    ssh = doc.get("ssh")
-    if ssh is None:
+        for i, item in enumerate(items):
+            why = check(item)
+            if why is not None:
+                return f"{name}.{key}[{i}]: {why}"
+    if "ssh" not in doc:
         return None
+    ssh = doc["ssh"]
     if not isinstance(ssh, dict):
         return "ssh is not an object"
-    key = ssh.get("admin_key")
-    if key is None:
+    if "admin_key" not in ssh:
         return None
+    key = ssh["admin_key"]
     if not isinstance(key, dict):
         return "ssh.admin_key is not an object"
-    for field in ("fingerprint", "pair_id", "inserted_at", "expires_at"):
-        if field in key and not isinstance(key[field], str):
-            return f"ssh.admin_key.{field} is not text"
+    for field in _ADMIN_KEY_FIELDS:
+        if not isinstance(key.get(field), str) or not key[field]:
+            return f"ssh.admin_key.{field} is missing or not text"
+    return None
+
+
+def _rule_entry_problem(item: object) -> str | None:
+    if not isinstance(item, dict):
+        return "the entry is not an object"
+    why = rule_problem(item.get("name"))
+    if why is not None:
+        return why
+    if item.get("state") not in _RULE_STATES:
+        return f"the state {item.get('state')!r} is not one of {', '.join(_RULE_STATES)}"
+    return None
+
+
+def _network_entry_problem(item: object) -> str | None:
+    if not isinstance(item, dict):
+        return "the entry is not an object"
+    why = guid_problem(item.get("guid"))
+    if why is not None:
+        return why
+    name = item.get("name")
+    if not isinstance(name, str) or not name:
+        return "the network name is missing or not text"
+    if (item.get("before"), item.get("after")) != ("Public", "Private"):
+        return "a network change is only from Public to Private"
+    if item.get("state") not in _NETWORK_STATES:
+        return f"the state {item.get('state')!r} is not one of {', '.join(_NETWORK_STATES)}"
     return None
 
 

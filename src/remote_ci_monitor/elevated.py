@@ -486,12 +486,17 @@ def task_differences(
         words.append("logon")
     if found.run_level.casefold() != wanted.run_level.casefold():
         words.append("rights")
-    line = [(f.command.strip(), *(a.strip() for a in f.arguments)) for f in (found, wanted)]
-    if [w.casefold() for w in line[0]] != [w.casefold() for w in line[1]]:
+    # 프로그램 경로는 윈도가 대소문자를 가리지 않는다. 파이썬에 주는 인자는 가린다 — `--role SERVE`
+    # 는 `--role serve` 가 아니다(HIGH-12)
+    if found.command.strip().casefold() != wanted.command.strip().casefold() or [
+        a.strip() for a in found.arguments
+    ] != [a.strip() for a in wanted.arguments]:
         words.append("program")
+    if found.working_directory.strip().casefold() != wanted.working_directory.strip().casefold():
+        words.append("directory")
     if found.actions != wanted.actions:
         words.append("actions")
-    if found.triggers != wanted.triggers:
+    if found.triggers != wanted.triggers or found.trigger_props != wanted.trigger_props:
         words.append("triggers")
     if tuple((k, v.casefold()) for k, v in found.settings) != tuple(
         (k, v.casefold()) for k, v in wanted.settings
@@ -1613,7 +1618,7 @@ def launch(
             unknown=True,  # mutcheck: win-missing-summary-is-nothing-changed
             unknown_steps=["the administrator step"],
         )
-    why = _summary_problem(result)
+    why = _summary_problem(result, req)
     if why is not None:  # 꼴이 틀린 요약은 읽은 것으로 치지 않는다 — 모른다(M7)
         return Outcome(
             1,
@@ -1650,8 +1655,23 @@ _TASK_STATES = ("running", "start-requested", "registered")
 _NETWORK_RESULTS = ("restored", "kept", "left", "not-connected", "unresolved", "failed")
 
 
-def _summary_problem(result: Mapping[str, Any]) -> str | None:
-    """요약의 꼴과 앞뒤가 맞는지 — 맞으면 None(M7). 승격된 쪽이 쓰는 것과 같은 열쇠 · 꼴이다."""
+def step_names(req: Request) -> list[str]:
+    """요청이 시키는 단계의 이름을 순서대로 — 승격된 쪽의 `finished` 에 오르는 이름이다."""
+    names = ["the revert"] if req.mode == "revert" or req.revert else []
+    if req.mode == "revert":
+        return names
+    names += [f"the task {spec.label}" for spec in req.tasks]
+    if req.port is not None:
+        names.append("the firewall rules")
+    if req.network:
+        names.append("the network category")
+    return names
+
+
+def _summary_problem(result: Mapping[str, Any], req: Request | None = None) -> str | None:
+    """요약의 꼴과 앞뒤가 맞는지 — 맞으면 None(M7). 승격된 쪽이 쓰는 것과 같은 열쇠 · 꼴이다.
+    요청이 있으면 `done` 요약은 요청이 시킨 단계를 모두 끝냈다고 적고 요청한 작업마다 상태를 말해야
+    한다 — 증거가 모자라면 모름이다(HIGH-11)."""
     for key in _SUMMARY_LISTS:
         items = result.get(key)
         if not isinstance(items, list) or not all(isinstance(i, str) for i in items):
@@ -1670,6 +1690,13 @@ def _summary_problem(result: Mapping[str, Any]) -> str | None:
         return "it says failed but lists no failure"
     if result["done"] and not result["changed"]:
         return "it lists work done but no change in its ledger"
+    if req is not None and status == "done":
+        missing = [n for n in step_names(req) if n not in result["finished"]]
+        if missing:
+            return f"it says done but does not list {', '.join(missing)} as finished"
+        silent = [s.label for s in req.tasks if s.label not in tasks]
+        if silent:
+            return f"it says done but gives no state for the task {', '.join(silent)}"
     networks = result.get("networks")
     if not isinstance(networks, list) or not all(
         isinstance(n, dict)

@@ -2869,7 +2869,7 @@ def _boot_task(
     except ValueError as e:
         raise SetupUsage(f"cannot write the boot task: {e}") from None
     if serve:
-        _check_other_task(world, label, user, pythonw, words)
+        _check_other_task(world, label, data)
     plan.files.append(Planned(staged, data, 0o644, "service"))
     plan.manager, plan.service = core.TASK, staged
     plan.log = _server_log() if serve else paths.keeper_log()
@@ -2941,9 +2941,7 @@ def _shown(text: object) -> str:
     return clean if len(clean) <= 60 else clean[:57] + "..."
 
 
-def _check_other_task(
-    world: World, label: str, user: str, pythonw: str, words: Sequence[str]
-) -> None:
+def _check_other_task(world: World, label: str, data: bytes) -> None:
     """같은 이름의 다른 작업이 있으면 아무것도 쓰기 전에 멈춘다(WM42). 덮지 않고, 지우는 줄을 준다.
     작업을 읽을 수 없으면 승격된 단계가 같은 검사를 한다."""
     try:
@@ -2952,7 +2950,7 @@ def _check_other_task(
         return
     if raw is None:
         return
-    wanted = core.TaskFacts(user, "S4U", "LeastPrivilege", pythonw, tuple(words))
+    wanted = core.task_facts(data)  # 쓸 파일이 말하는 것 — 승격된 쪽과 같은 읽기로 견준다(HIGH-12)
     try:
         found = core.task_facts(raw)
     except ValueError:
@@ -3557,7 +3555,7 @@ def _boot_task_state(plan: Plan) -> str:
     `registered`. 요약이 말하지 않으면 등록만 확인된 것으로 친다(H10)."""
     outcome = plan.boot.outcome if plan.boot is not None else None
     tasks = outcome.tasks if outcome is not None else {}
-    return tasks.get(plan.label or "", "registered")
+    return tasks.get(plan.label or "", "unreported")
 
 
 def _boot_task_line(plan: Plan) -> str:
@@ -3573,6 +3571,11 @@ def _boot_task_line(plan: Plan) -> str:
         return (
             "the boot task is registered and was asked to start, but it was not seen running yet "
             f"(not confirmed) — it runs at every boot, {who}; check the status below.\n"
+        )
+    if state == "unreported":  # 승격된 쪽이 작업 상태를 말하지 않았다 — 등록만 됐다고도 하지 않는다
+        return (
+            "the boot task was handled by the administrator step, but it did not report the "
+            f"task's state — check it with the lines below; it runs at every boot, {who}.\n"
         )
     return (
         "the boot task is registered but it was not started now — the server starts at the next "

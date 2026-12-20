@@ -71,9 +71,10 @@ def profiles_script() -> str:
     return (
         PREAMBLE + "$out = @(Get-NetConnectionProfile | ForEach-Object {\n"
         "  $a = Get-NetAdapter -InterfaceIndex $_.InterfaceIndex -ErrorAction Stop\n"
-        "  if ($a) { [pscustomobject]@{ index = [int]$_.InterfaceIndex;"
+        '  if (-not $a) { throw "no adapter answered for the connection profile $($_.Name)" }\n'
+        "  [pscustomobject]@{ index = [int]$_.InterfaceIndex;"
         " guid = [string]$a.InterfaceGuid; name = [string]$_.Name;"
-        " category = [string]$_.NetworkCategory } }\n"
+        " category = [string]$_.NetworkCategory }\n"
         "})\n"
         "if ($out.Count -gt 0) { ConvertTo-Json -Compress -InputObject $out }\n"
     )
@@ -137,7 +138,8 @@ def rule_script_new(name: str, display: str, protocol: str, port: Any) -> str:
         " -Profile Private,Domain | Out-Null\n"
         "} catch {\n"
         "  if ($_.FullyQualifiedErrorId -match 'Windows System Error 183|0x800700B7'"
-        " -or $_.Exception.Message -match 'already exists')"
+        " -or $_.Exception.HResult -eq -2147023673"
+        " -or [string]$_.Exception.NativeErrorCode -eq 'AlreadyExists')"
         f" {{ Write-Output '{DUPLICATE_MARK}' }} else {{ throw }}\n"
         "}\n"
     )

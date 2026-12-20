@@ -899,12 +899,13 @@ def test_the_task_file_of_an_older_python_is_moved_aside(pc, tmp_path):
 
 
 def test_a_left_task_file_is_compared_to_the_letter(pc):
-    """견주는 세 값은 같고 명령이 하나 더 든 파일. 그대로 등록하면 그 명령도 돈다."""
+    """계정 · 프로그램 · 인자는 같고 명령이 하나 더 든 파일. 그대로 등록하면 그 명령도 돈다."""
     pc.write_config()
     text = pc.write_task().decode("utf-16")
     extra = text.replace("</Actions>", "<Exec><Command>other.exe</Command></Exec></Actions>")
     assert extra != text
-    assert core.task_facts(extra) == core.task_facts(text)
+    one, two = core.task_facts(extra), core.task_facts(text)
+    assert (one.user, one.command, one.arguments) == (two.user, two.command, two.arguments)
     pc.staged.write_bytes(extra.encode("utf-16"))
     assert pc.install("--server", SERVER) == 0, pc.said
     assert pc.task == text and "other.exe" not in pc.staged.read_bytes().decode("utf-16")

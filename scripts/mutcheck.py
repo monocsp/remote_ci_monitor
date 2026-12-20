@@ -35429,7 +35429,7 @@ MUTANTS = (
         # 요약의 앞뒤를 맞춰 보지 않는다 — 「done」 이라면서 못 한 일이 있어도 성공이다(R4 M7)
         name="win-summary-shape-not-checked",
         path="src/remote_ci_monitor/elevated.py",
-        old="    why = _summary_problem(result)\n",
+        old="    why = _summary_problem(result, req)\n",
         new="    why = None\n",
         tests=(
             "tests/test_m17_pr7_round4.py::"
@@ -35552,7 +35552,7 @@ MUTANTS = (
         # 방아쇠가 꺼져 있어도 같은 작업으로 센다(R4 M2)
         name="win-task-disabled-triggers-ignored",
         path="src/remote_ci_monitor/elevated.py",
-        old="    if found.triggers != wanted.triggers:\n",
+        old="    if found.triggers != wanted.triggers or found.trigger_props != wanted.trigger_props:\n",  # noqa: E501
         new="    if False:\n",
         tests=(
             "tests/test_m17_pr7_round4_setup.py::"
