@@ -246,6 +246,10 @@ of a key bumps that number and is listed here.
   network is unchanged, prints `rcm setup --revert-network` and is not told to revert twice.
   The first-main decision does not trust a network view that disagrees with itself, and the task
   list reads every action of a task. (M17)
+- `rcm doctor` leaves out the server role of a computer that handed the coordinator over on every
+  system, not only on Windows: such a computer is read as a worker on a Mac or Linux machine too.
+  On Windows it shows the `rcm setup --revert-network` reminder even when `--role` is needed to
+  pick a role. The copy folder of a handover stays mode 0700 on Mac and Linux. (M17)
 - A Windows computer no longer becomes the first main on a search it could not have been
   answered on: a counted network the search did not ask on, an adapter that matches several IP
   settings or profiles, an unreadable list, a link-local network, a rule on the answering port or an
