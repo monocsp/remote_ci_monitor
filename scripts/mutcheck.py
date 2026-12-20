@@ -39686,6 +39686,25 @@ MUTANTS = (
             "tests/test_m17_pr9_elevated.py::test_wm34_the_key_is_fetched_after_sshd_is_up_and_written_in_the_same_step",
         ),
     ),
+    Mutant(
+        name="win-upgrade-skips-job-wait",
+        path="src/remote_ci_monitor/win_upgrade.py",
+        old="        if busy == 0:  # mutcheck: win-upgrade-skips-job-wait\n",
+        new="        if True:  # mutcheck: win-upgrade-skips-job-wait\n",
+        tests=(
+            "tests/test_m17_pr9_upgrade.py::test_wm132_the_task_is_not_ended_before_the_running_job_is_reported_finished",
+            "tests/test_m17_pr9_upgrade.py::test_wm187_an_irreversible_job_in_the_queue_holds_the_end_of_the_task",
+        ),
+    ),
+    Mutant(
+        name="win-upgrade-restores-without-asking",
+        path="src/remote_ci_monitor/win_upgrade.py",
+        old="    if not said_yes:  # mutcheck: win-upgrade-restores-without-asking\n",
+        new="    if False:  # mutcheck: win-upgrade-restores-without-asking\n",
+        tests=(
+            "tests/test_m17_pr9_upgrade.py::test_wm59_a_no_answer_leaves_the_database_alone_and_a_yes_puts_the_backup_back",
+        ),
+    ),
 )
 
 
