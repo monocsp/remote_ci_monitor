@@ -16,12 +16,16 @@ import pytest
 from m17_pr7_support import make_pd, make_sec
 from remote_ci_monitor import elevated, installed, winapi
 from test_m17_pr7_elevated import (
+    GUID,
     ME,
     SERVER,
+    SSID,
     FakeWorld,
     Launcher,
+    change,
     expected_rule,
     go,
+    profile,
     record,
     recorded_state,
     request,
@@ -31,7 +35,7 @@ from test_m17_pr7_elevated import (
     store_for,
     the_task_xml,
 )
-from test_m17_pr7_round4 import World4, good_summary, rules_of, text_of
+from test_m17_pr7_round4 import World4, good_summary, profiles_of, rules_of, text_of
 from test_m17_pr7_setup import Win, home  # noqa: F401 — `home` is a fixture
 
 STEP_TASK = f"the task {SERVER}"
@@ -545,3 +549,163 @@ def test_r5b_the_restart_word_travels_and_must_be_true_or_false():
 
 def test_r5b_a_revert_asks_for_no_restart(pd, sec):
     assert elevated.problem(revert_request(restart=True)) is not None
+
+
+# ── 망 의도(HIGH-2 · R5-3 · N1): 되돌리기도 읽어서 매듭짓고, 풀지 못한 의도는 지우지 않는다 ───────
+
+
+def intent_entry(**kw) -> dict:
+    entry = {"guid": GUID, "name": SSID, "before": "Public", "after": "Private", "state": "intent"}
+    entry.update(kw)
+    return entry
+
+
+def test_r5c_a_revert_that_reads_private_for_an_intent_keeps_it_as_changed_and_fails(pd, sec):
+    recorded_state(pd, sec, ports=(), mdns=False, profiles=[intent_entry()])
+    world = World5()
+    world.profile_list = [profile(name=SSID, category="Private")]
+    out = go(pd, world, revert_request())
+    assert out.code == 1 and not world.ops("set_category")
+    assert [e["state"] for e in profiles_of(pd)] == ["changed"]
+    assert "revert-network" in text_of(out) and "the revert" not in out.finished
+    again = go(pd, world, revert_request(run_id="b" * 32))
+    assert again.code == 0, text_of(again)
+    assert world.profile_list[0]["category"] == "Public" and "network" not in record(pd)
+
+
+def test_r5c_a_revert_that_reads_public_for_an_intent_drops_it(pd, sec):
+    recorded_state(pd, sec, ports=(), mdns=False, profiles=[intent_entry()])
+    world = World5()
+    world.profile_list = [profile(name=SSID, category="Public")]
+    out = go(pd, world, revert_request())
+    assert out.code == 0 and not world.ops("set_category") and "network" not in record(pd)
+    assert sum("never finished" in line for line in out.lines) == 1
+
+
+def test_r5c_an_intent_for_a_network_that_is_not_connected_is_kept_and_fails(pd, sec):
+    recorded_state(pd, sec, ports=(), mdns=False, profiles=[intent_entry()])
+    world = World5()
+    out = go(pd, world, revert_request())
+    assert out.code == 1 and [e["state"] for e in profiles_of(pd)] == ["intent"]
+    assert "not connected" in text_of(out)
+
+
+def test_r5c_an_intent_whose_profiles_cannot_be_read_is_kept_and_fails(pd, sec):
+    recorded_state(pd, sec, ports=(), mdns=False, profiles=[intent_entry()])
+    world = World5()
+    world.fail["profiles"] = OSError(0, "the network service did not answer", None, 5)
+    out = go(pd, world, revert_request())
+    assert out.code == 1 and [e["state"] for e in profiles_of(pd)] == ["intent"]
+
+
+def test_r5c_an_intent_for_a_network_that_became_another_category_is_dropped(pd, sec):
+    recorded_state(pd, sec, ports=(), mdns=False, profiles=[intent_entry()])
+    world = World5()
+    world.profile_list = [profile(name=SSID, category="DomainAuthenticated")]
+    out = go(pd, world, revert_request())
+    assert out.code == 0 and "network" not in record(pd) and not world.ops("set_category")
+
+
+def test_r5c_the_failed_verification_then_the_revert_never_forgets_the_network(pd, sec):
+    world = World5()
+    world.profile_list = [profile(name=SSID)]
+    world.profiles_error_after_set = OSError(0, "no answer", None, 5)
+    first = go(pd, world, request(network=(change(),)))
+    assert first.unknown_steps == [STEP_NETWORK] and world.profile_list[0]["category"] == "Private"
+    world.profiles_error_after_set = None
+    out = go(pd, world, revert_request(run_id="b" * 32))
+    assert out.code == 1, "the revert said all was well while the network is still Private"
+    assert profiles_of(pd), "the recovery record was dropped"
+
+
+def test_r5c_an_ordinary_setup_settles_an_intent_the_request_does_not_mention(pd, sec):
+    recorded_state(pd, sec, ports=(), mdns=False, profiles=[intent_entry()])
+    world = World5()
+    world.profile_list = [profile(name=SSID, category="Private")]
+    out = go(pd, world, request(tasks=(spec(),)))
+    assert out.code == 0, text_of(out)
+    assert [e["state"] for e in profiles_of(pd)] == ["changed"]
+
+
+def test_r5c_an_ordinary_setup_drops_an_intent_that_never_took_effect(pd, sec):
+    recorded_state(pd, sec, ports=(), mdns=False, profiles=[intent_entry()])
+    world = World5()
+    world.profile_list = [profile(name=SSID, category="Public")]
+    out = go(pd, world, request(tasks=(spec(),)))
+    assert out.code == 0 and "network" not in record(pd)
+
+
+def test_r5c_an_ordinary_setup_keeps_an_intent_whose_network_is_not_connected(pd, sec):
+    recorded_state(pd, sec, ports=(), mdns=False, profiles=[intent_entry()])
+    world = World5()
+    out = go(pd, world, request(tasks=(spec(),)))
+    assert out.code == 0 and [e["state"] for e in profiles_of(pd)] == ["intent"]
+
+
+def test_r5c_the_next_setup_through_the_real_planner_settles_the_intent(
+    home,  # noqa: F811
+    tmp_path,
+    monkeypatch,
+):
+    from test_m17_pr7_setup import CAFE
+    from test_m17_pr7_setup import profile as win_profile
+
+    state = make_sec(monkeypatch)
+    root = tmp_path / "pdroot"
+    root.mkdir()
+    pd = make_pd(root)
+    seed(pd, state, {"worker_sid": ME, "network": {"profiles": [intent_entry(name=CAFE)]}})
+    world = World5()
+    world.profile_list = [profile(name=CAFE, category="Private")]
+    launcher = Launcher(world=world, pd=pd)
+
+    def outcome(req):
+        return elevated.launch(req, run_elevated=launcher, python="py", environ=pd.env)
+
+    win = Win(tmp_path, outcome=outcome, profiles=[win_profile("Private", name=CAFE)])
+    assert win.setup() == 0, win.text
+    assert win.requests[0].network == ()  # 이미 Private 인 망은 바꾸자고 하지 않는다
+    assert [e["state"] for e in profiles_of(pd)] == ["changed"]
+
+
+# ── 되돌린 결과를 망마다 읽은 대로 말한다(MED DomainAuthenticated) ─────────────────────────
+
+
+@pytest.mark.parametrize(("category", "says"), [("Private", True), ("DomainAuthenticated", False)])
+def test_r5c_the_public_again_warning_follows_what_the_revert_observed(
+    home,  # noqa: F811
+    tmp_path,
+    monkeypatch,
+    category,
+    says,
+):
+    from test_m17_pr7_setup import CAFE, MADE, unknown_win
+
+    state = make_sec(monkeypatch)
+    root = tmp_path / "pdroot"
+    root.mkdir()
+    pd = make_pd(root)
+    seed(pd, state, {"worker_sid": ME, "network": {"profiles": [dict(MADE)]}})
+    world = World5()
+    world.profile_list = [profile(name=CAFE, category=category)]
+    launcher = Launcher(world=world, pd=pd)
+
+    def outcome(req):
+        return elevated.launch(req, run_elevated=launcher, python="py", environ=pd.env)
+
+    win = unknown_win(tmp_path, {"carried": None}, answers=["n"], outcome=outcome)
+    assert win.setup(yes=False) == 0, win.text
+    assert ("Public again" in win.err.getvalue()) is says, win.err.getvalue()
+
+
+def test_r5c_the_summary_names_each_networks_result(pd, sec):
+    recorded_state(pd, sec, ports=(), mdns=False)
+    world = World5()
+    world.profile_list = [profile(name=SSID, category="Private")]
+    out = elevated.launch(
+        revert_request(),
+        run_elevated=Launcher(world=world, pd=pd),
+        python="py",
+        environ=pd.env,
+    )
+    assert out.networks == [{"guid": GUID, "name": SSID, "result": "restored"}]

@@ -138,6 +138,10 @@ class Outcome:
     확인 못 함) · `registered`(등록만 됐다)."""
     unwritten: bool = False
     """요약을 쓰지 못했다 — 기록을 믿을 수 없어 거절했고 아무것도 바꾸지 않았다(M13)."""
+    networks: list[dict[str, str]] | None = None
+    """망마다 되돌린 결과(R5) — `guid` · `name` · `result`(`restored` · `kept` · `left` ·
+    `not-connected` · `failed`). 설치 쪽의 「다시 Public 이 된다」 경고는 이것을 보고 한다. 모르면
+    None 이다."""
     changed: list[str] = field(default_factory=list)
     """바꾼 일의 장부(R5) — 작업을 등록 · 시작 · 멈춤, 규칙을 만듦 · 받아들임 · 지움, 범주를 바꿈,
     기록을 매듭지음. 되돌리기는 이 장부가 비고 모르는 단계도 없을 때만 한다."""
