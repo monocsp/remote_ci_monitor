@@ -39094,10 +39094,10 @@ MUTANTS = (
         # M17 PR8 5라운드 M-g — 읽지 못한 워커의 돎을 멈춰 있었다고 읽는다
         name="win-unknown-running-state-reads-as-stopped",
         path="src/remote_ci_monitor/handover.py",
-        old="""    # mutcheck: win-unknown-running-state-reads-as-stopped
-    state["running"] = None if seen is None else seen == "Running"
+        old="""        # mutcheck: win-unknown-running-state-reads-as-stopped
+        state["running"] = None
 """,
-        new="""    state["running"] = seen == "Running"
+        new="""        state["running"] = False
 """,
         tests=(
             "tests/test_m17_pr8_round4_merge.py::test_mg_a_worker_whose_running_state_cannot_be_read_is_not_touched",
@@ -39191,6 +39191,42 @@ MUTANTS = (
                 return f"this computer left the {name} role""",
         tests=(
             "tests/test_m17_pr8_round6_left.py::test_g9_a_standby_keeper_that_left_and_is_off_logs_the_left_reason",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 6라운드 G2 — 틀어진 합치기가 옛 설정을 못 되돌려도 새 설정을 떠난 것으로 안 적는다
+        name="win-failed-merge-leaves-the-incoming-config-bootable",
+        path="src/remote_ci_monitor/coordinators.py",
+        old="""        # mutcheck: win-failed-merge-leaves-the-incoming-config-bootable
+        worker_keeper.mark_left("worker", target)
+""",
+        new="""        pass
+""",
+        tests=(
+            "tests/test_m17_pr8_round6_merge.py::test_g2_a_merge_that_cannot_put_the_old_config_back_marks_the_worker_left",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 6라운드 G2 — 되돌린 뒤에도 합치기가 덮어쓴 떠남 표시를 있던 것으로 안 돌려놓는다
+        name="win-merge-forgets-the-mark-it-overwrote",
+        path="src/remote_ci_monitor/coordinators.py",
+        old="""                    if marked:  # 되돌렸다고 읽었다 — 쓴 표시를 있던 것으로 돌린다
+""",
+        new="""                    if False:
+""",
+        tests=(
+            "tests/test_m17_pr8_round6_merge.py::test_g2_a_mark_that_was_there_before_the_merge_is_back_after_the_restore",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 6라운드 G7 — "Unknown" 같은 확인되지 않은 작업 상태를 멈춘 것으로 읽는다
+        name="win-unknown-task-state-reads-as-stopped",
+        path="src/remote_ci_monitor/handover.py",
+        old="""    # mutcheck: win-unknown-task-state-reads-as-stopped
+    elif seen in install._STOPPED_STATES:""",
+        new="""    elif seen is not None and seen != "Running":""",
+        tests=(
+            "tests/test_m17_pr8_round6_merge.py::test_g7_only_running_and_the_confirmed_stopped_states_are_read",
         ),
     ),
 )

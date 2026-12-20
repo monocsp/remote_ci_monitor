@@ -962,6 +962,9 @@ class CoordinatorsMixin:
                 if not write_marker_new(data_dir, marker):
                     raise OSError("handed-over.json already exists")
             except BaseException:
+                # 새 설정이 자리에 있는 채 옛 설정을 못 되돌릴 수도 있다 — 그러면 일반 지킴이가
+                # 부팅 때 새 설정을 띄운다. 되돌리기 **전에** 이 설정을 떠난 것으로 적어 둔다(G2)
+                prior_mark, marked = _mark_left_before_restoring(task_world, target, self.log)
                 if registering:
                     with contextlib.suppress(Exception):
                         _unregister_worker_service(target)  # mutcheck: m9-join-service-left-up
@@ -975,16 +978,52 @@ class CoordinatorsMixin:
                     put_back = False
                     self.log(
                         f"merge {hid}: could not put the old worker config back ({e}) — the old "
-                        "worker is not turned on again; move "
-                        f"{aside if aside is not None else 'the old config'} back to {target} by "
-                        "hand"
+                        "worker is not turned on again"
+                        + (
+                            " and this computer is marked as having left the worker role"
+                            if marked
+                            else ""
+                        )
+                        + f"; move {aside if aside is not None else 'the old config'} back to "
+                        f"{target} by hand, then run rcm setup --role worker"
                     )
+                else:
+                    if marked:  # 되돌렸다고 읽었다 — 쓴 표시를 있던 것으로 돌린다
+                        _restore_left_mark(prior_mark, self.log)
                 # 설정을 되돌렸다고 **읽은 뒤에** 이전 상태를 돌려놓는다 — 되돌린 설정의 표시여야
                 # 한다. 못 되돌렸으면 켜지 않는다(M-g)
                 # mutcheck: win-merge-reactivates-without-the-old-config
                 if registering and put_back and _manager() == TASK_MANAGER:
                     restore_worker_state(worker_service_label(), target, before, self.log)
                 raise
+
+
+def _mark_left_before_restoring(
+    task_world: bool, target: Path, log: Callable[[str], None]
+) -> tuple[bytes | None, bool]:
+    """실패한 합치기의 되돌리기 앞에서 이 설정(`target`)을 위한 「떠남」 표시를 쓴다 — 못 되돌려도
+    지킴이가 새 설정을 띄우지 못한다(G2). (원래 있던 표시의 내용, 표시를 썼나)."""
+    if not task_world:
+        return None, False
+    from remote_ci_monitor import paths, worker_keeper
+
+    try:
+        prior = worker_keeper.left_snapshot("worker")
+        # mutcheck: win-failed-merge-leaves-the-incoming-config-bootable
+        worker_keeper.mark_left("worker", target)
+    except (OSError, paths.Moving) as e:
+        log(f"merge: could not mark the worker role as left before the restore ({e})")
+        return None, False
+    return prior, True
+
+
+def _restore_left_mark(prior: bytes | None, log: Callable[[str], None]) -> None:
+    from remote_ci_monitor import paths, worker_keeper
+
+    try:
+        worker_keeper.restore_left("worker", prior)
+    except (OSError, paths.Moving) as e:
+        log(f"merge: could not put the worker's left mark back as it was ({e})")
 
 
 def _register_worker_service(config: ServerConfig, target: Path) -> None:

@@ -799,7 +799,14 @@ def snapshot_worker_state(label: str, worker_config: Path) -> dict[str, bool | N
     except (OSError, ValueError):
         seen = None
     # mutcheck: win-unknown-running-state-reads-as-stopped
-    state["running"] = None if seen is None else seen == "Running"
+    if seen == "Running":
+        state["running"] = True
+    # mutcheck: win-unknown-task-state-reads-as-stopped
+    elif seen in install._STOPPED_STATES:  # 멈췄다고 읽는 상태는 한 곳에서 정한다
+        state["running"] = False
+    else:  # 없다 · "Unknown" · 그 밖의 상태 — 멈췄다고 읽지 못한다(G7)
+        # mutcheck: win-unknown-running-state-reads-as-stopped
+        state["running"] = None
     return state
 
 
