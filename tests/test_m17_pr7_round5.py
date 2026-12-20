@@ -965,3 +965,112 @@ def test_r5d_a_connection_profile_without_an_adapter_is_an_error_not_a_shorter_l
     assert [p["name"] for p in found] == ["Cafe"]
     with pytest.raises(OSError):
         run("$null")
+
+
+# ── 잠금과 오류 길(HIGH-9 · R5-2 · MED): 잠금 거절 · 놓기 실패 · 알림 · 요약 못 씀 ──────────
+
+
+def test_r5e_a_lock_refusal_is_flagged_so_it_gets_a_code_of_its_own(pd, sec):
+    sec.wait_results[installed.OPERATION_MUTEX_NAME] = "timeout"
+    out = go(pd, FakeWorld(), request(tasks=(spec(),), port=8787))
+    assert out.code == 1 and out.lock_refused and out.unwritten and not out.done
+
+
+def test_r5e_a_record_that_cannot_be_trusted_is_not_a_lock_refusal(pd, sec):
+    from test_m17_pr7_round4 import untrusted
+
+    untrusted(pd, sec)
+    out = go(pd, FakeWorld(), revert_request())
+    assert out.code == 1 and out.unwritten and not out.lock_refused
+
+
+@pytest.mark.parametrize(
+    ("outcome", "code"),
+    [
+        (dict(lock_refused=True, refused=True, unwritten=True), 4),
+        (dict(refused=True, unwritten=True), 3),
+        (dict(unwritten=True), 3),
+        (dict(unwritten=True, done=["did something"], changed=["x"]), 1),
+    ],
+    ids=["lock", "untrusted record", "nothing done and no summary", "work done but no summary"],
+)
+def test_r5e_main_exits_with_the_code_that_says_why(monkeypatch, outcome, code):
+    out = elevated.Outcome(1, ["x"], failed=["x"], **outcome)
+    monkeypatch.setattr(elevated, "decode", lambda text: type("R", (), {"digest": ""})())
+    monkeypatch.setattr(elevated, "files_problem", lambda digest: None)
+    monkeypatch.setattr(elevated, "run", lambda req, world, store: out)
+    monkeypatch.setattr(elevated, "RealWorld", lambda store: None)
+    monkeypatch.setattr(installed, "Store", lambda: None)
+    monkeypatch.setattr(elevated, "_pause", lambda: None)
+    assert elevated.main(["x"]) == code
+
+
+def test_r5e_launch_says_another_step_holds_the_lock_not_that_the_record_is_untrusted(pd, sec):
+    seed(pd, sec, {"worker_sid": ME})
+    req = request(tasks=(spec(),), port=8787)
+    out = elevated.launch(req, run_elevated=Launcher(code=4), python="py", environ=pd.env)
+    text = text_of(out)
+    assert out.code == 1 and out.refused and not out.unknown
+    assert "lock" in text and "nothing was changed" in text and "cannot trust" not in text
+
+
+def test_r5e_a_failed_release_of_the_operation_lock_does_not_lose_the_outcome(pd, sec, monkeypatch):
+    fake_release = winapi.release_mutex
+
+    def release(handle):
+        fake_release(handle)
+        if sec.handles.get(handle) == installed.OPERATION_MUTEX_NAME:
+            raise OSError(6, "the handle is invalid")
+
+    monkeypatch.setattr(winapi, "release_mutex", release)
+    world = FakeWorld()
+    try:
+        out = go(pd, world, request(tasks=(spec(),), port=8787))
+    except OSError as e:
+        pytest.fail(f"the release error escaped the outcome: {e}")
+    assert out.code == 1 and out.done and out.changed, text_of(out)
+    assert "lock" in text_of(out) and "handle is invalid" in text_of(out)
+    assert not out.unwritten  # 요약은 놓기 전에 썼다
+
+
+def test_r5e_the_quarantine_notice_is_kept_when_the_folder_cannot_be_made_again(
+    pd, sec, monkeypatch
+):
+    pd.folder.mkdir()
+    (pd.folder / "installed.json").write_text(json.dumps({"v": 1}), encoding="utf-8")
+    sec.sddls[str(pd.folder)] = f"O:{ME}D:P(A;OICI;FA;;;{ME})(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
+
+    def refused(path, sddl):
+        raise OSError(5, "access is denied")
+
+    monkeypatch.setattr(winapi, "make_folder", refused)
+    out = go(pd, FakeWorld(), request(port=8787))
+    assert sec.moved, "the untrusted folder was not moved aside"
+    assert out.code == 1 and "moved to" in text_of(out), text_of(out)
+
+
+def test_r5e_a_summary_that_cannot_be_written_is_not_a_success(pd, sec, monkeypatch):
+    def broken(self, summary, wait=None):
+        raise OSError(28, "no space left on device")
+
+    monkeypatch.setattr(installed.Store, "write_result", broken)
+    world = FakeWorld()
+    out = go(pd, world, request(tasks=(spec(),), port=8787))
+    assert out.unwritten and out.code == 1 and out.done, text_of(out)
+    assert "summary could not be written" in text_of(out)
+
+
+def test_r5e_a_revert_with_an_unwritten_summary_is_not_a_success(pd, sec, monkeypatch):
+    def broken(self, summary, wait=None):
+        raise OSError(28, "no space left on device")
+
+    monkeypatch.setattr(installed.Store, "write_result", broken)
+    recorded_state(pd, sec)
+    world = FakeWorld()
+    world.rules = {
+        "rcm-tcp-8787": expected_rule("rcm-tcp-8787"),
+        "rcm-mdns": expected_rule("rcm-mdns"),
+    }
+    world.profile_list = [profile(name=SSID, category="Private")]
+    out = go(pd, world, revert_request())
+    assert out.unwritten and out.code == 1

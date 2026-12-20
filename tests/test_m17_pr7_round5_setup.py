@@ -176,3 +176,116 @@ def test_r5d_the_planner_stops_on_a_task_that_differs_in_a_property_rcm_writes(
     win.xml = b"\xff\xfe" + text.encode("utf-16-le")
     assert win.setup() == 1 and win.requests == []
     assert "settings" in win.text and not win.config.exists()
+
+
+# ── HIGH-9 · R5-2: 되돌릴 때는 이 실행이 쓴 파일만, 잠금을 쥐고 ─────────────────────────────────
+
+
+def test_r5e_a_rollback_leaves_a_config_that_another_setup_wrote_since(home, tmp_path):  # noqa: F811
+    def another_setup_then_nothing_changed(req):
+        win.config.write_text("# written by a later setup\n", encoding="utf-8")
+        return elevated.Outcome(1, ["cannot register the task"], failed=["cannot register"])
+
+    win = Win(tmp_path, outcome=another_setup_then_nothing_changed)
+    assert win.setup() == 1
+    assert win.config.exists(), "the rollback deleted the config another setup wrote"
+    assert win.config.read_text(encoding="utf-8") == "# written by a later setup\n"
+    assert not win.service.exists()  # 이 실행이 쓴 그대로인 파일은 되돌린다
+    assert str(win.config) in win.err.getvalue() and "since" in win.err.getvalue()
+
+
+def test_r5e_a_rollback_restores_the_files_this_run_wrote_when_nobody_touched_them(
+    home,  # noqa: F811
+    tmp_path,
+):
+    win = Win(
+        tmp_path,
+        outcome=lambda req: elevated.Outcome(1, ["cannot register"], failed=["cannot register"]),
+    )
+    assert win.setup() == 1
+    assert not win.config.exists() and not win.service.exists()
+
+
+def test_r5e_a_rollback_that_cannot_take_the_config_lock_keeps_the_files_and_says_so(
+    home,  # noqa: F811
+    tmp_path,
+    monkeypatch,
+):
+    import contextlib
+
+    from remote_ci_monitor import config_lock
+
+    @contextlib.contextmanager
+    def hold(path, *, required=True, **kw):
+        if required:
+            raise config_lock.CannotLock(path, "EACCES")
+        yield
+
+    monkeypatch.setattr(config_lock, "hold", hold)
+    win = Win(
+        tmp_path,
+        outcome=lambda req: elevated.Outcome(1, ["cannot register"], failed=["cannot register"]),
+    )
+    assert win.setup() == 1
+    assert win.config.exists() and win.service.exists()
+    text = win.err.getvalue()
+    assert "lock" in text and str(win.config) in text and "kept" in text
+
+
+# ── M12 · MED: 표시를 지우다 실패해도 그 경로를 다시 풀다 죽지 않는다 ───────────────────────────
+
+
+def test_r5e_a_state_folder_being_moved_does_not_escape_the_message_about_the_mark(
+    home,  # noqa: F811
+    tmp_path,
+    monkeypatch,
+):
+    from remote_ci_monitor import paths, setup
+
+    def clear():
+        raise OSError("the state folder is being moved")
+
+    def moving():
+        raise paths.Moving()
+
+    monkeypatch.setattr(setup, "_revert_mark", moving)
+    win = Win(tmp_path, marked=True, clear_revert=clear)
+    try:
+        code = win.setup()
+    except SystemExit:
+        pytest.fail("paths.Moving escaped the message about the revert mark")
+    assert code == 1 and "mark could not be deleted" in win.err.getvalue()
+
+
+def test_r5e_the_direct_revert_with_a_moving_state_folder_ends_with_its_message(home, monkeypatch):  # noqa: F811
+    import dataclasses
+
+    from remote_ci_monitor import paths, setup
+    from test_m17_pr7_cli import Rev
+
+    def clear():
+        raise OSError("the state folder is being moved")
+
+    def moving():
+        raise paths.Moving()
+
+    monkeypatch.setattr(setup, "_revert_mark", moving)
+    rev = Rev()
+    world = dataclasses.replace(rev.world, clear_revert=clear)
+    args = setup.build_parser().parse_args(["--revert-network"])
+    try:
+        code = setup.run(args, world)
+    except SystemExit:
+        pytest.fail("paths.Moving escaped the message about the revert mark")
+    assert code == 1 and "mark could not be deleted" in rev.err.getvalue()
+
+
+def test_r5e_a_direct_revert_whose_summary_was_not_written_keeps_the_mark(home):  # noqa: F811
+    from test_m17_pr7_cli import Rev
+
+    rev = Rev(
+        elevated_now=True,
+        outcome=lambda req: elevated.Outcome(0, ["removed firewall rule rcm-mdns"], unwritten=True),
+    )
+    assert rev.run() == 1
+    assert rev.cleared == 0 and "summary" in rev.err.getvalue()

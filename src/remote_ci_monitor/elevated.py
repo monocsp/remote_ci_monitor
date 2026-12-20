@@ -138,6 +138,9 @@ class Outcome:
     확인 못 함) · `registered`(등록만 됐다)."""
     unwritten: bool = False
     """요약을 쓰지 못했다 — 기록을 믿을 수 없어 거절했고 아무것도 바꾸지 않았다(M13)."""
+    lock_refused: bool = False
+    """승격된 단계의 일 전체를 한 번에 하나만 하게 하는 잠금을 쥐지 못했다 — 아무것도 바꾸지
+    않았고 요약도 없다(R5)."""
     networks: list[dict[str, str]] | None = None
     """망마다 되돌린 결과(R5) — `guid` · `name` · `result`(`restored` · `kept` · `left` ·
     `not-connected` · `failed`). 설치 쪽의 「다시 Public 이 된다」 경고는 이것을 보고 한다. 모르면
