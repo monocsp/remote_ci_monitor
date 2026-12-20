@@ -75,7 +75,14 @@ fi
 export PYTHONUTF8=1
 unset "${!RCM_@}" 2>/dev/null || true
 case "${M17_EXPECT:-}" in "" | main | unsure | found) ;; *) die "M17_EXPECT must be main, unsure or found" ;; esac
-case "${M17_PORT:-}" in "" | *[!0-9]*) [ -z "${M17_PORT:-}" ] || die "M17_PORT must be a number" ;; esac
+# 숫자로 먼저 바꾼 뒤 본다 — `08787` 도 운영 포트다(bash 의 `10#` 로 앞의 0 을 십진수로 읽는다)
+case "${M17_PORT:-}" in
+  "") ;;
+  *[!0-9]* | ?????????*) die "M17_PORT must be a number from 1 to 65535" ;;
+  *) M17_PORT=$((10#$M17_PORT))
+     { [ "$M17_PORT" -ge 1 ] && [ "$M17_PORT" -le 65535 ]; } || die "M17_PORT must be a number from 1 to 65535"
+     export M17_PORT ;;
+esac
 [ "${M17_PORT:-}" != 8787 ] || die "M17_PORT must not be the production port 8787"
 
 NAME=${M17_NAME:-$(date +%Y%m%d-%H%M%S)}
