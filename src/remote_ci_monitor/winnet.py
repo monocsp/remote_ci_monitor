@@ -95,10 +95,13 @@ _NOT_FOUND = (
 )
 
 
-def _rule_get(name: str) -> str:
+def _rule_get(name: str, *, active: bool = False) -> str:
+    """규칙 하나를 읽는 스크립트. `active` 면 합쳐진 실제 정책(`-PolicyStore ActiveStore`)에서 읽는다 —
+    그룹 정책 · MDM 이 덮거나 지운 규칙은 거기서 다르게 보인다(O2)."""
+    store = " -PolicyStore ActiveStore" if active else ""
     return (
         PREAMBLE
-        + f"try {{ $r = Get-NetFirewallRule -Name '{name}' -ErrorAction Stop }}\n"
+        + f"try {{ $r = Get-NetFirewallRule -Name '{name}'{store} -ErrorAction Stop }}\n"
         + _NOT_FOUND % "r"
         + "if ($r) {\n"
         "  $p = $r | Get-NetFirewallPortFilter\n"
@@ -118,6 +121,11 @@ def rule_script_get(name: str) -> str:
     """이름이 `rcm-tcp-<포트>` · `rcm-mdns` 인 규칙 하나를 JSON 으로. 없으면 아무것도 쓰지
     않는다."""
     return _rule_get(_name(name))
+
+
+def rule_script_get_active(name: str) -> str:
+    """`rule_script_get` 와 같되 실제로 적용되는 정책(`ActiveStore`)에서 읽는다(O2)."""
+    return _rule_get(_name(name), active=True)
 
 
 def rule_script_remove(name: str) -> str:
@@ -282,6 +290,10 @@ class Real:
 
     def firewall_rule(self, name: str) -> dict | None:
         return parse_rule(self._ps(rule_script_get(name)))
+
+    def active_firewall_rule(self, name: str) -> dict | None:
+        """실제로 적용되는 정책에서 읽은 규칙(O2). 소유 확인 · 지우기는 `firewall_rule` 이다."""
+        return parse_rule(self._ps(rule_script_get_active(name)))
 
     def _read_rule_unchecked(self, name: str) -> dict | None:
         """읽기만 하는 시험이 Windows 의 기본 규칙을 읽는다. 이름에 따옴표 · 와일드카드는 없다."""
