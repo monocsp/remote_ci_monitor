@@ -39649,6 +39649,43 @@ MUTANTS = (
             "test_wm176_an_acl_that_reads_back_wrong_or_not_at_all_is_a_failure",
         ),
     ),
+    Mutant(
+        name="win-ssh-state-unlocked",
+        path="src/remote_ci_monitor/ssh_offer.py",
+        old=("        with state_lock(self.data_path):  # mutcheck: win-ssh-state-unlocked\n"),
+        new="        if True:  # mutcheck: win-ssh-state-unlocked\n",
+        tests=(
+            "tests/test_m17_pr9_ssh.py::test_wm34_the_state_file_is_read_and_written_while_the_state_lock_is_held",
+        ),
+    ),
+    Mutant(
+        name="win-retarget-registers-enabled",
+        path="src/remote_ci_monitor/elevated.py",
+        old="            enabled=False,  # mutcheck: win-retarget-registers-enabled\n",
+        new="            enabled=True,  # mutcheck: win-retarget-registers-enabled\n",
+        tests=(
+            "tests/test_m17_pr9_elevated.py::test_wm118_the_task_is_registered_off_with_the_new_config_and_never_started",
+        ),
+    ),
+    Mutant(
+        name="win-key-fetched-before-sshd",
+        path="src/remote_ci_monitor/elevated.py",
+        old=(
+            "        if req.sshd is not None:\n"
+            '            found.append(("the OpenSSH server", self.sshd))\n'
+            "        if req.admin_key is not None:\n"
+            '            found.append(("the administrator key", self.admin_key))\n'
+        ),
+        new=(
+            "        if req.admin_key is not None:\n"
+            '            found.append(("the administrator key", self.admin_key))\n'
+            "        if req.sshd is not None:\n"
+            '            found.append(("the OpenSSH server", self.sshd))\n'
+        ),
+        tests=(
+            "tests/test_m17_pr9_elevated.py::test_wm34_the_key_is_fetched_after_sshd_is_up_and_written_in_the_same_step",
+        ),
+    ),
 )
 
 

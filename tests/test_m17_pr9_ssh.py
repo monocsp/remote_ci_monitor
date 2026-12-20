@@ -303,3 +303,52 @@ def test_wm166_the_sshd_section_of_the_record_is_checked_like_the_others(bad):
         installed.shape_problem({"ssh": {"sshd": {"state": "installing", "before": "absent"}}})
         is None
     )
+
+
+# ── ssh/state.json 의 잠금(13.9) ─────────────────────────────────────────────
+
+
+def test_wm34_the_state_file_is_read_and_written_while_the_state_lock_is_held(
+    tmp_path, monkeypatch
+):
+    import contextlib
+
+    from remote_ci_monitor import ssh_offer
+
+    seen = []
+
+    @contextlib.contextmanager
+    def lock(data_path):
+        seen.append("take")
+        yield
+        seen.append("release")
+
+    real_write = ssh_offer.write_state
+    monkeypatch.setattr(ssh_offer, "state_lock", lock)
+    monkeypatch.setattr(
+        ssh_offer, "write_state", lambda d, doc: (seen.append("write"), real_write(d, doc))
+    )
+    offer = ssh_offer.SshOffer(
+        data_path=tmp_path, name="w", pair_secret="", ssh_port=22, ssh_authorized_keys="",
+        post=lambda body: None, contact=lambda: None, heartbeat_seconds=30.0,
+        log=lambda line: None,
+    )  # fmt: skip
+    offer._record("not_prepared", "why")
+    assert seen == ["take", "write", "release"]
+
+
+@pytest.mark.skipif(__import__("sys").platform != "win32", reason="real file lock")
+def test_wm34_a_second_holder_of_the_state_lock_waits_and_then_gives_up(tmp_path):
+    from remote_ci_monitor import ssh_offer
+
+    now = [0.0]
+    with ssh_offer.state_lock(tmp_path):
+        with pytest.raises(TimeoutError):
+            with ssh_offer.state_lock(
+                tmp_path,
+                clock=lambda: now[0],
+                sleep=lambda s: now.__setitem__(0, now[0] + s + 5),
+            ):
+                raise AssertionError("the lock was taken twice")
+    with ssh_offer.state_lock(tmp_path):  # 놓은 뒤에는 쥘 수 있다
+        pass

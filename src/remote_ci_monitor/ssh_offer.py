@@ -33,7 +33,8 @@ import subprocess
 import sys
 import tempfile
 import threading
-from collections.abc import Callable
+import time
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -235,6 +236,40 @@ def read_state(data_path: Path) -> dict[str, Any] | None:
     except (OSError, ValueError):
         return None
     return doc if isinstance(doc, dict) and doc.get("v") == 1 else None
+
+
+STATE_LOCK_SECONDS = 10.0
+
+
+@contextlib.contextmanager
+def state_lock(
+    data_path: Path,
+    *,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+) -> Iterator[None]:
+    """`ssh/state.json` 을 읽고 고쳐 쓰는 동안 쥐는 잠금(M17 §13.9). Windows 에서는 설치기의 승격된
+    단계와 워커가 같은 파일을 고친다 — 한쪽이 읽은 사이에 다른 쪽이 쓰면 지문과 표시가 어긋난다.
+    잠금 파일은 `ssh/state.lock`, 몇 초 안에 못 쥐면 `TimeoutError`. POSIX 는 쓰는 쪽이 워커
+    하나라 잠그지 않는다."""
+    if sys.platform != "win32":
+        yield
+        return
+    from . import winfiles
+
+    folder = Path(data_path) / "ssh"
+    sf.make_folder(folder)
+    deadline = clock() + STATE_LOCK_SECONDS
+    fd = winfiles.try_lock(folder / "state.lock")
+    while fd is None:
+        if clock() >= deadline:
+            raise TimeoutError("ssh/state.json is held by another rcm process")
+        sleep(0.2)
+        fd = winfiles.try_lock(folder / "state.lock")
+    try:
+        yield
+    finally:
+        winfiles.unlock(fd)
 
 
 def write_state(data_path: Path, doc: dict[str, Any]) -> None:
@@ -771,6 +806,10 @@ class SshOffer:
         return "ok", doc if isinstance(doc, dict) else {}
 
     def _record(self, state: str, why: str | None, **extra: Any) -> None:
+        with state_lock(self.data_path):  # mutcheck: win-ssh-state-unlocked
+            self._record_locked(state, why, **extra)
+
+    def _record_locked(self, state: str, why: str | None, **extra: Any) -> None:
         old = read_state(self.data_path) or {}
         doc: dict[str, Any] = {
             "v": 1,
