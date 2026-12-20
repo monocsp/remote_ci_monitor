@@ -676,10 +676,24 @@ class HandoverRunner:
     def _windows(self) -> bool:
         return self.deps.platform == "win32"
 
-    def _unprepared(self, why: str) -> _Refused:
+    def _prepare_command(self, port: int | None = None) -> str:
+        """준비를 마치려고 돌릴 명령 — 옛 메인이 쓰던 기본이 아닌 포트와 기본이 아닌 설정 자리를
+        싣는다(명령이 다른 설정이나 포트를 준비하면 거절이 되풀이된다, R13)."""
+        command = core_setup.PREPARE_MAIN_COMMAND
+        if port is not None and int(port) != PORT_FIRST:
+            command += f" --port {int(port)}"
+        target = self.config_dir / "server.toml"
+        default = paths.config_dir() / "server.toml"
+        if os.path.normcase(os.path.normpath(target)) != os.path.normcase(
+            os.path.normpath(default)
+        ):
+            command += f' --config "{target}"'
+        return command
+
+    def _unprepared(self, why: str, *, port: int | None = None) -> _Refused:
         """Windows 대상이 승인 없이 메인이 될 준비를 하지 않았다 — 이유와 돌릴 명령을 싣는다."""
         self._log(f"handover {self.hid}: this computer is not prepared — {why}")
-        command = core_setup.PREPARE_MAIN_COMMAND
+        command = self._prepare_command(port)
         return _Refused(
             CODE_NOT_PREPARED,
             [{"kind": "preparation", "name": why, "path": f"{command}  (asks once for admin)"}],
@@ -704,7 +718,8 @@ class HandoverRunner:
             raise self._unprepared(why)
         if retired is not None and int(retired["port"]) not in ports:
             raise self._unprepared(
-                f"the port {retired['port']} this computer served on has no prepared firewall rule"
+                f"the port {retired['port']} this computer served on has no prepared firewall rule",
+                port=int(retired["port"]),
             )
         return ports
 
@@ -1756,12 +1771,20 @@ def _old_main_gone(
     return 0
 
 
+def _missing_lines(item: dict[str, Any]) -> list[str]:
+    """거절의 `missing` 한 항목 — 까닭(`name`)과 돌릴 명령(`path`)을 둘 다 적는다(R13)."""
+    name, path = item.get("name"), item.get("path")
+    if item.get("kind") == "preparation" and name and path:
+        return [f"missing on this machine: {name}", f"to fix it, run: {path}"]
+    return [f"missing on this machine: {name or path}"]
+
+
 def _preflight_lines(pre: dict[str, Any]) -> list[str]:
     lines = [f"ready: {'yes' if pre.get('ready') else 'no'}"]
     if pre.get("code"):
         lines.append(f"refused: {pre['code']}")
     for item in pre.get("missing") or []:
-        lines.append(f"missing on this machine: {item.get('name') or item.get('path')}")
+        lines.extend(_missing_lines(item))
     if pre.get("to_url"):
         lines.append(f"new address: {pre['to_url']}")
     return lines
@@ -1792,7 +1815,18 @@ def _watch(
                 return 1
             sleep(CLI_POLL_SECONDS)
             waited += CLI_POLL_SECONDS
-            pre = (admin.handover_get().get("handover") or {}).get("preflight")
+            doc = admin.handover_get()
+            cur = doc.get("handover")
+            if cur is None:
+                # 대상이 거절해 서버가 이 교체를 접었다 — 결과는 `last` 에 있다(R13)
+                done = doc.get("last") or {}
+                if done.get("id") == hid and done.get("code"):
+                    warn(f"rcm: the handover was refused ({done['code']})")
+                    for item in done.get("missing") or []:
+                        for line in _missing_lines(item):
+                            warn(f"rcm: {line}")
+                    return 1
+            pre = (cur or {}).get("preflight")
         for line in _preflight_lines(pre):
             say(line)
         if pre.get("ready") is not True:

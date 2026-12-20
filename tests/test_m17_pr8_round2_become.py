@@ -14,7 +14,7 @@ import pytest
 from handover_support import fake_services  # noqa: F401
 from remote_ci_monitor import become, install, worker_keeper
 from remote_ci_monitor.core import setup as core
-from test_e2e_handover import Bed, install_retired_main, srv  # noqa: F401
+from test_e2e_handover import Bed, Console, FakeAdmin, install_retired_main, srv  # noqa: F401
 from test_m17_pr8_become import fake_private, iso, win_target, windows_bed  # noqa: F401
 from test_m17_pr8_round1_prepare import prepared_xml
 
@@ -323,3 +323,58 @@ def test_r11_a_restore_that_fails_keeps_the_run_file_and_the_next_runner_finishe
     monkeypatch.setattr(become, "_move", real_move)
     assert bed.resume() == "rolled_back"  # 다음 러너가 되돌림을 이어서 끝낸다
     assert bed.run_file() is None
+
+
+# ── R13: 준비를 안 한 대상의 거절은 CLI 에 까닭과 명령이 함께 보인다 ──────────────────────────
+
+REFUSED_LAST = {
+    "id": "h1",
+    "outcome": "refused",
+    "code": "target_windows_not_prepared",
+    "missing": [
+        {
+            "kind": "preparation",
+            "name": "no task com.remote-ci-monitor.server is registered",
+            "path": "rcm setup --prepare main  (asks once for admin)",
+        }
+    ],
+}
+
+
+def test_r13_a_refusal_that_moved_to_last_is_shown_with_its_reason_and_command():
+    admin = FakeAdmin(states=[None])  # 서버가 거절을 `last` 로 옮겼다 — 진행 중인 교체는 없다
+    admin.last = REFUSED_LAST
+    con = Console(answers=["y"])
+    assert con.run(admin) == 1
+    text = "\n".join([*con.out, *con.err])
+    assert "no task com.remote-ci-monitor.server is registered" in text
+    assert "rcm setup --prepare main" in text
+    assert "not running" not in text  # 워커가 안 돈다고 말하지 않는다
+    assert sum(con.sleeps) < 60  # 60초를 다 기다리지 않는다
+
+
+def test_r13_a_preflight_that_names_both_the_reason_and_the_command_prints_both():
+    pre = {
+        "ready": False,
+        "code": "target_windows_not_prepared",
+        "missing": REFUSED_LAST["missing"],
+    }
+    admin = FakeAdmin(preflight=pre)
+    con = Console(answers=["y"])
+    assert con.run(admin) == 1
+    text = "\n".join(con.out)
+    assert "no task com.remote-ci-monitor.server is registered" in text
+    assert "rcm setup --prepare main" in text
+
+
+def test_r13_the_recovery_command_carries_the_retired_port_and_a_custom_config(
+    win_target, srv, tmp_path, fake_services
+):
+    bed = windows_bed(tmp_path, srv, win_target)
+    install_retired_main(bed, fake_services, 9411)
+    win_target.ports = [8787]  # 9411 의 규칙이 없다
+    assert bed.run() == "refused"
+    missing = bed.last().get("missing") or []
+    command = " ".join(str(m.get("path")) for m in missing)
+    assert "--port 9411" in command  # 옛 포트로만 다시 뜰 수 있다
+    assert f'--config "{bed.config_dir / "server.toml"}"' in command  # 기본이 아닌 자리다
