@@ -139,6 +139,12 @@ class Outcome:
     """바꾼 일의 장부(R5) — 작업을 등록 · 시작 · 멈춤, 규칙을 만듦 · 받아들임 · 지움, 범주를 바꿈,
     기록을 매듭지음. 되돌리기는 이 장부가 비고 모르는 단계도 없을 때만 한다."""
 
+    def seal(self) -> Outcome:
+        """모르는 단계가 하나라도 있으면 `unknown` 이다. 승격된 쪽(`run`)과 설치 쪽(`launch`)이 같은
+        곳에서 뽑는다."""
+        self.unknown = self.unknown or bool(self.unknown_steps)
+        return self
+
 
 def encode(req: Request) -> str:
     """명령 줄에 실을 글. URL 안전 base64(패딩 없음)이라 따옴표 · 공백이 없다."""
@@ -520,10 +526,19 @@ class _Run:
     def unsure(self, why: str) -> NoReturn:
         raise _Unknown(why)
 
+    def mark(self, what: str) -> None:
+        """바꾼 일의 장부에 한 줄을 남긴다. 되돌릴지는 이 장부로 정한다(R5)."""
+        text = _clean(what)
+        if text not in self.out.changed:
+            self.out.changed.append(text)
+
     def read(self, call: Callable[[], Any], what: str) -> Any:
+        """읽는다. 바꾸는 호출 뒤의 읽기가 틀어지면 바뀌었는지 모른다 — 모름이다(HIGH-3)."""
         try:
             return call()
         except OSError as e:
+            if self.risky:
+                self.unsure(f"{what} ({e.strerror or e})")
             self.stop(f"{what} ({e.strerror or e})")
 
     # 순서
@@ -610,13 +625,19 @@ class _Run:
         for entry in _section(doc, "network", "profiles"):
             self.unchange(entry)
 
-    def drop(self, name: str, key: str, entry: Any) -> None:
+    def drop(self, name: str, key: str, entry: Any, *, ledger: bool = True) -> None:
+        """기록에서 항목을 지운다. 이번 실행이 방금 적은 의도를 거두는 것만 `ledger=False` 다 —
+        그 밖의 기록 고침은 바꾼 일이다."""
         self.store.update(lambda d: _remove_entry(d, name, key, entry))
+        if ledger:
+            self.mark(f"dropped a record of the {name} section")
 
     def record_rule(self, name: str, state: str) -> None:
         self.store.update(
             lambda d: _upsert(d, "firewall", "rules", {"name": name, "state": state}, ("name",))
         )
+        if state != "intent":  # 의도는 아직 바뀐 것이 아니다
+            self.mark(f"recorded the firewall rule {name} as {state}")
 
     def unmake(self, entry: Any) -> None:
         """기록된 규칙 하나를 지운다 — 기록이 이름을 대고, 이름이 맞고, 만들었거나 받아들였다고
@@ -657,6 +678,8 @@ class _Run:
         if self.read(lambda: self.world.firewall_rule(name), f"cannot read rule {name}"):
             self.risky = False
             self.stop(f"firewall rule {name} is still there after it was removed")
+        self.risky = False  # 지워졌음을 읽었다
+        self.mark(f"removed the firewall rule {name}")
         self.did(f"removed firewall rule {name}")
         self.drop("firewall", "rules", entry)
 
@@ -737,6 +760,8 @@ class _Run:
         self.risky = True
         state, why = self.apply_category(found["index"], guid, name, before, after)
         if state == "done":
+            self.risky = False
+            self.mark(f"set the network {_clean(name)} back to {before}")
             self.did(f"network {_clean(name)} is {before} again")
             self.drop("network", "profiles", entry)
         elif state == "same":
@@ -836,6 +861,7 @@ class _Run:
         except OSError as e:
             self.risky = False
             self.stop(f"cannot register the task {label} ({e.strerror or e})")
+        self.mark(f"registered the task {label}")
         self.did(f"registered the task {label}")
         try:
             back = self.world.task_xml(label)
@@ -849,6 +875,7 @@ class _Run:
             facts = None
         if facts is None or self.differences(facts, wanted):
             self.unsure(f"the task {label} was registered but what was read back is wrong")
+        self.risky = False  # 등록을 읽어 확인했다
 
     def state_of(self, label: str) -> str | None:
         try:
@@ -878,8 +905,14 @@ class _Run:
             return
         if state == "Running":
             self.risky = True
-            ended = self.world.task_end(label)
+            try:
+                ended = self.world.task_end(label)
+            except winapi.MayHaveHappened as e:
+                self.unsure(f"stopping the task {label} did not finish ({e.strerror or e})")
+            if ended:
+                self.mark(f"stopped the task {label}")
             if not ended or self.state_of(label) == "Running":
+                self.risky = False
                 self.restart_unconfirmed = True
                 self.out.tasks[label] = "registered"
                 self.soft(
@@ -887,17 +920,24 @@ class _Run:
                     "could not be stopped — stop it (schtasks /End) and start it again"
                 )
                 return
-        started = self.world.task_run(label)
+        self.risky = True
+        try:
+            started = self.world.task_run(label)
+        except winapi.MayHaveHappened as e:  # 시간 안에 답하지 않았다 — 시작됐는지 모른다(HIGH-6)
+            self.unsure(f"starting the task {label} did not finish ({e.strerror or e})")
         state = self.confirm_running(label)
+        if started or state == "Running":
+            self.mark(f"started the task {label}")
+        self.risky = False
         if state == "Running":
             self.out.tasks[label] = "running"
             self.say(f"the task {label} was started and is running")
         elif started:
             self.out.tasks[label] = "start-requested"
             self.say(f"the task {label} was asked to start, but it was not seen running yet")
-        else:
+        else:  # 시작하지 못했다고 확인했다 — 등록은 남고, 실패로 센다(HIGH-6)
             self.out.tasks[label] = "registered"
-            self.say(f"the task {label} could not be started now; it starts at the next boot")
+            self.soft(f"the task {label} could not be started now; it starts at the next boot")
         if restart and state != "Running":
             self.restart_unconfirmed = True
             self.soft(
@@ -1136,12 +1176,13 @@ def _run_locked(req: Request, world: Any, store: installed.Store) -> Outcome:
     if runner.pending and out.failed:  # 멈춘 뒤 시도하지 못한 일(WM154 · F7)
         out.not_done = list(runner.pending)
         out.lines.append(f"not done: {', '.join(out.not_done)}")
-    if runner.claimed and out.failed and not out.done and not out.unknown_steps:
-        try:  # 아무것도 바꾸지 못했다 — 처음 적은 워커 계정을 풀어 준다(M5)
+    if runner.claimed and out.failed and not out.changed and not out.unknown_steps:
+        try:  # 장부가 비었다 — 아무것도 바꾸지 못했다. 처음 적은 워커 계정을 풀어 준다(M5)
             runner.unclaim()
         except (installed.Refused, OSError) as e:
             out.lines.append(_clean(f"the worker account claim could not be undone ({e})"))
     out.code = 1 if out.failed else 0
+    out.seal()
     for note in store.notes:  # 믿지 못한 폴더를 옮겼다는 알림도 요약에 싣는다(M13)
         if _clean(note) not in out.lines:
             out.lines.append(_clean(note))
@@ -1153,6 +1194,7 @@ def _run_locked(req: Request, world: Any, store: installed.Store) -> Outcome:
         "not_done": out.not_done,
         "finished": out.finished,
         "unknown": out.unknown_steps,
+        "changed": out.changed,
         "tasks": out.tasks,
         "lines": out.lines,
     }
@@ -1211,8 +1253,11 @@ class RealWorld(winnet.Real):
             raise OSError(winnet.error_text(done.stderr + done.stdout) or "schtasks failed")
 
     def task_run(self, label: str) -> bool:
+        """`/Run` 이 받아들여졌나. 시간 안에 답하지 않은 것은 거짓이 아니라 모름이다(HIGH-6)."""
         try:
             return self._schtasks("/Run", "/TN", label).returncode == 0
+        except winapi.MayHaveHappened:
+            raise
         except OSError:
             return False
 
@@ -1220,6 +1265,8 @@ class RealWorld(winnet.Real):
         """`/End` 가 받아들여졌나. 돌지 않는 작업은 실패로 답한다 — 부른 쪽이 상태를 읽어 가른다."""
         try:
             return self._schtasks("/End", "/TN", label).returncode == 0
+        except winapi.MayHaveHappened:
+            raise
         except OSError:
             return False
 
@@ -1259,6 +1306,8 @@ TREE_HASH = (
 )
 _tree_read = eval(TREE_READ, {"os": os})  # noqa: S307  (우리 글)
 _tree_hash = eval(TREE_HASH, {"hashlib": hashlib})  # noqa: S307  (우리 글)
+#: 승격된 단계가 돌지 않았다는 말 — 「아무것도 바뀌지 않았다」는 파일을 되돌린 뒤에 설치 쪽이 한다
+NOT_RUN = "the administrator step did not run"
 LINE_CHANGED = "the rcm files changed between the prompt and the run; nothing was done"
 COMPILED_LINE = "rcm cannot run its administrator step with compiled files inside the package"
 #: 부트스트랩 — 한 줄, 큰따옴표 없음(명령 줄 해석이 모호하지 않게). 줄마다 한 가지 일을 한다.
@@ -1369,19 +1418,17 @@ def launch(
     try:  # 승인을 받기 전에 본 파일의 쪽지 — 승격된 쪽이 같은 바이트를 가져온다(F2)
         files = package_files()
         if any(not name.endswith(".py") for name in files):
-            return Outcome(1, [f"{COMPILED_LINE}; nothing was changed"])
+            return Outcome(1, [f"{COMPILED_LINE}; {NOT_RUN}"])
         req = dataclasses.replace(req, digest=files_digest(files))
     except Exception as e:  # noqa: BLE001 — 무엇이 틀어져도 승인 창 앞에서 깨끗이 멈춘다
         why = getattr(e, "strerror", None) or e
-        return Outcome(1, [f"the rcm files cannot be read ({why}); nothing was changed"])
+        return Outcome(1, [f"the rcm files cannot be read ({why}); {NOT_RUN}"])
     try:
         arguments = bootstrap_arguments(encode(req))
     except ValueError as e:
-        return Outcome(1, [f"{e}; nothing was changed"])
+        return Outcome(1, [f"{e}; {NOT_RUN}"])
     if len(arguments) > REQUEST_LIMIT:
-        return Outcome(
-            1, ["the request is too long to pass on a command line; nothing was changed"]
-        )
+        return Outcome(1, [f"the request is too long to pass on a command line; {NOT_RUN}"])
     try:
         code = run_elevated(python, arguments)
     except winapi.MayHaveHappened as e:  # H2: 프로세스는 떴다 — 시작 실패가 아니다
@@ -1399,7 +1446,7 @@ def launch(
         if winapi.error_code(e) == winapi.ERROR_CANCELLED:
             return Outcome(
                 1,
-                ["the administrator rights were refused, so nothing was changed"],
+                [f"the administrator rights were refused; {NOT_RUN}"],
                 refused=True,
             )
         return Outcome(1, [f"the administrator step could not be started ({e.strerror or e})"])
@@ -1453,8 +1500,9 @@ def launch(
         finished=texts("finished"),
         unknown_steps=texts("unknown"),
         tasks=dict(result["tasks"]),
+        changed=texts("changed"),
     )
-    out.unknown = bool(out.unknown_steps)
+    out.seal()
     if code != 0 or result.get("status") != "done" or out.failed:
         out.code = 1
         if code != 0:
@@ -1462,7 +1510,7 @@ def launch(
     return out
 
 
-_SUMMARY_LISTS = ("lines", "done", "failed", "not_done", "finished", "unknown")
+_SUMMARY_LISTS = ("lines", "done", "failed", "not_done", "finished", "unknown", "changed")
 _TASK_STATES = ("running", "start-requested", "registered")
 
 
@@ -1484,6 +1532,8 @@ def _summary_problem(result: Mapping[str, Any]) -> str | None:
         return "it says done but lists a failed, unfinished or unknown step"
     if status == "failed" and not result["failed"]:
         return "it says failed but lists no failure"
+    if result["done"] and not result["changed"]:
+        return "it lists work done but no change in its ledger"
     return None
 
 

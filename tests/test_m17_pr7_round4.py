@@ -549,7 +549,7 @@ def test_h10_a_task_that_cannot_be_started_is_registered_only(pd, sec):
     world = World4()
     world.run_fails = True
     out = go(pd, world, request(tasks=(spec(),)))
-    assert out.tasks == {SERVER: "registered"} and out.code == 0
+    assert out.tasks == {SERVER: "registered"} and out.code == 1  # R5: 확인된 시작 실패는 실패
 
 
 def test_h10_a_start_that_was_requested_but_not_seen_running_is_not_running(pd, sec):
@@ -707,6 +707,7 @@ def good_summary(run_id: str, **kw) -> dict:
         "not_done": [],
         "finished": [],
         "unknown": [],
+        "changed": ["x"],
         "lines": ["fine"],
         "tasks": {},
     }

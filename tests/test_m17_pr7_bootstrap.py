@@ -417,7 +417,7 @@ def test_r3_launch_refuses_a_package_with_compiled_files_before_the_prompt(monke
     )
     assert out.code == 1 and not asked and not out.unknown
     text = " ".join(out.lines)
-    assert "compiled files inside the package" in text and "nothing was changed" in text
+    assert "compiled files inside the package" in text and elevated.NOT_RUN in text
 
 
 def test_r3_launch_turns_any_failure_to_make_the_digest_into_a_clean_exit_1(monkeypatch, tmp_path):
@@ -433,7 +433,7 @@ def test_r3_launch_turns_any_failure_to_make_the_digest_into_a_clean_exit_1(monk
         environ={"ProgramData": str(tmp_path)},
     )
     assert out.code == 1 and not asked
-    assert "nothing was changed" in " ".join(out.lines)
+    assert elevated.NOT_RUN in " ".join(out.lines)
 
 
 @pytest.mark.parametrize("name", ["elevated.py", "winnet.py", "installed.py", "core/setup.py"])

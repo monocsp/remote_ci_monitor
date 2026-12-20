@@ -462,11 +462,11 @@ def test_a_server_task_and_a_worker_task_are_two_tasks(pd, sec):
     assert b"worker" in world.tasks[WORKER].replace(b"\x00", b"")
 
 
-def test_a_task_that_does_not_start_is_said_but_is_not_a_failure(pd, sec):
+def test_a_task_that_does_not_start_is_said_and_is_a_failure_that_keeps_the_registration(pd, sec):
     world = FakeWorld()
-    world.run_fails = True  # 등록할 때 시작하는 트리거가 있다
+    world.run_fails = True  # 등록할 때 시작하는 트리거가 있다 — R5: 시작 실패는 실패로 센다(HIGH-6)
     out = go(pd, world, request(tasks=(spec(),)))
-    assert out.code == 0 and "start" in "\n".join(out.lines)
+    assert out.code == 1 and "start" in "\n".join(out.lines) and SERVER in world.tasks
 
 
 # ── 방화벽(WM43 · WM108 · WM127 · WM153 · WM170) ──────────────────────────────

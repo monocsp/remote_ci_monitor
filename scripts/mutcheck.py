@@ -35418,7 +35418,7 @@ MUTANTS = (
         # 아무것도 못 바꾸고 끝나도 이번에 잡은 워커 계정을 놓지 않는다(R4 M5)
         name="win-worker-claim-kept-when-nothing-changed",
         path="src/remote_ci_monitor/elevated.py",
-        old="    if runner.claimed and out.failed and not out.done and not out.unknown_steps:\n",
+        old="    if runner.claimed and out.failed and not out.changed and not out.unknown_steps:\n",
         new="    if False:\n",
         tests=(
             "tests/test_m17_pr7_round4.py::"

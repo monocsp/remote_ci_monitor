@@ -876,7 +876,8 @@ def _elevate(req: elevated.Request) -> elevated.Outcome:
         environ = _program_data_environ()
     except OSError as e:
         return elevated.Outcome(
-            1, [f"cannot ask Windows where ProgramData is ({e.strerror or e}); nothing was changed"]
+            1,
+            [f"cannot ask Windows where ProgramData is ({e.strerror or e}); {elevated.NOT_RUN}"],
         )
     return elevated.launch(
         req,
@@ -3244,7 +3245,7 @@ def _apply_boot(plan: Plan, world: World, written: list[tuple[Planned, bytes | N
             f"{lines}\nthe files were kept: the task and the firewall rules may already exist, "
             "and the task points at this config"
         )
-    if outcome.refused or not outcome.done:
+    if not (outcome.changed or outcome.done):  # 장부가 비었다 — 바뀐 것이 없다(R5)
         with _config_held(plan, world):  # 되돌리는 동안 다른 setup 이 같은 파일을 쓰지 못하게
             _restore(plan, written, _plain_write())
         # 되돌리지 못한 파일이 있으면 「아무것도 안 바뀌었다」고 하지 않는다(M6)

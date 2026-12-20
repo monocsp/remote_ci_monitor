@@ -592,7 +592,7 @@ def test_s1_when_windows_does_not_name_programdata_nothing_is_started(home, monk
     monkeypatch.setattr(winapi, "program_data_folder", broken)
     monkeypatch.setattr(elevated, "launch", lambda *a, **k: pytest.fail("started"))
     out = setup._elevate(elevated.Request(run_id="a" * 32, user_sid=SID))
-    assert out.code == 1 and "nothing was changed" in " ".join(out.lines)
+    assert out.code == 1 and elevated.NOT_RUN in " ".join(out.lines)
 
 
 MADE = {"guid": GUID, "name": CAFE, "before": "Public", "after": "Private", "state": "changed"}
