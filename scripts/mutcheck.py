@@ -38833,6 +38833,47 @@ MUTANTS = (
             "tests/test_m17_pr8_round3_recovery.py::test_d3r_a_revert_whose_record_cannot_be_written_keeps_the_mark_and_fails",
         ),
     ),
+    Mutant(
+        # M17 PR8 5라운드 H1 — 서브가 되는 중인 행 위에서 점검 고리가 두 번째 노크를 보낸다
+        name="win-merge-tick-knocks-on-a-closing-row",
+        path="src/remote_ci_monitor/coordinators.py",
+        old="""        if row.get("closing"):  # mutcheck: win-merge-tick-knocks-on-a-closing-row
+            return  # 서브가 되는 중인 스레드가 이 행의 주인이다 — 두 번째 노크를 보내지 않는다(H1)
+""",
+        new="""        if False:
+            return
+""",
+        tests=(
+            "tests/test_m17_pr8_round4_merge.py::test_h1_a_second_knock_during_an_automatic_join_does_not_reopen_admission",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 5라운드 H1 — 노크 실패가 서브가 되는 중인 닫힌 행을 지운다
+        name="win-knock-failure-cancels-closing-row",
+        path="src/remote_ci_monitor/handover.py",
+        old="""            # mutcheck: win-knock-failure-cancels-closing-row
+            if skip_closing and row.get("closing"):
+                return False
+""",
+        new="""            if False:
+                return False
+""",
+        tests=(
+            "tests/test_m17_pr8_round4_merge.py::test_h1_a_failing_knock_never_cancels_a_closing_row",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 5라운드 S7 — 은퇴 표식이 있어도 점검 고리가 노크한다
+        name="win-merge-tick-ignores-retirement-marker",
+        path="src/remote_ci_monitor/coordinators.py",
+        old="""        if read_marker(self.config.data_dir) is not None:
+            return  # 이미 서브가 됐다 — 은퇴 쪽이 마친다(S7)
+        # mutcheck: m9-merge-before-queue-empty""",
+        new="""        # mutcheck: m9-merge-before-queue-empty""",
+        tests=(
+            "tests/test_m17_pr8_round4_merge.py::test_s7_a_retired_marker_stops_the_merge_tick",
+        ),
+    ),
 )
 
 

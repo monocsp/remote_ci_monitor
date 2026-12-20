@@ -1253,12 +1253,17 @@ class HandoverMixin:
         outcome: str = "cancelled",
         only_states: tuple[str, ...] | None = None,
         extra: dict[str, Any] | None = None,
+        skip_closing: bool = False,
     ) -> bool:
-        """한 트랜잭션에서 행 · 자기 토큰 행을 지우고 `prior_paused` 를 되돌린다(`retired` 전만)."""
+        """한 트랜잭션에서 행 · 자기 토큰 행을 지우고 `prior_paused` 를 되돌린다(`retired` 전만).
+        `skip_closing` 이면 서브가 되는 중인 합치기가 닫아 둔 행(`closing`)은 건드리지 않는다."""
         now = self.now_fn()
         with self.store.handover_tx() as tx:
             row = tx.row
             if row is None or row.get("id") != hid or row.get("state") == ch.RETIRED:
+                return False
+            # mutcheck: win-knock-failure-cancels-closing-row
+            if skip_closing and row.get("closing"):
                 return False
             if only_states is not None and row.get("state") not in only_states:
                 return False

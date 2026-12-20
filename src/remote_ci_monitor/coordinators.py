@@ -616,6 +616,10 @@ class CoordinatorsMixin:
         row = self.store.handover_row()
         if row is None or row.get("kind") != ch.KIND_MERGE or row.get("state") != ch.MERGING:
             return
+        if row.get("closing"):  # mutcheck: win-merge-tick-knocks-on-a-closing-row
+            return  # 서브가 되는 중인 스레드가 이 행의 주인이다 — 두 번째 노크를 보내지 않는다(H1)
+        if read_marker(self.config.data_dir) is not None:
+            return  # 이미 서브가 됐다 — 은퇴 쪽이 마친다(S7)
         # mutcheck: m9-merge-before-queue-empty
         if not self._merge_idle():
             return
@@ -691,7 +695,7 @@ class CoordinatorsMixin:
             self._merge_end()
             if not auto:
                 self._cancel(  # type: ignore[attr-defined]
-                    hid, code=CODE_KNOCK_FAILED, outcome="failed"
+                    hid, code=CODE_KNOCK_FAILED, outcome="failed", skip_closing=True
                 )
             return
         if not auto and (self.store.handover_row() or {}).get("id") != hid:
