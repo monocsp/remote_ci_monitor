@@ -198,7 +198,7 @@ def run(
                 wait = FIRST_WAIT
             log.say(f"starting it again in {wait:.0f} s")
             sleep(wait)
-            if not settled:
+            if not settled and role != "serve":  # 서버는 10초 고정 — 늘리는 것은 워커뿐이다(WM41)
                 wait = min(wait * 2, LONGEST_WAIT)
     finally:
         log.close()
