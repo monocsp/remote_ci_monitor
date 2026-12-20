@@ -96,8 +96,8 @@ _NOT_FOUND = (
 
 
 def _rule_get(name: str, *, active: bool = False) -> str:
-    """규칙 하나를 읽는 스크립트. `active` 면 합쳐진 실제 정책(`-PolicyStore ActiveStore`)에서 읽는다 —
-    그룹 정책 · MDM 이 덮거나 지운 규칙은 거기서 다르게 보인다(O2)."""
+    """규칙 하나를 읽는 스크립트. `active` 면 합쳐진 실제 정책(`-PolicyStore ActiveStore`)에서
+    읽는다 — 그룹 정책 · MDM 이 덮거나 지운 규칙은 거기서 다르게 보인다(O2)."""
     store = " -PolicyStore ActiveStore" if active else ""
     return (
         PREAMBLE

@@ -462,10 +462,10 @@ def prepared_ports_live(
     read_rule: Callable[[str], dict | None] | None = None,
 ) -> list[int]:
     """메인 교체가 승인 없이 쓸 수 있는 서버 포트 — 기록(`installed.json`)이 만들었다고 적은 규칙이
-    **지금 실제로 적용되는 정책(ActiveStore)에서도** rcm 이 만든 모양으로 있는 포트(오름차순). 기록은 설치했었다는 증거일 뿐이다 — 규칙을
-    밖에서 지우거나 프로필을 바꿨으면 그 포트는 준비된 것이 아니다(R6). 규칙을 읽지 못하면
-    `OSError`, 기록에는 있으나 지금 맞지 않는 규칙 때문에 쓸 수 있는 포트가 하나도 없으면 까닭을
-    `OSError` 로 말한다. 승격은 부르지 않는다."""
+    **지금 실제로 적용되는 정책(ActiveStore)에서도** rcm 이 만든 모양으로 있는 포트(오름차순).
+    기록은 설치했었다는 증거일 뿐이다 — 규칙을 밖에서 지우거나 프로필을 바꿨으면 그 포트는
+    준비된 것이 아니다(R6). 규칙을 읽지 못하면 `OSError`, 기록에는 있으나 지금 맞지 않는 규칙
+    때문에 쓸 수 있는 포트가 하나도 없으면 까닭을 `OSError` 로 말한다. 승격은 부르지 않는다."""
     from remote_ci_monitor import installed
 
     # mutcheck: win-ports-read-persistent-store
