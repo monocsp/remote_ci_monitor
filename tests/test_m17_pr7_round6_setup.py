@@ -100,23 +100,6 @@ def test_r6c_a_lock_that_cannot_be_taken_stops_before_anything_is_written(home, 
     assert not win.config.exists() and win.requests == []
 
 
-def test_r6c_a_lock_that_fails_to_open_stops_before_anything_is_written(
-    home,  # noqa: F811
-    tmp_path,
-    monkeypatch,
-):
-    @contextlib.contextmanager
-    def broken(path, **kw):
-        raise config_lock.CannotLock(path, "EACCES")
-        yield
-
-    monkeypatch.setattr(config_lock, "hold", broken)
-    win = Win(tmp_path)
-    assert win.setup() == 1
-    assert "EACCES" in win.text and "nothing was written" in win.text
-    assert not win.config.exists() and win.requests == []
-
-
 # ── 되돌리기 범위(N17): 내용 확인은 승격된 단계의 늦은 되돌리기에만 ───────────────────────────
 
 

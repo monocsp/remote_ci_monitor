@@ -206,11 +206,12 @@ def test_r5e_a_rollback_restores_the_files_this_run_wrote_when_nobody_touched_th
     assert not win.config.exists() and not win.service.exists()
 
 
-def test_r5e_a_rollback_that_cannot_take_the_config_lock_keeps_the_files_and_says_so(
+def test_r5e_a_lock_that_cannot_be_taken_stops_before_the_first_write(
     home,  # noqa: F811
     tmp_path,
     monkeypatch,
 ):
+    """라운드 6 에서 잠금은 첫 쓰기부터 쥔다(N2) — 못 쥐면 쓰기 전에 멈추고 되돌릴 것도 없다."""
     import contextlib
 
     from remote_ci_monitor import config_lock
@@ -227,9 +228,9 @@ def test_r5e_a_rollback_that_cannot_take_the_config_lock_keeps_the_files_and_say
         outcome=lambda req: elevated.Outcome(1, ["cannot register"], failed=["cannot register"]),
     )
     assert win.setup() == 1
-    assert win.config.exists() and win.service.exists()
+    assert not win.config.exists() and not win.service.exists() and win.requests == []
     text = win.err.getvalue()
-    assert "lock" in text and str(win.config) in text and "kept" in text
+    assert "EACCES" in text and "nothing was written" in text
 
 
 # ── M12 · MED: 표시를 지우다 실패해도 그 경로를 다시 풀다 죽지 않는다 ───────────────────────────

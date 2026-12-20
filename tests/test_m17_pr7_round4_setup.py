@@ -226,7 +226,9 @@ def test_h14_a_second_run_that_cannot_get_the_lock_changes_nothing_and_writes_no
     out = go(pd, world, request(tasks=(spec(),), port=8787))
     assert out.code == 1 and not world.changed_anything() and out.unwritten
     text = "\n".join(out.lines)
-    assert installed.OPERATION_MUTEX_NAME in text and "nothing was changed" in text, text
+    assert installed.OPERATION_MUTEX_NAME in text, text
+    # 승격된 쪽은 「바꾼 것이 없다」고만 말한다. 「아무것도 바뀌지 않았다」는 설치 쪽의 말이다(R6-3)
+    assert "the administrator step changed nothing" in text and "nothing was changed" not in text
     assert not (pd.folder / "last-elevated.json").exists()  # 다른 실행의 요약을 덮지 않는다
 
 
@@ -244,20 +246,28 @@ def test_h14_the_coordinator_holds_the_config_lock_for_the_write_and_for_the_rol
     monkeypatch,
 ):
     held: list[Path] = []
+    inside: list[bool] = []
+    open_now: list[int] = []
 
     @contextlib.contextmanager
     def hold(path, **kw):
         held.append(Path(path))
-        yield
+        open_now.append(1)
+        try:
+            yield
+        finally:
+            open_now.pop()
 
     monkeypatch.setattr(config_lock, "hold", hold)
 
     def failed(req):
+        inside.append(bool(open_now))  # 승인을 기다리는 동안도 쥐고 있다(R6, N2)
         return elevated.Outcome(1, ["cannot register the task"], failed=["cannot register"])
 
     win = Win(tmp_path, outcome=failed)
     assert win.setup() == 1
-    assert held == [win.config, win.config]  # 쓰기, 되돌리기
+    assert held == [win.config] and inside == [True]  # 한 번 쥐고 쓰기부터 되돌리기까지
+    assert not win.config.exists()  # 되돌리기는 그 잠금 안에서 일어났다
     held.clear()
     ok = Win(tmp_path / "ok")
     assert ok.setup() == 0

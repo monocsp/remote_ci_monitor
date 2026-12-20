@@ -1187,6 +1187,8 @@ class Plan:
     unrestored: list[Path] = field(default_factory=list)
     #: 되돌릴 때 이 실행이 쓴 그대로가 아니어서 건드리지 않은 파일 — 그 사이 다른 setup 이 썼다
     left_changed: list[Path] = field(default_factory=list)
+    #: 그 파일을 왜 두었나 — `changed` · `missing` · 읽지 못한 까닭(N17)
+    left_why: dict[Path, str] = field(default_factory=dict)
     #: 올라간 서비스를 바꿔 끼우는 순서를 찍나 — 같은 라벨이 올라가 있거나 `--force service` 로
     #: 있던 서비스 파일을 다시 쓸 때(P5 B-E2)
     replacing: bool = False
@@ -1207,7 +1209,9 @@ class Plan:
     #: 승격된 단계가 끝난 뒤에 보일 경고 — 되돌리면 서버의 망이 Public 이 된다(S5)
     warn_after: list[str] = field(default_factory=list)
     #: 그 경고가 말하는 망(GUID, 이름) — 승격된 쪽이 그 망을 되돌렸다고 읽은 때만 경고한다
-    warn_after_for: dict[str, list[tuple[str, str]]] = field(default_factory=dict)
+    warn_after_for: dict[str, tuple[Callable[[str], str], list[tuple[str, str]]]] = field(
+        default_factory=dict
+    )
     #: Windows 의 서버 역할: 승격된 단계에 맡길 일(M17 §4.5)
     boot: BootJob | None = None
     #: 기록을 읽을 수 없어 이번에는 어느 망의 범주도 되돌리지 않는다(H8)
@@ -1961,15 +1965,34 @@ def _left_replaceable(plan: Plan) -> set[Path]:
 def _config_held(plan: Plan, world: World, *, required: bool = False):
     """`worker.toml` 을 쓰는 실행(역할 `worker`)만 설정 잠금을 쥔다(§13 4 행). 잠글 수 없으면
     한 줄을 쓰고 그대로 쓴다. 파일을 되돌리는 쪽은 `required=True` 로 잠금을 반드시 쥔다 —
-    못 쥐면 `config_lock.CannotLock` 이다(R5)."""
+    못 쥐면 `config_lock.CannotLock` 이다(R5).
+
+    Windows 의 서버 역할(승격된 단계가 있는 쪽)은 첫 쓰기부터 되돌릴지 정할 때까지, 승인을 기다리는
+    동안도 쥔다 — 반드시 쥐고, 이미 다른 setup 이 쥐고 있으면 기다리지 않고 거절한다(N2)."""
     if plan.role != dc.ROLE_WORKER and plan.boot is None:  # 서버 역할도 승격된 일을 하면 쥔다(H14)
         yield
         return
     from remote_ci_monitor import config_lock
 
-    with config_lock.hold(
-        plan.config, say=lambda line: _say(world, f"rcm: {line}"), required=required
-    ):  # mutcheck: setup-writes-without-the-config-lock
+    boot = plan.boot is not None
+    stack = contextlib.ExitStack()
+    try:
+        stack.enter_context(
+            config_lock.hold(
+                plan.config,
+                say=lambda line: _say(world, f"rcm: {line}"),
+                required=required or boot,
+                stop=(lambda: True) if boot else (lambda: False),
+            )  # mutcheck: setup-writes-without-the-config-lock
+        )
+    except config_lock.Interrupted:
+        raise SetupFailed(
+            f"another setup is running: it holds the lock of {plan.config} — wait for it to "
+            "finish, then run the command again (nothing was written)"
+        ) from None
+    except config_lock.CannotLock as e:
+        raise SetupFailed(f"{e} — nothing was written") from None
+    with stack:
         yield
 
 
@@ -2938,8 +2961,16 @@ def _restart_wanted(plan: Plan) -> bool:
         return False
     except (OSError, ValueError):
         return True
-    old = (core.template_value(text, "port"), core.template_value(text, "bind"))
-    return old != (str(plan.port), plan.bind)
+    try:  # `[server]` 만 본다 — 프리셋의 환경 같은 다른 구역의 `port` 에 속지 않는다(N5)
+        server = tomllib.loads(text).get("server")
+    except (tomllib.TOMLDecodeError, ValueError):
+        return True
+    if not isinstance(server, dict):
+        return True
+    port, bind = server.get("port"), server.get("bind")
+    if isinstance(port, bool) or not isinstance(port, int) or not isinstance(bind, str):
+        return True  # 읽을 수 없는 꼴 — 모르면 다시 띄운다
+    return (port, bind) != (plan.port, plan.bind)
 
 
 def _server_log() -> Path:
@@ -3019,10 +3050,14 @@ def _one_counted_public(world: World, public: Sequence[dict]) -> int | None:
     return next(iter(here)) if len(here) == 1 else None
 
 
-def _warn_later(plan: Plan, text: str, networks: Sequence[tuple[str, str]]) -> None:
-    """되돌린 뒤에 할 경고를 둔다 — 어느 망의 것인지 함께."""
+def _warn_later(
+    plan: Plan, build: Callable[[str], str], networks: Sequence[tuple[str, str]]
+) -> None:
+    """되돌린 뒤에 할 경고를 둔다 — `build` 는 망 이름들을 받아 글을 만든다. 승격된 쪽이 되돌렸다고
+    읽은 망의 이름만 넣어 다시 만든다(N11)."""
+    text = build(", ".join(_shown(name) for _, name in networks))
     plan.warn_after.append(text)
-    plan.warn_after_for[text] = list(networks)
+    plan.warn_after_for[text] = (build, list(networks))
 
 
 def _later(plan: Plan, outcome: elevated.Outcome) -> list[str]:
@@ -3035,12 +3070,16 @@ def _later(plan: Plan, outcome: elevated.Outcome) -> list[str]:
         for n in outcome.networks
         if n.get("result") == "restored"
     }
-    return [
-        text
-        for text in plan.warn_after
-        if text not in plan.warn_after_for
-        or any((g.casefold(), n) in restored for g, n in plan.warn_after_for[text])
-    ]
+    lines: list[str] = []
+    for text in plan.warn_after:
+        if text not in plan.warn_after_for:
+            lines.append(text)
+            continue
+        build, networks = plan.warn_after_for[text]
+        hit = [(g, n) for g, n in networks if (g.casefold(), n) in restored]
+        if hit:  # 되돌렸다고 읽은 망만 이름에 넣는다
+            lines.append(build(", ".join(_shown(n) for _, n in hit)))
+    return lines
 
 
 def _keep_unknown(
@@ -3080,8 +3119,10 @@ def _keep_unknown(
         return guids
     _warn_later(
         plan,
-        f"the network {names} is Public again — if this server uses it, other computers cannot "
-        "reach it until it is set to Private (Windows settings, or setup)",
+        lambda names: (
+            f"the network {names} is Public again — if this server uses it, other computers "
+            "cannot reach it until it is set to Private (Windows settings, or setup)"
+        ),
         [(e["guid"], e["name"]) for e in entries],
     )
     return []
@@ -3179,8 +3220,11 @@ def _network_plan(
             else:
                 _warn_later(
                     plan,
-                    f"the network {names} is Public again — this server cannot be reached from "
-                    "other computers until it is set to Private (Windows settings, or setup)",
+                    lambda names: (
+                        f"the network {names} is Public again — this server cannot be reached "
+                        "from other computers until it is set to Private (Windows settings, or "
+                        "setup)"
+                    ),
                     [(p["guid"], p["name"]) for p in hits],
                 )
     return changes, keep
@@ -3302,18 +3346,8 @@ def _apply_boot(plan: Plan, world: World, written: list[tuple[Planned, bytes | N
             "and the task points at this config"
         )
     if not (outcome.changed or outcome.done):  # 장부가 비었다 — 바뀐 것이 없다(R5)
-        from remote_ci_monitor import config_lock
-
-        try:
-            # 되돌리는 동안 다른 setup 이 같은 파일을 쓰지 못하게 — 잠금을 반드시 쥔다(R5)
-            with _config_held(plan, world, required=True):
-                _restore(plan, written, _plain_write())
-        except config_lock.CannotLock as e:
-            kept = ", ".join(str(w.path) for w, _, _ in written)
-            raise SetupFailed(
-                f"{lines}\nthe administrator step itself changed nothing, but the files were "
-                f"kept: {e} — put them back yourself ({kept}) once nothing else runs setup"
-            ) from None
+        # 잠금은 첫 쓰기부터 쥐고 있다. 늦은 되돌리기만 파일이 아직 이 실행의 것인지 본다(N2 · N17)
+        _restore(plan, written, _plain_write(), verify=True)
         # 되돌리지 못한 파일이 있으면 「아무것도 안 바뀌었다」고 하지 않는다(M6)
         if plan.unrestored or plan.left_changed:
             raise SetupFailed(
@@ -3388,15 +3422,20 @@ def _restore(
     plan: Plan,
     done: list[tuple[Planned, bytes | None, int]],
     plain: Callable[[Path, bytes, int], None],
+    *,
+    verify: bool = False,
 ) -> None:
     """쓴 파일을 되돌린다 — 새로 만든 파일은 지우고 덮은 파일은 옛 내용과 권한으로 돌린다.
-    되돌리지 못한 파일은 삼키지 않고 `plan.unrestored` 에 남긴다(P3 v1-6). 지금 내용이 이 실행이
-    쓴 것(sha256)과 같은 파일만 되돌린다 — 그 사이 다른 setup 이 쓴 파일은 두고
-    `plan.left_changed` 에 남긴다(R5)."""
+    되돌리지 못한 파일은 삼키지 않고 `plan.unrestored` 에 남긴다(P3 v1-6). `verify` 면(승인을
+    기다린 뒤의 늦은 되돌리기) 지금 내용이 이 실행이 쓴 것(sha256)과 같은 파일만 되돌린다 — 그 사이
+    다른 setup 이 쓴 파일은 두고 까닭과 함께 `plan.left_changed` 에 남긴다(R5 · N17). 쓰다 멈춘
+    보통의 되돌리기는 확인 없이 되돌린다."""
     for written, old, mode in reversed(done):
         try:
-            if not _still_ours(written):
+            why = _not_ours(written) if verify else None
+            if why is not None:
                 plan.left_changed.append(written.path)
+                plan.left_why[written.path] = why
                 continue
             if old is None:
                 written.path.unlink(missing_ok=True)
@@ -3406,13 +3445,18 @@ def _restore(
             plan.unrestored.append(written.path)
 
 
-def _still_ours(written: Planned) -> bool:
-    """파일이 아직 이 실행이 쓴 내용인가 — 없거나 달라졌으면 되돌릴 것이 우리 것이 아니다."""
+def _not_ours(written: Planned) -> str | None:
+    """파일이 아직 이 실행이 쓴 내용이 아니면 그 까닭 — `missing` · `changed` · 읽지 못한 까닭.
+    이 실행의 것이면 None 이다. 읽지 못한 것을 다른 setup 이 바꿨다고 말하지 않는다(N17)."""
     try:
         now = written.path.read_bytes()
-    except OSError:
-        return False
-    return hashlib.sha256(now).digest() == hashlib.sha256(written.data).digest()
+    except FileNotFoundError:
+        return "missing"
+    except OSError as e:
+        return f"unreadable: {e.strerror or e}"
+    if hashlib.sha256(now).digest() == hashlib.sha256(written.data).digest():
+        return None
+    return "changed"
 
 
 def _write(plan: Plan) -> list[tuple[Planned, bytes | None, int]]:
@@ -3520,11 +3564,18 @@ def _left(plan: Plan) -> str:
     parts = []
     if plan.unrestored:
         parts.append("could not restore " + ", ".join(str(p) for p in plan.unrestored))
-    if plan.left_changed:
-        parts.append(
-            ", ".join(str(p) for p in plan.left_changed)
-            + " was changed since this setup wrote it, so it was left as it is"
-        )
+    for path in plan.left_changed:
+        why = plan.left_why.get(path, "changed")
+        if why == "missing":
+            parts.append(f"{path} is gone, so there was nothing to put back")
+        elif why.startswith("unreadable"):
+            detail = why.partition(": ")[2]
+            parts.append(
+                f"{path} could not be read to check that it is still the one this setup wrote "
+                f"({detail}), so it was left as it is"
+            )
+        else:
+            parts.append(f"{path} was changed since this setup wrote it, so it was left as it is")
     return "; ".join(parts) or "nothing was written"
 
 
@@ -3944,8 +3995,8 @@ def run(args: argparse.Namespace, world: World, _redo: _Redo | None = None) -> i
                 plan.pair.written = True
             if world.on_written is not None:
                 world.on_written(plan)
-        if plan.boot is not None:
-            _apply_boot(plan, world, written)  # UAC 한 번 — 파일을 쓴 뒤, 잠금을 놓은 뒤
+            if plan.boot is not None:  # UAC 한 번 — 잠금을 쥔 채로 되돌릴지 정할 때까지(N2)
+                _apply_boot(plan, world, written)
     except _Redo as again:
         return run(original, world, again)
     except SetupUsage as e:
