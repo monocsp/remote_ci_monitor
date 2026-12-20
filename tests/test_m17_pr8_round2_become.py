@@ -12,9 +12,11 @@ import threading
 import pytest
 
 from handover_support import fake_services  # noqa: F401
-from remote_ci_monitor import become, install
-from test_e2e_handover import srv  # noqa: F401
+from remote_ci_monitor import become, install, worker_keeper
+from remote_ci_monitor.core import setup as core
+from test_e2e_handover import Bed, install_retired_main, srv  # noqa: F401
 from test_m17_pr8_become import fake_private, iso, win_target, windows_bed  # noqa: F401
+from test_m17_pr8_round1_prepare import prepared_xml
 
 # ── R6: 준비된 포트는 실행 직전에 다시 읽는다 ──────────────────────────────────────────
 
@@ -233,3 +235,91 @@ def test_r10_a_call_that_never_returns_is_undone_when_it_finally_finishes(
     gate.gate.set()  # 막혔던 호출이 뒤늦게 끝난다
     settle_services()
     assert gate.events == ["end", "start-done", "end"]  # 뒤늦은 시작을 곧 다시 멈췄다
+
+
+# ── R11: 되돌림은 표시를 먼저 끄고 우리 작업만 멈추며 복원 전에 기록을 지우지 않는다 ────────────
+
+SERVER_LABEL = core.default_label("coordinator")
+
+
+def real_task_bed(tmp_path, srv, win_target):
+    """진짜 `_start_task` · `_end_task` 를 가짜 작업 스케줄러 위에서 돌린다(대기 작업이 있다)."""
+    bed = windows_bed(tmp_path, srv, win_target)
+    config = bed.config_dir / "server.toml"
+    win_target.sched.tasks[SERVER_LABEL] = prepared_xml(
+        config, role="serve", standby=True, label=SERVER_LABEL, user=win_target.sid
+    )
+    bed.deps.start_task = become._start_task
+    bed.deps.end_task = become._end_task
+    return bed, config
+
+
+def test_r11_the_services_step_activates_the_standby_server_task_before_it_runs_it(
+    win_target, srv, tmp_path
+):
+    bed, config = real_task_bed(tmp_path, srv, win_target)
+    assert bed.run() == "committed"
+    assert win_target.sched.state[SERVER_LABEL] == "Running"
+    assert worker_keeper.is_active("serve", config)  # 켜지 않으면 대기 지킴이는 곧 0 으로 끝난다
+
+
+def test_r11_the_rollback_turns_the_activation_off_before_it_stops_the_task(
+    win_target, srv, tmp_path, monkeypatch
+):
+    bed, config = real_task_bed(tmp_path, srv, win_target)
+    seen: list[bool] = []
+    real_run = win_target.sched.run
+
+    def spy(argv):
+        if argv[1] == "/End":
+            seen.append(worker_keeper.is_active("serve", config))
+        return real_run(argv)
+
+    monkeypatch.setattr(install.SYSTEM, "run", spy)
+    win_target.sched.run_code = 1  # `/Run` 이 거절돼 되돌린다
+    assert bed.run() == "rolled_back"
+    assert seen and seen == [False] * len(seen)  # 멈추기 전에 이미 꺼져 있다
+    assert not worker_keeper.is_active("serve", config)
+
+
+def test_r11_a_task_that_is_not_ours_is_not_stopped_by_the_rollback(win_target, srv, tmp_path):
+    bed, config = real_task_bed(tmp_path, srv, win_target)
+    win_target.sched.run_code = 1
+    real_start = become._start_task
+
+    def swap_then_fail(label, role, cfg):
+        # 교체 중에 같은 이름의 다른 계정 작업이 놓였다
+        win_target.sched.tasks[SERVER_LABEL] = prepared_xml(
+            config, role="serve", standby=True, label=SERVER_LABEL, user="S-1-5-21-9-9-9-9"
+        )
+        raise install.ServiceError("the task was not started")
+
+    bed.deps.start_task = swap_then_fail
+    assert real_start is become._start_task
+    assert bed.run() == "rolled_back"
+    assert "/End" not in win_target.sched.words()  # 남의 작업은 멈추지 않는다
+
+
+def test_r11_a_restore_that_fails_keeps_the_run_file_and_the_next_runner_finishes_it(
+    win_target, srv, tmp_path, fake_services, monkeypatch
+):
+    bed, config = real_task_bed(tmp_path, srv, win_target)
+    install_retired_main(bed, fake_services, 9411)
+    win_target.ports.append(9411)
+    bed.deps.port_free = lambda port: port != 9411
+    win_target.sched.run_code = 1
+    real_move = become._move
+
+    def broken(src, dst):
+        if "handover-replaced" not in str(src):
+            return real_move(src, dst)
+        raise OSError("the folder is in use")  # 되돌림이 옛 설정을 돌려놓는 순간만 깨진다
+
+    monkeypatch.setattr(become, "_move", broken)
+    assert bed.run() == "rolled_back"
+    run = bed.run_file()
+    assert run is not None and run.get("rolling_back")  # 복원이 끝나지 않았다 — 기록을 남긴다
+    assert not worker_keeper.is_active("serve", config)  # 새 서버는 되살아나지 않는다
+    monkeypatch.setattr(become, "_move", real_move)
+    assert bed.resume() == "rolled_back"  # 다음 러너가 되돌림을 이어서 끝낸다
+    assert bed.run_file() is None

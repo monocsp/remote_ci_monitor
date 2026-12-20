@@ -525,13 +525,12 @@ def activate_worker_task(label: str, target: Path) -> None:
     """Windows: 미리 등록된 워커 작업을 켜고 승인 없이 띄운다(D1). 교체의 은퇴 · 시작할 때 이어
     하기 · 합치기가 모두 이 하나를 쓴다. 준비가 맞지 않으면 `ServiceError` 다. 활성 표시는 `/Run`
     직전에 쓴다 — 쓴 뒤 `/Run` 이 안 돼도 설정은 놓였으므로 다음 부팅에 뜬다(R4)."""
-    from remote_ci_monitor import install, worker_keeper
+    from remote_ci_monitor import install
 
     why = install.prepared_task_problem(label, role="worker", config=target)
     if why is not None:
         raise install.ServiceError(why)
-    worker_keeper.activate("worker", target)  # mutcheck: win-activation-mark-not-written
-    install.start_prepared_task(label, role="worker", config=target)
+    install.start_prepared_task(label, role="worker", config=target)  # 켜고 `/Run` 한다
 
 
 def _activate_worker_task(

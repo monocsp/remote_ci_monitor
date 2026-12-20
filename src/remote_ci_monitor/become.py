@@ -175,9 +175,18 @@ def _start_task(label: str, role: str, config: Path) -> None:
 
 
 def _end_task(label: str) -> None:
-    from remote_ci_monitor import install
+    """되돌림이 서버 작업을 멈춘다: 활성 표시를 **먼저** 지워 멈춘 뒤 부팅이나 지킴이가 되살리지
+    못하게 하고, 이 계정의 rcm 작업일 때만 `/End` 한다 — 같은 이름의 남의 작업은 두고 본다(R11)."""
+    from remote_ci_monitor import install, worker_keeper
 
-    install.end_prepared_task(label)
+    off: OSError | None = None
+    try:  # mutcheck: win-rollback-leaves-the-activation
+        worker_keeper.deactivate("serve")
+    except OSError as e:
+        off = e  # 그래도 멈춘다 — 못 지운 것은 아래에서 알린다
+    install.end_owned_task(label)
+    if off is not None:
+        raise install.ServiceError(f"could not turn the server task off ({off})")
 
 
 def _scan_installed() -> list[Any]:
@@ -536,6 +545,10 @@ class HandoverRunner:
         try:
             if not self._run_path.exists():
                 self._save()  # 러너를 띄울 때부터 있다(§4.5 1)
+            code = self.state.get("rolling_back")
+            if code:  # 되돌림이 끝나지 않은 채 멈췄다 — 앞으로 가지 않고 되돌림을 이어서 한다(R11)
+                self._rollback(str(code))
+                return "rolled_back"
             if STEPS.index(self.state["step"]) >= STEPS.index(STEP_COPY):
                 self._begin_finishing()
             return self._drive()
@@ -1461,8 +1474,10 @@ class HandoverRunner:
         self._settle_services()
         if self._windows():
             if self.state.get("task_touched"):  # mutcheck: win-rollback-deletes-prepared-task
-                with contextlib.suppress(Exception):
+                try:
                     self.deps.end_task(self._server_label())
+                except Exception as e:  # noqa: BLE001 — 되돌림은 계속한다
+                    self._log(f"handover {self.hid}: could not stop the server task — {e}")
         elif manager is not None:
             with contextlib.suppress(Exception):
                 install.remove_service(self._server_label(), manager=manager)
@@ -1494,6 +1509,10 @@ class HandoverRunner:
         """① 서버 서비스 ② data_dir ③ 설정 ④ 옮겨 둔 것 ⑤ A 에 알림 ⑥ 상태 파일 ⑦ 평소 워커."""
         hid = self.hid
         self._log(f"handover {hid}: rolling back ({code})")
+        # 되돌림이 끝나기 전에 죽어도 다음 러너가 이어서 끝낼 수 있게 먼저 적는다(R11)
+        self.state["rolling_back"] = code
+        with contextlib.suppress(OSError):
+            self._save()
         manager = self.deps.manager()
         self._rollback_services_down(manager)
         restored = False
@@ -1508,6 +1527,10 @@ class HandoverRunner:
         except ClientError as e:
             if e.status:
                 self._log(f"handover {hid}: the old coordinator answered {e.status} to the abort")
+        if not restored:  # mutcheck: win-rollback-drops-the-record-unrestored
+            # 되돌리지 못한 것이 남았다 — 기록을 지우지 않는다. 다음 러너가 이어서 한다(R11)
+            self._log(f"handover {hid}: not everything is restored — keeping the run file to retry")
+            return
         fsops.unlink(self._run_path, missing_ok=True)
         if self._finishing:
             self.deps.restart()

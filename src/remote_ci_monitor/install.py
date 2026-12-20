@@ -455,10 +455,16 @@ def start_prepared_task(label: str, *, role: str, config: Path | str) -> None:
     """준비된 작업을 `config` 로 띄운다 — 돌고 있으면 먼저 멈추고(옛 설정으로 돌던 것), `/Run` 하고,
     돈다고 읽는다. 승인(UAC)은 부르지 않는다: 이 계정의 작업이라 사용자 권한으로 된다. 안 되면
     `ServiceError` — 승격으로 물러서지 않는다(메인 교체 때는 승격을 받을 길이 없다)."""
+    from remote_ci_monitor import worker_keeper
+
     why = prepared_task_problem(label, role=role, config=config)
     if why is not None:
         raise ServiceError(why)
     end_prepared_task(label)
+    try:  # 대기 지킴이는 이 표시가 있어야 뜬다 — `/Run` 직전에 쓴다(R4 · R11)
+        worker_keeper.activate(role, config)  # mutcheck: win-activation-mark-not-written
+    except OSError as e:
+        raise ServiceError(f"cannot turn the task {label} on ({e}); it was not started") from None
     code, out = SYSTEM.run(_schtasks_argv("/Run", "/TN", label))  # mutcheck: win-handover-elevates
     if code != 0:
         raise ServiceError(ci.restart_failed_line(label, out))
