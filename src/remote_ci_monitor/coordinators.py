@@ -982,7 +982,12 @@ def _register_worker_service(config: ServerConfig, target: Path) -> None:
         try:
             activate_worker_task(label, target)
         except install.ServiceError as e:
-            raise OSError(str(e)) from None
+            # 점검을 지난 뒤에 작업이 사라져도 처음 거절과 같은 고칠 명령을 남긴다(M-f)
+            # mutcheck: win-merge-activation-failure-lacks-the-command
+            raise OSError(
+                f"{e}; run `{worker_prepare_command(target)}` once (it asks for administrator "
+                "permission), then merge again"
+            ) from None
         return
     rcm, _ = rcm_setup.find_rcm()
     home = install.SYSTEM.home()

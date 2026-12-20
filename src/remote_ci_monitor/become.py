@@ -731,10 +731,15 @@ class HandoverRunner:
     def _prepare_command(self, port: int | None = None) -> str:
         """준비를 마치려고 돌릴 명령 — 옛 메인이 쓰던 기본이 아닌 포트와 기본이 아닌 설정 자리를
         싣는다(명령이 다른 설정이나 포트를 준비하면 거절이 되풀이된다, R13)."""
+        try:  # `rcm setup --prepare main` 이 고르는 자리와 같은 이름 조회로 기본을 정한다(M-f)
+            # mutcheck: win-runner-default-config-unnamed-lookup
+            default: Path | None = paths.config_dir(name="server.toml") / "server.toml"
+        except (OSError, paths.Moving):
+            default = None
         return core_setup.prepare_command(
             "main",
             config=self.config_dir / "server.toml",
-            default_config=paths.config_dir() / "server.toml",
+            default_config=default,
             port=port,
             default_port=PORT_FIRST,
         )

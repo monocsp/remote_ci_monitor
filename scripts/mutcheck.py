@@ -39066,6 +39066,35 @@ MUTANTS = (
             "tests/test_m17_pr8_round4_staging.py::test_me_every_download_is_written_under_the_dedicated_folder_outside_files",
         ),
     ),
+    Mutant(
+        # M17 PR8 5라운드 M-f — 러너의 기본 설정 비교가 --prepare 와 다른(이름 없는) 조회를 쓴다
+        name="win-runner-default-config-unnamed-lookup",
+        path="src/remote_ci_monitor/become.py",
+        old="""            # mutcheck: win-runner-default-config-unnamed-lookup
+            default: Path | None = paths.config_dir(name="server.toml") / "server.toml"
+""",
+        new="""            default: Path | None = paths.config_dir() / "server.toml"
+""",
+        tests=(
+            "tests/test_m17_pr8_round4_commands.py::test_mf_a_legacy_server_config_is_not_reported_as_a_custom_place",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 5라운드 M-f — 활성화가 실패한 합치기의 로그에 고칠 명령이 없다
+        name="win-merge-activation-failure-lacks-the-command",
+        path="src/remote_ci_monitor/coordinators.py",
+        old="""            # mutcheck: win-merge-activation-failure-lacks-the-command
+            raise OSError(
+                f"{e}; run `{worker_prepare_command(target)}` once (it asks for administrator "
+                "permission), then merge again"
+            ) from None
+""",
+        new="""            raise OSError(str(e)) from None
+""",
+        tests=(
+            "tests/test_m17_pr8_round4_commands.py::test_mf_a_failed_activation_carries_the_command_that_fixes_it",
+        ),
+    ),
 )
 
 
