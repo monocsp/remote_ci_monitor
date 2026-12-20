@@ -1146,7 +1146,7 @@ class _Run:
             name = entry.get("name") if isinstance(entry, dict) else None
             # 포트가 바뀌면 기록된 옛 규칙 하나만 지운다. 표시 이름이 같은 남의 규칙은 둔다
             if isinstance(name, str) and installed.tcp_port(name) not in (None, port):
-                # 옛 포트로 도는 서버가 아직 있을 수 있다 — 새 서버가 돈다고 읽은 뒤에만 거둔다(H11 · N3)
+                # 옛 포트로 도는 서버가 아직 있을 수 있다 — 새 서버가 돈다고 읽어야 거둔다(H11 · N3)
                 if self.restart_unconfirmed or not self.servers_run():
                     self.say(
                         f"firewall rule {name} (the old port) was kept: the server was not seen "
