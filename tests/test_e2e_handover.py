@@ -1806,7 +1806,11 @@ def test_review1_l7_a_rollback_after_services_puts_the_retired_service_back(
     bed.health_answer = None
     assert bed.run() == "rolled_back"
     mine = [kind for kind, name in events if name == label]
-    assert "remove" in mine and "register" in mine[mine.index("remove") :], events
+    # 새 서버 서비스를 올리려고 옛 서비스를 한 번 내리고, 되돌리며 새 것을 한 번 더 내린다. 되돌린
+    # 증거는 **그 마지막 내림 뒤의** 등록이다 — 앞의 등록은 새 서비스를 올린 것이다
+    removals = [i for i, kind in enumerate(mine) if kind == "remove"]
+    assert len(removals) >= 2, events
+    assert "register" in mine[removals[-1] + 1 :], events
     assert place.is_file() and str(old) in place.read_text()
     assert (bed.server_data / "handed-over.json").is_file()
     assert old.read_text().startswith("[server]")
