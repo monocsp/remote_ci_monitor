@@ -2672,7 +2672,13 @@ the summary). Three things can follow.
   `DELETE /api/handover`, lifts the merge up to the approval. A coordinator with no jobs and no
   paired machine knocks once, by itself, on every other coordinator it sees; if a scheduled job
   appears while that knock waits, it stays a coordinator instead of stranding the job. The worker
-  service is taken down again when the merge fails after it started.
+  service is taken down again when the merge fails after it started. The door to new jobs is
+  closed in the same step as the last check that no job is here, so a job cannot arrive in
+  between and be stranded; if the merge then fails, the door is opened again (an automatic merge)
+  or the request is cancelled and the door opened (an admin's), and a door left closed by a crash
+  is opened again by the next start. On Windows, a failed merge also puts the worker task back as
+  it was (running, turned off, or left), and the failure says which command prepares what is
+  missing.
 - **The same identity** (a copied `data_dir`). A server that sees this at start refuses with exit
   2 (`cannot start server: another server on this network proves this server's identity …`); one
   that is running pauses itself (`paused.reason = identity_conflict`, by `rcm`). A pause an
@@ -2760,11 +2766,15 @@ asks for administrator permission and that you run yourself:
 `rcm setup` for a coordinator also prepares the standby worker task, in the same administrator
 step that registers the server task, so a Windows coordinator set up on this version can retire
 without more preparation (the second row). A standby task starts the same keeper as the real task
-with `--standby`, and is not started when it is registered or at boot. If it is started anyway
-it exits at once, with success, unless an activation mark in the state folder
-(`standby-active-<role>`, which names the config file) says to run. The handover writes that mark
-right before it starts the task and removes it first when it rolls back, so a standby task never
-starts a server or a worker on its own, not even when the config file is already there.
+with `--standby`. It still has the boot trigger and the registration trigger of a real task, so
+it is started at boot, but then the keeper exits at once, with success, unless an activation mark
+in the state folder (`standby-active-<role>`, which names the config file) says to run. The
+handover writes that mark right before it starts the task and removes it first when it rolls back,
+so a standby task never starts a server or a worker on its own, not even when the config file is
+already there. A running keeper looks at the mark again before every restart, so turning the mark
+off stops it from starting the server or worker again. A computer that left a role (it became the
+new coordinator and its old worker is stopped) keeps a `standby-left-<role>` mark, and a mark that
+cannot be read counts as left; setting the worker up again on that computer clears it.
 `--prepare` takes only `--port`, `--config` and `--yes`, and writes no config and no service
 file. While `--prepare` waits for the administrator it holds the config lock, so a second setup
 for the same config is refused instead of queued.
@@ -2779,8 +2789,17 @@ the one rcm would register (the same account, rcm's Python, the keeper line with
 config file of this installation, the same triggers and settings), and for the main the firewall
 rules of the port are read from Windows now and must be as rcm made them; a rule that was removed
 or changed since `installed.json` was written does not count, and a rule that cannot be read is not
-ready. Merging two coordinators into one is refused the same way. Nothing at handover time calls
-the administrator step.
+ready. The rules are read from the policy Windows applies now (the active store), not only the
+one stored on disk, so a rule that group policy overrides does not count. Merging two coordinators
+into one is refused the same way. Nothing at handover time calls the administrator step. Every
+refusal that says what to run gives the command with the port and the config file it needs
+(`rcm setup --prepare main --port 9411`, or `--config "<path>"` for a config in another place),
+so running it fixes the refusal.
+
+A handover downloads the data into a private folder and keeps its temporary download files in a
+`.rcm-part` folder next to the destination, and a link in that path is refused instead of
+followed. A leftover from an earlier try is cleaned up, and a file that someone else made with a
+temporary name is never deleted or written into.
 
 **When the old coordinator is a Windows computer.** Its server task stays registered and keeps
 starting the server in the retired mode, as the service file does on Mac and Linux; a task of its
@@ -2788,8 +2807,10 @@ own is never deleted by a handover, and if the move is rolled back the new machi
 task is only stopped, never deleted. If that computer is ever made the main again, setting up the
 server there replaces the retired one. The retired server becomes a worker by starting the
 prepared worker task (`/Run`); if that fails the retired server keeps running and the log says to
-run `schtasks /Run /TN <label>` or `rcm setup --prepare worker`, and it tries again the next
-time it starts. When the new coordinator goes live, the old worker task of the new main is stopped
+run `schtasks /Run /TN <label>` when the task was turned on but could not be started (it also
+starts at the next boot), or the command it prints (`rcm setup --prepare worker`, with the config
+that computer uses) when the task could not be turned on, and it tries again the next time it
+starts. When the new coordinator goes live, the old worker task of the new main is stopped
 and turned off, never deleted, and it does not come back at the next boot. What rcm did to the firewall and to the network category (the rules and the
 Private setting from `rcm setup`) is not undone at retirement, because that needs an
 administrator prompt the retiring server cannot ask for. The retirement writes a `revert-wanted`
@@ -2797,10 +2818,18 @@ mark (an empty file in the state folder) before the worker starts, so a crash in
 leaves it. The server log says that the rules and the category are unchanged and always prints
 `rcm setup --revert-network`, which undoes them, and says it again when the confirmation arrives
 and after a restart that finds the retirement; if the mark could not be written the log says that
-too, and that nothing will remind you. A computer that becomes the main again drops the mark, and
-one that has run `rcm setup --revert-network` is not marked again. The next `rcm setup` on that computer, and `rcm doctor` on
+too, and that nothing will remind you. A computer that becomes the main again drops the mark, whichever way
+it goes live (the retired proof, the old coordinator's worker token, a restart that finds the
+decision, or you deleting `handed-over.json`), and one that has run `rcm setup --revert-network`
+is not marked again. `rcm setup --revert-network` records that it finished before it deletes the
+mark, and if it cannot record that it keeps the mark and exits 1, so a later retirement does not
+bring the mark back. The next `rcm setup` on that computer, and `rcm doctor` on
 its `network` row, say it again, and an ordinary `rcm doctor` there reads the computer as a
-worker. It never says they were reverted.
+worker. It never says they were reverted. A retired Windows coordinator has to be able to take
+part in the next handover without administrator permission, so `rcm doctor` there adds a
+`worker task` row that warns, with the command to run, when the prepared worker task is missing
+or differs. An ordinary `rcm doctor` decides which server config it reads before it judges the
+server task, so a task for another config is not shown as healthy.
 
 ### What the new machine does
 
