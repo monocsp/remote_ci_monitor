@@ -38962,6 +38962,42 @@ MUTANTS = (
             "tests/test_m17_pr8_round4_commit.py::test_ma_a_resumed_commit_with_the_marker_gone_is_not_rolled_back",
         ),
     ),
+    Mutant(
+        # M17 PR8 5라운드 M-b — 취소된 launchd 등록이 bootout 을 부른다
+        name="win-launchd-calls-after-cancel",
+        path="src/remote_ci_monitor/install.py",
+        old="""            cancel_point()  # mutcheck: win-launchd-calls-after-cancel
+""",
+        new="""            pass
+""",
+        tests=(
+            "tests/test_m17_pr8_round4_cancel.py::test_mb_a_cancelled_launchd_registration_starts_no_further_call",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 5라운드 M-b — 취소된 뒤에도 작업 상태를 더 읽는다
+        name="win-stopped-query-after-cancel",
+        path="src/remote_ci_monitor/install.py",
+        old="""        cancel_point()  # mutcheck: win-stopped-query-after-cancel
+""",
+        new="""        pass
+""",
+        tests=(
+            "tests/test_m17_pr8_round4_cancel.py::test_mb_every_scheduler_state_query_checks_the_cancel_flag_first",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 5라운드 M-b — 취소된 뒤에도 방화벽 규칙을 더 읽는다
+        name="win-firewall-read-after-cancel",
+        path="src/remote_ci_monitor/install.py",
+        old="""            cancel_point()  # mutcheck: win-firewall-read-after-cancel
+""",
+        new="""            pass
+""",
+        tests=(
+            "tests/test_m17_pr8_round4_cancel.py::test_mb_every_firewall_rule_read_checks_the_cancel_flag_first",
+        ),
+    ),
 )
 
 

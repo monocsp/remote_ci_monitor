@@ -211,10 +211,13 @@ def register_service(service_file: Path, *, label: str, manager: str) -> None:
     if manager == core_setup.LAUNCHD:
         loaded, _ = SYSTEM.run(["launchctl", "print", _gui(label)])
         if loaded == 0:
+            cancel_point()  # mutcheck: win-launchd-calls-after-cancel
             SYSTEM.run(["launchctl", "bootout", _gui(label)])  # 올라간 옛 일은 먼저 내린다
+        cancel_point()
         code, out = SYSTEM.run(["launchctl", "enable", _gui(label)])  # 끊을 때 `disable` 했다
         if code != 0:  # 켜지 않으면 다시 띄워도 재부팅 뒤에 돌아오지 않는다
             raise ServiceError(ci.enable_failed_line(label, out))
+        cancel_point()
         code, _ = SYSTEM.run(["launchctl", "bootstrap", domain, str(dest)])
         if code != 0:
             raise ServiceError(ci.NO_LOGIN_SESSION)
@@ -340,6 +343,7 @@ def _stopped(label: str) -> bool:
     """작업이 멈췄다고 **읽었나**. 돌고 있는 동안은 몇 번 기다려 읽고, 읽지 못하면 아니다(M3 ·
     M4 · HIGH-7)."""
     for look in range(_STOP_LOOKS):
+        cancel_point()  # mutcheck: win-stopped-query-after-cancel
         state = SYSTEM.task_state(label)
         if state != "Running":
             return state in _STOPPED_STATES
@@ -476,6 +480,7 @@ def prepared_ports_live(
     for port in recorded:
         why = None
         for name in (f"rcm-tcp-{port}", "rcm-mdns"):
+            cancel_point()  # mutcheck: win-firewall-read-after-cancel
             rule = read(name)  # 읽지 못하면 `OSError` — 준비됐다고 하지 않는다
             if rule is None:
                 why = f"firewall rule {name} is gone"
