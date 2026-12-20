@@ -39078,13 +39078,13 @@ MUTANTS = (
         # M17 PR8 5라운드 M-f — 활성화가 실패한 합치기의 로그에 고칠 명령이 없다
         name="win-merge-activation-failure-lacks-the-command",
         path="src/remote_ci_monitor/coordinators.py",
-        old="""            # mutcheck: win-merge-activation-failure-lacks-the-command
-            raise OSError(
-                f"{e}; run `{worker_prepare_command(target)}` once (it asks for administrator "
-                "permission), then merge again"
-            ) from None
+        old="""                    # mutcheck: win-merge-activation-failure-lacks-the-command
+                    raise OSError(
+                        f"{e}; run `{prepare}` once (it asks for administrator "
+                        "permission), then merge again"
+                    ) from None
 """,
-        new="""            raise OSError(str(e)) from None
+        new="""                    raise OSError(str(e)) from None
 """,
         tests=(
             "tests/test_m17_pr8_round4_commands.py::test_mf_a_failed_activation_carries_the_command_that_fixes_it",
@@ -39227,6 +39227,33 @@ MUTANTS = (
         new="""    elif seen is not None and seen != "Running":""",
         tests=(
             "tests/test_m17_pr8_round6_merge.py::test_g7_only_running_and_the_confirmed_stopped_states_are_read",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 6라운드 G6 — 활성화가 실패한 뒤에야 고칠 명령을 정한다(새 설정이 이미 있다)
+        name="win-merge-command-chosen-after-the-incoming-config",
+        path="src/remote_ci_monitor/coordinators.py",
+        old="""                        f"{e}; run `{prepare}` once (it asks for administrator "
+""",
+        new="""                        f"{e}; run `{worker_prepare_command(target)}` once (it asks "
+                        "for administrator "
+""",
+        tests=(
+            "tests/test_m17_pr8_round6_merge.py::test_g6_the_command_is_the_one_chosen_before_the_incoming_config_exists",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 6라운드 G6 — 스케줄러의 OSError(권한 오류 등)는 고칠 명령 없이 지나간다
+        name="win-merge-scheduler-oserror-skips-the-command",
+        path="src/remote_ci_monitor/coordinators.py",
+        old="""                except (install.ServiceError, OSError) as e:
+                    if not task_world:
+""",
+        new="""                except install.ServiceError as e:
+                    if not task_world:
+""",
+        tests=(
+            "tests/test_m17_pr8_round6_merge.py::test_g6_a_scheduler_oserror_during_the_activation_carries_the_command",
         ),
     ),
 )

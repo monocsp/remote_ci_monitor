@@ -82,3 +82,50 @@ def test_g7_only_running_and_the_confirmed_stopped_states_are_read(win_world, mo
     ):
         monkeypatch.setattr(install.SYSTEM, "task_state", lambda label, seen=seen: seen)
         assert snapshot_worker_state(WORKER, config)["running"] is want, seen
+
+
+# ── G6: 고칠 명령은 임시 설정을 쓰기 전에 정하고, 스케줄러의 OSError 도 그 명령을 싣는다 ──────────
+
+from remote_ci_monitor import paths  # noqa: E402
+
+
+def test_g6_the_command_is_the_one_chosen_before_the_incoming_config_exists(
+    win_world, srv, monkeypatch
+):
+    prepare_worker_task(win_world)
+    legacy = win_world.config.parent
+    new = legacy.parent / "new-layout"
+
+    def config_dir(*args, name=None, **kw):
+        # 옛 배치: 이름을 주고 물으면 그 폴더에 파일이 있을 때만 옛 자리다 — 쓰는 도중의 임시 설정이
+        # 이 답을 바꾼다
+        if name == "worker.toml" and (legacy / "worker.toml").exists():
+            return legacy
+        return new
+
+    monkeypatch.setattr(paths, "config_dir", config_dir)
+    fail_the_first_run(win_world, monkeypatch)
+    merge(srv)
+    srv.app.tick_merge()
+    text = "\n".join(win_world.log)
+    assert "rcm setup --prepare worker" in text
+    assert f'--config "{win_world.config}"' in text  # 쓰기 전 판정: 기본 자리가 아니다
+
+
+def test_g6_a_scheduler_oserror_during_the_activation_carries_the_command(
+    win_world, srv, monkeypatch
+):
+    prepare_worker_task(win_world)
+    real = install.SYSTEM.run
+
+    def denied(argv):
+        if argv[1] == "/Run":
+            raise PermissionError(13, "access denied")
+        return real(argv)
+
+    monkeypatch.setattr(install.SYSTEM, "run", denied)
+    merge(srv)
+    srv.app.tick_merge()
+    text = "\n".join(win_world.log)
+    assert "could not become a worker" in text
+    assert "rcm setup --prepare worker" in text

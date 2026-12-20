@@ -894,6 +894,8 @@ class CoordinatorsMixin:
     def _join(self, hid: str, to_url: str, doc: dict[str, Any]) -> None:
         """받은 토큰으로 `worker.toml` 을 쓰고 워커 서비스를 올린 뒤 표식을 쓴다(표식이 맨
         끝이다)."""
+        from remote_ci_monitor import install
+
         config = self.config
         data_dir = config.data_dir
         for key in ("name", "token", "pair_secret"):
@@ -917,12 +919,15 @@ class CoordinatorsMixin:
         # mutcheck: m9-join-marker-checked-late
         if read_marker(data_dir) is not None:  # 서비스를 건드리기 전에 본다(표식이 맨 끝이다)
             raise OSError("handed-over.json already exists")
+        # 고칠 명령은 임시 설정을 쓰기 **전에** 정한다 — 쓰고 나면 이름 조회가 그 자리를 기본으로
+        # 읽어 `--config` 가 빠진다(G6)
+        prepare = worker_prepare_command(target)
         why = self.handover_windows_problem()  # type: ignore[attr-defined]
         if why is not None:  # 승낙을 기다리는 사이 준비가 사라졌다 — 설정을 쓰기 전에 멈춘다(R2)
             # 처음 거절과 같은 고칠 명령을 남긴다(M2) — 준비만 하면 다시 합칠 수 있다
             raise OSError(
                 f"this computer cannot become a worker without administrator rights: {why}; "
-                f"run `{worker_prepare_command(target)}` once (it asks for administrator "
+                f"run `{prepare}` once (it asks for administrator "
                 "permission), then merge again"
             )
         # 합치기가 틀어지면 있던 워커의 켜짐 · 떠남 · 돎을 그대로 돌려놓는다(M3)
@@ -949,7 +954,18 @@ class CoordinatorsMixin:
             try:
                 write_private(target, text.encode("utf-8"))
                 registering = True  # 서비스가 반쯤 올라가다 말아도 내린다
-                _register_worker_service(config, target)
+                try:
+                    _register_worker_service(config, target)
+                except (install.ServiceError, OSError) as e:
+                    if not task_world:
+                        raise
+                    # 점검 뒤에 작업이 사라지거나 스케줄러가 권한 오류 같은 `OSError` 로 답해도
+                    # 처음 거절과 같은 고칠 명령을 남긴다(M-f · G6)
+                    # mutcheck: win-merge-activation-failure-lacks-the-command
+                    raise OSError(
+                        f"{e}; run `{prepare}` once (it asks for administrator "
+                        "permission), then merge again"
+                    ) from None
                 at = iso(datetime.now().astimezone())
                 marker = {  # mutcheck: m9-merge-marker-without-sub-mark
                     "v": 1,
@@ -1038,15 +1054,7 @@ def _register_worker_service(config: ServerConfig, target: Path) -> None:
         raise OSError("no service manager on this computer — cannot start the worker service")
     label = worker_service_label()
     if manager == core_setup.TASK:  # Windows: 미리 등록된 작업을 켜고 띄운다 — 등록 · 승인 없이(R2)
-        try:
-            activate_worker_task(label, target)
-        except install.ServiceError as e:
-            # 점검을 지난 뒤에 작업이 사라져도 처음 거절과 같은 고칠 명령을 남긴다(M-f)
-            # mutcheck: win-merge-activation-failure-lacks-the-command
-            raise OSError(
-                f"{e}; run `{worker_prepare_command(target)}` once (it asks for administrator "
-                "permission), then merge again"
-            ) from None
+        activate_worker_task(label, target)  # 실패하면 `_join` 이 고칠 명령을 붙인다(G6)
         return
     rcm, _ = rcm_setup.find_rcm()
     home = install.SYSTEM.home()
