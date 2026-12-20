@@ -68,6 +68,9 @@ EN = [
     "does not wait for it: it stops with `another setup is running` before it writes anything",
     "it leaves a file that was changed, deleted or cannot be read since it wrote it",
     "the next run with the same config restarts the task again",
+    # R7: 쪽지는 첫 변경 앞에 · 풀지 못한 의도는 되돌리지 않는다
+    "writes that note into the record before its first change",
+    "the revert leaves the network as it is, keeps the record and exits 1",
     "end with `rcm setup --revert-network`, not with firewall commands",
     # R3: 막힌 항목을 손으로 지우는 법
     "To remove a stuck network entry by hand, an administrator opens "
@@ -105,6 +108,9 @@ KO = [
     "아무것도 쓰기 전에 `another setup is running` 이라고 말하고 멈춘다",
     "쓴 뒤에 바뀌었거나 지워졌거나 읽을 수 없게 된 파일을 두고",
     "같은 설정으로 다음에 실행하면 그 작업을 다시 띄운다",
+    # R7
+    "관리자 단계가 첫 변경 앞에 그 쪽지를 기록에 적으므로",
+    "네트워크를 그대로 두고 기록을 남기며 종료 코드 1 로 끝난다",
     "끝은 방화벽 명령이 아니라 `rcm setup --revert-network` 이다",
     "다른 옵션은 받지 않는다.",
     "그 어댑터가 지금 다른 네트워크에 있으면 되돌리지 않고",

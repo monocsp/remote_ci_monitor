@@ -482,7 +482,9 @@ three things, and stops at the first that fails:
   with another port, setup restarts the running task so that it listens on the new port, and removes the
   old port's rule only after it saw the task running again (the new server task, also when it was not
   registered before). If it cannot confirm the restart, it says `restart required` and keeps both
-  rules, and the next run with the same config restarts the task again. Setup reads the `[server]`
+  rules, and the next run with the same config restarts the task again (the administrator step
+  writes that note into the record before its first change, so a failure in an earlier step does
+  not lose it). Setup reads the `[server]`
   table of an existing config to decide whether the port or the address changed; a config it cannot
   read counts as changed.
 - If the network that carries the server is **Public**, setup asks whether to change it to Private
@@ -538,7 +540,10 @@ network change from that record, with one more prompt. It works only from the ac
 worker; from another administrator it says so and changes nothing. It takes no other option. A
 recorded network that is not connected now, or whose adapter is on another network now, is not
 reverted: its record stays, the line says `not reverted`, and the command exits 1; connect to that
-network and run it again. If setup cannot read `installed.json` while a revert is waiting, it does
+network and run it again. A record that only says "about to set this network to Private" is not
+reverted either when the network reads Private: the user may have set it, so the revert leaves the
+network as it is, keeps the record and exits 1; set the network back to Public in the Windows network
+settings yourself if rcm set it, then run the revert again to drop the record. If setup cannot read `installed.json` while a revert is waiting, it does
 not set any network back in that run, keeps the revert mark and says to run `rcm setup
 --revert-network` later; if the mark cannot be deleted after a revert, setup says so and exits 1.
 The removal lines setup prints end with `rcm setup --revert-network`, not with firewall commands. To

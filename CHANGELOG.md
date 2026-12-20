@@ -150,6 +150,16 @@ of a key bumps that number and is listed here.
   nothing`; exit code 4 covers a busy lock and a lock that could not be opened. The acceptance
   script (`scripts/acceptance/m17_pr7_live.sh`) takes a network or a task as its own only on
   proof, and asks about the same network interface that setup picks. (M17)
+- **A restart that setup asked for survives a failure in an earlier step, and an unresolved network
+  record is never reverted on a guess.** The administrator step writes the "restart this task"
+  note before its first change, so a revert that changed the machine and then failed on the task
+  does not lose it; a run that changed nothing takes the note back. A failed attempt to withdraw
+  a network or rule record is reported as `result unknown`, not as `nothing was changed`. The
+  revert leaves a network that reads Private for a record that only says setup was about to change
+  it, because the user may have set it: it keeps the record, exits 1 and says how to drop it.
+  An accepted `/End` is recorded as asked to stop; "stopped" is written after the stopped state
+  was read. The exit code 4 line says `the administrator step changed nothing`, so a failed
+  restore of a file cannot contradict it. (M17)
 - **`rcm leave` works on a Windows worker.** It removes the worker's settings and data under
   `%LOCALAPPDATA%\rcm` like on macOS and Linux. A file that another program holds open is not deleted
   in place: the result names it, the leave marker stays, and the next start of the worker or the next
