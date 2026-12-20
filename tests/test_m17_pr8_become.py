@@ -180,6 +180,27 @@ def test_wm53_a_windows_target_is_not_refused_as_target_windows(win_target, srv,
 # ── 대상이 Windows 인 정상 길 (WM50) ─────────────────────────────────────────
 
 
+def submit_body() -> dict:
+    """`srv.submit` 와 같은 tree 잡 본문 — 새 메인의 서버에 직접 낸다."""
+    from test_server import TREE_HASH
+
+    source = {
+        "mode": "tree",
+        "repo": "org/app",
+        "base_sha": "abc123f",
+        "dirty": True,
+        "tree_hash": TREE_HASH,
+        "bytes": 10,
+    }
+    return {
+        "preset": "ok",
+        "inputs": {},
+        "source": source,
+        "requester_label": "alice@host",
+        "join": False,
+    }
+
+
 def count_jobs(path: Path) -> int:
     conn = sqlite3.connect(path)
     try:
@@ -203,6 +224,7 @@ def test_wm50_a_windows_target_receives_the_queue_the_key_and_starts_its_prepare
     config = bed.config_dir / "server.toml"
     assert win_target.started == [(core.default_label("coordinator"), "serve", config)]
     assert win_target.registered == [] and win_target.removed == []
+    assert win_target.elevated == []  # 승인을 부르려던 흔적도 없다(T1)
     assert srv.marker() is not None or srv.row() is not None  # A 는 아직 확인 전이거나 은퇴 뒤다
 
 
@@ -279,18 +301,31 @@ def test_wm52_a_windows_runner_killed_at_any_boundary_ends_with_exactly_one_coor
     assert a_main != b_main and a_main != b_files
     if a_main:
         assert job_rows(srv.store) == jobs  # 옛 메인이 그대로 메인이다 — 행 전체가 같다
+        assert srv.submit()[0] == 201  # 표식이 아니라 일을 받는지로 스스로 증명한다(T2)
         return
+    from remote_ci_monitor import handover as handover_mod
+
+    # 진짜 Windows 갈래로 간다 — `finish_live_services` 가 작업 스케줄러 갈래를 타야 지움 · 등록 ·
+    # 승인을 부르는지 보인다. 부르면 대역이 `AssertionError` 를 내고 기록이 남는다(T1)
+    monkeypatch.setattr(handover_mod, "_manager", lambda: core.TASK)
     b = StartedB(bed, srv, monkeypatch)
     try:
         assert b.store.handover_row()["state"] == ch.PENDING  # 새 메인은 대기로 선다
         assert job_rows(b.store) == jobs
+        # 옛 메인은 은퇴했으니 일을 받지 않는다 — 표식을 믿지 않고 직접 묻는다(T2)
+        assert srv.submit()[0] != 201
         b.go_live()  # pending → live
+        assert win_target.removed == [] and win_target.registered == []
+        assert win_target.elevated == []
         assert b.store.handover_row() is None
         live = job_rows(b.store)  # 살아난 B 의 레인이 대기 중인 잡을 집을 수 있다 — 상태만 앞서간다
         assert [{k: v for k, v in r.items() if k != "state"} for r in live] == [
             {k: v for k, v in r.items() if k != "state"} for r in jobs
         ]
         assert [r["state"] for r in live if r["id"] == gone] == ["cancelled"]
+        # 새 메인은 살아난 뒤 스스로 일을 받는다 — 그리고 옛 메인과 둘 다 받는 순간은 없다
+        assert b.req("POST", "/jobs", token="alice", json_body=submit_body())[0] == 201
+        assert srv.submit()[0] != 201
     finally:
         b.close()
 

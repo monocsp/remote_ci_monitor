@@ -13,7 +13,7 @@ import threading
 import pytest
 
 from handover_support import fake_services  # noqa: F401
-from remote_ci_monitor import become
+from remote_ci_monitor import become, install
 from remote_ci_monitor.core import setup as core
 from test_e2e_handover import Bed, install_retired_main, srv  # noqa: F401
 from test_m17_pr8_become import fake_private, iso, win_target, windows_bed  # noqa: F401
@@ -131,7 +131,7 @@ def test_b1_a_retired_main_is_started_again_after_the_rollback_and_its_task_surv
     def fails_first(label, role, config):
         calls.append(label)
         if len(calls) == 1:
-            raise become.install.ServiceError("the first start failed")
+            raise install.ServiceError("the first start failed")
         original(label, role, config)
 
     bed.deps.start_task = fails_first

@@ -87,3 +87,34 @@ def test_r12_a_download_never_reuses_or_truncates_an_existing_part_name(srv, tmp
     bed.client.handover_fetch = fetch
     assert bed.run() == "committed"
     assert planted
+
+
+def private_now(path) -> bool:
+    """지금 이 폴더를 이 계정만 여나 — Windows 는 접근 목록, POSIX 는 모드."""
+    if sys.platform == "win32":
+        from remote_ci_monitor import winfiles
+
+        return winfiles.private_problem(path) is None
+    return (path.stat().st_mode & 0o077) == 0
+
+
+def test_r12_the_folder_is_private_at_the_moment_of_every_download_including_a_resume(
+    srv, tmp_path
+):
+    seed_files(srv, LOGS)
+    bed = Bed(tmp_path, srv)
+    real = bed.client.inner.handover_fetch
+    seen: list[tuple[str, bool]] = []
+
+    def fetch(what, hid, dest, *, path=None, on_bytes=None):
+        staging = bed.runner._staging()
+        seen.append((what, private_now(staging)))  # 받기가 시작되는 순간의 상태다
+        return real(what, hid, dest, path=path, on_bytes=on_bytes)
+
+    bed.client.handover_fetch = fetch
+    # 복사 도중 멈췄다가(받다 만 `.part` 가 남는다) 새 러너가 이어 받는다
+    bed.stop_when = lambda: len(seen) >= 1
+    assert bed.run() == "stopped"
+    bed.stop_when = None
+    assert bed.resume() == "committed"
+    assert len(seen) >= 3 and all(ok for _, ok in seen), seen
