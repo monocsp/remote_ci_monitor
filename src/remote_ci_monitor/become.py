@@ -22,7 +22,7 @@ import time
 import tomllib
 from collections.abc import Callable
 from datetime import datetime
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from types import SimpleNamespace
 from typing import Any
 from urllib.parse import urlsplit
@@ -108,6 +108,7 @@ CODE_NOT_PENDING = "runner_server_not_pending"
 CODE_UNREACHABLE = "runner_a_unreachable"
 #: Windows 대상이 승인 없이 메인이 될 준비(대기 서버 작업 · 포트 규칙)를 하지 않았다(M17 PR8 D1)
 CODE_NOT_PREPARED = "target_windows_not_prepared"
+CODE_FILE_NAMES = "target_file_names"
 #: 옛 메인이 서브가 될 준비(미리 등록한 워커 작업)를 하지 않아 은퇴를 확정하지 못했다(R8)
 CODE_OLD_NOT_PREPARED = "handover_not_prepared"
 #: 서비스 단계가 이보다 오래 걸리면 되돌린다(초) — 하트비트가 살아 있어도 멈춘 단계를 끝낸다
@@ -303,11 +304,48 @@ def _host_of(url: str) -> str:
     return (urlsplit(url).hostname or "").lower()
 
 
-def _safe_rel(rel: Any) -> str:
-    """옛 메인이 준 상대 경로 — 밖으로 나가는 꼴은 받지 않는다."""
+def _windows_name_problem(text: str) -> str | None:
+    """Windows 에 놓을 수 없는 이름의 까닭 — 드라이브 · 절대 경로 · 스트림 표시(`:`)는 경로를
+    합칠 때 받는 폴더를 벗어나거나 다른 곳을 가리킨다(H4). 괜찮으면 None."""
+    win = PureWindowsPath(text)
+    if win.drive or win.root or ":" in text:
+        return "it names a drive, an absolute path or a stream"
+    if any(p in ("..", ".") for p in win.parts):
+        return "it leaves the download folder"
+    return None
+
+
+def _windows_key(text: str) -> tuple[str, ...]:
+    """Windows 가 같은 파일로 보는 이름 — 대소문자를 가리지 않고 끝의 점과 공백은 버려진다."""
+    return tuple(p.rstrip(". ").casefold() for p in text.split("/"))
+
+
+def windows_name_clash(names: list[str]) -> tuple[str, str] | None:
+    """한 도착 자리가 되는 서로 다른 이름 둘(또는 한쪽이 파일이고 다른 쪽이 그 이름의 폴더 안인
+    둘)을 찾는다 — 둘 다 받으면 나중 것이 앞의 것을 덮는다(H4). 없으면 None."""
+    seen: dict[tuple[str, ...], str] = {}
+    for name in names:
+        key = _windows_key(name)
+        other = seen.get(key)
+        if other is not None and other != name:  # mutcheck: win-name-clash-not-seen
+            return other, name
+        seen[key] = name
+    for key, name in seen.items():
+        for i in range(1, len(key)):
+            other = seen.get(key[:i])
+            if other is not None:
+                return other, name
+    return None
+
+
+def _safe_rel(rel: Any, *, windows: bool = False) -> str:
+    """옛 메인이 준 상대 경로 — 밖으로 나가는 꼴은 받지 않는다. Windows 대상이면 드라이브 · 스트림
+    표시(`:`)도 받지 않는다(H4)."""
     text = str(rel)
     parts = text.split("/")
     if not text or text.startswith("/") or any(p in ("", ".", "..") for p in parts) or "\\" in text:
+        raise _Rollback(CODE_FETCH)
+    if windows and _windows_name_problem(text) is not None:  # mutcheck: win-safe-rel-allows-drive
         raise _Rollback(CODE_FETCH)
     return text
 
@@ -793,6 +831,9 @@ class HandoverRunner:
             for p in plan.get("paths") or []
             if isinstance(p, dict) and not self.deps.path_exists(str(p.get("path")))
         ]
+        if self._windows():
+            # mutcheck: win-file-names-not-checked-before-the-copy
+            self._check_file_names()  # 받기 전에 · 봉인 전에 도착 자리 전체를 본다(H4)
         prepared = self._prepared(retired) if self._windows() else None
         port = self._choose_port(int(plan.get("port") or PORT_FIRST), retired, prepared)
         seen = str((self._latest or {}).get("seen_addr") or "127.0.0.1")
@@ -828,6 +869,31 @@ class HandoverRunner:
                 raise
         self.deps.stage("check_answered")
         self._set_step(STEP_COPY)
+
+    def _check_file_names(self) -> None:
+        """Windows 대상: 옛 메인이 줄 파일 이름이 모두 이 기기의 받는 폴더 안에 따로따로 놓이는지
+        본다. 드라이브 · 절대 경로 · 스트림 표시나, 대소문자 · 끝 점으로만 다른 이름 둘이면 거절한다
+        — 아무것도 받거나 봉인하기 전이다(H4)."""
+        names = [
+            str((e or {}).get("path"))
+            for e in self._a(self.client.handover_files, self.hid, "copy")
+        ]
+        for name in names:
+            try:
+                _safe_rel(name, windows=True)
+            except _Rollback:
+                raise _Refused(
+                    CODE_FILE_NAMES,
+                    [{"kind": "file", "name": name, "path": "cannot be stored on Windows"}],
+                ) from None
+        clash = windows_name_clash(names)
+        if clash is not None:
+            raise _Refused(
+                CODE_FILE_NAMES,
+                [
+                    {"kind": "file", "name": clash[0], "path": f"Windows treats {clash[1]} as it"},
+                ],
+            )
 
     def _refuse(self, r: _Refused) -> None:
         """점검 거절 — A 에 `ready: false` 로 답하고 이 기기에는 아무것도 남기지 않는다."""
@@ -924,8 +990,11 @@ class HandoverRunner:
         manifest = self._read_manifest()
         want: dict[str, tuple[int, int]] = {}
         for entry in listing:
-            rel = _safe_rel(entry.get("path"))
+            rel = _safe_rel(entry.get("path"), windows=self._windows())
             want[rel] = (int(entry.get("size") or 0), int(entry.get("mtime_ns") or 0))
+        if self._windows() and windows_name_clash(list(want)) is not None:
+            self._log(f"handover {hid}: two source names share one Windows destination")
+            raise _Rollback(CODE_FETCH)
         if phase == "copy":
             self._total = sum(size for size, _ in want.values())
             self._done = 0
@@ -1221,14 +1290,19 @@ class HandoverRunner:
         assert self._boxes is not None
         data = self.server_data_dir
         for rel, raw in ch.unpack_files(self._boxes[ch.BOX_SSH]).items():
-            dest = data / "ssh" / _safe_rel(rel)
+            dest = data / "ssh" / _safe_rel(rel, windows=self._windows())
             dest.parent.mkdir(parents=True, exist_ok=True)
             write_private(dest, raw)
         for rel, raw in ch.unpack_files(self._boxes[ch.BOX_SECRETS]).items():
-            write_private(self._config_file("secrets", *_safe_rel(rel).split("/")), raw)
+            write_private(
+                self._config_file("secrets", *_safe_rel(rel, windows=self._windows()).split("/")),
+                raw,
+            )
         token_files: dict[str, str] = {}
         for repo, raw in ch.unpack_files(self._boxes[ch.BOX_CREDS]).items():
-            dest = self._config_file("repo-tokens", f"{_safe_rel(repo)}.token")
+            dest = self._config_file(
+                "repo-tokens", f"{_safe_rel(repo, windows=self._windows())}.token"
+            )
             write_private(dest, raw)
             token_files[repo] = str(dest)
         conf = ch.unpack_files(self._boxes[ch.BOX_CONFIG])

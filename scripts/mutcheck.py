@@ -38899,6 +38899,44 @@ MUTANTS = (
             "tests/test_m17_pr8_round4_rollback.py::test_h3_a_task_registration_that_vanished_is_an_unconfirmed_stop",
         ),
     ),
+    Mutant(
+        # M17 PR8 5라운드 H4 — 대소문자로만 다른 두 이름을 한 도착 자리로 보지 않는다
+        name="win-name-clash-not-seen",
+        path="src/remote_ci_monitor/become.py",
+        old="""        if other is not None and other != name:  # mutcheck: win-name-clash-not-seen
+""",
+        new="""        if False:
+""",
+        tests=(
+            "tests/test_m17_pr8_round4_files.py::test_h4_two_source_names_that_share_a_windows_destination_are_refused",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 5라운드 H4 — 드라이브가 붙은 이름이 받는 폴더 밖을 가리켜도 받는다
+        name="win-safe-rel-allows-drive",
+        path="src/remote_ci_monitor/become.py",
+        old="""    if windows and _windows_name_problem(text) is not None:  # mutcheck: win-safe-rel-allows-drive
+""",  # noqa: E501
+        new="""    if False:
+""",
+        tests=(
+            "tests/test_m17_pr8_round4_files.py::test_h4_a_windows_target_refuses_drive_qualified_and_absolute_names_before_downloading",
+            "tests/test_m17_pr8_round4_files.py::test_h4_safe_rel_refuses_windows_destinations_that_leave_the_staging_folder",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 5라운드 H4 — 점검 단계가 파일 이름을 보지 않고 받기를 시작한다
+        name="win-file-names-not-checked-before-the-copy",
+        path="src/remote_ci_monitor/become.py",
+        old="""            # mutcheck: win-file-names-not-checked-before-the-copy
+            self._check_file_names()  # 받기 전에 · 봉인 전에 도착 자리 전체를 본다(H4)
+""",
+        new="""            pass
+""",
+        tests=(
+            "tests/test_m17_pr8_round4_files.py::test_h4_two_source_names_that_share_a_windows_destination_are_refused",
+        ),
+    ),
 )
 
 
