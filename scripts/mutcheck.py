@@ -39613,6 +39613,42 @@ MUTANTS = (
             "tests/test_m17_pr9_move.py::test_wm172_one_side_that_does_not_say_idle_means_not_idle_and_nothing_is_stopped",
         ),
     ),
+    # ── M17 PR9 — sshd 설치와 관리자 키 줄(§4.4) ──
+    Mutant(
+        # M17 PR9 — rcm 이 설치하지 않은 sshd 에도 `rcm.conf` 와 Include 를 쓴다(WM156)
+        name="win-sshd-prior-state-ignored",
+        path="src/remote_ci_monitor/win_sshd.py",
+        old=(
+            '    if rec is None and state == "present":  # mutcheck: win-sshd-prior-state-ignored\n'
+        ),
+        new="    if False:  # mutcheck: win-sshd-prior-state-ignored\n",
+        tests=(
+            "tests/test_m17_pr9_ssh.py::"
+            "test_wm156_an_sshd_that_rcm_did_not_install_gets_no_conf_and_no_include",
+        ),
+    ),
+    Mutant(
+        # M17 PR9 — 키 줄이 한 줄 옵션 없는 ed25519 인지 보지 않고 관리자 키 파일에 쓴다(WM160)
+        name="win-admin-key-line-not-validated",
+        path="src/remote_ci_monitor/admin_key.py",
+        old="    if why is not None:  # mutcheck: win-admin-key-line-not-validated\n",
+        new="    if False:  # mutcheck: win-admin-key-line-not-validated\n",
+        tests=(
+            "tests/test_m17_pr9_ssh.py::"
+            "test_wm160_a_key_that_is_not_one_plain_ed25519_line_is_never_written",
+        ),
+    ),
+    Mutant(
+        # M17 PR9 — 쓴 뒤 다시 읽은 접근 목록을 보지 않는다(WM176)
+        name="win-admin-key-acl-unchecked",
+        path="src/remote_ci_monitor/admin_key.py",
+        old="    if guarded is not True:  # mutcheck: win-admin-key-acl-unchecked\n",
+        new="    if False:  # mutcheck: win-admin-key-acl-unchecked\n",
+        tests=(
+            "tests/test_m17_pr9_ssh.py::"
+            "test_wm176_an_acl_that_reads_back_wrong_or_not_at_all_is_a_failure",
+        ),
+    ),
 )
 
 

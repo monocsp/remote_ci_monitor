@@ -1,0 +1,158 @@
+"""관리자 계정의 SSH 키 한 줄을 `administrators_authorized_keys` 에 넣고 빼는 일(M17 §4.4, RH6 ·
+RF1).
+
+Windows OpenSSH 는 Administrators 그룹 계정의 키를
+`%ProgramData%\\ssh\\administrators_authorized_keys`
+에서만 읽는다. 이 파일은 승격해야 고칠 수 있고, 사용자 파일로 돌리면 승격 없이 도는 아무 프로세스나
+키를 넣어 관리자 전체 토큰을 얻는다(UAC 우회). 그래서 **승격된 단계만** 쓴다 — 설치기의 승격 단계와
+`rcm setup --apply-ssh-key` 가 이 모듈을 부른다.
+
+받는 키는 승격 앞에 설치기가 메인에서 받아 **데이터로** 넘긴 것이다(RF1). 승격된 쪽은 사용자가 쓸
+수 있는
+파일의 내용을 믿지 않는다 — 키 줄은 `ssh-ed25519 <base64>` 한 줄뿐이고(옵션 · 따옴표 · 줄바꿈이
+있으면
+거절한다, WM160), 지문은 키에서 다시 계산해 넘어온 것과 맞춘다. 줄은 `restrict,pty,expiry-time` 으로
+rcm 이 직접 만든다(만료는 30일, 결정 785). 파일에서 rcm 줄은 하나뿐이고 다른 줄은 바이트 그대로
+둔다.
+쓴 뒤에는 접근 목록을 SYSTEM · Administrators 로 상속 없이 다시 주고 **다시 읽어** 줄과 접근 목록을
+확인한다. 어긋나면 실패다(WM176).
+
+세계가 해야 하는 것: `read()`(문자열 또는 None), `write(text)`, `protect()`(접근 목록을 다시 줌),
+`protected()`(읽은 접근 목록이 정확히 SYSTEM · Administrators 인가: True · False · None=못 읽음),
+`now()`, `confirm(text)`(승격된 콘솔의 「이 키를 넣을까요」, 기본 예).
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from typing import Any
+
+from .core import sshfiles as sf
+
+ADMIN_FILE = "administrators_authorized_keys"
+#: 관리자 키 줄의 만료(일, 결정 785). 관리자가 아닌 계정의 `EXPIRY_DAYS`(7)와 다르다
+EXPIRY_DAYS = 30
+_SERVER = re.compile(r"[^\x00-\x1f\x7f\s]{1,300}")
+
+
+@dataclass(frozen=True)
+class Key:
+    """승격 앞에 받아 데이터로 넘어온 키 — 사용자가 쓸 수 있는 곳에서 온 값이다."""
+
+    public_key: str
+    fingerprint: str
+    server: str
+    user: str
+    pair_id: str
+
+
+@dataclass
+class Result:
+    ok: bool = True
+    lines: list[str] = field(default_factory=list)
+    changed: list[str] = field(default_factory=list)
+    record: dict[str, str] | None = None
+    """쓴 줄을 `installed.json` 의 `ssh.admin_key` 로 적을 값(13.9)"""
+    declined: bool = False
+
+
+def key_problem(key: Key) -> str | None:
+    """키 줄이 받을 만하지 않은 까닭 한 줄(WM160). 키는 옵션 없는 `ssh-ed25519 <base64>` 한
+    줄이다."""
+    if not isinstance(key.public_key, str) or not sf.public_key_ok(key.public_key):
+        return "the key is not a single ssh-ed25519 line without options"
+    if sf.PAIR_ID_RE.fullmatch(key.pair_id or "") is None:
+        return "the pairing id is not 32 hex digits"
+    if sf.key_fingerprint(key.public_key) != key.fingerprint:
+        return "the fingerprint is not the key's"
+    if sf.USER_RE.fullmatch(key.user or "") is None:
+        return "the account name is not one the main computer takes"
+    if not isinstance(key.server, str) or _SERVER.fullmatch(key.server) is None:
+        return "the main computer's address is not plain text"
+    return None
+
+
+def _iso(when: datetime) -> str:
+    return when.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def apply(world: Any, key: Key) -> Result:
+    """키 줄 하나를 넣거나 바꾼다. 다른 줄은 바이트 그대로 둔다(WM167)."""
+    res = Result()
+    why = key_problem(key)
+    if why is not None:  # mutcheck: win-admin-key-line-not-validated
+        res.ok = False
+        res.lines.append(f"the key was not written: {why}")
+        return res
+    if not world.confirm(
+        f"Put this key into the administrators' key file?\n  fingerprint {key.fingerprint}\n"
+        f"  main computer {key.server}\n  account {key.user}\n"
+    ):
+        res.ok = False
+        res.declined = True
+        res.lines.append("the key was not written: it was declined")
+        return res
+    now: datetime = world.now()
+    expires = now + timedelta(days=EXPIRY_DAYS)
+    line = sf.authorized_line(key.public_key, key.pair_id, expires)
+    try:
+        text = world.read() or ""
+        old = sf.find_line(text)
+        updated = sf.replace_line(text, old, line) if old else sf.add_line(text, line)
+        world.write(updated)
+        world.protect()
+        res.changed.append("wrote the rcm line into the administrators' key file")
+        back = world.read() or ""
+        guarded = world.protected()
+    except OSError as e:
+        res.ok = False
+        res.lines.append(f"cannot write the administrators' key file ({e.strerror or e})")
+        return res
+    if sf.find_line(back, key.pair_id) != line:
+        res.ok = False
+        res.lines.append("the rcm line is not in the administrators' key file after writing it")
+    if guarded is not True:  # mutcheck: win-admin-key-acl-unchecked
+        res.ok = False
+        res.lines.append(
+            "the administrators' key file does not belong to SYSTEM and Administrators alone "
+            "after writing it"
+            if guarded is False
+            else "the access list of the administrators' key file cannot be read back"
+        )
+    if res.ok:
+        res.lines.append("put the key into the administrators' key file")
+        res.record = {
+            "fingerprint": key.fingerprint,
+            "pair_id": key.pair_id,
+            "inserted_at": _iso(now),
+            "expires_at": _iso(expires),
+        }
+    return res
+
+
+def remove(world: Any) -> Result:
+    """rcm 줄만 뺀다 — 설치기를 다시 실행하면 남은 줄이 빠진다(WM157). 다른 줄은 그대로다."""
+    res = Result()
+    try:
+        text = world.read()
+        old = sf.find_line(text or "")
+        if text is None or old is None:
+            res.lines.append("the administrators' key file has no rcm line")
+            return res
+        world.write(sf.remove_line(text, old))
+        world.protect()
+        res.changed.append("took the rcm line out of the administrators' key file")
+        back = world.read() or ""
+        guarded = world.protected()
+    except OSError as e:
+        res.ok = False
+        res.lines.append(f"cannot change the administrators' key file ({e.strerror or e})")
+        return res
+    if sf.find_line(back) is not None or guarded is not True:
+        res.ok = False
+        res.lines.append("the rcm line could not be taken out of the administrators' key file")
+        return res
+    res.lines.append("took the rcm line out of the administrators' key file")
+    return res

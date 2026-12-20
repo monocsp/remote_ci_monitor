@@ -165,3 +165,106 @@ class MoveWorld:
 
     def names(self) -> list[str]:
         return [c[0] for c in self.calls]
+
+
+# ── sshd 와 관리자 키 ────────────────────────────────────────────────────────
+
+KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIO9C5gQ0Yl1d3mW0m6Qp0m3p8q2fGZk1hQ1cV3x6yTzA"
+PAIR = "ab12cd34ef56ab12cd34ef56ab12cd34"
+
+
+class SshdWorld:
+    """`win_sshd.run` 이 부르는 모든 바깥 일. 파일은 사전이다."""
+
+    def __init__(self, *, feature: str | None = "absent", config: bytes | None = None) -> None:
+        self.calls: list[str] = []
+        self.state = feature
+        self.files: dict[str, bytes] = {}
+        if config is not None:
+            self.files["sshd_config"] = config
+        self.default = b"# default\nPort 22\nMatch Group x\n  X11Forwarding no\n"
+        self.effective_map = {
+            "passwordauthentication": "no",
+            "kbdinteractiveauthentication": "no",
+            "pubkeyauthentication": "yes",
+        }
+        self.rule = True
+        self.start_makes_config = True
+
+    def feature(self):
+        self.calls.append("feature")
+        return self.state
+
+    def install_feature(self) -> None:
+        self.calls.append("install_feature")
+        self.state = "present"
+        self.files.setdefault("sshd_config_default", self.default)
+
+    def service_start(self) -> None:
+        self.calls.append("service_start")
+        if self.start_makes_config:
+            self.files.setdefault("sshd_config", self.files["sshd_config_default"])
+
+    def service_stop(self) -> None:
+        self.calls.append("service_stop")
+
+    def service_restart(self) -> None:
+        self.calls.append("service_restart")
+
+    def service_auto(self) -> None:
+        self.calls.append("service_auto")
+
+    def read(self, name: str):
+        return self.files.get(name)
+
+    def write(self, name: str, data: bytes) -> None:
+        self.calls.append(f"write:{name}")
+        self.files[name] = data
+
+    def delete(self, name: str) -> None:
+        self.calls.append(f"delete:{name}")
+        self.files.pop(name, None)
+
+    def effective(self, user: str) -> dict[str, str]:
+        self.calls.append("effective")
+        return dict(self.effective_map)
+
+    def narrow_firewall(self) -> bool:
+        self.calls.append("narrow_firewall")
+        return self.rule
+
+
+class KeyWorld:
+    """`admin_key.apply` 가 부르는 모든 바깥 일."""
+
+    def __init__(self, text: str | None = None) -> None:
+        from datetime import UTC, datetime
+
+        self.text = text
+        self.calls: list[str] = []
+        self.guarded: bool | None = True
+        self.keeps_acl_open = False
+        self.answer = True
+        self.drop_line = False
+        self.when = datetime(2026, 12, 21, 3, 0, 0, tzinfo=UTC)
+        self.shown: list[str] = []
+
+    def read(self):
+        return self.text
+
+    def write(self, text: str) -> None:
+        self.calls.append("write")
+        self.text = text
+
+    def protect(self) -> None:
+        self.calls.append("protect")
+
+    def protected(self):
+        return self.guarded
+
+    def now(self):
+        return self.when
+
+    def confirm(self, text: str) -> bool:
+        self.shown.append(text)
+        return self.answer

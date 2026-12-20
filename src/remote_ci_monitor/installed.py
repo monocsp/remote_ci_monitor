@@ -150,6 +150,12 @@ def shape_problem(doc: Mapping[str, Any]) -> str | None:
     ssh = doc["ssh"]
     if not isinstance(ssh, dict):
         return "ssh is not an object"
+    if "sshd" in ssh:  # M17 PR9: rcm 이 sshd 를 설치하는 중인가 · 끝냈나
+        from remote_ci_monitor import win_sshd
+
+        why = win_sshd.record_problem(ssh["sshd"])
+        if why is not None:
+            return f"ssh.{why}"
     if "admin_key" not in ssh:
         return None
     key = ssh["admin_key"]
