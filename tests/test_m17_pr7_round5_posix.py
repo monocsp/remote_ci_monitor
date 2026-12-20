@@ -14,7 +14,14 @@ import pytest
 if sys.platform == "win32":
     pytest.skip("POSIX-only setup harness", allow_module_level=True)
 
+from remote_ci_monitor import setup  # noqa: E402
 from test_setup import Fake, cfg, coordinator_args, go, home  # noqa: E402, F401 — fixtures
+
+
+@pytest.fixture(autouse=True)
+def _no_real_account_home(tmp_path, monkeypatch):
+    """passwd 의 홈에 이 사람의 진짜 서비스가 있어도 시험이 읽지 않는다."""
+    monkeypatch.setattr(setup, "account_home", lambda: tmp_path / "account-home")
 
 
 @pytest.mark.parametrize("platform", ["linux", "darwin"])
