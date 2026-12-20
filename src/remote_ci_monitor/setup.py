@@ -194,7 +194,7 @@ def port_in_use(host: str, port: int) -> bool | None:
             if winapi.IS_WINDOWS:
                 # 독점으로 묶어야 같은 포트의 다른 주소(127.0.0.1)나 `SO_REUSEADDR` 로 잡은 서버도
                 # 막는다(M17 §4.6 · WM49)
-                winapi.exclusive_bind(s)
+                winapi.exclusive_bind(s)  # mutcheck: win-port-probe-not-exclusive
             s.bind((host, port))
     except OSError as e:
         # Windows 의 독점 바인드는 남이 쥔 포트에 「접근 거부」(WSAEACCES, errno 13)로도 실패한다

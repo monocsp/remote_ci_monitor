@@ -29235,17 +29235,14 @@ MUTANTS = (
         name="m9-db-world-readable",
         path="src/remote_ci_monitor/become.py",
         old=(
-            "            # mutcheck: m9-db-world-readable\n"
-            "            fd = os.open(\n"
-            "                dest, os.O_CREAT | os.O_EXCL | os.O_WRONLY | "
-            'getattr(os, "O_NOFOLLOW", 0), 0o600\n'
-            "            )\n"
+            "                    0o600,\n"
+            "                )\n"
+            '            with os.fdopen(fd, "wb") as out, db.open("rb") as src:\n'
         ),
         new=(
-            "            fd = os.open(\n"
-            "                dest, os.O_CREAT | os.O_EXCL | os.O_WRONLY | "
-            'getattr(os, "O_NOFOLLOW", 0), 0o644\n'
-            "            )\n"
+            "                    0o644,\n"
+            "                )\n"
+            '            with os.fdopen(fd, "wb") as out, db.open("rb") as src:\n'
         ),
         tests=("tests/test_e2e_handover.py::test_review1_the_received_database_is_0600",),
     ),
@@ -37785,6 +37782,120 @@ MUTANTS = (
         tests=(
             "tests/test_m17_pr7_round8.py::"
             "test_r8a_a_request_for_a_network_with_an_unresolved_intent_does_not_promote_it",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 (WM102) — 믿을 수 없는 판정으로도 「메인 없음」이라 읽어 묻지 않고 메인이 된다
+        name="win-first-main-trusts-unsure-search",
+        path="src/remote_ci_monitor/core/setup.py",
+        old="            if not trusted:  # mutcheck: win-first-main-trusts-unsure-search\n",
+        new="            if False:\n",
+        tests=(
+            "tests/test_m17_pr8_first_main.py::"
+            "test_wm102_an_unsure_windows_pc_asks_and_does_not_become_the_main",
+            "tests/test_m17_pr8_first_main.py::"
+            "test_wm111_the_proposal_is_windows_unsure_when_the_verdict_is_not_reliable",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 (WM53) — Windows 대상의 점검이 다시 `target_windows` 로 거절한다
+        name="win-handover-target-windows-refused",
+        path="src/remote_ci_monitor/become.py",
+        old="    def _do_check(self) -> None:\n        hid = self.hid\n",
+        new=(
+            "    def _do_check(self) -> None:\n        hid = self.hid\n"
+            '        if self.deps.platform.startswith("win"):\n'
+            '            raise _Refused("target_windows")\n'
+        ),
+        tests=(
+            "tests/test_m17_pr8_become.py::"
+            "test_wm53_a_windows_target_is_not_refused_as_target_windows",
+            "tests/test_e2e_handover.py::test_ho62_a_windows_target_is_no_longer_refused",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 (WM111) — 가상 · 터널 인터페이스(Tailscale)가 Private 이라고 센 인터페이스에 든다
+        name="win-first-main-counts-tunnel-interface",
+        path="src/remote_ci_monitor/core/setup.py",
+        old=(
+            "        if nic.kind in IF_TYPES_NOT_COUNTED:"
+            "  # mutcheck: win-first-main-counts-tunnel-interface\n"
+        ),
+        new="        if False:\n",
+        tests=(
+            "tests/test_m17_pr8_first_main.py::"
+            "test_wm111_wifi_public_with_tailscale_private_is_unsure_and_tailscale_is_not_counted",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 (WM99) — 은퇴 결과가 방화벽 규칙 · 망 범주를 「되돌렸다」고 말한다
+        name="win-retire-claims-network-reverted",
+        path="src/remote_ci_monitor/core/setup.py",
+        old=(
+            '        "the firewall rules and the network category rcm set up on this computer '
+            'are unchanged "\n'
+        ),
+        new=(
+            '        "the firewall rules and the network category rcm set up on this computer '
+            'were reverted "\n'
+        ),
+        tests=(
+            "tests/test_m17_pr8_become.py::"
+            "test_wm99_the_wording_never_claims_a_revert_and_names_the_elevated_command",
+            "tests/test_m17_pr8_become.py::"
+            "test_wm99_the_retirement_of_a_windows_main_writes_the_mark_and_says_it_changed_nothing",
+            "tests/test_m17_pr8_doctor.py::"
+            "test_wm99_the_revert_row_says_unchanged_and_names_the_elevated_command",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 (WM143) — 게이트웨이는 있는데 아직 프로필이 없는(식별 중) 인터페이스를 건너뛴다
+        name="win-first-main-ignores-unidentified-lan",
+        path="src/remote_ci_monitor/core/setup.py",
+        old="            if nic.gateway:  # mutcheck: win-first-main-ignores-unidentified-lan\n",
+        new="            if False:\n",
+        tests=(
+            "tests/test_m17_pr8_first_main.py::"
+            "test_wm143_a_default_gateway_without_a_connection_profile_is_still_identifying",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 (WM162) — rcm 의 응답을 막는 UDP 들어옴 차단 규칙을 보지 않는다
+        name="win-first-main-ignores-block-rule",
+        path="src/remote_ci_monitor/core/setup.py",
+        old=(
+            "                if _rule_hits(rule, name, pythons):"
+            "  # mutcheck: win-first-main-ignores-block-rule\n"
+        ),
+        new="                if False:\n",
+        tests=(
+            "tests/test_m17_pr8_first_main.py::"
+            "test_wm162_a_block_rule_a_policy_denial_or_a_third_party_firewall_each_make_it_unsure",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 (WM49) — 8787 이 비었는지를 독점이 아니게 본다. 127.0.0.1 에 묶인 서버를 놓친다
+        name="win-port-probe-not-exclusive",
+        path="src/remote_ci_monitor/setup.py",
+        old="                winapi.exclusive_bind(s)  # mutcheck: win-port-probe-not-exclusive\n",
+        new="                pass\n",
+        tests=(
+            "tests/test_m17_pr8_first_main.py::"
+            "test_wm49_on_windows_the_port_is_tried_with_an_exclusive_bind",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 (F22 · WM10) — 은퇴 모드의 작은 서버가 Windows 에서 독점으로 묶지 않는다
+        name="win-retired-bind-not-exclusive",
+        path="src/remote_ci_monitor/retired.py",
+        old=(
+            "            winapi.exclusive_bind(self.socket)"
+            "  # mutcheck: win-retired-bind-not-exclusive\n"
+        ),
+        new="            pass\n",
+        tests=(
+            "tests/test_m17_pr8_retired_bind.py::"
+            "test_wm10_the_retired_server_on_windows_binds_exclusively_before_the_bind",
         ),
     ),
 )

@@ -209,9 +209,8 @@ def first_role_proposal(
         return RoleProposal(None, PROPOSAL_BLOCKED)
     if found <= 0:
         if platform == "win32":
-            if (
-                windows is None or not windows.reliable
-            ):  # mutcheck: win-first-main-trusts-unsure-search
+            trusted = windows is not None and windows.reliable
+            if not trusted:  # mutcheck: win-first-main-trusts-unsure-search
                 return RoleProposal(None, PROPOSAL_WINDOWS_UNSURE)
             return RoleProposal(dc.ROLE_COORDINATOR_WORKER, PROPOSAL_NONE_SEEN)
         if in_wsl:  # mutcheck: m9-wsl-becomes-coordinator
