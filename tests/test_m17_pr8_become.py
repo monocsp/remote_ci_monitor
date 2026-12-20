@@ -210,7 +210,7 @@ def count_jobs(path: Path) -> int:
 
 
 def test_wm50_a_windows_target_receives_the_queue_the_key_and_starts_its_prepared_server_task(
-    win_target, srv, tmp_path
+    win_target, srv, tmp_path, monkeypatch
 ):
     seed_files(srv, LOGS)
     srv.queued_job(priority="low")
@@ -226,6 +226,19 @@ def test_wm50_a_windows_target_receives_the_queue_the_key_and_starts_its_prepare
     assert win_target.registered == [] and win_target.removed == []
     assert win_target.elevated == []  # 승인을 부르려던 흔적도 없다(T1)
     assert srv.marker() is not None or srv.row() is not None  # A 는 아직 확인 전이거나 은퇴 뒤다
+    # 끝까지: 새 메인이 살아나는 길(옛 워커 작업 정리)까지 간 뒤에도 등록 · 삭제 · 승인이 없다(T1)
+    from remote_ci_monitor import handover as handover_mod
+    from test_e2e_handover import StartedB
+
+    monkeypatch.setattr(handover_mod, "_manager", lambda: core.TASK)
+    b = StartedB(bed, srv, monkeypatch)
+    try:
+        b.go_live()
+        assert win_target.registered == [] and win_target.removed == []
+        assert win_target.elevated == []
+        assert b.req("POST", "/jobs", token="alice", json_body=submit_body())[0] == 201
+    finally:
+        b.close()
 
 
 @windows_only
@@ -312,8 +325,10 @@ def test_wm52_a_windows_runner_killed_at_any_boundary_ends_with_exactly_one_coor
     try:
         assert b.store.handover_row()["state"] == ch.PENDING  # 새 메인은 대기로 선다
         assert job_rows(b.store) == jobs
-        # 옛 메인은 은퇴했으니 일을 받지 않는다 — 표식을 믿지 않고 직접 묻는다(T2)
+        # 옛 메인은 은퇴했으니 일을 받지 않는다 — 표식을 믿지 않고 직접 묻는다(T2). 대기 B 도
+        # 따로 물어 둘 다 받는 순간이 없음을 본다
         assert srv.submit()[0] != 201
+        assert b.req("POST", "/jobs", token="alice", json_body=submit_body())[0] == 409
         b.go_live()  # pending → live
         assert win_target.removed == [] and win_target.registered == []
         assert win_target.elevated == []
@@ -322,6 +337,14 @@ def test_wm52_a_windows_runner_killed_at_any_boundary_ends_with_exactly_one_coor
         assert [{k: v for k, v in r.items() if k != "state"} for r in live] == [
             {k: v for k, v in r.items() if k != "state"} for r in jobs
         ]
+        # 상태는 원래 상태마다 허용된 길로만 바뀐다(T2) — 취소된 잡은 그대로, 대기 잡은 대기이거나
+        # 레인이 집은 뒤의 상태다. 상태를 통째로 빼고 견주지 않는다
+        allowed = {
+            "cancelled": {"cancelled"},
+            "queued": {"queued", "running", "succeeded", "failed"},
+        }
+        for before, after in zip(jobs, live, strict=True):
+            assert after["state"] in allowed[before["state"]], (before["state"], after["state"])
         assert [r["state"] for r in live if r["id"] == gone] == ["cancelled"]
         # 새 메인은 살아난 뒤 스스로 일을 받는다 — 그리고 옛 메인과 둘 다 받는 순간은 없다
         assert b.req("POST", "/jobs", token="alice", json_body=submit_body())[0] == 201

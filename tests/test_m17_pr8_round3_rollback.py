@@ -399,3 +399,71 @@ def test_s6_a_resumed_rollback_does_not_restart_the_worker_again(
     before = bed.restarts
     assert bed.resume() == "rolled_back"  # 이번에도 옛 서버는 안 돌아온다
     assert bed.restarts == before  # 다시 시작이 되풀이되지 않는다
+
+
+# ── T3: 부팅을 흉내 내고(대기 작업의 BootTrigger 가 지킴이를 띄운다) 끝 상태를 본다 ──────────
+
+
+def boot(config, *, role="serve"):
+    """컴퓨터가 켜졌다 — 대기 작업의 부팅 방아쇠가 지킴이를 띄운다. 무엇을 띄웠는지 돌려준다."""
+    from m17_pr7_support import Clock, Spawner
+
+    spawner = Spawner(Clock(), [(0.0, 0)])
+    code = worker_keeper.run(
+        str(config),
+        role=role,
+        standby=True,
+        spawn=spawner,
+        clock=spawner.clock,
+        sleep=spawner.clock.sleep,
+        python="py",
+    )
+    assert code == 0
+    return spawner.argv
+
+
+def test_t3_after_a_committed_handover_a_boot_starts_the_server(win_target, srv, tmp_path):
+    bed, config = real_task_bed(tmp_path, srv, win_target)
+    assert bed.run() == "committed"
+    assert win_target.sched.state[SERVER_LABEL] == "Running"
+    assert [a[3] for a in boot(config)] == ["serve"]  # 켜 둔 작업은 부팅 때 서버를 띄운다
+
+
+def test_t3_after_a_rolled_back_handover_a_boot_starts_nothing(win_target, srv, tmp_path):
+    bed, config = real_task_bed(tmp_path, srv, win_target)
+
+    def refused(label, role, cfg):
+        raise OSError("scheduler refused")
+
+    bed.deps.start_task = refused
+    assert bed.run() == "rolled_back"
+    assert not worker_keeper.is_active("serve", config)
+    assert win_target.sched.state.get(SERVER_LABEL) != "Running"
+    assert boot(config) == []  # 부팅이 낡은 설정으로 서버를 띄우지 못한다
+
+
+def test_t3_a_start_that_completes_after_the_rollback_leaves_the_task_off_and_the_config_gone(
+    win_target, srv, tmp_path, monkeypatch
+):
+    """늦게 끝나는 `/Run` 이 되돌림 뒤에 서버를 되살리지 않는다 — 이벤트 순서가 아니라 끝 상태를
+    본다: 작업은 멈췄고, 활성 표시는 꺼졌고, 놓은 설정도 없다."""
+    monkeypatch.setattr(become, "SERVICES_SECONDS", 5.0)
+    bed, config = real_task_bed(tmp_path, srv, win_target)
+    release = threading.Event()
+    real_start = become._start_task
+
+    def late_start(label, role, cfg):
+        release.wait(30)  # 되돌림이 이미 시작된 뒤에야 깬다
+        return real_start(label, role, cfg)
+
+    bed.deps.start_task = late_start
+    bed.on_wait = lambda b: release.set() if any("rolling back" in m for m in b.logs) else None
+    assert bed.run() == "rolled_back"
+    release.set()
+    for t in threading.enumerate():
+        if t.name == "rcm-handover-services":
+            t.join(5)
+    assert win_target.sched.state.get(SERVER_LABEL) != "Running"
+    assert not worker_keeper.is_active("serve", config)
+    assert not config.exists()
+    assert boot(config) == []
