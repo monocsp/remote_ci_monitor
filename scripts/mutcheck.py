@@ -36486,6 +36486,8 @@ MUTANTS = (
         tests=(
             "tests/test_m17_pr7_round6.py::"
             "test_r6b_a_restart_that_was_not_seen_through_is_asked_for_again_on_a_retry",
+            "tests/test_m17_pr7_round7.py::"
+            "test_r7a_a_restart_the_step_decides_for_itself_is_noted_too",
         ),
     ),
     Mutant(

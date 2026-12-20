@@ -32,7 +32,7 @@ from test_m17_pr7_elevated import (
     spec,
 )
 from test_m17_pr7_round4 import World4, profiles_of, text_of
-from test_m17_pr7_round5 import World5, intent_entry, matching_task
+from test_m17_pr7_round5 import World5, intent_entry, matching_task, old_port_record
 from test_m17_pr7_setup import Win, home  # noqa: F401 — `home` is a fixture
 
 STEP_NETWORK = "the network category"
@@ -74,6 +74,16 @@ def test_r7a_a_failure_before_the_task_step_does_not_lose_the_requested_restart(
     assert again.code == 0, text_of(again)
     assert len(world.ops("task_end")) == 1 and world.ops("task_run"), "the old server still runs"
     assert pending_of(pd) is None
+
+
+def test_r7a_a_restart_the_step_decides_for_itself_is_noted_too(pd, sec):
+    old_port_record(pd, sec, 8881)  # 옛 포트로 도는 서버 — 요청은 다시 띄우라고 하지 않았다
+    world = World5()
+    matching_task(world, "Running")
+    world.end_lag = 99  # `/End` 는 받아들여지지만 작업은 계속 Running 으로 읽힌다
+    out = go(pd, world, request(tasks=(spec(),), port=8882))
+    assert out.code == 1 and "restart required" in text_of(out), text_of(out)
+    assert pending_of(pd) == [SERVER]
 
 
 def test_r7a_a_run_that_changed_nothing_leaves_no_restart_mark_behind(pd, sec):
