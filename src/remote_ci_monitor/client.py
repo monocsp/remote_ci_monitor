@@ -1367,7 +1367,8 @@ class WorkerClient:
             self.server + f"/worker/handover/{what}?{query}", method="GET", headers=headers
         )
         dest.parent.mkdir(parents=True, exist_ok=True)
-        part = dest.with_name(dest.name + ".part")
+        # 늘 새 이름이다 — 남이 미리 놓은 `.part` 를 따라 쓰거나 비우지 않는다(`xb` 는 있으면 실패)
+        part = dest.with_name(f"{dest.name}.part-{secrets.token_hex(6)}")
         digest = hashlib.sha256()
         received = 0
         try:
@@ -1375,7 +1376,7 @@ class WorkerClient:
                 raw = resp.headers.get("Content-Length")
                 expected = int(raw) if raw and raw.isdigit() else None
                 said = resp.headers.get("X-RCM-Sha256")
-                with part.open("wb") as fh:
+                with part.open("xb") as fh:  # mutcheck: handover-part-reuses-the-name
                     while True:
                         chunk = resp.read(65536)
                         if not chunk:

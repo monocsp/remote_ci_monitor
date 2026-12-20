@@ -12,9 +12,11 @@ import dataclasses
 import hashlib
 import json
 import os
+import re
 import secrets
 import shutil
 import sqlite3
+import stat
 import sys
 import threading
 import time
@@ -128,6 +130,21 @@ def port_is_free(port: int) -> bool:
     finally:
         probe.close()
     return True
+
+
+#: 받다 만 임시 파일의 이름 — `<이름>.part` 나 `<이름>.part-<16진수>`
+_PART_NAME = re.compile(r"\.part(-[0-9a-f]+)?$")
+
+
+def _is_link(path: Path) -> bool:
+    """심볼릭 링크나 Windows 의 재해석 지점(정션 따위)인가 — 따라가지 않고 본다."""
+    try:
+        st = path.lstat()
+    except OSError:
+        return False
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    return bool(getattr(st, "st_file_attributes", 0) & 0x400)  # FILE_ATTRIBUTE_REPARSE_POINT
 
 
 def free_bytes(path: Path) -> int:
@@ -802,10 +819,33 @@ class HandoverRunner:
         doc = read_json_file(self._manifest_path()) or {}
         return {k: list(v) for k, v in doc.items() if isinstance(v, list)}
 
+    def _check_staging(self) -> None:
+        """받는 폴더를 지금 다시 믿을 수 있나 본다 — 복사의 처음만이 아니라 이어 받을 때와 봉인 뒤
+        받기도 들어갈 때마다. 링크(심볼릭 링크 · 정션)나 남의 폴더는 거절하고, 이 계정만 여는지
+        다시 읽고, 지난 러너가 남긴 `.part` 는 치운다(R12). 못 믿으면 `OSError`."""
+        staging = self._staging()
+        for folder in (staging, staging / "files"):
+            if _is_link(folder):  # mutcheck: win-staging-link-accepted
+                raise OSError(f"{folder.name} is a link — it is not used")
+        if staging.exists() and not staging.is_dir():
+            raise OSError(f"{staging.name} is not a folder")
+        if not winapi.IS_WINDOWS and staging.exists() and staging.stat().st_uid != os.getuid():
+            raise OSError(f"{staging.name} is owned by someone else")
+        private_folder(staging)  # mutcheck: win-staging-not-checked-on-resume
+        if staging.is_dir():
+            for stale in staging.rglob("*.part*"):
+                if _PART_NAME.search(stale.name) and (_is_link(stale) or stale.is_file()):
+                    fsops.unlink(stale, missing_ok=True)
+
     def _sync_files(self, phase: str) -> None:
         """`copy` 는 목록의 파일을 받는다(받은 것은 크기와 sum 이 맞으면 건너뛴다). `final` 은
         `(size, mtime_ns)` 가 바뀐 것과 새 것만 다시 받고 없어진 것은 지운다(§4.4)."""
         hid = self.hid
+        try:
+            self._check_staging()
+        except OSError as e:
+            self._log(f"handover {hid}: the download folder cannot be trusted — {e}")
+            raise _Rollback(CODE_FETCH) from e
         listing = self._a(self.client.handover_files, hid, phase)
         files = self._staging() / "files"
         manifest = self._read_manifest()
@@ -882,7 +922,7 @@ class HandoverRunner:
         self._begin_finishing()
         # 평문 DB 와 파일을 받는 곳이다 — Windows 는 첫 바이트부터 이 계정만 연다(B3)
         private_folder(self._staging())  # mutcheck: win-staging-folder-is-public
-        self._sync_files("copy")
+        self._sync_files("copy")  # 들어갈 때 다시 점검한다(R12)
         self._phase = "copied"
         self.deps.stage("copy_done")
         self._set_step(STEP_WAIT_SEAL)
