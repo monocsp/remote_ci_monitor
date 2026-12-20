@@ -929,6 +929,7 @@ def parse_task_inventory(raw: str) -> list[WindowsTask]:
     # 끝까지 닫힌 작업만 읽었는지 본다 — 작업 사이에 남는 것은 XML 선언과 빈칸뿐이어야 한다. 그 밖의
     # 글(반쯤에서 끊긴 다음 작업 · 알 수 없는 꼬리)은 「없다」가 아니라 「읽지 못했다」다(R16 · O5)
     rest = _XML_DECLARATION.sub("", _TASK_ELEMENT.sub("", raw))
+    # mutcheck: win-task-inventory-partial-is-empty
     cut_off = len(_TASK_START.findall(raw)) != len(elements)
     # mutcheck: win-task-inventory-tail-ignored
     if cut_off or rest.strip():
@@ -1740,13 +1741,8 @@ def _find_first(
     from remote_ci_monitor.config import user_config_dir
 
     roles_here, unreadable = scan_roles(os.environ)
-    server_dir = user_config_dir("server.toml")  # 파일 이름을 줘서 그 파일이 있는 배치를 본다
-    server_toml = server_dir / "server.toml"  # mutcheck: m8-config-flag-is-not-server-toml
-    main_here = (
-        bool(set(roles_here) & set(core.SERVER_ROLES))
-        or unreadable is not None
-        or os.path.lexists(server_toml)
-    )
+    server_toml = user_config_dir("server.toml") / "server.toml"
+    main_here = coordinator_here(roles_here, unreadable)
     explicit = bool(getattr(args, "pair", False) or getattr(args, "knock", False))
     if main_here:  # mutcheck: m8-main-computer-searches
         if not explicit:  # 아무 말 없이 종료 2 가 되지 않게 — 이미 메인이라고 말한다
@@ -1798,6 +1794,21 @@ class _Redo(Exception):
     def __init__(self, search: Any, saw: bool):
         super().__init__("a coordinator showed up before the write")
         self.search, self.saw = search, saw
+
+
+def coordinator_here(roles_here: list[str], unreadable: str | None) -> bool:
+    """이 컴퓨터가 이미 코디네이터인가 — 서버 역할이 읽혔거나, 역할을 읽지 못했거나(깨진 TOML ·
+    권한 · 폴더 · 끊어진 링크), 기본 자리에 `server.toml` 이 있다. `--config` 는 쓸 설정의 자리라
+    여기서 보지 않는다. 실기 대본(`scripts/acceptance/m17_pr8_live.sh`)도 같은 판정을 쓴다."""
+    from remote_ci_monitor.config import user_config_dir
+
+    server_dir = user_config_dir("server.toml")  # 파일 이름을 줘서 그 파일이 있는 배치를 본다
+    server_toml = server_dir / "server.toml"  # mutcheck: m8-config-flag-is-not-server-toml
+    return (
+        bool(set(roles_here) & set(core.SERVER_ROLES))
+        or unreadable is not None
+        or os.path.lexists(server_toml)
+    )
 
 
 def _why_not_main(
@@ -4297,6 +4308,7 @@ def _revert_network(args: argparse.Namespace, world: World) -> int:
                 "mark was kept; run `rcm setup --revert-network` again once the state folder "
                 "can be written",
             )
+            # mutcheck: win-revert-record-failure-ignored
             return EXIT_FAILED
         try:
             world.clear_revert()

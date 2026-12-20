@@ -46,3 +46,50 @@ def test_t5_a_number_out_of_range_or_not_a_number_is_refused(port):
 def test_t5_a_test_port_is_kept_as_a_plain_number(given, wanted):
     done = port_gate(given)
     assert done.returncode == 0 and done.stdout.strip() == f"port={wanted}", done.stderr
+
+
+# ── 3라운드 T5: 모르는 것은 모른다고 찍고, 이미 코디네이터인 컴퓨터는 setup 과 같이 안다 ──────
+
+
+def run_snippet(tmp_path, capsys, monkeypatch, *, port, **kw):
+    from test_m17_pr8_first_main import view
+    from test_m17_pr8_round1_live_script import decide
+
+    return decide(tmp_path, capsys, monkeypatch, view(), port=port, **kw)
+
+
+def test_t5_an_unknown_bind_result_stays_unknown_not_free(tmp_path, capsys, monkeypatch):
+    got = run_snippet(tmp_path, capsys, monkeypatch, port="18946", port_in_use=lambda h, p: None)
+    assert got["port_free"] is None  # 점검이 못 끝났으면 「비었다」가 아니다
+
+
+def test_t5_a_computer_with_a_server_config_is_reported_as_already_a_coordinator(
+    tmp_path, capsys, monkeypatch
+):
+    from remote_ci_monitor.config import user_config_dir
+
+    server = user_config_dir("server.toml") / "server.toml"
+    server.parent.mkdir(parents=True, exist_ok=True)
+    server.write_text("[server]" + chr(10), encoding="utf-8")
+    got = run_snippet(tmp_path, capsys, monkeypatch, port="18946")
+    assert got["coordinator_here"] is True
+
+
+def test_t5_an_unreadable_role_scan_is_kept_in_the_output(tmp_path, capsys, monkeypatch):
+    from remote_ci_monitor.config import user_config_dir
+
+    server = user_config_dir("server.toml") / "server.toml"
+    server.parent.mkdir(parents=True, exist_ok=True)
+    server.write_bytes(b"\xff\xfe not toml")  # 읽지 못하는 서버 설정도 코디네이터가 있다는 뜻이다
+    got = run_snippet(tmp_path, capsys, monkeypatch, port="18946")
+    assert got["coordinator_here"] is True and got["unreadable"]
+
+
+def test_t5_a_clean_computer_is_not_a_coordinator(tmp_path, capsys, monkeypatch):
+    got = run_snippet(tmp_path, capsys, monkeypatch, port="18946")
+    assert got["coordinator_here"] is False and got["unreadable"] is None
+
+
+def test_t5_the_script_decides_coordinator_before_the_main_branch():
+    text = SCRIPT.read_text(encoding="utf-8")
+    assert text.index("coordinator-here") < text.index("decision=main\n")

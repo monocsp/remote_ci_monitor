@@ -148,14 +148,18 @@ from remote_ci_monitor.core import setup as core
 world = s.World()
 world.stdout, world.stderr = io.StringIO(), io.StringIO()
 args = s.build_parser().parse_args([])
-roles_here, _ = s.scan_roles(os.environ)
+roles_here, unreadable = s.scan_roles(os.environ)
 reason = s._why_not_main(args, world, roles_here)  # 이미 설정 · 서비스 · 등록된 작업이 있나
+# 이미 코디네이터인 컴퓨터인가 — setup 이 쓰는 같은 판정이다. 읽지 못한 역할(`unreadable`)도 센다
+coordinator = s.coordinator_here(roles_here, unreadable)
 search, saw = s._search_settled(world)  # 진짜 찾기(막히면 세 번까지)
 how, got = s._outcome(world, search, saw, appeared=False)
 out = {
     "how": how,
     "unsure": how == s._ASK and got == s._UNSURE,
     "why_not_main": list(reason) if reason else None,
+    "coordinator_here": coordinator,
+    "unreadable": unreadable,
     "reasons": list(world.unsure_reasons),
     "said": world.stdout.getvalue().splitlines(),
     "asked": list(getattr(search, "asked", None) or ()),
@@ -167,7 +171,8 @@ out = {
 port = os.environ.get("M17_PORT")
 if how == s._MAIN and reason is None and port:
     out["port"] = int(port)
-    out["port_free"] = world.port_in_use(core.ALL_ADDRESS, int(port)) is False
+    in_use = world.port_in_use(core.ALL_ADDRESS, int(port))
+    out["port_free"] = None if in_use is None else in_use is False  # 모르면 모른다 — 비었다고 하지 않는다
 print(json.dumps(out, ensure_ascii=False))
 PYEOF
   code=$?
@@ -179,8 +184,11 @@ PYEOF
     unsure=$(field unsure)
     why=$(field why_not_main)
     pfree=$(field port_free)
+    coordinator=$(field coordinator_here)
     nreasons=$("$PY" -c "import json,sys; print(len(json.load(open(sys.argv[1],encoding='utf-8'))['reasons']))" "$OUT/decision.json")
-    if [ "$how" = main ] && [ "$why" = None ] && [ "$pfree" = True ]; then
+    if [ "$coordinator" = True ]; then
+      decision=coordinator-here  # 이미 코디네이터다 — setup 은 찾지도 않고 새 메인을 만들지 않는다
+    elif [ "$how" = main ] && [ "$why" = None ] && [ "$pfree" = True ]; then
       decision=main
     elif [ "$how" = main ] && [ "$why" = None ] && [ "$pfree" = None ]; then
       decision=main-port-unknown
