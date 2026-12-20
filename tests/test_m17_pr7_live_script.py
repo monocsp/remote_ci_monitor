@@ -41,11 +41,26 @@ BASH = _git_bash()
 GUID = "{1A2B3C4D-5E6F-7081-92A3-B4C5D6E7F801}"
 #: 대본이 GUID 를 비교하려고 쓰는 꼴 — 중괄호 없이 소문자
 NORM_GUID = "1a2b3c4d-5e6f-7081-92a3-b4c5d6e7f801"
-#: 등록 때 저장한 작업 정의 — 이 실행의 시험 폴더(`after`)를 설정 경로로 가리킨다
-OURS = (
-    "<Task><Arguments>-m remote_ci_monitor.worker_keeper "
-    "--config C:\\x\\after\\server.toml</Arguments></Task>"
-)
+#: 이 실행의 설정 경로(`state.env` 의 CONFIG)와 그 경로를 가리키는 진짜 작업 정의(R6 N8)
+CONFIG = "C:\\x\\after\\server.toml"
+
+
+def task_definition(config: str, *, user: str = "S-1-5-21-1-2-3-1001") -> str:
+    from remote_ci_monitor.core import setup as core
+
+    return core.task_xml(
+        command="C:\\Py\\pythonw.exe",
+        arguments=core.keeper_arguments(config, "serve"),
+        user=user,
+        label="com.example.rcm-test-m17pr7-x",
+        role="server",
+    ).decode("utf-16")
+
+
+#: 등록 때 저장한 작업 정의 — 이 실행의 설정 파일을 정확히 가리킨다
+OURS = task_definition(CONFIG)
+#: 등록한 작업이 있다고 state.env 에 남은 것
+REGISTERED = f"REGISTERED=1\nCONFIG='{CONFIG}'\n"
 needs_bash = pytest.mark.skipif(BASH is None, reason="the live script needs bash")
 
 FAKE_POWERSHELL = (
@@ -54,6 +69,17 @@ FAKE_POWERSHELL = (
     '  [ -z "${FAKE_BOOT_EXIT:-}" ] || exit "$FAKE_BOOT_EXIT"\n'
     "  printf '%s\\n' \"${FAKE_BOOT:-}\"; exit 0 ;; esac\n"
     '[ -z "${FAKE_PS_LOG:-}" ] || printf \'%s\\n\' "$*" >>"$FAKE_PS_LOG"\n'
+    # `-File rules.ps1` 은 규칙 JSON 줄들(설정이 돈 뒤에만), `-File profiles.ps1` 은 망 프로필들
+    'case "$*" in *rules.ps1*)\n'
+    '  [ -f "$FAKE_STATE/setup-ran" ] || exit "${FAKE_PS_EXIT:-0}"\n'
+    '  n=$(cat "$FAKE_STATE/setups" 2>/dev/null || echo 0)\n'
+    '  if [ "$n" -ge 2 ] && [ -n "${FAKE_RULES_JSON_2:-}" ];'
+    " then printf '%s' \"$FAKE_RULES_JSON_2\"\n"
+    "  else printf '%s' \"${FAKE_RULES_JSON:-}\"; fi\n"
+    '  exit "${FAKE_PS_EXIT:-0}" ;; esac\n'
+    'case "$*" in *profiles.ps1*)\n'
+    "  printf '%s' \"${FAKE_PROFILES:-}\"\n"
+    '  exit "${FAKE_PROFILES_EXIT:-${FAKE_PS_EXIT:-0}}" ;; esac\n'
     "printf '%s' \"${FAKE_RULES:-}\"\n"
     'exit "${FAKE_PS_EXIT:-0}"\n'
 )
@@ -64,10 +90,27 @@ FAKE_SCHTASKS = (
     '  echo "ERROR: Access is denied." >&2\n'
     '  exit "$FAKE_SCHTASKS_EXIT"\n'
     "fi\n"
+    # `/Query /TN <라벨> /XML`: 첫 질의는 FAKE_TASK_XML, 다음부터는 FAKE_TASK_XML_2(없으면 같은 것).
+    # FAKE_TASK_QUERY_EXIT 가 있으면 읽지 못한다
+    'case "$*" in *"/XML"*)\n'
+    '  [ -z "${FAKE_TASK_QUERY_EXIT:-}" ]'
+    ' || { echo "ERROR: cannot read" >&2; exit "$FAKE_TASK_QUERY_EXIT"; }\n'
+    '  n=$(cat "$FAKE_STATE/xml-count" 2>/dev/null || echo 0)\n'
+    '  echo $((n + 1)) >"$FAKE_STATE/xml-count"\n'
+    '  [ "$n" = 0 ] || [ -z "${FAKE_TASK_QUERY_EXIT_2:-}" ] || exit "$FAKE_TASK_QUERY_EXIT_2"\n'
+    '  if [ "$n" = 0 ]; then printf \'%s\' "${FAKE_TASK_XML:-}"\n'
+    "  else printf '%s' \"${FAKE_TASK_XML_2:-${FAKE_TASK_XML:-}}\"; fi\n"
+    "  exit 0 ;; esac\n"
     'case "$*" in *"/TN"*) exit 1 ;; esac\n'
+    # 목록: FAKE_TASKS 는 늘 있고, FAKE_TASKS_AFTER 는 setup 이 돈 뒤에 생긴다
     "for t in ${FAKE_TASKS:-}; do\n"
     '  printf \'"\\\\%s","N/A","Ready"\\r\\n\' "$t"\n'
     "done\n"
+    'if [ -f "$FAKE_STATE/setup-ran" ]; then\n'
+    "  for t in ${FAKE_TASKS_AFTER:-}; do\n"
+    '    printf \'"\\\\%s","N/A","Ready"\\r\\n\' "$t"\n'
+    "  done\n"
+    "fi\n"
     "exit 0\n"
 )
 
@@ -104,6 +147,21 @@ def machine(tmp_path):
     home.mkdir()
     data = tmp_path / "ProgramData"
     (data / "rcm").mkdir(parents=True)
+    fake_state = tmp_path / "fakestate"
+    fake_state.mkdir()
+    # 어댑터 · 기본 경로를 읽는 rcm 의 바닥 두 함수만 시험이 정한다 — 그 위의 고르는 길은 진짜다
+    fake_py = tmp_path / "fakepy"
+    fake_py.mkdir()
+    (fake_py / "sitecustomize.py").write_text(
+        "import os\n"
+        "from remote_ci_monitor import setup\n"
+        "setup._bind_index = lambda host: int(os.environ['FAKE_BIND_INDEX']) "
+        "if os.environ.get('FAKE_BIND_INDEX') else None\n"
+        "setup._counted_indexes = lambda: "
+        "[int(i) for i in os.environ.get('FAKE_COUNTED', '').split()]\n",
+        encoding="utf-8",
+    )
+    source = str(ROOT / "src")
 
     class Machine:
         programdata = data
@@ -117,9 +175,20 @@ def machine(tmp_path):
             작업 지우기)는 부르는 줄만 적고 아무것도 하지 않는다 — 진짜 승인 창이 뜨지 않는다."""
             text = (
                 "#!/usr/bin/env bash\n"
+                # rcm 의 진짜 코드를 부르는 `-c`(인터페이스 고르기 · 작업 정의 견주기)는
+                # 진짜로 돌리되, 바깥 세계(어댑터 · 기본 경로)는 시험이 정한다(sitecustomize)
+                f'pyenv="PYTHONPATH=$FAKE_PYPATH"; py="{exe}"\n'
+                'case "$2" in *server_interface*) exec env "$pyenv" "$py" "$@" ;; esac\n'
+                'case "$2" in *task_facts*) exec env "$pyenv" "$py" "$@" ;; esac\n'
                 f'case "$2" in *"import json"*) exec "{exe}" "$@" ;; esac\n'
                 'echo "$@" >>"$FAKE_LOG"\n'
                 'case "$*" in *--revert-network*) exit "${FAKE_REVERT_EXIT:-0}" ;; esac\n'
+                # `rcm setup`: 처음은 FAKE_SETUP_EXIT, 다시 실행은 FAKE_RERUN_EXIT 로 끝난다
+                'case "$3" in setup) touch "$FAKE_STATE/setup-ran"\n'
+                '  n=$(cat "$FAKE_STATE/setups" 2>/dev/null || echo 0)\n'
+                '  echo $((n + 1)) >"$FAKE_STATE/setups"\n'
+                '  [ "$n" = 0 ] && exit "${FAKE_SETUP_EXIT:-0}"\n'
+                '  exit "${FAKE_RERUN_EXIT:-0}" ;; esac\n'
                 'case "$2" in *remove_service*) [ -z "${FAKE_REMOVE_OUT:-}" ]'
                 ' || echo "$FAKE_REMOVE_OUT" ;; esac\n'
                 'case "$2" in *urlopen*)\n'
@@ -167,6 +236,53 @@ def machine(tmp_path):
         def calls(self) -> str:
             return self.log.read_text(encoding="utf-8") if self.log.exists() else ""
 
+        label = "com.example.rcm-test-m17pr7-fullrun"
+
+        def config_path(self) -> str:
+            """대본이 이 실행의 설정 파일로 정하는 경로 — 대본과 같은 `cygpath -w` 로 센다."""
+            done = subprocess.run(
+                [
+                    BASH,
+                    "-c",
+                    'p="$HOME/.local/share/rcm-devtest-m17pr7-fullrun/server.toml"; '
+                    'if command -v cygpath >/dev/null 2>&1; then cygpath -w "$p";'
+                    ' else echo "$p"; fi',
+                ],
+                env=self.env(),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=30,
+                check=True,
+            )
+            return done.stdout.strip()
+
+        def full_run(self, **env: str) -> tuple[int, str]:
+            """정상 길(시작 전 검사 · 등록 · 다시 실행 · 거두기)을 끝까지 돌린다. 승격 쪽은 껍데기고
+            터미널이 없어 WM44 · WM90 은 UNKNOWN 이다. 어댑터 · 작업 · 규칙은 시험이 정한 가짜다."""
+            self.log_calls()
+            full = self.env(
+                FAKE_LOG=str(self.log),
+                FAKE_COUNT=str(self.log) + ".n",
+                M17_PORT="8851",
+                M17_NAME="fullrun",
+                FAKE_BOOT="2026-12-01T00:00:00Z",
+                FAKE_TASKS_AFTER=self.label,
+                FAKE_HEALTH_UP="1",
+                **env,
+            )
+            done = subprocess.run(
+                [BASH, str(script)],
+                env=full,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=120,
+                stdin=subprocess.DEVNULL,
+                check=False,
+            )
+            return done.returncode, done.stdout + done.stderr
+
         def env(self, **env: str) -> dict[str, str]:
             return {
                 **os.environ,
@@ -174,6 +290,8 @@ def machine(tmp_path):
                 "HOME": str(home),
                 "PROGRAMDATA": str(data),
                 "M17_SSH_CMD": str(shim / "ssh"),
+                "FAKE_STATE": str(fake_state),
+                "FAKE_PYPATH": os.pathsep.join([source, str(fake_py)]),
                 **env,
             }
 
@@ -320,11 +438,20 @@ def test_r25_an_installed_json_with_no_entries_passes(machine):
 
 
 @needs_bash
-@pytest.mark.parametrize("env", [{"FAKE_PS_EXIT": "3"}, {"FAKE_SCHTASKS_EXIT": "1"}])
-def test_r25_a_cleanup_that_cannot_read_the_firewall_or_the_scheduler_does_not_pass(machine, env):
-    machine.record({"v": 1, "firewall": {"rules": [{"name": "rcm-mdns"}]}})
-    code, text = machine.after_reboot(**env)
+@pytest.mark.parametrize(
+    ("env", "word"),
+    [
+        ({"FAKE_PS_EXIT": "3"}, "rules(unreadable)"),
+        ({"FAKE_SCHTASKS_EXIT": "1"}, "task(unreadable)"),
+    ],
+)
+def test_r25_a_cleanup_that_cannot_read_the_firewall_or_the_scheduler_does_not_pass(
+    machine, env, word
+):
+    # 기록은 비었고 망의 범주도 그대로다 — 남는 것이 없는 컴퓨터에서 못 읽은 것만 이유로 실패한다
+    code, text = machine.after_reboot(baseline="", **env)
     assert "PASS CLEANUP" not in text and "FAIL CLEANUP" in text, text
+    assert word in text.split("FAIL CLEANUP", 1)[1].splitlines()[0], text
     assert code == 1
 
 
@@ -340,13 +467,18 @@ def test_a6_a_test_label_that_is_already_registered_stops_the_run_with_exit_2(ma
 
 @needs_bash
 def test_a6_the_cleanup_deletes_only_a_task_this_run_registered(machine):
-    code, text = machine.after_reboot(baseline="")
-    assert "remove_service" not in machine.calls(), text  # REGISTERED 가 없다 — 지우지 않는다
+    # 작업 정의는 이 실행의 것이 맞다 — 그래도 등록했다는 표시(REGISTERED)가 없으면 지우지 않는다
+    code, text = machine.after_reboot(
+        state_extra=f"CONFIG='{CONFIG}'\n", baseline="", task_xml=OURS, FAKE_TASK_XML=OURS
+    )
+    assert "remove_service" not in machine.calls(), text
 
 
 @needs_bash
 def test_a6_the_cleanup_deletes_the_task_it_registered(machine):
-    code, text = machine.after_reboot(state_extra="REGISTERED=1\n", baseline="", task_xml=OURS)
+    code, text = machine.after_reboot(
+        state_extra=REGISTERED, baseline="", task_xml=OURS, FAKE_TASK_XML=OURS
+    )
     assert "remove_service" in machine.calls(), text
 
 
@@ -418,16 +550,10 @@ def _script_text() -> str:
     return SCRIPT.read_text(encoding="utf-8")
 
 
-def test_a1_both_reruns_reuse_the_data_dir_and_their_exit_is_checked():
+def test_a5_the_interactive_part_checks_both_rules_and_the_warning():
+    """터미널이 있어야 도는 줄들 — 대본을 터미널 없이 돌리는 시험은 닿지 못한다. 고르는 길은
+    `test_m17_pr7_round6_live.py` 가 대본을 돌려 본다(R6 N13)."""
     text = _script_text()
-    assert text.count("--force all --reuse-data-dir") >= 2
-    assert "rerun-exit(" in text and "rerun-rules-differ" in text
-    assert '--force all --yes >"$OUT/setup2.txt" 2>&1 || true' not in text
-
-
-def test_a5_the_question_is_about_the_planned_interface_and_both_rules_are_checked():
-    text = _script_text()
-    assert "_bind_index" in text and "planned.ps1" not in text  # R5-F3: rcm 의 고르는 길을 부른다
     assert "scode=$?" in text and "rules-changed" in text and "missing($need)" in text
     assert "no-reachability-warning" in text
     assert '| sed -n 1p)\nif [ -z "$pub" ]' not in text  # 첫 Public 망을 고르지 않는다
@@ -486,8 +612,10 @@ def test_r5f_a_task_without_saved_evidence_of_this_run_is_not_deleted(machine):
 
 @needs_bash
 def test_r5f_a_saved_definition_of_another_folder_is_not_evidence(machine):
-    elsewhere = "<Task><Arguments>--config C:\\other\\place\\server.toml</Arguments></Task>"
-    code, text = machine.after_reboot(state_extra="REGISTERED=1\n", baseline="", task_xml=elsewhere)
+    elsewhere = task_definition("C:\\other\\place\\server.toml")
+    code, text = machine.after_reboot(
+        state_extra=REGISTERED, baseline="", task_xml=elsewhere, FAKE_TASK_XML=elsewhere
+    )
     assert "remove_service" not in machine.calls(), text
     assert "registration-evidence" in text
 
@@ -495,9 +623,10 @@ def test_r5f_a_saved_definition_of_another_folder_is_not_evidence(machine):
 @needs_bash
 def test_r5f_an_error_while_removing_the_task_is_part_of_the_verdict(machine):
     code, text = machine.after_reboot(
-        state_extra="REGISTERED=1\n",
+        state_extra=REGISTERED,
         baseline="",
         task_xml=OURS,
+        FAKE_TASK_XML=OURS,
         FAKE_REMOVE_OUT="cannot delete the task: access is denied",
     )
     assert "FAIL CLEANUP" in text and "task-removal" in text and "access is denied" in text, text

@@ -124,14 +124,15 @@ PD=${PROGRAMDATA:-C:/ProgramData}
 
 # installed.json 에 적힌 방화벽 규칙 이름과 망 프로필 이름 — 한 줄에 하나. 파일이 없으면 아무것도
 # 없다. 그 밖에 읽을 수 없거나 꼴이 예상과 다르면(예외 · 목록 · 문자열 …) `?` 한 줄이다 — 호출한 쪽이
-# 낯선 것으로 센다(읽지 못한 것을 「없다」로 삼키지 않는다)
+# 낯선 것으로 센다(읽지 못한 것을 「없다」로 삼키지 않는다). 인자 `changed` 는 망 중에 범주를 바꾼
+# 것(`state` 가 `changed`)만 낸다 — 이 실행이 바꾼 망을 가리는 데 쓴다(R6 N7)
 recorded_entries() {
   local out
   out=$("$PY" -c "
 import json, sys
 
 
-def entries(doc):
+def entries(doc, only):
     if not isinstance(doc, dict):
         raise ValueError('not an object')
     found = []
@@ -145,6 +146,8 @@ def entries(doc):
         if not isinstance(items, list) or not all(isinstance(i, dict) for i in items):
             raise ValueError(inner)
         for i in items:
+            if only == 'changed' and (label != 'network' or i.get('state') != 'changed'):
+                continue
             who = str(i.get('name', ''))
             if label == 'network':  # 어댑터 GUID 와 이름이 함께 정체다 — 중괄호 없이 소문자로 맞춘다
                 who = str(i.get('guid', '')).strip('{}').lower() + ' ' + who
@@ -154,14 +157,84 @@ def entries(doc):
 
 try:
     with open(sys.argv[1] + '/rcm/installed.json', encoding='utf-8') as f:
-        lines = entries(json.load(f))
+        lines = entries(json.load(f), sys.argv[2])
 except FileNotFoundError:
     sys.exit(0)
 except Exception:
     lines = ['?']
 print('\n'.join(lines))
-" "$PD" | tr -d '\r') || out='?'
+" "$PD" "${1:-}" | tr -d '\r') || out='?'
   [ -z "$out" ] || printf '%s\n' "$out"
+}
+
+# 이 실행이 바꾼 망 — 질문 앞뒤의 기록(`recorded_entries changed`, 정렬한 두 파일)에서 새로 생긴 망 항목
+# 하나가 「어댑터 GUID 이름」으로 물은 망과 정확히 같을 때뿐이다(R6 N7). 인자: 앞 · 뒤 파일, setup 의
+# 종료 코드, 물은 망의 GUID 와 이름. 출력: 이 실행의 것이면 「guid 이름」(중괄호 없이 소문자), 새 항목이
+# 없으면 빈 글, 모호하면 `?`(두 기록 중 하나를 읽지 못했다 · setup 이 0 으로 끝나지 않았다 · 새 항목이
+# 둘 이상이다 · 물은 망이 아니다)
+network_owner() {
+  local before=$1 after=$2 code=$3 want new
+  want="$(printf '%s' "$4" | tr -d '{}' | tr '[:upper:]' '[:lower:]') $5"
+  if [ ! -f "$before" ] || [ ! -f "$after" ] || grep -qx '?' "$before" "$after"; then
+    echo '?'
+    return 0
+  fi
+  new=$(comm -13 <(sort "$before") <(sort "$after") | grep '^network ' | sed 's/^network //')
+  if [ -z "$new" ]; then
+    echo ''
+  elif [ "$code" != 0 ] || [ "$(echo "$new" | grep -c .)" != 1 ] || [ "$new" != "$want" ]; then
+    echo '?'
+  else
+    echo "$new"
+  fi
+}
+
+# 서버가 쓰는 인터페이스의 색인 — setup 이 물을 때 쓰는 고르는 길 전부(`setup.server_interface`: bind
+# 주소 · 기본 경로 · 세는 어댑터 가운데 Public 하나)를 부른다. 표준 입력은 Public 망의 JSON 줄들이다.
+# 못 찾으면 빈 글, 읽지 못하면 종료 1 이다(R6 N13)
+server_interface_of() {
+  "$PY" -c "
+import json, sys
+from remote_ci_monitor import setup
+public = [json.loads(line) for line in sys.stdin if line.strip().startswith('{')]
+index = setup.server_interface(setup.World(), sys.argv[1], public)
+print('' if index is None else index)
+" "$1"
+}
+
+# 저장한 작업 정의가 이 실행의 것인가(R6 N8). 인자: 등록 때 저장한 파일, 지금의 파일(비면 견주지
+# 않는다), 이 실행의 설정 경로. 정의는 rcm 이 읽는 그대로(`task_facts`) 풀어 설정 경로가 이 실행의
+# 것이고(대소문자 · 슬래시는 가리지 않는다) 지금 것이 저장한 것과 모든 항목이 같아야 한다.
+# 종료: 0 이 실행의 것 · 1 아니다(바뀌었다) · 2 읽지 못했다
+task_is_ours() {
+  "$PY" -c "
+import sys
+from remote_ci_monitor.core.setup import task_facts
+
+
+def read(path):
+    raw = open(path, 'rb').read()
+    if b'\x00' in raw[:200] and raw[:2] not in (b'\xff\xfe', b'\xfe\xff'):
+        raw = b'\xff\xfe' + raw
+    return task_facts(raw)
+
+
+def same(a, b):
+    back = chr(92)  # 슬래시와 역슬래시, 대소문자는 가리지 않는다
+    return a.replace('/', back).casefold() == b.replace('/', back).casefold()
+
+
+try:
+    saved = read(sys.argv[1])
+    current = read(sys.argv[2]) if sys.argv[2] else saved
+except (OSError, ValueError):
+    sys.exit(2)
+args = list(saved.arguments)
+if '--config' not in args or args.index('--config') + 1 >= len(args):
+    sys.exit(1)
+if not same(args[args.index('--config') + 1], sys.argv[3]) or current != saved:
+    sys.exit(1)
+" "$1" "${2:-}" "$3" 2>/dev/null
 }
 
 # 작업 스케줄러에 그 이름의 작업이 있나. 0 있다 · 1 없다 · 2 읽지 못했다. 「없다」는 목록을 읽는 데
@@ -263,6 +336,7 @@ verdict() {
 # 이 실행이 등록한 작업인가 · 바꾼 망이 있나 — 거두기가 이 실행의 것만 지우도록 state.env 에 남긴다(A3 · A6)
 REGISTERED=${REGISTERED:-0}
 MADE_NET=${MADE_NET:-}
+CONFIG=${CONFIG:-}
 
 trap 'echo "evidence: $D"' EXIT
 
@@ -359,10 +433,19 @@ cleanup() {
   # 되돌리기가 실패하면 규칙이 지워졌어도 거두기는 실패다(A2)
   [ "$revert_code" = 0 ] || left="$left revert(exit $revert_code)"
   # 작업은 이 실행이 등록한 것만 지운다 — 사전 검사가 이 라벨이 비었음을 봤고, 등록한 것을 본 뒤에만 REGISTERED 다(A6)
-  # 등록했다는 표시만으로는 지우지 않는다 — 등록 때 저장한 작업 정의가 이 실행의 시험 폴더를 가리켜야 한다
+  # 등록했다는 표시만으로는 지우지 않는다(R6 N8) — 등록 때 저장한 작업 정의(setup 이 0 으로 끝났고 정의를
+  # 읽었다)가 이 실행의 설정 경로를 가리켜야 하고, 지우기 바로 앞에서 지금의 작업을 다시 읽어 저장한 것과
+  # 모든 항목이 같아야 한다. 다르거나 읽지 못하면 지우지 않는다
   if [ "$REGISTERED" = 1 ]; then
-    if [ -s "$OUT/task.xml" ] && tr -d '\000\r' <"$OUT/task.xml" | grep -qF -- "$(basename "$D")"; then
-      "$PY" -c "
+    if [ ! -s "$OUT/task.xml" ] || [ -z "$CONFIG" ]; then
+      left="$left registration-evidence(missing)"
+    elif ! MSYS2_ARG_CONV_EXCL='*' schtasks /Query /TN "$LABEL" /XML >"$OUT/task-now.xml" 2>"$OUT/task-now.err"; then
+      left="$left registration-evidence(unreadable)"
+    else
+      task_is_ours "$OUT/task.xml" "$OUT/task-now.xml" "$CONFIG"
+      case $? in
+        0)
+          "$PY" -c "
 from remote_ci_monitor import install
 from remote_ci_monitor.core import setup as c
 try:
@@ -370,9 +453,11 @@ try:
 except install.ServiceError as e:
     print(e)
 " >"$OUT/remove-task.txt" 2>&1 || left="$left task-removal(exit $?)"
-      [ ! -s "$OUT/remove-task.txt" ] || left="$left task-removal($(tr '\n\r' '  ' <"$OUT/remove-task.txt" | cut -c1-200))"
-    else
-      left="$left registration-evidence(missing)"
+          [ ! -s "$OUT/remove-task.txt" ] || left="$left task-removal($(tr '\n\r' '  ' <"$OUT/remove-task.txt" | cut -c1-200))"
+          ;;
+        1) left="$left registration-evidence(changed)" ;;
+        *) left="$left registration-evidence(unreadable)" ;;
+      esac
     fi
   fi
   sleep 2
@@ -391,7 +476,10 @@ except install.ServiceError as e:
   fi
   task_state "$LABEL"
   state=$?
-  [ "$state" != 0 ] || left="$left task"
+  if [ "$state" = 0 ]; then
+    left="$left task"
+    [ "$REGISTERED" = 1 ] || left="$left registration-evidence(none)"
+  fi
   [ "$state" != 2 ] || left="$left task(unreadable)"
   ! health_ok || left="$left server"
   if [ -z "$left" ]; then
@@ -435,8 +523,10 @@ BOOT0=$(boot_time) || die "cannot read the boot time (nothing was made); WM40 ne
 printf 'PORT=%s\nLABEL=%s\nNAME=%s\nBIND=%s\nM17_LAN_IP=%s\nM17_MAC_SSH=%s\nBOOT0=%s\n' \
   "$PORT" "$LABEL" "$NAME" "$BIND" "${M17_LAN_IP:-}" "${M17_MAC_SSH:-}" "$BOOT0" >"$D/state.env"
 
+CONFIG=$(win_path "$D/server.toml")
+printf 'CONFIG=%q\n' "$CONFIG" >>"$D/state.env"
 SETUP=(setup --role coordinator-worker --bind "$BIND" --port "$PORT" --label "$LABEL"
-  --config "$(win_path "$D/server.toml")" --data-dir "$(win_path "$D/data")" --no-advertise)
+  --config "$CONFIG" --data-dir "$(win_path "$D/data")" --no-advertise)
 
 before_rules=$(rules | wc -l | tr -d ' ')
 # 거두기가 되돌아갔는지 견줄 시작 때의 망 범주(A2)
@@ -447,15 +537,17 @@ echo ">>> 관리자 승인 창이 뜬다. 승인한다." >&2
 rcmcmd "${SETUP[@]}" --yes >"$OUT/setup1.txt" 2>&1
 code=$?
 # 사전 검사가 이 라벨이 비었음을 봤다 — 지금 있는 작업이 이 실행의 것이라는 증거를 거두기 전에 남긴다:
-# setup 의 종료 코드와 작업 정의(out/task.xml). 그 정의가 이 실행의 시험 폴더를 가리킬 때만 등록한 것이다(A6)
+# setup 의 종료 코드와 작업 정의(out/task.xml). setup 이 0 으로 끝났고 정의를 읽었고 그 정의가 이 실행의
+# 설정 경로를 가리킬 때만 등록한 것이다(A6 · R6 N8)
 if task_exists; then
   MSYS2_ARG_CONV_EXCL='*' schtasks /Query /TN "$LABEL" /XML >"$OUT/task.xml" 2>"$OUT/task-query.err"
-  printf 'setup-exit %s\ntask %s\n' "$code" "$LABEL" >"$OUT/registration.txt"
-  if tr -d '\000\r' <"$OUT/task.xml" | grep -qF -- "$(basename "$D")"; then
+  qcode=$?
+  printf 'setup-exit %s\nquery-exit %s\ntask %s\n' "$code" "$qcode" "$LABEL" >"$OUT/registration.txt"
+  if [ "$code" = 0 ] && [ "$qcode" = 0 ] && task_is_ours "$OUT/task.xml" "" "$CONFIG"; then
     REGISTERED=1
     echo "REGISTERED=1" >>"$D/state.env"
   else
-    echo "registration evidence: the task $LABEL exists but its definition does not name $D" >>"$OUT/registration.txt"
+    echo "registration evidence: the task $LABEL exists but setup exit $code, query exit $qcode and its definition do not show it is this run's ($CONFIG)" >>"$OUT/registration.txt"
   fi
 fi
 if [ "$code" != 0 ]; then
@@ -550,17 +642,16 @@ fi
 
 # ── WM44 · WM90 — Public 망의 물음 ─────────────────────────────────────
 # 묻는 것은 서버가 쓰는 인터페이스의 망 하나다 — bind 주소를 가진 어댑터, 모든 주소에 묶었으면 기본
-# 경로의 어댑터. 아무 Public 망이나 고르지 않는다(A5)
-# rcm 이 쓰는 고르는 길(setup._bind_index)을 그대로 부른다 — 베낀 PowerShell 이 아니다(R5-F3). 찾지 못하면
-# 비어 있고, 읽지 못하면 종료 1 이다
-planned=$("$PY" -c "
-import sys
-from remote_ci_monitor import setup
-index = setup._bind_index(sys.argv[1])
-print('' if index is None else index)
-" "$BIND" 2>"$OUT/planned.err" | tr -d '\r' | sed -n 1p) || planned=""
+# 경로의 어댑터, 그것도 모르면 세는 어댑터 가운데 Public 하나. 아무 Public 망이나 고르지 않는다(A5)
+# rcm 이 쓰는 고르는 길 전부(setup.server_interface)를 그대로 부른다 — 베낀 PowerShell 도, 길의 일부만도
+# 아니다(R5-F3 · R6 N13). 찾지 못하면 비어 있고, 읽지 못하면 종료 1 이다
+planned=""
+if [ "$profiles_ok" = 1 ]; then
+  planned=$({ grep '"category":"Public"' "$OUT/profiles1.jsonl" || true; } \
+    | server_interface_of "$BIND" 2>"$OUT/planned.err" | tr -d '\r' | sed -n 1p) || planned=""
+fi
 pub=""
-if [ -n "$planned" ] && [ "$profiles_ok" = 1 ]; then
+if [ -n "$planned" ]; then
   pub=$(grep '"category":"Public"' "$OUT/profiles1.jsonl" | "$PY" -c "
 import json, sys
 for line in sys.stdin:
@@ -580,25 +671,22 @@ elif [ -z "$pub" ]; then
   unknown WM44 "서버가 쓰는 인터페이스($planned)의 망이 Public 이 아니다 — 그 망을 Public 으로 두고 다시 돌린다"
   unknown WM90 "같은 까닭"
 elif [ -z "${M17_ANSWER:-}" ] || [ ! -t 0 ] || [ ! -t 1 ]; then
-  unknown WM44 "Public 망이 있지만 물음에 답할 터미널이 없거나 M17_ANSWER 가 없다(--yes 는 묻지도 바꾸지도 않는다)"
+  unknown WM44 "서버가 쓰는 인터페이스 $planned 의 망이 Public 이지만 물음에 답할 터미널이 없거나 M17_ANSWER 가 없다(--yes 는 묻지도 바꾸지도 않는다)"
   unknown WM90 "같은 까닭"
 else
   netname=$(echo "$pub" | "$PY" -c "import json,sys; print(json.loads(sys.stdin.read())['name'])")
   netguid=$(echo "$pub" | "$PY" -c "import json,sys; print(json.loads(sys.stdin.read()).get('guid',''))")
   # 이 망이 이 실행의 것이 되는 때는 질문 앞뒤의 기록 차이에서 새 망 항목이 생겼을 때뿐이다 — 답이
   # 예라는 말이 아니라 기록이 말한다(R5-F1). 새 항목이 둘 이상이거나 기록을 읽지 못하면 모호하다(?)
-  recorded_entries | sort >"$OUT/record-before.txt"
+  recorded_entries changed | sort >"$OUT/record-before.txt"
   rules >"$OUT/rules3.jsonl"
   echo ">>> 이제 setup 이 「Change $netname to Private」 를 묻는다. '$M17_ANSWER' 를 입력한다." >&2
   rcmcmd "${SETUP[@]}" --force all --reuse-data-dir
   scode=$?
-  recorded_entries | sort >"$OUT/record-after.txt"
-  new_nets=$(comm -13 "$OUT/record-before.txt" "$OUT/record-after.txt" | grep '^network ' | sed 's/^network //')
-  if grep -qx '?' "$OUT/record-after.txt" || [ "$(printf '%s' "$new_nets" | grep -c .)" -gt 1 ]; then
-    MADE_NET="?"
-  else
-    MADE_NET=$new_nets
-  fi
+  recorded_entries changed | sort >"$OUT/record-after.txt"
+  # 두 기록을 읽었고 · setup 이 0 으로 끝났고 · 새로 생긴 바꾼 망이 정확히 하나이고 · 그것이 물은 망(GUID 와
+  # 이름)과 같을 때만 이 실행의 망이다. 아니면 모호하다(?) — 거두기가 망을 되돌리지 않는다(R6 N7)
+  MADE_NET=$(network_owner "$OUT/record-before.txt" "$OUT/record-after.txt" "$scode" "$netguid" "$netname")
   printf 'MADE_NET=%q\n' "$MADE_NET" >>"$D/state.env"
   profiles >"$OUT/profiles2.jsonl" || scode="$scode+profiles"
   read -r -p "setup 이 Public 망을 Private 으로 바꿀지 물었나? (y/n) " asked

@@ -3050,6 +3050,19 @@ def _one_counted_public(world: World, public: Sequence[dict]) -> int | None:
     return next(iter(here)) if len(here) == 1 else None
 
 
+def server_interface(world: World, bind: str | None, public: Sequence[dict]) -> int | None:
+    """서버가 쓰는 인터페이스의 색인 — setup 이 망 물음에서 쓰는 고르는 길 전부다: bind 주소를 가진
+    어댑터, 와일드카드면 기본 경로의 어댑터, 그것도 모르면 세는 어댑터 가운데 Public 하나(R2-4).
+    실기 대본도 이 함수를 불러 같은 인터페이스를 묻는다."""
+    try:
+        index = world.bind_index(bind or "")
+    except OSError:
+        index = None
+    if index is None and _wildcard(bind):
+        index = _one_counted_public(world, public)
+    return index
+
+
 def _warn_later(
     plan: Plan, build: Callable[[str], str], networks: Sequence[tuple[str, str]]
 ) -> None:
@@ -3158,13 +3171,8 @@ def _network_plan(
             "not changed, and other computers may not reach this server on one"
         )
         return [], _keep_unknown(ask, recorded, plan, reverting)
-    try:
-        index = world.bind_index(plan.bind or "")
-    except OSError:
-        index = None
     public = [p for p in found if p.get("category") == "Public"]
-    if index is None and _wildcard(plan.bind):
-        index = _one_counted_public(world, public)
+    index = server_interface(world, plan.bind, public)
     reach = _REACH
     if index is None or not found:
         if public and index is None:
