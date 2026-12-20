@@ -36,6 +36,12 @@ def test_r17_a_task_whose_arguments_only_mention_serve_is_not_healthy():
         assert got["state"] == "warn" and "does not start the server" in got["detail"], words
 
 
+def test_r17_a_worker_keeper_line_is_not_a_healthy_server_task():
+    worker = core.keeper_arguments(CONFIG, "worker")  # 지킴이 줄이 맞지만 서버가 아닌 워커다
+    got = row(raw_task(worker))
+    assert got["state"] == "warn" and "does not start the server" in got["detail"], got
+
+
 def test_r17_a_standby_server_task_prepared_for_a_handover_is_still_a_server_task():
     standby = core.keeper_arguments(CONFIG, "serve", standby=True)
     assert row(raw_task(standby))["state"] == "ok"

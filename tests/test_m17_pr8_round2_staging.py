@@ -89,6 +89,39 @@ def test_r12_a_download_never_reuses_or_truncates_an_existing_part_name(srv, tmp
     assert planted
 
 
+def test_r12_a_part_name_that_is_already_taken_is_never_written_into(srv, tmp_path, monkeypatch):
+    import types
+
+    from remote_ci_monitor import client as client_module
+
+    real_hex = client_module.secrets.token_hex
+    monkeypatch.setattr(  # 이름이 겹치는 경우를 만든다 — 임시 이름의 무작위 부분만 고정한다
+        client_module,
+        "secrets",
+        types.SimpleNamespace(token_hex=lambda n=32: "0123456789ab" if n == 6 else real_hex(n)),
+    )
+    seed_files(srv, LOGS)
+    bed = Bed(tmp_path, srv)
+    real = bed.client.inner.handover_fetch
+    refused: list[bool] = []
+
+    def fetch(what, hid, dest, *, path=None, on_bytes=None):
+        part = dest.with_name(dest.name + ".part-0123456789ab")
+        if refused:
+            return real(what, hid, dest, path=path, on_bytes=on_bytes)
+        part.parent.mkdir(parents=True, exist_ok=True)
+        part.write_bytes(b"SOMEONE ELSE")  # 첫 받기 직전에 남이 그 이름을 먼저 차지했다
+        try:
+            return real(what, hid, dest, path=path, on_bytes=on_bytes)
+        except FileExistsError:
+            refused.append(True)  # 있는 이름 위에는 쓰지 않고 실패한다
+            raise
+
+    bed.client.handover_fetch = fetch
+    bed.run()
+    assert refused == [True]  # 잘라 쓰고 받았다면 이 받기는 성공했을 것이다
+
+
 def private_now(path) -> bool:
     """지금 이 폴더를 이 계정만 여나 — Windows 는 접근 목록, POSIX 는 모드."""
     if sys.platform == "win32":

@@ -61,6 +61,31 @@ def test_r8_a_refusal_at_retirement_time_rolls_the_target_back_and_cancels_the_h
     assert status == 201  # 옛 메인이 다시 잡을 받는다
 
 
+def test_r8_the_old_coordinator_cancels_by_itself_when_the_targets_abort_never_arrives(
+    srv, tmp_path
+):
+    from remote_ci_monitor.client import ClientError
+    from test_e2e_handover import Bed
+
+    bed = Bed(tmp_path, srv)
+    srv.app.handover_windows_problem = lambda: None
+
+    def lost(*args, **kwargs):
+        raise ClientError(0, "the abort is lost")
+
+    bed.client.inner.handover_abort = lost  # 대상의 취소 알림이 닿지 않는다
+
+    def removed_meanwhile() -> None:
+        srv.app.handover_windows_problem = lambda: "no task com.remote-ci-monitor.worker"
+
+    bed.hooks["confirm_marked"] = removed_meanwhile
+    assert bed.run() == "rolled_back"
+    # 봉인된 채 남지 않는다 — 대상이 알리지 못해도 옛 메인이 스스로 접었다
+    assert srv.marker() is None and srv.row() is None
+    assert bed.last()["code"] == "handover_not_prepared"
+    assert srv.submit()[0] == 201
+
+
 def test_r8_the_runner_log_says_the_reason_and_the_command_not_only_the_code(srv, tmp_path):
     from remote_ci_monitor.core import setup as core
     from test_e2e_handover import Bed
