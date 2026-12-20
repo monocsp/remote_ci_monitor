@@ -64,6 +64,10 @@ EN = [
     "it does not set any network back in that run, keeps the revert mark",
     "Setup removes only a rule it made or adopted, and only by the name it recorded",
     "`restart required` and keeps both rules",
+    # R6: 잠금 · 되돌리기의 까닭 · 다시 띄우기 쪽지
+    "does not wait for it: it stops with `another setup is running` before it writes anything",
+    "it leaves a file that was changed, deleted or cannot be read since it wrote it",
+    "the next run with the same config restarts the task again",
     "end with `rcm setup --revert-network`, not with firewall commands",
     # R3: 막힌 항목을 손으로 지우는 법
     "To remove a stuck network entry by hand, an administrator opens "
@@ -97,6 +101,10 @@ KO = [
     "이번 실행에서는 어느 네트워크도 되돌리지 않고",
     "setup 은 자기가 만들었거나 받아들인 규칙만, 기록해 둔 이름으로 지운다",
     "`restart required` 라고 말하고 규칙 둘을 모두 둔다",
+    # R6
+    "아무것도 쓰기 전에 `another setup is running` 이라고 말하고 멈춘다",
+    "쓴 뒤에 바뀌었거나 지워졌거나 읽을 수 없게 된 파일을 두고",
+    "같은 설정으로 다음에 실행하면 그 작업을 다시 띄운다",
     "끝은 방화벽 명령이 아니라 `rcm setup --revert-network` 이다",
     "다른 옵션은 받지 않는다.",
     "그 어댑터가 지금 다른 네트워크에 있으면 되돌리지 않고",

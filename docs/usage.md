@@ -480,8 +480,11 @@ three things, and stops at the first that fails:
   (setup stops). A record that only says "about to make this rule" never deletes anything: setup reads
   the rule first, and records it as made only if it is the one rcm makes. If the setup is run again
   with another port, setup restarts the running task so that it listens on the new port, and removes the
-  old port's rule only after it saw the task running again. If it cannot confirm the restart, it says
-  `restart required` and keeps both rules.
+  old port's rule only after it saw the task running again (the new server task, also when it was not
+  registered before). If it cannot confirm the restart, it says `restart required` and keeps both
+  rules, and the next run with the same config restarts the task again. Setup reads the `[server]`
+  table of an existing config to decide whether the port or the address changed; a config it cannot
+  read counts as changed.
 - If the network that carries the server is **Public**, setup asks whether to change it to Private
   (the answer is no by default; with `--yes` it does not ask and changes nothing, and says so). The
   network that carries the server is the one on the adapter that holds the `--bind` address, or, when
@@ -509,14 +512,19 @@ then it says `nothing was changed`; if a file cannot be put back, setup names it
 the server runs now only when it read the task's state back as running; otherwise it says that the
 task was asked to start, or that it starts at the next boot. If another administrator step is running
 (a second setup, or a revert), this one waits a short time, then stops with a line naming the lock and
-changes nothing. `--config` and `--service-file` must be two different files; setup refuses before it
+changes nothing. A setup that starts while another one waits at the prompt does not wait for it: it
+stops with `another setup is running` before it writes anything, because the first one holds the config
+lock from its first write until it knows whether to put its files back. `--config` and `--service-file` must be two different files; setup refuses before it
 writes anything if they are the same file, on every platform. A task of the same name counts as the one
 setup writes only when its program, arguments (letter for letter), working folder, account, rights,
 actions, triggers (and their properties) and settings (priority and restart on failure too) all match
 (a task whose triggers are switched off is not the same). If the administrator step cannot write its
 result, or finds a malformed entry in `installed.json`, setup exits 1 and leaves the record as it is.
-If a step fails after another one changed something, setup keeps its files and says what it left. A
-task state the administrator step did not report is shown as `unreported`. Before it does anything, the
+If a step fails after another one changed something, setup keeps its files and says what it left. When
+setup puts its files back after the prompt it leaves a file that was changed, deleted or cannot be read
+since it wrote it, and says which of the three it is. The administrator step's own lines say `the
+administrator step changed nothing`; `nothing was changed` is setup's word, after it saw that no step
+changed anything. A task state the administrator step did not report is shown as `unreported`. Before it does anything, the
 administrator step checks every Python file of rcm against what you saw at the prompt. The check is
 part of the command line the prompt shows. rcm runs only the bytes it checked: it loads its Python
 files from the copy it checked and holds in memory, and the administrator step checks the package once

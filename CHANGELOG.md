@@ -136,6 +136,20 @@ of a key bumps that number and is listed here.
   `registered`. The `rcm setup --config … --service-file …` refusal of two files for one place
   applies on every platform. The keeper restarts a failed server every 10 seconds (the worker
   keeps its growing delay). (M17)
+- **Windows coordinator setup keeps its lock while it waits for the prompt, and counts every
+  change it makes.** A second setup that starts while the first one waits for the administrator
+  prompt stops with `another setup is running` before it writes anything. Setup puts its files back
+  after the prompt only when a file is still the one it wrote, and says whether a file it left was
+  changed, deleted or could not be read. A change of a network category alone is a valid result, a
+  worker claim that could not be undone is reported, and an intent withdrawn in the same run is not
+  counted as a change. A restart that was not seen through is asked for again on the next run, and
+  the old port's rule is removed only after the new server task was seen running. The task
+  comparison also looks at settings that can stop a start (run only if idle, only if the network is
+  available, start when available, start on demand), and the firewall error "rule exists" is told
+  apart by its kind, not its text. The administrator step says `the administrator step changed
+  nothing`; exit code 4 covers a busy lock and a lock that could not be opened. The acceptance
+  script (`scripts/acceptance/m17_pr7_live.sh`) takes a network or a task as its own only on
+  proof, and asks about the same network interface that setup picks. (M17)
 - **`rcm leave` works on a Windows worker.** It removes the worker's settings and data under
   `%LOCALAPPDATA%\rcm` like on macOS and Linux. A file that another program holds open is not deleted
   in place: the result names it, the leave marker stays, and the next start of the worker or the next
