@@ -989,10 +989,10 @@ def test_r5e_a_record_that_cannot_be_trusted_is_not_a_lock_refusal(pd, sec):
     [
         (dict(lock_refused=True, refused=True, unwritten=True), 4),
         (dict(refused=True, unwritten=True), 3),
-        (dict(unwritten=True), 3),
+        (dict(unwritten=True), 1),
         (dict(unwritten=True, done=["did something"], changed=["x"]), 1),
     ],
-    ids=["lock", "untrusted record", "nothing done and no summary", "work done but no summary"],
+    ids=["lock", "untrusted record", "summary lost, record fine", "work done but no summary"],
 )
 def test_r5e_main_exits_with_the_code_that_says_why(monkeypatch, outcome, code):
     out = elevated.Outcome(1, ["x"], failed=["x"], **outcome)

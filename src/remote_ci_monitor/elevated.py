@@ -1275,12 +1275,23 @@ def run(req: Request, world: Any, store: installed.Store) -> Outcome:
     if why is not None:
         text = f"the request is not valid: {why}"
         return Outcome(2, [text], failed=[text])
+    out: Outcome | None = None
     try:
         with store.operation():  # 한 번에 하나의 승격된 일만(H14)
-            return _run_locked(req, world, store)
-    except installed.Refused as e:  # 잠금을 쥐지 못했다 — 아무것도 바꾸지 않았고 요약도 쓰지 않는다
-        text = _clean(str(e))
-        return Outcome(1, [text], failed=[text], refused=True, unwritten=True)
+            out = _run_locked(req, world, store)
+    except (installed.Refused, OSError) as e:
+        if out is None:  # 잠금을 쥐지 못했다 — 아무것도 바꾸지 않았고 요약도 쓰지 않는다
+            text = _clean(str(e))
+            return Outcome(
+                1, [text], failed=[text], refused=True, unwritten=True, lock_refused=True
+            )
+        # 일은 끝났고 잠금을 놓다가 실패했다 — 결과를 잃지 않고 정리 실패로 더한다(R5)
+        text = _clean(f"the administrator-step lock could not be released ({e.strerror or e})")
+        out.failed.append(text)
+        out.lines.append(text)
+        out.code = 1
+    assert out is not None
+    return out
 
 
 def _run_locked(req: Request, world: Any, store: installed.Store) -> Outcome:
@@ -1343,8 +1354,13 @@ def _run_locked(req: Request, world: Any, store: installed.Store) -> Outcome:
     try:
         store.write_result(summary, wait=5.0)
     except (installed.Refused, OSError) as e:
-        out.lines.append(_clean(f"the summary could not be written ({e})"))
+        text = _clean(f"the summary could not be written ({e})")
+        out.lines.append(text)
         out.unwritten = True
+        out.refused = store.refused  # 기록을 믿지 못해서 거절했다면 아무것도 바꾸지 않았다(M13)
+        if not out.code:  # 요약이 없으면 설치 쪽이 결과를 읽지 못한다 — 성공이 아니다(R5)
+            out.failed.append(text)
+            out.code = 1
     return out
 
 
@@ -1601,6 +1617,16 @@ def launch(
                 "or of the rcm files failed); nothing was done"
             ],
         )
+    if result is None and code == 4:  # 일 전체의 잠금을 쥐지 못했다 — 바꾼 것이 없다(R5)
+        return Outcome(
+            1,
+            [
+                "the administrator step did not start: another administrator step of rcm holds "
+                "the lock (exit code 4), so nothing was changed — wait for it to finish, then run "
+                "the command again"
+            ],
+            refused=True,
+        )
     if result is None and code == 3:  # 기록을 믿지 못해 거절했다 — 바꾼 것이 없다(M13)
         return Outcome(
             1,
@@ -1732,7 +1758,11 @@ def main(argv: list[str] | None = None) -> int:
         print(line)
     if out.code:
         _pause()
-    if out.code and out.unwritten and not out.done and not out.unknown_steps:
+    if out.lock_refused:
+        return (
+            4  # 다른 승격된 일이 잠금을 쥐고 있다 — 아무것도 바꾸지 않았다. 설치기에 그렇게 말한다
+        )
+    if out.code and out.unwritten and out.refused and not out.done and not out.unknown_steps:
         return 3  # 기록을 믿지 못해 아무것도 바꾸지 않았고 요약도 못 썼다 — 설치기에 그렇게 말한다
     return out.code
 

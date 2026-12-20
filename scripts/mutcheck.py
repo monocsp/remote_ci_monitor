@@ -29415,7 +29415,7 @@ MUTANTS = (
         path="src/remote_ci_monitor/setup.py",
         old=(
             "    with config_lock.hold(\n        plan.config, say=lambda line: "
-            '_say(world, f"rcm: {line}"), required=False\n    ):  # mutcheck: '
+            '_say(world, f"rcm: {line}"), required=required\n    ):  # mutcheck: '
             "setup-writes-without-the-config-lock\n        yield\n"
         ),
         new="    yield\n",
@@ -35530,8 +35530,8 @@ MUTANTS = (
         # 롤백이 설정 잠금 밖에서 돈다 — 그 사이에 다른 setup 이 쓴 파일을 되돌린다(R4 H14)
         name="win-rollback-without-the-config-lock",
         path="src/remote_ci_monitor/setup.py",
-        old="        with _config_held(plan, world):  # 되돌리는 동안 다른 setup 이 같은 파일을 쓰지 못하게\n",  # noqa: E501
-        new="        if True:\n",
+        old="            with _config_held(plan, world, required=True):\n",
+        new="            if True:\n",
         tests=(
             "tests/test_m17_pr7_round4_setup.py::"
             "test_h14_the_coordinator_holds_the_config_lock_for_the_write_and_for_the_rollback",
@@ -35622,7 +35622,7 @@ MUTANTS = (
         # 되돌리지 못한 파일이 있어도 「아무것도 안 바뀌었다」고 한다(R4 M6)
         name="win-failed-rollback-says-nothing-changed",
         path="src/remote_ci_monitor/setup.py",
-        old="        if plan.unrestored:\n",
+        old="        if plan.unrestored or plan.left_changed:\n",
         new="        if False:\n",
         tests=(
             "tests/test_m17_pr7_round4_setup.py::"

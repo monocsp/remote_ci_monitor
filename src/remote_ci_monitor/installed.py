@@ -412,13 +412,14 @@ class Store:
                     f"{base} cannot be trusted ({problem}) and cannot be moved aside "
                     f"({e.strerror or e}); nothing was written"
                 ) from e
-            notes.append(f"{base} cannot be trusted ({problem}); it was moved to {aside}")
+            note = f"{base} cannot be trusted ({problem}); it was moved to {aside}"
+            notes.append(note)
+            self.notes.append(note)  # 옮긴 바로 뒤에 — 폴더를 다시 못 만들어도 알림은 남는다(R5)
         try:
             winapi.make_folder(base, folder_sddl(self.owner, self.folder_extra))
         except OSError as e:
             raise Refused(f"cannot make {base} ({e.strerror or e}); nothing was written") from e
         self._prepared = True
-        self.notes.extend(notes)
         return notes
 
     # 뮤텍스

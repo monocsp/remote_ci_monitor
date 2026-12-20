@@ -39,6 +39,7 @@ import argparse
 import contextlib
 import errno
 import getpass
+import hashlib
 import http.client
 import json
 import os
@@ -757,6 +758,15 @@ def _revert_mark() -> Path:
     return paths.state_dir(xdg=False, name=REVERT_MARK) / REVERT_MARK
 
 
+def _revert_mark_text() -> str:
+    """표시의 경로를 사람에게 말할 글로 — 상태 폴더를 옮기는 중이면 경로를 풀 수 없다(`Moving`).
+    오류를 다루는 길에서 부르므로 또 새 나가지 않게 한다(R5)."""
+    try:
+        return str(_revert_mark())
+    except (OSError, paths.Moving):
+        return f"the {REVERT_MARK} file in the rcm state folder"
+
+
 def revert_wanted() -> bool:
     """`%LOCALAPPDATA%\\rcm\\state\\revert-wanted` 가 있나. 있다 / 없다만 본다 — 승격된 쪽은 이
     파일의 내용을 믿지 않으므로 여기서도 읽지 않는다(WM138)."""
@@ -1175,6 +1185,8 @@ class Plan:
     tokens: list[str] = field(default_factory=list)
     #: 쓰다 멈춘 뒤 되돌리지 못한 파일
     unrestored: list[Path] = field(default_factory=list)
+    #: 되돌릴 때 이 실행이 쓴 그대로가 아니어서 건드리지 않은 파일 — 그 사이 다른 setup 이 썼다
+    left_changed: list[Path] = field(default_factory=list)
     #: 올라간 서비스를 바꿔 끼우는 순서를 찍나 — 같은 라벨이 올라가 있거나 `--force service` 로
     #: 있던 서비스 파일을 다시 쓸 때(P5 B-E2)
     replacing: bool = False
@@ -1946,16 +1958,17 @@ def _left_replaceable(plan: Plan) -> set[Path]:
 
 
 @contextlib.contextmanager
-def _config_held(plan: Plan, world: World):
+def _config_held(plan: Plan, world: World, *, required: bool = False):
     """`worker.toml` 을 쓰는 실행(역할 `worker`)만 설정 잠금을 쥔다(§13 4 행). 잠글 수 없으면
-    한 줄을 쓰고 그대로 쓴다."""
+    한 줄을 쓰고 그대로 쓴다. 파일을 되돌리는 쪽은 `required=True` 로 잠금을 반드시 쥔다 —
+    못 쥐면 `config_lock.CannotLock` 이다(R5)."""
     if plan.role != dc.ROLE_WORKER and plan.boot is None:  # 서버 역할도 승격된 일을 하면 쥔다(H14)
         yield
         return
     from remote_ci_monitor import config_lock
 
     with config_lock.hold(
-        plan.config, say=lambda line: _say(world, f"rcm: {line}"), required=False
+        plan.config, say=lambda line: _say(world, f"rcm: {line}"), required=required
     ):  # mutcheck: setup-writes-without-the-config-lock
         yield
 
@@ -3273,7 +3286,7 @@ def _apply_boot(plan: Plan, world: World, written: list[tuple[Planned, bytes | N
                 tail = "\n".join(_later(plan, outcome))
                 raise SetupFailed(
                     "the revert is done, but its mark could not be deleted "
-                    f"({_one_line(e)}) — delete {_revert_mark()} yourself, or the next setup "
+                    f"({_one_line(e)}) — delete {_revert_mark_text()} yourself, or the next setup "
                     "asks for the revert again" + (f"\n{tail}" if tail else "")
                 ) from None
         plan.warnings.extend(_later(plan, outcome))
@@ -3289,10 +3302,20 @@ def _apply_boot(plan: Plan, world: World, written: list[tuple[Planned, bytes | N
             "and the task points at this config"
         )
     if not (outcome.changed or outcome.done):  # 장부가 비었다 — 바뀐 것이 없다(R5)
-        with _config_held(plan, world):  # 되돌리는 동안 다른 setup 이 같은 파일을 쓰지 못하게
-            _restore(plan, written, _plain_write())
+        from remote_ci_monitor import config_lock
+
+        try:
+            # 되돌리는 동안 다른 setup 이 같은 파일을 쓰지 못하게 — 잠금을 반드시 쥔다(R5)
+            with _config_held(plan, world, required=True):
+                _restore(plan, written, _plain_write())
+        except config_lock.CannotLock as e:
+            kept = ", ".join(str(w.path) for w, _, _ in written)
+            raise SetupFailed(
+                f"{lines}\nthe administrator step itself changed nothing, but the files were "
+                f"kept: {e} — put them back yourself ({kept}) once nothing else runs setup"
+            ) from None
         # 되돌리지 못한 파일이 있으면 「아무것도 안 바뀌었다」고 하지 않는다(M6)
-        if plan.unrestored:
+        if plan.unrestored or plan.left_changed:
             raise SetupFailed(
                 f"{lines}\n{_left(plan)}; the administrator step itself changed nothing"
             )
@@ -3367,15 +3390,29 @@ def _restore(
     plain: Callable[[Path, bytes, int], None],
 ) -> None:
     """쓴 파일을 되돌린다 — 새로 만든 파일은 지우고 덮은 파일은 옛 내용과 권한으로 돌린다.
-    되돌리지 못한 파일은 삼키지 않고 `plan.unrestored` 에 남긴다(P3 v1-6)."""
+    되돌리지 못한 파일은 삼키지 않고 `plan.unrestored` 에 남긴다(P3 v1-6). 지금 내용이 이 실행이
+    쓴 것(sha256)과 같은 파일만 되돌린다 — 그 사이 다른 setup 이 쓴 파일은 두고
+    `plan.left_changed` 에 남긴다(R5)."""
     for written, old, mode in reversed(done):
         try:
+            if not _still_ours(written):
+                plan.left_changed.append(written.path)
+                continue
             if old is None:
                 written.path.unlink(missing_ok=True)
             else:
                 plain(written.path, old, mode)
         except OSError:
             plan.unrestored.append(written.path)
+
+
+def _still_ours(written: Planned) -> bool:
+    """파일이 아직 이 실행이 쓴 내용인가 — 없거나 달라졌으면 되돌릴 것이 우리 것이 아니다."""
+    try:
+        now = written.path.read_bytes()
+    except OSError:
+        return False
+    return hashlib.sha256(now).digest() == hashlib.sha256(written.data).digest()
 
 
 def _write(plan: Plan) -> list[tuple[Planned, bytes | None, int]]:
@@ -3480,9 +3517,15 @@ def _write_synced_new(path: Path, data: bytes, mode: int) -> None:
 
 def _left(plan: Plan) -> str:
     """되돌린 뒤 디스크에 남은 것."""
-    if not plan.unrestored:
-        return "nothing was written"
-    return "could not restore " + ", ".join(str(p) for p in plan.unrestored)
+    parts = []
+    if plan.unrestored:
+        parts.append("could not restore " + ", ".join(str(p) for p in plan.unrestored))
+    if plan.left_changed:
+        parts.append(
+            ", ".join(str(p) for p in plan.left_changed)
+            + " was changed since this setup wrote it, so it was left as it is"
+        )
+    return "; ".join(parts) or "nothing was written"
 
 
 # ── 마지막: 서버 없이 도는 진단 ──────────────────────────────────────────────
@@ -3806,6 +3849,13 @@ def _revert_network(args: argparse.Namespace, world: World) -> int:
         return EXIT_INTERRUPTED
     for line in outcome.lines:
         _say(world, line)
+    if outcome.code == 0 and outcome.unwritten:  # 요약이 없으면 되돌렸는지 읽어 확인하지 못했다
+        _say(
+            world,
+            "rcm: the revert ran, but its summary could not be written — the mark was kept; "
+            "run `rcm setup --revert-network` again to see where it stands",
+        )
+        return EXIT_FAILED
     if outcome.code == 0:
         try:
             world.clear_revert()
@@ -3813,7 +3863,7 @@ def _revert_network(args: argparse.Namespace, world: World) -> int:
             _say(
                 world,
                 f"rcm: the revert is done, but its mark could not be deleted ({_one_line(e)}) — "
-                f"delete {_revert_mark()} yourself",
+                f"delete {_revert_mark_text()} yourself",
             )
             return EXIT_FAILED
         return EXIT_OK
