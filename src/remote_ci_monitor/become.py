@@ -554,8 +554,27 @@ class HandoverRunner:
             # 디스크가 찼거나 폴더가 읽기 전용이거나 DB 가 아프다. A 는 봉인됐을 수 있어 둘 다
             # 못 서는 것보다 되돌리는 쪽이 낫다(§4.5 4).
             self._log(f"handover {self.hid}: {type(e).__name__} — {e}")
+            if self._confirm_may_have_been_sent():
+                # 확인을 보낸 뒤다 — A 는 은퇴했을 수 있고, 되돌리면 어느 쪽도 못 선다(R9)
+                self._log(
+                    f"handover {self.hid}: the confirm may have gone through — not rolled back"
+                )
+                return "stopped"
             self._rollback(CODE_PLACE)
             return "rolled_back"
+
+    def _confirm_may_have_been_sent(self) -> bool:
+        """확인(`confirm`)을 A 에 보냈을 수 있나 — 확인 단계이고, 디스크의 `confirm_sent` 가
+        켜져 있거나 읽지 못한다. 읽지 못하는 것을 「안 보냈다」로 읽지 않는다."""
+        if self.state.get("step") != STEP_COMMIT:
+            return False
+        try:
+            doc = read_json_file(self.server_data_dir / IN_FILE)
+        except OSError:
+            return True
+        if doc is None:
+            return (self.server_data_dir / IN_FILE).exists()
+        return doc.get("confirm_sent") is True
 
     def _drive(self) -> str:
         while True:
@@ -1310,11 +1329,39 @@ class HandoverRunner:
             self._ok()
             break
         self.deps.stage("confirm_answered")
-        update_in_file(
-            data,
-            retired_proof=str(answer.get("retired_proof") or ""),
-            old_main_last_seen=self.state.get("a_last_seen"),
-        )
+        self._write_proof(str(answer.get("retired_proof") or ""))
+
+    def _write_proof(self, proof: str) -> None:
+        """A 가 증명을 돌려줬다 — 은퇴가 확정됐다. 이 파일을 못 써도 되돌리지 않는다(되돌리면 A 는
+        은퇴한 채 B 의 DB 만 치워진다). 같은 답으로 `CONFIRM_GIVE_UP_SECONDS` 까지 다시 써 보고,
+        그래도 안 되면 실행 파일을 남기고 멈춘다 — 다음 러너가 같은 확인 길로 A 에게 증명을 다시
+        받는다(R9)."""
+        data = self.server_data_dir
+        failing_since: float | None = None
+        while True:
+            try:
+                update_in_file(
+                    data, retired_proof=proof, old_main_last_seen=self.state.get("a_last_seen")
+                )
+                return
+            except OSError as e:
+                now = self.deps.mono_fn()
+                if failing_since is None:
+                    failing_since = now
+                    self._log(
+                        f"handover {self.hid}: cannot write the retirement proof here "
+                        f"({e.strerror or e}) — the old coordinator retired, so nothing is "
+                        "rolled back; trying again"
+                    )
+                if (
+                    now - failing_since >= CONFIRM_GIVE_UP_SECONDS
+                ):  # mutcheck: m9-proof-write-rolls-back
+                    self._log(
+                        f"handover {self.hid}: still cannot write it — the run file stays, the "
+                        "next run asks the old coordinator for the proof again"
+                    )
+                    raise _Stopped from e
+                self._sleep(RETRY_SECONDS)
 
     def _leave_run(self, why: str) -> None:
         """확인에 증명을 못 받았다. 되돌리지 않고 상태 파일을 남겨 서버가 정하게 한다."""

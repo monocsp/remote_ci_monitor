@@ -88,3 +88,78 @@ def test_r8_a_genuinely_ambiguous_refusal_still_leaves_the_run_file_for_the_serv
         assert bed.run() == "committed"  # 확인을 보낸 뒤라 되돌리지 않는다 — 지금까지의 길
     finally:
         srv.app.handover_confirm = real
+
+
+# ── R9: 확인에 답을 받은 뒤의 지역 I/O 오류는 이미 확정됐을 수 있는 교체를 되돌리지 않는다 ─────────
+
+
+def failing_proof_writes(monkeypatch, times: int | None):
+    """증명을 쓰는 `update_in_file`(`retired_proof` 가 든 호출)을 `times` 번(None 이면 늘) 실패시킨다."""
+    real = become.update_in_file
+    calls = {"failed": 0}
+
+    def flaky(data, **changes):
+        if "retired_proof" in changes and (times is None or calls["failed"] < times):
+            calls["failed"] += 1
+            raise PermissionError("sharing violation")
+        return real(data, **changes)
+
+    monkeypatch.setattr(become, "update_in_file", flaky)
+    return calls
+
+
+def test_r9_a_transient_failure_writing_the_proof_is_retried_and_the_handover_still_commits(
+    srv, tmp_path, monkeypatch
+):
+    from test_e2e_handover import Bed
+
+    calls = failing_proof_writes(monkeypatch, 2)
+    bed = Bed(tmp_path, srv)
+    assert bed.run() == "committed"
+    assert calls["failed"] == 2
+    assert (bed.infile() or {}).get("retired_proof")  # 증명이 결국 놓였다
+
+
+def test_r9_a_failure_that_does_not_clear_does_not_roll_back_a_committed_handover(
+    srv, tmp_path, monkeypatch
+):
+    from test_e2e_handover import Bed
+
+    failing_proof_writes(monkeypatch, None)
+    bed = Bed(tmp_path, srv)
+    assert bed.run() == "stopped"  # 되돌리지 않는다
+    assert srv.marker() is not None  # 옛 메인은 이미 은퇴했다
+    assert (bed.server_data / "rcm.sqlite3").exists()  # 대기 DB 가 그대로다
+    assert not bed.failed_dir(bed.hid_after or srv.marker()["id"]).exists()  # 옮겨 두지 않았다
+    assert bed.run_file() is not None  # 실행 파일도 남았다
+    assert (bed.infile() or {}).get("confirm_sent") is True
+    # 오류가 풀리면 같은 확인 길로 증명을 받는다
+    monkeypatch.undo()
+    assert bed.resume() == "committed"
+    assert (bed.infile() or {}).get("retired_proof")
+
+
+def test_r9_an_oserror_right_after_the_confirm_answer_is_never_a_place_failure(srv, tmp_path):
+    from test_e2e_handover import Bed
+
+    bed = Bed(tmp_path, srv)
+
+    def boom() -> None:
+        raise OSError("disk went away")
+
+    bed.hooks["confirm_answered"] = boom
+    assert bed.run() != "rolled_back"
+    assert srv.marker() is not None and (bed.server_data / "rcm.sqlite3").exists()
+
+
+def test_r9_an_oserror_before_the_confirm_is_sent_still_rolls_back(srv, tmp_path):
+    from test_e2e_handover import Bed
+
+    bed = Bed(tmp_path, srv)
+
+    def boom() -> None:
+        raise OSError("disk went away")
+
+    bed.hooks["place:5"] = boom  # 확인을 보내기 한참 전이다
+    assert bed.run() == "rolled_back"
+    assert srv.marker() is None
