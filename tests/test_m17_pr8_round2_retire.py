@@ -14,6 +14,7 @@ from remote_ci_monitor import install
 from remote_ci_monitor.core import setup as core
 from remote_ci_monitor.handover import read_marker
 from test_handover_retire import retire, srv  # noqa: F401
+from test_m17_pr7_setup import home  # noqa: F401
 from test_m17_pr8_become import fake_private, iso  # noqa: F401
 from test_m17_pr8_round1_handover import logged, win_main  # noqa: F401
 
@@ -103,5 +104,17 @@ def test_r14_a_reversion_that_was_done_is_not_marked_again_when_the_marker_updat
     retire(srv)
     assert rcm_setup.revert_wanted()  # 표시는 썼다 — 마커에 적지는 못했다
     rcm_setup.clear_revert()  # `rcm setup --revert-network` 가 끝났다
+    rcm_setup.record_reverted()
     handover_mod.ensure_revert_mark(srv.cfg.data_dir, lambda m: None)
     assert not rcm_setup.revert_wanted()  # 되돌린 것을 다시 표시하지 않는다
+
+
+def test_r14_the_revert_command_itself_records_that_it_finished(home):  # noqa: F811
+    from remote_ci_monitor import setup as rcm_setup
+    from test_m17_pr7_cli import Rev
+
+    assert not rcm_setup.reverted_since("2000-01-01T00:00:00+00:00")
+    rev = Rev()
+    assert rev.run() == 0, rev.err.getvalue()
+    assert rcm_setup.reverted_since("2000-01-01T00:00:00+00:00")
+    assert not rcm_setup.reverted_since("2999-01-01T00:00:00+00:00")  # 그 뒤의 은퇴는 따로 센다

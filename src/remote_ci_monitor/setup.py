@@ -1016,17 +1016,18 @@ def reverted_since(at: Any) -> bool:
     return done >= then
 
 
-def clear_revert(*, record: bool = True) -> None:
-    """승격된 단계가 되돌리기를 마쳤다 — 표시를 지우고 되돌린 때를 적는다(`record`). 없으면
-    조용하고, 지우지 못하면 `OSError` 다(M12) — 표시가 남아 있으면 다음 setup 이 되돌리기를 또 한다.
-    이 컴퓨터가 다시 메인이 되어 표시만 거두는 길은 `record=False` — 되돌린 것이 아니다."""
+def clear_revert() -> None:
+    """표시를 지운다. 없으면 조용하고, 지우지 못하면 `OSError` 다(M12) — 표시가 남아 있으면 다음
+    setup 이 되돌리기를 또 한다. 되돌렸다는 기록은 `record_reverted` 가 따로 적는다."""
     try:
         _revert_mark().unlink(missing_ok=True)
     except paths.Moving as e:
         raise OSError(f"the state folder is being moved ({e})") from None
-    if not record:
-        return
-    # 기록은 표시를 지운 뒤 적는다 — 못 적어도 되돌리기는 끝났다(은퇴 표식이 한 번 더 보게 된다)
+
+
+def record_reverted() -> None:
+    """`rcm setup --revert-network` 가 끝났다 — 그 때를 상태 폴더에 적는다. 못 적어도 되돌리기는
+    끝난 것이므로 오류를 내지 않는다(은퇴 표식이 한 번 더 표시를 쓰게 될 뿐이다)."""
     with contextlib.suppress(OSError, paths.Moving):
         done = _revert_done()
         done.parent.mkdir(parents=True, exist_ok=True)
@@ -4259,6 +4260,7 @@ def _revert_network(args: argparse.Namespace, world: World) -> int:
                 f"delete {_revert_mark_text()} yourself",
             )
             return EXIT_FAILED
+        record_reverted()  # mutcheck: win-revert-network-leaves-no-record
         return EXIT_OK
     return EXIT_FAILED
 
