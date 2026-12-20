@@ -939,20 +939,26 @@ class HandoverRunner:
 
     @staticmethod
     def _sweep_parts(root: Path) -> None:
-        """받는 폴더 아래의 모든 임시 폴더(`.rcm-part/`) 안을 비운다 — 링크는 따라가지 않고 그것만
-        지운다. 그 밖의 이름(받은 트리의 `foo.part` 따위)은 건드리지 않는다(O3)."""
-        for here, dirs, _files in os.walk(root, followlinks=False):
-            for name in list(dirs):
-                folder = Path(here) / name
-                if _is_link(folder):
-                    dirs.remove(name)  # 링크 폴더 안으로 들어가지 않는다
-                    if name == PART_FOLDER:
-                        fsops.unlink(folder, missing_ok=True)
-                elif name == PART_FOLDER:
-                    dirs.remove(name)
-                    for stale in folder.iterdir():
-                        if _is_link(stale) or stale.is_file():
-                            fsops.unlink(stale, missing_ok=True)
+        """받는 폴더의 전용 임시 폴더(`<staging>/.rcm-part/`) 안을 비운다 — 링크는 따라가지 않고
+        그것만 지운다. 옮기는 이름 공간(`files/`) 안은 보지 않는다 — 거기 `.rcm-part` 라는 이름이
+        있으면 옛 메인이 준 파일이다(M-e)."""
+        folder = root / PART_FOLDER
+        if _is_link(folder) or (folder.exists() and not folder.is_dir()):
+            fsops.unlink(folder, missing_ok=True)
+            return
+        if not folder.is_dir():
+            return
+        for stale in folder.iterdir():
+            if _is_link(stale) or stale.is_file():
+                fsops.unlink(stale, missing_ok=True)
+
+    def _scratch(self) -> Path:
+        """받는 중인 파일을 두는 전용 폴더 — `files/` 밖이다. 링크나 폴더가 아니면 `OSError`."""
+        folder = self._staging() / PART_FOLDER
+        folder.mkdir(exist_ok=True)
+        if _is_link(folder) or not folder.is_dir():
+            raise OSError(f"{PART_FOLDER} is not a plain folder")
+        return folder
 
     def _checked_dest(self, rel: str, *, create: bool) -> Path:
         """`files/<rel>` — 그 위의 모든 폴더가 링크 · 재해석 지점이 아닌 폴더인지 한 단계씩 본다.
@@ -1031,6 +1037,15 @@ class HandoverRunner:
 
     def _download(self, rel: str, dest: Path) -> None:
         dest = self._checked_dest(rel, create=True)  # 받기 직전에 위의 폴더를 한 단계씩 본다(O3)
+        try:
+            scratch = self._scratch()
+        except OSError as e:
+            self._log(f"handover {self.hid}: the download folder cannot be trusted — {e}")
+            raise _Rollback(CODE_FETCH) from e
+        # 이 이름 공간(`files/`) 밖의 무작위 이름으로 받고 다 받은 뒤 제자리로 옮긴다 — 원본 이름과
+        # 부딪히지 않는다(M-e)
+        target = dest
+        dest = scratch / f"{secrets.token_hex(6)}.dl"  # mutcheck: win-download-beside-the-target
 
         def count(n: int) -> None:
             if self.deps.stopped():  # mutcheck: m13-copy-ignores-stop-per-chunk
@@ -1060,6 +1075,11 @@ class HandoverRunner:
         if got != theirs:
             fsops.unlink(dest, missing_ok=True)
             raise _Rollback(CODE_SUM)
+        try:
+            fsops.replace(dest, target)
+        except OSError as e:
+            self._log(f"handover {self.hid}: cannot place {rel} — {e.strerror or e}")
+            raise _Rollback(CODE_FETCH) from e
 
     def _do_copy(self) -> None:
         self._await(("copying", "draining", "sealed"))

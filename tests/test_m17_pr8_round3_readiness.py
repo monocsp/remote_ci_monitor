@@ -125,7 +125,7 @@ def test_o3_leftovers_in_the_part_folder_are_swept_and_a_link_there_is_not_follo
     bed.make_runner()
     bed.server_data.mkdir(parents=True, exist_ok=True)
     staging = bed.runner._staging()
-    folder = staging / "files" / "jobs" / ".rcm-part"
+    folder = staging / ".rcm-part"  # 4라운드 M-e: `files/` 밖의 전용 폴더다
     folder.mkdir(parents=True)
     (folder / "aaaaaaaaaaaa.part").write_bytes(b"half")
     (folder / "cccccccccccc").write_bytes(b"half too")  # 이 폴더 안은 이름을 가리지 않고 치운다
@@ -178,7 +178,7 @@ def test_o3_a_part_name_taken_by_someone_else_is_never_written_into_or_deleted(
     kept: list[bytes] = []
 
     def fetch(what, hid, dest, *, path=None, on_bytes=None):
-        taken = dest.parent / ".rcm-part" / "0123456789ab.part"
+        taken = dest.parent / "0123456789ab.part"  # 4라운드 M-e: 받는 자리가 전용 폴더다
         if not planted:
             taken.parent.mkdir(parents=True, exist_ok=True)
             taken.write_bytes(b"SOMEONE ELSE")  # 첫 받기 직전에 남이 그 이름을 먼저 차지했다

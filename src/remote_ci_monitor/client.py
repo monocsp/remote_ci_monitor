@@ -1390,7 +1390,8 @@ class WorkerClient:
         # 임시 파일은 받는 자리 옆의 전용 폴더에만 둔다(O3) — 받은 트리의 `foo.part` 와 섞이지 않고,
         # 이름이 짧아 긴 경로에서도 늘지 않는다. 늘 새 이름이라 남이 미리 놓은 것을 따라 쓰거나
         # 비우지 않는다(`xb` 는 있으면 실패)
-        folder = dest.parent / PART_FOLDER
+        # `dest` 가 이미 그 전용 폴더 안이면(러너가 옮기는 이름 공간 밖에서 받는다, M-e) 그대로 쓴다
+        folder = dest.parent if dest.parent.name == PART_FOLDER else dest.parent / PART_FOLDER
         folder.mkdir(exist_ok=True)
         if _is_link_or_reparse(folder) or not folder.is_dir():
             raise OSError(f"{PART_FOLDER} is not a plain folder — nothing is downloaded into it")

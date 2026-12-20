@@ -39053,6 +39053,19 @@ MUTANTS = (
             "tests/test_m17_pr8_round4_readiness.py::test_md_a_rule_restricted_to_another_local_address_is_not_prepared",
         ),
     ),
+    Mutant(
+        # M17 PR8 5라운드 M-e — 받는 파일을 옮기는 이름 공간 안에서 받는다
+        name="win-download-beside-the-target",
+        path="src/remote_ci_monitor/become.py",
+        old="""        dest = scratch / f"{secrets.token_hex(6)}.dl"  # mutcheck: win-download-beside-the-target
+""",  # noqa: E501
+        new="""        dest = target
+""",
+        tests=(
+            "tests/test_m17_pr8_round4_staging.py::test_me_files_named_like_the_temporary_folder_arrive",
+            "tests/test_m17_pr8_round4_staging.py::test_me_every_download_is_written_under_the_dedicated_folder_outside_files",
+        ),
+    ),
 )
 
 
