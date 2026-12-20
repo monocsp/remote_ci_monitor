@@ -981,6 +981,11 @@ class CoordinatorsMixin:
                 # 새 설정이 자리에 있는 채 옛 설정을 못 되돌릴 수도 있다 — 그러면 일반 지킴이가
                 # 부팅 때 새 설정을 띄운다. 되돌리기 **전에** 이 설정을 떠난 것으로 적어 둔다(G2)
                 prior_mark, marked = _mark_left_before_restoring(task_world, target, self.log)
+                # 표시를 못 썼으면 새 설정을 옆으로 치운다 — 못 되돌려도 부팅 때 뜨지 않게(K2)
+                # mutcheck: win-unmarked-incoming-config-stays-bootable
+                sidelined = (
+                    _sideline_incoming(target, hid, self.log) if task_world and not marked else None
+                )
                 if registering:
                     with contextlib.suppress(Exception):
                         _unregister_worker_service(target)  # mutcheck: m9-join-service-left-up
@@ -992,20 +997,30 @@ class CoordinatorsMixin:
                         fsops.unlink(target, missing_ok=True)
                 except OSError as e:
                     put_back = False
+                    if marked:
+                        after = " and this computer is marked as having left the worker role"
+                    elif sidelined is not None:
+                        after = f" (the new config was moved aside to {sidelined})"
+                    elif task_world:
+                        after = (
+                            "; the new config is still in place and may start "
+                            "at the next boot unless it is moved away"
+                        )
+                    else:
+                        after = ""
                     self.log(
                         f"merge {hid}: could not put the old worker config back ({e}) — the old "
                         "worker is not turned on again"
-                        + (
-                            " and this computer is marked as having left the worker role"
-                            if marked
-                            else ""
-                        )
+                        + after
                         + f"; move {aside if aside is not None else 'the old config'} back to "
                         f"{target} by hand, then run rcm setup --role worker"
                     )
                 else:
                     if marked:  # 되돌렸다고 읽었다 — 쓴 표시를 있던 것으로 돌린다
                         _restore_left_mark(prior_mark, self.log)
+                    if sidelined is not None:  # 치워 둔 새 설정은 토큰이 든 쓸모없는 파일이다
+                        with contextlib.suppress(OSError):
+                            fsops.unlink(sidelined, missing_ok=True)
                 # 설정을 되돌렸다고 **읽은 뒤에** 이전 상태를 돌려놓는다 — 되돌린 설정의 표시여야
                 # 한다. 못 되돌렸으면 켜지 않는다(M-g)
                 # mutcheck: win-merge-reactivates-without-the-old-config
@@ -1031,6 +1046,24 @@ def _mark_left_before_restoring(
         log(f"merge: could not mark the worker role as left before the restore ({e})")
         return None, False
     return prior, True
+
+
+def _sideline_incoming(target: Path, hid: str, log: Callable[[str], None]) -> Path | None:
+    """떠남 표시를 못 썼을 때 — 새 설정(`target`)을 같은 폴더의 다른 이름으로 옮겨 둔다(K2).
+    옛 설정을 못 되돌려도 그 자리가 비어 지킴이가 새 설정을 띄우지 못한다. 못 옮기면 None."""
+    if not target.exists():
+        return None
+    aside = Path(f"{target}.merge-failed-{hid}")
+    try:
+        n = 2
+        while aside.exists():
+            aside = Path(f"{target}.merge-failed-{hid}-{n}")
+            n += 1
+        fsops.replace(target, aside)
+    except OSError as e:
+        log(f"merge {hid}: could not move the new worker config aside ({e})")
+        return None
+    return aside
 
 
 def _restore_left_mark(prior: bytes | None, log: Callable[[str], None]) -> None:

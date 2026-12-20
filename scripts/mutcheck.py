@@ -39274,6 +39274,7 @@ MUTANTS = (
 """,
         tests=(
             "tests/test_m17_pr8_round6_cancel.py::test_g5_no_account_lookup_starts_after_the_task_xml_was_read_and_cancel_was_set",
+            "tests/test_m17_pr8_round7.py::test_k4_no_sid_read_starts_when_the_cancel_was_already_set",
         ),
     ),
     Mutant(
@@ -39383,7 +39384,7 @@ MUTANTS = (
         name="win-final-sync-deletes-by-old-spelling",
         path="src/remote_ci_monitor/become.py",
         old="""            # mutcheck: win-final-sync-deletes-by-old-spelling
-            if _windows_key(rel) not in landed:
+            if not self._is_landed_file(rel, landed.get(_windows_key(rel), ())):
 """,
         new="""            if True:
 """,
@@ -39414,6 +39415,107 @@ MUTANTS = (
 """,
         tests=(
             "tests/test_m17_pr8_round4_cancel.py::test_mb_a_cancelled_launchd_registration_starts_no_further_call",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 7라운드 K1 — 복사 파일이 인계가 쓰는 파일(handover-in.json · DB …)의 이름을 쓴다
+        name="win-copied-file-takes-a-control-file-name",
+        path="src/remote_ci_monitor/become.py",
+        old="""            # mutcheck: win-copied-file-takes-a-control-file-name
+            if kind == "files" and _reserved_root_name(text):
+""",
+        new="""            if False:
+""",
+        tests=(
+            "tests/test_m17_pr8_round7.py::test_k1_a_copied_file_cannot_take_the_name_of_a_handover_control_file",
+            "tests/test_m17_pr8_round7.py::test_k1_the_check_step_refuses_a_control_file_name_before_anything_is_received",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 7라운드 K2 — 떠남 표시를 못 썼는데도 새 설정을 옆으로 치우지 않는다
+        name="win-unmarked-incoming-config-stays-bootable",
+        path="src/remote_ci_monitor/coordinators.py",
+        old="""                # mutcheck: win-unmarked-incoming-config-stays-bootable
+                sidelined = (
+                    _sideline_incoming(target, hid, self.log) if task_world and not marked else None
+                )
+""",
+        new="""                sidelined = None
+""",
+        tests=(
+            "tests/test_m17_pr8_round7.py::test_k2_when_the_mark_cannot_be_written_the_incoming_config_is_moved_aside",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 7라운드 K2 — 못 옮기고 못 되돌렸는데 부팅 때 뜰 수 있다는 말을 로그에 안 적는다
+        name="win-merge-log-hides-a-bootable-incoming-config",
+        path="src/remote_ci_monitor/coordinators.py",
+        old="""                            "; the new config is still in place and may start "
+                            "at the next boot unless it is moved away"
+""",
+        new="""                            ""
+""",
+        tests=(
+            "tests/test_m17_pr8_round7.py::test_k2_the_log_says_the_incoming_config_may_start_at_the_next_boot",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 7라운드 K3 — 새 서버의 DB 파일을 못 보는 오류가 끝난 교체를 되돌리게 한다
+        name="win-unreadable-db-rolls-a-finished-handover-back",
+        path="src/remote_ci_monitor/become.py",
+        old="""        try:
+            # 파일을 보는 일도 이 안에서 한다 — 못 읽으면 모르는 것이다(K3)
+            # mutcheck: win-unreadable-db-rolls-a-finished-handover-back
+            if not db.is_file():
+                return False
+            conn = sqlite3.connect(str(db), timeout=2)
+""",
+        new="""        if not db.is_file():
+            return False
+        try:
+            conn = sqlite3.connect(str(db), timeout=2)
+""",
+        tests=(
+            "tests/test_m17_pr8_round7.py::test_k3_a_database_that_cannot_be_inspected_stops_the_runner_without_a_rollback",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 7라운드 K4 — 현재 SID 를 읽은 뒤 취소돼도 이름으로 적힌 계정을 풀이한다
+        name="win-account-lookup-after-sid-cancel",
+        path="src/remote_ci_monitor/install.py",
+        old="""            cancel_point()  # mutcheck: win-account-lookup-after-sid-cancel
+""",
+        new="""            pass
+""",
+        tests=(
+            "tests/test_m17_pr8_round7.py::test_k4_no_named_account_lookup_starts_when_the_cancel_came_during_the_sid_read",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 7라운드 K5 — 키만 같으면 한 파일로 보고 옛 이름 삭제를 미룬다
+        name="win-final-sync-spares-a-distinct-file",
+        path="src/remote_ci_monitor/become.py",
+        old="""                # mutcheck: win-final-sync-spares-a-distinct-file
+                if os.path.samefile(old, self._checked_dest(new, create=False)):
+""",
+        new="""                if True:
+""",
+        tests=(
+            "tests/test_m17_pr8_round7.py::test_k5_two_distinct_files_with_one_key_are_not_mistaken_for_a_rename",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 7라운드 K5 — 이름 키가 casefold 라 ß 와 ss 를 같은 파일로 본다
+        name="win-key-folds-like-casefold",
+        path="src/remote_ci_monitor/become.py",
+        old="""        up = ch_.upper()
+        out.append(up if len(up) == 1 else ch_)
+""",
+        new="""        out.append(ch_.casefold())
+""",
+        tests=(
+            "tests/test_m17_pr8_round7.py::test_k5_the_windows_key_does_not_fold_what_windows_keeps_apart",
+            "tests/test_m17_pr8_round7.py::test_k5_a_rename_to_a_name_with_another_spelling_keeps_both_when_windows_keeps_them_apart",
         ),
     ),
 )

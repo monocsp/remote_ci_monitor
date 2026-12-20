@@ -315,9 +315,19 @@ def _windows_name_problem(text: str) -> str | None:
     return None
 
 
+def _ordinal_upper(text: str) -> str:
+    """글자마다 대문자 하나로만 바꾼다 — Windows 의 순서 비교(`CompareStringOrdinal`)가 쓰는 단순
+    대문자 대응에 가깝다. `casefold` 는 `ß` 와 `ss` 를 같게 보지만 Windows 는 서로 다른 이름이다."""
+    out = []
+    for ch_ in text:
+        up = ch_.upper()
+        out.append(up if len(up) == 1 else ch_)
+    return "".join(out)
+
+
 def _windows_key(text: str) -> tuple[str, ...]:
     """Windows 가 같은 파일로 보는 이름 — 대소문자를 가리지 않고 끝의 점과 공백은 버려진다."""
-    return tuple(p.rstrip(". ").casefold() for p in text.split("/"))
+    return tuple(_ordinal_upper(p.rstrip(". ")) for p in text.split("/"))
 
 
 def windows_name_clash(names: list[str]) -> tuple[str, str] | None:
@@ -349,6 +359,21 @@ _DESTINATION_ROOTS = {
 }
 
 
+#: 인계가 대상 data_dir 바로 아래에 쓰는 파일(`handover-in.json` · 표식 · DB 와 곁 파일 · 키 ·
+#: 받는 폴더). 복사되는 파일이 같은 자리에 떨어지면 그 파일을 덮는다(K1). Windows 키로 견준다
+_RESERVED_ROOT_NAMES = frozenset(
+    _windows_key(n)[0] for n in ("handover-in.json", "handed-over.json", "pair.key")
+)
+_RESERVED_ROOT_PREFIXES = tuple(
+    _windows_key(n)[0] for n in ("rcm.sqlite3", "pair.key.tmp-", ".handover-")
+)
+
+
+def _reserved_root_name(text: str) -> bool:
+    first = _windows_key(text)[0]
+    return first in _RESERVED_ROOT_NAMES or first.startswith(_RESERVED_ROOT_PREFIXES)
+
+
 def windows_destination_problem(names: dict[str, Any]) -> tuple[str, str] | None:
     """Windows 대상에 놓일 모든 이름 공간(파일 · `ssh/` · 릴리스 비밀 · 자격 · 포함 파일)을 한꺼번에
     본다 — 드라이브 · 절대 경로 · 스트림 표시나 `..` 가 있거나, 대소문자 · 끝 점 · 끝 공백으로만
@@ -364,6 +389,10 @@ def windows_destination_problem(names: dict[str, Any]) -> tuple[str, str] | None
             why = _windows_name_problem(text)
             if why is not None or not text or text.startswith("/") or "\\" in text:
                 return text, why or "it cannot be placed here"
+            # 인계가 data_dir 에 쓰는 파일의 이름은 복사 파일이 쓸 수 없다(K1)
+            # mutcheck: win-copied-file-takes-a-control-file-name
+            if kind == "files" and _reserved_root_name(text):
+                return text, "it is a file the handover itself writes here"
             dest = f"{root}/{text}.token" if kind == "creds" else f"{root}/{text}"
             # 다른 공간의 같은 이름 — 둘 다 놓으면 나중 것이 덮는다
             # mutcheck: win-destination-ignores-cross-namespace-twin
@@ -1077,17 +1106,39 @@ class HandoverRunner:
             n += 1
             if n % 64 == 0:
                 write_json_private(self._manifest_path(), manifest)
-        landed = {_windows_key(r) for r in want} if self._windows() else set()
+        landed: dict[tuple[str, ...], list[str]] = {}
+        if self._windows():
+            for r in want:
+                landed.setdefault(_windows_key(r), []).append(r)
         for rel in [r for r in manifest if r not in want]:
             # Windows 는 대소문자 · 끝 점으로만 바뀐 이름을 같은 파일로 본다 — 새 이름으로 방금 받은
-            # 그 파일을 옛 이름으로 지우지 않는다(G1)
+            # 그 파일을 옛 이름으로 지우지 않는다. 키가 같아도 둘이 한 파일일 때만이다(G1 · K5)
             # mutcheck: win-final-sync-deletes-by-old-spelling
-            if _windows_key(rel) not in landed:
+            if not self._is_landed_file(rel, landed.get(_windows_key(rel), ())):
                 fsops.unlink(self._checked_dest(rel, create=False), missing_ok=True)
             del manifest[rel]
         write_json_private(self._manifest_path(), manifest)
         if phase == "copy":
             self._done = self._total
+
+    def _is_landed_file(self, rel: str, landed: Any) -> bool:
+        """옛 이름 `rel` 의 파일이 방금 받은 같은 키의 새 이름 파일과 **한 파일**인가(K5). 같은
+        키여도 폴더가 대소문자를 가리지 않을 때만 한 파일이다 — 아니면 옛것은 지운다. 확인하지
+        못하면 방금 받은 파일을 잃지 않으려 지우지 않는다."""
+        if not landed:
+            return False
+        old = self._checked_dest(rel, create=False)
+        for new in landed:
+            try:
+                # mutcheck: win-final-sync-spares-a-distinct-file
+                if os.path.samefile(old, self._checked_dest(new, create=False)):
+                    return True
+            except FileNotFoundError:
+                continue  # 지울 것이 없다
+            except OSError as e:
+                self._log(f"handover {self.hid}: cannot tell if {rel} is {new} ({e}) — kept")
+                return True
+        return False
 
     def _download(self, rel: str, dest: Path) -> None:
         dest = self._checked_dest(rel, create=True)  # 받기 직전에 위의 폴더를 한 단계씩 본다(O3)
@@ -1759,9 +1810,11 @@ class HandoverRunner:
         """새 서버가 이 교체를 끝냈다고 DB 에 적었나(live ② 의 `handover_done`) — 증명을 받았다는
         기록을 못 남기고 죽었어도 그 기록이 남는다(G4). 읽지 못하거나 다른 교체의 것이면 아니다."""
         db = self.server_data_dir / "rcm.sqlite3"
-        if not db.is_file():
-            return False
         try:
+            # 파일을 보는 일도 이 안에서 한다 — 못 읽으면 모르는 것이다(K3)
+            # mutcheck: win-unreadable-db-rolls-a-finished-handover-back
+            if not db.is_file():
+                return False
             conn = sqlite3.connect(str(db), timeout=2)
             try:
                 conn.execute("PRAGMA query_only=1")

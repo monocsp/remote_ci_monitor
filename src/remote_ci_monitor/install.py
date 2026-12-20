@@ -607,7 +607,11 @@ def _same_account(user: str) -> bool:
     cancel_point()  # mutcheck: win-account-lookup-after-cancel
     try:
         mine = SYSTEM.sid()
-        theirs = user if _SID_FORM.fullmatch(user) else SYSTEM.account_sid(user)
+        if _SID_FORM.fullmatch(user):
+            theirs = user
+        else:
+            cancel_point()  # mutcheck: win-account-lookup-after-sid-cancel
+            theirs = SYSTEM.account_sid(user)
     except OSError:
         return False
     return theirs.casefold() == mine.casefold()

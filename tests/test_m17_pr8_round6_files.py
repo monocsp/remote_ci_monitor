@@ -152,6 +152,12 @@ def test_g1_a_rename_that_only_changes_case_does_not_delete_the_new_file(
     runner = bed.make_runner()
     body = b"abc"
     sha = hashlib.sha256(body).hexdigest()
+    (tmp_path / "Probe").write_bytes(b"")
+    if (tmp_path / "probe").exists() is False:
+        # 대소문자를 구분하는 폴더(Linux)에서는 Windows 폴더를 흉내 낸다 — 이름만 대소문자로 다르면
+        # 한 파일이다. 마지막 동기화는 같은 파일일 때만 옛 이름 삭제를 미룬다(K5)
+        same = lambda a, b: str(a).lower() == str(b).lower()  # noqa: E731
+        monkeypatch.setattr(become.os.path, "samefile", same)
     phase_list = {"copy": ["shelf/Report.zip"], "final": ["shelf/report.zip"]}
     runner.client.handover_files = lambda hid, phase: [
         entry(n, len(body)) for n in phase_list[phase]
