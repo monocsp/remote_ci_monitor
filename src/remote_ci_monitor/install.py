@@ -439,6 +439,11 @@ def _differs_from_registered(
     if not pythonw:
         return f"cannot tell which pythonw.exe rcm registers, so the task {label} is unchecked"
     kind = "server" if role == "serve" else "worker"
+
+    def account_sid(name: str) -> str:
+        cancel_point()  # mutcheck: win-comparison-lookup-after-cancel
+        return SYSTEM.account_sid(name)
+
     forms = []
     for standby in (True, False):
         try:
@@ -451,9 +456,7 @@ def _differs_from_registered(
             )
         except ValueError as e:
             return f"the task {label} cannot be checked ({e})"
-        forms.append(
-            elevated.task_differences(facts, core_setup.task_facts(xml), SYSTEM.account_sid)
-        )
+        forms.append(elevated.task_differences(facts, core_setup.task_facts(xml), account_sid))
     if any(not words for words in forms):
         return None
     words = min(forms, key=len)
@@ -601,6 +604,7 @@ def _keeper_facts_of(label: str, raw: bytes) -> core_setup.TaskFacts:
 def _same_account(user: str) -> bool:
     if not user:
         return False
+    cancel_point()  # mutcheck: win-account-lookup-after-cancel
     try:
         mine = SYSTEM.sid()
         theirs = user if _SID_FORM.fullmatch(user) else SYSTEM.account_sid(user)

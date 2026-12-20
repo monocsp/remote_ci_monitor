@@ -39256,6 +39256,30 @@ MUTANTS = (
             "tests/test_m17_pr8_round6_merge.py::test_g6_a_scheduler_oserror_during_the_activation_carries_the_command",
         ),
     ),
+    Mutant(
+        # M17 PR8 6라운드 G5 — 취소가 걸린 뒤에도 계정 이름 풀이를 시작한다
+        name="win-account-lookup-after-cancel",
+        path="src/remote_ci_monitor/install.py",
+        old="""    cancel_point()  # mutcheck: win-account-lookup-after-cancel
+""",
+        new="""    pass
+""",
+        tests=(
+            "tests/test_m17_pr8_round6_cancel.py::test_g5_no_account_lookup_starts_after_the_task_xml_was_read_and_cancel_was_set",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 6라운드 G5 — 작업 비교의 계정 풀이 되부름이 취소를 보지 않는다
+        name="win-comparison-lookup-after-cancel",
+        path="src/remote_ci_monitor/install.py",
+        old="""        cancel_point()  # mutcheck: win-comparison-lookup-after-cancel
+""",
+        new="""        pass
+""",
+        tests=(
+            "tests/test_m17_pr8_round6_cancel.py::test_g5_the_comparison_callback_checks_the_cancel_flag_before_each_lookup",
+        ),
+    ),
 )
 
 
