@@ -164,7 +164,8 @@ Network permission is not granted) is never read as "nobody": setup searches aga
 seconds, twice, and if it is still blocked it says `cannot search this network: <error>` and asks
 for the role with no default answer (with no terminal it stops with exit 2). The same goes for
 a search that comes back empty inside WSL, where WSL 2 in NAT mode does not pass mDNS, so setup
-cannot say that nobody is there, and for Windows, which cannot be the main. Once a coordinator is
+cannot say that nobody is there, and for a Windows computer whose network setup rcm cannot be sure
+of (next paragraph). Once a coordinator is
 chosen there are no other questions (one lane unless `--lanes` says otherwise, the default
 service name). An existing config file or a missing `hashlib.scrypt` stops setup before the list
 is shown. It does not search when a `server.toml` already exists in the default config folder
@@ -173,12 +174,26 @@ flag (`--port`, `--bind`, `--data-dir`, `--advertise`) is given, or with `--role
 running it again on a machine that already is a main says so. A machine that already has a worker
 or client config (in the default folder, a broken link there, the file `--config` names,
 `./rcm.toml`, or `RCM_TOKEN`, `RCM_SERVER` and `RCM_WORKER_TOKEN` in the environment), an rcm
-service installed under any label, port 8787 in use, a system other than macOS or Linux (Cygwin
-and MSYS count as Windows), or a run with `--knock`, `--pair`, `--pool`, `--lanes` or `--by`
+service installed under any label, port 8787 in use, a system other than macOS, Linux or Windows
+(Cygwin and MSYS are not Windows here: they ask), or a run with `--knock`, `--pair`, `--pool`, `--lanes` or `--by`
 never becomes the main on its own: a blocked or empty search falls back to the role question.
 `--knock` and `--pair` runs search as often as the plain run does (three times, 10 seconds
 apart, saying why when blocked). WSL is recognised by the kernel name or by `WSL_DISTRO_NAME` or
 `WSL_INTEROP`.
+
+**A Windows computer as the first main.** An empty search on Windows is read as "nobody is there"
+only when rcm can tell that the search could have been answered. The search must have ended
+without an error, and every network rcm counts must be one it asked on: up, with an IPv4 address,
+not loopback, not a virtual or tunnel adapter (Tailscale, VPN, Hyper-V, WSL) and with a Private
+or Domain category. A Public network, or one Windows is still identifying (a default gateway but
+no profile yet), makes the answer unsure. For each of those networks' firewall profiles the
+firewall must be off or let multicast answers in (inbound rules and unicast responses not
+disabled by policy, no enabled inbound UDP block rule that applies to rcm's Python or to every
+program); a firewall of another maker, or a value that cannot be read, is unsure too. When it is
+unsure setup says why on stdout and asks for the role, with `coordinator-worker` as the default
+answer; with no terminal it stops with exit 2 and never makes the computer the main. Opening mDNS
+5353 in the firewall is not what is checked: it is the answer to the search that matters.
+
 The search ignores `0.0.0.0`, multicast and broadcast addresses, `localhost` and loopback
 addresses sent from another computer (also when they arrive as the server's host name), keeps at
 most 64 servers (answers that cannot be listed do not count) and 4 addresses per server, and
@@ -2720,13 +2735,24 @@ and comes back. This does not remove the worker service it installed for the new
 stop that yourself. Do this only when the new machine is really gone for good, because nothing
 checks that for you.
 
+**When the old coordinator is a Windows computer.** Its server task stays registered and keeps
+starting the server in the retired mode, as the service file does on Mac and Linux; if that
+computer is ever made the main again, setting up the server there replaces the retired one. What
+rcm did to the firewall and to the network category (the rules and the Private setting from
+`rcm setup`) is not undone at retirement, because that needs an administrator prompt the retiring
+server cannot ask for. The retirement writes a `revert-wanted` mark, says that the rules and the
+category are unchanged and that `rcm setup --revert-network` undoes them, and `rcm doctor` shows
+that on its `network` row. It never says they were reverted.
+
 ### What the new machine does
 
 Nobody types anything on the new machine. Its `rcm worker` hears from the old coordinator that it
 was chosen and runs the whole move itself; the steps are written to `handover-run.json` in the
 worker's data folder, so a worker that stops or restarts picks up where it was.
 
-1. **Check.** It refuses, and says why, when it is Windows (`target_windows`), runs another version
+1. **Check.** A Windows computer can be the new machine, and a Windows coordinator can hand over
+   to a Mac or Linux worker; the check no longer refuses Windows. It refuses, and says why, when it
+   runs another version
    (`target_version_differs`), has a clock more than an hour off (`target_clock_skew`), has too
    little free disk (`target_disk_short`: the files, twice the database and `min_free_bytes`),
    would overwrite another service on this machine (`target_would_overwrite_service`) or would

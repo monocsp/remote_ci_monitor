@@ -75,6 +75,20 @@ of a key bumps that number and is listed here.
   paths left). The file is attached as `rcmw-x86_64-pc-windows-msvc.exe` next to the macOS one, and
   `SHA256SUMS` has a line for each (`x86_64-pc-windows-msvc/rcmw.exe` is the one a coordinator serves).
   Neither the release nor the wheel is published unless both smoke tests pass. (M17)
+- **A Windows computer can be the first main, and a main can be handed over to or from Windows
+  (M17).** When the search finds nobody, a Windows computer becomes the main only when rcm can tell
+  the search could have been answered: it ended without an error, every network it counts (up, IPv4,
+  not loopback or a virtual or tunnel adapter) is Private or Domain, and the firewall for those
+  networks is off or lets the answers in. A Public network, a network Windows is still identifying,
+  a firewall of another maker, an inbound block rule that applies to rcm or a value that cannot be
+  read is unsure: setup says why and asks, with `coordinator-worker` as the default, and with no
+  terminal it stops with exit 2. The check of a handover target no longer refuses Windows
+  (`target_windows` is gone), the new machine's files are written as private files on Windows, and
+  the retired server binds its port exclusively. A Windows computer that retires as the main
+  leaves the `revert-wanted` mark: it says the firewall rules and the
+  network category are unchanged and that `rcm setup --revert-network` undoes them, and
+  `rcm doctor` shows that on its `network` row and reads the registered server task (missing,
+  disabled, another Python and unreadable are each told apart). (M17)
 
 ### Changed
 
