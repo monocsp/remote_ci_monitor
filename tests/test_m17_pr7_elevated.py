@@ -720,6 +720,7 @@ def recorded_state(pd, sec, *, ports=(8787,), mdns=True, profiles=None):
             "admin_key": {
                 "fingerprint": "SHA256:abc",
                 "pair_id": "p" * 32,
+                "inserted_at": "2026-12-01T00:00:00Z",
                 "expires_at": "2027-01-01T00:00:00Z",
             }
         },
@@ -881,7 +882,10 @@ def test_wm138_the_elevated_side_reads_the_record_and_nothing_a_user_can_write(
 def test_wm139_a_recorded_name_that_is_not_a_rule_rcm_makes_is_never_looked_up_or_removed(
     pd, sec, name
 ):
+    # R5(HIGH-8): 틀린 항목이 든 기록은 아무것도 고치지 않고 거절한다 — 그 이름으로 읽거나 지우지
+    # 않고, 기록도 그대로 둔다
     seed(pd, sec, {"worker_sid": ME, "firewall": {"rules": [{"name": name, "state": "created"}]}})
+    before = pd.file.read_bytes()
     world = FakeWorld()
     world.rules = {
         "rcm-tcp-8787": expected_rule("rcm-tcp-8787"),
@@ -889,8 +893,8 @@ def test_wm139_a_recorded_name_that_is_not_a_rule_rcm_makes_is_never_looked_up_o
     }
     out = go(pd, world, revert_request())
     assert not world.ops("firewall_remove") and not world.ops("firewall_rule")
-    assert out.code == 0 and any("rule name" in line for line in out.lines)
-    assert len(world.rules) == 2
+    assert out.code == 1 and any("rule name" in line for line in out.lines)
+    assert len(world.rules) == 2 and pd.file.read_bytes() == before
 
 
 @pytest.mark.parametrize(
@@ -1254,11 +1258,13 @@ def test_f3_a_setup_that_reverts_first_goes_on_but_ends_with_exit_1_and_the_mark
     assert len(record(pd)["network"]["profiles"]) == 1
 
 
-def test_f3_a_record_that_is_not_the_known_form_is_still_dropped(pd, sec):
+def test_f3_a_record_that_is_not_the_known_form_refuses_the_run(pd, sec):
+    # R5(HIGH-8): 옛 규칙은 알 수 없는 꼴의 항목을 지우고 0 으로 끝냈다 — 이제 고치지 않는다
     bad = {"guid": "{x}", "name": "n", "before": "Public", "after": "Private", "state": "changed"}
     recorded_state(pd, sec, ports=(), mdns=False, profiles=[bad])
+    before = pd.file.read_bytes()
     out = go(pd, FakeWorld(), revert_request())
-    assert out.code == 0 and "network" not in record(pd)
+    assert out.code == 1 and pd.file.read_bytes() == before
 
 
 def test_s9_a_network_change_that_never_finished_is_never_reverted_in_the_same_run(pd, sec):
@@ -1287,10 +1293,11 @@ def test_s9_a_network_change_that_never_took_effect_is_dropped(pd, sec):
 def test_s9_an_entry_without_the_changed_state_is_never_reverted_either(pd, sec):
     entry = {"guid": GUID, "name": SSID, "before": "Public", "after": "Private"}
     recorded_state(pd, sec, ports=(), mdns=False, profiles=[entry])
+    before = pd.file.read_bytes()
     world = FakeWorld()
     world.profile_list = [profile(name=SSID, category="Private")]
     out = go(pd, world, revert_request())
-    assert not world.ops("set_category") and out.code == 0 and "network" not in record(pd)
+    assert not world.ops("set_category") and out.code == 1 and pd.file.read_bytes() == before
 
 
 OTHER_GUID = "{00000000-0000-0000-0000-000000000009}"

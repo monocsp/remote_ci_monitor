@@ -892,9 +892,13 @@ def test_h12_a_malformed_known_section_refuses_and_leaves_the_file_untouched(pd,
 def test_h12_the_shape_check_names_the_section(pd, sec):
     assert installed.shape_problem({"v": 1, "network": {"profiles": {}}}) is not None
     assert "network" in installed.shape_problem({"v": 1, "network": {"profiles": {}}})
-    assert (
-        installed.shape_problem({"v": 1, "ssh": {"admin_key": {"fingerprint": "SHA256:x"}}}) is None
-    )
+    full = {
+        "fingerprint": "SHA256:x",
+        "pair_id": "0" * 32,
+        "inserted_at": "2026-12-16T01:00:00Z",
+        "expires_at": "2027-01-15T01:00:00Z",
+    }
+    assert installed.shape_problem({"v": 1, "ssh": {"admin_key": full}}) is None
     assert installed.shape_problem({"v": 1, "sshd": {"anything": [1]}}) is None
 
 

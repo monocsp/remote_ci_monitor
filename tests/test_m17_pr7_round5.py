@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import json
+import sys
 
 import pytest
 
@@ -709,3 +710,258 @@ def test_r5c_the_summary_names_each_networks_result(pd, sec):
         environ=pd.env,
     )
     assert out.networks == [{"guid": GUID, "name": SSID, "result": "restored"}]
+
+
+# ── 기록의 꼴(HIGH-8 · HIGH-12 · H7 · M9): 항목 하나하나를 계약대로 본다 ─────────────────────────
+
+GOOD_ADMIN_KEY = {
+    "fingerprint": "SHA256:abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ",
+    "pair_id": "0123456789abcdef0123456789abcdef",
+    "inserted_at": "2026-12-16T01:00:00Z",
+    "expires_at": "2027-01-15T01:00:00Z",
+}
+
+
+def good_profile(**kw) -> dict:
+    entry = {
+        "guid": GUID,
+        "name": "Cafe",
+        "before": "Public",
+        "after": "Private",
+        "state": "changed",
+    }
+    entry.update(kw)
+    return entry
+
+
+MALFORMED = [
+    pytest.param({"network": {"profiles": [5]}}, id="profile-not-an-object"),
+    pytest.param(
+        {"network": {"profiles": [good_profile(before="Private", after="Public")]}},
+        id="transition-private-to-public",
+    ),
+    pytest.param(
+        {"network": {"profiles": [good_profile(before="Public", after="Public")]}},
+        id="transition-public-to-public",
+    ),
+    pytest.param({"network": {"profiles": [good_profile(guid="{x}")]}}, id="profile-bad-guid"),
+    pytest.param({"network": {"profiles": [good_profile(name=5)]}}, id="profile-name-not-text"),
+    pytest.param({"network": {"profiles": [good_profile(name="")]}}, id="profile-name-empty"),
+    pytest.param({"network": {"profiles": [good_profile(state="weird")]}}, id="profile-state"),
+    pytest.param(
+        {"network": {"profiles": [{k: v for k, v in good_profile().items() if k != "state"}]}},
+        id="profile-no-state",
+    ),
+    pytest.param({"firewall": {"rules": [5]}}, id="rule-not-an-object"),
+    pytest.param(
+        {"firewall": {"rules": [{"name": "rcm-*", "state": "created"}]}}, id="rule-wildcard-name"
+    ),
+    pytest.param(
+        {"firewall": {"rules": [{"name": "rcm-tcp-8787", "state": "weird"}]}}, id="rule-state"
+    ),
+    pytest.param({"firewall": {"rules": [{"name": "rcm-tcp-8787"}]}}, id="rule-no-state"),
+    pytest.param({"firewall": {"rules": None}}, id="rules-null"),
+    pytest.param({"firewall": None}, id="firewall-null"),
+    pytest.param({"network": None}, id="network-null"),
+    pytest.param({"network": {"profiles": None}}, id="profiles-null"),
+    pytest.param({"ssh": None}, id="ssh-null"),
+    pytest.param({"ssh": {"admin_key": None}}, id="admin-key-null"),
+    pytest.param({"ssh": {"admin_key": {"fingerprint": "SHA256:x"}}}, id="admin-key-partial"),
+    pytest.param(
+        {"ssh": {"admin_key": {**GOOD_ADMIN_KEY, "expires_at": 5}}}, id="admin-key-expiry-not-text"
+    ),
+    pytest.param({"worker_sid": "someone"}, id="worker-sid-not-a-sid"),
+]
+
+
+@pytest.mark.parametrize("bad", MALFORMED)
+def test_r5d_the_shape_check_refuses_a_malformed_entry(bad):
+    assert installed.shape_problem({"v": 1, **bad}) is not None
+
+
+@pytest.mark.parametrize("bad", MALFORMED)
+@pytest.mark.parametrize("kind", ["revert", "setup"])
+def test_r5d_a_malformed_entry_refuses_the_run_and_leaves_the_file_untouched(pd, sec, bad, kind):
+    seed(pd, sec, {"worker_sid": ME, **bad})
+    before = pd.file.read_bytes()
+    world = World5()
+    req = revert_request() if kind == "revert" else request(port=8787)
+    out = go(pd, world, req)
+    assert out.code == 1 and pd.file.read_bytes() == before
+    assert not world.changed_anything()
+
+
+def test_r5d_a_well_formed_record_passes():
+    doc = {
+        "v": 1,
+        "worker_sid": ME,
+        "firewall": {
+            "rules": [
+                {"name": "rcm-tcp-8787", "state": "created"},
+                {"name": "rcm-mdns", "state": "adopted"},
+                {"name": "rcm-tcp-9000", "state": "intent"},
+            ]
+        },
+        "network": {"profiles": [good_profile(), good_profile(state="intent", name="Hotel")]},
+        "ssh": {"admin_key": GOOD_ADMIN_KEY},
+        "sshd": {"state": "installed", "anything": [1]},
+        "somethingnew": {"x": 1},
+    }
+    assert installed.shape_problem(doc) is None
+
+
+# ── 요약이 요청과 맞는지(HIGH-11) ─────────────────────────────────────────────────
+
+
+def summary_for(req, **kw) -> dict:
+    """요청이 시킨 일을 다 한 요약."""
+    finished = [f"the task {t.label}" for t in req.tasks]
+    if req.port is not None:
+        finished.append("the firewall rules")
+    if req.network:
+        finished.append("the network category")
+    if req.revert or req.mode == "revert":
+        finished.insert(0, "the revert")
+    doc = good_summary(
+        req.run_id,
+        finished=finished,
+        tasks={t.label: "running" for t in req.tasks},
+        changed=["x"],
+    )
+    doc.update(kw)
+    return doc
+
+
+def launch_with(pd, sec, req, **kw) -> elevated.Outcome:
+    seed(pd, sec, {"worker_sid": ME})
+    store_for(pd).write_result(summary_for(req, **kw))
+    return elevated.launch(req, run_elevated=Launcher(code=0), python="py", environ=pd.env)
+
+
+REQUESTS = {
+    "task+port": lambda: request(tasks=(spec(),), port=8787),
+    "revert": lambda: revert_request(),
+    "network": lambda: request(network=(change(),)),
+}
+
+
+@pytest.mark.parametrize("name", REQUESTS)
+def test_r5d_a_summary_that_did_all_it_was_asked_is_a_success(pd, sec, name):
+    out = launch_with(pd, sec, REQUESTS[name]())
+    assert out.code == 0 and not out.unknown, text_of(out)
+
+
+@pytest.mark.parametrize(
+    ("name", "bad"),
+    [
+        ("task+port", {"finished": []}),
+        ("task+port", {"finished": [f"the task {SERVER}"]}),
+        ("task+port", {"finished": ["the firewall rules"]}),
+        ("task+port", {"tasks": {}}),
+        ("task+port", {"tasks": {"another.task": "running"}}),
+        ("revert", {"finished": []}),
+        ("network", {"finished": []}),
+    ],
+    ids=lambda p: (
+        p if isinstance(p, str) else next(iter(p)) + "=" + repr(next(iter(p.values())))[:30]
+    ),
+)
+def test_r5d_a_done_summary_that_misses_what_was_asked_is_unknown(pd, sec, name, bad):
+    out = launch_with(pd, sec, REQUESTS[name](), **bad)
+    assert out.code == 1 and out.unknown and "result unknown" in text_of(out)
+
+
+def test_r5d_a_failed_summary_need_not_list_every_step(pd, sec):
+    req = request(tasks=(spec(),), port=8787)
+    out = launch_with(pd, sec, req, status="failed", failed=["it broke"], finished=[], tasks={})
+    assert out.code == 1 and not out.unknown
+
+
+# ── 작업 견주기(HIGH-12) ──────────────────────────────────────────────────────────
+
+
+def edited_task(old: str, new: str) -> bytes:
+    text = the_task_xml().decode("utf-16")
+    assert old in text, old
+    return b"\xff\xfe" + text.replace(old, new).encode("utf-16-le")
+
+
+def facts_of(raw: bytes):
+    from remote_ci_monitor.core import setup as core
+
+    return core.task_facts(raw)
+
+
+def differences_of(raw: bytes) -> list[str]:
+    return elevated.task_differences(facts_of(raw), facts_of(the_task_xml()), lambda name: ME)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("<Count>255</Count>", "<Count>1</Count>"),
+        ("<Interval>PT1M</Interval>", "<Interval>PT1H</Interval>"),
+        ("<Priority>5</Priority>", "<Priority>9</Priority>"),
+        ("</Exec>", "<WorkingDirectory>C:\\somewhere</WorkingDirectory></Exec>"),
+        ("<BootTrigger>", "<BootTrigger><Delay>PT5M</Delay>"),
+    ],
+    ids=["restart-count", "restart-interval", "priority", "working-directory", "trigger-delay"],
+)
+def test_r5d_a_task_that_differs_in_a_property_rcm_writes_is_not_the_same(old, new):
+    assert differences_of(edited_task(old, new)) != []
+
+
+def test_r5d_the_task_rcm_writes_has_no_differences_from_itself():
+    assert differences_of(the_task_xml()) == []
+
+
+def test_r5d_the_program_path_ignores_case_but_the_arguments_do_not():
+    assert differences_of(edited_task("pythonw.exe", "PYTHONW.EXE")) == []
+    assert differences_of(edited_task("--role serve", "--role SERVE")) == ["program"]
+    assert differences_of(edited_task("server.toml", "SERVER.TOML")) == ["program"]
+
+
+def test_r5d_the_keeper_replace_needs_every_other_property_to_match(pd, sec):
+    world = World5()
+    world.tasks[SERVER] = edited_task("<Count>255</Count>", "<Count>1</Count>").replace(
+        "server.toml".encode("utf-16-le"), "other.toml".encode("utf-16-le")
+    )
+    out = go(pd, world, request(tasks=(spec(replace=True),)))
+    assert out.code == 1 and not world.ops("task_create"), text_of(out)
+
+
+# ── 규칙이 이미 있다는 오류는 구조로만(MED) · 어댑터 없는 프로필은 오류(MED) ───────────────
+
+
+def test_r5d_the_new_rule_script_does_not_read_the_error_message_text():
+    from remote_ci_monitor import winnet
+
+    script = winnet.rule_script_new("rcm-tcp-8787", "rcm 8787", "TCP", 8787)
+    assert "already exists" not in script and "Exception.Message" not in script
+    assert "183" in script and winnet.DUPLICATE_MARK in script
+
+
+def test_r5d_the_profile_script_stops_on_a_profile_without_an_adapter():
+    from remote_ci_monitor import winnet
+
+    assert "throw" in winnet.profiles_script()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="real PowerShell")
+def test_r5d_a_connection_profile_without_an_adapter_is_an_error_not_a_shorter_list():
+    from remote_ci_monitor import winnet
+
+    def run(adapter: str) -> list[dict]:
+        shadow = (
+            "function Get-NetConnectionProfile { [pscustomobject]@{ InterfaceIndex = 7;"
+            " Name = 'Cafe'; NetworkCategory = 'Public' } }\n"
+            f"function Get-NetAdapter {{ param($InterfaceIndex, $ErrorAction) {adapter} }}\n"
+        )
+        script = winnet.profiles_script()
+        script = winnet.PREAMBLE + shadow + script[len(winnet.PREAMBLE) :]
+        return winnet.parse_profiles(winnet.Real()._ps(script))
+
+    found = run("[pscustomobject]@{ InterfaceGuid = '" + GUID + "' }")
+    assert [p["name"] for p in found] == ["Cafe"]
+    with pytest.raises(OSError):
+        run("$null")

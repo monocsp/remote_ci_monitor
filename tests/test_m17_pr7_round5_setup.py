@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import pytest
 
-from remote_ci_monitor import install
+from remote_ci_monitor import elevated, install
 from remote_ci_monitor.core import setup as core
 from test_m17_pr7_install import SERVER, task_bytes, wire  # noqa: F401 — `wire` fixture
 from test_m17_pr7_setup import Win, home  # noqa: F401 — `home` is a fixture
@@ -120,3 +120,59 @@ def test_r5b_an_old_config_that_cannot_be_read_asks_for_a_restart(home, tmp_path
     again = Win(tmp_path)
     assert again.setup("coordinator-worker", "--force", "all") == 0, again.text
     assert again.requests[0].restart is True
+
+
+# ── HIGH-11: 승격된 쪽이 작업 상태를 말하지 않았으면 등록만 됐다고 하지 않는다 ───────────────────
+
+
+def test_r5d_a_missing_task_state_is_not_reported_as_registered(home, tmp_path):  # noqa: F811
+    def silent(req):
+        return elevated.Outcome(0, ["registered the task"], done=["registered the task"])
+
+    win = Win(tmp_path, outcome=silent)
+    assert win.setup() == 0
+    assert "did not report" in win.text and "the server runs now" not in win.text, win.text
+    assert "was not started now" not in win.text
+
+
+# ── HIGH-12: 계획이 쓸 작업과 견주는 사실은 쓸 파일에서 읽는다 ───────────────────────────────────
+
+
+def planned_task(win: Win, **kw) -> bytes:
+    from test_m17_pr7_setup import LABEL, PYTHONW, SID
+
+    return core.task_xml(
+        command=PYTHONW,
+        arguments=core.keeper_arguments(win.config, "serve"),
+        user=SID,
+        label=LABEL,
+        role="server",
+        **kw,
+    )
+
+
+def test_r5d_the_planner_accepts_a_task_identical_to_the_one_it_would_write(home, tmp_path):  # noqa: F811
+    win = Win(tmp_path)
+    win.xml = planned_task(win)
+    assert win.setup() == 0, win.text
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("<Count>255</Count>", "<Count>1</Count>"),
+        ("<Priority>5</Priority>", "<Priority>9</Priority>"),
+    ],
+    ids=["restart-count", "priority"],
+)
+def test_r5d_the_planner_stops_on_a_task_that_differs_in_a_property_rcm_writes(
+    home,  # noqa: F811
+    tmp_path,
+    old,
+    new,
+):
+    win = Win(tmp_path)
+    text = planned_task(win).decode("utf-16").replace(old, new)
+    win.xml = b"\xff\xfe" + text.encode("utf-16-le")
+    assert win.setup() == 1 and win.requests == []
+    assert "settings" in win.text and not win.config.exists()
