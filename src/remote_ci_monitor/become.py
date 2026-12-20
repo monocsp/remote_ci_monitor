@@ -110,6 +110,8 @@ CODE_NOT_PREPARED = "target_windows_not_prepared"
 CODE_OLD_NOT_PREPARED = "handover_not_prepared"
 #: 서비스 단계가 이보다 오래 걸리면 되돌린다(초) — 하트비트가 살아 있어도 멈춘 단계를 끝낸다
 SERVICES_SECONDS = 120.0
+#: 되돌림이 막힌 서비스 호출을 기다리는 한도(초) — 그 뒤에는 포기하고 뒤늦은 끝을 되돌린다(R10)
+SERVICES_JOIN_SECONDS = 30.0
 
 
 def port_is_free(port: int) -> bool:
@@ -1171,14 +1173,24 @@ class HandoverRunner:
         `SERVICES_SECONDS` 가 지나면 `_Rollback` 이다(B2). 기다리는 동안 워커가 멈추는 중이면
         `_Stopped` — 단계를 적어 두었으니 다음에 같은 단계에서 이어 간다."""
         box: dict[str, BaseException] = {}
+        cancel = threading.Event()
+        self._svc_cancel = cancel
+        self._svc_abandoned = False
 
         def body() -> None:
+            if cancel.is_set():  # 시간이 끊은 세대는 시작하지도 않는다(R10)
+                return
             try:
                 call()
             except BaseException as e:  # noqa: BLE001 — 부르는 쪽에서 다시 던진다
                 box["error"] = e
+            if cancel.is_set() and self._svc_abandoned:
+                # 되돌림이 기다리다 포기한 뒤에야 호출이 끝났다 — 뒤늦은 시작을 곧 멈춘다(R10)
+                with contextlib.suppress(Exception):
+                    self.deps.end_task(self._server_label())
 
         thread = threading.Thread(target=body, name="rcm-handover-services", daemon=True)
+        self._svc_thread = thread
         thread.start()
         deadline = self.deps.mono_fn() + SERVICES_SECONDS
         while True:
@@ -1192,6 +1204,27 @@ class HandoverRunner:
                 raise _Stopped
         if "error" in box:
             raise box["error"]
+
+    def _settle_services(self) -> None:
+        """되돌림의 첫 일: 시간이 끊은 서비스 호출이 아직 돌면 끝나기를 `SERVICES_JOIN_SECONDS` 까지
+        기다린다. 끝난 뒤에야 작업을 멈추므로 되돌림 뒤에 몰래 뜨는 일이 없다. 그래도 안 끝나면
+        포기하고, 호출이 뒤늦게 끝날 때 스스로 멈추게 표시한다(R10)."""
+        thread = getattr(self, "_svc_thread", None)
+        if thread is None or not thread.is_alive():
+            return
+        self._svc_cancel.set()
+        deadline = self.deps.mono_fn() + SERVICES_JOIN_SECONDS
+        while thread.is_alive():
+            thread.join(0.01)
+            if not thread.is_alive():
+                return
+            if self.deps.mono_fn() >= deadline:  # mutcheck: win-rollback-does-not-wait-for-the-call
+                self._svc_abandoned = True
+                self._log(f"handover {self.hid}: the service call is still stuck — rolling back")
+                if not thread.is_alive():  # 포기를 적는 사이에 끝났다 — 직접 멈춘다
+                    self._svc_abandoned = False
+                return
+            self.deps.wait(1.0)
 
     def _do_services(self) -> None:
         from remote_ci_monitor import install
@@ -1425,6 +1458,7 @@ class HandoverRunner:
 
         if STEPS.index(self.state["step"]) < STEPS.index(STEP_SERVICES):
             return
+        self._settle_services()
         if self._windows():
             if self.state.get("task_touched"):  # mutcheck: win-rollback-deletes-prepared-task
                 with contextlib.suppress(Exception):

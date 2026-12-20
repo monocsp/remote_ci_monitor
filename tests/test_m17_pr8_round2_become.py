@@ -7,6 +7,10 @@
 
 from __future__ import annotations
 
+import threading
+
+import pytest
+
 from handover_support import fake_services  # noqa: F401
 from remote_ci_monitor import become, install
 from test_e2e_handover import srv  # noqa: F401
@@ -27,7 +31,7 @@ def test_r6_a_port_whose_rule_vanishes_after_the_check_is_not_started(win_target
 
 
 def test_r6_the_default_dependency_reads_the_live_rules(iso, monkeypatch):
-    monkeypatch.setattr(install, "prepared_ports_live", lambda *a, **k: [9100], raising=False)
+    monkeypatch.setattr(install, "prepared_ports_live", lambda *a, **k: [9100])
     assert become.RunnerDeps().prepared_ports() == [9100]
 
 
@@ -165,3 +169,67 @@ def test_r9_an_oserror_before_the_confirm_is_sent_still_rolls_back(srv, tmp_path
     bed.hooks["place:5"] = boom  # 확인을 보내기 한참 전이다
     assert bed.run() == "rolled_back"
     assert srv.marker() is None
+
+
+# ── R10: 시간이 끊은 서비스 호출은 되돌림 뒤에 몰래 작업을 띄우지 못한다 ────────────────────
+
+
+class Gate:
+    """`start_task` 를 문이 열릴 때까지 세운다. 일이 끝난 순서를 `events` 에 적는다."""
+
+    def __init__(self, events: list[str]) -> None:
+        self.events = events
+        self.gate = threading.Event()
+        self.entered = threading.Event()
+
+    def __call__(self, label, role, config) -> None:
+        self.entered.set()
+        self.gate.wait(30)
+        self.events.append("start-done")
+
+
+@pytest.fixture
+def gate():
+    box = Gate([])
+    yield box
+    box.gate.set()
+
+
+def services_threads() -> list[threading.Thread]:
+    return [t for t in threading.enumerate() if t.name == "rcm-handover-services"]
+
+
+def settle_services(timeout: float = 5.0) -> None:
+    for t in services_threads():
+        t.join(timeout)
+        assert not t.is_alive()
+
+
+def test_r10_a_rollback_waits_for_the_stuck_call_before_it_stops_the_task(
+    win_target, srv, tmp_path, gate, monkeypatch
+):
+    monkeypatch.setattr(become, "SERVICES_SECONDS", 5.0)
+    bed = windows_bed(tmp_path, srv, win_target)
+    bed.deps.start_task = gate
+    bed.deps.end_task = lambda label: gate.events.append("end")
+    # 되돌림이 시작되면 그 사이에 막힌 호출이 끝난다
+    bed.on_wait = lambda b: gate.gate.set() if any("rolling back" in m for m in b.logs) else None
+    assert bed.run() == "rolled_back"
+    gate.gate.set()  # 되돌림이 기다리지 않았다면 이제야 끝난다
+    settle_services()
+    assert gate.events == ["start-done", "end"]  # 멈추는 것이 띄우는 것보다 뒤다
+
+
+def test_r10_a_call_that_never_returns_is_undone_when_it_finally_finishes(
+    win_target, srv, tmp_path, gate, monkeypatch
+):
+    monkeypatch.setattr(become, "SERVICES_SECONDS", 5.0)
+    monkeypatch.setattr(become, "SERVICES_JOIN_SECONDS", 3.0)
+    bed = windows_bed(tmp_path, srv, win_target)
+    bed.deps.start_task = gate
+    bed.deps.end_task = lambda label: gate.events.append("end")
+    assert bed.run() == "rolled_back"  # 기다리다 포기하고 되돌렸다
+    assert gate.events == ["end"]
+    gate.gate.set()  # 막혔던 호출이 뒤늦게 끝난다
+    settle_services()
+    assert gate.events == ["end", "start-done", "end"]  # 뒤늦은 시작을 곧 다시 멈췄다
