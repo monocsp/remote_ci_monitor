@@ -35,6 +35,7 @@ from test_e2e_handover import (  # noqa: F401 — `srv` 는 픽스처
 )
 from test_m17_pr7_setup import PYTHONW, SID
 from test_m17_pr8_files import pc as fake_private  # noqa: F401 — 가짜 비공개 쓰기
+from test_m17_pr8_round1_prepare import FakeTasks
 
 windows_only = pytest.mark.skipif(sys.platform != "win32", reason="real Windows API")
 
@@ -72,6 +73,8 @@ def win_target(request, monkeypatch, iso, fake_services, srv) -> SimpleNamespace
         problem=None,
         ports=list(range(8787, 8987)),
         record_error=None,
+        elevated=[],  # 승인(UAC)을 부르려던 흔적 — 늘 비어 있어야 한다(R1)
+        sched=FakeTasks(),  # 진짜 작업 스케줄러에 닿지 않는다 — 부른 schtasks 가 여기 남는다
     )
     seen.sid = winapi.user_sid() if sys.platform == "win32" else SID  # 진짜 접근 목록은 진짜 SID
     monkeypatch.setattr(rcm_setup, "find_pythonw", lambda: PYTHONW)
@@ -86,6 +89,7 @@ def win_target(request, monkeypatch, iso, fake_services, srv) -> SimpleNamespace
         raise AssertionError("a handover removed a service — it must never delete a task")
 
     def forbidden(*a, **k):
+        seen.elevated.append(a)
         raise AssertionError("a handover asked for the administrator step")
 
     def start(label, role, config):
@@ -101,6 +105,22 @@ def win_target(request, monkeypatch, iso, fake_services, srv) -> SimpleNamespace
             raise seen.record_error
         return list(seen.ports)
 
+    sched = seen.sched
+    for name, value in (  # 이미 가짜인 `scan` 은 두고, 작업 스케줄러에 닿는 것만 바꾼다
+        ("run", sched.run),
+        ("task_xml", sched.xml),
+        (
+            "task_state",
+            lambda label: sched.state.get(label, "Ready" if label in sched.tasks else None),
+        ),
+        ("sid", lambda: seen.sid),
+        ("account_sid", lambda name: seen.sid),
+        ("rcm_python", lambda command: True),
+        ("pythonw", lambda: PYTHONW),
+        ("system_folder", lambda: r"C:\Windows\System32"),
+        ("sleep", lambda seconds: None),
+    ):
+        monkeypatch.setattr(install.SYSTEM, name, value)
     monkeypatch.setattr(install, "register_service", register)
     monkeypatch.setattr(install, "remove_service", remove)
     monkeypatch.setattr(install.SYSTEM, "elevate", forbidden)

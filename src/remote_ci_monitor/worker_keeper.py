@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import json
 import os
 import subprocess
 import sys
@@ -62,6 +63,79 @@ def activation_file(
     return paths.state_dir(environ=environ, home=home, xdg=False, name=name) / name
 
 
+#: 그 역할을 떠났다는 표시 — 상태 폴더의 `standby-left-<역할>`. 새 메인이 된 컴퓨터의 옛 워커 작업이
+#: 부팅 때 다시 워커로 뜨지 않게 한다(R1). 설정 파일이 그 뒤로 바뀌면(다시 설치 · 다시 서브가 됨)
+#: 낡은 표시이므로 읽지 않는다
+LEFT_PREFIX = "standby-left-"
+
+
+def _left_file(
+    role: str, *, environ: Mapping[str, str] | None = None, home: Path | None = None
+) -> Path:
+    if role not in ROLES:
+        raise ValueError(f"the role {role!r} is not one of {', '.join(ROLES)}")
+    name = LEFT_PREFIX + role
+    return paths.state_dir(environ=environ, home=home, xdg=False, name=name) / name
+
+
+def _fingerprint(config: str | Path) -> list[int] | None:
+    try:
+        st = Path(config).stat()
+    except OSError:
+        return None
+    return [st.st_size, st.st_mtime_ns]
+
+
+def _write_private(path: Path, data: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if winapi.IS_WINDOWS:
+        winfiles.write_private(path, data)
+        return
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    fd = os.open(tmp, os.O_CREAT | os.O_TRUNC | os.O_WRONLY, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as out:
+            out.write(data)
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+        raise
+
+
+def leave(
+    role: str,
+    config: str | Path,
+    *,
+    environ: Mapping[str, str] | None = None,
+    home: Path | None = None,
+) -> None:
+    """이 컴퓨터가 `role` 을 떠났다 — 지킴이(보통이든 대기든)가 지금의 `config` 로는 더 띄우지
+    않는다. 활성 표시도 지운다. 쓰지 못하면 `OSError`."""
+    doc = json.dumps({"config": str(config), "fingerprint": _fingerprint(config)})
+    _write_private(_left_file(role, environ=environ, home=home), doc.encode("utf-8"))
+    deactivate(role, environ=environ, home=home)
+
+
+def is_left(
+    role: str,
+    config: str | Path,
+    *,
+    environ: Mapping[str, str] | None = None,
+    home: Path | None = None,
+) -> bool:
+    """`config` 가 떠난 뒤 그대로인가. 읽지 못하거나 설정이 바뀌었으면 아니다."""
+    try:
+        doc = json.loads(_left_file(role, environ=environ, home=home).read_text(encoding="utf-8"))
+    except (OSError, ValueError, paths.Moving):
+        return False
+    if not isinstance(doc, dict) or not _same_config(str(doc.get("config", "")), str(config)):
+        return False
+    return doc.get("fingerprint") == _fingerprint(config)
+
+
 def _same_config(a: str, b: str) -> bool:
     def fold(text: str) -> str:
         return os.path.normcase(os.path.normpath(text))
@@ -78,24 +152,9 @@ def activate(
 ) -> None:
     """대기 작업이 `config` 로 뜨도록 켠다 — 이 계정만 여는 파일에 설정 경로를 적는다. 쓰지 못하면
     `OSError`."""
-    path = activation_file(role, environ=environ, home=home)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    data = str(config).encode("utf-8")
-    if winapi.IS_WINDOWS:
-        winfiles.write_private(path, data)
-        return
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    fd = os.open(tmp, os.O_CREAT | os.O_TRUNC | os.O_WRONLY, 0o600)
-    try:
-        with os.fdopen(fd, "wb") as out:
-            out.write(data)
-            out.flush()
-            os.fsync(out.fileno())
-        os.replace(tmp, path)
-    except BaseException:
-        with contextlib.suppress(OSError):
-            tmp.unlink()
-        raise
+    _write_private(activation_file(role, environ=environ, home=home), str(config).encode("utf-8"))
+    with contextlib.suppress(OSError):  # 다시 그 역할이 된다 — 떠났다는 낡은 표시를 거둔다
+        _left_file(role, environ=environ, home=home).unlink(missing_ok=True)
 
 
 def deactivate(
@@ -254,6 +313,9 @@ def run(
         # mutcheck: win-standby-keeper-starts-without-activation
         if standby and not is_active(role, config, environ=source, home=Path(profile)):
             return 0
+        # mutcheck: win-left-worker-keeper-restarts
+        if is_left(role, config, environ=source, home=Path(profile)):
+            return 0  # 새 메인이 된 컴퓨터의 옛 워커 — 그 역할은 끝났다(R1)
         place = paths.logs_dir(environ=source, home=Path(profile))
         log = Log(place / (SERVER_LOG if role == "serve" else paths.KEEPER_LOG))
     except paths.Moving:

@@ -40,14 +40,19 @@ from remote_ci_monitor.core import handover as ch
 from remote_ci_monitor.core import pairing as cpair
 from remote_ci_monitor.core.model import DEFAULT_POOL
 from remote_ci_monitor.core.pairing import derive_pair_secret
+from remote_ci_monitor.core.setup import TASK as TASK_MANAGER
 from remote_ci_monitor.core.status import iso
 from remote_ci_monitor.handover import (
     BEFORE_SUFFIX,
     _api_error,
     _config_guard,
     _manager,
+    _not_prepared,
+    activate_worker_task,
     config_folder,
     ensure_revert_mark,
+    leave_worker_role,
+    note_network_unchanged,
     read_marker,
     worker_config_path,
     worker_service_label,
@@ -529,6 +534,9 @@ class CoordinatorsMixin:
             raise _api_error(400, 'body must be {"url": "http://<host>:<port>"}')
         now = self.now_fn()
         hid = _new_id()
+        why = self.handover_windows_problem()  # type: ignore[attr-defined]
+        if why is not None:  # Windows 메인은 승인 없이 서브가 될 준비가 돼 있어야 한다(D1 · R2)
+            raise _not_prepared(why)
         with self.store.handover_tx() as tx:
             if tx.row is not None:
                 raise _api_error(409, "a handover is already in progress", code="handover_active")
@@ -617,6 +625,8 @@ class CoordinatorsMixin:
         others = [s for s in servers if not s["same_identity"]]
         if not others or self._merge_busy or self._merge_doc is not None:
             return
+        if self.handover_windows_problem() is not None:  # type: ignore[attr-defined]
+            return  # 승인 없이 서브가 될 수 없는 Windows 메인은 스스로 합치지 않는다(R2)
         counts = self.store.merge_counts()
         empty = (  # mutcheck: m9-auto-merge-nonempty
             counts["jobs"] == 0
@@ -794,6 +804,8 @@ class CoordinatorsMixin:
         self._merge_info = None
         self._handover_retired_here = True  # type: ignore[attr-defined]
         self.log(f"merge {hid}: this computer is now a worker of {to_url}")
+        # Windows: 규칙과 망 범주는 그대로다 — 표시와 되돌리는 명령을 은퇴와 똑같이 남긴다(R2)
+        note_network_unchanged(self.log, self.config.data_dir)
         self._changed()  # type: ignore[attr-defined]
         self._finished("retired", None)  # type: ignore[attr-defined]
 
@@ -811,7 +823,7 @@ class CoordinatorsMixin:
             to_url=to_url,
             token=doc["token"],
             pair_secret=doc["pair_secret"],
-            lanes=config.server.lanes,
+            lanes=max(1, int(config.server.lanes)),  # 서버만 돌던 컴퓨터는 0 이다(B4)
             name=doc["name"],
             data_dir=str(worker_data),
         )
@@ -822,6 +834,11 @@ class CoordinatorsMixin:
         # mutcheck: m9-join-marker-checked-late
         if read_marker(data_dir) is not None:  # 서비스를 건드리기 전에 본다(표식이 맨 끝이다)
             raise OSError("handed-over.json already exists")
+        why = self.handover_windows_problem()  # type: ignore[attr-defined]
+        if why is not None:  # 승낙을 기다리는 사이 준비가 사라졌다 — 설정을 쓰기 전에 멈춘다(R2)
+            raise OSError(
+                f"this computer cannot become a worker without administrator rights: {why}"
+            )
         with _config_guard(target, self.log):
             aside = None
             if target.exists():
@@ -856,6 +873,9 @@ class CoordinatorsMixin:
                 if aside is not None:
                     with contextlib.suppress(OSError):
                         fsops.replace(aside, target)
+                if registering and _manager() == TASK_MANAGER:
+                    # 설정을 되돌린 **뒤에** 떠났다고 적는다 — 되돌린 설정에 대한 표시여야 한다
+                    leave_worker_role(worker_service_label(), target, self.log)
                 raise
 
 
@@ -870,6 +890,12 @@ def _register_worker_service(config: ServerConfig, target: Path) -> None:
     if manager is None:
         raise OSError("no service manager on this computer — cannot start the worker service")
     label = worker_service_label()
+    if manager == core_setup.TASK:  # Windows: 미리 등록된 작업을 켜고 띄운다 — 등록 · 승인 없이(R2)
+        try:
+            activate_worker_task(label, target)
+        except install.ServiceError as e:
+            raise OSError(str(e)) from None
+        return
     rcm, _ = rcm_setup.find_rcm()
     home = install.SYSTEM.home()
     log_file = rcm_setup.service_log_dir(manager, home) / core_setup.log_file_name(label)
@@ -894,6 +920,12 @@ def _unregister_worker_service() -> None:
 
     manager = _manager()
     if manager is None:
+        return
+    if manager == TASK_MANAGER:  # Windows: 작업은 지우지 않는다 — 꺼 두고 멈추기만 한다(R2)
+        from remote_ci_monitor import worker_keeper
+
+        worker_keeper.deactivate("worker")
+        install.end_owned_task(worker_service_label())
         return
     install.remove_service(worker_service_label(), manager=manager)
 

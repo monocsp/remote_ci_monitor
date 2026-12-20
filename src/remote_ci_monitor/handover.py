@@ -521,20 +521,33 @@ def become_sub(
     return True
 
 
+def activate_worker_task(label: str, target: Path) -> None:
+    """Windows: 미리 등록된 워커 작업을 켜고 승인 없이 띄운다(D1). 교체의 은퇴 · 시작할 때 이어
+    하기 · 합치기가 모두 이 하나를 쓴다. 준비가 맞지 않으면 `ServiceError` 다. 활성 표시는 `/Run`
+    직전에 쓴다 — 쓴 뒤 `/Run` 이 안 돼도 설정은 놓였으므로 다음 부팅에 뜬다(R4)."""
+    from remote_ci_monitor import install, worker_keeper
+
+    why = install.prepared_task_problem(label, role="worker", config=target)
+    if why is not None:
+        raise install.ServiceError(why)
+    worker_keeper.activate("worker", target)  # mutcheck: win-activation-mark-not-written
+    install.start_prepared_task(label, role="worker", config=target)
+
+
 def _activate_worker_task(
     hid: str, label: str, target: Path, to_url: str, data_dir: Path, log: Callable[[str], None]
 ) -> bool:
     """Windows: 미리 등록된 워커 작업을 승인 없이 띄운다(D1). 못 띄우면 복구 방법을 로그에 남기고
-    거짓이다 — 예외로 서버를 끝내지 않는다."""
+    거짓이다 — 예외로 서버를 끝내지 않는다. 스케줄러가 권한 오류 같은 `OSError` 로 답해도 같다(R3):
+    1 로 끝나 지킴이가 되풀이해 띄우는 길이 아니다."""
     from remote_ci_monitor import install
     from remote_ci_monitor.core import setup as core_setup
 
-    why = install.prepared_task_problem(label, role="worker", config=target)
-    if why is None:
-        try:  # mutcheck: win-retirement-activation-raises
-            install.start_prepared_task(label, role="worker", config=target)
-        except install.ServiceError as e:
-            why = str(e)
+    why = None
+    try:  # mutcheck: win-retirement-activation-raises
+        activate_worker_task(label, target)
+    except (install.ServiceError, OSError) as e:
+        why = str(e) or type(e).__name__
     if why is not None:
         log(
             f"handover {hid}: could not start the worker task ({why}); the worker config is "
@@ -683,16 +696,50 @@ def _undo(
     manager = _manager()
     if manager is not None:
         from remote_ci_monitor import install
+        from remote_ci_monitor.core import setup as core_setup
 
+        if manager == core_setup.TASK:  # 작업은 지우지 않는다 — 멈추기만 한다(R1)
+            leave_worker_role(worker_service_label(), worker_config_path(config), log)
+            return
         with contextlib.suppress(Exception):  # 옛 워커 서비스가 없을 수도 있다
             install.remove_service(worker_service_label(), manager=manager)
 
 
-def finish_live_services(infile: dict[str, Any], log: Callable[[str], None]) -> None:
-    """live ③ — B 의 옛 워커 서비스를 내린다(결정 595, 약속 O). 여러 번 해도 같다."""
+def leave_worker_role(label: str, worker_config: Path, log: Callable[[str], None]) -> None:
+    """Windows: 이 컴퓨터가 서브(워커)를 그만둔다 — 작업은 **지우지 않는다**. 다음 은퇴 때 쓸 대기
+    작업이기 때문이다(D1). 작업이 다시 워커로 뜨지 않게 하는 것이 먼저고(활성 표시를 지우고 떠났다는
+    표시를 쓴다) 그다음에 rcm 의 작업이면 사용자 권한으로 `/End` 하고 멈췄다고 읽는다. 승인은 부르지
+    않는다 — 멈추지 못하면 손으로 하는 법을 로그에 남긴다. 여러 번 해도 같다(R1)."""
+    from remote_ci_monitor import install, paths, worker_keeper
+
+    try:
+        worker_keeper.leave("worker", worker_config)
+    except (OSError, paths.Moving) as e:
+        log(f"could not mark the worker role as left ({e}) — it may start again at the next boot")
+    try:
+        install.end_owned_task(label)
+    except Exception as e:  # noqa: BLE001 — 서버가 live 가 되는 것을 막지 않는다
+        log(
+            f"could not stop the old worker task ({e}); stop it with `schtasks /End /TN {label}` — "
+            "it is not deleted, it is the standby for the next handover"
+        )
+
+
+def finish_live_services(
+    infile: dict[str, Any], log: Callable[[str], None], worker_config: Path | None = None
+) -> None:
+    """live ③ — B 의 옛 워커 서비스를 내린다(결정 595, 약속 O). 여러 번 해도 같다. Windows 는 작업을
+    지우지 않고 멈추기만 한다(D1, `leave_worker_role`)."""
     label = infile.get("worker_service")
     manager = _manager()
     if not isinstance(label, str) or not label or manager is None:
+        return
+    from remote_ci_monitor.core import setup as core_setup
+
+    if (
+        manager == core_setup.TASK and worker_config is not None
+    ):  # mutcheck: win-live-removes-the-task
+        leave_worker_role(label, worker_config, log)
         return
     from remote_ci_monitor import install
 
@@ -1783,7 +1830,7 @@ class HandoverMixin:
                     tx.clear()
             self._stage("live_row_cleared")
             # mutcheck: m9-live-resume-skips-old-worker
-            finish_live_services(infile, self.log)  # ③
+            finish_live_services(infile, self.log, worker_config_path(self.config))  # ③
             with contextlib.suppress(OSError):  # ④
                 fsops.unlink(in_file_path(data_dir))
             self._changed()

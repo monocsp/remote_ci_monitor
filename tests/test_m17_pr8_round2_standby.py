@@ -182,6 +182,34 @@ def test_r7_a_task_of_another_config_or_role_is_not_a_twin():
     )  # 같은 꼴은 쌍둥이가 아니다
 
 
+def test_r1_a_plain_keeper_of_a_role_the_computer_left_starts_nothing(tmp_path, khome):
+    cfg = tmp_path / "worker.toml"
+    cfg.write_text("server = 'http://old'" + chr(10), encoding="utf-8")
+    worker_keeper.leave("worker", str(cfg), **at(khome))
+    spawner = Spawner(Clock(), [(0.0, 0)])
+    assert keep(tmp_path, spawner, str(cfg), khome, role="worker") == 0
+    assert spawner.started == []  # 새 메인이 된 컴퓨터의 옛 워커는 부팅 때 다시 뜨지 않는다
+
+
+def test_r1_a_left_role_comes_back_when_its_config_is_written_again_or_it_is_activated(
+    tmp_path, khome
+):
+    cfg = tmp_path / "worker.toml"
+    cfg.write_text("server = 'http://old'" + chr(10), encoding="utf-8")
+    worker_keeper.leave("worker", str(cfg), **at(khome))
+    assert worker_keeper.is_left("worker", str(cfg), **at(khome))
+    cfg.write_text(
+        "server = 'http://new-coordinator'" + chr(10), encoding="utf-8"
+    )  # 다시 서브가 됐다
+    assert not worker_keeper.is_left("worker", str(cfg), **at(khome))
+    spawner = Spawner(Clock(), [(0.0, 0)])
+    assert keep(tmp_path, spawner, str(cfg), khome, role="worker") == 0
+    assert len(spawner.started) == 1
+    worker_keeper.leave("worker", str(cfg), **at(khome))
+    worker_keeper.activate("worker", str(cfg), **at(khome))  # 켜면 떠났다는 표시를 거둔다
+    assert not worker_keeper.is_left("worker", str(cfg), **at(khome))
+
+
 # ── R5: 준비됐다는 것은 PR7 의 비교가 같다고 본다는 뜻이다 ──────────────────────────────
 
 from remote_ci_monitor import install  # noqa: E402

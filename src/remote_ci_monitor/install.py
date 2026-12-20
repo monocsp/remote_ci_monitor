@@ -482,6 +482,27 @@ def end_prepared_task(label: str) -> None:
         )
 
 
+def end_owned_task(label: str) -> bool:
+    """이 계정의 rcm 지킴이 작업이면 `/End` 하고 멈췄다고 읽는다 — 지우지도 승인을 부르지도 않는다.
+    남의 작업이거나 없으면 아무것도 하지 않고 False 다. 멈췄다고 읽지 못하면 `ServiceError`.
+    메인이 된 컴퓨터가 옛 워커 작업을 멈출 때 쓴다(R1)."""
+    _task_label(label)
+    try:
+        raw = SYSTEM.task_xml(label)
+    except OSError as e:
+        raise ServiceError(f"cannot read the task {label} ({e}); it was not stopped") from None
+    if raw is None:
+        return False
+    try:
+        facts = _keeper_facts(raw)
+    except ServiceError:
+        return False
+    if not SYSTEM.rcm_python(facts.command) or not _same_account(facts.user):
+        return False
+    end_prepared_task(label)
+    return True
+
+
 def _remove_task(label: str, from_inside: bool) -> None:
     """이 계정의 rcm 지킴이 작업이면 멈추고(안에서 부르면 빼고) `/Delete`. 낯선 것은 거절."""
     _task_label(label)
