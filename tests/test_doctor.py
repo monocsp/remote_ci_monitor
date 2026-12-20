@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import plistlib
+import sys
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -19,6 +20,11 @@ from remote_ci_monitor.config import Probe
 from remote_ci_monitor.core import capability as cap
 from remote_ci_monitor.core import doctor as dc
 from remote_ci_monitor.core.model import Preset
+
+posix_script = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="the test writes and runs a #!/bin/sh script (no shebang on Windows)",
+)
 
 
 def facts(missing=(), workspace=(), passthrough=()) -> dict[str, Any]:
@@ -288,6 +294,7 @@ def test_container_is_unknown_without_markers_or_an_answer():
     assert linux_facts({}, marker=True)["container"] is True
 
 
+@posix_script
 def test_systemd_detect_virt_says_none_with_exit_1_and_that_is_an_answer(tmp_path: Path):
     """`systemd-detect-virt -c` 는 컨테이너가 아니면 `none` 을 찍고 1 로 끝난다. 그 답을 버리면
     보통 리눅스 머신이 모두 「모름」이 된다."""
@@ -313,6 +320,7 @@ def test_td54_host_fact_commands_run_with_lang_c():
     assert {argv for argv, _env in run.calls} <= allowed
 
 
+@posix_script
 def test_td54_probes_do_not_get_lang_c(tmp_path):
     probe_bin = tmp_path / "show-lang"
     probe_bin.write_text('#!/bin/sh\necho "lang=$LANG"\n')
@@ -375,7 +383,7 @@ def _server_toml(tmp_path: Path, tools: str, *, probes: str = "") -> Path:
     p = tmp_path / "server.toml"
     p.write_text(
         f"""[server]
-data_dir = "{tmp_path / "data"}"
+data_dir = "{(tmp_path / "data").as_posix()}"
 
 [[presets]]
 name = "app"
@@ -537,6 +545,7 @@ def test_x_bidi_tools_keep_plain_spaces_at_either_end(tmp_path):
     assert cfg.tools[0].install["darwin"] == "  brew install x  "
 
 
+@posix_script
 def test_x_python_the_service_interpreter_is_read_from_the_rcm_script(tmp_path):
     """rcm 콘솔 스크립트의 `#!` 줄 · pip 의 sh 트램펄린 · `env python3` 에서 서비스의 Python 을
     읽는다. 읽을 수 없으면 None(다른지 모른다)이다(P6 GAP X-python)."""
@@ -583,6 +592,7 @@ def test_dp1_a_quoted_trampoline_path_with_spaces_is_read_whole(tmp_path):
     assert doctor.service_interpreter(str(rcm), None) is None
 
 
+@posix_script
 def test_dp2_an_unquoted_trampoline_and_a_plain_shebang_are_read_as_before(tmp_path):
     """과잉 교정 막기: 따옴표 없는 트램펄린(빈칸 없는 긴 경로)과 빈칸 없는 `#!` 줄은 전처럼 읽는다.
     빈 트램펄린은 모름(None)이다."""

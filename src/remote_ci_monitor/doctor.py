@@ -649,6 +649,100 @@ def sampler_requirement(env: Mapping[str, str], platform: str) -> dict[str, Any]
     return requirement("host sampler", "warn", detail, "host load and admission")
 
 
+#: Windows 서버 작업 행의 이름(M17 §4.6)
+SERVER_TASK_ROW = "server task"
+SERVER_TASK_NEEDED = "the server starting at logon"
+
+
+def server_task_requirement(
+    label: str,
+    raw: bytes | OSError | None,
+    state: str | None,
+    *,
+    staged_argv: list[str] | None,
+    rcm_python: Callable[[str], bool],
+) -> dict[str, Any]:
+    """등록된 서버 작업(Windows)을 읽은 행. `raw` 는 작업 XML — 없으면 None, 못 읽었으면 그 오류다.
+    가정하지 않고 읽은 것만 말한다: 없음 · 꺼짐 · 다른 파이썬 · 다른 명령은 경고, 못 읽음은 모름.
+    `staged_argv` 는 setup 이 쓴 작업 파일의 명령(있으면 등록된 것과 견준다)."""
+    if isinstance(raw, OSError):
+        detail = f"cannot read the registered task {label}: {type(raw).__name__}"
+        return requirement(SERVER_TASK_ROW, "unknown", detail, SERVER_TASK_NEEDED)
+    if raw is None:
+        return requirement(
+            SERVER_TASK_ROW,
+            "warn",
+            f"the task {label} is not registered — the server does not start when you log on",
+            SERVER_TASK_NEEDED,
+            "run rcm setup for this config (it asks for administrator permission once)",
+        )
+    try:
+        facts = setup_core.task_facts(raw)
+    except ValueError:
+        return requirement(
+            SERVER_TASK_ROW,
+            "warn",
+            f"the registered task {label} cannot be read as a task rcm wrote",
+            SERVER_TASK_NEEDED,
+            "run rcm setup for this config again",
+        )
+    settings = dict(facts.settings)
+    if settings.get("Enabled") == "false" or state == "Disabled" or not facts.triggers:
+        return requirement(
+            SERVER_TASK_ROW,
+            "warn",
+            f"the task {label} is disabled — the server does not start when you log on",
+            SERVER_TASK_NEEDED,
+            "enable it in Task Scheduler, or run rcm setup for this config again",
+        )
+    words = facts.arguments
+    if words[:2] != ("-m", setup_core.KEEPER_MODULE) or "serve" not in words:
+        return requirement(
+            SERVER_TASK_ROW,
+            "warn",
+            f"the task {label} does not start the server (it starts: {' '.join(words[:4])})",
+            SERVER_TASK_NEEDED,
+            "run rcm setup for this config again",
+        )
+    if not rcm_python(facts.command):
+        return requirement(
+            SERVER_TASK_ROW,
+            "warn",
+            f"the task {label} starts {facts.command}, which is not rcm's Python",
+            SERVER_TASK_NEEDED,
+            "run rcm setup for this config again",
+        )
+    if staged_argv is not None and [facts.command, *words] != staged_argv:
+        return requirement(
+            SERVER_TASK_ROW,
+            "warn",
+            f"the registered task {label} differs from the task file rcm setup wrote "
+            "(another Python or another config)",
+            SERVER_TASK_NEEDED,
+            "run rcm setup for this config again",
+        )
+    return requirement(
+        SERVER_TASK_ROW,
+        "ok",
+        f"{label} is registered ({state or 'state unknown'})",
+        SERVER_TASK_NEEDED,
+    )
+
+
+def revert_requirement(marked: bool) -> dict[str, Any] | None:
+    """`revert-wanted` 표시가 있는 Windows 컴퓨터(은퇴한 옛 메인)의 행. 규칙과 망 범주는 그대로이고
+    되돌리는 명령은 승격이 필요하다(WM99) — 「되돌렸다」고 말하지 않는다. 표시가 없으면 None."""
+    if not marked:
+        return None
+    return requirement(
+        "network",
+        "warn",
+        " ".join(setup_core.network_unchanged_lines(marked=True)[:1]),
+        "undoing what rcm set up in the firewall and the network category",
+        setup_core.REVERT_NETWORK_COMMAND,
+    )
+
+
 def local_network_requirement() -> dict[str, Any]:
     """macOS 15+ 의 Local Network 권한 — rcm 은 판정할 수 없다. 안내만 한다(TD50)."""
     return requirement(
@@ -3034,11 +3128,42 @@ class _Run:
 
     # ── 역할: worker ──
 
+    def windows_rows(self) -> None:
+        """Windows 에서만: 서버 작업을 읽고(서버 역할) `revert-wanted` 표시를 알린다(은퇴한 메인은
+        워커다). PR7 의 서비스 모듈이 등록된 작업을 읽는다 — 가정하지 않는다."""
+        if PLATFORM != "win32":
+            return
+        from remote_ci_monitor import install
+        from remote_ci_monitor import setup as rcm_setup
+
+        if self.role in (dc.ROLE_COORDINATOR, dc.ROLE_COORDINATOR_WORKER):
+            sf = self._service_file
+            label = sf.label if sf is not None and sf.label else setup_core.default_label("server")
+            label = label or "com.remote-ci-monitor.server"
+            try:
+                raw: bytes | OSError | None = install.SYSTEM.task_xml(label)
+            except OSError as e:
+                raw = e
+            try:
+                state = install.SYSTEM.task_state(label)
+            except OSError:
+                state = None
+            staged = sf.argv if sf is not None and sf.manager == dc.TASK else None
+            self.requirements.append(
+                server_task_requirement(
+                    label, raw, state, staged_argv=staged, rcm_python=install.SYSTEM.rcm_python
+                )
+            )
+        note = revert_requirement(rcm_setup.revert_wanted())
+        if note is not None:
+            self.requirements.append(note)
+
     def worker(self) -> None:
         env = self.service_env()
         self.measured_in = "clean_service_env"
         self.host_facts(env.get("PATH"))
         self.base_requirements(env)
+        self.windows_rows()
         try:
             cfg = self.worker_config(env)
         except ConfigUnknown as e:
@@ -3463,6 +3588,7 @@ class _Run:
         self.base_requirements(env)
         self.requirements.append(sqlite_requirement())
         self.requirements.append(fd_requirement(self._service_file))
+        self.windows_rows()
         try:
             cfg = self.server_config(env)
         except ConfigUnknown as e:
