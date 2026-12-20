@@ -136,3 +136,18 @@ def test_k_operating_says_control_names_are_reserved_and_an_unmarked_config_is_m
     assert "when that database cannot be read" in text
     assert "marked as having left the marked as having left" not in text
     assert "copied file cannot take the name of a handover control file" in read("CHANGELOG.md")
+
+
+# ── 8라운드(P1 · P2 · P3) ──────────────────────────────────────────────────────
+
+
+def test_p_operating_says_either_key_makes_names_alike_and_an_unverifiable_identity_stops():
+    text = read("docs/operating.md")
+    assert "either their case-folded form or their" in text
+    assert "`ß` and `ss`" in text
+    assert (
+        "keeps the old entry" in text
+        and "rolls the handover back before anything is sealed" in text
+    )
+    assert "or cannot even be" in text
+    assert "Names that Windows may see as one file are refused up front" in read("CHANGELOG.md")

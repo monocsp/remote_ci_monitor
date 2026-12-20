@@ -2820,7 +2820,11 @@ against each other. The names that arrive in the sealed boxes are checked once m
 anything is placed, and a problem there rolls the handover back. At the last sync a file that was
 only renamed in case is not deleted under its old spelling, and only when the old and the new name
 are one file on the disk (two files that Windows keeps apart are both settled by what the old
-coordinator lists now). A copied file cannot take the name of a file the handover itself writes in
+coordinator lists now). Two names count as alike when either their case-folded form or their
+letter-by-letter upper-case form is equal, so `ß` and `ss`, or `ᾀ` and `ᾈ`, are refused as a clash
+up front; this errs on the side of refusing. If the last sync cannot tell whether an old and a new
+name are one file (the disk answers with an error other than "not found"), it keeps the old entry
+and file, stops and rolls the handover back before anything is sealed. A copied file cannot take the name of a file the handover itself writes in
 the data folder (`handover-in.json`, `handed-over.json`, `rcm.sqlite3` and its side files,
 `pair.key`, a `.handover-` folder), in any letter case or with a trailing dot or space; such a name
 is refused like the other clashes. Rename the files on the old coordinator and offer the handover
@@ -2831,8 +2835,9 @@ marked as having left the worker role before the restore is tried, so the new, u
 does not start at the next boot; the log names the file to move back by hand, and setting the
 worker up again clears the mark. A confirmed restore puts the mark back as it was. If the mark itself
 cannot be written, the new config is moved aside (`worker.toml.merge-failed-<id>`) before the restore
-is tried and deleted again once the old one is back; if it cannot be moved either, the log says the
-new config may start at the next boot. A resumed handover
+is tried and deleted again once the old one is back; if it cannot be moved either (or cannot even be
+looked at), the log says the new config may start at the next boot, and the rest of the rollback
+still runs. A resumed handover
 whose incoming marker is gone finishes when the new server recorded this handover as done, even if
 the run record never got the proof flag; when that database cannot be read, the handover is not
 rolled back and the run record stays.
