@@ -106,6 +106,8 @@ def test_d1_a_standby_keeper_with_its_config_keeps_the_program_like_a_plain_one(
     spawner = Spawner(Clock(), [(0.0, 0)])
     cfg = tmp_path / "server.toml"
     cfg.write_text("[server]\n", encoding="utf-8")
+    home = tmp_path / "home"
+    worker_keeper.activate("serve", str(cfg), environ={"USERPROFILE": str(home)}, home=home)  # R4
     assert keep(tmp_path, spawner, str(cfg), standby=True, python="py") == 0
     assert [a[3] for a in spawner.argv] == ["serve"]
 

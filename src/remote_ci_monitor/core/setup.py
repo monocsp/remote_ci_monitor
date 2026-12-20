@@ -1537,6 +1537,17 @@ def task_xml(
     exe = _task_text(command)
     line = _task_text(subprocess.list2cmdline(list(arguments)))
     described = f"remote_ci_monitor {_task_text(role)} ({_task_text(label)}), written by rcm setup"
+    keeper = keeper_line(arguments)
+    # 대기 작업은 등록하는 순간 뜨지 않는다 — 낡은 설정을 읽어 띄울 수 있다(R4). 부팅 때 뜨는 길은
+    # 지킴이가 활성 표시를 보고 막는다
+    registration = (
+        ""
+        if keeper is not None and keeper.standby
+        else """
+    <RegistrationTrigger>
+      <Enabled>true</Enabled>
+    </RegistrationTrigger>"""
+    )
     text = f"""<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="{TASK_NS}">
   <RegistrationInfo>
@@ -1545,10 +1556,7 @@ def task_xml(
   <Triggers>
     <BootTrigger>
       <Enabled>true</Enabled>
-    </BootTrigger>
-    <RegistrationTrigger>
-      <Enabled>true</Enabled>
-    </RegistrationTrigger>
+    </BootTrigger>{registration}
   </Triggers>
   <Principals>
     <Principal id="Author">

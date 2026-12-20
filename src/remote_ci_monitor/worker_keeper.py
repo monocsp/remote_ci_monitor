@@ -31,7 +31,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import IO, Any
 
-from . import paths, winapi, winproc
+from . import paths, winapi, winfiles, winproc
 from .core import setup as core
 from .core import winrules
 
@@ -45,6 +45,79 @@ ROLES = ("worker", "serve")
 SERVER_LOG = "server.log"
 #: 워커가 끝난 뒤 남은 출력을 기다리는 초. 트리를 끝낸 뒤라 파이프는 곧 닫힌다
 DRAIN_SECONDS = 5.0
+
+
+#: 대기 작업(`--standby`)을 켜는 표시 — 상태 폴더의 `standby-active-<역할>`. 메인 교체가 `/Run` 하기
+#: 직전에 쓰고, 되돌릴 때와 그 역할을 떠날 때 지운다(M17 PR8 R4)
+ACTIVE_PREFIX = "standby-active-"
+
+
+def activation_file(
+    role: str, *, environ: Mapping[str, str] | None = None, home: Path | None = None
+) -> Path:
+    """`role`(`worker` · `serve`)의 활성 표시 경로. 상태 폴더를 옮기는 중이면 `paths.Moving`."""
+    if role not in ROLES:
+        raise ValueError(f"the role {role!r} is not one of {', '.join(ROLES)}")
+    name = ACTIVE_PREFIX + role
+    return paths.state_dir(environ=environ, home=home, xdg=False, name=name) / name
+
+
+def _same_config(a: str, b: str) -> bool:
+    def fold(text: str) -> str:
+        return os.path.normcase(os.path.normpath(text))
+
+    return fold(a) == fold(b)
+
+
+def activate(
+    role: str,
+    config: str | Path,
+    *,
+    environ: Mapping[str, str] | None = None,
+    home: Path | None = None,
+) -> None:
+    """대기 작업이 `config` 로 뜨도록 켠다 — 이 계정만 여는 파일에 설정 경로를 적는다. 쓰지 못하면
+    `OSError`."""
+    path = activation_file(role, environ=environ, home=home)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data = str(config).encode("utf-8")
+    if winapi.IS_WINDOWS:
+        winfiles.write_private(path, data)
+        return
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    fd = os.open(tmp, os.O_CREAT | os.O_TRUNC | os.O_WRONLY, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as out:
+            out.write(data)
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+        raise
+
+
+def deactivate(
+    role: str, *, environ: Mapping[str, str] | None = None, home: Path | None = None
+) -> None:
+    """활성 표시를 지운다 — 없으면 조용하고, 지우지 못하면 `OSError`."""
+    activation_file(role, environ=environ, home=home).unlink(missing_ok=True)
+
+
+def is_active(
+    role: str,
+    config: str | Path,
+    *,
+    environ: Mapping[str, str] | None = None,
+    home: Path | None = None,
+) -> bool:
+    """`config` 로 켜져 있나. 읽지 못하거나 다른 설정이면 아니다 — 모르면 띄우지 않는다."""
+    try:
+        text = activation_file(role, environ=environ, home=home).read_text(encoding="utf-8")
+    except (OSError, ValueError, paths.Moving):
+        return False
+    return _same_config(text.strip(), str(config))
 
 
 class Log:
@@ -166,9 +239,10 @@ def run(
 ) -> int:
     """워커(`role="serve"` 면 서버)가 종료 0 으로 끝날 때까지 지킨다.
 
-    `standby` 는 메인 교체가 미리 등록해 둔 대기 작업이다: 설정 파일이 없으면 아무것도 띄우지 않고
-    0 으로 끝난다(부팅마다 실패를 되풀이하지 않는다). 교체가 설정을 놓은 뒤 이 작업을 `/Run` 하면
-    그때부터는 보통 지킴이와 같다."""
+    `standby` 는 메인 교체가 미리 등록해 둔 대기 작업이다: 설정 파일이 없거나 교체가 켜지
+    않았으면(같은 계정의 활성 표시 `standby-active-<역할>` 이 이 설정을 가리키지 않으면)
+    아무것도 띄우지 않고 0 으로 끝난다 — 낡은 설정이 부팅 때 서버나 워커를 띄우지 못한다(R4).
+    교체가 설정을 놓고 표시를 쓴 뒤 이 작업을 `/Run` 하면 그때부터는 보통 지킴이와 같다."""
     if role not in ROLES:
         raise ValueError(f"the role {role!r} is not one of {', '.join(ROLES)}")
     if standby and not Path(config).is_file():  # mutcheck: win-standby-keeper-starts-without-config
@@ -177,6 +251,9 @@ def run(
     source = os.environ if environ is None else environ
     try:
         env, profile = _worker_env(source, profile_dir)
+        # mutcheck: win-standby-keeper-starts-without-activation
+        if standby and not is_active(role, config, environ=source, home=Path(profile)):
+            return 0
         place = paths.logs_dir(environ=source, home=Path(profile))
         log = Log(place / (SERVER_LOG if role == "serve" else paths.KEEPER_LOG))
     except paths.Moving:

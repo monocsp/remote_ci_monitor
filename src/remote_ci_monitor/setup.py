@@ -3297,6 +3297,10 @@ def _check_other_task(world: World, label: str, data: bytes) -> None:
     different = elevated.task_differences(found, wanted, winapi.account_sid)
     if not different:
         return
+    # `rcm setup --prepare main` 이 미리 둔 대기 작업은 rcm 자신의 것이다 — 승격된 단계가
+    # 보통 작업으로 바꾼다(R7). 낯선 작업만 거절한다
+    if elevated.keeper_twins(found, wanted, winapi.account_sid):
+        return
     raise SetupFailed(
         f"a task named {label} is already registered and is not the one this setup registers "
         f"({', '.join(different)} differ) — nothing was written\n"

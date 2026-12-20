@@ -530,6 +530,38 @@ def task_differences(
     return words
 
 
+def keeper_twins(
+    found: core.TaskFacts, wanted: core.TaskFacts, account_sid: Callable[[str], str]
+) -> bool:
+    """`found` 가 `wanted` 와 **대기 꼴만 다른** 같은 설정의 지킴이 작업인가 — 한쪽은
+    `--standby` 이고 다른 쪽은 보통이다. 인자와 방아쇠(`RegistrationTrigger` 가 대기에는 없다)만
+    다르고 계정 · 프로그램 · 설정 · 동작이 모두 같아야 한다. 방아쇠는 `found` 자기 꼴이 쓰는
+    그대로여야 한다 — 남이 덧붙인 방아쇠가 낀 작업은 쌍둥이가 아니다(R7)."""
+    a, b = core.keeper_line(found.arguments), core.keeper_line(wanted.arguments)
+    if a is None or b is None or a.standby == b.standby or a.role != b.role:
+        return False
+    if a.config.casefold() != b.config.casefold():
+        return False
+    own = core.task_facts(
+        core.task_xml(
+            command=found.command,
+            arguments=found.arguments,
+            user=found.user,
+            label="x",
+            role="worker",
+        )
+    )
+    if (found.triggers, found.trigger_props) != (own.triggers, own.trigger_props):
+        return False
+    moved = dataclasses.replace(
+        found,
+        arguments=wanted.arguments,
+        triggers=wanted.triggers,
+        trigger_props=wanted.trigger_props,
+    )
+    return not task_differences(moved, wanted, account_sid)
+
+
 #: 작업 상태를 읽어 돌고 있다고 보기까지 읽는 횟수와 사이(초) — 쉬는 것은 세계가 한다
 _RUNNING_LOOKS = 6
 _RUNNING_PAUSE = 1.0
@@ -1007,7 +1039,10 @@ class _Run:
         if found is not None and not words:
             self.say(f"the task {label} is already registered")
         else:
-            if found is not None and spec.replace and self.is_our_keeper(found, wanted, words):
+            twin = found is not None and keeper_twins(found, wanted, self.world.account_sid)
+            if found is not None and (
+                twin or (spec.replace and self.is_our_keeper(found, wanted, words))
+            ):
                 self.say(
                     f"the task {label} is rcm's own and only its arguments differ; replacing it"
                 )

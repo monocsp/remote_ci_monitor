@@ -83,6 +83,8 @@ class FakeWorld:
         self.run_fails = False
         self.states: dict[str, str] = {}
         self.end_fails = False
+        #: 등록하는 순간 `RegistrationTrigger` 가 시작시킨 작업 — 스케줄러가 하는 일(M17 PR8 R4)
+        self.trigger_started: list[str] = []
 
     def _maybe(self, op: str) -> None:
         if op in self.fail:
@@ -107,6 +109,8 @@ class FakeWorld:
         self._maybe("task_create")
         existed = label in self.tasks
         self.tasks[label] = xml
+        if "RegistrationTrigger" in core.task_facts(xml).triggers:
+            self.trigger_started.append(label)
         if not (replace and existed):  # 바꿔 등록해도 돌고 있던 프로세스는 그대로 돈다
             self.states[label] = "Ready"
 
