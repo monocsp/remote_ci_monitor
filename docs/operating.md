@@ -2824,7 +2824,7 @@ coordinator lists now). Two names count as alike when either their case-folded f
 letter-by-letter upper-case form is equal, so `ß` and `ss`, or `ᾀ` and `ᾈ`, are refused as a clash
 up front; this errs on the side of refusing. If the last sync cannot tell whether an old and a new
 name are one file (the disk answers with an error other than "not found"), it keeps the old entry
-and file, stops and rolls the handover back before anything is sealed. A copied file cannot take the name of a file the handover itself writes in
+and file, stops and rolls the handover back after the seal, before the database is fetched or anything is placed. A copied file cannot take the name of a file the handover itself writes in
 the data folder (`handover-in.json`, `handed-over.json`, `rcm.sqlite3` and its side files,
 `pair.key`, a `.handover-` folder), in any letter case or with a trailing dot or space; such a name
 is refused like the other clashes. Rename the files on the old coordinator and offer the handover

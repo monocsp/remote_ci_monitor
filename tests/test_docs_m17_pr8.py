@@ -147,7 +147,7 @@ def test_p_operating_says_either_key_makes_names_alike_and_an_unverifiable_ident
     assert "`ß` and `ss`" in text
     assert (
         "keeps the old entry" in text
-        and "rolls the handover back before anything is sealed" in text
+        and "rolls the handover back after the seal, before the database is fetched" in text
     )
     assert "or cannot even be" in text
     assert "Names that Windows may see as one file are refused up front" in read("CHANGELOG.md")
