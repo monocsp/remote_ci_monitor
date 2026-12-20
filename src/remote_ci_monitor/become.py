@@ -16,6 +16,7 @@ import secrets
 import shutil
 import sqlite3
 import sys
+import threading
 import time
 import tomllib
 from collections.abc import Callable
@@ -101,6 +102,10 @@ CODE_BOX = "runner_box_tag"
 CODE_PLACE = "runner_place_failed"
 CODE_NOT_PENDING = "runner_server_not_pending"
 CODE_UNREACHABLE = "runner_a_unreachable"
+#: Windows 대상이 승인 없이 메인이 될 준비(대기 서버 작업 · 포트 규칙)를 하지 않았다(M17 PR8 D1)
+CODE_NOT_PREPARED = "target_windows_not_prepared"
+#: 서비스 단계가 이보다 오래 걸리면 되돌린다(초) — 하트비트가 살아 있어도 멈춘 단계를 끝낸다
+SERVICES_SECONDS = 120.0
 
 
 def port_is_free(port: int) -> bool:
@@ -145,6 +150,30 @@ def local_health(url: str) -> dict[str, Any] | None:
     return doc if isinstance(doc, dict) else None
 
 
+def _prepared_ports() -> list[int]:
+    from remote_ci_monitor import installed
+
+    return installed.prepared_ports()
+
+
+def _task_problem(label: str, role: str, config: Path) -> str | None:
+    from remote_ci_monitor import install
+
+    return install.prepared_task_problem(label, role=role, config=config)
+
+
+def _start_task(label: str, role: str, config: Path) -> None:
+    from remote_ci_monitor import install
+
+    install.start_prepared_task(label, role=role, config=config)
+
+
+def _end_task(label: str) -> None:
+    from remote_ci_monitor import install
+
+    install.end_prepared_task(label)
+
+
 def _scan_installed() -> list[Any]:
     from remote_ci_monitor import install
 
@@ -178,6 +207,16 @@ class RunnerDeps:
     progress: Callable[[dict[str, Any]], None] = lambda doc: None
     #: 워커가 멈추는 중인가 — 복사가 조각마다 본다(SIGTERM 이 파일 하나를 기다리지 않게)
     stopped: Callable[[], bool] = lambda: False
+    #: Windows 대상(M17 PR8 D1): 설치가 미리 준비한 것을 읽고 쓴다. 교체는 승인을 받지 않는다 —
+    #: 준비된 서버 포트 · 준비된 작업의 점검 · 그 작업을 사용자 권한으로 띄우고 멈춤
+    prepared_ports: Callable[[], list[int]] = lambda: _prepared_ports()
+    task_problem: Callable[[str, str, Path], str | None] = lambda label, role, config: (
+        _task_problem(label, role, config)
+    )
+    start_task: Callable[[str, str, Path], None] = lambda label, role, config: _start_task(
+        label, role, config
+    )
+    end_task: Callable[[str], None] = lambda label: _end_task(label)
 
 
 @dataclasses.dataclass
@@ -579,16 +618,59 @@ class HandoverRunner:
                     return CODE_OVERWRITE
         return None
 
-    def _choose_port(self, plan_port: int, retired: dict[str, Any] | None) -> int:
+    def _windows(self) -> bool:
+        return self.deps.platform == "win32"
+
+    def _unprepared(self, why: str) -> _Refused:
+        """Windows 대상이 승인 없이 메인이 될 준비를 하지 않았다 — 이유와 돌릴 명령을 싣는다."""
+        self._log(f"handover {self.hid}: this computer is not prepared — {why}")
+        command = core_setup.PREPARE_MAIN_COMMAND
+        return _Refused(
+            CODE_NOT_PREPARED,
+            [{"kind": "preparation", "name": why, "path": f"{command}  (asks once for admin)"}],
+        )
+
+    def _prepared(self, retired: dict[str, Any] | None) -> list[int]:
+        """Windows 대상의 준비를 읽는다 — 준비된 서버 포트(규칙) 목록. 서버 작업이 준비돼 있어야
+        한다. 하나라도 읽지 못하거나 모자라면 거절한다. 준비됐다고 말해 놓고 승인을 받으려
+        하지 않는다(D1)."""
+        try:
+            ports = self.deps.prepared_ports()
+        except OSError as e:
+            raise self._unprepared(
+                f"the record of the administrator step cannot be read ({e})"
+            ) from None
+        if not ports:
+            raise self._unprepared("no firewall rule is prepared for a server port")
+        why = self.deps.task_problem(
+            self._server_label(), "serve", self.config_dir / "server.toml"
+        )  # mutcheck: win-target-ignores-missing-preparation
+        if why is not None:
+            raise self._unprepared(why)
+        if retired is not None and int(retired["port"]) not in ports:
+            raise self._unprepared(
+                f"the port {retired['port']} this computer served on has no prepared firewall rule"
+            )
+        return ports
+
+    def _choose_port(
+        self, plan_port: int, retired: dict[str, Any] | None, prepared: list[int] | None = None
+    ) -> int:
         # mutcheck: m9-retired-target-port-not-reused
         if retired is not None:
             return int(retired["port"])
+        usable = (lambda p: True) if prepared is None else (lambda p: p in prepared)
         # mutcheck: m9-port-not-chosen
-        if self.deps.port_free(plan_port):
+        if usable(plan_port) and self.deps.port_free(plan_port):
             return plan_port
-        for port in range(PORT_FIRST, PORT_FIRST + PORT_TRIES):
-            if port != plan_port and self.deps.port_free(port):
+        candidates = range(PORT_FIRST, PORT_FIRST + PORT_TRIES) if prepared is None else prepared
+        for port in candidates:
+            if port != plan_port and usable(port) and self.deps.port_free(port):
                 return port
+        if prepared is not None:
+            raise self._unprepared(
+                "every port with a prepared firewall rule is in use on this computer"
+            )
         raise _Refused(CODE_OVERWRITE)
 
     def _do_check(self) -> None:
@@ -627,7 +709,8 @@ class HandoverRunner:
             for p in plan.get("paths") or []
             if isinstance(p, dict) and not self.deps.path_exists(str(p.get("path")))
         ]
-        port = self._choose_port(int(plan.get("port") or PORT_FIRST), retired)
+        prepared = self._prepared(retired) if self._windows() else None
+        port = self._choose_port(int(plan.get("port") or PORT_FIRST), retired, prepared)
         seen = str((self._latest or {}).get("seen_addr") or "127.0.0.1")
         host = f"[{seen}]" if ":" in seen else seen
         to_url = f"http://{host}:{port}"
@@ -1059,6 +1142,33 @@ class HandoverRunner:
         staged.write_bytes(data)
         return staged
 
+    def _bounded(self, call: Callable[[], None]) -> None:
+        """서비스 단계의 바깥 호출 하나를 시간 안에서만 기다린다. 하트비트가 살아 있어도 멈춘 호출은
+        `SERVICES_SECONDS` 가 지나면 `_Rollback` 이다(B2). 기다리는 동안 워커가 멈추는 중이면
+        `_Stopped` — 단계를 적어 두었으니 다음에 같은 단계에서 이어 간다."""
+        box: dict[str, BaseException] = {}
+
+        def body() -> None:
+            try:
+                call()
+            except BaseException as e:  # noqa: BLE001 — 부르는 쪽에서 다시 던진다
+                box["error"] = e
+
+        thread = threading.Thread(target=body, name="rcm-handover-services", daemon=True)
+        thread.start()
+        deadline = self.deps.mono_fn() + SERVICES_SECONDS
+        while True:
+            thread.join(0.01)
+            if not thread.is_alive():
+                break
+            if self.deps.mono_fn() >= deadline:  # mutcheck: win-services-step-unbounded
+                self._log(f"handover {self.hid}: the service step did not finish in time")
+                raise _Rollback(CODE_NOT_PENDING)
+            if self.deps.wait(1.0):
+                raise _Stopped
+        if "error" in box:
+            raise box["error"]
+
     def _do_services(self) -> None:
         from remote_ci_monitor import install
 
@@ -1067,6 +1177,9 @@ class HandoverRunner:
         if manager is None:
             self._log(f"handover {self.hid}: no service manager on this computer")
             raise _Rollback(CODE_NOT_PENDING)
+        if self._windows():
+            self._do_services_windows(label)
+            return
         if self.state.get("retired_main") is not None:
             self.state["retired_service_removed"] = True  # 되돌릴 때 다시 올릴 표시 — 지우기 전에
             self._save()
@@ -1076,9 +1189,35 @@ class HandoverRunner:
                 self._log(f"handover {self.hid}: could not remove the retired server — {e}")
         staged = self._stage_server_service(manager)
         try:
-            install.register_service(staged, label=label, manager=manager)
+            self._bounded(lambda: install.register_service(staged, label=label, manager=manager))
+        except _Rollback:
+            raise
+        except _Stopped:
+            raise
         except Exception as e:  # noqa: BLE001
             self._log(f"handover {self.hid}: could not start the server service — {e}")
+            raise _Rollback(CODE_NOT_PENDING) from e
+        fsops.rmtree(self._staging(), ignore_errors=True)
+        self._set_step(STEP_WAIT_PENDING)
+
+    def _do_services_windows(self, label: str) -> None:
+        """Windows: 승인을 받지 않는다 — 설치가 미리 등록한 작업을 놓은 설정으로 띄운다(D1). 작업을
+        등록하지도 지우지도 않는다. 은퇴 모드로 돌던 옛 서버도 같은 작업이라 멈췄다 다시 뜬다."""
+        config = self.config_dir / "server.toml"
+        why = self.deps.task_problem(label, "serve", config)
+        if why is not None:  # 점검 뒤에 준비가 사라졌다 — 승인으로 물러서지 않고 되돌린다
+            self._log(f"handover {self.hid}: the prepared task is not usable now — {why}")
+            raise _Rollback(CODE_NOT_PENDING)
+        if self.state.get("retired_main") is not None:
+            self.state["retired_service_removed"] = True  # 되돌릴 때 은퇴 모드로 다시 띄울 표시
+        self.state["task_touched"] = True  # 이 교체가 이 작업을 건드렸다 — 되돌릴 때 멈춘다(B1)
+        self._save()
+        try:
+            self._bounded(lambda: self.deps.start_task(label, "serve", config))
+        except (_Rollback, _Stopped):
+            raise
+        except Exception as e:  # noqa: BLE001
+            self._log(f"handover {self.hid}: could not start the prepared task — {e}")
             raise _Rollback(CODE_NOT_PENDING) from e
         fsops.rmtree(self._staging(), ignore_errors=True)
         self._set_step(STEP_WAIT_PENDING)
@@ -1214,24 +1353,27 @@ class HandoverRunner:
             fsops.replace(before, data)
             self._drop_ours(data)  # 옮겨 둔 폴더 안에 있던 이 교체의 파일
 
-    def _rollback(self, code: str) -> None:
-        """① 서버 서비스 ② data_dir ③ 설정 ④ 옮겨 둔 것 ⑤ A 에 알림 ⑥ 상태 파일 ⑦ 평소 워커."""
+    def _rollback_services_down(self, manager: str | None) -> None:
+        """① 이 교체가 올린 서버를 내린다. POSIX 는 서비스를 지우고, Windows 는 미리 등록된 작업을
+        멈추기만 한다 — 있던 작업을 지우지 않는다(B1)."""
         from remote_ci_monitor import install
 
-        hid = self.hid
-        self._log(f"handover {hid}: rolling back ({code})")
-        manager = self.deps.manager()
-        if manager is not None and STEPS.index(self.state["step"]) >= STEPS.index(STEP_SERVICES):
+        if STEPS.index(self.state["step"]) < STEPS.index(STEP_SERVICES):
+            return
+        if self._windows():
+            if self.state.get("task_touched"):  # mutcheck: win-rollback-deletes-prepared-task
+                with contextlib.suppress(Exception):
+                    self.deps.end_task(self._server_label())
+        elif manager is not None:
             with contextlib.suppress(Exception):
                 install.remove_service(self._server_label(), manager=manager)
-        restored = False
-        try:
-            self._restore_local()
-            restored = True
-        except OSError as e:  # 못 옮겨도 A 에는 알린다 — A 가 봉인된 채 남지 않게
-            self._log(f"handover {hid}: could not restore everything here — {e}")
+
+    def _rollback_retired_back(self, manager: str | None, restored: bool) -> None:
+        """④ 은퇴 모드로 돌던 서버를 다시 올린다(R19)."""
+        from remote_ci_monitor import install
+
         # mutcheck: m9-retired-service-not-restored
-        if (
+        if not (
             manager is not None
             and self.state.get("retired_service_removed")
             # mutcheck: m9-retired-service-back-after-failed-restore
@@ -1239,11 +1381,29 @@ class HandoverRunner:
             # mutcheck: m9-retired-service-needs-the-marker
             and (self.server_data_dir / MARKER_FILE).is_file()
         ):
-            try:  # 은퇴 모드로 돌던 서비스를 다시 올린다(R19)
+            return
+        try:
+            if self._windows():  # 같은 작업을 옛 설정으로 다시 띄운다
+                self.deps.start_task(self._server_label(), "serve", self.config_dir / "server.toml")
+            else:
                 staged = self._stage_server_service(manager)
                 install.register_service(staged, label=self._server_label(), manager=manager)
-            except Exception as e:  # noqa: BLE001
-                self._log(f"handover {hid}: could not put the retired server back — {e}")
+        except Exception as e:  # noqa: BLE001
+            self._log(f"handover {self.hid}: could not put the retired server back — {e}")
+
+    def _rollback(self, code: str) -> None:
+        """① 서버 서비스 ② data_dir ③ 설정 ④ 옮겨 둔 것 ⑤ A 에 알림 ⑥ 상태 파일 ⑦ 평소 워커."""
+        hid = self.hid
+        self._log(f"handover {hid}: rolling back ({code})")
+        manager = self.deps.manager()
+        self._rollback_services_down(manager)
+        restored = False
+        try:
+            self._restore_local()
+            restored = True
+        except OSError as e:  # 못 옮겨도 A 에는 알린다 — A 가 봉인된 채 남지 않게
+            self._log(f"handover {hid}: could not restore everything here — {e}")
+        self._rollback_retired_back(manager, restored)
         try:
             self.client.handover_abort({"id": hid, "code": code})
         except ClientError as e:

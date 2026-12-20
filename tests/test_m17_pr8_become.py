@@ -55,34 +55,71 @@ def iso(tmp_path, monkeypatch) -> None:
 
 @pytest.fixture
 def win_target(request, monkeypatch, iso, fake_services, srv) -> SimpleNamespace:  # noqa: F811
-    """대상 B 가 Windows. `registered` 는 올린 서비스(라벨 · 관리자 · 파일 바이트), `removed` 는
-    내린 서비스(라벨 · 관리자)다."""
+    """대상 B 가 Windows. 메인 교체는 승인을 받지 않는다(M17 PR8 D1): 설치가 미리 준비한 작업을
+    `started`(라벨 · 역할 · 설정) 로 띄우고 `ended`(라벨)로 멈춘다. `register_service` ·
+    `remove_service` · 승인(UAC)은 부르면 시험이 깨진다 — 그 기록(`registered` · `removed`)은 늘
+    비어 있어야 한다."""
     # 다른 OS 의 호스트: 서버(`srv`)가 먼저 서야 한다 — Windows 인 척하면 `pair.key` 의 접근 목록을
     # 읽으려 든다. 그 뒤에 비공개 쓰기도 가짜로 둔다
     if sys.platform != "win32":
         request.getfixturevalue("fake_private")
-    seen = SimpleNamespace(registered=[], removed=[], fail_register=False)
+    seen = SimpleNamespace(
+        registered=[],
+        removed=[],
+        started=[],
+        ended=[],
+        fail_start=False,
+        problem=None,
+        ports=list(range(8787, 8987)),
+        record_error=None,
+    )
     seen.sid = winapi.user_sid() if sys.platform == "win32" else SID  # 진짜 접근 목록은 진짜 SID
     monkeypatch.setattr(rcm_setup, "find_pythonw", lambda: PYTHONW)
     monkeypatch.setattr(rcm_setup, "_task_account", lambda: seen.sid, raising=False)
 
     def register(service_file, *, label, manager):
-        if seen.fail_register:
-            raise install.ServiceError("the task was not registered")
-        seen.registered.append((label, manager, Path(service_file).read_bytes()))
+        seen.registered.append((label, manager))
+        raise AssertionError("a handover registered a service — it must start the prepared task")
 
     def remove(label, *, manager, from_inside=False):
         seen.removed.append((label, manager))
+        raise AssertionError("a handover removed a service — it must never delete a task")
+
+    def forbidden(*a, **k):
+        raise AssertionError("a handover asked for the administrator step")
+
+    def start(label, role, config):
+        if seen.fail_start:
+            raise install.ServiceError("the task was not started")
+        seen.started.append((label, role, Path(config)))
+
+    def end(label):
+        seen.ended.append(label)
+
+    def ports():
+        if seen.record_error is not None:
+            raise seen.record_error
+        return list(seen.ports)
 
     monkeypatch.setattr(install, "register_service", register)
     monkeypatch.setattr(install, "remove_service", remove)
+    monkeypatch.setattr(install.SYSTEM, "elevate", forbidden)
+    monkeypatch.setattr(install.SYSTEM, "run_elevated", forbidden)
+    seen.deps = dict(
+        prepared_ports=ports,
+        task_problem=lambda label, role, config: seen.problem,
+        start_task=start,
+        end_task=end,
+    )
     return seen
 
 
-def windows_bed(tmp_path, srv) -> Bed:  # noqa: F811
+def windows_bed(tmp_path, srv, target) -> Bed:  # noqa: F811
     bed = Bed(tmp_path, srv)
     bed.deps.platform = "win32"
     bed.deps.manager = lambda: core.TASK
+    for name, fn in target.deps.items():
+        setattr(bed.deps, name, fn)
     return bed
 
 
@@ -114,7 +151,7 @@ def test_wm50_the_task_manager_gets_a_task_xml_and_not_a_systemd_unit(
 
 
 def test_wm53_a_windows_target_is_not_refused_as_target_windows(win_target, srv, tmp_path):
-    bed = windows_bed(tmp_path, srv)
+    bed = windows_bed(tmp_path, srv, win_target)
     assert bed.run() == "committed"
     assert bed.last().get("code") != "target_windows"
     assert srv.row()["to_url"]
@@ -131,22 +168,21 @@ def count_jobs(path: Path) -> int:
         conn.close()
 
 
-def test_wm50_a_windows_target_receives_the_queue_the_key_and_registers_a_server_task(
+def test_wm50_a_windows_target_receives_the_queue_the_key_and_starts_its_prepared_server_task(
     win_target, srv, tmp_path
 ):
     seed_files(srv, LOGS)
     srv.queued_job(priority="low")
     srv.queued_job(token="admin", priority="high")
     before = job_rows(srv.store)
-    bed = windows_bed(tmp_path, srv)
+    bed = windows_bed(tmp_path, srv, win_target)
     assert bed.run() == "committed"
     assert count_jobs(bed.server_data / "rcm.sqlite3") == len(before) == 2
     assert len((bed.server_data / "pair.key").read_bytes()) == 32
-    ((label, manager, data),) = win_target.registered
-    assert (label, manager) == (core.default_label("coordinator"), core.TASK)
-    facts = core.task_facts(data)
-    assert facts.command == PYTHONW and facts.user == win_target.sid
-    assert facts.arguments == tuple(core.keeper_arguments(bed.config_dir / "server.toml", "serve"))
+    # 승인 없이: 설치가 미리 등록한 작업을 놓은 설정으로 띄운다(D1) — 등록도 삭제도 없다
+    config = bed.config_dir / "server.toml"
+    assert win_target.started == [(core.default_label("coordinator"), "serve", config)]
+    assert win_target.registered == [] and win_target.removed == []
     assert srv.marker() is not None or srv.row() is not None  # A 는 아직 확인 전이거나 은퇴 뒤다
 
 
@@ -155,17 +191,17 @@ def test_wm50_real_the_placed_database_and_key_are_private_to_this_account(
     win_target, srv, tmp_path
 ):
     srv.queued_job()
-    bed = windows_bed(tmp_path, srv)
+    bed = windows_bed(tmp_path, srv, win_target)
     assert bed.run() == "committed"
     for name in ("rcm.sqlite3", "pair.key"):
         assert winfiles.private_problem(bed.server_data / name) is None, name
 
 
-def test_wm50_a_failing_task_registration_rolls_back_and_leaves_one_coordinator(
+def test_wm50_a_prepared_task_that_does_not_start_rolls_back_and_leaves_one_coordinator(
     win_target, srv, tmp_path
 ):
-    win_target.fail_register = True
-    bed = windows_bed(tmp_path, srv)
+    win_target.fail_start = True
+    bed = windows_bed(tmp_path, srv, win_target)
     assert bed.run() == "rolled_back"
     assert srv.marker() is None and not (bed.config_dir / "server.toml").exists()
     assert not (bed.server_data / "rcm.sqlite3").exists()
@@ -174,19 +210,21 @@ def test_wm50_a_failing_task_registration_rolls_back_and_leaves_one_coordinator(
 # ── 옛 메인이 Windows 였던 대상(WM51 의 서비스 쪽) ───────────────────────────────
 
 
-def test_wm51_a_retired_windows_main_that_becomes_the_main_again_loses_its_server_task_first(
+def test_wm51_a_retired_windows_main_that_becomes_the_main_again_has_its_server_task_restarted(
     win_target,
     srv,
     tmp_path,
     fake_services,  # noqa: F811
 ):
-    bed = windows_bed(tmp_path, srv)
+    bed = windows_bed(tmp_path, srv, win_target)
     install_retired_main(bed, fake_services, 9411)
+    win_target.ports.append(9411)  # 그 포트의 규칙도 설치가 만들어 두었다
     bed.deps.port_free = lambda port: port != 9411
     assert bed.run() == "committed"
     label = core.default_label("coordinator")
-    assert win_target.removed == [(label, core.TASK)]
-    assert [r[:2] for r in win_target.registered] == [(label, core.TASK)]
+    # 은퇴 모드로 돌던 작업은 지우지 않는다(D2) — 멈췄다 새 설정으로 다시 띄운다
+    assert win_target.removed == [] and win_target.registered == []
+    assert win_target.started == [(label, "serve", bed.config_dir / "server.toml")]
 
 
 # ── 도중에 죽어도 (WM52) ─────────────────────────────────────────────────────
@@ -200,7 +238,7 @@ def test_wm52_a_windows_runner_killed_at_any_boundary_ends_with_exactly_one_coor
 
     seed_files(srv, LOGS)
     jobs = job_rows(srv.store)
-    bed = windows_bed(tmp_path, srv)
+    bed = windows_bed(tmp_path, srv, win_target)
     bed.crash_at = stage
     with pytest.raises(Crash):
         bed.run()
@@ -219,7 +257,7 @@ def test_wm52_a_killed_windows_runner_leaves_a_silent_target_that_the_admin_can_
 
     srv.queued_job()
     before = job_rows(srv.store)
-    bed = windows_bed(tmp_path, srv)
+    bed = windows_bed(tmp_path, srv, win_target)
     bed.crash_at = "step:place"  # DB 를 받은 뒤 · 서버를 올리기 전에 프로세스가 죽는다
     with pytest.raises(Crash):
         bed.run()

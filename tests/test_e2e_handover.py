@@ -319,6 +319,9 @@ def test_ho62_a_windows_target_is_no_longer_refused(srv, tmp_path):  # HO62
     Windows 대상의 서비스 · 파일 갈래는 `test_m17_pr8_become.py` 가 본다."""
     bed = Bed(tmp_path, srv)
     bed.deps.platform = "win32"
+    # 준비한 Windows 대상만 통과한다(M17 PR8 D1) — 준비 점검은 `test_m17_pr8_round1_become.py`
+    bed.deps.prepared_ports = lambda: [8787]
+    bed.deps.task_problem = lambda label, role, config: None
     bed.stop_after = 1
     bed.autostart = False
     bed.run()
