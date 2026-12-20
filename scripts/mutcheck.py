@@ -39133,6 +39133,18 @@ MUTANTS = (
             "tests/test_m17_pr8_round4_merge.py::test_mg_an_old_config_that_could_not_be_put_back_does_not_restart_the_worker",
         ),
     ),
+    Mutant(
+        # M17 PR8 5라운드 L-a — 떠났다는 표시가 남았는데 부팅 · /Run 으로 뜬다고 안내한다
+        name="win-advice-promises-boot-while-marked-left",
+        path="src/remote_ci_monitor/handover.py",
+        old="""        if turned_on and left:  # mutcheck: win-advice-promises-boot-while-marked-left
+""",  # noqa: E501
+        new="""        if False:
+""",
+        tests=(
+            "tests/test_m17_pr8_round4_advice.py::test_la_a_turned_on_task_that_is_still_marked_left_is_not_promised_to_start",
+        ),
+    ),
 )
 
 

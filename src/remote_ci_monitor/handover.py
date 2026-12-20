@@ -584,9 +584,19 @@ def _activate_worker_task(
         # 활성화가 됐는지가 복구를 가른다 — 켜지 않은 대기 작업은 부팅 · `/Run` 으로 안 뜬다(D1r)
         try:
             turned_on = worker_keeper.is_active("worker", target)
+            left = turned_on and worker_keeper.is_left("worker", target)
         except (OSError, paths.Moving):
-            turned_on = False
-        if turned_on:
+            turned_on, left = False, False
+        if turned_on and left:  # mutcheck: win-advice-promises-boot-while-marked-left
+            # 켰는데 떠났다는 표시가 남았다 — 지킴이는 이 표시가 있는 동안 워커를 띄우지 않는다
+            mark = worker_keeper.left_mark_path("worker")
+            log(
+                f"handover {hid}: the worker task is turned on but could not be started ({why}); "
+                f"the mark that this computer left the worker role is still there ({mark}) — "
+                "the keeper will not start the worker, after a restart or when the task is run by "
+                "hand, until that file is deleted"
+            )
+        elif turned_on:
             log(
                 f"handover {hid}: the worker task is turned on but could not be started ({why}); "
                 f"the worker config is written, so it starts at the next boot — start it now "

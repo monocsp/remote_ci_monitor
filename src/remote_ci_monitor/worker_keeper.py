@@ -112,6 +112,13 @@ def leave(
     deactivate(role, environ=environ, home=home)
 
 
+def left_mark_path(
+    role: str, *, environ: Mapping[str, str] | None = None, home: Path | None = None
+) -> Path:
+    """떠났다는 표시 파일의 자리 — 손으로 지워야 할 때 안내에 싣는다."""
+    return _left_file(role, environ=environ, home=home)
+
+
 def clear_left(
     role: str, *, environ: Mapping[str, str] | None = None, home: Path | None = None
 ) -> None:
