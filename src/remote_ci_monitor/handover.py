@@ -379,13 +379,25 @@ def retirement_unprepared(config: ServerConfig) -> str | None:
     )
 
 
-def _not_prepared(why: str) -> Exception:
+def worker_prepare_command(worker_config: Path | str) -> str:
+    """`rcm setup --prepare worker` — 이 워커 설정 자리를 준비하는 명령(D2r). 기본 자리가 아니면
+    `--config` 를 싣는다."""
+    from remote_ci_monitor import paths
     from remote_ci_monitor.core import setup as core_setup
 
+    try:
+        default: Path | None = paths.config_dir(name="worker.toml") / "worker.toml"
+    except (OSError, paths.Moving):
+        default = None
+    return core_setup.prepare_command("worker", config=worker_config, default_config=default)
+
+
+def _not_prepared(why: str, config: ServerConfig) -> Exception:
+    command = worker_prepare_command(worker_config_path(config))
     return _api_error(
         409,
         f"this computer cannot retire as the coordinator without administrator rights: {why}; "
-        f"run `{core_setup.PREPARE_WORKER_COMMAND}` once (it asks for administrator permission), "
+        f"run `{command}` once (it asks for administrator permission), "
         "then offer the handover again",
         code="handover_not_prepared",
         reason=why,
@@ -546,8 +558,7 @@ def _activate_worker_task(
     """Windows: 미리 등록된 워커 작업을 승인 없이 띄운다(D1). 못 띄우면 복구 방법을 로그에 남기고
     거짓이다 — 예외로 서버를 끝내지 않는다. 스케줄러가 권한 오류 같은 `OSError` 로 답해도 같다(R3):
     1 로 끝나 지킴이가 되풀이해 띄우는 길이 아니다."""
-    from remote_ci_monitor import install
-    from remote_ci_monitor.core import setup as core_setup
+    from remote_ci_monitor import install, paths, worker_keeper
 
     why = None
     try:  # mutcheck: win-retirement-activation-raises
@@ -555,12 +566,24 @@ def _activate_worker_task(
     except (install.ServiceError, OSError) as e:
         why = str(e) or type(e).__name__
     if why is not None:
-        log(
-            f"handover {hid}: could not start the worker task ({why}); the worker config is "
-            f"written, so the task starts at the next boot — start it now with "
-            f"`schtasks /Run /TN {label}`, or run `{core_setup.PREPARE_WORKER_COMMAND}` once if "
-            "the task is missing"
-        )
+        # 활성화가 됐는지가 복구를 가른다 — 켜지 않은 대기 작업은 부팅 · `/Run` 으로 안 뜬다(D1r)
+        try:
+            turned_on = worker_keeper.is_active("worker", target)
+        except (OSError, paths.Moving):
+            turned_on = False
+        if turned_on:
+            log(
+                f"handover {hid}: the worker task is turned on but could not be started ({why}); "
+                f"the worker config is written, so it starts at the next boot — start it now "
+                f"with `schtasks /Run /TN {label}`"
+            )
+        else:
+            log(
+                f"handover {hid}: the worker task could not be turned on ({why}); nothing starts "
+                f"the worker yet — run `{worker_prepare_command(target)}` once if the task is "
+                "missing or differs (it asks for administrator permission); it is tried again "
+                "the next time this coordinator starts"
+            )
         return False
     update_marker(data_dir, became_sub_at=iso(datetime.now().astimezone()))
     log(f"handover {hid}: this computer is now a worker of {to_url}")
@@ -729,6 +752,54 @@ def leave_worker_role(label: str, worker_config: Path, log: Callable[[str], None
             f"could not stop the old worker task ({e}); stop it with `schtasks /End /TN {label}` — "
             "it is not deleted, it is the standby for the next handover"
         )
+
+
+def snapshot_worker_state(label: str, worker_config: Path) -> dict[str, bool]:
+    """Windows: 이 컴퓨터의 워커가 지금 켜져 있나 · 떠났나 · 돌고 있나(M3). 합치기가 실패하면 이대로
+    돌려놓는다. 읽지 못한 것은 거짓이다(돌려놓을 것이 없다). Windows 가 아니면 비어 있다."""
+    from remote_ci_monitor import install, paths, worker_keeper
+
+    state = {"active": False, "left": False, "running": False}
+    if not winapi.IS_WINDOWS:
+        return state
+    try:
+        state["active"] = worker_keeper.is_active("worker", worker_config)
+        state["left"] = worker_keeper.is_left("worker", worker_config)
+    except (OSError, paths.Moving):
+        pass
+    try:
+        state["running"] = install.SYSTEM.task_state(label) == "Running"
+    except (OSError, ValueError):
+        pass
+    return state
+
+
+def restore_worker_state(
+    label: str, worker_config: Path, before: dict[str, bool], log: Callable[[str], None]
+) -> None:
+    """Windows: 합치기가 실패했다 — 워커를 **있던 대로** 돌려놓는다(M3). 켜져 있었으면 다시 켜고,
+    돌고 있었으면 다시 띄우며, 떠났었으면 떠난 채로 둔다. 아무것도 아니었으면(워커가 없었다)
+    표시를 남기지 않는다. 승인은 부르지 않는다. 못 돌려놓은 것은 손으로 하는 법을 로그에 남긴다."""
+    from remote_ci_monitor import install, paths, worker_keeper
+
+    try:
+        if before.get("active") or before.get("running"):
+            worker_keeper.activate("worker", worker_config)
+        elif before.get("left"):
+            worker_keeper.leave("worker", worker_config)
+        else:
+            worker_keeper.deactivate("worker")
+            worker_keeper.clear_left("worker")
+    except (OSError, paths.Moving) as e:
+        log(f"could not put the old worker's marks back as they were ({e})")
+    if before.get("running"):
+        try:
+            install.start_prepared_task(label, role="worker", config=worker_config)
+        except (install.ServiceError, OSError) as e:
+            log(
+                f"could not start the old worker task again ({e}); start it with "
+                f"`schtasks /Run /TN {label}`"
+            )
 
 
 def finish_live_services(
@@ -1046,7 +1117,7 @@ class HandoverMixin:
             )
         why = self.handover_windows_problem()  # mutcheck: win-offer-skips-preparation-check
         if why is not None:  # Windows 의 메인은 승인 없이 서브가 될 준비가 돼 있어야 한다(D1)
-            raise _not_prepared(why)
+            raise _not_prepared(why, self.config)
         hid = secrets.token_hex(8)
         folder = handover_dir(self.config.data_dir, hid)
         retire = secrets.token_bytes(32)
@@ -1394,7 +1465,7 @@ class HandoverMixin:
                     # 그냥 두면 대상은 모호한 거절로 읽어 봉인된 옛 메인과 대기 대상만 남는다(R8)
                     refusal = "handover_not_prepared"
                     self._cancel(hid, code=refusal)  # mutcheck: win-late-refusal-keeps-the-seal
-                raise _not_prepared(why)
+                raise _not_prepared(why, self.config)
             marker = {
                 "v": 1,
                 "kind": ch.KIND_HANDOVER,

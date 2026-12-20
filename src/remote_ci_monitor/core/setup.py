@@ -732,6 +732,29 @@ PREPARE_MAIN_COMMAND = "rcm setup --prepare main"
 PREPARE_WORKER_COMMAND = "rcm setup --prepare worker"
 
 
+def prepare_command(
+    which: str,
+    *,
+    config: Path | str | None = None,
+    default_config: Path | str | None = None,
+    port: int | None = None,
+    default_port: int | None = None,
+) -> str:
+    """`rcm setup --prepare main|worker` 를 사람이 그대로 칠 수 있게 쓴다(D2r). 기본과 다른 포트
+    · 설정 자리만 싣는다 — 명령이 다른 설정이나 포트를 준비하면 거절이 되풀이된다(R13). 메인 교체의
+    모든 거절이 같은 이 함수를 쓴다."""
+    command = PREPARE_MAIN_COMMAND if which == "main" else PREPARE_WORKER_COMMAND
+    if port is not None and default_port is not None and int(port) != int(default_port):
+        # mutcheck: win-prepare-command-lacks-the-port
+        command += f" --port {int(port)}"
+    if config is not None and default_config is not None:
+        here = os.path.normcase(os.path.normpath(config))
+        # mutcheck: win-prepare-command-lacks-the-config
+        if here != os.path.normcase(os.path.normpath(default_config)):
+            command += f' --config "{config}"'
+    return command
+
+
 def network_unchanged_lines(*, marked: bool) -> tuple[str, ...]:
     """은퇴 결과와 `rcm doctor` 가 Windows 에서 하는 말: 방화벽 규칙과 망 범주는 그대로 있고
     (되돌리지 않았다) 되돌리는 명령은 이것이다. 명령은 늘 말한다. `marked` 는 `revert-wanted` 표시가

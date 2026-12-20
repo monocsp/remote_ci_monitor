@@ -50,10 +50,12 @@ from remote_ci_monitor.handover import (
     _not_prepared,
     activate_worker_task,
     config_folder,
-    leave_worker_role,
     note_network_unchanged,
     read_marker,
+    restore_worker_state,
+    snapshot_worker_state,
     worker_config_path,
+    worker_prepare_command,
     worker_service_label,
     worker_toml_text,
     write_marker_new,
@@ -535,7 +537,7 @@ class CoordinatorsMixin:
         hid = _new_id()
         why = self.handover_windows_problem()  # type: ignore[attr-defined]  # mutcheck: win-merge-skips-the-preparation-check
         if why is not None:  # Windows 메인은 승인 없이 서브가 될 준비가 돼 있어야 한다(D1 · R2)
-            raise _not_prepared(why)
+            raise _not_prepared(why, self.config)
         with self.store.handover_tx() as tx:
             if tx.row is not None:
                 raise _api_error(409, "a handover is already in progress", code="handover_active")
@@ -913,9 +915,14 @@ class CoordinatorsMixin:
             raise OSError("handed-over.json already exists")
         why = self.handover_windows_problem()  # type: ignore[attr-defined]
         if why is not None:  # 승낙을 기다리는 사이 준비가 사라졌다 — 설정을 쓰기 전에 멈춘다(R2)
+            # 처음 거절과 같은 고칠 명령을 남긴다(M2) — 준비만 하면 다시 합칠 수 있다
             raise OSError(
-                f"this computer cannot become a worker without administrator rights: {why}"
+                f"this computer cannot become a worker without administrator rights: {why}; "
+                f"run `{worker_prepare_command(target)}` once (it asks for administrator "
+                "permission), then merge again"
             )
+        # 합치기가 틀어지면 있던 워커의 켜짐 · 떠남 · 돎을 그대로 돌려놓는다(M3)
+        before = snapshot_worker_state(worker_service_label(), target)
         with _config_guard(target, self.log):
             aside = None
             if target.exists():
@@ -951,8 +958,8 @@ class CoordinatorsMixin:
                     with contextlib.suppress(OSError):
                         fsops.replace(aside, target)
                 if registering and _manager() == TASK_MANAGER:
-                    # 설정을 되돌린 **뒤에** 떠났다고 적는다 — 되돌린 설정에 대한 표시여야 한다
-                    leave_worker_role(worker_service_label(), target, self.log)
+                    # 설정을 되돌린 **뒤에** 이전 상태를 돌려놓는다 — 되돌린 설정의 표시여야 한다
+                    restore_worker_state(worker_service_label(), target, before, self.log)
                 raise
 
 
@@ -1015,4 +1022,4 @@ def _new_id() -> str:
 
 def _say(e: BaseException) -> str:
     text = f"{type(e).__name__}: {e}" if str(e) else type(e).__name__
-    return text.replace("\n", " ")[:200]
+    return text.replace("\n", " ")[:600]

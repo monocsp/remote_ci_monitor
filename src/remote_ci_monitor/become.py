@@ -688,18 +688,13 @@ class HandoverRunner:
     def _prepare_command(self, port: int | None = None) -> str:
         """준비를 마치려고 돌릴 명령 — 옛 메인이 쓰던 기본이 아닌 포트와 기본이 아닌 설정 자리를
         싣는다(명령이 다른 설정이나 포트를 준비하면 거절이 되풀이된다, R13)."""
-        command = core_setup.PREPARE_MAIN_COMMAND
-        other_port = port is not None and int(port) != PORT_FIRST
-        if other_port:  # mutcheck: win-prepare-command-lacks-the-port
-            command += f" --port {int(port or 0)}"
-        target = self.config_dir / "server.toml"
-        default = paths.config_dir() / "server.toml"
-        # mutcheck: win-prepare-command-lacks-the-config
-        if os.path.normcase(os.path.normpath(target)) != os.path.normcase(
-            os.path.normpath(default)
-        ):
-            command += f' --config "{target}"'
-        return command
+        return core_setup.prepare_command(
+            "main",
+            config=self.config_dir / "server.toml",
+            default_config=paths.config_dir() / "server.toml",
+            port=port,
+            default_port=PORT_FIRST,
+        )
 
     def _unprepared(self, why: str, *, port: int | None = None) -> _Refused:
         """Windows 대상이 승인 없이 메인이 될 준비를 하지 않았다 — 이유와 돌릴 명령을 싣는다."""
@@ -714,19 +709,22 @@ class HandoverRunner:
         """Windows 대상의 준비를 읽는다 — 준비된 서버 포트(규칙) 목록. 서버 작업이 준비돼 있어야
         한다. 하나라도 읽지 못하거나 모자라면 거절한다. 준비됐다고 말해 놓고 승인을 받으려
         하지 않는다(D1)."""
+        # 옛 서버가 있었으면 그 포트로만 다시 뜰 수 있다 — 어느 거절이든 그 포트를 준비하라고 한다
+        want = int(retired["port"]) if retired is not None else None
         try:
             ports = self.deps.prepared_ports()
         except OSError as e:  # mutcheck: win-prepared-ports-unreadable-is-prepared
             raise self._unprepared(
-                f"the prepared firewall rules cannot be read or are not as setup made them ({e})"
+                f"the prepared firewall rules cannot be read or are not as setup made them ({e})",
+                port=want,
             ) from None
         if not ports:  # mutcheck: win-prepared-ports-empty-is-prepared
-            raise self._unprepared("no firewall rule is prepared for a server port")
+            raise self._unprepared("no firewall rule is prepared for a server port", port=want)
         why = self.deps.task_problem(
             self._server_label(), "serve", self.config_dir / "server.toml"
         )  # mutcheck: win-target-ignores-missing-preparation
         if why is not None:
-            raise self._unprepared(why)
+            raise self._unprepared(why, port=want)
         if retired is not None and int(retired["port"]) not in ports:
             raise self._unprepared(
                 f"the port {retired['port']} this computer served on has no prepared firewall rule",

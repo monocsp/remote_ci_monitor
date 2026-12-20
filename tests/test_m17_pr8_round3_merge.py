@@ -130,3 +130,82 @@ def test_m1_a_merging_row_without_closing_does_not_gate_the_store(srv, state):
     merge(srv)
     assert srv.row()["state"] == state
     assert not refused_at_the_store(srv)  # 기다리는 동안은 점검 · 반복 시도가 그대로 돈다
+
+
+# ── M2 · M3: 승인 뒤 준비가 사라지면 할 일을 알려 주고, 실패하면 있던 상태로 돌린다 ────────────
+
+from remote_ci_monitor import install, worker_keeper  # noqa: E402
+from test_m17_pr8_become import fake_private, iso  # noqa: E402,F401
+from test_m17_pr8_round2_merge import WORKER, prepare_worker_task, win_world  # noqa: E402,F401
+
+
+def test_m2_a_task_that_disappears_after_the_approval_keeps_the_command_to_fix_it(win_world, srv):
+    prepare_worker_task(win_world)
+    merge(srv)
+    win_world.sched.tasks.pop(WORKER)  # 승낙을 기다리는 사이 작업이 사라졌다
+    srv.app.tick_merge()
+    text = "\n".join(win_world.log)
+    assert "could not become a worker" in text
+    assert "rcm setup --prepare worker" in text  # 처음 거절과 같은 고칠 명령이 남는다
+    assert f'--config "{win_world.config}"' in text  # 기본이 아닌 설정 자리도 싣는다
+    assert read_marker(srv.cfg.data_dir) is None and srv.row() is None
+
+
+def fail_the_first_run(win_world, monkeypatch) -> None:
+    sched, real, seen = win_world.sched, win_world.sched.run, {"n": 0}
+
+    def run(argv):
+        if argv[1] == "/Run":
+            seen["n"] += 1
+            if seen["n"] == 1:  # 합치기의 `/Run` 만 거절된다 — 되살리는 `/Run` 은 받아진다
+                sched.run_code = 1
+                try:
+                    return real(argv)
+                finally:
+                    sched.run_code = 0
+        return real(argv)
+
+    monkeypatch.setattr(install.SYSTEM, "run", run)
+
+
+def test_m3_a_failed_merge_puts_a_running_active_worker_back_as_it_was(win_world, srv, monkeypatch):
+    prepare_worker_task(win_world)
+    config = win_world.config
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text('server = "http://192.0.2.5:8787"\n', encoding="utf-8")  # 지금의 워커
+    worker_keeper.activate("worker", config)
+    win_world.sched.state[WORKER] = "Running"
+    fail_the_first_run(win_world, monkeypatch)
+    merge(srv)
+    srv.app.tick_merge()
+    assert read_marker(srv.cfg.data_dir) is None
+    assert config.read_text(encoding="utf-8") == 'server = "http://192.0.2.5:8787"\n'
+    assert worker_keeper.is_active("worker", config)  # 켜져 있던 것은 켜진 채로
+    assert win_world.sched.state[WORKER] == "Running"  # 돌던 것은 도는 채로
+    assert not worker_keeper.is_left("worker", config)
+
+
+def test_m3_a_failed_merge_leaves_a_worker_that_had_left_as_left(win_world, srv, monkeypatch):
+    prepare_worker_task(win_world)
+    config = win_world.config
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text('server = "http://192.0.2.5:8787"\n', encoding="utf-8")
+    worker_keeper.leave("worker", config)
+    fail_the_first_run(win_world, monkeypatch)
+    merge(srv)
+    srv.app.tick_merge()
+    assert worker_keeper.is_left("worker", config)
+    assert not worker_keeper.is_active("worker", config)
+    assert win_world.sched.state[WORKER] == "Ready"
+
+
+def test_m3_a_failed_merge_does_not_mark_a_worker_that_never_existed_as_left(
+    win_world, srv, monkeypatch
+):
+    prepare_worker_task(win_world)
+    fail_the_first_run(win_world, monkeypatch)
+    merge(srv)
+    srv.app.tick_merge()
+    assert not win_world.config.exists()
+    assert not worker_keeper.is_left("worker", win_world.config)  # 있던 대로 — 떠난 것이 아니다
+    assert not worker_keeper.is_active("worker", win_world.config)

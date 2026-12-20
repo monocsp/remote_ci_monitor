@@ -85,7 +85,9 @@ def test_d1_an_activation_that_fails_does_not_end_the_server_and_says_how_to_rec
     assert srv.app.finish_retirement(hid) is True  # 1 로 끝나 지킴이가 되풀이해 띄우는 길이 아니다
     assert srv.app.handover_result == ("retired", None)
     text = "\n".join(said)
-    assert f"schtasks /Run /TN {WORKER}" in text and core.PREPARE_WORKER_COMMAND in text
+    # 3라운드 D1r: 켜지지 않은 작업은 부팅이나 `/Run` 으로 안 뜬다 — 약속하지 않고 준비 명령을 준다
+    assert "could not be turned on" in text and core.PREPARE_WORKER_COMMAND in text
+    assert f"schtasks /Run /TN {WORKER}" not in text
     marker = read_marker(srv.cfg.data_dir)
     assert marker is not None and not marker.get("became_sub_at")  # 다음에 다시 해 본다
     win_main.fail_start = False
