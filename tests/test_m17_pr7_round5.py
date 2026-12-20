@@ -57,9 +57,12 @@ class World5(World4):
         self.rule_read_error_after_remove: OSError | None = None
         self.run_raises: BaseException | None = None
         self.end_raises: BaseException | None = None
-        self.state_after_end: str | None | type(...) = ...  # ... 이면 `FakeWorld` 의 값
+        self.unreadable_from: int | None = None  # 이 번째 읽기부터 늘 읽지 못한다
         self.unreadable_states: set[int] = set()
         self.state_reads = 0
+        self.end_lag = 0
+        self.run_fails_but_running = False
+        self._lag_left = 0
         self._removed = False
 
     def firewall_remove(self, name=None, *, display=None):
@@ -73,6 +76,10 @@ class World5(World4):
         return super().firewall_rule(name)
 
     def task_run(self, label):
+        if self.run_fails_but_running:
+            self.calls.append(("task_run", label))
+            self.states[label] = "Running"
+            return False
         if self.run_raises is not None:
             self.calls.append(("task_run", label))
             raise self.run_raises
@@ -83,13 +90,19 @@ class World5(World4):
             self.calls.append(("task_end", label))
             raise self.end_raises
         ok = super().task_end(label)
-        if self.state_after_end is not ...:
-            self.states[label] = self.state_after_end  # type: ignore[assignment]
+        if ok and self.end_lag:
+            self._lag_left = self.end_lag
         return ok
 
     def task_state(self, label):
         self.state_reads += 1
-        if self.state_reads in self.unreadable_states:
+        if self._lag_left > 0:  # `/End` 가 받아들여졌지만 작업은 잠깐 더 돈다
+            self._lag_left -= 1
+            self.calls.append(("task_state", label))
+            return "Running"
+        if self.state_reads in self.unreadable_states or (
+            self.unreadable_from is not None and self.state_reads >= self.unreadable_from
+        ):
             self.calls.append(("task_state", label))
             raise OSError(0, "the scheduler did not answer", None, 5)
         return super().task_state(label)
@@ -368,3 +381,167 @@ def test_r5a_a_failure_with_an_empty_ledger_is_rolled_back(home, tmp_path):  # n
 
     win = Win(tmp_path, outcome=failed_and_unchanged)
     assert win.setup() == 1 and not win.config.exists()
+
+
+# ── 재시작(HIGH-5 · M3 · M4): 멈췄음을 읽어야 다시 띄웠다고 센다 ──────────────────────
+
+
+def old_port_record(pd, sec, port=8787):
+    seed(
+        pd,
+        sec,
+        {
+            "worker_sid": ME,
+            "firewall": {
+                "rules": [
+                    {"name": f"rcm-tcp-{port}", "state": "created"},
+                    {"name": "rcm-mdns", "state": "created"},
+                ]
+            },
+        },
+    )
+
+
+def old_port_world(port=8787) -> World5:
+    world = World5()
+    matching_task(world, "Running")
+    world.rules[f"rcm-tcp-{port}"] = expected_rule(f"rcm-tcp-{port}")
+    world.rules["rcm-mdns"] = expected_rule("rcm-mdns")
+    return world
+
+
+def test_r5b_an_unreadable_state_before_the_restart_keeps_both_rules_and_never_runs(pd, sec):
+    old_port_record(pd, sec)
+    world = old_port_world()
+    world.unreadable_states = {1}
+    out = go(pd, world, request(tasks=(spec(),), port=9000))
+    assert out.code == 1 and "restart required" in text_of(out)
+    assert not world.ops("task_run") and not world.ops("task_end")
+    assert {"rcm-tcp-8787", "rcm-tcp-9000"} <= set(world.rules)
+
+
+def test_r5b_an_unreadable_state_after_the_stop_is_not_a_confirmed_restart(pd, sec):
+    old_port_record(pd, sec)
+    world = old_port_world()
+    world.unreadable_from = 2  # 처음 읽기는 Running, 멈춘 뒤로는 읽지 못한다
+    out = go(pd, world, request(tasks=(spec(),), port=9000))
+    assert out.code == 1 and "restart required" in text_of(out)
+    assert world.ops("task_end") and not world.ops("task_run")
+    assert {"rcm-tcp-8787", "rcm-tcp-9000"} <= set(world.rules)
+
+
+def test_r5b_a_failed_run_after_an_unobserved_stop_never_counts_as_a_restart(pd, sec):
+    old_port_record(pd, sec)
+    world = old_port_world()
+    world.unreadable_states = {2}  # 멈춘 바로 뒤의 읽기 하나만 틀어진다
+    world.run_fails_but_running = True  # `/Run` 은 실패로 답했는데 뒤에 읽으니 Running 이다
+    out = go(pd, world, request(tasks=(spec(),), port=9000))
+    assert out.code == 1 and "rcm-tcp-8787" in world.rules
+    assert {r["name"] for r in rules_of(pd)} >= {"rcm-tcp-8787", "rcm-tcp-9000"}
+
+
+def test_r5b_a_stop_that_takes_a_moment_is_waited_for(pd, sec):
+    old_port_record(pd, sec)
+    world = old_port_world()
+    world.end_lag = 2  # `/End` 뒤 두 번은 아직 Running 으로 읽힌다
+    out = go(pd, world, request(tasks=(spec(),), port=9000))
+    assert out.code == 0, text_of(out)
+    assert set(world.rules) == {"rcm-tcp-9000", "rcm-mdns"} and out.tasks == {SERVER: "running"}
+
+
+def test_r5b_a_stop_that_never_shows_is_not_a_restart(pd, sec):
+    old_port_record(pd, sec)
+    world = old_port_world()
+    world.end_lag = 99
+    out = go(pd, world, request(tasks=(spec(),), port=9000))
+    assert out.code == 1 and not world.ops("task_run") and "rcm-tcp-8787" in world.rules
+
+
+def test_r5b_a_confirmed_restart_is_a_stop_seen_and_then_a_running_seen(pd, sec):
+    old_port_record(pd, sec)
+    world = old_port_world()
+    out = go(pd, world, request(tasks=(spec(),), port=9000))
+    kinds = [c[0] for c in world.calls if c[0] in ("task_end", "task_run")]
+    assert kinds == ["task_end", "task_run"] and out.code == 0
+    assert any("stopped" in c for c in out.changed) and any("started" in c for c in out.changed)
+
+
+# ── 되돌리기 표시가 있는 채로 코디네이터를 다시 설정할 때(HIGH-4) ────────────────────────
+
+
+def test_r5b_the_first_revert_does_not_delete_the_old_tcp_rule_of_a_server_that_still_runs(pd, sec):
+    old_port_record(pd, sec, 8881)
+    world = old_port_world(8881)
+    world.end_fails = True  # 돌고 있는 서버를 멈추지 못한다
+    out = go(pd, world, request(revert=True, tasks=(spec(),), port=8882))
+    assert out.code == 1 and "restart required" in text_of(out)
+    assert "rcm-tcp-8881" in world.rules, "the old server still listens on 8881"
+    assert "rcm-tcp-8882" in world.rules
+    assert "rcm-tcp-8881" in {r["name"] for r in rules_of(pd)}
+
+
+def test_r5b_after_a_confirmed_restart_the_old_rule_goes_and_the_revert_is_done(pd, sec):
+    old_port_record(pd, sec, 8881)
+    world = old_port_world(8881)
+    out = go(pd, world, request(revert=True, tasks=(spec(),), port=8882))
+    assert out.code == 0, text_of(out)
+    assert set(world.rules) == {"rcm-tcp-8882", "rcm-mdns"} and "the revert" in out.finished
+    assert {r["name"] for r in rules_of(pd)} == {"rcm-tcp-8882", "rcm-mdns"}
+
+
+def test_r5b_a_revert_without_a_new_port_still_removes_every_recorded_rule(pd, sec):
+    old_port_record(pd, sec, 8881)
+    world = old_port_world(8881)
+    out = go(pd, world, revert_request())
+    assert out.code == 0 and not world.rules
+
+
+# ── 새 규칙을 만들어 확인한 뒤에 옛 규칙을 지운다(MED) ────────────────────────────────
+
+
+def test_r5b_the_new_rule_is_made_before_the_old_one_is_removed(pd, sec):
+    old_port_record(pd, sec)
+    world = old_port_world()
+    go(pd, world, request(tasks=(spec(),), port=9000))
+    order = [
+        c[0] + ":" + str(c[1]) for c in world.calls if c[0] in ("firewall_new", "firewall_remove")
+    ]
+    assert order.index("firewall_new:rcm-tcp-9000") < order.index("firewall_remove:rcm-tcp-8787")
+
+
+def test_r5b_when_the_new_rule_cannot_be_made_the_old_one_stays(pd, sec):
+    old_port_record(pd, sec)
+    world = old_port_world()
+    world.new_result = (False, "access denied")
+    out = go(pd, world, request(tasks=(spec(),), port=9000))
+    assert out.code == 1 and "rcm-tcp-8787" in world.rules
+    assert "rcm-tcp-8787" in {r["name"] for r in rules_of(pd)}
+
+
+# ── 옛 설정과 새 설정이 다르면 방화벽 기록이 없어도 다시 띄운다(MED) ───────────────────────
+
+
+def test_r5b_the_installer_says_restart_and_the_running_task_is_restarted_without_a_record(pd, sec):
+    world = World5()
+    matching_task(world, "Running")
+    out = go(pd, world, request(tasks=(spec(),), port=9000, restart=True))
+    kinds = [c[0] for c in world.calls if c[0] in ("task_end", "task_run")]
+    assert kinds == ["task_end", "task_run"] and out.code == 0 and out.tasks == {SERVER: "running"}
+
+
+def test_r5b_without_that_word_and_without_a_record_a_running_task_is_left_alone(pd, sec):
+    world = World5()
+    matching_task(world, "Running")
+    go(pd, world, request(tasks=(spec(),), port=9000))
+    assert not world.ops("task_end") and not world.ops("task_run")
+
+
+def test_r5b_the_restart_word_travels_and_must_be_true_or_false():
+    req = request(tasks=(spec(),), port=9000, restart=True)
+    assert elevated.decode(elevated.encode(req)) == req
+    assert elevated.problem(request(restart="yes")) is not None
+    assert elevated.problem(request(restart=True)) is None
+
+
+def test_r5b_a_revert_asks_for_no_restart(pd, sec):
+    assert elevated.problem(revert_request(restart=True)) is not None

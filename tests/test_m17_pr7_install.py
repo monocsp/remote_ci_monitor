@@ -51,13 +51,21 @@ class Wire:
         self.read_error: OSError | None = None
         self.states: dict[str, str | None] = {}  # 작업 이름 → 읽히는 상태. 없으면 Ready
         self.elevated_ends = False  # 승격된 /End 가 작업을 멈추나
+        self.lag = 0  # 이 번은 /End 가 받아들여졌는데도 아직 Running 으로 읽힌다
+        self.slept: list[float] = []
 
     def run(self, argv):
         self.runs.append(list(argv))
         return self.codes.get(argv[1], 0), ""
 
     def task_state(self, label):
+        if self.lag > 0:
+            self.lag -= 1
+            return "Running"
         return self.states.get(label, "Ready")
+
+    def sleep(self, seconds):
+        self.slept.append(seconds)
 
     def elevate(self, req):
         self.requests.append(req)
@@ -92,6 +100,7 @@ def wire(monkeypatch, tmp_path):
             run_elevated=w.run_elevated,
             task_xml=w.task_xml,
             task_state=w.task_state,
+            sleep=w.sleep,
             sid=lambda: ME,
             rcm_python=lambda command: command == PYTHONW,
             system_folder=lambda: r"C:\Windows\System32",

@@ -109,6 +109,9 @@ class Request:
     않는다(H8). 방화벽 규칙은 되돌린다."""
     digest: str = ""
     """승인 때 본 이 꾸러미 파일의 SHA-256(`package_digest`). 승격된 쪽이 자기 것과 견준다."""
+    restart: bool = False
+    """설치 쪽이 옛 설정과 새 설정의 포트나 bind 가 다르다고 봤다 — 돌고 있는 서버를 다시 띄워야
+    한다(R5). 방화벽 기록과 따로 정한다."""
 
 
 @dataclass

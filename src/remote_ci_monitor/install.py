@@ -24,6 +24,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import tomllib
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -90,6 +91,8 @@ class System:
     rcm_python: Callable[[str], bool] = field(default_factory=lambda: _is_rcm_python)
     #: `C:\Windows\System32` — `schtasks` · `cmd` 의 자리(PATH 를 믿지 않는다)
     system_folder: Callable[[], str] = field(default_factory=lambda: winapi.system_folder)
+    #: 작업이 멈추기를 기다리는 사이(초) — 시험은 시계를 손으로 민다
+    sleep: Callable[[float], None] = time.sleep
 
 
 def _task_state(label: str) -> str | None:

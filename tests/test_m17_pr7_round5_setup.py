@@ -1,0 +1,87 @@
+"""M17 PR7 라운드 5 — 설치 쪽과 서비스 관리의 항목
+(`docs/m17-workplan.md` §4.5, 리뷰 HIGH-7 · HIGH-9 · HIGH-11 · M3 · M4 · MED).
+
+승격된 단계의 장부 · 작업 멈춤 · 망 의도는 `test_m17_pr7_round5.py` 가 본다. 여기는 그 결과를 받는
+설치 쪽(`setup`), 작업을 다시 띄우고 지우는 쪽(`install`)이다. 바깥 세계는 모두 가짜다.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from remote_ci_monitor import install
+from remote_ci_monitor.core import setup as core
+from test_m17_pr7_install import SERVER, task_bytes, wire  # noqa: F401 — `wire` fixture
+
+# ── HIGH-7 · M3 · M4: `/End` 가 0 으로 끝나도 멈췄다고 읽어야 멈춘 것이다 ──────────────────────
+
+
+def test_r5b_an_end_that_exits_0_while_the_task_still_runs_is_not_a_stop_for_restart(wire):  # noqa: F811
+    wire.states[SERVER] = "Running"
+    with pytest.raises(install.ServiceError, match="stop"):
+        install.restart_service(SERVER, manager=core.TASK)
+    assert "/Run" not in wire.verbs()
+    assert all("/Run" not in arguments for _, arguments in wire.elevated_cmds)
+
+
+def test_r5b_an_end_that_exits_0_while_the_task_still_runs_is_not_a_stop_for_delete(wire):  # noqa: F811
+    wire.tasks[SERVER] = task_bytes()
+    wire.states[SERVER] = "Running"
+    with pytest.raises(install.ServiceError, match="stop"):
+        install.remove_service(SERVER, manager=core.TASK)
+    assert "/Delete" not in wire.verbs()
+    assert all("/Delete" not in arguments for _, arguments in wire.elevated_cmds)
+
+
+def test_r5b_an_unreadable_state_after_the_end_is_not_a_stop(wire):  # noqa: F811
+    wire.states[SERVER] = None
+    with pytest.raises(install.ServiceError, match="stop"):
+        install.restart_service(SERVER, manager=core.TASK)
+    assert "/Run" not in wire.verbs()
+
+
+def test_r5b_a_stop_that_takes_a_moment_is_waited_for_with_the_injected_sleep(wire):  # noqa: F811
+    wire.lag = 2
+    install.restart_service(SERVER, manager=core.TASK)
+    assert wire.verbs() == ["/End", "/Run"] and wire.slept and wire.elevated_cmds == []
+
+
+def test_r5b_the_stop_is_read_even_when_the_end_exits_0_and_the_task_is_stopped(wire):  # noqa: F811
+    seen: list[str] = []
+    real = wire.task_state
+
+    def spy(label):
+        seen.append(label)
+        return real(label)
+
+    wire.task_state = spy
+    install.restart_service(SERVER, manager=core.TASK)
+    assert seen, "the state was never read after /End"
+
+
+# ── HIGH-7: 승격된 대안은 멈춤을 따로 확인한 뒤에야 다음을 한다 ───────────────────────────────
+
+
+def test_r5b_a_refused_plain_end_is_elevated_alone_and_read_before_the_run(wire):  # noqa: F811
+    wire.codes["/End"] = 1
+    wire.states[SERVER] = "Running"
+    wire.elevated_ends = True
+    install.restart_service(SERVER, manager=core.TASK)
+    ((program, arguments),) = wire.elevated_cmds
+    assert "/End" in arguments and "/Run" not in arguments and "&" not in arguments
+    assert wire.verbs() == ["/End", "/Run"]  # 승격된 /End 뒤에 읽고 나서 평범한 /Run
+
+
+def test_r5b_a_refused_plain_run_is_elevated_alone_without_another_end(wire):  # noqa: F811
+    wire.codes["/Run"] = 1
+    install.restart_service(SERVER, manager=core.TASK)
+    ((program, arguments),) = wire.elevated_cmds
+    assert "/Run" in arguments and "/End" not in arguments and "&" not in arguments
+
+
+def test_r5b_a_refused_plain_delete_is_elevated_alone(wire):  # noqa: F811
+    wire.tasks[SERVER] = task_bytes()
+    wire.codes["/Delete"] = 1
+    install.remove_service(SERVER, manager=core.TASK)
+    ((program, arguments),) = wire.elevated_cmds
+    assert "/Delete" in arguments and "/End" not in arguments and "&" not in arguments
