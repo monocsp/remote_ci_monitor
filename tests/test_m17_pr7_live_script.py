@@ -521,7 +521,7 @@ def test_r5f_a_server_that_answers_on_the_same_boot_is_not_a_reboot_pass(machine
     code, text = _reboot(
         machine, state="BOOT0=2026-12-20T00:00:00Z\n", FAKE_BOOT="2026-12-20T00:00:00Z"
     )
-    assert "PASS WM40" not in text and "UNKNOWN WM40" in text and "not rebooted" in text, text
+    assert "PASS WM40" not in text and "UNKNOWN WM40" in text and "재부팅되지 않았다" in text, text
     assert code == 3
 
 
