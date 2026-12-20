@@ -39095,6 +39095,44 @@ MUTANTS = (
             "tests/test_m17_pr8_round4_commands.py::test_mf_a_failed_activation_carries_the_command_that_fixes_it",
         ),
     ),
+    Mutant(
+        # M17 PR8 5라운드 M-g — 읽지 못한 워커의 돎을 멈춰 있었다고 읽는다
+        name="win-unknown-running-state-reads-as-stopped",
+        path="src/remote_ci_monitor/handover.py",
+        old="""    # mutcheck: win-unknown-running-state-reads-as-stopped
+    state["running"] = None if seen is None else seen == "Running"
+""",
+        new="""    state["running"] = seen == "Running"
+""",
+        tests=(
+            "tests/test_m17_pr8_round4_merge.py::test_mg_a_worker_whose_running_state_cannot_be_read_is_not_touched",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 5라운드 M-g — 있던 워커의 상태를 모르는데 합치기를 진행한다
+        name="win-merge-proceeds-on-unknown-worker-state",
+        path="src/remote_ci_monitor/coordinators.py",
+        old="""        if unknown:  # mutcheck: win-merge-proceeds-on-unknown-worker-state
+""",
+        new="""        if False:
+""",
+        tests=(
+            "tests/test_m17_pr8_round4_merge.py::test_mg_a_worker_whose_running_state_cannot_be_read_is_not_touched",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 5라운드 M-g — 옛 설정을 못 되돌렸는데 워커를 다시 켠다
+        name="win-merge-reactivates-without-the-old-config",
+        path="src/remote_ci_monitor/coordinators.py",
+        old="""                # mutcheck: win-merge-reactivates-without-the-old-config
+                if registering and put_back and _manager() == TASK_MANAGER:
+""",
+        new="""                if registering and _manager() == TASK_MANAGER:
+""",
+        tests=(
+            "tests/test_m17_pr8_round4_merge.py::test_mg_an_old_config_that_could_not_be_put_back_does_not_restart_the_worker",
+        ),
+    ),
 )
 
 

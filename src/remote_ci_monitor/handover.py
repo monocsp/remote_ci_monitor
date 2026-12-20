@@ -770,23 +770,26 @@ def leave_worker_role(label: str, worker_config: Path, log: Callable[[str], None
         )
 
 
-def snapshot_worker_state(label: str, worker_config: Path) -> dict[str, bool]:
+def snapshot_worker_state(label: str, worker_config: Path) -> dict[str, bool | None]:
     """Windows: 이 컴퓨터의 워커가 지금 켜져 있나 · 떠났나 · 돌고 있나(M3). 합치기가 실패하면 이대로
-    돌려놓는다. 읽지 못한 것은 거짓이다(돌려놓을 것이 없다). Windows 가 아니면 비어 있다."""
+    돌려놓는다. **읽지 못한 것은 None** 이다 — 거짓(멈춰 있었다)으로 읽고 돌려놓으면 돌던 워커를 못
+    돌려놓는다(M-g). Windows 가 아니면 모두 거짓이다(돌려놓을 것이 없다)."""
     from remote_ci_monitor import install, paths, worker_keeper
 
-    state = {"active": False, "left": False, "running": False}
+    state: dict[str, bool | None] = {"active": False, "left": False, "running": False}
     if not winapi.IS_WINDOWS:
         return state
     try:
         state["active"] = worker_keeper.is_active("worker", worker_config)
         state["left"] = worker_keeper.is_left("worker", worker_config)
     except (OSError, paths.Moving):
-        pass
+        state["active"] = state["left"] = None
     try:
-        state["running"] = install.SYSTEM.task_state(label) == "Running"
+        seen = install.SYSTEM.task_state(label)
     except (OSError, ValueError):
-        pass
+        seen = None
+    # mutcheck: win-unknown-running-state-reads-as-stopped
+    state["running"] = None if seen is None else seen == "Running"
     return state
 
 

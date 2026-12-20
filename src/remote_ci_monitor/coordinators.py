@@ -926,7 +926,16 @@ class CoordinatorsMixin:
                 "permission), then merge again"
             )
         # 합치기가 틀어지면 있던 워커의 켜짐 · 떠남 · 돎을 그대로 돌려놓는다(M3)
-        before = snapshot_worker_state(worker_service_label(), target)
+        task_world = _manager() == TASK_MANAGER  # Windows 작업 스케줄러가 서비스 관리자다
+        before = snapshot_worker_state(worker_service_label(), target) if task_world else {}
+        unknown = [name for name, value in before.items() if value is None]
+        if unknown:  # mutcheck: win-merge-proceeds-on-unknown-worker-state
+            # 있던 워커가 켜져 있었는지 · 돌고 있었는지 모르면 실패했을 때 돌려놓을 수 없다 —
+            # 아무것도 바꾸지 않는다(M-g)
+            raise OSError(
+                f"cannot tell the state of the worker on this computer ({', '.join(unknown)} "
+                "could not be read), so it was not changed; try again in a moment"
+            )
         with _config_guard(target, self.log):
             aside = None
             if target.exists():
@@ -956,13 +965,24 @@ class CoordinatorsMixin:
                 if registering:
                     with contextlib.suppress(Exception):
                         _unregister_worker_service(target)  # mutcheck: m9-join-service-left-up
-                with contextlib.suppress(OSError):
-                    fsops.unlink(target)
-                if aside is not None:
-                    with contextlib.suppress(OSError):
-                        fsops.replace(aside, target)
-                if registering and _manager() == TASK_MANAGER:
-                    # 설정을 되돌린 **뒤에** 이전 상태를 돌려놓는다 — 되돌린 설정의 표시여야 한다
+                put_back = True
+                try:
+                    if aside is not None:
+                        fsops.replace(aside, target)  # 새 설정 위에 옛 설정을 도로 놓는다
+                    else:
+                        fsops.unlink(target, missing_ok=True)
+                except OSError as e:
+                    put_back = False
+                    self.log(
+                        f"merge {hid}: could not put the old worker config back ({e}) — the old "
+                        "worker is not turned on again; move "
+                        f"{aside if aside is not None else 'the old config'} back to {target} by "
+                        "hand"
+                    )
+                # 설정을 되돌렸다고 **읽은 뒤에** 이전 상태를 돌려놓는다 — 되돌린 설정의 표시여야
+                # 한다. 못 되돌렸으면 켜지 않는다(M-g)
+                # mutcheck: win-merge-reactivates-without-the-old-config
+                if registering and put_back and _manager() == TASK_MANAGER:
                     restore_worker_state(worker_service_label(), target, before, self.log)
                 raise
 
