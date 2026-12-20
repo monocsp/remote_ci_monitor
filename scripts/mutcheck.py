@@ -29304,7 +29304,7 @@ MUTANTS = (
         name="m9-retired-service-not-restored",
         path="src/remote_ci_monitor/become.py",
         old=("        # mutcheck: m9-retired-service-not-restored\n        if not (\n"),
-        new=("        if False and not (\n"),
+        new=("        if True or not (\n"),
         tests=(
             "tests/test_e2e_handover.py::test_review1_l7_a_rollback_after_services_puts_the_retired_service_back",
         ),
