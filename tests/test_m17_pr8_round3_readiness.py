@@ -221,3 +221,45 @@ def test_o4_an_interface_the_search_did_not_ask_on_is_not_required_in_the_invent
     # 질의를 보내지 않은 인터페이스(WSL · Tailscale)는 목록에 없어도 된다 — 그것까지 요구하면
     # 가상 어댑터가 있는 모든 PC 가 믿을 수 없게 된다
     assert not unsure(view(), queried=(LAN,), inventory=[(2, LAN)])
+
+
+# ── O5: 작업 목록의 읽지 못한 꼬리와 지킴이처럼 보이는데 읽을 수 없는 동작은 「모름」이다 ────────
+
+from remote_ci_monitor import setup as rcm_setup  # noqa: E402
+from test_m17_pr8_round2_network import keeper_xml  # noqa: E402
+
+
+def other_task() -> str:
+    return keeper_xml("other").replace("remote_ci_monitor.worker_keeper", "other_tool")
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        '<?xml version="1.0"?><Tas',  # 선언 뒤에서 끊긴 다음 작업
+        "garbage",  # 작업도 선언도 아닌 글
+        "<Task version='1.4'><Actions><Exec><Command>C:/x.exe</Command>",  # 닫히지 않은 작업
+    ],
+)
+def test_o5_any_unconsumed_text_after_the_complete_tasks_is_unreadable_not_empty(tail):
+    with pytest.raises(ValueError):
+        rcm_setup.parse_task_inventory(other_task() + "\n" + tail)
+
+
+def test_o5_xml_declarations_and_blank_space_between_tasks_are_fine():
+    declaration = '<?xml version="1.0" encoding="UTF-16"?>'
+    raw = f"{declaration}\n{other_task()}\n\n{declaration}\n{keeper_xml('rcm-worker')}\n"
+    (one,) = rcm_setup.parse_task_inventory(raw)
+    assert one.label == "rcm-worker"
+
+
+@pytest.mark.parametrize("option", ["-I", "-X utf8", "-u -B"])
+def test_o5_a_keeper_with_python_options_before_the_module_is_not_read_as_no_keeper(option):
+    raw = keeper_xml("rcm-worker").replace("<Arguments>", f"<Arguments>{option} ", 1)
+    assert "worker_keeper" in raw and f"<Arguments>{option} -m" in raw
+    with pytest.raises(ValueError):  # PowerShell 의 걸러내기는 이 작업을 지킴이로 잡는다
+        rcm_setup.parse_task_inventory(raw)
+
+
+def test_o5_a_foreign_action_that_only_mentions_nothing_of_the_keeper_is_still_skipped():
+    assert rcm_setup.parse_task_inventory(other_task()) == []

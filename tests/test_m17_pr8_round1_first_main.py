@@ -275,7 +275,8 @@ def test_wm46_the_task_inventory_reads_only_rcm_keeper_tasks():
     uri = "<RegistrationInfo><URI>" + chr(92) + "rcm-worker</URI>"
     named = inner.replace("<RegistrationInfo>", uri)
     foreign = named.replace("remote_ci_monitor.worker_keeper", "other_tool")
-    doc = f'<?xml version="1.0"?><Tasks>{named}{foreign}</Tasks>'
+    # `Export-ScheduledTask` 는 작업마다 이어 내고 감싸는 요소가 없다(3라운드 O5: 남는 글은 모른다)
+    doc = f'<?xml version="1.0"?>{named}{foreign}'
     (one,) = setup.parse_task_inventory(doc)
     assert (one.label, one.role, one.config) == ("rcm-worker", "worker", r"C:\cfg\worker.toml")
     with pytest.raises(ValueError):

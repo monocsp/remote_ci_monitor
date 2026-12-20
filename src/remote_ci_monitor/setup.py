@@ -912,6 +912,8 @@ class WindowsTask:
 
 
 _TASK_ELEMENT = re.compile(r"<Task\b[^>]*>.*?</Task>", re.DOTALL)
+_TASK_START = re.compile(r"<Task\b")
+_XML_DECLARATION = re.compile(r"<\?xml\b[^>]*\?>")
 _TASK_URI = re.compile(r"<URI>\s*\\*([^<]*?)\s*</URI>")
 
 
@@ -924,13 +926,13 @@ def parse_task_inventory(raw: str) -> list[WindowsTask]:
     elements = _TASK_ELEMENT.findall(raw)
     if not elements:
         raise ValueError("the task list is not task XML")
-    # 끝까지 닫힌 작업만 읽었는지 본다 — 반쯤에서 끊긴 목록이나 지킴이처럼 보이는 꼬리는 「없다」가
-    # 아니라 「읽지 못했다」다(R16)
-    rest = _TASK_ELEMENT.sub("", raw)
-    if (
-        len(re.findall(r"<Task\b", raw)) != len(elements) or core.KEEPER_MODULE in rest
-    ):  # mutcheck: win-task-inventory-partial-is-empty
-        raise ValueError("the task list ends in a task that is cut off")
+    # 끝까지 닫힌 작업만 읽었는지 본다 — 작업 사이에 남는 것은 XML 선언과 빈칸뿐이어야 한다. 그 밖의
+    # 글(반쯤에서 끊긴 다음 작업 · 알 수 없는 꼬리)은 「없다」가 아니라 「읽지 못했다」다(R16 · O5)
+    rest = _XML_DECLARATION.sub("", _TASK_ELEMENT.sub("", raw))
+    cut_off = len(_TASK_START.findall(raw)) != len(elements)
+    # mutcheck: win-task-inventory-tail-ignored
+    if cut_off or rest.strip():
+        raise ValueError("the task list ends in text that is not a complete task")
     out: list[WindowsTask] = []
     for element in elements:
         try:
@@ -942,6 +944,10 @@ def parse_task_inventory(raw: str) -> list[WindowsTask]:
         named = _TASK_URI.search(element)
         for _command, arguments in actions:  # mutcheck: win-task-inventory-first-action-only
             if arguments[:2] != ("-m", core.KEEPER_MODULE):
+                # 지킴이의 모듈 이름이 든 동작이 정해진 꼴(`-m <모듈> …`)이 아니면 PowerShell 의
+                # 걸러내기는 잡았는데 우리는 못 읽은 것이다 — 「없다」가 아니라 「모른다」(O5)
+                if any(core.KEEPER_MODULE in word for word in arguments):
+                    raise ValueError("a task action looks like the keeper but cannot be read")
                 continue
             words = list(arguments)
             config = words[words.index("--config") + 1] if "--config" in words[:-1] else ""
