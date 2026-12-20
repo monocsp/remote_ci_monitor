@@ -805,8 +805,11 @@ $ifs = @(Get-NetAdapter -IncludeHidden | ForEach-Object {
   }
 })
 $fw = @(Get-NetFirewallProfile -PolicyStore ActiveStore | ForEach-Object {
-  [pscustomobject]@{ profile = [string]$_.Name; enabled = [int]$_.Enabled
-    inbound = [int]$_.AllowInboundRules; unicast = [int]$_.AllowUnicastResponseToMulticast }
+  [pscustomobject]@{ profile = [string]$_.Name
+    enabled = $(if ($null -eq $_.Enabled) { $null } else { [int]$_.Enabled })
+    inbound = $(if ($null -eq $_.AllowInboundRules) { $null } else { [int]$_.AllowInboundRules })
+    unicast = $(if ($null -eq $_.AllowUnicastResponseToMulticast) { $null }
+      else { [int]$_.AllowUnicastResponseToMulticast }) }
 })
 try {
   $found = @(Get-NetFirewallRule -PolicyStore ActiveStore -Direction Inbound -Action Block `

@@ -583,6 +583,12 @@ def _reconcile(
                 f"the active interface {address} (index {index}) cannot be matched to one "
                 "adapter in the network view"
             )
+        elif not group[0].up:  # mutcheck: win-first-main-ignores-down-adapter
+            # 찾기는 활성이라고 하는데 조회는 내려갔다고 한다 — 어느 쪽이 맞는지 모른다(R15)
+            reasons.append(
+                f"{group[0].alias} is down in the network view but the search sees it active "
+                f"({address})"
+            )
         elif address not in group[0].ipv4:
             reasons.append(
                 f"{group[0].alias} is up with {address}, which its IP configuration does not list"
@@ -641,6 +647,13 @@ def windows_main_verdict(
         if nic.profile_count is not None and nic.profile_count > 1:
             reasons.append(f"{nic.alias} matches {nic.profile_count} network profiles")
             continue
+        # mutcheck: win-first-main-category-without-profile
+        if nic.profile_count is not None and (nic.profile_count == 1) != (nic.category is not None):
+            reasons.append(  # 범주와 프로필 수가 어긋난다 — 어느 쪽도 믿지 않는다(R15)
+                f"{nic.alias}: its network category and its profile count ({nic.profile_count}) "
+                "disagree"
+            )
+            continue
         if nic.cfg_guid is not None and nic.cfg_guid.casefold() != nic.guid.casefold():
             reasons.append(f"{nic.alias}: its IP configuration belongs to another adapter")
             continue
@@ -657,6 +670,11 @@ def windows_main_verdict(
         reasons.append("no connected network interface to judge")
     asked = set(queried)
     profiles = {p.name: p for p in view.firewall}
+    for name in sorted({p.name for p in view.firewall}):
+        if (
+            sum(1 for p in view.firewall if p.name == name) > 1
+        ):  # mutcheck: win-first-main-last-profile-wins
+            reasons.append(f"the {name} firewall profile was read as more than one row")
     judged: set[str] = set()
     for nic in counted:
         if nic.category == "Public":
