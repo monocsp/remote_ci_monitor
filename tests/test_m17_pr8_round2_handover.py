@@ -140,7 +140,7 @@ def test_r1_the_manual_undo_on_windows_stops_the_worker_task_without_removing_it
 
 
 def test_r1_removing_the_marker_of_a_retired_windows_main_stops_its_worker_task_only(
-    win_target, retired_srv, tmp_path, monkeypatch, fake_private
+    fake_private, win_target, retired_srv, tmp_path, monkeypatch
 ):
     monkeypatch.setattr(handover, "_manager", lambda: core.TASK)
     hid, _ = retire(retired_srv)
