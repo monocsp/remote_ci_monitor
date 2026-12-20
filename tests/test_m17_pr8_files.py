@@ -24,6 +24,9 @@ def pc(monkeypatch) -> SimpleNamespace:
     """Windows 로 보이는 PC — 비공개 쓰기 · 폴더 · 바꾸기를 기록하고 보통 파일로 대신한다."""
     seen = SimpleNamespace(private=[], folders=[], chmods=[])
     monkeypatch.setattr(winapi, "IS_WINDOWS", True)
+    if sys.platform != "win32":
+        # 다른 OS 의 호스트: 서버가 독점 바인드를 부르면 `OSError` 이므로 보통 바인드로 대신한다
+        monkeypatch.setattr(winapi, "exclusive_bind", lambda sock: None)
 
     def write_private(path, data, **kw):
         seen.private.append(str(path))
