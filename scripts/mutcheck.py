@@ -39166,6 +39166,33 @@ MUTANTS = (
             "tests/test_m17_pr8_round4_rollback.py::test_lb_a_replay_without_the_saved_progress_does_not_move_a_restored_folder",
         ),
     ),
+    Mutant(
+        # M17 PR8 6라운드 G3 — 다른 설정을 새로 써도 옛 설정의 떠났다는 표시를 거둔다
+        name="win-left-mark-cleared-for-another-config",
+        path="src/remote_ci_monitor/worker_keeper.py",
+        old="""        # mutcheck: win-left-mark-cleared-for-another-config
+        if isinstance(doc, dict) and isinstance(doc.get("config"), str):
+""",
+        new="""        if False:
+""",
+        tests=(
+            "tests/test_m17_pr8_round6_left.py::test_g3_setup_of_another_worker_config_keeps_the_mark_of_the_old_one",
+            "tests/test_m17_pr8_round6_left.py::test_g3_the_worker_installer_keeps_the_mark_of_another_config",
+            "tests/test_m17_pr8_round6_left.py::test_g3_activating_another_config_leaves_the_mark_of_the_old_one",
+        ),
+    ),
+    Mutant(
+        # M17 PR8 6라운드 G9 — 떠났고 꺼져 있기도 한 대기 지킴이가 떠난 까닭을 로그에 안 적는다
+        name="win-keeper-reports-off-before-left",
+        path="src/remote_ci_monitor/worker_keeper.py",
+        old="""            if is_left(role, config, environ=source, home=home):
+                return f"this computer left the {name} role""",
+        new="""            if is_left(role, config, environ=source, home=home) and not standby:
+                return f"this computer left the {name} role""",
+        tests=(
+            "tests/test_m17_pr8_round6_left.py::test_g9_a_standby_keeper_that_left_and_is_off_logs_the_left_reason",
+        ),
+    ),
 )
 
 

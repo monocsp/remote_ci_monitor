@@ -3689,7 +3689,7 @@ def _clear_left_mark(plan: Plan) -> None:
     from remote_ci_monitor import worker_keeper
 
     try:
-        worker_keeper.clear_left("worker")
+        worker_keeper.clear_left("worker", config=getattr(plan, "config", None))
     except (OSError, paths.Moving) as e:
         plan.warnings.append(
             "the mark that this computer left the worker role could not be removed "

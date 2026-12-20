@@ -98,6 +98,18 @@ def _write_private(path: Path, data: bytes) -> None:
         raise
 
 
+def mark_left(
+    role: str,
+    config: str | Path,
+    *,
+    environ: Mapping[str, str] | None = None,
+    home: Path | None = None,
+) -> None:
+    """떠났다는 표시만 쓴다 — 활성 표시는 건드리지 않는다. 쓰지 못하면 `OSError`."""
+    doc = json.dumps({"config": str(config)})
+    _write_private(_left_file(role, environ=environ, home=home), doc.encode("utf-8"))
+
+
 def leave(
     role: str,
     config: str | Path,
@@ -107,9 +119,33 @@ def leave(
 ) -> None:
     """이 컴퓨터가 `role` 을 떠났다 — 지킴이(보통이든 대기든)가 지금의 `config` 로는 더 띄우지
     않는다. 활성 표시도 지운다. 쓰지 못하면 `OSError`."""
-    doc = json.dumps({"config": str(config)})
-    _write_private(_left_file(role, environ=environ, home=home), doc.encode("utf-8"))
+    mark_left(role, config, environ=environ, home=home)
     deactivate(role, environ=environ, home=home)
+
+
+def left_snapshot(
+    role: str, *, environ: Mapping[str, str] | None = None, home: Path | None = None
+) -> bytes | None:
+    """떠났다는 표시 파일의 지금 내용 — 없으면 None. 읽지 못하면 `OSError`."""
+    try:
+        return _left_file(role, environ=environ, home=home).read_bytes()
+    except FileNotFoundError:
+        return None
+
+
+def restore_left(
+    role: str,
+    raw: bytes | None,
+    *,
+    environ: Mapping[str, str] | None = None,
+    home: Path | None = None,
+) -> None:
+    """`left_snapshot` 이 읽어 둔 대로 표시를 되돌린다 — 없었으면 지운다. 쓰지 못하면 `OSError`."""
+    path = _left_file(role, environ=environ, home=home)
+    if raw is None:
+        path.unlink(missing_ok=True)
+    else:
+        _write_private(path, raw)
 
 
 def left_mark_path(
@@ -120,11 +156,28 @@ def left_mark_path(
 
 
 def clear_left(
-    role: str, *, environ: Mapping[str, str] | None = None, home: Path | None = None
+    role: str,
+    *,
+    config: str | Path | None = None,
+    environ: Mapping[str, str] | None = None,
+    home: Path | None = None,
 ) -> None:
-    """설치가 이 역할을 새로 쓴다 — 떠났다는 표시를 거둔다. 없으면 조용하고, 지우지 못하면
-    `OSError`."""
-    _left_file(role, environ=environ, home=home).unlink(missing_ok=True)
+    """설치가 이 역할을 새로 쓴다 — 떠났다는 표시를 거둔다. `config` 를 주면 읽을 수 있는 표시가
+    **그 설정**의 것일 때만 거둔다 — 다른 설정을 위해 쓴 표시는 그 설정의 옛 작업을 계속 막아야
+    한다(G3). 읽지 못하는 · 꼴을 모르는 표시는 거둔다. 없으면 조용하고, 지우지 못하면 `OSError`."""
+    path = _left_file(role, environ=environ, home=home)
+    if config is not None:
+        try:
+            doc = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return
+        except (OSError, ValueError):
+            doc = None
+        # mutcheck: win-left-mark-cleared-for-another-config
+        if isinstance(doc, dict) and isinstance(doc.get("config"), str):
+            if not _same_config(doc["config"], str(config)):
+                return
+    path.unlink(missing_ok=True)
 
 
 def is_left(
@@ -168,8 +221,8 @@ def activate(
     """대기 작업이 `config` 로 뜨도록 켠다 — 이 계정만 여는 파일에 설정 경로를 적는다. 쓰지 못하면
     `OSError`."""
     _write_private(activation_file(role, environ=environ, home=home), str(config).encode("utf-8"))
-    with contextlib.suppress(OSError):  # 다시 그 역할이 된다 — 떠났다는 낡은 표시를 거둔다
-        _left_file(role, environ=environ, home=home).unlink(missing_ok=True)
+    with contextlib.suppress(OSError):  # 다시 그 역할이 된다 — 이 설정의 낡은 떠남 표시를 거둔다
+        clear_left(role, config=config, environ=environ, home=home)
 
 
 def deactivate(
@@ -328,14 +381,14 @@ def run(
         home = Path(profile)
 
         def off() -> str | None:
-            """띄우면 안 되는 까닭 — 켜지지 않은 대기 작업(R4), 떠난 역할(R1). 띄우기 직전마다
-            다시 읽는다 — 재시도 사이에 꺼졌을 수 있다(X4)."""
-            # mutcheck: win-standby-keeper-starts-without-activation
-            if standby and not is_active(role, config, environ=source, home=home):
-                return f"the {name} is not turned on"
+            """띄우면 안 되는 까닭 — 떠난 역할(R1), 켜지지 않은 대기 작업(R4). 둘 다면 떠난 쪽이
+            까닭이다(G9). 띄우기 직전마다 다시 읽는다 — 재시도 사이에 꺼졌을 수 있다(X4)."""
             # mutcheck: win-left-worker-keeper-restarts
             if is_left(role, config, environ=source, home=home):
                 return f"this computer left the {name} role"  # 새 메인이 된 컴퓨터의 옛 워커(R1)
+            # mutcheck: win-standby-keeper-starts-without-activation
+            if standby and not is_active(role, config, environ=source, home=home):
+                return f"the {name} is not turned on"
             return None
 
         gone = off()

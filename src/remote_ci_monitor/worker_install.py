@@ -768,13 +768,13 @@ def wait_registered(world: World, cfg: WorkerConfig) -> None:
     world.info(state.text)
 
 
-def clear_left_mark(world: World) -> None:
+def clear_left_mark(world: World, config: Path) -> None:
     """이 컴퓨터가 워커 역할을 다시 맡았다 — 떠났다는 표시를 거둔다. 못 지우면 지킴이가 워커를
     띄우지 않으니 알린다(M-c)."""
     from . import worker_keeper
 
     try:
-        worker_keeper.clear_left("worker", environ=world.environ, home=world.home())
+        worker_keeper.clear_left("worker", config=config, environ=world.environ, home=world.home())
     except (OSError, paths.Moving) as e:
         world.info(
             "the mark that this computer left the worker role could not be removed "
@@ -799,7 +799,7 @@ def install(args: argparse.Namespace, world: World) -> None:
         check_pairing(args, world, config, staged)
     else:
         connect(args, world, config, staged)
-    clear_left_mark(world)  # mutcheck: win-install-keeps-the-left-mark
+    clear_left_mark(world, config)  # mutcheck: win-install-keeps-the-left-mark
     cfg = load(config)
     world.step("The rcm command")
     offer_rcm(world, folder)

@@ -818,7 +818,7 @@ def restore_worker_state(
             worker_keeper.leave("worker", worker_config)
         else:
             worker_keeper.deactivate("worker")
-            worker_keeper.clear_left("worker")
+            worker_keeper.clear_left("worker", config=worker_config)
     except (OSError, paths.Moving) as e:
         log(f"could not put the old worker's marks back as they were ({e})")
     if before.get("running"):
