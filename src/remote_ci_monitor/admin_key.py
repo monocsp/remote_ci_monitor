@@ -29,6 +29,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
 
+from . import winapi
 from .core import sshfiles as sf
 
 ADMIN_FILE = "administrators_authorized_keys"
@@ -101,14 +102,31 @@ def apply(world: Any, key: Key) -> Result:
         text = world.read() or ""
         old = sf.find_line(text)
         updated = sf.replace_line(text, old, line) if old else sf.add_line(text, line)
+    except (OSError, ValueError) as e:  # 읽지 못했거나 UTF-8 이 아니다 — 아무것도 쓰지 않았다
+        res.ok = False
+        res.lines.append(
+            f"cannot read the administrators' key file ({_why(e)}); nothing was written"
+        )
+        return res
+    try:
         world.write(updated)
+    except (OSError, ValueError) as e:
+        res.ok = False
+        if isinstance(e, winapi.MayHaveHappened):  # 썼는지 모른다 — 바뀌지 않았다고 말하지 않는다
+            res.changed.append("may have written the rcm line into the administrators' key file")
+        res.lines.append(f"cannot write the administrators' key file ({_why(e)})")
+        return res
+    # 쓴 것은 바로 장부에 — 뒤의 어떤 확인이 실패해도 바뀐 것은 바뀐 것이다(P-d, MED-2)
+    res.changed.append("wrote the rcm line into the administrators' key file")
+    try:
         world.protect()
-        res.changed.append("wrote the rcm line into the administrators' key file")
         back = world.read() or ""
         guarded = world.protected()
-    except OSError as e:
+    except (OSError, ValueError) as e:
         res.ok = False
-        res.lines.append(f"cannot write the administrators' key file ({e.strerror or e})")
+        res.lines.append(
+            f"the rcm line was written, but the key file cannot be checked afterwards ({_why(e)})"
+        )
         return res
     if sf.find_line(back, key.pair_id) != line:
         res.ok = False
@@ -132,25 +150,49 @@ def apply(world: Any, key: Key) -> Result:
     return res
 
 
-def remove(world: Any) -> Result:
-    """rcm 줄만 뺀다 — 설치기를 다시 실행하면 남은 줄이 빠진다(WM157). 다른 줄은 그대로다."""
+def _why(error: BaseException) -> str:
+    if isinstance(error, OSError):
+        return error.strerror or str(error)
+    return str(error) or type(error).__name__
+
+
+def remove(world: Any, pair_id: str | None = None) -> Result:
+    """rcm 줄만 뺀다 — 설치기를 다시 실행하면 남은 줄이 빠진다(WM157). 다른 줄은 그대로다. `pair_id`
+    가 있으면(기록한 짝) 그 짝의 줄만 뺀다 — rcm 처럼 보이는 첫 줄이 아니다(MED-14)."""
     res = Result()
     try:
         text = world.read()
-        old = sf.find_line(text or "")
+        old = sf.find_line(text or "", pair_id)
         if text is None or old is None:
             res.lines.append("the administrators' key file has no rcm line")
             return res
-        world.write(sf.remove_line(text, old))
+        updated = sf.remove_line(text, old)
+    except (OSError, ValueError) as e:
+        res.ok = False
+        res.lines.append(
+            f"cannot read the administrators' key file ({_why(e)}); nothing was changed"
+        )
+        return res
+    try:
+        world.write(updated)
+    except (OSError, ValueError) as e:
+        res.ok = False
+        if isinstance(e, winapi.MayHaveHappened):
+            res.changed.append("may have taken the rcm line out of the administrators' key file")
+        res.lines.append(f"cannot change the administrators' key file ({_why(e)})")
+        return res
+    res.changed.append("took the rcm line out of the administrators' key file")
+    try:
         world.protect()
-        res.changed.append("took the rcm line out of the administrators' key file")
         back = world.read() or ""
         guarded = world.protected()
-    except OSError as e:
+    except (OSError, ValueError) as e:
         res.ok = False
-        res.lines.append(f"cannot change the administrators' key file ({e.strerror or e})")
+        res.lines.append(
+            f"the rcm line was taken out, but the key file cannot be checked afterwards ({_why(e)})"
+        )
         return res
-    if sf.find_line(back) is not None or guarded is not True:
+    if sf.find_line(back, pair_id) is not None or guarded is not True:
         res.ok = False
         res.lines.append("the rcm line could not be taken out of the administrators' key file")
         return res

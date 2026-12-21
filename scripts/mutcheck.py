@@ -39934,6 +39934,94 @@ MUTANTS = (
             "test_r2_h11_a_stopping_resume_with_the_old_service_still_up_drains_again_wm57",
         ),
     ),
+    Mutant(
+        # R2 H5 WM176 — 키 파일의 소유자를 보지 않는다
+        name="win-key-acl-owner-ignored",
+        path="src/remote_ci_monitor/win_real.py",
+        old='    if owner not in _SYSTEM | _ADMINS or "P" not in flags or not aces:\n',
+        new='    if "P" not in flags or not aces:\n',
+        tests=(
+            "tests/test_m17_pr9_round2_key.py::"
+            "test_r2_h5_the_key_files_access_list_must_be_exactly_system_and_administrators_wm176",
+        ),
+    ),
+    Mutant(
+        # R2 H5 WM176 — 읽지 못한 ACE 를 건너뛴다
+        name="win-key-unparsed-ace-skipped",
+        path="src/remote_ci_monitor/win_real.py",
+        old="    if len(groups) != len(aces):\n        return None\n",
+        new="",
+        tests=(
+            "tests/test_m17_pr9_round2_key.py::"
+            "test_r2_h5_the_key_files_access_list_must_be_exactly_system_and_administrators_wm176",
+        ),
+    ),
+    Mutant(
+        # R2 H8 WM167 — 확인을 읽지 못하면 예로 본다
+        name="win-key-confirm-fails-open",
+        path="src/remote_ci_monitor/win_real.py",
+        old='        except (EOFError, OSError):\n            return False\n        return answer.strip().lower() in ("", "y", "yes")\n',  # noqa: E501
+        new='        except (EOFError, OSError):\n            return True\n        return answer.strip().lower() in ("", "y", "yes")\n',  # noqa: E501
+        tests=(
+            "tests/test_m17_pr9_round2_key.py::"
+            "test_r2_h8_a_prompt_that_cannot_be_read_is_a_no_wm167",
+        ),
+    ),
+    Mutant(
+        # R2 F7 WM167 — 키 파일을 줄바꿈을 바꿔 읽는다(CRLF 가 LF 로)
+        name="win-key-file-newlines-normalized",
+        path="src/remote_ci_monitor/win_real.py",
+        old='            return self.path.read_bytes().decode("utf-8")  # 줄바꿈을 바꾸지 않는다\n',
+        new='            return self.path.read_text(encoding="utf-8")\n',
+        tests=(
+            "tests/test_m17_pr9_round2_key.py::"
+            "test_r2_f7_other_lines_keep_their_bytes_crlf_included_wm167",
+        ),
+    ),
+    Mutant(
+        # R2 MED-2 WM176 — 쓴 뒤의 확인이 실패하면 바뀐 것을 장부에 적지 않는다
+        name="win-key-ledger-after-the-checks",
+        path="src/remote_ci_monitor/admin_key.py",
+        old='    res.changed.append("wrote the rcm line into the administrators\' key file")\n    try:\n',  # noqa: E501
+        new="    try:\n",
+        tests=(
+            "tests/test_m17_pr9_round2_key.py::"
+            "test_r2_med2_a_write_that_succeeded_is_in_the_ledger_even_when_the_acl_check_fails_wm176",
+        ),
+    ),
+    Mutant(
+        # R2 MED-14 WM157 — 기록한 짝이 아니라 rcm 처럼 보이는 첫 줄을 뺀다
+        name="win-key-removes-the-first-rcm-line",
+        path="src/remote_ci_monitor/admin_key.py",
+        old='        old = sf.find_line(text or "", pair_id)\n',
+        new='        old = sf.find_line(text or "")\n',
+        tests=(
+            "tests/test_m17_pr9_round2_key.py::"
+            "test_r2_m14_the_removal_takes_the_recorded_pair_not_the_first_rcm_looking_line_wm157",
+        ),
+    ),
+    Mutant(
+        # R2 H6 WM178 — 승격한 토큰의 계정이 시작한 계정과 달라도 관리자 키를 건드린다
+        name="win-key-token-account-unchecked",
+        path="src/remote_ci_monitor/elevated.py",
+        old="        if req.admin_key is not None and not _same_sid(token, req.user_sid):\n            self.stop(WORKER_ACCOUNT_LINE)\n",  # noqa: E501
+        new="",
+        tests=(
+            "tests/test_m17_pr9_round2_key.py::"
+            "test_r2_h6_an_installer_request_with_a_key_from_another_account_changes_nothing_wm178",
+        ),
+    ),
+    Mutant(
+        # R2 H5 WM176 — 쓰기 전에 `%ProgramData%\ssh` 폴더를 확인하지 않는다
+        name="win-key-folder-unchecked",
+        path="src/remote_ci_monitor/win_real.py",
+        old="        why = self.folder_problem()\n        if why is None and _is_reparse(self.path):\n",  # noqa: E501
+        new="        why = None\n        if why is None and _is_reparse(self.path):\n",
+        tests=(
+            "tests/test_m17_pr9_round2_key.py::"
+            "test_r2_h5_a_folder_a_user_can_write_is_refused_before_anything_is_written_wm176",
+        ),
+    ),
 )
 
 

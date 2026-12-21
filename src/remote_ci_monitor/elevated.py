@@ -833,6 +833,10 @@ class _Run:
             if not _same_sid(recorded, token):  # mutcheck: win-different-admin-accepted
                 self.stop(WORKER_ACCOUNT_LINE)
             return
+        # 관리자 키는 컴퓨터 전체의 권한이다 — 승격한 토큰의 계정이 시작한 계정과 같을 때만 건드린다
+        # (아무것도 적기 전에, A7). 기록된 계정과의 견줌은 아래 claim 이 한다
+        if req.admin_key is not None and not _same_sid(token, req.user_sid):
+            self.stop(WORKER_ACCOUNT_LINE)
 
         def claim(doc: dict[str, Any]) -> None:
             recorded = doc.get("worker_sid")
@@ -950,6 +954,14 @@ class _Run:
                 else "set up the OpenSSH server for keys only"
             )
 
+    def recorded_pair(self) -> str | None:
+        """`installed.json` 에 적힌 관리자 키의 짝 — 빼는 줄은 rcm 처럼 보이는 첫 줄이 아니라 이
+        짝의 줄이다(MED-14). 기록이 없으면 None."""
+        ssh = self.store.snapshot().get("ssh")
+        item = ssh.get("admin_key") if isinstance(ssh, dict) else None
+        pair = item.get("pair_id") if isinstance(item, dict) else None
+        return pair if isinstance(pair, str) else None
+
     def admin_key(self) -> None:
         spec = self.req.admin_key
         assert spec is not None
@@ -967,7 +979,11 @@ class _Run:
                 return
         elif spec.action == "set":
             key = spec.key()
-        res = akey.remove(world) if spec.action == "remove" else akey.apply(world, key)
+        res = (
+            akey.remove(world, self.recorded_pair())
+            if spec.action == "remove"
+            else akey.apply(world, key)
+        )
         for text in res.changed:
             self.mark(text)
         for text in res.lines:

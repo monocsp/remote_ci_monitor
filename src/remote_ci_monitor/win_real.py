@@ -12,7 +12,9 @@ import contextlib
 import json
 import os
 import re
+import secrets
 import subprocess
+import sys
 import urllib.error
 import urllib.request
 from collections.abc import Callable
@@ -25,7 +27,6 @@ from . import config_lock, installed, winapi, winfiles, winnet
 CAPABILITY = "OpenSSH.Server~~~~0.0.1.0"
 RULE = "OpenSSH-Server-In-TCP"
 _ACE = re.compile(r"\(([A-Z]+);([A-Z]*);([0-9A-Za-z]*);;;([A-Z0-9-]+)\)")
-_TRUSTED_ONLY = frozenset({"SY", "BA", "S-1-5-18", "S-1-5-32-544"})
 #: 키 파일 · `rcm.conf` 가 가질 접근 목록(소유자 Administrators, 상속 없음) — sshd 의 StrictModes
 _CONF_SDDL = "O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;" + installed.READ_RIGHTS + ";;;BU)"
 IDLE_SECONDS = 2.0
@@ -45,13 +46,103 @@ def parse_effective(text: str) -> dict[str, str]:
     return found
 
 
+#: SDDL 의 소유자 · (그룹) · DACL 머리(`D:` 뒤 깃발과 ACE 들) 읽기
+_SDDL = re.compile(
+    r"O:(?P<owner>S-1-[0-9-]+|[A-Z]{2})(?:G:(?:S-1-[0-9-]+|[A-Z]{2}))?"
+    r"D:(?P<flags>[A-Z]*)(?P<aces>(?:\([^)]*\))*)"
+)
+_FULL_HEX = 0x1F01FF
+_READ_HEX = 0x1200A9
+_READ_ONLY = frozenset({"GR", "GX", "FR", "FX", "RC"})
+_FULL_WORDS = frozenset({"FA", "GA"})
+#: 키 파일이 처음부터 가질 소유자와 접근 목록 — 소유자 Administrators, SYSTEM · Administrators 만
+KEY_FILE_SDDL = "O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)"
+_SYSTEM = frozenset({"SY", "S-1-5-18"})
+_ADMINS = frozenset({"BA", "S-1-5-32-544"})
+
+
+def _rights(text: str) -> tuple[bool, bool]:
+    """(모든 권한인가, 읽기 · 실행뿐인가). 풀 수 없으면 둘 다 거짓."""
+    if text[:2].lower() == "0x":
+        try:
+            mask = int(text, 16)
+        except ValueError:
+            return False, False
+        return mask & _FULL_HEX == _FULL_HEX, mask & ~_READ_HEX == 0
+    words = [text[i : i + 2] for i in range(0, len(text), 2)]
+    if not words or len("".join(words)) != len(text):
+        return False, False
+    return bool(_FULL_WORDS & set(words)), all(w in _READ_ONLY for w in words)
+
+
+def _parse_sddl(sddl: str) -> tuple[str, str, list[tuple[str, str, str]]] | None:
+    """(소유자, DACL 깃발, [(ACE 종류, 권한, 주체)]). 어느 한 조각이라도 읽지 못하면 None — 못 읽은
+    ACE 를 건너뛰지 않는다(A5)."""
+    found = _SDDL.match(sddl)
+    if found is None:
+        return None
+    groups = re.findall(r"\([^)]*\)", found["aces"])
+    aces = _ACE.findall(found["aces"])
+    if len(groups) != len(aces):
+        return None
+    return found["owner"], found["flags"], [(a[0], a[2], a[3]) for a in aces]
+
+
 def acl_only_trusted(sddl: str) -> bool:
-    """접근 목록이 상속을 끊었고(`D:P`) SYSTEM · Administrators 만 갖는다(WM176)."""
-    dacl = sddl.partition("D:")[2]
-    if not dacl.startswith("P"):
+    """키 파일의 접근 목록: 소유자가 Administrators 이거나 SYSTEM 이고, 상속을 끊었고(`P`), 허용
+    ACE 가 SYSTEM 과 Administrators 의 **모든 권한**뿐이다. 못 읽은 ACE · 다른 주체 · 거부 · 모자란
+    권한이 하나라도 있으면 거짓이다(WM176)."""
+    parsed = _parse_sddl(sddl)
+    if parsed is None:
         return False
-    aces = _ACE.findall(dacl)
-    return bool(aces) and all(a[3] in _TRUSTED_ONLY and a[0] == "A" for a in aces)
+    owner, flags, aces = parsed
+    if owner not in _SYSTEM | _ADMINS or "P" not in flags or not aces:
+        return False
+    seen: set[str] = set()
+    for kind, rights, who in aces:
+        if kind != "A" or not _rights(rights)[0]:
+            return False
+        if who in _SYSTEM:
+            seen.add("system")
+        elif who in _ADMINS:
+            seen.add("admins")
+        else:
+            return False
+    return seen == {"system", "admins"}
+
+
+def folder_acl_problem(sddl: str) -> str | None:
+    """`%ProgramData%\\ssh` 의 접근 목록에서 관리자 키를 맡길 수 없는 까닭. 소유자가 SYSTEM ·
+    Administrators 이고, 그 둘 밖의 주체에게는 읽기 · 실행 말고는 허용하지 않아야 한다."""
+    parsed = _parse_sddl(sddl)
+    if parsed is None:
+        return "its access list cannot be read"
+    owner, _flags, aces = parsed
+    if owner not in _SYSTEM | _ADMINS:
+        return "it is not owned by SYSTEM or Administrators"
+    for kind, rights, who in aces:
+        if kind != "A" or who in _SYSTEM | _ADMINS:
+            continue
+        if not _rights(rights)[1]:
+            return f"{who} may change it"
+    return None
+
+
+def _is_reparse(path: Path) -> bool:
+    """링크 · 정션이면 참 — 따라가지 않는다."""
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return False
+    return path.is_symlink() or bool(getattr(info, "st_file_attributes", 0) & 0x400)
+
+
+def _has_console() -> bool:
+    stream = sys.stdin
+    try:
+        return stream is not None and stream.isatty()
+    except (OSError, ValueError):
+        return False
 
 
 class Sshd:
@@ -152,43 +243,54 @@ class Sshd:
 
 
 class Keys:
-    """`admin_key` 의 진짜 세계 — `%ProgramData%\\ssh\\administrators_authorized_keys`."""
+    """`admin_key` 의 진짜 세계 — `%ProgramData%\\ssh\\administrators_authorized_keys`. 폴더를 먼저
+    확인하고(소유자 · 접근 목록 · 링크), 처음부터 최종 접근 목록을 가진 임시 파일에 써서 바꾼다."""
 
     def __init__(self, world: Any) -> None:
         self.world = world
         self.path = ssh_folder() / "administrators_authorized_keys"
 
-    def read(self) -> str | None:
+    def folder_problem(self) -> str | None:
+        folder = self.path.parent
+        if not folder.is_dir() or _is_reparse(folder):
+            return f"the folder {folder} is missing or is a link; install OpenSSH Server first"
         try:
-            return self.path.read_text(encoding="utf-8")
+            why = folder_acl_problem(winapi.read_sddl(folder))
+        except OSError:
+            why = "its access list cannot be read"
+        return f"the folder {folder} is not safe for the key file: {why}" if why else None
+
+    def _check(self) -> None:
+        why = self.folder_problem()
+        if why is None and _is_reparse(self.path):
+            why = f"the key file {self.path} is a link"
+        if why is not None:
+            raise OSError(why)
+
+    def read(self) -> str | None:
+        self._check()
+        try:
+            return self.path.read_bytes().decode("utf-8")  # 줄바꿈을 바꾸지 않는다
         except FileNotFoundError:
             return None
 
     def write(self, text: str) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_bytes(text.encode("utf-8"))
+        self._check()
+        temp = self.path.with_name(f".rcm-{secrets.token_hex(8)}.tmp")
+        try:
+            with os.fdopen(winapi.create_file(temp, KEY_FILE_SDDL), "wb") as f:
+                f.write(text.encode("utf-8"))
+                f.flush()
+                os.fsync(f.fileno())
+            winfiles.replace(temp, self.path)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                temp.unlink()
+            raise
 
     def protect(self) -> None:
-        icacls = Path(winapi.system_folder()) / "icacls.exe"
-        done = subprocess.run(
-            [
-                str(icacls),
-                str(self.path),
-                "/inheritance:r",
-                "/grant",
-                "*S-1-5-18:F",
-                "/grant",
-                "*S-1-5-32-544:F",
-            ],
-            capture_output=True,
-            stdin=subprocess.DEVNULL,
-            timeout=30,
-            check=False,
-            env=winapi.clean_environment(),
-            creationflags=winapi.CREATE_NO_WINDOW,
-        )
-        if done.returncode != 0:
-            raise OSError(winnet.error_text(done.stderr + done.stdout) or "icacls failed")
+        """파일은 처음부터 최종 접근 목록으로 만들어 바꿔 놓았다 — 다시 줄 것이 없다. 확인은
+        `protected()` 가 한다."""
 
     def protected(self) -> bool | None:
         try:
@@ -200,12 +302,16 @@ class Keys:
         return datetime.now(UTC)
 
     def confirm(self, text: str) -> bool:
+        """승격된 콘솔의 확인 — 분명한 「예」(빈 줄 · y · yes)만 예다. 콘솔이 없거나 읽지 못하거나
+        모르는 답이면 아니요다(P-b)."""
+        if not _has_console():
+            return False
         print(text)
         try:
             answer = input("Put it in? [Y/n] ")
         except (EOFError, OSError):
-            return True  # 콘솔이 없으면 기본 답(예)이다
-        return answer.strip().lower() not in ("n", "no")
+            return False
+        return answer.strip().lower() in ("", "y", "yes")
 
 
 # ── 옮기기의 세계 ────────────────────────────────────────────────────────────
