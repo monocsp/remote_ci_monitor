@@ -302,6 +302,12 @@ def test_k5_the_windows_keys_ignore_case_and_trailing_dots():
 def test_k5_a_rename_to_a_name_with_another_spelling_keeps_both_when_windows_keeps_them_apart(
     win_target, srv, tmp_path
 ):
+    probe = tmp_path / "probe-straße"
+    probe.write_bytes(b"")
+    # macOS 의 APFS 는 ß 를 ss 로 접는다 — 둘이 한 이름이다
+    if (tmp_path / "probe-strasse").exists():
+        pytest.skip("this file system folds ß into ss; Windows keeps the two names apart")
+    probe.unlink()
     runner = _runner_with_listings(
         win_target,
         srv,
