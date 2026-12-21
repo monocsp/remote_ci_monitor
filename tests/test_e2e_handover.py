@@ -1980,13 +1980,14 @@ def test_review2_l2_a_restore_that_fails_does_not_put_the_retired_service_back(
 
     real = become.HandoverRunner._restore_local
 
-    def broken(self):
+    def broken(self, stopped):  # `_restore_local(stopped)` 는 끝났는지를 돌려준다(M17 PR8)
         if how == "raises":
             raise OSError(errno.EIO, "Input/output error")
-        real(self)  # 표식은 돌아왔지만 끝에서 실패한다 · 또는 표식이 없다
+        done = real(self, stopped)  # 표식은 돌아왔지만 끝에서 실패한다 · 또는 표식이 없다
         if how == "raises_late":
             raise OSError(errno.EIO, "Input/output error")
         (self.server_data_dir / "handed-over.json").unlink()
+        return done
 
     monkeypatch.setattr(become.HandoverRunner, "_restore_local", broken)
     assert bed.run() == "rolled_back"
