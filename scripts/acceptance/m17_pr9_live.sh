@@ -8,8 +8,9 @@
 #          진짜 관리자 승인 창, 진짜 작업 스케줄러, 진짜 OpenSSH 서버가 필요하다. 이 대본은 하지 않는다 —
 #          UNKNOWN 과 손으로 할 순서를 찍는다(모르면 PASS 가 아니다).
 #
-# 자동으로 보는 둘은 이 PC 의 NTFS 에서 `win_move.run` 을 진짜 파일로 돌린다. 작업은 하나도 읽거나 쓰지
-# 않는다(가짜 세계가 「작업 없음」 이라고 답한다) — 운영의 작업 이름에 닿지 않는다.
+# 자동으로 보는 둘은 파일 시스템만 본다: 이 PC 의 NTFS 에서 `win_move.run` 을 진짜 파일로 돌린다. 작업 ·
+# 잠금(`take_locks`) · 쉼 확인 · 방화벽 · sshd 는 가짜 세계라 이 PASS 는 그것들을 말하지 않는다. 작업은
+# 하나도 읽거나 쓰지 않는다(가짜 세계가 「작업 없음」 이라고 답한다) — 운영의 작업 이름에 닿지 않는다.
 #
 #   bash scripts/acceptance/m17_pr9_live.sh --list
 #   M17_NAME=a bash scripts/acceptance/m17_pr9_live.sh
@@ -137,6 +138,9 @@ class World:
     def task_state(self, label):
         return None
 
+    def task_check(self, label, configs):
+        return "ok", ""
+
     def task_set_enabled(self, label, enabled):
         pass
 
@@ -153,12 +157,17 @@ class World:
         return "idle", "idle"
 
     def take_locks(self):
-        return lambda: None
+        release = lambda: None  # noqa: E731
+        release.release_data = lambda: None
+        return release
 
     def rename(self, src, dst):
         if self.seen_marker_first is None:
-            self.seen_marker_first = (local / paths.ROOT_NAME / paths.MOVING_FILE).is_file()
+            marker = local / paths.ROOT_NAME / paths.MOVING_FILE
+            self.seen_marker_first = marker.is_file()
             Path(os.environ["M17_OUT"], "marker-first.txt").write_text(str(self.seen_marker_first))
+            phase = json.loads(marker.read_text("utf-8")).get("phase") if marker.is_file() else None
+            Path(os.environ["M17_OUT"], "marker-phase.txt").write_text(str(phase))  # WM131: 일지의 단계
         if self.die_after is not None and self.renamed >= self.die_after:
             os._exit(9)  # 강제 종료 — 어떤 정리도 돌지 않는다
         self.renamed += 1
@@ -247,10 +256,10 @@ else
       fail WM69 "finish exit $finished, $verdict"
     fi
   fi
-  if [ "$(cat "$OUT/marker-first.txt" 2>/dev/null)" = "True" ] && [ ! -e "$D/home/local/rcm/.moving.json" ]; then
-    pass WM131 "the marker was there before the first rename and is gone after the move"
+  if [ "$(cat "$OUT/marker-first.txt" 2>/dev/null)" = "True" ]     && [ "$(cat "$OUT/marker-phase.txt" 2>/dev/null)" = "moving" ]     && [ ! -e "$D/home/local/rcm/.moving.json" ]; then
+    pass WM131 "the marker (phase moving) was there before the first rename and is gone after the move"
   else
-    fail WM131 "marker-first=$(cat "$OUT/marker-first.txt" 2>/dev/null) marker-left=$([ -e "$D/home/local/rcm/.moving.json" ] && echo yes || echo no)"
+    fail WM131 "marker-first=$(cat "$OUT/marker-first.txt" 2>/dev/null) phase=$(cat "$OUT/marker-phase.txt" 2>/dev/null) marker-left=$([ -e "$D/home/local/rcm/.moving.json" ] && echo yes || echo no)"
   fi
 fi
 
@@ -258,14 +267,20 @@ fi
 for id in WM34 WM54 WM55 WM56 WM92 WM100 WM101 WM104 WM105 WM108 WM115 WM137 WM157 WM159; do
   unknown "$id" "needs a real administrator prompt, task scheduler or OpenSSH server — run by hand, see docs/usage.md"
 done
-cat >"$OUT/by-hand.txt" <<'EOF'
-Windows 11, 일반 창(관리자 아님). 시험용 계정과 시험용 작업 이름만 쓴다.
-1. WM54  rcm-install-windows.cmd -Role coordinator-worker  → 승인 창 한 번, /api/health 가 새 판으로 답함.
+# 손으로 하는 순서가 쓸 시험용 이름과 포트 — 운영의 작업 이름 · 8787 이 아니다. 환경 변수로 바꾼다
+M17_TASK_PREFIX=${M17_TASK_PREFIX:-com.rcm-devtest.m17pr9.${NAME}}
+M17_PORT=${M17_PORT:-8791}
+case "$M17_PORT" in 8787 | "" | *[!0-9]*) die "M17_PORT must be a number other than 8787 (this is not production)" ;; esac
+cat >"$OUT/by-hand.txt" <<EOF
+Windows 11, 일반 창(관리자 아님). 시험용 계정, 시험용 작업 이름(${M17_TASK_PREFIX}.server · ${M17_TASK_PREFIX}.worker),
+시험용 포트 ${M17_PORT} 만 쓴다. 운영의 작업 이름과 8787 에는 닿지 않는다.
+1. WM54  rcm-install-windows.cmd -Role coordinator-worker (서버 설정의 port = ${M17_PORT}) → 승인 창 한 번, /api/health 가 새 판으로 답함.
 2. WM56  더 새 릴리스의 파일을 같은 컴퓨터에서 실행 → 도는 잡이 끝나길 기다린 뒤 판이 바뀜.
 3. WM34 · WM105  관리자 계정에서 -Role worker, OpenSSH 물음에 예 → 승인 창 한 번,
    %ProgramData%\ssh\administrators_authorized_keys 에 rcm 줄 하나(ACL: SYSTEM · Administrators).
 4. WM100 · WM137  -Uninstall → 승인 창에서 아니요: 아무것도 지우지 않음. 예: sshd 물음의 기본은 아니요.
 5. WM157  rcm leave 뒤 설치기를 다시 실행 → rcm 줄만 빠짐. rcm setup --apply-ssh-key 로도 바꿔 본다.
+6. 끝낸 뒤 시험용 작업을 치운다: schtasks /Delete /TN ${M17_TASK_PREFIX}.server /F  (그리고 .worker)
 EOF
 pass CLEANUP "nothing was started, so nothing is left"
 

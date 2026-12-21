@@ -382,3 +382,33 @@ def test_r2_a13_a_config_inside_the_profile_is_read_with_the_profile_wm159(pd, h
     )
     go(pd, world, req)
     assert seen == [(cfg, str(base))]
+
+
+# ── G2: 방화벽 규칙은 포트에 묶이고, 올리기가 Python 경로를 바꿔도 그대로다 ──
+
+
+def test_r2_g2_a_rule_made_for_the_old_python_survives_an_upgrade_to_a_new_one_wm108(pd, sec):
+    from test_m17_pr7_elevated import FakeWorld, record, spec
+
+    world = FakeWorld()
+    old = r"C:\Users\me\AppData\Local\Programs\rcm\versions\1.1.0\venv\Scripts\pythonw.exe"
+    new = r"C:\Users\me\AppData\Local\Programs\rcm\versions\1.2.0\venv\Scripts\pythonw.exe"
+    first = go(pd, world, request(port=8787, tasks=(spec(command=old),)))
+    assert first.code == 0, first.lines
+    made = len(world.ops("firewall_new"))
+    second = go(
+        pd,
+        world,
+        request(
+            port=8787,
+            run_id="f" * 32,
+            tasks=(spec(command=new, replace=True),),
+        ),
+    )
+    assert second.code == 0, second.lines
+    assert len(world.ops("firewall_new")) == made == 2  # 새로 만들지 않는다
+    assert not world.ops("firewall_remove")  # 지우지도 않는다
+    assert {r["program"] for r in world.rules.values()} == {
+        "Any"
+    }  # 어떤 프로그램에도 묶이지 않는다
+    assert [r["state"] for r in record(pd)["firewall"]["rules"]] == ["created", "created"]

@@ -39738,7 +39738,10 @@ MUTANTS = (
         old=(
             "    if upgrading and role in COORDINATOR_ROLES:  # mutcheck: win-move-before-drain\n"
         ),
-        new="    if False:  # mutcheck: win-move-before-drain\n",
+        new=(
+            "    if upgrading and role in COORDINATOR_ROLES:  # mutcheck: win-move-before-drain\n"
+            "        world.elevate(request)  # the move runs before the queue is drained\n"
+        ),
         tests=(
             "tests/test_m17_pr9_installer.py::test_wm92_an_upgrade_with_a_move_drains_first_and_shows_one_uac",
         ),
