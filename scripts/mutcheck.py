@@ -41645,6 +41645,16 @@ MUTANTS = (
             "test_r4_s_med_3_the_pending_state_without_a_prior_one_carries_the_known_server",
         ),
     ),
+    Mutant(
+        name="win-quiesce-trusts-a-disabled-task",
+        path="src/remote_ci_monitor/elevated.py",
+        old='if state == "Disabled" and win_move.alive(_MoveWorld(self, self.world), label) is not False:',
+        new="if False:",
+        tests=(
+            "tests/test_m17_pr9_round6_elevated.py::"
+            "test_r4_s_med_1_a_disabled_task_with_a_live_instance_is_not_treated_as_stopped",
+        ),
+    ),
 )
 
 

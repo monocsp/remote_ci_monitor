@@ -914,6 +914,9 @@ class _Run:
         일으킬 수 있고 지킴이를 끝내면 그 아래의 일도 끝나기 때문이다. 이미 꺼졌거나 서 있으면
         아무것도 하지 않는다. 상태를 읽지 못하면 멈춘다."""
         state = self.state_of(label)
+        if state == "Disabled" and win_move.alive(_MoveWorld(self, self.world), label) is not False:
+            # 꺼진 작업에도 도는 인스턴스가 남을 수 있다 — 모르면 도는 것으로 본다
+            state = "Running"
         if state in ("Ready", "Disabled"):
             return
         if state != "Running":

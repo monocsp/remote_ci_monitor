@@ -56,3 +56,15 @@ def test_r4_high_r3_1_a_restart_of_an_unchanged_busy_worker_waits_for_it_to_rest
     assert not world.ops("task_end"), world.calls  # 일하는 워커를 끝내지 않는다
     assert world.states[WORKER] == "Running"
     assert out.code == 1, out.lines
+
+
+def test_r4_s_med_1_a_disabled_task_with_a_live_instance_is_not_treated_as_stopped(
+    pd, home, clock, monkeypatch
+):
+    world, config = running_worker(home)
+    world.states[WORKER] = "Disabled"  # 꺼져 있어도 도는 인스턴스가 남을 수 있다
+    world.task_instances = lambda label: 1
+    monkeypatch.setattr(win_real, "main_idle", lambda home, get=None, config=None: "busy")
+    out = go(pd, world, request(tasks=(replace_spec(config),)))
+    assert out.code == 1, out.lines
+    assert not world.ops("task_end") and not world.ops("task_create"), world.calls

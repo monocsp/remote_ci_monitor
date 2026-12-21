@@ -643,7 +643,11 @@ def _wait_and_stop(world: Any, doc: dict[str, Any], res: Result) -> None:
         present = [label for label, state in states.items() if state is not None]
         if (why := _unknown_state(world, present)) is not None:
             raise _Stop(why, keep=False)
-        running = [label for label, state in states.items() if state == "Running"]
+        running = [
+            label
+            for label, state in states.items()
+            if state == "Running" or (state == "Disabled" and _alive(world, label) is not False)
+        ]
         if running and not _idle_now(world):
             _wait_or_give_up(world, deadline)
             continue
@@ -679,6 +683,10 @@ def _wait_and_stop(world: Any, doc: dict[str, Any], res: Result) -> None:
                 )
         _wait_ended(world, list(dict.fromkeys([*running, *still])))
         return
+
+
+def alive(world: Any, label: str) -> bool | None:
+    return _alive(world, label)
 
 
 def _alive(world: Any, label: str) -> bool | None:
