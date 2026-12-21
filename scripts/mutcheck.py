@@ -40139,8 +40139,8 @@ MUTANTS = (
         # R2 H2 WM167 — 승격된 키 받기가 메인이 거절하면 상태 파일이 가리키는 사용자 파일을 고친다
         name="win-elevated-fetch-cleans-user-key",
         path="src/remote_ci_monitor/win_real.py",
-        old="        got = offer.fetch_main_key(cleanup=False)\n",
-        new="        got = offer.fetch_main_key()\n",
+        old="        got = offer.fetch_main_key(cleanup=False, record=False)\n",
+        new="        got = offer.fetch_main_key(record=False)\n",
         tests=(
             "tests/test_m17_pr9_round2_fetch.py::"
             "test_r2_h2_a_refusing_coordinator_never_makes_the_elevated_side_edit_user_files_wm167",
