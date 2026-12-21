@@ -21,6 +21,7 @@ import json
 import os
 import sqlite3
 import tarfile
+import threading
 import time
 from typing import Any
 
@@ -467,14 +468,31 @@ def test_sh89_the_manifest_answer_is_sent_under_the_upload_timeout(srv, monkeypa
     jid = started(srv)
     seen: list[Any] = []
     original = socket.socket.settimeout
+    uploading: list[Any] = []  # 업로드 시한을 받은 연결
+    # 서버 쪽 스레드를 늦게 깨운다 — 부하가 큰 머신(macOS)에서 일어나는 일
+    let_go = threading.Event()
+    back = threading.Event()
 
     def spy(self, value):
+        if value == server_mod.UPLOAD_TIMEOUT:
+            uploading.append(self)
+        elif value == server_mod.REQUEST_TIMEOUT and uploading and self is uploading[0]:
+            # 클라이언트는 이미 답을 다 받았다 — 서버 스레드는 아직 `finally` 에 못 왔다
+            let_go.wait(10)
+            seen.append(value)
+            back.set()
+            return original(self, value)
         seen.append(value)
         return original(self, value)
 
     monkeypatch.setattr(socket.socket, "settimeout", spy)
     assert get_manifest(srv, WORKER, jid)[0] == 200
     assert server_mod.UPLOAD_TIMEOUT in seen
+    # 클라이언트가 답을 다 받는 것과 서버 스레드가 시한을 되돌리는 것은 순서가 정해져 있지 않다 —
+    # 서버 스레드를 놓아 주고 그것이 돌아올 때까지 기다린 뒤에 본다(`rcm-ci` #5363, macOS)
+    assert not back.is_set()
+    let_go.set()
+    assert back.wait(10), "the server never put the request timeout back"
     after = seen[seen.index(server_mod.UPLOAD_TIMEOUT) + 1 :]
     assert server_mod.REQUEST_TIMEOUT in after  # 보낸 뒤 원래 시한으로 돌아간다
 
