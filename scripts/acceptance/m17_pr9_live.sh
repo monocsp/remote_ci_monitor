@@ -250,7 +250,7 @@ else
     run_py "$OUT/move_live.py" finish >"$OUT/finish.log" 2>&1
     finished=$?
     verdict=$(run_py "$OUT/move_live.py" after 2>"$OUT/after.err")
-    if [ "$finished" = 0 ] && echo "$verdict" | grep -q '"lost": \[\]' && echo "$verdict" | grep -q '"left_behind": \[\]'; then
+    if [ "$finished" = 0 ] && grep -q '"lost": \[\]' <<<"$verdict" && grep -q '"left_behind": \[\]' <<<"$verdict"; then
       pass WM69 "killed after 2 renames, run again: nothing lost, nothing left behind ($verdict)"
     else
       fail WM69 "finish exit $finished, $verdict"
