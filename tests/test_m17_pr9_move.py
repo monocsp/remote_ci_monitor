@@ -415,3 +415,22 @@ def test_wm118_a_task_xml_written_off_says_enabled_false_and_reads_back_off():
 def test_the_names_the_installer_moves_are_exactly_the_runtime_closed_list():
     assert {i.name for i in win_move.ITEMS} == set(paths.MOVE_NAMES)
     assert set(win_move.TASK_CONFIG) == set(paths.TASK_NAMES)
+
+
+# ── 넘김이 데이터 폴더 곁에 남기는 이름(13.9) ─────────────────────────────────
+
+
+def test_wm69_a_handover_still_in_flight_beside_the_data_folder_stops_the_move(pc):
+    share = pc.home / ".local" / "share"
+    (share / "rcm-worker.before-h1").mkdir()  # 넘김이 돌려놓을 수 있게 둔 옛 데이터
+    before = everything(pc)
+    out = win_move.run(pc.spec, MoveWorld())
+    assert out.code == 1 and any("rcm-worker.before-h1" in line for line in out.lines)
+    assert everything(pc) == before and marker(pc) is None
+
+
+def test_wm69_a_failed_handover_leftover_does_not_stop_the_move_and_stays_where_it_is(pc):
+    share = pc.home / ".local" / "share"
+    (share / "rcm-worker.failed-h1").mkdir()
+    out = win_move.run(pc.spec, MoveWorld())
+    assert out.code == 0 and (share / "rcm-worker.failed-h1").is_dir()

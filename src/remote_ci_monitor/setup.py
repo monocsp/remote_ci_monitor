@@ -1051,8 +1051,9 @@ def clear_admin_wanted() -> None:
     """`ssh-admin-wanted` 표시를 지운다. 없으면 조용하고 지우지 못하면 `OSError` 다."""
     from remote_ci_monitor import leave_ssh_flag
 
-    try:
+    try:  # 워커(`ssh_offer`)와 떠나기가 같은 이름을 쓰지만 XDG 가 있으면 폴더가 다를 수 있다
         leave_ssh_flag.flag_path().unlink(missing_ok=True)
+        (paths.state_dir() / leave_ssh_flag.FLAG_NAME).unlink(missing_ok=True)
     except paths.Moving as e:
         raise OSError(f"the state folder is being moved ({e})") from None
 

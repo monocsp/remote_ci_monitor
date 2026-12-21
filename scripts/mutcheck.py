@@ -39787,6 +39787,50 @@ MUTANTS = (
             "test_wm174_nothing_is_said_when_the_task_is_on_or_the_phase_is_another",
         ),
     ),
+    # 옮기는 중의 `Moving` 이 heartbeat 스레드를 죽인다(13.9)
+    Mutant(
+        name="win-handover-moving-uncaught",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old="        except paths.Moving:  # mutcheck: win-handover-moving-uncaught",
+        new="        except ZeroDivisionError:  # mutcheck: win-handover-moving-uncaught",
+        tests=(
+            "tests/test_m17_pr9_lanes.py::"
+            "test_wm188_a_handover_offer_heard_while_the_files_move_is_kept_for_the_next_heartbeat",
+        ),
+    ),
+    # 안 끝난 넘김이 곁에 둔 폴더가 있어도 옮긴다(13.9)
+    Mutant(
+        name="win-move-ignores-open-handover",
+        path="src/remote_ci_monitor/win_move.py",
+        old="    if (busy := _handover_leftover(spec)) is not None:",
+        new="    if False and (busy := _handover_leftover(spec)) is not None:",
+        tests=(
+            "tests/test_m17_pr9_move.py::"
+            "test_wm69_a_handover_still_in_flight_beside_the_data_folder_stops_the_move",
+        ),
+    ),
+    # 설치기가 키를 바꾸고도 「바꿀 것이 있다」 표시를 지우지 않는다(WM167)
+    Mutant(
+        name="win-installer-keeps-admin-mark",
+        path="src/remote_ci_monitor/win_installer.py",
+        old="    if request.admin_key is not None and world.admin_wanted():",
+        new="    if False and world.admin_wanted():",
+        tests=(
+            "tests/test_m17_pr9_installer.py::"
+            "test_wm167_the_mark_is_cleared_once_the_step_that_wrote_the_key_succeeded",
+        ),
+    ),
+    # 떠난 뒤의 설치기가 관리자 키 파일의 rcm 줄을 그대로 둔다(WM157)
+    Mutant(
+        name="win-installer-leaves-key-after-leave",
+        path="src/remote_ci_monitor/win_installer.py",
+        old="world.admin_key_recorded() and world.admin_wanted():",
+        new="False and world.admin_wanted():",
+        tests=(
+            "tests/test_m17_pr9_installer.py::"
+            "test_wm157_a_rerun_with_the_mark_and_no_new_key_takes_the_rcm_line_out",
+        ),
+    ),
 )
 
 

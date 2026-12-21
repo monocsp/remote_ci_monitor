@@ -234,11 +234,26 @@ def _kept_by_config(spec: Spec) -> tuple[dict[str, str], str | None]:
     return kept, None
 
 
+def _handover_leftover(spec: Spec) -> str | None:
+    """넘김이 데이터 폴더 곁에 둔 `<폴더>.before-<id>` 는 넘김이 안 끝났다는 뜻이다 — 폴더를 옮기면
+    넘김이 되돌릴 자리를 잃는다. `.failed-<id>` 는 사람이 보라고 남긴 것이라 그 자리에 둔다."""
+    share = spec.home / ".local" / "share"
+    for name in ("rcm", "rcm-worker"):
+        for found in sorted(share.glob(f"{name}.before-*")):
+            return (
+                f"{found} is left by a handover that is not finished; rcm moves nothing until it "
+                "is finished or you delete that folder, then run the Windows installer again"
+            )
+    return None
+
+
 def _plan(spec: Spec) -> tuple[list[str], list[str], str | None]:
     """옮길 이름과 안내 줄. 둘 다 있는 이름은 건드리지 않고 말한다(WM68)."""
     kept, why = _kept_by_config(spec)
     if why is not None:
         return [], [why], why
+    if (busy := _handover_leftover(spec)) is not None:
+        return [], [busy], busy
     lines: list[str] = []
     names: list[str] = []
     for item in ITEMS:

@@ -353,6 +353,17 @@ class InstallerWorld(Console):
             return False
         return isinstance(ssh, dict) and "admin_key" in ssh
 
+    def admin_wanted(self) -> bool:
+        from . import leave_ssh_flag
+
+        try:
+            return leave_ssh_flag.flag_path().is_file()
+        except (OSError, paths.Moving):
+            return False
+
+    def clear_admin_wanted(self) -> None:
+        rcm_setup.clear_admin_wanted()
+
     def removal_hints(self) -> list[str]:
         lines = ["rcm's files are left in place; to take the rest out of this account:"]
         for label in LABELS.values():

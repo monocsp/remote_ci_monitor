@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import pytest
 
-from remote_ci_monitor import elevated, setup
+from remote_ci_monitor import elevated, paths, setup
 from test_m17_pr7_setup import Win, home  # noqa: F401 — home 은 시험 틀이다
 
 
@@ -74,3 +74,20 @@ def test_wm167_a_mark_that_cannot_be_deleted_is_said(win):
 
     win.world.clear_admin_wanted = broken
     assert run(win) == 1 and "ssh-admin-wanted" in win.text
+
+
+def test_one_name_for_the_mark_in_every_place_that_writes_reads_or_deletes_it():
+    from remote_ci_monitor import doctor, leave_ssh_flag, ssh_offer
+
+    assert ssh_offer.ADMIN_WANTED == leave_ssh_flag.FLAG_NAME == "ssh-admin-wanted"
+    assert doctor.ADMIN_WANTED == leave_ssh_flag.FLAG_NAME
+
+
+def test_wm167_the_mark_that_the_worker_wrote_is_the_one_that_is_deleted(home):  # noqa: F811
+    from remote_ci_monitor import ssh_offer
+
+    ssh_offer.default_mark_admin_wanted()
+    mark = paths.state_dir() / ssh_offer.ADMIN_WANTED
+    assert mark.is_file()
+    setup.clear_admin_wanted()
+    assert not mark.exists()

@@ -45,6 +45,8 @@ class Fake:
         self.requests: list[elevated.Request] = []
         self.sshd_by_rcm = False
         self.key_recorded = False
+        self.wanted = False
+        self.cleared = 0
         self.run = 0
 
     # 이 컴퓨터
@@ -131,6 +133,12 @@ class Fake:
 
     def admin_key_recorded(self) -> bool:
         return self.key_recorded
+
+    def admin_wanted(self) -> bool:
+        return self.wanted
+
+    def clear_admin_wanted(self) -> None:
+        self.cleared += 1
 
     def removal_hints(self) -> list[str]:
         return ["delete the folder yourself"]
@@ -492,3 +500,41 @@ def test_wm62_without_a_place_for_the_binaries_nothing_is_tried(tmp_path):
 
     out = real.place_rcmw(tmp_path / "missing.toml", "1.2.0", lambda line: None, lambda v, n: None)
     assert out.ok is True and "no place" in out.reason
+
+
+# ── 관리자 키 표시(WM157 · WM167) ────────────────────────────────────────────
+
+
+def test_wm157_a_rerun_with_the_mark_and_no_new_key_takes_the_rcm_line_out():
+    world = Fake()
+    world.lay = Layout(version="1.2.0", admin_account=True)
+    world.key_recorded, world.wanted = True, True
+    world.answers["OpenSSH"] = False  # 이번에는 sshd 를 만들지 않는다
+    assert go(world, role="worker", server="http://192.0.2.10:8787") == 0, world.text
+    key = world.requests[0].admin_key
+    assert key is not None and key.action == "remove"
+
+
+def test_wm157_without_the_mark_a_recorded_key_is_left_alone():
+    world = Fake()
+    world.lay = Layout(version="1.2.0", admin_account=True)
+    world.key_recorded, world.wanted = True, False
+    world.answers["OpenSSH"] = False
+    go(world, role="worker", server="http://192.0.2.10:8787")
+    assert world.requests[0].admin_key is None
+
+
+def test_wm167_the_mark_is_cleared_once_the_step_that_wrote_the_key_succeeded():
+    world = Fake()
+    world.lay = Layout(version="1.2.0", admin_account=True)
+    world.wanted = True
+    assert go(world, role="worker", server="http://192.0.2.10:8787") == 0, world.text
+    assert world.requests[0].admin_key.action == "fetch" and world.cleared == 1
+
+
+def test_wm167_the_mark_stays_when_the_step_failed():
+    world = Fake()
+    world.lay = Layout(version="1.2.0", admin_account=True)
+    world.wanted = True
+    world.outcome = elevated.Outcome(1, ["the administrator key was not written"])
+    assert go(world, role="worker", server="http://192.0.2.10:8787") == 1 and world.cleared == 0

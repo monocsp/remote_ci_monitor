@@ -123,6 +123,8 @@ class World(Protocol):
     def tools(self, role: str) -> None: ...
     def sshd_installed_by_rcm(self) -> bool: ...
     def admin_key_recorded(self) -> bool: ...
+    def admin_wanted(self) -> bool: ...
+    def clear_admin_wanted(self) -> None: ...
     def removal_hints(self) -> list[str]: ...
     def ask(self, prompt: str, default: bool) -> bool: ...
     def say(self, line: str) -> None: ...
@@ -206,6 +208,11 @@ def _install(args: Args, world: World) -> int:
             if outcome.refused:
                 world.say("nothing was changed; run the installer again to start from the top")
             return 1
+    if request.admin_key is not None and world.admin_wanted():
+        try:  # 승격된 단계가 키를 바꿨다 — 「바꿀 것이 있다」 는 표시를 지운다(WM167)
+            world.clear_admin_wanted()
+        except OSError as e:
+            world.say(f"the mark ssh-admin-wanted could not be deleted ({e.strerror or e})")
     if role == "worker" and deferred and not world.pair(args, role):  # 옮긴 뒤에 새 자리에 쓴다
         return 1
     if role in COORDINATOR_ROLES and not world.healthy(role):
@@ -239,6 +246,8 @@ def _request(
         sshd = elevated.SshdSpec(user=facts.user)
         if layout.admin_account:
             key = elevated.AdminKeySpec(action="fetch", config=facts.config)
+    if key is None and layout.admin_account and world.admin_key_recorded() and world.admin_wanted():
+        key = elevated.AdminKeySpec(action="remove")  # 떠난 뒤의 줄 — 이번에는 새 키가 없다(WM157)
     move = facts.move if layout.old_places and not layout.new_places else None
     if move is None and layout.moving_phase is not None and facts.move is not None:
         move = facts.move  # 멈춘 옮기기는 같은 요청으로 이어 간다

@@ -57,7 +57,7 @@ HOST_KEY_DIR = Path("/etc/ssh")
 #: 승격 없는 쪽이 `state\` 에 남기는 내용 없는 표시 — 「관리자 키 파일에서 바꿀 것이 있다」
 #: (M17 §4.4).
 #: 무엇을 넣고 지울지는 승격된 쪽이 그때 메인에서 받은 키와 `installed.json` 으로 정한다
-ADMIN_WANTED = "ssh-admin-wanted"
+ADMIN_WANTED = "ssh-admin-wanted"  # leave_ssh_flag.FLAG_NAME 과 같은 이름이다
 #: 키를 받고 설치기가 줄을 넣기까지 기다리는 시간 ·
 #: 설치 기록의 만료가 지금에서 이보다 멀면 믿지 않는다
 ADMIN_PENDING_GRACE = timedelta(days=1)
