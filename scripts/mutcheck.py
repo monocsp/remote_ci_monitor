@@ -39592,10 +39592,10 @@ MUTANTS = (
         name="win-move-leaves-tasks-disabled",
         path="src/remote_ci_monitor/win_move.py",
         old=(
-            "            _give_back(world, doc, started, res)"
+            "            problems = _give_back(world, started)"
             "  # mutcheck: win-move-leaves-tasks-disabled\n"
         ),
-        new="            pass  # mutcheck: win-move-leaves-tasks-disabled\n",
+        new="            problems = []  # mutcheck: win-move-leaves-tasks-disabled\n",
         tests=(
             "tests/test_m17_pr9_move.py::test_wm117_a_lock_that_cannot_be_taken_on_a_first_run_removes_its_marker_and_enables",
         ),
@@ -39605,10 +39605,10 @@ MUTANTS = (
         name="win-worker-move-without-idle",
         path="src/remote_ci_monitor/win_move.py",
         old=(
-            '            if main == "idle" and tree == "idle":'
+            '    return main == "idle" and tree == "idle"'
             "  # mutcheck: win-worker-move-without-idle\n"
         ),
-        new="            if True:  # mutcheck: win-worker-move-without-idle\n",
+        new="    return True  # mutcheck: win-worker-move-without-idle\n",
         tests=(
             "tests/test_m17_pr9_move.py::test_wm172_one_side_that_does_not_say_idle_means_not_idle_and_nothing_is_stopped",
         ),
@@ -39717,8 +39717,11 @@ MUTANTS = (
     Mutant(
         name="win-pairing-into-half-moved-root",
         path="src/remote_ci_monitor/win_installer.py",
-        old="    deferred = half  # mutcheck: win-pairing-into-half-moved-root\n",
-        new="    deferred = False  # mutcheck: win-pairing-into-half-moved-root\n",
+        old=(
+            "    if layout.moving_phase in HALF_MOVED:  "
+            "# mutcheck: win-pairing-into-half-moved-root\n"
+        ),
+        new="    if False:  # mutcheck: win-pairing-into-half-moved-root\n",
         tests=(
             "tests/test_m17_pr9_installer.py::test_wm182_a_half_moved_pc_pairs_only_after_the_move_has_finished",
         ),
@@ -39802,8 +39805,12 @@ MUTANTS = (
     Mutant(
         name="win-move-ignores-open-handover",
         path="src/remote_ci_monitor/win_move.py",
-        old="    if (busy := _handover_leftover(spec)) is not None:",
-        new="    if False and (busy := _handover_leftover(spec)) is not None:",
+        old='    share = spec.home / ".local" / "share"\n    for folder, records in (\n',
+        new=(
+            "    return None\n"
+            '    share = spec.home / ".local" / "share"\n'
+            "    for folder, records in (\n"
+        ),
         tests=(
             "tests/test_m17_pr9_move.py::"
             "test_wm69_a_handover_still_in_flight_beside_the_data_folder_stops_the_move",
@@ -40185,6 +40192,255 @@ MUTANTS = (
         tests=(
             "tests/test_m17_pr9_round2.py::"
             "test_r2_d3_a_worker_install_carries_the_standby_server_task_and_the_port_wm54",
+        ),
+    ),
+    # ── M17 PR9b 2라운드(P2-3) — 옮기기 ──
+    Mutant(
+        # A3 WM67 — 옮길 이름의 길에 링크가 있어도 멈추지 않는다
+        name="win-move-follows-links",
+        path="src/remote_ci_monitor/win_move.py",
+        old="        if (found := _item_link(spec, item)) is not None:\n            why = f",
+        new="        if False:\n            why = f",
+        tests=(
+            "tests/test_m17_pr9_round3_move.py::"
+            "test_r2_h3_a_link_in_the_old_tree_stops_the_move_before_anything_wm67",
+        ),
+    ),
+    Mutant(
+        # A3 WM131 — 표지의 임시 파일 이름이 정해져 있어 심어 둔 링크를 따라 쓴다
+        name="win-move-marker-temp-predictable",
+        path="src/remote_ci_monitor/win_move.py",
+        old='    path = folder / f".{stem}.{secrets.token_hex(8)}.tmp"\n',
+        new='    path = folder / f".{stem}.tmp"\n',
+        tests=(
+            "tests/test_m17_pr9_round3_move.py::"
+            "test_r2_h3_a_planted_temp_file_is_not_written_through_wm131",
+        ),
+    ),
+    Mutant(
+        # A3 WM159 — 승격된 옮기기가 집 폴더가 요청한 계정의 프로필인지 보지 않는다
+        name="win-move-roots-unchecked",
+        path="src/remote_ci_monitor/elevated.py",
+        old="        if not same(spec.home, profile):\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_m17_pr9_round3_elevated.py::"
+            "test_r2_h3_a_move_whose_home_is_not_the_requesters_profile_stops_first_wm159",
+        ),
+    ),
+    Mutant(
+        # A4 WM141 — 모르는 판의 표지도 믿는다
+        name="win-move-unknown-marker-version-trusted",
+        path="src/remote_ci_monitor/paths.py",
+        old='    if "v" in doc and doc["v"] != 1:  # 모르는 판의 표지는 믿지 않는다(A4)\n',
+        new="    if False:  # 모르는 판의 표지는 믿지 않는다(A4)\n",
+        tests=(
+            "tests/test_m17_pr9_round3_move.py::"
+            "test_r2_h4_a_marker_of_an_unknown_version_moves_nothing_wm141",
+        ),
+    ),
+    Mutant(
+        # A4 WM141 — 판 번호가 없는 표지도 믿는다
+        name="win-move-versionless-marker-trusted",
+        path="src/remote_ci_monitor/win_move.py",
+        old='    if not isinstance(doc, dict) or doc.get("v") != 1:\n',
+        new="    if not isinstance(doc, dict):\n",
+        tests=(
+            "tests/test_m17_pr9_round3_move.py::"
+            "test_r2_h4_a_marker_without_a_version_moves_nothing_wm141",
+        ),
+    ),
+    Mutant(
+        # A4 WM116 — 켜는 단계 표지에 옮길 이름이 남아 있어도 믿는다
+        name="win-move-enabling-with-names-trusted",
+        path="src/remote_ci_monitor/win_move.py",
+        old='    if doc["phase"] == paths.PHASE_ENABLING and doc["names"]:\n',
+        new="    if False:\n",
+        tests=(
+            "tests/test_m17_pr9_round3_move.py::"
+            "test_r2_h4_an_enabling_marker_with_names_left_enables_nothing_wm116",
+        ),
+    ),
+    Mutant(
+        # A4 WM116 — 계획한 이름이 옛 자리에 남아 있어도 켠다
+        name="win-move-planned-name-left-behind-ignored",
+        path="src/remote_ci_monitor/win_move.py",
+        old=(
+            "        if os.path.lexists(old):\n            raise "
+            '_Stop(\n                f"{old} is still in the old place'
+        ),
+        new=(
+            "        if False:\n            raise _Stop(\n  "
+            '              f"{old} is still in the old place'
+        ),
+        tests=(
+            "tests/test_m17_pr9_round3_move.py::"
+            "test_r2_h4_enabling_while_a_planned_name_is_still_in_the_old_place_enables_nothing_wm116",
+        ),
+    ),
+    Mutant(
+        # A4 WM116 — 이어 하는 실행이 작업을 만지기 전에 작업이 rcm 의 것인지 보지 않는다
+        name="win-move-task-unchecked",
+        path="src/remote_ci_monitor/win_move.py",
+        old=(
+            '        if kind != "ok":\n            raise _Stop(\n                f"the '
+            'task {label} is not what rcm registered ({why}); rcm did not change it or "'
+        ),
+        new=(
+            '        if False:\n            raise _Stop(\n                f"the '
+            'task {label} is not what rcm registered ({why}); rcm did not change it or "'
+        ),
+        tests=(
+            "tests/test_m17_pr9_round3_move.py::"
+            "test_r2_h15_a_resumed_move_checks_the_task_before_it_enables_anything_wm116",
+        ),
+    ),
+    Mutant(
+        # A4 WM118 — 작업의 XML 이 같은지(`task_differences`)를 보지 않는다
+        name="win-move-task-differences-ignored",
+        path="src/remote_ci_monitor/elevated.py",
+        old='        if words := self.differences(found, wanted):\n            return "problem"',
+        new='        if False:\n            return "problem"',
+        tests=(
+            "tests/test_m17_pr9_round3_elevated.py::"
+            "test_r2_h15_a_task_with_an_extra_action_stops_the_move_untouched_wm118",
+        ),
+    ),
+    Mutant(
+        # C2 WM172 — 끈 뒤 다시 쉬는지 보지 않는다
+        name="win-move-stop-without-recheck",
+        path="src/remote_ci_monitor/win_move.py",
+        old="        if still and not _idle_now(world):",
+        new="        if False:",
+        tests=(
+            "tests/test_m17_pr9_round3_move.py::"
+            "test_r2_h13_a_job_that_comes_in_while_the_task_is_disabled_is_waited_for_wm172",
+        ),
+    ),
+    Mutant(
+        # C2 WM101 — 끝낸 작업이 멈춘 것을 읽지 않는다
+        name="win-move-end-not-verified",
+        path="src/remote_ci_monitor/win_move.py",
+        old="        _wait_ended(world, still)\n",
+        new="        pass\n",
+        tests=(
+            "tests/test_m17_pr9_round3_move.py::"
+            "test_r2_h13_an_end_that_does_not_stop_the_task_stops_the_move_wm101",
+        ),
+    ),
+    Mutant(
+        # C2 WM131 — 살아 있는 파이썬 세션의 잠금을 보지 않는다
+        name="win-move-session-locks-skipped",
+        path="src/remote_ci_monitor/win_real.py",
+        old="                    if child.is_dir() and lock.is_file() and not take(lock):\n",
+        new="                    if False:\n",
+        tests=(
+            "tests/test_m17_pr9_round3_elevated.py::"
+            "test_r2_h13_a_live_python_session_lock_means_no_exclusion_wm131",
+        ),
+    ),
+    Mutant(
+        # C2 WM131 — 설정 잠금을 한없이 기다린다
+        name="win-move-config-lock-unbounded",
+        path="src/remote_ci_monitor/win_real.py",
+        old=(
+            "                    config, stop=lambda: "
+            "monotonic() >= deadline, sleep=sleep, monotonic=monotonic\n"
+        ),
+        new="                    config, stop=lambda: False, sleep=sleep, monotonic=monotonic\n",
+        tests=(
+            "tests/test_m17_pr9_round3_elevated.py::test_r2_h13_the_config_lock_is_bounded_wm131",
+        ),
+    ),
+    Mutant(
+        # C3 WM172 — 워커 설정이 없는 PC(코디네이터만)의 쉼을 영영 모른다고 한다
+        name="win-idle-coordinator-only-is-unknown",
+        path="src/remote_ci_monitor/elevated.py",
+        old=(
+            '        main = "idle" if config is None else win_real.main_idle(home, config=config)\n'
+        ),
+        new=(
+            '        main = "unknown" if config is None '
+            "else win_real.main_idle(home, config=config)\n"
+        ),
+        tests=(
+            "tests/test_m17_pr9_round3_elevated.py::"
+            "test_r2_f6_a_coordinator_only_pc_has_no_worker_lanes_and_is_idle_from_the_tree_wm172",
+        ),
+    ),
+    Mutant(
+        # C4 WM69 — 잠금을 쥔 뒤에 넘김을 다시 보지 않는다
+        name="win-move-handover-not-rechecked-under-locks",
+        path="src/remote_ci_monitor/win_move.py",
+        old="            if (busy := _handover_busy(spec)) is not None:  # 잠금 아래에서 다시\n",
+        new="            if False:  # 잠금 아래에서 다시\n",
+        tests=(
+            "tests/test_m17_pr9_round3_move.py::"
+            "test_r2_h14_a_handover_that_starts_while_waiting_for_the_locks_stops_the_move_wm69",
+        ),
+    ),
+    Mutant(
+        # C4 WM69 — 이어 하는 실행이 넘김을 다시 보지 않는다(단계가 지났다는 글을 믿는다)
+        name="win-move-resume-skips-handover-check",
+        path="src/remote_ci_monitor/win_move.py",
+        old=(
+            "        if phase in (paths.PHASE_WAITING, "
+            "paths.PHASE_MOVING):\n            if (busy := _handover_busy(spec)) is not None:\n"
+        ),
+        new=(
+            "        if phase in (paths.PHASE_WAITING, "
+            "paths.PHASE_MOVING):\n            if False:\n"
+        ),
+        tests=(
+            "tests/test_m17_pr9_round3_move.py::"
+            "test_r2_h14_a_resumed_move_looks_for_a_handover_again_wm69",
+        ),
+    ),
+    Mutant(
+        # C1 WM118 — 옮기기가 작업 단계가 다시 등록할 작업을 옛 프로그램으로 켜고 시작한다
+        name="win-move-defers-nothing",
+        path="src/remote_ci_monitor/elevated.py",
+        old="            defer=tuple(task.label for task in self.req.tasks),\n",
+        new="            defer=(),\n",
+        tests=(
+            "tests/test_m17_pr9_round3_elevated.py::"
+            "test_r2_med4_a_move_and_a_task_replace_in_one_request_end_on_the_new_config_wm118",
+        ),
+    ),
+    Mutant(
+        # C1 WM118 — 요청에 싣는 설정 경로가 옮기기 전의 옛 자리다
+        name="win-installer-final-config-is-the-old-place",
+        path="src/remote_ci_monitor/win_installer_real.py",
+        old="        return win_move.final_path(spec, name, same_volume=self._same_volume())\n",
+        new="        return paths.config_dir(name=name) / name\n",
+        tests=(
+            "tests/test_m17_pr9_round3_move.py::"
+            "test_r2_med4_the_requests_carry_the_config_path_after_the_move_wm118",
+        ),
+    ),
+    Mutant(
+        # C6 WM174 — 켠 작업이 도는지 읽지 않고 표지를 지운다
+        name="win-move-marker-dropped-unverified",
+        path="src/remote_ci_monitor/win_move.py",
+        old=(
+            "        if problems:\n            raise "
+            "_Stop(*problems)\n        if not res.deferred:\n"
+        ),
+        new="        if False:\n            raise _Stop(*problems)\n        if not res.deferred:\n",
+        tests=(
+            "tests/test_m17_pr9_round3_move.py::"
+            "test_r2_med5_a_start_that_does_not_take_keeps_the_marker_and_says_so_wm174",
+        ),
+    ),
+    Mutant(
+        # C6 WM117 — 되돌리지 못했는데 첫 실행의 표지를 지운다
+        name="win-move-give-back-failure-drops-marker",
+        path="src/remote_ci_monitor/win_move.py",
+        old="            if problems:  # 되돌리지 못했다",
+        new="            if False:  # 되돌리지 못했다",
+        tests=(
+            "tests/test_m17_pr9_round3_move.py::"
+            "test_r2_med5_a_give_back_that_fails_keeps_the_first_run_marker_wm117",
         ),
     ),
 )

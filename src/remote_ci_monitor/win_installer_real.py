@@ -218,11 +218,37 @@ class InstallerWorld(Console):
     def retired_network(self) -> elevated.NetworkChange | None:
         return None  # 코디네이터 역할은 `rcm setup` 이 같은 질문을 한다(WM44)
 
+    def _same_volume(self) -> bool:
+        try:
+            return (
+                os.path.splitdrive(os.path.abspath(self.home))[0].casefold()
+                == os.path.splitdrive(os.path.abspath(self.local))[0].casefold()
+                and os.stat(self.home).st_dev == os.stat(self.local).st_dev
+            )
+        except OSError:
+            return False
+
+    def final_config(self, name: str) -> Path:
+        """설정 파일이 **옮기기가 끝난 뒤** 있을 자리 — 작업 요청과 키 받기 요청에 이 경로를 싣는다.
+        옮길 것이면 새 자리다(C1). 사람이 준 `XDG_CONFIG_HOME` 이 있으면 그 자리다."""
+        if self.environ.get("XDG_CONFIG_HOME"):
+            return paths.config_dir(name=name) / name
+        spec = win_move.Spec(self.home, self.local)
+        return win_move.final_path(spec, name, same_volume=self._same_volume())
+
+    def recovery_request(self) -> elevated.Request:
+        """옮기다 멈춘 PC 의 복구 — 옮기기만 하는 요청. 두 뿌리는 이 사용자의 것으로 이미 안다."""
+        return elevated.Request(
+            run_id=self.new_run_id(),
+            user_sid=self.sid,
+            move=elevated.MoveSpec(str(self.home), str(self.local)),
+        )
+
     def facts(self, role: str) -> Facts:
         self.role = role
         home = str(self.home)
         move = elevated.MoveSpec(home, str(self.local))
-        worker_config = paths.config_dir(name="worker.toml") / "worker.toml"
+        worker_config = self.final_config("worker.toml")
         python = str(version_python(self.root, __version__))
         spec = lambda label, kind, config: elevated.TaskSpec(  # noqa: E731
             label=label,
@@ -237,7 +263,7 @@ class InstallerWorld(Console):
             tasks = (spec(LABELS["worker"], "worker", str(worker_config)),)
             # 오너 결정 D3: 워커 설치는 늘 메인이 될 준비를 같은 승격에 싣는다 — 대기 서버 작업
             # (등록만, 방아쇠 없음)과 개인 · 도메인 방화벽 규칙(서버 포트). `--prepare main` 과 같다
-            server_config = paths.config_dir(name="server.toml") / "server.toml"
+            server_config = self.final_config("server.toml")
             prepare: tuple[elevated.TaskSpec, ...] = (
                 setup._prepared_spec("server", server_config, user=self.sid, pythonw=python),
             )

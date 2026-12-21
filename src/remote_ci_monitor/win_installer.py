@@ -14,13 +14,14 @@
 - **관리자 창이면 종료 2 다**(WM61, M5y 규칙 그대로).
 - **UAC 에서 아니요면 아무것도 바뀌지 않고 종료 1**이다. 같은 줄을 다시 실행하면 처음부터
   한다(WM136).
-- 짝짓기는 옮기기보다 앞이다. 다만 새 뿌리에 `phase: "moving"` 이 있으면(옮기다 멈춘 PC)
-  옮기기가 끝난 **뒤로** 미룬다(WM182).
+- 짝짓기는 옮기기보다 앞이다. 다만 새 뿌리에 `phase: "waiting"` · `"moving"` 이 있으면(옮기다 멈춘
+  PC) 발견 · 짝짓기 · 설정 찾기 앞에 옮기기만 하는 복구를 먼저 끝낸다(WM182, C5).
 """
 
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -115,6 +116,7 @@ class World(Protocol):
     def revert_wanted(self) -> bool: ...
     def retired_network(self) -> elevated.NetworkChange | None: ...
     def facts(self, role: str) -> Facts: ...
+    def recovery_request(self) -> elevated.Request: ...
     def pair(self, args: Args, role: str) -> bool: ...
     def upgrade(self, request: elevated.Request, previous: str, current: str) -> int: ...
     def elevate(self, request: elevated.Request) -> elevated.Outcome: ...
@@ -164,9 +166,15 @@ def run(args: Args, world: World) -> int:
 
 def _install(args: Args, world: World) -> int:
     summary = Summary()
+    layout = world.layout()
+    if layout.moving_phase in HALF_MOVED:  # mutcheck: win-pairing-into-half-moved-root
+        # 옮기다 멈춘 PC — 발견 · 짝짓기 · rcmw 자리 · 설정 찾기 **앞에** 옛 자리와 새 자리를 아는
+        # 복구를 먼저 끝낸다. 표지가 `moving` 이면 런타임의 자리 고르기가 막히기 때문이다(C5)
+        if (code := _recover_move(world)) != 0:
+            return code
+        layout = dataclasses.replace(world.layout(), moving_phase=None)
     found = world.discover() if args.role is None else []
     role = decide_role(args, found)
-    layout = world.layout()
     if layout.legacy_venv and not world.migrate_legacy_venv():  # 옛 단일 venv 를 판 폴더로(WM60)
         return 1
     try:
@@ -186,10 +194,7 @@ def _install(args: Args, world: World) -> int:
             world.say(f"a task named {spec.label} is there and it is not rcm's own: {why}")
             world.say(DELETE_HINT.format(label=spec.label))
             return 1
-    # 반쯤 옮긴 PC 는 짝짓기를 옮기기 뒤로 미룬다(WM182)
-    half = layout.moving_phase in HALF_MOVED
-    deferred = half  # mutcheck: win-pairing-into-half-moved-root
-    if role == "worker" and not deferred and not world.pair(args, role):
+    if role == "worker" and not world.pair(args, role):
         return 1
     request = _request(args, world, role, layout, facts, summary)
     if request is None:
@@ -213,8 +218,6 @@ def _install(args: Args, world: World) -> int:
             world.clear_admin_wanted()
         except OSError as e:
             world.say(f"the mark ssh-admin-wanted could not be deleted ({e.strerror or e})")
-    if role == "worker" and deferred and not world.pair(args, role):  # 옮긴 뒤에 새 자리에 쓴다
-        return 1
     if role in COORDINATOR_ROLES and not world.healthy(role):
         world.say("the coordinator did not answer /api/health with this version yet")
         return 1
@@ -224,6 +227,17 @@ def _install(args: Args, world: World) -> int:
     link = world.web_link()
     if link:
         world.say(f"open the web page of this computer: {link}")
+    return 0
+
+
+def _recover_move(world: World) -> int:
+    """옮기다 멈춘 PC 의 복구 — 옮기기만 하는 승격 요청 하나. 끝나면 0, 아니면 1."""
+    outcome = world.elevate(world.recovery_request())
+    if outcome.code != 0:
+        for line in outcome.lines:
+            world.say(line)
+        world.say("rcm did not finish moving its files; run the Windows installer again")
+        return 1
     return 0
 
 

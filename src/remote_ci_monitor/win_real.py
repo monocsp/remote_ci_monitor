@@ -14,6 +14,8 @@ import re
 import secrets
 import subprocess
 import sys
+import time
+import tomllib
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -332,13 +334,15 @@ def _idle_client(cfg: Any) -> Any:
     return Client(cfg.server, cfg.token, timeout=IDLE_SECONDS, follow_redirects=False, pair=gate)
 
 
-def main_idle(home: Path, make_client: Callable[[Any], Any] = _idle_client) -> str:
+def main_idle(
+    home: Path, make_client: Callable[[Any], Any] = _idle_client, config: Path | None = None
+) -> str:
     """메인이 본 이 워커의 레인이 모두 `idle` 인가(§4.9 의 2). 모르면 쉬지 않는다 — 이름이 없거나
     레인이 없거나 서버의 신원이 확인되지 않거나 닿지 못하거나 문서가 덜 왔으면 `unknown` 이다."""
     try:
         from .config import load_worker_config
 
-        cfg = load_worker_config(home / ".config" / "rcm" / "worker.toml", environ={})
+        cfg = load_worker_config(config or home / ".config" / "rcm" / "worker.toml", environ={})
         base = cfg.server.rstrip("/")
         if not (cfg.token and cfg.pair_secret) or not base.startswith(("http://", "https://")):
             return "unknown"
@@ -383,32 +387,132 @@ def tree_idle(world: Any, label: str) -> str:
     return "busy" if busy else "idle"
 
 
-def take_locks(home: Path) -> Callable[[], None] | None:
-    """설정 잠금과 워커 세션 잠금(앞단 폴더의 잠금)을 쥔다. 못 쥐면 None."""
+#: 잠금을 기다리는 시간(초) — 넘으면 못 쥔 것이다. 잠금이 안 쥐어지면 옮기지 않는다(C2)
+LOCK_WAIT_SECONDS = 30.0
+
+
+def _flock_try(path: Any) -> int | None:
+    """POSIX 의 한 번 잠가 보기 — Windows 의 `winfiles.try_lock` 과 같은 뜻이다(시험용)."""
+    import fcntl
+
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(fd)
+        return None
+    return fd
+
+
+def _flock_unlock(fd: int) -> None:
+    import fcntl
+
+    with contextlib.suppress(OSError):
+        fcntl.flock(fd, fcntl.LOCK_UN)
+    os.close(fd)
+
+
+class Locks:
+    """옮기는 동안 쥐는 잠금들. 부르면 모두 놓는다. `release_data()` 는 데이터 폴더 안의 잠금만
+    놓는다 — Windows 는 안에 열린 파일이 있는 폴더를 옮기지 못한다."""
+
+    def __init__(self) -> None:
+        self.config = contextlib.ExitStack()
+        self.data = contextlib.ExitStack()
+
+    def release_data(self) -> None:
+        self.data.close()
+
+    def __call__(self) -> None:
+        self.data.close()
+        self.config.close()
+
+
+def _data_dirs(home: Path, root: Path, config: Path | None) -> list[Path]:
+    """워커 데이터 폴더 후보 — 설정에 `data_dir` 이 적혀 있으면 그것, 아니면 옛 기본 자리와 새
+    자리. **런타임의 자리 고르기(`paths`)를 부르지 않는다** — 옮기는 중에는 `Moving` 을 낸다(C5)."""
+    if config is not None:
+        try:
+            doc = tomllib.loads(config.read_bytes().decode("utf-8"))
+        except (OSError, ValueError):
+            doc = {}
+        raw = doc.get("data_dir")
+        if isinstance(raw, str) and raw:
+            if raw == "~" or raw.startswith(("~/", "~\\")):
+                return [home / raw[2:]]
+            return [Path(raw)]
+    return [home / ".local" / "share" / "rcm-worker", root / "worker"]
+
+
+def take_locks(
+    home: Path,
+    root: Path | None = None,
+    *,
+    try_lock: Callable[[Any], int | None] | None = None,
+    unlock: Callable[[int], None] | None = None,
+    monotonic: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+) -> Locks | None:
+    """설정 잠금 · 워커 세션 잠금(파이썬 세션마다 `worker-sessions/<id>/lock` 과 앞단의 것) · 넘김
+    잠금(`helper-handover.lock`)을 쥔다. 하나라도 못 쥐거나(살아 있는 쪽이 있다) 정해진 시간 안에
+    설정 잠금을 못 쥐면 None — 막힌 채로 옮기지 않는다(C2). 새 자리와 옛 자리 둘 다 본다."""
     from .worker_launch import front_folder
 
-    stack = contextlib.ExitStack()
-    try:
-        stack.enter_context(config_lock.hold(home / ".config" / "rcm" / "worker.toml"))
-        data = home / ".local" / "share" / "rcm-worker"
-        with contextlib.suppress(OSError, ValueError):
-            from .config import load_worker_config
+    if try_lock is None or unlock is None:
+        default = (
+            (winfiles.try_lock, winfiles.unlock)
+            if winapi.IS_WINDOWS
+            else (
+                _flock_try,
+                _flock_unlock,
+            )
+        )
+        try_lock, unlock = try_lock or default[0], unlock or default[1]
+    root = root if root is not None else home / "AppData" / "Local" / "rcm"
+    locks = Locks()
+    config = next(
+        (
+            c
+            for c in (home / ".config" / "rcm" / "worker.toml", root / "config" / "worker.toml")
+            if c.is_file()
+        ),
+        None,
+    )
+    deadline = monotonic() + LOCK_WAIT_SECONDS
 
-            data = load_worker_config(
-                home / ".config" / "rcm" / "worker.toml", environ={}
-            ).data_path
-        folder = front_folder(data)
-        if folder.parent.exists():
-            folder.mkdir(parents=True, exist_ok=True)
-            fd = winfiles.try_lock(folder / "lock")
-            if fd is None:
-                stack.close()
-                return None
-            stack.callback(winfiles.unlock, fd)
-    except config_lock.CannotLock:
-        stack.close()
+    def take(path: Path) -> bool:
+        fd = try_lock(path)
+        if fd is None:
+            return False
+        locks.data.callback(unlock, fd)
+        return True
+
+    try:
+        if config is not None:
+            locks.config.enter_context(
+                config_lock.hold(
+                    config, stop=lambda: monotonic() >= deadline, sleep=sleep, monotonic=monotonic
+                )
+            )
+        for data in _data_dirs(home, root, config):
+            if not data.is_dir():
+                continue
+            if not take(data / "helper-handover.lock"):
+                raise config_lock.Interrupted
+            sessions = data / "worker-sessions"
+            if sessions.is_dir():
+                for child in sorted(sessions.iterdir()):
+                    lock = child / "lock"
+                    if child.is_dir() and lock.is_file() and not take(lock):
+                        raise config_lock.Interrupted
+            front = front_folder(data)
+            front.mkdir(parents=True, exist_ok=True)
+            if not take(front / "lock"):
+                raise config_lock.Interrupted
+    except (config_lock.CannotLock, config_lock.Interrupted, OSError):
+        locks()
         return None
-    return stack.close
+    return locks
 
 
 _OPENSSH_TOOLS = frozenset({"ssh", "ssh-keygen", "ssh-keyscan", "sshd"})

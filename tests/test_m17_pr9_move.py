@@ -188,7 +188,9 @@ def test_wm172_the_job_ends_while_waiting_then_the_task_is_stopped_and_the_move_
     out = win_move.run(pc.spec, world)
     assert out.code == 0
     names = world.names()
-    assert names.index("disable:" + W) > max(i for i, n in enumerate(names) if n == "idle") - 1
+    # 끄는 것은 세 번째 물음(쉼)이 있은 뒤다. 끈 뒤에 한 번 더 묻는다(P2-3 C2)
+    idles = [i for i, n in enumerate(names) if n == "idle"]
+    assert names.index("disable:" + W) > idles[2] and len(idles) == 4
 
 
 def test_wm172_a_task_that_is_not_running_needs_no_wait(pc):

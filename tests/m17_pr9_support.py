@@ -46,6 +46,28 @@ def old_layout(home: Path, *, worker_toml: str | None = None) -> None:
     (cache / "follow.json").write_text("{}")
 
 
+def make_link(link: Path, target: Path) -> None:
+    """`link` 를 `target` 폴더로 가는 링크(POSIX 는 심링크, Windows 는 권한이 없어도 되는 정션)로
+    만든다. 둘 다 안 되면 시험을 건너뛴다."""
+    import subprocess
+
+    import pytest
+
+    target.mkdir(parents=True, exist_ok=True)
+    try:
+        os.symlink(target, link, target_is_directory=True)
+        return
+    except (OSError, NotImplementedError):
+        pass
+    if os.name == "nt":
+        done = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(link), str(target)], capture_output=True, check=False
+        )
+        if done.returncode == 0:
+            return
+    pytest.skip("cannot make a link or a junction here")
+
+
 def tree(root: Path) -> dict[str, bytes]:
     """폴더 아래 모든 파일 — 상대 경로와 바이트."""
     if not root.exists():
@@ -90,6 +112,17 @@ class MoveWorld:
         self.retargeted: dict[str, str] = {}
         self.at_rename: list[Callable[[], None]] = []
         self.holding = False
+        #: 작업 이름 → `task_check` 의 답(`ok` · `standby` · `problem`, 까닭). 없으면 `ok`
+        self.checks: dict[str, tuple[str, str]] = {}
+        self.check_configs: dict[str, tuple] = {}
+        #: `/End` 가 받아들여졌다고 답하지만 작업이 그대로 돈다
+        self.end_ignored = False
+        #: `/Run` 이 받아들여지지 않는다
+        self.run_refused = False
+        #: 작업을 켜는 호출이 실패한다
+        self.enable_fails = False
+        #: 잠금을 쥔 직후에 부르는 것(잠금 아래의 일을 흉내 낸다)
+        self.at_locks: list[Callable[[], None]] = []
 
     def _step(self, name: str) -> None:
         self.calls.append((name,))
@@ -112,17 +145,27 @@ class MoveWorld:
             return "Running"
         return "Ready" if self.on[label] else "Disabled"
 
+    def task_check(self, label: str, configs) -> tuple[str, str]:
+        self.calls.append((f"check:{label}",))
+        self.check_configs[label] = tuple(configs)
+        return self.checks.get(label, ("ok", ""))
+
     def task_set_enabled(self, label: str, enabled: bool) -> None:
         self._step(f"enable:{label}" if enabled else f"disable:{label}")
+        if enabled and self.enable_fails:
+            raise PermissionError(5, "denied")
         self.on[label] = enabled
 
     def task_end(self, label: str) -> bool:
         self._step(f"end:{label}")
-        self.live.discard(label)
+        if not self.end_ignored:
+            self.live.discard(label)
         return True
 
     def task_run(self, label: str) -> bool:
         self._step(f"run:{label}")
+        if self.run_refused:
+            return False
         self.live.add(label)
         return True
 
@@ -140,11 +183,17 @@ class MoveWorld:
         if not self.lock_ok:
             return None
         self.holding = True
+        for hook in self.at_locks:
+            hook()
 
         def release() -> None:
             self.holding = False
             self.calls.append(("release",))
 
+        def release_data() -> None:
+            self.calls.append(("release_data",))
+
+        release.release_data = release_data  # type: ignore[attr-defined]
         return release
 
     def rename(self, src, dst) -> None:

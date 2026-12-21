@@ -103,6 +103,14 @@ class Fake:
             user_sid=ME,
         )
 
+    def recovery_request(self) -> elevated.Request:
+        self.events.append("recovery")
+        return elevated.Request(
+            run_id=self.new_run_id(),
+            user_sid=ME,
+            move=elevated.MoveSpec(r"C:\Users\me", r"C:\Users\me\AppData\Local"),
+        )
+
     def pair(self, args, role) -> bool:
         self.events.append("pair")
         return self.pairs

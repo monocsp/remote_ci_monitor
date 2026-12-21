@@ -15,7 +15,6 @@ from remote_ci_monitor import admin_key, elevated, installed, win_real, win_sshd
 from remote_ci_monitor.core import setup as core
 from remote_ci_monitor.core import sshfiles as sf
 from test_m17_pr7_elevated import (
-    PYTHONW,
     FakeWorld,
     expected_rule,
     go,
@@ -78,7 +77,10 @@ class World(FakeWorld):
         return self.fetched
 
 
-def worker_xml(config: Path, *, user: str = ME, command: str = PYTHONW) -> bytes:
+RCM_PYTHONW = r"C:\Users\me\AppData\Local\Programs\rcm\venv\Scripts\pythonw.exe"
+
+
+def worker_xml(config: Path, *, user: str = ME, command: str = RCM_PYTHONW) -> bytes:
     return core.task_xml(
         command=command,
         arguments=core.keeper_arguments(str(config), "worker"),
@@ -90,15 +92,17 @@ def worker_xml(config: Path, *, user: str = ME, command: str = PYTHONW) -> bytes
 
 @pytest.fixture
 def home(tmp_path, monkeypatch):
-    base = tmp_path / "home"
+    base = tmp_path / "Users" / "me"
     old_layout(base)
-    local = tmp_path / "local"
-    local.mkdir()
+    local = base / "AppData" / "Local"
+    local.mkdir(parents=True)
+    # 옮기기의 두 뿌리는 요청한 계정의 프로필 아래여야 한다 — 가짜 세계가 이 폴더를 프로필로 답한다
+    monkeypatch.setattr(World, "profile_dir", lambda self, sid: str(base), raising=False)
     # 이 시험들은 진짜 폴더를 옮긴다 — 어느 OS 에서나 도는 경로는 Windows 절대 경로 꼴이 아니다
     monkeypatch.setattr(elevated, "_absolute_config", lambda path: True)
-    monkeypatch.setattr(win_real, "main_idle", lambda home, get=None: "idle")
+    monkeypatch.setattr(win_real, "main_idle", lambda home, get=None, config=None: "idle")
     monkeypatch.setattr(win_real, "tree_idle", lambda world, label: "idle")
-    monkeypatch.setattr(win_real, "take_locks", lambda home: lambda: None)
+    monkeypatch.setattr(win_real, "take_locks", lambda home, root=None: lambda: None)
     return base, local
 
 
@@ -161,6 +165,7 @@ def test_the_steps_run_in_the_order_move_revert_tasks_firewall_sshd_key():
         "the move",
         "the revert",
         "the firewall rules",
+        "the move's end",
         "the OpenSSH server",
         "the administrator key",
     ]
@@ -188,14 +193,16 @@ def test_wm118_the_task_is_registered_off_with_the_new_config_and_never_started(
     assert (local / "rcm" / "config" / "worker.toml").exists()
 
 
-def test_rc15_a_task_that_is_not_rcms_keeper_for_the_old_place_is_left_alone(pd, home):
+def test_rc15_a_task_that_is_not_rcms_keeper_for_the_old_place_stops_the_move_untouched(pd, home):
     base, local = home
     world = World()
     other = worker_xml(base / "elsewhere" / "worker.toml")
     world.tasks[WORKER] = other
     out = go(pd, world, move_request(home))
     assert world.tasks[WORKER] == other  # 다시 등록하지 않았다
-    assert any("not rcm's old place" in line for line in out.lines)
+    assert out.code == 1 and any("not what rcm registered" in line for line in out.lines)
+    assert (base / ".config" / "rcm" / "worker.toml").exists()  # 파일도 옮기기 전에 멈췄다
+    assert not world.ops("task_run") and not world.ops("task_end")
 
 
 def test_wm67_the_move_goes_through_the_closed_list_and_ends_with_a_single_summary(pd, home):

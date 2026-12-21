@@ -37,7 +37,7 @@ from pathlib import Path
 from typing import Any, NoReturn
 
 from . import admin_key as akey
-from . import installed, win_move, win_sshd, winapi, winnet
+from . import installed, paths, win_move, win_sshd, winapi, winnet
 from .core import setup as core
 
 #: 명령 줄에 실을 수 있는 글자 수(ShellExecute 는 32766 자까지)
@@ -696,6 +696,9 @@ class _Run:
         self.port_changed = False
         #: 이번 실행이 첫 변경 앞에 적은 다시 띄움 쪽지 — 아무것도 바꾸지 못하고 끝나면 거둔다(N4)
         self.noted: list[str] = []
+        #: 옮기기가 꺼 둔 채 둔 작업 — 작업 단계가 최종 등록으로 켠다. 꺼져 있다는 것만 다른 같은
+        #: 작업으로 본다(C1)
+        self.deferred_off: set[str] = set()
 
     # 말하기
 
@@ -768,6 +771,10 @@ class _Run:
     def tail(self) -> list[tuple[str, Callable[[], None]]]:
         """sshd 와 관리자 키 — 키는 sshd 가 뜬 뒤에 받는다(`fetch_main_key` 는 sshd 가 먼저다)."""
         found: list[tuple[str, Callable[[], None]]] = []
+        if (
+            self.req.move is not None
+        ):  # 켜는 일은 작업이 최종 등록된 뒤에 확인하고 표지를 지운다(C1)
+            found.append(("the move's end", self.finish_move))
         if self.req.sshd is not None:
             found.append(("the OpenSSH server", self.sshd))
         if self.req.admin_key is not None:
@@ -861,13 +868,34 @@ class _Run:
 
     # 설치기의 단계(M17 PR9): 옮기기 · sshd · 관리자 키
 
+    def move_roots(self, spec: MoveSpec) -> None:
+        """두 뿌리는 요청한 계정의 프로필(`ProfileList` 에서 읽는다)과 그 아래 `AppData` 의 `Local`
+        이어야 한다 — 사용자의 환경이 가리킨 다른 곳에서 승격된 쓰기를 하지 않는다(A3)."""
+        profile = self.read(
+            lambda: self.world.profile_dir(self.req.user_sid), "cannot find this account's profile"
+        )
+
+        def same(a: str, b: str) -> bool:
+            return ntpath.normcase(ntpath.normpath(a)) == ntpath.normcase(ntpath.normpath(b))
+
+        if not same(spec.home, profile):
+            self.stop("the move's home folder is not this account's profile; nothing was moved")
+        if not same(spec.local, ntpath.join(profile, "AppData", "Local")):
+            self.stop("the move's local folder is not this account's AppData; nothing was moved")
+
     def move(self) -> None:
-        """4.9 의 0~8. 작업 이름은 닫힌 목록에서만 받고, 다시 등록하는 것은 설정 경로뿐이다."""
+        """4.9 의 0~8. 작업 이름은 닫힌 목록에서만 받고, 다시 등록하는 것은 설정 경로뿐이다. 작업
+        단계가 등록해 시작할 작업은 꺼 둔 채 두고(C1) `finish_move` 가 켜진 것을 확인한 뒤 표지를
+        지운다."""
         spec = self.req.move
         assert spec is not None
+        self.move_roots(spec)
         res = win_move.run(
-            win_move.Spec(Path(spec.home), Path(spec.local)), _MoveWorld(self, self.world)
+            win_move.Spec(Path(spec.home), Path(spec.local)),
+            _MoveWorld(self, self.world),
+            defer=tuple(task.label for task in self.req.tasks),
         )
+        self.deferred_off.update(res.deferred)
         for text in res.changed:
             self.mark(text)
         for text in res.lines:
@@ -876,6 +904,67 @@ class _Run:
             self.did(f"moved {', '.join(res.moved)} to the new place")
         if res.code:
             self.stop("rcm did not finish moving its files")
+
+    def finish_move(self) -> None:
+        """작업이 모두 최종 등록된 뒤 — 켜 있던 작업이 켜져 돌고 있는지 읽어 보고 표지를 지운다."""
+        spec = self.req.move
+        assert spec is not None
+        if self.out.failed:
+            self.stop(
+                "the files were moved but a task step did not finish, so the move stays open; "
+                "run the Windows installer again"
+            )
+        res = win_move.finish(
+            win_move.Spec(Path(spec.home), Path(spec.local)), _MoveWorld(self, self.world)
+        )
+        for text in res.changed:
+            self.mark(text)
+        for text in res.lines:
+            self.say(text)
+        if res.code:
+            self.stop("rcm did not finish turning its tasks on after the move")
+
+    def move_task_check(self, label: str, configs: tuple[Path, ...]) -> tuple[str, str]:
+        """옮기기가 만지려는 작업이 rcm 이 등록한 그 작업인가 — `ok` · `standby` · `problem`(까닭).
+        같은 계정 · rcm 자신의 `Programs` 아래 프로그램 · 허락한 설정 경로를 가진 지킴이 줄이고,
+        켜짐 여부만 빼고 PR7 의 `task_differences` 가 같다고 해야 한다(A4)."""
+        try:
+            raw = self.world.task_xml(label)
+        except OSError as e:
+            return "problem", f"it cannot be read ({e.strerror or e})"
+        if raw is None:
+            return "problem", "it is not there any more"
+        try:
+            found = core.task_facts(raw)
+        except ValueError:
+            return "problem", "it cannot be read as a task"
+        role = "serve" if label.endswith(".server") else "worker"
+        line = core.keeper_line(found.arguments)
+        if line is None or line.role != role:
+            return "problem", "it does not run rcm's keeper for this role"
+        if line.standby:
+            return "standby", ""
+        if not _same_sid(self.sid_of(found.user), self.req.user_sid):
+            return "problem", "it is for another account"
+        if not self.under_programs(found.command):
+            return "problem", "its program is not under rcm's own folder"
+        norm = lambda text: ntpath.normcase(ntpath.normpath(text))  # noqa: E731
+        if not any(norm(line.config) == norm(str(config)) for config in configs):
+            return "problem", f"it reads {line.config}, which is not one of rcm's places"
+        enabled = dict(found.settings).get("Enabled", "true").casefold() != "false"
+        wanted = core.task_facts(
+            core.task_xml(
+                command=found.command,
+                arguments=core.keeper_arguments(line.config, role),
+                user=found.user,
+                label=label,
+                role="server" if role == "serve" else "worker",
+                enabled=enabled,
+            )
+        )
+        if words := self.differences(found, wanted):
+            return "problem", f"{', '.join(words)} differ from what rcm registers"
+        return "ok", ""
 
     def retarget_config(self, label: str, config: Path) -> None:
         """rcm 의 지킴이 작업 하나의 `--config` 만 새 경로로 바꿔 **꺼진 채** 등록한다(WM118). 같은
@@ -1311,15 +1400,23 @@ class _Run:
         words = self.differences(found, wanted) if found is not None else []
         if words and prepare and found is not None and self.plain_form(spec, found):
             words = []  # 대기 줄이 아닌 같은 설정의 보통 지킴이 — 설정이 놓이면 같은 일을 한다
+        # 옮기기가 이번 실행에서 꺼 둔 작업은 꺼져 있다는 것만 다르다 — 최종 등록이 켠다(C1)
+        off = found is not None and label in self.deferred_off and "settings" in words
+        if off:
+            assert found is not None
+            words = [w for w in words if w != "settings"]
+            off = self.only_off(found, wanted)
         existed, replaced = found is not None, False
-        if found is not None and not words:
+        if found is not None and not words and not off:
             self.say(f"the task {label} is already registered")
         else:
             twin = found is not None and keeper_twins(  # mutcheck: win-elevated-twin-not-replaced
                 found, wanted, self.world.account_sid
             )
             if found is not None and (
-                twin or (spec.replace and self.is_our_keeper(found, wanted, words))
+                twin
+                or (off and not words)
+                or (spec.replace and self.is_our_keeper(found, wanted, words))
             ):
                 self.say(
                     f"the task {label} is rcm's own and only its arguments differ; replacing it"
@@ -1344,6 +1441,12 @@ class _Run:
             self.say(f"the task {label} is prepared; it was not started")
             return
         self.start(label, existed=existed, replaced=replaced)
+
+    def only_off(self, found: core.TaskFacts, wanted: core.TaskFacts) -> bool:
+        """설정이 **켜짐 여부만** 다르다(옮기기가 꺼 둔 작업)."""
+        mine = {k: v.casefold() for k, v in found.settings if k != "Enabled"}
+        theirs = {k: v.casefold() for k, v in wanted.settings if k != "Enabled"}
+        return mine == theirs and dict(found.settings).get("Enabled") == "false"
 
     def plain_form(self, spec: TaskSpec, found: core.TaskFacts) -> bool:
         """같은 설정을 지키는 **보통** 지킴이 작업(대기 표시만 없다)이 이미 있다."""
@@ -1863,6 +1966,10 @@ class RealWorld(winnet.Real):
     def account_sid(self, name: str) -> str:
         return winapi.account_sid(name)
 
+    def profile_dir(self, sid: str) -> str:
+        """이 SID 계정의 프로필 폴더 — `ProfileList` 에서 읽는다(환경 변수 아님)."""
+        return winapi.profile_path(sid)
+
     def program_roots(self, sid: str) -> tuple[str, ...]:
         """이 SID 계정의 `Programs\rcm` — 프로필은 `ProfileList` 에서 읽는다(환경 변수 아님)."""
         return (ntpath.join(winapi.profile_path(sid), "AppData", "Local", "Programs", "rcm"),)
@@ -1967,12 +2074,25 @@ class _MoveWorld:
     def task_retarget(self, label: str, config: Path) -> None:
         self.run.retarget_config(label, config)
 
+    def task_check(self, label: str, configs: Any) -> tuple[str, str]:
+        return self.run.move_task_check(label, tuple(configs))
+
     def idle(self) -> tuple[str, str]:
         from . import win_real
 
         spec = self.run.req.move
         assert spec is not None
-        main = win_real.main_idle(Path(spec.home))
+        home, root = Path(spec.home), Path(spec.local) / paths.ROOT_NAME
+        config = next(
+            (
+                c
+                for c in (home / ".config" / "rcm" / "worker.toml", root / "config" / "worker.toml")
+                if c.is_file()
+            ),
+            None,
+        )
+        # 워커 설정이 없는 PC(코디네이터만)는 워커 레인이 없다 — 쉼은 프로세스 트리가 말한다(C3)
+        main = "idle" if config is None else win_real.main_idle(home, config=config)
         labels = [
             label for label in win_move.TASK_CONFIG if self.world.task_state(label) == "Running"
         ]
@@ -1987,7 +2107,7 @@ class _MoveWorld:
 
         spec = self.run.req.move
         assert spec is not None
-        return win_real.take_locks(Path(spec.home))
+        return win_real.take_locks(Path(spec.home), Path(spec.local) / paths.ROOT_NAME)
 
     def rename(self, src: Path, dst: Path) -> None:
         from . import winfiles
@@ -2275,7 +2395,7 @@ def step_names(req: Request) -> list[str]:
 
 
 def _tail_names(req: Request) -> list[str]:
-    names = []
+    names = ["the move's end"] if req.move is not None else []
     if req.sshd is not None:
         names.append("the OpenSSH server")
     if req.admin_key is not None:
