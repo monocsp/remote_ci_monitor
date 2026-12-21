@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import socket
+import struct
 import sys
 from types import SimpleNamespace
 
@@ -31,6 +32,8 @@ from remote_ci_monitor.core.mdns import (
 )
 
 GROUP = (MDNS_GROUP, MDNS_PORT)
+UNICAST_IF = 31  # Windows 의 `IP_UNICAST_IF` — 라우팅 표와 상관없이 나갈 인터페이스를 정한다
+IDX = {"wsl": 9, "wifi": 3, "tailscale": 8}  # 윈도우 PC 의 인터페이스 색인
 EN0, EN1 = "192.168.10.125", "192.168.0.15"  # 맥: 기본 경로 · 윈도우와 같은 LAN
 WIFI, WSL, TAILSCALE = "192.168.0.6", "172.25.64.1", "100.92.99.62"  # 윈도우 PC
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason="getifaddrs")
@@ -41,11 +44,18 @@ class FakeSocket:
 
     def __init__(self, inbox: list[tuple[bytes, tuple[str, int]]] | None = None) -> None:
         self.interface = "0.0.0.0"
+        self.unicast_if = 0  # `IP_UNICAST_IF`(Windows) — 단방향 전송이 나갈 인터페이스 색인
+        self.fail_unicast_if: set[int] = set()
         self.inbox = list(inbox or [])
         self.sent: list[tuple[str, bytes, tuple[str, int]]] = []
+        self.sent_via: list[int] = []  # 보낼 때 맞춰 둔 `IP_UNICAST_IF`
 
     def setsockopt(self, level: int, option: int, value: bytes) -> None:
-        assert (level, option) == (socket.IPPROTO_IP, socket.IP_MULTICAST_IF)
+        assert level == socket.IPPROTO_IP
+        if option == UNICAST_IF:
+            self.unicast_if = struct.unpack("!I", value)[0]
+            return
+        assert option == socket.IP_MULTICAST_IF
         self.interface = socket.inet_ntoa(value)
 
     def getsockopt(self, level: int, option: int, size: int) -> bytes:
@@ -58,7 +68,10 @@ class FakeSocket:
         pass
 
     def sendto(self, payload: bytes, dest: tuple[str, int]) -> int:
+        if self.unicast_if in self.fail_unicast_if:
+            raise OSError(10051, "unreachable")
         self.sent.append((self.interface, payload, dest))
+        self.sent_via.append(self.unicast_if)
         return len(payload)
 
     def recvfrom(self, size: int) -> tuple[bytes, tuple[str, int]]:
@@ -97,9 +110,9 @@ def pc(monkeypatch) -> SimpleNamespace:
     """WSL · Wi-Fi · Tailscale 이 있는 Windows PC."""
     seen = SimpleNamespace(
         adapters=[
-            adapter(WSL, kind=6, index=9),
-            adapter(WIFI, kind=71),
-            adapter(TAILSCALE, kind=53),
+            adapter(WSL, kind=6, index=IDX["wsl"]),
+            adapter(WIFI, kind=71, index=IDX["wifi"]),
+            adapter(TAILSCALE, kind=53, index=IDX["tailscale"]),
         ]
     )
     monkeypatch.setattr(winapi, "IS_WINDOWS", True)
@@ -211,16 +224,23 @@ def test_wm20_a_posix_list_that_cannot_be_read_is_empty(monkeypatch):
 # ── 광고: 인터페이스마다 그 인터페이스의 주소 하나 ───────────────────────────
 
 
+class Ending(FakeSocket):
+    """받을 것이 떨어지면 `OSError` 를 내 응답기 스레드가 끝난다."""
+
+    def recvfrom(self, size):
+        if not self.inbox:
+            raise OSError("done")
+        return super().recvfrom(size)
+
+
 def served(pc, inbox=None, *, route=None) -> tuple[FakeSocket, mdns.Responder]:
     """응답기 스레드의 한 바퀴를 소켓 대역 위에서 돈다(받을 것이 떨어지면 끝난다)."""
-
-    class Ending(FakeSocket):
-        def recvfrom(self, size):
-            if not self.inbox:
-                raise OSError("done")
-            return super().recvfrom(size)
-
     sock = Ending(inbox)
+    return sock, served_on(pc, sock, route=route)
+
+
+def served_on(pc, sock: FakeSocket, *, route=None) -> mdns.Responder:
+    sock.__class__ = Ending
     one = mdns.Responder(
         "rcm-test",
         "fm.local.",
@@ -232,7 +252,7 @@ def served(pc, inbox=None, *, route=None) -> tuple[FakeSocket, mdns.Responder]:
     one._sock = sock  # type: ignore[assignment]
     one._announces = 1
     one._serve()
-    return sock, one
+    return one
 
 
 def test_wm20_each_announce_carries_only_the_address_of_the_interface_it_leaves_on(pc):
@@ -255,20 +275,80 @@ def test_wm20_an_answer_to_a_multicast_query_is_per_interface_too(pc):
     assert answered[-3:] == [(WSL, [WSL]), (WIFI, [WIFI]), (TAILSCALE, [TAILSCALE])]
 
 
-def test_wm20_an_answer_to_a_unicast_asker_carries_only_the_address_that_reaches_it(pc):
+ASKER = ("192.168.0.15", 51234)  # 5353 이 아닌 포트 — legacy unicast
+
+
+def unicasts(sock: FakeSocket, dest: tuple[str, int]) -> list[tuple[int, list[str]]]:
+    """`dest` 로 간 단방향 답마다 (보낼 때의 `IP_UNICAST_IF`, A 레코드)."""
+    return [
+        (sock.sent_via[n], a_records(sock.sent[n][1]))
+        for n in range(len(sock.sent))
+        if sock.sent[n][2] == dest
+    ]
+
+
+def test_wm20_a_unicast_answer_leaves_on_every_interface_with_that_interfaces_own_address(pc):
+    # 2026-12-22 실기: 이 PC 는 Tailscale 이 192.168.0.0/24 를 광고해 라우팅 표가 맥으로 가는
+    # 길을 Tailscale 로 잡았다. 물은 쪽으로 보내는 답이 기본 길로만 나가면 맥에 닿지 않는다
     query = encode_query([(SERVICE, TYPE_PTR)])
-    asker = ("192.168.0.15", 51234)  # 5353 이 아닌 포트 — legacy unicast
-    sock, _ = served(pc, [(query, asker)], route=lambda _ip: WIFI)
-    direct = [a_records(p) for _iface, p, dest in sock.sent if dest == asker]
+    sock, _ = served(pc, [(query, ASKER)])
+    direct = unicasts(sock, ASKER)
+    assert direct == [
+        (IDX["wsl"], [WSL]),
+        (IDX["wifi"], [WIFI]),
+        (IDX["tailscale"], [TAILSCALE]),
+    ]
+    assert sock.unicast_if == 0  # 다음 전송이 기본 길로 가도록 되돌려 둔다
+
+
+def test_wm20_an_interface_that_cannot_send_the_unicast_answer_does_not_stop_the_others(pc):
+    query = encode_query([(SERVICE, TYPE_PTR)])
+    sock = FakeSocket([(query, ASKER)])
+    sock.fail_unicast_if = {IDX["wsl"], IDX["tailscale"]}
+    served_on(pc, sock)
+    direct = [a_records(p) for _i, p, dest in sock.sent if dest == ASKER]
     assert direct == [[WIFI]]
 
 
-def test_wm20_a_unicast_answer_with_no_known_route_keeps_every_address(pc):
+def test_wm20_a_unicast_answer_that_no_interface_could_send_falls_back_to_the_plain_send(pc):
     query = encode_query([(SERVICE, TYPE_PTR)])
-    asker = ("192.168.0.15", 51234)
-    sock, _ = served(pc, [(query, asker)])
-    direct = [a_records(p) for _iface, p, dest in sock.sent if dest == asker]
-    assert direct == [[WSL, WIFI, TAILSCALE]]
+    sock = FakeSocket([(query, ASKER)])
+    sock.fail_unicast_if = set(IDX.values())
+    served_on(pc, sock)
+    # 인터페이스마다의 전송이 모두 막히면 옛 길(색인 0, 전체 목록) 한 번이다 — 답을 잃지 않는다
+    direct = unicasts(sock, ASKER)
+    assert direct == [(0, [WSL, WIFI, TAILSCALE])]
+    assert sock.unicast_if == 0
+
+
+def test_wm20_a_unicast_answer_with_no_interface_list_is_one_plain_send_with_every_address(
+    pc, monkeypatch
+):
+    monkeypatch.setattr(mdns, "interface_ips", lambda: [])
+    query = encode_query([(SERVICE, TYPE_PTR)])
+    sock, _ = served(pc, [(query, ASKER)])
+    direct = unicasts(sock, ASKER)
+    assert direct == [(0, [WSL, WIFI, TAILSCALE])]
+
+
+def test_wm20_a_unicast_answer_to_the_same_pc_is_not_steered_to_an_interface(pc):
+    query = encode_query([(SERVICE, TYPE_PTR)])
+    asker = ("127.0.0.1", 51234)
+    sock, _ = served(pc, [(query, asker)], route=lambda _ip: "127.0.0.1")
+    direct = unicasts(sock, asker)
+    assert direct == [(0, [WSL, WIFI, TAILSCALE])]
+
+
+def test_wm20_the_answer_handle_builds_for_a_unicast_asker_names_the_address_that_reaches_it(pc):
+    one = mdns.Responder(
+        "rcm-test",
+        "fm.local.",
+        8787,
+        ips_fn=lambda: [WSL, WIFI, TAILSCALE],
+        route_fn=lambda _ip: WIFI,
+    )
+    out = one.handle(encode_query([(SERVICE, TYPE_PTR)]), ASKER)
+    assert out is not None and a_records(out) == [WIFI]
 
 
 def test_wm20_off_windows_the_answer_keeps_every_address_with_the_reachable_one_first(
@@ -328,11 +408,3 @@ def test_wm20_a_loopback_answer_keeps_the_order_it_came_with(mac):
 
 def test_wm20_found_records_still_parse_after_the_reorder():
     assert found_from_records(records_of(reply([WIFI])))[0].ips == (WIFI,)
-
-
-def test_wm20_a_unicast_answer_whose_route_is_not_one_of_our_addresses_keeps_every_address(pc):
-    query = encode_query([(SERVICE, TYPE_PTR)])
-    asker = ("127.0.0.1", 51234)  # 같은 PC 의 질의기 — 길이 루프백이다
-    sock, _ = served(pc, [(query, asker)], route=lambda _ip: "127.0.0.1")
-    direct = [a_records(p) for _iface, p, dest in sock.sent if dest == asker]
-    assert direct == [[WSL, WIFI, TAILSCALE]]
