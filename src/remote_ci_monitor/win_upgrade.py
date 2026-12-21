@@ -13,7 +13,7 @@
 from __future__ import annotations
 
 import secrets as _secrets
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -46,14 +46,14 @@ class World(Protocol):
     def resume(self, secret: str) -> None: ...
     def place_binaries(self) -> None: ...
     def service_running(self) -> bool | None: ...
-    def stop_task(self) -> None: ...
+    def stop_task(self) -> bool: ...
     def start_version(self, version: str) -> bool: ...
     def switch(self, version: str) -> None: ...
     def wait_healthy(self, version: str) -> bool: ...
     def db_header(self) -> int | None: ...
     def backup_header(self, version: int) -> int | None: ...
-    def restore_pending(self) -> bool: ...
-    def restore_db(self, kept_name: str) -> bool: ...
+    def schema_version(self) -> int: ...
+    def restore_db(self, restore: ci.Restore, mark: Callable[[str], None]) -> bool: ...
     def start_refused(self) -> bool: ...
     def restart_old(self) -> bool: ...
     def ask(self, prompt: str) -> str | None: ...
@@ -199,6 +199,8 @@ def run(world: World, *, from_: str, to: str) -> Result:
         res.code = ci.EXIT_USAGE
         return res
     first = journal is None
+    if first and _db_is_newer(world, res):  # 거꾸로 올리지 않는다 — 아무것도 하기 전에(B8)
+        return res
     up = _Up(world, journal or ci.Journal(from_, to, "token"), res)
     if up.j.stage == "rolling-back":
         return _back_to_old(up)
@@ -207,6 +209,23 @@ def run(world: World, *, from_: str, to: str) -> Result:
     if up.j.stage in ci.LATE_STAGES:
         return _late(up)
     return _early(up, first=first)
+
+
+def _db_is_newer(world: World, res: Result) -> bool:
+    """쓰던 DB 가 이 설치기의 판이 아는 것보다 새 판이면 올리지 않는다 — DB 를 거꾸로 옮기지 않는다
+    (B8, MED-20). 머리글을 못 읽으면(도는 서버의 `-wal`) 알 수 없다 — 새 판이 스스로 거절하고
+    올리기가 DB 머리글로 되돌린다."""
+    header = world.db_header()
+    known = world.schema_version()
+    if header is None or header <= known:
+        return False
+    res.lines.append(
+        f"rcm-install: the database is version {header} and this installer's rcm knows up to "
+        f"{known} — the database is newer than this rcm; nothing was changed. Use the installer "
+        "of the newer rcm"
+    )
+    res.code = ci.EXIT_FAILED
+    return True
 
 
 def _early(up: _Up, *, first: bool) -> Result:
@@ -336,7 +355,13 @@ def _late(up: _Up) -> Result:
     w, previous = up.w, up.j.from_
     if up.j.stage not in ("switched", "started"):
         up.save("stopping")
-        w.stop_task()
+        if (
+            not w.stop_task()
+        ):  # 멈춘 것을 보지 못했다 — 끝내기는 승격 한 번의 작업 바꾸기가 한다(B9)
+            up.say(
+                "rcm-install: the old rcm service was not seen stopped without the administrator "
+                "step; the step that follows ends it and starts the new version"
+            )
         if up.j.db_user_version is None:
             up.j.db_user_version = w.db_header()
             up.save()
@@ -423,7 +448,13 @@ def _finish_ok(up: _Up, previous: str) -> Result:
 def _start_failed(up: _Up) -> Result:
     """새 판이 60 초 안에 답하지 않았다 — DB 머리글이 말해 준다(§4.8)."""
     w = up.w
-    w.stop_task()
+    if not w.stop_task():  # 못 멈추면 DB 를 만지지 않는다 — 사람이 끝내고 다시 실행한다(B9)
+        up.say(
+            "rcm-install: the new version did not answer and its service could not be stopped "
+            "from here — end it with: schtasks /End /TN com.remote-ci-monitor.server, then run "
+            "this line again"
+        )
+        return _going_back(up, header_changed=True)
     header, old = w.db_header(), up.j.db_user_version
     if old is None or header is None:  # 모르면 되돌리지 않는다
         return _going_back(up, header_changed=True)
@@ -438,8 +469,11 @@ def _start_failed(up: _Up) -> Result:
     said_yes = (answer or "").strip().lower() in ("y", "yes")
     if not said_yes:  # mutcheck: win-upgrade-restores-without-asking
         return _going_back(up, header_changed=True)
-    up.save("rolling-back")  # 멈추기 전에 — 여기서 죽어도 다시 실행이 새 판을 또 띄우지 않는다
-    return _back_to_old(up, kept=kept)
+    # 이름을 일지에 **먼저** 적는다 — 여기서 죽어도 다시 실행이 이 이름으로 이어 가고 새 판을 또
+    # 띄우지 않는다(B5)
+    up.j.restore = ci.Restore(kept, "begin")
+    up.save("rolling-back")
+    return _back_to_old(up)
 
 
 def _going_back(up: _Up, *, header_changed: bool) -> Result:
@@ -457,14 +491,20 @@ def _going_back(up: _Up, *, header_changed: bool) -> Result:
     return up.res
 
 
-def _back_to_old(up: _Up, *, kept: str | None = None) -> Result:
+def _back_to_old(up: _Up) -> Result:
     """옛 판으로 돌리고 띄운다 — 옛 판이 답하면 큐를 풀고 정리한다. 종료 1.
 
-    DB 를 되돌리다 멈춘 실행은 이어서 끝내고(`restore_pending`), 옛 빌드를 띄우기 **전에** DB
-    머리글이 옛 판 그대로인지 읽는다 — 아니면 옛 빌드를 띄우지 않는다(B5)."""
+    DB 를 되돌리던 일(`up.j.restore`)은 일지의 이름과 걸음으로 이어서 끝내고, 옛 빌드를 띄우기
+    **전에** DB 머리글이 옛 판 그대로인지 읽는다 — 아니면 옛 빌드를 띄우지 않는다(B5)."""
     old, w = up.j.from_, up.w
-    if kept is not None or w.restore_pending():
-        if not w.restore_db(kept or ""):
+    restore = up.j.restore
+    if restore is not None and restore.stage != "restored":
+
+        def mark(stage: str) -> None:  # 보이는 일이 하나 일어난 **바로 뒤** 적는다
+            restore.stage = stage
+            up.save()
+
+        if not w.restore_db(restore, mark):
             up.save("rolling-back")  # 반쯤 옮겼을 수 있다 — 다시 실행이 이어서 끝낸다
             return _going_back(up, header_changed=True)
     if up.j.db_user_version is not None and w.db_header() != up.j.db_user_version:

@@ -40529,8 +40529,11 @@ MUTANTS = (
         # B5 — 보관본이 이미 있어도 덮는다
         name="win-upgrade-restore-overwrites-kept",
         path="src/remote_ci_monitor/win_installer_real.py",
-        old="                if kept.exists():  # 있는 보관본은 덮지 않는다\n",
-        new="                if False:  # 있는 보관본은 덮지 않는다\n",
+        old=(
+            "            if os.path.lexists(dst):\n"
+            '                raise OSError(f"{dst.name} is already kept'
+        ),
+        new=('            if False:\n                raise OSError(f"{dst.name} is already kept'),
         tests=(
             "tests/test_m17_pr9_round3_upgrade.py::"
             "test_r2_b5_a_restore_never_overwrites_an_existing_kept_copy_wm59",
@@ -40727,6 +40730,156 @@ MUTANTS = (
         tests=(
             "tests/test_m17_pr9_round3_forwarder.py::"
             "test_r2_f5_the_old_cmd_forwards_every_argument_to_the_new_one_beside_it",
+        ),
+    ),
+    # ── M17 PR9b 검증 1라운드(P2-4) ──────────────────────────────────────────────
+    Mutant(
+        # B5 — DB 되돌리기의 이름과 걸음을 일지에 적지 않는다
+        name="win-upgrade-restore-names-unrecorded",
+        path="src/remote_ci_monitor/win_upgrade.py",
+        old='    up.j.restore = ci.Restore(kept, "begin")\n',
+        new="    up.j.restore = None\n",
+        tests=(
+            "tests/test_m17_pr9_round4_upgrade.py::"
+            "test_r4_b5_the_names_are_written_before_the_database_is_touched_wm59",
+        ),
+    ),
+    Mutant(
+        # B5 — 보이는 일이 끝나도 일지의 걸음을 고치지 않는다
+        name="win-upgrade-restore-stage-unmarked",
+        path="src/remote_ci_monitor/win_installer_real.py",
+        old='                mark("displaced")\n',
+        new="                pass\n",
+        tests=(
+            "tests/test_m17_pr9_round4_upgrade.py::"
+            "test_r4_b5_every_visible_step_of_the_restore_can_be_cut_and_resumed_wm59",
+        ),
+    ),
+    Mutant(
+        # B5 — 쓰던 DB 의 곁파일(-wal · -shm)을 옆으로 치우지 않는다
+        name="win-upgrade-restore-sidecars-left",
+        path="src/remote_ci_monitor/win_installer_real.py",
+        old='    _SUFFIXES = ("", "-wal", "-shm")\n',
+        new='    _SUFFIXES = ("",)\n',
+        tests=(
+            "tests/test_m17_pr9_round4_upgrade.py::"
+            "test_r4_b5_every_visible_step_of_the_restore_can_be_cut_and_resumed_wm59",
+        ),
+    ),
+    Mutant(
+        # B5 — 백업의 머리글을 읽지 않고 쓰던 DB 를 옆으로 치운다
+        name="win-upgrade-restore-backup-unchecked",
+        path="src/remote_ci_monitor/win_installer_real.py",
+        old="        if rcm_setup.db_header_version(restoring) != version:\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_m17_pr9_round4_upgrade.py::"
+            "test_r4_b5_the_backup_is_checked_before_the_active_database_moves_wm59",
+            "tests/test_m17_pr9_round4_upgrade.py::"
+            "test_r4_b5_a_backup_of_another_version_is_not_put_back_wm59",
+        ),
+    ),
+    Mutant(
+        # B5 — 사본이 백업과 같은지 읽어 보지 않고 쓰던 DB 를 옆으로 치운다
+        name="win-upgrade-restore-copy-unverified",
+        path="src/remote_ci_monitor/win_installer_real.py",
+        old="        if restoring.read_bytes() != data:\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_m17_pr9_round4_upgrade.py::"
+            "test_r4_b5_a_torn_copy_of_the_backup_is_found_before_the_active_database_moves_wm59",
+        ),
+    ),
+    Mutant(
+        # B7 — 토큰 명령이 이 창의 환경(RCM_SERVER_* · PYTHON*)을 그대로 물려받는다
+        name="win-upgrade-token-env-inherited",
+        path="src/remote_ci_monitor/win_installer_real.py",
+        old="                env=clean_env(os.environ),\n",
+        new="                env=None,\n",
+        tests=(
+            "tests/test_m17_pr9_round4_upgrade.py::"
+            "test_r4_b7_the_token_command_gets_no_rcm_server_variables_wm56",
+        ),
+    ),
+    Mutant(
+        # B7 — 새 판의 서버 작업이 옮기기 앞의 설정 자리를 가리킨다
+        name="win-upgrade-server-task-old-config",
+        path="src/remote_ci_monitor/win_installer_real.py",
+        old=(
+            '            self.outer.final_config("server.toml")\n'
+            "            if version == self.current\n"
+            "            else self.live_config()\n"
+        ),
+        new="            self.live_config()\n",
+        tests=(
+            "tests/test_m17_pr9_round4_upgrade.py::"
+            "test_r4_b7_the_server_task_follows_the_config_of_the_place_after_the_move_wm56",
+        ),
+    ),
+    Mutant(
+        # B7 — 관리자 토큰이 프록시를 거쳐 나간다
+        name="win-upgrade-http-through-proxy",
+        path="src/remote_ci_monitor/win_installer_real.py",
+        old="        with loopback_only():\n            return super().status(secret)\n",
+        new="        return super().status(secret)\n",
+        tests=(
+            "tests/test_m17_pr9_round4_upgrade.py::"
+            "test_r4_b7_the_admin_token_goes_to_the_coordinator_without_a_proxy_or_a_redirect_wm56",
+        ),
+    ),
+    Mutant(
+        # B7 — 관리자 토큰이 리디렉트를 따라간다
+        name="win-upgrade-http-follows-redirects",
+        path="src/remote_ci_monitor/win_installer_real.py",
+        old="        return Client(self.url, secret, timeout=15.0, follow_redirects=False)\n",
+        new="        return Client(self.url, secret, timeout=15.0, follow_redirects=True)\n",
+        tests=(
+            "tests/test_m17_pr9_round4_upgrade.py::"
+            "test_r4_b7_the_admin_token_goes_to_the_coordinator_without_a_proxy_or_a_redirect_wm56",
+        ),
+    ),
+    Mutant(
+        # B8 — 쓰던 DB 가 이 판이 아는 것보다 새 판이어도 올린다(DB 를 거꾸로 옮긴다)
+        name="win-upgrade-newer-database-migrated-backward",
+        path="src/remote_ci_monitor/win_upgrade.py",
+        old="    if header is None or header <= known:\n",
+        new="    if True:\n",
+        tests=(
+            "tests/test_m17_pr9_round4_upgrade.py::"
+            "test_r4_b8_a_database_newer_than_the_target_is_never_migrated_backward_wm56",
+        ),
+    ),
+    Mutant(
+        # B9 — 멈춘 것을 보지 못해도 멈췄다고 한다(안 멈춘 작업 아래에서 DB 를 만진다)
+        name="win-upgrade-stop-unread-counts-as-stopped",
+        path="src/remote_ci_monitor/win_installer_real.py",
+        old="            return install._stopped(label)\n",
+        new="            install._stopped(label)\n            return True\n",
+        tests=(
+            "tests/test_m17_pr9_round4_upgrade.py::"
+            "test_r4_b9_stopping_the_task_never_opens_a_second_administrator_prompt_wm92",
+        ),
+    ),
+    Mutant(
+        # B9 — 새 판이 안 뜬 뒤 작업을 멈추지 못해도 DB 를 되돌린다
+        name="win-upgrade-failed-start-restores-while-the-task-runs",
+        path="src/remote_ci_monitor/win_upgrade.py",
+        old="    if not w.stop_task():  # 못 멈추면 DB 를 만지지 않는다",
+        new="    if False:  # 못 멈추면 DB 를 만지지 않는다",
+        tests=(
+            "tests/test_m17_pr9_round4_upgrade.py::"
+            "test_r4_b9_a_new_version_that_fails_while_the_task_cannot_be_stopped_changes_no_database_wm59",
+        ),
+    ),
+    Mutant(
+        # B9 — 되돌리기가 작업이 멈춘 것을 읽지 않고 DB 를 바꾼다
+        name="win-upgrade-restore-without-a-stopped-task",
+        path="src/remote_ci_monitor/win_installer_real.py",
+        old="            if not self.stop_task():\n                raise OSError",
+        new="            if False:\n                raise OSError",
+        tests=(
+            "tests/test_m17_pr9_round4_upgrade.py::"
+            "test_r4_b9_the_real_restore_asks_for_nothing_when_the_task_cannot_be_stopped_wm59",
         ),
     ),
 )

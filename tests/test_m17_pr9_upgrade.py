@@ -44,7 +44,8 @@ class Fake:
         self.revoke_fails: set[str] = set()
         self.refused = False
         self.old_back = True
-        self.pending_restore = False
+        self.schema = 99  # 이 설치기의 판이 아는 DB 판 — 높아서 막지 않는다
+        self.stop_ok = True
         self.stuck_pause = False
         self.handover: Any = "absent"
         self.journal_problem: str | None = None
@@ -70,6 +71,11 @@ class Fake:
             journal.stage,
             list(journal.upgrade_tokens),
             journal.db_user_version,
+            restore=(
+                None
+                if journal.restore is None
+                else ci.Restore(journal.restore.kept, journal.restore.stage)
+            ),
         )
         self.note(f"journal:{journal.stage}")
 
@@ -125,11 +131,15 @@ class Fake:
         """옛 서비스가 도는가 — 모르면 None(P2-2 B4)"""
         return None if getattr(self, "service_unknown", False) else self.up
 
-    def stop_task(self) -> None:
+    def stop_task(self) -> bool:
         self.hit("before-end")
+        if not self.stop_ok:  # 멈춘 것을 보지 못했다 — 끝내기는 승격 한 번이 한다
+            self.note("end-not-seen")
+            return False
         self.up = False
         self.note("end")
         self.hit("after-end")
+        return True
 
     def switch(self, version: str) -> None:
         self.target = version
@@ -154,8 +164,8 @@ class Fake:
     def backup_header(self, version: int):
         return self.backup
 
-    def restore_pending(self) -> bool:
-        return self.pending_restore
+    def schema_version(self) -> int:
+        return self.schema
 
     def start_refused(self) -> bool:
         return self.refused
@@ -165,9 +175,10 @@ class Fake:
         self.up, self.version, self.serving = True, OLD, True
         return self.old_back
 
-    def restore_db(self, kept_name: str) -> bool:
-        self.restored.append(kept_name)
-        self.pending_restore = False
+    def restore_db(self, restore, mark) -> bool:
+        self.restored.append(restore.kept)
+        for stage in ("staged", "displaced", "restored"):  # 어댑터가 걸음마다 일지에 적는다
+            mark(stage)
         self.header = self.backup
         self.note("restore-db")
         return True

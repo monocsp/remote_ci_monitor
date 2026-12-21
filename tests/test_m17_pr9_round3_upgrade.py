@@ -135,16 +135,16 @@ def test_r2_b5_a_restore_that_was_cut_off_is_finished_before_the_old_build_start
     # 되돌리다 죽는다 — 머리글을 옛 판으로 쓰지 못한 채
     real = world.restore_db
 
-    def broken(kept):
-        world.restored.append(kept)
+    def broken(restore, mark):
+        world.restored.append(restore.kept)
         raise Crash("restore")
 
     world.restore_db = broken
     with pytest.raises(Crash):
         go(world)
     assert world.journal is not None and world.journal.stage == "rolling-back"
-    world.restore_db = real
-    world.pending_restore = True  # 어댑터가 임시 사본이 남은 것을 본다
+    assert world.journal.restore is not None and world.journal.restore.stage != "restored"
+    world.restore_db = real  # 일지가 되돌리던 것을 말한다 — 이어서 끝낸다
     res = go(world)
     assert res.code == 1 and "restore-db" in world.events
     assert world.events.index("restore-db") < world.events.index("start:1.1.0")
@@ -156,8 +156,8 @@ def test_r2_b5_the_old_build_is_not_started_on_a_database_that_is_not_the_old_ve
     world.bump = {NEW: HEADER_NEW}
     world.answer = "y"
 
-    def restore(kept):
-        world.restored.append(kept)
+    def restore(restore_, mark):
+        world.restored.append(restore_.kept)
         return True  # 되돌렸다고 말하지만 머리글은 그대로다 — 믿지 않고 읽는다
 
     world.restore_db = restore
@@ -233,36 +233,67 @@ def adapter(tmp_path, monkeypatch) -> real.UpgradeWorld:
     return world
 
 
+def sqlite_bytes(path, version):
+    import sqlite3
+
+    conn = sqlite3.connect(path)
+    try:
+        conn.execute("create table t (x)")
+        conn.execute(f"pragma user_version={version}")
+        conn.commit()
+    finally:
+        conn.close()
+    return path.read_bytes()
+
+
+def real_adapter(tmp_path):
+    world = adapter(tmp_path, None)
+    data = tmp_path / "data"
+    (data / "rcm.sqlite3").unlink()
+    (data / "backup" / "rcm.sqlite3.v5.bak").unlink()
+    old = sqlite_bytes(data / "backup" / "rcm.sqlite3.v5.bak", 5)
+    new = sqlite_bytes(data / "rcm.sqlite3", 9)
+    world.stop_task = lambda: True
+    return world, data, old, new
+
+
 def test_r2_b5_the_real_restore_is_staged_and_a_cut_off_one_is_finished_wm59(tmp_path, monkeypatch):
-    world = adapter(tmp_path, monkeypatch)
-    db = tmp_path / "data" / "rcm.sqlite3"
+    world, data, old, new = real_adapter(tmp_path)
+    db = data / "rcm.sqlite3"
+    kept_name = "rcm.sqlite3.failed-1.2.0-x"
+    marks: list[str] = []
     real_replace = os.replace
     calls = {"n": 0}
 
     def cut(src, dst):
         calls["n"] += 1
-        if calls["n"] == 2:  # 쓰던 DB 를 옆으로 치운 뒤, 백업 사본을 자리에 놓기 직전에 죽는다
+        if calls["n"] == 3:  # 사본을 만들고 쓰던 DB 를 옆으로 치운 뒤, 자리에 놓기 직전에 죽는다
             raise OSError("cut off")
         return real_replace(src, dst)
 
     monkeypatch.setattr(real.os, "replace", cut)
-    assert world.restore_db("rcm.sqlite3.failed-1.2.0-x") is False
+    restore = ci.Restore(kept_name, "begin")
+    assert world.restore_db(restore, marks.append) is False
     monkeypatch.setattr(real.os, "replace", real_replace)
-    kept = tmp_path / "data" / "backup" / "rcm.sqlite3.failed-1.2.0-x"
-    assert kept.read_bytes() == b"new database"  # 쓰던 것은 지우지 않고 옆에 있다
-    assert world.restore_pending() is True
-    assert world.restore_db("") is True  # 이어서 끝낸다 — 옆으로 치우기는 다시 하지 않는다
-    assert db.read_bytes() == b"old database" and kept.read_bytes() == b"new database"
-    assert world.restore_pending() is False
+    kept = data / "backup" / kept_name
+    assert kept.read_bytes() == new  # 쓰던 것은 지우지 않고 옆에 있다
+    assert marks == ["staged", "displaced"]
+    restore.stage = marks[-1]
+    assert (
+        world.restore_db(restore, marks.append) is True
+    )  # 이어서 끝낸다 — 옆으로 치우기는 다시 하지 않는다
+    assert db.read_bytes() == old and kept.read_bytes() == new
+    assert marks[-1] == "restored"
 
 
 def test_r2_b5_a_restore_never_overwrites_an_existing_kept_copy_wm59(tmp_path, monkeypatch):
-    world = adapter(tmp_path, monkeypatch)
-    kept = tmp_path / "data" / "backup" / "rcm.sqlite3.failed-1.2.0-x"
+    world, data, old, new = real_adapter(tmp_path)
+    kept = data / "backup" / "rcm.sqlite3.failed-1.2.0-x"
     kept.write_bytes(b"an earlier kept copy")
-    assert world.restore_db("rcm.sqlite3.failed-1.2.0-x") is False
+    restore = ci.Restore("rcm.sqlite3.failed-1.2.0-x", "staged")
+    assert world.restore_db(restore, lambda stage: None) is False
     assert kept.read_bytes() == b"an earlier kept copy"
-    assert (tmp_path / "data" / "rcm.sqlite3").read_bytes() == b"new database"
+    assert (data / "rcm.sqlite3").read_bytes() == new
 
 
 def test_r2_b6_the_real_journal_reader_tells_absent_from_broken(tmp_path, monkeypatch):

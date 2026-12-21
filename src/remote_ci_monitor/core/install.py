@@ -1287,6 +1287,23 @@ LATE_STAGES = ("stopping", "switched", "started")
 UPGRADE_TOKEN_PREFIX = "rcm-install-upgrade-"
 
 
+#: DB 를 옛 판으로 되돌리는 걸음 — 이 순서로 간다. 걸음마다 보이는 일이 하나다(M17 PR9b B5)
+RESTORE_STAGES = ("begin", "staged", "displaced", "restored")
+#: 쓰던 DB 를 옆에 둘 이름 — 자리를 가리키는 말이 아니라 `backup/` 안의 이름 하나다
+_KEPT_NAME = re.compile(r"rcm\.sqlite3\.failed-[0-9A-Za-z.+_-]{1,80}")
+
+
+@dataclass
+class Restore:
+    """DB 되돌리기의 이름과 걸음. 일지에 적혀 다시 실행이 **이 이름으로** 이어 간다 — 이름은 일지가
+    정하고 어댑터가 새로 지어내지 않는다. `begin` 사본을 만들기 전 · `staged` 백업을 사본으로 만들고
+    머리글을 읽었다 · `displaced` 쓰던 DB 와 곁파일을 옆에 두었다 · `restored` 사본이 자리에
+    있다."""
+
+    kept: str
+    stage: str = "begin"
+
+
 @dataclass
 class Journal:
     """`upgrade.json` — 올리는 동안에만 있다. 토큰 값은 들지 않는다(이름만)."""
@@ -1297,9 +1314,10 @@ class Journal:
     upgrade_tokens: list[str] = field(default_factory=list)
     db_user_version: int | None = None
     v: int = 1
+    restore: Restore | None = None
 
     def text(self) -> str:
-        doc = {
+        doc: dict[str, Any] = {
             "v": self.v,
             "from": self.from_,
             "to": self.to,
@@ -1307,7 +1325,23 @@ class Journal:
             "upgrade_tokens": list(self.upgrade_tokens),
             "db_user_version": self.db_user_version,
         }
+        if self.restore is not None:  # 되돌리지 않는 올리기의 일지는 1.0.0 의 꼴 그대로다
+            doc["restore"] = {"kept": self.restore.kept, "stage": self.restore.stage}
         return json.dumps(doc, indent=2) + "\n"
+
+
+def _parse_restore(raw: object) -> Restore | None | Literal[False]:
+    """일지의 `restore` 칸 — 없으면 None, 꼴이 틀리면 False(일지를 믿지 않는다)."""
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        return False
+    kept, stage = raw.get("kept"), raw.get("stage")
+    if not isinstance(kept, str) or _KEPT_NAME.fullmatch(kept) is None:
+        return False
+    if stage not in RESTORE_STAGES:
+        return False
+    return Restore(kept, stage)
 
 
 def parse_journal(text: str) -> Journal | None:
@@ -1319,6 +1353,7 @@ def parse_journal(text: str) -> Journal | None:
         return None
     names, stage = doc.get("upgrade_tokens"), doc.get("stage")
     version = doc.get("db_user_version")
+    restore = _parse_restore(doc.get("restore"))
     if (
         not isinstance(doc.get("from"), str)
         or not isinstance(doc.get("to"), str)
@@ -1326,9 +1361,10 @@ def parse_journal(text: str) -> Journal | None:
         or not isinstance(names, list)
         or not all(isinstance(n, str) for n in names)
         or not (version is None or (isinstance(version, int) and not isinstance(version, bool)))
+        or restore is False
     ):
         return None
-    return Journal(doc["from"], doc["to"], stage, list(names), version)
+    return Journal(doc["from"], doc["to"], stage, list(names), version, restore=restore)
 
 
 def upgrade_token_name(suffix: str) -> str:

@@ -1486,9 +1486,14 @@ def test_an_idle_install_is_brought_to_the_given_version_and_a_broken_one_is_mad
     r = drive(tmp_path, github, Wheel=newer)
     assert r.returncode == 0 and "rcm 99.0.0 is installed" in r.stdout, (r.stdout, r.stderr)
     assert "checksum is not compared" in r.stdout
-    # 새 판은 옆에 섰다 — 이 스크립트의 판은 그대로 있다
+    # 이 스크립트보다 새것이 있으면 내리지 않는다 — 새 판은 옆에 서 있고 이 스크립트는 자기 판의
+    # 폴더에서 자기 일을 한다. 도는 새 판의 폴더는 바이트 하나도 바뀌지 않는다(B8: 옛 설치기는 도는
+    # 새 작업을 옛 판으로 돌리지 않는다 — 그 거절은 둘째 절반의 `test_r4_b8_*` 가 잠근다)
+    newer_venv = venv_of(tmp_path, "99.0.0")
+    newer_before = files(newer_venv)
     r = drive(tmp_path, github)
     assert r.returncode == 0 and f"rcm {__version__} is there" in r.stdout, (r.stdout, r.stderr)
+    assert files(newer_venv) == newer_before
     assert any("99.0.0" in name for name in packages(tmp_path, "99.0.0"))
     venv = venv_of(tmp_path)
     (venv / "Lib" / "site-packages" / "remote_ci_monitor" / "cli.py").write_text("broken(")

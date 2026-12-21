@@ -19,7 +19,7 @@ import subprocess
 import sys
 import time
 from argparse import Namespace
-from collections.abc import Mapping
+from collections.abc import Callable, Iterator, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -89,6 +89,79 @@ def place_rcmw(config: Path, version: str, say: Any, release_asset: Any = None) 
     if placed:
         return Rcmw(True)
     return Rcmw(False, lines[-1] if lines else "it could not be placed")
+
+
+#: 토큰 명령 · 서버 설정 읽기에 물려주는 환경 — 허용 목록뿐이다. `RCM_SERVER_*` 는 서버 설정을
+#: 덮어쓰고 `PYTHON*` 은 부르는 파이썬을 바꾼다. 서비스(작업 스케줄러)는 이 창의 환경을 보지 않는다
+#: — 서비스와 같은 설정을 보게 한다(B7)
+_ENV_KEEP = frozenset(
+    name.upper()
+    for name in (
+        "SystemRoot",
+        "windir",
+        "ProgramData",
+        "TEMP",
+        "TMP",
+        "PATH",
+        "PATHEXT",
+        "ComSpec",
+        "USERPROFILE",
+        "LOCALAPPDATA",
+        "APPDATA",
+        "HOMEDRIVE",
+        "HOMEPATH",
+        "USERNAME",
+        "USERDOMAIN",
+        "HOME",
+    )
+)
+
+
+def clean_env(environ: Mapping[str, str]) -> dict[str, str]:
+    return {k: v for k, v in environ.items() if k.upper() in _ENV_KEEP}
+
+
+@contextlib.contextmanager
+def loopback_only() -> Iterator[None]:
+    """코디네이터(이 컴퓨터) 한 번 부르는 동안 프록시 환경 변수가 요청을 다른 곳으로 돌리지 않게
+    한다 — 관리자 토큰이 실린다. 끝나면 원래대로다(B7)."""
+    names = ("NO_PROXY", "no_proxy")
+    saved = {n: os.environ.get(n) for n in names}
+    for n in names:
+        os.environ[n] = "*"
+    try:
+        yield
+    finally:
+        for n, old in saved.items():
+            if old is None:
+                os.environ.pop(n, None)
+            else:
+                os.environ[n] = old
+
+
+class LocalApi(install._RealApi):
+    """코디네이터의 HTTP — 리디렉트를 따르지 않고 프록시를 거치지 않는다(관리자 토큰, B7)."""
+
+    def _client(self, secret: str) -> Any:
+        from remote_ci_monitor.client import Client
+
+        return Client(self.url, secret, timeout=15.0, follow_redirects=False)
+
+    def whoami(self, secret: str) -> dict[str, Any] | None:
+        with loopback_only():
+            return super().whoami(secret)
+
+    def status(self, secret: str) -> dict[str, Any]:
+        with loopback_only():
+            return super().status(secret)
+
+    def pause(self, secret: str) -> None:
+        with loopback_only():
+            super().pause(secret)
+
+    def resume(self, secret: str) -> None:
+        with loopback_only():
+            super().resume(secret)
 
 
 class Console:
@@ -482,8 +555,10 @@ class UpgradeWorld:
     ) -> None:
         self.outer, self.request = outer, request
         self.previous, self.current = previous, current
+        # 서버 설정은 여기서 한 번 푼다 — 토큰 명령 · HTTP · DB 읽기가 모두 이 자리를 쓴다. 옮기기가
+        # 이 요청에 들어 있으면 끝난 뒤의 자리는 `live_config()` 가 둘 중 있는 쪽으로 고른다(B7)
         self.config = paths.config_dir(name="server.toml") / "server.toml"
-        self.api = install._RealApi(self.config)
+        self.api = LocalApi(self.config)
 
     # 일지
 
@@ -514,12 +589,17 @@ class UpgradeWorld:
 
     # 토큰 · HTTP
 
+    def live_config(self) -> Path:
+        """지금 서버 설정이 있는 자리 — 옮기기가 끝났으면 새 자리, 아니면 처음 푼 자리."""
+        final = self.outer.final_config("server.toml")
+        return final if os.path.lexists(final) else self.config
+
     def _token(self, build: str, *words: str) -> tuple[int, str]:
         self._token_err = ""
         rcm = self.outer.root / _VERSIONS / build / "venv" / "Scripts" / "rcm.exe"
         try:
             done = subprocess.run(
-                [str(rcm), "token", "--config", str(self.config), *words],
+                [str(rcm), "token", "--config", str(self.live_config()), *words],
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
                 timeout=60,
@@ -527,6 +607,7 @@ class UpgradeWorld:
                 encoding="utf-8",
                 errors="replace",
                 creationflags=winapi.CREATE_NO_WINDOW,
+                env=clean_env(os.environ),
             )
         except (OSError, subprocess.SubprocessError) as e:
             self._token_err = str(e)
@@ -581,15 +662,34 @@ class UpgradeWorld:
             return True
         return False if state in ("Ready", "Disabled") else None
 
-    def stop_task(self) -> None:
-        install._stop_task(LABELS["server"])
+    def stop_task(self) -> bool:
+        """서버 작업이 멈춘 것을 **읽었으면** 참. 승격 없이 `/End` 하고 읽는다 — 안 멈추면 따로
+        승격을 띄우지 않고 거짓이다(승격은 설치기의 한 번뿐 — 작업 바꾸기가 끝내고 읽는다, B9)."""
+        label = LABELS["server"]
+        with contextlib.suppress(OSError):
+            install.SYSTEM.run(install._schtasks_argv("/End", "/TN", label))
+        try:
+            return install._stopped(label)
+        except OSError:
+            return False
+
+    def schema_version(self) -> int:
+        from .store import DB_VERSION
+
+        return DB_VERSION
 
     def switch(self, version: str) -> None:
         self.target = version  # 판은 작업의 XML 이 가리킨다 — 심링크는 없다
 
     def start_version(self, version: str) -> bool:
         python = str(version_python(self.outer.root, version))
-        args = tuple(core.keeper_arguments(str(self.config), "serve"))
+        # 새 판은 옮기기가 끝난 뒤의 자리를, 돌아갈 때는 지금 설정이 있는 자리를 지킨다(B7, C1)
+        config = (
+            self.outer.final_config("server.toml")
+            if version == self.current
+            else self.live_config()
+        )
+        args = tuple(core.keeper_arguments(str(config), "serve"))
         spec = elevated.TaskSpec(
             LABELS["server"], "server", self.outer.sid, python, args, replace=True
         )
@@ -617,7 +717,9 @@ class UpgradeWorld:
     def wait_healthy(self, version: str) -> bool:
         end = time.monotonic() + HEALTH_SECONDS
         while True:
-            if install._real_health_version(self.config) == version:
+            with loopback_only():
+                answered = install._real_health_version(self.live_config())
+            if answered == version:
                 return True
             if time.monotonic() >= end:
                 return False
@@ -628,7 +730,7 @@ class UpgradeWorld:
     def _db(self) -> Path:
         from .config import load_server_config
 
-        return load_server_config(self.config, environ={}, check_tools=False).data_dir / (
+        return load_server_config(self.live_config(), environ={}, check_tools=False).data_dir / (
             "rcm.sqlite3"
         )
 
@@ -650,40 +752,81 @@ class UpgradeWorld:
         db = self._db()
         return db.with_name(db.name + ".restoring")
 
-    def restore_pending(self) -> bool:
-        """DB 를 되돌리다 멈춘 자리가 있나 — 임시 사본이 남았거나 DB 가 없다(B5)."""
-        try:
-            db = self._db()
-            return self._restoring().exists() or not db.exists()
-        except Exception:  # noqa: BLE001
-            return False
+    #: 쓰던 DB 와 곁파일 — 옆으로 치울 때 이 차례다
+    _SUFFIXES = ("", "-wal", "-shm")
 
-    def restore_db(self, kept_name: str) -> bool:
-        """① 쓰던 DB 를 옆으로 ② 백업을 임시 사본으로 ③ 임시 사본을 DB 자리로. 각 걸음 뒤에 죽어도
-        다시 실행이 이어 끝낸다(`kept_name` 이 비면 옆으로 치우기는 이미 했다)."""
+    def _staged(self, backup: Path, restoring: Path, version: int) -> None:
+        """백업을 임시 사본으로 만들고 **읽어 확인한다** — 쓰던 DB 를 옆으로 치우기 전에 한다(B5).
+        백업이 sqlite 가 아니거나 판이 다르면 아무것도 바꾸지 않고 멈춘다. 임시 사본은 우리 것이라
+        다시 만들어도 된다(같은 바이트가 새 이름으로 들어간다)."""
+        data = backup.read_bytes()
+        install._write_new(restoring, data, 0o600)
+        if restoring.read_bytes() != data:
+            raise OSError("the staged copy of the backup does not match the backup")
+        if rcm_setup.db_header_version(restoring) != version:
+            raise OSError(f"the backup {backup.name} is not an rcm database of version {version}")
+
+    def _displace(self, db: Path, kept: Path) -> None:
+        """쓰던 DB 와 곁파일을 `backup/` 의 보관 이름으로 옆에 둔다. 걸음마다 멱등이다 — 죽은 뒤
+        다시 와도 옮긴 것은 건너뛰고 옮기지 못한 것만 옮긴다. 보관 이름에 **이미 다른 것이 있으면**
+        덮지 않고 멈춘다(보관본은 되돌릴 수 없다)."""
+        for suffix in self._SUFFIXES:
+            src = db.with_name(db.name + suffix)
+            dst = kept.with_name(kept.name + suffix)
+            if not os.path.lexists(src):
+                continue
+            if os.path.lexists(dst):
+                raise OSError(f"{dst.name} is already kept; not overwriting it")
+            os.replace(src, dst)
+
+    def _put_back(self, restoring: Path, db: Path, version: int) -> None:
+        """임시 사본을 DB 자리에 놓는다. 자리에 DB 나 쓰던 곁파일이 있으면 놓지 않는다. 사본이 이미
+        자리에 가 있고(죽은 뒤) 머리글이 맞으면 끝난 일이다."""
+        if not os.path.lexists(restoring):
+            if rcm_setup.db_header_version(db) == version and not self._left_sides(db):
+                return
+            raise OSError("the staged copy of the old database is gone")
+        if os.path.lexists(db) or self._left_sides(db):
+            raise OSError(f"{db.name} or its side files are in the way; not overwriting them")
+        os.replace(restoring, db)
+        if rcm_setup.db_header_version(db) != version:
+            raise OSError(f"the restored {db.name} is not version {version}")
+
+    def _left_sides(self, db: Path) -> list[Path]:
+        return [
+            side
+            for side in (db.with_name(db.name + "-wal"), db.with_name(db.name + "-shm"))
+            if os.path.lexists(side)
+        ]
+
+    def restore_db(self, restore: ci.Restore, mark: Callable[[str], None]) -> bool:
+        """백업을 확인해 사본으로 만들고 → 쓰던 DB 와 곁파일을 옆에 두고 → 사본을 자리에 놓는다.
+        보이는 일 하나가 끝날 때마다 `mark` 가 일지의 걸음을 고친다. 걸음과 이름은 일지의 것이다 —
+        죽은 뒤 다시 와도 그 걸음부터 이어 가고 이름을 새로 짓지 않는다(B5). 작업이 멈춘 것을 읽지
+        못하면 아무것도 하지 않는다(B9)."""
         try:
-            db = self._db()
             journal = self.read_journal()
-            if journal is None or journal.db_user_version is None:
+            version = journal.db_user_version if journal is not None else None
+            if version is None:
                 raise OSError("the journal does not say which database version to restore")
-            backup = db.parent / "backup" / f"rcm.sqlite3.v{journal.db_user_version}.bak"
+            db = self._db()
+            backup = db.parent / "backup" / f"rcm.sqlite3.v{version}.bak"
+            kept = db.parent / "backup" / restore.kept
             restoring = self._restoring()
-            self.stop_task()
-            if kept_name and db.exists() and not restoring.exists():
-                kept = db.parent / "backup" / kept_name
-                if kept.exists():  # 있는 보관본은 덮지 않는다
-                    raise OSError(f"{kept.name} is already kept; not overwriting it")
-                os.replace(db, kept)
-                for suffix in ("-wal", "-shm"):
-                    side = db.with_name(db.name + suffix)
-                    if side.exists():
-                        os.replace(side, kept.with_name(kept.name + suffix))
-            if not restoring.exists():
-                install._write_new(restoring, backup.read_bytes(), 0o600)
-            head = rcm_setup.db_header_version(restoring)
-            if head is not None and head != journal.db_user_version:  # 사본이 옛 판이 아니다
-                raise OSError(f"the staged copy is version {head}, not {journal.db_user_version}")
-            os.replace(restoring, db)
+            if not self.stop_task():
+                raise OSError("the server task was not seen stopped; end it first")
+            if restore.stage == "begin":
+                self._staged(backup, restoring, version)
+                mark("staged")
+                restore.stage = "staged"
+            if restore.stage == "staged":
+                self._displace(db, kept)
+                mark("displaced")
+                restore.stage = "displaced"
+            if restore.stage == "displaced":
+                self._put_back(restoring, db, version)
+                mark("restored")
+                restore.stage = "restored"
         except (OSError, install.ServiceError, win_upgrade.JournalProblem) as e:
             self.outer.say(f"could not put the old database back ({e})")
             return False
