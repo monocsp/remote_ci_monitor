@@ -34,7 +34,7 @@ import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import Any, NamedTuple, NoReturn
 
 from . import admin_key as akey
 from . import installed, paths, win_move, win_sshd, winapi, winnet
@@ -86,6 +86,17 @@ class TaskSpec:
     arguments: tuple[str, ...]
     replace: bool = False
     """설치기만 켠다: 같은 프로그램의 rcm 작업이 인자만 다르면 바꾼다(RC15)."""
+
+
+class _TaskJudgement(NamedTuple):
+    """`_Run.judge` 의 답 — 등록할 파일 · 있는 작업 · 다른 점 · 꺼져 있을 뿐인가 · 바꿀 것인가."""
+
+    xml: bytes
+    wanted: core.TaskFacts
+    found: core.TaskFacts | None
+    words: list[str]
+    off: bool
+    replace: bool
 
 
 @dataclass(frozen=True)
@@ -755,6 +766,8 @@ class _Run:
             found.append(("the revert", self.revert))
         if req.mode == "revert":
             return found + self.tail()
+        if len(req.tasks) + len(req.prepare) > 1:  # 둘째가 거부될 때 첫째가 바뀐 채 멈추지 않게
+            found.append(("the task check", self.preflight_tasks))
         for spec in req.tasks:
             found.append((f"the task {spec.label}", lambda spec=spec: self.task(spec)))
         for spec in req.prepare:
@@ -1439,7 +1452,9 @@ class _Run:
 
     # 작업(WM42)
 
-    def task(self, spec: TaskSpec, *, prepare: bool = False) -> None:
+    def judge(self, spec: TaskSpec, *, prepare: bool = False) -> _TaskJudgement:
+        """등록할 작업과 있는 작업을 견주어 어떻게 할지 정한다 — 읽기뿐이고 아무것도 바꾸지 않는다.
+        바꿀 수 없으면 여기서 멈춘다. 작업 단계가 바꾸기 전에 모든 작업에 이것을 먼저 부른다(R3)."""
         label, user = spec.label, spec.user
         if not _same_sid(self.sid_of(user), self.req.user_sid):
             self.stop(f"the task {label} is for another account than this setup runs for")
@@ -1467,23 +1482,18 @@ class _Run:
             assert found is not None
             words = [w for w in words if w != "settings"]
             off = self.only_off(found, wanted)
-        existed, replaced = found is not None, False
-        if found is not None and not words and not off:
-            self.say(f"the task {label} is already registered")
-        else:
-            twin = found is not None and keeper_twins(  # mutcheck: win-elevated-twin-not-replaced
+        replace = False
+        if found is not None and (words or off):
+            twin = keeper_twins(  # mutcheck: win-elevated-twin-not-replaced
                 found, wanted, self.world.account_sid
             )
-            if found is not None and (
+            if (
                 twin
                 or (off and not words)
                 or (spec.replace and self.is_our_keeper(found, wanted, words))
             ):
-                self.say(
-                    f"the task {label} is rcm's own and only its arguments differ; replacing it"
-                )
-                replaced = True
-            elif found is not None:  # mutcheck: win-task-overwrites-foreign
+                replace = True
+            else:  # mutcheck: win-task-overwrites-foreign
                 by_hand = (
                     f"schtasks /End /TN {label}",
                     f"schtasks /Delete /TN {label}",
@@ -1494,6 +1504,28 @@ class _Run:
                     "If you do not need that task, type these in an administrator's PowerShell, "
                     "then run the setup again (the first line ends the program and its jobs):",
                     *(f"  {line}" for line in by_hand),
+                )
+        return _TaskJudgement(xml, wanted, found, words, off, replace)
+
+    def preflight_tasks(self) -> None:
+        """작업을 하나라도 바꾸기 전에 모두 살핀다 — 둘째가 거부되는데 첫째가 이미 바뀐 채로 멈추지
+        않는다(MED-R2-2)."""
+        for spec in self.req.tasks:
+            self.judge(spec)
+        for spec in self.req.prepare:
+            self.judge(spec, prepare=True)
+
+    def task(self, spec: TaskSpec, *, prepare: bool = False) -> None:
+        label = spec.label
+        j = self.judge(spec, prepare=prepare)
+        xml, wanted, found, words, off, replace = j
+        existed, replaced = found is not None, replace
+        if found is not None and not words and not off:
+            self.say(f"the task {label} is already registered")
+        else:
+            if replaced:
+                self.say(
+                    f"the task {label} is rcm's own and only its arguments differ; replacing it"
                 )
             if replaced and spec.role == "worker":  # mutcheck: win-worker-replaced-without-idle
                 self.quiesce_worker(label)

@@ -3331,6 +3331,7 @@ def _prepared_spec(kind: str, config: Path, *, user: str, pythonw: str) -> eleva
         arguments=tuple(
             core.keeper_arguments(config, "serve" if serve else "worker", standby=True)
         ),
+        replace=True,  # 다시 깔면 프로그램 경로만 바뀐 대기 작업은 RC15 로 바꾼다(MED-R2-2)
     )
 
 

@@ -35605,8 +35605,8 @@ MUTANTS = (
         # 같은 이름의 다른 작업을 거절하지 않고 덮어쓴다(WM42)
         name="win-task-overwrites-foreign",
         path="src/remote_ci_monitor/elevated.py",
-        old="        elif found is not None:  # mutcheck: win-task-overwrites-foreign\n",
-        new="        elif False:\n",
+        old="            else:  # mutcheck: win-task-overwrites-foreign\n",
+        new="            elif False:\n",
         tests=(
             "tests/test_m17_pr7_elevated.py::"
             "test_wm42_a_task_whose_program_is_another_is_never_overwritten",
@@ -38238,7 +38238,7 @@ MUTANTS = (
         # M17 PR8 3라운드 R7 — 승격된 단계가 대기 작업을 보통 작업으로 바꾸지 않는다
         name="win-elevated-twin-not-replaced",
         path="src/remote_ci_monitor/elevated.py",
-        old="            twin = found is not None and keeper_twins(  # mutcheck: win-elevated-twin-not-replaced\n                found, wanted, self.world.account_sid\n            )\n",  # noqa: E501
+        old="            twin = keeper_twins(  # mutcheck: win-elevated-twin-not-replaced\n                found, wanted, self.world.account_sid\n            )\n",  # noqa: E501
         new="            twin = False\n",
         tests=(
             "tests/test_m17_pr8_round2_standby.py::test_r7_the_elevated_step_replaces_a_standby_server_task_with_the_plain_one",
@@ -39873,8 +39873,8 @@ MUTANTS = (
     Mutant(
         name="win-revert-after-firewall",
         path="src/remote_ci_monitor/elevated.py",
-        old='        if req.mode == "revert" or req.revert:\n            found.append(("the revert", self.revert))\n        if req.mode == "revert":\n            return found + self.tail()\n        for spec in req.tasks:\n            found.append((f"the task {spec.label}", lambda spec=spec: self.task(spec)))\n        for spec in req.prepare:\n            found.append(\n                (f"the prepared task {spec.label}", lambda spec=spec: self.task(spec, prepare=True))\n            )\n        if req.port is not None:\n            port = req.port\n            found.append(("the firewall rules", lambda: self.firewall(port)))\n        if req.network:\n            found.append(("the network category", self.network))\n        return found + self.tail()\n',  # noqa: E501
-        new='        if req.mode == "revert":\n            found.append(("the revert", self.revert))\n        if req.mode == "revert":\n            return found + self.tail()\n        for spec in req.tasks:\n            found.append((f"the task {spec.label}", lambda spec=spec: self.task(spec)))\n        for spec in req.prepare:\n            found.append(\n                (f"the prepared task {spec.label}", lambda spec=spec: self.task(spec, prepare=True))\n            )\n        if req.port is not None:\n            port = req.port\n            found.append(("the firewall rules", lambda: self.firewall(port)))\n        if req.revert:\n            found.append(("the revert", self.revert))\n        if req.network:\n            found.append(("the network category", self.network))\n        return found + self.tail()\n',  # noqa: E501
+        old='        if req.mode == "revert" or req.revert:\n            found.append(("the revert", self.revert))\n        if req.mode == "revert":\n            return found + self.tail()\n        if len(req.tasks) + len(req.prepare) > 1:  # 둘째가 거부될 때 첫째가 바뀐 채 멈추지 않게\n            found.append(("the task check", self.preflight_tasks))\n        for spec in req.tasks:\n            found.append((f"the task {spec.label}", lambda spec=spec: self.task(spec)))\n        for spec in req.prepare:\n            found.append(\n                (f"the prepared task {spec.label}", lambda spec=spec: self.task(spec, prepare=True))\n            )\n        if req.port is not None:\n            port = req.port\n            found.append(("the firewall rules", lambda: self.firewall(port)))\n        if req.network:\n            found.append(("the network category", self.network))\n        return found + self.tail()\n',  # noqa: E501
+        new='        if req.mode == "revert":\n            found.append(("the revert", self.revert))\n        if req.mode == "revert":\n            return found + self.tail()\n        if len(req.tasks) + len(req.prepare) > 1:  # 둘째가 거부될 때 첫째가 바뀐 채 멈추지 않게\n            found.append(("the task check", self.preflight_tasks))\n        for spec in req.tasks:\n            found.append((f"the task {spec.label}", lambda spec=spec: self.task(spec)))\n        for spec in req.prepare:\n            found.append(\n                (f"the prepared task {spec.label}", lambda spec=spec: self.task(spec, prepare=True))\n            )\n        if req.port is not None:\n            port = req.port\n            found.append(("the firewall rules", lambda: self.firewall(port)))\n        if req.revert:\n            found.append(("the revert", self.revert))\n        if req.network:\n            found.append(("the network category", self.network))\n        return found + self.tail()\n',  # noqa: E501
         tests=(
             "tests/test_m17_pr9_elevated.py::"
             "test_wm173_the_revert_runs_before_the_new_rules_are_made",
@@ -41382,6 +41382,30 @@ MUTANTS = (
         tests=(
             "tests/test_m17_pr9_round5_network.py::"
             "test_r3_med_r2_7_the_revert_is_recorded_before_the_mark_is_deleted_wm142",
+        ),
+    ),
+    Mutant(
+        # R3 MED-R2-2 — 대기 서버 작업은 프로그램 경로만 달라도 바꾸지 못한다
+        name="win-prepared-standby-task-not-replaceable",
+        path="src/remote_ci_monitor/setup.py",
+        old="        replace=True,  # 다시 깔면 프로그램 경로만 바뀐 대기 작업은 RC15 로 바꾼다",
+        new="        replace=False,  # 다시 깔면 프로그램 경로만 바뀐 대기 작업은 RC15 로 바꾼다",
+        tests=(
+            "tests/test_m17_pr9_round5_prepare.py::"
+            "test_r3_med_r2_2_the_prepared_standby_task_may_be_replaced_when_only_the_program_differs",
+            "tests/test_m17_pr9_round5_prepare.py::"
+            "test_r3_med_r2_2_a_second_install_replaces_the_standby_program_and_keeps_its_arguments",
+        ),
+    ),
+    Mutant(
+        # R3 MED-R2-2 — 작업을 바꾸기 전에 모두 살피지 않는다
+        name="win-tasks-not-checked-before-the-first-is-changed",
+        path="src/remote_ci_monitor/elevated.py",
+        old="        if len(req.tasks) + len(req.prepare) > 1:",
+        new="        if False:",
+        tests=(
+            "tests/test_m17_pr9_round5_prepare.py::"
+            "test_r3_med_r2_2_both_tasks_are_checked_before_either_is_changed",
         ),
     ),
 )
