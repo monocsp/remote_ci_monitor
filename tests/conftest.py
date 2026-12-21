@@ -236,9 +236,7 @@ def _no_host_interfaces(monkeypatch):
     def unreadable() -> list:
         raise OSError("tests do not read this computer's interfaces")
 
-    monkeypatch.setattr(
-        mdns, "_ifaddrs_rows", unreadable
-    )
+    monkeypatch.setattr(mdns, "_ifaddrs_rows", unreadable)
 
 
 def pytest_runtest_logreport(report):
