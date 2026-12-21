@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from .core import install as ci
+from .core import model as core_model
 
 #: 새 판이 이 시간 안에 답하지 않으면 실패로 본다(1.0.0 과 같다)
 HEALTH_SECONDS = 60.0
@@ -46,6 +47,8 @@ class World(Protocol):
     def resume(self, secret: str) -> None: ...
     def place_binaries(self) -> None: ...
     def service_running(self) -> bool | None: ...
+    def registered_version(self) -> str | None: ...
+    def hold_task(self) -> bool: ...
     def stop_task(self) -> bool: ...
     def start_version(self, version: str) -> bool: ...
     def switch(self, version: str) -> None: ...
@@ -79,7 +82,7 @@ def _busy_and_scheduled(status: Mapping[str, Any]) -> tuple[int, int] | None:
     """도는 잡 수와 예약 수. **완전한** 풀·큐 문서가 아니면 None(모름) — 널 큐 · 큐 조회 오류 · 빠진
     칸 · 꼴이 틀린 줄은 0 이 아니다(P-b, H10). 모르면 작업을 끝내지 않는다."""
     pools = status.get("pools")
-    if not isinstance(pools, list):
+    if not isinstance(pools, list) or not pools:  # 풀이 하나도 없는 문서는 비운 큐가 아니다
         return None
     busy = scheduled = 0
     for pool in pools:
@@ -89,8 +92,8 @@ def _busy_and_scheduled(status: Mapping[str, Any]) -> tuple[int, int] | None:
         if not isinstance(queue, list) or pool.get("queue_error"):
             return None
         for row in queue:
-            if not isinstance(row, dict) or not isinstance(row.get("state"), str):
-                return None
+            if not isinstance(row, dict) or row.get("state") not in core_model.ALL_STATES:
+                return None  # 모르는 상태는 끝난 잡이 아니다
             if row["state"] in BUSY_JOB_STATES:
                 busy += 1
         planned = pool.get("scheduled")
@@ -103,7 +106,8 @@ class _Up:
     def __init__(self, world: World, journal: ci.Journal, res: Result) -> None:
         self.w, self.j, self.res = world, journal, res
         self.secret: str | None = None
-        self.ours: set[str] = set(journal.upgrade_tokens)  # 폐기한 이름이 멈춘 큐도 우리 것이다
+        # 폐기한 이름이 멈춘 큐도 우리 것이다 — 폐기를 기다리는 이름과 큐를 멈춘 이름은 따로 적힌다
+        self.ours: set[str] = set(journal.upgrade_tokens) | set(journal.pause_owners)
 
     def say(self, line: str) -> None:
         self.res.lines.append(line)
@@ -125,6 +129,7 @@ class _Up:
         """새 이름을 **일지에 먼저** 적고 관리자 토큰을 만든다(IN103)."""
         name = ci.upgrade_token_name(_secrets.token_hex(4))
         self.j.upgrade_tokens.append(name)
+        self.j.pause_owners.append(name)  # 큐가 풀린 것을 읽을 때까지 남는다(MED-R2-4)
         self.ours.add(name)
         self.save()
         secret = self.w.mint(build, name)
@@ -150,7 +155,10 @@ class _Up:
             by = _paused_by(self.w.status(self.secret or ""))
         except (ApiProblem, OSError):
             return None
-        return by is None or by not in self.ours
+        resumed = by is None or by not in self.ours
+        if resumed:  # 우리 이름이 멈춘 큐가 아니다 — 소유 기록을 거둔다
+            self.j.pause_owners.clear()
+        return resumed
 
     def give_queue_back(self, build: str) -> bool:
         """자기가 멈춘 큐면 풀고 풀린 것을 읽어 확인한 뒤 토큰을 폐기하고 일지를 지운다. 풀림 ·
@@ -204,7 +212,7 @@ def run(world: World, *, from_: str, to: str) -> Result:
     up = _Up(world, journal or ci.Journal(from_, to, "token"), res)
     if up.j.stage == "rolling-back":
         return _back_to_old(up)
-    if up.j.stage == "stopping":
+    if up.j.stage in ("stopping", "switched"):
         return _resume_stopping(up)
     if up.j.stage in ci.LATE_STAGES:
         return _late(up)
@@ -293,8 +301,10 @@ def _early(up: _Up, *, first: bool) -> Result:
 
 
 def _resume_stopping(up: _Up) -> Result:
-    """`stopping` 에서 죽은 뒤 — 옛 서비스가 **멈췄다고 확인되면** 이어 가고, 아직 돈다면(큐를 누가
-    풀었거나 새 잡이 들어왔을 수 있다) 처음부터 다시 멈추고 기다린다. 모르면 하지 않는다(H11)."""
+    """`stopping` · `switched` 에서 죽은 뒤 — 옛 서비스가 **멈췄다고 확인되면** 이어 가고, 아직
+    돈다면(큐를 누가 풀었거나 새 잡이 들어왔을 수 있다) 처음부터 다시 멈추고 기다린다. 작업이 이미
+    새 판을 가리키고 돌면 이어 간다. 모르면 하지 않는다(H11, R2). 저널의 걸음은 믿지 않는다 —
+    지금의 작업 상태를 본다."""
     running = up.w.service_running()
     if running is None:
         up.say(
@@ -304,6 +314,8 @@ def _resume_stopping(up: _Up) -> Result:
         up.res.code = ci.EXIT_FAILED
         return up.res
     if not running:
+        return _late(up)
+    if up.w.registered_version() == up.j.to:  # 새 판이 등록돼 도는 중이다
         return _late(up)
     return _early(up, first=False)
 
@@ -332,6 +344,7 @@ def _wait_for_jobs(up: _Up) -> None:
     """도는 잡이 모두 끝나기를 기다린다. `irreversible` 잡도 도는 잡이다 — 끝나기 전에는 작업을
     `/End` 하지 않는다(WM132 · WM187). 서버 쪽 넘김이 도는 중이면 멈추지 않고 물러난다(C4)."""
     said = False
+    repaused = False
     while True:
         status = up.w.status(up.secret or "")
         seen = _busy_and_scheduled(status)
@@ -339,6 +352,13 @@ def _wait_for_jobs(up: _Up) -> None:
             raise ApiProblem("the status does not show the whole queue")
         if _handover_state(status) == "busy":
             raise HandoverBusy("a handover to or from this coordinator is not finished")
+        if _paused_by(status) is None:  # 기다리는 사이 누가 큐를 풀었다 — 새 잡이 들어온다
+            if repaused:
+                raise ApiProblem("the queue cannot be kept paused")
+            up.w.pause(up.secret or "")
+            repaused = True
+            continue
+        repaused = False
         busy, scheduled = seen
         if not said and scheduled:
             up.say(ci.scheduled_line(scheduled))
@@ -355,9 +375,8 @@ def _late(up: _Up) -> Result:
     w, previous = up.w, up.j.from_
     if up.j.stage not in ("switched", "started"):
         up.save("stopping")
-        if (
-            not w.stop_task()
-        ):  # 멈춘 것을 보지 못했다 — 끝내기는 승격 한 번의 작업 바꾸기가 한다(B9)
+        seen_stopped = w.stop_task()
+        if not seen_stopped:  # 멈춘 것을 보지 못했다 — 끝내기는 승격 한 번의 작업 바꾸기가 한다(B9)
             up.say(
                 "rcm-install: the old rcm service was not seen stopped without the administrator "
                 "step; the step that follows ends it and starts the new version"
@@ -366,7 +385,9 @@ def _late(up: _Up) -> Result:
             up.j.db_user_version = w.db_header()
             up.save()
         w.switch(up.j.to)
-        up.save("switched")
+        # 멈춘 것을 읽은 뒤에만 「바꿨다」 를 적는다 — 아니면 `stopping` 이 남는다(R2)
+        if seen_stopped:
+            up.save("switched")
     started = _start_new(up)
     if not started:
         if w.start_refused():
@@ -499,6 +520,12 @@ def _back_to_old(up: _Up) -> Result:
     old, w = up.j.from_, up.w
     restore = up.j.restore
     if restore is not None and restore.stage != "restored":
+        if not w.hold_task():  # 되돌리는 동안 서버 작업이 부팅으로 다시 뜨지 않게 꺼 둔다(R3)
+            up.say(
+                "the server task could not be turned off and seen stopped, so the database was "
+                "not touched; run this line again"
+            )
+            return _going_back(up, header_changed=True)
 
         def mark(stage: str) -> None:  # 보이는 일이 하나 일어난 **바로 뒤** 적는다
             restore.stage = stage
@@ -507,8 +534,8 @@ def _back_to_old(up: _Up) -> Result:
         if not w.restore_db(restore, mark):
             up.save("rolling-back")  # 반쯤 옮겼을 수 있다 — 다시 실행이 이어서 끝낸다
             return _going_back(up, header_changed=True)
-    if up.j.db_user_version is not None and w.db_header() != up.j.db_user_version:
-        up.say("the database is not the old version's; the old build is not started")
+    if up.j.db_user_version is None or w.db_header() != up.j.db_user_version:
+        up.say("the database is not known to be the old version's; the old build is not started")
         return _going_back(up, header_changed=True)
     w.switch(old)
     up.save("rolling-back")

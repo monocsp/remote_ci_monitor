@@ -71,6 +71,7 @@ class Fake:
             journal.stage,
             list(journal.upgrade_tokens),
             journal.db_user_version,
+            pause_owners=list(journal.pause_owners),
             restore=(
                 None
                 if journal.restore is None
@@ -130,6 +131,18 @@ class Fake:
     def service_running(self):
         """옛 서비스가 도는가 — 모르면 None(P2-2 B4)"""
         return None if getattr(self, "service_unknown", False) else self.up
+
+    def registered_version(self):
+        """작업 XML 이 가리키는 판 — 모르면 None(P2-5 R2)"""
+        return None if getattr(self, "registered_unknown", False) else self.version
+
+    def hold_task(self) -> bool:
+        """서버 작업을 꺼 두고 멈춘 것을 읽었다(P2-5 R3)"""
+        self.note("hold")
+        if getattr(self, "hold_refused", False):
+            return False
+        self.up = False
+        return True
 
     def stop_task(self) -> bool:
         self.hit("before-end")

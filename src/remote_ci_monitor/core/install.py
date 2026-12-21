@@ -1315,6 +1315,9 @@ class Journal:
     db_user_version: int | None = None
     v: int = 1
     restore: Restore | None = None
+    #: 큐를 멈춘 토큰 이름 — 폐기를 기다리는 `upgrade_tokens` 와 따로 적는다. 토큰을 폐기해도 큐가
+    #: 풀린 것을 읽을 때까지 남는다(P2-5 MED-R2-4)
+    pause_owners: list[str] = field(default_factory=list)
 
     def text(self) -> str:
         doc: dict[str, Any] = {
@@ -1325,6 +1328,8 @@ class Journal:
             "upgrade_tokens": list(self.upgrade_tokens),
             "db_user_version": self.db_user_version,
         }
+        if self.pause_owners:
+            doc["pause_owners"] = list(self.pause_owners)
         if self.restore is not None:  # 되돌리지 않는 올리기의 일지는 1.0.0 의 꼴 그대로다
             doc["restore"] = {"kept": self.restore.kept, "stage": self.restore.stage}
         return json.dumps(doc, indent=2) + "\n"
@@ -1354,8 +1359,11 @@ def parse_journal(text: str) -> Journal | None:
     names, stage = doc.get("upgrade_tokens"), doc.get("stage")
     version = doc.get("db_user_version")
     restore = _parse_restore(doc.get("restore"))
+    owners = doc.get("pause_owners", [])
     if (
-        not isinstance(doc.get("from"), str)
+        not isinstance(owners, list)
+        or not all(isinstance(n, str) and n.startswith(UPGRADE_TOKEN_PREFIX) for n in owners)
+        or not isinstance(doc.get("from"), str)
         or not isinstance(doc.get("to"), str)
         or stage not in STAGES
         or not isinstance(names, list)
@@ -1364,7 +1372,15 @@ def parse_journal(text: str) -> Journal | None:
         or restore is False
     ):
         return None
-    return Journal(doc["from"], doc["to"], stage, list(names), version, restore=restore)
+    return Journal(
+        doc["from"],
+        doc["to"],
+        stage,
+        list(names),
+        version,
+        restore=restore,
+        pause_owners=list(owners),
+    )
 
 
 def upgrade_token_name(suffix: str) -> str:

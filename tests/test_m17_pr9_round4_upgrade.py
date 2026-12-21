@@ -131,6 +131,10 @@ class Harness(real.UpgradeWorld):
         self.events.append("stop")
         return True
 
+    def hold_task(self) -> bool:  # 작업을 끄는 바깥 일 — P2-5 R3
+        self.events.append("hold")
+        return True
+
     def mint(self, build, name):
         return "s" * 20
 

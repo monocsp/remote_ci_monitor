@@ -39960,7 +39960,10 @@ MUTANTS = (
         # R2 H11 WM57 — `stopping` 에서 다시 실행하면 서비스가 아직 도는데도 바로 멈춘다
         name="win-upgrade-stopping-resume-skips-drain",
         path="src/remote_ci_monitor/win_upgrade.py",
-        old="    if not running:\n        return _late(up)\n    return _early(up, first=False)\n",
+        old=(
+            "    if up.w.registered_version() == up.j.to:  # 새 판이 등록돼 도는 중이다\n"
+            "        return _late(up)\n    return _early(up, first=False)\n"
+        ),
         new="    return _late(up)\n",
         tests=(
             "tests/test_m17_pr9_round2.py::"
@@ -40560,8 +40563,8 @@ MUTANTS = (
         # B5 — DB 머리글을 읽지 않고 옛 빌드를 띄운다
         name="win-upgrade-old-build-on-wrong-database",
         path="src/remote_ci_monitor/win_upgrade.py",
-        old="    if up.j.db_user_version is not None and w.db_header() != up.j.db_user_version:\n",
-        new="    if False:\n",
+        old="    if up.j.db_user_version is None or w.db_header() != up.j.db_user_version:\n",
+        new="    if up.j.db_user_version is None:\n",
         tests=(
             "tests/test_m17_pr9_round3_upgrade.py::"
             "test_r2_b5_the_old_build_is_not_started_on_a_database_that_is_not_the_old_version_wm59",
@@ -41040,6 +41043,94 @@ MUTANTS = (
         tests=(
             "tests/test_m17_pr9_round5_move.py::"
             "test_r3_r7_an_end_that_is_accepted_but_never_reads_stopped_stops_the_move_wm101",
+        ),
+    ),
+    Mutant(
+        # R2 HIGH-R2-2 WM132 — 멈춘 것을 보지 못했는데 일지에 바꿨다고 적는다
+        name="win-upgrade-switched-without-seeing-the-stop",
+        path="src/remote_ci_monitor/win_upgrade.py",
+        old="        if seen_stopped:\n",
+        new="        if True:\n",
+        tests=(
+            "tests/test_m17_pr9_round5_upgrade.py::"
+            "test_r3_high_r2_2_a_stop_that_was_not_seen_leaves_the_journal_at_stopping_wm132",
+        ),
+    ),
+    Mutant(
+        # R2 HIGH-R2-2 WM132 — 바꿨다는 걸음을 믿고 옛 서비스가 도는데도 다시 비우지 않는다
+        name="win-upgrade-switched-resume-trusts-the-stage",
+        path="src/remote_ci_monitor/win_upgrade.py",
+        old='    if up.j.stage in ("stopping", "switched"):',
+        new='    if up.j.stage == "stopping":',
+        tests=(
+            "tests/test_m17_pr9_round5_upgrade.py::"
+            "test_r3_high_r2_2_a_switched_journal_with_the_old_version_running_drains_again_wm132",
+        ),
+    ),
+    Mutant(
+        # R3 HIGH-R2-3 WM164 — DB 를 치우기 전에 서버 작업을 꺼 두지 않는다
+        name="win-upgrade-restore-task-not-held",
+        path="src/remote_ci_monitor/win_upgrade.py",
+        old="        if not w.hold_task():",
+        new="        if False:",
+        tests=(
+            "tests/test_m17_pr9_round5_upgrade.py::"
+            "test_r3_high_r2_3_a_task_that_cannot_be_held_off_stops_the_restore_wm164",
+        ),
+    ),
+    Mutant(
+        # R3 HIGH-R2-3 WM164 — 옛 DB 판을 모르는데 옛 빌드를 띄운다
+        name="win-upgrade-unknown-header-starts-old",
+        path="src/remote_ci_monitor/win_upgrade.py",
+        old="    if up.j.db_user_version is None or w.db_header()",
+        new="    if up.j.db_user_version is not None and w.db_header()",
+        tests=(
+            "tests/test_m17_pr9_round5_upgrade.py::"
+            "test_r3_high_r2_3_an_unknown_database_header_never_starts_the_old_build_wm164",
+        ),
+    ),
+    Mutant(
+        # MED-R2-4 WM187 — 큐를 멈춘 이름을 토큰 폐기와 함께 잃는다
+        name="win-upgrade-pause-owner-not-kept",
+        path="src/remote_ci_monitor/win_upgrade.py",
+        old="        self.j.pause_owners.append(name)  # 큐가",
+        new="        pass  # 큐가",
+        tests=(
+            "tests/test_m17_pr9_round5_upgrade.py::"
+            "test_r3_med_r2_4_a_failed_resume_keeps_the_pause_owner_for_the_retry_wm187",
+        ),
+    ),
+    Mutant(
+        # R7 HIGH-10 WM132 — 모르는 잡 상태를 끝난 잡으로 센다
+        name="win-upgrade-unknown-row-state-counts-as-idle",
+        path="src/remote_ci_monitor/win_upgrade.py",
+        old='row.get("state") not in core_model.ALL_STATES',
+        new='not isinstance(row.get("state"), str)',
+        tests=(
+            "tests/test_m17_pr9_round5_upgrade.py::"
+            "test_r3_r7_a_queue_row_with_a_state_rcm_does_not_know_is_not_idle_wm132",
+        ),
+    ),
+    Mutant(
+        # R7 HIGH-10 WM132 — 풀이 하나도 없는 문서를 비운 큐로 본다
+        name="win-upgrade-empty-pools-is-drained",
+        path="src/remote_ci_monitor/win_upgrade.py",
+        old="    if not isinstance(pools, list) or not pools:",
+        new="    if not isinstance(pools, list):",
+        tests=(
+            "tests/test_m17_pr9_round5_upgrade.py::"
+            "test_r3_r7_an_empty_pool_list_is_not_a_drained_queue_wm132",
+        ),
+    ),
+    Mutant(
+        # R7 HIGH-10 WM132 — 비우는 동안 큐가 풀려도 다시 멈추지 않는다
+        name="win-upgrade-resumed-queue-ignored-while-draining",
+        path="src/remote_ci_monitor/win_upgrade.py",
+        old="        if _paused_by(status) is None:  # 기다리는 사이",
+        new="        if False:  # 기다리는 사이",
+        tests=(
+            "tests/test_m17_pr9_round5_upgrade.py::"
+            "test_r3_r7_a_queue_that_is_no_longer_paused_is_paused_again_during_the_drain_wm132",
         ),
     ),
 )

@@ -714,6 +714,28 @@ class UpgradeWorld:
             return True
         return False if state in ("Ready", "Disabled") else None
 
+    def registered_version(self) -> str | None:
+        """서버 작업 XML 이 가리키는 판. 읽지 못하거나 rcm 의 판 폴더가 아니면 None(R2)."""
+        try:
+            xml = self.outer.net.task_xml(LABELS["server"])
+        except (OSError, ValueError):
+            return None
+        return installed_version_of(xml, self.outer.root)
+
+    def hold_task(self) -> bool:
+        """서버 작업을 **꺼서** 부팅 · 방아쇠로 다시 뜨지 않게 하고 멈춘 것과 꺼진 것을 읽었으면
+        참. 되돌리기가 쓰던 DB 를 옆으로 치우는 동안 새 판이 다시 뜨면 빈 DB 를 만들 수 있다(R3).
+        다시 켜는 것은 옛 판으로 작업을 등록하는 승격 한 번이다."""
+        label = LABELS["server"]
+        with contextlib.suppress(OSError):
+            install.SYSTEM.run(install._schtasks_argv("/Change", "/TN", label, "/DISABLE"))
+        if not self.stop_task():
+            return False
+        try:
+            return self.outer.net.task_state(label) == "Disabled"
+        except (OSError, ValueError):
+            return False
+
     def stop_task(self) -> bool:
         """서버 작업이 멈춘 것을 **읽었으면** 참. 승격 없이 `/End` 하고 읽는다 — 안 멈추면 따로
         승격을 띄우지 않고 거짓이다(승격은 설치기의 한 번뿐 — 작업 바꾸기가 끝내고 읽는다, B9)."""
