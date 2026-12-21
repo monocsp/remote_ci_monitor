@@ -40882,6 +40882,50 @@ MUTANTS = (
             "test_r4_b9_the_real_restore_asks_for_nothing_when_the_task_cannot_be_stopped_wm59",
         ),
     ),
+    Mutant(
+        # F3 — 워커가 등록됐는지 마지막에 읽지 않고 끝났다고 한다
+        name="win-installer-worker-registration-unchecked",
+        path="src/remote_ci_monitor/win_installer.py",
+        old='    if role == "worker" and not world.registered():\n',
+        new="    if False:\n",
+        tests=(
+            "tests/test_m17_pr9_round4_installer.py::"
+            "test_r4_f3_a_worker_that_never_registers_is_not_a_finished_install_wm181",
+        ),
+    ),
+    Mutant(
+        # F4 — 기록을 읽지 못해도 되돌리기가 망을 Public 으로 돌린다
+        name="win-installer-unread-network-record-reverts-all",
+        path="src/remote_ci_monitor/win_installer.py",
+        old="        keep_all = world.network_unreadable()\n",
+        new="        keep_all = False\n",
+        tests=(
+            "tests/test_m17_pr9_round4_installer.py::"
+            "test_r4_f4_a_record_that_cannot_be_read_never_sets_a_network_back_to_public_wm181",
+        ),
+    ),
+    Mutant(
+        # F4 — 이 서버의 인터페이스가 아닌 망도 되돌린 망으로 묻는다
+        name="win-installer-retired-network-any-interface",
+        path="src/remote_ci_monitor/win_installer_real.py",
+        old='        carried = [p for p in found if p.get("index") == index]\n',
+        new="        carried = found\n",
+        tests=(
+            "tests/test_m17_pr9_round4_installer.py::"
+            "test_r4_f4_a_network_on_another_interface_is_not_asked_about_wm181",
+        ),
+    ),
+    Mutant(
+        # F4 — 첫 설치에서도 은퇴한 망을 묻는다(`rcm setup` 의 같은 질문과 두 번이 된다)
+        name="win-installer-retired-network-asked-twice",
+        path="src/remote_ci_monitor/win_installer_real.py",
+        old="        if installed_version_of(xml, self.root) is None:\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_m17_pr9_round4_installer.py::"
+            "test_r4_f4_a_first_install_leaves_the_question_to_rcm_setup_wm181",
+        ),
+    ),
 )
 
 

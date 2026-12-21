@@ -118,11 +118,13 @@ class World(Protocol):
     def task_conflict(self, label: str) -> str | None: ...
     def revert_wanted(self) -> bool: ...
     def retired_network(self) -> elevated.NetworkChange | None: ...
+    def network_unreadable(self) -> bool: ...
     def facts(self, role: str) -> Facts: ...
     def recovery_request(self) -> elevated.Request: ...
     def pair(self, args: Args, role: str) -> bool: ...
     def upgrade(self, request: elevated.Request, previous: str, current: str) -> int: ...
     def elevate(self, request: elevated.Request) -> elevated.Outcome: ...
+    def registered(self) -> bool: ...
     def healthy(self, role: str) -> bool: ...
     def web_link(self) -> str: ...
     def tools(self, role: str) -> None: ...
@@ -301,6 +303,13 @@ def _install(args: Args, world: World) -> int:
                 world.clear_admin_wanted()
             except OSError as e:
                 world.say(f"the mark ssh-admin-wanted could not be deleted ({e.strerror or e})")
+    # 마지막에 읽는다 — 등록되지 않은 워커는 끝이 아니다
+    if role == "worker" and not world.registered():
+        world.say(
+            "the worker did not register with the coordinator; the installation is not finished — "
+            "run the Windows installer again"
+        )
+        return 1
     if role in COORDINATOR_ROLES and not world.healthy(role):
         world.say("the coordinator did not answer /api/health with this version yet")
         return 1
@@ -331,8 +340,11 @@ def _request(
     방화벽, 망, sshd, 관리자 키)."""
     network: tuple[elevated.NetworkChange, ...] = ()
     revert = world.revert_wanted()  # 같은 승격에서 되돌리고 표시를 지운다(WM142)
+    keep_all = False
     if revert and role in COORDINATOR_ROLES:
         retired = world.retired_network()
+        # 기록을 읽지 못하면 어느 망을 둘지 모른다 — 이번에는 어느 망도 Public 으로 되돌리지 않는다
+        keep_all = world.network_unreadable()
         if retired is not None:
             if world.ask(NETWORK_QUESTION.format(name=retired.name), True):
                 network = (retired,)
@@ -355,6 +367,7 @@ def _request(
         prepare=facts.prepare if role in ("coordinator", "worker") else (),
         port=facts.port if role in (*COORDINATOR_ROLES, "worker") else None,
         network=network,
+        keep_all=keep_all,
         revert=revert,
         move=move,
         sshd=sshd,

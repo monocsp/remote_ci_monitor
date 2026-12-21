@@ -320,8 +320,47 @@ class InstallerWorld(Console):
     def revert_wanted(self) -> bool:
         return setup.revert_wanted()
 
+    _network_unreadable = False
+
+    def network_unreadable(self) -> bool:
+        """`retired_network` 가 기록을 못 읽었다 — 이번에는 어느 망도 Public 으로 안 돌린다."""
+        return self._network_unreadable
+
     def retired_network(self) -> elevated.NetworkChange | None:
-        return None  # 코디네이터 역할은 `rcm setup` 이 같은 질문을 한다(WM44)
+        """rcm 이 Public 에서 Private 으로 바꿨고 이 서버의 인터페이스에 그대로 있는 망 하나.
+        이미 서버 작업이 있는 컴퓨터(올리기 길)만 여기서 묻는다 — 첫 설치는 `rcm setup` 이 같은
+        질문을 한다(WM44). 여럿이면 첫째다. 읽지 못하면 None 이고 `network_unreadable()` 이 참이다.
+        """
+        try:
+            xml = self.net.task_xml(LABELS["server"])
+        except OSError:
+            xml = None
+        if installed_version_of(xml, self.root) is None:
+            return None
+        sw = rcm_setup.World()
+        try:
+            recorded = sw.recorded_networks()
+        except OSError:
+            self._network_unreadable = True
+            return None
+        try:
+            found = sw.profiles()
+            config = paths.config_dir(name="server.toml") / "server.toml"
+            from .config import load_server_config
+
+            bind = load_server_config(config, environ={}, check_tools=False).server.bind
+        except Exception:  # noqa: BLE001 — 읽지 못하면 묻지 않는다(되돌리기는 `keep_all` 이 막는다)
+            self._network_unreadable = True
+            return None
+        public = [p for p in found if p.get("category") == "Public"]
+        index = rcm_setup.server_interface(sw, bind, public)
+        if index is None:
+            return None
+        carried = [p for p in found if p.get("index") == index]
+        hits = rcm_setup._revert_hits(recorded, carried)
+        if not hits:
+            return None
+        return elevated.NetworkChange(guid=hits[0]["guid"], name=hits[0]["name"])
 
     def _same_volume(self) -> bool:
         try:
@@ -460,6 +499,19 @@ class InstallerWorld(Console):
         for line in res.lines:
             self.say(line)
         return res.code
+
+    def registered(self) -> bool:
+        """워커가 코디네이터에 등록된 것을 읽는다 — 승격 한 번이 작업을 등록하고 띄운 뒤의 마지막
+        확인이다(F3). 못 보면 이유와 로그 끝을 말하고 거짓이다."""
+        config = paths.config_dir(name="worker.toml") / "worker.toml"
+        try:
+            worker_install.wait_registered(self.wi, worker_install.load(config))
+        except worker_install.Stop as e:
+            self.say(f"FAILED: {e}")
+            for line in e.lines:
+                self.say(f"  {line}")
+            return False
+        return True
 
     def healthy(self, role: str) -> bool:
         config = paths.config_dir(name="server.toml") / "server.toml"

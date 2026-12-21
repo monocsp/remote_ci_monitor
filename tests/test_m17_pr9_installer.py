@@ -52,6 +52,8 @@ class Fake:
         self.cleared = 0
         self.key_done = True
         self.run = 0
+        self.registers = True
+        self.net_unreadable = False
 
     # 이 컴퓨터
     def is_admin(self) -> bool:
@@ -100,6 +102,9 @@ class Fake:
     def retired_network(self):
         return self.network
 
+    def network_unreadable(self) -> bool:
+        return self.net_unreadable
+
     def facts(self, role: str) -> Facts:
         # 코디네이터 역할은 서버 작업 하나다 — coordinator-worker 의 워커는 그 서버의 레인이다
         if role in win_installer.COORDINATOR_ROLES:
@@ -142,6 +147,10 @@ class Fake:
     def healthy(self, role: str) -> bool:
         self.events.append("health")
         return self.is_healthy
+
+    def registered(self) -> bool:
+        self.events.append("registered")
+        return self.registers
 
     def web_link(self) -> str:
         return "http://127.0.0.1:8787/"
