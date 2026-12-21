@@ -115,11 +115,13 @@ def worker_toml(tmp_path, monkeypatch, *, data=None):
     if data is not None:
         lines.append(f'data_dir = "{data}"')
     cfg.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    cfg.chmod(0o600)  # 토큰이 든 설정은 다른 사람이 읽을 수 없어야 읽힌다(POSIX)
     return profile, cfg
 
 
 def make_env(system):
     env = win_real.offer_env()
+    env.platform = "win32"
     env.is_admin = lambda: True
     env.banner = lambda port: True
     env.run = lambda argv, timeout=20.0, stderr=False: (1, "")

@@ -886,7 +886,7 @@ def test_h12_the_shape_check_names_the_section(pd, sec):
     assert installed.shape_problem({"v": 1, "network": {"profiles": {}}}) is not None
     assert "network" in installed.shape_problem({"v": 1, "network": {"profiles": {}}})
     full = {
-        "fingerprint": "SHA256:x",
+        "fingerprint": "SHA256:abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ",
         "pair_id": "0" * 32,
         "inserted_at": "2026-12-16T01:00:00Z",
         "expires_at": "2027-01-15T01:00:00Z",

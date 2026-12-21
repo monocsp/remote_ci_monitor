@@ -180,7 +180,7 @@ def test_r2_m14_the_removal_takes_the_recorded_pair_not_the_first_rcm_looking_li
     ("answer", "want"),
     [("", True), ("y", True), ("Yes", True), ("n", False), ("maybe", False), ("yy", False)],
 )
-def test_r2_h8_only_a_clear_yes_confirms_the_key_wm167(monkeypatch, answer, want):
+def test_r2_h8_only_a_clear_yes_confirms_the_key_wm167(ssh, monkeypatch, answer, want):
     keys = win_real.Keys(SimpleWorld())
     monkeypatch.setattr(win_real, "_has_console", lambda: True)
     monkeypatch.setattr(builtins, "input", lambda prompt="": answer)
@@ -188,7 +188,7 @@ def test_r2_h8_only_a_clear_yes_confirms_the_key_wm167(monkeypatch, answer, want
 
 
 @pytest.mark.parametrize("error", [EOFError(), OSError("closed")], ids=["eof", "io"])
-def test_r2_h8_a_prompt_that_cannot_be_read_is_a_no_wm167(monkeypatch, error):
+def test_r2_h8_a_prompt_that_cannot_be_read_is_a_no_wm167(ssh, monkeypatch, error):
     keys = win_real.Keys(SimpleWorld())
     monkeypatch.setattr(win_real, "_has_console", lambda: True)
 
@@ -199,7 +199,7 @@ def test_r2_h8_a_prompt_that_cannot_be_read_is_a_no_wm167(monkeypatch, error):
     assert keys.confirm("put it in?") is False
 
 
-def test_r2_h8_no_console_is_a_no_wm167(monkeypatch):
+def test_r2_h8_no_console_is_a_no_wm167(ssh, monkeypatch):
     monkeypatch.setattr(win_real, "_has_console", lambda: False)
     monkeypatch.setattr(builtins, "input", lambda prompt="": "y")
     assert win_real.Keys(SimpleWorld()).confirm("put it in?") is False

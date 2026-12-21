@@ -738,8 +738,8 @@ def recorded_state(pd, sec, *, ports=(8787,), mdns=True, profiles=None):
         },
         "ssh": {
             "admin_key": {
-                "fingerprint": "SHA256:abc",
-                "pair_id": "p" * 32,
+                "fingerprint": "SHA256:abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ",
+                "pair_id": "a" * 32,
                 "inserted_at": "2026-12-01T00:00:00Z",
                 "expires_at": "2027-01-01T00:00:00Z",
             }
@@ -767,7 +767,9 @@ def test_wm126_a_revert_removes_the_recorded_rules_and_puts_the_category_back(pd
     assert world.rules == {} and world.profile_list[0]["category"] == "Public"
     doc = record(pd)
     assert "firewall" not in doc and "network" not in doc
-    assert doc["ssh"]["admin_key"]["fingerprint"] == "SHA256:abc" and doc["sshd"] == {
+    assert doc["ssh"]["admin_key"][
+        "fingerprint"
+    ] == "SHA256:abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ" and doc["sshd"] == {
         "state": "installed"
     }
     assert doc["worker_sid"] == ME
