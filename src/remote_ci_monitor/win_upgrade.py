@@ -316,6 +316,11 @@ def _resume_stopping(up: _Up) -> Result:
     if not running:
         return _late(up)
     if up.w.registered_version() == up.j.to:  # 새 판이 등록돼 도는 중이다
+        if up.j.stage == "stopping" and up.w.wait_healthy(up.j.to):
+            up.save("switched")  # 새 판이 답한다 — 더 멈추지 않고 뒷정리로 간다(HIGH-R3-2)
+            return _late(up)
+        if up.j.stage == "stopping":  # 등록만으로는 도는 판을 모른다 — 비우고 멈추는 길로
+            return _early(up, first=False)
         return _late(up)
     return _early(up, first=False)
 

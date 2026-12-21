@@ -41461,6 +41461,16 @@ MUTANTS = (
             'tests/test_m17_pr9_round6_elevated.py::test_r4_high_r3_1_a_restart_of_an_unchanged_busy_worker_waits_for_it_to_rest',
         ),
     ),
+    Mutant(
+        # R4 HIGH-R3-2 — stopping 다시 실행이 도는 새 판을 또 끝낸다
+        name='win-upgrade-stopping-ends-the-new-version',
+        path='src/remote_ci_monitor/win_upgrade.py',
+        old='if up.j.stage == "stopping" and up.w.wait_healthy(up.j.to):',
+        new='if False:',
+        tests=(
+            'tests/test_m17_pr9_round6_upgrade.py::test_r4_high_r3_2_a_stopping_retry_whose_new_version_runs_does_not_end_it',
+        ),
+    ),
 )
 
 
