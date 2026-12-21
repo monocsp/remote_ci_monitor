@@ -58,3 +58,18 @@ def test_r4_high_r3_3_a_lock_file_outside_the_profile_is_not_taken(tmp_path, mon
     held = Held()
     assert locks(tmp_path, held) is None
     assert not any("abc123" in str(p) for p in held.taken)
+
+
+def test_r4_high_r3_3_a_data_folder_behind_a_link_inside_the_profile_gets_no_lock(tmp_path):
+    from m17_pr9_support import make_link
+
+    real = tmp_path / "real-data"
+    (real / "worker-sessions").mkdir(parents=True)
+    link = tmp_path / "data-link"
+    make_link(link, real)
+    cfg = tmp_path / ".config" / "rcm"
+    cfg.mkdir(parents=True)
+    (cfg / "worker.toml").write_text(f'server = "http://m:8787"\ndata_dir = "{link.as_posix()}"\n')
+    held = Held()
+    assert locks(tmp_path, held) is None
+    assert not held.taken

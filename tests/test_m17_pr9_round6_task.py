@@ -36,22 +36,6 @@ def test_r4_high_15_a_program_that_is_not_rcms_python_stops_the_move_untouched(p
         assert world.tasks[WORKER] == xml and not world.ops("task_end")
 
 
-def test_r4_med_1_a_task_the_rollback_disabled_is_replaced_and_enabled_again(pd, home):
-    base, local = home
-    config = base / ".config" / "rcm" / "server.toml"
-    args = tuple(core.keeper_arguments(str(config), "serve"))
-    world = World()
-    world.tasks[SERVER] = core.task_xml(
-        command=NEW_PYTHONW, arguments=args, user=ME, label=SERVER, role="server", enabled=False
-    )
-    world.states[SERVER] = "Disabled"
-    spec = elevated.TaskSpec(SERVER, "server", ME, RCM_PYTHONW, args, replace=True)
-    out = go(pd, world, request(tasks=(spec,)))
-    assert out.code == 0, out.lines
-    assert core.task_facts(world.tasks[SERVER]).command == RCM_PYTHONW
-    assert dict(core.task_facts(world.tasks[SERVER]).settings).get("Enabled", "true") != "false"
-
-
 # ── hold_task 는 끄기 전에 서버 작업이 rcm 의 것인지 본다 ───────────────────────
 
 

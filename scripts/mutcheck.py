@@ -39960,11 +39960,8 @@ MUTANTS = (
         # R2 H11 WM57 — `stopping` 에서 다시 실행하면 서비스가 아직 도는데도 바로 멈춘다
         name="win-upgrade-stopping-resume-skips-drain",
         path="src/remote_ci_monitor/win_upgrade.py",
-        old=(
-            "    if up.w.registered_version() == up.j.to:  # 새 판이 등록돼 도는 중이다\n"
-            "        return _late(up)\n    return _early(up, first=False)\n"
-        ),
-        new="    return _late(up)\n",
+        old=("        return _late(up)\n    return _early(up, first=False)\n"),
+        new="        return _late(up)\n    return _late(up)\n",
         tests=(
             "tests/test_m17_pr9_round2.py::"
             "test_r2_h11_a_stopping_resume_with_the_old_service_still_up_drains_again_wm57",
@@ -41272,11 +41269,13 @@ MUTANTS = (
         # R3 HIGH-R2-4 WM131 — 프로필 밖의 데이터 폴더에도 승격된 잠금을 만든다
         name="win-move-lock-outside-the-profile",
         path="src/remote_ci_monitor/win_real.py",
-        old="        if data_dir_problem(home, root) is not None:",
+        old="        if _dirs_problem(dirs, home) is not None:",
         new="        if False:",
         tests=(
             "tests/test_m17_pr9_round5_locks.py::"
             "test_r3_high_r2_4_a_data_folder_outside_the_profile_gets_no_lock_and_no_folder_wm131",
+            "tests/test_m17_pr9_round6_locks.py::"
+            "test_r4_high_r3_3_a_data_folder_behind_a_link_inside_the_profile_gets_no_lock",
         ),
     ),
     Mutant(
@@ -41304,9 +41303,9 @@ MUTANTS = (
     Mutant(
         # R3 HIGH-R2-4 WM131 — 승격된 옮기기가 데이터 폴더 확인 없이 잠근다
         name="win-move-elevated-skips-the-data-folder-check",
-        path="src/remote_ci_monitor/elevated.py",
-        old="        if (why := win_real.data_dir_problem(",
-        new="        if False and (why := win_real.data_dir_problem(",
+        path="src/remote_ci_monitor/win_real.py",
+        old="    return _dirs_problem(_data_dirs(home, root, config), home)\n",
+        new="    return None\n",
         tests=(
             "tests/test_m17_pr9_round5_locks.py::"
             "test_r3_high_r2_4_a_move_with_a_data_folder_outside_the_profile_is_refused_with_a_line_wm131",
@@ -41603,16 +41602,6 @@ MUTANTS = (
         tests=(
             "tests/test_m17_pr9_round6_task.py::"
             "test_r4_high_15_a_program_that_is_not_rcms_python_stops_the_move_untouched",
-        ),
-    ),
-    Mutant(
-        name="win-rollback-disabled-task-refused",
-        path="src/remote_ci_monitor/elevated.py",
-        old="            and (label in self.deferred_off or spec.replace)",
-        new="            and (label in self.deferred_off)",
-        tests=(
-            "tests/test_m17_pr9_round6_task.py::"
-            "test_r4_med_1_a_task_the_rollback_disabled_is_replaced_and_enabled_again",
         ),
     ),
     Mutant(

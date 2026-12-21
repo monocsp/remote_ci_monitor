@@ -1484,15 +1484,11 @@ class _Run:
         if words and prepare and found is not None and self.plain_form(spec, found):
             words = []  # 대기 줄이 아닌 같은 설정의 보통 지킴이 — 설정이 놓이면 같은 일을 한다
         # 옮기기가 이번 실행에서 꺼 둔 작업은 꺼져 있다는 것만 다르다 — 최종 등록이 켠다(C1)
-        # 되돌리기가 꺼 둔 서버 작업을 교체하는 요청(`replace`)도 꺼짐만 다른 것은 같게 본다
-        off = (
-            found is not None
-            and (label in self.deferred_off or spec.replace)
-            and "settings" in words
-            and self.only_off(found, wanted)
-        )
+        off = found is not None and label in self.deferred_off and "settings" in words
         if off:
+            assert found is not None
             words = [w for w in words if w != "settings"]
+            off = self.only_off(found, wanted)
         replace = False
         if found is not None and (words or off):
             twin = keeper_twins(  # mutcheck: win-elevated-twin-not-replaced
@@ -2271,8 +2267,9 @@ class _MoveWorld:
         from . import win_real
 
         home, local = self._roots()
-        if (why := win_real.data_dir_problem(home, local / paths.ROOT_NAME)) is not None:
-            self.run.say(why)
+        problem = win_real.data_dir_problem(home, local / paths.ROOT_NAME)
+        if problem is not None:
+            self.run.say(problem)
             return None
         return win_real.take_locks(home, local / paths.ROOT_NAME, handover_only=True)
 
