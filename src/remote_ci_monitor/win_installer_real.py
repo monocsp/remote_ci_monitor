@@ -324,10 +324,14 @@ class InstallerWorld(Console):
             pool=args.pool or None,
         )
         try:
+            worker_install.find_git(self.wi)  # 없으면 사용자 범위로 깐다. 안 돼도 이어 간다
             if os.path.lexists(config):
                 worker_install.check_pairing(ns, self.wi, config, staged)
             else:
                 worker_install.connect(ns, self.wi, config, staged)
+            # 이 컴퓨터가 워커를 다시 맡았다 — 떠났다는 표시를 거두고 rcm 명령을 Path 에 둔다
+            worker_install.clear_left_mark(self.wi, config)
+            worker_install.offer_rcm(self.wi, self.root)
         except worker_install.Stop as e:
             self.say(f"FAILED: {e}")
             for line in e.lines:
@@ -406,7 +410,11 @@ class InstallerWorld(Console):
     def tools(self, role: str) -> None:
         name = "worker.toml" if role == "worker" else "server.toml"
         file = paths.config_dir(name=name) / name
-        worker_install.install_tools(self.wi, file, own_config=role != "worker")
+        # 도구 목록은 이 컴퓨터의 실제 역할로 묻는다 — 메인이 워커 몫만 받지 않는다
+        wi = dataclasses.replace(
+            self.wi, doctor=lambda python, config: worker_install._doctor(python, config, role)
+        )
+        worker_install.install_tools(wi, file, own_config=role != "worker")
 
     def sshd_installed_by_rcm(self) -> bool:
         from . import installed, win_sshd
@@ -445,6 +453,9 @@ class InstallerWorld(Console):
 
     def clear_admin_wanted(self) -> None:
         rcm_setup.clear_admin_wanted()
+
+    def clear_revert(self) -> None:
+        rcm_setup.clear_revert()
 
     def removal_hints(self) -> list[str]:
         lines = ["rcm's files are left in place; to take the rest out of this account:"]

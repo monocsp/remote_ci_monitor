@@ -30,6 +30,7 @@ class Fake:
         self.admin = False
         self.lock_free = True
         self.found: list[str] = []
+        self.cleared_revert = 0
         self.complete = True
         self.existing: list[str] = []
         self.lay = Layout(version="1.2.0")
@@ -66,6 +67,9 @@ class Fake:
     def discover(self) -> list[str]:
         self.events.append("discover")
         return self.found
+
+    def clear_revert(self) -> None:
+        self.cleared_revert += 1
 
     def search_complete(self) -> bool:
         return self.complete

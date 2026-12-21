@@ -633,7 +633,8 @@ Windows 가 시작할 때 rcm 을 띄우는 작업, 코디네이터의 방화벽
 뺀다. rcm 이 깐 OpenSSH 서버는 사용자가 예라고 할 때만 지운다. 기본 답은 아니요다.
 
 옛 이름 `rcm-native-worker.cmd` 와 `rcm-native-worker.ps1` 은 한 줄짜리 파일로 남아 모든 옵션을 새
-파일에 그대로 넘긴다.
+파일에 그대로 넘긴다. 새 `rcm-install-windows.cmd` · `.ps1` 이 옆에 있어야 한다. 옛 `.cmd` 만 있으면
+아무것도 받지 않고, 새 파일을 어디서 받는지만 말하고 끝난다.
 
 **Windows 에서 rcm 의 파일이 있는 곳.** `%LOCALAPPDATA%\rcm` 아래에 있다. `config`(토큰이 든 `worker.toml` 과 `client.toml`),
 `data`, `worker`(로그와 작업 폴더), `state`(보낸 작업의 기록이라 `rcm cancel` 이 찾는다), `cache`(서버에서 받은 rcm),

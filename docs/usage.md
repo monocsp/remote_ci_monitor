@@ -684,7 +684,8 @@ rcm key line out of the administrators' key file. An OpenSSH server that rcm ins
 when you answer yes; the answer is no by default.
 
 The old names `rcm-native-worker.cmd` and `rcm-native-worker.ps1` stay as files of one line that
-pass every option on.
+pass every option on. They need `rcm-install-windows.cmd` or `.ps1` beside them: the old `.cmd`
+alone downloads nothing, it says where to get the new file and does nothing.
 
 **Where rcm keeps its files on Windows.** Under `%LOCALAPPDATA%\rcm`: `config` (`worker.toml` and `client.toml`,
 which hold the token), `data`, `worker` (the log and job folders), `state` (what you submitted, so that

@@ -89,3 +89,94 @@ def test_r2_f2_the_real_discovery_tells_a_blocked_search_from_an_empty_network_m
 
     monkeypatch.setattr(mdns, "search_servers", broken)
     assert world.discover() == [] and world.search_complete() is False
+
+
+# ── F4: 되돌리기 표시는 되돌리기가 끝난 뒤에 지운다 ──
+
+
+def test_r2_f4_the_revert_mark_is_cleared_once_the_revert_ran_wm142():
+    world = Fake()
+    world.revert = True
+    assert install_go(world, role="worker", server="http://192.0.2.10:8787") == 0, world.text
+    assert world.requests[0].revert is True and world.cleared_revert == 1
+
+
+def test_r2_f4_a_failed_step_leaves_the_revert_mark_wm142():
+    world = Fake()
+    world.revert = True
+    world.outcome = world.outcome.__class__(1, ["the revert did not finish"])
+    assert install_go(world, role="worker", server="http://192.0.2.10:8787") == 1
+    assert world.cleared_revert == 0
+
+
+def test_r2_f4_no_mark_means_nothing_to_clear_wm142():
+    world = Fake()
+    assert install_go(world, role="worker", server="http://192.0.2.10:8787") == 0
+    assert world.cleared_revert == 0
+
+
+# ── F3: 워커 설치는 `worker_install` 의 승격 없는 준비를 같이 한다 ──
+
+
+def worker_world(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from remote_ci_monitor import win_installer_real as real
+    from remote_ci_monitor import worker_install
+
+    world = real_world()
+    world.wi = SimpleNamespace(tag="wi")
+    world.home = tmp_path / "home"
+    world.root = tmp_path / "Programs" / "rcm"
+    world.role = "worker"
+    world.said = []
+    world.say = world.said.append
+    calls: list[str] = []
+    monkeypatch.setattr(real.paths, "config_dir", lambda name=None, **kw: tmp_path / "cfg")
+    monkeypatch.setattr(worker_install, "find_git", lambda w: calls.append("git"))
+    monkeypatch.setattr(worker_install, "connect", lambda *a: calls.append("connect"))
+    monkeypatch.setattr(worker_install, "check_pairing", lambda *a: calls.append("check"))
+    monkeypatch.setattr(worker_install, "clear_left_mark", lambda w, c: calls.append("left-mark"))
+    monkeypatch.setattr(worker_install, "offer_rcm", lambda w, r: calls.append("cli"))
+    return world, calls
+
+
+def test_r2_f3_a_new_worker_gets_git_the_cli_and_the_left_mark_cleared_wm181(monkeypatch, tmp_path):
+    from remote_ci_monitor.win_installer import Args
+
+    world, calls = worker_world(monkeypatch, tmp_path)
+    assert world.pair(Args(server="http://192.0.2.10:8787"), "worker") is True
+    assert calls == ["git", "connect", "left-mark", "cli"]
+
+
+def test_r2_f3_an_existing_config_clears_the_left_mark_too_wm181(monkeypatch, tmp_path):
+    from remote_ci_monitor.win_installer import Args
+
+    world, calls = worker_world(monkeypatch, tmp_path)
+    (tmp_path / "cfg").mkdir()
+    (tmp_path / "cfg" / "worker.toml").write_text("x")
+    assert world.pair(Args(), "worker") is True
+    assert calls == ["git", "check", "left-mark", "cli"]
+
+
+def test_r2_f3_the_doctor_runs_with_the_actual_role_wm181(monkeypatch, tmp_path):
+
+    from remote_ci_monitor import win_installer_real as real
+    from remote_ci_monitor import worker_install
+
+    world = real_world()
+    seen: list[str] = []
+
+    def install_tools(wi, file, own_config=False):
+        wi.doctor("python", file)
+        return []
+
+    monkeypatch.setattr(worker_install, "install_tools", install_tools)
+    monkeypatch.setattr(
+        worker_install, "_doctor", lambda python, config, role="worker": seen.append(role)
+    )
+    monkeypatch.setattr(real.paths, "config_dir", lambda name=None, **kw: tmp_path)
+    world.wi = worker_install.World()
+    world.tools("coordinator-worker")
+    world.tools("worker")
+    assert seen == ["coordinator-worker", "worker"]

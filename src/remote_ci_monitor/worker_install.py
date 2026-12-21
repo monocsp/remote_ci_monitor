@@ -838,10 +838,10 @@ def install(args: argparse.Namespace, world: World) -> None:
         world.say(text)
 
 
-def _doctor(python: str, config: Path) -> dict[str, Any] | None:
-    """`rcm doctor --json --role worker` 의 문서. 못 돌리거나 JSON 이 아니면 None."""
+def _doctor(python: str, config: Path, role: str = "worker") -> dict[str, Any] | None:
+    """`rcm doctor --json --role <역할>` 의 문서. 못 돌리거나 JSON 이 아니면 None. 기본은 워커다."""
     argv = [python, "-I", "-X", "utf8", "-m", "remote_ci_monitor.cli", "doctor", "--json"]
-    argv += ["--role", "worker", "--config", str(config)]
+    argv += ["--role", role, "--config", str(config)]
     try:
         done = subprocess.run(
             argv,

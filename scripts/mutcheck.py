@@ -40671,6 +40671,61 @@ MUTANTS = (
             "test_r2_f2_nobody_twice_makes_a_coordinator_and_a_late_one_makes_a_worker_med10",
         ),
     ),
+    Mutant(
+        # F3 WM181 — 워커 설치가 git 을 찾지 않는다
+        name="win-installer-worker-skips-git",
+        path="src/remote_ci_monitor/win_installer_real.py",
+        old="            worker_install.find_git(self.wi)",
+        new="            pass",
+        tests=(
+            "tests/test_m17_pr9_round3_installer.py::"
+            "test_r2_f3_a_new_worker_gets_git_the_cli_and_the_left_mark_cleared_wm181",
+        ),
+    ),
+    Mutant(
+        # F3 WM181 — 다시 맡은 워커의 「떠났다」 표시를 거두지 않는다
+        name="win-installer-worker-keeps-the-left-mark",
+        path="src/remote_ci_monitor/win_installer_real.py",
+        old="            worker_install.clear_left_mark(self.wi, config)",
+        new="            pass",
+        tests=(
+            "tests/test_m17_pr9_round3_installer.py::"
+            "test_r2_f3_an_existing_config_clears_the_left_mark_too_wm181",
+        ),
+    ),
+    Mutant(
+        # F3 WM181 — 도구 목록을 늘 워커 역할로 묻는다
+        name="win-installer-doctor-role-fixed",
+        path="src/remote_ci_monitor/win_installer_real.py",
+        old="worker_install._doctor(python, config, role)",
+        new="worker_install._doctor(python, config)",
+        tests=(
+            "tests/test_m17_pr9_round3_installer.py::"
+            "test_r2_f3_the_doctor_runs_with_the_actual_role_wm181",
+        ),
+    ),
+    Mutant(
+        # F4 WM142 — 되돌리기가 끝나도 revert-wanted 표시를 남긴다
+        name="win-installer-revert-mark-kept",
+        path="src/remote_ci_monitor/win_installer.py",
+        old="            world.clear_revert()\n",
+        new="            pass\n",
+        tests=(
+            "tests/test_m17_pr9_round3_installer.py::"
+            "test_r2_f4_the_revert_mark_is_cleared_once_the_revert_ran_wm142",
+        ),
+    ),
+    Mutant(
+        # F5 — 옛 .cmd 가 인자를 새 .cmd 에 넘기지 않는다
+        name="win-native-worker-cmd-drops-arguments",
+        path="examples/windows/rcm-native-worker.cmd",
+        old='rcm-install-windows.cmd" %* & call exit',
+        new='rcm-install-windows.cmd" & call exit',
+        tests=(
+            "tests/test_m17_pr9_round3_forwarder.py::"
+            "test_r2_f5_the_old_cmd_forwards_every_argument_to_the_new_one_beside_it",
+        ),
+    ),
 )
 
 
