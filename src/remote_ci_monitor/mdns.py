@@ -85,6 +85,9 @@ IFF_LOOPBACK = 0x8
 IFF_RUNNING = 0x40
 _BSD_LIKE = sys.platform == "darwin" or "bsd" in sys.platform
 IFF_MULTICAST = 0x8000 if _BSD_LIKE else 0x1000
+#: Windows 의 `IP_UNICAST_IF` — 단방향(unicast) 전송이 나갈 인터페이스를 라우팅 표와 상관없이
+#: 정한다. IPv4 는 색인을 네트워크 바이트 순서로 준다. Python 의 `socket` 모듈에는 이름이 없다
+IP_UNICAST_IF = 31
 #: 검색 한 번에서 knock id 하나에 남기는 출발 주소 수(목록 행의 `addrs` 상한과 같다, §4.4)
 KNOCK_SEARCH_ADDRS_MAX = 4
 
@@ -134,22 +137,34 @@ def _multicast_socket(port: int, *, bind_ip: str = "0.0.0.0", loop: bool = True)
     return s
 
 
-def interface_ips() -> list[str]:
-    """Windows 에서 멀티캐스트를 따로 보낼 IPv4 인터페이스의 주소들(M17 결정 757). 올라와 있고
-    루프백도 링크 로컬(169.254/16)도 아닌 것만이다. 같은 주소는 한 번이다. POSIX 와 목록을
-    못 읽을 때는 빈 목록이고, 그때는 기본 경로 한 번이다."""
+def _usable_adapters() -> list[winapi.Adapter]:
+    """올라와 있고 루프백도 링크 로컬(169.254/16)도 아닌 Windows 인터페이스의 주소 하나씩. 같은
+    주소는 한 번이다. POSIX 와 목록을 못 읽을 때는 빈 목록."""
     if not winapi.IS_WINDOWS:
         return []
     try:
         adapters = winapi.ipv4_adapters()
     except OSError:
         return []
-    found: list[str] = []
+    found: list[winapi.Adapter] = []
     for one in adapters:
         usable = one.up and one.kind != winapi.IF_TYPE_LOOPBACK
-        if usable and not one.address.startswith(("127.", "169.254.")) and one.address not in found:
-            found.append(one.address)
+        if usable and not one.address.startswith(("127.", "169.254.")):
+            if all(one.address != other.address for other in found):
+                found.append(one)
     return found
+
+
+def interface_ips() -> list[str]:
+    """Windows 에서 멀티캐스트를 따로 보낼 IPv4 인터페이스의 주소들(M17 결정 757). 올라와 있고
+    루프백도 링크 로컬(169.254/16)도 아닌 것만이다. 같은 주소는 한 번이다. POSIX 와 목록을
+    못 읽을 때는 빈 목록이고, 그때는 기본 경로 한 번이다."""
+    return [one.address for one in _usable_adapters()]
+
+
+def interface_indexes() -> dict[str, int]:
+    """`interface_ips()` 의 주소마다 그 인터페이스의 색인(`IP_UNICAST_IF` 에 준다)."""
+    return {one.address: one.index for one in _usable_adapters()}
 
 
 class _IfAddrs(ctypes.Structure):
@@ -402,6 +417,11 @@ class Responder:
         """멀티캐스트 질의의 답: 인터페이스를 알면 그 주소 하나, 모르면 `handle` 이 만든 `out`."""
         return lambda ip: self._own_address_response(ip) if ip else out
 
+    def _unicast_answer_with(self, out: bytes, qid: int) -> Callable[[str | None], bytes]:
+        """legacy unicast 의 답: 인터페이스를 알면 그 주소 하나(질의 id 를 되돌려 준다), 모르면
+        `out`."""
+        return lambda ip: self.response(query_id=qid, only=ip) if ip else out
+
     def _send(
         self,
         payload: bytes | Callable[[str | None], bytes],
@@ -415,6 +435,10 @@ class Responder:
         try:
             if addr is None and winapi.IS_WINDOWS:
                 self._send_on_every_interface(payload)
+            elif callable(payload) and winapi.IS_WINDOWS and not str(addr[0]).startswith("127."):
+                # 인터페이스를 가르는 답(함수)만 인터페이스마다 보낸다. 같은 PC 의 질의기에는
+                # 라우팅이 필요 없다
+                self._send_unicast_on_every_interface(payload, addr)
             else:
                 body = payload(None) if callable(payload) else payload
                 self._sock.sendto(body, addr or (MDNS_GROUP, self.mdns_port))
@@ -456,6 +480,35 @@ class Responder:
         if not sent and first is not None:
             raise first
 
+    def _send_unicast_on_every_interface(
+        self, payload: Callable[[str | None], bytes], addr: tuple[str, int]
+    ) -> None:
+        """Windows: 5353 이 아닌 포트에서 온 질의(legacy unicast)의 답은 물은 주소로 간다. 기본은
+        라우팅 표를 따라 나가는데, 이 PC 에서는 Tailscale 이 192.168.0.0/24 를 경로로 광고해
+        같은 LAN 의 맥으로 가는 길이 Tailscale 로 잡혔다(2026-12-22 실기: 답 4개가 맥에 하나도
+        닿지 않았다). 그래서 인터페이스마다 `IP_UNICAST_IF` 로 나갈 길을 정하고 그 인터페이스의
+        주소 하나만 실어 보낸다. 물은 쪽과 이어진 인터페이스의 것이 닿는다. 하나라도 나갔으면
+        보낸 것이다. 인터페이스 목록이 없거나 모두 실패하면 옛 길(기본 길, 전체 주소) 한 번이다."""
+        sock = self._sock
+        assert sock is not None
+        ips = interface_ips()
+        indexes = interface_indexes() if ips else {}
+        targets = [(ip, indexes[ip]) for ip in ips if ip in indexes]
+        sent = False
+        with self._send_lock:
+            for ip, index in targets:
+                try:
+                    sock.setsockopt(socket.IPPROTO_IP, IP_UNICAST_IF, struct.pack("!I", index))
+                    sock.sendto(payload(ip), addr)
+                    sent = True
+                except OSError:
+                    continue
+            if targets:
+                with contextlib.suppress(OSError):
+                    sock.setsockopt(socket.IPPROTO_IP, IP_UNICAST_IF, struct.pack("!I", 0))
+            if not sent:
+                sock.sendto(payload(None), addr)
+
     def _send_failed(self, e: OSError) -> None:
         code = errno.errorcode.get(e.errno or 0, str(e.errno))
         self.send_failures += 1
@@ -496,7 +549,7 @@ class Responder:
             if out is None:
                 continue
             if addr and addr[1] != self.mdns_port:  # legacy unicast: 물어본 그 주소로
-                self._send(out, addr)
+                self._send(self._unicast_answer_with(out, query_id(packet)), addr)
             else:
                 # 멀티캐스트 질의의 답도 인터페이스마다 그 주소로(`handle` 이 만든 `out` 은 Windows
                 # 밖의 한 번짜리 전송에 쓴다)
