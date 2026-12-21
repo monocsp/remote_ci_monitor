@@ -40,8 +40,9 @@ or just slow, did it pass? `rcm` answers that with one command and one web page.
   client. No GitHub, no Docker, no database server.
 - **Grows with you.** Add a second machine and it takes jobs from the same queue.
 
-The build machine runs macOS or Linux. A Windows 11 computer can send jobs, and can join as a worker
-that runs them, [on Windows itself](docs/usage.md#windows) or [inside WSL](docs/usage.md#windows-wsl).
+The build machine runs macOS, Linux or Windows 11. A Windows 11 computer can send jobs, run them as a
+worker, and be the main itself ([on Windows itself](docs/usage.md#windows)), or join as a worker
+[inside WSL](docs/usage.md#windows-wsl).
 
 Status: **v1.0.1**. What changed is in the [changelog](CHANGELOG.md).
 
@@ -67,8 +68,8 @@ flowchart LR
 ### The pieces, in three pictures
 
 One computer runs `rcm serve` and is the **main**: it keeps the queue in SQLite, serves the web
-page and announces itself on the LAN. Laptops send jobs to it, and paired workers on macOS, Linux
-or WSL (Python `rcm worker` or the Rust `rcmw`) take jobs from it.
+page and announces itself on the LAN. Laptops send jobs to it, and paired workers on macOS, Linux,
+WSL or Windows (Python `rcm worker` or the Rust `rcmw`) take jobs from it.
 
 ![The main computer runs rcm serve with its HTTP API, web page, SQLite store and mDNS. Laptops and browsers talk to it, and paired workers claim jobs from it](https://raw.githubusercontent.com/monocsp/remote_ci_monitor/main/docs/images/architecture/overview.png)
 
@@ -101,8 +102,8 @@ The [one-line installer](docs/usage.md#one-line-install-macos-and-linux) for a c
 
 - macOS: `brew install pipx && pipx ensurepath`
 - Ubuntu 24.04 or newer, also in WSL: `sudo apt install pipx && pipx ensurepath`
-- Windows 11: follow [Windows](docs/usage.md#windows). The quick start below runs the server, so it
-  needs macOS, Linux or WSL.
+- Windows 11: follow [Windows](docs/usage.md#windows). The quick start below uses macOS and Linux
+  commands; on Windows the installer sets the computer up as the main or as a worker.
 
 Then open a new shell. `rcm: command not found` right after installing has the same fix: run
 `pipx ensurepath` and open a new shell.

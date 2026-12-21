@@ -793,6 +793,41 @@ it has, then starts the new version.
 - **A cache folder that others can change** is not used, and neither is one that is a link. What each
   line means and what to do is in [Following on Windows](operating.md#following-on-windows).
 
+#### Windows main: install, upgrade and firewall
+
+A Windows 11 computer can be the main (the coordinator), the same as a Mac or a Linux machine. The
+files are under `%LOCALAPPDATA%\rcm` (`config\server.toml`, `data`, `worker`, `state`, `cache`,
+`logs`); a place you name yourself with `--config` or `data_dir` always wins.
+
+- **Install.** `rcm setup --role coordinator` (or `coordinator-worker`) asks for one UAC prompt and
+  registers the boot task, opens the firewall and, if you agree, changes the Public network that
+  carries the server to Private (all described above). When the search finds nobody on the network,
+  a Windows computer becomes the first main only if the search could have been answered: every
+  network it counts is Private or Domain and the firewall lets the answers in. Otherwise setup says
+  why and asks, with `coordinator-worker` as the default; with no terminal it stops with exit 2.
+- **Prepare to become the main.** `rcm setup --prepare main` registers a standby server task that
+  never starts on its own, and the firewall rules for the server port and for mDNS, in one UAC
+  prompt. `rcm setup` for a coordinator also prepares the standby worker task, so that a Windows main
+  can retire without more preparation. A handover to or from the computer then asks for no UAC prompt.
+  A worker installed on Windows is prepared the same way in the single prompt of its install, so any
+  Windows worker can take the main over later.
+- **Retire.** A Windows main that hands the main over keeps its server task, in the retired mode, and
+  starts its worker. It prints `rcm setup --revert-network` for the firewall rules and the network
+  change; nothing is undone behind your back.
+- **Upgrade.** A Windows main upgrades when you run the installer of the new version again, with
+  one administrator prompt. The installer pauses the queue, waits for running jobs to finish, stops
+  the task, registers it for the new version in its own `versions\<version>env`, waits for
+  `/health` to report the new version and resumes the queue. If it stops half-way, run the same line
+  again and it goes on. The firewall rules are bound to the port, not to a program, so an upgrade that moves Python
+  keeps them.
+- **Firewall.** The rules are an inbound TCP rule for the server port and one for mDNS, on Private and
+  Domain networks only, never Public. They carry no remote address range: the Mac has to reach the
+  port over Tailscale, so anyone on a Private network can reach the port. The token authentication is
+  what guards it.
+- **Network credentials.** The tasks run for your account without a password (S4U), so a job has no
+  network credentials: a preset that needs an SMB share or the Windows credential store fails, the
+  same limit as on a Windows worker.
+
 #### How jobs run on Windows
 
 - **`sh` and `bash` must exist.** A preset that starts with `sh` or `bash`, such as `ok` in the
