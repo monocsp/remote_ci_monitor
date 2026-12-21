@@ -422,6 +422,18 @@ def long_paths_enabled() -> bool:
         return False
 
 
+def user_name() -> str:
+    """이 프로세스 토큰의 계정 이름 — `GetUserNameW`. 환경 변수 `USERNAME` 이 아니다."""
+    if sys.platform != "win32":
+        raise OSError("not Windows")
+    call = _advapi32("GetUserNameW", c_int32, c_void_p, POINTER(c_uint32))
+    size = c_uint32(257)
+    buffer = ctypes.create_unicode_buffer(257)
+    if not call(buffer, byref(size)):
+        raise _last_error()
+    return buffer.value
+
+
 def profile_path(sid: str) -> str:
     """이 SID 계정의 프로필 폴더 — 환경 변수가 아니라 `ProfileList` 레지스트리에서 읽는다.
     승격된 쪽이 사용자 환경을 믿지 않고 사용자의 폴더를 찾는 길이다(M17 PR9b R2). 못 읽으면

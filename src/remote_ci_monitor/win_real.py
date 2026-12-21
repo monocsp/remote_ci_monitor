@@ -9,14 +9,11 @@
 from __future__ import annotations
 
 import contextlib
-import json
 import os
 import re
 import secrets
 import subprocess
 import sys
-import urllib.error
-import urllib.request
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -326,29 +323,37 @@ class Keys:
 # ── 옮기기의 세계 ────────────────────────────────────────────────────────────
 
 
-def _get(url: str, token: str) -> Any:
-    request = urllib.request.Request(url, headers={"Authorization": "Bearer " + token})
-    with urllib.request.urlopen(request, timeout=IDLE_SECONDS) as answer:  # noqa: S310
-        return json.loads(answer.read(1 << 20).decode("utf-8"))
+def _idle_client(cfg: Any) -> Any:
+    """쉼을 묻는 짝지은 클라이언트 — 토큰을 싣기 전에 서버의 신원을 확인하고(`PairGate`) 리디렉트를
+    따르지 않는다. 짝지은 비밀이 없으면 만들지 않는다(A8)."""
+    from .client import Client, PairGate
+
+    gate = PairGate(cfg.server, cfg.pair_secret)
+    return Client(cfg.server, cfg.token, timeout=IDLE_SECONDS, follow_redirects=False, pair=gate)
 
 
-def main_idle(home: Path, get: Callable[[str, str], Any] = _get) -> str:
-    """메인이 본 이 워커의 레인이 모두 `idle` 인가(§4.9 의 2). 레인이 없거나 `idle` 이 아니거나 닿지
-    못하거나 읽을 수 없으면 쉬지 않는다."""
+def main_idle(home: Path, make_client: Callable[[Any], Any] = _idle_client) -> str:
+    """메인이 본 이 워커의 레인이 모두 `idle` 인가(§4.9 의 2). 모르면 쉬지 않는다 — 이름이 없거나
+    레인이 없거나 서버의 신원이 확인되지 않거나 닿지 못하거나 문서가 덜 왔으면 `unknown` 이다."""
     try:
         from .config import load_worker_config
 
         cfg = load_worker_config(home / ".config" / "rcm" / "worker.toml", environ={})
         base = cfg.server.rstrip("/")
-        if not cfg.token or not base.startswith(("http://", "https://")):
+        if not (cfg.token and cfg.pair_secret) or not base.startswith(("http://", "https://")):
             return "unknown"
-        name = get(base + "/api/whoami", cfg.token).get("name")
-        rows = [
-            w
-            for w in get(base + "/api/status", cfg.token).get("server", {}).get("workers", [])
-            if w.get("worker") == name
-        ]
-    except (OSError, ValueError, AttributeError, urllib.error.URLError):
+        client = make_client(cfg)
+        who = client.whoami()
+        name = who.get("name") if isinstance(who, dict) else None
+        # 이름이 없으면 메인 자신의 `worker: null` 줄과 맞는다
+        if not isinstance(name, str) or not name:
+            return "unknown"
+        server = client.status().get("server")
+        workers = server.get("workers") if isinstance(server, dict) else None
+        if not isinstance(workers, list):
+            return "unknown"
+        rows = [w for w in workers if isinstance(w, dict) and w.get("worker") == name]
+    except Exception:  # noqa: BLE001 — 닿지 못한 · 신원이 틀린 · 꼴이 틀린 모든 것은 쉬지 않는 것이다
         return "unknown"
     if not rows:
         return "unknown"
@@ -356,8 +361,9 @@ def main_idle(home: Path, get: Callable[[str, str], Any] = _get) -> str:
 
 
 def tree_idle(world: Any, label: str) -> str:
-    """작업의 실행 중 인스턴스(`EnginePID`) 아래 워커 프로세스에 자식이 없는가. 찾지 못하면 쉬지
-    않는 것으로 본다."""
+    """작업의 실행 중 인스턴스(`EnginePID`) 아래 워커 프로세스에 자식이 없는가. 엔진이 표에 없거나
+    그 아래 워커 프로세스가 하나도 없으면(표가 덜 읽혔거나 키퍼가 아직 워커를 띄우지 않았다) 쉬는
+    것이 아니라 모른다."""
     try:
         text = world._ps(
             winnet.PREAMBLE + "$s = New-Object -ComObject Schedule.Service\n$s.Connect()\n"
@@ -368,7 +374,11 @@ def tree_idle(world: Any, label: str) -> str:
         parents = winapi.process_parents()
     except (OSError, ValueError, IndexError):
         return "unknown"
+    if engine not in parents:
+        return "unknown"
     workers = {pid for pid, parent in parents.items() if parent == engine}
+    if not workers:
+        return "unknown"
     busy = any(parent in workers for parent in parents.values())
     return "busy" if busy else "idle"
 
@@ -401,38 +411,144 @@ def take_locks(home: Path) -> Callable[[], None] | None:
     return stack.close
 
 
-def fetch_main_key(config: str) -> Any:
+_OPENSSH_TOOLS = frozenset({"ssh", "ssh-keygen", "ssh-keyscan", "sshd"})
+_HOST_KEY_FILES = (
+    "ssh_host_ed25519_key.pub",
+    "ssh_host_ecdsa_key.pub",
+    "ssh_host_rsa_key.pub",
+)
+
+
+def offer_env() -> Any:
+    """승격된 쪽의 `SshOffer` 가 쓰는 바깥 — 프로그램은 시스템 폴더의 OpenSSH 에서만 찾고 깨끗한
+    환경으로 돌린다. PATH · `ProgramData` · `USERNAME` 처럼 사용자가 바꿀 수 있는 환경 변수는
+    보지 않는다 (A1, WM159)."""
+    from . import ssh_offer
+
+    openssh = Path(winapi.system_folder()) / "OpenSSH"
+
+    def which(name: str) -> str | None:
+        if name not in _OPENSSH_TOOLS:
+            return None
+        found = openssh / f"{name}.exe"
+        return str(found) if found.is_file() else None
+
+    def run(
+        argv: list[str], timeout: float = ssh_offer.STEP_TIMEOUT, stderr: bool = False
+    ) -> tuple[int, str]:
+        program = which(argv[0]) if argv else None
+        if program is None:
+            return 127, ""
+        try:
+            done = subprocess.run(
+                [program, *argv[1:]],
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                check=False,
+                stdin=subprocess.DEVNULL,
+                env=winapi.clean_environment(),
+                creationflags=winapi.CREATE_NO_WINDOW,
+            )
+        except subprocess.TimeoutExpired:
+            return 124, ""
+        except OSError:
+            return 126, ""
+        return done.returncode, (done.stderr if stderr else done.stdout)
+
+    def host_keys() -> list[str]:
+        out: list[str] = []
+        for name in _HOST_KEY_FILES:
+            try:
+                parts = (ssh_folder() / name).read_text(encoding="utf-8").split()
+            except OSError:
+                continue
+            if len(parts) >= 2:
+                out.append(f"{parts[0]} {parts[1]}")
+        return out
+
+    return ssh_offer.Env(
+        which=which,
+        run=run,
+        host_keys=host_keys,
+        user=winapi.user_name,
+        is_admin=winapi.is_admin_member,
+    )
+
+
+def _make_client(cfg: Any) -> Any:
+    """짝지은 워커 클라이언트 — 토큰을 싣기 전에 서버의 신원을 확인하고 리디렉트를 따르지 않는다."""
+    from .client import WorkerClient
+
+    return WorkerClient(cfg.server, cfg.token, pair_secret=cfg.pair_secret, pool=cfg.pool)
+
+
+def _under(child: Path, parent: Path) -> bool:
+    try:
+        return Path(os.path.realpath(child)).is_relative_to(Path(os.path.realpath(parent)))
+    except (OSError, ValueError):
+        return False
+
+
+def fetch_main_key(
+    config: str,
+    *,
+    make_client: Callable[[Any], Any] = _make_client,
+    env: Any = None,
+    profile: str | None = None,
+) -> Any:
     """sshd 가 뜬 뒤 승격된 쪽에서 메인에게 키를 받는다(13.9). 받지 못하면 None — 이유는 표준 오류에
-    남는다. 설정 파일은 이 계정(같은 SID)의 것이다."""
-    import socket
+    남는다. 이 길은 **좁다**: 워커 설정과 데이터 폴더는 요청한 계정의 프로필 아래여야 하고(A13),
+    프로그램은 시스템 OpenSSH 만 쓰며(A1), 메인이 거절해도 사용자 파일을 치우지 않고(A2), 서버의
+    신원은 짝지은 클라이언트가 확인한다(A8)."""
     import sys
 
     from . import admin_key as akey
     from . import ssh_offer
-    from .client import WorkerClient
     from .config import load_worker_config
 
+    def say(line: str) -> None:
+        print(line, file=sys.stderr)
+
     try:
-        cfg = load_worker_config(config, environ={})
-        if not (cfg.pair_secret and cfg.pair_id):
-            print("ssh: this worker is not paired", file=sys.stderr)
+        home = Path(profile or winapi.user_profile_dir())
+        cfg_path = Path(config)
+        if cfg_path.name != "worker.toml" or not _under(cfg_path, home):
+            say("ssh: the worker configuration is not in this account's profile; no key was asked")
             return None
-        client = WorkerClient(cfg.server, cfg.token, pair_secret=cfg.pair_secret, pool=cfg.pool)
+        cfg = load_worker_config(config, environ={})
+        data = cfg.data_path
+        if not _under(data, home):
+            say("ssh: the worker's data folder is not in this account's profile; no key was asked")
+            return None
+        if not (cfg.pair_secret and cfg.pair_id):
+            say("ssh: this worker is not paired")
+            return None
+        client = make_client(cfg)
+        who = client._inner.whoami()  # 짝지은 클라이언트가 서버의 신원을 확인한 뒤 토큰을 싣는다
+        name = who.get("name") if isinstance(who, dict) else None
+        if not isinstance(name, str) or not name:
+            say("ssh: the main computer did not say who this worker is; no key was asked for")
+            return None
         offer = ssh_offer.SshOffer(
-            data_path=cfg.data_path,
-            name=cfg.name or socket.gethostname().split(".")[0],
+            data_path=data,
+            name=name,
             pair_secret=cfg.pair_secret,
             ssh_port=cfg.ssh_port,
             ssh_authorized_keys=cfg.ssh_authorized_keys,
             post=lambda body: client._post("/worker/ssh", body),
             contact=lambda: None,
             heartbeat_seconds=60.0,
-            log=lambda line: print(line, file=sys.stderr),
+            log=say,
+            env=env or offer_env(),
             server=cfg.server,
         )
-        got = offer.fetch_main_key()
+        got = offer.fetch_main_key(cleanup=False)
     except (OSError, ValueError) as e:
-        print(f"ssh: no key was received ({e})", file=sys.stderr)
+        say(f"ssh: no key was received ({e})")
+        return None
+    except Exception as e:  # noqa: BLE001 — 서버가 답하지 않은 모든 것: 키 없음이다
+        say(f"ssh: no key was received ({type(e).__name__})")
         return None
     if got is None:
         return None

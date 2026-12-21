@@ -40088,6 +40088,83 @@ MUTANTS = (
             "test_r2_med1_a_malformed_admin_key_record_is_refused_wm168",
         ),
     ),
+    Mutant(
+        # R2 H1 WM159 — 승격된 쪽이 OpenSSH 프로그램을 사용자의 환경 그대로 돌린다
+        name="win-elevated-ssh-inherits-the-environment",
+        path="src/remote_ci_monitor/win_real.py",
+        old="                env=winapi.clean_environment(),\n                creationflags=winapi.CREATE_NO_WINDOW,\n            )\n        except subprocess.TimeoutExpired:",  # noqa: E501
+        new="                creationflags=winapi.CREATE_NO_WINDOW,\n            )\n        except subprocess.TimeoutExpired:",  # noqa: E501
+        tests=(
+            "tests/test_m17_pr9_round2_fetch.py::"
+            "test_r2_h1_the_scan_runs_the_system_program_with_a_clean_environment_wm159",
+        ),
+    ),
+    Mutant(
+        # R2 H2 WM167 — 승격된 키 받기가 메인이 거절하면 상태 파일이 가리키는 사용자 파일을 고친다
+        name="win-elevated-fetch-cleans-user-key",
+        path="src/remote_ci_monitor/win_real.py",
+        old="        got = offer.fetch_main_key(cleanup=False)\n",
+        new="        got = offer.fetch_main_key()\n",
+        tests=(
+            "tests/test_m17_pr9_round2_fetch.py::"
+            "test_r2_h2_a_refusing_coordinator_never_makes_the_elevated_side_edit_user_files_wm167",
+        ),
+    ),
+    Mutant(
+        # R2 H7 WM167 — 제안의 이름을 확인한 whoami 가 아니라 설정 파일에서 가져온다
+        name="win-fetch-name-from-the-config",
+        path="src/remote_ci_monitor/win_real.py",
+        old="            name=name,\n            pair_secret=cfg.pair_secret,\n",
+        new='            name=cfg.name or "fromenv",\n            pair_secret=cfg.pair_secret,\n',
+        tests=(
+            "tests/test_m17_pr9_round2_fetch.py::"
+            "test_r2_h7_the_offer_carries_the_name_the_verified_whoami_gave_wm167",
+        ),
+    ),
+    Mutant(
+        # R2 F9 WM159 — 계정의 프로필을 보지 않아 설정 · 데이터 폴더가 어디든 키를 받으러 간다
+        name="win-fetch-ignores-the-account-profile",
+        path="src/remote_ci_monitor/win_real.py",
+        old="        home = Path(profile or winapi.user_profile_dir())\n",
+        new="        home = Path(os.path.abspath(os.sep))\n",
+        tests=(
+            "tests/test_m17_pr9_round2_fetch.py::"
+            "test_r2_f9_a_config_outside_the_account_profile_is_refused_wm167",
+        ),
+    ),
+    Mutant(
+        # R2 H13 WM172 — 이름이 없어도 메인 자신의 worker null 레인과 맞춘다
+        name="win-idle-missing-name-matches-null-lanes",
+        path="src/remote_ci_monitor/win_real.py",
+        old='        if not isinstance(name, str) or not name:\n            return "unknown"\n',
+        new="",
+        tests=(
+            "tests/test_m17_pr9_round2_fetch.py::"
+            "test_r2_h13_a_missing_name_does_not_match_the_coordinators_own_null_lanes_wm172",
+        ),
+    ),
+    Mutant(
+        # R2 H7 WM172 — 쉼을 묻는 클라이언트가 서버의 신원을 확인하지 않는다
+        name="win-idle-client-without-pair-gate",
+        path="src/remote_ci_monitor/win_real.py",
+        old="follow_redirects=False, pair=gate)",
+        new="follow_redirects=False, pair=None)",
+        tests=(
+            "tests/test_m17_pr9_round2_fetch.py::"
+            "test_r2_h7_the_default_client_is_the_paired_one_and_follows_no_redirects_wm172",
+        ),
+    ),
+    Mutant(
+        # R2 H13 WM172 — 엔진 아래에 워커 프로세스가 없어도 쉬는 것으로 본다
+        name="win-tree-idle-without-a-worker-is-idle",
+        path="src/remote_ci_monitor/win_real.py",
+        old='    if not workers:\n        return "unknown"\n',
+        new="",
+        tests=(
+            "tests/test_m17_pr9_round2_fetch.py::"
+            "test_r2_h13_an_engine_without_a_worker_process_is_not_idle_wm172",
+        ),
+    ),
 )
 
 

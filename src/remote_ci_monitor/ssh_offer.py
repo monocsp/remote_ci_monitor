@@ -573,11 +573,12 @@ class SshOffer:
             return None
         return expires
 
-    def fetch_main_key(self) -> AdminKey | None:
+    def fetch_main_key(self, *, cleanup: bool = True) -> AdminKey | None:
         """관리자 계정이 키 파일 없이 메인의 키만 받는다(M17 §4.4 · 메인 세션의 결정). 설치기가
         승격하기 앞에 부른다. `prepared` 제안과 답 검사는 `prepare` 와 같고 키 파일 · 자체 시험은
         건너뛴다. 받으면 상태에 `admin_pending` 과 지문을 적고 키를 돌려준다. 관리자 계정이 아니거나
-        준비할 수 없거나 답이 어긋나면 None 이다."""
+        준비할 수 없거나 답이 어긋나면 None 이다. `cleanup=False`(승격된 쪽)는 메인이 거절해도
+        워커의 키 줄을 치우지 않는다 — 상태 파일이 가리키는 파일은 사용자가 쓸 수 있다(A2)."""
         with self._lock:
             env = self.env
             if self._closed or self.pair_id is None:
@@ -591,7 +592,7 @@ class SshOffer:
             if plan.why is not None:
                 self.log(f"ssh: cannot ask the main computer for a key yet ({plan.why})")
                 return None
-            verdict, public = self._ask_prepared(plan)
+            verdict, public = self._ask_prepared(plan, cleanup=cleanup)
             if verdict != "ok" or public is None:
                 return None
             fingerprint = sf.key_fingerprint(public)  # mutcheck: ssh-fetch-writes-the-key-line
@@ -857,7 +858,7 @@ class SshOffer:
         if verdict == "ok" and public is not None:
             self._write_line(plan, public)
 
-    def _ask_prepared(self, plan: Plan) -> tuple[str, str | None]:
+    def _ask_prepared(self, plan: Plan, *, cleanup: bool = True) -> tuple[str, str | None]:
         """`prepared` 제안을 보내고 답을 검사한다. `("ok", 공개키)` · `("failed", None)`(아무것도
         적지 않음) · `("off" | "old" | "bad", None)`(자기 줄을 치우고 `not_prepared` 를 적었다)."""
         body = self._body("prepared", user=plan.user, port=plan.port, host_keys=plan.host_keys)
@@ -865,12 +866,13 @@ class SshOffer:
         if verdict == "failed":
             return "failed", None
         if verdict in ("off", "old"):
-            self._drop_own_line()
-            self._record(
-                "not_prepared",
-                "device_ssh_off" if verdict == "off" else "old_coordinator",
-                line=None,
-            )
+            if cleanup:
+                self._drop_own_line()
+                self._record(
+                    "not_prepared",
+                    "device_ssh_off" if verdict == "off" else "old_coordinator",
+                    line=None,
+                )
             return verdict, None
         assert doc is not None
         public, options = doc.get("public_key"), doc.get("options")
@@ -886,8 +888,9 @@ class SshOffer:
             or not sf.public_key_ok(public)
         ):
             self.log("ssh: the main computer's answer did not check out — nothing was written")
-            self._drop_own_line()
-            self._record("not_prepared", "bad_answer", line=None)
+            if cleanup:
+                self._drop_own_line()
+                self._record("not_prepared", "bad_answer", line=None)
             return "bad", None
         return "ok", public
 
