@@ -646,7 +646,8 @@ picks what this computer becomes: `worker`, `coordinator-worker` (a coordinator 
 or `coordinator`. Without it the installer looks on the network: with no coordinator it makes this
 computer a coordinator with a worker, with one it asks as in step 3 and makes a worker. It asks
 for administrator rights once for everything: the tasks that start rcm with Windows, the firewall rule
-and the network category of a coordinator, and, only if you say yes, the OpenSSH server. On an
+and the network category of a coordinator (a worker install also registers the stand-by server task
+and opens the server port for Private and Domain networks, so it can be promoted later), and, only if you say yes, the OpenSSH server. On an
 administrator account the same prompt also puts the coordinator's key into
 `%ProgramData%\ssh\administrators_authorized_keys` (one line, expiring in 30 days); an account
 without administrator rights needs no prompt for the key. When Windows or you say no, nothing was
