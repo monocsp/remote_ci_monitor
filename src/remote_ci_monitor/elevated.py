@@ -902,7 +902,7 @@ class _Run:
         profile = self.read(
             lambda: self.world.profile_dir(self.req.user_sid), "cannot find this account's profile"
         )
-        base = Path(ntpath.normpath(profile))
+        base = Path(profile)
         return base, base / "AppData" / "Local"
 
     def quiesce_worker(self, label: str) -> None:
