@@ -259,3 +259,56 @@ def test_r2_h6_an_installer_request_with_a_key_from_another_account_changes_noth
 
 class SimpleWorld:
     """`Keys` 가 들고만 있는 승격 세계 — 이 시험들은 부르지 않는다."""
+
+
+# ── A10: 기록의 ssh.admin_key 꼴 ──────────────────────────────────────────────
+
+from remote_ci_monitor import installed  # noqa: E402
+
+GOOD_KEY = {
+    "fingerprint": "SHA256:" + "A" * 43,
+    "pair_id": "ab" * 16,
+    "inserted_at": "2026-12-21T03:00:00Z",
+    "expires_at": "2027-01-20T03:00:00Z",
+}
+
+
+def _doc(**changes):
+    return {"ssh": {"admin_key": {**GOOD_KEY, **changes}}}
+
+
+def test_r2_med1_a_well_formed_admin_key_record_is_readable_even_when_expired_wm168():
+    assert installed.shape_problem(_doc()) is None
+    assert (
+        installed.shape_problem(
+            _doc(expires_at="2020-01-02T03:00:00Z", inserted_at="2020-01-01T03:00:00Z")
+        )
+        is None
+    )
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"fingerprint": "x"},
+        {"fingerprint": "SHA256:short"},
+        {"pair_id": "x"},
+        {"pair_id": "AB" * 16},
+        {"inserted_at": "x"},
+        {"expires_at": "tomorrow"},
+        {"inserted_at": "2026-12-21T03:00:00+09:00"},
+        {"expires_at": "2026-12-20T03:00:00Z"},
+    ],
+    ids=[
+        "fp x",
+        "fp short",
+        "pair x",
+        "pair upper",
+        "inserted x",
+        "expires x",
+        "offset",
+        "reversed",
+    ],
+)
+def test_r2_med1_a_malformed_admin_key_record_is_refused_wm168(changes):
+    assert installed.shape_problem(_doc(**changes)) is not None

@@ -106,6 +106,9 @@ _NETWORK_STATES = ("changed", "intent")
 _SID_FORM = re.compile(r"S-1-\d+(?:-\d+)+")
 _TASK_LABEL = re.compile(r"[A-Za-z0-9._-]{1,80}")
 _ADMIN_KEY_FIELDS = ("fingerprint", "pair_id", "inserted_at", "expires_at")
+_FINGERPRINT = re.compile(r"SHA256:[A-Za-z0-9+/]{43}")
+_PAIR_ID = re.compile(r"[0-9a-f]{32}")
+_UTC_STAMP = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
 
 
 def shape_problem(doc: Mapping[str, Any]) -> str | None:
@@ -164,6 +167,20 @@ def shape_problem(doc: Mapping[str, Any]) -> str | None:
     for field in _ADMIN_KEY_FIELDS:
         if not isinstance(key.get(field), str) or not key[field]:
             return f"ssh.admin_key.{field} is missing or not text"
+    if _FINGERPRINT.fullmatch(key["fingerprint"]) is None:
+        return "ssh.admin_key.fingerprint is not SHA256:<43 base64 characters>"
+    if _PAIR_ID.fullmatch(key["pair_id"]) is None:
+        return "ssh.admin_key.pair_id is not 32 lowercase hex digits"
+    stamps = {}
+    for field in ("inserted_at", "expires_at"):
+        if _UTC_STAMP.fullmatch(key[field]) is None:
+            return f"ssh.admin_key.{field} is not a UTC time like 2026-12-21T03:00:00Z"
+        try:
+            stamps[field] = datetime.strptime(key[field], "%Y-%m-%dT%H:%M:%SZ")
+        except ValueError:
+            return f"ssh.admin_key.{field} is not a real time"
+    if stamps["expires_at"] <= stamps["inserted_at"]:  # 만료가 지난 기록은 읽힌다 — 순서만 본다
+        return "ssh.admin_key.expires_at is not after inserted_at"
     return None
 
 

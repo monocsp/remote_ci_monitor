@@ -40077,6 +40077,17 @@ MUTANTS = (
             "test_r2_med13_a_conf_that_someone_changed_is_left_in_place_wm100",
         ),
     ),
+    Mutant(
+        # R2 MED-1 WM168 — 기록의 ssh.admin_key 를 비어 있지 않은 글자면 받는다
+        name="win-admin-key-record-shape-unchecked",
+        path="src/remote_ci_monitor/installed.py",
+        old='    if _PAIR_ID.fullmatch(key["pair_id"]) is None:\n',
+        new="    if False:\n",
+        tests=(
+            "tests/test_m17_pr9_round2_key.py::"
+            "test_r2_med1_a_malformed_admin_key_record_is_refused_wm168",
+        ),
+    ),
 )
 
 
