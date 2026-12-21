@@ -56,7 +56,8 @@ Keep `rcm serve` alive across logins and reboots with the example units in `exam
   its file and prints the `schtasks` lines that register, show, stop, start and remove it;
   registering takes an administrator window. The task runs a keeper that starts the worker again
   when it dies: after 10 seconds at first, later up to 300 seconds apart. The task has not been
-  registered for real yet. `examples/windows/rcm-native-worker.cmd` does all of it in one run; see
+  registered for real yet. `examples/windows/rcm-install-windows.cmd` does all of it in one run, and
+  also makes a coordinator, upgrades one and moves the files of a 1.0.x computer; see
   [Windows](usage.md#windows).
 - **A coordinator on Windows itself** is set up by `rcm setup --role coordinator` (or
   `coordinator-worker`). Setup writes `server.toml` and the Task Scheduler file, then asks for one

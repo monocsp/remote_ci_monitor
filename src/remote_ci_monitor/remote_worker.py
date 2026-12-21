@@ -2353,7 +2353,12 @@ class RemoteWorker:
     def _start_handover_runner(self, section: dict[str, Any] | None) -> None:
         if self._handover_runner is not None:
             return
-        self._handover_runner = self._make_handover_runner(section)
+        try:
+            runner = self._make_handover_runner(section)
+        except paths.Moving:  # mutcheck: win-handover-moving-uncaught
+            self.log("handover: rcm is moving its files; the handover starts after the move")
+            return
+        self._handover_runner = runner
         self._handover_thread = threading.Thread(
             target=self._run_handover, name="rcm-handover-runner", daemon=True
         )

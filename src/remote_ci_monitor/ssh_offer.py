@@ -33,7 +33,8 @@ import subprocess
 import sys
 import tempfile
 import threading
-from collections.abc import Callable
+import time
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -56,7 +57,7 @@ HOST_KEY_DIR = Path("/etc/ssh")
 #: 승격 없는 쪽이 `state\` 에 남기는 내용 없는 표시 — 「관리자 키 파일에서 바꿀 것이 있다」
 #: (M17 §4.4).
 #: 무엇을 넣고 지울지는 승격된 쪽이 그때 메인에서 받은 키와 `installed.json` 으로 정한다
-ADMIN_WANTED = "ssh-admin-wanted"
+ADMIN_WANTED = "ssh-admin-wanted"  # leave_ssh_flag.FLAG_NAME 과 같은 이름이다
 #: 키를 받고 설치기가 줄을 넣기까지 기다리는 시간 ·
 #: 설치 기록의 만료가 지금에서 이보다 멀면 믿지 않는다
 ADMIN_PENDING_GRACE = timedelta(days=1)
@@ -235,6 +236,101 @@ def read_state(data_path: Path) -> dict[str, Any] | None:
     except (OSError, ValueError):
         return None
     return doc if isinstance(doc, dict) and doc.get("v") == 1 else None
+
+
+STATE_LOCK_SECONDS = 10.0
+
+
+@contextlib.contextmanager
+def state_lock(
+    data_path: Path,
+    *,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+) -> Iterator[None]:
+    """`ssh/state.json` 을 읽고 고쳐 쓰는 동안 쥐는 잠금(M17 §13.9). Windows 에서는 설치기의 승격된
+    단계와 워커가 같은 파일을 고친다 — 한쪽이 읽은 사이에 다른 쪽이 쓰면 지문과 표시가 어긋난다.
+    잠금 파일은 `ssh/state.lock`, 몇 초 안에 못 쥐면 `TimeoutError`. POSIX 는 쓰는 쪽이 워커
+    하나라 잠그지 않는다."""
+    if sys.platform != "win32":
+        yield
+        return
+    from . import winfiles
+
+    folder = Path(data_path) / "ssh"
+    sf.make_folder(folder)
+    deadline = clock() + STATE_LOCK_SECONDS
+    fd = winfiles.try_lock(folder / "state.lock")
+    while fd is None:
+        if clock() >= deadline:
+            raise TimeoutError("ssh/state.json is held by another rcm process")
+        sleep(0.2)
+        fd = winfiles.try_lock(folder / "state.lock")
+    try:
+        yield
+    finally:
+        winfiles.unlock(fd)
+
+
+def commit_admin_pending(
+    data_path: Path,
+    pair_id: str | None,
+    fingerprint: str,
+    *,
+    now: Callable[[], datetime],
+    server: str = "",
+    port: int | None = None,
+) -> None:
+    """승격된 단계가 관리자 키를 받아 적은 **뒤에** 승격 없는 설치기가 부른다 — 워커가 같은 키를
+    다시 제안하지 않게 `admin_pending` 을 적는다(R3). 상태 파일은 사용자의 것이므로 사용자의
+    권한으로 쓴다."""
+    with state_lock(data_path):
+        old = read_state(data_path) or {}
+        write_state(
+            data_path,
+            {
+                "v": 1,
+                "pair_id": pair_id,
+                "server": old.get("server") or server,  # 이어받을 상태가 없으면 설정이 아는 주소
+                "path": None,
+                "line": None,
+                "host_keys": old.get("host_keys", []),
+                "port": old.get("port") if old.get("port") is not None else port,
+                "user": old.get("user"),
+                "prev_line": None,
+                "prev_path": None,
+                "state": "admin_pending",
+                "why": None,
+                "expires_at": None,
+                "renewed_at": None,
+                "at": _iso(now()),
+                "fingerprint": fingerprint,
+                "last_fingerprint": fingerprint,
+            },
+        )
+
+
+def commit_recorded_admin_key(environ: Any, config: Path, *, now: Callable[[], datetime]) -> None:
+    """`installed.json` 의 관리자 키 지문을 워커의 `admin_pending` 으로 적는다 —
+    승격 없이, 설치기와 `rcm setup --apply-ssh-key` 가 요청이 돌아온 뒤 부른다. 기록이 없으면
+    `OSError`."""
+    from . import installed
+    from .config import load_worker_config
+
+    ssh = installed.read(environ).get("ssh")
+    key = ssh.get("admin_key") if isinstance(ssh, dict) else None
+    if not isinstance(key, dict) or not isinstance(key.get("fingerprint"), str):
+        raise OSError("installed.json has no administrator key record")
+    cfg = load_worker_config(config, environ={})
+    pair_id = key.get("pair_id")
+    commit_admin_pending(
+        cfg.data_path,
+        pair_id if isinstance(pair_id, str) else None,
+        key["fingerprint"],
+        now=now,
+        server=cfg.server or "",
+        port=cfg.ssh_port,
+    )
 
 
 def write_state(data_path: Path, doc: dict[str, Any]) -> None:
@@ -538,11 +634,15 @@ class SshOffer:
             return None
         return expires
 
-    def fetch_main_key(self) -> AdminKey | None:
+    def fetch_main_key(self, *, cleanup: bool = True, record: bool = True) -> AdminKey | None:
         """관리자 계정이 키 파일 없이 메인의 키만 받는다(M17 §4.4 · 메인 세션의 결정). 설치기가
         승격하기 앞에 부른다. `prepared` 제안과 답 검사는 `prepare` 와 같고 키 파일 · 자체 시험은
         건너뛴다. 받으면 상태에 `admin_pending` 과 지문을 적고 키를 돌려준다. 관리자 계정이 아니거나
-        준비할 수 없거나 답이 어긋나면 None 이다."""
+        준비할 수 없거나 답이 어긋나면 None 이다. `cleanup=False`(승격된 쪽)는 메인이 거절해도
+        워커의 키 줄을 치우지 않는다 — 상태 파일이 가리키는 파일은 사용자가 쓸 수 있다(A2).
+        `record=False`(승격된 쪽)는 워커의 상태 파일도 쓰지 않는다 — 그 파일의 자리는 사용자가 바꿀
+        수 있고 이 쓰기는 링크를 따라간다. 상태는 승격 없는 설치기가 `commit_admin_pending` 으로
+        적는다(R3)."""
         with self._lock:
             env = self.env
             if self._closed or self.pair_id is None:
@@ -556,20 +656,21 @@ class SshOffer:
             if plan.why is not None:
                 self.log(f"ssh: cannot ask the main computer for a key yet ({plan.why})")
                 return None
-            verdict, public = self._ask_prepared(plan)
+            verdict, public = self._ask_prepared(plan, cleanup=cleanup)
             if verdict != "ok" or public is None:
                 return None
             fingerprint = sf.key_fingerprint(public)  # mutcheck: ssh-fetch-writes-the-key-line
-            self._record(
-                "admin_pending",
-                None,
-                line=None,
-                path=None,
-                fingerprint=fingerprint,
-                host_keys=plan.host_keys,
-                port=plan.port,
-                user=plan.user,
-            )
+            if record:  # mutcheck: win-elevated-fetch-writes-worker-state
+                self._record(
+                    "admin_pending",
+                    None,
+                    line=None,
+                    path=None,
+                    fingerprint=fingerprint,
+                    host_keys=plan.host_keys,
+                    port=plan.port,
+                    user=plan.user,
+                )
             # 주소에 `user:pass@` 가 있어도 승격된 쪽의 확인 화면 · 로그에는 싣지 않는다
             shown = redact_userinfo(self.server)
             return AdminKey(public, fingerprint, shown, plan.user, plan.port, self.pair_id)
@@ -771,6 +872,10 @@ class SshOffer:
         return "ok", doc if isinstance(doc, dict) else {}
 
     def _record(self, state: str, why: str | None, **extra: Any) -> None:
+        with state_lock(self.data_path):  # mutcheck: win-ssh-state-unlocked
+            self._record_locked(state, why, **extra)
+
+    def _record_locked(self, state: str, why: str | None, **extra: Any) -> None:
         old = read_state(self.data_path) or {}
         doc: dict[str, Any] = {
             "v": 1,
@@ -818,7 +923,7 @@ class SshOffer:
         if verdict == "ok" and public is not None:
             self._write_line(plan, public)
 
-    def _ask_prepared(self, plan: Plan) -> tuple[str, str | None]:
+    def _ask_prepared(self, plan: Plan, *, cleanup: bool = True) -> tuple[str, str | None]:
         """`prepared` 제안을 보내고 답을 검사한다. `("ok", 공개키)` · `("failed", None)`(아무것도
         적지 않음) · `("off" | "old" | "bad", None)`(자기 줄을 치우고 `not_prepared` 를 적었다)."""
         body = self._body("prepared", user=plan.user, port=plan.port, host_keys=plan.host_keys)
@@ -826,12 +931,13 @@ class SshOffer:
         if verdict == "failed":
             return "failed", None
         if verdict in ("off", "old"):
-            self._drop_own_line()
-            self._record(
-                "not_prepared",
-                "device_ssh_off" if verdict == "off" else "old_coordinator",
-                line=None,
-            )
+            if cleanup:
+                self._drop_own_line()
+                self._record(
+                    "not_prepared",
+                    "device_ssh_off" if verdict == "off" else "old_coordinator",
+                    line=None,
+                )
             return verdict, None
         assert doc is not None
         public, options = doc.get("public_key"), doc.get("options")
@@ -847,19 +953,28 @@ class SshOffer:
             or not sf.public_key_ok(public)
         ):
             self.log("ssh: the main computer's answer did not check out — nothing was written")
-            self._drop_own_line()
-            self._record("not_prepared", "bad_answer", line=None)
+            if cleanup:
+                self._drop_own_line()
+                self._record("not_prepared", "bad_answer", line=None)
             return "bad", None
         return "ok", public
 
     def _write_line(self, plan: Plan, public: str) -> None:
+        """줄을 쓴다. 상태를 읽고, `pending` 을 적고, 파일을 쓰고, `prepared` 를 적는 일을 **한
+        잠금 안에서** 한다 — 읽은 뒤 다른 쓰는 쪽이 고친 상태 위에 쓰지 않는다(E1). 네트워크는
+        이미 끝났다."""
+        assert plan.path is not None
+        with state_lock(self.data_path):
+            self._write_line_locked(plan, public)
+
+    def _write_line_locked(self, plan: Plan, public: str) -> None:
         assert plan.path is not None
         now = self.env.now()
         expires = now + timedelta(days=sf.EXPIRY_DAYS)
         line = sf.authorized_line(public, self.pair_id or "", expires)
         before = read_state(self.data_path) or {}
         # 파일을 쓰기 전에 줄을 상태에 적는다 — 쓰다 멈춰도 치우기가 찾는다(`pending`)
-        self._record(
+        self._record_locked(
             "pending",
             None,
             path=str(plan.path),
@@ -886,7 +1001,7 @@ class SshOffer:
         else:
             new = sf.add_line(text, line)
         _write_text(plan.path, new)
-        self._record(
+        self._record_locked(
             "prepared",
             None,
             path=str(plan.path),
@@ -901,39 +1016,48 @@ class SshOffer:
     # ── 기한 늘리기 ────────────────────────────────────────────────────────
 
     def renew(self) -> bool:
-        """남은 기한이 6일보다 짧고 마지막 2H 안에 연락이 있었으면 기한만 7일로 고친다(LV108)."""
+        """남은 기한이 6일보다 짧고 마지막 2H 안에 연락이 있었으면 기한만 7일로 고친다(LV108).
+        상태는 잠금을 쥔 **뒤에** 읽는다 — 기다린 사이 다른 쓰는 쪽이 고친 상태를 따른다(E1)."""
         with self._lock:
             if self._closed:
-                return False
-            st = read_state(self.data_path)
-            if not st or st.get("state") != "prepared" or not st.get("line") or not st.get("path"):
                 return False
             now = self.env.now()
             heard = self._contact()
             if heard is None or now - heard > timedelta(seconds=2 * self._heartbeat):
                 return False
-            if not sf.renew_due(st["line"], now):
+            try:
+                with state_lock(self.data_path):
+                    return self._renew_locked(now)
+            except TimeoutError as e:
+                self.log(f"ssh: {e}; the line is renewed later")
                 return False
-            got = sf.parse_line(st["line"])
-            if got is None:
-                return False
-            path = Path(st["path"])
-            expires = now + timedelta(days=sf.EXPIRY_DAYS)
-            line = sf.authorized_line(
-                f"ssh-ed25519 {st['line'].split()[2]}", self.pair_id or "", expires
-            )
-            text = _read_text(path)
-            if st["line"] not in text:
-                return False
-            old_line = st["line"]
-            # 새 줄을 먼저 적고(직전 줄은 `prev_line`) 파일을 쓴 뒤 직전 줄을 비운다
-            st.update(line=line, prev_line=old_line, prev_path=str(path))
-            write_state(self.data_path, st)
-            if self.env.before_write is not None:
-                self.env.before_write()
-            _write_text(path, sf.replace_line(text, old_line, line))
-            st.update(expires_at=_iso(expires), renewed_at=_iso(now), at=_iso(now))
-            st.pop("prev_line", None)
-            st.pop("prev_path", None)
-            write_state(self.data_path, st)
-            return True
+
+    def _renew_locked(self, now: datetime) -> bool:
+        st = read_state(self.data_path)
+        if not st or st.get("state") != "prepared" or not st.get("line") or not st.get("path"):
+            return False
+        if not sf.renew_due(st["line"], now):
+            return False
+        got = sf.parse_line(st["line"])
+        if got is None:
+            return False
+        path = Path(st["path"])
+        expires = now + timedelta(days=sf.EXPIRY_DAYS)
+        line = sf.authorized_line(
+            f"ssh-ed25519 {st['line'].split()[2]}", self.pair_id or "", expires
+        )
+        text = _read_text(path)
+        if st["line"] not in text:
+            return False
+        old_line = st["line"]
+        # 새 줄을 먼저 적고(직전 줄은 `prev_line`) 파일을 쓴 뒤 직전 줄을 비운다
+        st.update(line=line, prev_line=old_line, prev_path=str(path))
+        write_state(self.data_path, st)
+        if self.env.before_write is not None:
+            self.env.before_write()
+        _write_text(path, sf.replace_line(text, old_line, line))
+        st.update(expires_at=_iso(expires), renewed_at=_iso(now), at=_iso(now))
+        st.pop("prev_line", None)
+        st.pop("prev_path", None)
+        write_state(self.data_path, st)
+        return True

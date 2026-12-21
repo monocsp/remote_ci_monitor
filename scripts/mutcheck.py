@@ -20829,7 +20829,7 @@ MUTANTS = (
     # 릴리스의 체크섬과 다른 wheel 을 깐다(NW127)
     Mutant(
         name="win-install-digest-unchecked",
-        path="examples/windows/rcm-native-worker.ps1",
+        path="examples/windows/rcm-install-windows.ps1",
         old="    if ($have -ne $digest) {\n",
         new="    if ($false) {\n",
         tests=(
@@ -20882,7 +20882,7 @@ MUTANTS = (
     # 프로세스 조회가 실패하면 안 도는 것으로 친다(NW131)
     Mutant(
         name="win-install-failed-query-is-idle",
-        path="examples/windows/rcm-native-worker.ps1",
+        path="examples/windows/rcm-install-windows.ps1",
         old="catch { return @{ Known = $false; Rows = @() } }",
         new="catch { return @{ Known = $true; Rows = @() } }",
         tests=(
@@ -20892,7 +20892,7 @@ MUTANTS = (
     # 도는 venv 를 지우거나 덮어쓴다(NW131)
     Mutant(
         name="win-install-running-branch-dropped",
-        path="examples/windows/rcm-native-worker.ps1",
+        path="examples/windows/rcm-install-windows.ps1",
         old="        if (-not $busy.Known -or $busy.Rows.Count) {\n",
         new="        if ($false) {\n",
         tests=(
@@ -20910,9 +20910,15 @@ MUTANTS = (
     # Python 을 깐 뒤에야 승격된 창인지 본다(NW126)
     Mutant(
         name="win-install-elevation-check-late",
-        path="examples/windows/rcm-native-worker.ps1",
-        old=("    Assert-Computer\n    Write-Step 'Python'\n    $script:Python = Get-Python\n"),
-        new=("    Write-Step 'Python'\n    $script:Python = Get-Python\n    Assert-Computer\n"),
+        path="examples/windows/rcm-install-windows.ps1",
+        old=(
+            "    Assert-Computer\n    Enter-Installer\n"
+            "    Write-Step 'Python'\n    $script:Python = Get-Python\n"
+        ),
+        new=(
+            "    Enter-Installer\n    Write-Step 'Python'\n"
+            "    $script:Python = Get-Python\n    Assert-Computer\n"
+        ),
         tests=(
             "tests/test_win_install.py::test_nw126_the_elevation_check_comes_before_anything_is_made",
         ),
@@ -21123,7 +21129,7 @@ MUTANTS = (
     # 이 설치가 만들지 않은 폴더를 비운다(NW133)
     Mutant(
         name="win-install-unmarked-folder-emptied",
-        path="examples/windows/rcm-native-worker.ps1",
+        path="examples/windows/rcm-install-windows.ps1",
         old="        if (-not $marked -and ",
         new="        if ($false -and ",
         tests=(
@@ -21133,7 +21139,7 @@ MUTANTS = (
     # -Server 뒤에 붙은 다른 옵션을 명령 줄에 넣는다
     Mutant(
         name="win-install-server-word-open",
-        path="examples/windows/rcm-native-worker.ps1",
+        path="examples/windows/rcm-install-windows.ps1",
         old="(:[0-9]{1,5})?\\z'",
         new="(:[0-9]{1,5})?'",
         tests=("tests/test_win_install.py::test_what_goes_into_a_command_line_is_a_plain_word",),
@@ -21141,7 +21147,7 @@ MUTANTS = (
     # -Pool 뒤에 붙은 다른 옵션을 명령 줄에 넣는다
     Mutant(
         name="win-install-pool-word-open",
-        path="examples/windows/rcm-native-worker.ps1",
+        path="examples/windows/rcm-install-windows.ps1",
         old="[A-Za-z0-9._-]{0,63}\\z'",
         new="[A-Za-z0-9._-]{0,63}'",
         tests=("tests/test_win_install.py::test_what_goes_into_a_command_line_is_a_plain_word",),
@@ -21149,7 +21155,7 @@ MUTANTS = (
     # PowerShell 5.1 이 옛 TLS 로 받으려 한다
     Mutant(
         name="win-install-old-tls",
-        path="examples/windows/rcm-native-worker.ps1",
+        path="examples/windows/rcm-install-windows.ps1",
         old=" -bor [Net.SecurityProtocolType]::Tls12",
         new="",
         tests=("tests/test_win_install.py::test_tls_is_raised_before_anything_is_downloaded",),
@@ -21157,7 +21163,7 @@ MUTANTS = (
     # 따라간 버전을 설치된 버전으로 읽는다
     Mutant(
         name="win-install-followed-version-answers",
-        path="examples/windows/rcm-native-worker.ps1",
+        path="examples/windows/rcm-install-windows.ps1",
         old="remote_ci_monitor.cli --no-follow version --json",
         new="remote_ci_monitor.cli version --json",
         tests=("tests/test_win_install.py::test_nw108_the_script_calls_rcm_commands_that_exist",),
@@ -21165,7 +21171,7 @@ MUTANTS = (
     # 두 번 누르는 파일이 실패를 성공으로 끝낸다
     Mutant(
         name="win-install-cmd-exit-lost",
-        path="examples/windows/rcm-native-worker.cmd",
+        path="examples/windows/rcm-install-windows.cmd",
         old="exit /b %code%",
         new="exit /b 0",
         tests=(
@@ -21175,8 +21181,8 @@ MUTANTS = (
     # 받지 못하면 TEMP 에 있던 파일을 돌린다
     Mutant(
         name="win-install-cmd-planted-file-runs",
-        path="examples/windows/rcm-native-worker.cmd",
-        old="\\rcm-native-worker-%RANDOM%%RANDOM%%RANDOM%",
+        path="examples/windows/rcm-install-windows.cmd",
+        old="\\rcm-install-windows-%RANDOM%%RANDOM%%RANDOM%",
         new="",
         tests=(
             "tests/test_win_install.py::test_the_file_to_double_click_runs_only_its_own_download",
@@ -21185,7 +21191,7 @@ MUTANTS = (
     # 끊긴 다운로드를 다 받은 것으로 알고 돌린다
     Mutant(
         name="win-install-cmd-half-file-runs",
-        path="examples/windows/rcm-native-worker.cmd",
+        path="examples/windows/rcm-install-windows.cmd",
         old=" { throw 'the download is not whole' }",
         new=" { }",
         tests=(
@@ -35599,8 +35605,8 @@ MUTANTS = (
         # 같은 이름의 다른 작업을 거절하지 않고 덮어쓴다(WM42)
         name="win-task-overwrites-foreign",
         path="src/remote_ci_monitor/elevated.py",
-        old="        elif found is not None:  # mutcheck: win-task-overwrites-foreign\n",
-        new="        elif False:\n",
+        old="            else:  # mutcheck: win-task-overwrites-foreign\n",
+        new="            elif False:\n",
         tests=(
             "tests/test_m17_pr7_elevated.py::"
             "test_wm42_a_task_whose_program_is_another_is_never_overwritten",
@@ -38234,7 +38240,7 @@ MUTANTS = (
         # M17 PR8 3라운드 R7 — 승격된 단계가 대기 작업을 보통 작업으로 바꾸지 않는다
         name="win-elevated-twin-not-replaced",
         path="src/remote_ci_monitor/elevated.py",
-        old="            twin = found is not None and keeper_twins(  # mutcheck: win-elevated-twin-not-replaced\n                found, wanted, self.world.account_sid\n            )\n",  # noqa: E501
+        old="            twin = keeper_twins(  # mutcheck: win-elevated-twin-not-replaced\n                found, wanted, self.world.account_sid\n            )\n",  # noqa: E501
         new="            twin = False\n",
         tests=(
             "tests/test_m17_pr8_round2_standby.py::test_r7_the_elevated_step_replaces_a_standby_server_task_with_the_plain_one",
@@ -39579,6 +39585,2120 @@ MUTANTS = (
         tests=(
             "tests/test_m17_keeper_absent_state_folder.py::test_a_mark_whose_folder_cannot_exist_is_not_left",
             "tests/test_m17_keeper_absent_state_folder.py::test_the_keeper_starts_a_plain_worker_when_the_state_folder_cannot_exist",
+        ),
+    ),
+    # ── M17 PR9 — 설치기의 파일 옮기기(§4.9) ──
+    Mutant(
+        # M17 PR9 — 표지를 믿을 수 있나 보지 않는다. 목록 밖 이름으로 옮기고 켠다(WM141)
+        name="win-move-trusts-marker-names",
+        path="src/remote_ci_monitor/win_move.py",
+        old="    if not paths._trusted(doc):  # mutcheck: win-move-trusts-marker-names\n",
+        new="    if False:  # mutcheck: win-move-trusts-marker-names\n",
+        tests=(
+            "tests/test_m17_pr9_move.py::test_wm141_a_marker_with_a_foreign_name_or_task_moves_nothing_and_starts_nothing",
+        ),
+    ),
+    Mutant(
+        # M17 PR9 — 이름을 옮기기 전에 「옮기는 중」 표지를 쓰지 않는다(WM131)
+        name="win-paths-move-before-marker",
+        path="src/remote_ci_monitor/win_move.py",
+        old="            _write_marker(root, doc)  # mutcheck: win-paths-move-before-marker\n",
+        new="            pass  # mutcheck: win-paths-move-before-marker\n",
+        tests=(
+            "tests/test_m17_pr9_move.py::test_wm131_the_marker_is_there_before_the_first_rename",
+        ),
+    ),
+    Mutant(
+        # M17 PR9 — 잠금을 못 쥔 첫 실행이 작업을 켜지 않은 채 둔다(WM117)
+        name="win-move-leaves-tasks-disabled",
+        path="src/remote_ci_monitor/win_move.py",
+        old=(
+            "            problems = _give_back(world, started)"
+            "  # mutcheck: win-move-leaves-tasks-disabled\n"
+        ),
+        new="            problems = []  # mutcheck: win-move-leaves-tasks-disabled\n",
+        tests=(
+            "tests/test_m17_pr9_move.py::test_wm117_a_lock_that_cannot_be_taken_on_a_first_run_removes_its_marker_and_enables",
+        ),
+    ),
+    Mutant(
+        # M17 PR9 — 쉬는지 보지 않고 도는 워커를 멈추고 옮긴다 — 도는 잡을 잃는다(WM172)
+        name="win-worker-move-without-idle",
+        path="src/remote_ci_monitor/win_move.py",
+        old=(
+            '    return main == "idle" and tree == "idle"'
+            "  # mutcheck: win-worker-move-without-idle\n"
+        ),
+        new="    return True  # mutcheck: win-worker-move-without-idle\n",
+        tests=(
+            "tests/test_m17_pr9_move.py::test_wm172_one_side_that_does_not_say_idle_means_not_idle_and_nothing_is_stopped",
+        ),
+    ),
+    # ── M17 PR9 — sshd 설치와 관리자 키 줄(§4.4) ──
+    Mutant(
+        # M17 PR9 — 기록 없이 이미 있는 sshd 에도 `rcm.conf` 와 Include 를 쓴다(WM156)
+        name="win-sshd-no-record-present-taken",
+        path="src/remote_ci_monitor/win_sshd.py",
+        old=(
+            '    if rec is None and state == "present":  '
+            "# mutcheck: win-sshd-no-record-present-taken\n"
+        ),
+        new="    if False:  # mutcheck: win-sshd-no-record-present-taken\n",
+        tests=(
+            "tests/test_m17_pr9_ssh.py::"
+            "test_wm156_an_sshd_that_rcm_did_not_install_gets_no_conf_and_no_include",
+        ),
+    ),
+    Mutant(
+        # G4 WM179 — 설치 전부터 있었다고 적힌 sshd(기록의 「있음」)에도 설정을 쓴다
+        name="win-sshd-prior-state-ignored",
+        path="src/remote_ci_monitor/win_sshd.py",
+        old=(
+            '    if rec is not None and rec.get("before") == "present":  '
+            "# mutcheck: win-sshd-prior-state-ignored\n"
+        ),
+        new="    if False:  # mutcheck: win-sshd-prior-state-ignored\n",
+        tests=(
+            "tests/test_m17_pr9_ssh.py::"
+            "test_wm179_a_record_that_says_present_means_the_humans_sshd",
+        ),
+    ),
+    Mutant(
+        # G4 WM160 — 키 줄의 꼴(옵션 없는 한 줄 ed25519)만 보지 않는다. 다른 검사는 그대로다
+        name="win-admin-key-line-not-validated",
+        path="src/remote_ci_monitor/admin_key.py",
+        old="    if not isinstance(key.public_key, str) or not sf.public_key_ok(key.public_key):\n",
+        new="    if not isinstance(key.public_key, str):\n",
+        tests=(
+            "tests/test_m17_pr9_ssh.py::"
+            "test_wm160_a_key_that_is_not_one_plain_ed25519_line_is_never_written",
+        ),
+    ),
+    Mutant(
+        # M17 PR9 — 쓴 뒤 다시 읽은 접근 목록을 보지 않는다(WM176)
+        name="win-admin-key-acl-unchecked",
+        path="src/remote_ci_monitor/admin_key.py",
+        old="    if guarded is not True:  # mutcheck: win-admin-key-acl-unchecked\n",
+        new="    if False:  # mutcheck: win-admin-key-acl-unchecked\n",
+        tests=(
+            "tests/test_m17_pr9_ssh.py::"
+            "test_wm176_an_acl_that_reads_back_wrong_or_not_at_all_is_a_failure",
+        ),
+    ),
+    Mutant(
+        name="win-ssh-state-unlocked",
+        path="src/remote_ci_monitor/ssh_offer.py",
+        old=("        with state_lock(self.data_path):  # mutcheck: win-ssh-state-unlocked\n"),
+        new="        if True:  # mutcheck: win-ssh-state-unlocked\n",
+        tests=(
+            "tests/test_m17_pr9_ssh.py::test_wm34_the_state_file_is_read_and_written_while_the_state_lock_is_held",
+        ),
+    ),
+    Mutant(
+        name="win-retarget-registers-enabled",
+        path="src/remote_ci_monitor/elevated.py",
+        old="            enabled=False,  # mutcheck: win-retarget-registers-enabled\n",
+        new="            enabled=True,  # mutcheck: win-retarget-registers-enabled\n",
+        tests=(
+            "tests/test_m17_pr9_elevated.py::test_wm118_the_task_is_registered_off_with_the_new_config_and_never_started",
+        ),
+    ),
+    Mutant(
+        name="win-key-fetched-before-sshd",
+        path="src/remote_ci_monitor/elevated.py",
+        # G4 — 설치 길만 키를 sshd 앞으로 보낸다. 되돌리기 길은 그대로다
+        old="        return found + self.tail()\n\n    def tail(self)",
+        new=(
+            "        tail = self.tail()\n"
+            '        tail.sort(key=lambda step: step[0] != "the administrator key")\n'
+            "        return found + tail\n\n    def tail(self)"
+        ),
+        tests=(
+            "tests/test_m17_pr9_elevated.py::test_wm34_the_key_is_fetched_after_sshd_is_up_and_written_in_the_same_step",
+        ),
+    ),
+    Mutant(
+        name="win-upgrade-skips-job-wait",
+        path="src/remote_ci_monitor/win_upgrade.py",
+        old="        if busy == 0:  # mutcheck: win-upgrade-skips-job-wait\n",
+        new="        if True:  # mutcheck: win-upgrade-skips-job-wait\n",
+        tests=(
+            "tests/test_m17_pr9_upgrade.py::test_wm132_the_task_is_not_ended_before_the_running_job_is_reported_finished",
+            "tests/test_m17_pr9_upgrade.py::test_wm187_an_irreversible_job_in_the_queue_holds_the_end_of_the_task",
+        ),
+    ),
+    Mutant(
+        name="win-upgrade-restores-without-asking",
+        path="src/remote_ci_monitor/win_upgrade.py",
+        old="    if not said_yes:  # mutcheck: win-upgrade-restores-without-asking\n",
+        new="    if False:  # mutcheck: win-upgrade-restores-without-asking\n",
+        tests=(
+            "tests/test_m17_pr9_upgrade.py::test_wm59_a_no_answer_leaves_the_database_alone_and_a_yes_puts_the_backup_back",
+        ),
+    ),
+    Mutant(
+        name="win-installer-lock-after-writes",
+        # G4 WM131 — 시작 스크립트가 뮤텍스를 쥐기 전에 Python 을 깔고 rcm 을 깐다(쓰기 뒤의 잠금)
+        path="examples/windows/rcm-install-windows.ps1",
+        old=(
+            "    Assert-Computer\n    Enter-Installer\n    Write-Step 'Python'\n"
+            "    $script:Python = Get-Python\n    Write-Step 'rcm'\n    Install-Rcm\n"
+        ),
+        new=(
+            "    Assert-Computer\n    Write-Step 'Python'\n"
+            "    $script:Python = Get-Python\n    Write-Step 'rcm'\n    Install-Rcm\n"
+            "    Enter-Installer\n"
+        ),
+        tests=(
+            "tests/test_m17_pr9_round3_bootstrap.py::"
+            "test_r2_f1_the_installer_mutex_is_taken_before_anything_is_changed_wm131",
+        ),
+    ),
+    Mutant(
+        name="win-pairing-into-half-moved-root",
+        path="src/remote_ci_monitor/win_installer.py",
+        old=(
+            "    if layout.moving_phase in HALF_MOVED:  "
+            "# mutcheck: win-pairing-into-half-moved-root\n"
+        ),
+        new="    if False:  # mutcheck: win-pairing-into-half-moved-root\n",
+        tests=(
+            "tests/test_m17_pr9_installer.py::test_wm182_a_half_moved_pc_pairs_only_after_the_move_has_finished",
+        ),
+    ),
+    Mutant(
+        name="win-move-before-drain",
+        path="src/remote_ci_monitor/win_installer.py",
+        # G4 WM187 — 올리기는 그대로 두고 옮기기(승격된 요청)만 큐를 비우기 앞으로 보낸다
+        old=(
+            "        code = world.upgrade(request, previous, layout.version)  "
+            "# 잡이 끝난 뒤 그 한 번의 UAC\n"
+        ),
+        new=(
+            "        world.elevate(request)  # the move runs before the queue is drained\n"
+            "        code = world.upgrade(request, previous, layout.version)  "
+            "# 잡이 끝난 뒤 그 한 번의 UAC\n"
+        ),
+        tests=(
+            "tests/test_m17_pr9_installer.py::test_wm92_an_upgrade_with_a_move_drains_first_and_shows_one_uac",
+        ),
+    ),
+    # `--apply-ssh-key` 가 승격된 단계의 실패에도 표시를 지우면 다음 실행이 바꿀 키가 있다는
+    # 것을 잊는다
+    Mutant(
+        name="win-apply-key-clears-mark-on-failure",
+        path="src/remote_ci_monitor/setup.py",
+        old="    if outcome.code != 0:  # mutcheck: win-apply-key-clears-mark-on-failure",
+        new="    if False:  # mutcheck: win-apply-key-clears-mark-on-failure",
+        tests=(
+            "tests/test_m17_pr9_apply_key.py::test_wm167_the_mark_is_cleared_only_when_the_step_succeeded",
+        ),
+    ),
+    # `key` 요청이 키를 받지 못했는데 성공으로 끝나면 표시를 지우게 된다
+    Mutant(
+        name="win-key-mode-fetch-failure-ok",
+        path="src/remote_ci_monitor/elevated.py",
+        old='if key is None and self.req.mode == "key":  # mutcheck: win-key-mode-fetch-failure-ok',
+        new="if False:  # mutcheck: win-key-mode-fetch-failure-ok",
+        tests=(
+            "tests/test_m17_pr9_elevated.py::test_wm167_a_key_request_that_cannot_fetch_the_key_fails_and_keeps_the_mark",
+        ),
+    ),
+    # 지난 실행이 남긴 결과를 이번 실행의 것으로 싣는다(WM180)
+    Mutant(
+        name="win-elevated-result-stale",
+        path="src/remote_ci_monitor/installed.py",
+        old='return doc if doc and doc.get("run_id") == run_id else None',
+        new="return doc or None",
+        tests=(
+            "tests/test_m17_pr9_launch_rows.py::test_wm180_a_summary_of_a_former_run_is_not_shown_for_this_one",
+        ),
+    ),
+    # 옮기기가 끝나지 않았다는 줄을 명령이 말하지 않는다(WM174)
+    Mutant(
+        name="win-unfinished-move-not-said",
+        path="src/remote_ci_monitor/cli.py",
+        old="    if line:  # mutcheck: win-unfinished-move-not-said",
+        new="    if False:  # mutcheck: win-unfinished-move-not-said",
+        tests=(
+            "tests/test_m17_pr9_notice.py::"
+            "test_wm174_a_command_says_to_run_the_installer_again_when_the_task_is_still_off",
+        ),
+    ),
+    # 이미 켜진 작업에도 「끝내라」 고 말한다(WM174)
+    Mutant(
+        name="win-unfinished-move-on-task",
+        path="src/remote_ci_monitor/win_move.py",
+        old=('off = states.get(label) == "Disabled"  # mutcheck: win-unfinished-move-on-task'),
+        new=("off = states.get(label) is not None  # mutcheck: win-unfinished-move-on-task"),
+        tests=(
+            "tests/test_m17_pr9_notice.py::"
+            "test_wm174_nothing_is_said_when_the_task_is_on_or_the_phase_is_another",
+        ),
+    ),
+    # 옮기는 중의 `Moving` 이 heartbeat 스레드를 죽인다(13.9)
+    Mutant(
+        name="win-handover-moving-uncaught",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old="        except paths.Moving:  # mutcheck: win-handover-moving-uncaught",
+        new="        except ZeroDivisionError:  # mutcheck: win-handover-moving-uncaught",
+        tests=(
+            "tests/test_m17_pr9_lanes.py::"
+            "test_wm188_a_handover_offer_heard_while_the_files_move_is_kept_for_the_next_heartbeat",
+        ),
+    ),
+    # 안 끝난 넘김이 곁에 둔 폴더가 있어도 옮긴다(13.9)
+    Mutant(
+        name="win-move-ignores-open-handover",
+        path="src/remote_ci_monitor/win_move.py",
+        old='    share = spec.home / ".local" / "share"\n    for folder, records in (\n',
+        new=(
+            "    return None\n"
+            '    share = spec.home / ".local" / "share"\n'
+            "    for folder, records in (\n"
+        ),
+        tests=(
+            "tests/test_m17_pr9_move.py::"
+            "test_wm69_a_handover_still_in_flight_beside_the_data_folder_stops_the_move",
+        ),
+    ),
+    # 설치기가 키를 바꾸고도 「바꿀 것이 있다」 표시를 지우지 않는다(WM167)
+    Mutant(
+        name="win-installer-keeps-admin-mark",
+        path="src/remote_ci_monitor/win_installer.py",
+        old="    if request.admin_key is not None and world.admin_wanted():",
+        new="    if False and world.admin_wanted():",
+        tests=(
+            "tests/test_m17_pr9_installer.py::"
+            "test_wm167_the_mark_is_cleared_once_the_step_that_wrote_the_key_succeeded",
+        ),
+    ),
+    # 떠난 뒤의 설치기가 관리자 키 파일의 rcm 줄을 그대로 둔다(WM157)
+    Mutant(
+        name="win-installer-leaves-key-after-leave",
+        path="src/remote_ci_monitor/win_installer.py",
+        old="world.admin_key_recorded() and world.admin_wanted():",
+        new="False and world.admin_wanted():",
+        tests=(
+            "tests/test_m17_pr9_installer.py::"
+            "test_wm157_a_rerun_with_the_mark_and_no_new_key_takes_the_rcm_line_out",
+        ),
+    ),
+    # 되돌리기가 새 규칙을 만든 뒤에 돈다 — 방금 만든 규칙을 되돌리기가 지운다(WM173)
+    Mutant(
+        name="win-revert-after-firewall",
+        path="src/remote_ci_monitor/elevated.py",
+        old='        if req.mode == "revert" or req.revert:\n            found.append(("the revert", self.revert))\n        if req.mode == "revert":\n            return found + self.tail()\n        if len(req.tasks) + len(req.prepare) > 1:  # 둘째가 거부될 때 첫째가 바뀐 채 멈추지 않게\n            found.append(("the task check", self.preflight_tasks))\n        for spec in req.tasks:\n            found.append((f"the task {spec.label}", lambda spec=spec: self.task(spec)))\n        for spec in req.prepare:\n            found.append(\n                (f"the prepared task {spec.label}", lambda spec=spec: self.task(spec, prepare=True))\n            )\n        if req.port is not None:\n            port = req.port\n            found.append(("the firewall rules", lambda: self.firewall(port)))\n        if req.network:\n            found.append(("the network category", self.network))\n        return found + self.tail()\n',  # noqa: E501
+        new='        if req.mode == "revert":\n            found.append(("the revert", self.revert))\n        if req.mode == "revert":\n            return found + self.tail()\n        if len(req.tasks) + len(req.prepare) > 1:  # 둘째가 거부될 때 첫째가 바뀐 채 멈추지 않게\n            found.append(("the task check", self.preflight_tasks))\n        for spec in req.tasks:\n            found.append((f"the task {spec.label}", lambda spec=spec: self.task(spec)))\n        for spec in req.prepare:\n            found.append(\n                (f"the prepared task {spec.label}", lambda spec=spec: self.task(spec, prepare=True))\n            )\n        if req.port is not None:\n            port = req.port\n            found.append(("the firewall rules", lambda: self.firewall(port)))\n        if req.revert:\n            found.append(("the revert", self.revert))\n        if req.network:\n            found.append(("the network category", self.network))\n        return found + self.tail()\n',  # noqa: E501
+        tests=(
+            "tests/test_m17_pr9_elevated.py::"
+            "test_wm173_the_revert_runs_before_the_new_rules_are_made",
+        ),
+    ),
+    # WM175: 파이썬 시작 코드의 해시 비교다 — PR7 변이와 같은 규칙에 행의 이름을 단다
+    Mutant(
+        name="win-elevated-script-hash-unchecked",
+        path="src/remote_ci_monitor/elevated.py",
+        old='    "and hmac.compare_digest(d,HS(S)) "  # mutcheck: win-bootstrap-digest-not-compared\n',  # noqa: E501
+        new='    "and True "\n',
+        tests=(
+            "tests/test_m17_pr9_launch_rows.py::"
+            "test_wm175_a_child_whose_files_differ_from_the_digest_does_nothing_and_ends_with_1",
+        ),
+    ),
+    # G4 WM159: 승격된 옮기기가 사용자 환경이 가리킨 폴더를 요청한 계정의 `AppData\Local` 인지 보지
+    # 않고 읽고 쓴다(PR7 의 방화벽 변이와 다른 경계 — 옮기기)
+    Mutant(
+        name="win-elevated-reads-user-file",
+        path="src/remote_ci_monitor/elevated.py",
+        old=(
+            '        if not same(spec.local, ntpath.join(profile, "AppData", "Local")):\n'
+            "            self.stop(\"the move's local folder is not this account's AppData;"
+            ' nothing was moved")\n'
+        ),
+        new="        if False:\n            pass\n",
+        tests=(
+            "tests/test_m17_pr9_round3_elevated.py::"
+            "test_r2_h3_a_local_folder_that_is_not_under_that_profile_stops_first_wm159",
+        ),
+    ),
+    # ── M17 PR9b 검증 1라운드(P2-2) ──────────────────────────────────────────────
+    Mutant(
+        # R2 H16 WM56 — 같은 이름의 작업을 바꾸는 조건이 인자를 보지 않는다
+        # (13.15 는 프로그램 경로만 다를 때)
+        name="win-rc15-replaces-on-argument-difference",
+        path="src/remote_ci_monitor/elevated.py",
+        old=(
+            "            and tuple(found.arguments) == tuple(wanted.arguments)\n"
+            "            and found.command.strip().casefold() != wanted.command.strip().casefold()\n"  # noqa: E501
+        ),
+        new="",
+        tests=(
+            "tests/test_m17_pr9_round2.py::"
+            "test_r2_h16_a_task_that_differs_only_in_the_arguments_is_not_replaced_wm56",
+        ),
+    ),
+    Mutant(
+        # R2 H16 WM56 — 옛 프로그램이 rcm 자신의 Programs 폴더 아래인지 보지 않는다
+        name="win-rc15-replaces-a-program-outside-rcm",
+        path="src/remote_ci_monitor/elevated.py",
+        old="        return self.under_programs(found.command)\n",
+        new="        return True\n",
+        tests=(
+            "tests/test_m17_pr9_round2.py::"
+            "test_r2_h16_a_program_outside_rcms_tree_is_not_replaced_wm56",
+        ),
+    ),
+    Mutant(
+        # R2 H9 WM56 — 메인의 업그레이드가 `rcm setup` 을 거쳐 새 판을 띄운다(--bind 가 없어 종료 2)
+        name="win-upgrade-starts-through-setup",
+        path="src/remote_ci_monitor/win_installer_real.py",
+        old='        if self.role in ("coordinator", "coordinator-worker") and not request.tasks:\n',  # noqa: E501
+        new='        if self.role in ("coordinator", "coordinator-worker"):\n',
+        tests=(
+            "tests/test_m17_pr9_round2.py::"
+            "test_r2_h9_the_coordinator_upgrade_starts_the_new_version_through_one_direct_request_wm56",
+        ),
+    ),
+    Mutant(
+        # R2 H10 WM187 — 큐를 읽지 못한 상태(null 큐)를 도는 잡 0 으로 센다
+        name="win-upgrade-unknown-queue-is-idle",
+        path="src/remote_ci_monitor/win_upgrade.py",
+        old='        if not isinstance(queue, list) or pool.get("queue_error"):\n            return None\n',  # noqa: E501
+        new='        if not isinstance(queue, list) or pool.get("queue_error"):\n            continue\n',  # noqa: E501
+        tests=(
+            "tests/test_m17_pr9_round2.py::"
+            "test_r2_h10_a_status_that_does_not_show_the_whole_queue_never_ends_the_task_wm187",
+        ),
+    ),
+    Mutant(
+        # R2 H11 WM57 — `stopping` 에서 다시 실행하면 서비스가 아직 도는데도 바로 멈춘다
+        name="win-upgrade-stopping-resume-skips-drain",
+        path="src/remote_ci_monitor/win_upgrade.py",
+        old=("        return _late(up)\n    return _early(up, first=False)\n"),
+        new="        return _late(up)\n    return _late(up)\n",
+        tests=(
+            "tests/test_m17_pr9_round2.py::"
+            "test_r2_h11_a_stopping_resume_with_the_old_service_still_up_drains_again_wm57",
+        ),
+    ),
+    Mutant(
+        # R2 H5 WM176 — 키 파일의 소유자를 보지 않는다
+        name="win-key-acl-owner-ignored",
+        path="src/remote_ci_monitor/win_real.py",
+        old='    if owner not in _SYSTEM | _ADMINS or "P" not in flags or not aces:\n',
+        new='    if "P" not in flags or not aces:\n',
+        tests=(
+            "tests/test_m17_pr9_round2_key.py::"
+            "test_r2_h5_the_key_files_access_list_must_be_exactly_system_and_administrators_wm176",
+        ),
+    ),
+    Mutant(
+        # R2 H5 WM176 — 읽지 못한 ACE 를 건너뛴다
+        name="win-key-unparsed-ace-skipped",
+        path="src/remote_ci_monitor/win_real.py",
+        old="    if len(groups) != len(aces):\n        return None\n",
+        new="",
+        tests=(
+            "tests/test_m17_pr9_round2_key.py::"
+            "test_r2_h5_the_key_files_access_list_must_be_exactly_system_and_administrators_wm176",
+        ),
+    ),
+    Mutant(
+        # R2 H8 WM167 — 확인을 읽지 못하면 예로 본다
+        name="win-key-confirm-fails-open",
+        path="src/remote_ci_monitor/win_real.py",
+        old='        except (EOFError, OSError):\n            return False\n        return answer.strip().lower() in ("", "y", "yes")\n',  # noqa: E501
+        new='        except (EOFError, OSError):\n            return True\n        return answer.strip().lower() in ("", "y", "yes")\n',  # noqa: E501
+        tests=(
+            "tests/test_m17_pr9_round2_key.py::"
+            "test_r2_h8_a_prompt_that_cannot_be_read_is_a_no_wm167",
+        ),
+    ),
+    Mutant(
+        # R2 F7 WM167 — 키 파일을 줄바꿈을 바꿔 읽는다(CRLF 가 LF 로)
+        name="win-key-file-newlines-normalized",
+        path="src/remote_ci_monitor/win_real.py",
+        old='            return self.path.read_bytes().decode("utf-8")  # 줄바꿈을 바꾸지 않는다\n',
+        new='            return self.path.read_text(encoding="utf-8")\n',
+        tests=(
+            "tests/test_m17_pr9_round2_key.py::"
+            "test_r2_f7_other_lines_keep_their_bytes_crlf_included_wm167",
+        ),
+    ),
+    Mutant(
+        # R2 MED-2 WM176 — 쓴 뒤의 확인이 실패하면 바뀐 것을 장부에 적지 않는다
+        name="win-key-ledger-after-the-checks",
+        path="src/remote_ci_monitor/admin_key.py",
+        old='    res.changed.append("wrote the rcm line into the administrators\' key file")\n    try:\n',  # noqa: E501
+        new="    try:\n",
+        tests=(
+            "tests/test_m17_pr9_round2_key.py::"
+            "test_r2_med2_a_write_that_succeeded_is_in_the_ledger_even_when_the_acl_check_fails_wm176",
+        ),
+    ),
+    Mutant(
+        # R2 MED-14 WM157 — 기록한 짝이 아니라 rcm 처럼 보이는 첫 줄을 뺀다
+        name="win-key-removes-the-first-rcm-line",
+        path="src/remote_ci_monitor/admin_key.py",
+        old='        span = managed_span(text or "", pair_id, fingerprint)\n',
+        new='        span = managed_span(text or "")\n',
+        tests=(
+            "tests/test_m17_pr9_round2_key.py::"
+            "test_r2_m14_the_removal_takes_the_recorded_pair_not_the_first_rcm_looking_line_wm157",
+        ),
+    ),
+    Mutant(
+        # R2 H6 WM178 — 승격한 토큰의 계정이 시작한 계정과 달라도 관리자 키를 건드린다
+        name="win-key-token-account-unchecked",
+        path="src/remote_ci_monitor/elevated.py",
+        old="        if req.admin_key is not None and not _same_sid(token, req.user_sid):\n            self.stop(WORKER_ACCOUNT_LINE)\n",  # noqa: E501
+        new="",
+        tests=(
+            "tests/test_m17_pr9_round2_key.py::"
+            "test_r2_h6_an_installer_request_with_a_key_from_another_account_changes_nothing_wm178",
+        ),
+    ),
+    Mutant(
+        # R2 H5 WM176 — 쓰기 전에 `%ProgramData%\ssh` 폴더를 확인하지 않는다
+        name="win-key-folder-unchecked",
+        path="src/remote_ci_monitor/win_real.py",
+        old="        why = self.folder_problem()\n        if why is None and _is_reparse(self.path):\n",  # noqa: E501
+        new="        why = None\n        if why is None and _is_reparse(self.path):\n",
+        tests=(
+            "tests/test_m17_pr9_round2_key.py::"
+            "test_r2_h5_a_folder_a_user_can_write_is_refused_before_anything_is_written_wm176",
+        ),
+    ),
+    Mutant(
+        # R2 H17 WM164 — 키 전용이라고 확인하기 전에 sshd 를 다시 띄우고 자동 시작으로 바꾼다
+        name="win-sshd-restarted-before-verified",
+        path="src/remote_ci_monitor/win_sshd.py",
+        old="        if not _verify(world, user, res):  # 키 전용이라고 확인되기 전에는 띄우지 않는다\n            return _fail_safe(world, saved, res)\n        world.service_restart()\n        world.service_auto()\n",  # noqa: E501
+        new="        world.service_restart()\n        world.service_auto()\n        if not _verify(world, user, res):\n            return _fail_safe(world, saved, res)\n",  # noqa: E501
+        tests=(
+            "tests/test_m17_pr9_round2_sshd.py::"
+            "test_r2_h17_nothing_is_restarted_or_made_automatic_before_the_policy_is_verified_wm164",
+        ),
+    ),
+    Mutant(
+        # R2 H17 WM164 — `sshd -T` 가 오류를 내면 되돌리지 않고 서비스도 멈추지 않는다
+        name="win-sshd-error-skips-the-fail-safe",
+        path="src/remote_ci_monitor/win_sshd.py",
+        old='        res.lines.append(f"cannot set up the OpenSSH server ({e.strerror or e})")\n        return _fail_safe(world, saved, res)\n',  # noqa: E501
+        new='        res.lines.append(f"cannot set up the OpenSSH server ({e.strerror or e})")\n        res.ok = False\n        return res\n',  # noqa: E501
+        tests=(
+            "tests/test_m17_pr9_round2_sshd.py::"
+            "test_r2_h17_an_error_while_reading_the_effective_policy_puts_the_files_back_wm164",
+        ),
+    ),
+    Mutant(
+        # R2 H17 WM104 — 좁힌 뒤의 규칙 범주를 읽어 확인하지 않는다
+        name="win-sshd-firewall-profile-unchecked",
+        path="src/remote_ci_monitor/win_sshd.py",
+        old='    if _profiles(seen) != {"private", "domain"}:\n',
+        new="    if False:\n",
+        tests=(
+            "tests/test_m17_pr9_round2_sshd.py::"
+            "test_r2_h17_a_firewall_rule_that_is_not_private_and_domain_stops_the_install_wm104",
+        ),
+    ),
+    Mutant(
+        # R2 MED-13 WM115 — Match 블록 안의 Include 를 전역 Include 로 센다
+        name="win-sshd-include-in-match-counts",
+        path="src/remote_ci_monitor/win_sshd.py",
+        old="    if _INCLUDE.search(text[: _global_part(text)]):\n",
+        new="    if _INCLUDE.search(text):\n",
+        tests=(
+            "tests/test_m17_pr9_round2_sshd.py::"
+            "test_r2_med13_an_include_inside_a_match_block_does_not_count_as_the_global_one_wm115",
+        ),
+    ),
+    Mutant(
+        # R2 MED-13 WM100 — 지울 때 서비스를 정책보다 나중에 멈춘다 / 바뀐 rcm.conf 도 지운다
+        name="win-sshd-uninstall-deletes-a-changed-conf",
+        path="src/remote_ci_monitor/win_sshd.py",
+        old='        if conf == CONF_TEXT.encode("utf-8"):  # rcm 이 만든 그대로일 때만 지운다\n',
+        new="        if conf is not None:\n",
+        tests=(
+            "tests/test_m17_pr9_round2_sshd.py::"
+            "test_r2_med13_a_conf_that_someone_changed_is_left_in_place_wm100",
+        ),
+    ),
+    Mutant(
+        # R2 MED-1 WM168 — 기록의 ssh.admin_key 를 비어 있지 않은 글자면 받는다
+        name="win-admin-key-record-shape-unchecked",
+        path="src/remote_ci_monitor/installed.py",
+        old='    if _PAIR_ID.fullmatch(key["pair_id"]) is None:\n',
+        new="    if False:\n",
+        tests=(
+            "tests/test_m17_pr9_round2_key.py::"
+            "test_r2_med1_a_malformed_admin_key_record_is_refused_wm168",
+        ),
+    ),
+    Mutant(
+        # R2 H1 WM159 — 승격된 쪽이 OpenSSH 프로그램을 사용자의 환경 그대로 돌린다
+        name="win-elevated-ssh-inherits-the-environment",
+        path="src/remote_ci_monitor/win_real.py",
+        old="                env=winapi.clean_environment(),\n                creationflags=winapi.CREATE_NO_WINDOW,\n            )\n        except subprocess.TimeoutExpired:",  # noqa: E501
+        new="                creationflags=winapi.CREATE_NO_WINDOW,\n            )\n        except subprocess.TimeoutExpired:",  # noqa: E501
+        tests=(
+            "tests/test_m17_pr9_round2_fetch.py::"
+            "test_r2_h1_the_scan_runs_the_system_program_with_a_clean_environment_wm159",
+        ),
+    ),
+    Mutant(
+        # R2 H2 WM167 — 승격된 키 받기가 메인이 거절하면 상태 파일이 가리키는 사용자 파일을 고친다
+        name="win-elevated-fetch-cleans-user-key",
+        path="src/remote_ci_monitor/win_real.py",
+        old="        got = offer.fetch_main_key(cleanup=False, record=False)\n",
+        new="        got = offer.fetch_main_key(record=False)\n",
+        tests=(
+            "tests/test_m17_pr9_round2_fetch.py::"
+            "test_r2_h2_a_refusing_coordinator_never_makes_the_elevated_side_edit_user_files_wm167",
+        ),
+    ),
+    Mutant(
+        # R2 H7 WM167 — 제안의 이름을 확인한 whoami 가 아니라 설정 파일에서 가져온다
+        name="win-fetch-name-from-the-config",
+        path="src/remote_ci_monitor/win_real.py",
+        old="            name=name,\n            pair_secret=cfg.pair_secret,\n",
+        new='            name=cfg.name or "fromenv",\n            pair_secret=cfg.pair_secret,\n',
+        tests=(
+            "tests/test_m17_pr9_round2_fetch.py::"
+            "test_r2_h7_the_offer_carries_the_name_the_verified_whoami_gave_wm167",
+        ),
+    ),
+    Mutant(
+        # R2 F9 WM159 — 계정의 프로필을 보지 않아 설정 · 데이터 폴더가 어디든 키를 받으러 간다
+        name="win-fetch-ignores-the-account-profile",
+        path="src/remote_ci_monitor/win_real.py",
+        old="        home = Path(profile or winapi.user_profile_dir())\n",
+        new="        home = Path(os.path.abspath(os.sep))\n",
+        tests=(
+            "tests/test_m17_pr9_round2_fetch.py::"
+            "test_r2_f9_a_config_outside_the_account_profile_is_refused_wm167",
+        ),
+    ),
+    Mutant(
+        # R2 H13 WM172 — 이름이 없어도 메인 자신의 worker null 레인과 맞춘다
+        name="win-idle-missing-name-matches-null-lanes",
+        path="src/remote_ci_monitor/win_real.py",
+        old='        if not isinstance(name, str) or not name:\n            return "unknown"\n',
+        new="",
+        tests=(
+            "tests/test_m17_pr9_round2_fetch.py::"
+            "test_r2_h13_a_missing_name_does_not_match_the_coordinators_own_null_lanes_wm172",
+        ),
+    ),
+    Mutant(
+        # R2 H7 WM172 — 쉼을 묻는 클라이언트가 서버의 신원을 확인하지 않는다
+        name="win-idle-client-without-pair-gate",
+        path="src/remote_ci_monitor/win_real.py",
+        old="follow_redirects=False, pair=gate)",
+        new="follow_redirects=False, pair=None)",
+        tests=(
+            "tests/test_m17_pr9_round2_fetch.py::"
+            "test_r2_h7_the_default_client_is_the_paired_one_and_follows_no_redirects_wm172",
+        ),
+    ),
+    Mutant(
+        # R2 H13 WM172 — 엔진 아래에 워커 프로세스가 없어도 쉬는 것으로 본다
+        name="win-tree-idle-without-a-worker-is-idle",
+        path="src/remote_ci_monitor/win_real.py",
+        old='    if not workers:\n        return "unknown"\n',
+        new="",
+        tests=(
+            "tests/test_m17_pr9_round2_fetch.py::"
+            "test_r2_h13_an_engine_without_a_worker_process_is_not_idle_wm172",
+        ),
+    ),
+    Mutant(
+        # R2 D3 WM54 — 워커 설치의 요청이 메인이 될 준비(대기 서버 작업)를 싣지 않는다
+        name="win-worker-install-drops-the-main-preparation",
+        path="src/remote_ci_monitor/win_installer.py",
+        old='        prepare=facts.prepare if role in ("coordinator", "worker") else (),\n',
+        new='        prepare=facts.prepare if role == "coordinator" else (),\n',
+        tests=(
+            "tests/test_m17_pr9_round2.py::"
+            "test_r2_d3_a_worker_install_carries_the_standby_server_task_and_the_port_wm54",
+        ),
+    ),
+    Mutant(
+        # R2 D3 WM54 — 워커 설치의 요청이 서버 포트의 방화벽 규칙을 싣지 않는다
+        name="win-worker-install-drops-the-firewall-port",
+        path="src/remote_ci_monitor/win_installer_real.py",
+        old="            port = setup._default_port()\n",
+        new="            port = None\n",
+        tests=(
+            "tests/test_m17_pr9_round2.py::"
+            "test_r2_d3_a_worker_install_carries_the_standby_server_task_and_the_port_wm54",
+        ),
+    ),
+    # ── M17 PR9b 2라운드(P2-3) — 옮기기 ──
+    Mutant(
+        # A3 WM67 — 옮길 이름의 길에 링크가 있어도 멈추지 않는다
+        name="win-move-follows-links",
+        path="src/remote_ci_monitor/win_move.py",
+        old="        if (found := _item_link(spec, item)) is not None:\n            why = f",
+        new="        if False:\n            why = f",
+        tests=(
+            "tests/test_m17_pr9_round3_move.py::"
+            "test_r2_h3_a_link_in_the_old_tree_stops_the_move_before_anything_wm67",
+        ),
+    ),
+    Mutant(
+        # A3 WM131 — 표지의 임시 파일 이름이 정해져 있어 심어 둔 링크를 따라 쓴다
+        name="win-move-marker-temp-predictable",
+        path="src/remote_ci_monitor/win_move.py",
+        old='    path = folder / f".{stem}.{secrets.token_hex(8)}.tmp"\n',
+        new='    path = folder / f".{stem}.tmp"\n',
+        tests=(
+            "tests/test_m17_pr9_round3_move.py::"
+            "test_r2_h3_a_planted_temp_file_is_not_written_through_wm131",
+        ),
+    ),
+    Mutant(
+        # A3 WM159 — 승격된 옮기기가 집 폴더가 요청한 계정의 프로필인지 보지 않는다
+        name="win-move-roots-unchecked",
+        path="src/remote_ci_monitor/elevated.py",
+        old="        if not same(spec.home, profile):\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_m17_pr9_round3_elevated.py::"
+            "test_r2_h3_a_move_whose_home_is_not_the_requesters_profile_stops_first_wm159",
+        ),
+    ),
+    Mutant(
+        # A4 WM141 — 모르는 판의 표지도 믿는다
+        name="win-move-unknown-marker-version-trusted",
+        path="src/remote_ci_monitor/paths.py",
+        old='    if "v" in doc and doc["v"] != 1:  # 모르는 판의 표지는 믿지 않는다(A4)\n',
+        new="    if False:  # 모르는 판의 표지는 믿지 않는다(A4)\n",
+        tests=(
+            "tests/test_m17_pr9_round3_move.py::"
+            "test_r2_h4_a_marker_of_an_unknown_version_moves_nothing_wm141",
+        ),
+    ),
+    Mutant(
+        # A4 WM141 — 판 번호가 없는 표지도 믿는다
+        name="win-move-versionless-marker-trusted",
+        path="src/remote_ci_monitor/win_move.py",
+        old='    if not isinstance(doc, dict) or doc.get("v") != 1:\n',
+        new="    if not isinstance(doc, dict):\n",
+        tests=(
+            "tests/test_m17_pr9_round3_move.py::"
+            "test_r2_h4_a_marker_without_a_version_moves_nothing_wm141",
+        ),
+    ),
+    Mutant(
+        # A4 WM116 — 켜는 단계 표지에 옮길 이름이 남아 있어도 믿는다
+        name="win-move-enabling-with-names-trusted",
+        path="src/remote_ci_monitor/win_move.py",
+        old='    if doc["phase"] == paths.PHASE_ENABLING and doc["names"]:\n',
+        new="    if False:\n",
+        tests=(
+            "tests/test_m17_pr9_round3_move.py::"
+            "test_r2_h4_an_enabling_marker_with_names_left_enables_nothing_wm116",
+        ),
+    ),
+    Mutant(
+        # A4 WM116 — 계획한 이름이 옛 자리에 남아 있어도 켠다
+        name="win-move-planned-name-left-behind-ignored",
+        path="src/remote_ci_monitor/win_move.py",
+        old=(
+            "        if os.path.lexists(old):\n            raise "
+            '_Stop(\n                f"{old} is still in the old place'
+        ),
+        new=(
+            "        if False:\n            raise _Stop(\n  "
+            '              f"{old} is still in the old place'
+        ),
+        tests=(
+            "tests/test_m17_pr9_round3_move.py::"
+            "test_r2_h4_enabling_while_a_planned_name_is_still_in_the_old_place_enables_nothing_wm116",
+        ),
+    ),
+    Mutant(
+        # A4 WM116 — 이어 하는 실행이 작업을 만지기 전에 작업이 rcm 의 것인지 보지 않는다
+        name="win-move-task-unchecked",
+        path="src/remote_ci_monitor/win_move.py",
+        old=(
+            '        if kind != "ok":\n            raise _Stop(\n                f"the '
+            'task {label} is not what rcm registered ({why}); rcm did not change it or "'
+        ),
+        new=(
+            '        if False:\n            raise _Stop(\n                f"the '
+            'task {label} is not what rcm registered ({why}); rcm did not change it or "'
+        ),
+        tests=(
+            "tests/test_m17_pr9_round3_move.py::"
+            "test_r2_h15_a_resumed_move_checks_the_task_before_it_enables_anything_wm116",
+        ),
+    ),
+    Mutant(
+        # A4 WM118 — 작업의 XML 이 같은지(`task_differences`)를 보지 않는다
+        name="win-move-task-differences-ignored",
+        path="src/remote_ci_monitor/elevated.py",
+        old='        if words := self.differences(found, wanted):\n            return "problem"',
+        new='        if False:\n            return "problem"',
+        tests=(
+            "tests/test_m17_pr9_round3_elevated.py::"
+            "test_r2_h15_a_task_with_an_extra_action_stops_the_move_untouched_wm118",
+        ),
+    ),
+    Mutant(
+        # C2 WM172 — 끈 뒤 다시 쉬는지 보지 않는다
+        name="win-move-stop-without-recheck",
+        path="src/remote_ci_monitor/win_move.py",
+        old="        if (running or still) and not _idle_now(world):",
+        new="        if False:",
+        tests=(
+            "tests/test_m17_pr9_round3_move.py::"
+            "test_r2_h13_a_job_that_comes_in_while_the_task_is_disabled_is_waited_for_wm172",
+        ),
+    ),
+    Mutant(
+        # C2 WM101 — 끝낸 작업이 멈춘 것을 읽지 않는다
+        name="win-move-end-not-verified",
+        path="src/remote_ci_monitor/win_move.py",
+        old="        _wait_ended(world, list(dict.fromkeys([*running, *still])))\n",
+        new="        pass\n",
+        tests=(
+            "tests/test_m17_pr9_round3_move.py::"
+            "test_r2_h13_an_end_that_does_not_stop_the_task_stops_the_move_wm101",
+        ),
+    ),
+    Mutant(
+        # C2 WM131 — 살아 있는 파이썬 세션의 잠금을 보지 않는다
+        name="win-move-session-locks-skipped",
+        path="src/remote_ci_monitor/win_real.py",
+        old="                    if child.is_dir() and lock.is_file() and not take_once(lock):\n",
+        new="                    if False:\n",
+        tests=(
+            "tests/test_m17_pr9_round3_elevated.py::"
+            "test_r2_h13_a_live_python_session_lock_means_no_exclusion_wm131",
+        ),
+    ),
+    Mutant(
+        # C2 WM131 — 설정 잠금을 한없이 기다린다
+        name="win-move-config-lock-unbounded",
+        path="src/remote_ci_monitor/win_real.py",
+        old=(
+            "                    config, stop=lambda: "
+            "monotonic() >= deadline, sleep=sleep, monotonic=monotonic\n"
+        ),
+        new="                    config, stop=lambda: False, sleep=sleep, monotonic=monotonic\n",
+        tests=(
+            "tests/test_m17_pr9_round3_elevated.py::test_r2_h13_the_config_lock_is_bounded_wm131",
+        ),
+    ),
+    Mutant(
+        # C3 WM172 — 워커 설정이 없는 PC(코디네이터만)의 쉼을 영영 모른다고 한다
+        name="win-idle-coordinator-only-is-unknown",
+        path="src/remote_ci_monitor/elevated.py",
+        old=(
+            '        main = "idle" if config is None else win_real.main_idle(home, config=config)\n'
+        ),
+        new=(
+            '        main = "unknown" if config is None '
+            "else win_real.main_idle(home, config=config)\n"
+        ),
+        tests=(
+            "tests/test_m17_pr9_round3_elevated.py::"
+            "test_r2_f6_a_coordinator_only_pc_has_no_worker_lanes_and_is_idle_from_the_tree_wm172",
+        ),
+    ),
+    Mutant(
+        # C4 WM69 — 잠금을 쥔 뒤에 넘김을 다시 보지 않는다
+        name="win-move-handover-not-rechecked-under-locks",
+        path="src/remote_ci_monitor/win_move.py",
+        old="            if (busy := _handover_busy(spec)) is not None:  # 잠금 아래에서 다시\n",
+        new="            if False:  # 잠금 아래에서 다시\n",
+        tests=(
+            "tests/test_m17_pr9_round3_move.py::"
+            "test_r2_h14_a_handover_that_starts_while_waiting_for_the_locks_stops_the_move_wm69",
+        ),
+    ),
+    Mutant(
+        # C4 WM69 — 이어 하는 실행이 넘김을 다시 보지 않는다(단계가 지났다는 글을 믿는다)
+        name="win-move-resume-skips-handover-check",
+        path="src/remote_ci_monitor/win_move.py",
+        old=(
+            "        if phase in (paths.PHASE_WAITING, "
+            "paths.PHASE_MOVING):\n            if (busy := _handover_busy(spec)) is not None:\n"
+        ),
+        new=(
+            "        if phase in (paths.PHASE_WAITING, "
+            "paths.PHASE_MOVING):\n            if False:\n"
+        ),
+        tests=(
+            "tests/test_m17_pr9_round3_move.py::"
+            "test_r2_h14_a_resumed_move_looks_for_a_handover_again_wm69",
+        ),
+    ),
+    Mutant(
+        # C1 WM118 — 옮기기가 작업 단계가 다시 등록할 작업을 옛 프로그램으로 켜고 시작한다
+        name="win-move-defers-nothing",
+        path="src/remote_ci_monitor/elevated.py",
+        old="            defer=tuple(task.label for task in self.req.tasks),\n",
+        new="            defer=(),\n",
+        tests=(
+            "tests/test_m17_pr9_round3_elevated.py::"
+            "test_r2_med4_a_move_and_a_task_replace_in_one_request_end_on_the_new_config_wm118",
+        ),
+    ),
+    Mutant(
+        # C1 WM118 — 요청에 싣는 설정 경로가 옮기기 전의 옛 자리다
+        name="win-installer-final-config-is-the-old-place",
+        path="src/remote_ci_monitor/win_installer_real.py",
+        old="        return win_move.final_path(\n",
+        new="        return paths.config_dir(name=name) / name\n        return win_move.final_path(\n",  # noqa: E501
+        tests=(
+            "tests/test_m17_pr9_round3_move.py::"
+            "test_r2_med4_the_requests_carry_the_config_path_after_the_move_wm118",
+        ),
+    ),
+    Mutant(
+        # C6 WM174 — 켠 작업이 도는지 읽지 않고 표지를 지운다
+        name="win-move-marker-dropped-unverified",
+        path="src/remote_ci_monitor/win_move.py",
+        old=(
+            "        if problems:\n            raise "
+            "_Stop(*problems)\n        if not res.deferred:\n"
+        ),
+        new="        if False:\n            raise _Stop(*problems)\n        if not res.deferred:\n",
+        tests=(
+            "tests/test_m17_pr9_round3_move.py::"
+            "test_r2_med5_a_start_that_does_not_take_keeps_the_marker_and_says_so_wm174",
+        ),
+    ),
+    Mutant(
+        # C6 WM117 — 되돌리지 못했는데 첫 실행의 표지를 지운다
+        name="win-move-give-back-failure-drops-marker",
+        path="src/remote_ci_monitor/win_move.py",
+        old="            if problems:  # 되돌리지 못했다",
+        new="            if False:  # 되돌리지 못했다",
+        tests=(
+            "tests/test_m17_pr9_round3_move.py::"
+            "test_r2_med5_a_give_back_that_fails_keeps_the_first_run_marker_wm117",
+        ),
+    ),
+    # ── M17 PR9b 2라운드(P2-3) — 올리기 ──
+    Mutant(
+        # C4 WM69 — 서버 쪽 넘김이 도는 중에도 서버를 멈춘다
+        name="win-upgrade-ignores-the-handover",
+        path="src/remote_ci_monitor/win_upgrade.py",
+        old='        if _handover_state(status) == "busy":\n',
+        new="        if False:\n",
+        tests=(
+            "tests/test_m17_pr9_round3_upgrade.py::"
+            "test_r2_c4_a_handover_in_flight_gives_the_queue_back_and_stops_wm69",
+        ),
+    ),
+    Mutant(
+        # B6 — 읽을 수 없는 일지를 없는 일지로 읽는다
+        name="win-upgrade-broken-journal-is-absent",
+        path="src/remote_ci_monitor/win_installer_real.py",
+        old='            raise win_upgrade.JournalProblem("it is not a journal this rcm knows")\n',
+        new="            return None\n",
+        tests=(
+            "tests/test_m17_pr9_round3_upgrade.py::"
+            "test_r2_b6_the_real_journal_reader_tells_absent_from_broken",
+        ),
+    ),
+    Mutant(
+        # B6 — 일지가 있어도 판이 같으면 복구를 돌리지 않는다
+        name="win-installer-pending-journal-not-dispatched",
+        path="src/remote_ci_monitor/win_installer.py",
+        old="    if layout.upgrade_journal is not None:  # 일지는",
+        new="    if False:  # 일지는",
+        tests=(
+            "tests/test_m17_pr9_round3_upgrade.py::"
+            "test_r2_b6_a_pending_journal_dispatches_recovery_even_when_the_task_is_on_the_new_version",
+        ),
+    ),
+    Mutant(
+        # B8 — 옛 설치기가 더 새 판의 작업을 옛 판으로 돌린다
+        name="win-installer-downgrade-allowed",
+        path="src/remote_ci_monitor/win_installer.py",
+        old="    if layout.upgrade_journal is None and _older_than_installed(layout):\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_m17_pr9_round3_upgrade.py::"
+            "test_r2_b8_an_older_installer_does_not_redirect_a_newer_task_med20",
+        ),
+    ),
+    Mutant(
+        # B7 — 큐를 풀었다고 답한 것을 읽지 않고 믿는다
+        name="win-upgrade-resume-unverified",
+        path="src/remote_ci_monitor/win_upgrade.py",
+        old="            if not up.queue_resumed():\n                raise ApiProblem",
+        new="            if False:\n                raise ApiProblem",
+        tests=(
+            "tests/test_m17_pr9_round3_upgrade.py::"
+            "test_r2_b7_a_queue_that_stays_paused_after_resume_keeps_the_journal",
+        ),
+    ),
+    Mutant(
+        # B7 — 폐기하지 못한 토큰도 일지에서 뺀다
+        name="win-upgrade-revoke-unrecorded",
+        path="src/remote_ci_monitor/win_upgrade.py",
+        old=(
+            "        left = [name for name in "
+            "self.j.upgrade_tokens if not self.w.revoke(build, name)]\n"
+        ),
+        new=(
+            "        left = [name for name in "
+            "self.j.upgrade_tokens if not self.w.revoke(build, name) and False]\n"
+        ),
+        tests=(
+            "tests/test_m17_pr9_round3_upgrade.py::"
+            "test_r2_b7_a_token_that_cannot_be_revoked_stays_named_in_the_journal",
+        ),
+    ),
+    Mutant(
+        # B5 — 보관본이 이미 있어도 덮는다
+        name="win-upgrade-restore-overwrites-kept",
+        path="src/remote_ci_monitor/win_installer_real.py",
+        old=(
+            "            if os.path.lexists(dst):\n"
+            '                raise OSError(f"{dst.name} is already kept'
+        ),
+        new=('            if False:\n                raise OSError(f"{dst.name} is already kept'),
+        tests=(
+            "tests/test_m17_pr9_round3_upgrade.py::"
+            "test_r2_b5_a_restore_never_overwrites_an_existing_kept_copy_wm59",
+        ),
+    ),
+    Mutant(
+        # B5 — DB 머리글을 읽지 않고 옛 빌드를 띄운다
+        name="win-upgrade-old-build-on-wrong-database",
+        path="src/remote_ci_monitor/win_upgrade.py",
+        old="    if up.j.db_user_version is None or w.db_header() != up.j.db_user_version:\n",
+        new="    if up.j.db_user_version is None:\n",
+        tests=(
+            "tests/test_m17_pr9_round3_upgrade.py::"
+            "test_r2_b5_the_old_build_is_not_started_on_a_database_that_is_not_the_old_version_wm59",
+        ),
+    ),
+    Mutant(
+        # B9 — 「아니요」 뒤에 멈춘 옛 서비스를 그대로 둔다
+        name="win-upgrade-declined-leaves-the-old-service-down",
+        path="src/remote_ci_monitor/win_upgrade.py",
+        old="        if w.start_refused():\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_m17_pr9_round3_upgrade.py::"
+            "test_r2_b9_a_refused_administrator_step_puts_the_old_service_back_wm58",
+        ),
+    ),
+    Mutant(
+        # A12 WM167 — 키를 쓰지 않았는데도 「바꿀 것이 있다」 표시를 지운다
+        name="win-installer-mark-cleared-without-a-key",
+        path="src/remote_ci_monitor/win_installer.py",
+        old="        if not world.key_written():",
+        new="        if False:",
+        tests=(
+            "tests/test_m17_pr9_round3_upgrade.py::"
+            "test_r2_a12_the_mark_stays_when_the_key_was_not_received_but_the_step_exited_0_wm167",
+        ),
+    ),
+    Mutant(
+        # A13 WM159 — 승격된 쪽이 요청한 계정 프로필 밖의 설정을 연다
+        name="win-elevated-fetch-reads-any-config",
+        path="src/remote_ci_monitor/elevated.py",
+        old="            if not self.config_is_the_requesters(spec.config, profile):",
+        new="            if False:",
+        tests=(
+            "tests/test_m17_pr9_round3_elevated.py::"
+            "test_r2_a13_the_elevated_fetch_reads_no_config_outside_the_requesters_profile_wm159",
+        ),
+    ),
+    Mutant(
+        # E1 MED-15 — 기한 늘리기가 상태 잠금 없이 읽고 쓴다
+        name="win-ssh-renew-unlocked",
+        path="src/remote_ci_monitor/ssh_offer.py",
+        old=(
+            "                with state_lock(self.data_path):\n"
+            "                    return self._renew_locked(now)\n"
+        ),
+        new=("                if True:\n                    return self._renew_locked(now)\n"),
+        tests=(
+            "tests/test_m17_pr9_round3_ssh.py::"
+            "test_r2_e1_renew_reads_decides_and_writes_inside_one_state_lock",
+        ),
+    ),
+    Mutant(
+        # E1 MED-15 — 줄 쓰기가 읽기와 쓰기를 한 잠금 안에서 하지 않는다
+        name="win-ssh-write-line-unlocked",
+        path="src/remote_ci_monitor/ssh_offer.py",
+        old=(
+            "        with state_lock(self.data_path):\n"
+            "            self._write_line_locked(plan, public)\n"
+        ),
+        new=("        if True:\n            self._write_line_locked(plan, public)\n"),
+        tests=("tests/test_m17_pr9_round3_ssh.py::test_r2_e1_writing_the_line_is_one_locked_unit",),
+    ),
+    Mutant(
+        # F1 WM131 — 부트스트랩이 설치 뮤텍스를 쥐지 않고 쓴다
+        name="win-bootstrap-takes-no-mutex",
+        path="examples/windows/rcm-install-windows.ps1",
+        old="    Assert-Computer\n    Enter-Installer\n",
+        new="    Assert-Computer\n",
+        tests=(
+            "tests/test_m17_pr9_round3_bootstrap.py::"
+            "test_r2_f1_the_installer_mutex_is_taken_before_anything_is_changed_wm131",
+        ),
+    ),
+    Mutant(
+        # F1 WM131 — 내려받기 폴더가 실행마다 같다
+        name="win-bootstrap-shared-download-folder",
+        path="examples/windows/rcm-install-windows.ps1",
+        old="('download\\' + [Guid]::NewGuid().ToString('N'))",
+        new="'download'",
+        tests=(
+            "tests/test_m17_pr9_round3_bootstrap.py::"
+            "test_r2_f1_the_download_folder_is_new_for_every_run_and_only_it_is_removed",
+        ),
+    ),
+    Mutant(
+        # F2 MED-10 — 주소를 받고도(-Server) 찾아서 역할을 정한다
+        name="win-installer-server-without-role-not-worker",
+        path="src/remote_ci_monitor/win_installer.py",
+        old='    if args.server or args.pair:\n        return "worker"\n',
+        new="",
+        tests=(
+            "tests/test_m17_pr9_round3_installer.py::"
+            "test_r2_f2_a_server_or_pair_without_a_role_means_worker_med10",
+        ),
+    ),
+    Mutant(
+        # F2 MED-10 — 이미 메인인 컴퓨터가 옆의 메인을 보고 워커가 된다
+        name="win-installer-existing-role-ignored",
+        path="src/remote_ci_monitor/win_installer.py",
+        old="    here = existing_role(world.existing_roles())\n",
+        new="    here = None\n",
+        tests=(
+            "tests/test_m17_pr9_round3_installer.py::"
+            "test_r2_f2_a_computer_that_is_already_a_coordinator_does_not_become_a_worker_med10",
+        ),
+    ),
+    Mutant(
+        # F2 MED-10 — 막힌 찾기를 「아무도 없다」로 읽는다
+        name="win-installer-blocked-search-is-nobody",
+        path="src/remote_ci_monitor/win_installer.py",
+        old=(
+            "    if not found and not world.search_complete():\n"
+            '        world.say(NOT_SURE_LINE.format(why="the search was blocked'
+        ),
+        new='    if False:\n        world.say(NOT_SURE_LINE.format(why="the search was blocked',
+        tests=(
+            "tests/test_m17_pr9_round3_installer.py::"
+            "test_r2_f2_a_search_that_failed_is_not_an_empty_network_med10",
+        ),
+    ),
+    Mutant(
+        # F2 MED-10 — 쓰기 앞의 둘째 찾기가 없다
+        name="win-installer-second-search-skipped",
+        path="src/remote_ci_monitor/win_installer.py",
+        old="    found = world.discover()  # 쓰기 바로 앞의 둘째 찾기",
+        new="    found = []  # 쓰기 바로 앞의 둘째 찾기",
+        tests=(
+            "tests/test_m17_pr9_round3_installer.py::"
+            "test_r2_f2_nobody_twice_makes_a_coordinator_and_a_late_one_makes_a_worker_med10",
+        ),
+    ),
+    Mutant(
+        # F3 WM181 — 워커 설치가 git 을 찾지 않는다
+        name="win-installer-worker-skips-git",
+        path="src/remote_ci_monitor/win_installer_real.py",
+        old="            worker_install.find_git(self.wi)",
+        new="            pass",
+        tests=(
+            "tests/test_m17_pr9_round3_installer.py::"
+            "test_r2_f3_a_new_worker_gets_git_the_cli_and_the_left_mark_cleared_wm181",
+        ),
+    ),
+    Mutant(
+        # F3 WM181 — 다시 맡은 워커의 「떠났다」 표시를 거두지 않는다
+        name="win-installer-worker-keeps-the-left-mark",
+        path="src/remote_ci_monitor/win_installer_real.py",
+        old="            worker_install.clear_left_mark(self.wi, config)",
+        new="            pass",
+        tests=(
+            "tests/test_m17_pr9_round3_installer.py::"
+            "test_r2_f3_an_existing_config_clears_the_left_mark_too_wm181",
+        ),
+    ),
+    Mutant(
+        # F3 WM181 — 도구 목록을 늘 워커 역할로 묻는다
+        name="win-installer-doctor-role-fixed",
+        path="src/remote_ci_monitor/win_installer_real.py",
+        old="worker_install._doctor(python, config, role)",
+        new="worker_install._doctor(python, config)",
+        tests=(
+            "tests/test_m17_pr9_round3_installer.py::"
+            "test_r2_f3_the_doctor_runs_with_the_actual_role_wm181",
+        ),
+    ),
+    Mutant(
+        # F4 WM142 — 되돌리기가 끝나도 revert-wanted 표시를 남긴다
+        name="win-installer-revert-mark-kept",
+        path="src/remote_ci_monitor/win_installer.py",
+        old="            world.clear_revert()\n",
+        new="            pass\n",
+        tests=(
+            "tests/test_m17_pr9_round3_installer.py::"
+            "test_r2_f4_the_revert_mark_is_cleared_once_the_revert_ran_wm142",
+        ),
+    ),
+    Mutant(
+        # F5 — 옛 .cmd 가 인자를 새 .cmd 에 넘기지 않는다
+        name="win-native-worker-cmd-drops-arguments",
+        path="examples/windows/rcm-native-worker.cmd",
+        old='rcm-install-windows.cmd" %* & call exit',
+        new='rcm-install-windows.cmd" & call exit',
+        tests=(
+            "tests/test_m17_pr9_round3_forwarder.py::"
+            "test_r2_f5_the_old_cmd_forwards_every_argument_to_the_new_one_beside_it",
+        ),
+    ),
+    # ── M17 PR9b 검증 1라운드(P2-4) ──────────────────────────────────────────────
+    Mutant(
+        # B5 — DB 되돌리기의 이름과 걸음을 일지에 적지 않는다
+        name="win-upgrade-restore-names-unrecorded",
+        path="src/remote_ci_monitor/win_upgrade.py",
+        old='    up.j.restore = ci.Restore(kept, "begin")\n',
+        new="    up.j.restore = None\n",
+        tests=(
+            "tests/test_m17_pr9_round4_upgrade.py::"
+            "test_r4_b5_the_names_are_written_before_the_database_is_touched_wm59",
+        ),
+    ),
+    Mutant(
+        # B5 — 보이는 일이 끝나도 일지의 걸음을 고치지 않는다
+        name="win-upgrade-restore-stage-unmarked",
+        path="src/remote_ci_monitor/win_installer_real.py",
+        old='                mark("displaced")\n',
+        new="                pass\n",
+        tests=(
+            "tests/test_m17_pr9_round4_upgrade.py::"
+            "test_r4_b5_every_visible_step_of_the_restore_can_be_cut_and_resumed_wm59",
+        ),
+    ),
+    Mutant(
+        # B5 — 쓰던 DB 의 곁파일(-wal · -shm)을 옆으로 치우지 않는다
+        name="win-upgrade-restore-sidecars-left",
+        path="src/remote_ci_monitor/win_installer_real.py",
+        old='    _SUFFIXES = ("", "-wal", "-shm")\n',
+        new='    _SUFFIXES = ("",)\n',
+        tests=(
+            "tests/test_m17_pr9_round4_upgrade.py::"
+            "test_r4_b5_every_visible_step_of_the_restore_can_be_cut_and_resumed_wm59",
+        ),
+    ),
+    Mutant(
+        # B5 — 백업의 머리글을 읽지 않고 쓰던 DB 를 옆으로 치운다
+        name="win-upgrade-restore-backup-unchecked",
+        path="src/remote_ci_monitor/win_installer_real.py",
+        old="        if rcm_setup.db_header_version(restoring) != version:\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_m17_pr9_round4_upgrade.py::"
+            "test_r4_b5_the_backup_is_checked_before_the_active_database_moves_wm59",
+            "tests/test_m17_pr9_round4_upgrade.py::"
+            "test_r4_b5_a_backup_of_another_version_is_not_put_back_wm59",
+        ),
+    ),
+    Mutant(
+        # B5 — 사본이 백업과 같은지 읽어 보지 않고 쓰던 DB 를 옆으로 치운다
+        name="win-upgrade-restore-copy-unverified",
+        path="src/remote_ci_monitor/win_installer_real.py",
+        old="        if restoring.read_bytes() != data:\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_m17_pr9_round4_upgrade.py::"
+            "test_r4_b5_a_torn_copy_of_the_backup_is_found_before_the_active_database_moves_wm59",
+        ),
+    ),
+    Mutant(
+        # B7 — 토큰 명령이 이 창의 환경(RCM_SERVER_* · PYTHON*)을 그대로 물려받는다
+        name="win-upgrade-token-env-inherited",
+        path="src/remote_ci_monitor/win_installer_real.py",
+        old="                env=clean_env(os.environ),\n",
+        new="                env=None,\n",
+        tests=(
+            "tests/test_m17_pr9_round4_upgrade.py::"
+            "test_r4_b7_the_token_command_gets_no_rcm_server_variables_wm56",
+        ),
+    ),
+    Mutant(
+        # B7 — 새 판의 서버 작업이 옮기기 앞의 설정 자리를 가리킨다
+        name="win-upgrade-server-task-old-config",
+        path="src/remote_ci_monitor/win_installer_real.py",
+        old=(
+            '            self.outer.final_config("server.toml")\n'
+            "            if version == self.current\n"
+            "            else self.live_config()\n"
+        ),
+        new="            self.live_config()\n",
+        tests=(
+            "tests/test_m17_pr9_round4_upgrade.py::"
+            "test_r4_b7_the_server_task_follows_the_config_of_the_place_after_the_move_wm56",
+        ),
+    ),
+    Mutant(
+        # B7 — 관리자 토큰이 프록시를 거쳐 나간다
+        name="win-upgrade-http-through-proxy",
+        path="src/remote_ci_monitor/win_installer_real.py",
+        old="        with loopback_only():\n            return super().status(secret)\n",
+        new="        return super().status(secret)\n",
+        tests=(
+            "tests/test_m17_pr9_round4_upgrade.py::"
+            "test_r4_b7_the_admin_token_goes_to_the_coordinator_without_a_proxy_or_a_redirect_wm56",
+        ),
+    ),
+    Mutant(
+        # B7 — 관리자 토큰이 리디렉트를 따라간다
+        name="win-upgrade-http-follows-redirects",
+        path="src/remote_ci_monitor/win_installer_real.py",
+        old="        return Client(self.url, secret, timeout=15.0, follow_redirects=False)\n",
+        new="        return Client(self.url, secret, timeout=15.0, follow_redirects=True)\n",
+        tests=(
+            "tests/test_m17_pr9_round4_upgrade.py::"
+            "test_r4_b7_the_admin_token_goes_to_the_coordinator_without_a_proxy_or_a_redirect_wm56",
+        ),
+    ),
+    Mutant(
+        # B8 — 쓰던 DB 가 이 판이 아는 것보다 새 판이어도 올린다(DB 를 거꾸로 옮긴다)
+        name="win-upgrade-newer-database-migrated-backward",
+        path="src/remote_ci_monitor/win_upgrade.py",
+        old="    if header is None or header <= known:\n",
+        new="    if True:\n",
+        tests=(
+            "tests/test_m17_pr9_round4_upgrade.py::"
+            "test_r4_b8_a_database_newer_than_the_target_is_never_migrated_backward_wm56",
+        ),
+    ),
+    Mutant(
+        # B9 — 멈춘 것을 보지 못해도 멈췄다고 한다(안 멈춘 작업 아래에서 DB 를 만진다)
+        name="win-upgrade-stop-unread-counts-as-stopped",
+        path="src/remote_ci_monitor/win_installer_real.py",
+        old="            return install._stopped(label)\n",
+        new="            install._stopped(label)\n            return True\n",
+        tests=(
+            "tests/test_m17_pr9_round4_upgrade.py::"
+            "test_r4_b9_stopping_the_task_never_opens_a_second_administrator_prompt_wm92",
+        ),
+    ),
+    Mutant(
+        # B9 — 새 판이 안 뜬 뒤 작업을 멈추지 못해도 DB 를 되돌린다
+        name="win-upgrade-failed-start-restores-while-the-task-runs",
+        path="src/remote_ci_monitor/win_upgrade.py",
+        old="    if not w.stop_task():  # 못 멈추면 DB 를 만지지 않는다",
+        new="    if False:  # 못 멈추면 DB 를 만지지 않는다",
+        tests=(
+            "tests/test_m17_pr9_round4_upgrade.py::"
+            "test_r4_b9_a_new_version_that_fails_while_the_task_cannot_be_stopped_changes_no_database_wm59",
+        ),
+    ),
+    Mutant(
+        # B9 — 되돌리기가 작업이 멈춘 것을 읽지 않고 DB 를 바꾼다
+        name="win-upgrade-restore-without-a-stopped-task",
+        path="src/remote_ci_monitor/win_installer_real.py",
+        old="            if not self.stop_task():\n                raise OSError",
+        new="            if False:\n                raise OSError",
+        tests=(
+            "tests/test_m17_pr9_round4_upgrade.py::"
+            "test_r4_b9_the_real_restore_asks_for_nothing_when_the_task_cannot_be_stopped_wm59",
+        ),
+    ),
+    Mutant(
+        # F3 — 워커가 등록됐는지 마지막에 읽지 않고 끝났다고 한다
+        name="win-installer-worker-registration-unchecked",
+        path="src/remote_ci_monitor/win_installer.py",
+        old='    if role == "worker" and not world.registered():\n',
+        new="    if False:\n",
+        tests=(
+            "tests/test_m17_pr9_round4_installer.py::"
+            "test_r4_f3_a_worker_that_never_registers_is_not_a_finished_install_wm181",
+        ),
+    ),
+    Mutant(
+        # F4 — 기록을 읽지 못해도 되돌리기가 망을 Public 으로 돌린다
+        name="win-installer-unread-network-record-reverts-all",
+        path="src/remote_ci_monitor/win_installer.py",
+        old="        keep_all = world.network_unreadable()\n",
+        new="        keep_all = False\n",
+        tests=(
+            "tests/test_m17_pr9_round4_installer.py::"
+            "test_r4_f4_a_record_that_cannot_be_read_never_sets_a_network_back_to_public_wm181",
+        ),
+    ),
+    Mutant(
+        # F4 — 이 서버의 인터페이스가 아닌 망도 되돌린 망으로 묻는다
+        name="win-installer-retired-network-any-interface",
+        path="src/remote_ci_monitor/win_installer_real.py",
+        old='        carried = [p for p in found if p.get("index") == index]\n',
+        new="        carried = found\n",
+        tests=(
+            "tests/test_m17_pr9_round4_installer.py::"
+            "test_r4_f4_a_network_on_another_interface_is_not_asked_about_wm181",
+        ),
+    ),
+    Mutant(
+        # F4 — 첫 설치에서도 은퇴한 망을 묻는다(`rcm setup` 의 같은 질문과 두 번이 된다)
+        name="win-installer-retired-network-asked-twice",
+        path="src/remote_ci_monitor/win_installer_real.py",
+        old="        if installed_version_of(xml, self.root) is None:\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_m17_pr9_round4_installer.py::"
+            "test_r4_f4_a_first_install_leaves_the_question_to_rcm_setup_wm181",
+        ),
+    ),
+    Mutant(
+        # G1 — 큐 목록 옆에 `queue_error` 가 있어도 빈 큐로 읽는다(진짜 상태 문서)
+        name="win-upgrade-queue-error-beside-a-list-ignored",
+        path="src/remote_ci_monitor/win_upgrade.py",
+        old='        if not isinstance(queue, list) or pool.get("queue_error"):\n',
+        new="        if not isinstance(queue, list):\n",
+        tests=(
+            "tests/test_m17_pr9_round4_status.py::"
+            "test_r4_g1_a_queue_error_beside_a_list_is_not_an_empty_queue_either_wm132",
+        ),
+    ),
+    Mutant(
+        # G1 — 올리는 중(uploading)인 되돌릴 수 없는 잡을 끝난 잡으로 센다(진짜 상태 문서)
+        name="win-upgrade-uploading-job-not-busy",
+        path="src/remote_ci_monitor/win_upgrade.py",
+        old='BUSY_JOB_STATES = ("running", "cancelling", "uploading")\n',
+        new='BUSY_JOB_STATES = ("running", "cancelling")\n',
+        tests=(
+            "tests/test_m17_pr9_round4_status.py::"
+            "test_r4_g1_a_running_irreversible_job_holds_the_end_until_it_has_finished_wm187",
+        ),
+    ),
+    Mutant(
+        # G1 — `sshd -T` 를 이 창의 환경으로 돌린다(어댑터)
+        name="win-sshd-t-inherits-the-environment",
+        path="src/remote_ci_monitor/win_real.py",
+        old=(
+            "            env=winapi.clean_environment(),\n"
+            "            creationflags=winapi.CREATE_NO_WINDOW,\n"
+            "        )\n"
+            "        if done.returncode != 0:\n"
+            '            raise OSError("sshd -T failed")\n'
+        ),
+        new=(
+            "            creationflags=winapi.CREATE_NO_WINDOW,\n"
+            "        )\n"
+            "        if done.returncode != 0:\n"
+            '            raise OSError("sshd -T failed")\n'
+        ),
+        tests=(
+            "tests/test_m17_pr9_round4_sshd.py::"
+            "test_r4_g1_sshd_t_runs_the_system_program_with_a_clean_environment_wm179",
+        ),
+    ),
+    Mutant(
+        # G1 — `sshd -T` 를 검색 경로로 찾는다(어댑터)
+        name="win-sshd-t-found-by-search-path",
+        path="src/remote_ci_monitor/win_real.py",
+        old='                str(self.system / "OpenSSH" / "sshd.exe"),\n',
+        new='                "sshd.exe",\n',
+        tests=(
+            "tests/test_m17_pr9_round4_sshd.py::"
+            "test_r4_g1_sshd_t_runs_the_system_program_with_a_clean_environment_wm179",
+        ),
+    ),
+    Mutant(
+        # G1 — `rcm.conf` 를 처음부터 최종 접근 목록으로 만들지 않고 보통 쓰기로 쓴다(어댑터)
+        name="win-sshd-conf-written-with-the-default-acl",
+        path="src/remote_ci_monitor/win_real.py",
+        old="            fd = winapi.create_file(path, _CONF_SDDL)\n",
+        new="            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC)\n",
+        tests=(
+            "tests/test_m17_pr9_round4_sshd.py::"
+            "test_r4_g1_a_new_sshd_is_narrowed_then_started_then_key_only_then_automatic_wm179",
+        ),
+    ),
+    Mutant(
+        # R1 HIGH-R2-1 WM172 — 도는 워커 작업을 쉬는지 보지 않고 바꾼다
+        name="win-worker-replaced-without-idle",
+        path="src/remote_ci_monitor/elevated.py",
+        old='if replaced and spec.role == "worker":',
+        new="if False:",
+        tests=(
+            "tests/test_m17_pr9_round5_elevated.py::"
+            "test_r3_high_r2_1_a_running_worker_is_not_replaced_while_it_works_wm172",
+        ),
+    ),
+    Mutant(
+        # R7 HIGH-13 WM101 — 끈 뒤 상태를 읽지 못해도 지나간다
+        name="win-move-unknown-state-passes",
+        path="src/remote_ci_monitor/win_move.py",
+        old="        if any(after[label] not in _KNOWN_STATES for label in present):\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_m17_pr9_round5_move.py::"
+            "test_r3_r7_a_task_that_reads_unknown_after_the_disable_stops_the_move_wm101",
+        ),
+    ),
+    Mutant(
+        # R7 HIGH-13 WM101 — 끝낸 작업이 멈췄다고 답하지 않아도 지나간다
+        name="win-move-end-state-unknown-passes",
+        path="src/remote_ci_monitor/win_move.py",
+        old="        if alive is None:\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_m17_pr9_round5_move.py::"
+            "test_r3_r7_an_end_that_is_accepted_but_never_reads_stopped_stops_the_move_wm101",
+        ),
+    ),
+    Mutant(
+        # R2 HIGH-R2-2 WM132 — 멈춘 것을 보지 못했는데 일지에 바꿨다고 적는다
+        name="win-upgrade-switched-without-seeing-the-stop",
+        path="src/remote_ci_monitor/win_upgrade.py",
+        old="        if seen_stopped:\n",
+        new="        if True:\n",
+        tests=(
+            "tests/test_m17_pr9_round5_upgrade.py::"
+            "test_r3_high_r2_2_a_stop_that_was_not_seen_leaves_the_journal_at_stopping_wm132",
+        ),
+    ),
+    Mutant(
+        # R2 HIGH-R2-2 WM132 — 바꿨다는 걸음을 믿고 옛 서비스가 도는데도 다시 비우지 않는다
+        name="win-upgrade-switched-resume-trusts-the-stage",
+        path="src/remote_ci_monitor/win_upgrade.py",
+        old='    if up.j.stage in ("stopping", "switched"):',
+        new='    if up.j.stage == "stopping":',
+        tests=(
+            "tests/test_m17_pr9_round5_upgrade.py::"
+            "test_r3_high_r2_2_a_switched_journal_with_the_old_version_running_drains_again_wm132",
+        ),
+    ),
+    Mutant(
+        # R3 HIGH-R2-3 WM164 — DB 를 치우기 전에 서버 작업을 꺼 두지 않는다
+        name="win-upgrade-restore-task-not-held",
+        path="src/remote_ci_monitor/win_upgrade.py",
+        old="        if not w.hold_task():",
+        new="        if False:",
+        tests=(
+            "tests/test_m17_pr9_round5_upgrade.py::"
+            "test_r3_high_r2_3_a_task_that_cannot_be_held_off_stops_the_restore_wm164",
+        ),
+    ),
+    Mutant(
+        # R3 HIGH-R2-3 WM164 — 옛 DB 판을 모르는데 옛 빌드를 띄운다
+        name="win-upgrade-unknown-header-starts-old",
+        path="src/remote_ci_monitor/win_upgrade.py",
+        old="    if up.j.db_user_version is None or w.db_header()",
+        new="    if up.j.db_user_version is not None and w.db_header()",
+        tests=(
+            "tests/test_m17_pr9_round5_upgrade.py::"
+            "test_r3_high_r2_3_an_unknown_database_header_never_starts_the_old_build_wm164",
+        ),
+    ),
+    Mutant(
+        # MED-R2-4 WM187 — 큐를 멈춘 이름을 토큰 폐기와 함께 잃는다
+        name="win-upgrade-pause-owner-not-kept",
+        path="src/remote_ci_monitor/win_upgrade.py",
+        old="        self.j.pause_owners.append(name)  # 큐가",
+        new="        pass  # 큐가",
+        tests=(
+            "tests/test_m17_pr9_round5_upgrade.py::"
+            "test_r3_med_r2_4_a_failed_resume_keeps_the_pause_owner_for_the_retry_wm187",
+        ),
+    ),
+    Mutant(
+        # R7 HIGH-10 WM132 — 모르는 잡 상태를 끝난 잡으로 센다
+        name="win-upgrade-unknown-row-state-counts-as-idle",
+        path="src/remote_ci_monitor/win_upgrade.py",
+        old='row.get("state") not in core_model.ALL_STATES',
+        new='not isinstance(row.get("state"), str)',
+        tests=(
+            "tests/test_m17_pr9_round5_upgrade.py::"
+            "test_r3_r7_a_queue_row_with_a_state_rcm_does_not_know_is_not_idle_wm132",
+        ),
+    ),
+    Mutant(
+        # R7 HIGH-10 WM132 — 풀이 하나도 없는 문서를 비운 큐로 본다
+        name="win-upgrade-empty-pools-is-drained",
+        path="src/remote_ci_monitor/win_upgrade.py",
+        old="    if not isinstance(pools, list) or not pools:",
+        new="    if not isinstance(pools, list):",
+        tests=(
+            "tests/test_m17_pr9_round5_upgrade.py::"
+            "test_r3_r7_an_empty_pool_list_is_not_a_drained_queue_wm132",
+        ),
+    ),
+    Mutant(
+        # R7 HIGH-10 WM132 — 비우는 동안 큐가 풀려도 다시 멈추지 않는다
+        name="win-upgrade-resumed-queue-ignored-while-draining",
+        path="src/remote_ci_monitor/win_upgrade.py",
+        old="        if _paused_by(status) is None:  # 기다리는 사이",
+        new="        if False:  # 기다리는 사이",
+        tests=(
+            "tests/test_m17_pr9_round5_upgrade.py::"
+            "test_r3_r7_a_queue_that_is_no_longer_paused_is_paused_again_during_the_drain_wm132",
+        ),
+    ),
+    Mutant(
+        # R3 HIGH-R2-5 WM167 — 승격된 키 받기가 워커 상태 파일을 쓴다(링크를 따라간다)
+        name="win-elevated-fetch-writes-worker-state",
+        path="src/remote_ci_monitor/ssh_offer.py",
+        old="            if record:  # mutcheck: win-elevated-fetch-writes-worker-state\n",
+        new="            if True:\n",
+        tests=(
+            "tests/test_m17_pr9_round5_fetch.py::"
+            "test_r3_high_r2_5_a_fetch_that_records_nothing_leaves_the_state_file_alone_wm167",
+        ),
+    ),
+    Mutant(
+        # R3 HIGH-R2-5 WM167 — 승격된 쪽에 `record=False` 를 주지 않는다
+        name="win-elevated-fetch-asks-for-state-writing",
+        path="src/remote_ci_monitor/win_real.py",
+        old="offer.fetch_main_key(cleanup=False, record=False)",
+        new="offer.fetch_main_key(cleanup=False)",
+        tests=(
+            "tests/test_m17_pr9_round5_fetch.py::"
+            "test_r3_high_r2_5_the_elevated_fetch_asks_for_no_worker_state_to_be_written_wm167",
+        ),
+    ),
+    Mutant(
+        # R3 HIGH-R2-5 WM167 — 설치기가 요청 뒤에 대기 상태를 적지 않는다
+        name="win-installer-pending-state-not-committed",
+        path="src/remote_ci_monitor/win_installer.py",
+        old='        and request.admin_key.action == "fetch"\n',
+        new="        and False\n",
+        tests=(
+            "tests/test_m17_pr9_round5_fetch.py::"
+            "test_r3_high_r2_5_the_installer_commits_the_pending_state_after_the_key_was_written_wm167",
+        ),
+    ),
+    Mutant(
+        # R4 HIGH-R2-6 WM157 — CRLF 로 저장된 rcm 줄을 알아보지 못한다
+        name="win-key-crlf-line-not-recognised",
+        path="src/remote_ci_monitor/admin_key.py",
+        old='        body = raw[:-1] if raw.endswith("\\r") else raw\n',
+        new="        body = raw\n",
+        tests=(
+            "tests/test_m17_pr9_round5_key.py::"
+            "test_r3_high_r2_6_the_managed_line_is_removed_with_either_line_ending_wm157",
+        ),
+    ),
+    Mutant(
+        # R4 HIGH-R2-6 WM157 — 기록한 지문이 아닌 같은 짝의 줄도 뺀다
+        name="win-key-remove-ignores-the-fingerprint",
+        path="src/remote_ci_monitor/admin_key.py",
+        old=(
+            "            and (fingerprint is None or "
+            "sf.key_fingerprint(got.public_key) == fingerprint)\n"
+        ),
+        new="            and True\n",
+        tests=(
+            "tests/test_m17_pr9_round5_key.py::"
+            "test_r3_high_r2_6_a_line_of_the_pair_with_another_fingerprint_is_left_alone_wm157",
+        ),
+    ),
+    Mutant(
+        # R4 HIGH-R2-6 WM157 — 뺀 줄이 아직 보이는데도 성공으로 센다
+        name="win-key-remove-absence-unverified",
+        path="src/remote_ci_monitor/admin_key.py",
+        old="    if managed_span(back, pair_id, fingerprint) is not None or guarded is not True:\n",
+        new="    if guarded is not True:\n",
+        tests=(
+            "tests/test_m17_pr9_round5_key.py::"
+            "test_r3_high_r2_6_a_line_still_there_after_the_write_keeps_the_record_wm157",
+        ),
+    ),
+    Mutant(
+        # R5 HIGH-R2-7 WM54 — PR8 의 Windows 판정이 믿을 수 없다 해도 첫 메인이 된다
+        name="win-installer-first-main-verdict-ignored",
+        path="src/remote_ci_monitor/win_installer.py",
+        old="    if not reliable:\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_m17_pr9_round5_installer.py::"
+            "test_r3_high_r2_7_an_unreliable_windows_verdict_does_not_make_a_first_main_med10",
+        ),
+    ),
+    Mutant(
+        # R5 N1 WM54 — 메인이면서 워커인 `coordinator-worker` 이름을 메인으로 읽지 않는다
+        name="win-installer-combined-role-name-ignored",
+        path="src/remote_ci_monitor/win_installer.py",
+        old="core_setup.SERVER_ROLES or role == ",
+        new='("server", "coordinator") or role == ',
+        tests=(
+            "tests/test_m17_pr9_round5_installer.py::"
+            "test_r3_n1_the_real_combined_role_keeps_this_computer_a_coordinator_med10",
+        ),
+    ),
+    Mutant(
+        # R5 MED-R2-6 WM56 — 대기 중인 올리기 일지가 있어도 역할부터 찾는다
+        name="win-installer-journal-dispatched-after-role",
+        path="src/remote_ci_monitor/win_installer.py",
+        old="    if layout.upgrade_journal is not None:  # 올리기 일지는 역할을 찾기 전에",
+        new="    if False:  # 올리기 일지는 역할을 찾기 전에",
+        tests=(
+            "tests/test_m17_pr9_round5_installer.py::"
+            "test_r3_med_r2_6_a_pending_upgrade_journal_is_recovered_before_the_role_is_chosen_med10",
+        ),
+    ),
+    Mutant(
+        # R6 HIGH-17 WM179 — 정책을 확인하기 전에 sshd 를 한 번 띄운다
+        name="win-sshd-started-before-the-policy-is-verified",
+        path="src/remote_ci_monitor/win_sshd.py",
+        old="        world.generate_host_keys()  #",
+        new="        world.service_start()  #",
+        tests=(
+            "tests/test_m17_pr9_round5_sshd.py::"
+            "test_r3_high_17_sshd_is_not_started_before_the_key_only_policy_is_verified_wm179",
+        ),
+    ),
+    Mutant(
+        # R6 HIGH-17 WM179 — 호스트 키를 만들지 않아 `sshd -T` 가 돌 수 없다
+        name="win-sshd-host-keys-not-made",
+        path="src/remote_ci_monitor/win_sshd.py",
+        old="        world.generate_host_keys()  #",
+        new="        pass  #",
+        tests=(
+            "tests/test_m17_pr9_round5_sshd.py::"
+            "test_r3_high_17_the_host_keys_are_made_before_sshd_t_needs_them_wm179",
+        ),
+    ),
+    Mutant(
+        # R6 HIGH-17 WM179 — 방화벽 규칙이 없어도 그대로 띄운다
+        name="win-sshd-missing-firewall-rule-passes",
+        path="src/remote_ci_monitor/win_sshd.py",
+        old='            "reach sshd; sshd was not started"\n        )\n        return False\n',
+        new='            "reach sshd; sshd was not started"\n        )\n        return True\n',
+        tests=(
+            "tests/test_m17_pr9_round5_sshd.py::"
+            "test_r3_high_17_a_missing_firewall_rule_is_a_failure_and_sshd_stays_stopped_wm179",
+        ),
+    ),
+    Mutant(
+        # R3 HIGH-R2-4 WM131 — 프로필 밖의 데이터 폴더에도 승격된 잠금을 만든다
+        name="win-move-lock-outside-the-profile",
+        path="src/remote_ci_monitor/win_real.py",
+        old="        if _dirs_problem(dirs, home) is not None:",
+        new="        if False:",
+        tests=(
+            "tests/test_m17_pr9_round5_locks.py::"
+            "test_r3_high_r2_4_a_data_folder_outside_the_profile_gets_no_lock_and_no_folder_wm131",
+            "tests/test_m17_pr9_round6_locks.py::"
+            "test_r4_high_r3_3_a_data_folder_behind_a_link_inside_the_profile_gets_no_lock",
+        ),
+    ),
+    Mutant(
+        # R3 HIGH-R2-4 WM131 — 링크인 세션 폴더 안의 잠금을 쥔다
+        name="win-move-lock-follows-a-session-link",
+        path="src/remote_ci_monitor/win_real.py",
+        old="                    if _is_reparse(child):\n",
+        new="                    if False:\n",
+        tests=(
+            "tests/test_m17_pr9_round5_locks.py::"
+            "test_r3_high_r2_4_a_session_folder_that_is_a_link_is_not_entered_wm131",
+        ),
+    ),
+    Mutant(
+        # R3 MED-R2-3 WM131 — 같은 앞단 잠금을 두 손잡이로 쥔다
+        name="win-move-front-lock-taken-twice",
+        path="src/remote_ci_monitor/win_real.py",
+        old="            if key in taken:\n                return True\n",
+        new="            if False:\n                return True\n",
+        tests=(
+            "tests/test_m17_pr9_round5_locks.py::"
+            "test_r3_med_r2_3_an_existing_front_lock_is_taken_once_not_twice_wm131",
+        ),
+    ),
+    Mutant(
+        # R3 HIGH-R2-4 WM131 — 승격된 옮기기가 데이터 폴더 확인 없이 잠근다
+        name="win-move-elevated-skips-the-data-folder-check",
+        path="src/remote_ci_monitor/win_real.py",
+        old="    return _dirs_problem(_data_dirs(home, root, config), home)\n",
+        new="    return None\n",
+        tests=(
+            "tests/test_m17_pr9_round5_locks.py::"
+            "test_r3_high_r2_4_a_move_with_a_data_folder_outside_the_profile_is_refused_with_a_line_wm131",
+        ),
+    ),
+    Mutant(
+        # R3 MED-R2-1 WM167 — 키 요청의 프로필을 비어 있는 요청 SID 로 푼다
+        name="win-apply-key-profile-from-the-empty-request-sid",
+        path="src/remote_ci_monitor/elevated.py",
+        old='sid = self.world.token_sid() if self.req.mode == "key" else self.req.user_sid',
+        new="sid = self.req.user_sid",
+        tests=(
+            "tests/test_m17_pr9_round5_applykey.py::"
+            "test_r3_med_r2_1_the_apply_ssh_key_request_resolves_the_profile_from_the_verified_"
+            "token_wm167",
+        ),
+    ),
+    Mutant(
+        # R3 N2 — 프로필 경로의 다른 % 변수도 사용자 환경으로 푼다
+        name="win-profile-path-expands-any-variable",
+        path="src/remote_ci_monitor/winapi.py",
+        old='    if "%" in out:\n        raise OSError("the',
+        new='    out = os.path.expandvars(out)\n    if False:\n        raise OSError("the',
+        tests=("tests/test_m17_pr9_round5_profile.py::test_r3_n2_any_other_percent_is_refused",),
+    ),
+    Mutant(
+        # R3 N2 — `%SystemDrive%` 를 시스템이 아닌 환경 변수로 푼다
+        name="win-profile-path-system-drive-from-the-environment",
+        path="src/remote_ci_monitor/winapi.py",
+        old='    swaps = {"%systemdrive%": drive,',
+        new='    swaps = {"%systemdrive%": os.environ.get("SystemDrive", drive),',
+        tests=(
+            "tests/test_m17_pr9_round5_profile.py::"
+            "test_r3_n2_the_system_variables_are_expanded_from_the_system_not_the_environment",
+        ),
+    ),
+    Mutant(
+        # R3 N2 — 상대 경로도 받는다
+        name="win-profile-path-relative-accepted",
+        path="src/remote_ci_monitor/winapi.py",
+        old="    if not ntpath.isabs(out) or not ntpath.splitdrive(out)[0]:\n",
+        new="    if False:\n",
+        tests=("tests/test_m17_pr9_round5_profile.py::test_r3_n2_a_relative_path_is_refused",),
+    ),
+    Mutant(
+        # R3 MED-R2-7 WM142 — 고른 망을 `keep` 에 싣지 않아 되돌리기가 Public 으로 돌린다
+        name="win-installer-kept-network-not-in-keep",
+        path="src/remote_ci_monitor/win_installer.py",
+        old="                network = keep = (retired,)",
+        new="                network = (retired,)",
+        tests=(
+            "tests/test_m17_pr9_round5_network.py::"
+            "test_r3_med_r2_7_the_kept_network_goes_through_request_keep_wm142",
+        ),
+    ),
+    Mutant(
+        # R3 MED-R2-7 WM142 — 올리는 요청이 메인의 포트를 싣지 않는다
+        name="win-installer-coordinator-port-not-carried",
+        path="src/remote_ci_monitor/win_installer_real.py",
+        old="                port = self._server_port()  #",
+        new="                port = None  #",
+        tests=(
+            "tests/test_m17_pr9_round5_network.py::"
+            "test_r3_med_r2_7_the_coordinator_request_carries_the_servers_real_port_wm142",
+        ),
+    ),
+    Mutant(
+        # R3 MED-R2-7 WM142 — 되돌렸다는 기록 없이 표시만 지운다
+        name="win-installer-revert-mark-cleared-unrecorded",
+        path="src/remote_ci_monitor/win_installer_real.py",
+        old="        rcm_setup.record_reverted()\n        rcm_setup.clear_revert()\n",
+        new="        rcm_setup.clear_revert()\n",
+        tests=(
+            "tests/test_m17_pr9_round5_network.py::"
+            "test_r3_med_r2_7_the_revert_is_recorded_before_the_mark_is_deleted_wm142",
+        ),
+    ),
+    Mutant(
+        # R3 MED-R2-2 — 대기 서버 작업은 프로그램 경로만 달라도 바꾸지 못한다
+        name="win-prepared-standby-task-not-replaceable",
+        path="src/remote_ci_monitor/setup.py",
+        old="        replace=True,  # 다시 깔면 프로그램 경로만 바뀐 대기 작업은 RC15 로 바꾼다",
+        new="        replace=False,  # 다시 깔면 프로그램 경로만 바뀐 대기 작업은 RC15 로 바꾼다",
+        tests=(
+            "tests/test_m17_pr9_round5_prepare.py::"
+            "test_r3_med_r2_2_the_prepared_standby_task_may_be_replaced_when_only_the_program_differs",
+            "tests/test_m17_pr9_round5_prepare.py::"
+            "test_r3_med_r2_2_a_second_install_replaces_the_standby_program_and_keeps_its_arguments",
+        ),
+    ),
+    Mutant(
+        # R3 MED-R2-2 — 작업을 바꾸기 전에 모두 살피지 않는다
+        name="win-tasks-not-checked-before-the-first-is-changed",
+        path="src/remote_ci_monitor/elevated.py",
+        old="        if len(req.tasks) + len(req.prepare) > 1:",
+        new="        if False:",
+        tests=(
+            "tests/test_m17_pr9_round5_prepare.py::"
+            "test_r3_med_r2_2_both_tasks_are_checked_before_either_is_changed",
+        ),
+    ),
+    Mutant(
+        # R3 MED-R2-5 WM118 — 두 자리에 다 있을 때 런타임과 달리 옛 자리를 싣는다
+        name="win-move-final-path-both-present-names-the-old",
+        path="src/remote_ci_monitor/win_move.py",
+        old="    if not os.path.lexists(old) or os.path.lexists(new):\n",
+        new="    if os.path.lexists(new):\n        return old\n    if not os.path.lexists(old):\n",
+        tests=(
+            "tests/test_m17_pr9_round5_finalpath.py::"
+            "test_r3_med_r2_5_both_copies_present_name_the_new_one_like_the_runtime_wm118",
+        ),
+    ),
+    Mutant(
+        # R3 MED-R2-5 WM118 — 옮기지 않는 요청에도 옮길 것으로 짐작한 새 자리를 싣는다
+        name="win-move-final-path-ignores-the-scheduled-decision",
+        path="src/remote_ci_monitor/win_move.py",
+        old="    if scheduled is False:\n        return old\n",
+        new="",
+        tests=(
+            "tests/test_m17_pr9_round5_finalpath.py::"
+            "test_r3_med_r2_5_a_move_that_is_not_scheduled_names_the_runtime_choice_wm118",
+        ),
+    ),
+    Mutant(
+        # R3 MED-R2-5 WM118 — 설치기가 요청의 옮기기 결정을 final_path 에 알리지 않는다
+        name="win-installer-final-config-ignores-the-request-decision",
+        path="src/remote_ci_monitor/win_installer_real.py",
+        old=", scheduled=self.move_scheduled()",
+        new="",
+        tests=(
+            "tests/test_m17_pr9_round5_finalpath.py::"
+            "test_r3_med_r2_5_an_unrelated_folder_in_the_new_root_does_not_schedule_a_move_wm118",
+        ),
+    ),
+    Mutant(
+        name="win-worker-restart-ends-the-new-worker",
+        path="src/remote_ci_monitor/elevated.py",
+        old='if restart and label in self.quiesced and state == "Running":',
+        new="if False:",
+        tests=(
+            "tests/test_m17_pr9_round6_elevated.py::"
+            "test_r4_high_r3_1_a_replacement_that_started_by_itself_is_not_ended_again",
+        ),
+    ),
+    Mutant(
+        name="win-worker-restart-without-idle",
+        path="src/remote_ci_monitor/elevated.py",
+        old='if restart and state == "Running" and not label.endswith(".server"):',
+        new="if False:",
+        tests=(
+            "tests/test_m17_pr9_round6_elevated.py::"
+            "test_r4_high_r3_1_a_restart_of_an_unchanged_busy_worker_waits_for_it_to_rest",
+        ),
+    ),
+    Mutant(
+        name="win-upgrade-stopping-ends-the-new-version",
+        path="src/remote_ci_monitor/win_upgrade.py",
+        old='if up.j.stage == "stopping" and up.w.wait_healthy(up.j.to):',
+        new="if False:",
+        tests=(
+            "tests/test_m17_pr9_round6_upgrade.py::"
+            "test_r4_high_r3_2_a_stopping_retry_whose_new_version_runs_does_not_end_it",
+        ),
+    ),
+    Mutant(
+        name="win-lock-dirs-read-again-after-the-check",
+        path="src/remote_ci_monitor/win_real.py",
+        old="        for data in dirs:\n            if not data.is_dir():",
+        new=(
+            "        for data in _data_dirs(home, root, config):\n            if not data.is_dir():"
+        ),
+        tests=(
+            "tests/test_m17_pr9_round6_locks.py::"
+            "test_r4_high_r3_3_the_data_folders_are_read_once_and_that_list_is_the_one_locked",
+        ),
+    ),
+    Mutant(
+        name="win-lock-file-link-or-outside-taken",
+        path="src/remote_ci_monitor/win_real.py",
+        old="if _is_reparse(path) or not _under(path, home):",
+        new="if False:",
+        tests=(
+            "tests/test_m17_pr9_round6_locks.py::"
+            "test_r4_high_r3_3_a_handover_lock_that_is_a_link_is_not_taken",
+            "tests/test_m17_pr9_round6_locks.py::"
+            "test_r4_high_r3_3_a_lock_file_outside_the_profile_is_not_taken",
+        ),
+    ),
+    Mutant(
+        name="win-admin-key-rotation-finds-only-lf-line",
+        path="src/remote_ci_monitor/admin_key.py",
+        old=(
+            "        span = (  # 짝이 달라도 rcm 줄은 하나뿐이다\n"
+            "            managed_span(text, previous_pair or key.pair_id, previous_fingerprint)\n"
+            "            or managed_span(text, key.pair_id)\n"
+            "            or managed_span(text)\n"
+            "        )\n"
+        ),
+        new="        span = None\n",
+        tests=(
+            "tests/test_m17_pr9_round6_key.py::"
+            "test_r4_high_r3_4_the_elevated_rotation_leaves_one_line_and_removal_leaves_none",
+        ),
+    ),
+    Mutant(
+        name="win-admin-key-old-line-unchecked",
+        path="src/remote_ci_monitor/admin_key.py",
+        old="if managed_span(back, previous_pair, previous_fingerprint) is not None:",
+        new="if False:",
+        tests=(
+            "tests/test_m17_pr9_round6_key.py::"
+            "test_r4_high_r3_4_the_record_is_not_updated_while_the_old_key_is_still_authorized",
+        ),
+    ),
+    Mutant(
+        name="win-admin-key-other-fingerprint-is-absence",
+        path="src/remote_ci_monitor/admin_key.py",
+        old="if managed_span(text, pair_id) is not None:  # 같은 짝의 줄인데 다른 키다",
+        new="if False:",
+        tests=(
+            "tests/test_m17_pr9_round6_key.py::"
+            "test_r4_s_med_2_a_line_of_the_pair_with_another_fingerprint_is_a_failure_not_absence",
+        ),
+    ),
+    Mutant(
+        name="win-installer-auto-main-not-rechecked",
+        path="src/remote_ci_monitor/win_installer_real.py",
+        old="        parsed.installer_auto = bool(",
+        new="        parsed.installer_auto = False and bool(",
+        tests=(
+            "tests/test_m17_pr9_round6_firstmain.py::"
+            "test_r4_high_r3_5_the_installer_marks_an_automatic_first_main",
+        ),
+    ),
+    Mutant(
+        name="win-installer-auto-main-redo-loops",
+        path="src/remote_ci_monitor/setup.py",
+        old='if getattr(original, "installer_auto", False):',
+        new="if False:",
+        tests=(
+            "tests/test_m17_pr9_round6_firstmain.py::"
+            "test_r4_high_r3_5_a_main_that_appears_before_the_write_stops_the_installers_setup",
+        ),
+    ),
+    Mutant(
+        name="win-sshd-folder-acl-unchecked",
+        path="src/remote_ci_monitor/win_real.py",
+        old=(
+            "        if why:\n"
+            '            raise OSError(f"the folder {folder} is not safe for OpenSSH'
+        ),
+        new=(
+            "        if False:\n"
+            '            raise OSError(f"the folder {folder} is not safe for OpenSSH'
+        ),
+        tests=(
+            "tests/test_m17_pr9_round6_sshd.py::"
+            "test_r4_high_r3_6_the_default_config_is_not_written_into_a_folder_users_can_write",
+            "tests/test_m17_pr9_round6_sshd.py::"
+            "test_r4_high_r3_6_host_keys_are_not_made_in_an_unsafe_folder",
+        ),
+    ),
+    Mutant(
+        name="win-key-file-read-unprotected",
+        path="src/remote_ci_monitor/win_real.py",
+        old="if os.path.lexists(self.path) and self.protected() is not True:",
+        new="if False:",
+        tests=(
+            "tests/test_m17_pr9_round6_sshd.py::"
+            "test_r4_high_5_an_unsafe_existing_key_file_is_not_read_into_the_new_one",
+        ),
+    ),
+    Mutant(
+        name="win-sshd-folder-link-unchecked",
+        path="src/remote_ci_monitor/win_real.py",
+        old=(
+            "        if not folder.is_dir() or _is_reparse(folder):\n"
+            '            raise OSError(f"the folder {folder} is not a plain folder")'
+        ),
+        new=(
+            "        if not folder.is_dir():\n"
+            '            raise OSError(f"the folder {folder} is not a plain folder")'
+        ),
+        tests=(
+            "tests/test_m17_pr9_round6_sshd.py::"
+            "test_r4_high_r3_6_a_folder_that_is_a_link_gets_no_config_and_no_keys",
+        ),
+    ),
+    Mutant(
+        name="win-task-program-name-not-pinned",
+        path="src/remote_ci_monitor/elevated.py",
+        old="                return parts[2] in _KEEPER_EXES",
+        new="                return True",
+        tests=(
+            "tests/test_m17_pr9_round6_task.py::"
+            "test_r4_high_15_a_program_that_is_not_rcms_python_stops_the_move_untouched",
+        ),
+    ),
+    Mutant(
+        name="win-hold-task-not-verified",
+        path="src/remote_ci_monitor/win_installer_real.py",
+        old="        if not self.task_is_ours(label):",
+        new="        if False:",
+        tests=(
+            "tests/test_m17_pr9_round6_task.py::"
+            "test_r4_high_15_hold_task_does_not_disable_a_task_that_is_not_rcms",
+        ),
+    ),
+    Mutant(
+        name="win-apply-key-pending-not-committed",
+        path="src/remote_ci_monitor/setup.py",
+        old="            world.commit_admin_pending(config)",
+        new="            pass",
+        tests=(
+            "tests/test_m17_pr9_round6_pending.py::"
+            "test_r4_med_2_apply_ssh_key_commits_the_new_pending_fingerprint",
+        ),
+    ),
+    Mutant(
+        name="win-pending-state-without-the-known-server",
+        path="src/remote_ci_monitor/ssh_offer.py",
+        old='"server": old.get("server") or server,',
+        new='"server": old.get("server", ""),',
+        tests=(
+            "tests/test_m17_pr9_round6_pending.py::"
+            "test_r4_s_med_3_the_pending_state_without_a_prior_one_carries_the_known_server",
+        ),
+    ),
+    Mutant(
+        name="win-quiesce-trusts-a-disabled-task",
+        path="src/remote_ci_monitor/elevated.py",
+        old='if state == "Disabled" and win_move.alive(',
+        new="if False and win_move.alive(",
+        tests=(
+            "tests/test_m17_pr9_round6_elevated.py::"
+            "test_r4_s_med_1_a_disabled_task_with_a_live_instance_is_not_treated_as_stopped",
+        ),
+    ),
+    Mutant(
+        name="win-upgrade-failed-restore-silent",
+        path="src/remote_ci_monitor/win_upgrade.py",
+        old='"rcm-install: the server task stays turned off until you run this line again; "',
+        new='"rcm-install: "',
+        tests=(
+            "tests/test_m17_pr9_round6_upgrade.py::"
+            "test_r4_s_med_5_a_failed_restore_says_the_server_task_stays_off",
+        ),
+    ),
+    Mutant(
+        name="win-installer-journal-overrides-explicit-role",
+        path="src/remote_ci_monitor/win_installer.py",
+        old='if args.role == "worker" or args.server or args.pair:',
+        new="if False:",
+        tests=(
+            "tests/test_m17_pr9_round6_firstmain.py::"
+            "test_r4_s_med_4_a_pending_upgrade_journal_refuses_a_conflicting_explicit_role",
+        ),
+    ),
+    Mutant(
+        name="win-move-skips-the-appdata-link-check",
+        path="src/remote_ci_monitor/win_move.py",
+        old="    if inside:  # 프로필 아래의 `AppData` 같은 가운데 마디도 본다(HIGH-3)",
+        new="    if False:",
+        tests=(
+            "tests/test_m17_pr9_round6_move.py::"
+            "test_r4_high_3_an_appdata_link_between_the_profile_and_local_stops_the_move",
+        ),
+    ),
+    Mutant(
+        name="win-move-handover-lock-not-taken-before-end",
+        path="src/remote_ci_monitor/win_move.py",
+        old="    early = take() if take is not None else True",
+        new="    early = True",
+        tests=(
+            "tests/test_m17_pr9_round6_move.py::"
+            "test_r4_high_14_a_held_handover_lock_stops_the_move_before_any_task_is_touched",
+            "tests/test_m17_pr9_round6_move.py::"
+            "test_r4_high_14_the_quiesce_path_takes_the_handover_lock_first",
         ),
     ),
 )

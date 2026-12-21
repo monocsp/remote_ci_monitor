@@ -22,9 +22,9 @@ from __future__ import annotations
 import argparse
 import contextlib
 import getpass
+import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import time
@@ -38,7 +38,7 @@ from . import paths, setup, winapi, winfiles
 from .config import ConfigError, WorkerConfig, load_worker_config, user_config_dir
 from .core import doctor as dc
 from .core import setup as core
-from .core import winrules
+from .core import winrules, wintools
 
 LABEL = core.default_label(dc.ROLE_WORKER) or ""
 #: 코디네이터 화면의 풀 칸은 `default` 로 열린다. 그대로 두면 남의 잡이 이 컴퓨터로 온다
@@ -98,6 +98,12 @@ def _processes() -> list[Process]:
                 winapi.close_handle(handle)
         found.append(Process(pid, parent, path, created))
     return found
+
+
+def _winget() -> str | None:
+    """`%LOCALAPPDATA%` 아래 WindowsApps 의 `winget.exe` 하나만 본다. 없으면 None."""
+    path = wintools.winget_path(os.environ)
+    return path if path is not None and os.path.isfile(path) else None
 
 
 def _registry() -> Any:
@@ -261,7 +267,8 @@ class World:
     account_sid: Callable[[str], str] = winapi.account_sid
     processes: Callable[[], list[Process]] = _processes
     service_path: Callable[[], str] = _service_path
-    which: Callable[[str], str | None] = shutil.which
+    #: winget 의 절대 경로 — PATH 로 찾지 않는다(`wintools.winget_path`, WM109)
+    winget: Callable[[], str | None] = lambda: _winget()
     run: Callable[[str, str], int | None] = _run
     rcm: Callable[..., int] = _rcm
     ask_code: Callable[[], str] = _ask_code
@@ -277,6 +284,10 @@ class World:
     token_rejected: Callable[[WorkerConfig], bool] = _token_rejected
     clock: Callable[[], float] = time.monotonic
     sleep: Callable[[float], None] = time.sleep
+    #: 짝지은 뒤 도구 목록을 읽는다(§4.7 의 6)
+    doctor: Callable[[str, Path], dict[str, Any] | None] = lambda python, config: _doctor(
+        python, config
+    )
 
     def say(self, text: str = "") -> None:
         self.out.write(f"{text}\n")
@@ -336,7 +347,7 @@ def find_git(world: World) -> None:
         world.info("git is there")
         return
     world.info("installing Git for Windows for this account")
-    winget = world.which("winget")
+    winget = world.winget()
     if winget is not None:
         world.run(winget, WINGET_GIT)
     if _has_git(world):
@@ -807,6 +818,7 @@ def install(args: argparse.Namespace, world: World) -> None:
     keep_running(world, cfg, config, staged, folder / "venv")
     world.step("Reading everything back")
     wait_registered(world, cfg)
+    install_tools(world, config)
 
     task = core.task_lines(LABEL, staged)
     for text in (
@@ -824,6 +836,43 @@ def install(args: argparse.Namespace, world: World) -> None:
         f"  The program is in {folder}, the settings (with a token) in {config.parent}.",
     ):
         world.say(text)
+
+
+def _doctor(python: str, config: Path, role: str = "worker") -> dict[str, Any] | None:
+    """`rcm doctor --json --role <역할>` 의 문서. 못 돌리거나 JSON 이 아니면 None. 기본은 워커다."""
+    argv = [python, "-I", "-X", "utf8", "-m", "remote_ci_monitor.cli", "doctor", "--json"]
+    argv += ["--role", role, "--config", str(config)]
+    try:
+        done = subprocess.run(
+            argv,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=120,
+            check=False,
+            encoding="utf-8",
+            errors="replace",
+        )
+        doc = json.loads(done.stdout)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    return doc if isinstance(doc, dict) else None
+
+
+def install_tools(world: World, config: Path, *, own_config: bool = False) -> list[str]:
+    """§4.7 의 6: 짝지은 뒤 메인이 말한 도구를 승격 없이 설치한다(4.11, 결정 774). 짝짓기로 메인의
+    신원을 확인한 문서만 받는다 — 처음 컴퓨터가 메인이 되는 경우는 자기 설정(`own_config`)이다. 도구
+    설치는 어느 경우에도 설치의 실패가 아니다: 못 한 것은 칠 명령으로 요약에 든다."""
+    from . import win_tools
+
+    world.step("Tools")
+    doc = world.doctor(world.python, config)
+    if doc is None:
+        world.info("the tools were not looked at: rcm doctor did not answer")
+        return []
+    out = win_tools.install_prerequisites(doc, own_config=own_config)
+    for line in out.summary:
+        world.info(line)
+    return list(out.summary)
 
 
 def build_parser() -> argparse.ArgumentParser:

@@ -608,7 +608,7 @@ def test_wm158_nothing_but_the_installer_reaches_the_install_flow():
             encoding="utf-8"
         ):
             importers.append(path.name)
-    assert importers == []
+    assert importers == ["worker_install.py"]  # PR9b: 설치기의 도구 단계(§4.7 의 6)
 
 
 # ═════════════════════════════════════════════════════════════════════════════

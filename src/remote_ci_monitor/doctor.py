@@ -291,6 +291,7 @@ def ssh_main_requirement(cfg: Any) -> dict[str, Any]:
 #: 관리자 키 줄의 만료가 이 안으로 다가오면 doctor 가 먼저 말한다(WM168)
 ADMIN_KEY_WARN = timedelta(days=7)
 WINDOWS_INSTALLER = "run the Windows installer again"
+ADMIN_WANTED = "ssh-admin-wanted"  # ssh_offer · leave_ssh_flag 와 같은 이름이다
 SSH_HINTS = {
     "admin_keys_need_elevation": (
         " — this account is an administrator, so its key lives in a file only an elevated process "
@@ -356,7 +357,7 @@ def _admin_key_note(installed: Mapping[str, Any], now: datetime, fingerprint: An
 
 def _admin_wanted() -> bool:
     try:
-        return (paths.state_dir() / "ssh-admin-wanted").exists()
+        return (paths.state_dir() / ADMIN_WANTED).exists()
     except (OSError, paths.Moving):
         return False
 
