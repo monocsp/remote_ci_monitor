@@ -127,6 +127,7 @@ class World(Protocol):
     def sshd_installed_by_rcm(self) -> bool: ...
     def admin_key_recorded(self) -> bool: ...
     def admin_wanted(self) -> bool: ...
+    def key_written(self) -> bool: ...
     def clear_admin_wanted(self) -> None: ...
     def removal_hints(self) -> list[str]: ...
     def ask(self, prompt: str, default: bool) -> bool: ...
@@ -240,10 +241,16 @@ def _install(args: Args, world: World) -> int:
                 world.say("nothing was changed; run the installer again to start from the top")
             return 1
     if request.admin_key is not None and world.admin_wanted():
-        try:  # 승격된 단계가 키를 바꿨다 — 「바꿀 것이 있다」 는 표시를 지운다(WM167)
-            world.clear_admin_wanted()
-        except OSError as e:
-            world.say(f"the mark ssh-admin-wanted could not be deleted ({e.strerror or e})")
+        if not world.key_written():  # 키를 받지 못한 채 0 으로 끝났다 — 표시는 그대로 둔다(A12)
+            world.say(
+                "the mark ssh-admin-wanted stays: the administrator key was not written; "
+                "run rcm setup --apply-ssh-key from an administrator window"
+            )
+        else:
+            try:  # 승격된 단계가 키를 바꿨다 — 「바꿀 것이 있다」 는 표시를 지운다(WM167)
+                world.clear_admin_wanted()
+            except OSError as e:
+                world.say(f"the mark ssh-admin-wanted could not be deleted ({e.strerror or e})")
     if role in COORDINATOR_ROLES and not world.healthy(role):
         world.say("the coordinator did not answer /api/health with this version yet")
         return 1

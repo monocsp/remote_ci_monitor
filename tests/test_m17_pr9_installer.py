@@ -47,6 +47,7 @@ class Fake:
         self.key_recorded = False
         self.wanted = False
         self.cleared = 0
+        self.key_done = True
         self.run = 0
 
     # 이 컴퓨터
@@ -141,6 +142,9 @@ class Fake:
 
     def admin_key_recorded(self) -> bool:
         return self.key_recorded
+
+    def key_written(self) -> bool:
+        return self.key_done
 
     def admin_wanted(self) -> bool:
         return self.wanted

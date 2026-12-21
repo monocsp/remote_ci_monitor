@@ -72,7 +72,10 @@ class World(FakeWorld):
     def key_world(self):
         return self.keys
 
-    def fetch_main_key(self, spec):
+    def profile_dir(self, sid):
+        return r"C:\cfg"  # 설정 경로가 이 아래면 요청한 계정의 것이다(`home` 이 바꿔 끼운다)
+
+    def fetch_main_key(self, spec, profile=None):
         self.order.append("fetch")
         return self.fetched
 

@@ -324,10 +324,15 @@ class InstallerWorld(Console):
             request, run_elevated=winapi.run_elevated, python=python, environ=environ
         )
 
+    _last_done: list[str] = []
+
     def elevate(self, request: elevated.Request) -> elevated.Outcome:
         if self.role in ("coordinator", "coordinator-worker") and not request.tasks:
-            return self._through_setup(request)  # 처음 설치 — `rcm setup` 이 작업을 계획한다
-        return self._launch(request)  # 이미 작업이 정해진 요청(업그레이드 · 되돌리기 · 워커)
+            out = self._through_setup(request)  # 처음 설치 — `rcm setup` 이 작업을 계획한다
+        else:
+            out = self._launch(request)  # 이미 작업이 정해진 요청(업그레이드 · 되돌리기 · 워커)
+        self._last_done = list(out.done)
+        return out
 
     def _through_setup(self, extra: elevated.Request) -> elevated.Outcome:
         """`rcm setup --role <역할>` 이 승격 요청을 보내는 자리에서 PR9 의 칸을 더한다. 처음 설치만
@@ -403,12 +408,20 @@ class InstallerWorld(Console):
         return isinstance(ssh, dict) and "admin_key" in ssh
 
     def admin_wanted(self) -> bool:
+        """표시가 어느 상태 폴더에든 있나 — 지우는 쪽과 같은 두 자리를 본다."""
         from . import leave_ssh_flag
 
         try:
-            return leave_ssh_flag.flag_path().is_file()
+            return (
+                leave_ssh_flag.flag_path().is_file()
+                or (paths.state_dir() / leave_ssh_flag.FLAG_NAME).is_file()
+            )
         except (OSError, paths.Moving):
             return False
+
+    def key_written(self) -> bool:
+        """방금의 승격이 관리자 키 파일을 실제로 바꿨다고 기록에 적었나(A12)."""
+        return any("administrators' key file" in text for text in self._last_done)
 
     def clear_admin_wanted(self) -> None:
         rcm_setup.clear_admin_wanted()

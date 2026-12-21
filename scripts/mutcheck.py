@@ -40549,6 +40549,28 @@ MUTANTS = (
             "test_r2_b9_a_refused_administrator_step_puts_the_old_service_back_wm58",
         ),
     ),
+    Mutant(
+        # A12 WM167 — 키를 쓰지 않았는데도 「바꿀 것이 있다」 표시를 지운다
+        name="win-installer-mark-cleared-without-a-key",
+        path="src/remote_ci_monitor/win_installer.py",
+        old="        if not world.key_written():",
+        new="        if False:",
+        tests=(
+            "tests/test_m17_pr9_round3_upgrade.py::"
+            "test_r2_a12_the_mark_stays_when_the_key_was_not_received_but_the_step_exited_0_wm167",
+        ),
+    ),
+    Mutant(
+        # A13 WM159 — 승격된 쪽이 요청한 계정 프로필 밖의 설정을 연다
+        name="win-elevated-fetch-reads-any-config",
+        path="src/remote_ci_monitor/elevated.py",
+        old="            if not self.config_is_the_requesters(spec.config, profile):",
+        new="            if False:",
+        tests=(
+            "tests/test_m17_pr9_round3_elevated.py::"
+            "test_r2_a13_the_elevated_fetch_reads_no_config_outside_the_requesters_profile_wm159",
+        ),
+    ),
 )
 
 

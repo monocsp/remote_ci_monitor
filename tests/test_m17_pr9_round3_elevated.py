@@ -342,3 +342,43 @@ def test_r2_h13_the_real_windows_lock_blocks_a_folder_rename_so_it_is_dropped_be
     os.rename(data, tmp_path / "moved")
     assert (tmp_path / "moved" / "inner" / "lock").exists()
     assert make_link  # (링크 보조는 다른 시험이 쓴다)
+
+
+# ── A13: 키를 받아 올 설정은 요청한 계정의 프로필 안의 worker.toml 이다 ──
+
+
+@pytest.mark.parametrize("which", ["other-profile", "not-worker-toml", "dotdot"])
+def test_r2_a13_the_elevated_fetch_reads_no_config_outside_the_requesters_profile_wm159(
+    pd, home, which
+):
+    base, _local = home
+    config = {
+        "other-profile": str(base.parent / "other" / "AppData" / "Local" / "rcm" / "worker.toml"),
+        "not-worker-toml": str(base / "AppData" / "Local" / "rcm" / "config" / "server.toml"),
+        "dotdot": str(base / ".." / "other" / "worker.toml"),
+    }[which]
+    world = World()
+    seen: list[str] = []
+    world.fetch_main_key = lambda spec, profile=None: seen.append(spec.config)
+    req = request(
+        sshd=elevated.SshdSpec(user="me"),
+        admin_key=elevated.AdminKeySpec(action="fetch", config=config),
+    )
+    out = go(pd, world, req)
+    assert seen == []  # 사용자가 쓸 수 있는 설정을 열지 않았다
+    assert any("--apply-ssh-key" in line for line in out.lines)
+    assert world.keys.text is None
+
+
+def test_r2_a13_a_config_inside_the_profile_is_read_with_the_profile_wm159(pd, home):
+    base, local = home
+    world = World()
+    seen: list = []
+    world.fetch_main_key = lambda spec, profile=None: seen.append((spec.config, profile))
+    cfg = str(local / "rcm" / "config" / "worker.toml")
+    req = request(
+        sshd=elevated.SshdSpec(user="me"),
+        admin_key=elevated.AdminKeySpec(action="fetch", config=cfg),
+    )
+    go(pd, world, req)
+    assert seen == [(cfg, str(base))]

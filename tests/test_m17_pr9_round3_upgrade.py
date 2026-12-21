@@ -288,3 +288,34 @@ def test_r2_b7_a_revoke_that_failed_is_reported_and_an_absent_name_is_done(tmp_p
     world._token = token
     assert world.revoke(OLD, "x") is False  # 못 폐기했다
     assert world.revoke(OLD, "x") is True  # 이미 없다 — 끝난 일이다
+
+
+# ── A12 — 표시는 키가 실제로 쓰였을 때만 지운다 ──
+
+
+def test_r2_a12_the_mark_stays_when_the_key_was_not_received_but_the_step_exited_0_wm167():
+    world = InstallerFake()
+    world.lay.admin_account = True
+    world.wanted = True
+    world.key_done = False  # 「받지 못했다 — 설치는 이어 간다」 로 끝난 승격
+    assert install_go(world, role="worker", server="http://192.0.2.10:8787") == 0, world.text
+    assert world.cleared == 0
+    assert "ssh-admin-wanted" in world.text and "--apply-ssh-key" in world.text
+
+
+def test_r2_a12_the_real_reader_sees_both_state_folders_wm167(tmp_path, monkeypatch):
+    from remote_ci_monitor import leave_ssh_flag, paths
+
+    for var in ("LOCALAPPDATA", "APPDATA", "HOME", "USERPROFILE", "XDG_STATE_HOME"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg"))
+    world = object.__new__(real.InstallerWorld)
+    assert world.admin_wanted() is False
+    other = paths.state_dir() / leave_ssh_flag.FLAG_NAME  # XDG 가 가리키는 다른 폴더의 표시
+    other.parent.mkdir(parents=True, exist_ok=True)
+    other.write_text("", encoding="utf-8")
+    if other != leave_ssh_flag.flag_path():
+        assert world.admin_wanted() is True

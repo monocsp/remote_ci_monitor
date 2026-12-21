@@ -1051,13 +1051,33 @@ class _Run:
         pair = item.get("pair_id") if isinstance(item, dict) else None
         return pair if isinstance(pair, str) else None
 
+    @staticmethod
+    def config_is_the_requesters(config: str, profile: str) -> bool:
+        """키를 받아 올 설정은 요청한 계정의 프로필 안의 `worker.toml` 이다(A13) — 승격된 쪽은
+        사용자가 쓸 수 있는 파일을 그 밖에서 열지 않는다."""
+        if not profile or ntpath.basename(config).casefold() != "worker.toml":
+            return False
+        fold = lambda text: ntpath.normcase(ntpath.normpath(text))  # noqa: E731
+        base = fold(profile).rstrip("\\") + "\\"
+        return fold(config).startswith(base)
+
     def admin_key(self) -> None:
         spec = self.req.admin_key
         assert spec is not None
         world = self.world.key_world()
         key = None
         if spec.action == "fetch":
-            key = self.world.fetch_main_key(spec)
+            profile = self.world.profile_dir(self.req.user_sid)
+            if not self.config_is_the_requesters(spec.config, profile):
+                self.say(
+                    "the worker configuration is not in the requesting account's profile, so no "
+                    "key was asked for; run rcm setup --apply-ssh-key from an administrator "
+                    "window later"
+                )
+                if self.req.mode == "key":
+                    self.stop("the main computer's key was not requested; nothing was changed")
+                return
+            key = self.world.fetch_main_key(spec, profile)
             if key is None and self.req.mode == "key":  # mutcheck: win-key-mode-fetch-failure-ok
                 self.stop("the main computer's key was not received; nothing was changed")
             if key is None:  # 받지 못했다 — 설치는 이어 간다. `--apply-ssh-key` 가 뒤에 넣는다
@@ -2016,10 +2036,10 @@ class RealWorld(winnet.Real):
 
         return win_real.Sshd(self)
 
-    def fetch_main_key(self, spec: AdminKeySpec) -> akey.Key | None:
+    def fetch_main_key(self, spec: AdminKeySpec, profile: str | None = None) -> akey.Key | None:
         from . import win_real
 
-        return win_real.fetch_main_key(spec.config)
+        return win_real.fetch_main_key(spec.config, profile=profile)
 
     def key_world(self) -> Any:
         from . import win_real
