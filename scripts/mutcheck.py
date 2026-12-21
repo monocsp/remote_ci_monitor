@@ -40926,6 +40926,72 @@ MUTANTS = (
             "test_r4_f4_a_first_install_leaves_the_question_to_rcm_setup_wm181",
         ),
     ),
+    Mutant(
+        # G1 — 큐 목록 옆에 `queue_error` 가 있어도 빈 큐로 읽는다(진짜 상태 문서)
+        name="win-upgrade-queue-error-beside-a-list-ignored",
+        path="src/remote_ci_monitor/win_upgrade.py",
+        old='        if not isinstance(queue, list) or pool.get("queue_error"):\n',
+        new="        if not isinstance(queue, list):\n",
+        tests=(
+            "tests/test_m17_pr9_round4_status.py::"
+            "test_r4_g1_a_queue_error_beside_a_list_is_not_an_empty_queue_either_wm132",
+        ),
+    ),
+    Mutant(
+        # G1 — 올리는 중(uploading)인 되돌릴 수 없는 잡을 끝난 잡으로 센다(진짜 상태 문서)
+        name="win-upgrade-uploading-job-not-busy",
+        path="src/remote_ci_monitor/win_upgrade.py",
+        old='BUSY_JOB_STATES = ("running", "cancelling", "uploading")\n',
+        new='BUSY_JOB_STATES = ("running", "cancelling")\n',
+        tests=(
+            "tests/test_m17_pr9_round4_status.py::"
+            "test_r4_g1_a_running_irreversible_job_holds_the_end_until_it_has_finished_wm187",
+        ),
+    ),
+    Mutant(
+        # G1 — `sshd -T` 를 이 창의 환경으로 돌린다(어댑터)
+        name="win-sshd-t-inherits-the-environment",
+        path="src/remote_ci_monitor/win_real.py",
+        old=(
+            "            env=winapi.clean_environment(),\n"
+            "            creationflags=winapi.CREATE_NO_WINDOW,\n"
+            "        )\n"
+            "        if done.returncode != 0:\n"
+            '            raise OSError("sshd -T failed")\n'
+        ),
+        new=(
+            "            creationflags=winapi.CREATE_NO_WINDOW,\n"
+            "        )\n"
+            "        if done.returncode != 0:\n"
+            '            raise OSError("sshd -T failed")\n'
+        ),
+        tests=(
+            "tests/test_m17_pr9_round4_sshd.py::"
+            "test_r4_g1_sshd_t_runs_the_system_program_with_a_clean_environment_wm179",
+        ),
+    ),
+    Mutant(
+        # G1 — `sshd -T` 를 검색 경로로 찾는다(어댑터)
+        name="win-sshd-t-found-by-search-path",
+        path="src/remote_ci_monitor/win_real.py",
+        old='                str(self.system / "OpenSSH" / "sshd.exe"),\n',
+        new='                "sshd.exe",\n',
+        tests=(
+            "tests/test_m17_pr9_round4_sshd.py::"
+            "test_r4_g1_sshd_t_runs_the_system_program_with_a_clean_environment_wm179",
+        ),
+    ),
+    Mutant(
+        # G1 — `rcm.conf` 를 처음부터 최종 접근 목록으로 만들지 않고 보통 쓰기로 쓴다(어댑터)
+        name="win-sshd-conf-written-with-the-default-acl",
+        path="src/remote_ci_monitor/win_real.py",
+        old="            fd = winapi.create_file(path, _CONF_SDDL)\n",
+        new="            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC)\n",
+        tests=(
+            "tests/test_m17_pr9_round4_sshd.py::"
+            "test_r4_g1_a_new_sshd_is_narrowed_then_started_then_key_only_then_automatic_wm179",
+        ),
+    ),
 )
 
 
