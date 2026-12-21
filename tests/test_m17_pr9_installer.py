@@ -186,7 +186,8 @@ def test_wm55_a_new_computer_with_a_main_nearby_becomes_a_worker_and_pairs_first
     world.found = ["http://192.0.2.10:8787"]
     assert go(world) == 0, world.text
     req = world.requests[0]
-    assert {t.role for t in req.tasks} == {"worker"} and req.port is None
+    # 오너 결정 D3(2026-12-21): 워커 설치도 메인이 될 준비(서버 포트의 방화벽 규칙)를 싣는다
+    assert {t.role for t in req.tasks} == {"worker"} and req.port is not None
     assert world.events.index("pair") < world.events.index("elevate")
     assert world.count("health") == 0  # 워커는 메인의 health 를 보지 않는다
 

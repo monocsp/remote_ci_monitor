@@ -282,3 +282,37 @@ def test_r2_h9_a_setup_that_fails_before_the_elevated_step_is_a_failure_wm54(iw,
     monkeypatch.setattr(win_installer_real.rcm_setup, "run", lambda args, world: 2)
     out = iw.elevate(elevated.Request(run_id="a" * 32, user_sid=ME))
     assert out.code == 2 and iw.launched == []
+
+
+# ── D3 (owner 2026-12-21): 워커 설치는 메인이 될 준비도 같은 승격에 싣는다 ──────────────
+
+
+def _worker_request(world):
+    facts = world.facts("worker")
+    layout = win_installer.Layout(version="1.1.0")
+    summary = win_installer.Summary()
+    world.ask = lambda prompt, default: False  # sshd 는 이 시험의 일이 아니다
+    return win_installer._request(
+        win_installer.Args(role="worker"), world, "worker", layout, facts, summary
+    )
+
+
+def test_r2_d3_a_worker_install_carries_the_standby_server_task_and_the_port_wm54(iw):
+    from remote_ci_monitor import setup as rcm_setup
+
+    iw.role = "worker"
+    req = _worker_request(iw)
+    assert elevated.problem(req) is None
+    (task,) = req.tasks
+    assert task.label == win_installer_real.LABELS["worker"] and task.role == "worker"
+    (standby,) = req.prepare
+    assert standby.label == win_installer_real.LABELS["server"] and standby.role == "server"
+    assert "--standby" in standby.arguments and standby.replace is False
+    assert req.port == rcm_setup._default_port()
+
+
+def test_r2_d3_a_worker_install_is_one_launch_wm54(iw):
+    iw.role = "worker"
+    req = _worker_request(iw)
+    iw.elevate(req)
+    assert len(iw.launched) == 1 and iw.launched[0] == req

@@ -232,15 +232,22 @@ class InstallerWorld(Console):
             arguments=tuple(core.keeper_arguments(config, "serve" if kind == "server" else kind)),
             replace=True,
         )
+        port: int | None = None
         if role == "worker":
             tasks = (spec(LABELS["worker"], "worker", str(worker_config)),)
-            prepare: tuple[elevated.TaskSpec, ...] = ()
+            # 오너 결정 D3: 워커 설치는 늘 메인이 될 준비를 같은 승격에 싣는다 — 대기 서버 작업
+            # (등록만, 방아쇠 없음)과 개인 · 도메인 방화벽 규칙(서버 포트). `--prepare main` 과 같다
+            server_config = paths.config_dir(name="server.toml") / "server.toml"
+            prepare: tuple[elevated.TaskSpec, ...] = (
+                setup._prepared_spec("server", server_config, user=self.sid, pythonw=python),
+            )
+            port = setup._default_port()
         else:
             tasks, prepare = (), ()  # `rcm setup` 이 서버 작업 · 대기 작업을 요청에 싣는다
         return Facts(
             tasks=tasks,
             prepare=prepare,
-            port=None,
+            port=port,
             move=move,
             user=os.environ.get("USERNAME", ""),
             config=str(worker_config),

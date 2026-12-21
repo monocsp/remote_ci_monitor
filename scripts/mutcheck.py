@@ -40165,6 +40165,28 @@ MUTANTS = (
             "test_r2_h13_an_engine_without_a_worker_process_is_not_idle_wm172",
         ),
     ),
+    Mutant(
+        # R2 D3 WM54 — 워커 설치의 요청이 메인이 될 준비(대기 서버 작업)를 싣지 않는다
+        name="win-worker-install-drops-the-main-preparation",
+        path="src/remote_ci_monitor/win_installer.py",
+        old='        prepare=facts.prepare if role in ("coordinator", "worker") else (),\n',
+        new='        prepare=facts.prepare if role == "coordinator" else (),\n',
+        tests=(
+            "tests/test_m17_pr9_round2.py::"
+            "test_r2_d3_a_worker_install_carries_the_standby_server_task_and_the_port_wm54",
+        ),
+    ),
+    Mutant(
+        # R2 D3 WM54 — 워커 설치의 요청이 서버 포트의 방화벽 규칙을 싣지 않는다
+        name="win-worker-install-drops-the-firewall-port",
+        path="src/remote_ci_monitor/win_installer_real.py",
+        old="            port = setup._default_port()\n",
+        new="            port = None\n",
+        tests=(
+            "tests/test_m17_pr9_round2.py::"
+            "test_r2_d3_a_worker_install_carries_the_standby_server_task_and_the_port_wm54",
+        ),
+    ),
 )
 
 
