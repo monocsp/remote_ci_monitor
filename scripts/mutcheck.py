@@ -40571,6 +40571,31 @@ MUTANTS = (
             "test_r2_a13_the_elevated_fetch_reads_no_config_outside_the_requesters_profile_wm159",
         ),
     ),
+    Mutant(
+        # E1 MED-15 — 기한 늘리기가 상태 잠금 없이 읽고 쓴다
+        name="win-ssh-renew-unlocked",
+        path="src/remote_ci_monitor/ssh_offer.py",
+        old=(
+            "                with state_lock(self.data_path):\n"
+            "                    return self._renew_locked(now)\n"
+        ),
+        new=("                if True:\n                    return self._renew_locked(now)\n"),
+        tests=(
+            "tests/test_m17_pr9_round3_ssh.py::"
+            "test_r2_e1_renew_reads_decides_and_writes_inside_one_state_lock",
+        ),
+    ),
+    Mutant(
+        # E1 MED-15 — 줄 쓰기가 읽기와 쓰기를 한 잠금 안에서 하지 않는다
+        name="win-ssh-write-line-unlocked",
+        path="src/remote_ci_monitor/ssh_offer.py",
+        old=(
+            "        with state_lock(self.data_path):\n"
+            "            self._write_line_locked(plan, public)\n"
+        ),
+        new=("        if True:\n            self._write_line_locked(plan, public)\n"),
+        tests=("tests/test_m17_pr9_round3_ssh.py::test_r2_e1_writing_the_line_is_one_locked_unit",),
+    ),
 )
 
 

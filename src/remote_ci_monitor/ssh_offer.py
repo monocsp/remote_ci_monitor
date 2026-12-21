@@ -895,13 +895,21 @@ class SshOffer:
         return "ok", public
 
     def _write_line(self, plan: Plan, public: str) -> None:
+        """줄을 쓴다. 상태를 읽고, `pending` 을 적고, 파일을 쓰고, `prepared` 를 적는 일을 **한
+        잠금 안에서** 한다 — 읽은 뒤 다른 쓰는 쪽이 고친 상태 위에 쓰지 않는다(E1). 네트워크는
+        이미 끝났다."""
+        assert plan.path is not None
+        with state_lock(self.data_path):
+            self._write_line_locked(plan, public)
+
+    def _write_line_locked(self, plan: Plan, public: str) -> None:
         assert plan.path is not None
         now = self.env.now()
         expires = now + timedelta(days=sf.EXPIRY_DAYS)
         line = sf.authorized_line(public, self.pair_id or "", expires)
         before = read_state(self.data_path) or {}
         # 파일을 쓰기 전에 줄을 상태에 적는다 — 쓰다 멈춰도 치우기가 찾는다(`pending`)
-        self._record(
+        self._record_locked(
             "pending",
             None,
             path=str(plan.path),
@@ -928,7 +936,7 @@ class SshOffer:
         else:
             new = sf.add_line(text, line)
         _write_text(plan.path, new)
-        self._record(
+        self._record_locked(
             "prepared",
             None,
             path=str(plan.path),
@@ -943,39 +951,48 @@ class SshOffer:
     # ── 기한 늘리기 ────────────────────────────────────────────────────────
 
     def renew(self) -> bool:
-        """남은 기한이 6일보다 짧고 마지막 2H 안에 연락이 있었으면 기한만 7일로 고친다(LV108)."""
+        """남은 기한이 6일보다 짧고 마지막 2H 안에 연락이 있었으면 기한만 7일로 고친다(LV108).
+        상태는 잠금을 쥔 **뒤에** 읽는다 — 기다린 사이 다른 쓰는 쪽이 고친 상태를 따른다(E1)."""
         with self._lock:
             if self._closed:
-                return False
-            st = read_state(self.data_path)
-            if not st or st.get("state") != "prepared" or not st.get("line") or not st.get("path"):
                 return False
             now = self.env.now()
             heard = self._contact()
             if heard is None or now - heard > timedelta(seconds=2 * self._heartbeat):
                 return False
-            if not sf.renew_due(st["line"], now):
+            try:
+                with state_lock(self.data_path):
+                    return self._renew_locked(now)
+            except TimeoutError as e:
+                self.log(f"ssh: {e}; the line is renewed later")
                 return False
-            got = sf.parse_line(st["line"])
-            if got is None:
-                return False
-            path = Path(st["path"])
-            expires = now + timedelta(days=sf.EXPIRY_DAYS)
-            line = sf.authorized_line(
-                f"ssh-ed25519 {st['line'].split()[2]}", self.pair_id or "", expires
-            )
-            text = _read_text(path)
-            if st["line"] not in text:
-                return False
-            old_line = st["line"]
-            # 새 줄을 먼저 적고(직전 줄은 `prev_line`) 파일을 쓴 뒤 직전 줄을 비운다
-            st.update(line=line, prev_line=old_line, prev_path=str(path))
-            write_state(self.data_path, st)
-            if self.env.before_write is not None:
-                self.env.before_write()
-            _write_text(path, sf.replace_line(text, old_line, line))
-            st.update(expires_at=_iso(expires), renewed_at=_iso(now), at=_iso(now))
-            st.pop("prev_line", None)
-            st.pop("prev_path", None)
-            write_state(self.data_path, st)
-            return True
+
+    def _renew_locked(self, now: datetime) -> bool:
+        st = read_state(self.data_path)
+        if not st or st.get("state") != "prepared" or not st.get("line") or not st.get("path"):
+            return False
+        if not sf.renew_due(st["line"], now):
+            return False
+        got = sf.parse_line(st["line"])
+        if got is None:
+            return False
+        path = Path(st["path"])
+        expires = now + timedelta(days=sf.EXPIRY_DAYS)
+        line = sf.authorized_line(
+            f"ssh-ed25519 {st['line'].split()[2]}", self.pair_id or "", expires
+        )
+        text = _read_text(path)
+        if st["line"] not in text:
+            return False
+        old_line = st["line"]
+        # 새 줄을 먼저 적고(직전 줄은 `prev_line`) 파일을 쓴 뒤 직전 줄을 비운다
+        st.update(line=line, prev_line=old_line, prev_path=str(path))
+        write_state(self.data_path, st)
+        if self.env.before_write is not None:
+            self.env.before_write()
+        _write_text(path, sf.replace_line(text, old_line, line))
+        st.update(expires_at=_iso(expires), renewed_at=_iso(now), at=_iso(now))
+        st.pop("prev_line", None)
+        st.pop("prev_path", None)
+        write_state(self.data_path, st)
+        return True
