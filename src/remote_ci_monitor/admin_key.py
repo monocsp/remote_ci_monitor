@@ -79,8 +79,11 @@ def _iso(when: datetime) -> str:
     return when.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def apply(world: Any, key: Key) -> Result:
-    """키 줄 하나를 넣거나 바꾼다. 다른 줄은 바이트 그대로 둔다(WM167)."""
+def apply(
+    world: Any, key: Key, previous_pair: str | None = None, previous_fingerprint: str | None = None
+) -> Result:
+    """키 줄 하나를 넣거나 바꾼다. 다른 줄은 바이트 그대로 둔다(WM167). 바꿀 줄은 기록한 짝 · 지문의
+    것(없으면 같은 짝의 것)이고 CRLF 든 LF 든 그 줄의 범위를 `managed_span` 으로 찾는다(R3-4)."""
     res = Result()
     why = key_problem(key)
     if why is not None:  # mutcheck: win-admin-key-line-not-validated
@@ -100,8 +103,21 @@ def apply(world: Any, key: Key) -> Result:
     line = sf.authorized_line(key.public_key, key.pair_id, expires)
     try:
         text = world.read() or ""
-        old = sf.find_line(text)
-        updated = sf.replace_line(text, old, line) if old else sf.add_line(text, line)
+        span = (  # 짝이 달라도 rcm 줄은 하나뿐이다
+            managed_span(text, previous_pair or key.pair_id, previous_fingerprint)
+            or managed_span(text, key.pair_id)
+            or managed_span(text)
+        )
+        if span is None:
+            updated = sf.add_line(text, line)
+        else:
+            taken = text[span[0] : span[1]]
+            eol = (
+                chr(13) + chr(10)
+                if taken.endswith(chr(13) + chr(10))
+                else (chr(10) if taken.endswith(chr(10)) else "")
+            )
+            updated = text[: span[0]] + line + eol + text[span[1] :]
     except (OSError, ValueError) as e:  # 읽지 못했거나 UTF-8 이 아니다 — 아무것도 쓰지 않았다
         res.ok = False
         res.lines.append(
@@ -128,7 +144,12 @@ def apply(world: Any, key: Key) -> Result:
             f"the rcm line was written, but the key file cannot be checked afterwards ({_why(e)})"
         )
         return res
-    if sf.find_line(back, key.pair_id) != line:
+    if (previous_fingerprint or previous_pair) and previous_fingerprint != key.fingerprint:
+        if managed_span(back, previous_pair, previous_fingerprint) is not None:
+            res.ok = False
+            res.lines.append("the previous rcm key line is still in the administrators' key file")
+            return res
+    if sf.find_line(back.replace(chr(13) + chr(10), chr(10)), key.pair_id) != line:
         res.ok = False
         res.lines.append("the rcm line is not in the administrators' key file after writing it")
     if guarded is not True:  # mutcheck: win-admin-key-acl-unchecked
@@ -185,6 +206,14 @@ def remove(world: Any, pair_id: str | None = None, fingerprint: str | None = Non
     try:
         text = world.read()
         span = managed_span(text or "", pair_id, fingerprint)
+        if text is not None and span is None and pair_id is not None and fingerprint is not None:
+            if managed_span(text, pair_id) is not None:  # 같은 짝의 줄인데 다른 키다
+                res.ok = False
+                res.lines.append(
+                    "the administrators' key file has a line of this pairing with another key; "
+                    "rcm leaves it and keeps its record"
+                )
+                return res
         if text is None or span is None:
             res.lines.append("the administrators' key file has no rcm line")
             return res

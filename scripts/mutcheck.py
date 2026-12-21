@@ -1343,7 +1343,8 @@ MUTANTS = (
         old="      if (res.status === 401 && state.token === sent) tokenRejected();\n",
         new="",
         tests=(
-            "tests/test_web_browser_reuse_m11.py::test_sh75_a_401_opens_the_token_flow_and_adds_no_job",
+            "tests/test_web_browser_reuse_m11.py::"
+            "test_sh75_a_401_opens_the_token_flow_and_adds_no_job",
         ),
         needs_chrome=True,
     ),
@@ -1886,7 +1887,8 @@ MUTANTS = (
         old="        if self._token() is None and not app.shelf_host_ok(host):",
         new="        if False:",
         tests=(
-            "tests/test_server_m5p_security.py::test_e22_a_foreign_host_gets_421_on_every_shelf_route",
+            "tests/test_server_m5p_security.py::"
+            "test_e22_a_foreign_host_gets_421_on_every_shelf_route",
         ),
     ),
     # ── M5q A0 — 서버 wheel 이 릴리스 wheel 과 같은 파일을 싣는다 (`docs/m5q-workplan.md` §6 S1) ──
@@ -2736,7 +2738,8 @@ MUTANTS = (
         old="            and rc == self.retry_on_exit\n",
         new="            and rc in (self.retry_on_exit, 2)\n",
         tests=(
-            "tests/test_release_golive.py::test_a_golive_release_that_ends_1_2_or_3_is_never_retried",
+            "tests/test_release_golive.py::"
+            "test_a_golive_release_that_ends_1_2_or_3_is_never_retried",
         ),
     ),
     # ── M5s PR E — status 라우트 · 역할별 창 · 검토 패널 (docs/m5s-workplan.md §4.4 · §3 #11) ──
@@ -2759,7 +2762,8 @@ MUTANTS = (
         old="            wants_row = status_rows < STATUS_ROWS_LIMIT\n",
         new="            wants_row = len(rows) < JOBS_LIMIT\n",
         tests=(
-            "tests/test_release_status_panel.py::test_release_status_panel_status_rows_do_not_crowd_jobs",
+            "tests/test_release_status_panel.py::"
+            "test_release_status_panel_status_rows_do_not_crowd_jobs",
         ),
     ),
     Mutant(
@@ -3563,8 +3567,10 @@ MUTANTS = (
         old='"SELECT id FROM jobs WHERE state=? AND not_before IS NOT NULL AND not_before <= ? "',
         new='"SELECT id FROM jobs WHERE state=? AND not_before IS NOT NULL AND ? IS NOT NULL "',
         tests=(
-            "tests/test_schedule_m5s.py::test_s1_promotion_waits_for_not_before_then_sets_queued_at",
-            "tests/test_server_schedule_m5s.py::test_s1_the_tick_promotes_at_the_time_and_not_before",
+            "tests/test_schedule_m5s.py::"
+            "test_s1_promotion_waits_for_not_before_then_sets_queued_at",
+            "tests/test_server_schedule_m5s.py::"
+            "test_s1_the_tick_promotes_at_the_time_and_not_before",
         ),
     ),
     Mutant(
@@ -3875,7 +3881,8 @@ MUTANTS = (
         old="for entry in _git(*status, cwd=wt, strip=False).split",
         new="for entry in _git(*status, cwd=wt, strip=True).split",
         tests=(
-            "tests/test_dev_batch.py::test_scope_reads_the_worktree_status_without_losing_characters",
+            "tests/test_dev_batch.py::"
+            "test_scope_reads_the_worktree_status_without_losing_characters",
         ),
     ),
     Mutant(
@@ -3886,7 +3893,8 @@ MUTANTS = (
         old="touched += [(sha[:12], name) for name in names if name]",
         new='touched += [(sha[:12], name) for name in names if name and name[0] != "@"]',
         tests=(
-            "tests/test_dev_batch.py::test_scope_sees_a_committed_path_that_looks_like_a_log_header",
+            "tests/test_dev_batch.py::"
+            "test_scope_sees_a_committed_path_that_looks_like_a_log_header",
         ),
     ),
     Mutant(
@@ -4453,7 +4461,8 @@ MUTANTS = (
         old="            stale = got is not None and got.digest != mine\n",
         new="            stale = False\n",
         tests=(
-            "tests/test_doctor_cli.py::test_e4_a_server_that_has_not_reloaded_the_config_is_unknown",
+            "tests/test_doctor_cli.py::"
+            "test_e4_a_server_that_has_not_reloaded_the_config_is_unknown",
         ),
     ),
     Mutant(
@@ -4727,7 +4736,8 @@ MUTANTS = (
         ),
         new="            if False:\n",
         tests=(
-            "tests/test_guard_production_setup.py::test_tr33_setup_on_the_production_data_dir_is_denied",
+            "tests/test_guard_production_setup.py::"
+            "test_tr33_setup_on_the_production_data_dir_is_denied",
             "tests/test_guard_production_setup.py::"
             "test_tr33_the_template_default_resolves_with_the_commands_home",
         ),
@@ -4768,8 +4778,10 @@ MUTANTS = (
         ),
         new="            hit = None\n",
         tests=(
-            "tests/test_guard_production_setup.py::test_tr20_setup_that_would_write_the_production_config_folder_is_denied",
-            "tests/test_guard_production_setup.py::test_tr20_a_config_written_with_a_shell_variable_is_denied",
+            "tests/test_guard_production_setup.py::"
+            "test_tr20_setup_that_would_write_the_production_config_folder_is_denied",
+            "tests/test_guard_production_setup.py::"
+            "test_tr20_a_config_written_with_a_shell_variable_is_denied",
         ),
     ),
     Mutant(
@@ -4779,8 +4791,10 @@ MUTANTS = (
         old="            if label in SETUP_STANDARD_LABELS or unit_name(label) in units:\n",
         new="            if False:\n",
         tests=(
-            "tests/test_guard_production_setup.py::test_tr20_setup_that_would_write_a_production_label_is_denied",
-            "tests/test_guard_production_setup.py::test_tr20_no_label_means_the_standard_one_and_is_denied_but_a_client_has_none",
+            "tests/test_guard_production_setup.py::"
+            "test_tr20_setup_that_would_write_a_production_label_is_denied",
+            "tests/test_guard_production_setup.py::"
+            "test_tr20_no_label_means_the_standard_one_and_is_denied_but_a_client_has_none",
         ),
     ),
     Mutant(
@@ -4790,9 +4804,12 @@ MUTANTS = (
         old="            place = _service_place(target, session_home)\n",
         new="            place = None\n",
         tests=(
-            "tests/test_guard_production_setup.py::test_tr20_a_service_file_on_a_production_service_place_is_denied",
-            "tests/test_guard_production_setup.py::test_tr20_every_production_service_unit_is_a_place_setup_may_not_write",
-            "tests/test_guard_production_setup.py::test_tr20_setup_may_not_write_its_config_into_any_production_root",
+            "tests/test_guard_production_setup.py::"
+            "test_tr20_a_service_file_on_a_production_service_place_is_denied",
+            "tests/test_guard_production_setup.py::"
+            "test_tr20_every_production_service_unit_is_a_place_setup_may_not_write",
+            "tests/test_guard_production_setup.py::"
+            "test_tr20_setup_may_not_write_its_config_into_any_production_root",
         ),
     ),
     Mutant(
@@ -4823,8 +4840,10 @@ MUTANTS = (
         ),
         new="    blocked = []\n",
         tests=(
-            "tests/test_setup.py::test_tr6_an_existing_file_is_kept_and_only_the_forced_kind_is_replaced",
-            "tests/test_setup.py::test_tr6_an_existing_service_file_is_kept_without_force_and_nothing_else_is_written",
+            "tests/test_setup.py::"
+            "test_tr6_an_existing_file_is_kept_and_only_the_forced_kind_is_replaced",
+            "tests/test_setup.py::"
+            "test_tr6_an_existing_service_file_is_kept_without_force_and_nothing_else_is_written",
         ),
     ),
     Mutant(
@@ -4875,7 +4894,8 @@ MUTANTS = (
         old="            path=cli.WORKER_SERVICE_PATH,\n",
         new='            path=f"{rcm.parent}:{cli.WORKER_SERVICE_PATH}",\n',
         tests=(
-            "tests/test_setup.py::test_tr11_the_written_service_file_path_does_not_start_with_the_venv",
+            "tests/test_setup.py::"
+            "test_tr11_the_written_service_file_path_does_not_start_with_the_venv",
         ),
     ),
     Mutant(
@@ -5272,7 +5292,8 @@ MUTANTS = (
         old='        if _name(head) == "nice":\n',
         new="        if False:\n",
         tests=(
-            "tests/test_guard_production_setup.py::test_b8_7_nice_timeout_and_env_split_do_not_hide_rcm",
+            "tests/test_guard_production_setup.py::"
+            "test_b8_7_nice_timeout_and_env_split_do_not_hide_rcm",
         ),
     ),
     Mutant(
@@ -5282,7 +5303,8 @@ MUTANTS = (
         old="            if index < len(tokens) and _DURATION.fullmatch(tokens[index]):\n",
         new="            if False:\n",
         tests=(
-            "tests/test_guard_production_setup.py::test_b8_7_nice_timeout_and_env_split_do_not_hide_rcm",
+            "tests/test_guard_production_setup.py::"
+            "test_b8_7_nice_timeout_and_env_split_do_not_hide_rcm",
         ),
     ),
     Mutant(
@@ -5292,7 +5314,8 @@ MUTANTS = (
         old="            if split is not None:\n",
         new="            if False:\n",
         tests=(
-            "tests/test_guard_production_setup.py::test_b8_7_nice_timeout_and_env_split_do_not_hide_rcm",
+            "tests/test_guard_production_setup.py::"
+            "test_b8_7_nice_timeout_and_env_split_do_not_hide_rcm",
         ),
     ),
     Mutant(
@@ -5336,7 +5359,8 @@ MUTANTS = (
         old="        return _not_plain(_launcher_cause(command))\n",
         new="        return _not_plain()\n",
         tests=(
-            "tests/test_guard_production_setup.py::test_b9_354_the_launcher_deny_names_its_cause_and_says_split",
+            "tests/test_guard_production_setup.py::"
+            "test_b9_354_the_launcher_deny_names_its_cause_and_says_split",
         ),
     ),
     Mutant(
@@ -5350,7 +5374,8 @@ MUTANTS = (
         ),
         new='    r"\\d+(?:\\.\\d+)?[smhd]?"\n',
         tests=(
-            "tests/test_guard_production_setup.py::test_b9_timeout_durations_that_strtod_reads_are_stripped",
+            "tests/test_guard_production_setup.py::"
+            "test_b9_timeout_durations_that_strtod_reads_are_stripped",
         ),
     ),
     Mutant(
@@ -5638,7 +5663,8 @@ MUTANTS = (
         old='    return text == top or text.startswith(top.rstrip("/") + "/")\n',
         new="    return text == top\n",
         tests=(
-            "tests/test_setup.py::test_b9_352_setup_refuses_a_production_target_whatever_shell_built_it",
+            "tests/test_setup.py::"
+            "test_b9_352_setup_refuses_a_production_target_whatever_shell_built_it",
         ),
     ),
     Mutant(
@@ -5656,7 +5682,8 @@ MUTANTS = (
         old="        if mine.intersection(names(svc.names)) and not own(svc) and not left(svc):\n",
         new="        if False:\n",
         tests=(
-            "tests/test_setup.py::test_b9_352_the_production_label_needs_force_service_and_the_same_file",
+            "tests/test_setup.py::"
+            "test_b9_352_the_production_label_needs_force_service_and_the_same_file",
         ),
     ),
     Mutant(
@@ -5667,7 +5694,8 @@ MUTANTS = (
         old="        return named and placed and svc.data is not None and svc.data in written\n",
         new="        return named and placed\n",
         tests=(
-            "tests/test_setup.py::test_b9_352_the_production_label_needs_force_service_and_the_same_file",
+            "tests/test_setup.py::"
+            "test_b9_352_the_production_label_needs_force_service_and_the_same_file",
             "tests/test_setup.py::test_b9_352_setups_own_installed_service_still_guards_its_config",
         ),
     ),
@@ -5694,7 +5722,8 @@ MUTANTS = (
         old="        _check_production(args, plan, world)  # 쓰기 직전에 한 번 더(결정 352)\n",
         new="        pass  # 쓰기 직전에 한 번 더(결정 352)\n",
         tests=(
-            "tests/test_setup.py::test_b9_352_a_unit_that_appears_after_the_scan_is_seen_before_writing",
+            "tests/test_setup.py::"
+            "test_b9_352_a_unit_that_appears_after_the_scan_is_seen_before_writing",
         ),
     ),
     Mutant(
@@ -5880,7 +5909,8 @@ MUTANTS = (
         old="    checkout = _editable_checkout(venv) if venv is not None else None\n",
         new="    checkout = None\n",
         tests=(
-            "tests/test_setup.py::test_b9_352_setup_refuses_a_production_target_whatever_shell_built_it",
+            "tests/test_setup.py::"
+            "test_b9_352_setup_refuses_a_production_target_whatever_shell_built_it",
         ),
     ),
     Mutant(
@@ -5890,7 +5920,8 @@ MUTANTS = (
         old="    venv = _venv_of(sf.program, sf.env)\n",
         new="    venv = None\n",
         tests=(
-            "tests/test_setup.py::test_b9_352_setup_refuses_a_production_target_whatever_shell_built_it",
+            "tests/test_setup.py::"
+            "test_b9_352_setup_refuses_a_production_target_whatever_shell_built_it",
         ),
     ),
     Mutant(
@@ -6303,7 +6334,8 @@ MUTANTS = (
         tests=(
             "tests/test_lanes_zero.py::"
             "test_tl3_rcm_check_fails_on_a_malformed_capacity_from_a_dispatch_only_server",
-            "tests/test_lanes_zero.py::test_tl3_a_malformed_capacity_draws_the_same_unknown_row_as_null",
+            "tests/test_lanes_zero.py::"
+            "test_tl3_a_malformed_capacity_draws_the_same_unknown_row_as_null",
         ),
     ),
     Mutant(
@@ -6579,7 +6611,8 @@ MUTANTS = (
         old="    if before == loopback:\n        return sent\n",
         new="    if True:\n        return sent\n",
         tests=(
-            "tests/test_mdns_servers_on_one_host.py::test_md1_three_servers_on_one_host_are_all_found",
+            "tests/test_mdns_servers_on_one_host.py::"
+            "test_md1_three_servers_on_one_host_are_all_found",
             "tests/test_mdns_servers_on_one_host.py::"
             "test_md7_each_round_asks_the_lan_then_the_loopback_and_restores_the_interface",
         ),
@@ -8602,7 +8635,8 @@ MUTANTS = (
         tests=(
             "tests/test_hold_display_m5tb.py::"
             "test_rl45_rcm_wait_says_in_words_that_the_group_is_held",
-            "tests/test_hold_display_m5tb.py::test_rl45_rcm_run_prints_the_hold_line_while_it_waits",
+            "tests/test_hold_display_m5tb.py::"
+            "test_rl45_rcm_run_prints_the_hold_line_while_it_waits",
         ),
     ),
     Mutant(
@@ -8882,7 +8916,8 @@ MUTANTS = (
         old="        if said:  # mutcheck: eta-unknown-reason-dropped\n",
         new="        if False:\n",
         tests=(
-            "tests/test_hold_display_m5tb.py::test_g2_g4_rl45_rcm_eta_preset_says_the_group_is_held",
+            "tests/test_hold_display_m5tb.py::"
+            "test_g2_g4_rl45_rcm_eta_preset_says_the_group_is_held",
             "tests/test_queue_unreachable_m5tb.py::"
             "test_g4_rl28_rcm_eta_job_says_lost_contact_for_a_job_in_the_grace",
             "tests/test_queue_unreachable_m5tb.py::"
@@ -9395,7 +9430,8 @@ MUTANTS = (
         old="        if age >= RETRANSMIT_SECONDS:\n",
         new="        if False:\n",
         tests=(
-            "tests/test_worker_outbox_m5tb.py::test_rl19_b_after_24h_the_finish_goes_without_the_log",
+            "tests/test_worker_outbox_m5tb.py::"
+            "test_rl19_b_after_24h_the_finish_goes_without_the_log",
         ),
     ),
     Mutant(
@@ -9503,7 +9539,8 @@ MUTANTS = (
         ),
         new="                    pass\n",
         tests=(
-            "tests/test_log_read_cap_m5tb.py::test_rl55_b_the_first_piece_is_hidden_until_its_commit",
+            "tests/test_log_read_cap_m5tb.py::"
+            "test_rl55_b_the_first_piece_is_hidden_until_its_commit",
             "tests/test_log_read_cap_m5tb.py::"
             "test_rl55_b_a_failed_first_commit_never_shows_its_bytes",
             "tests/test_log_read_cap_m5tb.py::"
@@ -9529,7 +9566,8 @@ MUTANTS = (
         old="                self._job_log_locks.pop(job_id, None)\n",
         new="                pass\n",
         tests=(
-            "tests/test_worker_api.py::test_job_log_memory_is_dropped_when_the_job_is_closed_as_lost",
+            "tests/test_worker_api.py::"
+            "test_job_log_memory_is_dropped_when_the_job_is_closed_as_lost",
         ),
     ),
     Mutant(
@@ -9539,7 +9577,8 @@ MUTANTS = (
         old="                self._log_partial.pop(job_id, None)\n",
         new="                pass\n",
         tests=(
-            "tests/test_worker_api.py::test_job_log_memory_is_dropped_when_the_job_is_closed_as_lost",
+            "tests/test_worker_api.py::"
+            "test_job_log_memory_is_dropped_when_the_job_is_closed_as_lost",
         ),
     ),
     Mutant(
@@ -10043,7 +10082,8 @@ MUTANTS = (
         old="                self.local_error = False  # mutcheck: local-error-kept-after-a-drop\n",
         new="                pass\n",
         tests=(
-            "tests/test_worker_outbox_m5tb.py::test_b5_3_a_dropped_item_clears_the_local_error_mark",
+            "tests/test_worker_outbox_m5tb.py::"
+            "test_b5_3_a_dropped_item_clears_the_local_error_mark",
         ),
     ),
     Mutant(
@@ -11102,7 +11142,8 @@ MUTANTS = (
         old="        nonce = self._auth(headers)  # mutcheck: pair-gate-skipped-in-download\n",
         new='        nonce = headers.update(Authorization=f"Bearer {self.token}")\n',
         tests=(
-            "tests/test_pairing_client.py::test_pi1_an_impostor_receives_only_the_hello_at_every_token_site",
+            "tests/test_pairing_client.py::"
+            "test_pi1_an_impostor_receives_only_the_hello_at_every_token_site",
         ),
     ),
     Mutant(
@@ -11112,8 +11153,10 @@ MUTANTS = (
         old='            if h.verdict == "ok":  # mutcheck: pair-gate-ignores-verify-result\n',
         new="            if True:\n",
         tests=(
-            "tests/test_pairing_client.py::test_pi1_an_impostor_receives_only_the_hello_at_every_token_site",
-            "tests/test_pairing_worker_e2e.py::test_pi1_a_paired_worker_sends_only_hello_to_an_impostor_and_never_exits",
+            "tests/test_pairing_client.py::"
+            "test_pi1_an_impostor_receives_only_the_hello_at_every_token_site",
+            "tests/test_pairing_worker_e2e.py::"
+            "test_pi1_a_paired_worker_sends_only_hello_to_an_impostor_and_never_exits",
         ),
     ),
     Mutant(
@@ -11134,8 +11177,10 @@ MUTANTS = (
         old="        return cpair.verify_pair_reject(  # mutcheck: reject-mac-not-verified\n",
         new="        return True or cpair.verify_pair_reject(\n",
         tests=(
-            "tests/test_pairing_client.py::test_pi45_a_reject_is_verified_only_with_this_requests_mac",
-            "tests/test_pairing_worker_e2e.py::test_pi45_a_forged_401_never_exits_and_keeps_retrying",
+            "tests/test_pairing_client.py::"
+            "test_pi45_a_reject_is_verified_only_with_this_requests_mac",
+            "tests/test_pairing_worker_e2e.py::"
+            "test_pi45_a_forged_401_never_exits_and_keeps_retrying",
         ),
     ),
     Mutant(
@@ -11146,7 +11191,8 @@ MUTANTS = (
         new='            nonce = "0" * 64\n',
         tests=(
             "tests/test_pairing_client.py::test_pi45_every_token_request_carries_a_fresh_nonce",
-            "tests/test_pairing_worker_e2e.py::test_pi45_a_forged_401_never_exits_and_keeps_retrying",
+            "tests/test_pairing_worker_e2e.py::"
+            "test_pi45_a_forged_401_never_exits_and_keeps_retrying",
         ),
     ),
     Mutant(
@@ -11169,7 +11215,8 @@ MUTANTS = (
         old="    except (ValueError, RecursionError):  # mutcheck: hello-recursion-not-caught\n",
         new="    except ValueError:\n",
         tests=(
-            "tests/test_pairing_client.py::test_pi48_a_broken_body_is_a_shape_error_not_an_exception",
+            "tests/test_pairing_client.py::"
+            "test_pi48_a_broken_body_is_a_shape_error_not_an_exception",
         ),
     ),
     Mutant(
@@ -11179,7 +11226,8 @@ MUTANTS = (
         old="        return age < PAIR_REHELLO_SECONDS  # mutcheck: rehello-timer-ignored\n",
         new="        return True\n",
         tests=(
-            "tests/test_pairing_client.py::test_pi49_a_after_600_seconds_the_next_token_request_starts_with_a_hello",
+            "tests/test_pairing_client.py::"
+            "test_pi49_a_after_600_seconds_the_next_token_request_starts_with_a_hello",
         ),
     ),
     Mutant(
@@ -11202,7 +11250,8 @@ MUTANTS = (
         old="            if quiet:  # mutcheck: pair-warn-not-repeated\n",
         new="            if last is not None:\n",
         tests=(
-            "tests/test_pairing_worker_e2e.py::test_pi1_a_paired_worker_sends_only_hello_to_an_impostor_and_never_exits",
+            "tests/test_pairing_worker_e2e.py::"
+            "test_pi1_a_paired_worker_sends_only_hello_to_an_impostor_and_never_exits",
         ),
     ),
     Mutant(
@@ -11212,7 +11261,8 @@ MUTANTS = (
         old='            return "J13"  # mutcheck: registration-4xx-exits-2\n',
         new='            return ""\n',
         tests=(
-            "tests/test_pairing_worker_e2e.py::test_pi36_i_other_registration_4xx_retry_in_process_not_exit_2",
+            "tests/test_pairing_worker_e2e.py::"
+            "test_pi36_i_other_registration_4xx_retry_in_process_not_exit_2",
         ),
     ),
     Mutant(
@@ -11224,8 +11274,10 @@ MUTANTS = (
         ),
         new='            return "J12"\n',
         tests=(
-            "tests/test_pairing_worker_e2e.py::test_pi53_a_an_unproved_fence_in_heartbeat_does_not_stop_jobs",
-            "tests/test_pairing_worker_e2e.py::test_pi53_a_an_unproved_session_fenced_at_register_retries",
+            "tests/test_pairing_worker_e2e.py::"
+            "test_pi53_a_an_unproved_fence_in_heartbeat_does_not_stop_jobs",
+            "tests/test_pairing_worker_e2e.py::"
+            "test_pi53_a_an_unproved_session_fenced_at_register_retries",
         ),
     ),
     Mutant(
@@ -11238,8 +11290,10 @@ MUTANTS = (
         ),
         new="            if True:\n",
         tests=(
-            "tests/test_pairing_worker_e2e.py::test_pi1_b_rediscovery_finding_only_an_impostor_does_not_move",
-            "tests/test_pairing_worker_e2e.py::test_pi4_a_rediscovery_moves_only_to_the_candidate_that_proves_itself",
+            "tests/test_pairing_worker_e2e.py::"
+            "test_pi1_b_rediscovery_finding_only_an_impostor_does_not_move",
+            "tests/test_pairing_worker_e2e.py::"
+            "test_pi4_a_rediscovery_moves_only_to_the_candidate_that_proves_itself",
         ),
     ),
     Mutant(
@@ -11252,7 +11306,8 @@ MUTANTS = (
         ),
         new="        pass\n",
         tests=(
-            "tests/test_pairing_worker_e2e.py::test_pi3_b_unpaired_client_with_a_token_and_auto_is_refused_before_mdns",
+            "tests/test_pairing_worker_e2e.py::"
+            "test_pi3_b_unpaired_client_with_a_token_and_auto_is_refused_before_mdns",
         ),
     ),
     Mutant(
@@ -11265,7 +11320,8 @@ MUTANTS = (
         ),
         new="            pass\n",
         tests=(
-            "tests/test_pairing_worker_e2e.py::test_pi3_a_unpaired_auto_worker_is_refused_before_any_mdns_query",
+            "tests/test_pairing_worker_e2e.py::"
+            "test_pi3_a_unpaired_auto_worker_is_refused_before_any_mdns_query",
         ),
     ),
     Mutant(
@@ -11276,7 +11332,8 @@ MUTANTS = (
         new="    elif False:\n",
         tests=(
             "tests/test_follow_cli.py::test_discovered_server_is_found_once_and_passed_on",
-            "tests/test_pairing_worker_e2e.py::test_pi24_d_tokenless_auto_client_finds_the_impostor_but_never_runs_its_wheel",
+            "tests/test_pairing_worker_e2e.py::"
+            "test_pi24_d_tokenless_auto_client_finds_the_impostor_but_never_runs_its_wheel",
         ),
     ),
     Mutant(
@@ -11287,8 +11344,10 @@ MUTANTS = (
         old="                gate.ensure(url)  # mutcheck: pair-gate-skipped-in-follow\n",
         new="                pass\n",
         tests=(
-            "tests/test_pairing_worker_e2e.py::test_pi2_a_paired_client_never_asks_the_impostor_for_health_or_its_wheel",
-            "tests/test_pairing_worker_e2e.py::test_pi2_b_paired_worker_with_follow_on_sends_only_hellos_and_never_execs",
+            "tests/test_pairing_worker_e2e.py::"
+            "test_pi2_a_paired_client_never_asks_the_impostor_for_health_or_its_wheel",
+            "tests/test_pairing_worker_e2e.py::"
+            "test_pi2_b_paired_worker_with_follow_on_sends_only_hellos_and_never_execs",
         ),
     ),
     Mutant(
@@ -11298,7 +11357,8 @@ MUTANTS = (
         old='    if getattr(e, "after_send", False):  # mutcheck: client-after-submit-exits-2\n',
         new="    if False:\n",
         tests=(
-            "tests/test_pairing_worker_e2e.py::test_pi44_a_j2_after_something_was_sent_exits_3_not_2",
+            "tests/test_pairing_worker_e2e.py::"
+            "test_pi44_a_j2_after_something_was_sent_exits_3_not_2",
         ),
     ),
     Mutant(
@@ -11341,7 +11401,8 @@ MUTANTS = (
         old="        elif not secret:  # mutcheck: unpaired-auto-doctor-confirms\n",
         new="        elif False:\n",
         tests=(
-            "tests/test_doctor_cli.py::test_pi41_a5_unpaired_auto_worker_is_a_problem_with_no_mdns_and_no_request",
+            "tests/test_doctor_cli.py::"
+            "test_pi41_a5_unpaired_auto_worker_is_a_problem_with_no_mdns_and_no_request",
         ),
     ),
     Mutant(
@@ -11351,7 +11412,8 @@ MUTANTS = (
         old="        elif secret:  # mutcheck: paired-auto-still-asks\n",
         new="        elif False:\n",
         tests=(
-            "tests/test_doctor_cli.py::test_pi41_a6_paired_auto_worker_picks_the_proving_server_without_asking",
+            "tests/test_doctor_cli.py::"
+            "test_pi41_a6_paired_auto_worker_picks_the_proving_server_without_asking",
         ),
     ),
     Mutant(
@@ -11361,7 +11423,8 @@ MUTANTS = (
         old="    if cpair.scrypt_available():  # mutcheck: scrypt-missing-not-reported\n",
         new="    if True:\n",
         tests=(
-            "tests/test_doctor_cli.py::test_pi50_c_doctor_without_hashlib_scrypt_warns_and_keeps_the_exit_code",
+            "tests/test_doctor_cli.py::"
+            "test_pi50_c_doctor_without_hashlib_scrypt_warns_and_keeps_the_exit_code",
         ),
     ),
     Mutant(
@@ -11384,7 +11447,8 @@ MUTANTS = (
         old="            paired = pair_stops_wait(e)  # mutcheck: paired-wait-j2-reconnects\n",
         new="            paired = None\n",
         tests=(
-            "tests/test_pairing_worker_e2e.py::test_pi44_a_rcm_wait_j2_j3_exits_3_at_once_and_sends_no_token",
+            "tests/test_pairing_worker_e2e.py::"
+            "test_pi44_a_rcm_wait_j2_j3_exits_3_at_once_and_sends_no_token",
         ),
     ),
     Mutant(
@@ -11397,7 +11461,8 @@ MUTANTS = (
         ),
         new='        nonce = headers.update(Authorization=f"Bearer {self.token}")\n',
         tests=(
-            "tests/test_pairing_client.py::test_pi1_an_impostor_receives_only_the_hello_at_every_token_site",
+            "tests/test_pairing_client.py::"
+            "test_pi1_an_impostor_receives_only_the_hello_at_every_token_site",
         ),
     ),
     Mutant(
@@ -11410,7 +11475,8 @@ MUTANTS = (
         ),
         new='        nonce = headers.update(Authorization=f"Bearer {self.token}")\n',
         tests=(
-            "tests/test_pairing_client.py::test_pi1_an_impostor_receives_only_the_hello_at_every_token_site",
+            "tests/test_pairing_client.py::"
+            "test_pi1_an_impostor_receives_only_the_hello_at_every_token_site",
         ),
     ),
     Mutant(
@@ -11420,7 +11486,8 @@ MUTANTS = (
         old="        nonce = self._auth(headers)  # mutcheck: pair-gate-skipped-in-events\n",
         new='        nonce = headers.update(Authorization=f"Bearer {self.token}")\n',
         tests=(
-            "tests/test_pairing_client.py::test_pi1_an_impostor_receives_only_the_hello_at_every_token_site",
+            "tests/test_pairing_client.py::"
+            "test_pi1_an_impostor_receives_only_the_hello_at_every_token_site",
         ),
     ),
     Mutant(
@@ -11434,7 +11501,8 @@ MUTANTS = (
             "        self._connection_failed(e)\n        if self._hello_wait():\n"
         ),
         tests=(
-            "tests/test_pairing_worker_e2e.py::test_pi1_a_paired_worker_sends_only_hello_to_an_impostor_and_never_exits",
+            "tests/test_pairing_worker_e2e.py::"
+            "test_pi1_a_paired_worker_sends_only_hello_to_an_impostor_and_never_exits",
         ),
     ),
     Mutant(
@@ -11448,7 +11516,8 @@ MUTANTS = (
             "        self._connection_failed(e)\n        if self._hello_wait():\n"
         ),
         tests=(
-            "tests/test_pairing_worker_e2e.py::test_pi36_abfg_hello_failures_never_exit_and_send_no_token",
+            "tests/test_pairing_worker_e2e.py::"
+            "test_pi36_abfg_hello_failures_never_exit_and_send_no_token",
         ),
     ),
     Mutant(
@@ -11458,7 +11527,8 @@ MUTANTS = (
         old="            if self._bad_macs >= PAIR_BAD_MAC_LIMIT:\n",
         new="            if self._bad_macs >= 1:\n",
         tests=(
-            "tests/test_pairing_worker_e2e.py::test_pi36_e_one_verified_bad_mac_retries_and_registration_resets_the_count",
+            "tests/test_pairing_worker_e2e.py::"
+            "test_pi36_e_one_verified_bad_mac_retries_and_registration_resets_the_count",
         ),
     ),
     Mutant(
@@ -11471,7 +11541,8 @@ MUTANTS = (
         ),
         new='            raise WorkerExit(2, "pool mismatch")\n',
         tests=(
-            "tests/test_pairing_worker_e2e.py::test_pi13_a_verified_pool_mismatch_exits_0_naming_the_pool",
+            "tests/test_pairing_worker_e2e.py::"
+            "test_pi13_a_verified_pool_mismatch_exits_0_naming_the_pool",
         ),
     ),
     Mutant(
@@ -11484,7 +11555,8 @@ MUTANTS = (
         ),
         new='            self._doc["session_tag"] = session_id\n',
         tests=(
-            "tests/test_pair_state.py::test_pi39_a_the_file_is_0600_in_a_0700_folder_and_holds_no_secret",
+            "tests/test_pair_state.py::"
+            "test_pi39_a_the_file_is_0600_in_a_0700_folder_and_holds_no_secret",
         ),
     ),
     Mutant(
@@ -11495,7 +11567,8 @@ MUTANTS = (
         old='            if isinstance(term, dict) and term.get("reason") in TERMINAL_REASONS:\n',
         new="            if False:\n",
         tests=(
-            "tests/test_pair_state.py::test_pi39_i_a_new_process_carries_last_terminal_until_a_registration",
+            "tests/test_pair_state.py::"
+            "test_pi39_i_a_new_process_carries_last_terminal_until_a_registration",
         ),
     ),
     Mutant(
@@ -11506,7 +11579,8 @@ MUTANTS = (
         old="            pool=cfg.pool,  # mutcheck: doctor-spec-pool-not-sent\n",
         new="",
         tests=(
-            "tests/test_doctor_cli.py::test_pi16_b_unregistered_non_default_pool_doctor_reads_its_own_pools_spec",
+            "tests/test_doctor_cli.py::"
+            "test_pi16_b_unregistered_non_default_pool_doctor_reads_its_own_pools_spec",
         ),
     ),
     Mutant(
@@ -11517,7 +11591,8 @@ MUTANTS = (
         old="            pool=cfg.pool,  # mutcheck: worker-check-spec-pool-not-sent\n",
         new="",
         tests=(
-            "tests/test_doctor_cli.py::test_pi16_b_unregistered_non_default_pool_worker_check_measures_its_own_pool",
+            "tests/test_doctor_cli.py::"
+            "test_pi16_b_unregistered_non_default_pool_worker_check_measures_its_own_pool",
         ),
     ),
     Mutant(
@@ -11528,7 +11603,8 @@ MUTANTS = (
         old="            pool=self.config.pool,  # mutcheck: moved-worker-spec-pool-dropped\n",
         new="",
         tests=(
-            "tests/test_pairing_worker_e2e.py::test_pi16_b_every_worker_client_asks_the_spec_of_its_configs_pool",
+            "tests/test_pairing_worker_e2e.py::"
+            "test_pi16_b_every_worker_client_asks_the_spec_of_its_configs_pool",
         ),
     ),
     Mutant(
@@ -11539,8 +11615,10 @@ MUTANTS = (
         old="            self._start_recheck()  # mutcheck: name-recheck-never-started\n",
         new="            pass\n",
         tests=(
-            "tests/test_pairing_client.py::test_pi49_b_a_name_whose_addresses_change_is_checked_again",
-            "tests/test_pairing_worker_e2e.py::test_pi49_b_a_running_worker_hellos_again_when_its_servers_name_moves",
+            "tests/test_pairing_client.py::"
+            "test_pi49_b_a_name_whose_addresses_change_is_checked_again",
+            "tests/test_pairing_worker_e2e.py::"
+            "test_pi49_b_a_running_worker_hellos_again_when_its_servers_name_moves",
         ),
     ),
     Mutant(
@@ -11554,7 +11632,8 @@ MUTANTS = (
         ),
         new="        return Client(server, cfg.token or None, follow_redirects=False)\n",
         tests=(
-            "tests/test_pairing_worker_e2e.py::test_pi1_shelf_get_with_the_configs_own_url_hellos_before_the_token",
+            "tests/test_pairing_worker_e2e.py::"
+            "test_pi1_shelf_get_with_the_configs_own_url_hellos_before_the_token",
         ),
     ),
     Mutant(
@@ -11565,7 +11644,8 @@ MUTANTS = (
         old='        gate = PairGate(self.server["url"], secret) if secret else None\n',
         new="        gate = None\n",
         tests=(
-            "tests/test_doctor_cli.py::test_pi1_coordinator_doctor_hellos_before_it_sends_a_paired_client_token",
+            "tests/test_doctor_cli.py::"
+            "test_pi1_coordinator_doctor_hellos_before_it_sends_a_paired_client_token",
         ),
     ),
     Mutant(
@@ -11576,7 +11656,8 @@ MUTANTS = (
         old='            server = "auto"  # mutcheck: paired-empty-server-not-auto\n',
         new="            pass\n",
         tests=(
-            "tests/test_pairing_worker_e2e.py::test_pi41_a2_a_paired_worker_with_an_empty_server_looks_for_it_like_auto",
+            "tests/test_pairing_worker_e2e.py::"
+            "test_pi41_a2_a_paired_worker_with_an_empty_server_looks_for_it_like_auto",
         ),
     ),
     Mutant(
@@ -11590,8 +11671,10 @@ MUTANTS = (
         ),
         new="        if dead is None and proc._pair_refused_running(e, what):\n",
         tests=(
-            "tests/test_pairing_worker_e2e.py::test_pi53_a_an_unproved_refusal_of_a_dead_sessions_finish_keeps_the_result",
-            "tests/test_pairing_worker_e2e.py::test_pi19_a_a_proved_401_on_a_dead_sessions_report_ends_before_registering",
+            "tests/test_pairing_worker_e2e.py::"
+            "test_pi53_a_an_unproved_refusal_of_a_dead_sessions_finish_keeps_the_result",
+            "tests/test_pairing_worker_e2e.py::"
+            "test_pi19_a_a_proved_401_on_a_dead_sessions_report_ends_before_registering",
         ),
     ),
     Mutant(
@@ -11602,7 +11685,8 @@ MUTANTS = (
         old='            raise WorkerExit(0, "")  # mutcheck: finishing-register-retries\n',
         new="",
         tests=(
-            "tests/test_pairing_worker_e2e.py::test_pi19_a_a_proved_401_on_a_dead_sessions_report_ends_before_registering",
+            "tests/test_pairing_worker_e2e.py::"
+            "test_pi19_a_a_proved_401_on_a_dead_sessions_report_ends_before_registering",
         ),
     ),
     Mutant(
@@ -11615,7 +11699,8 @@ MUTANTS = (
         ),
         new="",
         tests=(
-            "tests/test_pairing_worker_e2e.py::test_pi4_a_moving_to_another_server_moves_the_follow_gate_too",
+            "tests/test_pairing_worker_e2e.py::"
+            "test_pi4_a_moving_to_another_server_moves_the_follow_gate_too",
         ),
     ),
     Mutant(
@@ -11628,7 +11713,8 @@ MUTANTS = (
         ),
         new='                self.log(f"{what}: ")\n',
         tests=(
-            "tests/test_pairing_worker_e2e.py::test_reregister_into_finishing_says_the_finishing_sentence_not_an_empty_reason",
+            "tests/test_pairing_worker_e2e.py::"
+            "test_reregister_into_finishing_says_the_finishing_sentence_not_an_empty_reason",
         ),
     ),
     Mutant(
@@ -11642,8 +11728,10 @@ MUTANTS = (
         ),
         new="        if False:\n",
         tests=(
-            "tests/test_pairing_client.py::test_pi1_a_gate_carries_no_token_to_a_server_it_did_not_verify",
-            "tests/test_pairing_worker_e2e.py::test_pi4_a_after_moving_follow_sends_no_token_to_the_old_server",
+            "tests/test_pairing_client.py::"
+            "test_pi1_a_gate_carries_no_token_to_a_server_it_did_not_verify",
+            "tests/test_pairing_worker_e2e.py::"
+            "test_pi4_a_after_moving_follow_sends_no_token_to_the_old_server",
         ),
     ),
     Mutant(
@@ -11654,7 +11742,8 @@ MUTANTS = (
         old="        self.config.server = url  # mutcheck: moved-worker-config-server-stale\n",
         new="",
         tests=(
-            "tests/test_pairing_worker_e2e.py::test_pi4_a_after_moving_follow_sends_no_token_to_the_old_server",
+            "tests/test_pairing_worker_e2e.py::"
+            "test_pi4_a_after_moving_follow_sends_no_token_to_the_old_server",
         ),
     ),
     Mutant(
@@ -11664,7 +11753,8 @@ MUTANTS = (
         old="            if dead is not None:  # mutcheck: dead-queue-pair-closed-retries\n",
         new="            if False:\n",
         tests=(
-            "tests/test_pairing_worker_e2e.py::test_pi19_a_a_closed_gate_is_not_a_connection_failure_for_a_dead_queue",
+            "tests/test_pairing_worker_e2e.py::"
+            "test_pi19_a_a_closed_gate_is_not_a_connection_failure_for_a_dead_queue",
         ),
     ),
     Mutant(
@@ -11675,7 +11765,8 @@ MUTANTS = (
         old="if self.finishing is not None:  # mutcheck: dead-queues-ignore-finishing\n",
         new="if False:\n",
         tests=(
-            "tests/test_pairing_worker_e2e.py::test_pi19_a_a_proved_401_on_one_of_two_dead_queues_ends_the_start_and_keeps_both",
+            "tests/test_pairing_worker_e2e.py::"
+            "test_pi19_a_a_proved_401_on_one_of_two_dead_queues_ends_the_start_and_keeps_both",
         ),
     ),
     Mutant(
@@ -11689,8 +11780,10 @@ MUTANTS = (
         ),
         new="        if False:\n",
         tests=(
-            "tests/test_pairing_pool.py::test_pi13_a_b_a_bound_token_registering_another_pool_is_409_and_changes_nothing",
-            "tests/test_pairing_pool.py::test_pi46_e_the_register_route_puts_a_mac_on_required_bad_mac_and_pool_mismatch",
+            "tests/test_pairing_pool.py::"
+            "test_pi13_a_b_a_bound_token_registering_another_pool_is_409_and_changes_nothing",
+            "tests/test_pairing_pool.py::"
+            "test_pi46_e_the_register_route_puts_a_mac_on_required_bad_mac_and_pool_mismatch",
         ),
     ),
     Mutant(
@@ -11706,8 +11799,10 @@ MUTANTS = (
             "        return self.worker_spec(pool)\n"
         ),
         tests=(
-            "tests/test_pairing_pool.py::test_pi16_b_an_unbound_token_reads_its_registered_pool_or_the_query_never_everything",
-            "tests/test_pairing_pool.py::test_pi14_a_token_bound_to_x_reads_only_x_and_any_capable_presets",
+            "tests/test_pairing_pool.py::"
+            "test_pi16_b_an_unbound_token_reads_its_registered_pool_or_the_query_never_everything",
+            "tests/test_pairing_pool.py::"
+            "test_pi14_a_token_bound_to_x_reads_only_x_and_any_capable_presets",
         ),
     ),
     Mutant(
@@ -11718,8 +11813,10 @@ MUTANTS = (
         old="        if token.pair_id is not None:  # mutcheck: register-proof-skipped\n",
         new="        if False:\n",
         tests=(
-            "tests/test_pairing_pool.py::test_pi23_a_a_stolen_paired_token_cannot_register_without_a_valid_proof",
-            "tests/test_pairing_pool.py::test_pi46_e_the_register_route_puts_a_mac_on_required_bad_mac_and_pool_mismatch",
+            "tests/test_pairing_pool.py::"
+            "test_pi23_a_a_stolen_paired_token_cannot_register_without_a_valid_proof",
+            "tests/test_pairing_pool.py::"
+            "test_pi46_e_the_register_route_puts_a_mac_on_required_bad_mac_and_pool_mismatch",
         ),
     ),
     Mutant(
@@ -11729,8 +11826,10 @@ MUTANTS = (
         old="            if challenge in self._seen:\n                return False\n",
         new="            if False:\n                return False\n",
         tests=(
-            "tests/test_pairing_pool.py::test_pi23_a_a_stolen_paired_token_cannot_register_without_a_valid_proof",
-            "tests/test_pairing_pool.py::test_pi46_e_the_register_route_puts_a_mac_on_required_bad_mac_and_pool_mismatch",
+            "tests/test_pairing_pool.py::"
+            "test_pi23_a_a_stolen_paired_token_cannot_register_without_a_valid_proof",
+            "tests/test_pairing_pool.py::"
+            "test_pi46_e_the_register_route_puts_a_mac_on_required_bad_mac_and_pool_mismatch",
         ),
     ),
     Mutant(
@@ -11741,8 +11840,10 @@ MUTANTS = (
         old="    return pair_mac(k, LABEL_REGISTER, pair_id, challenge, worker_session_id)\n",
         new="    return pair_mac(k, LABEL_REGISTER, pair_id, challenge)\n",
         tests=(
-            "tests/test_pairing_pool.py::test_pi23_a_a_stolen_paired_token_cannot_register_without_a_valid_proof",
-            "tests/test_pairing_pool.py::test_pi23_g_a_peeked_challenge_with_a_wrong_mac_does_not_burn_it",
+            "tests/test_pairing_pool.py::"
+            "test_pi23_a_a_stolen_paired_token_cannot_register_without_a_valid_proof",
+            "tests/test_pairing_pool.py::"
+            "test_pi23_g_a_peeked_challenge_with_a_wrong_mac_does_not_burn_it",
         ),
     ),
     Mutant(
@@ -11756,7 +11857,8 @@ MUTANTS = (
         ),
         new="    if False:\n",
         tests=(
-            "tests/test_pairing_pool.py::test_pi23_a_a_stolen_paired_token_cannot_register_without_a_valid_proof",
+            "tests/test_pairing_pool.py::"
+            "test_pi23_a_a_stolen_paired_token_cannot_register_without_a_valid_proof",
         ),
     ),
     Mutant(
@@ -11780,7 +11882,8 @@ MUTANTS = (
             "            return None\n"
         ),
         tests=(
-            "tests/test_pairing_pool.py::test_pi23_g_a_peeked_challenge_with_a_wrong_mac_does_not_burn_it",
+            "tests/test_pairing_pool.py::"
+            "test_pi23_g_a_peeked_challenge_with_a_wrong_mac_does_not_burn_it",
         ),
     ),
     Mutant(
@@ -11791,7 +11894,8 @@ MUTANTS = (
         old='        if self.pool is None:\n            return "/worker/spec"\n',
         new='        if True:\n            return "/worker/spec"\n',
         tests=(
-            "tests/test_pairing_pool.py::test_pi16_b_the_worker_client_sends_its_own_pool_before_registering",
+            "tests/test_pairing_pool.py::"
+            "test_pi16_b_the_worker_client_sends_its_own_pool_before_registering",
         ),
     ),
     # ── M5t-c PR2 · P6-1(엣지 감사 GAP G1~G3) ──
@@ -11806,7 +11910,8 @@ MUTANTS = (
             "            return str(token.pool)\n"
         ),
         tests=(
-            "tests/test_pairing_pool.py::test_pi14_a_token_bound_to_x_reads_only_x_and_any_capable_presets",
+            "tests/test_pairing_pool.py::"
+            "test_pi14_a_token_bound_to_x_reads_only_x_and_any_capable_presets",
         ),
     ),
     Mutant(
@@ -11819,7 +11924,8 @@ MUTANTS = (
             "        if row is not None and query_pool is None:\n            return str(row.pool)\n"
         ),
         tests=(
-            "tests/test_pairing_pool.py::test_pi16_b_an_unbound_token_reads_its_registered_pool_or_the_query_never_everything",
+            "tests/test_pairing_pool.py::"
+            "test_pi16_b_an_unbound_token_reads_its_registered_pool_or_the_query_never_everything",
         ),
     ),
     Mutant(
@@ -11845,7 +11951,8 @@ MUTANTS = (
             "            self._seen[challenge] = t\n"
         ),
         tests=(
-            "tests/test_pairing_pool.py::test_pi23_g2_one_proof_sent_many_times_at_once_registers_once",
+            "tests/test_pairing_pool.py::"
+            "test_pi23_g2_one_proof_sent_many_times_at_once_registers_once",
         ),
     ),
     Mutant(
@@ -11856,7 +11963,8 @@ MUTANTS = (
         old="            before = self._register_addrs.get(name)\n",
         new='            before = self._register_addrs.get(name, "")\n',
         tests=(
-            "tests/test_pairing_pool.py::test_pi23_c_g3_the_first_registration_after_a_restart_logs_no_address_line",
+            "tests/test_pairing_pool.py::"
+            "test_pi23_c_g3_the_first_registration_after_a_restart_logs_no_address_line",
         ),
     ),
     # ── M5t-c PR3 · P6-1(엣지 감사 GAP G1~G6 · NEEDS_RUN) ──
@@ -11875,7 +11983,8 @@ MUTANTS = (
         ),
         new="        self._end_if_finishing()\n        while True:\n",
         tests=(
-            "tests/test_pairing_worker_e2e.py::test_g1_a_reregistering_lane_ends_in_finishing_when_another_thread_gets_a_proved_401",
+            "tests/test_pairing_worker_e2e.py::"
+            "test_g1_a_reregistering_lane_ends_in_finishing_when_another_thread_gets_a_proved_401",
         ),
     ),
     Mutant(
@@ -11888,7 +11997,8 @@ MUTANTS = (
         ),
         new="                if False:\n",
         tests=(
-            "tests/test_pairing_worker_e2e.py::test_g1_a_reregistering_lane_ends_in_finishing_when_another_thread_gets_a_proved_401",
+            "tests/test_pairing_worker_e2e.py::"
+            "test_g1_a_reregistering_lane_ends_in_finishing_when_another_thread_gets_a_proved_401",
         ),
     ),
     Mutant(
@@ -11899,7 +12009,8 @@ MUTANTS = (
         old="        paired = _pair_client_fail(e)  # mutcheck: cancel-j2-worker-sentence\n",
         new="        paired = None\n",
         tests=(
-            "tests/test_pairing_worker_e2e.py::test_g2_a_commands_with_their_own_handler_end_j2_before_sending_with_2",
+            "tests/test_pairing_worker_e2e.py::"
+            "test_g2_a_commands_with_their_own_handler_end_j2_before_sending_with_2",
         ),
     ),
     Mutant(
@@ -11909,7 +12020,8 @@ MUTANTS = (
         old="        paired = _pair_client_fail(e)  # mutcheck: run-presets-j2-worker-sentence\n",
         new="        paired = None\n",
         tests=(
-            "tests/test_pairing_worker_e2e.py::test_g2_a_commands_with_their_own_handler_end_j2_before_sending_with_2",
+            "tests/test_pairing_worker_e2e.py::"
+            "test_g2_a_commands_with_their_own_handler_end_j2_before_sending_with_2",
         ),
     ),
     Mutant(
@@ -11920,7 +12032,8 @@ MUTANTS = (
         old="        e.after_send = after_send  # mutcheck: run-submit-j2-after-reads-exits-3\n",
         new="        pass\n",
         tests=(
-            "tests/test_pairing_worker_e2e.py::test_g2_b_run_ends_a_j2_at_the_submit_with_2_after_its_reads",
+            "tests/test_pairing_worker_e2e.py::"
+            "test_g2_b_run_ends_a_j2_at_the_submit_with_2_after_its_reads",
         ),
     ),
     Mutant(
@@ -11933,7 +12046,8 @@ MUTANTS = (
         ),
         new="        paired = _pair_client_fail(e)\n",
         tests=(
-            "tests/test_pairing_worker_e2e.py::test_g2_b_run_ends_a_j2_at_the_submit_with_2_after_its_reads",
+            "tests/test_pairing_worker_e2e.py::"
+            "test_g2_b_run_ends_a_j2_at_the_submit_with_2_after_its_reads",
         ),
     ),
     Mutant(
@@ -11946,7 +12060,8 @@ MUTANTS = (
         ),
         new="        opener = _NO_REDIRECT\n",
         tests=(
-            "tests/test_pairing_client.py::test_g3_a_server_dripping_header_lines_cannot_hold_the_hello_past_its_deadline",
+            "tests/test_pairing_client.py::"
+            "test_g3_a_server_dripping_header_lines_cannot_hold_the_hello_past_its_deadline",
         ),
     ),
     Mutant(
@@ -11957,7 +12072,8 @@ MUTANTS = (
         old="        self.open_pair_state()  # mutcheck: discovery-before-pair-state\n",
         new="",
         tests=(
-            "tests/test_pairing_worker_e2e.py::test_g4_a_paired_auto_worker_writes_its_state_file_while_it_looks_for_the_server",
+            "tests/test_pairing_worker_e2e.py::"
+            "test_g4_a_paired_auto_worker_writes_its_state_file_while_it_looks_for_the_server",
         ),
     ),
     Mutant(
@@ -11971,7 +12087,8 @@ MUTANTS = (
         ),
         new='        return Hello("other", 0, url)\n',
         tests=(
-            "tests/test_pairing_worker_e2e.py::test_g5_a_userinfo_in_server_never_reaches_the_log_or_the_state_file",
+            "tests/test_pairing_worker_e2e.py::"
+            "test_g5_a_userinfo_in_server_never_reaches_the_log_or_the_state_file",
         ),
     ),
     Mutant(
@@ -11982,7 +12099,8 @@ MUTANTS = (
         old="            return True  # mutcheck: gate-own-unparsable-server-elsewhere\n",
         new="            return False\n",
         tests=(
-            "tests/test_pairing_worker_e2e.py::test_g5_a_userinfo_in_server_never_reaches_the_log_or_the_state_file",
+            "tests/test_pairing_worker_e2e.py::"
+            "test_g5_a_userinfo_in_server_never_reaches_the_log_or_the_state_file",
         ),
     ),
     Mutant(
@@ -11995,8 +12113,10 @@ MUTANTS = (
         ),
         new="                pass\n",
         tests=(
-            "tests/test_pairing_worker_e2e.py::test_g6_a_unproved_heartbeat_refusals_back_off_5_to_60_seconds",
-            "tests/test_pairing_worker_e2e.py::test_g6_b_unproved_claim_refusals_back_off_5_to_60_seconds",
+            "tests/test_pairing_worker_e2e.py::"
+            "test_g6_a_unproved_heartbeat_refusals_back_off_5_to_60_seconds",
+            "tests/test_pairing_worker_e2e.py::"
+            "test_g6_b_unproved_claim_refusals_back_off_5_to_60_seconds",
         ),
     ),
     Mutant(
@@ -12007,7 +12127,8 @@ MUTANTS = (
         old='        self._pair_answered("heartbeat")  # mutcheck: heartbeat-2xx-keeps-hold\n',
         new="",
         tests=(
-            "tests/test_pairing_worker_e2e.py::test_g6_a_unproved_heartbeat_refusals_back_off_5_to_60_seconds",
+            "tests/test_pairing_worker_e2e.py::"
+            "test_g6_a_unproved_heartbeat_refusals_back_off_5_to_60_seconds",
         ),
     ),
     Mutant(
@@ -12031,7 +12152,8 @@ MUTANTS = (
             "        )\n"
         ),
         tests=(
-            "tests/test_pairing_worker_e2e.py::test_needs_run_b_kept_dead_queues_say_which_pairing_sends_them",
+            "tests/test_pairing_worker_e2e.py::"
+            "test_needs_run_b_kept_dead_queues_say_which_pairing_sends_them",
         ),
     ),
     # ── M5u PR1 — 워커 골든 · 녹화기(docs/m5u-workplan.md §7.6) ──
@@ -12043,7 +12165,8 @@ MUTANTS = (
         old="        if g_shapes != a_shapes:  # mutcheck: m5u-golden-allows-any-key\n",
         new="        if False:\n",
         tests=(
-            "tests/test_worker_golden_m5u.py::test_rw10_an_extra_body_key_from_python_is_a_difference",
+            "tests/test_worker_golden_m5u.py::"
+            "test_rw10_an_extra_body_key_from_python_is_a_difference",
             "tests/test_worker_golden_m5u.py::test_rw10_a_missing_body_key_is_a_difference",
         ),
     ),
@@ -12207,7 +12330,8 @@ MUTANTS = (
         ),
         new="    if true {",
         tests=(
-            "tests/test_rust_supervisor_m5u.py::test_rw6_a_rl43_the_worker_dying_ends_the_command_group",
+            "tests/test_rust_supervisor_m5u.py::"
+            "test_rw6_a_rl43_the_worker_dying_ends_the_command_group",
         ),
     ),
     Mutant(
@@ -12242,7 +12366,8 @@ MUTANTS = (
         old="    NOT_STARTED_EXIT // mutcheck: rs-supervisor-failure-exit-one",
         new="    1",
         tests=(
-            "tests/test_rust_supervisor_m5u.py::test_rw6_c_rl52_a_wrong_parent_starts_nothing_and_exits_125_with_the_marker",
+            "tests/test_rust_supervisor_m5u.py::"
+            "test_rw6_c_rl52_a_wrong_parent_starts_nothing_and_exits_125_with_the_marker",
         ),
     ),
     Mutant(
@@ -12381,7 +12506,8 @@ MUTANTS = (
         old="    #[test]\n    fn rl52_a_sigterm_before_the_check_starts_nothing() {",
         new="    #[test]\n    #[ignore]\n    fn rl52_a_sigterm_before_the_check_starts_nothing() {",
         tests=(
-            "tests/test_rust_supervisor_m5u.py::test_rw6_rw27_the_cargo_supervisor_tests_ran_and_passed",
+            "tests/test_rust_supervisor_m5u.py::"
+            "test_rw6_rw27_the_cargo_supervisor_tests_ran_and_passed",
         ),
     ),
     Mutant(
@@ -12450,7 +12576,8 @@ MUTANTS = (
         old="    record_property(RUST_BUILD_PROPERTY, report)\n",
         new="",
         tests=(
-            "tests/test_rust_build_m5u.py::test_rw27_the_build_report_reaches_the_job_log_without_s",
+            "tests/test_rust_build_m5u.py::"
+            "test_rw27_the_build_report_reaches_the_job_log_without_s",
         ),
     ),
     Mutant(
@@ -12461,7 +12588,8 @@ MUTANTS = (
         old="@pytest.mark.slow\ndef test_rw27_the_lock_is_what_cargo_resolves():\n",
         new="def test_rw27_the_lock_is_what_cargo_resolves():\n",
         tests=(
-            "tests/test_rust_build_m5u.py::test_rw27_tests_that_call_cargo_or_rustc_are_marked_slow",
+            "tests/test_rust_build_m5u.py::"
+            "test_rw27_tests_that_call_cargo_or_rustc_are_marked_slow",
         ),
     ),
     # ── M5t-c PR4: rcm pair (docs/m5tc-workplan.md §7.5) ─────────────────────
@@ -12487,7 +12615,8 @@ MUTANTS = (
         ),
         new='    if False and _pair_host_kind(url) in ("ip", "name"):\n',
         tests=(
-            "tests/test_cli_pair.py::test_pi21_d_rcm_pair_off_the_coordinator_warns_about_the_code_and_admin_token",
+            "tests/test_cli_pair.py::"
+            "test_pi21_d_rcm_pair_off_the_coordinator_warns_about_the_code_and_admin_token",
         ),
     ),
     Mutant(
@@ -12498,7 +12627,8 @@ MUTANTS = (
         old='    body = {"kind": kind, "id": wid}  # mutcheck: pair-cancel-without-id\n',
         new='    body = {"kind": kind}\n',
         tests=(
-            "tests/test_cli_pair.py::test_pi11_ctrl_c_after_its_window_closed_leaves_a_new_window_open",
+            "tests/test_cli_pair.py::"
+            "test_pi11_ctrl_c_after_its_window_closed_leaves_a_new_window_open",
         ),
     ),
     Mutant(
@@ -12549,7 +12679,8 @@ MUTANTS = (
         old="    if not cpair.pair_code_shape_ok(code):  # mutcheck: code-format-not-prechecked\n",
         new="    if False:\n",
         tests=(
-            "tests/test_setup_pair.py::test_pi38_a_code_of_the_wrong_shape_is_exit_2_before_any_request",
+            "tests/test_setup_pair.py::"
+            "test_pi38_a_code_of_the_wrong_shape_is_exit_2_before_any_request",
         ),
     ),
     Mutant(
@@ -12559,7 +12690,8 @@ MUTANTS = (
         old="    if status != 200:  # mutcheck: setup-saves-on-409\n",
         new="    if status not in (200, 409):\n",
         tests=(
-            "tests/test_setup_pair.py::test_pi43_the_exchange_error_table[409-carrying-a-valid-answer]",
+            "tests/test_setup_pair.py::"
+            "test_pi43_the_exchange_error_table[409-carrying-a-valid-answer]",
         ),
     ),
     Mutant(
@@ -12585,7 +12717,8 @@ MUTANTS = (
         ),
         new="    if False:\n",
         tests=(
-            "tests/test_setup_pair.py::test_pi50_b_without_scrypt_setup_is_exit_2_before_asking_for_the_code",
+            "tests/test_setup_pair.py::"
+            "test_pi50_b_without_scrypt_setup_is_exit_2_before_asking_for_the_code",
         ),
     ),
     Mutant(
@@ -12596,7 +12729,8 @@ MUTANTS = (
         old="    except (ValueError, RecursionError):  # mutcheck: pair-post-not-json-escapes\n",
         new="    except ZeroDivisionError:\n",
         tests=(
-            "tests/test_cli_pair.py::test_p3r1_1_post_pair_answered_200_html_is_exit_3_and_says_when_a_window_closes",
+            "tests/test_cli_pair.py::"
+            "test_p3r1_1_post_pair_answered_200_html_is_exit_3_and_says_when_a_window_closes",
         ),
     ),
     Mutant(
@@ -12610,7 +12744,8 @@ MUTANTS = (
         ),
         new="            except ZeroDivisionError:\n",
         tests=(
-            "tests/test_cli_pair.py::test_p3r1_1_get_pair_answered_200_html_while_waiting_is_exit_3_with_the_closing_time",
+            "tests/test_cli_pair.py::"
+            "test_p3r1_1_get_pair_answered_200_html_while_waiting_is_exit_3_with_the_closing_time",
         ),
     ),
     Mutant(
@@ -12629,7 +12764,8 @@ MUTANTS = (
             "    try:\n"
         ),
         tests=(
-            "tests/test_cli_pair.py::test_p3r1_2_ctrl_c_while_the_code_is_printed_cancels_its_own_window",
+            "tests/test_cli_pair.py::"
+            "test_p3r1_2_ctrl_c_while_the_code_is_printed_cancels_its_own_window",
             "tests/test_cli_pair.py::test_p3r1_2_ctrl_c_on_the_waiting_line_cancels_its_own_window",
         ),
     ),
@@ -12643,7 +12779,8 @@ MUTANTS = (
         ),
         new="            if lost and _pair_mono() >= deadline:\n",
         tests=(
-            "tests/test_cli_pair.py::test_p3r1_4_answers_that_never_say_used_or_closed_end_at_expiry_plus_30_seconds",
+            "tests/test_cli_pair.py::"
+            "test_p3r1_4_answers_that_never_say_used_or_closed_end_at_expiry_plus_30_seconds",
         ),
     ),
     Mutant(
@@ -12654,7 +12791,8 @@ MUTANTS = (
         old='        tail = f" — {may_open}"  # mutcheck: pair-post-failure-no-window-hint\n',
         new='        tail = ""\n',
         tests=(
-            "tests/test_cli_pair.py::test_p3r1_5_post_pair_failing_after_the_request_was_sent_says_a_window_may_be_open",
+            "tests/test_cli_pair.py::"
+            "test_p3r1_5_post_pair_failing_after_the_request_was_sent_says_a_window_may_be_open",
         ),
     ),
     Mutant(
@@ -12664,7 +12802,8 @@ MUTANTS = (
         old="        job.unanswered = True  # mutcheck: setup-interrupt-after-send-no-hint\n",
         new="        pass\n",
         tests=(
-            "tests/test_setup_pair.py::test_p3r1_3_ctrl_c_after_the_exchange_was_sent_says_a_token_may_be_issued",
+            "tests/test_setup_pair.py::"
+            "test_p3r1_3_ctrl_c_after_the_exchange_was_sent_says_a_token_may_be_issued",
         ),
     ),
     Mutant(
@@ -12677,7 +12816,8 @@ MUTANTS = (
         ),
         new="    token: str\n    pair_secret: str\n",
         tests=(
-            "tests/test_setup_pair.py::test_p3r1_6_issued_does_not_show_the_token_or_the_pair_secret_in_its_repr",
+            "tests/test_setup_pair.py::"
+            "test_p3r1_6_issued_does_not_show_the_token_or_the_pair_secret_in_its_repr",
         ),
     ),
     # ── M5t-c PR4 P6 1라운드 — P5 엣지 감사 G1~G7 · P3 2라운드 LOW ──
@@ -12692,7 +12832,8 @@ MUTANTS = (
         ),
         new="    tmp = path\n    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)\n",
         tests=(
-            "tests/test_setup_pair.py::test_g1_force_keeps_the_old_bytes_when_the_write_fails_midway",
+            "tests/test_setup_pair.py::"
+            "test_g1_force_keeps_the_old_bytes_when_the_write_fails_midway",
         ),
     ),
     Mutant(
@@ -12705,7 +12846,8 @@ MUTANTS = (
         ),
         new='        if job.replaced and job.kind == "worker" and job.problem is None:\n',
         tests=(
-            "tests/test_setup_pair.py::test_g2_force_with_a_failed_address_check_still_says_restart_the_worker",
+            "tests/test_setup_pair.py::"
+            "test_g2_force_with_a_failed_address_check_still_says_restart_the_worker",
         ),
     ),
     Mutant(
@@ -12718,7 +12860,8 @@ MUTANTS = (
         ),
         new="            pass\n",
         tests=(
-            "tests/test_setup_pair.py::test_g3_an_interrupted_or_crashing_address_check_keeps_the_file_and_exits_1",
+            "tests/test_setup_pair.py::"
+            "test_g3_an_interrupted_or_crashing_address_check_keeps_the_file_and_exits_1",
         ),
     ),
     Mutant(
@@ -12731,7 +12874,8 @@ MUTANTS = (
         ),
         new="            pass\n",
         tests=(
-            "tests/test_setup_pair.py::test_g3_an_interrupted_or_crashing_address_check_keeps_the_file_and_exits_1",
+            "tests/test_setup_pair.py::"
+            "test_g3_an_interrupted_or_crashing_address_check_keeps_the_file_and_exits_1",
         ),
     ),
     Mutant(
@@ -12757,7 +12901,8 @@ MUTANTS = (
         old="        raise KeyboardInterrupt  # mutcheck: pair-signal-not-cancelled\n",
         new="        return None\n",
         tests=(
-            "tests/test_cli_pair.py::test_g4_a_signal_while_waiting_cancels_its_own_window_like_ctrl_c",
+            "tests/test_cli_pair.py::"
+            "test_g4_a_signal_while_waiting_cancels_its_own_window_like_ctrl_c",
         ),
     ),
     Mutant(
@@ -12767,8 +12912,10 @@ MUTANTS = (
         old="    except BrokenPipeError:  # mutcheck: pair-stdout-closed-escapes\n",
         new="    except ZeroDivisionError:\n",
         tests=(
-            "tests/test_cli_pair.py::test_g4_a_closed_stdout_cancels_its_own_window_without_a_traceback",
-            "tests/test_cli_pair.py::test_g4_a_stdout_closed_after_the_window_was_used_is_exit_0_and_sends_no_cancel",
+            "tests/test_cli_pair.py::"
+            "test_g4_a_closed_stdout_cancels_its_own_window_without_a_traceback",
+            "tests/test_cli_pair.py::"
+            "test_g4_a_stdout_closed_after_the_window_was_used_is_exit_0_and_sends_no_cancel",
         ),
     ),
     Mutant(
@@ -12778,7 +12925,8 @@ MUTANTS = (
         old='    elif reason == "cancelled":\n',
         new='    elif reason == "cancelled-by-nobody":\n',
         tests=(
-            "tests/test_cli_pair.py::test_g5_another_admins_cancel_while_waiting_is_exit_1_with_its_sentence",
+            "tests/test_cli_pair.py::"
+            "test_g5_another_admins_cancel_while_waiting_is_exit_1_with_its_sentence",
         ),
     ),
     Mutant(
@@ -12788,7 +12936,8 @@ MUTANTS = (
         old='    elif reason == "pair_failed":\n',
         new='    elif reason == "pair-failed-never":\n',
         tests=(
-            "tests/test_cli_pair.py::test_g5_a_window_the_coordinator_could_not_store_is_exit_1_with_its_sentence",
+            "tests/test_cli_pair.py::"
+            "test_g5_a_window_the_coordinator_could_not_store_is_exit_1_with_its_sentence",
         ),
     ),
     Mutant(
@@ -12802,7 +12951,8 @@ MUTANTS = (
         ),
         new="",
         tests=(
-            "tests/test_setup_pair.py::test_g6_a_config_path_that_is_a_symlink_is_refused_before_the_code_is_read",
+            "tests/test_setup_pair.py::"
+            "test_g6_a_config_path_that_is_a_symlink_is_refused_before_the_code_is_read",
             "tests/test_setup_pair.py::test_g6_a_dangling_symlink_is_refused_too",
         ),
     ),
@@ -12813,7 +12963,8 @@ MUTANTS = (
         old='        _say(world, f"\\nrcm: interrupted — {_after(plan, False)}")\n',
         new='        _say(world, f"\\nrcm: interrupted — {_left(plan)}")\n',
         tests=(
-            "tests/test_setup_pair.py::test_g7_ctrl_c_after_a_verified_answer_names_the_token_to_revoke",
+            "tests/test_setup_pair.py::"
+            "test_g7_ctrl_c_after_a_verified_answer_names_the_token_to_revoke",
         ),
     ),
     Mutant(
@@ -12823,7 +12974,8 @@ MUTANTS = (
         old="    data: bytes = field(repr=False)  # mutcheck: planned-repr-shows-config\n",
         new="    data: bytes\n",
         tests=(
-            "tests/test_setup_pair.py::test_p3r2_plan_planned_and_pairjob_reprs_do_not_show_the_config_bytes",
+            "tests/test_setup_pair.py::"
+            "test_p3r2_plan_planned_and_pairjob_reprs_do_not_show_the_config_bytes",
         ),
     ),
     Mutant(
@@ -12836,7 +12988,8 @@ MUTANTS = (
         ),
         new="    except (KeyboardInterrupt, RecursionError):\n",
         tests=(
-            "tests/test_cli_pair.py::test_p3r1_1_ctrl_c_whose_cancel_is_answered_with_html_says_when_the_window_closes",
+            "tests/test_cli_pair.py::"
+            "test_p3r1_1_ctrl_c_whose_cancel_is_answered_with_html_says_when_the_window_closes",
         ),
     ),
     Mutant(
@@ -12868,8 +13021,10 @@ MUTANTS = (
         new="        return True\n",
         tests=(
             "tests/test_setup_pair.py::test_p3r2_only_a_tls_handshake_failure_counts_as_not_sent",
-            "tests/test_setup_pair.py::test_p3r2_a_tls_eof_while_sending_the_exchange_says_a_token_may_be_issued",
-            "tests/test_cli_pair.py::test_p3r2_a_tls_eof_while_sending_post_pair_says_a_window_may_be_open",
+            "tests/test_setup_pair.py::"
+            "test_p3r2_a_tls_eof_while_sending_the_exchange_says_a_token_may_be_issued",
+            "tests/test_cli_pair.py::"
+            "test_p3r2_a_tls_eof_while_sending_post_pair_says_a_window_may_be_open",
         ),
     ),
     # ── dev-lite MZ — 변이 닻 검사 · 로그 계약 핀(tests/test_mutcheck_anchors.py ·
@@ -13817,7 +13972,8 @@ MUTANTS = (
         old="        if port == PRODUCTION_PORT:\n            return Verdict(\n",
         new="        if False:\n            return Verdict(\n",
         tests=(
-            "tests/test_guard_production.py::test_gp1_a_test_server_on_the_production_port_is_denied",
+            "tests/test_guard_production.py::"
+            "test_gp1_a_test_server_on_the_production_port_is_denied",
         ),
     ),
     Mutant(
@@ -13835,7 +13991,8 @@ MUTANTS = (
         old="    return any(name in names for name in pool if name.startswith(word))\n",
         new="    return False\n",
         tests=(
-            "tests/test_guard_production.py::test_gp2_an_abbreviated_option_reads_like_the_full_one",
+            "tests/test_guard_production.py::"
+            "test_gp2_an_abbreviated_option_reads_like_the_full_one",
         ),
     ),
     Mutant(
@@ -13877,7 +14034,8 @@ MUTANTS = (
         old="        if port is None and _shaped(value):\n",
         new="        if False:\n",
         tests=(
-            "tests/test_guard_production.py::test_gp4_a_port_the_shell_builds_is_denied_with_one_line",
+            "tests/test_guard_production.py::"
+            "test_gp4_a_port_the_shell_builds_is_denied_with_one_line",
         ),
     ),
     Mutant(
@@ -13928,7 +14086,8 @@ MUTANTS = (
         old="    return _config_port_verdict(argv, cwd, prod, local_config, env)\n",
         new="    return None\n",
         tests=(
-            "tests/test_guard_production.py::test_gp7_a_test_config_on_the_production_port_is_denied",
+            "tests/test_guard_production.py::"
+            "test_gp7_a_test_config_on_the_production_port_is_denied",
         ),
     ),
     Mutant(
@@ -13938,7 +14097,8 @@ MUTANTS = (
         old='    value = section.get("port", PRODUCTION_PORT)\n',
         new='    value = section.get("port", 0)\n',
         tests=(
-            "tests/test_guard_production.py::test_gp7_a_test_config_on_the_production_port_is_denied",
+            "tests/test_guard_production.py::"
+            "test_gp7_a_test_config_on_the_production_port_is_denied",
         ),
     ),
     Mutant(
@@ -14112,8 +14272,10 @@ MUTANTS = (
         old="            and not pool_takes(preset, view.pool)\n",
         new="            and False\n",
         tests=(
-            "tests/test_machines_other_pool.py::test_op1_a_preset_of_another_pool_is_other_pool_not_report_missing",
-            "tests/test_machines_other_pool.py::test_op1_before_any_report_another_pools_preset_is_other_pool",
+            "tests/test_machines_other_pool.py::"
+            "test_op1_a_preset_of_another_pool_is_other_pool_not_report_missing",
+            "tests/test_machines_other_pool.py::"
+            "test_op1_before_any_report_another_pools_preset_is_other_pool",
         ),
     ),
     Mutant(
@@ -14124,8 +14286,10 @@ MUTANTS = (
         old="            v.code == cap.CODE_REPORT_MISSING\n            and view.kind",
         new="            v.code is not None\n            and view.kind",
         tests=(
-            "tests/test_machines_other_pool.py::test_op1_a_report_that_judged_the_other_pools_preset_keeps_its_verdict",
-            "tests/test_server_m5n.py::test_status_carries_the_generation_and_a_summary_per_machine",
+            "tests/test_machines_other_pool.py::"
+            "test_op1_a_report_that_judged_the_other_pools_preset_keeps_its_verdict",
+            "tests/test_server_m5n.py::"
+            "test_status_carries_the_generation_and_a_summary_per_machine",
         ),
     ),
     Mutant(
@@ -14136,8 +14300,10 @@ MUTANTS = (
         old="or preset.pool == pool or pool in preset.pools\n",
         new="or preset.pool == pool\n",
         tests=(
-            "tests/test_machines_other_pool.py::test_op2_presets_the_pool_takes_keep_report_missing_without_a_report",
-            "tests/test_machines_other_pool.py::test_op2_presets_the_pool_takes_are_judged_from_the_report",
+            "tests/test_machines_other_pool.py::"
+            "test_op2_presets_the_pool_takes_keep_report_missing_without_a_report",
+            "tests/test_machines_other_pool.py::"
+            "test_op2_presets_the_pool_takes_are_judged_from_the_report",
         ),
     ),
     Mutant(
@@ -14148,7 +14314,8 @@ MUTANTS = (
         new='        return "other_pool"\n',
         tests=(
             "tests/test_machines_other_pool.py::test_op4_the_text_of_other_pool_is_short",
-            "tests/test_machines_other_pool.py::test_op1_op4_the_summary_does_not_count_other_pool_as_no_report",
+            "tests/test_machines_other_pool.py::"
+            "test_op1_op4_the_summary_does_not_count_other_pool_as_no_report",
         ),
     ),
     # ── setup 그물 밖: 글만 다루는 명령 (2026-11-29, SN 카드) ──
@@ -14159,8 +14326,10 @@ MUTANTS = (
         old="    if _only_text(command):\n",
         new="    if False:\n",
         tests=(
-            "tests/test_guard_production_setup.py::test_sn1_text_that_only_mentions_rcm_setup_passes",
-            "tests/test_guard_production_setup.py::test_sn3_the_verdict_follows_where_the_words_stand",
+            "tests/test_guard_production_setup.py::"
+            "test_sn1_text_that_only_mentions_rcm_setup_passes",
+            "tests/test_guard_production_setup.py::"
+            "test_sn3_the_verdict_follows_where_the_words_stand",
         ),
     ),
     Mutant(
@@ -14172,7 +14341,8 @@ MUTANTS = (
         tests=(
             "tests/test_guard_production_setup.py::"
             "test_sn2_text_next_to_something_that_can_run_it_is_denied",
-            "tests/test_guard_production_setup.py::test_sn3_the_verdict_follows_where_the_words_stand",
+            "tests/test_guard_production_setup.py::"
+            "test_sn3_the_verdict_follows_where_the_words_stand",
         ),
     ),
     Mutant(
@@ -15490,7 +15660,8 @@ MUTANTS = (
             '            ("lane", Value::Int(i128::from(lane))),\n'
         ),
         tests=(
-            "tests/test_e2e_worker_impl_m5u.py::test_rw10_the_rust_worker_matches_the_golden[success]",
+            "tests/test_e2e_worker_impl_m5u.py::"
+            "test_rw10_the_rust_worker_matches_the_golden[success]",
         ),
     ),
     Mutant(
@@ -16767,7 +16938,8 @@ MUTANTS = (
         old="    return no_redirect_opener()  # mutcheck: m5u-binary-follow-takes-redirect\n",
         new="    return urllib.request.build_opener()\n",
         tests=(
-            "tests/test_worker_binaries_m5u.py::test_rw22_c_a_redirect_is_not_followed_and_the_token_stays",
+            "tests/test_worker_binaries_m5u.py::"
+            "test_rw22_c_a_redirect_is_not_followed_and_the_token_stays",
         ),
     ),
     Mutant(
@@ -16777,7 +16949,8 @@ MUTANTS = (
         old="        if actual != sha:  # mutcheck: m5u-binary-sha-unchecked\n",
         new="        if False:\n",
         tests=(
-            "tests/test_worker_binaries_m5u.py::test_rw22_c_a_wrong_sha256_leaves_nothing_and_stops_with_exit_2",
+            "tests/test_worker_binaries_m5u.py::"
+            "test_rw22_c_a_wrong_sha256_leaves_nothing_and_stops_with_exit_2",
         ),
     ),
     Mutant(
@@ -16788,7 +16961,8 @@ MUTANTS = (
         old="            raise FetchError(  # mutcheck: m5u-fallback-on-bad-binary\n",
         new="            raise NoServedBinary(actual, sha) if True else FetchError(\n",
         tests=(
-            "tests/test_worker_binaries_m5u.py::test_rw22_c_a_wrong_sha256_leaves_nothing_and_stops_with_exit_2",
+            "tests/test_worker_binaries_m5u.py::"
+            "test_rw22_c_a_wrong_sha256_leaves_nothing_and_stops_with_exit_2",
         ),
     ),
     Mutant(
@@ -16801,7 +16975,8 @@ MUTANTS = (
         ),
         new="    if False:\n",
         tests=(
-            "tests/test_worker_binaries_m5u.py::test_rw22_c_a_cache_folder_that_is_not_0700_is_refused",
+            "tests/test_worker_binaries_m5u.py::"
+            "test_rw22_c_a_cache_folder_that_is_not_0700_is_refused",
         ),
     ),
     Mutant(
@@ -16813,7 +16988,8 @@ MUTANTS = (
         new="    if False:\n",
         tests=(
             "tests/test_worker_binaries_m5u.py::test_rw20_a_local_rcmw_row_is_absent_warn_or_ok",
-            "tests/test_worker_binaries_m5u.py::test_rw20_a_rcm_check_warns_with_the_route_and_keeps_its_exit_code",
+            "tests/test_worker_binaries_m5u.py::"
+            "test_rw20_a_rcm_check_warns_with_the_route_and_keeps_its_exit_code",
         ),
     ),
     Mutant(
@@ -16840,8 +17016,10 @@ MUTANTS = (
         old="        reason = e.reason  # mutcheck: m5u-binary-cache-root-reason-crash\n",
         new="        reason = e.reason()\n",
         tests=(
-            "tests/test_worker_binaries_m5u.py::test_rw22_c_the_cache_root_and_the_sha_folder_are_checked_too",
-            "tests/test_worker_binaries_m5u.py::test_rw22_c_a_cache_folder_of_another_user_is_refused",
+            "tests/test_worker_binaries_m5u.py::"
+            "test_rw22_c_the_cache_root_and_the_sha_folder_are_checked_too",
+            "tests/test_worker_binaries_m5u.py::"
+            "test_rw22_c_a_cache_folder_of_another_user_is_refused",
         ),
     ),
     Mutant(
@@ -16851,7 +17029,8 @@ MUTANTS = (
         old="    if st.st_uid != os.geteuid():  # mutcheck: m5u-binary-cache-owner-unchecked\n",
         new="    if False:\n",
         tests=(
-            "tests/test_worker_binaries_m5u.py::test_rw22_c_a_cache_folder_of_another_user_is_refused",
+            "tests/test_worker_binaries_m5u.py::"
+            "test_rw22_c_a_cache_folder_of_another_user_is_refused",
         ),
     ),
     Mutant(
@@ -16862,8 +17041,10 @@ MUTANTS = (
         old="                if got > size:  # mutcheck: m5u-binary-stream-past-length\n",
         new="                if False:\n",
         tests=(
-            "tests/test_worker_binaries_m5u.py::test_rw22_c_a_stream_past_the_cap_is_refused_whatever_the_length_says",
-            "tests/test_worker_binaries_m5u.py::test_rw22_c_the_read_loop_stops_past_the_declared_length",
+            "tests/test_worker_binaries_m5u.py::"
+            "test_rw22_c_a_stream_past_the_cap_is_refused_whatever_the_length_says",
+            "tests/test_worker_binaries_m5u.py::"
+            "test_rw22_c_the_read_loop_stops_past_the_declared_length",
         ),
     ),
     Mutant(
@@ -16916,8 +17097,10 @@ MUTANTS = (
         old=("    try:\n        fd, name = tempfile.mkstemp(prefix=TMP_PREFIX, dir=dest_folder)\n"),
         new=("    fd, name = tempfile.mkstemp(prefix=TMP_PREFIX, dir=dest_folder)\n    try:\n"),
         tests=(
-            "tests/test_worker_binaries_m5u.py::test_rw22_c_a_full_or_read_only_cache_stops_with_one_line_and_exit_2",
-            "tests/test_worker_binaries_m5u.py::test_rw22_worker_check_shows_a_full_cache_as_one_fail_row",
+            "tests/test_worker_binaries_m5u.py::"
+            "test_rw22_c_a_full_or_read_only_cache_stops_with_one_line_and_exit_2",
+            "tests/test_worker_binaries_m5u.py::"
+            "test_rw22_worker_check_shows_a_full_cache_as_one_fail_row",
         ),
     ),
     Mutant(
@@ -16927,7 +17110,8 @@ MUTANTS = (
         old="    with contextlib.suppress(OSError):  # mutcheck: m5u-binary-cleanup-hides-reason\n",
         new="    with contextlib.nullcontext():\n",
         tests=(
-            "tests/test_worker_binaries_m5u.py::test_rw22_c_a_cleanup_that_fails_does_not_hide_the_reason",
+            "tests/test_worker_binaries_m5u.py::"
+            "test_rw22_c_a_cleanup_that_fails_does_not_hide_the_reason",
         ),
     ),
     Mutant(
@@ -16937,7 +17121,8 @@ MUTANTS = (
         old="            inner = sorted(os.listdir(path)) if stat.S_ISDIR(st.st_mode) else []\n",
         new="            inner = []\n",
         tests=(
-            "tests/test_worker_binaries_m5u.py::test_rw22_c_downloads_left_by_a_killed_front_are_removed_after_an_hour",
+            "tests/test_worker_binaries_m5u.py::"
+            "test_rw22_c_downloads_left_by_a_killed_front_are_removed_after_an_hour",
         ),
     ),
     Mutant(
@@ -16950,7 +17135,8 @@ MUTANTS = (
         ),
         new="    pass\n",
         tests=(
-            "tests/test_worker_binaries_m5u.py::test_rw22_c_only_the_last_three_binaries_stay_and_the_one_it_runs_is_kept",
+            "tests/test_worker_binaries_m5u.py::"
+            "test_rw22_c_only_the_last_three_binaries_stay_and_the_one_it_runs_is_kept",
         ),
     ),
     Mutant(
@@ -16963,7 +17149,8 @@ MUTANTS = (
         ),
         new="        if i < keep:\n",
         tests=(
-            "tests/test_worker_binaries_m5u.py::test_rw22_c_prune_keeps_the_protected_folder_even_when_it_is_the_oldest",
+            "tests/test_worker_binaries_m5u.py::"
+            "test_rw22_c_prune_keeps_the_protected_folder_even_when_it_is_the_oldest",
         ),
     ),
     Mutant(
@@ -16974,7 +17161,8 @@ MUTANTS = (
         old="        os.utime(path)  # mutcheck: m5u-binary-use-not-stamped\n",
         new="        pass\n",
         tests=(
-            "tests/test_worker_binaries_m5u.py::test_rw22_c_only_the_last_three_binaries_stay_and_the_one_it_runs_is_kept",
+            "tests/test_worker_binaries_m5u.py::"
+            "test_rw22_c_only_the_last_three_binaries_stay_and_the_one_it_runs_is_kept",
         ),
     ),
     Mutant(
@@ -16987,7 +17175,8 @@ MUTANTS = (
         ),
         new="        if not dest.exists():\n",
         tests=(
-            "tests/test_worker_binaries_m5u.py::test_rw22_c_a_cached_binary_that_changed_on_disk_is_fetched_again",
+            "tests/test_worker_binaries_m5u.py::"
+            "test_rw22_c_a_cached_binary_that_changed_on_disk_is_fetched_again",
         ),
     ),
     Mutant(
@@ -17001,7 +17190,8 @@ MUTANTS = (
             "            os.replace(tmp, dest)\n"
         ),
         tests=(
-            "tests/test_worker_binaries_m5u.py::test_rw22_c_two_fronts_fetching_at_once_both_run_it_and_leave_no_temp_file",
+            "tests/test_worker_binaries_m5u.py::"
+            "test_rw22_c_two_fronts_fetching_at_once_both_run_it_and_leave_no_temp_file",
         ),
     ),
     Mutant(
@@ -17012,7 +17202,8 @@ MUTANTS = (
         old="    except OSError as e:  # mutcheck: m5u-binary-served-unopenable\n",
         new="    except FileNotFoundError as e:\n",
         tests=(
-            "tests/test_worker_binaries_m5u.py::test_rw20_a_rw22_an_unreadable_served_binary_is_404_and_a_check_warning",
+            "tests/test_worker_binaries_m5u.py::"
+            "test_rw20_a_rw22_an_unreadable_served_binary_is_404_and_a_check_warning",
         ),
     ),
     Mutant(
@@ -17022,7 +17213,8 @@ MUTANTS = (
         old="    except (RuntimeError, ValueError):  # mutcheck: m5u-binary-folder-name-crashes\n",
         new="    except ValueError:\n",
         tests=(
-            "tests/test_worker_binaries_m5u.py::test_rw20_a_a_folder_that_cannot_be_named_is_a_warning_not_a_traceback",
+            "tests/test_worker_binaries_m5u.py::"
+            "test_rw20_a_a_folder_that_cannot_be_named_is_a_warning_not_a_traceback",
         ),
     ),
     Mutant(
@@ -17033,7 +17225,8 @@ MUTANTS = (
         old="    if got is _TIMEOUT:\n",
         new="    if False:\n",
         tests=(
-            "tests/test_worker_binaries_m5u.py::test_rw22_c_the_whole_fetch_is_bounded_by_120_seconds",
+            "tests/test_worker_binaries_m5u.py::"
+            "test_rw22_c_the_whole_fetch_is_bounded_by_120_seconds",
         ),
     ),
     Mutant(
@@ -17047,7 +17240,8 @@ MUTANTS = (
         ),
         new="true\n",
         tests=(
-            "tests/test_ci_release_workflow.py::test_rw33_rcmw_build_refuses_a_runner_that_is_not_arm64",
+            "tests/test_ci_release_workflow.py::"
+            "test_rw33_rcmw_build_refuses_a_runner_that_is_not_arm64",
         ),
     ),
     Mutant(
@@ -18459,7 +18653,8 @@ MUTANTS = (
         old='        "role": role,\n    }\n',
         new='        "role": role,\n        "host": str(host_name),\n    }\n',
         tests=(
-            "tests/test_knock_wire.py::test_lf43_knock_txt_has_exactly_the_six_keys_and_fits_a_packet",
+            "tests/test_knock_wire.py::"
+            "test_lf43_knock_txt_has_exactly_the_six_keys_and_fits_a_packet",
         ),
     ),
     Mutant(
@@ -18559,7 +18754,8 @@ MUTANTS = (
         new='            code_key = cp.pair_code_key("A" * 10)\n',
         tests=(
             (
-                "tests/test_knock_server.py::test_lf66_hundreds_of_anonymous_knocks_and_claims_run_no_scrypt"
+                "tests/test_knock_server.py::"
+                "test_lf66_hundreds_of_anonymous_knocks_and_claims_run_no_scrypt",
             ),
         ),
     ),
@@ -18587,7 +18783,8 @@ MUTANTS = (
         new=('        bound = [w for w in self.windows if w.state == "open" and w.knock_id]\n'),
         tests=(
             (
-                "tests/test_knock_server.py::test_lf86_a_stranger_who_copies_a_knock_id_gets_the_plain_waiting_bytes"
+                "tests/test_knock_server.py::"
+                "test_lf86_a_stranger_who_copies_a_knock_id_gets_the_plain_waiting_bytes",
             ),
         ),
     ),
@@ -18601,7 +18798,8 @@ MUTANTS = (
         new="                if False:\n",
         tests=(
             (
-                "tests/test_knock_server.py::test_lf87_another_secret_cannot_claim_or_close_the_window"
+                "tests/test_knock_server.py::"
+                "test_lf87_another_secret_cannot_claim_or_close_the_window",
             ),
         ),
     ),
@@ -18613,7 +18811,8 @@ MUTANTS = (
         new="                if False:\n",
         tests=(
             (
-                "tests/test_knock_server.py::test_lf88_a_right_secret_cannot_reach_another_knock_window_or_a_cli_window"
+                "tests/test_knock_server.py::"
+                "test_lf88_a_right_secret_cannot_reach_another_knock_window_or_a_cli_window",
             ),
         ),
     ),
@@ -18625,7 +18824,8 @@ MUTANTS = (
         new="            pass\n",
         tests=(
             (
-                "tests/test_knock_server.py::test_lf10_a_replayed_claim_and_six_wrong_proofs_never_mint_a_second_token"
+                "tests/test_knock_server.py::"
+                "test_lf10_a_replayed_claim_and_six_wrong_proofs_never_mint_a_second_token",
             ),
         ),
     ),
@@ -18647,7 +18847,8 @@ MUTANTS = (
         new="            if False:\n",
         tests=(
             (
-                "tests/test_knock_server.py::test_lf68_a_knock_id_not_in_the_nearby_list_is_device_gone"
+                "tests/test_knock_server.py::"
+                "test_lf68_a_knock_id_not_in_the_nearby_list_is_device_gone",
             ),
         ),
     ),
@@ -18659,7 +18860,8 @@ MUTANTS = (
         new="            + f\" — knock {body['knock_secret']}\"\n",
         tests=(
             (
-                "tests/test_knock_server.py::test_lf102_the_device_secret_is_in_no_answer_list_or_log"
+                "tests/test_knock_server.py::"
+                "test_lf102_the_device_secret_is_in_no_answer_list_or_log",
             ),
         ),
     ),
@@ -18671,7 +18873,8 @@ MUTANTS = (
         new="            if False:\n",
         tests=(
             (
-                "tests/test_knock_server.py::test_lf96_one_address_gets_40_answers_then_429_with_retry_after"
+                "tests/test_knock_server.py::"
+                "test_lf96_one_address_gets_40_answers_then_429_with_retry_after",
             ),
         ),
     ),
@@ -18720,7 +18923,8 @@ MUTANTS = (
         new="        if False:\n",
         tests=(
             (
-                "tests/test_nearby_server.py::test_lf14_a_flood_of_500_answers_keeps_32_rows_and_counts_468"
+                "tests/test_nearby_server.py::"
+                "test_lf14_a_flood_of_500_answers_keeps_32_rows_and_counts_468",
             ),
         ),
     ),
@@ -18735,7 +18939,8 @@ MUTANTS = (
         new="            if False:\n",
         tests=(
             (
-                "tests/test_nearby_server.py::test_lf98_one_address_holds_four_rows_and_the_rest_wait"
+                "tests/test_nearby_server.py::"
+                "test_lf98_one_address_holds_four_rows_and_the_rest_wait",
             ),
         ),
     ),
@@ -18747,7 +18952,8 @@ MUTANTS = (
         new="        unconfirmed = [r for r in free if r.confirmed]\n",
         tests=(
             (
-                "tests/test_nearby_server.py::test_lf99_a_direct_knock_pushes_out_an_mdns_only_row_when_the_list_is_full"
+                "tests/test_nearby_server.py::"
+                "test_lf99_a_direct_knock_pushes_out_an_mdns_only_row_when_the_list_is_full",
             ),
         ),
     ),
@@ -18772,7 +18978,8 @@ MUTANTS = (
         new="        if False:\n",
         tests=(
             (
-                "tests/test_nearby_server.py::test_lf89_mdns_never_rewrites_or_removes_a_directly_confirmed_row"
+                "tests/test_nearby_server.py::"
+                "test_lf89_mdns_never_rewrites_or_removes_a_directly_confirmed_row",
             ),
         ),
     ),
@@ -18784,7 +18991,8 @@ MUTANTS = (
         new="        ok = True\n",
         tests=(
             (
-                "tests/test_nearby_server.py::test_lf12_a_refused_search_is_a_failure_never_zero_machines"
+                "tests/test_nearby_server.py::"
+                "test_lf12_a_refused_search_is_a_failure_never_zero_machines",
             ),
         ),
     ),
@@ -18809,7 +19017,8 @@ MUTANTS = (
         new="        for kid in []:\n",
         tests=(
             (
-                "tests/test_nearby_server.py::test_lf17_a_silent_machine_goes_stale_after_10_s_and_away_after_120_s"
+                "tests/test_nearby_server.py::"
+                "test_lf17_a_silent_machine_goes_stale_after_10_s_and_away_after_120_s",
             ),
         ),
     ),
@@ -18832,7 +19041,8 @@ MUTANTS = (
         new="        if False:\n",
         tests=(
             (
-                "tests/test_nearby_server.py::test_lf71_the_server_itself_and_loopback_are_not_viewers"
+                "tests/test_nearby_server.py::"
+                "test_lf71_the_server_itself_and_loopback_are_not_viewers",
             ),
         ),
     ),
@@ -18844,7 +19054,8 @@ MUTANTS = (
         new="                if True:\n",
         tests=(
             (
-                "tests/test_nearby_server.py::test_lf70_a_repeat_within_2_s_folds_and_after_2_s_counts"
+                "tests/test_nearby_server.py::"
+                "test_lf70_a_repeat_within_2_s_folds_and_after_2_s_counts",
             ),
         ),
     ),
@@ -18856,7 +19067,8 @@ MUTANTS = (
         new="        recorded = True\n",
         tests=(
             (
-                "tests/test_nearby_server.py::test_lf59_with_advertising_off_viewers_are_not_recorded"
+                "tests/test_nearby_server.py::"
+                "test_lf59_with_advertising_off_viewers_are_not_recorded",
             ),
         ),
     ),
@@ -18882,7 +19094,8 @@ MUTANTS = (
         new="                if True:\n",
         tests=(
             (
-                "tests/test_nearby_server.py::test_lf111_a_direct_knock_pushes_out_the_oldest_mdns_row_of_its_address"
+                "tests/test_nearby_server.py::"
+                "test_lf111_a_direct_knock_pushes_out_the_oldest_mdns_row_of_its_address",
             ),
         ),
     ),
@@ -18902,7 +19115,8 @@ MUTANTS = (
         ),
         tests=(
             (
-                "tests/test_nearby_server.py::test_lf122_a_list_full_of_live_confirmed_rows_takes_no_newcomer_until_one_goes_quiet"
+                "tests/test_nearby_server.py::"
+                "test_lf122_a_list_full_of_live_confirmed_rows_takes_no_newcomer_until_one_goes_quiet",
             ),
         ),
     ),
@@ -18914,7 +19128,8 @@ MUTANTS = (
         new="                    if False:\n",
         tests=(
             (
-                "tests/test_nearby_server.py::test_lf120_a_secret_holder_rewrites_the_row_but_the_change_flag_stays"
+                "tests/test_nearby_server.py::"
+                "test_lf120_a_secret_holder_rewrites_the_row_but_the_change_flag_stays",
             ),
         ),
     ),
@@ -18926,7 +19141,8 @@ MUTANTS = (
         new="        if False:\n",
         tests=(
             (
-                "tests/test_knock_server.py::test_lf96_b_a_refused_knock_reads_no_byte_of_a_large_declared_body"
+                "tests/test_knock_server.py::"
+                "test_lf96_b_a_refused_knock_reads_no_byte_of_a_large_declared_body",
             ),
         ),
     ),
@@ -18938,7 +19154,8 @@ MUTANTS = (
         new="        recorded = responder is not None\n",
         tests=(
             (
-                "tests/test_nearby_server.py::test_lf59_b_a_responder_whose_socket_failed_is_not_recorded"
+                "tests/test_nearby_server.py::"
+                "test_lf59_b_a_responder_whose_socket_failed_is_not_recorded",
             ),
         ),
     ),
@@ -18953,7 +19170,8 @@ MUTANTS = (
         new="        if False:\n",
         tests=(
             (
-                "tests/test_nearby_server.py::test_lf98_b_an_address_already_in_four_rows_is_not_added_to_a_fifth"
+                "tests/test_nearby_server.py::"
+                "test_lf98_b_an_address_already_in_four_rows_is_not_added_to_a_fifth",
             ),
         ),
     ),
@@ -18968,7 +19186,8 @@ MUTANTS = (
         new="            if False:\n",
         tests=(
             (
-                "tests/test_knock_server.py::test_lf36_b_one_machine_has_one_open_window_whatever_the_kind"
+                "tests/test_knock_server.py::"
+                "test_lf36_b_one_machine_has_one_open_window_whatever_the_kind",
             ),
         ),
     ),
@@ -18980,7 +19199,8 @@ MUTANTS = (
         new="            and True\n",
         tests=(
             (
-                "tests/test_nearby_server.py::test_lf100_b_a_row_with_an_open_window_outlives_120_quiet_seconds"
+                "tests/test_nearby_server.py::"
+                "test_lf100_b_a_row_with_an_open_window_outlives_120_quiet_seconds",
             ),
         ),
     ),
@@ -18992,10 +19212,12 @@ MUTANTS = (
         new="        return self.now_fn().timestamp()\n",
         tests=(
             (
-                "tests/test_nearby_server.py::test_lf17_b_row_ages_follow_the_monotonic_clock_when_the_wall_clock_jumps"
+                "tests/test_nearby_server.py::"
+                "test_lf17_b_row_ages_follow_the_monotonic_clock_when_the_wall_clock_jumps",
             ),
             (
-                "tests/test_nearby_server.py::test_lf70_b_folding_follows_the_monotonic_clock_when_the_wall_clock_jumps"
+                "tests/test_nearby_server.py::"
+                "test_lf70_b_folding_follows_the_monotonic_clock_when_the_wall_clock_jumps",
             ),
         ),
     ),
@@ -19007,13 +19229,16 @@ MUTANTS = (
         new="        if True:\n",
         tests=(
             (
-                "tests/test_knock_server.py::test_lf10_b_two_claims_with_one_secret_at_once_mint_one_token"
+                "tests/test_knock_server.py::"
+                "test_lf10_b_two_claims_with_one_secret_at_once_mint_one_token",
             ),
             (
-                "tests/test_knock_server.py::test_lf10_c_a_claim_and_a_cancel_at_once_end_in_one_of_two_orders"
+                "tests/test_knock_server.py::"
+                "test_lf10_c_a_claim_and_a_cancel_at_once_end_in_one_of_two_orders",
             ),
             (
-                "tests/test_knock_server.py::test_lf63_b_a_claim_and_a_mismatch_report_at_once_end_in_one_of_two_orders"
+                "tests/test_knock_server.py::"
+                "test_lf63_b_a_claim_and_a_mismatch_report_at_once_end_in_one_of_two_orders",
             ),
         ),
     ),
@@ -19025,7 +19250,8 @@ MUTANTS = (
         new="                pass\n",
         tests=(
             (
-                "tests/test_nearby_server.py::test_lf12_c_a_search_whose_thread_fails_to_start_or_raises_is_a_failure"
+                "tests/test_nearby_server.py::"
+                "test_lf12_c_a_search_whose_thread_fails_to_start_or_raises_is_a_failure",
             ),
         ),
     ),
@@ -19037,7 +19263,8 @@ MUTANTS = (
         new="                now=now,\n                replace=False,\n",
         tests=(
             (
-                "tests/test_knock_server.py::test_lf6_b_a_replace_knock_window_swaps_the_token_of_that_name"
+                "tests/test_knock_server.py::"
+                "test_lf6_b_a_replace_knock_window_swaps_the_token_of_that_name",
             ),
         ),
     ),
@@ -19052,7 +19279,8 @@ MUTANTS = (
         new="        except ZeroDivisionError as e:\n",
         tests=(
             (
-                "tests/test_knock_server.py::test_lf93_b_a_store_failure_reading_the_name_is_pair_failed_too"
+                "tests/test_knock_server.py::"
+                "test_lf93_b_a_store_failure_reading_the_name_is_pair_failed_too",
             ),
         ),
     ),
@@ -19256,7 +19484,8 @@ MUTANTS = (
         new='    return phase === "ask" || phase === "notyet" || phase === "refused"'
         ' || phase === "unread";   // mutcheck: web-device-dialog-blind-confirm\n',
         tests=(
-            "tests/test_web_browser_devices.py::test_dv74_when_the_list_cannot_be_read_on_open_the_confirm_stays_off",
+            "tests/test_web_browser_devices.py::"
+            "test_dv74_when_the_list_cannot_be_read_on_open_the_confirm_stays_off",
         ),
         needs_chrome=True,
     ),
@@ -19280,7 +19509,8 @@ MUTANTS = (
         " state.nearby.devicesError = null;"
         "   // mutcheck: web-devices-failure-as-empty\n",
         tests=(
-            "tests/test_web_browser_devices.py::test_dv69_an_unread_list_is_one_failure_line_without_rows_or_an_empty_list",
+            "tests/test_web_browser_devices.py::"
+            "test_dv69_an_unread_list_is_one_failure_line_without_rows_or_an_empty_list",
         ),
         needs_chrome=True,
     ),
@@ -19292,7 +19522,8 @@ MUTANTS = (
         "   // mutcheck: web-device-removing-wrong-reason\n",
         new="    if (false) {   // mutcheck: web-device-removing-wrong-reason\n",
         tests=(
-            "tests/test_web_browser_devices.py::test_dv109_a_removing_row_that_waits_for_the_grace_says_that_and_the_time_left",
+            "tests/test_web_browser_devices.py::"
+            "test_dv109_a_removing_row_that_waits_for_the_grace_says_that_and_the_time_left",
         ),
     ),
     # DV121: 관리자가 본 줄이 아니라 그 뒤에 읽은 줄의 값을 보낸다 — 새로 연결한 기기가 지워진다.
@@ -19304,7 +19535,8 @@ MUTANTS = (
         " && deviceIn(state.nearby.devices, d.name)) || d.row);"
         "   // mutcheck: web-device-confirm-latest-row\n",
         tests=(
-            "tests/test_web_browser_devices.py::test_dv121_the_confirm_sends_the_row_it_drew_and_not_the_one_read_later",
+            "tests/test_web_browser_devices.py::"
+            "test_dv121_the_confirm_sends_the_row_it_drew_and_not_the_one_read_later",
         ),
         needs_chrome=True,
     ),
@@ -19315,7 +19547,8 @@ MUTANTS = (
         old='    if (!doc) return "unknown";   // mutcheck: web-device-lost-answer-says-removed\n',
         new='    if (!doc) return "removed";   // mutcheck: web-device-lost-answer-says-removed\n',
         tests=(
-            "tests/test_web_browser_devices.py::test_dv123_when_the_answer_and_the_list_are_both_lost_the_page_says_it_does_not_know",
+            "tests/test_web_browser_devices.py::"
+            "test_dv123_when_the_answer_and_the_list_are_both_lost_the_page_says_it_does_not_know",
         ),
         needs_chrome=True,
     ),
@@ -19327,7 +19560,8 @@ MUTANTS = (
         "   // mutcheck: web-device-lost-answer-says-removing\n",
         new='    return "removing";   // mutcheck: web-device-lost-answer-says-removing\n',
         tests=(
-            "tests/test_web_browser_devices.py::test_dv122_a_lost_answer_with_the_same_row_says_not_removed_yet_and_can_be_pressed_again",
+            "tests/test_web_browser_devices.py::"
+            "test_dv122_a_lost_answer_with_the_same_row_says_not_removed_yet_and_can_be_pressed_again",
         ),
         needs_chrome=True,
     ),
@@ -19340,7 +19574,8 @@ MUTANTS = (
         new='    if (!deviceUsable(row)) { d.phase = "unread"; d.res = res; return; }'
         "   // mutcheck: web-device-partial-row-called-unread\n",
         tests=(
-            "tests/test_web_browser_devices.py::test_a_row_that_lacks_a_key_is_not_called_an_unread_list",
+            "tests/test_web_browser_devices.py::"
+            "test_a_row_that_lacks_a_key_is_not_called_an_unread_list",
         ),
         needs_chrome=True,
     ),
@@ -19354,7 +19589,8 @@ MUTANTS = (
         new="      say(false, false);"
         "   // mutcheck: web-device-reconnected-toast-says-nothing-changed\n",
         tests=(
-            "tests/test_web_browser_devices.py::test_closing_while_the_removal_is_sent_says_the_result_in_words_for_a_closed_dialog",
+            "tests/test_web_browser_devices.py::"
+            "test_closing_while_the_removal_is_sent_says_the_result_in_words_for_a_closed_dialog",
         ),
         needs_chrome=True,
     ),
@@ -19366,7 +19602,8 @@ MUTANTS = (
         "   // mutcheck: web-device-409-hides-cancelled-jobs\n",
         new='    return "repaired";   // mutcheck: web-device-409-hides-cancelled-jobs\n',
         tests=(
-            "tests/test_web_browser_devices.py::test_a_409_for_a_machine_connected_again_says_the_earlier_jobs_may_be_cancelled",
+            "tests/test_web_browser_devices.py::"
+            "test_a_409_for_a_machine_connected_again_says_the_earlier_jobs_may_be_cancelled",
         ),
         needs_chrome=True,
     ),
@@ -19378,7 +19615,8 @@ MUTANTS = (
         "   // mutcheck: web-device-stale-removing-toast\n",
         new="    if (true) return;   // mutcheck: web-device-stale-removing-toast\n",
         tests=(
-            "tests/test_web_browser_devices.py::test_the_removing_toast_follows_the_machine_out_of_the_list",
+            "tests/test_web_browser_devices.py::"
+            "test_the_removing_toast_follows_the_machine_out_of_the_list",
         ),
         needs_chrome=True,
     ),
@@ -19389,7 +19627,8 @@ MUTANTS = (
         old="    if (!t.hidden && t.textContent === was.text) deviceToast(",
         new="    if (!t.hidden) deviceToast(",
         tests=(
-            "tests/test_web_browser_devices.py::test_the_removing_toast_follows_the_machine_out_of_the_list",
+            "tests/test_web_browser_devices.py::"
+            "test_the_removing_toast_follows_the_machine_out_of_the_list",
         ),
         needs_chrome=True,
     ),
@@ -19464,7 +19703,8 @@ MUTANTS = (
         old="    if code in BLOCKED_CODES:  # mutcheck: knock-local-network-ignored\n",
         new="    if False:  # mutcheck: knock-local-network-ignored\n",
         tests=(
-            "tests/test_setup_knock.py::test_lf33_a_refused_announce_exits_1_before_the_waiting_line",
+            "tests/test_setup_knock.py::"
+            "test_lf33_a_refused_announce_exits_1_before_the_waiting_line",
         ),
     ),
     Mutant(
@@ -19481,7 +19721,8 @@ MUTANTS = (
             ' — {where} {device.secret}"\n'
         ),
         tests=(
-            "tests/test_setup_knock.py::test_lf103_the_device_secret_is_in_no_output_file_or_packet",
+            "tests/test_setup_knock.py::"
+            "test_lf103_the_device_secret_is_in_no_output_file_or_packet",
         ),
     ),
     Mutant(
@@ -19517,7 +19758,8 @@ MUTANTS = (
         ),
         tests=(
             "tests/test_setup_knock.py::test_lf107_a_429_holds_that_server_until_retry_after",
-            "tests/test_knock_e2e.py::test_lf119_a_full_rate_limit_holds_the_real_device_for_retry_after_then_it_connects",
+            "tests/test_knock_e2e.py::"
+            "test_lf119_a_full_rate_limit_holds_the_real_device_for_retry_after_then_it_connects",
         ),
     ),
     # ── M5w PR2 2라운드 — P3 1라운드 지적의 변이 ──
@@ -19588,7 +19830,8 @@ MUTANTS = (
         ),
         new="            if False:  # mutcheck: knock-plain-warning-after-the-secret\n",
         tests=(
-            "tests/test_setup_knock.py::test_lan_mode_warns_about_a_plain_url_before_its_first_knock",
+            "tests/test_setup_knock.py::"
+            "test_lan_mode_warns_about_a_plain_url_before_its_first_knock",
         ),
     ),
     # ── M5w PR2 P6 — P5 1라운드 엣지 감사 GAP 1~3 ──
@@ -20283,7 +20526,8 @@ MUTANTS = (
         old="    if problem is not None:\n        raise WindowsPathError(member, problem)\n",
         new="",
         tests=(
-            "tests/test_win_workspace.py::test_nw15_a_name_windows_cannot_hold_rejects_the_whole_snapshot",
+            "tests/test_win_workspace.py::"
+            "test_nw15_a_name_windows_cannot_hold_rejects_the_whole_snapshot",
         ),
     ),
     Mutant(
@@ -20293,7 +20537,8 @@ MUTANTS = (
         old="    if pair is not None:\n",
         new="    if False:\n",
         tests=(
-            "tests/test_win_workspace.py::test_nw16_two_names_that_are_one_on_windows_reject_the_snapshot",
+            "tests/test_win_workspace.py::"
+            "test_nw16_two_names_that_are_one_on_windows_reject_the_snapshot",
         ),
     ),
     Mutant(
@@ -20303,7 +20548,8 @@ MUTANTS = (
         old="    if member.issym() and not os.path.islink(made):\n",
         new="    if False:\n",
         tests=(
-            "tests/test_win_workspace.py::test_nw47_a_snapshot_with_links_is_rejected_where_links_cannot_be_made",
+            "tests/test_win_workspace.py::"
+            "test_nw47_a_snapshot_with_links_is_rejected_where_links_cannot_be_made",
         ),
     ),
     Mutant(
@@ -20313,7 +20559,8 @@ MUTANTS = (
         old='"-c", "core.autocrlf=false", ',
         new="",
         tests=(
-            "tests/test_win_workspace.py::test_nw18_a_script_keeps_its_line_endings_under_a_global_autocrlf",
+            "tests/test_win_workspace.py::"
+            "test_nw18_a_script_keeps_its_line_endings_under_a_global_autocrlf",
         ),
     ),
     Mutant(
@@ -20333,7 +20580,8 @@ MUTANTS = (
         old="        if not tree.terminate():  # mutcheck: win-git-timeout-kills-git-only\n",
         new="        if tree.proc.kill():\n",
         tests=(
-            "tests/test_win_workspace.py::test_nw74_a_git_past_its_time_limit_has_its_tree_ended_once",
+            "tests/test_win_workspace.py::"
+            "test_nw74_a_git_past_its_time_limit_has_its_tree_ended_once",
         ),
     ),
     Mutant(
@@ -20367,7 +20615,8 @@ MUTANTS = (
         old='        dirnames[:] = [d for d in dirnames if d != ".git" and d not in links]\n',
         new='        dirnames[:] = [d for d in dirnames if d != ".git"]\n',
         tests=(
-            "tests/test_win_snapshot.py::test_nw75_files_below_a_junction_are_not_sent_and_it_is_named",
+            "tests/test_win_snapshot.py::"
+            "test_nw75_files_below_a_junction_are_not_sent_and_it_is_named",
         ),
     ),
     Mutant(
@@ -20387,7 +20636,8 @@ MUTANTS = (
         old="    problem = winrules.path_problem(rel)\n",
         new="    problem = None\n",
         tests=(
-            "tests/test_win_snapshot.py::test_nw50_a_bundle_with_a_name_windows_cannot_hold_writes_nothing",
+            "tests/test_win_snapshot.py::"
+            "test_nw50_a_bundle_with_a_name_windows_cannot_hold_writes_nothing",
         ),
     ),
     Mutant(
@@ -20397,7 +20647,8 @@ MUTANTS = (
         old="        if dot_git is None:\n",
         new="        if True:\n",
         tests=(
-            "tests/test_win_snapshot.py::test_a_git_folder_git_cannot_read_is_not_sent_as_a_plain_folder",
+            "tests/test_win_snapshot.py::"
+            "test_a_git_folder_git_cannot_read_is_not_sent_as_a_plain_folder",
         ),
     ),
     Mutant(
@@ -20407,7 +20658,8 @@ MUTANTS = (
         old="            _check_windows_commit(committed_names(",
         new="            list(committed_names(",
         tests=(
-            "tests/test_win_workspace.py::test_nw16_a_commit_windows_cannot_hold_fails_before_the_checkout",
+            "tests/test_win_workspace.py::"
+            "test_nw16_a_commit_windows_cannot_hold_fails_before_the_checkout",
         ),
     ),
     Mutant(
@@ -20454,7 +20706,8 @@ MUTANTS = (
         ),
         new=("    return winproc.look_up(pid).state == winproc.ALIVE\n"),
         tests=(
-            "tests/test_win_sessions.py::test_nw72_an_error_that_says_nothing_is_not_an_absent_process",
+            "tests/test_win_sessions.py::"
+            "test_nw72_an_error_that_says_nothing_is_not_an_absent_process",
         ),
     ),
     Mutant(
@@ -20468,7 +20721,8 @@ MUTANTS = (
         ),
         new="",
         tests=(
-            "tests/test_win_sessions.py::test_nw78_the_writer_of_a_state_file_is_looked_up_without_a_signal",
+            "tests/test_win_sessions.py::"
+            "test_nw78_the_writer_of_a_state_file_is_looked_up_without_a_signal",
         ),
     ),
     Mutant(
@@ -20478,7 +20732,8 @@ MUTANTS = (
         old=("        winfiles.replace(src, dst)  # mutcheck: win-replace-not-retried\n"),
         new=("        os.replace(src, dst)\n"),
         tests=(
-            "tests/test_win_sessions.py::test_nw6_a_report_file_someone_reads_is_replaced_when_they_are_done",
+            "tests/test_win_sessions.py::"
+            "test_nw6_a_report_file_someone_reads_is_replaced_when_they_are_done",
         ),
     ),
     Mutant(
@@ -20501,7 +20756,8 @@ MUTANTS = (
         ),
         new=("        if True:\n"),
         tests=(
-            "tests/test_win_jobs.py::test_nw9_a_cancelled_job_gets_ctrl_break_then_its_grace_then_the_end",
+            "tests/test_win_jobs.py::"
+            "test_nw9_a_cancelled_job_gets_ctrl_break_then_its_grace_then_the_end",
         ),
     ),
     Mutant(
@@ -20529,7 +20785,8 @@ MUTANTS = (
         old=("        candidates = winrules.tool_candidates(name, folders, pathext)\n"),
         new=('        candidates = winrules.tool_candidates(name, f"{cwd};{folders}", pathext)\n'),
         tests=(
-            "tests/test_win_jobs.py::test_nw40_a_tool_only_in_the_workspace_is_missing_and_not_started",
+            "tests/test_win_jobs.py::"
+            "test_nw40_a_tool_only_in_the_workspace_is_missing_and_not_started",
         ),
     ),
     Mutant(
@@ -20594,7 +20851,8 @@ MUTANTS = (
         ),
         new=("    if False:\n"),
         tests=(
-            "tests/test_win_sessions.py::test_a_record_of_another_system_says_nothing_about_a_pid_here",
+            "tests/test_win_sessions.py::"
+            "test_a_record_of_another_system_says_nothing_about_a_pid_here",
         ),
     ),
     Mutant(
@@ -20607,7 +20865,8 @@ MUTANTS = (
         ),
         new="",
         tests=(
-            "tests/test_win_sessions.py::test_a_writer_whose_start_cannot_be_read_is_not_called_dead",
+            "tests/test_win_sessions.py::"
+            "test_a_writer_whose_start_cannot_be_read_is_not_called_dead",
         ),
     ),
     # ── M5y PR8 — Windows 워커와 클라이언트가 서버 버전을 따라간다 (docs/m5y-workplan.md §4.11) ──
@@ -20621,7 +20880,8 @@ MUTANTS = (
         ),
         new="    del exe, env\n",
         tests=(
-            "tests/test_win_follow.py::test_nw91_the_front_of_a_worker_starts_one_child_and_opens_nothing",
+            "tests/test_win_follow.py::"
+            "test_nw91_the_front_of_a_worker_starts_one_child_and_opens_nothing",
         ),
     ),
     Mutant(
@@ -20658,7 +20918,8 @@ MUTANTS = (
         old="                or clock() >= deadline  # mutcheck: win-follow-rename-once\n",
         new="                or True\n",
         tests=(
-            "tests/test_win_follow.py::test_nw100_a_move_that_is_refused_for_a_moment_is_tried_again",
+            "tests/test_win_follow.py::"
+            "test_nw100_a_move_that_is_refused_for_a_moment_is_tried_again",
         ),
     ),
     Mutant(
@@ -20668,7 +20929,8 @@ MUTANTS = (
         old='        if winrules.path_problem("/".join(parts)) is not None:\n',
         new="        if False:\n",
         tests=(
-            "tests/test_win_follow.py::test_nw102_a_wheel_name_windows_reads_differently_is_refused",
+            "tests/test_win_follow.py::"
+            "test_nw102_a_wheel_name_windows_reads_differently_is_refused",
         ),
     ),
     Mutant(
@@ -20771,7 +21033,8 @@ MUTANTS = (
         ),
         new='        return follow._os_name() == "posix", None\n',
         tests=(
-            "tests/test_win_follow.py::test_nw95_a_windows_worker_finishes_its_job_before_it_changes_version",
+            "tests/test_win_follow.py::"
+            "test_nw95_a_windows_worker_finishes_its_job_before_it_changes_version",
         ),
     ),
     Mutant(
@@ -20783,7 +21046,8 @@ MUTANTS = (
         ),
         new="    if True:\n        return\n    setting, _ = follow.setting_for(\n",
         tests=(
-            "tests/test_win_follow.py::test_nw91_rcm_worker_becomes_the_front_before_it_asks_or_opens_anything",
+            "tests/test_win_follow.py::"
+            "test_nw91_rcm_worker_becomes_the_front_before_it_asks_or_opens_anything",
         ),
     ),
     Mutant(
@@ -20833,7 +21097,8 @@ MUTANTS = (
         old="    if ($have -ne $digest) {\n",
         new="    if ($false) {\n",
         tests=(
-            "tests/test_win_install.py::test_nw127_the_checksum_is_compared_before_the_wheel_is_installed",
+            "tests/test_win_install.py::"
+            "test_nw127_the_checksum_is_compared_before_the_wheel_is_installed",
         ),
     ),
     # 맞는 작업이 있어도 또 등록한다(NW111)
@@ -20843,7 +21108,8 @@ MUTANTS = (
         old=("    # mutcheck: win-install-registers-again\n    if there is False:\n"),
         new="    if True:\n",
         tests=(
-            "tests/test_win_install.py::test_nw111_a_second_run_pairs_registers_and_elevates_nothing",
+            "tests/test_win_install.py::"
+            "test_nw111_a_second_run_pairs_registers_and_elevates_nothing",
         ),
     ),
     # 토큰을 화면에 찍는다(NW116)
@@ -20886,7 +21152,8 @@ MUTANTS = (
         old="catch { return @{ Known = $false; Rows = @() } }",
         new="catch { return @{ Known = $true; Rows = @() } }",
         tests=(
-            "tests/test_win_install.py::test_nw131_what_runs_is_looked_at_before_the_folder_changes",
+            "tests/test_win_install.py::"
+            "test_nw131_what_runs_is_looked_at_before_the_folder_changes",
         ),
     ),
     # 도는 venv 를 지우거나 덮어쓴다(NW131)
@@ -20896,7 +21163,8 @@ MUTANTS = (
         old="        if (-not $busy.Known -or $busy.Rows.Count) {\n",
         new="        if ($false) {\n",
         tests=(
-            "tests/test_win_install.py::test_nw131_what_runs_is_looked_at_before_the_folder_changes",
+            "tests/test_win_install.py::"
+            "test_nw131_what_runs_is_looked_at_before_the_folder_changes",
         ),
     ),
     # 자기 경로도 못 읽는데 안 도는 것으로 친다(NW130)
@@ -20920,7 +21188,8 @@ MUTANTS = (
             "    $script:Python = Get-Python\n    Assert-Computer\n"
         ),
         tests=(
-            "tests/test_win_install.py::test_nw126_the_elevation_check_comes_before_anything_is_made",
+            "tests/test_win_install.py::"
+            "test_nw126_the_elevation_check_comes_before_anything_is_made",
         ),
     ),
     # 이름이 같은 남의 작업을 내 것으로 여긴다(NW129)
@@ -20958,7 +21227,8 @@ MUTANTS = (
             "    defaults = WorkerConfig()\n"
         ),
         tests=(
-            "tests/test_worker_launch_m5u.py::test_wm63_the_gate_lets_a_windows_rust_worker_through",
+            "tests/test_worker_launch_m5u.py::"
+            "test_wm63_the_gate_lets_a_windows_rust_worker_through",
             "tests/test_win_commands.py::test_nw30_the_rust_worker_is_not_refused_any_more",
         ),
     ),
@@ -20980,7 +21250,8 @@ MUTANTS = (
         old="        if winapi.IS_WINDOWS and (problem := winrules.path_problem(path)):\n",
         new="        if problem := None:\n",
         tests=(
-            "tests/test_win_commands.py::test_nw68_a_name_windows_takes_for_something_else_is_refused",
+            "tests/test_win_commands.py::"
+            "test_nw68_a_name_windows_takes_for_something_else_is_refused",
         ),
     ),
     Mutant(
@@ -21060,7 +21331,8 @@ MUTANTS = (
         old="            if found != data:  # mutcheck: win-install-xml-unchecked\n",
         new="            if False:\n",
         tests=(
-            "tests/test_win_install.py::test_a_task_file_changed_before_the_prompt_is_never_registered",
+            "tests/test_win_install.py::"
+            "test_a_task_file_changed_before_the_prompt_is_never_registered",
         ),
     ),
     # 승인 창이 떠 있는 동안 XML 을 쥐지 않는다
@@ -21096,7 +21368,8 @@ MUTANTS = (
         ),
         new='    answer = "y"\n',
         tests=(
-            "tests/test_win_install.py::test_a_coordinator_that_was_found_is_not_used_without_a_yes",
+            "tests/test_win_install.py::"
+            "test_a_coordinator_that_was_found_is_not_used_without_a_yes",
         ),
     ),
     # 보인 것과 다른 주소를 쓴다
@@ -21133,7 +21406,8 @@ MUTANTS = (
         old="        if (-not $marked -and ",
         new="        if ($false -and ",
         tests=(
-            "tests/test_win_install.py::test_nw133_the_marker_is_looked_at_before_the_folder_is_emptied",
+            "tests/test_win_install.py::"
+            "test_nw133_the_marker_is_looked_at_before_the_folder_is_emptied",
         ),
     ),
     # -Server 뒤에 붙은 다른 옵션을 명령 줄에 넣는다
@@ -22173,7 +22447,8 @@ MUTANTS = (
             "        # 키는 늘 있다"
         ),
         tests=(
-            "tests/test_tool_versions_m8.py::test_in25_the_exit_code_ignores_to_install_and_versions_unknown",
+            "tests/test_tool_versions_m8.py::"
+            "test_in25_the_exit_code_ignores_to_install_and_versions_unknown",
         ),
     ),
     Mutant(
@@ -22715,7 +22990,8 @@ MUTANTS = (
         old=("    if len(keys) > 1:  # mutcheck: here-route-ambiguous-picks-first\n"),
         new=("    if False:  # mutcheck: here-route-ambiguous-picks-first\n"),
         tests=(
-            "tests/test_here_route_m12.py::test_wb32_two_computers_with_one_host_name_are_not_guessed",
+            "tests/test_here_route_m12.py::"
+            "test_wb32_two_computers_with_one_host_name_are_not_guessed",
         ),
     ),
     Mutant(
@@ -22733,7 +23009,8 @@ MUTANTS = (
             ' answer ({type(e).__name__})")\n'
         ),
         tests=(
-            "tests/test_here_route_m12.py::test_wb33_a_failure_building_the_answer_is_a_null_answer_and_whoami_still_works",
+            "tests/test_here_route_m12.py::"
+            "test_wb33_a_failure_building_the_answer_is_a_null_answer_and_whoami_still_works",
         ),
     ),
     Mutant(
@@ -22753,7 +23030,8 @@ MUTANTS = (
         old=("    if ambiguous:  # mutcheck: here-addr-ambiguous-picks-first\n"),
         new=("    if False:  # mutcheck: here-addr-ambiguous-picks-first\n"),
         tests=(
-            "tests/test_here_route_m12.py::test_wb49_computer_by_addr_follows_the_heard_address_and_refuses_what_is_ambiguous",
+            "tests/test_here_route_m12.py::"
+            "test_wb49_computer_by_addr_follows_the_heard_address_and_refuses_what_is_ambiguous",
         ),
     ),
     Mutant(
@@ -22770,7 +23048,8 @@ MUTANTS = (
             'el, "local": True, "workers": []}\n'
         ),
         tests=(
-            "tests/test_here_route_m12.py::test_wb49_computer_by_addr_follows_the_heard_address_and_refuses_what_is_ambiguous",
+            "tests/test_here_route_m12.py::"
+            "test_wb49_computer_by_addr_follows_the_heard_address_and_refuses_what_is_ambiguous",
         ),
     ),
     Mutant(
@@ -22892,7 +23171,8 @@ MUTANTS = (
             "bel-tick-drops-owner\n"
         ),
         tests=(
-            "tests/test_web_browser_computer.py::test_wb42_wb55_the_host_label_keeps_its_owner_every_second_and_a_long_name_is_cut",
+            "tests/test_web_browser_computer.py::"
+            "test_wb42_wb55_the_host_label_keeps_its_owner_every_second_and_a_long_name_is_cut",
         ),
         needs_chrome=True,
     ),
@@ -22911,7 +23191,8 @@ MUTANTS = (
             "et\n"
         ),
         tests=(
-            "tests/test_web_browser_computer.py::test_wb46_wb54_losing_the_token_asks_again_and_never_says_unknown_while_asking",
+            "tests/test_web_browser_computer.py::"
+            "test_wb46_wb54_losing_the_token_asks_again_and_never_says_unknown_while_asking",
         ),
         needs_chrome=True,
     ),
@@ -22922,7 +23203,8 @@ MUTANTS = (
         old="    showOthers: false, bootGate: true,\n",
         new="    showOthers: false, bootGate: false,\n",
         tests=(
-            "tests/test_web_browser_computer.py::test_wb46_wb54_losing_the_token_asks_again_and_never_says_unknown_while_asking",
+            "tests/test_web_browser_computer.py::"
+            "test_wb46_wb54_losing_the_token_asks_again_and_never_says_unknown_while_asking",
         ),
         needs_chrome=True,
     ),
@@ -22973,7 +23255,8 @@ MUTANTS = (
         old="            guess = not same_computer(by_token, by_addr)\n",
         new="            guess = False\n",
         tests=(
-            "tests/test_here_route_m12.py::test_wb57_a_token_answer_the_address_does_not_confirm_is_a_guess",
+            "tests/test_here_route_m12.py::"
+            "test_wb57_a_token_answer_the_address_does_not_confirm_is_a_guess",
         ),
     ),
     Mutant(
@@ -23047,7 +23330,8 @@ MUTANTS = (
             "의 증거가 아니다\n"
         ),
         tests=(
-            "tests/test_web_browser_computer.py::test_wb61_a_login_ticket_is_exchanged_and_the_token_is_switched_once",
+            "tests/test_web_browser_computer.py::"
+            "test_wb61_a_login_ticket_is_exchanged_and_the_token_is_switched_once",
         ),
         needs_chrome=True,
     ),
@@ -23064,7 +23348,8 @@ MUTANTS = (
             "          if (old && old !== state.me) 0;   // mutcheck: here-ticket-switch-silent\n"
         ),
         tests=(
-            "tests/test_web_browser_computer.py::test_wb61_a_login_ticket_is_exchanged_and_the_token_is_switched_once",
+            "tests/test_web_browser_computer.py::"
+            "test_wb61_a_login_ticket_is_exchanged_and_the_token_is_switched_once",
         ),
         needs_chrome=True,
     ),
@@ -23114,7 +23399,8 @@ MUTANTS = (
         old=("    if kind == _ADMIN:  # mutcheck: here-admin-paired-host-has-computer\n"),
         new=("    if False:  # mutcheck: here-admin-paired-host-has-computer\n"),
         tests=(
-            "tests/test_here_route_m12.py::test_wb31_b_an_admin_token_is_never_this_computer_even_with_a_paired_host",
+            "tests/test_here_route_m12.py::"
+            "test_wb31_b_an_admin_token_is_never_this_computer_even_with_a_paired_host",
         ),
     ),
     Mutant(
@@ -23140,7 +23426,8 @@ MUTANTS = (
         ),
         new=("          else if (!old) 0;   // mutcheck: here-ticket-unknown-old-silent\n"),
         tests=(
-            "tests/test_web_browser_computer.py::test_wb61_a_login_ticket_is_exchanged_and_the_token_is_switched_once",
+            "tests/test_web_browser_computer.py::"
+            "test_wb61_a_login_ticket_is_exchanged_and_the_token_is_switched_once",
         ),
         needs_chrome=True,
     ),
@@ -23156,7 +23443,8 @@ MUTANTS = (
             "e), Promise.resolve()) : Promise.resolve())\n"
         ),
         tests=(
-            "tests/test_web_browser_computer.py::test_wb61_a_login_ticket_is_exchanged_and_the_token_is_switched_once",
+            "tests/test_web_browser_computer.py::"
+            "test_wb61_a_login_ticket_is_exchanged_and_the_token_is_switched_once",
         ),
         needs_chrome=True,
     ),
@@ -23173,7 +23461,8 @@ MUTANTS = (
             "token-change-keeps-old-computer\n"
         ),
         tests=(
-            "tests/test_web_browser_computer.py::test_wb46_a_token_changed_in_another_tab_drops_the_old_computer_at_once",
+            "tests/test_web_browser_computer.py::"
+            "test_wb46_a_token_changed_in_another_tab_drops_the_old_computer_at_once",
         ),
         needs_chrome=True,
     ),
@@ -23214,7 +23503,8 @@ MUTANTS = (
             ": here-late-whoami-undoes-token\n"
         ),
         tests=(
-            "tests/test_web_browser_computer.py::test_wb61_a_late_whoami_for_the_old_token_does_not_undo_the_new_one",
+            "tests/test_web_browser_computer.py::"
+            "test_wb61_a_late_whoami_for_the_old_token_does_not_undo_the_new_one",
         ),
         needs_chrome=True,
     ),
@@ -23225,7 +23515,8 @@ MUTANTS = (
         old=("      all[to].focus();   // mutcheck: here-dialog-arrow-saves\n"),
         new=("      all[to].focus(); all[to].click();   // mutcheck: here-dialog-arrow-saves\n"),
         tests=(
-            "tests/test_web_browser_computer.py::test_wb35_the_dialog_arrows_only_move_and_enter_saves",
+            "tests/test_web_browser_computer.py::"
+            "test_wb35_the_dialog_arrows_only_move_and_enter_saves",
         ),
         needs_chrome=True,
     ),
@@ -23240,7 +23531,8 @@ MUTANTS = (
         ),
         new=("    var killer = ctrl ? null : null;   // mutcheck: here-ask-never-abandoned\n"),
         tests=(
-            "tests/test_web_browser_computer.py::test_wb60_a_hung_ask_is_abandoned_and_a_bad_body_is_an_http_failure",
+            "tests/test_web_browser_computer.py::"
+            "test_wb60_a_hung_ask_is_abandoned_and_a_bad_body_is_an_http_failure",
         ),
         needs_chrome=True,
     ),
@@ -23258,7 +23550,8 @@ MUTANTS = (
             "하게 한다 — mutcheck: here-forget-keeps-late-whoami\n"
         ),
         tests=(
-            "tests/test_web_browser_computer.py::test_wb46_a_late_whoami_does_not_bring_back_a_forgotten_token",
+            "tests/test_web_browser_computer.py::"
+            "test_wb46_a_late_whoami_does_not_bring_back_a_forgotten_token",
         ),
         needs_chrome=True,
     ),
@@ -23269,7 +23562,8 @@ MUTANTS = (
         old=("          state.verifySeq++;   // mutcheck: here-storage-forget-keeps-late-whoami\n"),
         new=("             // mutcheck: here-storage-forget-keeps-late-whoami\n"),
         tests=(
-            "tests/test_web_browser_computer.py::test_wb46_a_late_whoami_does_not_bring_back_a_forgotten_token",
+            "tests/test_web_browser_computer.py::"
+            "test_wb46_a_late_whoami_does_not_bring_back_a_forgotten_token",
         ),
         needs_chrome=True,
     ),
@@ -23287,7 +23581,8 @@ MUTANTS = (
             "lled-body-reads-as-not-json\n"
         ),
         tests=(
-            "tests/test_web_browser_computer.py::test_wb60_a_stalled_body_is_a_network_error_and_keeps_the_known_computer",
+            "tests/test_web_browser_computer.py::"
+            "test_wb60_a_stalled_body_is_a_network_error_and_keeps_the_known_computer",
         ),
         needs_chrome=True,
     ),
@@ -23301,7 +23596,8 @@ MUTANTS = (
         ),
         new=("           // mutcheck: here-late-status-401-cancels-new-token\n"),
         tests=(
-            "tests/test_web_browser_computer.py::test_wb46_an_old_tokens_late_401_does_not_cancel_the_check_of_a_new_one",
+            "tests/test_web_browser_computer.py::"
+            "test_wb46_an_old_tokens_late_401_does_not_cancel_the_check_of_a_new_one",
         ),
         needs_chrome=True,
     ),
@@ -23318,7 +23614,8 @@ MUTANTS = (
             ": here-boot-recovery-skips-status\n"
         ),
         tests=(
-            "tests/test_web_browser_computer.py::test_wb61_a_rejected_start_still_gets_status_without_the_ten_second_poll",
+            "tests/test_web_browser_computer.py::"
+            "test_wb61_a_rejected_start_still_gets_status_without_the_ten_second_poll",
         ),
         needs_chrome=True,
     ),
@@ -23502,7 +23799,8 @@ MUTANTS = (
         ),
         new='        code, out = 0, ""\n',
         tests=(
-            "tests/test_install_service_m8.py::test_in171_launchd_enables_the_label_before_bootstrap",
+            "tests/test_install_service_m8.py::"
+            "test_in171_launchd_enables_the_label_before_bootstrap",
         ),
     ),
     Mutant(
@@ -23526,7 +23824,8 @@ MUTANTS = (
         old="    if not from_inside:  # 안에서 부르면 자기를 멈추지 않는다\n",
         new="    if True:\n",
         tests=(
-            "tests/test_install_service_m8.py::test_in135_removing_from_inside_never_stops_the_caller",
+            "tests/test_install_service_m8.py::"
+            "test_in135_removing_from_inside_never_stops_the_caller",
         ),
     ),
     Mutant(
@@ -23536,7 +23835,8 @@ MUTANTS = (
         old="            os.unlink(entry)  # 항목만 — 링크면 링크만 없어진다\n",
         new="            os.unlink(os.path.realpath(entry))\n",
         tests=(
-            "tests/test_install_service_m8.py::test_in154_a_linked_service_entry_loses_only_the_link",
+            "tests/test_install_service_m8.py::"
+            "test_in154_a_linked_service_entry_loses_only_the_link",
         ),
     ),
     Mutant(
@@ -24022,7 +24322,8 @@ MUTANTS = (
             '        self.sudo(["-v"], tty=True)\n        return self.sudo(["-n", "--", *argv], data=data)\n'  # noqa: E501
         ),
         tests=(
-            "tests/test_install_admin_m8.py::test_in82_one_password_then_only_non_interactive_calls_and_a_last_sudo_k",
+            "tests/test_install_admin_m8.py::"
+            "test_in82_one_password_then_only_non_interactive_calls_and_a_last_sudo_k",
         ),
     ),
     Mutant(
@@ -24040,7 +24341,8 @@ MUTANTS = (
         old='        return self.sudo(["-n", "--", *argv], data=data)\n',
         new='        return self.sudo(["-n", "--", "sh", "-c", " ".join(argv)], data=data)\n',
         tests=(
-            "tests/test_install_admin_m8.py::test_in85_every_admin_argv_is_one_of_the_allowed_programs",
+            "tests/test_install_admin_m8.py::"
+            "test_in85_every_admin_argv_is_one_of_the_allowed_programs",
         ),
     ),
     Mutant(
@@ -24050,7 +24352,8 @@ MUTANTS = (
         old='        return out.code if out.status == "interrupted" else None\n',
         new='        return out.code or (1 if out.status == "declined" else None)\n',
         tests=(
-            "tests/test_install_admin_m8.py::test_in84_declined_rights_still_register_the_worker_and_run_user_tools",
+            "tests/test_install_admin_m8.py::"
+            "test_in84_declined_rights_still_register_the_worker_and_run_user_tools",
         ),
     ),
     Mutant(
@@ -24063,7 +24366,8 @@ MUTANTS = (
         ),
         new="                pass\n",
         tests=(
-            "tests/test_install_admin_m8.py::test_in82_one_password_then_only_non_interactive_calls_and_a_last_sudo_k",
+            "tests/test_install_admin_m8.py::"
+            "test_in82_one_password_then_only_non_interactive_calls_and_a_last_sudo_k",
         ),
     ),
     Mutant(
@@ -24076,7 +24380,8 @@ MUTANTS = (
         ),
         new=('    if false; then\n        die 1 "the downloaded Python does not match'),
         tests=(
-            "tests/test_install_python_m8.py::test_in86_a_standalone_python_with_the_wrong_digest_is_never_unpacked",
+            "tests/test_install_python_m8.py::"
+            "test_in86_a_standalone_python_with_the_wrong_digest_is_never_unpacked",
         ),
     ),
     Mutant(
@@ -24086,7 +24391,8 @@ MUTANTS = (
         old="        if _answered_yes(answer, default_yes):\n",
         new="        if True:\n",
         tests=(
-            "tests/test_tool_install_m8.py::test_in88_a_no_or_end_of_input_runs_nothing_and_keeps_the_exit_code",
+            "tests/test_tool_install_m8.py::"
+            "test_in88_a_no_or_end_of_input_runs_nothing_and_keeps_the_exit_code",
         ),
     ),
     Mutant(
@@ -24101,7 +24407,8 @@ MUTANTS = (
             "        if isinstance(method, Mapping):\n"
         ),
         tests=(
-            "tests/test_tool_install_m8.py::test_in89_a_tool_without_a_method_is_named_and_nothing_runs_or_is_asked",
+            "tests/test_tool_install_m8.py::"
+            "test_in89_a_tool_without_a_method_is_named_and_nothing_runs_or_is_asked",
         ),
     ),
     Mutant(
@@ -24125,7 +24432,8 @@ MUTANTS = (
             "        code = env.setup_run(_setup_namespace(args, env), world)\n"
         ),
         tests=(
-            "tests/test_tool_install_m8.py::test_in93_a_failed_pairing_reads_no_spec_and_runs_no_tool",
+            "tests/test_tool_install_m8.py::"
+            "test_in93_a_failed_pairing_reads_no_spec_and_runs_no_tool",
         ),
     ),
     Mutant(
@@ -24137,7 +24445,8 @@ MUTANTS = (
         ),
         new=('        if doc is None:\n            reason = f"doctor exit {code}"'),
         tests=(
-            "tests/test_tool_install_m8.py::test_in40_a_doctor_that_cannot_tell_is_not_nothing_to_install",
+            "tests/test_tool_install_m8.py::"
+            "test_in40_a_doctor_that_cannot_tell_is_not_nothing_to_install",
         ),
     ),
     Mutant(
@@ -24147,7 +24456,8 @@ MUTANTS = (
         old=("    if view.unknown:\n        names = "),
         new=("    if False:\n        names = "),
         tests=(
-            "tests/test_tool_install_m8.py::test_in62_a_missing_nothing_but_uncompared_versions_do_not_read_as_nothing_to_install",
+            "tests/test_tool_install_m8.py::"
+            "test_in62_a_missing_nothing_but_uncompared_versions_do_not_read_as_nothing_to_install",
         ),
     ),
     Mutant(
@@ -24157,7 +24467,8 @@ MUTANTS = (
         old=("                    restart_service(self.label, manager=self.manager)\n"),
         new="                    pass\n",
         tests=(
-            "tests/test_tool_install_m8.py::test_in111_one_restart_after_the_install_and_the_first_report_has_the_new_value",
+            "tests/test_tool_install_m8.py::"
+            "test_in111_one_restart_after_the_install_and_the_first_report_has_the_new_value",
         ),
     ),
     Mutant(
@@ -24167,8 +24478,10 @@ MUTANTS = (
         old=('        with contextlib.suppress(Exception):\n            self.sudo(["-k"])\n'),
         new="        pass\n",
         tests=(
-            "tests/test_tool_install_m8.py::test_in112_a_user_step_that_calls_sudo_finds_no_ticket_and_no_terminal",
-            "tests/test_install_admin_m8.py::test_in82_one_password_then_only_non_interactive_calls_and_a_last_sudo_k",
+            "tests/test_tool_install_m8.py::"
+            "test_in112_a_user_step_that_calls_sudo_finds_no_ticket_and_no_terminal",
+            "tests/test_install_admin_m8.py::"
+            "test_in82_one_password_then_only_non_interactive_calls_and_a_last_sudo_k",
         ),
     ),
     Mutant(
@@ -24180,7 +24493,8 @@ MUTANTS = (
         ),
         new=('                spawn = Spawn(tuple(step), self._clean_env(), "tty", False, None)\n'),
         tests=(
-            "tests/test_tool_install_m8.py::test_in112_a_user_step_that_calls_sudo_finds_no_ticket_and_no_terminal",
+            "tests/test_tool_install_m8.py::"
+            "test_in112_a_user_step_that_calls_sudo_finds_no_ticket_and_no_terminal",
         ),
     ),
     Mutant(
@@ -24194,7 +24508,8 @@ MUTANTS = (
             'archive="cpython-${PY_VERSION}+${PY_BUILD}-${target}-install_only.tar.gz"\n'
         ),
         tests=(
-            "tests/test_install_python_m8.py::test_in113_the_script_never_calls_sudo_even_when_it_fetches_a_python",
+            "tests/test_install_python_m8.py::"
+            "test_in113_the_script_never_calls_sudo_even_when_it_fetches_a_python",
         ),
     ),
     Mutant(
@@ -24209,7 +24524,8 @@ MUTANTS = (
         ),
         new="        view = ci.parse_tools(doc)\n",
         tests=(
-            "tests/test_tool_install_m8.py::test_in114_a_step_the_coordinator_should_not_have_sent_is_refused_here",
+            "tests/test_tool_install_m8.py::"
+            "test_in114_a_step_the_coordinator_should_not_have_sent_is_refused_here",
         ),
     ),
     Mutant(
@@ -24219,7 +24535,8 @@ MUTANTS = (
         old="        default_yes = not any(i.admin for i in runnable)\n",
         new="        default_yes = True\n",
         tests=(
-            "tests/test_install_admin_m8.py::test_in115_an_admin_tool_is_not_run_unless_the_answer_is_yes",
+            "tests/test_install_admin_m8.py::"
+            "test_in115_an_admin_tool_is_not_run_unless_the_answer_is_yes",
         ),
     ),
     Mutant(
@@ -24230,7 +24547,8 @@ MUTANTS = (
         old="                program = find(step[0])\n",
         new="                program = step[0]\n",
         tests=(
-            "tests/test_install_admin_m8.py::test_in144_the_admin_program_comes_from_the_safe_path_not_the_users",
+            "tests/test_install_admin_m8.py::"
+            "test_in144_the_admin_program_comes_from_the_safe_path_not_the_users",
         ),
     ),
     Mutant(
@@ -24244,7 +24562,8 @@ MUTANTS = (
             '1)[-1], *a.argv[1:]))}")\n'
         ),
         tests=(
-            "tests/test_install_admin_m8.py::test_in107_one_screen_shows_everything_before_the_only_question",
+            "tests/test_install_admin_m8.py::"
+            "test_in107_one_screen_shows_everything_before_the_only_question",
         ),
     ),
     Mutant(
@@ -24256,7 +24575,8 @@ MUTANTS = (
         ),
         new="        if True:\n",
         tests=(
-            "tests/test_install_admin_m8.py::test_in104_a_missing_user_bus_is_retried_once_after_linger_is_enabled",
+            "tests/test_install_admin_m8.py::"
+            "test_in104_a_missing_user_bus_is_retried_once_after_linger_is_enabled",
         ),
     ),
     Mutant(
@@ -24266,7 +24586,8 @@ MUTANTS = (
         old="            return None if ok else (ci.describe_check(a), why)\n",
         new="            return None\n",
         tests=(
-            "tests/test_install_admin_m8.py::test_in134_a_a_failed_check_undoes_what_succeeded_and_skips_the_rest",
+            "tests/test_install_admin_m8.py::"
+            "test_in134_a_a_failed_check_undoes_what_succeeded_and_skips_the_rest",
         ),
     ),
     Mutant(
@@ -24276,7 +24597,8 @@ MUTANTS = (
         old=('        if [ "$(uname -s)" = "Darwin" ] && [ "$path" = "$shim" ]; then\n'),
         new="        if false; then\n",
         tests=(
-            "tests/test_install_python_m8.py::test_in44_the_command_line_tools_shim_is_never_run_on_macos",
+            "tests/test_install_python_m8.py::"
+            "test_in44_the_command_line_tools_shim_is_never_run_on_macos",
         ),
     ),
     Mutant(
@@ -24286,7 +24608,8 @@ MUTANTS = (
         old="sys.exit(0 if sys.version_info >= (3, 11, 4) else 1)",
         new="sys.exit(0)",
         tests=(
-            "tests/test_install_python_m8.py::test_in117_an_old_system_python_is_not_used_a_standalone_one_is",
+            "tests/test_install_python_m8.py::"
+            "test_in117_an_old_system_python_is_not_used_a_standalone_one_is",
         ),
     ),
     Mutant(
@@ -24296,7 +24619,8 @@ MUTANTS = (
         old=("            for d in item.bin_dirs\n        ]\n"),
         new=("            for d in ()\n        ]\n"),
         tests=(
-            "tests/test_tool_install_m8.py::test_in141_after_a_full_install_the_folder_leads_the_service_path_and_one_restart",
+            "tests/test_tool_install_m8.py::"
+            "test_in141_after_a_full_install_the_folder_leads_the_service_path_and_one_restart",
         ),
     ),
     Mutant(
@@ -24306,7 +24630,8 @@ MUTANTS = (
         old="            self.env.say(ci.SUDO_EVERY_STEP)\n",
         new="            pass\n",
         tests=(
-            "tests/test_install_admin_m8.py::test_in145_a_sudo_that_asks_every_time_runs_each_step_with_its_own_password",
+            "tests/test_install_admin_m8.py::"
+            "test_in145_a_sudo_that_asks_every_time_runs_each_step_with_its_own_password",
         ),
     ),
     Mutant(
@@ -24320,7 +24645,8 @@ MUTANTS = (
         ),
         new=("            failure = self._do(planned, done) or failure\n"),
         tests=(
-            "tests/test_install_admin_m8.py::test_in134_a_a_failed_check_undoes_what_succeeded_and_skips_the_rest",
+            "tests/test_install_admin_m8.py::"
+            "test_in134_a_a_failed_check_undoes_what_succeeded_and_skips_the_rest",
         ),
     ),
     Mutant(
@@ -24337,8 +24663,10 @@ MUTANTS = (
             "                return ci.join_argv(a.argv), _why(code, out)\n"
         ),
         tests=(
-            "tests/test_install_admin_m8.py::test_in134_b_a_fallback_that_works_keeps_the_action_and_a_later_failure_undoes_it",
-            "tests/test_install_admin_m8.py::test_in134_c_when_the_action_and_its_fallback_both_fail_only_the_write_is_undone",
+            "tests/test_install_admin_m8.py::"
+            "test_in134_b_a_fallback_that_works_keeps_the_action_and_a_later_failure_undoes_it",
+            "tests/test_install_admin_m8.py::"
+            "test_in134_c_when_the_action_and_its_fallback_both_fail_only_the_write_is_undone",
         ),
     ),
     Mutant(
@@ -24348,7 +24676,8 @@ MUTANTS = (
         old="            if code != 0 and a.fallback:\n",
         new="            if False:\n",
         tests=(
-            "tests/test_install_admin_m8.py::test_in134_b_a_fallback_that_works_keeps_the_action_and_a_later_failure_undoes_it",
+            "tests/test_install_admin_m8.py::"
+            "test_in134_b_a_fallback_that_works_keeps_the_action_and_a_later_failure_undoes_it",
         ),
     ),
     Mutant(
@@ -24358,7 +24687,8 @@ MUTANTS = (
         old="        if code not in check.ok_codes:\n",
         new="        if False:\n",
         tests=(
-            "tests/test_install_admin_m8.py::test_in134_d_an_empty_expectation_with_ok_codes_zero_and_one",
+            "tests/test_install_admin_m8.py::"
+            "test_in134_d_an_empty_expectation_with_ok_codes_zero_and_one",
         ),
     ),
     Mutant(
@@ -24369,7 +24699,8 @@ MUTANTS = (
         old='                if action.undo == "remove" and lexists(action.path):\n',
         new="                if False:\n",
         tests=(
-            "tests/test_install_admin_m8.py::test_in153_a_write_to_an_existing_path_or_a_restore_of_a_missing_one_is_not_planned",
+            "tests/test_install_admin_m8.py::"
+            "test_in153_a_write_to_an_existing_path_or_a_restore_of_a_missing_one_is_not_planned",
         ),
     ),
     Mutant(
@@ -24379,7 +24710,8 @@ MUTANTS = (
         old='    return str(dest / "bin" / "python3")\n',
         new="    return env.python\n",
         tests=(
-            "tests/test_install_python_m8.py::test_in151_py_copies_the_standalone_python_and_builds_the_venv_from_the_copy",
+            "tests/test_install_python_m8.py::"
+            "test_in151_py_copies_the_standalone_python_and_builds_the_venv_from_the_copy",
         ),
     ),
     Mutant(
@@ -24389,7 +24721,8 @@ MUTANTS = (
         old='        if not _under(py, self.env.root / "python"):\n',
         new="        if False:\n",
         tests=(
-            "tests/test_install_admin_m8.py::test_in162_c_a_shared_python_is_never_pre_allowed_and_the_summary_says_so",
+            "tests/test_install_admin_m8.py::"
+            "test_in162_c_a_shared_python_is_never_pre_allowed_and_the_summary_says_so",
         ),
     ),
     Mutant(
@@ -24431,7 +24764,8 @@ MUTANTS = (
             'view.unknown if w != "here_error"]\n'
         ),
         tests=(
-            "tests/test_tool_install_m8.py::test_in161_three_ways_a_version_could_not_be_compared_say_which_one",
+            "tests/test_tool_install_m8.py::"
+            "test_in161_three_ways_a_version_could_not_be_compared_say_which_one",
         ),
     ),
     Mutant(
@@ -24445,7 +24779,8 @@ MUTANTS = (
             "        if self.signum is not None:\n"
         ),
         tests=(
-            "tests/test_install_admin_m8.py::test_in163_a_signal_during_an_admin_step_undoes_it_and_stops",
+            "tests/test_install_admin_m8.py::"
+            "test_in163_a_signal_during_an_admin_step_undoes_it_and_stops",
         ),
     ),
     Mutant(
@@ -24458,7 +24793,8 @@ MUTANTS = (
             "out.failed else None)\n"
         ),
         tests=(
-            "tests/test_install_admin_m8.py::test_in164_a_failed_admin_step_does_not_change_the_exit_code",
+            "tests/test_install_admin_m8.py::"
+            "test_in164_a_failed_admin_step_does_not_change_the_exit_code",
         ),
     ),
     Mutant(
@@ -24501,7 +24837,8 @@ MUTANTS = (
             "ci.before_copy(a.path)\n"
         ),
         tests=(
-            "tests/test_install_admin_m8.py::test_in166_a_the_earlier_file_is_kept_once_when_the_step_succeeds",
+            "tests/test_install_admin_m8.py::"
+            "test_in166_a_the_earlier_file_is_kept_once_when_the_step_succeeds",
         ),
     ),
     Mutant(
@@ -24518,8 +24855,10 @@ MUTANTS = (
         ),
         new='                    mode = "copy"\n',
         tests=(
-            "tests/test_install_admin_m8.py::test_in168_c_the_second_install_does_not_copy_the_file_again",
-            "tests/test_install_admin_m8.py::test_in168_e_a_copy_left_by_a_dead_run_stops_the_write",
+            "tests/test_install_admin_m8.py::"
+            "test_in168_c_the_second_install_does_not_copy_the_file_again",
+            "tests/test_install_admin_m8.py::"
+            "test_in168_e_a_copy_left_by_a_dead_run_stops_the_write",
         ),
     ),
     Mutant(
@@ -24538,8 +24877,10 @@ MUTANTS = (
             "        before = ci.before_copy(a.path)\n"
         ),
         tests=(
-            "tests/test_install_admin_m8.py::test_in168_a_a_skipped_undo_keeps_the_original_as_the_before_copy",
-            "tests/test_install_admin_m8.py::test_in168_b_a_failed_undo_keeps_the_original_as_the_before_copy",
+            "tests/test_install_admin_m8.py::"
+            "test_in168_a_a_skipped_undo_keeps_the_original_as_the_before_copy",
+            "tests/test_install_admin_m8.py::"
+            "test_in168_b_a_failed_undo_keeps_the_original_as_the_before_copy",
         ),
     ),
     Mutant(
@@ -24553,7 +24894,8 @@ MUTANTS = (
         ),
         new="        tmp = dest.with_name",
         tests=(
-            "tests/test_tool_install_m8.py::test_in174_the_prepared_copy_is_written_before_the_placed_file",
+            "tests/test_tool_install_m8.py::"
+            "test_in174_the_prepared_copy_is_written_before_the_placed_file",
         ),
     ),
     Mutant(
@@ -24563,7 +24905,8 @@ MUTANTS = (
         old='    return ci.find_admin_program("sudo", exists=env.lexists, trusted=env.trusted)\n',
         new='    return "sudo"\n',
         tests=(
-            "tests/test_install_admin_m8.py::test_in144_sudo_itself_is_found_in_the_safe_path_not_the_users",
+            "tests/test_install_admin_m8.py::"
+            "test_in144_sudo_itself_is_found_in_the_safe_path_not_the_users",
         ),
     ),
     Mutant(
@@ -24575,7 +24918,8 @@ MUTANTS = (
         ),
         new="        if False:\n",
         tests=(
-            "tests/test_install_admin_m8.py::test_in163_e_sigterm_or_sighup_at_the_password_prompt_stops_the_install",
+            "tests/test_install_admin_m8.py::"
+            "test_in163_e_sigterm_or_sighup_at_the_password_prompt_stops_the_install",
         ),
     ),
     Mutant(
@@ -24585,7 +24929,8 @@ MUTANTS = (
         old=("        return bool(targets) and not any(t in STDOUT_NAMES for t in targets)\n"),
         new="        return bool(targets)\n",
         tests=(
-            "tests/test_guard_install_m8.py::test_review_med2_med3_other_spellings_of_running_the_installer_are_refused",
+            "tests/test_guard_install_m8.py::"
+            "test_review_med2_med3_other_spellings_of_running_the_installer_are_refused",
         ),
     ),
     Mutant(
@@ -24595,7 +24940,8 @@ MUTANTS = (
         old="        for stage in chain[:-1]:\n",
         new="        for stage in chain[-2:-1]:\n",
         tests=(
-            "tests/test_guard_install_m8.py::test_review_med2_med3_other_spellings_of_running_the_installer_are_refused",
+            "tests/test_guard_install_m8.py::"
+            "test_review_med2_med3_other_spellings_of_running_the_installer_are_refused",
         ),
     ),
     Mutant(
@@ -24605,7 +24951,8 @@ MUTANTS = (
         old=('STDOUT_NAMES = frozenset({"-", "/dev/stdout", "/dev/fd/1", "/proc/self/fd/1"})\n'),
         new='STDOUT_NAMES = frozenset({"-"})\n',
         tests=(
-            "tests/test_guard_install_m8.py::test_review_med2_med3_other_spellings_of_running_the_installer_are_refused",
+            "tests/test_guard_install_m8.py::"
+            "test_review_med2_med3_other_spellings_of_running_the_installer_are_refused",
         ),
     ),
     Mutant(
@@ -24615,7 +24962,8 @@ MUTANTS = (
         old="        return not any(t in STDOUT_NAMES for t in _wget_targets(words))\n",
         new="        return True\n",
         tests=(
-            "tests/test_guard_install_m8.py::test_review_med2_med3_other_spellings_of_running_the_installer_are_refused",
+            "tests/test_guard_install_m8.py::"
+            "test_review_med2_med3_other_spellings_of_running_the_installer_are_refused",
         ),
     ),
     Mutant(
@@ -24625,7 +24973,8 @@ MUTANTS = (
         old=("        return bool(targets) and not any(t in STDOUT_NAMES for t in targets)\n"),
         new="        return any(t not in STDOUT_NAMES for t in targets)\n",
         tests=(
-            "tests/test_guard_install_m8.py::test_review_med2_med3_other_spellings_of_running_the_installer_are_refused",
+            "tests/test_guard_install_m8.py::"
+            "test_review_med2_med3_other_spellings_of_running_the_installer_are_refused",
         ),
     ),
     Mutant(
@@ -24647,7 +24996,8 @@ MUTANTS = (
         old="    except _api_errors()[0] as e:\n        _give_queue_back(up, build)\n",
         new="    except ZeroDivisionError as e:\n        _give_queue_back(up, build)\n",
         tests=(
-            "tests/test_install_upgrade_m8.py::test_review1_high1_a_server_error_while_waiting_gives_the_queue_back_with_exit_one",
+            "tests/test_install_upgrade_m8.py::"
+            "test_review1_high1_a_server_error_while_waiting_gives_the_queue_back_with_exit_one",
         ),
     ),
     Mutant(
@@ -24657,7 +25007,8 @@ MUTANTS = (
         old="        old = signal.signal(signal.SIGINT, lambda signum, frame: held.record())\n",
         new="        old = signal.signal(signal.SIGINT, signal.default_int_handler)\n",
         tests=(
-            "tests/test_install_upgrade_m8.py::test_review1_high2_a_sigint_between_the_stop_and_the_start_is_held_until_the_start",
+            "tests/test_install_upgrade_m8.py::"
+            "test_review1_high2_a_sigint_between_the_stop_and_the_start_is_held_until_the_start",
         ),
     ),
     Mutant(
@@ -24667,7 +25018,8 @@ MUTANTS = (
         old="        _pause_step(up)  # 큐가 풀렸으면 `waiting` 의 다시 실행도 다시 멈춘다\n",
         new='        if index <= ci.STAGES.index("paused"):\n            _pause_step(up)\n',
         tests=(
-            "tests/test_install_upgrade_m8.py::test_review1_med3_a_rerun_at_waiting_pauses_again_when_the_queue_is_not_paused",
+            "tests/test_install_upgrade_m8.py::"
+            "test_review1_med3_a_rerun_at_waiting_pauses_again_when_the_queue_is_not_paused",
         ),
     ),
     Mutant(
@@ -24677,7 +25029,8 @@ MUTANTS = (
         old="    else:\n        _revoke_all(up, up.journal.from_)\n    up.save()\n",
         new="    else:\n        pass\n    up.save()\n",
         tests=(
-            "tests/test_install_upgrade_m8.py::test_review1_low4_going_back_with_an_unchanged_header_revokes_the_tokens",
+            "tests/test_install_upgrade_m8.py::"
+            "test_review1_low4_going_back_with_an_unchanged_header_revokes_the_tokens",
         ),
     ),
     Mutant(
@@ -24687,7 +25040,8 @@ MUTANTS = (
         old='    up.save("rolling-back")\n',
         new='    up.save("switched")\n',
         tests=(
-            "tests/test_install_upgrade_m8.py::test_review1_low7_a_kill_inside_the_rollback_does_not_start_the_failed_build_again",
+            "tests/test_install_upgrade_m8.py::"
+            "test_review1_low7_a_kill_inside_the_rollback_does_not_start_the_failed_build_again",
         ),
     ),
     # ── M8 PR5 3라운드 — 리뷰 2 ──
@@ -24698,7 +25052,8 @@ MUTANTS = (
         old="        if registered and not _wait_healthy(\n",
         new="    if registered and not _wait_healthy(\n",
         tests=(
-            "tests/test_install_upgrade_m8.py::test_review2_med1_a_sigint_during_the_health_wait_ends_with_130_and_the_journal",
+            "tests/test_install_upgrade_m8.py::"
+            "test_review2_med1_a_sigint_during_the_health_wait_ends_with_130_and_the_journal",
         ),
     ),
     Mutant(
@@ -24717,7 +25072,8 @@ MUTANTS = (
             "    return _back_to_old(up)\n"
         ),
         tests=(
-            "tests/test_install_upgrade_m8.py::test_review2_med2_a_sigint_inside_the_restore_is_held_until_the_old_build_runs",
+            "tests/test_install_upgrade_m8.py::"
+            "test_review2_med2_a_sigint_inside_the_restore_is_held_until_the_old_build_runs",
         ),
     ),
     Mutant(
@@ -24727,7 +25083,8 @@ MUTANTS = (
         old='    up.save("rolling-back")  # 멈추기 전에',
         new="    pass  # 멈추기 전에",
         tests=(
-            "tests/test_install_upgrade_m8.py::test_review2_med2_a_kill_at_the_restore_stop_never_starts_the_new_build_again",
+            "tests/test_install_upgrade_m8.py::"
+            "test_review2_med2_a_kill_at_the_restore_stop_never_starts_the_new_build_again",
         ),
     ),
     Mutant(
@@ -24747,7 +25104,8 @@ MUTANTS = (
             "    if False:\n"
         ),
         tests=(
-            "tests/test_install_upgrade_m8.py::test_review2_low3_a_held_sigint_with_a_failed_registration_goes_through_start_failed",
+            "tests/test_install_upgrade_m8.py::"
+            "test_review2_low3_a_held_sigint_with_a_failed_registration_goes_through_start_failed",
         ),
     ),
     Mutant(
@@ -24757,7 +25115,8 @@ MUTANTS = (
         old='            f"rcm-install: stopped by a local error (',
         new='            f"rcm-install: could not talk to the coordinator (',
         tests=(
-            "tests/test_install_upgrade_m8.py::test_review2_low4_a_local_file_error_is_not_called_a_coordinator_error",
+            "tests/test_install_upgrade_m8.py::"
+            "test_review2_low4_a_local_file_error_is_not_called_a_coordinator_error",
         ),
     ),
     Mutant(
@@ -24767,7 +25126,8 @@ MUTANTS = (
         old="        if not _db_path(up).exists():  # 옮긴 뒤 죽었다",
         new="        if False:  # 옮긴 뒤 죽었다",
         tests=(
-            "tests/test_install_upgrade_m8.py::test_review2_a_rerun_at_rolling_back_without_a_database_is_left_to_the_person",
+            "tests/test_install_upgrade_m8.py::"
+            "test_review2_a_rerun_at_rolling_back_without_a_database_is_left_to_the_person",
         ),
     ),
     # ── M9 PR1 — 역할 없는 setup 이 찾고, 0대면 묻지 않고 메인이 된다 (docs/m9-workplan.md §7.2) ──
@@ -24778,8 +25138,10 @@ MUTANTS = (
         old=("    if error is not None:  # mutcheck: m9-search-error-read-as-none\n"),
         new="    if False:  # mutcheck: m9-search-error-read-as-none\n",
         tests=(
-            "tests/test_setup_first_install.py::test_ho20_a_blocked_search_three_times_asks_the_role_with_no_default",
-            "tests/test_setup_first_install.py::test_ho20_the_error_with_a_listed_server_prints_the_blocked_line_not_a_list",
+            "tests/test_setup_first_install.py::"
+            "test_ho20_a_blocked_search_three_times_asks_the_role_with_no_default",
+            "tests/test_setup_first_install.py::"
+            "test_ho20_the_error_with_a_listed_server_prints_the_blocked_line_not_a_list",
         ),
     ),
     Mutant(
@@ -24789,7 +25151,8 @@ MUTANTS = (
         old="    return _MAIN, _main_args(args)\n",
         new="    return _ASK, None\n",
         tests=(
-            "tests/test_setup_first_install.py::test_ho81_the_first_machine_is_never_asked_anything",
+            "tests/test_setup_first_install.py::"
+            "test_ho81_the_first_machine_is_never_asked_anything",
         ),
     ),
     Mutant(
@@ -24803,7 +25166,8 @@ MUTANTS = (
             "    port = _default_port()\n"
         ),
         tests=(
-            "tests/test_setup_first_install.py::test_ho82_without_a_terminal_the_first_machine_still_becomes_the_main",
+            "tests/test_setup_first_install.py::"
+            "test_ho82_without_a_terminal_the_first_machine_still_becomes_the_main",
         ),
     ),
     Mutant(
@@ -24815,7 +25179,8 @@ MUTANTS = (
         ),
         new="        if True:  # mutcheck: m9-blocked-no-retry\n",
         tests=(
-            "tests/test_setup_first_install.py::test_ho83_a_block_that_clears_on_the_retry_and_stays_empty_makes_the_main",
+            "tests/test_setup_first_install.py::"
+            "test_ho83_a_block_that_clears_on_the_retry_and_stays_empty_makes_the_main",
         ),
     ),
     Mutant(
@@ -24831,8 +25196,10 @@ MUTANTS = (
             "    search, saw = _m.ServerSearch(found=(), error=None), False\n"
         ),
         tests=(
-            "tests/test_setup_first_install.py::test_ho22_the_coordinator_that_appeared_is_the_one_knocked_at",
-            "tests/test_setup_first_install.py::test_ho22_the_second_search_is_the_last_thing_before_the_write",
+            "tests/test_setup_first_install.py::"
+            "test_ho22_the_coordinator_that_appeared_is_the_one_knocked_at",
+            "tests/test_setup_first_install.py::"
+            "test_ho22_the_second_search_is_the_last_thing_before_the_write",
         ),
     ),
     Mutant(
@@ -24842,7 +25209,8 @@ MUTANTS = (
         old='            "bind": "0.0.0.0",  # mutcheck: m9-auto-main-bind-lan\n',
         new=('            "bind": "192.0.2.10",  # mutcheck: m9-auto-main-bind-lan\n'),
         tests=(
-            "tests/test_setup_first_install.py::test_ho31_the_auto_main_listens_on_every_address_and_advertises",
+            "tests/test_setup_first_install.py::"
+            "test_ho31_the_auto_main_listens_on_every_address_and_advertises",
         ),
     ),
     Mutant(
@@ -24852,7 +25220,8 @@ MUTANTS = (
         old="        if in_wsl:  # mutcheck: m9-wsl-becomes-coordinator\n",
         new="        if False:  # mutcheck: m9-wsl-becomes-coordinator\n",
         tests=(
-            "tests/test_setup_first_install.py::test_ho75_inside_wsl_a_search_that_finds_nobody_asks_the_role",
+            "tests/test_setup_first_install.py::"
+            "test_ho75_inside_wsl_a_search_that_finds_nobody_asks_the_role",
             "tests/test_setup_first_install.py::test_ho17_first_role_proposal_table",
         ),
     ),
@@ -24868,8 +25237,10 @@ MUTANTS = (
             "    )\n"
         ),
         tests=(
-            "tests/test_setup_first_install.py::test_ho166_a_second_search_blocked_three_times_never_writes_the_main",
-            "tests/test_setup_first_install.py::test_ho166_a_second_search_blocked_without_a_terminal_is_exit_2",
+            "tests/test_setup_first_install.py::"
+            "test_ho166_a_second_search_blocked_three_times_never_writes_the_main",
+            "tests/test_setup_first_install.py::"
+            "test_ho166_a_second_search_blocked_without_a_terminal_is_exit_2",
         ),
     ),
     Mutant(
@@ -24885,8 +25256,10 @@ MUTANTS = (
             "exits-2\n"
         ),
         tests=(
-            "tests/test_setup_first_install.py::test_ho174_without_a_terminal_one_coordinator_is_knocked_at_exactly_once",
-            "tests/test_setup_first_install.py::test_ho174_yes_in_a_terminal_also_knocks_at_the_one_found",
+            "tests/test_setup_first_install.py::"
+            "test_ho174_without_a_terminal_one_coordinator_is_knocked_at_exactly_once",
+            "tests/test_setup_first_install.py::"
+            "test_ho174_yes_in_a_terminal_also_knocks_at_the_one_found",
         ),
     ),
     Mutant(
@@ -24896,10 +25269,14 @@ MUTANTS = (
         old="    if roles_here:  # mutcheck: m9-worker-config-becomes-main\n",
         new="    if False:  # mutcheck: m9-worker-config-becomes-main\n",
         tests=(
-            "tests/test_setup_first_install.py::test_ho17_the_decision_table_per_ground[legacy-home-client-nobody-asks]",
-            "tests/test_setup_first_install.py::test_ho17_the_decision_table_per_ground[env-token-nobody-asks]",
-            "tests/test_setup_first_install.py::test_ho17_the_decision_table_per_ground[env-worker-token-nobody-asks]",
-            "tests/test_setup_first_install.py::test_ho17_a_computer_with_a_worker_config_does_not_silently_become_a_main",
+            "tests/test_setup_first_install.py::"
+            "test_ho17_the_decision_table_per_ground[legacy-home-client-nobody-asks]",
+            "tests/test_setup_first_install.py::"
+            "test_ho17_the_decision_table_per_ground[env-token-nobody-asks]",
+            "tests/test_setup_first_install.py::"
+            "test_ho17_the_decision_table_per_ground[env-worker-token-nobody-asks]",
+            "tests/test_setup_first_install.py::"
+            "test_ho17_a_computer_with_a_worker_config_does_not_silently_become_a_main",
         ),
     ),
     Mutant(
@@ -24912,9 +25289,12 @@ MUTANTS = (
         ),
         new="    if False:  # mutcheck: m9-config-target-becomes-main\n",
         tests=(
-            "tests/test_setup_first_install.py::test_ho17_the_decision_table_per_ground[config-target-nobody-asks]",
-            "tests/test_setup_first_install.py::test_ho17_the_decision_table_per_ground[config-target-forced-nobody-asks]",
-            "tests/test_setup_first_install.py::test_ho17_force_config_never_replaces_another_roles_config_with_a_main",
+            "tests/test_setup_first_install.py::"
+            "test_ho17_the_decision_table_per_ground[config-target-nobody-asks]",
+            "tests/test_setup_first_install.py::"
+            "test_ho17_the_decision_table_per_ground[config-target-forced-nobody-asks]",
+            "tests/test_setup_first_install.py::"
+            "test_ho17_force_config_never_replaces_another_roles_config_with_a_main",
         ),
     ),
     Mutant(
@@ -24924,8 +25304,10 @@ MUTANTS = (
         old="    if installed:  # mutcheck: m9-installed-service-becomes-main\n",
         new="    if False:  # mutcheck: m9-installed-service-becomes-main\n",
         tests=(
-            "tests/test_setup_first_install.py::test_ho17_the_decision_table_per_ground[service-other-label-nobody-asks]",
-            "tests/test_setup_first_install.py::test_ho17_the_decision_table_per_ground[service-unreadable-nobody-asks]",
+            "tests/test_setup_first_install.py::"
+            "test_ho17_the_decision_table_per_ground[service-other-label-nobody-asks]",
+            "tests/test_setup_first_install.py::"
+            "test_ho17_the_decision_table_per_ground[service-unreadable-nobody-asks]",
         ),
     ),
     Mutant(
@@ -24935,7 +25317,8 @@ MUTANTS = (
         old="        if saw:  # mutcheck: m9-seen-then-nobody-becomes-main\n",
         new="        if False:  # mutcheck: m9-seen-then-nobody-becomes-main\n",
         tests=(
-            "tests/test_setup_first_install.py::test_ho83_a_coordinator_seen_with_an_error_is_not_forgotten_by_a_later_nobody",
+            "tests/test_setup_first_install.py::"
+            "test_ho83_a_coordinator_seen_with_an_error_is_not_forgotten_by_a_later_nobody",
             "tests/test_setup_first_install.py::test_ho83_answers_lost_to_the_cap_count_as_seen",
         ),
     ),
@@ -24949,8 +25332,10 @@ MUTANTS = (
         ),
         new="        if False:  # mutcheck: m9-other-platform-becomes-main\n",
         tests=(
-            "tests/test_setup_first_install.py::test_ho17_the_decision_table_per_ground[platform-freebsd-nobody-asks]",
-            "tests/test_setup_first_install.py::test_ho23_only_darwin_and_linux_make_a_main_on_their_own",
+            "tests/test_setup_first_install.py::"
+            "test_ho17_the_decision_table_per_ground[platform-freebsd-nobody-asks]",
+            "tests/test_setup_first_install.py::"
+            "test_ho23_only_darwin_and_linux_make_a_main_on_their_own",
         ),
     ),
     Mutant(
@@ -24960,8 +25345,10 @@ MUTANTS = (
         old=("        search, _ = _search_settled(world)\n        kind = pick.classify(search)\n"),
         new=("        search = _search_world(world)\n        kind = pick.classify(search)\n"),
         tests=(
-            "tests/test_setup_first_install.py::test_ho20_a_knock_run_retries_a_blocked_search_and_says_why",
-            "tests/test_setup_first_install.py::test_ho20_a_machine_with_settings_retries_a_blocked_search_too",
+            "tests/test_setup_first_install.py::"
+            "test_ho20_a_knock_run_retries_a_blocked_search_and_says_why",
+            "tests/test_setup_first_install.py::"
+            "test_ho20_a_machine_with_settings_retries_a_blocked_search_too",
         ),
     ),
     Mutant(
@@ -24974,7 +25361,8 @@ MUTANTS = (
         ),
         new="    return bool(cli._in_wsl())\n",
         tests=(
-            "tests/test_setup_first_install.py::test_ho75_a_wsl_environment_variable_means_wsl_even_without_the_kernel_word",
+            "tests/test_setup_first_install.py::"
+            "test_ho75_a_wsl_environment_variable_means_wsl_even_without_the_kernel_word",
         ),
     ),
     Mutant(
@@ -24984,7 +25372,8 @@ MUTANTS = (
         old=("    if explicit or reason is not None:  # mutcheck: m9-knock-flag-becomes-main\n"),
         new=("    if reason is not None:  # mutcheck: m9-knock-flag-becomes-main\n"),
         tests=(
-            "tests/test_setup_first_install.py::test_ho17_knock_without_a_role_is_never_turned_into_a_main",
+            "tests/test_setup_first_install.py::"
+            "test_ho17_knock_without_a_role_is_never_turned_into_a_main",
         ),
     ),
     Mutant(
@@ -24994,8 +25383,10 @@ MUTANTS = (
         old="    if seen:  # mutcheck: m9-default-config-becomes-main\n",
         new="    if False:  # mutcheck: m9-default-config-becomes-main\n",
         tests=(
-            "tests/test_setup_first_install.py::test_ho17_the_decision_table_per_ground[dangling-worker-toml-nobody-asks]",
-            "tests/test_setup_first_install.py::test_ho17_the_decision_table_per_ground[dangling-client-toml-nobody-asks]",
+            "tests/test_setup_first_install.py::"
+            "test_ho17_the_decision_table_per_ground[dangling-worker-toml-nobody-asks]",
+            "tests/test_setup_first_install.py::"
+            "test_ho17_the_decision_table_per_ground[dangling-client-toml-nobody-asks]",
         ),
     ),
     Mutant(
@@ -25008,9 +25399,12 @@ MUTANTS = (
         ),
         new="        if False:  # mutcheck: m9-worker-flag-becomes-main\n",
         tests=(
-            "tests/test_setup_first_install.py::test_ho17_the_decision_table_per_ground[flag-pool-nobody-asks]",
-            "tests/test_setup_first_install.py::test_ho17_the_decision_table_per_ground[flag-lanes-nobody-asks]",
-            "tests/test_setup_first_install.py::test_ho17_the_decision_table_per_ground[flag-by-nobody-asks]",
+            "tests/test_setup_first_install.py::"
+            "test_ho17_the_decision_table_per_ground[flag-pool-nobody-asks]",
+            "tests/test_setup_first_install.py::"
+            "test_ho17_the_decision_table_per_ground[flag-lanes-nobody-asks]",
+            "tests/test_setup_first_install.py::"
+            "test_ho17_the_decision_table_per_ground[flag-by-nobody-asks]",
         ),
     ),
     Mutant(
@@ -25020,7 +25414,8 @@ MUTANTS = (
         old="    if held is not False:  # mutcheck: m9-port-held-becomes-main\n",
         new="    if False:  # mutcheck: m9-port-held-becomes-main\n",
         tests=(
-            "tests/test_setup_first_install.py::test_ho17_the_decision_table_per_ground[port-held-nobody-asks]",
+            "tests/test_setup_first_install.py::"
+            "test_ho17_the_decision_table_per_ground[port-held-nobody-asks]",
         ),
     ),
     Mutant(
@@ -25030,7 +25425,8 @@ MUTANTS = (
         old="    if held is not False:  # mutcheck: m9-port-held-becomes-main\n",
         new="    if held:  # mutcheck: m9-port-held-becomes-main\n",
         tests=(
-            "tests/test_setup_first_install.py::test_ho17_a_port_check_that_cannot_tell_asks_instead_of_making_a_main",
+            "tests/test_setup_first_install.py::"
+            "test_ho17_a_port_check_that_cannot_tell_asks_instead_of_making_a_main",
         ),
     ),
     Mutant(
@@ -25058,7 +25454,8 @@ MUTANTS = (
             "                _announce_main(world, plan)\n"
         ),
         tests=(
-            "tests/test_setup_first_install.py::test_ho21_ctrl_c_while_announcing_the_main_is_not_nothing_was_written",
+            "tests/test_setup_first_install.py::"
+            "test_ho21_ctrl_c_while_announcing_the_main_is_not_nothing_was_written",
         ),
     ),
     Mutant(
@@ -25068,9 +25465,12 @@ MUTANTS = (
         old=("                _say(world, _stays_line(reason))  # mutcheck: m9-reason-not-told\n"),
         new="                pass  # mutcheck: m9-reason-not-told\n",
         tests=(
-            "tests/test_setup_first_install.py::test_ho17_every_ground_that_stops_a_first_machine_says_why_and_how[config-target]",
-            "tests/test_setup_first_install.py::test_ho17_every_ground_that_stops_a_first_machine_says_why_and_how[service-other-label]",
-            "tests/test_setup_first_install.py::test_ho17_every_ground_that_stops_a_first_machine_says_why_and_how[flag-pool]",
+            "tests/test_setup_first_install.py::"
+            "test_ho17_every_ground_that_stops_a_first_machine_says_why_and_how[config-target]",
+            "tests/test_setup_first_install.py::"
+            "test_ho17_every_ground_that_stops_a_first_machine_says_why_and_how[service-other-label]",
+            "tests/test_setup_first_install.py::"
+            "test_ho17_every_ground_that_stops_a_first_machine_says_why_and_how[flag-pool]",
         ),
     ),
     Mutant(
@@ -25080,7 +25480,8 @@ MUTANTS = (
         old="            _check_free(args, plan)  # 그 찾기",
         new="            pass  # 그 찾기",
         tests=(
-            "tests/test_setup_first_install.py::test_ho22_a_server_toml_that_appears_during_the_second_search_is_not_overwritten",
+            "tests/test_setup_first_install.py::"
+            "test_ho22_a_server_toml_that_appears_during_the_second_search_is_not_overwritten",
         ),
     ),
     Mutant(
@@ -25090,7 +25491,8 @@ MUTANTS = (
         old="    unlistable = search.error == mdns.UNLISTABLE_ERROR  # ",
         new="    unlistable = False  # ",
         tests=(
-            "tests/test_setup_first_install.py::test_ho83_an_answer_that_could_not_be_listed_counts_as_seen",
+            "tests/test_setup_first_install.py::"
+            "test_ho83_an_answer_that_could_not_be_listed_counts_as_seen",
         ),
     ),
     Mutant(
@@ -25103,7 +25505,8 @@ MUTANTS = (
         ),
         new=('        "to undo this: delete the config file (it stops the service "\n'),
         tests=(
-            "tests/test_setup_first_install.py::test_ho21_the_undo_line_leads_back_and_a_second_run_joins_the_running_main",
+            "tests/test_setup_first_install.py::"
+            "test_ho21_the_undo_line_leads_back_and_a_second_run_joins_the_running_main",
         ),
     ),
     Mutant(
@@ -25116,7 +25519,8 @@ MUTANTS = (
         ),
         new="    return server_toml\n",
         tests=(
-            "tests/test_setup_first_install.py::test_ho17_the_already_a_main_line_names_the_file_it_really_saw",
+            "tests/test_setup_first_install.py::"
+            "test_ho17_the_already_a_main_line_names_the_file_it_really_saw",
         ),
     ),
     Mutant(
@@ -25126,7 +25530,8 @@ MUTANTS = (
         old=('            step = f"stop whatever holds the port, or add --port N to {HOW_MAIN}"\n'),
         new="            step = _ANYWAY\n",
         tests=(
-            "tests/test_setup_first_install.py::test_ho17_the_advice_for_every_ground_is_a_step_that_works[port-held]",
+            "tests/test_setup_first_install.py::"
+            "test_ho17_the_advice_for_every_ground_is_a_step_that_works[port-held]",
         ),
     ),
     Mutant(
@@ -25136,7 +25541,8 @@ MUTANTS = (
         old=('            fix = f"fix or remove that service file first, then pass {HOW_MAIN}"\n'),
         new="            fix = _ANYWAY\n",
         tests=(
-            "tests/test_setup_first_install.py::test_ho17_the_advice_for_every_ground_is_a_step_that_works[service-unreadable]",
+            "tests/test_setup_first_install.py::"
+            "test_ho17_the_advice_for_every_ground_is_a_step_that_works[service-unreadable]",
         ),
     ),
     Mutant(
@@ -25149,7 +25555,8 @@ MUTANTS = (
         ),
         new='            f"use the same --config path with "\n',
         tests=(
-            "tests/test_setup_first_install.py::test_ho17_the_advice_for_every_ground_is_a_step_that_works[config-target]",
+            "tests/test_setup_first_install.py::"
+            "test_ho17_the_advice_for_every_ground_is_a_step_that_works[config-target]",
         ),
     ),
     Mutant(
@@ -25159,8 +25566,10 @@ MUTANTS = (
         old='or turn the main on "\n',
         new='"\n',
         tests=(
-            "tests/test_setup_first_install.py::test_ho17_the_advice_for_every_ground_is_a_step_that_works[flag-pool]",
-            "tests/test_setup_first_install.py::test_ho17_the_advice_for_every_ground_is_a_step_that_works[flag-by]",
+            "tests/test_setup_first_install.py::"
+            "test_ho17_the_advice_for_every_ground_is_a_step_that_works[flag-pool]",
+            "tests/test_setup_first_install.py::"
+            "test_ho17_the_advice_for_every_ground_is_a_step_that_works[flag-by]",
         ),
     ),
     Mutant(
@@ -25252,7 +25661,8 @@ MUTANTS = (
         ),
         new="",
         tests=(
-            "tests/test_verdict_m7.py::test_a_remote_lane_remembers_the_monotonic_time_it_last_asked",
+            "tests/test_verdict_m7.py::"
+            "test_a_remote_lane_remembers_the_monotonic_time_it_last_asked",
         ),
     ),
     Mutant(
@@ -25310,7 +25720,8 @@ MUTANTS = (
         old='        return note.detail.get("note") != "no_gpu"\n',
         new="        return True\n",
         tests=(
-            "tests/test_verdict_m7.py::test_r2_6_only_reasons_that_free_themselves_read_as_held_by_load",
+            "tests/test_verdict_m7.py::"
+            "test_r2_6_only_reasons_that_free_themselves_read_as_held_by_load",
         ),
     ),
     Mutant(
@@ -25322,7 +25733,8 @@ MUTANTS = (
         ),
         new="            False\n",
         tests=(
-            "tests/test_verdict_m7.py::test_r2_8_a_path_the_report_never_answered_is_unknown_not_present",
+            "tests/test_verdict_m7.py::"
+            "test_r2_8_a_path_the_report_never_answered_is_unknown_not_present",
         ),
     ),
     Mutant(
@@ -25334,7 +25746,8 @@ MUTANTS = (
         ),
         new='    os_name = sample.os if isinstance(sample.os, str) else ""\n',
         tests=(
-            "tests/test_verdict_m7.py::test_r2_4_the_os_a_worker_sends_is_stripped_of_control_characters",
+            "tests/test_verdict_m7.py::"
+            "test_r2_4_the_os_a_worker_sends_is_stripped_of_control_characters",
         ),
     ),
     Mutant(
@@ -25532,7 +25945,8 @@ MUTANTS = (
         old="if (res && res.sentToken !== undefined && res.sentToken !== state.token) return;",
         new="if (false) return;",
         tests=(
-            "tests/test_web_browser_board.py::test_a_late_401_from_a_store_action_does_not_erase_the_token_another_tab_just_stored",
+            "tests/test_web_browser_board.py::"
+            "test_a_late_401_from_a_store_action_does_not_erase_the_token_another_tab_just_stored",
         ),
         needs_chrome=True,
     ),
@@ -25543,7 +25957,8 @@ MUTANTS = (
         old="if (r.status === 401 && state.token === sent) tokenRejected();",
         new="if (r.status === 401) tokenRejected();",
         tests=(
-            "tests/test_web_browser_board.py::test_a_late_401_from_a_shelf_delete_does_not_erase_the_token_another_tab_just_stored",
+            "tests/test_web_browser_board.py::"
+            "test_a_late_401_from_a_shelf_delete_does_not_erase_the_token_another_tab_just_stored",
         ),
         needs_chrome=True,
     ),
@@ -25554,7 +25969,8 @@ MUTANTS = (
         old="        renderTokenButton();   // 확인이 끝나기 전에도",
         new="        // 확인이 끝나기 전에도",
         tests=(
-            "tests/test_web_browser_board.py::test_the_header_drops_the_old_name_the_moment_another_tab_changes_the_token",
+            "tests/test_web_browser_board.py::"
+            "test_the_header_drops_the_old_name_the_moment_another_tab_changes_the_token",
         ),
         needs_chrome=True,
     ),
@@ -25572,7 +25988,8 @@ MUTANTS = (
             " }   // mutcheck: late-401-nearby-erases-new-token"
         ),
         tests=(
-            "tests/test_web_browser_board.py::test_a_late_401_from_the_nearby_tab_does_not_erase_the_token_another_tab_just_stored",
+            "tests/test_web_browser_board.py::"
+            "test_a_late_401_from_the_nearby_tab_does_not_erase_the_token_another_tab_just_stored",
         ),
         needs_chrome=True,
     ),
@@ -25586,7 +26003,8 @@ MUTANTS = (
         ),
         new="      /* 풀지 않는다 */   // mutcheck: late-401-nearby-stuck",
         tests=(
-            "tests/test_web_browser_board.py::test_a_late_401_on_the_nearby_search_does_not_leave_the_search_button_stuck",
+            "tests/test_web_browser_board.py::"
+            "test_a_late_401_on_the_nearby_search_does_not_leave_the_search_button_stuck",
         ),
         needs_chrome=True,
     ),
@@ -25597,7 +26015,8 @@ MUTANTS = (
         old="      state.nearby.windowInflight = 0; state.nearby.windowSeq += 1;",
         new="      /* 읽기를 비우지 않는다 */",
         tests=(
-            "tests/test_web_browser_board.py::test_a_late_401_on_the_open_window_read_does_not_stop_the_window_poll",
+            "tests/test_web_browser_board.py::"
+            "test_a_late_401_on_the_open_window_read_does_not_stop_the_window_poll",
         ),
         needs_chrome=True,
     ),
@@ -25611,7 +26030,8 @@ MUTANTS = (
         ),
         new="      { state.nearby.sending = false; closeNearbyDialog(); }",
         tests=(
-            "tests/test_web_browser_board.py::test_a_late_401_from_an_old_list_read_leaves_the_dialog_the_new_token_opened",
+            "tests/test_web_browser_board.py::"
+            "test_a_late_401_from_an_old_list_read_leaves_the_dialog_the_new_token_opened",
         ),
         needs_chrome=True,
     ),
@@ -25676,7 +26096,8 @@ MUTANTS = (
             " min-height: 24px; min-width: 0; }\n.board-name { flex: 0 1 auto;"
         ),
         tests=(
-            "tests/test_web_layout_board.py::test_wb22_no_overflow_overlap_or_cut_line_at_every_width_in_both_languages",
+            "tests/test_web_layout_board.py::"
+            "test_wb22_no_overflow_overlap_or_cut_line_at_every_width_in_both_languages",
         ),
         needs_chrome=True,
     ),
@@ -25690,7 +26111,8 @@ MUTANTS = (
         ),
         new="if ((res.status === 401 || res.status === 403)) tokenRejected();",
         tests=(
-            "tests/test_web_browser_board.py::test_wb24_a_late_401_from_cancelling_a_job_does_not_erase_the_token_another_tab_just_stored",
+            "tests/test_web_browser_board.py::"
+            "test_wb24_a_late_401_from_cancelling_a_job_does_not_erase_the_token_another_tab_just_stored",
         ),
         needs_chrome=True,
     ),
@@ -25701,7 +26123,8 @@ MUTANTS = (
         old='manage.hidden = !(admin && m.kind === "ok"',
         new='manage.hidden = !(m.kind === "ok"',
         tests=(
-            "tests/test_web_browser_board.py::test_wb20_wb51_wb52_the_cards_read_plainly_and_the_chips_and_links_follow_who_is_looking",
+            "tests/test_web_browser_board.py::"
+            "test_wb20_wb51_wb52_the_cards_read_plainly_and_the_chips_and_links_follow_who_is_looking",
         ),
         needs_chrome=True,
     ),
@@ -26136,7 +26559,8 @@ MUTANTS = (
         old='  if [ "${RCM_TRIAL:-}" = 1 ]; then echo "rcm-ci: RCM_TRIAL=1 ',
         new='  if false; then echo "rcm-ci: RCM_TRIAL=1 ',
         tests=(
-            "tests/test_rcm_ci_script.py::test_pk112_a_trial_run_posts_no_commit_status_and_says_so",
+            "tests/test_rcm_ci_script.py::"
+            "test_pk112_a_trial_run_posts_no_commit_status_and_says_so",
         ),
     ),
     Mutant(
@@ -26157,8 +26581,10 @@ MUTANTS = (
         ),
         new=("            if False:\n                continue\n"),
         tests=(
-            "tests/test_auto_placement_m7.py::test_pk116_while_it_is_on_a_trial_is_made_and_a_git_job_goes_there_then_it_stops",
-            "tests/test_auto_placement_m7.py::test_pk134_a_repo_never_switched_on_sends_nothing_anywhere_and_runs_at_home",
+            "tests/test_auto_placement_m7.py::"
+            "test_pk116_while_it_is_on_a_trial_is_made_and_a_git_job_goes_there_then_it_stops",
+            "tests/test_auto_placement_m7.py::"
+            "test_pk134_a_repo_never_switched_on_sends_nothing_anywhere_and_runs_at_home",
         ),
     ),
     Mutant(
@@ -26168,7 +26594,8 @@ MUTANTS = (
         old=("        return home\n"),
         new=("        return ()\n"),
         tests=(
-            "tests/test_auto_placement_m7.py::test_pk117_a_dedicated_remote_worker_in_the_home_pool_still_takes_the_job",
+            "tests/test_auto_placement_m7.py::"
+            "test_pk117_a_dedicated_remote_worker_in_the_home_pool_still_takes_the_job",
         ),
     ),
     Mutant(
@@ -26203,7 +26630,8 @@ MUTANTS = (
         old=('                    "OR tree_hash IS NOT NULL)"\n'),
         new=('                    "OR 0)"\n'),
         tests=(
-            "tests/test_auto_placement_m7.py::test_pk123_after_it_is_switched_off_a_proven_machine_takes_the_tree_job_not_the_git_job",
+            "tests/test_auto_placement_m7.py::"
+            "test_pk123_after_it_is_switched_off_a_proven_machine_takes_the_tree_job_not_the_git_job",
         ),
     ),
     Mutant(
@@ -26213,7 +26641,8 @@ MUTANTS = (
         old=("MODE_GIT_REF in p.source_modes and not shares.get(p.repo, False)"),
         new=("MODE_GIT_REF in p.source_modes and not shares.get(p.repo, True)"),
         tests=(
-            "tests/test_auto_placement_m7.py::test_pk134_a_repo_never_switched_on_sends_nothing_anywhere_and_runs_at_home",
+            "tests/test_auto_placement_m7.py::"
+            "test_pk134_a_repo_never_switched_on_sends_nothing_anywhere_and_runs_at_home",
         ),
     ),
     Mutant(
@@ -26223,7 +26652,8 @@ MUTANTS = (
         old=("self._write_seed(conn, REPO_SHARE_SEED_UPGRADE, None, at)"),
         new=("self._write_seed(conn, REPO_SHARE_SEED_FRESH, None, at)"),
         tests=(
-            "tests/test_auto_placement_m7.py::test_pk136_an_upgraded_install_turns_nothing_on_whatever_the_jobs_table_holds",
+            "tests/test_auto_placement_m7.py::"
+            "test_pk136_an_upgraded_install_turns_nothing_on_whatever_the_jobs_table_holds",
         ),
     ),
     Mutant(
@@ -26244,7 +26674,8 @@ MUTANTS = (
             "                key = REPO_SHARE_PREFIX + first\n"
         ),
         tests=(
-            "tests/test_auto_placement_m7.py::test_pk135_every_repo_is_not_turned_on_only_the_first",
+            "tests/test_auto_placement_m7.py::"
+            "test_pk135_every_repo_is_not_turned_on_only_the_first",
         ),
     ),
     Mutant(
@@ -26254,7 +26685,8 @@ MUTANTS = (
         old=("return preset.placement == PLACEMENT_CAPABLE or"),
         new=("return preset.placement == PLACEMENT_CAPABLE and not preset.auto or"),
         tests=(
-            "tests/test_auto_placement_m7.py::test_pk138_an_automatic_preset_is_in_another_pools_spec_and_a_pinned_one_is_not",
+            "tests/test_auto_placement_m7.py::"
+            "test_pk138_an_automatic_preset_is_in_another_pools_spec_and_a_pinned_one_is_not",
         ),
     ),
     Mutant(
@@ -26267,7 +26699,8 @@ MUTANTS = (
         ),
         new="",
         tests=(
-            "tests/test_auto_placement_m7.py::test_pk139_a_dedicated_home_worker_is_a_candidate_in_the_queue_the_submit_and_the_health",
+            "tests/test_auto_placement_m7.py::"
+            "test_pk139_a_dedicated_home_worker_is_a_candidate_in_the_queue_the_submit_and_the_health",
         ),
     ),
     Mutant(
@@ -26277,7 +26710,8 @@ MUTANTS = (
         old=("            if not on and names:\n"),
         new=("            if False and names:\n"),
         tests=(
-            "tests/test_auto_placement_m7.py::test_pk140_switching_off_closes_a_queued_trial_and_lets_a_running_one_finish",
+            "tests/test_auto_placement_m7.py::"
+            "test_pk140_switching_off_closes_a_queued_trial_and_lets_a_running_one_finish",
         ),
     ),
     Mutant(
@@ -26346,7 +26780,8 @@ MUTANTS = (
         old="            and self.base_host == base_host\n",
         new="",
         tests=(
-            "tests/test_trials_m7.py::test_pk131_a_new_coordinator_computer_starts_every_proof_again",
+            "tests/test_trials_m7.py::"
+            "test_pk131_a_new_coordinator_computer_starts_every_proof_again",
         ),
     ),
     Mutant(
@@ -26675,7 +27110,8 @@ MUTANTS = (
         ),
         new="    Some(url.trim_end_matches('/').to_string())\n",
         tests=(
-            "tests/test_e2e_rust_follow_moved.py::test_ho92_b_a_503_with_a_bad_to_url_moves_nothing",
+            "tests/test_e2e_rust_follow_moved.py::"
+            "test_ho92_b_a_503_with_a_bad_to_url_moves_nothing",
         ),
     ),
     Mutant(
@@ -26701,7 +27137,8 @@ MUTANTS = (
         old="        hint = moved_target(doc)  # mutcheck: m9-hello-hint-ignored\n",
         new="        hint = None\n",
         tests=(
-            "tests/test_follow_moved_coordinator.py::test_ho84_c_a_retired_server_that_answers_hello_with_503_is_followed_at_the_start",
+            "tests/test_follow_moved_coordinator.py::"
+            "test_ho84_c_a_retired_server_that_answers_hello_with_503_is_followed_at_the_start",
         ),
     ),
     Mutant(
@@ -26726,7 +27163,8 @@ MUTANTS = (
         old="    return safe  # mutcheck: m9-submit-resent\n",
         new="    return True\n",
         tests=(
-            "tests/test_follow_moved_coordinator.py::test_ho36_b_a_submit_that_may_have_left_is_never_sent_twice",
+            "tests/test_follow_moved_coordinator.py::"
+            "test_ho36_b_a_submit_that_may_have_left_is_never_sent_twice",
         ),
     ),
     Mutant(
@@ -26736,8 +27174,10 @@ MUTANTS = (
         old="        skip=outside,  # mutcheck: m9-moved-flag-erases-file\n",
         new="        skip=False,\n",
         tests=(
-            "tests/test_follow_moved_coordinator.py::test_ho89_b_a_one_time_server_flag_does_not_erase_the_remembered_move",
-            "tests/test_follow_moved_coordinator.py::test_ho89_c_a_client_server_flag_or_env_keeps_the_file",
+            "tests/test_follow_moved_coordinator.py::"
+            "test_ho89_b_a_one_time_server_flag_does_not_erase_the_remembered_move",
+            "tests/test_follow_moved_coordinator.py::"
+            "test_ho89_c_a_client_server_flag_or_env_keeps_the_file",
         ),
     ),
     Mutant(
@@ -26761,7 +27201,8 @@ MUTANTS = (
         ),
         new="        if False:\n",
         tests=(
-            "tests/test_follow_moved_coordinator.py::test_ho138_e_a_dead_sessions_report_follows_the_move",
+            "tests/test_follow_moved_coordinator.py::"
+            "test_ho138_e_a_dead_sessions_report_follows_the_move",
         ),
     ),
     Mutant(
@@ -26773,7 +27214,8 @@ MUTANTS = (
         ),
         new="            if False and not (\n",
         tests=(
-            "tests/test_follow_moved_coordinator.py::test_ho138_f_a_claim_answer_without_a_job_is_asked_again_slowly",
+            "tests/test_follow_moved_coordinator.py::"
+            "test_ho138_f_a_claim_answer_without_a_job_is_asked_again_slowly",
         ),
     ),
     Mutant(
@@ -26786,7 +27228,8 @@ MUTANTS = (
         ),
         new="            if False:\n",
         tests=(
-            "tests/test_follow_moved_coordinator.py::test_ho30_b_a_restart_seen_at_another_spelling_of_the_same_server_is_not_a_move",
+            "tests/test_follow_moved_coordinator.py::"
+            "test_ho30_b_a_restart_seen_at_another_spelling_of_the_same_server_is_not_a_move",
         ),
     ),
     Mutant(
@@ -27129,8 +27572,10 @@ MUTANTS = (
         old="            and self._accepts_any(v, preset)  # type: ignore[attr-defined]\n",
         new="",
         tests=(
-            "tests/test_trials_m7.py::test_h1_a_coordinator_that_takes_no_any_capable_job_is_no_base",
-            "tests/test_trials_m7.py::test_h1_a_coordinator_without_lanes_and_a_worker_that_takes_no_any_is_no_base",
+            "tests/test_trials_m7.py::"
+            "test_h1_a_coordinator_that_takes_no_any_capable_job_is_no_base",
+            "tests/test_trials_m7.py::"
+            "test_h1_a_coordinator_without_lanes_and_a_worker_that_takes_no_any_is_no_base",
         ),
     ),
     Mutant(
@@ -27143,7 +27588,8 @@ MUTANTS = (
             "        return len(busy) >= int(view.lanes or 1)\n"
         ),
         tests=(
-            "tests/test_trials_m7.py::test_h2_a_trial_gives_way_when_its_own_load_keeps_the_free_lane_shut",
+            "tests/test_trials_m7.py::"
+            "test_h2_a_trial_gives_way_when_its_own_load_keeps_the_free_lane_shut",
         ),
     ),
     Mutant(
@@ -27153,7 +27599,8 @@ MUTANTS = (
         old="    if trial.host_key != state.host_key:\n",
         new="    if False:\n",
         tests=(
-            "tests/test_trials_m7.py::test_m3_a_trial_that_ran_on_another_computer_than_the_counter_is_void",
+            "tests/test_trials_m7.py::"
+            "test_m3_a_trial_that_ran_on_another_computer_than_the_counter_is_void",
         ),
     ),
     Mutant(
@@ -27173,7 +27620,8 @@ MUTANTS = (
         old='        used |= {t.get("sha") for t in tr.recent_tried(state.tried, now)}\n',
         new="",
         tests=(
-            "tests/test_trials_m7.py::test_m8_a_base_that_ended_differently_or_void_is_not_picked_again_for_a_day",
+            "tests/test_trials_m7.py::"
+            "test_m8_a_base_that_ended_differently_or_void_is_not_picked_again_for_a_day",
         ),
     ),
     Mutant(
@@ -27183,7 +27631,8 @@ MUTANTS = (
         old="            and (v.alive or (v.id in seen and now - seen[v.id] < forget))\n",
         new="            and v.alive\n",
         tests=(
-            "tests/test_trials_m7.py::test_m6_a_worker_that_is_only_not_alive_for_a_while_keeps_the_proof_required",
+            "tests/test_trials_m7.py::"
+            "test_m6_a_worker_that_is_only_not_alive_for_a_while_keeps_the_proof_required",
         ),
     ),
     Mutant(
@@ -27194,7 +27643,8 @@ MUTANTS = (
         new="    if base is not None and base.sha and not counted:\n",
         tests=(
             "tests/test_trials_m7.py::test_r3_2_trials_that_gave_way_do_not_use_up_the_bases",
-            "tests/test_trials_m7.py::test_r3_2_only_a_different_result_or_a_void_the_base_caused_parks_the_commit",
+            "tests/test_trials_m7.py::"
+            "test_r3_2_only_a_different_result_or_a_void_the_base_caused_parks_the_commit",
         ),
     ),
     # ── M7 PR4 — 먼저 끝날 곳으로 보내기: 양보 · 스스로 켜고 끄기 (docs/m7-workplan.md §4.4) ──
@@ -27205,8 +27655,10 @@ MUTANTS = (
         old="            choosy = tuple(c.choosy)\n",
         new="            choosy = ()\n",
         tests=(
-            "tests/test_yield_m7.py::test_pk35_a_yielded_high_job_is_skipped_and_the_normal_job_behind_it_is_taken",
-            "tests/test_yield_m7.py::test_pk73_a_job_submitted_after_the_plan_was_made_is_not_taken_until_the_plan_is_new",
+            "tests/test_yield_m7.py::"
+            "test_pk35_a_yielded_high_job_is_skipped_and_the_normal_job_behind_it_is_taken",
+            "tests/test_yield_m7.py::"
+            "test_pk73_a_job_submitted_after_the_plan_was_made_is_not_taken_until_the_plan_is_new",
         ),
     ),
     Mutant(
@@ -27228,7 +27680,8 @@ MUTANTS = (
         ),
         tests=(
             "tests/test_yield_m7.py::test_pk73_a_job_the_plan_does_not_know_is_never_open",
-            "tests/test_yield_m7.py::test_pk73_a_job_submitted_after_the_plan_was_made_is_not_taken_until_the_plan_is_new",
+            "tests/test_yield_m7.py::"
+            "test_pk73_a_job_submitted_after_the_plan_was_made_is_not_taken_until_the_plan_is_new",
         ),
     ),
     Mutant(
@@ -27249,8 +27702,10 @@ MUTANTS = (
         old="    if _seconds(first_yield_at, now) > yield_seconds:\n",
         new="    if False:\n",
         tests=(
-            "tests/test_yield_m7.py::test_pk19_a_yield_lasts_three_hundred_seconds_even_when_the_target_and_the_estimate_change",
-            "tests/test_yield_m7.py::test_pk58_a_job_of_a_held_group_is_not_taken_even_after_its_yield_time_ran_out",
+            "tests/test_yield_m7.py::"
+            "test_pk19_a_yield_lasts_three_hundred_seconds_even_when_the_target_and_the_estimate_change",
+            "tests/test_yield_m7.py::"
+            "test_pk58_a_job_of_a_held_group_is_not_taken_even_after_its_yield_time_ran_out",
         ),
     ),
     Mutant(
@@ -27263,7 +27718,8 @@ MUTANTS = (
             "            return tuple(p.name for p in self.config.presets), ()\n"
         ),
         tests=(
-            "tests/test_yield_m7.py::test_pk18_a_plan_that_raises_never_stops_the_claim_of_a_remote_or_the_local_lane",
+            "tests/test_yield_m7.py::"
+            "test_pk18_a_plan_that_raises_never_stops_the_claim_of_a_remote_or_the_local_lane",
         ),
     ),
     Mutant(
@@ -27273,8 +27729,10 @@ MUTANTS = (
         old="            and line.net is not None\n            and line.net > 0\n",
         new="",
         tests=(
-            "tests/test_routing_mode_m7.py::test_pk107_twenty_moved_is_the_floor_and_a_non_positive_net_never_turns_it_on",
-            "tests/test_routing_mode_m7.py::test_pk127_an_error_that_cannot_be_measured_never_turns_it_on",
+            "tests/test_routing_mode_m7.py::"
+            "test_pk107_twenty_moved_is_the_floor_and_a_non_positive_net_never_turns_it_on",
+            "tests/test_routing_mode_m7.py::"
+            "test_pk127_an_error_that_cannot_be_measured_never_turns_it_on",
         ),
     ),
     Mutant(
@@ -27284,7 +27742,8 @@ MUTANTS = (
         old="(line.net is None or line.net < 0):\n",
         new="(line.net is not None and line.net < 0):\n",
         tests=(
-            "tests/test_routing_mode_m7.py::test_pk127_a_null_net_after_twenty_runs_turns_a_server_made_fastest_off",
+            "tests/test_routing_mode_m7.py::"
+            "test_pk127_a_null_net_after_twenty_runs_turns_a_server_made_fastest_off",
         ),
     ),
     Mutant(
@@ -27294,7 +27753,8 @@ MUTANTS = (
         old="        return state.since\n",
         new="        return now - timedelta(days=FALLBACK_DAYS)\n",
         tests=(
-            "tests/test_routing_mode_m7.py::test_pk126_the_turn_off_moves_since_so_the_old_good_records_do_not_turn_it_back_on",
+            "tests/test_routing_mode_m7.py::"
+            "test_pk126_the_turn_off_moves_since_so_the_old_good_records_do_not_turn_it_back_on",
         ),
     ),
     Mutant(
@@ -27304,7 +27764,8 @@ MUTANTS = (
         old="                if preset.machine_choice not in (None, routing.MACHINE_AUTO):\n",
         new="                if False:\n",
         tests=(
-            "tests/test_routing_mode_m7.py::test_pk109_a_preset_with_a_human_value_is_never_switched_and_the_api_names_the_override",
+            "tests/test_routing_mode_m7.py::"
+            "test_pk109_a_preset_with_a_human_value_is_never_switched_and_the_api_names_the_override",
         ),
     ),
     Mutant(
@@ -27320,7 +27781,8 @@ MUTANTS = (
             "        )"
         ),
         tests=(
-            "tests/test_yield_m7.py::test_r2_1_the_local_lane_builds_its_claimant_before_the_admit_gate",
+            "tests/test_yield_m7.py::"
+            "test_r2_1_the_local_lane_builds_its_claimant_before_the_admit_gate",
         ),
     ),
     Mutant(
@@ -27344,7 +27806,8 @@ MUTANTS = (
         ),
         new="                return choosy, ()\n",
         tests=(
-            "tests/test_yield_m7.py::test_r2_4_a_plan_lock_that_times_out_fails_open_like_an_exception",
+            "tests/test_yield_m7.py::"
+            "test_r2_4_a_plan_lock_that_times_out_fails_open_like_an_exception",
         ),
     ),
     Mutant(
@@ -27797,7 +28260,8 @@ MUTANTS = (
         ),
         new="        if False:\n",
         tests=(
-            "tests/test_handover_flow.py::test_ho94_only_the_target_sees_the_handover_key_in_its_heartbeat",
+            "tests/test_handover_flow.py::"
+            "test_ho94_only_the_target_sees_the_handover_key_in_its_heartbeat",
         ),
     ),
     Mutant(
@@ -27812,7 +28276,8 @@ MUTANTS = (
         ),
         new=("            return _refuse(409, HANDING_OVER)\n"),
         tests=(
-            "tests/test_handover_flow.py::test_ho104_a_sealed_coordinator_answers_other_workers_with_503",
+            "tests/test_handover_flow.py::"
+            "test_ho104_a_sealed_coordinator_answers_other_workers_with_503",
         ),
     ),
     Mutant(
@@ -27828,8 +28293,10 @@ MUTANTS = (
         ),
         new="        early = None\n",
         tests=(
-            "tests/test_handover_flow.py::test_ho104_a_sealed_coordinator_answers_other_workers_with_503",
-            "tests/test_handover_retire.py::test_ho51_ho52_ho168_a_pending_coordinator_takes_no_job_and_does_not_advertise",
+            "tests/test_handover_flow.py::"
+            "test_ho104_a_sealed_coordinator_answers_other_workers_with_503",
+            "tests/test_handover_retire.py::"
+            "test_ho51_ho52_ho168_a_pending_coordinator_takes_no_job_and_does_not_advertise",
         ),
     ),
     Mutant(
@@ -27862,7 +28329,8 @@ MUTANTS = (
         ),
         new=('        working = busy["running"] or busy["uploading"]\n'),
         tests=(
-            "tests/test_handover_flow.py::test_ho80_an_uploading_bundle_keeps_the_coordinator_draining",
+            "tests/test_handover_flow.py::"
+            "test_ho80_an_uploading_bundle_keeps_the_coordinator_draining",
         ),
     ),
     Mutant(
@@ -27872,7 +28340,8 @@ MUTANTS = (
         old=("        if state in gated:  # mutcheck: m9-store-allows-job-after-seal\n"),
         new="        if False:\n",
         tests=(
-            "tests/test_handover_flow.py::test_ho64_a_sealed_coordinator_adds_no_job_row_by_any_path",
+            "tests/test_handover_flow.py::"
+            "test_ho64_a_sealed_coordinator_adds_no_job_row_by_any_path",
         ),
     ),
     Mutant(
@@ -27896,7 +28365,8 @@ MUTANTS = (
         ),
         new="            if False:\n",
         tests=(
-            "tests/test_handover_flow.py::test_ho107_a_cancelled_handover_leaves_no_self_token_and_no_folder",
+            "tests/test_handover_flow.py::"
+            "test_ho107_a_cancelled_handover_leaves_no_self_token_and_no_folder",
         ),
     ),
     Mutant(
@@ -27910,7 +28380,8 @@ MUTANTS = (
         ),
         new="        if False:\n",
         tests=(
-            "tests/test_handover_files.py::test_ho98_a_worker_that_is_not_the_target_cannot_read_a_file",
+            "tests/test_handover_files.py::"
+            "test_ho98_a_worker_that_is_not_the_target_cannot_read_a_file",
         ),
     ),
     Mutant(
@@ -27939,7 +28410,8 @@ MUTANTS = (
         ),
         new="    if rel in HANDOVER_SKIP_FILES:\n",
         tests=(
-            "tests/test_handover_files.py::test_ho97_the_copy_list_has_the_outside_folders_but_not_workspaces",
+            "tests/test_handover_files.py::"
+            "test_ho97_the_copy_list_has_the_outside_folders_but_not_workspaces",
         ),
     ),
     Mutant(
@@ -27973,7 +28445,8 @@ MUTANTS = (
         old=("        if proof_ok:  # mutcheck: m9-pending-ignores-proof-hash\n"),
         new="        if True:\n",
         tests=(
-            "tests/test_handover_retire.py::test_ho53_ho110_the_retired_proof_decides_when_b_goes_live",
+            "tests/test_handover_retire.py::"
+            "test_ho53_ho110_the_retired_proof_decides_when_b_goes_live",
         ),
     ),
     Mutant(
@@ -27989,7 +28462,8 @@ MUTANTS = (
         ),
         new="                is_self = False\n",
         tests=(
-            "tests/test_handover_retire.py::test_ho103_the_old_coordinators_worker_token_makes_b_live",
+            "tests/test_handover_retire.py::"
+            "test_ho103_the_old_coordinators_worker_token_makes_b_live",
         ),
     ),
     Mutant(
@@ -28004,7 +28478,8 @@ MUTANTS = (
         ),
         new="            pass\n",
         tests=(
-            "tests/test_handover_retire.py::test_ho105_ho106_the_retired_coordinator_becomes_a_worker_of_the_new_one",
+            "tests/test_handover_retire.py::"
+            "test_ho105_ho106_the_retired_coordinator_becomes_a_worker_of_the_new_one",
         ),
     ),
     Mutant(
@@ -28025,7 +28500,8 @@ MUTANTS = (
             "t=iso(datetime.now().astimezone()))\n"
         ),
         tests=(
-            "tests/test_handover_retire.py::test_ho105_ho106_the_retired_coordinator_becomes_a_worker_of_the_new_one",
+            "tests/test_handover_retire.py::"
+            "test_ho105_ho106_the_retired_coordinator_becomes_a_worker_of_the_new_one",
         ),
     ),
     Mutant(
@@ -28035,7 +28511,8 @@ MUTANTS = (
         old=("    # mutcheck: m9-retired-start-opens-app\n    return PreServe(retired=marker)\n"),
         new="    return PreServe()\n",
         tests=(
-            "tests/test_handover_retire.py::test_ho1_ho149_ho150_ho183_a_restarted_retired_coordinator_serves_the_retired_mode",
+            "tests/test_handover_retire.py::"
+            "test_ho1_ho149_ho150_ho183_a_restarted_retired_coordinator_serves_the_retired_mode",
         ),
     ),
     Mutant(
@@ -28045,7 +28522,8 @@ MUTANTS = (
         old=("        # mutcheck: m9-undo-keeps-retired-row\n        tx.clear()\n"),
         new="        pass\n",
         tests=(
-            "tests/test_handover_retire.py::test_ho71_a_person_who_removes_the_marker_gets_the_coordinator_back",
+            "tests/test_handover_retire.py::"
+            "test_ho71_a_person_who_removes_the_marker_gets_the_coordinator_back",
         ),
     ),
     Mutant(
@@ -28084,7 +28562,8 @@ MUTANTS = (
         ),
         new="            if False:\n",
         tests=(
-            "tests/test_handover_flow.py::test_ho43_a_silent_target_cancels_a_drain_and_the_pause_goes_back",
+            "tests/test_handover_flow.py::"
+            "test_ho43_a_silent_target_cancels_a_drain_and_the_pause_goes_back",
         ),
     ),
     Mutant(
@@ -28110,7 +28589,8 @@ MUTANTS = (
         old=('            row["state"] = ch.SEALED\n            row["self_token_name"] = name\n'),
         new=('            row["state"] = ch.DRAINING\n            row["self_token_name"] = name\n'),
         tests=(
-            "tests/test_handover_retire.py::test_ho51_ho52_ho168_a_pending_coordinator_takes_no_job_and_does_not_advertise",
+            "tests/test_handover_retire.py::"
+            "test_ho51_ho52_ho168_a_pending_coordinator_takes_no_job_and_does_not_advertise",
         ),
     ),
     Mutant(
@@ -28120,10 +28600,12 @@ MUTANTS = (
         old=('            if row.get("db_served_at"):  # mutcheck: m9-sealed-lease-cancels\n'),
         new="            if False:\n",
         tests=(
-            "tests/test_handover_retire.py::test_ho141_a_silent_target_after_the_database_left_keeps_the_seal",
+            "tests/test_handover_retire.py::"
+            "test_ho141_a_silent_target_after_the_database_left_keeps_the_seal",
             # 5초 고리가 `db_served_at` 없는 행을 미리 걸러 이 줄에 닿으려면 고리의 읽기와
             # 트랜잭션 사이에 DB 가 나간 경쟁이 있어야 한다 — 위 시험만으로는 닿지 않는다
-            "tests/test_handover_retire.py::test_ho141_the_database_served_after_the_tick_read_the_row_keeps_the_seal",
+            "tests/test_handover_retire.py::"
+            "test_ho141_the_database_served_after_the_tick_read_the_row_keeps_the_seal",
         ),
     ),
     Mutant(
@@ -28133,7 +28615,8 @@ MUTANTS = (
         old=("        if not proven:  # mutcheck: m9-sealed-ignores-live-target\n"),
         new="        if True:\n",
         tests=(
-            "tests/test_handover_retire.py::test_ho142_a_sealed_coordinator_retires_when_it_sees_the_new_one_alive",
+            "tests/test_handover_retire.py::"
+            "test_ho142_a_sealed_coordinator_retires_when_it_sees_the_new_one_alive",
         ),
     ),
     Mutant(
@@ -28145,7 +28628,8 @@ MUTANTS = (
         ),
         new="        interrupted = False\n",
         tests=(
-            "tests/test_handover_retire.py::test_ho144_a_coordinator_killed_between_the_copy_and_the_worker_file_cancels",
+            "tests/test_handover_retire.py::"
+            "test_ho144_a_coordinator_killed_between_the_copy_and_the_worker_file_cancels",
         ),
     ),
     Mutant(
@@ -28160,7 +28644,8 @@ MUTANTS = (
         ),
         new="        pass\n",
         tests=(
-            "tests/test_handover_retire.py::test_ho145_a_coordinator_killed_after_the_marker_finishes_retiring_on_restart",
+            "tests/test_handover_retire.py::"
+            "test_ho145_a_coordinator_killed_after_the_marker_finishes_retiring_on_restart",
         ),
     ),
     Mutant(
@@ -28170,7 +28655,8 @@ MUTANTS = (
         old=('            self._finished("exit", 1)  # mutcheck: m9-sub-service-failure-exits-0\n'),
         new='            self._finished("exit", 0)\n',
         tests=(
-            "tests/test_handover_retire.py::test_ho146_a_failing_service_install_makes_the_server_exit_nonzero",
+            "tests/test_handover_retire.py::"
+            "test_ho146_a_failing_service_install_makes_the_server_exit_nonzero",
         ),
     ),
     Mutant(
@@ -28193,7 +28679,8 @@ MUTANTS = (
             "S-2 · S-3\n"
         ),
         tests=(
-            "tests/test_handover_retire.py::test_ho147_a_restart_with_live_true_finishes_going_live",
+            "tests/test_handover_retire.py::"
+            "test_ho147_a_restart_with_live_true_finishes_going_live",
         ),
     ),
     Mutant(
@@ -28208,7 +28695,8 @@ MUTANTS = (
         ),
         new="            pass\n",
         tests=(
-            "tests/test_handover_retire.py::test_ho148_a_restart_with_live_true_and_no_row_removes_the_old_worker_service",
+            "tests/test_handover_retire.py::"
+            "test_ho148_a_restart_with_live_true_and_no_row_removes_the_old_worker_service",
         ),
     ),
     Mutant(
@@ -28223,7 +28711,8 @@ MUTANTS = (
         ),
         new="            if False:\n",
         tests=(
-            "tests/test_handover_retire.py::test_ho1_ho149_ho150_ho183_a_restarted_retired_coordinator_serves_the_retired_mode",
+            "tests/test_handover_retire.py::"
+            "test_ho1_ho149_ho150_ho183_a_restarted_retired_coordinator_serves_the_retired_mode",
         ),
     ),
     Mutant(
@@ -28238,7 +28727,8 @@ MUTANTS = (
         ),
         new="            if False:\n",
         tests=(
-            "tests/test_handover_retire.py::test_ho151_the_retired_mode_ends_with_zero_when_the_worker_config_is_gone",
+            "tests/test_handover_retire.py::"
+            "test_ho151_the_retired_mode_ends_with_zero_when_the_worker_config_is_gone",
         ),
     ),
     Mutant(
@@ -28277,7 +28767,8 @@ MUTANTS = (
         ),
         new="        return k\n",
         tests=(
-            "tests/test_handover_files.py::test_ho154_a_pairing_eavesdropper_with_only_k_cannot_open_a_box",
+            "tests/test_handover_files.py::"
+            "test_ho154_a_pairing_eavesdropper_with_only_k_cannot_open_a_box",
         ),
     ),
     Mutant(
@@ -28292,7 +28783,8 @@ MUTANTS = (
         ),
         new='        "<p>The coordinator moved.</p>"\n',
         tests=(
-            "tests/test_handover_retire.py::test_ho1_ho149_ho150_ho183_a_restarted_retired_coordinator_serves_the_retired_mode",
+            "tests/test_handover_retire.py::"
+            "test_ho1_ho149_ho150_ho183_a_restarted_retired_coordinator_serves_the_retired_mode",
         ),
     ),
     Mutant(
@@ -28302,7 +28794,8 @@ MUTANTS = (
         old=('        hid = str(row.get("id"))  # mutcheck: m9-restart-loses-state\n'),
         new=('        hid = str(row.get("id"))\n        self._cancel(hid, code="restart")\n'),
         tests=(
-            "tests/test_handover_retire.py::test_ho167_a_restarted_coordinator_keeps_its_state_and_pause",
+            "tests/test_handover_retire.py::"
+            "test_ho167_a_restarted_coordinator_keeps_its_state_and_pause",
         ),
     ),
     Mutant(
@@ -28312,9 +28805,11 @@ MUTANTS = (
         old=("        finish = live  # mutcheck: m9-pending-restart-goes-live\n"),
         new="        finish = True\n",
         tests=(
-            "tests/test_handover_retire.py::test_ho51_ho52_ho168_a_pending_coordinator_takes_no_job_and_does_not_advertise",
+            "tests/test_handover_retire.py::"
+            "test_ho51_ho52_ho168_a_pending_coordinator_takes_no_job_and_does_not_advertise",
             # 위 시험은 행이 `sealed` 인 첫 시작(S-1)이라 S-2 의 이 줄에 닿지 않는다
-            "tests/test_handover_retire.py::test_ho168_a_restarted_pending_b_without_live_stays_pending",
+            "tests/test_handover_retire.py::"
+            "test_ho168_a_restarted_pending_b_without_live_stays_pending",
         ),
     ),
     Mutant(
@@ -28324,7 +28819,8 @@ MUTANTS = (
         old=("        if not reached:  # mutcheck: m9-confirm-skips-reach-check\n"),
         new="        if False:\n",
         tests=(
-            "tests/test_handover_retire.py::test_ho169_an_unreachable_new_coordinator_blocks_the_retirement",
+            "tests/test_handover_retire.py::"
+            "test_ho169_an_unreachable_new_coordinator_blocks_the_retirement",
         ),
     ),
     Mutant(
@@ -28334,10 +28830,12 @@ MUTANTS = (
         old=("            if gone:  # mutcheck: m9-delete-during-retire-keeps-marker\n"),
         new="            if False:\n",
         tests=(
-            "tests/test_handover_retire.py::test_ho179_a_cancel_during_the_reach_check_beats_the_confirm",
+            "tests/test_handover_retire.py::"
+            "test_ho179_a_cancel_during_the_reach_check_beats_the_confirm",
             # 위 시험에서는 취소가 폴더까지 지워 `retire.secret` 없음이 같은 409 를 낸다 — 폴더가
             # 남은 경우라야 다시 읽은 행만이 표식을 막는다
-            "tests/test_handover_retire.py::test_ho179_a_cancel_whose_folder_outlives_the_row_still_beats_the_confirm",
+            "tests/test_handover_retire.py::"
+            "test_ho179_a_cancel_whose_folder_outlives_the_row_still_beats_the_confirm",
         ),
     ),
     Mutant(
@@ -28352,7 +28850,8 @@ MUTANTS = (
         ),
         new="    if False:\n",
         tests=(
-            "tests/test_handover_retire.py::test_ho180_a_stale_marker_is_set_aside_and_the_server_starts_as_the_coordinator",
+            "tests/test_handover_retire.py::"
+            "test_ho180_a_stale_marker_is_set_aside_and_the_server_starts_as_the_coordinator",
         ),
     ),
     Mutant(
@@ -28382,7 +28881,8 @@ MUTANTS = (
         ),
         new="            ok = ok\n",
         tests=(
-            "tests/test_handover_retire.py::test_ho1_ho149_ho150_ho183_a_restarted_retired_coordinator_serves_the_retired_mode",
+            "tests/test_handover_retire.py::"
+            "test_ho1_ho149_ho150_ho183_a_restarted_retired_coordinator_serves_the_retired_mode",
         ),
     ),
     Mutant(
@@ -28397,7 +28897,8 @@ MUTANTS = (
         ),
         new="    if False:\n",
         tests=(
-            "tests/test_handover_retire.py::test_ho185_a_marker_with_became_sub_and_no_worker_config_exits_zero_without_a_database",
+            "tests/test_handover_retire.py::"
+            "test_ho185_a_marker_with_became_sub_and_no_worker_config_exits_zero_without_a_database",
         ),
     ),
     Mutant(
@@ -28407,7 +28908,8 @@ MUTANTS = (
         old=("        with self._handover_lock:  # mutcheck: m9-abort-skips-handover-lock\n"),
         new="        if True:\n",
         tests=(
-            "tests/test_handover_retire.py::test_ho186_an_abort_that_waits_for_the_lock_loses_to_the_retirement",
+            "tests/test_handover_retire.py::"
+            "test_ho186_an_abort_that_waits_for_the_lock_loses_to_the_retirement",
         ),
     ),
     Mutant(
@@ -28417,7 +28919,8 @@ MUTANTS = (
         old=("        with self._handover_lock:  # mutcheck: m9-delete-skips-handover-lock\n"),
         new="        if True:\n",
         tests=(
-            "tests/test_handover_retire.py::test_ho187_a_delete_that_waits_for_the_lock_loses_to_the_retirement",
+            "tests/test_handover_retire.py::"
+            "test_ho187_a_delete_that_waits_for_the_lock_loses_to_the_retirement",
         ),
     ),
     Mutant(
@@ -28440,7 +28943,8 @@ MUTANTS = (
         ),
         new="            return None\n",
         tests=(
-            "tests/test_handover_flow.py::test_review1_low3_an_unreadable_handover_row_is_not_reported_as_no_handover",
+            "tests/test_handover_flow.py::"
+            "test_review1_low3_an_unreadable_handover_row_is_not_reported_as_no_handover",
         ),
     ),
     Mutant(
@@ -28450,7 +28954,8 @@ MUTANTS = (
         old="            except ValueError:\n                length = -1\n",
         new="            except ValueError:\n                raise\n",
         tests=(
-            "tests/test_handover_retire.py::test_review1_low4_a_bad_content_length_in_the_retired_mode_gets_400",
+            "tests/test_handover_retire.py::"
+            "test_review1_low4_a_bad_content_length_in_the_retired_mode_gets_400",
         ),
     ),
     # ── M7 PR5 — 웹의 이유 줄 · 머신 절 블록 · 워커 카드의 예상 대기 (m7-workplan §7.2) ──
@@ -28497,7 +29002,8 @@ MUTANTS = (
         ),
         new='      state.routing = doc && typeof doc === "object" ? doc : null;',
         tests=(
-            "tests/test_web_browser_routing.py::test_pk119_a_late_answer_for_an_old_token_is_not_shown",
+            "tests/test_web_browser_routing.py::"
+            "test_pk119_a_late_answer_for_an_old_token_is_not_shown",
         ),
         needs_chrome=True,
     ),
@@ -28643,7 +29149,8 @@ MUTANTS = (
         ),
         new="    if False:  # mutcheck: m8-rcmw-placed-without-sum\n",
         tests=(
-            "tests/test_install_coordinator_m8.py::test_in48_an_rcmw_that_does_not_match_its_sums_line_is_not_placed",
+            "tests/test_install_coordinator_m8.py::"
+            "test_in48_an_rcmw_that_does_not_match_its_sums_line_is_not_placed",
         ),
     ),
     Mutant(
@@ -28656,8 +29163,10 @@ MUTANTS = (
         ),
         new="    while False:  # mutcheck: m8-install-coordinator-done-without-health\n",
         tests=(
-            "tests/test_install_coordinator_m8.py::test_in66_a_coordinator_that_never_answers_on_health_is_exit_one_with_a_line",
-            "tests/test_install_coordinator_m8.py::test_in66_a_health_that_answers_with_another_version_is_not_done",
+            "tests/test_install_coordinator_m8.py::"
+            "test_in66_a_coordinator_that_never_answers_on_health_is_exit_one_with_a_line",
+            "tests/test_install_coordinator_m8.py::"
+            "test_in66_a_health_that_answers_with_another_version_is_not_done",
         ),
     ),
     Mutant(
@@ -28667,8 +29176,10 @@ MUTANTS = (
         old="        if busy == 0:\n            return\n",
         new="        if True:\n            return\n",
         tests=(
-            "tests/test_install_upgrade_m8.py::test_in53_a_running_job_is_waited_for_before_the_service_is_stopped",
-            "tests/test_install_upgrade_m8.py::test_in54_a_held_group_and_a_running_irreversible_job_are_never_touched",
+            "tests/test_install_upgrade_m8.py::"
+            "test_in53_a_running_job_is_waited_for_before_the_service_is_stopped",
+            "tests/test_install_upgrade_m8.py::"
+            "test_in54_a_held_group_and_a_running_irreversible_job_are_never_touched",
         ),
     ),
     Mutant(
@@ -28681,7 +29192,8 @@ MUTANTS = (
         ),
         new='        if by is not None:\n            up.api().resume(up.secret or "")\n',
         tests=(
-            "tests/test_install_upgrade_m8.py::test_in55_an_operators_pause_stays_after_the_upgrade",
+            "tests/test_install_upgrade_m8.py::"
+            "test_in55_an_operators_pause_stays_after_the_upgrade",
             "tests/test_install_upgrade_m8.py::test_in159_a_pause_by_the_operator_is_never_lifted",
         ),
     ),
@@ -28692,7 +29204,8 @@ MUTANTS = (
         old='    return bool(who and who.get("admin"))\n',
         new="    return bool(who)\n",
         tests=(
-            "tests/test_install_upgrade_m8.py::test_in152_a_token_that_is_not_admin_stops_before_anything_is_paused",
+            "tests/test_install_upgrade_m8.py::"
+            "test_in152_a_token_that_is_not_admin_stops_before_anything_is_paused",
         ),
     ),
     Mutant(
@@ -28702,7 +29215,8 @@ MUTANTS = (
         old="    build = up.journal.from_\n    if not first:\n",
         new="    build = up.env.version\n    if not first:\n",
         tests=(
-            "tests/test_install_upgrade_m8.py::test_in56_in102_in77_a_rerun_with_a_new_version_upgrades_with_its_own_admin_token",
+            "tests/test_install_upgrade_m8.py::"
+            "test_in56_in102_in77_a_rerun_with_a_new_version_upgrades_with_its_own_admin_token",
         ),
     ),
     Mutant(
@@ -28712,8 +29226,10 @@ MUTANTS = (
         old='        _token_command(up, build, "revoke", name)  # 이미 없는 이름은 끝난 일이다\n',
         new="        pass\n",
         tests=(
-            "tests/test_install_upgrade_m8.py::test_in56_in102_in77_a_rerun_with_a_new_version_upgrades_with_its_own_admin_token",
-            "tests/test_install_upgrade_m8.py::test_in152_a_token_that_is_not_admin_stops_before_anything_is_paused",
+            "tests/test_install_upgrade_m8.py::"
+            "test_in56_in102_in77_a_rerun_with_a_new_version_upgrades_with_its_own_admin_token",
+            "tests/test_install_upgrade_m8.py::"
+            "test_in152_a_token_that_is_not_admin_stops_before_anything_is_paused",
         ),
     ),
     Mutant(
@@ -28726,7 +29242,8 @@ MUTANTS = (
         ),
         new="        if False:\n",
         tests=(
-            "tests/test_install_upgrade_m8.py::test_in59_a_build_that_is_not_marked_complete_is_checked_before_the_pause",
+            "tests/test_install_upgrade_m8.py::"
+            "test_in59_a_build_that_is_not_marked_complete_is_checked_before_the_pause",
         ),
     ),
     Mutant(
@@ -28736,7 +29253,8 @@ MUTANTS = (
         old="    if header == old_int:\n        return _back_to_old(up)\n",
         new="    if header == old_int:\n        return _going_back(up, header_changed=True)\n",
         tests=(
-            "tests/test_install_upgrade_m8.py::test_in58_a_new_version_that_did_not_start_with_the_same_header_goes_back",
+            "tests/test_install_upgrade_m8.py::"
+            "test_in58_a_new_version_that_did_not_start_with_the_same_header_goes_back",
         ),
     ),
     Mutant(
@@ -28753,7 +29271,8 @@ MUTANTS = (
             "old_int if header is None else header\n"
         ),
         tests=(
-            "tests/test_install_upgrade_m8.py::test_in57_a_header_nobody_can_read_is_never_guessed_to_be_unchanged",
+            "tests/test_install_upgrade_m8.py::"
+            "test_in57_a_header_nobody_can_read_is_never_guessed_to_be_unchanged",
         ),
     ),
     Mutant(
@@ -28766,7 +29285,8 @@ MUTANTS = (
         ),
         new="    if False:  # mutcheck: m8-restore-without-confirm\n",
         tests=(
-            "tests/test_install_upgrade_m8.py::test_in106_a_refused_restore_leaves_everything_and_the_journal",
+            "tests/test_install_upgrade_m8.py::"
+            "test_in106_a_refused_restore_leaves_everything_and_the_journal",
         ),
     ),
     Mutant(
@@ -28776,7 +29296,8 @@ MUTANTS = (
         old="        os.replace(db, kept)\n",
         new="        os.unlink(db)\n",
         tests=(
-            "tests/test_install_upgrade_m8.py::test_in76_a_changed_database_goes_back_with_the_servers_own_backup_when_you_say_yes",
+            "tests/test_install_upgrade_m8.py::"
+            "test_in76_a_changed_database_goes_back_with_the_servers_own_backup_when_you_say_yes",
         ),
     ),
     Mutant(
@@ -28786,8 +29307,10 @@ MUTANTS = (
         old="    if by is None:  # 멈춰 있지 않다 — 이 이름으로 멈춘다\n",
         new="    if True:  # 멈춰 있지 않다 — 이 이름으로 멈춘다\n",
         tests=(
-            "tests/test_install_upgrade_m8.py::test_in159_a_pause_that_reached_the_server_is_not_sent_again",
-            "tests/test_install_upgrade_m8.py::test_in55_an_operators_pause_stays_after_the_upgrade",
+            "tests/test_install_upgrade_m8.py::"
+            "test_in159_a_pause_that_reached_the_server_is_not_sent_again",
+            "tests/test_install_upgrade_m8.py::"
+            "test_in55_an_operators_pause_stays_after_the_upgrade",
         ),
     ),
     Mutant(
@@ -28810,8 +29333,10 @@ MUTANTS = (
         old='    up.save()\n    code, out = _token_command(up, build, "add", name, "--admin")\n',
         new='    code, out = _token_command(up, build, "add", name, "--admin")\n    up.save()\n',
         tests=(
-            "tests/test_install_upgrade_m8.py::test_in103_a_run_that_dies_after_the_token_revokes_it_first",
-            "tests/test_install_upgrade_m8.py::test_in160_a_run_that_dies_before_the_token_goes_on_without_a_second_pause",
+            "tests/test_install_upgrade_m8.py::"
+            "test_in103_a_run_that_dies_after_the_token_revokes_it_first",
+            "tests/test_install_upgrade_m8.py::"
+            "test_in160_a_run_that_dies_before_the_token_goes_on_without_a_second_pause",
         ),
     ),
     Mutant(
@@ -28821,8 +29346,10 @@ MUTANTS = (
         old="    up.journal.upgrade_tokens.append(name)\n    up.save()\n",
         new="    up.journal.upgrade_tokens.append(name)\n",
         tests=(
-            "tests/test_install_upgrade_m8.py::test_in103_a_run_that_dies_after_the_token_revokes_it_first",
-            "tests/test_install_upgrade_m8.py::test_in103_a_run_that_dies_between_the_journal_and_the_token_revokes_the_name_first",
+            "tests/test_install_upgrade_m8.py::"
+            "test_in103_a_run_that_dies_after_the_token_revokes_it_first",
+            "tests/test_install_upgrade_m8.py::"
+            "test_in103_a_run_that_dies_between_the_journal_and_the_token_revokes_the_name_first",
         ),
     ),
     Mutant(
@@ -28832,7 +29359,8 @@ MUTANTS = (
         old="    if len(parts) != 4:  # mutcheck: m8-headless-link-loopback-only\n",
         new="    if True:  # mutcheck: m8-headless-link-loopback-only\n",
         tests=(
-            "tests/test_install_coordinator_m8.py::test_in158_a_headless_main_installed_over_ssh_gets_a_link_for_the_ssh_client",
+            "tests/test_install_coordinator_m8.py::"
+            "test_in158_a_headless_main_installed_over_ssh_gets_a_link_for_the_ssh_client",
         ),
     ),
     Mutant(
@@ -28845,7 +29373,8 @@ MUTANTS = (
             'ndo=(ci.FIREWALL_TOOL, "--remove", py)),\n'
         ),
         tests=(
-            "tests/test_install_coordinator_m8.py::test_in132_e_a_failed_firewall_step_removes_nothing_it_did_not_add",
+            "tests/test_install_coordinator_m8.py::"
+            "test_in132_e_a_failed_firewall_step_removes_nothing_it_did_not_add",
         ),
     ),
     Mutant(
@@ -28858,7 +29387,8 @@ MUTANTS = (
         ),
         new='    return env.handover(env, env.root / "current" / "venv", list(argv))\n',
         tests=(
-            "tests/test_install_upgrade_m8.py::test_in56_in102_in77_a_rerun_with_a_new_version_upgrades_with_its_own_admin_token",
+            "tests/test_install_upgrade_m8.py::"
+            "test_in56_in102_in77_a_rerun_with_a_new_version_upgrades_with_its_own_admin_token",
         ),
     ),
     Mutant(
@@ -28868,7 +29398,8 @@ MUTANTS = (
         old="        if svc.problem or svc.checkout is not None or svc.venv is None:\n",
         new="        if svc.problem or svc.venv is None:\n",
         tests=(
-            "tests/test_install_upgrade_m8.py::test_in124_a_coordinator_that_runs_from_a_checkout_is_not_upgraded",
+            "tests/test_install_upgrade_m8.py::"
+            "test_in124_a_coordinator_that_runs_from_a_checkout_is_not_upgraded",
         ),
     ),
     Mutant(
@@ -28878,7 +29409,8 @@ MUTANTS = (
         old="    if _LIVE_PROBES.search(text):  # mutcheck: m8-probes-overwrite-admin-list\n",
         new="    if False:  # mutcheck: m8-probes-overwrite-admin-list\n",
         tests=(
-            "tests/test_install_coordinator_m8.py::test_in110_a_server_toml_with_a_probe_the_admin_wrote_is_left_as_it_is",
+            "tests/test_install_coordinator_m8.py::"
+            "test_in110_a_server_toml_with_a_probe_the_admin_wrote_is_left_as_it_is",
         ),
     ),
     Mutant(
@@ -28888,8 +29420,10 @@ MUTANTS = (
         old="        if not program or not found(program):\n",
         new="        if not program:\n",
         tests=(
-            "tests/test_install_coordinator_m8.py::test_in109_probes_and_tools_of_the_found_programs_are_turned_on_and_the_rest_stay",
-            "tests/test_install_coordinator_m8.py::test_in109_enable_probes_unit_leaves_the_notes_and_the_unfound_blocks_alone",
+            "tests/test_install_coordinator_m8.py::"
+            "test_in109_probes_and_tools_of_the_found_programs_are_turned_on_and_the_rest_stay",
+            "tests/test_install_coordinator_m8.py::"
+            "test_in109_enable_probes_unit_leaves_the_notes_and_the_unfound_blocks_alone",
         ),
     ),
     Mutant(
@@ -28899,8 +29433,10 @@ MUTANTS = (
         old="    if stat.S_ISLNK(st.st_mode):  # mutcheck: m8-rcmw-under-symlink\n",
         new="    if False:  # mutcheck: m8-rcmw-under-symlink\n",
         tests=(
-            "tests/test_install_coordinator_m8.py::test_in122_a_symlinked_binaries_folder_is_refused_with_no_write_behind_it",
-            "tests/test_install_coordinator_m8.py::test_in122_a_symlinked_version_folder_is_refused_too",
+            "tests/test_install_coordinator_m8.py::"
+            "test_in122_a_symlinked_binaries_folder_is_refused_with_no_write_behind_it",
+            "tests/test_install_coordinator_m8.py::"
+            "test_in122_a_symlinked_version_folder_is_refused_too",
         ),
     ),
     Mutant(
@@ -28910,8 +29446,10 @@ MUTANTS = (
         old="            _refresh_and_place(up)\n",
         new="            pass\n",
         tests=(
-            "tests/test_install_upgrade_m8.py::test_in56_in102_in77_a_rerun_with_a_new_version_upgrades_with_its_own_admin_token",
-            "tests/test_install_upgrade_m8.py::test_in123_the_binaries_stage_is_between_the_token_and_the_pause",
+            "tests/test_install_upgrade_m8.py::"
+            "test_in56_in102_in77_a_rerun_with_a_new_version_upgrades_with_its_own_admin_token",
+            "tests/test_install_upgrade_m8.py::"
+            "test_in123_the_binaries_stage_is_between_the_token_and_the_pause",
         ),
     ),
     Mutant(
@@ -28921,7 +29459,8 @@ MUTANTS = (
         old='        if conf is not None and re.search(r"^ENABLED=yes\\s*$", conf, re.M):\n',
         new="        if True:\n",
         tests=(
-            "tests/test_install_coordinator_m8.py::test_in132_d_a_firewall_nobody_can_read_says_so_and_has_no_step",
+            "tests/test_install_coordinator_m8.py::"
+            "test_in132_d_a_firewall_nobody_can_read_says_so_and_has_no_step",
         ),
     ),
     Mutant(
@@ -28931,7 +29470,8 @@ MUTANTS = (
         old='        env.say(ci.link_line(link), stream="out", log=ci.LINK_LOGGED)\n',
         new='        env.say(ci.link_line(link), stream="out")\n',
         tests=(
-            "tests/test_install_coordinator_m8.py::test_in125_the_main_link_carries_a_ticket_never_a_token",
+            "tests/test_install_coordinator_m8.py::"
+            "test_in125_the_main_link_carries_a_ticket_never_a_token",
         ),
     ),
     Mutant(
@@ -28944,7 +29484,8 @@ MUTANTS = (
             "m_)\n        return _late_steps(up)\n"
         ),
         tests=(
-            "tests/test_install_upgrade_m8.py::test_in65_a_run_that_dies_after_the_stop_mints_its_token_only_after_the_service_is_up",
+            "tests/test_install_upgrade_m8.py::"
+            "test_in65_a_run_that_dies_after_the_stop_mints_its_token_only_after_the_service_is_up",
         ),
     ),
     Mutant(
@@ -28958,7 +29499,8 @@ MUTANTS = (
         ),
         new="    if up.secret is None:\n        _mint(up, build)\n",
         tests=(
-            "tests/test_install_upgrade_m8.py::test_in169_a_late_rerun_whose_token_is_not_admin_leaves_the_queue_paused",
+            "tests/test_install_upgrade_m8.py::"
+            "test_in169_a_late_rerun_whose_token_is_not_admin_leaves_the_queue_paused",
         ),
     ),
     Mutant(
@@ -28971,7 +29513,8 @@ MUTANTS = (
         ),
         new=("                skip = False\n"),
         tests=(
-            "tests/test_e2e_handover.py::test_ho112_after_the_first_copy_only_the_new_and_the_changed_files_are_fetched_again",
+            "tests/test_e2e_handover.py::"
+            "test_ho112_after_the_first_copy_only_the_new_and_the_changed_files_are_fetched_again",
         ),
     ),
     Mutant(
@@ -28981,7 +29524,8 @@ MUTANTS = (
         old=("        # mutcheck: m9-sum-not-checked\n        if got != theirs:\n"),
         new=("        if False:\n"),
         tests=(
-            "tests/test_e2e_handover.py::test_ho113_a_received_file_whose_sum_differs_rolls_the_runner_back",
+            "tests/test_e2e_handover.py::"
+            "test_ho113_a_received_file_whose_sum_differs_rolls_the_runner_back",
         ),
     ),
     Mutant(
@@ -29004,7 +29548,8 @@ MUTANTS = (
             "        self._placed(1, self._place_marker)\n"
         ),
         tests=(
-            "tests/test_e2e_handover.py::test_ho72_a_runner_killed_after_the_database_is_placed_picks_up_and_finishes",
+            "tests/test_e2e_handover.py::"
+            "test_ho72_a_runner_killed_after_the_database_is_placed_picks_up_and_finishes",
         ),
     ),
     Mutant(
@@ -29018,7 +29563,8 @@ MUTANTS = (
         ),
         new=("            cfg.unlink()\n"),
         tests=(
-            "tests/test_e2e_handover.py::test_ho115_an_existing_server_is_set_aside_with_the_same_bytes_not_deleted",
+            "tests/test_e2e_handover.py::"
+            "test_ho115_an_existing_server_is_set_aside_with_the_same_bytes_not_deleted",
         ),
     ),
     Mutant(
@@ -29033,7 +29579,8 @@ MUTANTS = (
         # 한 조건만 뺀다(`port_free`) — 준비된 규칙을 보는 `usable` 은 그대로다
         new=("        if usable(plan_port):\n            return plan_port\n"),
         tests=(
-            "tests/test_e2e_handover.py::test_ho111_a_busy_port_is_not_reused_and_the_chosen_one_can_be_bound",
+            "tests/test_e2e_handover.py::"
+            "test_ho111_a_busy_port_is_not_reused_and_the_chosen_one_can_be_bound",
         ),
     ),
     Mutant(
@@ -29046,7 +29593,8 @@ MUTANTS = (
         ),
         new=('    for name in ("handover",):\n'),
         tests=(
-            "tests/test_e2e_handover.py::test_ho155_the_old_coordinators_secrets_and_moved_files_are_removed_after_b_accepts_it",
+            "tests/test_e2e_handover.py::"
+            "test_ho155_the_old_coordinators_secrets_and_moved_files_are_removed_after_b_accepts_it",
         ),
     ),
     Mutant(
@@ -29056,7 +29604,8 @@ MUTANTS = (
         old=("            # mutcheck: m9-cleanup-before-proof\n"),
         new=("            self._clean_retired_server()\n"),
         tests=(
-            "tests/test_e2e_handover.py::test_ho156_a_proof_that_fails_leaves_the_old_pair_key_byte_for_byte",
+            "tests/test_e2e_handover.py::"
+            "test_ho156_a_proof_that_fails_leaves_the_old_pair_key_byte_for_byte",
         ),
     ),
     Mutant(
@@ -29073,7 +29622,8 @@ MUTANTS = (
             "        if self._silent_for() > UNREACHABLE_SECONDS:\n"
         ),
         tests=(
-            "tests/test_e2e_handover.py::test_ho157_a_runner_that_saw_the_seal_never_rolls_back_for_a_silent_a",
+            "tests/test_e2e_handover.py::"
+            "test_ho157_a_runner_that_saw_the_seal_never_rolls_back_for_a_silent_a",
         ),
     ),
     Mutant(
@@ -29086,7 +29636,8 @@ MUTANTS = (
         ),
         new="BEFORE_SEAL = ()\n",
         tests=(
-            "tests/test_e2e_handover.py::test_ho158_a_runner_before_the_seal_rolls_back_after_121_silent_seconds",
+            "tests/test_e2e_handover.py::"
+            "test_ho158_a_runner_before_the_seal_rolls_back_after_121_silent_seconds",
         ),
     ),
     Mutant(
@@ -29100,7 +29651,8 @@ MUTANTS = (
         ),
         new="",
         tests=(
-            "tests/test_e2e_handover.py::test_ho159_a_retired_old_main_as_the_target_loses_its_service_and_keeps_its_port",
+            "tests/test_e2e_handover.py::"
+            "test_ho159_a_retired_old_main_as_the_target_loses_its_service_and_keeps_its_port",
         ),
     ),
     Mutant(
@@ -29116,7 +29668,8 @@ MUTANTS = (
         ),
         new=('            if not (cfg.is_file() and (data / "rcm.sqlite3").exists()):\n'),
         tests=(
-            "tests/test_e2e_handover.py::test_ho173_a_target_with_only_a_server_toml_and_a_marker_still_gets_them_moved",
+            "tests/test_e2e_handover.py::"
+            "test_ho173_a_target_with_only_a_server_toml_and_a_marker_still_gets_them_moved",
         ),
     ),
     Mutant(
@@ -29129,7 +29682,8 @@ MUTANTS = (
         ),
         new=("                if False:\n"),
         tests=(
-            "tests/test_e2e_handover.py::test_ho178_a_confirm_refused_as_unreachable_twice_is_retried_not_rolled_back",
+            "tests/test_e2e_handover.py::"
+            "test_ho178_a_confirm_refused_as_unreachable_twice_is_retried_not_rolled_back",
         ),
     ),
     Mutant(
@@ -29141,7 +29695,8 @@ MUTANTS = (
         ),
         new=("    if False:\n"),
         tests=(
-            "tests/test_e2e_handover.py::test_ho188_a_missing_sub_mark_is_added_before_anything_is_removed",
+            "tests/test_e2e_handover.py::"
+            "test_ho188_a_missing_sub_mark_is_added_before_anything_is_removed",
         ),
     ),
     Mutant(
@@ -29154,7 +29709,8 @@ MUTANTS = (
         ),
         new=("            if False:\n"),
         tests=(
-            "tests/test_e2e_handover.py::test_ho50_a_server_that_never_turns_pending_rolls_everything_back",
+            "tests/test_e2e_handover.py::"
+            "test_ho50_a_server_that_never_turns_pending_rolls_everything_back",
         ),
     ),
     Mutant(
@@ -29167,7 +29723,8 @@ MUTANTS = (
         ),
         new=("        if False:\n"),
         tests=(
-            "tests/test_e2e_handover.py::test_ho72_a_runner_killed_after_the_database_is_placed_picks_up_and_finishes",
+            "tests/test_e2e_handover.py::"
+            "test_ho72_a_runner_killed_after_the_database_is_placed_picks_up_and_finishes",
         ),
     ),
     Mutant(
@@ -29180,7 +29737,8 @@ MUTANTS = (
         ),
         new=("        except ZeroDivisionError as e:\n"),
         tests=(
-            "tests/test_e2e_handover.py::test_review1_h1_an_unexpected_error_in_place_or_services_rolls_back",
+            "tests/test_e2e_handover.py::"
+            "test_review1_h1_an_unexpected_error_in_place_or_services_rolls_back",
         ),
     ),
     Mutant(
@@ -29193,7 +29751,8 @@ MUTANTS = (
         ),
         new=("            if True:\n"),
         tests=(
-            "tests/test_e2e_handover.py::test_review1_h2_a_rollback_before_place_keeps_a_retired_old_mains_data_folder",
+            "tests/test_e2e_handover.py::"
+            "test_review1_h2_a_rollback_before_place_keeps_a_retired_old_mains_data_folder",
         ),
     ),
     Mutant(
@@ -29206,7 +29765,8 @@ MUTANTS = (
         ),
         new=("        if True:\n"),
         tests=(
-            "tests/test_e2e_handover.py::test_review1_m4_a_crash_in_the_middle_of_setting_aside_resumes_the_whole_folder",
+            "tests/test_e2e_handover.py::"
+            "test_review1_m4_a_crash_in_the_middle_of_setting_aside_resumes_the_whole_folder",
         ),
     ),
     Mutant(
@@ -29222,7 +29782,8 @@ MUTANTS = (
         ),
         new=('            dest = self._config_file("included", _safe_rel(inc["name"]))\n'),
         tests=(
-            "tests/test_e2e_handover.py::test_review1_m5_two_includes_with_the_same_file_name_both_arrive",
+            "tests/test_e2e_handover.py::"
+            "test_review1_m5_two_includes_with_the_same_file_name_both_arrive",
         ),
     ),
     Mutant(
@@ -29235,7 +29796,8 @@ MUTANTS = (
         ),
         new=("    problem = None\n"),
         tests=(
-            "tests/test_e2e_handover.py::test_review1_l6_no_terminal_and_no_yes_ends_2_before_any_config_or_network_work",
+            "tests/test_e2e_handover.py::"
+            "test_review1_l6_no_terminal_and_no_yes_ends_2_before_any_config_or_network_work",
         ),
     ),
     Mutant(
@@ -29264,7 +29826,8 @@ MUTANTS = (
         ),
         new=("                pass\n"),
         tests=(
-            "tests/test_e2e_handover.py::test_review1_a_link_in_the_data_folder_is_not_followed_when_placing",
+            "tests/test_e2e_handover.py::"
+            "test_review1_a_link_in_the_data_folder_is_not_followed_when_placing",
         ),
     ),
     Mutant(
@@ -29277,7 +29840,8 @@ MUTANTS = (
         ),
         new=("                if e.status == 0:\n"),
         tests=(
-            "tests/test_e2e_handover.py::test_review1_m3_a_5xx_answer_to_the_confirm_is_retried_not_rolled_back",
+            "tests/test_e2e_handover.py::"
+            "test_review1_m3_a_5xx_answer_to_the_confirm_is_retried_not_rolled_back",
         ),
     ),
     Mutant(
@@ -29290,7 +29854,8 @@ MUTANTS = (
         ),
         new=("                    if False:\n"),
         tests=(
-            "tests/test_e2e_handover.py::test_review2_m1_a_confirm_that_never_gets_an_answer_gives_up_after_the_grace",
+            "tests/test_e2e_handover.py::"
+            "test_review2_m1_a_confirm_that_never_gets_an_answer_gives_up_after_the_grace",
         ),
     ),
     Mutant(
@@ -29304,7 +29869,8 @@ MUTANTS = (
         ),
         new=("                raise\n"),
         tests=(
-            "tests/test_e2e_handover.py::test_review2_m1_l3_after_the_confirm_was_sent_these_answers_do_not_roll_back",
+            "tests/test_e2e_handover.py::"
+            "test_review2_m1_l3_after_the_confirm_was_sent_these_answers_do_not_roll_back",
         ),
     ),
     Mutant(
@@ -29314,7 +29880,8 @@ MUTANTS = (
         old=("        # mutcheck: m9-retired-service-not-restored\n        if not (\n"),
         new=("        if True or not (\n"),
         tests=(
-            "tests/test_e2e_handover.py::test_review1_l7_a_rollback_after_services_puts_the_retired_service_back",
+            "tests/test_e2e_handover.py::"
+            "test_review1_l7_a_rollback_after_services_puts_the_retired_service_back",
         ),
     ),
     Mutant(
@@ -29327,7 +29894,8 @@ MUTANTS = (
         ),
         new=("            and True\n"),
         tests=(
-            "tests/test_e2e_handover.py::test_review2_l2_a_restore_that_fails_does_not_put_the_retired_service_back",
+            "tests/test_e2e_handover.py::"
+            "test_review2_l2_a_restore_that_fails_does_not_put_the_retired_service_back",
         ),
     ),
     Mutant(
@@ -29340,7 +29908,8 @@ MUTANTS = (
         ),
         new=("            and True\n"),
         tests=(
-            "tests/test_e2e_handover.py::test_review2_l2_a_restore_that_fails_does_not_put_the_retired_service_back",
+            "tests/test_e2e_handover.py::"
+            "test_review2_l2_a_restore_that_fails_does_not_put_the_retired_service_back",
         ),
     ),
     Mutant(
@@ -29352,7 +29921,8 @@ MUTANTS = (
         ),
         new="            pass\n",
         tests=(
-            "tests/test_leave_cli_m10.py::test_lv137_a_closing_client_sends_the_token_only_to_the_allowed_routes",
+            "tests/test_leave_cli_m10.py::"
+            "test_lv137_a_closing_client_sends_the_token_only_to_the_allowed_routes",
             "tests/test_leave_cli_m10.py::test_lv137_a_left_client_sends_nothing_with_the_token",
         ),
     ),
@@ -29366,7 +29936,8 @@ MUTANTS = (
         ),
         new="            return 0\n",
         tests=(
-            "tests/test_leave_notifier_m10.py::test_lv81_check_says_left_or_leaving_and_sends_nothing",
+            "tests/test_leave_notifier_m10.py::"
+            "test_lv81_check_says_left_or_leaving_and_sends_nothing",
         ),
     ),
     Mutant(
@@ -29379,9 +29950,12 @@ MUTANTS = (
         ),
         new="        pass\n",
         tests=(
-            "tests/test_leave_notifier_m10.py::test_lv33_a_left_marker_with_a_system_service_exits_zero_and_asks_nobody",
-            "tests/test_e2e_leave_m10.py::test_lv156_a_worker_killed_while_cleaning_finishes_on_restart_without_any_http[marker]",
-            "tests/test_e2e_leave_m10.py::test_lv161_a_sigterm_while_the_delayed_delete_waits_stops_at_once_and_the_restart_finishes",
+            "tests/test_leave_notifier_m10.py::"
+            "test_lv33_a_left_marker_with_a_system_service_exits_zero_and_asks_nobody",
+            "tests/test_e2e_leave_m10.py::"
+            "test_lv156_a_worker_killed_while_cleaning_finishes_on_restart_without_any_http[marker]",
+            "tests/test_e2e_leave_m10.py::"
+            "test_lv161_a_sigterm_while_the_delayed_delete_waits_stops_at_once_and_the_restart_finishes",
         ),
     ),
     Mutant(
@@ -29394,9 +29968,12 @@ MUTANTS = (
         ),
         new="        return None\n",
         tests=(
-            "tests/test_leave_notifier_m10.py::test_lv98_a_worker_that_ends_on_a_proved_401_removes_its_service_and_settings_from_inside",
-            "tests/test_e2e_leave_m10.py::test_lv18_lv19_lv20_lv32_lv36_a_real_leave_cancels_the_shown_jobs_and_the_worker_cleans_up",
-            "tests/test_e2e_leave_m10.py::test_lv139_a_revoked_workers_job_keeps_its_workspace_until_it_ends_then_the_worker_cleans_up",
+            "tests/test_leave_notifier_m10.py::"
+            "test_lv98_a_worker_that_ends_on_a_proved_401_removes_its_service_and_settings_from_inside",
+            "tests/test_e2e_leave_m10.py::"
+            "test_lv18_lv19_lv20_lv32_lv36_a_real_leave_cancels_the_shown_jobs_and_the_worker_cleans_up",
+            "tests/test_e2e_leave_m10.py::"
+            "test_lv139_a_revoked_workers_job_keeps_its_workspace_until_it_ends_then_the_worker_cleans_up",
         ),
     ),
     Mutant(
@@ -29408,7 +29985,8 @@ MUTANTS = (
         ),
         new="        if False:\n",
         tests=(
-            "tests/test_leave_notifier_m10.py::test_lv81_doctor_names_the_marker_in_the_problems_and_sends_nothing",
+            "tests/test_leave_notifier_m10.py::"
+            "test_lv81_doctor_names_the_marker_in_the_problems_and_sends_nothing",
         ),
     ),
     Mutant(
@@ -29420,7 +29998,8 @@ MUTANTS = (
         ),
         new="                pass\n",
         tests=(
-            "tests/test_leave_notifier_m10.py::test_lv117_the_heartbeat_loop_looks_at_the_marker_on_every_turn",
+            "tests/test_leave_notifier_m10.py::"
+            "test_lv117_the_heartbeat_loop_looks_at_the_marker_on_every_turn",
         ),
     ),
     Mutant(
@@ -29450,7 +30029,8 @@ MUTANTS = (
         ),
         new="        pass\n",
         tests=(
-            "tests/test_setup_leave_m10.py::test_lv153_a_worker_setup_holds_the_config_lock_from_the_last_check_to_the_end_of_the_write",
+            "tests/test_setup_leave_m10.py::"
+            "test_lv153_a_worker_setup_holds_the_config_lock_from_the_last_check_to_the_end_of_the_write",
         ),
     ),
     Mutant(
@@ -29460,7 +30040,8 @@ MUTANTS = (
         old="        with config_lock.hold(path, say=_info, required=False):\n",
         new="        if True:\n",
         tests=(
-            "tests/test_setup_leave_m10.py::test_lv153_init_worker_writes_under_the_same_config_lock",
+            "tests/test_setup_leave_m10.py::"
+            "test_lv153_init_worker_writes_under_the_same_config_lock",
         ),
     ),
     Mutant(
@@ -29470,7 +30051,8 @@ MUTANTS = (
         old="    left = bool(config is not None and leave_marker.left_config(config))\n",
         new="    left = False\n",
         tests=(
-            "tests/test_install_leave_m10.py::test_lv165_a_left_config_is_paired_again_and_the_old_service_goes_before_the_new_one",
+            "tests/test_install_leave_m10.py::"
+            "test_lv165_a_left_config_is_paired_again_and_the_old_service_goes_before_the_new_one",
         ),
     ),
     Mutant(
@@ -29483,7 +30065,8 @@ MUTANTS = (
         ),
         new="            if False:\n",
         tests=(
-            "tests/test_install_leave_m10.py::test_lv165_a_left_config_is_paired_again_and_the_old_service_goes_before_the_new_one",
+            "tests/test_install_leave_m10.py::"
+            "test_lv165_a_left_config_is_paired_again_and_the_old_service_goes_before_the_new_one",
         ),
     ),
     Mutant(
@@ -29493,7 +30076,8 @@ MUTANTS = (
         old="        and _unfinished_registration(env, marker, config, manager)\n",
         new="        and False\n",
         tests=(
-            "tests/test_install_leave_m10.py::test_lv180_an_install_cut_before_registering_is_picked_up_by_the_next_run",
+            "tests/test_install_leave_m10.py::"
+            "test_lv180_an_install_cut_before_registering_is_picked_up_by_the_next_run",
         ),
     ),
     Mutant(
@@ -29506,7 +30090,8 @@ MUTANTS = (
         ),
         new="        if False:\n",
         tests=(
-            "tests/test_setup_leave_m10.py::test_lv166_a_worker_start_line_enables_the_label_before_it_bootstraps",
+            "tests/test_setup_leave_m10.py::"
+            "test_lv166_a_worker_start_line_enables_the_label_before_it_bootstraps",
         ),
     ),
     Mutant(
@@ -29516,7 +30101,8 @@ MUTANTS = (
         old="        return at is not None and self.now() - at >= GIVE_UP\n",
         new="        return False\n",
         tests=(
-            "tests/test_leave_notifier_m10.py::test_lv93_a_coordinator_that_never_answers_ends_with_cleanup_after_thirty_days",
+            "tests/test_leave_notifier_m10.py::"
+            "test_lv93_a_coordinator_that_never_answers_ends_with_cleanup_after_thirty_days",
         ),
     ),
     Mutant(
@@ -29526,7 +30112,8 @@ MUTANTS = (
         old="        return at is not None and self.now() - at >= GIVE_UP\n",
         new="        return at is not None and self.now() - at >= timedelta(days=1)\n",
         tests=(
-            "tests/test_leave_notifier_m10.py::test_lv93_a_coordinator_that_never_answers_ends_with_cleanup_after_thirty_days",
+            "tests/test_leave_notifier_m10.py::"
+            "test_lv93_a_coordinator_that_never_answers_ends_with_cleanup_after_thirty_days",
         ),
     ),
     Mutant(
@@ -29536,7 +30123,8 @@ MUTANTS = (
         old="    if token is None or leave_marker.token_sha256(token) != token_sha256:\n",
         new="    if token is None:\n",
         tests=(
-            "tests/test_leave_cleanup_m10.py::test_lv99_a_config_with_another_token_changes_nothing",
+            "tests/test_leave_cleanup_m10.py::"
+            "test_lv99_a_config_with_another_token_changes_nothing",
         ),
     ),
     Mutant(
@@ -29546,7 +30134,8 @@ MUTANTS = (
         old='    token = got[0] or os.environ.get("RCM_WORKER_TOKEN") or None\n',
         new='    token = os.environ.get("RCM_WORKER_TOKEN") or got[0] or None\n',
         tests=(
-            "tests/test_leave_cleanup_m10.py::test_lv176_the_token_compared_is_the_files_then_the_env",
+            "tests/test_leave_cleanup_m10.py::"
+            "test_lv176_the_token_compared_is_the_files_then_the_env",
         ),
     ),
     Mutant(
@@ -29560,7 +30149,8 @@ MUTANTS = (
         ),
         new="                unmoved = _take(data, stop, log, made)\n",
         tests=(
-            "tests/test_leave_cleanup_m10.py::test_lv151_a_config_changed_while_waiting_for_the_lock_changes_nothing",
+            "tests/test_leave_cleanup_m10.py::"
+            "test_lv151_a_config_changed_while_waiting_for_the_lock_changes_nothing",
         ),
     ),
     Mutant(
@@ -29574,9 +30164,12 @@ MUTANTS = (
         ),
         new="    plan = _service_plan(config)\n    if inside:\n",
         tests=(
-            "tests/test_leave_cleanup_m10.py::test_lv152_a_config_replaced_between_the_take_and_the_finish_stays",
-            "tests/test_e2e_leave_m10.py::test_lv149_lv150_a_delayed_delete_never_touches_a_new_worker_set_up_in_the_meantime[outside]",
-            "tests/test_e2e_leave_m10.py::test_lv149_lv150_a_delayed_delete_never_touches_a_new_worker_set_up_in_the_meantime[inside]",
+            "tests/test_leave_cleanup_m10.py::"
+            "test_lv152_a_config_replaced_between_the_take_and_the_finish_stays",
+            "tests/test_e2e_leave_m10.py::"
+            "test_lv149_lv150_a_delayed_delete_never_touches_a_new_worker_set_up_in_the_meantime[outside]",
+            "tests/test_e2e_leave_m10.py::"
+            "test_lv149_lv150_a_delayed_delete_never_touches_a_new_worker_set_up_in_the_meantime[inside]",
         ),
     ),
     Mutant(
@@ -29596,7 +30189,8 @@ MUTANTS = (
         ),
         new="                svc.name, manager=manager, from_inside=True\n",
         tests=(
-            "tests/test_leave_cleanup_m10.py::test_lv100_outside_the_service_is_stopped_before_its_file_goes",
+            "tests/test_leave_cleanup_m10.py::"
+            "test_lv100_outside_the_service_is_stopped_before_its_file_goes",
         ),
     ),
     Mutant(
@@ -29608,7 +30202,8 @@ MUTANTS = (
         ),
         new="                svc.name, manager=manager, from_inside=False\n",
         tests=(
-            "tests/test_leave_cleanup_m10.py::test_lv98_inside_the_service_is_disabled_but_never_booted_out",
+            "tests/test_leave_cleanup_m10.py::"
+            "test_lv98_inside_the_service_is_disabled_but_never_booted_out",
         ),
     ),
     Mutant(
@@ -29618,7 +30213,8 @@ MUTANTS = (
         old="        state, fds = _check_workers(data, own_session, log)\n",
         new="        state, fds = None, []\n",
         tests=(
-            "tests/test_leave_cleanup_m10.py::test_lv128_other_sessions_with_a_live_worker_stop_the_cleanup",
+            "tests/test_leave_cleanup_m10.py::"
+            "test_lv128_other_sessions_with_a_live_worker_stop_the_cleanup",
         ),
     ),
     Mutant(
@@ -29628,7 +30224,8 @@ MUTANTS = (
         old="    if err is not None and not marker_optional:\n",
         new="    if False:\n",
         tests=(
-            "tests/test_leave_cleanup_m10.py::test_lv162_outside_a_marker_that_cannot_be_written_stops_before_any_change",
+            "tests/test_leave_cleanup_m10.py::"
+            "test_lv162_outside_a_marker_that_cannot_be_written_stops_before_any_change",
         ),
     ),
     Mutant(
@@ -29638,7 +30235,8 @@ MUTANTS = (
         old='            HOOKS.at("in-place-delete")\n',
         new='            continue\n            HOOKS.at("in-place-delete")\n',
         tests=(
-            "tests/test_leave_cleanup_m10.py::test_lv159_a_name_that_cannot_be_moved_is_deleted_in_place_under_the_lock",
+            "tests/test_leave_cleanup_m10.py::"
+            "test_lv159_a_name_that_cannot_be_moved_is_deleted_in_place_under_the_lock",
         ),
     ),
     Mutant(
@@ -29656,7 +30254,8 @@ MUTANTS = (
             "202,\n"
         ),
         tests=(
-            "tests/test_leave_paired_m10.py::test_lv28_a_removed_answer_without_a_good_leave_mac_is_not_proof",
+            "tests/test_leave_paired_m10.py::"
+            "test_lv28_a_removed_answer_without_a_good_leave_mac_is_not_proof",
         ),
     ),
     Mutant(
@@ -29672,7 +30271,8 @@ MUTANTS = (
             '                    return self.finish("removed", proven=True, cancelled=cancelled)\n'
         ),
         tests=(
-            "tests/test_leave_paired_m10.py::test_lv76_an_unsigned_401_after_a_202_waits_sixty_seconds_then_leaves",
+            "tests/test_leave_paired_m10.py::"
+            "test_lv76_an_unsigned_401_after_a_202_waits_sixty_seconds_then_leaves",
         ),
     ),
     Mutant(
@@ -29685,7 +30285,8 @@ MUTANTS = (
         ),
         new='            if False:\n                return self.leaving("unverified")\n',
         tests=(
-            "tests/test_leave_paired_m10.py::test_lv76_an_unsigned_401_is_not_proof_on_the_first_read",
+            "tests/test_leave_paired_m10.py::"
+            "test_lv76_an_unsigned_401_is_not_proof_on_the_first_read",
         ),
     ),
     Mutant(
@@ -29695,7 +30296,8 @@ MUTANTS = (
         old="    if _left_config(plan) is None:\n        return set()\n",
         new="    return set()\n",
         tests=(
-            "tests/test_setup_leave_m10.py::test_lv172_a_plain_setup_replaces_a_left_config_that_a_service_still_reads",
+            "tests/test_setup_leave_m10.py::"
+            "test_lv172_a_plain_setup_replaces_a_left_config_that_a_service_still_reads",
         ),
     ),
     Mutant(
@@ -29709,7 +30311,8 @@ MUTANTS = (
         ),
         new="    services = world.services()\n    left = _left_config(plan)\n",
         tests=(
-            "tests/test_setup_leave_m10.py::test_lv174_a_cleanup_that_finishes_between_the_scan_and_the_write_leaves_a_fresh_config",
+            "tests/test_setup_leave_m10.py::"
+            "test_lv174_a_cleanup_that_finishes_between_the_scan_and_the_write_leaves_a_fresh_config",
         ),
     ),
     Mutant(
@@ -29722,7 +30325,8 @@ MUTANTS = (
         ),
         new="    return contextlib.nullcontext()\n",
         tests=(
-            "tests/test_handover_leave_m10.py::test_ho189_the_retirement_writes_worker_toml_only_while_it_holds_the_config_lock",
+            "tests/test_handover_leave_m10.py::"
+            "test_ho189_the_retirement_writes_worker_toml_only_while_it_holds_the_config_lock",
         ),
     ),
     Mutant(
@@ -29735,8 +30339,10 @@ MUTANTS = (
         ),
         new="        pass\n",
         tests=(
-            "tests/test_handover_leave_m10.py::test_lv118_a_target_that_leaves_while_offered_cancels_the_handover",
-            "tests/test_handover_leave_m10.py::test_lv118_a_target_that_leaves_while_copying_cancels_the_handover",
+            "tests/test_handover_leave_m10.py::"
+            "test_lv118_a_target_that_leaves_while_offered_cancels_the_handover",
+            "tests/test_handover_leave_m10.py::"
+            "test_lv118_a_target_that_leaves_while_copying_cancels_the_handover",
         ),
     ),
     Mutant(
@@ -29749,7 +30355,8 @@ MUTANTS = (
         ),
         new="    pass\n",
         tests=(
-            "tests/test_leave_moved_m10.py::test_lv130_the_notifier_starts_at_the_server_the_move_file_names",
+            "tests/test_leave_moved_m10.py::"
+            "test_lv130_the_notifier_starts_at_the_server_the_move_file_names",
         ),
     ),
     Mutant(
@@ -29762,7 +30369,8 @@ MUTANTS = (
         ),
         new="        pass\n",
         tests=(
-            "tests/test_leave_moved_m10.py::test_lv142_a_proven_new_coordinator_is_followed_and_the_move_is_written",
+            "tests/test_leave_moved_m10.py::"
+            "test_lv142_a_proven_new_coordinator_is_followed_and_the_move_is_written",
         ),
     ),
     Mutant(
@@ -29776,7 +30384,8 @@ MUTANTS = (
         ),
         new="    pass\n",
         tests=(
-            "tests/test_leave_moved_m10.py::test_lv142_the_notifier_follows_the_announcement_to_the_next_request",
+            "tests/test_leave_moved_m10.py::"
+            "test_lv142_the_notifier_follows_the_announcement_to_the_next_request",
         ),
     ),
     Mutant(
@@ -29788,7 +30397,8 @@ MUTANTS = (
         ),
         new="                pass\n",
         tests=(
-            "tests/test_leave_moved_m10.py::test_lv142_the_notifier_goes_on_at_the_new_server_in_its_next_turn",
+            "tests/test_leave_moved_m10.py::"
+            "test_lv142_the_notifier_goes_on_at_the_new_server_in_its_next_turn",
         ),
     ),
     Mutant(
@@ -29801,8 +30411,10 @@ MUTANTS = (
         ),
         new="            own_session=None,\n",
         tests=(
-            "tests/test_leave_notifier_m10.py::test_lv35_the_notifier_a_worker_becomes_cleans_with_the_workers_own_session",
-            "tests/test_e2e_leave_m10.py::test_lv35_after_the_leaving_marker_the_worker_sends_only_the_two_leave_requests",
+            "tests/test_leave_notifier_m10.py::"
+            "test_lv35_the_notifier_a_worker_becomes_cleans_with_the_workers_own_session",
+            "tests/test_e2e_leave_m10.py::"
+            "test_lv35_after_the_leaving_marker_the_worker_sends_only_the_two_leave_requests",
         ),
     ),
     Mutant(
@@ -29823,7 +30435,8 @@ MUTANTS = (
         old='        reason = "no place to move it to"\n        for _ in range(3):\n',
         new='        reason = "no place to move it to"\n        for _ in range(0):\n',
         tests=(
-            "tests/test_leave_cleanup_m10.py::test_lv159_a_name_that_cannot_be_moved_is_deleted_in_place_under_the_lock",
+            "tests/test_leave_cleanup_m10.py::"
+            "test_lv159_a_name_that_cannot_be_moved_is_deleted_in_place_under_the_lock",
         ),
     ),
     Mutant(
@@ -29837,7 +30450,8 @@ MUTANTS = (
             "    return True\n    try:\n        if winapi.IS_WINDOWS:\n"
         ),
         tests=(
-            "tests/test_leave_cleanup_m10.py::test_lv155_a_config_replaced_just_before_it_is_unlinked_is_put_back",
+            "tests/test_leave_cleanup_m10.py::"
+            "test_lv155_a_config_replaced_just_before_it_is_unlinked_is_put_back",
         ),
     ),
     Mutant(
@@ -29889,7 +30503,8 @@ MUTANTS = (
         ),
         new="                raise\n",
         tests=(
-            "tests/test_leave_cleanup_m10.py::test_lv158_a_piece_folder_that_vanishes_while_moving_is_no_error",
+            "tests/test_leave_cleanup_m10.py::"
+            "test_lv158_a_piece_folder_that_vanishes_while_moving_is_no_error",
         ),
     ),
     Mutant(
@@ -29902,7 +30517,8 @@ MUTANTS = (
         ),
         new="        if (\n            False\n            and (st.st_mode & 0o700) != 0o700\n",
         tests=(
-            "tests/test_leave_cleanup_m10.py::test_lv160_a_folder_without_any_rights_is_opened_before_it_is_deleted",
+            "tests/test_leave_cleanup_m10.py::"
+            "test_lv160_a_folder_without_any_rights_is_opened_before_it_is_deleted",
         ),
     ),
     Mutant(
@@ -29919,7 +30535,8 @@ MUTANTS = (
             "if winapi.IS_WINDOWS and (unmoved or left):\n"
         ),
         tests=(
-            "tests/test_leave_cleanup_m10.py::test_lv160_read_only_folders_go_and_a_file_that_cannot_go_keeps_its_piece",
+            "tests/test_leave_cleanup_m10.py::"
+            "test_lv160_read_only_folders_go_and_a_file_that_cannot_go_keeps_its_piece",
         ),
     ),
     Mutant(
@@ -29929,7 +30546,8 @@ MUTANTS = (
         old="    if stop():\n        return True\n    try:\n        st = os.lstat(path)\n",
         new="    if False:\n        return True\n    try:\n        st = os.lstat(path)\n",
         tests=(
-            "tests/test_leave_cleanup_m10.py::test_lv161_a_stop_signal_ends_the_sweep_and_the_next_run_finishes",
+            "tests/test_leave_cleanup_m10.py::"
+            "test_lv161_a_stop_signal_ends_the_sweep_and_the_next_run_finishes",
         ),
     ),
     Mutant(
@@ -29939,7 +30557,8 @@ MUTANTS = (
         old="    if err is not None and not marker_optional:\n",
         new="    if err is not None:\n",
         tests=(
-            "tests/test_leave_cleanup_m10.py::test_lv162_inside_a_marker_that_cannot_be_written_the_cleanup_still_goes_on",
+            "tests/test_leave_cleanup_m10.py::"
+            "test_lv162_inside_a_marker_that_cannot_be_written_the_cleanup_still_goes_on",
         ),
     ),
     Mutant(
@@ -29952,7 +30571,8 @@ MUTANTS = (
         ),
         new="    log = env.log or _stderr\n    worker.release_leave()\n",
         tests=(
-            "tests/test_leave_notifier_m10.py::test_lv163_the_dead_session_locks_are_let_go_before_the_cleanup_starts",
+            "tests/test_leave_notifier_m10.py::"
+            "test_lv163_the_dead_session_locks_are_let_go_before_the_cleanup_starts",
         ),
     ),
     Mutant(
@@ -29979,7 +30599,8 @@ MUTANTS = (
         old="            if second != first:\n                return [first, second]\n",
         new="            if second != first:\n                return [first]\n",
         tests=(
-            "tests/test_config_lock_m10.py::test_lv167_a_link_takes_the_lock_beside_the_link_and_beside_the_target",
+            "tests/test_config_lock_m10.py::"
+            "test_lv167_a_link_takes_the_lock_beside_the_link_and_beside_the_target",
         ),
     ),
     Mutant(
@@ -30009,7 +30630,8 @@ MUTANTS = (
         old="        _recover_aside(config)\n        yield\n",
         new="        yield\n",
         tests=(
-            "tests/test_config_lock_m10.py::test_lv171_a_config_left_half_moved_is_put_back_by_the_next_holder",
+            "tests/test_config_lock_m10.py::"
+            "test_lv171_a_config_left_half_moved_is_put_back_by_the_next_holder",
         ),
     ),
     Mutant(
@@ -30019,7 +30641,8 @@ MUTANTS = (
         old="        self.start_sweep()\n",
         new="        self.start_sweep().join()\n",
         tests=(
-            "tests/test_leave_notifier_m10.py::test_lv170_the_start_does_not_wait_for_the_sweep_before_it_goes_on_to_register",
+            "tests/test_leave_notifier_m10.py::"
+            "test_lv170_the_start_does_not_wait_for_the_sweep_before_it_goes_on_to_register",
         ),
     ),
     Mutant(
@@ -30032,7 +30655,8 @@ MUTANTS = (
         ),
         new='    if doc is not None:\n        if doc["state"] == "left":\n',
         tests=(
-            "tests/test_leave_cleanup_m10.py::test_lv177_a_stale_marker_is_replaced_by_this_tokens_left",
+            "tests/test_leave_cleanup_m10.py::"
+            "test_lv177_a_stale_marker_is_replaced_by_this_tokens_left",
         ),
     ),
     Mutant(
@@ -30047,7 +30671,8 @@ MUTANTS = (
         ),
         new="        continue\n",
         tests=(
-            "tests/test_leave_cleanup_m10.py::test_lv175_only_this_workers_prepared_service_file_goes",
+            "tests/test_leave_cleanup_m10.py::"
+            "test_lv175_only_this_workers_prepared_service_file_goes",
         ),
     ),
     Mutant(
@@ -30060,7 +30685,8 @@ MUTANTS = (
         ),
         new="        if svc is None:\n            continue\n",
         tests=(
-            "tests/test_leave_cleanup_m10.py::test_lv175_only_this_workers_prepared_service_file_goes",
+            "tests/test_leave_cleanup_m10.py::"
+            "test_lv175_only_this_workers_prepared_service_file_goes",
         ),
     ),
     Mutant(
@@ -30072,7 +30698,8 @@ MUTANTS = (
         ),
         new="    return set()\n    free = {plan.config}\n",
         tests=(
-            "tests/test_setup_leave_m10.py::test_lv164_a_left_worker_toml_is_replaced_without_force",
+            "tests/test_setup_leave_m10.py::"
+            "test_lv164_a_left_worker_toml_is_replaced_without_force",
         ),
     ),
     Mutant(
@@ -30088,7 +30715,8 @@ MUTANTS = (
             'and doc["token_sha256"] == token_sha256(token)\n'
         ),
         tests=(
-            "tests/test_setup_leave_m10.py::test_lv164_a_worker_toml_that_has_not_left_still_needs_force[leaving]",
+            "tests/test_setup_leave_m10.py::"
+            "test_lv164_a_worker_toml_that_has_not_left_still_needs_force[leaving]",
         ),
     ),
     Mutant(
@@ -30100,7 +30728,8 @@ MUTANTS = (
         ),
         new="    return real_path(plan.config)\n",
         tests=(
-            "tests/test_setup_leave_m10.py::test_lv164_a_worker_toml_that_has_not_left_still_needs_force[leaving]",
+            "tests/test_setup_leave_m10.py::"
+            "test_lv164_a_worker_toml_that_has_not_left_still_needs_force[leaving]",
         ),
     ),
     Mutant(
@@ -30117,7 +30746,8 @@ MUTANTS = (
             "return plan._left_once\n"
         ),
         tests=(
-            "tests/test_setup_leave_m10.py::test_lv172_the_knock_check_before_the_claim_does_not_count_a_left_config_as_appeared",
+            "tests/test_setup_leave_m10.py::"
+            "test_lv172_the_knock_check_before_the_claim_does_not_count_a_left_config_as_appeared",
         ),
     ),
     Mutant(
@@ -30127,7 +30757,8 @@ MUTANTS = (
         old="    free = _left_replaceable(plan)\n    blocked = [\n",
         new="    free = set()\n    blocked = [\n",
         tests=(
-            "tests/test_setup_leave_m10.py::test_lv164_a_left_worker_toml_is_replaced_without_force",
+            "tests/test_setup_leave_m10.py::"
+            "test_lv164_a_left_worker_toml_is_replaced_without_force",
         ),
     ),
     Mutant(
@@ -30137,7 +30768,8 @@ MUTANTS = (
         old="    free = _left_replaceable(plan)\n    return [\n",
         new="    free = set()\n    return [\n",
         tests=(
-            "tests/test_setup_leave_m10.py::test_lv172_the_knock_check_before_the_claim_does_not_count_a_left_config_as_appeared",
+            "tests/test_setup_leave_m10.py::"
+            "test_lv172_the_knock_check_before_the_claim_does_not_count_a_left_config_as_appeared",
         ),
     ),
     Mutant(
@@ -30156,7 +30788,8 @@ MUTANTS = (
             'self._device_rows(now) if r["name"] == token.name), None)\n'
         ),
         tests=(
-            "tests/test_leave_cli_m10.py::test_lv178_reading_the_device_line_does_not_count_as_hearing_the_worker",
+            "tests/test_leave_cli_m10.py::"
+            "test_lv178_reading_the_device_line_does_not_count_as_hearing_the_worker",
         ),
     ),
     Mutant(
@@ -30176,7 +30809,8 @@ MUTANTS = (
             "stop, log, made)\n            _note_admin_key(log, note)\n        finally:\n"
         ),
         tests=(
-            "tests/test_leave_cleanup_m10.py::test_lv159_a_name_that_cannot_be_moved_is_deleted_in_place_under_the_lock",
+            "tests/test_leave_cleanup_m10.py::"
+            "test_lv159_a_name_that_cannot_be_moved_is_deleted_in_place_under_the_lock",
         ),
     ),
     Mutant(
@@ -30192,7 +30826,8 @@ MUTANTS = (
             "ts)\n            stopping = tuple("
         ),
         tests=(
-            "tests/test_leave_cli_m10.py::test_lv6_jobs_of_other_devices_in_the_body_change_nothing",
+            "tests/test_leave_cli_m10.py::"
+            "test_lv6_jobs_of_other_devices_in_the_body_change_nothing",
         ),
     ),
     Mutant(
@@ -30202,7 +30837,8 @@ MUTANTS = (
         old="            unseen = {*busy, *named} - set(shown)\n",
         new="            unseen = set()\n",
         tests=(
-            "tests/test_leave_cli_m10.py::test_lv4_a_job_claimed_between_the_get_and_the_post_is_a_409",
+            "tests/test_leave_cli_m10.py::"
+            "test_lv4_a_job_claimed_between_the_get_and_the_post_is_a_409",
         ),
     ),
     Mutant(
@@ -30247,7 +30883,8 @@ MUTANTS = (
             "    nonce,\n                self.body.sha256,\n"
         ),
         tests=(
-            "tests/test_leave_cli_m10.py::test_lv9_a_paired_workers_answers_carry_the_leave_mac_when_a_nonce_comes",
+            "tests/test_leave_cli_m10.py::"
+            "test_lv9_a_paired_workers_answers_carry_the_leave_mac_when_a_nonce_comes",
         ),
     ),
     Mutant(
@@ -30257,7 +30894,8 @@ MUTANTS = (
         old='        return self.result("leaving", why=why, notifier=notifier, keeps=keeps)\n',
         new='        return self.result("failed", why=why, notifier=notifier, keeps=keeps)\n',
         tests=(
-            "tests/test_leave_cli_m10.py::test_lv30_an_old_coordinator_without_the_route_ends_in_leaving",
+            "tests/test_leave_cli_m10.py::"
+            "test_lv30_an_old_coordinator_without_the_route_ends_in_leaving",
         ),
     ),
     Mutant(
@@ -30267,7 +30905,8 @@ MUTANTS = (
         old='    "leaving": 3,\n}\n',
         new='    "leaving": 0,\n}\n',
         tests=(
-            "tests/test_leave_cli_m10.py::test_lv30_an_old_coordinator_without_the_route_ends_in_leaving",
+            "tests/test_leave_cli_m10.py::"
+            "test_lv30_an_old_coordinator_without_the_route_ends_in_leaving",
         ),
     ),
     Mutant(
@@ -30277,7 +30916,8 @@ MUTANTS = (
         old='        elif not getattr(args, "yes", False) and not env.isatty():\n',
         new="        elif False:\n",
         tests=(
-            "tests/test_leave_cli_m10.py::test_lv14_lv15_declining_changes_nothing_and_sends_no_post",
+            "tests/test_leave_cli_m10.py::"
+            "test_lv14_lv15_declining_changes_nothing_and_sends_no_post",
         ),
     ),
     Mutant(
@@ -30290,7 +30930,8 @@ MUTANTS = (
             "TTY — 새 줄을 보이고 다시 묻는다\n"
         ),
         tests=(
-            "tests/test_leave_cli_m10.py::test_lv16_a_409_is_shown_again_with_a_tty_and_refused_with_yes",
+            "tests/test_leave_cli_m10.py::"
+            "test_lv16_a_409_is_shown_again_with_a_tty_and_refused_with_yes",
         ),
     ),
     Mutant(
@@ -30305,7 +30946,8 @@ MUTANTS = (
             'changed); if this name was being removed "\n'
         ),
         tests=(
-            "tests/test_leave_cli_m10.py::test_lv16_with_yes_a_409_is_a_refusal_that_does_not_say_nothing_changed",
+            "tests/test_leave_cli_m10.py::"
+            "test_lv16_with_yes_a_409_is_a_refusal_that_does_not_say_nothing_changed",
         ),
     ),
     Mutant(
@@ -30326,7 +30968,8 @@ MUTANTS = (
         old='        if row.get("removing"):\n            who = row["removing"]\n',
         new='        if False:\n            who = row["removing"]\n',
         tests=(
-            "tests/test_leave_cli_m10.py::test_lv73_a_removal_in_progress_is_waited_for_without_asking",
+            "tests/test_leave_cli_m10.py::"
+            "test_lv73_a_removal_in_progress_is_waited_for_without_asking",
         ),
     ),
     Mutant(
@@ -30342,7 +30985,8 @@ MUTANTS = (
             "self.paired else False)\n"
         ),
         tests=(
-            "tests/test_leave_cli_m10.py::test_lv75_an_unpaired_worker_whose_first_read_is_a_401_leaves_without_a_post",
+            "tests/test_leave_cli_m10.py::"
+            "test_lv75_an_unpaired_worker_whose_first_read_is_a_401_leaves_without_a_post",
         ),
     ),
     Mutant(
@@ -30358,7 +31002,8 @@ MUTANTS = (
             'return "unreachable"\n'
         ),
         tests=(
-            "tests/test_leave_cli_m10.py::test_lv125_a_handover_in_progress_is_a_refusal_that_leaves_no_marker",
+            "tests/test_leave_cli_m10.py::"
+            "test_lv125_a_handover_in_progress_is_a_refusal_that_leaves_no_marker",
         ),
     ),
     Mutant(
@@ -30368,7 +31013,8 @@ MUTANTS = (
         old="            elif not self.spawn_process():\n",
         new="            elif True:\n",
         tests=(
-            "tests/test_leave_cli_m10.py::test_lv126_without_a_service_or_a_worker_a_notifier_process_is_started",
+            "tests/test_leave_cli_m10.py::"
+            "test_lv126_without_a_service_or_a_worker_a_notifier_process_is_started",
         ),
     ),
     Mutant(
@@ -30385,7 +31031,8 @@ MUTANTS = (
             "            elif not self.spawn_process():\n"
         ),
         tests=(
-            "tests/test_leave_cli_m10.py::test_lv83_a_leaving_end_says_lost_release_hold_and_that_it_tells_the_coordinator",
+            "tests/test_leave_cli_m10.py::"
+            "test_lv83_a_leaving_end_says_lost_release_hold_and_that_it_tells_the_coordinator",
         ),
     ),
     Mutant(
@@ -30395,7 +31042,8 @@ MUTANTS = (
         old="        seen = self.watch(stat, lock, NOTIFIER_QUIET_SECONDS, need=1)\n",
         new='        seen = "no"\n',
         tests=(
-            "tests/test_leave_cli_m10.py::test_lv101_a_rust_service_that_already_beats_is_not_restarted_and_its_files_stay",
+            "tests/test_leave_cli_m10.py::"
+            "test_lv101_a_rust_service_that_already_beats_is_not_restarted_and_its_files_stay",
         ),
     ),
     Mutant(
@@ -30405,7 +31053,8 @@ MUTANTS = (
         old='        if seen == "yes" and kind is not None:\n',
         new="        if kind is not None:\n",
         tests=(
-            "tests/test_leave_cli_m10.py::test_lv127_a_notifier_that_cannot_be_seen_is_null_and_nothing_is_promised",
+            "tests/test_leave_cli_m10.py::"
+            "test_lv127_a_notifier_that_cannot_be_seen_is_null_and_nothing_is_promised",
         ),
     ),
     Mutant(
@@ -30415,7 +31064,8 @@ MUTANTS = (
         old="            elif env.clock() - first >= BEAT_GAP_SECONDS:\n",
         new="            else:\n",
         tests=(
-            "tests/test_leave_cli_m10.py::test_lv127_two_changes_within_four_seconds_are_not_two_beats",
+            "tests/test_leave_cli_m10.py::"
+            "test_lv127_two_changes_within_four_seconds_are_not_two_beats",
         ),
     ),
     Mutant(
@@ -30430,7 +31080,8 @@ MUTANTS = (
             '"yes"\n        try:\n            last = stat(lock)\n'
         ),
         tests=(
-            "tests/test_leave_cli_m10.py::test_lv83_a_leaving_end_says_lost_release_hold_and_that_it_tells_the_coordinator",
+            "tests/test_leave_cli_m10.py::"
+            "test_lv83_a_leaving_end_says_lost_release_hold_and_that_it_tells_the_coordinator",
         ),
     ),
     Mutant(
@@ -30444,7 +31095,8 @@ MUTANTS = (
         ),
         new='                "grace"\n            )\n            if kind == "process":\n',
         tests=(
-            "tests/test_leave_cli_m10.py::test_lv83_a_leaving_end_says_lost_release_hold_and_that_it_tells_the_coordinator",
+            "tests/test_leave_cli_m10.py::"
+            "test_lv83_a_leaving_end_says_lost_release_hold_and_that_it_tells_the_coordinator",
         ),
     ),
     Mutant(
@@ -30457,7 +31109,8 @@ MUTANTS = (
             "contextlib.suppress(OSError, ValueError):\n"
         ),
         tests=(
-            "tests/test_leave_cli_m10.py::test_lv36_the_client_toml_of_the_computer_stays_and_the_end_line_says_so",
+            "tests/test_leave_cli_m10.py::"
+            "test_lv36_the_client_toml_of_the_computer_stays_and_the_end_line_says_so",
         ),
     ),
     Mutant(
@@ -30467,7 +31120,8 @@ MUTANTS = (
         old="    return route in LEAVING_PATHS or route.startswith(LEAVING_PREFIX)\n",
         new="    return route in LEAVING_PATHS\n",
         tests=(
-            "tests/test_leave_cli_m10.py::test_lv137_a_closing_client_sends_the_token_only_to_the_allowed_routes",
+            "tests/test_leave_cli_m10.py::"
+            "test_lv137_a_closing_client_sends_the_token_only_to_the_allowed_routes",
         ),
     ),
     Mutant(
@@ -30481,7 +31135,8 @@ MUTANTS = (
             "None)\n            )\n"
         ),
         tests=(
-            "tests/test_leave_notifier_m10.py::test_lv80_the_notifier_posts_once_when_the_coordinator_answers_then_cleans_on_the_401",
+            "tests/test_leave_notifier_m10.py::"
+            "test_lv80_the_notifier_posts_once_when_the_coordinator_answers_then_cleans_on_the_401",
         ),
     ),
     Mutant(
@@ -30497,7 +31152,8 @@ MUTANTS = (
             'is already telling the coordinator — exiting")\n'
         ),
         tests=(
-            "tests/test_leave_notifier_m10.py::test_lv141_a_lock_that_cannot_be_judged_notifies_without_it_and_says_so_once",
+            "tests/test_leave_notifier_m10.py::"
+            "test_lv141_a_lock_that_cannot_be_judged_notifies_without_it_and_says_so_once",
         ),
     ),
     Mutant(
@@ -30510,7 +31166,8 @@ MUTANTS = (
             '"close_pair_state", lambda code: None)(0)\n    report_clean(\n'
         ),
         tests=(
-            "tests/test_leave_notifier_m10.py::test_lv163_the_exited_state_is_never_written_after_the_cleanup",
+            "tests/test_leave_notifier_m10.py::"
+            "test_lv163_the_exited_state_is_never_written_after_the_cleanup",
         ),
     ),
     Mutant(
@@ -30523,7 +31180,8 @@ MUTANTS = (
         ),
         new="    if doc is None:\n        return None\n    return doc\n",
         tests=(
-            "tests/test_leave_notifier_m10.py::test_lv117_a_marker_of_another_token_is_not_seen_by_a_running_worker",
+            "tests/test_leave_notifier_m10.py::"
+            "test_lv117_a_marker_of_another_token_is_not_seen_by_a_running_worker",
         ),
     ),
     Mutant(
@@ -30533,7 +31191,8 @@ MUTANTS = (
         old="            self.client.token_closed = how\n",
         new="            pass\n",
         tests=(
-            "tests/test_leave_notifier_m10.py::test_lv117_a_running_worker_that_sees_leaving_stops_its_jobs_and_keeps_beating",
+            "tests/test_leave_notifier_m10.py::"
+            "test_lv117_a_running_worker_that_sees_leaving_stops_its_jobs_and_keeps_beating",
         ),
     ),
     Mutant(
@@ -30546,7 +31205,8 @@ MUTANTS = (
         ),
         new='            pass\n        else:\n            self.leave_state = "left"\n',
         tests=(
-            "tests/test_leave_notifier_m10.py::test_lv117_a_running_worker_that_sees_leaving_stops_its_jobs_and_keeps_beating",
+            "tests/test_leave_notifier_m10.py::"
+            "test_lv117_a_running_worker_that_sees_leaving_stops_its_jobs_and_keeps_beating",
         ),
     ),
     Mutant(
@@ -30563,7 +31223,8 @@ MUTANTS = (
             "         return _worker_left_check(marker)"
         ),
         tests=(
-            "tests/test_leave_notifier_m10.py::test_lv82_a_rust_worker_with_a_marker_never_looks_for_the_binary",
+            "tests/test_leave_notifier_m10.py::"
+            "test_lv82_a_rust_worker_with_a_marker_never_looks_for_the_binary",
         ),
     ),
     Mutant(
@@ -30573,7 +31234,8 @@ MUTANTS = (
         old="    if subcommand in LEAVING and prod.known and not _wants_help(argv):\n",
         new="    if False:\n",
         tests=(
-            "tests/test_guard_leave_m10.py::test_lv102_leave_with_no_config_reads_the_production_worker_toml_and_is_denied",
+            "tests/test_guard_leave_m10.py::"
+            "test_lv102_leave_with_no_config_reads_the_production_worker_toml_and_is_denied",
         ),
     ),
     Mutant(
@@ -30592,7 +31254,8 @@ MUTANTS = (
             "_remove_staged(config, log)\n"
         ),
         tests=(
-            "tests/test_leave_cleanup_m10.py::test_lv95_a_service_that_cannot_be_removed_stops_the_finish",
+            "tests/test_leave_cleanup_m10.py::"
+            "test_lv95_a_service_that_cannot_be_removed_stops_the_finish",
         ),
     ),
     Mutant(
@@ -30628,7 +31291,8 @@ MUTANTS = (
             'CleanResult("other_token")\n    override ='
         ),
         tests=(
-            "tests/test_leave_cleanup_m10.py::test_lv99_a_config_with_another_token_changes_nothing",
+            "tests/test_leave_cleanup_m10.py::"
+            "test_lv99_a_config_with_another_token_changes_nothing",
         ),
     ),
     Mutant(
@@ -30648,7 +31312,8 @@ MUTANTS = (
         old=("        st = os.lstat(path)\n    except FileNotFoundError:\n        return False\n"),
         new="        st = os.stat(path)\n    except FileNotFoundError:\n        return False\n",
         tests=(
-            "tests/test_leave_cleanup_m10.py::test_lv132_a_data_dir_the_user_chose_keeps_its_folder_and_links_are_not_followed",
+            "tests/test_leave_cleanup_m10.py::"
+            "test_lv132_a_data_dir_the_user_chose_keeps_its_folder_and_links_are_not_followed",
         ),
     ),
     Mutant(
@@ -30658,7 +31323,8 @@ MUTANTS = (
         old="            if verdict != rw.CONFIRMED:\n",
         new="            if False:\n",
         tests=(
-            "tests/test_leave_cleanup_m10.py::test_lv140_an_orphan_that_cannot_be_confirmed_leaves_the_names_and_the_next_run_goes_on",
+            "tests/test_leave_cleanup_m10.py::"
+            "test_lv140_an_orphan_that_cannot_be_confirmed_leaves_the_names_and_the_next_run_goes_on",
         ),
     ),
     Mutant(
@@ -30668,7 +31334,8 @@ MUTANTS = (
         old="    for svc in (*plan.mine, *plan.retired):\n",
         new="    for svc in (*plan.mine,):\n",
         tests=(
-            "tests/test_leave_cleanup_m10.py::test_lv143_a_retired_servers_service_goes_and_its_files_stay",
+            "tests/test_leave_cleanup_m10.py::"
+            "test_lv143_a_retired_servers_service_goes_and_its_files_stay",
         ),
     ),
     Mutant(
@@ -30693,7 +31360,8 @@ MUTANTS = (
             "self.pair.closed = _FINISHING_GIST.get(reason, reason)\n"
         ),
         tests=(
-            "tests/test_leave_notifier_m10.py::test_lv128_the_worker_that_begins_finishing_on_a_proved_401_removes_nothing_itself",
+            "tests/test_leave_notifier_m10.py::"
+            "test_lv128_the_worker_that_begins_finishing_on_a_proved_401_removes_nothing_itself",
         ),
     ),
     Mutant(
@@ -30707,7 +31375,8 @@ MUTANTS = (
         ),
         new=("            let _ = (c, mac);\n"),
         tests=(
-            "tests/test_e2e_pair_rust_m13.py::test_rp26_the_registration_carries_a_proof_bound_to_the_hello_before_it",
+            "tests/test_e2e_pair_rust_m13.py::"
+            "test_rp26_the_registration_carries_a_proof_bound_to_the_hello_before_it",
         ),
     ),
     Mutant(
@@ -30846,7 +31515,8 @@ MUTANTS = (
         old=("            retry=code == 401 or code >= 500,  # mutcheck: rs-binary-403-retries\n"),
         new=("            retry=True,\n"),
         tests=(
-            "tests/test_launch_paired_m13.py::test_rp191_answers_that_waiting_cannot_change_are_not_retryable",
+            "tests/test_launch_paired_m13.py::"
+            "test_rp191_answers_that_waiting_cannot_change_are_not_retryable",
         ),
     ),
     Mutant(
@@ -30858,8 +31528,10 @@ MUTANTS = (
         ),
         new=("        if False:\n"),
         tests=(
-            "tests/test_launch_paired_m13.py::test_rp190_find_binary_lets_a_retryable_failure_through_only_for_a_paired_config",
-            "tests/test_launch_paired_m13.py::test_rp190_a_503_twice_then_the_binary_is_waited_for_not_exit_2",
+            "tests/test_launch_paired_m13.py::"
+            "test_rp190_find_binary_lets_a_retryable_failure_through_only_for_a_paired_config",
+            "tests/test_launch_paired_m13.py::"
+            "test_rp190_a_503_twice_then_the_binary_is_waited_for_not_exit_2",
         ),
     ),
     Mutant(
@@ -30869,8 +31541,10 @@ MUTANTS = (
         old=("                worker.check_protocol()  # mutcheck: rs-front-end-skips-the-gate\n"),
         new=("                pass\n"),
         tests=(
-            "tests/test_launch_paired_m13.py::test_rp42_a_verified_401_before_the_download_ends_the_front_end_with_exit_0",
-            "tests/test_launch_paired_m13.py::test_rp36_an_impostor_that_announces_a_newer_version_is_not_followed",
+            "tests/test_launch_paired_m13.py::"
+            "test_rp42_a_verified_401_before_the_download_ends_the_front_end_with_exit_0",
+            "tests/test_launch_paired_m13.py::"
+            "test_rp36_an_impostor_that_announces_a_newer_version_is_not_followed",
         ),
     ),
     Mutant(
@@ -30882,7 +31556,8 @@ MUTANTS = (
         ),
         new=("            _ = gate\n"),
         tests=(
-            "tests/test_launch_paired_m13.py::test_rp37_the_binary_request_carries_a_nonce_and_follows_a_hello",
+            "tests/test_launch_paired_m13.py::"
+            "test_rp37_the_binary_request_carries_a_nonce_and_follows_a_hello",
         ),
     ),
     Mutant(
@@ -30895,7 +31570,8 @@ MUTANTS = (
         ),
         new=("        let _ = nonce.clone();\n"),
         tests=(
-            "tests/test_worker_pair_golden_m13.py::test_rp29_a_paired_rust_worker_matches_the_same_golden[start]",
+            "tests/test_worker_pair_golden_m13.py::"
+            "test_rp29_a_paired_rust_worker_matches_the_same_golden[start]",
         ),
     ),
     Mutant(
@@ -30905,7 +31581,8 @@ MUTANTS = (
         old=("            if self.fresh(&st) { // mutcheck: rs-paired-hello-skipped-at-start\n"),
         new=("            if true {\n"),
         tests=(
-            "tests/test_e2e_pair_rust_m13.py::test_rp30_a_wrong_mac_server_never_gets_an_authorization_header",
+            "tests/test_e2e_pair_rust_m13.py::"
+            "test_rp30_a_wrong_mac_server_never_gets_an_authorization_header",
         ),
     ),
     Mutant(
@@ -30915,7 +31592,8 @@ MUTANTS = (
         old=("        self.state.terminal(reason); // mutcheck: rs-terminal-written-at-exit\n"),
         new="",
         tests=(
-            "tests/test_e2e_pair_rust_m13.py::test_rp55_a_killed_worker_after_a_proved_401_is_a_fail_row_that_says_it_stopped",
+            "tests/test_e2e_pair_rust_m13.py::"
+            "test_rp55_a_killed_worker_after_a_proved_401_is_a_fail_row_that_says_it_stopped",
         ),
     ),
     Mutant(
@@ -30928,7 +31606,8 @@ MUTANTS = (
         ),
         new=('                Some("expired" | "reused") => Verdict::J6,\n'),
         tests=(
-            "tests/test_e2e_pair_rust_m13.py::test_rp70_a_proof_older_than_two_minutes_is_retried_with_a_new_challenge",
+            "tests/test_e2e_pair_rust_m13.py::"
+            "test_rp70_a_proof_older_than_two_minutes_is_retried_with_a_new_challenge",
         ),
     ),
     Mutant(
@@ -30940,7 +31619,8 @@ MUTANTS = (
         ),
         new="",
         tests=(
-            "tests/test_e2e_pair_rust_m13.py::test_rp62_a_second_worker_on_the_same_token_fences_the_first_with_a_proved_409",
+            "tests/test_e2e_pair_rust_m13.py::"
+            "test_rp62_a_second_worker_on_the_same_token_fences_the_first_with_a_proved_409",
         ),
     ),
     Mutant(
@@ -30956,7 +31636,8 @@ MUTANTS = (
             "e { self.proc.pair_running(e, &what) }) {\n"
         ),
         tests=(
-            "tests/test_e2e_pair_rust_m13.py::test_rp81_a_forged_fence_while_sending_a_dead_queue_keeps_the_queue_until_the_server_is_real",
+            "tests/test_e2e_pair_rust_m13.py::"
+            "test_rp81_a_forged_fence_while_sending_a_dead_queue_keeps_the_queue_until_the_server_is_real",
         ),
     ),
     Mutant(
@@ -30970,7 +31651,8 @@ MUTANTS = (
             "lf.halt.set();\n"
         ),
         tests=(
-            "tests/test_e2e_pair_rust_m13.py::test_rp82_a_proved_401_while_sending_a_dead_queue_ends_without_registering_or_touching_it",
+            "tests/test_e2e_pair_rust_m13.py::"
+            "test_rp82_a_proved_401_while_sending_a_dead_queue_ends_without_registering_or_touching_it",
         ),
     ),
     Mutant(
@@ -30983,7 +31665,8 @@ MUTANTS = (
             "            binary = find_binary(cfg, state=state, tail=tail)\n"
         ),
         tests=(
-            "tests/test_e2e_pair_rust_m13.py::test_rp189_a_stop_signal_during_the_binary_download_ends_the_front_end_within_5_seconds",
+            "tests/test_e2e_pair_rust_m13.py::"
+            "test_rp189_a_stop_signal_during_the_binary_download_ends_the_front_end_within_5_seconds",
         ),
     ),
     Mutant(
@@ -30993,7 +31676,8 @@ MUTANTS = (
         old=("            if not proved:  # mutcheck: m13-front-follows-an-unproved-move\n"),
         new=("            if False:\n"),
         tests=(
-            "tests/test_launch_paired_m13.py::test_rp191_b_a_moved_notice_to_an_address_that_cannot_prove_itself_is_not_followed",
+            "tests/test_launch_paired_m13.py::"
+            "test_rp191_b_a_moved_notice_to_an_address_that_cannot_prove_itself_is_not_followed",
         ),
     ),
     Mutant(
@@ -31007,7 +31691,8 @@ MUTANTS = (
         new=("        if False:\n            try:\n"),
         tests=(
             "tests/test_launch_paired_m13.py::test_rp35_an_impostor_never_gets_the_binary_request",
-            "tests/test_launch_paired_m13.py::test_rp37_the_binary_request_carries_a_nonce_and_follows_a_hello",
+            "tests/test_launch_paired_m13.py::"
+            "test_rp37_the_binary_request_carries_a_nonce_and_follows_a_hello",
         ),
     ),
     Mutant(
@@ -31027,7 +31712,8 @@ MUTANTS = (
             ".message) from e\n                if e.status == 403:\n"
         ),
         tests=(
-            "tests/test_launch_paired_m13.py::test_rp38_a_server_that_comes_back_is_waited_for_and_then_the_exec_runs_once",
+            "tests/test_launch_paired_m13.py::"
+            "test_rp38_a_server_that_comes_back_is_waited_for_and_then_the_exec_runs_once",
         ),
     ),
     Mutant(
@@ -31037,7 +31723,8 @@ MUTANTS = (
         old=("    except FollowError as e:\n        # 짝지은 관문이 서버를 확인하지 못했다"),
         new=("    except ZeroDivisionError as e:\n        # 짝지은 관문이 서버를 확인하지 못했다"),
         tests=(
-            "tests/test_launch_paired_m13.py::test_rp39_an_unverified_server_makes_the_download_retryable_not_a_follow_error",
+            "tests/test_launch_paired_m13.py::"
+            "test_rp39_an_unverified_server_makes_the_download_retryable_not_a_follow_error",
         ),
     ),
     Mutant(
@@ -31054,7 +31741,8 @@ MUTANTS = (
             "      )\n"
         ),
         tests=(
-            "tests/test_launch_paired_m13.py::test_rp40_a_verified_server_with_another_sha256_is_exit_2_and_no_python_worker",
+            "tests/test_launch_paired_m13.py::"
+            "test_rp40_a_verified_server_with_another_sha256_is_exit_2_and_no_python_worker",
         ),
     ),
     Mutant(
@@ -31073,7 +31761,8 @@ MUTANTS = (
             "                if e.status == 403:\n"
         ),
         tests=(
-            "tests/test_launch_paired_m13.py::test_rp42_a_verified_401_before_the_download_ends_the_front_end_with_exit_0",
+            "tests/test_launch_paired_m13.py::"
+            "test_rp42_a_verified_401_before_the_download_ends_the_front_end_with_exit_0",
         ),
     ),
     Mutant(
@@ -31083,7 +31772,8 @@ MUTANTS = (
         old=("        worker.release_pair_state()  # 스레드를 멈춘다"),
         new=("        pass  # 스레드를 멈춘다"),
         tests=(
-            "tests/test_launch_paired_m13.py::test_rp43_the_state_file_is_released_before_the_exec_with_exited_still_null",
+            "tests/test_launch_paired_m13.py::"
+            "test_rp43_the_state_file_is_released_before_the_exec_with_exited_still_null",
         ),
     ),
     Mutant(
@@ -31093,7 +31783,8 @@ MUTANTS = (
         old=("        deferred = rust and paired and not cfg.rust_binary\n"),
         new=("        deferred = False\n"),
         tests=(
-            "tests/test_launch_paired_m13.py::test_rp44_check_against_an_impostor_sends_no_token_and_no_binary_request",
+            "tests/test_launch_paired_m13.py::"
+            "test_rp44_check_against_an_impostor_sends_no_token_and_no_binary_request",
         ),
     ),
     Mutant(
@@ -31106,7 +31797,8 @@ MUTANTS = (
             '", *follow_argv, doc.get("pair_secret", "")]\n'
         ),
         tests=(
-            "tests/test_launch_paired_m13.py::test_rp48_b_the_exec_argv_and_environment_never_carry_the_pair_secret",
+            "tests/test_launch_paired_m13.py::"
+            "test_rp48_b_the_exec_argv_and_environment_never_carry_the_pair_secret",
         ),
     ),
     Mutant(
@@ -31118,7 +31810,8 @@ MUTANTS = (
             '                "final URL",\n                retry=True,\n            ) from None\n'
         ),
         tests=(
-            "tests/test_launch_paired_m13.py::test_rp191_a_302_403_or_codeless_404_is_exit_2_after_one_request",
+            "tests/test_launch_paired_m13.py::"
+            "test_rp191_a_302_403_or_codeless_404_is_exit_2_after_one_request",
         ),
     ),
     Mutant(
@@ -31135,7 +31828,8 @@ MUTANTS = (
             "                    return false;\n"
         ),
         tests=(
-            "tests/test_e2e_pair_rust_m13.py::test_rp52_rp53_rp54_a_revoked_token_finishes_the_running_job_and_then_the_worker_exits_0",
+            "tests/test_e2e_pair_rust_m13.py::"
+            "test_rp52_rp53_rp54_a_revoked_token_finishes_the_running_job_and_then_the_worker_exits_0",
         ),
     ),
     Mutant(
@@ -31151,7 +31845,8 @@ MUTANTS = (
             "        if self.h.once && self.drain.draining() {\n"
         ),
         tests=(
-            "tests/test_e2e_pair_rust_m13.py::test_rp52_rp53_rp54_a_revoked_token_finishes_the_running_job_and_then_the_worker_exits_0",
+            "tests/test_e2e_pair_rust_m13.py::"
+            "test_rp52_rp53_rp54_a_revoked_token_finishes_the_running_job_and_then_the_worker_exits_0",
         ),
     ),
     Mutant(
@@ -31161,8 +31856,10 @@ MUTANTS = (
         old=("            return if proved { Verdict::J6 } else { Verdict::J6u };\n"),
         new=("            return Verdict::J6;\n"),
         tests=(
-            "tests/test_e2e_pair_rust_m13.py::test_rp58_a_replayed_proved_refusal_is_not_counted_as_proved",
-            "tests/test_e2e_pair_rust_m13.py::test_rp56_rp57_an_unproved_heartbeat_401_keeps_the_worker_and_says_retrying",
+            "tests/test_e2e_pair_rust_m13.py::"
+            "test_rp58_a_replayed_proved_refusal_is_not_counted_as_proved",
+            "tests/test_e2e_pair_rust_m13.py::"
+            "test_rp56_rp57_an_unproved_heartbeat_401_keeps_the_worker_and_says_retrying",
         ),
     ),
     Mutant(
@@ -31176,7 +31873,8 @@ MUTANTS = (
             '        self.begin_finishing("fenced");\n                }\n'
         ),
         tests=(
-            "tests/test_e2e_pair_rust_m13.py::test_rp61_an_unproved_session_fenced_heartbeat_does_not_stop_the_worker",
+            "tests/test_e2e_pair_rust_m13.py::"
+            "test_rp61_an_unproved_session_fenced_heartbeat_does_not_stop_the_worker",
         ),
     ),
     Mutant(
@@ -31186,7 +31884,8 @@ MUTANTS = (
         old=("                if n >= BAD_MAC_LIMIT {\n"),
         new=("                if n >= 1 {\n"),
         tests=(
-            "tests/test_e2e_pair_rust_m13.py::test_rp63_two_proved_bad_macs_then_a_success_register_the_worker",
+            "tests/test_e2e_pair_rust_m13.py::"
+            "test_rp63_two_proved_bad_macs_then_a_success_register_the_worker",
         ),
     ),
     Mutant(
@@ -31196,7 +31895,8 @@ MUTANTS = (
         old=("                if n >= BAD_MAC_LIMIT {\n"),
         new=("                if false {\n"),
         tests=(
-            "tests/test_e2e_pair_rust_m13.py::test_rp64_three_proved_bad_macs_end_the_worker_with_exit_0_and_the_reason",
+            "tests/test_e2e_pair_rust_m13.py::"
+            "test_rp64_three_proved_bad_macs_end_the_worker_with_exit_0_and_the_reason",
         ),
     ),
     Mutant(
@@ -31216,7 +31916,8 @@ MUTANTS = (
         old=("            return if proved { Verdict::Jproto } else { Verdict::J13 };\n"),
         new=("            return Verdict::Jproto;\n"),
         tests=(
-            "tests/test_e2e_pair_rust_m13.py::test_rp69_an_unproved_protocol_required_keeps_the_worker",
+            "tests/test_e2e_pair_rust_m13.py::"
+            "test_rp69_an_unproved_protocol_required_keeps_the_worker",
         ),
     ),
     Mutant(
@@ -31235,7 +31936,8 @@ MUTANTS = (
             "once, reject_verified })\n"
         ),
         tests=(
-            "tests/test_e2e_pair_rust_m13.py::test_rp78_503_on_claim_after_verification_sends_no_new_hello",
+            "tests/test_e2e_pair_rust_m13.py::"
+            "test_rp78_503_on_claim_after_verification_sends_no_new_hello",
         ),
     ),
     Mutant(
@@ -31245,7 +31947,8 @@ MUTANTS = (
         old=("    if !h.pair_secret.is_empty() {\n        // 짝지은 워커 — 토큰은 관문을 지나서만"),
         new=("    if true {\n        // 짝지은 워커 — 토큰은 관문을 지나서만"),
         tests=(
-            "tests/test_e2e_pair_rust_m13.py::test_rp84_an_unpaired_rust_worker_sends_no_hello_and_no_nonce_header",
+            "tests/test_e2e_pair_rust_m13.py::"
+            "test_rp84_an_unpaired_rust_worker_sends_no_hello_and_no_nonce_header",
         ),
     ),
     # HO48: 시작할 때 같은 신원 검사를 하지 않는다.
@@ -31495,7 +32198,8 @@ MUTANTS = (
         old="    if any(t.is_alive() for t in lanes):\n",
         new="    if False:\n",
         tests=(
-            "tests/test_leave_notifier_m10.py::test_lv128_a_lane_that_outlived_the_join_keeps_the_workspace_and_the_settings",
+            "tests/test_leave_notifier_m10.py::"
+            "test_lv128_a_lane_that_outlived_the_join_keeps_the_workspace_and_the_settings",
         ),
     ),
     Mutant(
@@ -31505,7 +32209,8 @@ MUTANTS = (
         old="    return any(ASIDE_RE.match(part) for part in path.parts)\n",
         new="    return True\n",
         tests=(
-            "tests/test_leave_cleanup_m10.py::test_lv160_a_mode_is_changed_only_inside_a_piece_folder",
+            "tests/test_leave_cleanup_m10.py::"
+            "test_lv160_a_mode_is_changed_only_inside_a_piece_folder",
         ),
     ),
     # 리뷰 MED 1: 예약 잡이 있어도 합칠 수 있다고 본다.
@@ -31515,8 +32220,10 @@ MUTANTS = (
         old='            and counts["scheduled"] == 0  # mutcheck: m9-merge-idle-ignores-scheduled\n',  # noqa: E501
         new="            and True  # mutcheck: m9-merge-idle-ignores-scheduled\n",
         tests=(
-            "tests/test_coordinators_merge.py::test_review1_med1_the_idle_check_counts_scheduled_jobs",
-            "tests/test_coordinators_merge.py::test_review1_med1_a_scheduled_job_that_came_during_the_auto_knock_is_not_stranded",
+            "tests/test_coordinators_merge.py::"
+            "test_review1_med1_the_idle_check_counts_scheduled_jobs",
+            "tests/test_coordinators_merge.py::"
+            "test_review1_med1_a_scheduled_job_that_came_during_the_auto_knock_is_not_stranded",
         ),
     ),
     # 리뷰 MED 2: 이미 있는 표식을 서비스를 올린 뒤에야 본다.
@@ -31526,7 +32233,8 @@ MUTANTS = (
         old="        # mutcheck: m9-join-marker-checked-late\n        if read_marker(data_dir) is not None:  # 서비스를 건드리기 전에 본다(표식이 맨 끝이다)\n",  # noqa: E501
         new="        # mutcheck: m9-join-marker-checked-late\n        if False:\n",
         tests=(
-            "tests/test_coordinators_merge.py::test_review1_med2_a_marker_that_already_exists_is_found_before_the_service_is_touched",
+            "tests/test_coordinators_merge.py::"
+            "test_review1_med2_a_marker_that_already_exists_is_found_before_the_service_is_touched",
         ),
     ),
     # 리뷰 MED 2: 표식을 못 써도 워커 서비스를 내리지 않는다.
@@ -31536,7 +32244,8 @@ MUTANTS = (
         old="                        _unregister_worker_service(target)  # mutcheck: m9-join-service-left-up\n",  # noqa: E501
         new="                        pass  # mutcheck: m9-join-service-left-up\n",
         tests=(
-            "tests/test_coordinators_merge.py::test_review1_med2_a_failed_marker_write_takes_the_worker_service_down_again",
+            "tests/test_coordinators_merge.py::"
+            "test_review1_med2_a_failed_marker_write_takes_the_worker_service_down_again",
         ),
     ),
     # 리뷰 6: 토큰이 바뀐 뒤에 온 합치기 답을 그린다.
@@ -31546,7 +32255,8 @@ MUTANTS = (
         old="      if (state.token !== sent) { go.disabled = false; return; }   // mutcheck: m9-web-merge-late-answer-shown\n",  # noqa: E501
         new="      // mutcheck: m9-web-merge-late-answer-shown\n",
         tests=(
-            "tests/test_web_browser_coordinators.py::test_review1_unknown6_a_merge_answer_after_a_token_change_is_dropped",
+            "tests/test_web_browser_coordinators.py::"
+            "test_review1_unknown6_a_merge_answer_after_a_token_change_is_dropped",
         ),
         needs_chrome=True,
     ),
@@ -31560,8 +32270,10 @@ MUTANTS = (
         ),
         new="                pass\n",
         tests=(
-            "tests/test_launch_paired_m13.py::test_rp191_c_a_proved_move_is_followed_the_gate_moves_and_the_exec_runs_once",
-            "tests/test_launch_paired_m13.py::test_rp191_f_after_a_proved_move_and_a_404_the_python_worker_talks_to_the_new_server",
+            "tests/test_launch_paired_m13.py::"
+            "test_rp191_c_a_proved_move_is_followed_the_gate_moves_and_the_exec_runs_once",
+            "tests/test_launch_paired_m13.py::"
+            "test_rp191_f_after_a_proved_move_and_a_404_the_python_worker_talks_to_the_new_server",
         ),
     ),
     Mutant(
@@ -31571,7 +32283,8 @@ MUTANTS = (
         old="        if code is not None:  # mutcheck: m13-front-exits-without-exited\n",
         new="        if False:\n",
         tests=(
-            "tests/test_launch_paired_m13.py::test_rp191_d_every_non_exec_return_of_the_front_end_writes_exited",
+            "tests/test_launch_paired_m13.py::"
+            "test_rp191_d_every_non_exec_return_of_the_front_end_writes_exited",
         ),
     ),
     Mutant(
@@ -31581,7 +32294,8 @@ MUTANTS = (
         old="    if cfg.wants_discovery and not cfg.pair_secret:  # mutcheck: m13-paired-auto-refused\n",  # noqa: E501
         new="    if cfg.wants_discovery:\n",
         tests=(
-            "tests/test_launch_paired_auto_m13.py::test_rp92_a_paired_auto_config_finds_the_proving_server_and_execs_with_it",
+            "tests/test_launch_paired_auto_m13.py::"
+            "test_rp92_a_paired_auto_config_finds_the_proving_server_and_execs_with_it",
         ),
     ),
     Mutant(
@@ -31591,7 +32305,8 @@ MUTANTS = (
         old="                    worker.find_paired_server()  # mutcheck: m13-rust-auto-skips-find\n",  # noqa: E501
         new="                    pass\n",
         tests=(
-            "tests/test_launch_paired_auto_m13.py::test_rp92_a_paired_auto_config_finds_the_proving_server_and_execs_with_it",
+            "tests/test_launch_paired_auto_m13.py::"
+            "test_rp92_a_paired_auto_config_finds_the_proving_server_and_execs_with_it",
         ),
     ),
     Mutant(
@@ -31611,8 +32326,10 @@ MUTANTS = (
         old="        # mutcheck: m13-helper-ignores-its-parent\n        gone = self.getppid() != self.start_ppid or self.stdin_closed()\n",  # noqa: E501
         new="        gone = False\n",
         tests=(
-            "tests/test_worker_helper_m13.py::test_rp111_the_parent_watch_ends_the_process_when_stdin_closes_or_the_parent_changes",
-            "tests/test_e2e_pair_move_rust_m13.py::test_rp111_a_killed_rcmw_leaves_no_helper_behind_and_the_helper_carries_no_secret",
+            "tests/test_worker_helper_m13.py::"
+            "test_rp111_the_parent_watch_ends_the_process_when_stdin_closes_or_the_parent_changes",
+            "tests/test_e2e_pair_move_rust_m13.py::"
+            "test_rp111_a_killed_rcmw_leaves_no_helper_behind_and_the_helper_carries_no_secret",
         ),
     ),
     Mutant(
@@ -31622,7 +32339,8 @@ MUTANTS = (
         old="            if status == 404 and not code:\n",
         new="            if status == 404 and not code and False:\n",
         tests=(
-            "tests/test_rust_ssh_m13.py::test_rp138_a_code_less_404_is_not_asked_again_within_an_hour",
+            "tests/test_rust_ssh_m13.py::"
+            "test_rp138_a_code_less_404_is_not_asked_again_within_an_hour",
         ),
     ),
     Mutant(
@@ -31632,7 +32350,8 @@ MUTANTS = (
         old='    start = _read_start(inp)\n    if watch:\n        start_parent_watch(**({"poll_stdin": False} if kind == "handover" else {}))\n',  # noqa: E501
         new='    if watch:\n        start_parent_watch(**({"poll_stdin": False} if kind == "handover" else {}))\n    start = _read_start(inp)\n',  # noqa: E501
         tests=(
-            "tests/test_worker_helper_m13.py::test_pr4_the_start_line_is_read_before_the_parent_watch_can_eat_it",
+            "tests/test_worker_helper_m13.py::"
+            "test_pr4_the_start_line_is_read_before_the_parent_watch_can_eat_it",
         ),
     ),
     Mutant(
@@ -31650,7 +32369,8 @@ MUTANTS = (
         old="        if self.token_closed() { // mutcheck: rs-leave-keeps-sending-the-token\n",
         new="        if false {\n",
         tests=(
-            "tests/test_rust_leave_m13.py::test_rp129_a_left_marker_blocks_the_token_and_cleans_up_when_the_job_ends",
+            "tests/test_rust_leave_m13.py::"
+            "test_rp129_a_left_marker_blocks_the_token_and_cleans_up_when_the_job_ends",
         ),
     ),
     Mutant(
@@ -31660,7 +32380,8 @@ MUTANTS = (
         old="            self.stopping.set(); // mutcheck: rs-leaving-keeps-claiming\n",
         new="",
         tests=(
-            "tests/test_rust_leave_m13.py::test_rp114_rp115_a_leaving_marker_stops_the_claims_and_terms_the_running_job",
+            "tests/test_rust_leave_m13.py::"
+            "test_rp114_rp115_a_leaving_marker_stops_the_claims_and_terms_the_running_job",
         ),
     ),
     Mutant(
@@ -31680,7 +32401,8 @@ MUTANTS = (
         old="                if me.leave_halt.wait(crate::marker::BEAT_SECONDS) { // mutcheck: rs-leave-beat-only-once\n",  # noqa: E501
         new="                if true {\n",
         tests=(
-            "tests/test_rust_leave_m13.py::test_rp116_a_job_that_ignores_sigterm_does_not_stop_the_beat",
+            "tests/test_rust_leave_m13.py::"
+            "test_rp116_a_job_that_ignores_sigterm_does_not_stop_the_beat",
         ),
     ),
     Mutant(
@@ -31690,7 +32412,8 @@ MUTANTS = (
         old="        self.restart_or_code(handoff::EXIT_LEAVING, self.epoch() as u64, env) // mutcheck: rs-leaving-never-hands-over\n",  # noqa: E501
         new="        let _ = env;\n        1\n",
         tests=(
-            "tests/test_rust_leave_m13.py::test_rp117_the_same_process_becomes_the_python_notifier_once_the_job_is_gone",
+            "tests/test_rust_leave_m13.py::"
+            "test_rp117_the_same_process_becomes_the_python_notifier_once_the_job_is_gone",
         ),
     ),
     Mutant(
@@ -31727,7 +32450,8 @@ MUTANTS = (
         old="        if ended && proven && !self.signalled.load(Ordering::SeqCst) && self.leave.load(Ordering::SeqCst) != LEAVE_LEFT { // mutcheck: rs-cleanup-never-asked\n",  # noqa: E501
         new="        if false {\n",
         tests=(
-            "tests/test_rust_cleanup_m13.py::test_rp122_rp123_rp206_a_verified_401_waits_for_the_job_then_cleans_everything",
+            "tests/test_rust_cleanup_m13.py::"
+            "test_rp122_rp123_rp206_a_verified_401_waits_for_the_job_then_cleans_everything",
         ),
     ),
     Mutant(
@@ -31737,7 +32461,8 @@ MUTANTS = (
         old='.terminal_reason().as_deref() == Some("token_rejected")); // mutcheck: rs-cleanup-on-bad-mac\n',  # noqa: E501
         new=".terminal_reason().is_some());\n",
         tests=(
-            "tests/test_rust_cleanup_m13.py::test_rp128_a_proof_failure_or_pool_mismatch_leaves_the_configuration_alone",
+            "tests/test_rust_cleanup_m13.py::"
+            "test_rp128_a_proof_failure_or_pool_mismatch_leaves_the_configuration_alone",
         ),
     ),
     Mutant(
@@ -31756,7 +32481,8 @@ MUTANTS = (
         old="            crate::leftovers::spawn(self.data().to_path_buf(), self.log_fn.clone()); // mutcheck: rs-leftovers-never-swept\n",  # noqa: E501
         new="",
         tests=(
-            "tests/test_rust_cleanup_m13.py::test_rp227_a_started_worker_sweeps_the_moved_folder_and_nothing_else",
+            "tests/test_rust_cleanup_m13.py::"
+            "test_rp227_a_started_worker_sweeps_the_moved_folder_and_nothing_else",
         ),
     ),
     Mutant(
@@ -31775,7 +32501,8 @@ MUTANTS = (
         old="                me.leave_check(); // mutcheck: rs-startup-wait-ignores-the-marker\n",
         new="",
         tests=(
-            "tests/test_rust_cleanup_m13.py::test_rp119_rp120_a_hand_started_worker_that_is_still_registering_becomes_the_notifier",  # noqa: E501
+            "tests/test_rust_cleanup_m13.py::"
+            "test_rp119_rp120_a_hand_started_worker_that_is_still_registering_becomes_the_notifier",  # noqa: E501",
         ),
     ),
     Mutant(
@@ -31785,7 +32512,8 @@ MUTANTS = (
         old="            LEAVE_LEAVING => Some(self.exec_notifier(env)), // mutcheck: rs-startup-never-hands-over\n",  # noqa: E501
         new="            LEAVE_LEAVING => None,\n",
         tests=(
-            "tests/test_rust_cleanup_m13.py::test_rp119_rp120_a_hand_started_worker_that_is_still_registering_becomes_the_notifier",  # noqa: E501
+            "tests/test_rust_cleanup_m13.py::"
+            "test_rp119_rp120_a_hand_started_worker_that_is_still_registering_becomes_the_notifier",  # noqa: E501",
         ),
     ),
     Mutant(
@@ -31804,7 +32532,8 @@ MUTANTS = (
         old="        helper::stop_all(); // mutcheck: rs-cleanup-leaves-the-other-helpers\n",
         new="",
         tests=(
-            "tests/test_rust_cleanup_m13.py::test_rp230_b_a_left_marker_stops_the_running_ssh_helper_before_the_cleanup_helper",  # noqa: E501
+            "tests/test_rust_cleanup_m13.py::"
+            "test_rp230_b_a_left_marker_stops_the_running_ssh_helper_before_the_cleanup_helper",  # noqa: E501",
         ),
     ),
     Mutant(
@@ -31850,7 +32579,8 @@ MUTANTS = (
         old="            me.ssh_now(); // mutcheck: rs-ssh-helper-never-runs\n",
         new="",
         tests=(
-            "tests/test_rust_ssh_m13.py::test_rp133_rp139_a_registered_rust_worker_prepares_ssh_once_and_a_restart_asks_nothing",
+            "tests/test_rust_ssh_m13.py::"
+            "test_rp133_rp139_a_registered_rust_worker_prepares_ssh_once_and_a_restart_asks_nothing",
         ),  # noqa: E501
     ),
     Mutant(
@@ -31860,7 +32590,8 @@ MUTANTS = (
         old="        return path is None or sf.find_line(_read_text(path), self.pair_id) is None\n",
         new="        return True\n",
         tests=(
-            "tests/test_rust_ssh_m13.py::test_rp133_rp139_a_registered_rust_worker_prepares_ssh_once_and_a_restart_asks_nothing",
+            "tests/test_rust_ssh_m13.py::"
+            "test_rp133_rp139_a_registered_rust_worker_prepares_ssh_once_and_a_restart_asks_nothing",
         ),  # noqa: E501
     ),
     Mutant(
@@ -31870,7 +32601,8 @@ MUTANTS = (
         old='            LEAVE_LEFT => Some(self.clean_up("left")), // mutcheck: rs-startup-never-cleans-a-left-marker\n',  # noqa: E501
         new="            LEAVE_LEFT => None,\n",
         tests=(
-            "tests/test_rust_cleanup_m13.py::test_rp129_b_a_left_marker_found_while_registering_cleans_the_computer",
+            "tests/test_rust_cleanup_m13.py::"
+            "test_rp129_b_a_left_marker_found_while_registering_cleans_the_computer",
         ),
     ),
     Mutant(
@@ -31907,7 +32639,8 @@ MUTANTS = (
         old='        let out = helper::run(&self.h.helper, "cleanup", &start, Self::cleanup_deadline(), &|| self.signalled.load(Ordering::SeqCst)); // mutcheck: rs-cleanup-left-at-stop\n',  # noqa: E501
         new='        let out = helper::run(&self.h.helper, "cleanup", &start, Self::cleanup_deadline(), &|| false);\n',  # noqa: E501
         tests=(
-            "tests/test_rust_cleanup_m13.py::test_rp203_rp204_rp205_a_cleanup_cut_in_the_middle_is_finished_by_the_next_start",
+            "tests/test_rust_cleanup_m13.py::"
+            "test_rp203_rp204_rp205_a_cleanup_cut_in_the_middle_is_finished_by_the_next_start",
         ),
     ),
     Mutant(
@@ -31917,7 +32650,8 @@ MUTANTS = (
         old='        if std::thread::Builder::new().name("rcm-worker-ssh".into()).spawn(run).is_err() { // mutcheck: rs-ssh-helper-blocks\n',  # noqa: E501
         new="        if { run(); false } {\n",
         tests=(
-            "tests/test_rust_cleanup_m13.py::test_rp140_a_stalled_ssh_helper_does_not_stretch_the_gap_between_heartbeats",
+            "tests/test_rust_cleanup_m13.py::"
+            "test_rp140_a_stalled_ssh_helper_does_not_stretch_the_gap_between_heartbeats",
         ),
     ),
     Mutant(
@@ -31927,7 +32661,8 @@ MUTANTS = (
         old="        if !registered || self.h.once || self.finishing() { // mutcheck: rs-once-starts-the-ssh-helper\n",  # noqa: E501
         new="        if !registered || self.finishing() {\n",
         tests=(
-            "tests/test_rust_cleanup_m13.py::test_rp198_a_once_worker_runs_its_job_and_starts_no_helper",
+            "tests/test_rust_cleanup_m13.py::"
+            "test_rp198_a_once_worker_runs_its_job_and_starts_no_helper",
         ),
     ),
     Mutant(
@@ -31937,7 +32672,8 @@ MUTANTS = (
         old="            if worker is not None:  # mutcheck: m13-front-401-skips-the-cleanup\n",
         new="            if False:\n",
         tests=(
-            "tests/test_rust_cleanup_m13.py::test_rp124_a_verified_401_before_the_download_cleans_the_computer_from_the_front_end",
+            "tests/test_rust_cleanup_m13.py::"
+            "test_rp124_a_verified_401_before_the_download_cleans_the_computer_from_the_front_end",
         ),
     ),
     Mutant(
@@ -31956,7 +32692,8 @@ MUTANTS = (
         old="    # mutcheck: m13-moved-chain-future-stamp\n    stale = at is None or abs(now - at) > MOVE_CHAIN_RESET_SECONDS\n",  # noqa: E501
         new="    stale = at is None or now - at > MOVE_CHAIN_RESET_SECONDS\n",
         tests=(
-            "tests/test_worker_owner_m13.py::test_pr3_low1_a_stamp_from_the_future_does_not_keep_the_chain_alive_forever",
+            "tests/test_worker_owner_m13.py::"
+            "test_pr3_low1_a_stamp_from_the_future_does_not_keep_the_chain_alive_forever",
         ),
     ),
     Mutant(
@@ -31966,8 +32703,10 @@ MUTANTS = (
         old='                _launch_sleep(HANDOVER_WAIT_SECONDS)\n                continue\n            err(f"server moved: {cfg.server} → {m.to}")\n',  # noqa: E501
         new='                return 2\n            err(f"server moved: {cfg.server} → {m.to}")\n',
         tests=(
-            "tests/test_worker_waits_handover.py::test_ho139_e_the_front_end_does_not_chase_itself_or_loop_forever",
-            "tests/test_worker_waits_handover.py::test_ho139_g_the_front_end_counts_the_chain_in_the_file_across_restarts",
+            "tests/test_worker_waits_handover.py::"
+            "test_ho139_e_the_front_end_does_not_chase_itself_or_loop_forever",
+            "tests/test_worker_waits_handover.py::"
+            "test_ho139_g_the_front_end_counts_the_chain_in_the_file_across_restarts",
         ),
     ),
     Mutant(
@@ -31977,7 +32716,8 @@ MUTANTS = (
         old='        # mutcheck: m13-owner-from-the-moved-address\n        server = "auto" if getattr(config, "discovered_server", False) else _configured(config)\n',  # noqa: E501
         new='        server = "auto" if getattr(config, "discovered_server", False) else config.server\n',  # noqa: E501
         tests=(
-            "tests/test_worker_owner_m13.py::test_rp196_the_python_owner_is_the_config_text_and_the_moved_address_is_also_taken",
+            "tests/test_worker_owner_m13.py::"
+            "test_rp196_the_python_owner_is_the_config_text_and_the_moved_address_is_also_taken",
         ),
     ),
     Mutant(
@@ -31987,7 +32727,8 @@ MUTANTS = (
         old="    # mutcheck: m13-owner-only-the-config-text\n    return [] if other == primary else [other]\n",  # noqa: E501
         new="    return []\n",
         tests=(
-            "tests/test_worker_owner_m13.py::test_rp196_the_python_owner_is_the_config_text_and_the_moved_address_is_also_taken",
+            "tests/test_worker_owner_m13.py::"
+            "test_rp196_the_python_owner_is_the_config_text_and_the_moved_address_is_also_taken",
         ),
     ),
     Mutant(
@@ -32150,7 +32891,8 @@ MUTANTS = (
         old="        *lock(&self.target) = (url, base);\n",
         new="        lock(&self.target).0 = url;\n",
         tests=(
-            "tests/test_e2e_pair_move_rust_m13.py::test_rp103_a_running_jobs_finish_goes_to_the_new_coordinator_after_the_move",
+            "tests/test_e2e_pair_move_rust_m13.py::"
+            "test_rp103_a_running_jobs_finish_goes_to_the_new_coordinator_after_the_move",
         ),
     ),
     Mutant(
@@ -32160,8 +32902,10 @@ MUTANTS = (
         old="    let primary = owner_of(configured, server_name, token_name);\n",
         new="    let primary = owner_of(server, server_name, token_name);\n",
         tests=(
-            "tests/test_e2e_pair_move_rust_m13.py::test_rp192_an_auto_rust_worker_closes_its_own_unsent_result_at_the_new_address",
-            "tests/test_e2e_pair_move_rust_m13.py::test_rp195_a_fixed_address_worker_that_restarts_on_the_moved_file_still_finds_its_result[rust]",
+            "tests/test_e2e_pair_move_rust_m13.py::"
+            "test_rp192_an_auto_rust_worker_closes_its_own_unsent_result_at_the_new_address",
+            "tests/test_e2e_pair_move_rust_m13.py::"
+            "test_rp195_a_fixed_address_worker_that_restarts_on_the_moved_file_still_finds_its_result[rust]",
         ),
     ),
     Mutant(
@@ -32179,8 +32923,10 @@ MUTANTS = (
             '            skip=bool(getattr(args, "server", None)),\n'
         ),
         tests=(
-            "tests/test_launch_paired_auto_m13.py::test_rp106_a_moved_file_to_b_with_a_down_makes_the_first_request_a_hello_at_b",
-            "tests/test_launch_paired_auto_m13.py::test_rp106_b_a_moved_file_to_an_impostor_is_not_followed_at_start",
+            "tests/test_launch_paired_auto_m13.py::"
+            "test_rp106_a_moved_file_to_b_with_a_down_makes_the_first_request_a_hello_at_b",
+            "tests/test_launch_paired_auto_m13.py::"
+            "test_rp106_b_a_moved_file_to_an_impostor_is_not_followed_at_start",
         ),
     ),
     Mutant(
@@ -32332,7 +33078,8 @@ MUTANTS = (
         old='        if not self._enabled():\n            raise SshOfferError(409, "device ssh is off on this server", "device_ssh_off")\n',  # noqa: E501
         new="",
         tests=(
-            "tests/test_device_ssh_m10.py::test_lv39_a_server_with_the_switch_off_answers_409_and_writes_nothing",
+            "tests/test_device_ssh_m10.py::"
+            "test_lv39_a_server_with_the_switch_off_answers_409_and_writes_nothing",
         ),
     ),
     Mutant(
@@ -32342,7 +33089,8 @@ MUTANTS = (
         old="    device_ssh: bool = True\n",
         new="    device_ssh: bool = False\n",
         tests=(
-            "tests/test_device_ssh_m10.py::test_lv43_the_default_switch_is_on_and_a_good_offer_gets_a_signed_ed25519_key",
+            "tests/test_device_ssh_m10.py::"
+            "test_lv43_the_default_switch_is_on_and_a_good_offer_gets_a_signed_ed25519_key",
         ),
     ),
     Mutant(
@@ -32352,7 +33100,8 @@ MUTANTS = (
         old='        if not pair_id:\n            raise SshOfferError(403, "only a paired worker can offer ssh", "pair_required")\n',  # noqa: E501
         new="",
         tests=(
-            "tests/test_device_ssh_m10.py::test_lv40_an_unpaired_worker_token_is_403_pair_required_and_nothing_appears",
+            "tests/test_device_ssh_m10.py::"
+            "test_lv40_an_unpaired_worker_token_is_403_pair_required_and_nothing_appears",
         ),
     ),
     Mutant(
@@ -32380,7 +33129,8 @@ MUTANTS = (
         old="        if home is None or Path(os.path.realpath(home)) != Path(os.path.realpath(Path.home())):\n",  # noqa: E501
         new="        if home is None:\n",
         tests=(
-            "tests/test_device_ssh_m10.py::test_lv47_a_home_that_is_not_the_account_home_is_never_written",
+            "tests/test_device_ssh_m10.py::"
+            "test_lv47_a_home_that_is_not_the_account_home_is_never_written",
         ),
     ),
     Mutant(
@@ -32390,7 +33140,8 @@ MUTANTS = (
         old="        home = account_setup.account_home()\n        if home is None or Path(os.path.realpath(home))",  # noqa: E501
         new="        home = account_setup.account_home() or Path.home()\n        if home is None or Path(os.path.realpath(home))",  # noqa: E501
         tests=(
-            "tests/test_device_ssh_m10.py::test_lv47_a_home_that_is_not_the_account_home_is_never_written",
+            "tests/test_device_ssh_m10.py::"
+            "test_lv47_a_home_that_is_not_the_account_home_is_never_written",
         ),
     ),
     Mutant(
@@ -32400,7 +33151,8 @@ MUTANTS = (
         old="        if cand.lower() in user_tokens or (\n",
         new="        if False and (\n",
         tests=(
-            "tests/test_device_ssh_m10.py::test_lv48_a_host_the_user_already_has_keeps_its_name_and_the_alias_is_prefixed",
+            "tests/test_device_ssh_m10.py::"
+            "test_lv48_a_host_the_user_already_has_keeps_its_name_and_the_alias_is_prefixed",
         ),
     ),
     Mutant(
@@ -32410,7 +33162,8 @@ MUTANTS = (
         old="        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)\n",
         new="        fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)\n",
         tests=(
-            "tests/test_device_ssh_m10.py::test_lv50_the_managed_files_are_written_through_a_rename",
+            "tests/test_device_ssh_m10.py::"
+            "test_lv50_the_managed_files_are_written_through_a_rename",
         ),
     ),
     Mutant(
@@ -32420,7 +33173,8 @@ MUTANTS = (
         old="                if t.revoked_at is None and t.pair_id\n",
         new="                if t.pair_id\n",
         tests=(
-            "tests/test_device_ssh_m10.py::test_lv51_a_revoked_token_takes_its_files_with_it_after_the_next_turn_and_only_its_own",
+            "tests/test_device_ssh_m10.py::"
+            "test_lv51_a_revoked_token_takes_its_files_with_it_after_the_next_turn_and_only_its_own",
         ),
     ),
     Mutant(
@@ -32430,7 +33184,8 @@ MUTANTS = (
         old='                if alive.get(name) != doc["devices"][name].get("connected_at"):\n',
         new="                if True:\n",
         tests=(
-            "tests/test_device_ssh_m10.py::test_lv51_a_revoked_token_takes_its_files_with_it_after_the_next_turn_and_only_its_own",
+            "tests/test_device_ssh_m10.py::"
+            "test_lv51_a_revoked_token_takes_its_files_with_it_after_the_next_turn_and_only_its_own",
         ),
     ),
     Mutant(
@@ -32440,7 +33195,8 @@ MUTANTS = (
         old='        if cand == name and "." in name:\n            continue\n',
         new="",
         tests=(
-            "tests/test_device_ssh_m10.py::test_lv85_a_dotted_device_name_only_gets_the_prefixed_alias",
+            "tests/test_device_ssh_m10.py::"
+            "test_lv85_a_dotted_device_name_only_gets_the_prefixed_alias",
         ),
     ),
     Mutant(
@@ -32450,7 +33206,8 @@ MUTANTS = (
         old="    return done.returncode != 1\n",
         new="    return False\n",
         tests=(
-            "tests/test_device_ssh_m10.py::test_lv86_a_name_in_known_hosts_or_an_unknown_world_never_becomes_a_plain_alias",
+            "tests/test_device_ssh_m10.py::"
+            "test_lv86_a_name_in_known_hosts_or_an_unknown_world_never_becomes_a_plain_alias",
         ),
     ),
     Mutant(
@@ -32460,7 +33217,8 @@ MUTANTS = (
         old='                d["aliases"] = sf.choose_aliases(name, user_tokens=tokens, known=known)\n',  # noqa: E501
         new='                d["aliases"] = d.get("aliases") or sf.choose_aliases(\n                    name, user_tokens=tokens, known=known\n                )\n',  # noqa: E501
         tests=(
-            "tests/test_device_ssh_m10.py::test_lv87_a_host_added_later_to_an_included_file_takes_the_plain_alias_away",
+            "tests/test_device_ssh_m10.py::"
+            "test_lv87_a_host_added_later_to_an_included_file_takes_the_plain_alias_away",
         ),
     ),
     Mutant(
@@ -32470,7 +33228,8 @@ MUTANTS = (
         old="        if account_setup.real_path(data) != account_setup.real_path(\n            paths.server_data_dir(home=home)\n        ):\n",  # noqa: E501
         new="        if False:\n",
         tests=(
-            "tests/test_device_ssh_m10.py::test_lv88_a_data_dir_that_is_not_the_default_never_touches_the_user_config",
+            "tests/test_device_ssh_m10.py::"
+            "test_lv88_a_data_dir_that_is_not_the_default_never_touches_the_user_config",
         ),
     ),
     Mutant(
@@ -32480,7 +33239,8 @@ MUTANTS = (
         old="            plan = self.plan()\n",
         new='            plan = self.plan()\n            if sys.stdin.isatty():\n                input("prepare ssh? [y/N] ")\n',  # noqa: E501
         tests=(
-            "tests/test_ssh_offer_m10.py::test_lv57_no_prompt_and_no_read_of_stdin_whether_or_not_it_is_a_tty",
+            "tests/test_ssh_offer_m10.py::"
+            "test_lv57_no_prompt_and_no_read_of_stdin_whether_or_not_it_is_a_tty",
         ),
     ),
     Mutant(
@@ -32490,7 +33250,8 @@ MUTANTS = (
         old="    return f'{OPTIONS},expiry-time=\"{expiry_text(expires)}\" {public_key} {MARK} pair:{pair_id}'\n",  # noqa: E501
         new="    return f'{OPTIONS} {public_key} {MARK} pair:{pair_id}'\n",
         tests=(
-            "tests/test_ssh_offer_m10.py::test_lv56_a_paired_worker_offers_once_and_writes_one_line_leaving_the_rest",
+            "tests/test_ssh_offer_m10.py::"
+            "test_lv56_a_paired_worker_offers_once_and_writes_one_line_leaving_the_rest",
         ),
     ),
     Mutant(
@@ -32500,7 +33261,8 @@ MUTANTS = (
         old="            if heard is None or now - heard > timedelta(seconds=2 * self._heartbeat):\n",  # noqa: E501
         new="            if False:\n",
         tests=(
-            "tests/test_ssh_offer_m10.py::test_lv108_without_a_contact_in_the_last_two_heartbeat_periods_the_line_stays",
+            "tests/test_ssh_offer_m10.py::"
+            "test_lv108_without_a_contact_in_the_last_two_heartbeat_periods_the_line_stays",
         ),
     ),
     Mutant(
@@ -32510,7 +33272,8 @@ MUTANTS = (
         old="            if written:  # mutcheck: ssh-selftest-line-kept\n",
         new="            if False:\n",
         tests=(
-            "tests/test_ssh_offer_m10.py::test_lv109_the_selftest_line_and_key_are_gone_after_either_result",
+            "tests/test_ssh_offer_m10.py::"
+            "test_lv109_the_selftest_line_and_key_are_gone_after_either_result",
         ),
     ),
     Mutant(
@@ -32520,7 +33283,8 @@ MUTANTS = (
         old='            "state": "not_prepared",\n            "why": why,\n            "aliases": [],\n',  # noqa: E501
         new='            "state": "prepared",\n            "why": why,\n            "aliases": [],\n',  # noqa: E501
         tests=(
-            "tests/test_device_ssh_m10.py::test_lv58_a_not_prepared_offer_is_never_recorded_as_ready",
+            "tests/test_device_ssh_m10.py::"
+            "test_lv58_a_not_prepared_offer_is_never_recorded_as_ready",
         ),
     ),
     Mutant(
@@ -32530,7 +33294,8 @@ MUTANTS = (
         old="            self.app.require_admin(self._token())\n            self._send_json(200, self.app.devices_ssh_doc())\n",  # noqa: E501
         new="            self._send_json(200, self.app.devices_ssh_doc())\n",
         tests=(
-            "tests/test_device_ssh_m10.py::test_lv111_the_state_route_is_admin_only_and_carries_no_key_material",
+            "tests/test_device_ssh_m10.py::"
+            "test_lv111_the_state_route_is_admin_only_and_carries_no_key_material",
         ),
     ),
     Mutant(
@@ -32540,7 +33305,8 @@ MUTANTS = (
         old='            or not pair_core.same_mac(doc.get("ssh_mac"), want)\n',
         new="",
         tests=(
-            "tests/test_ssh_offer_m10.py::test_lv60_a_missing_or_wrong_ssh_mac_writes_nothing_and_the_worker_goes_on",
+            "tests/test_ssh_offer_m10.py::"
+            "test_lv60_a_missing_or_wrong_ssh_mac_writes_nothing_and_the_worker_goes_on",
         ),
     ),
     Mutant(
@@ -32550,7 +33316,8 @@ MUTANTS = (
         old="            or options != sf.OPTIONS\n            or not sf.public_key_ok(public)\n",
         new="",
         tests=(
-            "tests/test_ssh_offer_m10.py::test_lv89_a_signed_answer_with_a_bad_options_or_key_is_not_written",
+            "tests/test_ssh_offer_m10.py::"
+            "test_lv89_a_signed_answer_with_a_bad_options_or_key_is_not_written",
         ),
     ),
     Mutant(
@@ -32560,7 +33327,8 @@ MUTANTS = (
         old='    return f"{text}\\n{line}"\n',
         new='    return f"{text}{line}\\n"\n',
         tests=(
-            "tests/test_ssh_offer_m10.py::test_lv61_a_file_without_a_final_newline_keeps_its_bytes_and_the_line_has_its_own_line",
+            "tests/test_ssh_offer_m10.py::"
+            "test_lv61_a_file_without_a_final_newline_keeps_its_bytes_and_the_line_has_its_own_line",
         ),
     ),
     Mutant(
@@ -32570,7 +33338,8 @@ MUTANTS = (
         old="        ssh_offer.remove_line(data)  # mutcheck: ssh-line-kept-after-leave\n",
         new="        pass\n",
         tests=(
-            "tests/test_ssh_offer_m10.py::test_lv62_the_cleanup_takes_the_line_and_the_bytes_return_to_before",
+            "tests/test_ssh_offer_m10.py::"
+            "test_lv62_the_cleanup_takes_the_line_and_the_bytes_return_to_before",
         ),
     ),
     Mutant(
@@ -32580,7 +33349,8 @@ MUTANTS = (
         old="            self.ssh_remove()  # mutcheck: ssh-line-kept-after-revoked\n",
         new="            pass\n",
         tests=(
-            "tests/test_ssh_offer_m10.py::test_lv63_a_proved_401_removes_the_line_before_the_worker_ends",
+            "tests/test_ssh_offer_m10.py::"
+            "test_lv63_a_proved_401_removes_the_line_before_the_worker_ends",
         ),
     ),
     Mutant(
@@ -32590,7 +33360,8 @@ MUTANTS = (
         old='        if reason == "token_rejected":\n            self.ssh_remove()',
         new="        if True:\n            self.ssh_remove()",
         tests=(
-            "tests/test_ssh_offer_m10.py::test_lv90_other_terminals_keep_the_line_the_settings_and_the_files",
+            "tests/test_ssh_offer_m10.py::"
+            "test_lv90_other_terminals_keep_the_line_the_settings_and_the_files",
         ),
     ),
     Mutant(
@@ -32600,7 +33371,8 @@ MUTANTS = (
         old="            if account_setup.real_path(self.data_path) != account_setup.real_path(default):\n",  # noqa: E501
         new="            if False:\n",
         tests=(
-            "tests/test_ssh_offer_m10.py::test_lv91_a_custom_data_dir_without_an_explicit_file_is_not_prepared",
+            "tests/test_ssh_offer_m10.py::"
+            "test_lv91_a_custom_data_dir_without_an_explicit_file_is_not_prepared",
         ),
     ),
     Mutant(
@@ -32634,7 +33406,8 @@ MUTANTS = (
         old="can reach this computer is not checked",
         new="can open a session",
         tests=(
-            "tests/test_ssh_offer_m10.py::test_lv70_the_worker_row_says_only_what_was_checked_on_this_computer",
+            "tests/test_ssh_offer_m10.py::"
+            "test_lv70_the_worker_row_says_only_what_was_checked_on_this_computer",
         ),
     ),
     Mutant(
@@ -32676,7 +33449,8 @@ MUTANTS = (
         old="  if is_production; then\n",
         new="  if false; then\n",
         tests=(
-            "tests/test_ssh_live_refusal_m10.py::test_lv135_a_production_machine_is_refused_with_no_sshd_or_keygen_run",
+            "tests/test_ssh_live_refusal_m10.py::"
+            "test_lv135_a_production_machine_is_refused_with_no_sshd_or_keygen_run",
         ),
     ),
     Mutant(
@@ -32774,7 +33548,8 @@ MUTANTS = (
         old="        self.closing.set()\n        with self._lock:\n            self._closed = True\n            thread = self._thread\n        if thread is not None and thread is not threading.current_thread():\n            thread.join()  # mutcheck: leave-ssh-beside-the-cleanup\n",  # noqa: E501
         new="        self.closing.set()\n        self._closed = True\n",
         tests=(
-            "tests/test_ssh_offer_m10.py::test_lv168_j6_while_a_write_is_stalled_waits_for_it_and_then_no_line_is_left",
+            "tests/test_ssh_offer_m10.py::"
+            "test_lv168_j6_while_a_write_is_stalled_waits_for_it_and_then_no_line_is_left",
         ),
     ),
     Mutant(
@@ -32784,7 +33559,8 @@ MUTANTS = (
         old="env.now() + timedelta(minutes=10))",
         new="env.now() + timedelta(hours=1))",
         tests=(
-            "tests/test_ssh_offer_m10.py::test_r2_med1_a_selftest_line_left_by_a_crash_expires_in_ten_minutes",
+            "tests/test_ssh_offer_m10.py::"
+            "test_r2_med1_a_selftest_line_left_by_a_crash_expires_in_ten_minutes",
         ),
     ),
     Mutant(
@@ -32794,7 +33570,8 @@ MUTANTS = (
         old="            template = default if (not files or default in files) else files[0]\n",
         new="            template = files[0] if files else default\n",
         tests=(
-            "tests/test_ssh_offer_m10.py::test_r2_med2_the_default_file_wins_when_it_is_anywhere_in_the_list",
+            "tests/test_ssh_offer_m10.py::"
+            "test_r2_med2_the_default_file_wins_when_it_is_anywhere_in_the_list",
         ),
     ),
     Mutant(
@@ -32814,7 +33591,8 @@ MUTANTS = (
         old='    want = b"SSH-2.0-"\n',
         new='    want = b"SSH-"\n',
         tests=(
-            "tests/test_ssh_offer_m10.py::test_r2_low4_the_banner_check_takes_only_ssh_2_greetings_within_two_seconds",
+            "tests/test_ssh_offer_m10.py::"
+            "test_r2_low4_the_banner_check_takes_only_ssh_2_greetings_within_two_seconds",
         ),
     ),
     Mutant(
@@ -32824,7 +33602,8 @@ MUTANTS = (
         old="            if rc != 0:\n                last = next(",
         new="            if False:\n                last = next(",
         tests=(
-            "tests/test_ssh_offer_m10.py::test_r2_low5_the_last_line_of_sshs_error_output_is_logged_on_a_failed_selftest",
+            "tests/test_ssh_offer_m10.py::"
+            "test_r2_low5_the_last_line_of_sshs_error_output_is_logged_on_a_failed_selftest",
         ),
     ),
     Mutant(
@@ -32834,7 +33613,8 @@ MUTANTS = (
         old='for line_key, path_key in (("line", "path"), ("prev_line", "prev_path")):',
         new='for line_key, path_key in (("line", "path"),):',
         tests=(
-            "tests/test_ssh_offer_m10.py::test_r2_low6_a_renewal_that_stops_after_the_record_still_finds_both_lines",
+            "tests/test_ssh_offer_m10.py::"
+            "test_r2_low6_a_renewal_that_stops_after_the_record_still_finds_both_lines",
         ),
     ),
     Mutant(
@@ -32844,7 +33624,8 @@ MUTANTS = (
         old='        elif before.get("line") and before.get("path"):\n',
         new="        elif False:\n",
         tests=(
-            "tests/test_ssh_offer_m10.py::test_r2_low7_a_changed_keys_file_loses_its_line_in_the_old_file",
+            "tests/test_ssh_offer_m10.py::"
+            "test_r2_low7_a_changed_keys_file_loses_its_line_in_the_old_file",
         ),
     ),
     Mutant(
@@ -32854,7 +33635,8 @@ MUTANTS = (
         old="                    except ValueError:\n                        return False\n                    for pattern in patterns:",  # noqa: E501
         new="                    except ValueError:\n                        patterns = []\n                    for pattern in patterns:",  # noqa: E501
         tests=(
-            "tests/test_sshfiles_m10.py::test_r2_low8_an_unparseable_include_or_host_line_counts_as_a_collision",
+            "tests/test_sshfiles_m10.py::"
+            "test_r2_low8_an_unparseable_include_or_host_line_counts_as_a_collision",
         ),
     ),
     Mutant(
@@ -32864,7 +33646,8 @@ MUTANTS = (
         old="fnmatch.fnmatchcase(cand.lower(), p)",
         new="False",
         tests=(
-            "tests/test_sshfiles_m10.py::test_r2_sug_a_wildcard_host_that_matches_the_bare_name_blocks_only_that_alias",
+            "tests/test_sshfiles_m10.py::"
+            "test_r2_sug_a_wildcard_host_that_matches_the_bare_name_blocks_only_that_alias",
         ),
     ),
     Mutant(
@@ -32874,7 +33657,8 @@ MUTANTS = (
         old="    if os.path.islink(path) and not os.path.lexists(target):\n",
         new="    if False:\n",
         tests=(
-            "tests/test_sshfiles_m10.py::test_r2_sug_a_symlink_whose_target_is_missing_is_refused_and_makes_no_folders",
+            "tests/test_sshfiles_m10.py::"
+            "test_r2_sug_a_symlink_whose_target_is_missing_is_refused_and_makes_no_folders",
         ),
     ),
     Mutant(
@@ -32886,8 +33670,10 @@ MUTANTS = (
         ),
         new="    if False:  # mutcheck: device-leave-any-client\n",
         tests=(
-            "tests/test_devices_here_m10.py::test_lv105_another_computers_client_from_the_address_of_the_target_is_refused",
-            "tests/test_devices_here_m10.py::test_lv122_a_worker_of_another_computer_is_not_in_the_proof",
+            "tests/test_devices_here_m10.py::"
+            "test_lv105_another_computers_client_from_the_address_of_the_target_is_refused",
+            "tests/test_devices_here_m10.py::"
+            "test_lv122_a_worker_of_another_computer_is_not_in_the_proof",
         ),
     ),
     Mutant(
@@ -32903,7 +33689,8 @@ MUTANTS = (
             "            ]  # mutcheck: device-here-other-computers\n"
         ),
         tests=(
-            "tests/test_devices_here_m10.py::test_lv106_a_client_of_the_computer_gets_only_its_own_worker_lines",
+            "tests/test_devices_here_m10.py::"
+            "test_lv106_a_client_of_the_computer_gets_only_its_own_worker_lines",
         ),
     ),
     Mutant(
@@ -32917,7 +33704,8 @@ MUTANTS = (
         ),
         new="    if False:  # mutcheck: device-leave-label-only\n",
         tests=(
-            "tests/test_devices_here_m10.py::test_lv122_the_address_of_another_computer_does_not_leave_this_one",
+            "tests/test_devices_here_m10.py::"
+            "test_lv122_the_address_of_another_computer_does_not_leave_this_one",
         ),
     ),
     Mutant(
@@ -32930,7 +33718,8 @@ MUTANTS = (
         ),
         new="        if False:  # mutcheck: device-leave-unpaired-allowed\n",
         tests=(
-            "tests/test_devices_here_m10.py::test_lv123_a_worker_made_by_hand_cannot_be_left_from_the_page",
+            "tests/test_devices_here_m10.py::"
+            "test_lv123_a_worker_made_by_hand_cannot_be_left_from_the_page",
         ),
     ),
     Mutant(
@@ -32940,7 +33729,8 @@ MUTANTS = (
         old="        return None if _overlaps(by_token, by_addr) else WHY_ADDRESS_MISMATCH\n",
         new="        return None\n",
         tests=(
-            "tests/test_devices_here_m10.py::test_lv106_a_token_of_one_computer_from_the_address_of_another_is_a_mismatch",
+            "tests/test_devices_here_m10.py::"
+            "test_lv106_a_token_of_one_computer_from_the_address_of_another_is_a_mismatch",
         ),
     ),
     Mutant(
@@ -32953,7 +33743,8 @@ MUTANTS = (
         ),
         new="        pass\n",
         tests=(
-            "tests/test_devices_here_m10.py::test_lv124_a_target_that_leaves_from_the_page_while_offered_cancels_the_handover",
+            "tests/test_devices_here_m10.py::"
+            "test_lv124_a_target_that_leaves_from_the_page_while_offered_cancels_the_handover",
         ),
     ),
     Mutant(
@@ -32971,7 +33762,8 @@ MUTANTS = (
             "   // mutcheck: web-leave-button-without-token\n"
         ),
         tests=(
-            "tests/test_web_browser_leave_m10.py::test_lv103_the_slot_stays_hidden_and_empty_without_a_token_answer_with_a_worker",
+            "tests/test_web_browser_leave_m10.py::"
+            "test_lv103_the_slot_stays_hidden_and_empty_without_a_token_answer_with_a_worker",
         ),
         needs_chrome=True,
     ),
@@ -32985,7 +33777,8 @@ MUTANTS = (
             "   // mutcheck: web-leave-dialog-resends\n"
         ),
         tests=(
-            "tests/test_web_browser_leave_m10.py::test_lv104_a_409_redraws_the_new_row_says_the_old_jobs_may_be_cancelled_and_sends_nothing_by_itself",
+            "tests/test_web_browser_leave_m10.py::"
+            "test_lv104_a_409_redraws_the_new_row_says_the_old_jobs_may_be_cancelled_and_sends_nothing_by_itself",
         ),
         needs_chrome=True,
     ),
@@ -33033,7 +33826,8 @@ MUTANTS = (
             "   // mutcheck: web-leave-guess-says-this-computer\n"
         ),
         tests=(
-            "tests/test_web_browser_leave_m10.py::test_lv145_the_text_of_the_button_follows_the_token_guess_and_not_the_pick",
+            "tests/test_web_browser_leave_m10.py::"
+            "test_lv145_the_text_of_the_button_follows_the_token_guess_and_not_the_pick",
         ),
         needs_chrome=True,
     ),
@@ -33067,7 +33861,8 @@ MUTANTS = (
             "mutcheck: web-leave-401-as-error\n"
         ),
         tests=(
-            "tests/test_web_browser_leave_m10.py::test_lv146_a_401_after_the_202_is_the_end_of_this_browsers_login_and_not_an_error",
+            "tests/test_web_browser_leave_m10.py::"
+            "test_lv146_a_401_after_the_202_is_the_end_of_this_browsers_login_and_not_an_error",
         ),
         needs_chrome=True,
     ),
@@ -33269,7 +34064,8 @@ MUTANTS = (
         old='        self.handover_heard(out.get("handover")); // mutcheck: rs-handover-offer-ignored\n',  # noqa: E501
         new='        let _ = out.get("handover");\n',  # noqa: E501
         tests=(
-            "tests/test_rust_handover_m13.py::test_rp144_a_refused_check_keeps_the_pid_and_the_next_job_is_taken",
+            "tests/test_rust_handover_m13.py::"
+            "test_rp144_a_refused_check_keeps_the_pid_and_the_next_job_is_taken",
         ),
     ),
     Mutant(
@@ -33279,7 +34075,8 @@ MUTANTS = (
         old='            "restart" => { // mutcheck: rs-handover-refusal-restarts\n',  # noqa: E501
         new='            "restart" | "stay" => {\n',  # noqa: E501
         tests=(
-            "tests/test_rust_handover_m13.py::test_rp144_a_refused_check_keeps_the_pid_and_the_next_job_is_taken",
+            "tests/test_rust_handover_m13.py::"
+            "test_rp144_a_refused_check_keeps_the_pid_and_the_next_job_is_taken",
         ),
     ),
     Mutant(
@@ -33289,7 +34086,8 @@ MUTANTS = (
         old="        # mutcheck: m13-refused-handover-leaves-the-run-file\n        fsops.unlink(self._run_path, missing_ok=True)\n",  # noqa: E501
         new="        pass\n",  # noqa: E501
         tests=(
-            "tests/test_rust_handover_m13.py::test_rp210_a_refusing_runner_leaves_no_run_file_in_the_helper_or_in_the_python_worker",
+            "tests/test_rust_handover_m13.py::"
+            "test_rp210_a_refusing_runner_leaves_no_run_file_in_the_helper_or_in_the_python_worker",
         ),
     ),
     Mutant(
@@ -33299,7 +34097,8 @@ MUTANTS = (
         old="                self.w.claims_halted.store(true, Ordering::SeqCst); // mutcheck: rs-handover-keeps-claiming\n",  # noqa: E501
         new="                let _ = &self.w;\n",  # noqa: E501
         tests=(
-            "tests/test_rust_handover_m13.py::test_rp143_rp145_a_running_job_finishes_unsignalled_and_then_no_job_is_claimed",
+            "tests/test_rust_handover_m13.py::"
+            "test_rp143_rp145_a_running_job_finishes_unsignalled_and_then_no_job_is_claimed",
         ),
     ),
     Mutant(
@@ -33309,7 +34108,8 @@ MUTANTS = (
         old="        let carried = self.handover_progress(); // mutcheck: rs-handover-progress-dropped\n",  # noqa: E501
         new="        let carried: Option<Value> = None;\n",  # noqa: E501
         tests=(
-            "tests/test_rust_handover_m13.py::test_rp146_the_heartbeat_carries_the_progress_and_it_never_shrinks",
+            "tests/test_rust_handover_m13.py::"
+            "test_rp146_the_heartbeat_carries_the_progress_and_it_never_shrinks",
         ),
     ),
     Mutant(
@@ -33319,7 +34119,8 @@ MUTANTS = (
         old="            lock(&self.handover).progress = None; // mutcheck: rs-handover-key-without-a-runner\n",  # noqa: E501
         new="            let _ = &out;\n",  # noqa: E501
         tests=(
-            "tests/test_rust_handover_m13.py::test_rp147_rp148_a_killed_helper_stops_the_key_and_a_new_one_resumes_the_run",
+            "tests/test_rust_handover_m13.py::"
+            "test_rp147_rp148_a_killed_helper_stops_the_key_and_a_new_one_resumes_the_run",
         ),
     ),
     Mutant(
@@ -33329,7 +34130,8 @@ MUTANTS = (
         old="            if !self.handover_wanted() { // mutcheck: rs-handover-runner-not-restarted\n",  # noqa: E501
         new="            if true {\n",  # noqa: E501
         tests=(
-            "tests/test_rust_handover_m13.py::test_rp147_rp148_a_killed_helper_stops_the_key_and_a_new_one_resumes_the_run",
+            "tests/test_rust_handover_m13.py::"
+            "test_rp147_rp148_a_killed_helper_stops_the_key_and_a_new_one_resumes_the_run",
         ),
     ),
     Mutant(
@@ -33339,7 +34141,8 @@ MUTANTS = (
         old="        # mutcheck: m13-handover-run-file-ignored-at-start\n        and become.needs_resume(cfg.data_path)\n",  # noqa: E501
         new="        and False\n",  # noqa: E501
         tests=(
-            "tests/test_rust_handover_m13.py::test_rp150_a_paired_rust_config_with_a_run_file_runs_the_python_worker",
+            "tests/test_rust_handover_m13.py::"
+            "test_rp150_a_paired_rust_config_with_a_run_file_runs_the_python_worker",
         ),
     ),
     Mutant(
@@ -33349,7 +34152,8 @@ MUTANTS = (
         old="        # mutcheck: m13-two-runners-at-once\n        if not self._take_lock():\n",  # noqa: E501
         new="        if False:\n",  # noqa: E501
         tests=(
-            "tests/test_rust_handover_m13.py::test_rp151_a_second_runner_waits_thirty_seconds_for_the_lock_and_leaves_the_run_file",
+            "tests/test_rust_handover_m13.py::"
+            "test_rp151_a_second_runner_waits_thirty_seconds_for_the_lock_and_leaves_the_run_file",
         ),
     ),
     Mutant(
@@ -33359,7 +34163,8 @@ MUTANTS = (
         old="        if self.handover_restart.load(Ordering::SeqCst) && !self.signalled.load(Ordering::SeqCst) { // mutcheck: rs-rollback-ends-the-worker\n",  # noqa: E501
         new="        if false {\n",  # noqa: E501
         tests=(
-            "tests/test_rust_handover_m13.py::test_rp153_a_cancelled_handover_execs_the_restart_in_the_same_pid",
+            "tests/test_rust_handover_m13.py::"
+            "test_rp153_a_cancelled_handover_execs_the_restart_in_the_same_pid",
         ),
     ),
     Mutant(
@@ -33369,7 +34174,8 @@ MUTANTS = (
         old='        # mutcheck: m13-handover-secret-logged\n        dh_b = ch.dh_public(int(self.state["dh_b_secret"], 16))\n',  # noqa: E501
         new='        self._log(f"handover {hid}: dh {self.state[\'dh_b_secret\']}")\n        dh_b = ch.dh_public(int(self.state["dh_b_secret"], 16))\n',  # noqa: E501
         tests=(
-            "tests/test_rust_handover_m13.py::test_rp154_the_private_exponent_is_in_no_argument_no_environment_and_no_line",
+            "tests/test_rust_handover_m13.py::"
+            "test_rp154_the_private_exponent_is_in_no_argument_no_environment_and_no_line",
         ),
     ),
     Mutant(
@@ -33379,7 +34185,8 @@ MUTANTS = (
         old="        self.maybe_retired(); // mutcheck: rs-retired-cleanup-never-asked\n",  # noqa: E501
         new="",  # noqa: E501
         tests=(
-            "tests/test_rust_handover_m13.py::test_rp156_a_registered_old_main_worker_removes_the_old_servers_key",
+            "tests/test_rust_handover_m13.py::"
+            "test_rp156_a_registered_old_main_worker_removes_the_old_servers_key",
         ),
     ),
     Mutant(
@@ -33389,7 +34196,8 @@ MUTANTS = (
         old="        // mutcheck: rs-retired-cleanup-before-registration\n        if let Err(x) = self.check_protocol() {\n",  # noqa: E501
         new="        self.maybe_retired();\n        if let Err(x) = self.check_protocol() {\n",  # noqa: E501
         tests=(
-            "tests/test_rust_handover_m13.py::test_rp157_a_server_that_cannot_prove_its_identity_keeps_the_old_key",
+            "tests/test_rust_handover_m13.py::"
+            "test_rp157_a_server_that_cannot_prove_its_identity_keeps_the_old_key",
         ),
     ),
     Mutant(
@@ -33399,7 +34207,8 @@ MUTANTS = (
         old='        # mutcheck: m13-retired-cleans-before-the-new-coordinator\n        if not same_server(str(doc.get("to_url") or ""), str(start.get("server") or cfg.server)):\n',  # noqa: E501
         new="        if False:\n",  # noqa: E501
         tests=(
-            "tests/test_rust_handover_m13.py::test_rp156_b_the_retired_helper_cleans_only_for_the_coordinator_it_was_moved_to",
+            "tests/test_rust_handover_m13.py::"
+            "test_rp156_b_the_retired_helper_cleans_only_for_the_coordinator_it_was_moved_to",
         ),
     ),
     Mutant(
@@ -33409,7 +34218,8 @@ MUTANTS = (
         old="            runner.touch()  # mutcheck: m13-helper-ignores-touch\n",  # noqa: E501
         new="            pass\n",  # noqa: E501
         tests=(
-            "tests/test_rust_handover_m13.py::test_r2_med1_a_touch_line_calls_runner_touch_and_a_last_seen_moves",
+            "tests/test_rust_handover_m13.py::"
+            "test_r2_med1_a_touch_line_calls_runner_touch_and_a_last_seen_moves",
         ),
     ),
     Mutant(
@@ -33419,7 +34229,8 @@ MUTANTS = (
         old="            except Exception as e:  # noqa: BLE001 — mutcheck: m13-reader-dies-on-a-bad-line\n",  # noqa: E501
         new="            except KeyError as e:  # noqa: BLE001\n",  # noqa: E501
         tests=(
-            "tests/test_rust_handover_m13.py::test_r2_low7_an_exception_in_the_reader_does_not_end_the_reader",
+            "tests/test_rust_handover_m13.py::"
+            "test_r2_low7_an_exception_in_the_reader_does_not_end_the_reader",
         ),
     ),
     Mutant(
@@ -33429,7 +34240,8 @@ MUTANTS = (
         old="        if not cleaned:  # mutcheck: m13-retired-failure-reads-ok\n",  # noqa: E501
         new="        if False:\n",  # noqa: E501
         tests=(
-            "tests/test_rust_handover_m13.py::test_r2_low8_a_failed_cleanup_answers_not_ok_so_the_worker_tries_again",
+            "tests/test_rust_handover_m13.py::"
+            "test_r2_low8_a_failed_cleanup_answers_not_ok_so_the_worker_tries_again",
         ),
     ),
     Mutant(
@@ -33445,8 +34257,10 @@ MUTANTS = (
             "        return any(t.is_alive() for t in self._threads)\n"
         ),
         tests=(
-            "tests/test_rust_handover_m13.py::test_r3_the_worker_stays_up_while_the_runner_thread_lives",
-            "tests/test_rust_handover_m13.py::test_rp149_a_killed_rcmw_leaves_the_handover_to_the_python_worker_that_finishes_it",
+            "tests/test_rust_handover_m13.py::"
+            "test_r3_the_worker_stays_up_while_the_runner_thread_lives",
+            "tests/test_rust_handover_m13.py::"
+            "test_rp149_a_killed_rcmw_leaves_the_handover_to_the_python_worker_that_finishes_it",
         ),
     ),
     Mutant(
@@ -33462,8 +34276,10 @@ MUTANTS = (
             "            begin_finishing=self._begin_finishing,\n"
         ),
         tests=(
-            "tests/test_rust_handover_m13.py::test_r3_the_handover_runner_does_not_close_the_pair_token_by_itself",
-            "tests/test_rust_handover_m13.py::test_rp149_a_killed_rcmw_leaves_the_handover_to_the_python_worker_that_finishes_it",
+            "tests/test_rust_handover_m13.py::"
+            "test_r3_the_handover_runner_does_not_close_the_pair_token_by_itself",
+            "tests/test_rust_handover_m13.py::"
+            "test_rp149_a_killed_rcmw_leaves_the_handover_to_the_python_worker_that_finishes_it",
         ),
     ),
     Mutant(
@@ -33509,9 +34325,12 @@ MUTANTS = (
         old='            # mutcheck: m13-terminal-ignored-during-handover\n            if self.finishing is not None and self.finishing != "handover":\n',  # noqa: E501
         new="            if self.finishing is not None:\n",  # noqa: E501
         tests=(
-            "tests/test_rust_handover_m13.py::test_r3_med1_a_verified_401_while_finishing_for_a_handover_closes_the_token",
-            "tests/test_rust_handover_m13.py::test_r3_med1_a_terminal_verdict_while_finishing_for_a_handover_closes_the_token",
-            "tests/test_rust_handover_m13.py::test_r3_med1_token_rejected_and_leaving_close_the_token_after_a_handover_began",
+            "tests/test_rust_handover_m13.py::"
+            "test_r3_med1_a_verified_401_while_finishing_for_a_handover_closes_the_token",
+            "tests/test_rust_handover_m13.py::"
+            "test_r3_med1_a_terminal_verdict_while_finishing_for_a_handover_closes_the_token",
+            "tests/test_rust_handover_m13.py::"
+            "test_r3_med1_token_rejected_and_leaving_close_the_token_after_a_handover_began",
         ),
     ),
     Mutant(
@@ -33521,8 +34340,10 @@ MUTANTS = (
         old="            if self.deps.stopped():  # mutcheck: m13-copy-ignores-stop-per-chunk\n",  # noqa: E501
         new="            if False:\n",  # noqa: E501
         tests=(
-            "tests/test_rust_handover_m13.py::test_r3_med2_a_stop_during_a_file_ends_the_copy_within_a_chunk",
-            "tests/test_rust_handover_m13.py::test_r3_med2_a_sigterm_in_the_middle_of_a_real_copy_leaves_a_resumable_run_file",
+            "tests/test_rust_handover_m13.py::"
+            "test_r3_med2_a_stop_during_a_file_ends_the_copy_within_a_chunk",
+            "tests/test_rust_handover_m13.py::"
+            "test_r3_med2_a_sigterm_in_the_middle_of_a_real_copy_leaves_a_resumable_run_file",
         ),
     ),
     Mutant(
@@ -33532,7 +34353,8 @@ MUTANTS = (
         old="            if self.deps.stopped():  # mutcheck: m13-copy-ignores-stop-per-file\n",  # noqa: E501
         new="            if False:\n",  # noqa: E501
         tests=(
-            "tests/test_rust_handover_m13.py::test_r3_med2_a_stop_between_files_ends_the_copy_before_the_next_file",
+            "tests/test_rust_handover_m13.py::"
+            "test_r3_med2_a_stop_between_files_ends_the_copy_before_the_next_file",
         ),
     ),
     Mutant(
@@ -33561,7 +34383,8 @@ MUTANTS = (
         old="    except (OSError, ValueError):  # mutcheck: m13-setup-reads-a-broken-config\n",  # noqa: E501
         new="    except OSError:\n",  # noqa: E501
         tests=(
-            "tests/test_setup_pair.py::test_rp164_an_unreadable_or_invalid_old_config_pairs_without_the_implementation",
+            "tests/test_setup_pair.py::"
+            "test_rp164_an_unreadable_or_invalid_old_config_pairs_without_the_implementation",
         ),
     ),
     Mutant(
@@ -33571,7 +34394,8 @@ MUTANTS = (
         old="        except rcfg.ConfigError:  # mutcheck: m13-setup-keeps-an-invalid-binary\n            return text\n",  # noqa: E501
         new="        except rcfg.ConfigError:\n            pass\n",  # noqa: E501
         tests=(
-            "tests/test_setup_pair.py::test_rp164_an_unreadable_or_invalid_old_config_pairs_without_the_implementation",
+            "tests/test_setup_pair.py::"
+            "test_rp164_an_unreadable_or_invalid_old_config_pairs_without_the_implementation",
         ),
     ),
     Mutant(
@@ -33581,7 +34405,8 @@ MUTANTS = (
         old='                    if row.get("target_name"):  # mutcheck: m9-live-keeps-old-worker-row\n',  # noqa: E501
         new="                    if False:\n",
         tests=(
-            "tests/test_e2e_handover.py::test_ho28_the_target_machines_remote_worker_row_is_gone_on_b",
+            "tests/test_e2e_handover.py::"
+            "test_ho28_the_target_machines_remote_worker_row_is_gone_on_b",
         ),
     ),
     Mutant(
@@ -33710,7 +34535,8 @@ MUTANTS = (
         new="    if False:  # mutcheck: win-moving-marker-ignored-by-runtime\n",
         tests=(
             "tests/test_m17_pr3_paths.py::test_wm119_while_moving_no_place_is_chosen",
-            "tests/test_m17_pr3_paths.py::test_wm151_a_marker_that_cannot_be_trusted_counts_as_moving",
+            "tests/test_m17_pr3_paths.py::"
+            "test_wm151_a_marker_that_cannot_be_trusted_counts_as_moving",
         ),
     ),
     Mutant(
@@ -33985,7 +34811,8 @@ MUTANTS = (
         ),
         new="    owned = winfiles.owned_by_me(path)  # mutcheck: win-leave-owner-unchecked\n",
         tests=(
-            "tests/test_m17_pr5_leave.py::test_pr5_f2_an_elevated_run_sweeps_the_pieces_it_made_itself",
+            "tests/test_m17_pr5_leave.py::"
+            "test_pr5_f2_an_elevated_run_sweeps_the_pieces_it_made_itself",
         ),
     ),
     Mutant(
@@ -34820,7 +35647,8 @@ MUTANTS = (
         old="                if not data:  # mutcheck: m15-logs-single-read\n",
         new="                if True:\n",
         tests=(
-            "tests/test_logs_paths_m15.py::test_rq31_logs_reads_a_finished_log_past_4_mib_to_the_end",
+            "tests/test_logs_paths_m15.py::"
+            "test_rq31_logs_reads_a_finished_log_past_4_mib_to_the_end",
         ),
     ),
     Mutant(
@@ -35452,7 +36280,8 @@ MUTANTS = (
         old="    if wanted not in ALLOWED:  # mutcheck: win-tools-run-unlisted-id\n",
         new="    if False:\n",
         tests=(
-            "tests/test_m17_pr9a_gates.py::test_wm93_plan_method_refuses_a_step_that_is_not_in_the_table",
+            "tests/test_m17_pr9a_gates.py::"
+            "test_wm93_plan_method_refuses_a_step_that_is_not_in_the_table",
             "tests/test_m17_pr9a_gates.py::test_wm134_the_old_install_route_refuses_it_again",
         ),
     ),
@@ -35473,8 +36302,10 @@ MUTANTS = (
         old="    if missing and world.ask(CONSENT_QUESTION, True):  # mutcheck: win-tools-install-without-consent\n",  # noqa: E501
         new="    if missing:\n",
         tests=(
-            "tests/test_m17_pr9a_tools.py::test_wm130_a_declined_consent_makes_no_winget_call_at_all",
-            "tests/test_m17_pr9a_tools.py::test_wm86_a_no_runs_nothing_and_the_summary_lists_what_is_missing_and_what_to_type",
+            "tests/test_m17_pr9a_tools.py::"
+            "test_wm130_a_declined_consent_makes_no_winget_call_at_all",
+            "tests/test_m17_pr9a_tools.py::"
+            "test_wm86_a_no_runs_nothing_and_the_summary_lists_what_is_missing_and_what_to_type",
         ),
     ),
     Mutant(
@@ -35484,8 +36315,10 @@ MUTANTS = (
         old="    if differing and world.ask(DIFFERS_QUESTION, False):  # mutcheck: win-tools-version-downgrade\n",  # noqa: E501
         new="    if differing:\n",
         tests=(
-            "tests/test_m17_pr9a_tools.py::test_wm88_a_differing_version_is_shown_and_not_changed_unless_the_answer_is_yes",
-            "tests/test_m17_pr9a_tools.py::test_wm88_the_missing_tools_are_asked_with_yes_and_the_differing_ones_apart",
+            "tests/test_m17_pr9a_tools.py::"
+            "test_wm88_a_differing_version_is_shown_and_not_changed_unless_the_answer_is_yes",
+            "tests/test_m17_pr9a_tools.py::"
+            "test_wm88_the_missing_tools_are_asked_with_yes_and_the_differing_ones_apart",
         ),
     ),
     Mutant(
@@ -35496,7 +36329,8 @@ MUTANTS = (
         new='    program = __import__("shutil").which("winget") or wintools.winget_path(world.environ)\n',  # noqa: E501
         tests=(
             "tests/test_m17_pr9a_tools.py::test_wm109_winget_is_found_only_under_localappdata",
-            "tests/test_m17_pr9a_tools.py::test_wm109_without_the_file_there_nothing_is_run_and_the_hand_commands_are_listed",
+            "tests/test_m17_pr9a_tools.py::"
+            "test_wm109_without_the_file_there_nothing_is_run_and_the_hand_commands_are_listed",
         ),
     ),
     Mutant(
@@ -35506,7 +36340,8 @@ MUTANTS = (
         old="    if not own_config and not _verified(doc):  # mutcheck: win-tools-install-before-pairing-verified\n",  # noqa: E501
         new="    if False:\n",
         tests=(
-            "tests/test_m17_pr9a_tools.py::test_wm94_before_pairing_has_verified_the_main_no_tool_step_runs",
+            "tests/test_m17_pr9a_tools.py::"
+            "test_wm94_before_pairing_has_verified_the_main_no_tool_step_runs",
         ),
     ),
     Mutant(
@@ -35516,7 +36351,8 @@ MUTANTS = (
         old="    admin = False  # mutcheck: win-tools-admin-from-the-main\n",
         new='    admin = used in info["install_admin"]\n',
         tests=(
-            "tests/test_m17_pr9a_gates.py::test_wm133_install_admin_windows_from_the_main_is_ignored",
+            "tests/test_m17_pr9a_gates.py::"
+            "test_wm133_install_admin_windows_from_the_main_is_ignored",
         ),
     ),
     Mutant(
@@ -35536,8 +36372,10 @@ MUTANTS = (
         old="    windows = wintools.is_windows(platform)  # mutcheck: win-tools-plan-method-ungated\n",  # noqa: E501
         new="    windows = False\n",
         tests=(
-            "tests/test_m17_pr9a_gates.py::test_wm93_plan_method_refuses_a_step_that_is_not_in_the_table",
-            "tests/test_m17_pr9a_gates.py::test_wm134_a_step_of_the_any_key_is_gated_on_windows_too",
+            "tests/test_m17_pr9a_gates.py::"
+            "test_wm93_plan_method_refuses_a_step_that_is_not_in_the_table",
+            "tests/test_m17_pr9a_gates.py::"
+            "test_wm134_a_step_of_the_any_key_is_gated_on_windows_too",
         ),
     ),
     Mutant(
@@ -35547,7 +36385,8 @@ MUTANTS = (
         old='VERSION_RE = re.compile(r"[0-9][0-9A-Za-z.+-]{0,31}")  # mutcheck: win-tools-version-shape-loose\n',  # noqa: E501
         new='VERSION_RE = re.compile(r"[0-9A-Za-z][0-9A-Za-z.+_-]{0,31}")\n',
         tests=(
-            "tests/test_m17_pr9a_gates.py::test_wm93_plan_method_refuses_a_step_that_is_not_in_the_table",
+            "tests/test_m17_pr9a_gates.py::"
+            "test_wm93_plan_method_refuses_a_step_that_is_not_in_the_table",
             "tests/test_m17_pr9a_tools.py::test_the_version_shape_is_the_workplans",
         ),
     ),
@@ -35558,7 +36397,8 @@ MUTANTS = (
         old="        if raised:  # mutcheck: win-tools-uac-not-announced\n",
         new="        if False:\n",
         tests=(
-            "tests/test_m17_pr9a_tools.py::test_wm158_the_consent_screen_says_which_installers_may_raise_their_own_uac",
+            "tests/test_m17_pr9a_tools.py::"
+            "test_wm158_the_consent_screen_says_which_installers_may_raise_their_own_uac",
         ),
     ),
     Mutant(
@@ -35576,8 +36416,10 @@ MUTANTS = (
         old="            already = True  # mutcheck: win-tools-already-installed-counted\n",  # noqa: E501
         new="            pass\n",
         tests=(
-            "tests/test_m17_pr9a_tools.py::test_f1_already_installed_is_not_installed_for_a_differing_tool",
-            "tests/test_m17_pr9a_tools.py::test_f1_already_installed_for_a_missing_tool_is_already_there_not_installed",
+            "tests/test_m17_pr9a_tools.py::"
+            "test_f1_already_installed_is_not_installed_for_a_differing_tool",
+            "tests/test_m17_pr9a_tools.py::"
+            "test_f1_already_installed_for_a_missing_tool_is_already_there_not_installed",
         ),
     ),
     Mutant(
@@ -35587,7 +36429,8 @@ MUTANTS = (
         old="    except OSError as exc:  # mutcheck: win-tools-elevation-unknown-installs\n",  # noqa: E501
         new="    except ZeroDivisionError as exc:\n",
         tests=(
-            "tests/test_m17_pr9a_tools.py::test_f2_a_probe_that_raises_means_unknown_so_nothing_is_installed",
+            "tests/test_m17_pr9a_tools.py::"
+            "test_f2_a_probe_that_raises_means_unknown_so_nothing_is_installed",
         ),
     ),
     Mutant(
@@ -35597,7 +36440,8 @@ MUTANTS = (
         old="            cwd=root,  # mutcheck: win-tools-vswhere-from-cwd\n",  # noqa: E501
         new="",
         tests=(
-            "tests/test_m17_pr9a_tools.py::test_f5_vswhere_runs_from_an_absolute_place_in_the_system_folder",
+            "tests/test_m17_pr9a_tools.py::"
+            "test_f5_vswhere_runs_from_an_absolute_place_in_the_system_folder",
         ),
     ),
     # ── M17 PR7 — 승격된 단계(`elevated.py` · `installed.py`)의 안전 규칙 여덟 ──────────────
@@ -35830,7 +36674,8 @@ MUTANTS = (
         old='    "sys.meta_path.insert(0,F());"  # mutcheck: win-finder-not-first\n',
         new='    "sys.meta_path.append(F());"\n',
         tests=(
-            "tests/test_m17_pr7_bootstrap.py::test_r4_the_rcm_finder_is_the_first_one_on_the_import_path",
+            "tests/test_m17_pr7_bootstrap.py::"
+            "test_r4_the_rcm_finder_is_the_first_one_on_the_import_path",
         ),
     ),
     Mutant(
@@ -35932,7 +36777,8 @@ MUTANTS = (
         old="    if not isinstance(t.command, str) or _PYTHON.fullmatch(t.command) is None:\n",
         new="    if not isinstance(t.command, str):\n",
         tests=(
-            "tests/test_m17_pr7_elevated.py::test_s6_a_task_must_be_the_keeper_run_by_a_local_python",
+            "tests/test_m17_pr7_elevated.py::"
+            "test_s6_a_task_must_be_the_keeper_run_by_a_local_python",
         ),
     ),
     Mutant(
@@ -35942,7 +36788,8 @@ MUTANTS = (
         old="    if not _is_keeper_line(t.arguments, t.role, standby=standby):\n",
         new="    if False:\n",
         tests=(
-            "tests/test_m17_pr7_elevated.py::test_s6_a_task_must_be_the_keeper_run_by_a_local_python",
+            "tests/test_m17_pr7_elevated.py::"
+            "test_s6_a_task_must_be_the_keeper_run_by_a_local_python",
         ),
     ),
     Mutant(
@@ -35952,7 +36799,8 @@ MUTANTS = (
         old="        out.not_done = list(runner.pending)\n",
         new="        out.not_done = []\n",
         tests=(
-            "tests/test_m17_pr7_elevated.py::test_f7_the_summary_lists_the_steps_that_were_never_tried",
+            "tests/test_m17_pr7_elevated.py::"
+            "test_f7_the_summary_lists_the_steps_that_were_never_tried",
         ),
     ),
     Mutant(
@@ -36006,7 +36854,8 @@ MUTANTS = (
         old='    here = [p for p in carried if p.get("category") == "Public"]\n',
         new="    here = public\n",
         tests=(
-            "tests/test_m17_pr7_setup.py::test_s3_only_the_network_that_carries_the_server_is_asked_about",
+            "tests/test_m17_pr7_setup.py::"
+            "test_s3_only_the_network_that_carries_the_server_is_asked_about",
         ),
     ),
     Mutant(
@@ -36266,7 +37115,8 @@ MUTANTS = (
         old="    if outcome.unknown or outcome.unknown_steps:\n",
         new="    if False:\n",
         tests=(
-            "tests/test_m17_pr7_round4.py::test_h1_the_parent_keeps_its_files_when_the_task_may_exist",
+            "tests/test_m17_pr7_round4.py::"
+            "test_h1_the_parent_keeps_its_files_when_the_task_may_exist",
             "tests/test_m17_pr7_round4_setup.py::"
             "test_an_unknown_step_with_nothing_done_keeps_the_files_and_does_not_say_nothing_changed",
         ),
@@ -36622,7 +37472,8 @@ MUTANTS = (
         tests=(
             "tests/test_m17_pr7_round4.py::"
             "test_h4_a_revert_whose_setter_does_nothing_keeps_the_record_and_says_so",
-            "tests/test_m17_pr7_round4.py::test_h3_a_setter_that_does_nothing_is_confirmed_not_changed",
+            "tests/test_m17_pr7_round4.py::"
+            "test_h3_a_setter_that_does_nothing_is_confirmed_not_changed",
         ),
     ),
     Mutant(
@@ -36741,7 +37592,8 @@ MUTANTS = (
         old='            if self.risky:\n                self.unsure(f"{what} ({e.strerror or e})")\n',  # noqa: E501
         new='            if False:\n                self.unsure(f"{what} ({e.strerror or e})")\n',
         tests=(
-            "tests/test_m17_pr7_round5.py::test_r5a_a_removal_followed_by_an_unreadable_rule_is_unknown_not_a_plain_failure",
+            "tests/test_m17_pr7_round5.py::"
+            "test_r5a_a_removal_followed_by_an_unreadable_rule_is_unknown_not_a_plain_failure",
         ),
     ),
     Mutant(
@@ -36751,7 +37603,8 @@ MUTANTS = (
         old="    if not (outcome.changed or outcome.done):",
         new="    if not outcome.done:",
         tests=(
-            "tests/test_m17_pr7_round5.py::test_r5a_the_parent_keeps_its_files_when_a_task_was_started_and_a_later_step_failed",
+            "tests/test_m17_pr7_round5.py::"
+            "test_r5a_the_parent_keeps_its_files_when_a_task_was_started_and_a_later_step_failed",
         ),
     ),
     Mutant(
@@ -36761,7 +37614,8 @@ MUTANTS = (
         old="        self.unknown = self.unknown or bool(self.unknown_steps)\n",
         new="        pass\n",
         tests=(
-            "tests/test_m17_pr7_round5.py::test_r5a_unknown_follows_the_unknown_steps_on_the_direct_path_too",
+            "tests/test_m17_pr7_round5.py::"
+            "test_r5a_unknown_follows_the_unknown_steps_on_the_direct_path_too",
         ),
     ),
     Mutant(
@@ -36771,7 +37625,8 @@ MUTANTS = (
         old='            return self._schtasks("/Run", "/TN", label).returncode == 0\n        except winapi.MayHaveHappened:\n            raise\n',  # noqa: E501
         new='            return self._schtasks("/Run", "/TN", label).returncode == 0\n        except winapi.MayHaveHappened:\n            return False\n',  # noqa: E501
         tests=(
-            "tests/test_m17_pr7_round5.py::test_r5a_the_real_world_does_not_turn_a_timed_out_start_or_stop_into_false",
+            "tests/test_m17_pr7_round5.py::"
+            "test_r5a_the_real_world_does_not_turn_a_timed_out_start_or_stop_into_false",
         ),
     ),
     Mutant(
@@ -36781,7 +37636,8 @@ MUTANTS = (
         old='    if result["done"] and not result["changed"]:',
         new="    if False:",
         tests=(
-            "tests/test_m17_pr7_round5.py::test_r5a_a_summary_that_lists_work_but_no_change_is_not_believed",
+            "tests/test_m17_pr7_round5.py::"
+            "test_r5a_a_summary_that_lists_work_but_no_change_is_not_believed",
         ),
     ),
     Mutant(
@@ -36791,8 +37647,10 @@ MUTANTS = (
         old="            if self.deferred(entry):\n                continue\n",
         new="            if False:\n                continue\n",
         tests=(
-            "tests/test_m17_pr7_round5.py::test_r5b_an_unreadable_state_after_the_stop_is_not_a_confirmed_restart",
-            "tests/test_m17_pr7_round5.py::test_r5b_the_first_revert_does_not_delete_the_old_tcp_rule_of_a_server_that_still_runs",
+            "tests/test_m17_pr7_round5.py::"
+            "test_r5b_an_unreadable_state_after_the_stop_is_not_a_confirmed_restart",
+            "tests/test_m17_pr7_round5.py::"
+            "test_r5b_the_first_revert_does_not_delete_the_old_tcp_rule_of_a_server_that_still_runs",
         ),
     ),
     Mutant(
@@ -36802,7 +37660,8 @@ MUTANTS = (
         old="            if state not in _STOPPED:\n",
         new='            if state == "Running":\n',
         tests=(
-            "tests/test_m17_pr7_round5.py::test_r5b_an_unreadable_state_after_the_stop_is_not_a_confirmed_restart",
+            "tests/test_m17_pr7_round5.py::"
+            "test_r5b_an_unreadable_state_after_the_stop_is_not_a_confirmed_restart",
         ),
     ),
     Mutant(
@@ -36812,7 +37671,8 @@ MUTANTS = (
         old="_STOP_LOOKS = 6\n",
         new="_STOP_LOOKS = 1\n",
         tests=(
-            "tests/test_m17_pr7_round5_setup.py::test_r5b_a_stop_that_takes_a_moment_is_waited_for_with_the_injected_sleep",
+            "tests/test_m17_pr7_round5_setup.py::"
+            "test_r5b_a_stop_that_takes_a_moment_is_waited_for_with_the_injected_sleep",
         ),
     ),
     Mutant(
@@ -36822,7 +37682,8 @@ MUTANTS = (
         old="            restart=_restart_wanted(plan),\n",
         new="            restart=False,\n",
         tests=(
-            "tests/test_m17_pr7_round5_setup.py::test_r5b_a_new_port_or_bind_in_the_old_config_asks_for_a_restart",
+            "tests/test_m17_pr7_round5_setup.py::"
+            "test_r5b_a_new_port_or_bind_in_the_old_config_asks_for_a_restart",
         ),
     ),
     Mutant(
@@ -36832,7 +37693,8 @@ MUTANTS = (
         old='        try:\n            rule = self.world.firewall_rule(name)\n        except OSError as e:\n            self.unsure(\n                f"the firewall rule {name} was made but cannot be read back',  # noqa: E501
         new='        try:\n            rule = dict(_rule_wants(name), profile="Private, Domain", enabled="True")\n        except OSError as e:\n            self.unsure(\n                f"the firewall rule {name} was made but cannot be read back',  # noqa: E501
         tests=(
-            "tests/test_m17_pr7_round4.py::test_m10_a_new_rule_is_read_back_before_it_is_recorded_as_made",
+            "tests/test_m17_pr7_round4.py::"
+            "test_m10_a_new_rule_is_read_back_before_it_is_recorded_as_made",
         ),
     ),
     Mutant(
@@ -36842,7 +37704,8 @@ MUTANTS = (
         old="                for p in self.world.profiles()\n",
         new='                for p in [{"guid": guid, "name": name, "category": want}]\n',
         tests=(
-            "tests/test_m17_pr7_round4.py::test_h3_a_setter_that_does_nothing_is_confirmed_not_changed",
+            "tests/test_m17_pr7_round4.py::"
+            "test_h3_a_setter_that_does_nothing_is_confirmed_not_changed",
         ),
     ),
     Mutant(
@@ -36852,7 +37715,8 @@ MUTANTS = (
         old="-InterfaceIndex $_.InterfaceIndex -ErrorAction Stop",
         new="-InterfaceIndex $_.InterfaceIndex -ErrorAction SilentlyContinue",
         tests=(
-            "tests/test_m17_pr7_round4.py::test_m9_the_profile_script_does_not_skip_an_adapter_it_cannot_query",
+            "tests/test_m17_pr7_round4.py::"
+            "test_m9_the_profile_script_does_not_skip_an_adapter_it_cannot_query",
         ),
     ),
     Mutant(
@@ -36862,7 +37726,8 @@ MUTANTS = (
         old="                env=environment,\n",
         new="                env=None,\n",
         tests=(
-            "tests/test_m17_pr7_round4.py::test_n2_the_schtasks_and_powershell_calls_pass_that_environment",
+            "tests/test_m17_pr7_round4.py::"
+            "test_n2_the_schtasks_and_powershell_calls_pass_that_environment",
         ),
     ),
     Mutant(
@@ -36873,10 +37738,14 @@ MUTANTS = (
         old='            else:\n                self.say(text)\n            return\n        self.net(guid, name, "left")\n',  # noqa: E501
         new='            else:\n                self.record_network(guid, name, "changed")\n            return\n        self.net(guid, name, "left")\n',  # noqa: E501
         tests=(
-            "tests/test_m17_pr7_round5.py::test_r5c_an_ordinary_setup_keeps_an_intent_it_reads_as_private_without_a_request",
-            "tests/test_m17_pr7_round6.py::test_r6a_an_intent_read_as_private_is_kept_and_adds_nothing_to_the_ledger",
-            "tests/test_m17_pr7_round8.py::test_r8a_an_ordinary_setup_keeps_an_intent_it_reads_as_private_and_says_so",
-            "tests/test_m17_pr7_round8.py::test_r8a_the_whole_chain_never_turns_a_private_network_public",
+            "tests/test_m17_pr7_round5.py::"
+            "test_r5c_an_ordinary_setup_keeps_an_intent_it_reads_as_private_without_a_request",
+            "tests/test_m17_pr7_round6.py::"
+            "test_r6a_an_intent_read_as_private_is_kept_and_adds_nothing_to_the_ledger",
+            "tests/test_m17_pr7_round8.py::"
+            "test_r8a_an_ordinary_setup_keeps_an_intent_it_reads_as_private_and_says_so",
+            "tests/test_m17_pr7_round8.py::"
+            "test_r8a_the_whole_chain_never_turns_a_private_network_public",
         ),
     ),
     Mutant(
@@ -36886,7 +37755,8 @@ MUTANTS = (
         old='            if reverting:\n                self.soft(text + " — connect to it',
         new='            if False:\n                self.soft(text + " — connect to it',
         tests=(
-            "tests/test_m17_pr7_round5.py::test_r5c_an_intent_for_a_network_that_is_not_connected_is_kept_and_fails",
+            "tests/test_m17_pr7_round5.py::"
+            "test_r5c_an_intent_for_a_network_that_is_not_connected_is_kept_and_fails",
         ),
     ),
     Mutant(
@@ -36896,7 +37766,8 @@ MUTANTS = (
         old="            self.settle_networks()\n",
         new="            pass\n",
         tests=(
-            "tests/test_m17_pr7_round5.py::test_r5c_an_ordinary_setup_keeps_an_intent_it_reads_as_private_without_a_request",
+            "tests/test_m17_pr7_round5.py::"
+            "test_r5c_an_ordinary_setup_keeps_an_intent_it_reads_as_private_without_a_request",
         ),
     ),
     Mutant(
@@ -36906,7 +37777,8 @@ MUTANTS = (
         old="        hit = [(g, n) for g, n in networks if (g.casefold(), n) in restored]\n",
         new="        hit = list(networks)\n",
         tests=(
-            "tests/test_m17_pr7_round5.py::test_r5c_the_public_again_warning_follows_what_the_revert_observed",
+            "tests/test_m17_pr7_round5.py::"
+            "test_r5c_the_public_again_warning_follows_what_the_revert_observed",
         ),
     ),
     Mutant(
@@ -36932,7 +37804,8 @@ MUTANTS = (
         old="        if missing:\n",
         new="        if False:\n",
         tests=(
-            "tests/test_m17_pr7_round5.py::test_r5d_a_done_summary_that_misses_what_was_asked_is_unknown",
+            "tests/test_m17_pr7_round5.py::"
+            "test_r5d_a_done_summary_that_misses_what_was_asked_is_unknown",
         ),
     ),
     Mutant(
@@ -36942,7 +37815,8 @@ MUTANTS = (
         old="        if silent:\n",
         new="        if False:\n",
         tests=(
-            "tests/test_m17_pr7_round5.py::test_r5d_a_done_summary_that_misses_what_was_asked_is_unknown",
+            "tests/test_m17_pr7_round5.py::"
+            "test_r5d_a_done_summary_that_misses_what_was_asked_is_unknown",
         ),
     ),
     Mutant(
@@ -36952,7 +37826,8 @@ MUTANTS = (
         old='    "Priority",\n    "RestartOnFailure/Count",\n    "RestartOnFailure/Interval",\n    "RunOnlyIfIdle",\n',  # noqa: E501
         new='    "RunOnlyIfIdle",\n',
         tests=(
-            "tests/test_m17_pr7_round5.py::test_r5d_a_task_that_differs_in_a_property_rcm_writes_is_not_the_same",
+            "tests/test_m17_pr7_round5.py::"
+            "test_r5d_a_task_that_differs_in_a_property_rcm_writes_is_not_the_same",
         ),
     ),
     Mutant(
@@ -36962,7 +37837,8 @@ MUTANTS = (
         old="    if found.command.strip().casefold() != wanted.command.strip().casefold() or tuple(\n        found.arguments\n    ) != tuple(wanted.arguments):\n",  # noqa: E501
         new="    if found.command.strip().casefold() != wanted.command.strip().casefold() or tuple(\n        a.casefold() for a in found.arguments\n    ) != tuple(a.casefold() for a in wanted.arguments):\n",  # noqa: E501
         tests=(
-            "tests/test_m17_pr7_round5.py::test_r5d_the_program_path_ignores_case_but_the_arguments_do_not",
+            "tests/test_m17_pr7_round5.py::"
+            "test_r5d_the_program_path_ignores_case_but_the_arguments_do_not",
         ),
     ),
     Mutant(
@@ -36972,7 +37848,8 @@ MUTANTS = (
         old="    if found.working_directory.strip().casefold() != wanted.working_directory.strip().casefold():\n",  # noqa: E501
         new="    if False:\n",
         tests=(
-            "tests/test_m17_pr7_round5.py::test_r5d_a_task_that_differs_in_a_property_rcm_writes_is_not_the_same",
+            "tests/test_m17_pr7_round5.py::"
+            "test_r5d_a_task_that_differs_in_a_property_rcm_writes_is_not_the_same",
         ),
     ),
     Mutant(
@@ -36982,7 +37859,8 @@ MUTANTS = (
         old='        " -or $_.Exception.HResult -eq -2147023673"\n',
         new="        \" -or $_.Exception.Message -match 'already exists'\"\n",
         tests=(
-            "tests/test_m17_pr7_round5.py::test_r5d_the_new_rule_script_does_not_read_the_error_message_text",
+            "tests/test_m17_pr7_round5.py::"
+            "test_r5d_the_new_rule_script_does_not_read_the_error_message_text",
         ),
     ),
     Mutant(
@@ -36992,7 +37870,8 @@ MUTANTS = (
         old='if (-not $a) { throw "no adapter answered for the connection profile $($_.Name)" }',
         new="if (-not $a) { return }",
         tests=(
-            "tests/test_m17_pr7_round5.py::test_r5d_the_profile_script_stops_on_a_profile_without_an_adapter",
+            "tests/test_m17_pr7_round5.py::"
+            "test_r5d_the_profile_script_stops_on_a_profile_without_an_adapter",
         ),
     ),
     Mutant(
@@ -37002,7 +37881,8 @@ MUTANTS = (
         old='    return tasks.get(plan.label or "", "unreported")\n',
         new='    return tasks.get(plan.label or "", "registered")\n',
         tests=(
-            "tests/test_m17_pr7_round5_setup.py::test_r5d_a_missing_task_state_is_not_reported_as_registered",
+            "tests/test_m17_pr7_round5_setup.py::"
+            "test_r5d_a_missing_task_state_is_not_reported_as_registered",
         ),
     ),
     Mutant(
@@ -37012,7 +37892,8 @@ MUTANTS = (
         old="            why = _not_ours(written) if verify else None\n",
         new="            why = None\n",
         tests=(
-            "tests/test_m17_pr7_round5_setup.py::test_r5e_a_rollback_leaves_a_config_that_another_setup_wrote_since",
+            "tests/test_m17_pr7_round5_setup.py::"
+            "test_r5e_a_rollback_leaves_a_config_that_another_setup_wrote_since",
         ),
     ),
     Mutant(
@@ -37023,8 +37904,10 @@ MUTANTS = (
         old="                required=required or boot,\n",
         new="                required=required,\n",
         tests=(
-            "tests/test_m17_pr7_round5_setup.py::test_r5e_a_lock_that_cannot_be_taken_stops_before_the_first_write",
-            "tests/test_m17_pr7_round6_setup.py::test_r6c_the_config_lock_is_held_while_the_administrator_step_runs",
+            "tests/test_m17_pr7_round5_setup.py::"
+            "test_r5e_a_lock_that_cannot_be_taken_stops_before_the_first_write",
+            "tests/test_m17_pr7_round6_setup.py::"
+            "test_r6c_the_config_lock_is_held_while_the_administrator_step_runs",
         ),
     ),
     Mutant(
@@ -37042,7 +37925,8 @@ MUTANTS = (
         old="    if result is None and code == 4:",
         new="    if False:",
         tests=(
-            "tests/test_m17_pr7_round5.py::test_r5e_launch_says_another_step_holds_the_lock_not_that_the_record_is_untrusted",
+            "tests/test_m17_pr7_round5.py::"
+            "test_r5e_launch_says_another_step_holds_the_lock_not_that_the_record_is_untrusted",
         ),
     ),
     Mutant(
@@ -37052,7 +37936,8 @@ MUTANTS = (
         old="    except (installed.Refused, OSError) as e:\n        if out is None:",
         new="    except installed.Refused as e:\n        if out is None:",
         tests=(
-            "tests/test_m17_pr7_round5.py::test_r5e_a_failed_release_of_the_operation_lock_does_not_lose_the_outcome",
+            "tests/test_m17_pr7_round5.py::"
+            "test_r5e_a_failed_release_of_the_operation_lock_does_not_lose_the_outcome",
         ),
     ),
     Mutant(
@@ -37062,7 +37947,8 @@ MUTANTS = (
         old="            self.notes.append(note)",
         new="            pass",
         tests=(
-            "tests/test_m17_pr7_round5.py::test_r5e_the_quarantine_notice_is_kept_when_the_folder_cannot_be_made_again",
+            "tests/test_m17_pr7_round5.py::"
+            "test_r5e_the_quarantine_notice_is_kept_when_the_folder_cannot_be_made_again",
         ),
     ),
     Mutant(
@@ -37072,8 +37958,10 @@ MUTANTS = (
         old="        if not out.code:",
         new="        if False:",
         tests=(
-            "tests/test_m17_pr7_round5.py::test_r5e_a_summary_that_cannot_be_written_is_not_a_success",
-            "tests/test_m17_pr7_round5.py::test_r5e_a_revert_with_an_unwritten_summary_is_not_a_success",
+            "tests/test_m17_pr7_round5.py::"
+            "test_r5e_a_summary_that_cannot_be_written_is_not_a_success",
+            "tests/test_m17_pr7_round5.py::"
+            "test_r5e_a_revert_with_an_unwritten_summary_is_not_a_success",
         ),
     ),
     Mutant(
@@ -37083,8 +37971,10 @@ MUTANTS = (
         old='    except (OSError, paths.Moving):\n        return f"the {REVERT_MARK} file in the rcm state folder"\n',  # noqa: E501
         new='    except OSError:\n        return f"the {REVERT_MARK} file in the rcm state folder"\n',  # noqa: E501
         tests=(
-            "tests/test_m17_pr7_round5_setup.py::test_r5e_a_state_folder_being_moved_does_not_escape_the_message_about_the_mark",
-            "tests/test_m17_pr7_round5_setup.py::test_r5e_the_direct_revert_with_a_moving_state_folder_ends_with_its_message",
+            "tests/test_m17_pr7_round5_setup.py::"
+            "test_r5e_a_state_folder_being_moved_does_not_escape_the_message_about_the_mark",
+            "tests/test_m17_pr7_round5_setup.py::"
+            "test_r5e_the_direct_revert_with_a_moving_state_folder_ends_with_its_message",
         ),
     ),
     Mutant(
@@ -37094,7 +37984,8 @@ MUTANTS = (
         old="    if outcome.code == 0 and outcome.unwritten:",
         new="    if False:",
         tests=(
-            "tests/test_m17_pr7_round5_setup.py::test_r5e_a_direct_revert_whose_summary_was_not_written_keeps_the_mark",
+            "tests/test_m17_pr7_round5_setup.py::"
+            "test_r5e_a_direct_revert_whose_summary_was_not_written_keeps_the_mark",
         ),
     ),
     Mutant(
@@ -37104,7 +37995,8 @@ MUTANTS = (
         old="        _refuse_same_destination(plan, world)  # mutcheck: setup-two-files-one-destination\n",  # noqa: E501
         new="        pass\n",
         tests=(
-            "tests/test_m17_pr7_round5_setup.py::test_r5e_two_files_for_one_destination_are_refused_before_anything_is_written",
+            "tests/test_m17_pr7_round5_setup.py::"
+            "test_r5e_two_files_for_one_destination_are_refused_before_anything_is_written",
         ),
     ),
     Mutant(
@@ -37114,7 +38006,8 @@ MUTANTS = (
         old='            if not settled and role != "serve":',
         new="            if not settled:",
         tests=(
-            "tests/test_m17_pr7_keeper.py::test_wm41_a_server_that_keeps_failing_is_started_again_every_ten_seconds",
+            "tests/test_m17_pr7_keeper.py::"
+            "test_wm41_a_server_that_keeps_failing_is_started_again_every_ten_seconds",
         ),
     ),
     Mutant(
@@ -37124,7 +38017,8 @@ MUTANTS = (
         old='    elif [ "$now_boot" = "$BOOT0" ]; then\n',
         new="    elif false; then\n",
         tests=(
-            "tests/test_m17_pr7_live_script.py::test_r5f_a_server_that_answers_on_the_same_boot_is_not_a_reboot_pass",
+            "tests/test_m17_pr7_live_script.py::"
+            "test_r5f_a_server_that_answers_on_the_same_boot_is_not_a_reboot_pass",
         ),
     ),
     Mutant(
@@ -37134,8 +38028,10 @@ MUTANTS = (
         old='      task_is_ours "$OUT/task.xml" "$OUT/task-now.xml" "$CONFIG"\n      case $? in\n',
         new='      task_is_ours "$OUT/task.xml" "$OUT/task-now.xml" "$CONFIG"\n      case 0 in\n',
         tests=(
-            "tests/test_m17_pr7_live_script.py::test_r5f_a_saved_definition_of_another_folder_is_not_evidence",
-            "tests/test_m17_pr7_round6_live.py::test_r6e_n8_a_task_replaced_by_another_run_before_the_removal_is_left_alone",
+            "tests/test_m17_pr7_live_script.py::"
+            "test_r5f_a_saved_definition_of_another_folder_is_not_evidence",
+            "tests/test_m17_pr7_round6_live.py::"
+            "test_r6e_n8_a_task_replaced_by_another_run_before_the_removal_is_left_alone",
         ),
     ),
     Mutant(
@@ -37145,7 +38041,8 @@ MUTANTS = (
         old='      [ ! -s "$OUT/remove-task.txt" ] || left="$left task-removal(',
         new='      true || left="$left task-removal(',
         tests=(
-            "tests/test_m17_pr7_live_script.py::test_r5f_an_error_while_removing_the_task_is_part_of_the_verdict",
+            "tests/test_m17_pr7_live_script.py::"
+            "test_r5f_an_error_while_removing_the_task_is_part_of_the_verdict",
         ),
     ),
     Mutant(
@@ -37155,7 +38052,8 @@ MUTANTS = (
         old='        [ -n "$MADE_NET" ] && [ "$MADE_NET" != "?" ] && [ "$entry" = "network $MADE_NET" ] || stray="$stray [$entry]"\n',  # noqa: E501
         new='        [ -n "$MADE_NET" ] && [ "$MADE_NET" != "?" ] && [ "${entry##* }" = "${MADE_NET##* }" ] || stray="$stray [$entry]"\n',  # noqa: E501
         tests=(
-            "tests/test_m17_pr7_live_script.py::test_r5f_the_network_is_owned_by_its_guid_and_name_not_by_the_name_alone",
+            "tests/test_m17_pr7_live_script.py::"
+            "test_r5f_the_network_is_owned_by_its_guid_and_name_not_by_the_name_alone",
         ),
     ),
     Mutant(
@@ -37165,7 +38063,8 @@ MUTANTS = (
         old='  if [ "$nets" = 1 ] && [ "$MADE_NET" = "?" ]; then\n',
         new="  if false; then\n",
         tests=(
-            "tests/test_m17_pr7_live_script.py::test_r5f_an_ambiguous_ownership_refuses_the_cleanup",
+            "tests/test_m17_pr7_live_script.py::"
+            "test_r5f_an_ambiguous_ownership_refuses_the_cleanup",
         ),
     ),
     Mutant(
@@ -37175,7 +38074,8 @@ MUTANTS = (
         old="$ErrorActionPreference = 'Stop'\ntry {\n  $found = @(Get-NetConnectionProfile)\n",
         new="$ErrorActionPreference = 'SilentlyContinue'\ntry {\n  $found = @(Get-NetConnectionProfile)\n",  # noqa: E501
         tests=(
-            "tests/test_m17_pr7_live_script.py::test_r5f_the_profile_query_stops_on_an_error_and_reads_the_adapter_guid",
+            "tests/test_m17_pr7_live_script.py::"
+            "test_r5f_the_profile_query_stops_on_an_error_and_reads_the_adapter_guid",
         ),
     ),
     # ── R6 N7 · N8 · N13 — 실기 대본의 소유 증거와 고르는 길 ─────────────────────────────────
@@ -37480,7 +38380,8 @@ MUTANTS = (
         old="        found.arguments\n    ) != tuple(wanted.arguments):",
         new="        a.strip() for a in found.arguments\n    ) != tuple(a.strip() for a in wanted.arguments):",  # noqa: E501
         tests=(
-            "tests/test_m17_pr7_round6.py::test_r6d_an_argument_with_a_space_is_not_the_same_argument",
+            "tests/test_m17_pr7_round6.py::"
+            "test_r6d_an_argument_with_a_space_is_not_the_same_argument",
         ),
     ),
     Mutant(
@@ -37919,7 +38820,8 @@ MUTANTS = (
         old="        if not asked.intersection(nic.ipv4):  # mutcheck: win-first-main-counts-unasked-interface\n",  # noqa: E501
         new="        if False:\n",
         tests=(
-            "tests/test_m17_pr8_first_main.py::test_wm163_a_counted_interface_the_search_did_not_ask_on_is_unsure",
+            "tests/test_m17_pr8_first_main.py::"
+            "test_wm163_a_counted_interface_the_search_did_not_ask_on_is_unsure",
         ),
     ),
     Mutant(
@@ -37929,7 +38831,8 @@ MUTANTS = (
         old="                sock.sendto(query, dest)\n                sent, first = True, None\n                if asked is not None and ip not in asked:  # mutcheck: win-first-main-counts-unsent\n                    asked.append(ip)\n",  # noqa: E501
         new="                if asked is not None and ip not in asked:\n                    asked.append(ip)\n                sock.sendto(query, dest)\n                sent, first = True, None\n",  # noqa: E501
         tests=(
-            "tests/test_m17_pr8_round1_first_main.py::test_wm163_an_interface_whose_send_failed_is_not_counted_as_asked",
+            "tests/test_m17_pr8_round1_first_main.py::"
+            "test_wm163_an_interface_whose_send_failed_is_not_counted_as_asked",
         ),
     ),
     Mutant(
@@ -37939,7 +38842,8 @@ MUTANTS = (
         old="        if nic.cfg_count != 1:  # mutcheck: win-first-main-ignores-ambiguous-adapter\n",  # noqa: E501
         new="        if False:\n",
         tests=(
-            "tests/test_m17_pr8_round1_first_main.py::test_wm112_an_up_adapter_whose_ip_configuration_is_not_found_once_is_unsure",
+            "tests/test_m17_pr8_round1_first_main.py::"
+            "test_wm112_an_up_adapter_whose_ip_configuration_is_not_found_once_is_unsure",
         ),
     ),
     Mutant(
@@ -37949,7 +38853,8 @@ MUTANTS = (
         old='    if "rules" not in doc:  # mutcheck: win-first-main-missing-rules-is-empty\n',
         new='    if "rules" not in doc and doc.setdefault("rules", []) is None:\n',
         tests=(
-            "tests/test_m17_pr8_round1_first_main.py::test_wm112_an_incomplete_answer_is_not_read_as_no_interface_no_rule_or_no_product",
+            "tests/test_m17_pr8_round1_first_main.py::"
+            "test_wm112_an_incomplete_answer_is_not_read_as_no_interface_no_rule_or_no_product",
         ),
     ),
     Mutant(
@@ -37960,7 +38865,8 @@ MUTANTS = (
         # 5353 만 막는 규칙을 보지 않는 예외는 그대로 두고 응답 포트와의 견줌만 뺀다
         new="    return _port_hit(rule.local_port, None)\n",
         tests=(
-            "tests/test_m17_pr8_round1_first_main.py::test_wm162_a_rule_on_a_single_low_port_matters_only_when_that_is_the_port",
+            "tests/test_m17_pr8_round1_first_main.py::"
+            "test_wm162_a_rule_on_a_single_low_port_matters_only_when_that_is_the_port",
         ),
     ),
     Mutant(
@@ -37970,7 +38876,8 @@ MUTANTS = (
         old='        # mutcheck: win-first-main-skips-link-local\n        usable = [a for a in nic.ipv4 if not a.startswith("127.")]\n',  # noqa: E501
         new='        usable = [a for a in nic.ipv4 if not a.startswith(("127.", "169.254."))]\n',
         tests=(
-            "tests/test_m17_pr8_round1_first_main.py::test_wm111_a_link_local_adapter_that_is_up_and_not_virtual_is_part_of_the_decision",
+            "tests/test_m17_pr8_round1_first_main.py::"
+            "test_wm111_a_link_local_adapter_that_is_up_and_not_virtual_is_part_of_the_decision",
         ),
     ),
     Mutant(
@@ -37980,7 +38887,8 @@ MUTANTS = (
         old="        if tasks:  # mutcheck: win-registered-task-becomes-main\n",
         new="        if False:\n",
         tests=(
-            "tests/test_m17_pr8_round1_first_main.py::test_wm46_an_installed_rcm_task_under_any_label_stops_the_automatic_promotion",
+            "tests/test_m17_pr8_round1_first_main.py::"
+            "test_wm46_an_installed_rcm_task_under_any_label_stops_the_automatic_promotion",
         ),
     ),
     Mutant(
@@ -37990,7 +38898,8 @@ MUTANTS = (
         old="    if standby and not Path(config).is_file():  # mutcheck: win-standby-keeper-starts-without-config\n",  # noqa: E501
         new="    if False:\n",
         tests=(
-            "tests/test_m17_pr8_round1_prepare.py::test_d1_a_standby_keeper_without_its_config_starts_nothing_and_ends_with_0",
+            "tests/test_m17_pr8_round1_prepare.py::"
+            "test_d1_a_standby_keeper_without_its_config_starts_nothing_and_ends_with_0",
         ),
     ),
     Mutant(
@@ -38000,8 +38909,10 @@ MUTANTS = (
         old='    code, out = SYSTEM.run(_schtasks_argv("/Run", "/TN", label))  # mutcheck: win-handover-elevates\n',  # noqa: E501
         new='    code, out = SYSTEM.run_elevated(_schtasks_argv("/Run")[0], f"/Run /TN {label}"), ""\n',  # noqa: E501
         tests=(
-            "tests/test_m17_pr8_round1_prepare.py::test_d1_start_ends_a_running_one_then_runs_it_and_reads_it_running_without_asking_for_uac",
-            "tests/test_m17_pr8_round1_handover.py::test_d1_a_windows_main_retires_by_starting_its_prepared_worker_task",
+            "tests/test_m17_pr8_round1_prepare.py::"
+            "test_d1_start_ends_a_running_one_then_runs_it_and_reads_it_running_without_asking_for_uac",
+            "tests/test_m17_pr8_round1_handover.py::"
+            "test_d1_a_windows_main_retires_by_starting_its_prepared_worker_task",
         ),
     ),
     Mutant(
@@ -38011,7 +38922,8 @@ MUTANTS = (
         old="        if prepare:  # mutcheck: win-prepared-task-is-started\n",
         new="        if False:\n",
         tests=(
-            "tests/test_m17_pr8_round1_prepare.py::test_d1_a_prepared_task_is_registered_read_back_and_never_started",
+            "tests/test_m17_pr8_round1_prepare.py::"
+            "test_d1_a_prepared_task_is_registered_read_back_and_never_started",
         ),
     ),
     Mutant(
@@ -38021,7 +38933,8 @@ MUTANTS = (
         old="        )  # mutcheck: win-target-ignores-missing-preparation\n        if why is not None:\n",  # noqa: E501
         new="        )\n        if False:\n",
         tests=(
-            "tests/test_m17_pr8_round1_become.py::test_d1_a_prepared_task_that_is_missing_or_wrong_refuses_with_its_reason",
+            "tests/test_m17_pr8_round1_become.py::"
+            "test_d1_a_prepared_task_that_is_missing_or_wrong_refuses_with_its_reason",
         ),
     ),
     Mutant(
@@ -38031,7 +38944,8 @@ MUTANTS = (
         old="            if self.deps.mono_fn() >= deadline:  # mutcheck: win-services-step-unbounded\n",  # noqa: E501
         new="            if False:\n",
         tests=(
-            "tests/test_m17_pr8_round1_become.py::test_b2_a_stalled_service_step_is_rolled_back_when_the_bound_passes",
+            "tests/test_m17_pr8_round1_become.py::"
+            "test_b2_a_stalled_service_step_is_rolled_back_when_the_bound_passes",
         ),
     ),
     Mutant(
@@ -38041,7 +38955,8 @@ MUTANTS = (
         old='            if self.state.get("task_touched"):  # mutcheck: win-rollback-deletes-prepared-task\n                try:\n',  # noqa: E501
         new='            if self.state.get("task_touched"):\n                with contextlib.suppress(Exception):\n                    install.remove_service(self._server_label(), manager=core_setup.TASK)\n                try:\n',  # noqa: E501
         tests=(
-            "tests/test_m17_pr8_round1_become.py::test_b1_a_rolled_back_windows_handover_stops_the_prepared_task_and_never_deletes_it",
+            "tests/test_m17_pr8_round1_become.py::"
+            "test_b1_a_rolled_back_windows_handover_stops_the_prepared_task_and_never_deletes_it",
         ),
     ),
     Mutant(
@@ -38051,7 +38966,8 @@ MUTANTS = (
         old="        private_folder(self._staging())  # mutcheck: win-staging-folder-is-public\n",
         new="        self._staging().mkdir(parents=True, exist_ok=True)\n",
         tests=(
-            "tests/test_m17_pr8_round1_become.py::test_b3_the_staging_folder_is_made_private_before_anything_is_downloaded",
+            "tests/test_m17_pr8_round1_become.py::"
+            "test_b3_the_staging_folder_is_made_private_before_anything_is_downloaded",
         ),
     ),
     Mutant(
@@ -38061,7 +38977,8 @@ MUTANTS = (
         old="    try:  # mutcheck: win-retirement-skips-revert-mark\n        rcm_setup.mark_revert()\n",  # noqa: E501
         new="    try:\n        pass\n",
         tests=(
-            "tests/test_m17_pr8_round1_handover.py::test_c1_the_mark_is_written_when_the_retirement_is_confirmed_before_the_worker_starts",
+            "tests/test_m17_pr8_round1_handover.py::"
+            "test_c1_the_mark_is_written_when_the_retirement_is_confirmed_before_the_worker_starts",
         ),
     ),
     Mutant(
@@ -38071,7 +38988,8 @@ MUTANTS = (
         old="    try:  # mutcheck: win-retirement-activation-raises\n        activate_worker_task(label, target)\n    except (install.ServiceError, OSError) as e:\n",  # noqa: E501
         new="    try:\n        activate_worker_task(label, target)\n    except KeyError as e:\n",
         tests=(
-            "tests/test_m17_pr8_round1_handover.py::test_d1_an_activation_that_fails_does_not_end_the_server_and_says_how_to_recover",
+            "tests/test_m17_pr8_round1_handover.py::"
+            "test_d1_an_activation_that_fails_does_not_end_the_server_and_says_how_to_recover",
         ),
     ),
     Mutant(
@@ -38081,7 +38999,8 @@ MUTANTS = (
         old="            why = self.handover_windows_problem()  # mutcheck: win-retire-skips-preparation-check\n",  # noqa: E501
         new="            why = None\n",
         tests=(
-            "tests/test_m17_pr8_round1_handover.py::test_d1_the_preparation_is_checked_again_before_the_retirement_is_committed",
+            "tests/test_m17_pr8_round1_handover.py::"
+            "test_d1_the_preparation_is_checked_again_before_the_retirement_is_committed",
         ),
     ),
     Mutant(
@@ -38091,7 +39010,8 @@ MUTANTS = (
         old='        sub = "serve" if line.role == "serve" else "worker"  # mutcheck: win-doctor-server-as-worker\n',  # noqa: E501
         new='        sub = "worker"\n',
         tests=(
-            "tests/test_m17_pr8_round1_doctor.py::test_d1_a_server_task_file_reads_as_the_server_and_a_worker_one_as_the_worker",
+            "tests/test_m17_pr8_round1_doctor.py::"
+            "test_d1_a_server_task_file_reads_as_the_server_and_a_worker_one_as_the_worker",
         ),
     ),
     Mutant(
@@ -38101,7 +39021,8 @@ MUTANTS = (
         old="        if not (has_worker and _server_retired(section)):  # mutcheck: win-doctor-retired-ambiguous\n",  # noqa: E501
         new="        if True:\n",
         tests=(
-            "tests/test_m17_pr8_round1_doctor.py::test_d2_a_retired_main_with_both_configs_is_a_worker_not_an_ambiguous_machine",
+            "tests/test_m17_pr8_round1_doctor.py::"
+            "test_d2_a_retired_main_with_both_configs_is_a_worker_not_an_ambiguous_machine",
         ),
     ),
     Mutant(
@@ -38111,7 +39032,8 @@ MUTANTS = (
         old='            f"the task {label} does not start the server",  # mutcheck: win-doctor-prints-foreign-args  # noqa: E501\n',  # noqa: E501
         new="            f\"the task {label} does not start the server (it starts: {' '.join(words)})\",\n",  # noqa: E501
         tests=(
-            "tests/test_m17_pr8_round1_doctor.py::test_d3_the_arguments_and_program_of_an_unrelated_task_are_never_printed",
+            "tests/test_m17_pr8_round1_doctor.py::"
+            "test_d3_the_arguments_and_program_of_an_unrelated_task_are_never_printed",
         ),
     ),
     Mutant(
@@ -38121,7 +39043,8 @@ MUTANTS = (
         old="    if state is None:  # mutcheck: win-doctor-unreadable-state-is-ok\n",
         new="    if False:\n",
         tests=(
-            "tests/test_m17_pr8_round1_doctor.py::test_d4_a_registered_task_whose_state_cannot_be_read_is_unknown_never_ok",
+            "tests/test_m17_pr8_round1_doctor.py::"
+            "test_d4_a_registered_task_whose_state_cannot_be_read_is_unknown_never_ok",
         ),
     ),
     Mutant(
@@ -38131,7 +39054,8 @@ MUTANTS = (
         old="            # mutcheck: win-doctor-label-of-worker\n            label = label or setup_core.default_label(dc.ROLE_COORDINATOR)\n",  # noqa: E501
         new='            label = label or setup_core.default_label("worker")\n',
         tests=(
-            "tests/test_m17_pr8_round1_doctor.py::test_d5_without_a_staged_file_the_standard_server_label_is_asked",
+            "tests/test_m17_pr8_round1_doctor.py::"
+            "test_d5_without_a_staged_file_the_standard_server_label_is_asked",
         ),
     ),
     Mutant(
@@ -38141,7 +39065,8 @@ MUTANTS = (
         old="            # mutcheck: win-left-worker-keeper-restarts\n            if is_left(role, config, environ=source, home=home):\n",  # noqa: E501
         new="            if False:\n",
         tests=(
-            "tests/test_m17_pr8_round2_standby.py::test_r1_a_plain_keeper_of_a_role_the_computer_left_starts_nothing",
+            "tests/test_m17_pr8_round2_standby.py::"
+            "test_r1_a_plain_keeper_of_a_role_the_computer_left_starts_nothing",
         ),
     ),
     Mutant(
@@ -38151,7 +39076,8 @@ MUTANTS = (
         old="            # mutcheck: win-standby-keeper-starts-without-activation\n            if standby and not is_active(role, config, environ=source, home=home):\n",  # noqa: E501
         new="            if False:\n",
         tests=(
-            "tests/test_m17_pr8_round2_standby.py::test_r4_a_standby_keeper_whose_config_is_there_but_is_not_activated_starts_nothing",
+            "tests/test_m17_pr8_round2_standby.py::"
+            "test_r4_a_standby_keeper_whose_config_is_there_but_is_not_activated_starts_nothing",
         ),
     ),
     Mutant(
@@ -38161,7 +39087,8 @@ MUTANTS = (
         old="        worker_keeper.activate(role, config)  # mutcheck: win-activation-mark-not-written\n",  # noqa: E501
         new="        pass\n",
         tests=(
-            "tests/test_m17_pr8_round2_become.py::test_r11_the_services_step_activates_the_standby_server_task_before_it_runs_it",
+            "tests/test_m17_pr8_round2_become.py::"
+            "test_r11_the_services_step_activates_the_standby_server_task_before_it_runs_it",
         ),
     ),
     Mutant(
@@ -38171,7 +39098,8 @@ MUTANTS = (
         old="    return _differs_from_registered(  # mutcheck: win-prepared-ignores-registered-differences\n        label, facts, role=role, config=config\n    )\n",  # noqa: E501
         new="    return None\n",
         tests=(
-            "tests/test_m17_pr8_round2_standby.py::test_r5_a_task_that_is_not_what_rcm_registers_is_not_prepared",
+            "tests/test_m17_pr8_round2_standby.py::"
+            "test_r5_a_task_that_is_not_what_rcm_registers_is_not_prepared",
         ),
     ),
     Mutant(
@@ -38181,7 +39109,8 @@ MUTANTS = (
         old="            # mutcheck: win-ports-changed-rule-ok\n            elif elevated.rule_differences(name, rule, local_address=True):\n",  # noqa: E501
         new="            elif False:\n",
         tests=(
-            "tests/test_m17_pr8_round2_standby.py::test_r6_a_rule_removed_or_changed_behind_rcms_back_makes_the_port_unprepared",
+            "tests/test_m17_pr8_round2_standby.py::"
+            "test_r6_a_rule_removed_or_changed_behind_rcms_back_makes_the_port_unprepared",
         ),
     ),
     Mutant(
@@ -38191,7 +39120,8 @@ MUTANTS = (
         old="    if recorded and not ready:  # mutcheck: win-prepared-ports-all-spoiled-is-ready\n",
         new="    if False:\n",
         tests=(
-            "tests/test_m17_pr8_round2_standby.py::test_r6_a_rule_removed_or_changed_behind_rcms_back_makes_the_port_unprepared",
+            "tests/test_m17_pr8_round2_standby.py::"
+            "test_r6_a_rule_removed_or_changed_behind_rcms_back_makes_the_port_unprepared",
         ),
     ),
     Mutant(
@@ -38201,7 +39131,8 @@ MUTANTS = (
         old="        if unprepared_port:  # mutcheck: win-services-step-skips-the-port-recheck\n",
         new="        if False:\n",
         tests=(
-            "tests/test_m17_pr8_round2_become.py::test_r6_a_port_whose_rule_vanishes_after_the_check_is_not_started",
+            "tests/test_m17_pr8_round2_become.py::"
+            "test_r6_a_port_whose_rule_vanishes_after_the_check_is_not_started",
         ),
     ),
     Mutant(
@@ -38211,7 +39142,8 @@ MUTANTS = (
         old="        except OSError as e:  # mutcheck: win-prepared-ports-unreadable-is-prepared\n",
         new="        except KeyError as e:\n",
         tests=(
-            "tests/test_m17_pr8_round1_become.py::test_d1_a_record_that_cannot_be_read_is_not_read_as_prepared",
+            "tests/test_m17_pr8_round1_become.py::"
+            "test_d1_a_record_that_cannot_be_read_is_not_read_as_prepared",
         ),
     ),
     Mutant(
@@ -38221,7 +39153,8 @@ MUTANTS = (
         old="        if not ports:  # mutcheck: win-prepared-ports-empty-is-prepared\n",
         new="        if False:\n",
         tests=(
-            "tests/test_m17_pr8_round1_become.py::test_d1_a_windows_target_with_no_prepared_port_is_refused_and_told_what_to_run",
+            "tests/test_m17_pr8_round1_become.py::"
+            "test_d1_a_windows_target_with_no_prepared_port_is_refused_and_told_what_to_run",
         ),
     ),
     Mutant(
@@ -38231,7 +39164,8 @@ MUTANTS = (
         old="    if twin:  # mutcheck: win-prepared-twin-refused-by-first-install\n",
         new="    if False:\n",
         tests=(
-            "tests/test_m17_pr8_round2_standby.py::test_r7_a_normal_server_setup_accepts_the_standby_task_prepare_left_behind",
+            "tests/test_m17_pr8_round2_standby.py::"
+            "test_r7_a_normal_server_setup_accepts_the_standby_task_prepare_left_behind",
         ),
     ),
     Mutant(
@@ -38241,7 +39175,8 @@ MUTANTS = (
         old="            twin = keeper_twins(  # mutcheck: win-elevated-twin-not-replaced\n                found, wanted, self.world.account_sid\n            )\n",  # noqa: E501
         new="            twin = False\n",
         tests=(
-            "tests/test_m17_pr8_round2_standby.py::test_r7_the_elevated_step_replaces_a_standby_server_task_with_the_plain_one",
+            "tests/test_m17_pr8_round2_standby.py::"
+            "test_r7_the_elevated_step_replaces_a_standby_server_task_with_the_plain_one",
         ),
     ),
     Mutant(
@@ -38251,7 +39186,8 @@ MUTANTS = (
         old='        # mutcheck: win-prepare-skips-the-config-lock\n        with config_lock.hold(\n            config,\n            say=lambda line: _say(world, f"rcm: {line}"),\n            required=True,\n            stop=lambda: True,\n        ):\n',  # noqa: E501
         new="        with contextlib.nullcontext():\n",
         tests=(
-            "tests/test_m17_pr8_round2_standby.py::test_r7_prepare_holds_the_config_lock_through_the_administrator_wait",
+            "tests/test_m17_pr8_round2_standby.py::"
+            "test_r7_prepare_holds_the_config_lock_through_the_administrator_wait",
         ),
     ),
     Mutant(
@@ -38261,7 +39197,8 @@ MUTANTS = (
         old="                    self._cancel(hid, code=refusal)  # mutcheck: win-late-refusal-keeps-the-seal\n",  # noqa: E501
         new="                    pass\n",
         tests=(
-            "tests/test_m17_pr8_round2_become.py::test_r8_the_old_coordinator_cancels_by_itself_when_the_targets_abort_never_arrives",
+            "tests/test_m17_pr8_round2_become.py::"
+            "test_r8_the_old_coordinator_cancels_by_itself_when_the_targets_abort_never_arrives",
         ),
     ),
     Mutant(
@@ -38271,7 +39208,8 @@ MUTANTS = (
         old="                    raise _Stopped from e  # mutcheck: m9-proof-write-rolls-back\n",
         new="                    raise _Rollback(CODE_NOT_PENDING) from e\n",
         tests=(
-            "tests/test_m17_pr8_round2_become.py::test_r9_a_failure_that_does_not_clear_does_not_roll_back_a_committed_handover",
+            "tests/test_m17_pr8_round2_become.py::"
+            "test_r9_a_failure_that_does_not_clear_does_not_roll_back_a_committed_handover",
         ),
     ),
     Mutant(
@@ -38281,7 +39219,8 @@ MUTANTS = (
         old="        while thread.is_alive():  # mutcheck: win-rollback-does-not-wait-for-the-call\n",  # noqa: E501
         new="        for _ in range(1):\n",
         tests=(
-            "tests/test_m17_pr8_round2_become.py::test_r10_a_rollback_waits_for_the_stuck_call_before_it_stops_the_task",
+            "tests/test_m17_pr8_round2_become.py::"
+            "test_r10_a_rollback_waits_for_the_stuck_call_before_it_stops_the_task",
         ),
     ),
     Mutant(
@@ -38291,7 +39230,8 @@ MUTANTS = (
         old='    try:  # mutcheck: win-rollback-leaves-the-activation\n        worker_keeper.deactivate("serve")\n',  # noqa: E501
         new="    try:\n        pass\n",
         tests=(
-            "tests/test_m17_pr8_round2_become.py::test_r11_the_rollback_turns_the_activation_off_before_it_stops_the_task",
+            "tests/test_m17_pr8_round2_become.py::"
+            "test_r11_the_rollback_turns_the_activation_off_before_it_stops_the_task",
         ),
     ),
     Mutant(
@@ -38301,7 +39241,8 @@ MUTANTS = (
         old='    # mutcheck: win-rollback-stops-a-foreign-task\n    if not install.end_owned_task(label, role="serve", config=config):\n',  # noqa: E501
         new="    if not (install.end_prepared_task(label) is None):\n",
         tests=(
-            "tests/test_m17_pr8_round2_become.py::test_r11_a_task_that_is_not_ours_is_not_stopped_by_the_rollback",
+            "tests/test_m17_pr8_round2_become.py::"
+            "test_r11_a_task_that_is_not_ours_is_not_stopped_by_the_rollback",
         ),
     ),
     Mutant(
@@ -38311,7 +39252,8 @@ MUTANTS = (
         old="        if not (restored and back):  # mutcheck: win-rollback-drops-the-record-unrestored\n",  # noqa: E501
         new="        if False:\n",
         tests=(
-            "tests/test_m17_pr8_round2_become.py::test_r11_a_restore_that_fails_keeps_the_run_file_and_the_next_runner_finishes_it",
+            "tests/test_m17_pr8_round2_become.py::"
+            "test_r11_a_restore_that_fails_keeps_the_run_file_and_the_next_runner_finishes_it",
         ),
     ),
     Mutant(
@@ -38321,7 +39263,8 @@ MUTANTS = (
         old="            if _is_link(folder):  # mutcheck: win-staging-link-accepted\n",
         new="            if False:\n",
         tests=(
-            "tests/test_m17_pr8_round2_staging.py::test_r12_a_staging_folder_that_is_a_link_is_refused_and_nothing_is_written_through_it",
+            "tests/test_m17_pr8_round2_staging.py::"
+            "test_r12_a_staging_folder_that_is_a_link_is_refused_and_nothing_is_written_through_it",
         ),
     ),
     Mutant(
@@ -38331,7 +39274,8 @@ MUTANTS = (
         old="        private_folder(staging)  # mutcheck: win-staging-not-checked-on-resume\n",
         new="        pass\n",
         tests=(
-            "tests/test_m17_pr8_round2_staging.py::test_r12_the_staging_folder_is_checked_again_before_the_sealed_fetch",
+            "tests/test_m17_pr8_round2_staging.py::"
+            "test_r12_the_staging_folder_is_checked_again_before_the_sealed_fetch",
         ),
     ),
     Mutant(
@@ -38341,7 +39285,8 @@ MUTANTS = (
         old='                with part.open("xb") as fh:  # mutcheck: handover-part-reuses-the-name\n',  # noqa: E501
         new='                with part.open("wb") as fh:\n',
         tests=(
-            "tests/test_m17_pr8_round2_staging.py::test_r12_a_part_name_that_is_already_taken_is_never_written_into",
+            "tests/test_m17_pr8_round2_staging.py::"
+            "test_r12_a_part_name_that_is_already_taken_is_never_written_into",
         ),
     ),
     Mutant(
@@ -38351,7 +39296,8 @@ MUTANTS = (
         old="            if cur is None:  # mutcheck: win-cli-ignores-the-refusal-in-last\n",
         new="            if False:\n",
         tests=(
-            "tests/test_m17_pr8_round2_become.py::test_r13_a_refusal_that_moved_to_last_is_shown_with_its_reason_and_command",
+            "tests/test_m17_pr8_round2_become.py::"
+            "test_r13_a_refusal_that_moved_to_last_is_shown_with_its_reason_and_command",
         ),
     ),
     Mutant(
@@ -38361,7 +39307,8 @@ MUTANTS = (
         old='        # mutcheck: win-prepare-command-lacks-the-port\n        command += f" --port {int(port)}"\n',  # noqa: E501
         new="        pass\n",
         tests=(
-            "tests/test_m17_pr8_round2_become.py::test_r13_the_recovery_command_carries_the_retired_port_and_a_custom_config",
+            "tests/test_m17_pr8_round2_become.py::"
+            "test_r13_the_recovery_command_carries_the_retired_port_and_a_custom_config",
         ),
     ),
     Mutant(
@@ -38371,7 +39318,8 @@ MUTANTS = (
         old="        # mutcheck: win-prepare-command-lacks-the-config\n        if here != os.path.normcase(os.path.normpath(default_config)):\n",  # noqa: E501
         new="        if False:\n",
         tests=(
-            "tests/test_m17_pr8_round2_become.py::test_r13_the_recovery_command_carries_the_retired_port_and_a_custom_config",
+            "tests/test_m17_pr8_round2_become.py::"
+            "test_r13_the_recovery_command_carries_the_retired_port_and_a_custom_config",
         ),
     ),
     Mutant(
@@ -38381,8 +39329,10 @@ MUTANTS = (
         old="    try:  # mutcheck: win-remain-main-keeps-revert-reminder\n        rcm_setup.clear_revert()\n",  # noqa: E501
         new="    try:\n        pass\n",
         tests=(
-            "tests/test_m17_pr8_round2_become.py::test_r14_a_retired_main_that_becomes_main_again_drops_the_stale_revert_reminder",
-            "tests/test_m17_pr8_round3_recovery.py::test_d3r_a_person_who_undoes_the_retirement_drops_the_reminder_too",
+            "tests/test_m17_pr8_round2_become.py::"
+            "test_r14_a_retired_main_that_becomes_main_again_drops_the_stale_revert_reminder",
+            "tests/test_m17_pr8_round3_recovery.py::"
+            "test_d3r_a_person_who_undoes_the_retirement_drops_the_reminder_too",
         ),
     ),
     Mutant(
@@ -38392,7 +39342,8 @@ MUTANTS = (
         old="        note_network_unchanged(  # mutcheck: win-confirm-says-nothing-about-the-network\n            self.log, self.config.data_dir\n        )\n",  # noqa: E501
         new="        pass\n",
         tests=(
-            "tests/test_m17_pr8_round2_retire.py::test_r14_the_confirm_itself_says_the_network_is_unchanged_before_any_later_step",
+            "tests/test_m17_pr8_round2_retire.py::"
+            "test_r14_the_confirm_itself_says_the_network_is_unchanged_before_any_later_step",
         ),
     ),
     Mutant(
@@ -38402,7 +39353,8 @@ MUTANTS = (
         old='    if rcm_setup.reverted_since(marker.get("at")):  # mutcheck: win-reverted-network-marked-again\n',  # noqa: E501
         new="    if False:\n",
         tests=(
-            "tests/test_m17_pr8_round2_retire.py::test_r14_a_reversion_that_was_done_is_not_marked_again_when_the_marker_update_failed",
+            "tests/test_m17_pr8_round2_retire.py::"
+            "test_r14_a_reversion_that_was_done_is_not_marked_again_when_the_marker_update_failed",
         ),
     ),
     Mutant(
@@ -38412,7 +39364,8 @@ MUTANTS = (
         old="        record_reverted()  # mutcheck: win-revert-network-leaves-no-record\n",
         new="        pass\n",
         tests=(
-            "tests/test_m17_pr8_round2_retire.py::test_r14_the_revert_command_itself_records_that_it_finished",
+            "tests/test_m17_pr8_round2_retire.py::"
+            "test_r14_the_revert_command_itself_records_that_it_finished",
         ),
     ),
     Mutant(
@@ -38422,7 +39375,8 @@ MUTANTS = (
         old="        why = self.handover_windows_problem()  # type: ignore[attr-defined]  # mutcheck: win-merge-skips-the-preparation-check\n",  # noqa: E501
         new="        why = None\n",
         tests=(
-            "tests/test_m17_pr8_round2_merge.py::test_r2_a_merge_without_the_prepared_task_is_refused_before_a_row_is_made",
+            "tests/test_m17_pr8_round2_merge.py::"
+            "test_r2_a_merge_without_the_prepared_task_is_refused_before_a_row_is_made",
         ),
     ),
     Mutant(
@@ -38432,7 +39386,8 @@ MUTANTS = (
         old="        note_network_unchanged(  # mutcheck: win-merge-says-nothing-about-the-network\n            self.log, self.config.data_dir\n        )\n",  # noqa: E501
         new="        pass\n",
         tests=(
-            "tests/test_m17_pr8_round2_merge.py::test_r2_a_finished_merge_writes_the_revert_mark_and_says_the_network_is_unchanged",
+            "tests/test_m17_pr8_round2_merge.py::"
+            "test_r2_a_finished_merge_writes_the_revert_mark_and_says_the_network_is_unchanged",
         ),
     ),
     Mutant(
@@ -38442,7 +39397,8 @@ MUTANTS = (
         old="        lanes = max(1, int(config.server.lanes))  # mutcheck: win-merge-worker-gets-zero-lanes\n",  # noqa: E501
         new="        lanes = int(config.server.lanes)\n",
         tests=(
-            "tests/test_m17_pr8_round2_merge.py::test_r2_the_merge_worker_gets_at_least_one_lane_even_if_the_coordinator_ran_none",
+            "tests/test_m17_pr8_round2_merge.py::"
+            "test_r2_the_merge_worker_gets_at_least_one_lane_even_if_the_coordinator_ran_none",
         ),
     ),
     Mutant(
@@ -38452,7 +39408,8 @@ MUTANTS = (
         old="    if task_here and worker_config is not None:  # mutcheck: win-live-removes-the-task\n",  # noqa: E501
         new="    if False:\n",
         tests=(
-            "tests/test_m17_pr8_round2_handover.py::test_r1_going_live_stops_the_old_worker_task_and_never_deletes_or_elevates_it",
+            "tests/test_m17_pr8_round2_handover.py::"
+            "test_r1_going_live_stops_the_old_worker_task_and_never_deletes_or_elevates_it",
         ),
     ),
     Mutant(
@@ -38462,7 +39419,8 @@ MUTANTS = (
         old="        why = self.handover_windows_problem()  # mutcheck: win-offer-skips-preparation-check\n",  # noqa: E501
         new="        why = None\n",
         tests=(
-            "tests/test_m17_pr8_round1_handover.py::test_d1_a_main_that_is_not_prepared_cannot_even_be_offered_a_handover",
+            "tests/test_m17_pr8_round1_handover.py::"
+            "test_d1_a_main_that_is_not_prepared_cannot_even_be_offered_a_handover",
         ),
     ),
     Mutant(
@@ -38472,7 +39430,8 @@ MUTANTS = (
         old="    if marked:  # mutcheck: win-unmarked-retirement-promises-a-reminder\n",
         new="    if True:\n",
         tests=(
-            "tests/test_m17_pr8_round1_handover.py::test_c3_the_wording_names_the_command_with_and_without_the_mark",
+            "tests/test_m17_pr8_round1_handover.py::"
+            "test_c3_the_wording_names_the_command_with_and_without_the_mark",
         ),
     ),
     Mutant(
@@ -38482,7 +39441,8 @@ MUTANTS = (
         old="        elif not group[0].up:  # mutcheck: win-first-main-ignores-down-adapter\n",
         new="        elif False:\n",
         tests=(
-            "tests/test_m17_pr8_round2_network.py::test_r15_an_adapter_the_discovery_calls_active_but_powershell_calls_down_is_unsure",
+            "tests/test_m17_pr8_round2_network.py::"
+            "test_r15_an_adapter_the_discovery_calls_active_but_powershell_calls_down_is_unsure",
         ),
     ),
     Mutant(
@@ -38492,7 +39452,8 @@ MUTANTS = (
         old="        # mutcheck: win-first-main-category-without-profile\n        if nic.profile_count is not None and (nic.profile_count == 1) != (nic.category is not None):\n",  # noqa: E501
         new="        if False:\n",
         tests=(
-            "tests/test_m17_pr8_round2_network.py::test_r15_a_category_without_a_matching_profile_count_is_unsure",
+            "tests/test_m17_pr8_round2_network.py::"
+            "test_r15_a_category_without_a_matching_profile_count_is_unsure",
         ),
     ),
     Mutant(
@@ -38502,7 +39463,8 @@ MUTANTS = (
         old="        if (\n            sum(1 for p in view.firewall if p.name == name) > 1\n        ):  # mutcheck: win-first-main-last-profile-wins\n",  # noqa: E501
         new="        if False:\n",
         tests=(
-            "tests/test_m17_pr8_round2_network.py::test_r15_two_firewall_rows_for_the_same_profile_are_unsure_not_last_wins",
+            "tests/test_m17_pr8_round2_network.py::"
+            "test_r15_two_firewall_rows_for_the_same_profile_are_unsure_not_last_wins",
         ),
     ),
     Mutant(
@@ -38512,7 +39474,8 @@ MUTANTS = (
         old='    if all(t == "5353" for t in tokens):  # mutcheck: win-first-main-5353-rule-counts\n',  # noqa: E501
         new="    if False:\n",
         tests=(
-            "tests/test_m17_pr8_first_main.py::test_wm113_the_mdns_5353_inbound_rule_is_not_consulted",
+            "tests/test_m17_pr8_first_main.py::"
+            "test_wm113_the_mdns_5353_inbound_rule_is_not_consulted",
         ),
     ),
     Mutant(
@@ -38522,7 +39485,8 @@ MUTANTS = (
         old="        for _command, arguments in actions:  # mutcheck: win-task-inventory-first-action-only\n",  # noqa: E501
         new="        for _command, arguments in actions[:1]:\n",
         tests=(
-            "tests/test_m17_pr8_round2_network.py::test_r16_a_keeper_that_is_the_second_action_of_a_task_is_still_in_the_inventory",
+            "tests/test_m17_pr8_round2_network.py::"
+            "test_r16_a_keeper_that_is_the_second_action_of_a_task_is_still_in_the_inventory",
         ),
     ),
     Mutant(
@@ -38532,7 +39496,8 @@ MUTANTS = (
         old="    # mutcheck: win-task-inventory-partial-is-empty\n    cut_off = len(_TASK_START.findall(raw)) != len(elements)\n",  # noqa: E501
         new="    cut_off = False\n",
         tests=(
-            "tests/test_m17_pr8_round3_readiness.py::test_t4_a_task_start_that_no_closed_task_accounts_for_is_unreadable_not_one_task",
+            "tests/test_m17_pr8_round3_readiness.py::"
+            "test_t4_a_task_start_that_no_closed_task_accounts_for_is_unreadable_not_one_task",
         ),
     ),
     Mutant(
@@ -38542,8 +39507,10 @@ MUTANTS = (
         old='    if keeper is None or keeper.role != "serve":  # mutcheck: win-doctor-loose-keeper-line\n',  # noqa: E501
         new="    if keeper is None:\n",
         tests=(
-            "tests/test_m17_pr8_round2_doctor.py::test_r17_a_task_whose_arguments_only_mention_serve_is_not_healthy",
-            "tests/test_m17_pr8_round2_doctor.py::test_r17_a_worker_keeper_line_is_not_a_healthy_server_task",
+            "tests/test_m17_pr8_round2_doctor.py::"
+            "test_r17_a_task_whose_arguments_only_mention_serve_is_not_healthy",
+            "tests/test_m17_pr8_round2_doctor.py::"
+            "test_r17_a_worker_keeper_line_is_not_a_healthy_server_task",
         ),
     ),
     Mutant(
@@ -38553,7 +39520,8 @@ MUTANTS = (
         old="    if state not in _KNOWN_TASK_STATES:  # mutcheck: win-doctor-unknown-state-is-ok\n",
         new="    if False:\n",
         tests=(
-            "tests/test_m17_pr8_round2_doctor.py::test_r17_a_scheduler_state_rcm_does_not_know_is_unknown_not_ok",
+            "tests/test_m17_pr8_round2_doctor.py::"
+            "test_r17_a_scheduler_state_rcm_does_not_know_is_unknown_not_ok",
         ),
     ),
     Mutant(
@@ -38563,7 +39531,8 @@ MUTANTS = (
         old="    if elsewhere:  # mutcheck: win-doctor-ignores-the-checked-config\n",
         new="    if False:\n",
         tests=(
-            "tests/test_m17_pr8_round2_doctor.py::test_r17_a_task_pointing_at_another_config_than_the_one_checked_is_reported",
+            "tests/test_m17_pr8_round2_doctor.py::"
+            "test_r17_a_task_pointing_at_another_config_than_the_one_checked_is_reported",
         ),
     ),
     Mutant(
@@ -38573,7 +39542,8 @@ MUTANTS = (
         old="                    + _revert_reminder()  # mutcheck: win-doctor-ambiguity-hides-reminder\n",  # noqa: E501
         new='                    + ""\n',
         tests=(
-            "tests/test_m17_pr8_round2_doctor.py::test_r18_a_windows_machine_that_stays_ambiguous_still_shows_the_revert_reminder",
+            "tests/test_m17_pr8_round2_doctor.py::"
+            "test_r18_a_windows_machine_that_stays_ambiguous_still_shows_the_revert_reminder",
         ),
     ),
     Mutant(
@@ -38585,7 +39555,8 @@ MUTANTS = (
         new="""            if False:
 """,  # noqa: E501
         tests=(
-            "tests/test_m17_pr8_round3_confirm.py::test_c1_a_second_confirm_that_finds_the_handover_already_retired_gets_the_same_proof",
+            "tests/test_m17_pr8_round3_confirm.py::"
+            "test_c1_a_second_confirm_that_finds_the_handover_already_retired_gets_the_same_proof",
         ),
     ),
     Mutant(
@@ -38597,7 +39568,8 @@ MUTANTS = (
         new="""                if False:
 """,
         tests=(
-            "tests/test_m17_pr8_round3_confirm.py::test_c1_the_unreachable_branch_of_a_confirm_that_lost_the_race_returns_the_proof_too",
+            "tests/test_m17_pr8_round3_confirm.py::"
+            "test_c1_the_unreachable_branch_of_a_confirm_that_lost_the_race_returns_the_proof_too",
         ),
     ),
     Mutant(
@@ -38609,7 +39581,8 @@ MUTANTS = (
         new="""                    if True:
 """,
         tests=(
-            "tests/test_m17_pr8_round3_confirm.py::test_c2_an_unverified_late_refusal_never_rolls_the_target_back",
+            "tests/test_m17_pr8_round3_confirm.py::"
+            "test_c2_an_unverified_late_refusal_never_rolls_the_target_back",
         ),
     ),
     Mutant(
@@ -38621,7 +39594,8 @@ MUTANTS = (
         new="""        if False:
 """,
         tests=(
-            "tests/test_m17_pr8_round3_confirm.py::test_c3_a_failed_record_of_the_boundary_means_nothing_is_sent",
+            "tests/test_m17_pr8_round3_confirm.py::"
+            "test_c3_a_failed_record_of_the_boundary_means_nothing_is_sent",
         ),
     ),
     Mutant(
@@ -38633,7 +39607,8 @@ MUTANTS = (
         new="""        if False:
 """,
         tests=(
-            "tests/test_m17_pr8_round3_confirm.py::test_c3_the_boundary_is_also_kept_in_memory_when_the_disk_later_says_not_sent",
+            "tests/test_m17_pr8_round3_confirm.py::"
+            "test_c3_the_boundary_is_also_kept_in_memory_when_the_disk_later_says_not_sent",
         ),
     ),
     Mutant(
@@ -38646,7 +39621,8 @@ MUTANTS = (
 """,
         new="""""",
         tests=(
-            "tests/test_m17_pr8_round1_handover.py::test_c3_the_wording_names_the_command_with_and_without_the_mark",
+            "tests/test_m17_pr8_round1_handover.py::"
+            "test_c3_the_wording_names_the_command_with_and_without_the_mark",
         ),
     ),
     Mutant(
@@ -38662,7 +39638,8 @@ MUTANTS = (
     except install.ServiceError as e:
 """,
         tests=(
-            "tests/test_m17_pr8_round2_retire.py::test_r3_an_oserror_from_the_scheduler_is_a_recoverable_activation_failure",
+            "tests/test_m17_pr8_round2_retire.py::"
+            "test_r3_an_oserror_from_the_scheduler_is_a_recoverable_activation_failure",
         ),
     ),
     Mutant(
@@ -38674,7 +39651,8 @@ MUTANTS = (
         new="""    if False:
 """,
         tests=(
-            "tests/test_m17_pr8_round3_rollback.py::test_x1_a_cancelled_start_issues_no_further_scheduler_call",
+            "tests/test_m17_pr8_round3_rollback.py::"
+            "test_x1_a_cancelled_start_issues_no_further_scheduler_call",
         ),
     ),
     Mutant(
@@ -38688,7 +39666,8 @@ MUTANTS = (
         new="""        if self._lock_fd is not None:
 """,
         tests=(
-            "tests/test_m17_pr8_round3_rollback.py::test_x1_a_stop_while_the_rollback_waits_keeps_the_runner_lock_until_the_call_ends",
+            "tests/test_m17_pr8_round3_rollback.py::"
+            "test_x1_a_stop_while_the_rollback_waits_keeps_the_runner_lock_until_the_call_ends",
         ),
     ),
     Mutant(
@@ -38700,7 +39679,8 @@ MUTANTS = (
         new="""        if False:
 """,
         tests=(
-            "tests/test_m17_pr8_round3_rollback.py::test_x3_an_unconfirmed_stop_keeps_the_data_and_the_record_and_retries",
+            "tests/test_m17_pr8_round3_rollback.py::"
+            "test_x3_an_unconfirmed_stop_keeps_the_data_and_the_record_and_retries",
         ),
     ),
     Mutant(
@@ -38712,7 +39692,8 @@ MUTANTS = (
         new="""    if False:
 """,
         tests=(
-            "tests/test_m17_pr8_round3_rollback.py::test_o1_a_task_with_another_config_under_our_label_is_a_conflict_and_is_not_stopped",
+            "tests/test_m17_pr8_round3_rollback.py::"
+            "test_o1_a_task_with_another_config_under_our_label_is_a_conflict_and_is_not_stopped",
         ),
     ),
     Mutant(
@@ -38725,7 +39706,8 @@ MUTANTS = (
         new="""    read = read_rule or SYSTEM.firewall_rule
 """,
         tests=(
-            "tests/test_m17_pr8_round3_readiness.py::test_o2_a_rule_overridden_in_the_active_store_is_not_prepared",
+            "tests/test_m17_pr8_round3_readiness.py::"
+            "test_o2_a_rule_overridden_in_the_active_store_is_not_prepared",
         ),
     ),
     Mutant(
@@ -38737,7 +39719,8 @@ MUTANTS = (
         new="""                if not folder.is_dir():
 """,
         tests=(
-            "tests/test_m17_pr8_round3_readiness.py::test_o3_a_link_in_the_middle_of_the_download_path_is_not_followed",
+            "tests/test_m17_pr8_round3_readiness.py::"
+            "test_o3_a_link_in_the_middle_of_the_download_path_is_not_followed",
         ),
     ),
     Mutant(
@@ -38749,7 +39732,8 @@ MUTANTS = (
         new="""    if True:
 """,
         tests=(
-            "tests/test_m17_pr8_round3_readiness.py::test_o3_a_part_name_taken_by_someone_else_is_never_written_into_or_deleted",
+            "tests/test_m17_pr8_round3_readiness.py::"
+            "test_o3_a_part_name_taken_by_someone_else_is_never_written_into_or_deleted",
         ),
     ),
     Mutant(
@@ -38762,7 +39746,8 @@ MUTANTS = (
         new="""                if False:
 """,
         tests=(
-            "tests/test_m17_pr8_round3_readiness.py::test_o4_a_queried_up_interface_missing_from_the_inventory_is_unsure",
+            "tests/test_m17_pr8_round3_readiness.py::"
+            "test_o4_a_queried_up_interface_missing_from_the_inventory_is_unsure",
         ),
     ),
     Mutant(
@@ -38775,7 +39760,8 @@ MUTANTS = (
         new="""    if cut_off:
 """,
         tests=(
-            "tests/test_m17_pr8_round3_readiness.py::test_o5_any_unconsumed_text_after_the_complete_tasks_is_unreadable_not_empty",
+            "tests/test_m17_pr8_round3_readiness.py::"
+            "test_o5_any_unconsumed_text_after_the_complete_tasks_is_unreadable_not_empty",
         ),
     ),
     Mutant(
@@ -38787,7 +39773,8 @@ MUTANTS = (
         new="""                why = None
 """,
         tests=(
-            "tests/test_m17_pr8_round2_standby.py::test_x4_a_standby_keeper_deactivated_during_the_wait_does_not_respawn",
+            "tests/test_m17_pr8_round2_standby.py::"
+            "test_x4_a_standby_keeper_deactivated_during_the_wait_does_not_respawn",
         ),
     ),
     Mutant(
@@ -38799,7 +39786,8 @@ MUTANTS = (
         new="""        return False
 """,
         tests=(
-            "tests/test_m17_pr8_round2_standby.py::test_x4_an_unreadable_or_unknown_left_mark_counts_as_left",
+            "tests/test_m17_pr8_round2_standby.py::"
+            "test_x4_an_unreadable_or_unknown_left_mark_counts_as_left",
         ),
     ),
     Mutant(
@@ -38813,7 +39801,8 @@ MUTANTS = (
         new="""        if False:
 """,
         tests=(
-            "tests/test_m17_pr8_round3_merge.py::test_m1_an_automatic_merge_blocks_admission_while_it_joins_and_after_it_retires",
+            "tests/test_m17_pr8_round3_merge.py::"
+            "test_m1_an_automatic_merge_blocks_admission_while_it_joins_and_after_it_retires",
         ),
     ),
     Mutant(
@@ -38826,7 +39815,8 @@ MUTANTS = (
         new="""            if False:
 """,
         tests=(
-            "tests/test_m17_pr8_round3_merge.py::test_m1_a_job_that_arrives_between_the_outer_check_and_the_closing_is_not_stranded",
+            "tests/test_m17_pr8_round3_merge.py::"
+            "test_m1_a_job_that_arrives_between_the_outer_check_and_the_closing_is_not_stranded",
         ),
     ),
     Mutant(
@@ -38839,7 +39829,8 @@ MUTANTS = (
         new="""            pass
 """,
         tests=(
-            "tests/test_m17_pr8_round3_recovery.py::test_d3r_a_revert_whose_record_cannot_be_written_keeps_the_mark_and_fails",
+            "tests/test_m17_pr8_round3_recovery.py::"
+            "test_d3r_a_revert_whose_record_cannot_be_written_keeps_the_mark_and_fails",
         ),
     ),
     Mutant(
@@ -38853,7 +39844,8 @@ MUTANTS = (
             return
 """,
         tests=(
-            "tests/test_m17_pr8_round4_merge.py::test_h1_a_second_knock_during_an_automatic_join_does_not_reopen_admission",
+            "tests/test_m17_pr8_round4_merge.py::"
+            "test_h1_a_second_knock_during_an_automatic_join_does_not_reopen_admission",
         ),
     ),
     Mutant(
@@ -38868,7 +39860,8 @@ MUTANTS = (
                 return False
 """,
         tests=(
-            "tests/test_m17_pr8_round4_merge.py::test_h1_a_failing_knock_never_cancels_a_closing_row",
+            "tests/test_m17_pr8_round4_merge.py::"
+            "test_h1_a_failing_knock_never_cancels_a_closing_row",
         ),
     ),
     Mutant(
@@ -38892,7 +39885,8 @@ MUTANTS = (
         new="""                pass
 """,
         tests=(
-            "tests/test_m17_pr8_round4_rollback.py::test_h2_a_recreated_destination_keeps_the_rollback_pending_and_the_config_unrestored",
+            "tests/test_m17_pr8_round4_rollback.py::"
+            "test_h2_a_recreated_destination_keeps_the_rollback_pending_and_the_config_unrestored",
         ),
     ),
     Mutant(
@@ -38905,7 +39899,8 @@ MUTANTS = (
         raise install.ServiceError(
 """,
         tests=(
-            "tests/test_m17_pr8_round4_rollback.py::test_h3_a_task_registration_that_vanished_is_an_unconfirmed_stop",
+            "tests/test_m17_pr8_round4_rollback.py::"
+            "test_h3_a_task_registration_that_vanished_is_an_unconfirmed_stop",
         ),
     ),
     Mutant(
@@ -38917,7 +39912,8 @@ MUTANTS = (
         new="""        if False:
 """,
         tests=(
-            "tests/test_m17_pr8_round4_files.py::test_h4_two_source_names_that_share_a_windows_destination_are_refused",
+            "tests/test_m17_pr8_round4_files.py::"
+            "test_h4_two_source_names_that_share_a_windows_destination_are_refused",
         ),
     ),
     Mutant(
@@ -38929,8 +39925,10 @@ MUTANTS = (
         new="""    if False:
 """,
         tests=(
-            "tests/test_m17_pr8_round4_files.py::test_h4_a_windows_target_refuses_drive_qualified_and_absolute_names_before_downloading",
-            "tests/test_m17_pr8_round4_files.py::test_h4_safe_rel_refuses_windows_destinations_that_leave_the_staging_folder",
+            "tests/test_m17_pr8_round4_files.py::"
+            "test_h4_a_windows_target_refuses_drive_qualified_and_absolute_names_before_downloading",
+            "tests/test_m17_pr8_round4_files.py::"
+            "test_h4_safe_rel_refuses_windows_destinations_that_leave_the_staging_folder",
         ),
     ),
     Mutant(
@@ -38943,7 +39941,8 @@ MUTANTS = (
         new="""            pass
 """,
         tests=(
-            "tests/test_m17_pr8_round4_files.py::test_h4_two_source_names_that_share_a_windows_destination_are_refused",
+            "tests/test_m17_pr8_round4_files.py::"
+            "test_h4_two_source_names_that_share_a_windows_destination_are_refused",
         ),
     ),
     Mutant(
@@ -38956,7 +39955,8 @@ MUTANTS = (
         new="""        if True:
 """,
         tests=(
-            "tests/test_m17_pr8_round4_commit.py::test_ma_with_the_marker_gone_and_no_evidence_it_stops_and_keeps_the_record",
+            "tests/test_m17_pr8_round4_commit.py::"
+            "test_ma_with_the_marker_gone_and_no_evidence_it_stops_and_keeps_the_record",
         ),
     ),
     Mutant(
@@ -38968,7 +39968,8 @@ MUTANTS = (
         new="""                pass
 """,
         tests=(
-            "tests/test_m17_pr8_round4_commit.py::test_ma_a_resumed_commit_with_the_marker_gone_is_not_rolled_back",
+            "tests/test_m17_pr8_round4_commit.py::"
+            "test_ma_a_resumed_commit_with_the_marker_gone_is_not_rolled_back",
         ),
     ),
     Mutant(
@@ -38980,7 +39981,8 @@ MUTANTS = (
         new="""            pass
 """,
         tests=(
-            "tests/test_m17_pr8_round4_cancel.py::test_mb_a_cancelled_launchd_registration_starts_no_further_call",
+            "tests/test_m17_pr8_round4_cancel.py::"
+            "test_mb_a_cancelled_launchd_registration_starts_no_further_call",
         ),
     ),
     Mutant(
@@ -38992,7 +39994,8 @@ MUTANTS = (
         new="""        pass
 """,
         tests=(
-            "tests/test_m17_pr8_round4_cancel.py::test_mb_every_scheduler_state_query_checks_the_cancel_flag_first",
+            "tests/test_m17_pr8_round4_cancel.py::"
+            "test_mb_every_scheduler_state_query_checks_the_cancel_flag_first",
         ),
     ),
     Mutant(
@@ -39004,7 +40007,8 @@ MUTANTS = (
         new="""            pass
 """,
         tests=(
-            "tests/test_m17_pr8_round4_cancel.py::test_mb_every_firewall_rule_read_checks_the_cancel_flag_first",
+            "tests/test_m17_pr8_round4_cancel.py::"
+            "test_mb_every_firewall_rule_read_checks_the_cancel_flag_first",
         ),
     ),
     Mutant(
@@ -39017,7 +40021,8 @@ MUTANTS = (
         new="""                (lambda text: None)(
 """,
         tests=(
-            "tests/test_m17_pr8_round4_left.py::test_mc_the_keeper_says_in_its_log_that_it_left_the_role",
+            "tests/test_m17_pr8_round4_left.py::"
+            "test_mc_the_keeper_says_in_its_log_that_it_left_the_role",
         ),
     ),
     Mutant(
@@ -39033,7 +40038,8 @@ MUTANTS = (
                 pass
 """,
         tests=(
-            "tests/test_m17_pr8_round4_left.py::test_mc_setup_run_writing_a_worker_clears_the_left_mark",
+            "tests/test_m17_pr8_round4_left.py::"
+            "test_mc_setup_run_writing_a_worker_clears_the_left_mark",
         ),
     ),
     Mutant(
@@ -39059,7 +40065,8 @@ MUTANTS = (
         wants["local_address"] = "Any"
 """,
         tests=(
-            "tests/test_m17_pr8_round4_readiness.py::test_md_a_rule_restricted_to_another_local_address_is_not_prepared",
+            "tests/test_m17_pr8_round4_readiness.py::"
+            "test_md_a_rule_restricted_to_another_local_address_is_not_prepared",
         ),
     ),
     Mutant(
@@ -39071,8 +40078,10 @@ MUTANTS = (
         new="""        dest = target
 """,
         tests=(
-            "tests/test_m17_pr8_round4_staging.py::test_me_files_named_like_the_temporary_folder_arrive",
-            "tests/test_m17_pr8_round4_staging.py::test_me_every_download_is_written_under_the_dedicated_folder_outside_files",
+            "tests/test_m17_pr8_round4_staging.py::"
+            "test_me_files_named_like_the_temporary_folder_arrive",
+            "tests/test_m17_pr8_round4_staging.py::"
+            "test_me_every_download_is_written_under_the_dedicated_folder_outside_files",
         ),
     ),
     Mutant(
@@ -39085,7 +40094,8 @@ MUTANTS = (
         new="""            default: Path | None = paths.config_dir() / "server.toml"
 """,
         tests=(
-            "tests/test_m17_pr8_round4_commands.py::test_mf_a_legacy_server_config_is_not_reported_as_a_custom_place",
+            "tests/test_m17_pr8_round4_commands.py::"
+            "test_mf_a_legacy_server_config_is_not_reported_as_a_custom_place",
         ),
     ),
     Mutant(
@@ -39101,7 +40111,8 @@ MUTANTS = (
         new="""                    raise OSError(str(e)) from None
 """,
         tests=(
-            "tests/test_m17_pr8_round4_commands.py::test_mf_a_failed_activation_carries_the_command_that_fixes_it",
+            "tests/test_m17_pr8_round4_commands.py::"
+            "test_mf_a_failed_activation_carries_the_command_that_fixes_it",
         ),
     ),
     Mutant(
@@ -39114,7 +40125,8 @@ MUTANTS = (
         new="""        state["running"] = False
 """,
         tests=(
-            "tests/test_m17_pr8_round4_merge.py::test_mg_a_worker_whose_running_state_cannot_be_read_is_not_touched",
+            "tests/test_m17_pr8_round4_merge.py::"
+            "test_mg_a_worker_whose_running_state_cannot_be_read_is_not_touched",
         ),
     ),
     Mutant(
@@ -39126,7 +40138,8 @@ MUTANTS = (
         new="""        if False:
 """,
         tests=(
-            "tests/test_m17_pr8_round4_merge.py::test_mg_a_worker_whose_running_state_cannot_be_read_is_not_touched",
+            "tests/test_m17_pr8_round4_merge.py::"
+            "test_mg_a_worker_whose_running_state_cannot_be_read_is_not_touched",
         ),
     ),
     Mutant(
@@ -39139,7 +40152,8 @@ MUTANTS = (
         new="""                if registering and _manager() == TASK_MANAGER:
 """,
         tests=(
-            "tests/test_m17_pr8_round4_merge.py::test_mg_an_old_config_that_could_not_be_put_back_does_not_restart_the_worker",
+            "tests/test_m17_pr8_round4_merge.py::"
+            "test_mg_an_old_config_that_could_not_be_put_back_does_not_restart_the_worker",
         ),
     ),
     Mutant(
@@ -39151,7 +40165,8 @@ MUTANTS = (
         new="""        if False:
 """,
         tests=(
-            "tests/test_m17_pr8_round4_advice.py::test_la_a_turned_on_task_that_is_still_marked_left_is_not_promised_to_start",
+            "tests/test_m17_pr8_round4_advice.py::"
+            "test_la_a_turned_on_task_that_is_still_marked_left_is_not_promised_to_start",
         ),
     ),
     Mutant(
@@ -39164,7 +40179,8 @@ MUTANTS = (
         new="""        if True:
 """,
         tests=(
-            "tests/test_m17_pr8_round4_rollback.py::test_lb_a_finished_data_step_is_not_repeated_even_when_the_evidence_is_there",
+            "tests/test_m17_pr8_round4_rollback.py::"
+            "test_lb_a_finished_data_step_is_not_repeated_even_when_the_evidence_is_there",
         ),
     ),
     Mutant(
@@ -39177,7 +40193,8 @@ MUTANTS = (
         new="""                if data.exists() and True:
 """,
         tests=(
-            "tests/test_m17_pr8_round4_rollback.py::test_lb_a_replay_without_the_saved_progress_does_not_move_a_restored_folder",
+            "tests/test_m17_pr8_round4_rollback.py::"
+            "test_lb_a_replay_without_the_saved_progress_does_not_move_a_restored_folder",
         ),
     ),
     Mutant(
@@ -39190,9 +40207,12 @@ MUTANTS = (
         new="""        if False:
 """,
         tests=(
-            "tests/test_m17_pr8_round6_left.py::test_g3_setup_of_another_worker_config_keeps_the_mark_of_the_old_one",
-            "tests/test_m17_pr8_round6_left.py::test_g3_the_worker_installer_keeps_the_mark_of_another_config",
-            "tests/test_m17_pr8_round6_left.py::test_g3_activating_another_config_leaves_the_mark_of_the_old_one",
+            "tests/test_m17_pr8_round6_left.py::"
+            "test_g3_setup_of_another_worker_config_keeps_the_mark_of_the_old_one",
+            "tests/test_m17_pr8_round6_left.py::"
+            "test_g3_the_worker_installer_keeps_the_mark_of_another_config",
+            "tests/test_m17_pr8_round6_left.py::"
+            "test_g3_activating_another_config_leaves_the_mark_of_the_old_one",
         ),
     ),
     Mutant(
@@ -39204,7 +40224,8 @@ MUTANTS = (
         new="""            if is_left(role, config, environ=source, home=home) and not standby:
                 return f"this computer left the {name} role""",
         tests=(
-            "tests/test_m17_pr8_round6_left.py::test_g9_a_standby_keeper_that_left_and_is_off_logs_the_left_reason",
+            "tests/test_m17_pr8_round6_left.py::"
+            "test_g9_a_standby_keeper_that_left_and_is_off_logs_the_left_reason",
         ),
     ),
     Mutant(
@@ -39217,7 +40238,8 @@ MUTANTS = (
         new="""        pass
 """,
         tests=(
-            "tests/test_m17_pr8_round6_merge.py::test_g2_a_merge_that_cannot_put_the_old_config_back_marks_the_worker_left",
+            "tests/test_m17_pr8_round6_merge.py::"
+            "test_g2_a_merge_that_cannot_put_the_old_config_back_marks_the_worker_left",
         ),
     ),
     Mutant(
@@ -39229,7 +40251,8 @@ MUTANTS = (
         new="""                    if False:
 """,
         tests=(
-            "tests/test_m17_pr8_round6_merge.py::test_g2_a_mark_that_was_there_before_the_merge_is_back_after_the_restore",
+            "tests/test_m17_pr8_round6_merge.py::"
+            "test_g2_a_mark_that_was_there_before_the_merge_is_back_after_the_restore",
         ),
     ),
     Mutant(
@@ -39240,7 +40263,8 @@ MUTANTS = (
     elif seen in install._STOPPED_STATES:""",
         new="""    elif seen is not None and seen != "Running":""",
         tests=(
-            "tests/test_m17_pr8_round6_merge.py::test_g7_only_running_and_the_confirmed_stopped_states_are_read",
+            "tests/test_m17_pr8_round6_merge.py::"
+            "test_g7_only_running_and_the_confirmed_stopped_states_are_read",
         ),
     ),
     Mutant(
@@ -39253,7 +40277,8 @@ MUTANTS = (
                         "for administrator "
 """,
         tests=(
-            "tests/test_m17_pr8_round6_merge.py::test_g6_the_command_is_the_one_chosen_before_the_incoming_config_exists",
+            "tests/test_m17_pr8_round6_merge.py::"
+            "test_g6_the_command_is_the_one_chosen_before_the_incoming_config_exists",
         ),
     ),
     Mutant(
@@ -39267,7 +40292,8 @@ MUTANTS = (
                     if not task_world:
 """,
         tests=(
-            "tests/test_m17_pr8_round6_merge.py::test_g6_a_scheduler_oserror_during_the_activation_carries_the_command",
+            "tests/test_m17_pr8_round6_merge.py::"
+            "test_g6_a_scheduler_oserror_during_the_activation_carries_the_command",
         ),
     ),
     Mutant(
@@ -39279,8 +40305,10 @@ MUTANTS = (
         new="""    pass
 """,
         tests=(
-            "tests/test_m17_pr8_round6_cancel.py::test_g5_no_account_lookup_starts_after_the_task_xml_was_read_and_cancel_was_set",
-            "tests/test_m17_pr8_round7.py::test_k4_no_sid_read_starts_when_the_cancel_was_already_set",
+            "tests/test_m17_pr8_round6_cancel.py::"
+            "test_g5_no_account_lookup_starts_after_the_task_xml_was_read_and_cancel_was_set",
+            "tests/test_m17_pr8_round7.py::"
+            "test_k4_no_sid_read_starts_when_the_cancel_was_already_set",
         ),
     ),
     Mutant(
@@ -39292,7 +40320,8 @@ MUTANTS = (
         new="""        pass
 """,
         tests=(
-            "tests/test_m17_pr8_round6_cancel.py::test_g5_the_comparison_callback_checks_the_cancel_flag_before_each_lookup",
+            "tests/test_m17_pr8_round6_cancel.py::"
+            "test_g5_the_comparison_callback_checks_the_cancel_flag_before_each_lookup",
         ),
     ),
     Mutant(
@@ -39305,7 +40334,8 @@ MUTANTS = (
         new="""                if rule_differences(name, rule):
 """,
         tests=(
-            "tests/test_m17_pr8_round6_prepare.py::test_g8_a_recorded_rule_that_was_restricted_afterwards_is_not_reported_in_place",
+            "tests/test_m17_pr8_round6_prepare.py::"
+            "test_g8_a_recorded_rule_that_was_restricted_afterwards_is_not_reported_in_place",
         ),
     ),
     Mutant(
@@ -39318,7 +40348,8 @@ MUTANTS = (
         new="""        if duplicate and rule is not None and not rule_differences(name, rule):
 """,
         tests=(
-            "tests/test_m17_pr8_round6_prepare.py::test_g8_an_existing_rule_restricted_to_a_local_address_is_a_conflict",
+            "tests/test_m17_pr8_round6_prepare.py::"
+            "test_g8_an_existing_rule_restricted_to_a_local_address_is_a_conflict",
         ),
     ),
     Mutant(
@@ -39331,7 +40362,8 @@ MUTANTS = (
         new="""        if False:
 """,
         tests=(
-            "tests/test_m17_pr8_round6_commit.py::test_g4_a_resumed_commit_finishes_when_the_new_server_recorded_this_handover",
+            "tests/test_m17_pr8_round6_commit.py::"
+            "test_g4_a_resumed_commit_finishes_when_the_new_server_recorded_this_handover",
         ),
     ),
     Mutant(
@@ -39343,7 +40375,8 @@ MUTANTS = (
         new="""        return isinstance(doc, dict)
 """,
         tests=(
-            "tests/test_m17_pr8_round6_commit.py::test_g4_a_done_record_of_another_handover_is_no_evidence",
+            "tests/test_m17_pr8_round6_commit.py::"
+            "test_g4_a_done_record_of_another_handover_is_no_evidence",
         ),
     ),
     Mutant(
@@ -39355,7 +40388,8 @@ MUTANTS = (
         new="""        if False:
 """,
         tests=(
-            "tests/test_m17_pr8_round6_files.py::test_g1_the_check_step_refuses_colliding_or_unplaceable_box_names",
+            "tests/test_m17_pr8_round6_files.py::"
+            "test_g1_the_check_step_refuses_colliding_or_unplaceable_box_names",
         ),
     ),
     Mutant(
@@ -39368,7 +40402,8 @@ MUTANTS = (
         new="""            if False:
 """,
         tests=(
-            "tests/test_m17_pr8_round6_files.py::test_g1_a_box_name_that_lands_on_a_file_of_the_copied_tree_is_a_collision",
+            "tests/test_m17_pr8_round6_files.py::"
+            "test_g1_a_box_name_that_lands_on_a_file_of_the_copied_tree_is_a_collision",
         ),
     ),
     Mutant(
@@ -39381,8 +40416,10 @@ MUTANTS = (
         new="""        if False:
 """,
         tests=(
-            "tests/test_m17_pr8_round6_files.py::test_g1_unpacked_box_names_are_checked_again_before_anything_is_placed",
-            "tests/test_m17_pr8_round6_files.py::test_g1_include_names_are_checked_like_every_other_name",
+            "tests/test_m17_pr8_round6_files.py::"
+            "test_g1_unpacked_box_names_are_checked_again_before_anything_is_placed",
+            "tests/test_m17_pr8_round6_files.py::"
+            "test_g1_include_names_are_checked_like_every_other_name",
         ),
     ),
     Mutant(
@@ -39395,8 +40432,10 @@ MUTANTS = (
         new="""            if True:
 """,
         tests=(
-            "tests/test_m17_pr8_round6_files.py::test_g1_a_rename_that_only_changes_case_does_not_delete_the_new_file",
-            "tests/test_m17_pr8_round6_files.py::test_g1_a_stale_name_that_is_really_gone_is_still_deleted",
+            "tests/test_m17_pr8_round6_files.py::"
+            "test_g1_a_rename_that_only_changes_case_does_not_delete_the_new_file",
+            "tests/test_m17_pr8_round6_files.py::"
+            "test_g1_a_stale_name_that_is_really_gone_is_still_deleted",
         ),
     ),
     Mutant(
@@ -39408,7 +40447,8 @@ MUTANTS = (
         new="""        pass
 """,
         tests=(
-            "tests/test_m17_pr8_round4_cancel.py::test_mb_a_cancelled_launchd_registration_starts_no_further_call",
+            "tests/test_m17_pr8_round4_cancel.py::"
+            "test_mb_a_cancelled_launchd_registration_starts_no_further_call",
         ),
     ),
     Mutant(
@@ -39420,7 +40460,8 @@ MUTANTS = (
         new="""        pass
 """,
         tests=(
-            "tests/test_m17_pr8_round4_cancel.py::test_mb_a_cancelled_launchd_registration_starts_no_further_call",
+            "tests/test_m17_pr8_round4_cancel.py::"
+            "test_mb_a_cancelled_launchd_registration_starts_no_further_call",
         ),
     ),
     Mutant(
@@ -39433,8 +40474,10 @@ MUTANTS = (
         new="""            if False:
 """,
         tests=(
-            "tests/test_m17_pr8_round7.py::test_k1_a_copied_file_cannot_take_the_name_of_a_handover_control_file",
-            "tests/test_m17_pr8_round7.py::test_k1_the_check_step_refuses_a_control_file_name_before_anything_is_received",
+            "tests/test_m17_pr8_round7.py::"
+            "test_k1_a_copied_file_cannot_take_the_name_of_a_handover_control_file",
+            "tests/test_m17_pr8_round7.py::"
+            "test_k1_the_check_step_refuses_a_control_file_name_before_anything_is_received",
         ),
     ),
     Mutant(
@@ -39449,7 +40492,8 @@ MUTANTS = (
         new="""                sidelined = None
 """,
         tests=(
-            "tests/test_m17_pr8_round7.py::test_k2_when_the_mark_cannot_be_written_the_incoming_config_is_moved_aside",
+            "tests/test_m17_pr8_round7.py::"
+            "test_k2_when_the_mark_cannot_be_written_the_incoming_config_is_moved_aside",
         ),
     ),
     Mutant(
@@ -39462,7 +40506,8 @@ MUTANTS = (
         new="""                            ""
 """,
         tests=(
-            "tests/test_m17_pr8_round7.py::test_k2_the_log_says_the_incoming_config_may_start_at_the_next_boot",
+            "tests/test_m17_pr8_round7.py::"
+            "test_k2_the_log_says_the_incoming_config_may_start_at_the_next_boot",
         ),
     ),
     Mutant(
@@ -39482,7 +40527,8 @@ MUTANTS = (
             conn = sqlite3.connect(str(db), timeout=2)
 """,
         tests=(
-            "tests/test_m17_pr8_round7.py::test_k3_a_database_that_cannot_be_inspected_stops_the_runner_without_a_rollback",
+            "tests/test_m17_pr8_round7.py::"
+            "test_k3_a_database_that_cannot_be_inspected_stops_the_runner_without_a_rollback",
         ),
     ),
     Mutant(
@@ -39494,7 +40540,8 @@ MUTANTS = (
         new="""            pass
 """,
         tests=(
-            "tests/test_m17_pr8_round7.py::test_k4_no_named_account_lookup_starts_when_the_cancel_came_during_the_sid_read",
+            "tests/test_m17_pr8_round7.py::"
+            "test_k4_no_named_account_lookup_starts_when_the_cancel_came_during_the_sid_read",
         ),
     ),
     Mutant(
@@ -39507,7 +40554,8 @@ MUTANTS = (
         new="""                if True:
 """,
         tests=(
-            "tests/test_m17_pr8_round7.py::test_k5_two_distinct_files_with_one_key_are_not_mistaken_for_a_rename",
+            "tests/test_m17_pr8_round7.py::"
+            "test_k5_two_distinct_files_with_one_key_are_not_mistaken_for_a_rename",
         ),
     ),
     Mutant(
@@ -39520,7 +40568,8 @@ MUTANTS = (
 """,
         tests=(
             "tests/test_m17_pr8_round8.py::test_p2_validation_refuses_two_names_one_key_matches",
-            "tests/test_m17_pr8_round8.py::test_p2_the_final_sync_asks_samefile_for_a_twin_found_by_either_key",
+            "tests/test_m17_pr8_round8.py::"
+            "test_p2_the_final_sync_asks_samefile_for_a_twin_found_by_either_key",
         ),
     ),
     Mutant(
@@ -39533,7 +40582,8 @@ MUTANTS = (
 """,
         tests=(
             "tests/test_m17_pr8_round8.py::test_p2_validation_refuses_two_names_one_key_matches",
-            "tests/test_m17_pr8_round8.py::test_p2_the_final_sync_asks_samefile_for_a_twin_found_by_either_key",
+            "tests/test_m17_pr8_round8.py::"
+            "test_p2_the_final_sync_asks_samefile_for_a_twin_found_by_either_key",
         ),
     ),
     Mutant(
@@ -39546,7 +40596,8 @@ MUTANTS = (
         new="""                return True
 """,
         tests=(
-            "tests/test_m17_pr8_round8.py::test_p3_an_unverifiable_identity_stops_the_final_sync_and_keeps_the_old_entry",
+            "tests/test_m17_pr8_round8.py::"
+            "test_p3_an_unverifiable_identity_stops_the_final_sync_and_keeps_the_old_entry",
         ),
     ),
     Mutant(
@@ -39568,8 +40619,10 @@ MUTANTS = (
         n = 2
 """,
         tests=(
-            "tests/test_m17_pr8_round8.py::test_p1_an_exists_error_on_the_incoming_config_still_restores_the_old_one",
-            "tests/test_m17_pr8_round8.py::test_p1_an_exists_error_still_warns_that_the_new_config_may_start_at_the_next_boot",
+            "tests/test_m17_pr8_round8.py::"
+            "test_p1_an_exists_error_on_the_incoming_config_still_restores_the_old_one",
+            "tests/test_m17_pr8_round8.py::"
+            "test_p1_an_exists_error_still_warns_that_the_new_config_may_start_at_the_next_boot",
         ),
     ),
     # ── M17 PR9 — 설치기의 파일 옮기기(§4.9) ──
@@ -39580,7 +40633,8 @@ MUTANTS = (
         old="    if not paths._trusted(doc):  # mutcheck: win-move-trusts-marker-names\n",
         new="    if False:  # mutcheck: win-move-trusts-marker-names\n",
         tests=(
-            "tests/test_m17_pr9_move.py::test_wm141_a_marker_with_a_foreign_name_or_task_moves_nothing_and_starts_nothing",
+            "tests/test_m17_pr9_move.py::"
+            "test_wm141_a_marker_with_a_foreign_name_or_task_moves_nothing_and_starts_nothing",
         ),
     ),
     Mutant(
@@ -39603,7 +40657,8 @@ MUTANTS = (
         ),
         new="            problems = []  # mutcheck: win-move-leaves-tasks-disabled\n",
         tests=(
-            "tests/test_m17_pr9_move.py::test_wm117_a_lock_that_cannot_be_taken_on_a_first_run_removes_its_marker_and_enables",
+            "tests/test_m17_pr9_move.py::"
+            "test_wm117_a_lock_that_cannot_be_taken_on_a_first_run_removes_its_marker_and_enables",
         ),
     ),
     Mutant(
@@ -39616,7 +40671,8 @@ MUTANTS = (
         ),
         new="    return True  # mutcheck: win-worker-move-without-idle\n",
         tests=(
-            "tests/test_m17_pr9_move.py::test_wm172_one_side_that_does_not_say_idle_means_not_idle_and_nothing_is_stopped",
+            "tests/test_m17_pr9_move.py::"
+            "test_wm172_one_side_that_does_not_say_idle_means_not_idle_and_nothing_is_stopped",
         ),
     ),
     # ── M17 PR9 — sshd 설치와 관리자 키 줄(§4.4) ──
@@ -39676,7 +40732,8 @@ MUTANTS = (
         old=("        with state_lock(self.data_path):  # mutcheck: win-ssh-state-unlocked\n"),
         new="        if True:  # mutcheck: win-ssh-state-unlocked\n",
         tests=(
-            "tests/test_m17_pr9_ssh.py::test_wm34_the_state_file_is_read_and_written_while_the_state_lock_is_held",
+            "tests/test_m17_pr9_ssh.py::"
+            "test_wm34_the_state_file_is_read_and_written_while_the_state_lock_is_held",
         ),
     ),
     Mutant(
@@ -39685,7 +40742,8 @@ MUTANTS = (
         old="            enabled=False,  # mutcheck: win-retarget-registers-enabled\n",
         new="            enabled=True,  # mutcheck: win-retarget-registers-enabled\n",
         tests=(
-            "tests/test_m17_pr9_elevated.py::test_wm118_the_task_is_registered_off_with_the_new_config_and_never_started",
+            "tests/test_m17_pr9_elevated.py::"
+            "test_wm118_the_task_is_registered_off_with_the_new_config_and_never_started",
         ),
     ),
     Mutant(
@@ -39699,7 +40757,8 @@ MUTANTS = (
             "        return found + tail\n\n    def tail(self)"
         ),
         tests=(
-            "tests/test_m17_pr9_elevated.py::test_wm34_the_key_is_fetched_after_sshd_is_up_and_written_in_the_same_step",
+            "tests/test_m17_pr9_elevated.py::"
+            "test_wm34_the_key_is_fetched_after_sshd_is_up_and_written_in_the_same_step",
         ),
     ),
     Mutant(
@@ -39708,8 +40767,10 @@ MUTANTS = (
         old="        if busy == 0:  # mutcheck: win-upgrade-skips-job-wait\n",
         new="        if True:  # mutcheck: win-upgrade-skips-job-wait\n",
         tests=(
-            "tests/test_m17_pr9_upgrade.py::test_wm132_the_task_is_not_ended_before_the_running_job_is_reported_finished",
-            "tests/test_m17_pr9_upgrade.py::test_wm187_an_irreversible_job_in_the_queue_holds_the_end_of_the_task",
+            "tests/test_m17_pr9_upgrade.py::"
+            "test_wm132_the_task_is_not_ended_before_the_running_job_is_reported_finished",
+            "tests/test_m17_pr9_upgrade.py::"
+            "test_wm187_an_irreversible_job_in_the_queue_holds_the_end_of_the_task",
         ),
     ),
     Mutant(
@@ -39718,7 +40779,8 @@ MUTANTS = (
         old="    if not said_yes:  # mutcheck: win-upgrade-restores-without-asking\n",
         new="    if False:  # mutcheck: win-upgrade-restores-without-asking\n",
         tests=(
-            "tests/test_m17_pr9_upgrade.py::test_wm59_a_no_answer_leaves_the_database_alone_and_a_yes_puts_the_backup_back",
+            "tests/test_m17_pr9_upgrade.py::"
+            "test_wm59_a_no_answer_leaves_the_database_alone_and_a_yes_puts_the_backup_back",
         ),
     ),
     Mutant(
@@ -39748,7 +40810,8 @@ MUTANTS = (
         ),
         new="    if False:  # mutcheck: win-pairing-into-half-moved-root\n",
         tests=(
-            "tests/test_m17_pr9_installer.py::test_wm182_a_half_moved_pc_pairs_only_after_the_move_has_finished",
+            "tests/test_m17_pr9_installer.py::"
+            "test_wm182_a_half_moved_pc_pairs_only_after_the_move_has_finished",
         ),
     ),
     Mutant(
@@ -39765,7 +40828,8 @@ MUTANTS = (
             "# 잡이 끝난 뒤 그 한 번의 UAC\n"
         ),
         tests=(
-            "tests/test_m17_pr9_installer.py::test_wm92_an_upgrade_with_a_move_drains_first_and_shows_one_uac",
+            "tests/test_m17_pr9_installer.py::"
+            "test_wm92_an_upgrade_with_a_move_drains_first_and_shows_one_uac",
         ),
     ),
     # `--apply-ssh-key` 가 승격된 단계의 실패에도 표시를 지우면 다음 실행이 바꿀 키가 있다는
@@ -39776,7 +40840,8 @@ MUTANTS = (
         old="    if outcome.code != 0:  # mutcheck: win-apply-key-clears-mark-on-failure",
         new="    if False:  # mutcheck: win-apply-key-clears-mark-on-failure",
         tests=(
-            "tests/test_m17_pr9_apply_key.py::test_wm167_the_mark_is_cleared_only_when_the_step_succeeded",
+            "tests/test_m17_pr9_apply_key.py::"
+            "test_wm167_the_mark_is_cleared_only_when_the_step_succeeded",
         ),
     ),
     # `key` 요청이 키를 받지 못했는데 성공으로 끝나면 표시를 지우게 된다
@@ -39786,7 +40851,8 @@ MUTANTS = (
         old='if key is None and self.req.mode == "key":  # mutcheck: win-key-mode-fetch-failure-ok',
         new="if False:  # mutcheck: win-key-mode-fetch-failure-ok",
         tests=(
-            "tests/test_m17_pr9_elevated.py::test_wm167_a_key_request_that_cannot_fetch_the_key_fails_and_keeps_the_mark",
+            "tests/test_m17_pr9_elevated.py::"
+            "test_wm167_a_key_request_that_cannot_fetch_the_key_fails_and_keeps_the_mark",
         ),
     ),
     # 지난 실행이 남긴 결과를 이번 실행의 것으로 싣는다(WM180)
@@ -39796,7 +40862,8 @@ MUTANTS = (
         old='return doc if doc and doc.get("run_id") == run_id else None',
         new="return doc or None",
         tests=(
-            "tests/test_m17_pr9_launch_rows.py::test_wm180_a_summary_of_a_former_run_is_not_shown_for_this_one",
+            "tests/test_m17_pr9_launch_rows.py::"
+            "test_wm180_a_summary_of_a_former_run_is_not_shown_for_this_one",
         ),
     ),
     # 옮기기가 끝나지 않았다는 줄을 명령이 말하지 않는다(WM174)
@@ -41443,53 +42510,99 @@ MUTANTS = (
     ),
     Mutant(
         # R4 HIGH-R3-1 — 멈춘 뒤 뜬 새 워커를 다시 끝낸다
-        name='win-worker-restart-ends-the-new-worker',
-        path='src/remote_ci_monitor/elevated.py',
+        name="win-worker-restart-ends-the-new-worker",
+        path="src/remote_ci_monitor/elevated.py",
         old='if restart and label in self.quiesced and state == "Running":',
-        new='if False:',
+        new="if False:",
         tests=(
-            'tests/test_m17_pr9_round6_elevated.py::test_r4_high_r3_1_a_replacement_that_started_by_itself_is_not_ended_again',
+            "tests/test_m17_pr9_round6_elevated.py::"
+            "test_r4_high_r3_1_a_replacement_that_started_by_itself_is_not_ended_again",
         ),
     ),
     Mutant(
         # R4 HIGH-R3-1 — 바꾸지 않는 재시작이 쉬는지 보지 않는다
-        name='win-worker-restart-without-idle',
-        path='src/remote_ci_monitor/elevated.py',
+        name="win-worker-restart-without-idle",
+        path="src/remote_ci_monitor/elevated.py",
         old='if restart and state == "Running" and not label.endswith(".server"):',
-        new='if False:',
+        new="if False:",
         tests=(
-            'tests/test_m17_pr9_round6_elevated.py::test_r4_high_r3_1_a_restart_of_an_unchanged_busy_worker_waits_for_it_to_rest',
+            "tests/test_m17_pr9_round6_elevated.py::"
+            "test_r4_high_r3_1_a_restart_of_an_unchanged_busy_worker_waits_for_it_to_rest",
         ),
     ),
     Mutant(
         # R4 HIGH-R3-2 — stopping 다시 실행이 도는 새 판을 또 끝낸다
-        name='win-upgrade-stopping-ends-the-new-version',
-        path='src/remote_ci_monitor/win_upgrade.py',
+        name="win-upgrade-stopping-ends-the-new-version",
+        path="src/remote_ci_monitor/win_upgrade.py",
         old='if up.j.stage == "stopping" and up.w.wait_healthy(up.j.to):',
-        new='if False:',
+        new="if False:",
         tests=(
-            'tests/test_m17_pr9_round6_upgrade.py::test_r4_high_r3_2_a_stopping_retry_whose_new_version_runs_does_not_end_it',
+            "tests/test_m17_pr9_round6_upgrade.py::"
+            "test_r4_high_r3_2_a_stopping_retry_whose_new_version_runs_does_not_end_it",
         ),
     ),
     Mutant(
         # R4 HIGH-R3-3 — 검증한 목록 말고 다시 읽은 목록으로 잠근다
-        name='win-lock-dirs-read-again-after-the-check',
-        path='src/remote_ci_monitor/win_real.py',
-        old='        for data in dirs:\n            if not data.is_dir():',
-        new='        for data in _data_dirs(home, root, config):\n            if not data.is_dir():',
+        name="win-lock-dirs-read-again-after-the-check",
+        path="src/remote_ci_monitor/win_real.py",
+        old="        for data in dirs:\n            if not data.is_dir():",
+        new=(
+            "        for data in _data_dirs(home, root, config):\n            if not data.is_dir():"
+        ),
         tests=(
-            'tests/test_m17_pr9_round6_locks.py::test_r4_high_r3_3_the_data_folders_are_read_once_and_that_list_is_the_one_locked',
+            "tests/test_m17_pr9_round6_locks.py::"
+            "test_r4_high_r3_3_the_data_folders_are_read_once_and_that_list_is_the_one_locked",
         ),
     ),
     Mutant(
         # R4 HIGH-R3-3 — 링크이거나 밖인 잠금 파일도 쥔다
-        name='win-lock-file-link-or-outside-taken',
-        path='src/remote_ci_monitor/win_real.py',
-        old='if _is_reparse(path) or not _under(path, home):',
-        new='if False:',
+        name="win-lock-file-link-or-outside-taken",
+        path="src/remote_ci_monitor/win_real.py",
+        old="if _is_reparse(path) or not _under(path, home):",
+        new="if False:",
         tests=(
-            'tests/test_m17_pr9_round6_locks.py::test_r4_high_r3_3_a_handover_lock_that_is_a_link_is_not_taken',
-            'tests/test_m17_pr9_round6_locks.py::test_r4_high_r3_3_a_lock_file_outside_the_profile_is_not_taken',
+            "tests/test_m17_pr9_round6_locks.py::"
+            "test_r4_high_r3_3_a_handover_lock_that_is_a_link_is_not_taken",
+            "tests/test_m17_pr9_round6_locks.py::"
+            "test_r4_high_r3_3_a_lock_file_outside_the_profile_is_not_taken",
+        ),
+    ),
+    Mutant(
+        # R4 HIGH-R3-4 — 바꿀 때 기록한 짝 · 지문을 넘기지 않는다
+        name="win-admin-key-rotation-finds-only-lf-line",
+        path="src/remote_ci_monitor/admin_key.py",
+        old="""        span = (  # 짝이 달라도 rcm 줄은 하나뿐이다
+            managed_span(text, previous_pair or key.pair_id, previous_fingerprint)
+            or managed_span(text, key.pair_id)
+            or managed_span(text)
+        )
+""",
+        new="        span = None\n",
+        tests=(
+            "tests/test_m17_pr9_round6_key.py::"
+            "test_r4_high_r3_4_the_elevated_rotation_leaves_one_line_and_removal_leaves_none",
+        ),
+    ),
+    Mutant(
+        # R4 HIGH-R3-4 — 쓴 뒤 옛 줄이 남았는지 보지 않는다
+        name="win-admin-key-old-line-unchecked",
+        path="src/remote_ci_monitor/admin_key.py",
+        old="if managed_span(back, previous_pair, previous_fingerprint) is not None:",
+        new="if False:",
+        tests=(
+            "tests/test_m17_pr9_round6_key.py::"
+            "test_r4_high_r3_4_the_record_is_not_updated_while_the_old_key_is_still_authorized",
+        ),
+    ),
+    Mutant(
+        # S-MED-2 — 같은 짝의 다른 키 줄을 「줄이 없다」 로 본다
+        name="win-admin-key-other-fingerprint-is-absence",
+        path="src/remote_ci_monitor/admin_key.py",
+        old="if managed_span(text, pair_id) is not None:  # 같은 짝의 줄인데 다른 키다",
+        new="if False:",
+        tests=(
+            "tests/test_m17_pr9_round6_key.py::"
+            "test_r4_s_med_2_a_line_of_the_pair_with_another_fingerprint_is_a_failure_not_absence",
         ),
     ),
 )

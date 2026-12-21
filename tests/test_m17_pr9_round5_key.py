@@ -46,8 +46,9 @@ def test_r3_high_r2_6_a_line_of_the_pair_with_another_fingerprint_is_left_alone_
     other_key = sf.authorized_line(key2, PAIR, WHEN)
     world = KeyWorld(f"{other_key}\r\n")
     res = admin_key.remove(world, pair_id=PAIR, fingerprint=FP)
-    assert res.ok and world.text == f"{other_key}\r\n"
-    assert any("no rcm line" in line for line in res.lines)
+    # 같은 짝의 줄이 다른 키로 남아 있다 — 「줄이 없다」 가 아니다(P2-6 S-MED-2)
+    assert not res.ok and world.text == f"{other_key}\r\n"
+    assert any("another key" in line for line in res.lines)
 
 
 def test_r3_high_r2_6_a_line_still_there_after_the_write_keeps_the_record_wm157():

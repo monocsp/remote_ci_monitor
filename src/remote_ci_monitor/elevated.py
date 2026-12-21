@@ -1146,7 +1146,7 @@ class _Run:
         res = (
             akey.remove(world, self.recorded_pair(), self.recorded_fingerprint())
             if spec.action == "remove"
-            else akey.apply(world, key)
+            else akey.apply(world, key, self.recorded_pair(), self.recorded_fingerprint())
         )
         for text in res.changed:
             self.mark(text)
