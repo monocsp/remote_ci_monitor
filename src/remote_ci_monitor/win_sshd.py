@@ -80,10 +80,20 @@ class Result:
     """`remove` 가 기능까지 지웠다 — 기록을 지울 때다"""
 
 
+_MATCH = re.compile(r"(?mi)^[ \t]*Match[ \t]")
+
+
+def _global_part(text: str) -> int:
+    """첫 `Match` 줄이 시작하는 자리 — 그 앞이 전역 구역이다. `Match` 블록 안의 `Include` 는
+    블록의 조건이 붙어 전역 설정이 아니다."""
+    found = _MATCH.search(text)
+    return found.start() if found else len(text)
+
+
 def with_include(text: str) -> str:
-    """`Include rcm.conf` 한 줄을 맨 위에 둔다. 이미 있으면 그대로다. 줄바꿈은 파일의 것을
-    따른다."""
-    if _INCLUDE.search(text):
+    """`Include rcm.conf` 한 줄을 맨 위에 둔다. **전역 구역에** 이미 있으면 그대로다(`Match` 블록
+    안의 것은 세지 않는다). 줄바꿈은 파일의 것을 따른다."""
+    if _INCLUDE.search(text[: _global_part(text)]):
         return text
     eol = "\r\n" if "\r\n" in text else "\n"
     return INCLUDE_LINE + eol + text
@@ -121,11 +131,15 @@ def run(world: Any, record: Record, user: str) -> Result:
         res.changed.append("recorded that rcm is installing the OpenSSH server")
         rec = {"state": "installing", "before": "absent"}
     assert mine or rec.get("before") == "absent"
+    saved: tuple[bytes | None, bytes | None] | None = None
     try:
         if state == "absent":
             world.install_feature()
             res.changed.append("installed the OpenSSH server feature")
             res.lines.append("installed the OpenSSH server feature")
+        # 규칙을 좁히는 것이 어떤 시작보다 먼저다 — 처음 한 번 띄울 때도 개인 · 도메인 망뿐이다(D1)
+        if not _narrow(world, res):
+            return _fail_safe(world, saved, res)
         if world.read("sshd_config") is None:
             world.service_start()
             world.service_stop()
@@ -136,30 +150,67 @@ def run(world: Any, record: Record, user: str) -> Result:
                 raise OSError("sshd has no settings file and no default to copy")
             world.write("sshd_config", default)
             res.changed.append("copied the default sshd_config")
-        before_config = world.read("sshd_config")
-        before_conf = world.read(CONF)
-        _write_conf(world, before_config, res)
+        saved = (world.read("sshd_config"), world.read(CONF))
+        _write_conf(world, saved[0], res)
         res.wrote = True
+        if not _verify(world, user, res):  # 키 전용이라고 확인되기 전에는 다시 띄우지 않는다
+            return _fail_safe(world, saved, res)
         world.service_restart()
         world.service_auto()
         res.changed.append("restarted sshd and set it to start automatically")
-        if not _verify(world, user, res):
-            _undo(world, before_config, before_conf, res)
-            res.ok = False
-            res.wrote = False
-            return res
-        if not world.narrow_firewall():
-            res.lines.append(
-                "the firewall rule OpenSSH-Server-In-TCP was not found; it was not narrowed"
-            )
-        else:
-            res.changed.append("narrowed the rule OpenSSH-Server-In-TCP to Private and Domain")
     except OSError as e:
-        res.ok = False
         res.lines.append(f"cannot set up the OpenSSH server ({e.strerror or e})")
-        return res
+        return _fail_safe(world, saved, res)
     record.put({"state": "installed", "before": "absent"})
     res.changed.append("recorded the OpenSSH server as installed by rcm")
+    return res
+
+
+def _narrow(world: Any, res: Result) -> bool:
+    """규칙을 개인 · 도메인으로 좁히고 **바꾼 뒤의 범주를 읽어** 확인한다. 규칙이 없으면 받는 쪽이
+    막혀 있다(기본 거부) — 그렇다고 말하고 이어 간다."""
+    if not world.narrow_firewall():
+        res.lines.append(
+            "the firewall rule OpenSSH-Server-In-TCP was not found; it was not narrowed"
+        )
+        return True
+    seen = world.firewall_profile()
+    if _profiles(seen) != {"private", "domain"}:
+        res.lines.append(
+            "the firewall rule OpenSSH-Server-In-TCP is not limited to Private and Domain "
+            f"networks after narrowing it (it reads {seen or 'unreadable'}); sshd was not started"
+        )
+        return False
+    res.changed.append("narrowed the rule OpenSSH-Server-In-TCP to Private and Domain")
+    return True
+
+
+def _profiles(text: str | None) -> set[str]:
+    return {p.strip().lower() for p in (text or "").split(",") if p.strip()}
+
+
+def _fail_safe(world: Any, saved: tuple[bytes | None, bytes | None] | None, res: Result) -> Result:
+    """어느 확인이 실패했거나 오류가 났다 — 설정 파일을 되돌리고 서비스를 멈춘다. 자동 시작으로
+    바꾸지 않았으므로 처음 상태(수동)로 남는다(D1 · P-b)."""
+    res.ok = False
+    res.wrote = False
+    if saved is not None:
+        config, conf = saved
+        try:
+            if config is not None:
+                world.write("sshd_config", config)
+            if conf is None:
+                world.delete(CONF)
+            else:
+                world.write(CONF, conf)
+            res.changed.append("put sshd_config and rcm.conf back as they were")
+        except OSError:
+            res.lines.append("sshd_config and rcm.conf could not be put back; check them by hand")
+    try:
+        world.service_stop()
+        res.changed.append("stopped sshd")
+    except OSError:
+        res.lines.append("sshd could not be stopped; stop it by hand (Stop-Service sshd)")
     return res
 
 
@@ -186,28 +237,17 @@ def _verify(world: Any, user: str, res: Result) -> bool:
     return True
 
 
-def _undo(world: Any, config: bytes | None, conf: bytes | None, res: Result) -> None:
-    if config is not None:
-        world.write("sshd_config", config)
-    if conf is None:
-        world.delete(CONF)
-    else:
-        world.write(CONF, conf)
-    res.changed.append("put sshd_config and rcm.conf back as they were")
-    try:
-        world.service_restart()
-    except OSError:
-        res.lines.append("sshd could not be restarted with the old settings; restart it by hand")
-
-
 def without_include(text: str) -> str:
     """`Include rcm.conf` 줄을 뺀다. 다른 줄은 바이트 그대로다."""
     return _drop(text)
 
 
 def _drop(text: str) -> str:
-    lines = text.splitlines(keepends=True)
-    return "".join(ln for ln in lines if not _INCLUDE.match(ln.rstrip("\r\n")))
+    """전역 구역의 `Include rcm.conf` 만 뺀다 — `Match` 블록 안의 것은 사람의 줄이다."""
+    cut = _global_part(text)
+    lines = text[:cut].splitlines(keepends=True)
+    kept = "".join(ln for ln in lines if not _INCLUDE.match(ln.rstrip("\r\n")))
+    return kept + text[cut:]
 
 
 def remove(world: Any, record: Record) -> Result:
@@ -219,16 +259,20 @@ def remove(world: Any, record: Record) -> Result:
         res.lines.append("the OpenSSH server was not installed by rcm; it was left as it is")
         return res
     try:
+        world.service_stop()  # 정책을 치우기 전에 멈춘다 — 풀린 설정으로 도는 때가 없다
+        res.changed.append("stopped sshd")
         config = world.read("sshd_config")
         if config is not None:
             text = _decode(config)
             if without_include(text) != text:
                 world.write("sshd_config", without_include(text).encode("utf-8"))
                 res.changed.append("took the Include line out of sshd_config")
-        if world.read(CONF) is not None:
+        conf = world.read(CONF)
+        if conf == CONF_TEXT.encode("utf-8"):  # rcm 이 만든 그대로일 때만 지운다
             world.delete(CONF)
             res.changed.append(f"deleted {CONF}")
-        world.service_stop()
+        elif conf is not None:
+            res.lines.append(f"{CONF} was changed since rcm wrote it; it was left in place")
         world.remove_feature()
         res.changed.append("removed the OpenSSH server feature")
     except OSError as e:

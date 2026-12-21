@@ -40022,6 +40022,61 @@ MUTANTS = (
             "test_r2_h5_a_folder_a_user_can_write_is_refused_before_anything_is_written_wm176",
         ),
     ),
+    Mutant(
+        # R2 H17 WM164 — 키 전용이라고 확인하기 전에 sshd 를 다시 띄우고 자동 시작으로 바꾼다
+        name="win-sshd-restarted-before-verified",
+        path="src/remote_ci_monitor/win_sshd.py",
+        old="        if not _verify(world, user, res):  # 키 전용이라고 확인되기 전에는 다시 띄우지 않는다\n            return _fail_safe(world, saved, res)\n        world.service_restart()\n        world.service_auto()\n",  # noqa: E501
+        new="        world.service_restart()\n        world.service_auto()\n        if not _verify(world, user, res):\n            return _fail_safe(world, saved, res)\n",  # noqa: E501
+        tests=(
+            "tests/test_m17_pr9_round2_sshd.py::"
+            "test_r2_h17_nothing_is_restarted_or_made_automatic_before_the_policy_is_verified_wm164",
+        ),
+    ),
+    Mutant(
+        # R2 H17 WM164 — `sshd -T` 가 오류를 내면 되돌리지 않고 서비스도 멈추지 않는다
+        name="win-sshd-error-skips-the-fail-safe",
+        path="src/remote_ci_monitor/win_sshd.py",
+        old='        res.lines.append(f"cannot set up the OpenSSH server ({e.strerror or e})")\n        return _fail_safe(world, saved, res)\n',  # noqa: E501
+        new='        res.lines.append(f"cannot set up the OpenSSH server ({e.strerror or e})")\n        res.ok = False\n        return res\n',  # noqa: E501
+        tests=(
+            "tests/test_m17_pr9_round2_sshd.py::"
+            "test_r2_h17_an_error_while_reading_the_effective_policy_puts_the_files_back_wm164",
+        ),
+    ),
+    Mutant(
+        # R2 H17 WM104 — 좁힌 뒤의 규칙 범주를 읽어 확인하지 않는다
+        name="win-sshd-firewall-profile-unchecked",
+        path="src/remote_ci_monitor/win_sshd.py",
+        old='    if _profiles(seen) != {"private", "domain"}:\n',
+        new="    if False:\n",
+        tests=(
+            "tests/test_m17_pr9_round2_sshd.py::"
+            "test_r2_h17_a_firewall_rule_that_is_not_private_and_domain_stops_the_install_wm104",
+        ),
+    ),
+    Mutant(
+        # R2 MED-13 WM115 — Match 블록 안의 Include 를 전역 Include 로 센다
+        name="win-sshd-include-in-match-counts",
+        path="src/remote_ci_monitor/win_sshd.py",
+        old="    if _INCLUDE.search(text[: _global_part(text)]):\n",
+        new="    if _INCLUDE.search(text):\n",
+        tests=(
+            "tests/test_m17_pr9_round2_sshd.py::"
+            "test_r2_med13_an_include_inside_a_match_block_does_not_count_as_the_global_one_wm115",
+        ),
+    ),
+    Mutant(
+        # R2 MED-13 WM100 — 지울 때 서비스를 정책보다 나중에 멈춘다 / 바뀐 rcm.conf 도 지운다
+        name="win-sshd-uninstall-deletes-a-changed-conf",
+        path="src/remote_ci_monitor/win_sshd.py",
+        old='        if conf == CONF_TEXT.encode("utf-8"):  # rcm 이 만든 그대로일 때만 지운다\n',
+        new="        if conf is not None:\n",
+        tests=(
+            "tests/test_m17_pr9_round2_sshd.py::"
+            "test_r2_med13_a_conf_that_someone_changed_is_left_in_place_wm100",
+        ),
+    ),
 )
 
 

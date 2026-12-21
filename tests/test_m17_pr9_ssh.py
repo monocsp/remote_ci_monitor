@@ -47,7 +47,8 @@ def test_wm115_a_fresh_install_writes_a_key_only_conf_and_an_include_before_the_
     assert "Include C:/" not in "\n".join(config) and "__PROGRAMDATA__" not in "\n".join(config)
     calls = world.calls
     assert calls.index("install_feature") < calls.index("write:rcm.conf")
-    assert calls.index("write:rcm.conf") < calls.index("service_restart") < calls.index("effective")
+    # 키 전용이라고 확인한 **뒤에** 다시 띄우고 자동 시작으로 한다(P2-2 D1: 확인 전에는 안 뜬다)
+    assert calls.index("write:rcm.conf") < calls.index("effective") < calls.index("service_restart")
     assert "service_auto" in calls
     assert rec.puts == [
         {"state": "installing", "before": "absent"},
@@ -107,7 +108,7 @@ def test_wm164_a_wrong_effective_setting_puts_both_files_back_byte_for_byte():
     out = win_sshd.run(world, rec.handle(), USER)
     assert not out.ok and any("passwordauthentication yes" in line for line in out.lines)
     assert world.files["sshd_config"] == config and "rcm.conf" not in world.files
-    assert world.calls.count("service_restart") == 2  # 되돌린 설정으로 다시 띄운다
+    assert world.calls.count("service_restart") == 0 and world.calls[-1] == "service_stop"
     assert rec.doc == {"state": "installing", "before": "absent"}
 
 
@@ -367,7 +368,8 @@ def test_wm100_the_uninstall_takes_the_include_and_the_conf_out_and_removes_the_
     assert b"Match User x\n  X11Forwarding no\n" in world.files["sshd_config"]
     assert "rcm.conf" not in world.files and world.state == "absent"
     calls = world.calls
-    assert calls[::-1].index("service_stop") < calls[::-1].index("delete:rcm.conf")
+    # 정책을 치우기 **전에** 서비스를 멈춘다(P2-2 D2 — 풀린 설정으로 도는 때가 없다)
+    assert calls.index("service_stop") < calls.index("delete:rcm.conf")
 
 
 def test_wm100_an_sshd_that_rcm_did_not_install_is_not_removed():

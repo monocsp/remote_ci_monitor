@@ -11,7 +11,7 @@ import pytest
 
 from m17_pr7_support import ME, make_pd, make_sec
 from m17_pr9_support import KEY, PAIR, KeyWorld, SshdWorld, old_layout
-from remote_ci_monitor import admin_key, elevated, installed, win_real
+from remote_ci_monitor import admin_key, elevated, installed, win_real, win_sshd
 from remote_ci_monitor.core import setup as core
 from remote_ci_monitor.core import sshfiles as sf
 from test_m17_pr7_elevated import (
@@ -355,7 +355,7 @@ def test_wm100_the_uninstall_request_removes_the_rcm_sshd_and_its_key_line_in_on
     world.keys.text = "ssh-rsa AAAAother keep\n"
     go(pd, world, request(mode="key", admin_key=good_spec()))
     world.sshd = SshdWorld(feature="present", config=b"Include rcm.conf\nPort 22\n")
-    world.sshd.files["rcm.conf"] = b"x"
+    world.sshd.files["rcm.conf"] = win_sshd.CONF_TEXT.encode()
     req = request(
         mode="revert",
         sshd=elevated.SshdSpec(user="me", action="remove"),

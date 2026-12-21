@@ -190,6 +190,8 @@ class SshdWorld:
         }
         self.rule = True
         self.start_makes_config = True
+        self.profile = "Private, Domain"  # `narrow_firewall` 뒤에 규칙이 읽히는 범주
+        self.effective_error: OSError | None = None
 
     def feature(self):
         self.calls.append("feature")
@@ -227,7 +229,13 @@ class SshdWorld:
 
     def effective(self, user: str) -> dict[str, str]:
         self.calls.append("effective")
+        if self.effective_error is not None:
+            raise self.effective_error
         return dict(self.effective_map)
+
+    def firewall_profile(self):
+        self.calls.append("firewall_profile")
+        return self.profile if self.rule else None
 
     def narrow_firewall(self) -> bool:
         self.calls.append("narrow_firewall")

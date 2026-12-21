@@ -241,6 +241,15 @@ class Sshd:
         )
         return text.strip() == "yes"
 
+    def firewall_profile(self) -> str | None:
+        """규칙이 지금 적용되는 범주(`Private, Domain` …). 규칙이 없거나 읽지 못하면 None."""
+        text = self.world._ps(
+            winnet.PREAMBLE
+            + f"$r = Get-NetFirewallRule -Name '{RULE}' -ErrorAction SilentlyContinue\n"
+            "if ($r) { [string]$r.Profile }\n"
+        )
+        return text.strip() or None
+
 
 class Keys:
     """`admin_key` 의 진짜 세계 — `%ProgramData%\\ssh\\administrators_authorized_keys`. 폴더를 먼저
