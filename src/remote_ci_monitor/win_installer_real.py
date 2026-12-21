@@ -149,11 +149,31 @@ class InstallerWorld(Console):
             winapi.close_handle(self._mutex)
             self._mutex = None
 
+    _search_ok = True
+
     def discover(self) -> list[str]:
+        """같은 망의 메인 주소들. 찾기가 막히거나 실패하면 `search_complete()` 가 거짓이 된다 — 빈
+        목록은 「아무도 없다」가 아니다."""
+        from . import mdns
+
         try:
-            return [str(d.address) for d in setup._discover()]
+            search = mdns.search_servers()
         except OSError:
+            self._search_ok = False
             return []
+        self._search_ok = search.error is None and not search.dropped
+        return [str(d.address) for d in search.found]
+
+    def search_complete(self) -> bool:
+        return self._search_ok
+
+    def existing_roles(self) -> list[str]:
+        """이 컴퓨터에 있는 설정이 말하는 역할(`rcm setup` 과 같은 읽기). 읽지 못하면 비어 있다."""
+        try:
+            roles, _warning = setup.scan_roles(self.environ)
+        except (setup.SetupUsage, OSError):
+            return []
+        return list(roles)
 
     def layout(self) -> Layout:
         marker = self.root / "venv" / "made-by-rcm-native-worker.txt"

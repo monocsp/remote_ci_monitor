@@ -30,6 +30,8 @@ class Fake:
         self.admin = False
         self.lock_free = True
         self.found: list[str] = []
+        self.complete = True
+        self.existing: list[str] = []
         self.lay = Layout(version="1.2.0")
         self.migrates = True
         self.rcmw = Rcmw(True)
@@ -64,6 +66,12 @@ class Fake:
     def discover(self) -> list[str]:
         self.events.append("discover")
         return self.found
+
+    def search_complete(self) -> bool:
+        return self.complete
+
+    def existing_roles(self) -> list[str]:
+        return self.existing
 
     def layout(self) -> Layout:
         return self.lay

@@ -40624,6 +40624,53 @@ MUTANTS = (
             "test_r2_f1_the_download_folder_is_new_for_every_run_and_only_it_is_removed",
         ),
     ),
+    Mutant(
+        # F2 MED-10 — 주소를 받고도(-Server) 찾아서 역할을 정한다
+        name="win-installer-server-without-role-not-worker",
+        path="src/remote_ci_monitor/win_installer.py",
+        old='    if args.server or args.pair:\n        return "worker"\n',
+        new="",
+        tests=(
+            "tests/test_m17_pr9_round3_installer.py::"
+            "test_r2_f2_a_server_or_pair_without_a_role_means_worker_med10",
+        ),
+    ),
+    Mutant(
+        # F2 MED-10 — 이미 메인인 컴퓨터가 옆의 메인을 보고 워커가 된다
+        name="win-installer-existing-role-ignored",
+        path="src/remote_ci_monitor/win_installer.py",
+        old="    here = world.existing_roles()\n",
+        new="    here: list[str] = []\n",
+        tests=(
+            "tests/test_m17_pr9_round3_installer.py::"
+            "test_r2_f2_a_computer_that_is_already_a_coordinator_does_not_become_a_worker_med10",
+        ),
+    ),
+    Mutant(
+        # F2 MED-10 — 막힌 찾기를 「아무도 없다」로 읽는다
+        name="win-installer-blocked-search-is-nobody",
+        path="src/remote_ci_monitor/win_installer.py",
+        old=(
+            "    if not found and not world.search_complete():\n"
+            '        world.say(NOT_SURE_LINE.format(why="the search was blocked'
+        ),
+        new='    if False:\n        world.say(NOT_SURE_LINE.format(why="the search was blocked',
+        tests=(
+            "tests/test_m17_pr9_round3_installer.py::"
+            "test_r2_f2_a_search_that_failed_is_not_an_empty_network_med10",
+        ),
+    ),
+    Mutant(
+        # F2 MED-10 — 쓰기 앞의 둘째 찾기가 없다
+        name="win-installer-second-search-skipped",
+        path="src/remote_ci_monitor/win_installer.py",
+        old="    found = world.discover()  # 쓰기 바로 앞의 둘째 찾기",
+        new="    found = []  # 쓰기 바로 앞의 둘째 찾기",
+        tests=(
+            "tests/test_m17_pr9_round3_installer.py::"
+            "test_r2_f2_nobody_twice_makes_a_coordinator_and_a_late_one_makes_a_worker_med10",
+        ),
+    ),
 )
 
 

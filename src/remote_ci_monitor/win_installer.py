@@ -109,6 +109,8 @@ class World(Protocol):
     def take_lock(self) -> bool: ...
     def release_lock(self) -> None: ...
     def discover(self) -> list[str]: ...
+    def search_complete(self) -> bool: ...
+    def existing_roles(self) -> list[str]: ...
     def layout(self) -> Layout: ...
     def migrate_legacy_venv(self) -> bool: ...
     def install_version_folder(self) -> None: ...
@@ -142,9 +144,48 @@ class Summary:
 
 def decide_role(args: Args, found: Sequence[str]) -> str:
     """역할 — 인자가 있으면 그것, 없으면 같은 망의 메인이 0 대면 coordinator-worker, 1 대 이상이면
-    worker 다(1.0.0 의 `rcm-install.sh` 와 같은 규칙)."""
+    worker 다(1.0.0 의 `rcm-install.sh` 와 같은 규칙). 전체 판단은 `choose_role` 이 한다."""
     if args.role is not None:
         return args.role
+    return "worker" if found else "coordinator-worker"
+
+
+NOT_SURE_LINE = (
+    "rcm could not tell whether a coordinator is on this network ({why}); nothing was changed. "
+    "Run the installer again with -Role coordinator-worker (this computer becomes the "
+    "coordinator) or -Role worker -Server http://HOST:8787 (it joins one)"
+)
+
+
+def choose_role(args: Args, world: World) -> str | None:
+    """역할 없이 부른 설치기의 판정(`rcm setup` 과 같은 순서). 정하지 못하면 None 이고 까닭은
+    말했다.
+
+    ① 주소(`-Server` · `-Pair`)를 받았으면 워커다. ② 이 컴퓨터에 설정이 있으면 그 역할을 지킨다
+    — 메인이던 컴퓨터가 옆의 메인을 보고 워커가 되지 않는다. ③ 찾는다. 찾기가 막혔거나 알 수
+    없으면 「아무도 없다」가 아니다. ④ 아무도 없으면 쓰기 바로 앞에서 한 번 더 찾는다."""
+    if args.role is not None:
+        return args.role
+    if args.server or args.pair:
+        return "worker"
+    here = world.existing_roles()
+    if "server" in here or "coordinator" in here:
+        keeps = "worker" in here or "coordinator-worker" in here
+        world.say("this computer is already a coordinator; the installer keeps that role")
+        return "coordinator-worker" if keeps else "coordinator"
+    if "worker" in here:
+        world.say("this computer is already a worker; the installer keeps that role")
+        return "worker"
+    found = world.discover()
+    if not found and not world.search_complete():
+        world.say(NOT_SURE_LINE.format(why="the search was blocked or did not finish"))
+        return None
+    if found:
+        return "worker"
+    found = world.discover()  # 쓰기 바로 앞의 둘째 찾기 — 그 사이에 켜진 메인을 놓치지 않는다
+    if not found and not world.search_complete():
+        world.say(NOT_SURE_LINE.format(why="the second search was blocked or did not finish"))
+        return None
     return "worker" if found else "coordinator-worker"
 
 
@@ -198,8 +239,9 @@ def _install(args: Args, world: World) -> int:
             f"{layout.installed_version} or a newer one"
         )
         return 1
-    found = world.discover() if args.role is None else []
-    role = decide_role(args, found)
+    role = choose_role(args, world)
+    if role is None:
+        return 1
     if layout.legacy_venv and not world.migrate_legacy_venv():  # 옛 단일 venv 를 판 폴더로(WM60)
         return 1
     try:
