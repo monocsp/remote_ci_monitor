@@ -41351,6 +41351,39 @@ MUTANTS = (
         new="    if False:\n",
         tests=("tests/test_m17_pr9_round5_profile.py::test_r3_n2_a_relative_path_is_refused",),
     ),
+    Mutant(
+        # R3 MED-R2-7 WM142 — 고른 망을 `keep` 에 싣지 않아 되돌리기가 Public 으로 돌린다
+        name="win-installer-kept-network-not-in-keep",
+        path="src/remote_ci_monitor/win_installer.py",
+        old="                network = keep = (retired,)",
+        new="                network = (retired,)",
+        tests=(
+            "tests/test_m17_pr9_round5_network.py::"
+            "test_r3_med_r2_7_the_kept_network_goes_through_request_keep_wm142",
+        ),
+    ),
+    Mutant(
+        # R3 MED-R2-7 WM142 — 올리는 요청이 메인의 포트를 싣지 않는다
+        name="win-installer-coordinator-port-not-carried",
+        path="src/remote_ci_monitor/win_installer_real.py",
+        old="                port = self._server_port()  #",
+        new="                port = None  #",
+        tests=(
+            "tests/test_m17_pr9_round5_network.py::"
+            "test_r3_med_r2_7_the_coordinator_request_carries_the_servers_real_port_wm142",
+        ),
+    ),
+    Mutant(
+        # R3 MED-R2-7 WM142 — 되돌렸다는 기록 없이 표시만 지운다
+        name="win-installer-revert-mark-cleared-unrecorded",
+        path="src/remote_ci_monitor/win_installer_real.py",
+        old="        rcm_setup.record_reverted()\n        rcm_setup.clear_revert()\n",
+        new="        rcm_setup.clear_revert()\n",
+        tests=(
+            "tests/test_m17_pr9_round5_network.py::"
+            "test_r3_med_r2_7_the_revert_is_recorded_before_the_mark_is_deleted_wm142",
+        ),
+    ),
 )
 
 

@@ -401,6 +401,21 @@ class InstallerWorld(Console):
             move=elevated.MoveSpec(str(self.home), str(self.local)),
         )
 
+    def _server_port(self) -> int | None:
+        """이 메인의 서버 설정에 적힌 포트 — 읽지 못하면 None(기본 포트를 짐작하지 않는다)."""
+        from .config import load_server_config
+
+        for config in (
+            self.final_config("server.toml"),
+            paths.config_dir(name="server.toml") / "server.toml",
+        ):
+            if os.path.lexists(config):
+                try:
+                    return load_server_config(config, environ={}, check_tools=False).server.port
+                except Exception:  # noqa: BLE001
+                    return None
+        return None
+
     def facts(self, role: str) -> Facts:
         self.role = role
         home = str(self.home)
@@ -427,6 +442,8 @@ class InstallerWorld(Console):
             port = setup._default_port()
         else:
             tasks, prepare = (), ()  # `rcm setup` 이 서버 작업 · 대기 작업을 요청에 싣는다
+            if role in ("coordinator", "coordinator-worker"):
+                port = self._server_port()  # 올리기가 방화벽 규칙을 이 메인의 포트로 되살린다
         return Facts(
             tasks=tasks,
             prepare=prepare,
@@ -612,6 +629,8 @@ class InstallerWorld(Console):
         rcm_setup.clear_admin_wanted()
 
     def clear_revert(self) -> None:
+        # 표시를 지우기 전에 되돌렸다고 적는다 — 못 적으면 표시를 남긴다
+        rcm_setup.record_reverted()
         rcm_setup.clear_revert()
 
     def removal_hints(self) -> list[str]:

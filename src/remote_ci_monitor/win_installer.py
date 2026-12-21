@@ -381,6 +381,7 @@ def _request(
     """승격된 단계에 맡길 일 전부 — 한 요청이다. 순서는 승격된 쪽이 정한다(옮기기, 되돌리기, 작업,
     방화벽, 망, sshd, 관리자 키)."""
     network: tuple[elevated.NetworkChange, ...] = ()
+    keep: tuple[elevated.NetworkChange, ...] = ()
     revert = world.revert_wanted()  # 같은 승격에서 되돌리고 표시를 지운다(WM142)
     keep_all = False
     if revert and role in COORDINATOR_ROLES:
@@ -389,7 +390,8 @@ def _request(
         keep_all = world.network_unreadable()
         if retired is not None:
             if world.ask(NETWORK_QUESTION.format(name=retired.name), True):
-                network = (retired,)
+                # 되돌리기가 이 망을 Public 으로 돌리지 않는다(MED-R2-7)
+                network = keep = (retired,)
             else:
                 summary.lines.append(NETWORK_NO_LINE.format(name=retired.name))
     sshd = key = None
@@ -409,6 +411,7 @@ def _request(
         prepare=facts.prepare if role in ("coordinator", "worker") else (),
         port=facts.port if role in (*COORDINATOR_ROLES, "worker") else None,
         network=network,
+        keep=keep,
         keep_all=keep_all,
         revert=revert,
         move=move,
