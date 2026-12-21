@@ -575,9 +575,9 @@ You run one file on the Windows computer. You answer a question, connect the com
 coordinator's web page and approve one administrator prompt.
 
 1. **Download and double-click.** Save
-   [`rcm-native-worker.cmd`](../examples/windows/rcm-native-worker.cmd) ("Download raw file" on that
+   [`rcm-install-windows.cmd`](../examples/windows/rcm-install-windows.cmd) ("Download raw file" on that
    page) and double-click it, signed in as the account the worker should belong to. It fetches
-   [`rcm-native-worker.ps1`](../examples/windows/rcm-native-worker.ps1) of its own release and runs it.
+   [`rcm-install-windows.ps1`](../examples/windows/rcm-install-windows.ps1) of its own release and runs it.
    That download has not been run against a real release yet.
 
    Do not start it as administrator. It stops then with exit 2 and
@@ -598,7 +598,7 @@ coordinator's web page and approve one administrator prompt.
    the folder of the file:
 
    ```powershell
-   .\rcm-native-worker.cmd -Server http://192.0.2.10:8787
+   .\rcm-install-windows.cmd -Server http://192.0.2.10:8787
    ```
 
 4. **Connect it on the Nearby page.** The window shows a pairing code and waits for at most 60 minutes.
@@ -630,6 +630,8 @@ differs from its own are left as they are, and the script says what to do.
 
 | option | what it does |
 |---|---|
+| `-Role NAME` | `worker`, `coordinator-worker` or `coordinator`; by default the network decides |
+| `-Uninstall` | take back what rcm changed for the firewall, the network and the key; asks before it removes an OpenSSH server |
 | `-Server URL` | the coordinator's address, without looking for it |
 | `-Pair` | type a code here that `rcm pair --worker --pool windows` printed on the coordinator, instead of using the Nearby page; needs `-Server` |
 | `-Pool NAME` | the worker's pool, `windows` by default; with `-Pair` the coordinator decides |
@@ -638,6 +640,50 @@ differs from its own are left as they are, and the script says what to do.
 
 Exit codes: 0 the worker was seen registered, 1 a step failed and running it again goes on from there,
 2 wrong options or not possible in this window or on this computer.
+
+**More than a worker.** The file is the Windows installer of rcm, not only of the worker. `-Role`
+picks what this computer becomes: `worker`, `coordinator-worker` (a coordinator that also runs jobs)
+or `coordinator`. Without it the installer looks on the network: with no coordinator it makes this
+computer a coordinator with a worker, with one it asks as in step 3 and makes a worker. It asks
+for administrator rights once for everything: the tasks that start rcm with Windows, the firewall rule
+and the network category of a coordinator, and, only if you say yes, the OpenSSH server. On an
+administrator account the same prompt also puts the coordinator's key into
+`%ProgramData%\ssh\administrators_authorized_keys` (one line, expiring in 30 days); an account
+without administrator rights needs no prompt for the key. When Windows or you say no, nothing was
+changed, the script ends with exit 1, and running it again starts from the top. None of this has been
+run against a real administrator prompt, a real OpenSSH server or a real task yet, only stand-ins.
+
+**Upgrading.** Each version of rcm lives in its own folder, `%LOCALAPPDATA%\Programs\rcm\versions\<version>\venv`.
+Run the file of a newer release on a coordinator and it waits until the jobs that run have ended
+(the coordinator is paused for that), stops the server task, switches to the new version in the same
+administrator step and asks the coordinator for its version. If the new version does not answer or the
+database does not open, it puts the old version and the old database copy back after asking you. A
+worker needs none of that: it follows the coordinator's version by itself. The old version folders stay
+until you delete them.
+
+**Moving the files.** A computer set up before rcm 1.1.0 keeps its files under `%USERPROFILE%`. The
+installer moves them to `%LOCALAPPDATA%\rcm` in the same administrator step. It ends the worker first,
+and only when the coordinator and the process tree both say that no job is left that cannot be run
+again; it waits up to 30 minutes and moves nothing when they do not say so. If it is stopped half way,
+run it again: it goes on with the names that are left, the pairing and the token stay, and until then
+the other rcm commands print the line `rcm did not finish moving its files to %LOCALAPPDATA%\rcm;
+run the Windows installer again to finish` when the task is still off. It does not move when
+`%USERPROFILE%` and `%LOCALAPPDATA%` are on different volumes (one line says so), nor while a handover
+of the coordinator left a `.before-<id>` folder beside the data folder.
+
+**`rcm setup --apply-ssh-key`.** On an administrator account the key that the coordinator offers can be
+changed only from an elevated window. `rcm setup --apply-ssh-key` asks for one administrator prompt, takes
+the coordinator's current key, shows its fingerprint, the coordinator and the account, asks, and replaces
+only the rcm line. Then it deletes the mark `ssh-admin-wanted` that said a change was waiting. Run it from
+the account that runs the worker; from another account it changes nothing and says so, and it says
+`run the Windows installer first` when nothing records which account that is.
+
+**`-Uninstall`** takes the firewall rules and the network category that rcm changed back, and the
+rcm key line out of the administrators' key file. An OpenSSH server that rcm installed is removed only
+when you answer yes; the answer is no by default.
+
+The old names `rcm-native-worker.cmd` and `rcm-native-worker.ps1` stay as files of one line that
+pass every option on.
 
 **Where rcm keeps its files on Windows.** Under `%LOCALAPPDATA%\rcm`: `config` (`worker.toml` and `client.toml`,
 which hold the token), `data`, `worker` (the log and job folders), `state` (what you submitted, so that

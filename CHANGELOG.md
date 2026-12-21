@@ -48,7 +48,7 @@ of a key bumps that number and is listed here.
   refused, and the job's log names the file. Jobs for `sh` or `bash` still belong on macOS, Linux or a
   worker inside WSL. See [Windows](docs/usage.md#windows).
 - **One run turns a Windows 11 computer into a worker without WSL.** A double-click on
-  `examples/windows/rcm-native-worker.cmd` installs Python, rcm and Git for your account when they are
+  `examples/windows/rcm-install-windows.cmd` installs Python, rcm and Git for your account when they are
   missing, finds the coordinator and asks whether it is yours, shows a pairing code for the Nearby page,
   registers the task that starts the worker with Windows and waits until it sees the worker registered.
   Windows asks for administrator rights once, for that task only. The worker joins the pool `windows`
@@ -57,6 +57,29 @@ of a key bumps that number and is listed here.
   stops with exit 2. The administrator prompt, the registered task, starting with Windows and a real
   winget have never been run yet, only stand-ins for them. The coordinator must run this release or a
   newer one first. See [Windows](docs/usage.md#make-it-a-worker-in-one-run).
+- **The Windows installer makes a coordinator, upgrades it and moves the files (M17).**
+  The file `rcm-install-windows.cmd` (the former `rcm-native-worker.cmd`, which stays as a
+  one-line forwarder) takes `-Role worker`, `coordinator-worker` or `coordinator` and `-Uninstall`.
+  Each version of rcm gets its own folder under `%LOCALAPPDATA%\Programs\rcm\versions`. Run on a
+  coordinator with a newer release it waits for the running jobs, stops the server task, switches the
+  version and asks the coordinator for it; a version that does not answer is put back after asking
+  you. A 1.0.x computer has its files moved to `%LOCALAPPDATA%\rcm`, after the worker ended only when
+  the coordinator and the process tree both say that no job is left that cannot be run again, and a
+  move that stopped half way says `run the Windows installer again to finish` until it is run again.
+  Everything needs one administrator prompt. The administrator prompt, a real OpenSSH server and an
+  upgrade of a real coordinator have never been run yet, only stand-ins for them. (M17)
+- **The Windows installer can install the OpenSSH server and the administrator key (M17).** If you
+  agree, it installs and starts the server, adds `rcm.conf` with one `Include` line and checks the
+  effective settings with `sshd -T`; a server that you started yourself is left alone. On an
+  administrator account the same administrator prompt puts the coordinator's key, expiring in 30
+  days, into the administrators' key file. `-Uninstall` takes the key line out and removes an OpenSSH
+  server that rcm installed only if you say yes. None of this has been run against a real OpenSSH
+  server yet. (M17)
+- **`rcm setup --apply-ssh-key` changes the administrator key (M17).** On an administrator account
+  the SSH key can be changed only from an elevated window. The command asks for one administrator
+  prompt, fetches the coordinator's current key, shows its fingerprint and replaces only the rcm
+  line, then deletes the mark `ssh-admin-wanted`. From another account than the worker's it changes
+  nothing. (M17)
 - **rcm on Windows itself follows the server's version**, as a worker and as a client, like on macOS and
   Linux. A worker finishes its jobs first. It is two processes there: the installed rcm stays and waits
   for the version it started. A server of v0.15.1 or older is not followed on Windows, and a cache
