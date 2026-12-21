@@ -192,6 +192,12 @@ def is_transient(name: str) -> bool:
 def _trusted(doc: dict[str, Any]) -> bool:
     """`names` 는 닫힌 목록(`MOVE_NAMES`)의 이름만, `tasks` 는 `TASK_NAMES` 가 키이고 값이 bool 인
     dict 만 믿는다. 목록 밖의 이름 · `..` · 절대 경로 · 다른 모양은 믿지 않는다(4.9)."""
+    if "v" in doc and doc["v"] != 1:  # 모르는 판의 표지는 믿지 않는다(A4)
+        return False
+    if "planned" in doc:  # 계획한 이름도 같은 닫힌 목록이다
+        planned = doc["planned"]
+        if not isinstance(planned, list) or any(n not in MOVE_NAMES for n in planned):
+            return False
     if "names" in doc:
         names = doc["names"]
         if not isinstance(names, list):

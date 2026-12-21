@@ -682,14 +682,7 @@ def test_h11_the_same_port_does_not_restart_a_running_task(pd, sec):
 def test_h11_a_replaced_running_task_is_restarted_too(pd, sec):
     world = World4()
     world.tasks[SERVER] = the_task_xml(
-        arguments=(
-            "-m",
-            "remote_ci_monitor.worker_keeper",
-            "--role",
-            "serve",
-            "--config",
-            r"C:\old\s.toml",
-        )
+        command=r"C:\Users\me\AppData\Local\Programs\rcm\venv\Scripts\pythonw.exe"
     )
     out = go(pd, world, request(tasks=(spec(replace=True),)))
     assert world.ops("task_end") and world.ops("task_run") and out.tasks == {SERVER: "running"}
@@ -893,7 +886,7 @@ def test_h12_the_shape_check_names_the_section(pd, sec):
     assert installed.shape_problem({"v": 1, "network": {"profiles": {}}}) is not None
     assert "network" in installed.shape_problem({"v": 1, "network": {"profiles": {}}})
     full = {
-        "fingerprint": "SHA256:x",
+        "fingerprint": "SHA256:abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ",
         "pair_id": "0" * 32,
         "inserted_at": "2026-12-16T01:00:00Z",
         "expires_at": "2027-01-15T01:00:00Z",

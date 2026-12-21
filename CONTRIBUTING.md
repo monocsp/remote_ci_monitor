@@ -253,8 +253,8 @@ Releases come from `main`, and `main` only takes pull requests from `dev`:
    and the `rcmw` entry's `version` in `rust/Cargo.lock` — all three, or
    `tests/test_rcmw_version_lock_m5u.py` fails and every `--locked` cargo command refuses to run.
    Raise the version in the two files of the Windows installer in the same commit: `$Version` in
-   `examples/windows/rcm-native-worker.ps1` and the tag in the `url` line of
-   `examples/windows/rcm-native-worker.cmd`. `tests/test_win_install.py` fails when one of them is
+   `examples/windows/rcm-install-windows.ps1` and the tag in the `url` line of
+   `examples/windows/rcm-install-windows.cmd`. `tests/test_win_install.py` fails when one of them is
    not `__version__`, and the installer would fetch the wrong release. Then turn the
    changelog's `[Unreleased]` section into `## [x.y.z] - YYYY-MM-DD` with a compare link at the bottom
    (feature branch → pull request to `dev`).

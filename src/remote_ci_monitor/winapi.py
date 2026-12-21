@@ -16,6 +16,7 @@ import dataclasses
 import functools
 import ntpath
 import os
+import re
 import sys
 from ctypes import POINTER, byref, c_int32, c_size_t, c_uint32, c_uint64, c_void_p, c_wchar_p
 from typing import Any
@@ -419,6 +420,49 @@ def long_paths_enabled() -> bool:
             return winreg.QueryValueEx(key, "LongPathsEnabled")[0] == 1
     except OSError:
         return False
+
+
+def user_name() -> str:
+    """이 프로세스 토큰의 계정 이름 — `GetUserNameW`. 환경 변수 `USERNAME` 이 아니다."""
+    if sys.platform != "win32":
+        raise OSError("not Windows")
+    call = _advapi32("GetUserNameW", c_int32, c_void_p, POINTER(c_uint32))
+    size = c_uint32(257)
+    buffer = ctypes.create_unicode_buffer(257)
+    if not call(buffer, byref(size)):
+        raise _last_error()
+    return buffer.value
+
+
+def profile_path(sid: str) -> str:
+    """이 SID 계정의 프로필 폴더 — 환경 변수가 아니라 `ProfileList` 레지스트리에서 읽는다.
+    승격된 쪽이 사용자 환경을 믿지 않고 사용자의 폴더를 찾는 길이다(M17 PR9b R2). 못 읽으면
+    `OSError`."""
+    if sys.platform != "win32":
+        raise OSError("not Windows")
+    import winreg
+
+    if not re.fullmatch(r"S-1-[0-9-]{1,100}", sid):
+        raise OSError("not a SID")
+    key = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList" + "\\" + sid
+    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key) as handle:
+        value, kind = winreg.QueryValueEx(handle, "ProfileImagePath")
+    if kind not in (winreg.REG_SZ, winreg.REG_EXPAND_SZ) or not isinstance(value, str) or not value:
+        raise OSError("no profile path")
+    return expand_profile(value, ntpath.dirname(system_folder().rstrip("\\")))
+
+
+def expand_profile(value: str, system_root: str) -> str:
+    """프로필 경로의 `%SystemDrive%` · `%SystemRoot%` 만 시스템이 준 값으로 풀고 다른 `%` 는
+    거부한다 — 사용자가 바꿀 수 있는 환경 변수는 보지 않는다. 풀린 경로는 절대여야 한다(N2)."""
+    drive = ntpath.splitdrive(system_root)[0]
+    swaps = {"%systemdrive%": drive, "%systemroot%": system_root}
+    out = re.sub(r"%[^%]*%", lambda m: swaps.get(m.group(0).casefold(), m.group(0)), value)
+    if "%" in out:
+        raise OSError("the profile path uses a variable other than SystemDrive or SystemRoot")
+    if not ntpath.isabs(out) or not ntpath.splitdrive(out)[0]:
+        raise OSError("the profile path is not absolute")
+    return out
 
 
 # ── 파일과 접근 목록 ──────────────────────────────────────────────────────────

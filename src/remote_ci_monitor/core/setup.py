@@ -1588,9 +1588,17 @@ def _task_text(value: str) -> str:
 
 
 def task_xml(
-    *, command: str, arguments: Sequence[str], user: str, label: str, role: str = "worker"
+    *,
+    command: str,
+    arguments: Sequence[str],
+    user: str,
+    label: str,
+    role: str = "worker",
+    enabled: bool = True,
 ) -> bytes:
     """부팅 작업 XML(§4.8 의 표). 암호 없이(`S4U`) 관리자 권한 없이(`LeastPrivilege`) 돈다.
+    `enabled=False` 면 꺼진 채로 등록한다 — 옮기기의 5(M17 §4.9)가 쓴다. 꺼진 작업은 방아쇠가
+    있어도 뜨지 않는다.
 
     `WorkingDirectory` 는 쓰지 않는다. `python -m` 은 작업 폴더에서 먼저 모듈을 찾으므로, 일반
     사용자가 쓸 수 없는 기본 폴더(`System32`)에 둔다."""
@@ -1600,6 +1608,7 @@ def task_xml(
     keeper = keeper_line(arguments)
     # 대기 작업은 등록하는 순간 뜨지 않는다 — 낡은 설정을 읽어 띄울 수 있다(R4). 부팅 때 뜨는 길은
     # 지킴이가 활성 표시를 보고 막는다
+    off = "" if enabled else "\n    <Enabled>false</Enabled>"
     registration = (
         ""
         if keeper is not None and keeper.standby
@@ -1625,7 +1634,7 @@ def task_xml(
       <RunLevel>LeastPrivilege</RunLevel>
     </Principal>
   </Principals>
-  <Settings>
+  <Settings>{off}
     <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
     <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
     <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
@@ -1824,6 +1833,13 @@ def add_arguments(p: argparse.ArgumentParser) -> None:
         action="store_true",
         help="Windows: undo what setup did to the firewall and the network category "
         "(asks for administrator rights once)",
+    )
+    p.add_argument(
+        "--apply-ssh-key",
+        dest="apply_ssh_key",
+        action="store_true",
+        help="Windows, administrator account: take the main computer's current key and put it "
+        "into the administrators' key file (asks for administrator rights once)",
     )
     p.add_argument(
         "--prepare",

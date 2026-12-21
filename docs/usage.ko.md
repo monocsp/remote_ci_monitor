@@ -532,9 +532,9 @@ Windows 에서 워커를 돌리지 못하고 설치 파일도 들어 있지 않�
 Windows 컴퓨터에서 파일 하나를 실행한다. 사람은 물음에 답하고, 코디네이터의 웹 페이지에서 이 컴퓨터를
 연결하고, 관리자 승인 창을 한 번 승인한다.
 
-1. **내려받아 두 번 누른다.** [`rcm-native-worker.cmd`](../examples/windows/rcm-native-worker.cmd) 를
+1. **내려받아 두 번 누른다.** [`rcm-install-windows.cmd`](../examples/windows/rcm-install-windows.cmd) 를
    저장하고(그 페이지의 「Download raw file」) 워커를 맡길 계정으로 로그인해서 두 번 누른다. 이 파일은
-   자기 릴리스의 [`rcm-native-worker.ps1`](../examples/windows/rcm-native-worker.ps1) 을 받아 실행한다.
+   자기 릴리스의 [`rcm-install-windows.ps1`](../examples/windows/rcm-install-windows.ps1) 을 받아 실행한다.
    진짜 릴리스에서 받는 것은 아직 해 보지 않았다.
 
    관리자 권한으로 실행하지 않는다. 그러면 종료 코드 2 로 멈추고
@@ -555,7 +555,7 @@ Windows 컴퓨터에서 파일 하나를 실행한다. 사람은 물음에 답�
    있는 폴더에 가서 친다:
 
    ```powershell
-   .\rcm-native-worker.cmd -Server http://192.0.2.10:8787
+   .\rcm-install-windows.cmd -Server http://192.0.2.10:8787
    ```
 
 4. **Nearby 페이지에서 연결한다.** 창에 짝짓기 코드가 나오고 스크립트는 60분까지 기다린다. 브라우저로
@@ -584,6 +584,8 @@ Windows 컴퓨터에서 파일 하나를 실행한다. 사람은 물음에 답�
 
 | 옵션 | 하는 일 |
 |---|---|
+| `-Role NAME` | `worker`, `coordinator-worker`, `coordinator` 가운데 하나다. 주지 않으면 네트워크가 정한다 |
+| `-Uninstall` | rcm 이 방화벽과 네트워크와 키에 바꾼 것을 되돌린다. OpenSSH 서버는 묻고 나서만 지운다 |
 | `-Server URL` | 찾지 않고 이 주소의 코디네이터를 쓴다 |
 | `-Pair` | Nearby 페이지를 쓰는 대신, 코디네이터에서 `rcm pair --worker --pool windows` 가 찍은 코드를 여기에 친다. `-Server` 가 필요하다 |
 | `-Pool NAME` | 워커의 풀. 주지 않으면 `windows` 다. `-Pair` 를 주면 코디네이터가 정한다 |
@@ -592,6 +594,47 @@ Windows 컴퓨터에서 파일 하나를 실행한다. 사람은 물음에 답�
 
 종료 코드는 셋이다. 0 은 워커가 등록된 것을 보았다는 뜻이다. 1 은 어떤 단계가 실패한 것이고 다시
 실행하면 거기서 이어 간다. 2 는 옵션이 틀렸거나 이 창 또는 이 컴퓨터에서는 할 수 없다는 뜻이다.
+
+**워커만이 아니다.** 이 파일은 워커만이 아니라 rcm 의 Windows 설치기다. `-Role` 이 이 컴퓨터가 무엇이
+될지 정한다. `worker`, `coordinator-worker`(작업도 도는 코디네이터), `coordinator` 가운데 하나다.
+주지 않으면 설치기가 네트워크를 찾아본다. 코디네이터가 없으면 이 컴퓨터를 워커가 딸린 코디네이터로
+만들고, 하나가 있으면 3 단계처럼 묻고 워커로 만든다. 관리자 권한은 모든 일에 한 번만 묻는다. 대상은
+Windows 가 시작할 때 rcm 을 띄우는 작업, 코디네이터의 방화벽 규칙과 네트워크 범주(워커 설치도 대기
+서버 작업을 등록하고 서버 포트를 개인 · 도메인 망에만 열어 나중에 승격할 수 있게 한다), 그리고 사용자가
+예라고 할 때만 OpenSSH 서버다. 관리자 계정이면 같은 승인 창에서 코디네이터의 키도
+`%ProgramData%\ssh\administrators_authorized_keys` 에 한 줄 넣고, 그 줄은 30일 뒤에 만료된다. 관리자
+권한이 없는 계정은 키 때문에 승인 창을 따로 보지 않는다. Windows 나 사용자가 아니요라고 하면 아무것도
+바뀌지 않고 스크립트는 종료 코드 1 로 끝나며, 다시 실행하면 처음부터 한다. 이 모두를 진짜 관리자 승인
+창, 진짜 OpenSSH 서버, 진짜 작업으로는 아직 해 보지 않았고 대역으로만 시험했다.
+
+**올리기.** rcm 의 판마다 `%LOCALAPPDATA%\Programs\rcm\versions\<판>\venv` 에 자기 폴더가 있다.
+코디네이터에서 더 새 릴리스의 파일을 실행하면 도는 작업이 끝나기를 기다리고(그동안 코디네이터는 쉰다),
+서버 작업을 멈추고, 같은 관리자 단계에서 새 판으로 바꾼 뒤 코디네이터에 판을 묻는다. 새 판이 답하지
+않거나 데이터베이스가 열리지 않으면 사용자에게 물은 다음 옛 판과 옛 데이터베이스 사본을 되돌려 놓는다.
+워커에게는 이런 일이 필요 없다. 워커는 코디네이터의 판을 스스로 따라간다. 옛 판 폴더는 사용자가 지울
+때까지 남는다.
+
+**파일 옮기기.** rcm 1.1.0 이전에 깐 컴퓨터는 파일이 `%USERPROFILE%` 아래에 있다. 설치기는 같은 관리자
+단계에서 그 파일을 `%LOCALAPPDATA%\rcm` 으로 옮긴다. 먼저 워커를 끝내는데, 코디네이터와 프로세스
+트리가 둘 다 다시 돌릴 수 없는 작업이 없다고 말할 때만 그렇게 한다. 30분까지 기다리고, 그렇게 말하지
+않으면 아무것도 옮기지 않는다. 옮기다 멈췄으면 다시 실행한다. 남은 이름부터 이어 가고 짝짓기와 토큰은
+그대로다. 그때까지 작업이 꺼져 있으면 다른 rcm 명령이 `rcm did not finish moving its files to
+%LOCALAPPDATA%\rcm; run the Windows installer again to finish` 한 줄을 찍는다. `%USERPROFILE%` 과
+`%LOCALAPPDATA%` 가 다른 볼륨에 있으면 옮기지 않고 한 줄로 그렇게 말한다. 코디네이터의 넘김이 데이터
+폴더 곁에 `.before-<id>` 폴더를 남겨 두었을 때도 옮기지 않는다.
+
+**`rcm setup --apply-ssh-key`.** 관리자 계정에서는 코디네이터가 내놓는 키를 승격된 창에서만 바꿀 수 있다.
+`rcm setup --apply-ssh-key` 는 관리자 승인 창을 한 번 띄우고, 코디네이터의 지금 키를 받아 그 지문과
+코디네이터와 계정을 보인 뒤 묻고, rcm 줄 하나만 바꾼다. 그 뒤 바꿀 것이 있다는 표시
+`ssh-admin-wanted` 를 지운다. 워커를 돌리는 계정에서 실행한다. 다른 계정에서는 아무것도 바꾸지 않고
+그렇다고 말하며, 어느 계정이 워커를 돌리는지 기록이 없으면 `run the Windows installer first` 라고 말한다.
+
+**`-Uninstall`** 은 rcm 이 바꾼 방화벽 규칙과 네트워크 범주를 되돌리고, 관리자 키 파일에서 rcm 줄을
+뺀다. rcm 이 깐 OpenSSH 서버는 사용자가 예라고 할 때만 지운다. 기본 답은 아니요다.
+
+옛 이름 `rcm-native-worker.cmd` 와 `rcm-native-worker.ps1` 은 한 줄짜리 파일로 남아 모든 옵션을 새
+파일에 그대로 넘긴다. 새 `rcm-install-windows.cmd` · `.ps1` 이 옆에 있어야 한다. 옛 `.cmd` 만 있으면
+아무것도 받지 않고, 새 파일을 어디서 받는지만 말하고 끝난다.
 
 **Windows 에서 rcm 의 파일이 있는 곳.** `%LOCALAPPDATA%\rcm` 아래에 있다. `config`(토큰이 든 `worker.toml` 과 `client.toml`),
 `data`, `worker`(로그와 작업 폴더), `state`(보낸 작업의 기록이라 `rcm cancel` 이 찾는다), `cache`(서버에서 받은 rcm),
