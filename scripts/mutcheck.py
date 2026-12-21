@@ -20911,8 +20911,14 @@ MUTANTS = (
     Mutant(
         name="win-install-elevation-check-late",
         path="examples/windows/rcm-install-windows.ps1",
-        old=("    Assert-Computer\n    Write-Step 'Python'\n    $script:Python = Get-Python\n"),
-        new=("    Write-Step 'Python'\n    $script:Python = Get-Python\n    Assert-Computer\n"),
+        old=(
+            "    Assert-Computer\n    Enter-Installer\n"
+            "    Write-Step 'Python'\n    $script:Python = Get-Python\n"
+        ),
+        new=(
+            "    Enter-Installer\n    Write-Step 'Python'\n"
+            "    $script:Python = Get-Python\n    Assert-Computer\n"
+        ),
         tests=(
             "tests/test_win_install.py::test_nw126_the_elevation_check_comes_before_anything_is_made",
         ),
@@ -40595,6 +40601,28 @@ MUTANTS = (
         ),
         new=("        if True:\n            self._write_line_locked(plan, public)\n"),
         tests=("tests/test_m17_pr9_round3_ssh.py::test_r2_e1_writing_the_line_is_one_locked_unit",),
+    ),
+    Mutant(
+        # F1 WM131 — 부트스트랩이 설치 뮤텍스를 쥐지 않고 쓴다
+        name="win-bootstrap-takes-no-mutex",
+        path="examples/windows/rcm-install-windows.ps1",
+        old="    Assert-Computer\n    Enter-Installer\n",
+        new="    Assert-Computer\n",
+        tests=(
+            "tests/test_m17_pr9_round3_bootstrap.py::"
+            "test_r2_f1_the_installer_mutex_is_taken_before_anything_is_changed_wm131",
+        ),
+    ),
+    Mutant(
+        # F1 WM131 — 내려받기 폴더가 실행마다 같다
+        name="win-bootstrap-shared-download-folder",
+        path="examples/windows/rcm-install-windows.ps1",
+        old="('download\\' + [Guid]::NewGuid().ToString('N'))",
+        new="'download'",
+        tests=(
+            "tests/test_m17_pr9_round3_bootstrap.py::"
+            "test_r2_f1_the_download_folder_is_new_for_every_run_and_only_it_is_removed",
+        ),
     ),
 )
 

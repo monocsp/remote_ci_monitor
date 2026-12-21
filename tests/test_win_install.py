@@ -45,6 +45,16 @@ from test_windows_wsl_install import with_functions
 
 windows_only = pytest.mark.skipif(sys.platform != "win32", reason="real Windows API")
 
+
+@pytest.fixture(autouse=True)
+def own_installer_mutex(monkeypatch):
+    """스크립트의 설치 뮤텍스는 계정마다 하나다 — 병렬로 도는 시험이 서로를 막지 않게 시험마다 자기
+    이름을 쓴다(진짜 이름의 시험은 `test_m17_pr9_round3_bootstrap`)."""
+    import uuid
+
+    monkeypatch.setenv("RCM_TEST_INSTALLER_MUTEX", f"Local\\rcm-test-{uuid.uuid4().hex}")
+
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "examples" / "windows" / "rcm-install-windows.ps1"
 LAUNCH = ROOT / "examples" / "windows" / "rcm-install-windows.cmd"

@@ -163,6 +163,36 @@ function Assert-Computer {
     }
 }
 
+# == One installer at a time ==
+
+$InstallerMutex = $null
+
+function Enter-Installer {
+    # The same name the Python half takes (Global\rcm-installer-SID). It is taken before anything is
+    # written, so a second window cannot download into or install over what this one is making.
+    $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $created = $false
+    $name = "Global\rcm-installer-$sid"
+    # Tests run many installers at once on one account; they name a mutex of their own in Local\
+    if ($env:RCM_TEST_INSTALLER_MUTEX -match '\ALocal\\rcm-test-[A-Za-z0-9-]{1,64}\z') { $name = $env:RCM_TEST_INSTALLER_MUTEX }
+    $script:InstallerMutex = New-Object Threading.Mutex($false, $name, [ref]$created)
+    $got = $false
+    try { $got = $script:InstallerMutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $got = $true }
+    if (-not $got) {
+        Stop-Install 'another rcm installer of this account is running; nothing was changed. Wait for it to end and run this again'
+    }
+}
+
+function Exit-Installer {
+    # Handed over right before the Python half starts: it takes the same mutex as its first act, and if
+    # a third window got it in between, the Python half stops without changing anything.
+    if ($script:InstallerMutex) {
+        $script:InstallerMutex.ReleaseMutex()
+        $script:InstallerMutex.Dispose()
+        $script:InstallerMutex = $null
+    }
+}
+
 # == Python ==
 
 function Get-RegisteredPython {
@@ -300,7 +330,8 @@ function Install-Rcm {
             return
         }
     }
-    $folder = Join-Path $Root 'download'
+    # New for every run: two runs never write into the same folder, and this one removes only its own
+    $folder = Join-Path $Root ('download\' + [Guid]::NewGuid().ToString('N'))
     if ($Wheel) {
         Write-Info "installing $Wheel; its checksum is not compared with a release"
         $file = $Wheel
@@ -323,6 +354,8 @@ function Install-Rcm {
     $answer = Invoke-Program $VenvPython "-I -m pip --isolated install --no-index --no-deps --force-reinstall `"$file`"" 600
     if ($answer.Code -ne 0) { Stop-Install "could not install rcm ($(Get-LastLine $answer))" }
     if (Test-Path -LiteralPath $folder) { Remove-Item -LiteralPath $folder -Recurse -Force }
+    # The folder above it goes only when nothing else is in it (the delete is not recursive)
+    try { [IO.Directory]::Delete((Split-Path $folder -Parent)) } catch { }
     $have = Get-RcmVersion
     if ($have -ne $Wanted) { Stop-Install "rcm $Wanted was installed, but it does not answer with its version" }
     Write-Info "rcm $have is installed"
@@ -332,6 +365,7 @@ function Install-Rcm {
 
 function Invoke-Install {
     Assert-Computer
+    Enter-Installer
     Write-Step 'Python'
     $script:Python = Get-Python
     Write-Step 'rcm'
@@ -343,6 +377,7 @@ function Invoke-Install {
     if ($Pair) { $arguments += ' --pair' }
     if ($Lanes) { $arguments += " --lanes $Lanes" }
     if ($Pool) { $arguments += " --pool $Pool" }
+    Exit-Installer
     exit (Invoke-Here $VenvPython $arguments)
 }
 
