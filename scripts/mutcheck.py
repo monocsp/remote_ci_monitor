@@ -41551,6 +41551,50 @@ MUTANTS = (
             "test_r4_high_r3_5_a_main_that_appears_before_the_write_stops_the_installers_setup",
         ),
     ),
+    Mutant(
+        name="win-sshd-folder-acl-unchecked",
+        path="src/remote_ci_monitor/win_real.py",
+        old=(
+            "        if why:\n"
+            '            raise OSError(f"the folder {folder} is not safe for OpenSSH'
+        ),
+        new=(
+            "        if False:\n"
+            '            raise OSError(f"the folder {folder} is not safe for OpenSSH'
+        ),
+        tests=(
+            "tests/test_m17_pr9_round6_sshd.py::"
+            "test_r4_high_r3_6_the_default_config_is_not_written_into_a_folder_users_can_write",
+            "tests/test_m17_pr9_round6_sshd.py::"
+            "test_r4_high_r3_6_host_keys_are_not_made_in_an_unsafe_folder",
+        ),
+    ),
+    Mutant(
+        name="win-key-file-read-unprotected",
+        path="src/remote_ci_monitor/win_real.py",
+        old="if os.path.lexists(self.path) and self.protected() is not True:",
+        new="if False:",
+        tests=(
+            "tests/test_m17_pr9_round6_sshd.py::"
+            "test_r4_high_5_an_unsafe_existing_key_file_is_not_read_into_the_new_one",
+        ),
+    ),
+    Mutant(
+        name="win-sshd-folder-link-unchecked",
+        path="src/remote_ci_monitor/win_real.py",
+        old=(
+            "        if not folder.is_dir() or _is_reparse(folder):\n"
+            '            raise OSError(f"the folder {folder} is not a plain folder")'
+        ),
+        new=(
+            "        if not folder.is_dir():\n"
+            '            raise OSError(f"the folder {folder} is not a plain folder")'
+        ),
+        tests=(
+            "tests/test_m17_pr9_round6_sshd.py::"
+            "test_r4_high_r3_6_a_folder_that_is_a_link_gets_no_config_and_no_keys",
+        ),
+    ),
 )
 
 

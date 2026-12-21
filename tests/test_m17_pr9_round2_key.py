@@ -99,7 +99,9 @@ def test_r2_h5_the_key_files_access_list_must_be_exactly_system_and_administrato
 def test_r2_h5_the_key_file_is_made_with_its_final_access_list_and_swapped_in_wm176(ssh, sec):
     path = ssh / "administrators_authorized_keys"
     path.write_bytes(b"ssh-ed25519 other-key someone\n")
-    sec.sddls[str(path)] = "O:S-1-5-21-1-2-3-1001D:(A;;FA;;;WD)"  # 사용자가 소유한 옛 파일
+    sec.sddls[str(path)] = (
+        FINAL  # 믿을 만한 접근 목록의 옛 파일(사용자 소유 파일은 P2-6 이 읽지 않는다)
+    )
     keys = win_real.Keys(SimpleWorld())
     res = admin_key.apply(keys, the_key())
     assert res.ok, res.lines

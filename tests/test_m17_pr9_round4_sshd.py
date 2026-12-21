@@ -105,6 +105,9 @@ def pc(tmp_path, monkeypatch):
     system = tmp_path / "Windows" / "System32"
     system.mkdir(parents=True)
     monkeypatch.setattr(win_real, "ssh_folder", lambda: folder)
+    # 폴더는 믿을 만한 소유자 · 접근 목록이다(P2-6: 쓰기 전에 폴더를 본다)
+    trusted = "O:BAD:PAI(A;;FA;;;SY)(A;;FA;;;BA)"
+    monkeypatch.setattr(win_real.winapi, "read_sddl", lambda path: trusted, raising=False)
     monkeypatch.setattr(win_real.winapi, "system_folder", lambda: str(system))
     monkeypatch.setattr(win_real.winapi, "clean_environment", lambda: {"PATH": str(system)})
     made: list[str] = []

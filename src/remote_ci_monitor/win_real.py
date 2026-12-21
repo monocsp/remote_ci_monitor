@@ -159,6 +159,21 @@ class Sshd:
             raise ValueError(name)
         return self.folder / name
 
+    def _trusted_folder(self) -> None:
+        """설정을 쓰거나 호스트 키를 만들기 전에 `ssh` 폴더가 관리자 키 폴더와 같은 검사(링크가
+        아니고, 소유자와 접근 목록이 믿을 만하다)를 지나야 한다 — 아니면 거절한다(R3-6)."""
+        folder = self.folder
+        if not folder.exists() and not _is_reparse(folder):
+            folder.mkdir(parents=True)
+        if not folder.is_dir() or _is_reparse(folder):
+            raise OSError(f"the folder {folder} is not a plain folder")
+        try:
+            why = folder_acl_problem(winapi.read_sddl(folder))
+        except OSError:
+            why = "its access list cannot be read"
+        if why:
+            raise OSError(f"the folder {folder} is not safe for OpenSSH's files: {why}")
+
     def feature(self) -> str | None:
         text = self.world._ps(
             winnet.PREAMBLE + f"(Get-WindowsCapability -Online -Name '{CAPABILITY}').State\n"
@@ -190,6 +205,7 @@ class Sshd:
     def generate_host_keys(self) -> None:
         """`ssh-keygen -A` — 시스템 OpenSSH 폴더의 프로그램을 깨끗한 환경으로(A1). 이미 있는 키는
         건드리지 않는다. 서비스는 띄우지 않는다."""
+        self._trusted_folder()
         done = subprocess.run(
             [str(self.system / "OpenSSH" / "ssh-keygen.exe"), "-A"],
             stdin=subprocess.DEVNULL,
@@ -213,6 +229,7 @@ class Sshd:
 
     def write(self, name: str, data: bytes) -> None:
         path = self._path(name)
+        self._trusted_folder()
         if name == "rcm.conf":
             # 소유자가 Administrators 이고 사용자는 쓸 수 없다 — 처음부터 그 목록으로 만든다
             with contextlib.suppress(FileNotFoundError):
@@ -292,6 +309,11 @@ class Keys:
 
     def read(self) -> str | None:
         self._check()
+        if os.path.lexists(self.path) and self.protected() is not True:
+            # 사용자가 쓸 수 있는 파일의 줄을 믿을 수 있는 새 파일로 옮기지 않는다(HIGH-5)
+            raise OSError(
+                f"the key file {self.path} is not owned and guarded by SYSTEM and Administrators"
+            )
         try:
             return self.path.read_bytes().decode("utf-8")  # 줄바꿈을 바꾸지 않는다
         except FileNotFoundError:
