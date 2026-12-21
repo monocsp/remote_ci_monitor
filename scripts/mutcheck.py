@@ -41312,6 +41312,18 @@ MUTANTS = (
             "test_r3_high_r2_4_a_move_with_a_data_folder_outside_the_profile_is_refused_with_a_line_wm131",
         ),
     ),
+    Mutant(
+        # R3 MED-R2-1 WM167 — 키 요청의 프로필을 비어 있는 요청 SID 로 푼다
+        name="win-apply-key-profile-from-the-empty-request-sid",
+        path="src/remote_ci_monitor/elevated.py",
+        old='sid = self.world.token_sid() if self.req.mode == "key" else self.req.user_sid',
+        new="sid = self.req.user_sid",
+        tests=(
+            "tests/test_m17_pr9_round5_applykey.py::"
+            "test_r3_med_r2_1_the_apply_ssh_key_request_resolves_the_profile_from_the_verified_"
+            "token_wm167",
+        ),
+    ),
 )
 
 

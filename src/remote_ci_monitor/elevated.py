@@ -1103,7 +1103,12 @@ class _Run:
         world = self.world.key_world()
         key = None
         if spec.action == "fetch":
-            profile = self.world.profile_dir(self.req.user_sid)
+            # `--apply-ssh-key`(mode key)의 요청은 계정이 비어 있다 — account() 가 승격한 토큰의
+            # SID 와 기록한 SID 가 같다고 확인했으므로 그 SID 로 프로필을 푼다(MED-R2-1)
+            sid = self.world.token_sid() if self.req.mode == "key" else self.req.user_sid
+            profile = self.read(
+                lambda: self.world.profile_dir(sid), "cannot find this account's profile"
+            )
             if not self.config_is_the_requesters(spec.config, profile):
                 self.say(
                     "the worker configuration is not in the requesting account's profile, so no "
