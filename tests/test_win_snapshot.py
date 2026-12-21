@@ -131,6 +131,11 @@ def test_a_git_folder_git_cannot_read_is_not_sent_as_a_plain_folder(
     (root / ".env").write_bytes(b"secret")
     if why == "owner":
         monkeypatch.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")  # git 자신의 시험이 쓰는 이름
+        probe = subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "--git-dir"], capture_output=True, check=False
+        )
+        if probe.returncode == 0:  # 이 이름은 git 의 시험용이라 빌드에 따라 듣지 않는다
+            pytest.skip("this git does not honour GIT_TEST_ASSUME_DIFFERENT_OWNER")
     elif why == "timeout":
 
         def run(argv, **kwargs):
@@ -156,9 +161,11 @@ def test_a_git_folder_git_cannot_read_is_not_sent_as_a_plain_folder(
         "owner": "dubious ownership",
         "timeout": "did not answer",
         "no git": "git is not on PATH",
-        "broken worktree": "not a git repository",
+        # git 2.56 은 「gitfile …」로 답한다
+        "broken worktree": ("not a git repository", "gitfile"),
     }
-    assert said[why] in line
+    expected = said[why] if isinstance(said[why], tuple) else (said[why],)
+    assert any(word in line for word in expected), line
     assert list(tars.iterdir()) == []
 
 

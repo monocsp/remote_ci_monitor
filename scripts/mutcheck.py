@@ -36490,10 +36490,12 @@ MUTANTS = (
             "            if plan.boot is not None:  # UAC 한 번 — 잠금을 쥔 채로 "
             "되돌릴지 정할 때까지(N2)\n"
             "                _apply_boot(plan, world, written)\n"
+            '            elif plan.role == dc.ROLE_WORKER and world.platform == "win32":\n'
         ),
         new=(
             "            pass\n        if plan.boot is not None:\n"
             "            _apply_boot(plan, world, written)\n"
+            '        elif plan.role == dc.ROLE_WORKER and world.platform == "win32":\n'
         ),
         tests=(
             "tests/test_m17_pr7_round4_setup.py::"
