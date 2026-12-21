@@ -56,6 +56,8 @@ class Fake:
         self.run = 0
         self.registers = True
         self.net_unreadable = False
+        self.verdict: tuple[bool, tuple[str, ...]] = (True, ())
+        self.chosen = ""
 
     # 이 컴퓨터
     def is_admin(self) -> bool:
@@ -107,7 +109,12 @@ class Fake:
     def network_unreadable(self) -> bool:
         return self.net_unreadable
 
+    def main_verdict(self) -> tuple[bool, tuple[str, ...]]:
+        self.events.append("verdict")
+        return self.verdict
+
     def facts(self, role: str) -> Facts:
+        self.chosen = role
         # 코디네이터 역할은 서버 작업 하나다 — coordinator-worker 의 워커는 그 서버의 레인이다
         if role in win_installer.COORDINATOR_ROLES:
             tasks = (spec("com.remote-ci-monitor.server", "server"),)

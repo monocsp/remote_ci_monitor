@@ -28,6 +28,7 @@ from dataclasses import dataclass, field
 from typing import Protocol
 
 from . import elevated
+from .core import setup as core_setup
 
 ROLES = ("coordinator", "coordinator-worker", "worker")
 HALF_MOVED = ("waiting", "moving")
@@ -110,6 +111,7 @@ class World(Protocol):
     def release_lock(self) -> None: ...
     def discover(self) -> list[str]: ...
     def search_complete(self) -> bool: ...
+    def main_verdict(self) -> tuple[bool, tuple[str, ...]]: ...
     def existing_roles(self) -> list[str]: ...
     def layout(self) -> Layout: ...
     def migrate_legacy_venv(self) -> bool: ...
@@ -172,12 +174,26 @@ def choose_role(args: Args, world: World) -> str | None:
         return args.role
     if args.server or args.pair:
         return "worker"
-    here = world.existing_roles()
-    if "server" in here or "coordinator" in here:
-        keeps = "worker" in here or "coordinator-worker" in here
+    return _automatic_role(world)
+
+
+def existing_role(here: Sequence[str]) -> str | None:
+    """이 컴퓨터의 설정이 말하는 역할 이름(`doctor.infer_roles` 의 값)에서 설치기가 지킬 역할. 메인
+    역할의 이름은 `core.SERVER_ROLES` 에서 읽는다 — 메인이면서 워커인 `coordinator-worker` 도
+    메인이다(N1). 없으면 None."""
+    server = any(role in core_setup.SERVER_ROLES or role == "server" for role in here)
+    lanes = "worker" in here or "coordinator-worker" in here
+    if server:
+        return "coordinator-worker" if lanes else "coordinator"
+    return "worker" if "worker" in here else None
+
+
+def _automatic_role(world: World) -> str | None:
+    here = existing_role(world.existing_roles())
+    if here in COORDINATOR_ROLES:
         world.say("this computer is already a coordinator; the installer keeps that role")
-        return "coordinator-worker" if keeps else "coordinator"
-    if "worker" in here:
+        return here
+    if here == "worker":
         world.say("this computer is already a worker; the installer keeps that role")
         return "worker"
     found = world.discover()
@@ -190,7 +206,17 @@ def choose_role(args: Args, world: World) -> str | None:
     if not found and not world.search_complete():
         world.say(NOT_SURE_LINE.format(why="the second search was blocked or did not finish"))
         return None
-    return "worker" if found else "coordinator-worker"
+    if found:
+        return "worker"
+    # 찾기가 0대여도 이 컴퓨터의 방화벽 · 어댑터가 응답을 막고 있을 수 있다 — PR8 의 Windows
+    # 판정(질의한 인터페이스 · 망 정책 · 어댑터 목록)이 믿을 수 있다고 할 때만 첫 메인이 된다
+    # (HIGH-R2-7)
+    reliable, reasons = world.main_verdict()
+    if not reliable:
+        why = "; ".join(reasons) or "the network state could not be trusted"
+        world.say(NOT_SURE_LINE.format(why=why))
+        return None
+    return "coordinator-worker"
 
 
 def run(args: Args, world: World) -> int:
@@ -243,7 +269,13 @@ def _install(args: Args, world: World) -> int:
             f"{layout.installed_version} or a newer one"
         )
         return 1
-    role = choose_role(args, world)
+    if layout.upgrade_journal is not None:  # 올리기 일지는 역할을 찾기 전에 그 메인을 이어 올린다
+        kept = existing_role(world.existing_roles())
+        role = kept if kept in COORDINATOR_ROLES else "coordinator"
+        if args.role in COORDINATOR_ROLES:
+            role = args.role
+    else:
+        role = choose_role(args, world)
     if role is None:
         return 1
     if layout.legacy_venv and not world.migrate_legacy_venv():  # 옛 단일 venv 를 판 폴더로(WM60)

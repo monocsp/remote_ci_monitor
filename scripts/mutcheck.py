@@ -40665,8 +40665,8 @@ MUTANTS = (
         # F2 MED-10 — 이미 메인인 컴퓨터가 옆의 메인을 보고 워커가 된다
         name="win-installer-existing-role-ignored",
         path="src/remote_ci_monitor/win_installer.py",
-        old="    here = world.existing_roles()\n",
-        new="    here: list[str] = []\n",
+        old="    here = existing_role(world.existing_roles())\n",
+        new="    here = None\n",
         tests=(
             "tests/test_m17_pr9_round3_installer.py::"
             "test_r2_f2_a_computer_that_is_already_a_coordinator_does_not_become_a_worker_med10",
@@ -41200,6 +41200,39 @@ MUTANTS = (
         tests=(
             "tests/test_m17_pr9_round5_key.py::"
             "test_r3_high_r2_6_a_line_still_there_after_the_write_keeps_the_record_wm157",
+        ),
+    ),
+    Mutant(
+        # R5 HIGH-R2-7 WM54 — PR8 의 Windows 판정이 믿을 수 없다 해도 첫 메인이 된다
+        name="win-installer-first-main-verdict-ignored",
+        path="src/remote_ci_monitor/win_installer.py",
+        old="    if not reliable:\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_m17_pr9_round5_installer.py::"
+            "test_r3_high_r2_7_an_unreliable_windows_verdict_does_not_make_a_first_main_med10",
+        ),
+    ),
+    Mutant(
+        # R5 N1 WM54 — 메인이면서 워커인 `coordinator-worker` 이름을 메인으로 읽지 않는다
+        name="win-installer-combined-role-name-ignored",
+        path="src/remote_ci_monitor/win_installer.py",
+        old="core_setup.SERVER_ROLES or role == ",
+        new='("server", "coordinator") or role == ',
+        tests=(
+            "tests/test_m17_pr9_round5_installer.py::"
+            "test_r3_n1_the_real_combined_role_keeps_this_computer_a_coordinator_med10",
+        ),
+    ),
+    Mutant(
+        # R5 MED-R2-6 WM56 — 대기 중인 올리기 일지가 있어도 역할부터 찾는다
+        name="win-installer-journal-dispatched-after-role",
+        path="src/remote_ci_monitor/win_installer.py",
+        old="    if layout.upgrade_journal is not None:  # 올리기 일지는 역할을 찾기 전에",
+        new="    if False:  # 올리기 일지는 역할을 찾기 전에",
+        tests=(
+            "tests/test_m17_pr9_round5_installer.py::"
+            "test_r3_med_r2_6_a_pending_upgrade_journal_is_recovered_before_the_role_is_chosen_med10",
         ),
     ),
 )

@@ -233,12 +233,25 @@ class InstallerWorld(Console):
             search = mdns.search_servers()
         except OSError:
             self._search_ok = False
+            self._search = None
             return []
+        self._search = search
         self._search_ok = search.error is None and not search.dropped
         return [str(d.address) for d in search.found]
 
     def search_complete(self) -> bool:
         return self._search_ok
+
+    _search: Any = None
+
+    def main_verdict(self) -> tuple[bool, tuple[str, ...]]:
+        """찾기가 0대일 때 이 Windows 컴퓨터가 「메인 없음」을 믿어도 되나 — `rcm setup` 이 쓰는
+        PR8 의 판정 그대로(질의한 인터페이스 · 망 정책 · 어댑터 목록). 마지막 찾기 결과를 쓴다."""
+        try:
+            verdict = setup._windows_verdict(setup.World(), self._search)
+        except Exception as e:  # noqa: BLE001 — 판정을 못 내리면 믿지 않는다
+            return False, (f"the network state was not read ({type(e).__name__})",)
+        return verdict.reliable, tuple(verdict.reasons)
 
     def existing_roles(self) -> list[str]:
         """이 컴퓨터에 있는 설정이 말하는 역할(`rcm setup` 과 같은 읽기). 읽지 못하면 비어 있다."""
