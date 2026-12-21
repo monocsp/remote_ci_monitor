@@ -41675,6 +41675,16 @@ MUTANTS = (
             "test_r4_s_med_4_a_pending_upgrade_journal_refuses_a_conflicting_explicit_role",
         ),
     ),
+    Mutant(
+        name="win-move-skips-the-appdata-link-check",
+        path="src/remote_ci_monitor/win_move.py",
+        old="    if inside:  # 프로필 아래의 `AppData` 같은 가운데 마디도 본다(HIGH-3)",
+        new="    if False:",
+        tests=(
+            "tests/test_m17_pr9_round6_move.py::"
+            "test_r4_high_3_an_appdata_link_between_the_profile_and_local_stops_the_move",
+        ),
+    ),
 )
 
 

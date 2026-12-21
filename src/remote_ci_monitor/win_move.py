@@ -165,7 +165,15 @@ def _link_in(base: Path, parts: tuple[str, ...] = ()) -> Path | None:
 
 
 def _roots_problem(spec: Spec) -> str | None:
-    for found in (_link_in(spec.home), _link_in(spec.local, (paths.ROOT_NAME,))):
+    home, local = spec.home.parts, spec.local.parts
+    inside = len(local) > len(home) and [os.path.normcase(p) for p in local[: len(home)]] == [
+        os.path.normcase(p) for p in home
+    ]
+    if inside:  # 프로필 아래의 `AppData` 같은 가운데 마디도 본다(HIGH-3)
+        links = (_link_in(spec.home, (*local[len(home) :], paths.ROOT_NAME)),)
+    else:
+        links = (_link_in(spec.home), _link_in(spec.local, (paths.ROOT_NAME,)))
+    for found in links:
         if found is not None:
             return f"{found} is a link, not a folder; rcm does not move anything through it"
     return None
