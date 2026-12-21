@@ -75,7 +75,11 @@ class Fake:
             restore=(
                 None
                 if journal.restore is None
-                else ci.Restore(journal.restore.kept, journal.restore.stage)
+                else ci.Restore(
+                    journal.restore.kept,
+                    journal.restore.stage,
+                    getattr(journal.restore, "held", False),
+                )
             ),
         )
         self.note(f"journal:{journal.stage}")
@@ -143,6 +147,10 @@ class Fake:
             return False
         self.up = False
         return True
+
+    def release_task(self) -> bool:  # 우리가 꺼 둔 서버 작업을 다시 켠다 — GAP-ROLLBACK-TASK
+        self.note("release")
+        return not getattr(self, "release_refused", False)
 
     def stop_task(self) -> bool:
         self.hit("before-end")
