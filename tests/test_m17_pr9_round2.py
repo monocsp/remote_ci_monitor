@@ -311,7 +311,8 @@ def test_r2_d3_a_worker_install_carries_the_standby_server_task_and_the_port_wm5
     assert task.label == win_installer_real.LABELS["worker"] and task.role == "worker"
     (standby,) = req.prepare
     assert standby.label == win_installer_real.LABELS["server"] and standby.role == "server"
-    assert "--standby" in standby.arguments and standby.replace is False
+    assert "--standby" in standby.arguments
+    assert standby.replace is True  # 다시 깔면 프로그램만 바뀐 대기 작업을 바꾼다(R3 MED-R2-2)
     assert req.port == rcm_setup._default_port()
 
 
