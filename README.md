@@ -68,8 +68,8 @@ flowchart LR
 ### The pieces, in three pictures
 
 One computer runs `rcm serve` and is the **main**: it keeps the queue in SQLite, serves the web
-page and announces itself on the LAN. Laptops send jobs to it, and paired workers on macOS, Linux
-or WSL (Python `rcm worker` or the Rust `rcmw`) take jobs from it.
+page and announces itself on the LAN. Laptops send jobs to it, and paired workers on macOS, Linux,
+WSL or Windows (Python `rcm worker` or the Rust `rcmw`) take jobs from it.
 
 ![The main computer runs rcm serve with its HTTP API, web page, SQLite store and mDNS. Laptops and browsers talk to it, and paired workers claim jobs from it](https://raw.githubusercontent.com/monocsp/remote_ci_monitor/main/docs/images/architecture/overview.png)
 
@@ -102,8 +102,8 @@ The [one-line installer](docs/usage.md#one-line-install-macos-and-linux) for a c
 
 - macOS: `brew install pipx && pipx ensurepath`
 - Ubuntu 24.04 or newer, also in WSL: `sudo apt install pipx && pipx ensurepath`
-- Windows 11: follow [Windows](docs/usage.md#windows). The quick start below runs the server, so it
-  needs macOS, Linux or WSL.
+- Windows 11: follow [Windows](docs/usage.md#windows). The quick start below uses macOS and Linux
+  commands; on Windows the installer sets the computer up as the main or as a worker.
 
 Then open a new shell. `rcm: command not found` right after installing has the same fix: run
 `pipx ensurepath` and open a new shell.

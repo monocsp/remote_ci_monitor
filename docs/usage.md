@@ -814,9 +814,11 @@ files are under `%LOCALAPPDATA%\rcm` (`config\server.toml`, `data`, `worker`, `s
 - **Retire.** A Windows main that hands the main over keeps its server task, in the retired mode, and
   starts its worker. It prints `rcm setup --revert-network` for the firewall rules and the network
   change; nothing is undone behind your back.
-- **Upgrade.** A Windows main follows the server's version like any rcm ([Following the server's
-  version](#following-the-servers-version)): a job that runs finishes first, then the new version
-  starts. The firewall rules are bound to the port, not to a program, so an upgrade that moves Python
+- **Upgrade.** A Windows main upgrades when you run the installer of the new version again, with
+  one administrator prompt. The installer pauses the queue, waits for running jobs to finish, stops
+  the task, registers it for the new version in its own `versions\<version>env`, waits for
+  `/health` to report the new version and resumes the queue. If it stops half-way, run the same line
+  again and it goes on. The firewall rules are bound to the port, not to a program, so an upgrade that moves Python
   keeps them.
 - **Firewall.** The rules are an inbound TCP rule for the server port and one for mDNS, on Private and
   Domain networks only, never Public. They carry no remote address range: the Mac has to reach the

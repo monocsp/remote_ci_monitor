@@ -26,8 +26,10 @@ of a key bumps that number and is listed here.
 - **A Windows main that hands the main over retires, and keeps its server task in the retired mode
   (M17).** The retirement prints `rcm setup --revert-network` and leaves the revert-wanted mark, and
   the computer reads as a worker afterwards. `rcm leave` works on a Windows worker.
-- **A Windows main upgrades by following the server's version (M17).** A running job finishes first,
-  the same way as on macOS and Linux.
+- **A Windows main upgrades by running the installer of the new version again (M17).** One
+  administrator prompt; the installer pauses the queue, waits for running jobs, switches the task to
+  the new version's own venv, checks `/health` and resumes the queue. Run it again to finish an
+  upgrade that stopped half-way.
 
 - **rcm runs on Windows 11 itself, as a client and as a worker, without WSL (M5y).** Setting the
   coordinator up as a service (`rcm setup --role coordinator`) works on Windows too, see the entries

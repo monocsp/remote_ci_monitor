@@ -73,7 +73,7 @@ flowchart LR
 
 `rcm serve` 를 실행한 컴퓨터 한 대가 **메인**입니다. 메인은 큐를 SQLite 에 저장하고 웹 화면을
 보여 주며 같은 망에 자기를 알립니다. 노트북은 메인에 작업을 보내고, 메인과 짝지은 워커는 메인에서
-작업을 가져갑니다. 워커는 macOS, Linux, WSL 에서 돌며 Python 판(`rcm worker`)과 Rust 판(`rcmw`)이
+작업을 가져갑니다. 워커는 macOS, Linux, WSL, Windows 에서 돌며 Python 판(`rcm worker`)과 Rust 판(`rcmw`)이
 있습니다.
 
 ![메인 컴퓨터가 rcm serve 로 HTTP API, 웹 화면, SQLite 저장소, mDNS 알림을 맡습니다. 노트북과 브라우저가 메인에 연결하고, 짝지은 워커가 메인에서 작업을 가져갑니다](https://raw.githubusercontent.com/monocsp/remote_ci_monitor/main/docs/images/architecture/overview.png)
@@ -107,8 +107,8 @@ rcm version
 
 - macOS: `brew install pipx && pipx ensurepath`
 - Ubuntu 24.04 이상(WSL 포함): `sudo apt install pipx && pipx ensurepath`
-- Windows 11: [Windows 절](docs/usage.ko.md#windows)을 따라 하십시오. 아래의 5분 체험은 서버를 띄우므로
-  macOS, Linux, WSL 에서 해야 합니다.
+- Windows 11: [Windows 절](docs/usage.ko.md#windows)을 따라 하십시오. 아래의 5분 체험은 macOS 와 Linux
+  명령으로 적었습니다. Windows 에서는 설치기가 이 컴퓨터를 메인이나 워커로 설정합니다.
 
 그다음 새 셸을 여십시오. 설치한 직후에 `rcm: command not found` 가 나올 때도 해결 방법은 같습니다.
 `pipx ensurepath` 를 실행하고 새 셸을 여십시오.
