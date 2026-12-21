@@ -211,7 +211,7 @@ NATIVE_MUST = [
     ("a task that is not setup's is kept", r"schtasks /Delete /TN"),
     ("one administrator window", r"administrator PowerShell|관리자 PowerShell"),
     ("the log", r"worker\.log"),
-    ("the installer", r"rcm-native-worker\.cmd"),
+    ("the installer", r"rcm-install-windows\.cmd"),
     ("following works", r"follows? the server's version by itself|스스로 서버 버전을 따라"),
     ("the first release that runs here", r"after v0\.15\.1|v0\.15\.1 다음 판"),
     ("the task itself was not tried", r"task has not been tried|예약 작업은 아직 시험하지 못했다"),
