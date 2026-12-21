@@ -10,6 +10,7 @@ import pytest
 
 from coordinators_support import OTHER, OWN_NAME, Knock, Net, found
 from handover_support import HandoverServer, fake_services  # noqa: F401
+from remote_ci_monitor.knock_client import KnockStop
 
 
 @pytest.fixture
@@ -231,7 +232,11 @@ def test_a_server_without_paired_tokens_lists_others_but_proves_nothing(
     try:
         net = Net()
         net.plug(s.app)
-        s.app.coord_knock_fn = Knock()  # 빈 메인은 스스로 노크한다 — 대역이 받는다
+        knock = Knock()  # 빈 메인은 스스로 노크한다 — 대역이 받는다
+        # 노크가 승인되면 자동 합치기가 끝까지 가서 은퇴한다(PR8 부터 은퇴 행을 쓴다).
+        # 이 시험은 목록만 보므로 노크가 승인 없이 끝나게 한다.
+        knock.fail = KnockStop("no coordinator connected this machine")
+        s.app.coord_knock_fn = knock
         s.app.merge_autorun = False
         net.found = [found("other")]
         s.app.tick_coordinators()
