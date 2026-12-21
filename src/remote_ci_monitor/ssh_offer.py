@@ -273,7 +273,13 @@ def state_lock(
 
 
 def commit_admin_pending(
-    data_path: Path, pair_id: str | None, fingerprint: str, *, now: Callable[[], datetime]
+    data_path: Path,
+    pair_id: str | None,
+    fingerprint: str,
+    *,
+    now: Callable[[], datetime],
+    server: str = "",
+    port: int | None = None,
 ) -> None:
     """승격된 단계가 관리자 키를 받아 적은 **뒤에** 승격 없는 설치기가 부른다 — 워커가 같은 키를
     다시 제안하지 않게 `admin_pending` 을 적는다(R3). 상태 파일은 사용자의 것이므로 사용자의
@@ -285,11 +291,11 @@ def commit_admin_pending(
             {
                 "v": 1,
                 "pair_id": pair_id,
-                "server": old.get("server", ""),
+                "server": old.get("server") or server,  # 이어받을 상태가 없으면 설정이 아는 주소
                 "path": None,
                 "line": None,
                 "host_keys": old.get("host_keys", []),
-                "port": old.get("port"),
+                "port": old.get("port") if old.get("port") is not None else port,
                 "user": old.get("user"),
                 "prev_line": None,
                 "prev_path": None,
@@ -302,6 +308,29 @@ def commit_admin_pending(
                 "last_fingerprint": fingerprint,
             },
         )
+
+
+def commit_recorded_admin_key(environ: Any, config: Path, *, now: Callable[[], datetime]) -> None:
+    """`installed.json` 의 관리자 키 지문을 워커의 `admin_pending` 으로 적는다 —
+    승격 없이, 설치기와 `rcm setup --apply-ssh-key` 가 요청이 돌아온 뒤 부른다. 기록이 없으면
+    `OSError`."""
+    from . import installed
+    from .config import load_worker_config
+
+    ssh = installed.read(environ).get("ssh")
+    key = ssh.get("admin_key") if isinstance(ssh, dict) else None
+    if not isinstance(key, dict) or not isinstance(key.get("fingerprint"), str):
+        raise OSError("installed.json has no administrator key record")
+    cfg = load_worker_config(config, environ={})
+    pair_id = key.get("pair_id")
+    commit_admin_pending(
+        cfg.data_path,
+        pair_id if isinstance(pair_id, str) else None,
+        key["fingerprint"],
+        now=now,
+        server=cfg.server or "",
+        port=cfg.ssh_port,
+    )
 
 
 def write_state(data_path: Path, doc: dict[str, Any]) -> None:

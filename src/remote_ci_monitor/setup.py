@@ -746,6 +746,10 @@ class World:
     clear_admin_wanted: Callable[[], None] = field(default_factory=lambda: clear_admin_wanted)
     #: 이 계정의 `worker.toml` — 없으면 None
     worker_config: Callable[[], Path | None] = field(default_factory=lambda: _worker_config)
+    #: 승격된 단계가 적은 새 관리자 키의 지문을 워커의 `admin_pending` 으로 적는다(승격 없이)
+    commit_admin_pending: Callable[[Path], None] = field(
+        default_factory=lambda: _commit_admin_pending
+    )
     #: 이 창이 이미 승격됐나 — 그러면 `--revert-network` 이 UAC 없이 여기서 한다
     is_elevated: Callable[[], bool] = field(default_factory=lambda: _is_elevated)
     #: 승격된 창에서 요청을 이 프로세스 안에서 한다(UAC 없이)
@@ -1056,6 +1060,14 @@ def clear_admin_wanted() -> None:
         (paths.state_dir() / leave_ssh_flag.FLAG_NAME).unlink(missing_ok=True)
     except paths.Moving as e:
         raise OSError(f"the state folder is being moved ({e})") from None
+
+
+def _commit_admin_pending(config: Path) -> None:
+    from datetime import UTC, datetime
+
+    from . import ssh_offer
+
+    ssh_offer.commit_recorded_admin_key(os.environ, config, now=lambda: datetime.now(UTC))
 
 
 def _worker_config() -> Path | None:
@@ -4378,6 +4390,11 @@ def _apply_ssh_key(args: argparse.Namespace, world: World) -> int:
         _say(world, line)
     if outcome.code != 0:  # mutcheck: win-apply-key-clears-mark-on-failure
         return EXIT_FAILED
+    if any("administrators' key file" in line for line in outcome.lines):
+        try:  # 승격된 단계는 워커 상태를 쓰지 않는다 — 새 지문은 여기서 적는다(Codex MED 2)
+            world.commit_admin_pending(config)
+        except (OSError, ValueError) as e:
+            _say(world, f"rcm: the worker's ssh state was not updated ({_one_line(e)})")
     try:  # 키가 들어간 것이 확인된 뒤에만 표시를 지운다
         world.clear_admin_wanted()
     except OSError as e:

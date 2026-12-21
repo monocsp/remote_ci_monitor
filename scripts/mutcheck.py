@@ -41625,6 +41625,26 @@ MUTANTS = (
             "test_r4_high_15_hold_task_does_not_disable_a_task_that_is_not_rcms",
         ),
     ),
+    Mutant(
+        name="win-apply-key-pending-not-committed",
+        path="src/remote_ci_monitor/setup.py",
+        old="            world.commit_admin_pending(config)",
+        new="            pass",
+        tests=(
+            "tests/test_m17_pr9_round6_pending.py::"
+            "test_r4_med_2_apply_ssh_key_commits_the_new_pending_fingerprint",
+        ),
+    ),
+    Mutant(
+        name="win-pending-state-without-the-known-server",
+        path="src/remote_ci_monitor/ssh_offer.py",
+        old='"server": old.get("server") or server,',
+        new='"server": old.get("server", ""),',
+        tests=(
+            "tests/test_m17_pr9_round6_pending.py::"
+            "test_r4_s_med_3_the_pending_state_without_a_prior_one_carries_the_known_server",
+        ),
+    ),
 )
 
 
