@@ -165,7 +165,7 @@ for _ in $(seq 1 100); do
 done
 [ "$ok" = 1 ] || { cat "$OUT/server.log" >&2; die "the test server did not come up"; }
 
-client() { RCM_SERVER="$URL" RCM_TOKEN="$(cat "$D/client.token")" env "${ISO[@]}" "${RCM[@]}" "$@"; }
+client() { RCM_SERVER="$URL" RCM_TOKEN="$(tr -d "\r" <"$D/client.token")" env "${ISO[@]}" "${RCM[@]}" "$@"; }
 health() { "$PY" -c "import urllib.request,sys; print(urllib.request.urlopen(sys.argv[1]+'/api/health',timeout=5).read().decode())" "$URL"; }
 
 HEALTH=$(health)
@@ -216,7 +216,7 @@ else
   MAC_DIR="rcm-devtest-m17pr4-$NAME"
   ssh -o BatchMode=yes "$M17_MAC_SSH" "mkdir -p \$HOME/.local/share/$MAC_DIR/home" >/dev/null 2>&1 || true
   (
-    cat "$D/worker.token" | ssh -o BatchMode=yes "$M17_MAC_SSH" \
+    tr -d "\r" <"$D/worker.token" | ssh -o BatchMode=yes "$M17_MAC_SSH" \
       "read -r T; cd \$HOME/.local/share/$MAC_DIR && HOME=\$PWD/home RCM_WORKER_TOKEN=\$T exec $M17_MAC_RCM worker --server $LAN_URL --pool m17-mac --lanes 1 --data \$PWD/worker" \
       >"$OUT/mac-worker.log" 2>&1
   ) &
@@ -245,7 +245,7 @@ rows=[json.loads(l) for l in open(sys.argv[1],encoding='utf-8') if l.startswith(
 print(rows[-1].get('state','') if rows else '')" "$OUT/run.json")
     if [ -n "$JOB" ]; then
       client logs "$JOB" >"$OUT/job-$JOB.log" 2>&1 || true
-      M17_JOB_TOKEN="$(cat "$D/client.token")" "$PY" - "$URL" "$JOB" >"$OUT/jobs.json" 2>&1 <<'PYEOF' || true
+      M17_JOB_TOKEN="$(tr -d "\r" <"$D/client.token")" "$PY" - "$URL" "$JOB" >"$OUT/jobs.json" 2>&1 <<'PYEOF' || true
 import json, sys, urllib.request
 import os
 
