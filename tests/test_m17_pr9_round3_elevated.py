@@ -220,11 +220,16 @@ class Held:
     def __init__(self, *held: Path) -> None:
         self.held = {os.path.normcase(str(h)) for h in held}
         self.taken: list[Path] = []
+        self.mine: set[str] = set()
         self.next = 100
 
     def try_lock(self, path):
-        if os.path.normcase(str(path)) in self.held:
+        key = os.path.normcase(str(path))
+        if key in self.held:
             return None
+        if key in self.mine:  # 쥔 잠금을 다시 쥐려는 두 번째 손잡이는 실패한다(MED-R2-3)
+            return None
+        self.mine.add(key)
         self.taken.append(Path(path))
         self.next += 1
         return self.next

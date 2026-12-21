@@ -2193,6 +2193,9 @@ class _MoveWorld:
         from . import win_real
 
         home, local = self._roots()
+        if (why := win_real.data_dir_problem(home, local / paths.ROOT_NAME)) is not None:
+            self.run.say(why)  # 줄 하나를 말하고 옮기지 않는다 — 승격된 잠금을 거기에 만들지 않는다
+            return None
         return win_real.take_locks(home, local / paths.ROOT_NAME)
 
     def rename(self, src: Path, dst: Path) -> None:

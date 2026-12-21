@@ -459,6 +459,33 @@ def _data_dirs(home: Path, root: Path, config: Path | None) -> list[Path]:
     return [home / ".local" / "share" / "rcm-worker", root / "worker"]
 
 
+def data_dir_problem(home: Path, root: Path) -> str | None:
+    """워커 데이터 폴더가 요청한 계정의 프로필 안에 있고 그 사이에 링크가 없나 — 아니면 까닭(R3,
+    HIGH-R2-4). 승격된 쪽이 사용자가 가리킨 곳에 잠금 · 세션 폴더를 만들면 안 된다."""
+    config = next(
+        (
+            c
+            for c in (home / ".config" / "rcm" / "worker.toml", root / "config" / "worker.toml")
+            if c.is_file()
+        ),
+        None,
+    )
+    for data in _data_dirs(home, root, config):
+        if not os.path.lexists(data):
+            continue
+        if not _under(data, home):
+            return (
+                f"the worker's data folder {data} is not in this account's profile; rcm does not "
+                "lock or move anything there. Move it into the profile or change data_dir"
+            )
+        here = data
+        while here != here.parent and Path(os.path.normcase(here)) != Path(os.path.normcase(home)):
+            if _is_reparse(here):
+                return f"{here} is a link; rcm does not lock or move anything through it"
+            here = here.parent
+    return None
+
+
 def take_locks(
     home: Path,
     root: Path | None = None,
@@ -503,26 +530,46 @@ def take_locks(
         return True
 
     try:
+        # 검증한 뿌리 밖에는 잠금도 폴더도 만들지 않는다
+        if data_dir_problem(home, root) is not None:
+            raise config_lock.Interrupted
         if config is not None:
             locks.config.enter_context(
                 config_lock.hold(
                     config, stop=lambda: monotonic() >= deadline, sleep=sleep, monotonic=monotonic
                 )
             )
+        taken: set[str] = set()  # 같은 잠금은 한 번만 — 두 손잡이는 서로를 막는다(MED-R2-3)
+
+        def take_once(path: Path) -> bool:
+            key = os.path.normcase(os.path.realpath(path))
+            if key in taken:
+                return True
+            if not take(path):
+                return False
+            taken.add(key)
+            return True
+
         for data in _data_dirs(home, root, config):
             if not data.is_dir():
                 continue
-            if not take(data / "helper-handover.lock"):
+            if not take_once(data / "helper-handover.lock"):
                 raise config_lock.Interrupted
             sessions = data / "worker-sessions"
             if sessions.is_dir():
+                if _is_reparse(sessions):
+                    raise config_lock.Interrupted
                 for child in sorted(sessions.iterdir()):
                     lock = child / "lock"
-                    if child.is_dir() and lock.is_file() and not take(lock):
+                    if _is_reparse(child):
+                        raise config_lock.Interrupted
+                    if child.is_dir() and lock.is_file() and not take_once(lock):
                         raise config_lock.Interrupted
             front = front_folder(data)
+            if _is_reparse(sessions):
+                raise config_lock.Interrupted
             front.mkdir(parents=True, exist_ok=True)
-            if not take(front / "lock"):
+            if _is_reparse(front) or not take_once(front / "lock"):
                 raise config_lock.Interrupted
     except (config_lock.CannotLock, config_lock.Interrupted, OSError):
         locks()

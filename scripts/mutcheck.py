@@ -40361,7 +40361,7 @@ MUTANTS = (
         # C2 WM131 — 살아 있는 파이썬 세션의 잠금을 보지 않는다
         name="win-move-session-locks-skipped",
         path="src/remote_ci_monitor/win_real.py",
-        old="                    if child.is_dir() and lock.is_file() and not take(lock):\n",
+        old="                    if child.is_dir() and lock.is_file() and not take_once(lock):\n",
         new="                    if False:\n",
         tests=(
             "tests/test_m17_pr9_round3_elevated.py::"
@@ -41266,6 +41266,50 @@ MUTANTS = (
         tests=(
             "tests/test_m17_pr9_round5_sshd.py::"
             "test_r3_high_17_a_missing_firewall_rule_is_a_failure_and_sshd_stays_stopped_wm179",
+        ),
+    ),
+    Mutant(
+        # R3 HIGH-R2-4 WM131 — 프로필 밖의 데이터 폴더에도 승격된 잠금을 만든다
+        name="win-move-lock-outside-the-profile",
+        path="src/remote_ci_monitor/win_real.py",
+        old="        if data_dir_problem(home, root) is not None:",
+        new="        if False:",
+        tests=(
+            "tests/test_m17_pr9_round5_locks.py::"
+            "test_r3_high_r2_4_a_data_folder_outside_the_profile_gets_no_lock_and_no_folder_wm131",
+        ),
+    ),
+    Mutant(
+        # R3 HIGH-R2-4 WM131 — 링크인 세션 폴더 안의 잠금을 쥔다
+        name="win-move-lock-follows-a-session-link",
+        path="src/remote_ci_monitor/win_real.py",
+        old="                    if _is_reparse(child):\n",
+        new="                    if False:\n",
+        tests=(
+            "tests/test_m17_pr9_round5_locks.py::"
+            "test_r3_high_r2_4_a_session_folder_that_is_a_link_is_not_entered_wm131",
+        ),
+    ),
+    Mutant(
+        # R3 MED-R2-3 WM131 — 같은 앞단 잠금을 두 손잡이로 쥔다
+        name="win-move-front-lock-taken-twice",
+        path="src/remote_ci_monitor/win_real.py",
+        old="            if key in taken:\n                return True\n",
+        new="            if False:\n                return True\n",
+        tests=(
+            "tests/test_m17_pr9_round5_locks.py::"
+            "test_r3_med_r2_3_an_existing_front_lock_is_taken_once_not_twice_wm131",
+        ),
+    ),
+    Mutant(
+        # R3 HIGH-R2-4 WM131 — 승격된 옮기기가 데이터 폴더 확인 없이 잠근다
+        name="win-move-elevated-skips-the-data-folder-check",
+        path="src/remote_ci_monitor/elevated.py",
+        old="        if (why := win_real.data_dir_problem(",
+        new="        if False and (why := win_real.data_dir_problem(",
+        tests=(
+            "tests/test_m17_pr9_round5_locks.py::"
+            "test_r3_high_r2_4_a_move_with_a_data_folder_outside_the_profile_is_refused_with_a_line_wm131",
         ),
     ),
 )

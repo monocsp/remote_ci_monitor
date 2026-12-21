@@ -151,7 +151,7 @@ def run(world: Any, record: Record, user: str) -> Result:
         saved = (world.read("sshd_config"), world.read(CONF))
         _write_conf(world, saved[0], res)
         res.wrote = True
-        world.generate_host_keys()  # `sshd -T` 는 호스트 키가 있어야 돈다 — 서비스를 띄우지 않고 만든다
+        world.generate_host_keys()  # `sshd -T` 는 호스트 키가 있어야 돈다 — 서비스 없이 만든다
         res.changed.append("made sure sshd has its host keys")
         if not _verify(world, user, res):  # 키 전용이라고 확인되기 전에는 띄우지 않는다
             return _fail_safe(world, saved, res)
