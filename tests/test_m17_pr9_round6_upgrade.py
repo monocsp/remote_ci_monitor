@@ -16,3 +16,16 @@ def test_r4_high_r3_2_a_stopping_retry_whose_new_version_runs_does_not_end_it():
     res = go(world)
     assert res.code == 0, res.lines
     assert world.count("end") == 0, world.events  # 일하는 새 판을 끝내지 않는다
+
+
+def test_r4_s_med_5_a_failed_restore_says_the_server_task_stays_off():
+    world = Fake()
+    world.journal = ci.Journal(
+        OLD, NEW, "rolling-back", [], HEADER, restore=ci.Restore("rcm.sqlite3.failed-x", "begin")
+    )
+    world.up = False
+    world.header = HEADER
+    world.restore_db = lambda restore, mark: False
+    res = go(world)
+    assert res.code == 1
+    assert any("stays turned off" in line for line in res.lines), res.lines

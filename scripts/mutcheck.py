@@ -41655,6 +41655,16 @@ MUTANTS = (
             "test_r4_s_med_1_a_disabled_task_with_a_live_instance_is_not_treated_as_stopped",
         ),
     ),
+    Mutant(
+        name="win-upgrade-failed-restore-silent",
+        path="src/remote_ci_monitor/win_upgrade.py",
+        old='"rcm-install: the server task stays turned off until you run this line again; "',
+        new='"rcm-install: "',
+        tests=(
+            "tests/test_m17_pr9_round6_upgrade.py::"
+            "test_r4_s_med_5_a_failed_restore_says_the_server_task_stays_off",
+        ),
+    ),
 )
 
 

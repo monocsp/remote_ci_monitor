@@ -538,6 +538,10 @@ def _back_to_old(up: _Up) -> Result:
 
         if not w.restore_db(restore, mark):
             up.save("rolling-back")  # 반쯤 옮겼을 수 있다 — 다시 실행이 이어서 끝낸다
+            up.say(
+                "rcm-install: the server task stays turned off until you run this line again; "
+                "it continues restoring the database"
+            )
             return _going_back(up, header_changed=True)
     if up.j.db_user_version is None or w.db_header() != up.j.db_user_version:
         up.say("the database is not known to be the old version's; the old build is not started")
