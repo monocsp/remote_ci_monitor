@@ -39621,24 +39621,39 @@ MUTANTS = (
     ),
     # ── M17 PR9 — sshd 설치와 관리자 키 줄(§4.4) ──
     Mutant(
-        # M17 PR9 — rcm 이 설치하지 않은 sshd 에도 `rcm.conf` 와 Include 를 쓴다(WM156)
-        name="win-sshd-prior-state-ignored",
+        # M17 PR9 — 기록 없이 이미 있는 sshd 에도 `rcm.conf` 와 Include 를 쓴다(WM156)
+        name="win-sshd-no-record-present-taken",
         path="src/remote_ci_monitor/win_sshd.py",
         old=(
-            '    if rec is None and state == "present":  # mutcheck: win-sshd-prior-state-ignored\n'
+            '    if rec is None and state == "present":  '
+            "# mutcheck: win-sshd-no-record-present-taken\n"
         ),
-        new="    if False:  # mutcheck: win-sshd-prior-state-ignored\n",
+        new="    if False:  # mutcheck: win-sshd-no-record-present-taken\n",
         tests=(
             "tests/test_m17_pr9_ssh.py::"
             "test_wm156_an_sshd_that_rcm_did_not_install_gets_no_conf_and_no_include",
         ),
     ),
     Mutant(
-        # M17 PR9 — 키 줄이 한 줄 옵션 없는 ed25519 인지 보지 않고 관리자 키 파일에 쓴다(WM160)
+        # G4 WM179 — 설치 전부터 있었다고 적힌 sshd(기록의 「있음」)에도 설정을 쓴다
+        name="win-sshd-prior-state-ignored",
+        path="src/remote_ci_monitor/win_sshd.py",
+        old=(
+            '    if rec is not None and rec.get("before") == "present":  '
+            "# mutcheck: win-sshd-prior-state-ignored\n"
+        ),
+        new="    if False:  # mutcheck: win-sshd-prior-state-ignored\n",
+        tests=(
+            "tests/test_m17_pr9_ssh.py::"
+            "test_wm179_a_record_that_says_present_means_the_humans_sshd",
+        ),
+    ),
+    Mutant(
+        # G4 WM160 — 키 줄의 꼴(옵션 없는 한 줄 ed25519)만 보지 않는다. 다른 검사는 그대로다
         name="win-admin-key-line-not-validated",
         path="src/remote_ci_monitor/admin_key.py",
-        old="    if why is not None:  # mutcheck: win-admin-key-line-not-validated\n",
-        new="    if False:  # mutcheck: win-admin-key-line-not-validated\n",
+        old="    if not isinstance(key.public_key, str) or not sf.public_key_ok(key.public_key):\n",
+        new="    if not isinstance(key.public_key, str):\n",
         tests=(
             "tests/test_m17_pr9_ssh.py::"
             "test_wm160_a_key_that_is_not_one_plain_ed25519_line_is_never_written",
@@ -39676,17 +39691,12 @@ MUTANTS = (
     Mutant(
         name="win-key-fetched-before-sshd",
         path="src/remote_ci_monitor/elevated.py",
-        old=(
-            "        if self.req.sshd is not None:\n"
-            '            found.append(("the OpenSSH server", self.sshd))\n'
-            "        if self.req.admin_key is not None:\n"
-            '            found.append(("the administrator key", self.admin_key))\n'
-        ),
+        # G4 — 설치 길만 키를 sshd 앞으로 보낸다. 되돌리기 길은 그대로다
+        old="        return found + self.tail()\n\n    def tail(self)",
         new=(
-            "        if self.req.admin_key is not None:\n"
-            '            found.append(("the administrator key", self.admin_key))\n'
-            "        if self.req.sshd is not None:\n"
-            '            found.append(("the OpenSSH server", self.sshd))\n'
+            "        tail = self.tail()\n"
+            '        tail.sort(key=lambda step: step[0] != "the administrator key")\n'
+            "        return found + tail\n\n    def tail(self)"
         ),
         tests=(
             "tests/test_m17_pr9_elevated.py::test_wm34_the_key_is_fetched_after_sshd_is_up_and_written_in_the_same_step",
@@ -39713,11 +39723,20 @@ MUTANTS = (
     ),
     Mutant(
         name="win-installer-lock-after-writes",
-        path="src/remote_ci_monitor/win_installer.py",
-        old="    if not world.take_lock():  # mutcheck: win-installer-lock-after-writes\n",
-        new="    if False:  # mutcheck: win-installer-lock-after-writes\n",
+        # G4 WM131 — 시작 스크립트가 뮤텍스를 쥐기 전에 Python 을 깔고 rcm 을 깐다(쓰기 뒤의 잠금)
+        path="examples/windows/rcm-install-windows.ps1",
+        old=(
+            "    Assert-Computer\n    Enter-Installer\n    Write-Step 'Python'\n"
+            "    $script:Python = Get-Python\n    Write-Step 'rcm'\n    Install-Rcm\n"
+        ),
+        new=(
+            "    Assert-Computer\n    Write-Step 'Python'\n"
+            "    $script:Python = Get-Python\n    Write-Step 'rcm'\n    Install-Rcm\n"
+            "    Enter-Installer\n"
+        ),
         tests=(
-            "tests/test_m17_pr9_installer.py::test_wm149_a_second_installer_stops_with_1_and_touches_nothing",
+            "tests/test_m17_pr9_round3_bootstrap.py::"
+            "test_r2_f1_the_installer_mutex_is_taken_before_anything_is_changed_wm131",
         ),
     ),
     Mutant(
@@ -39735,12 +39754,15 @@ MUTANTS = (
     Mutant(
         name="win-move-before-drain",
         path="src/remote_ci_monitor/win_installer.py",
+        # G4 WM187 — 올리기는 그대로 두고 옮기기(승격된 요청)만 큐를 비우기 앞으로 보낸다
         old=(
-            "    if upgrading and role in COORDINATOR_ROLES:  # mutcheck: win-move-before-drain\n"
+            "        code = world.upgrade(request, previous, layout.version)  "
+            "# 잡이 끝난 뒤 그 한 번의 UAC\n"
         ),
         new=(
-            "    if upgrading and role in COORDINATOR_ROLES:  # mutcheck: win-move-before-drain\n"
             "        world.elevate(request)  # the move runs before the queue is drained\n"
+            "        code = world.upgrade(request, previous, layout.version)  "
+            "# 잡이 끝난 뒤 그 한 번의 UAC\n"
         ),
         tests=(
             "tests/test_m17_pr9_installer.py::test_wm92_an_upgrade_with_a_move_drains_first_and_shows_one_uac",
@@ -39869,25 +39891,20 @@ MUTANTS = (
             "test_wm175_a_child_whose_files_differ_from_the_digest_does_nothing_and_ends_with_1",
         ),
     ),
-    # WM159: 승격된 쪽이 사용자가 쓸 수 있는 파일을 읽는다 — PR7 변이와 같은 규칙에 행의 이름을 단다
+    # G4 WM159: 승격된 옮기기가 사용자 환경이 가리킨 폴더를 요청한 계정의 `AppData\Local` 인지 보지
+    # 않고 읽고 쓴다(PR7 의 방화벽 변이와 다른 경계 — 옮기기)
     Mutant(
         name="win-elevated-reads-user-file",
         path="src/remote_ci_monitor/elevated.py",
-        old="        doc = self.store.snapshot()  # mutcheck: win-elevated-trusts-user-state\n",
-        new=(
-            "        doc = self.store.snapshot()\n"
-            "        import os as _os\n"
-            '        _user = Path(_os.environ.get("LOCALAPPDATA", "")) / "rcm" / "state"\n'
-            "        try:\n"
-            '            for _n in json.loads((_user / "firewall.json").read_text("utf-8"))["rules"]:\n'  # noqa: E501
-            '                if _n != "*":\n'
-            "                    self.world.firewall_remove(_n)\n"
-            "        except (OSError, ValueError, KeyError):\n"
-            "            pass\n"
+        old=(
+            '        if not same(spec.local, ntpath.join(profile, "AppData", "Local")):\n'
+            "            self.stop(\"the move's local folder is not this account's AppData;"
+            ' nothing was moved")\n'
         ),
+        new="        if False:\n            pass\n",
         tests=(
-            "tests/test_m17_pr7_elevated.py::"
-            "test_wm138_the_elevated_side_reads_the_record_and_nothing_a_user_can_write",
+            "tests/test_m17_pr9_round3_elevated.py::"
+            "test_r2_h3_a_local_folder_that_is_not_under_that_profile_stops_first_wm159",
         ),
     ),
     # ── M17 PR9b 검증 1라운드(P2-2) ──────────────────────────────────────────────

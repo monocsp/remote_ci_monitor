@@ -113,14 +113,14 @@ def run(world: Any, record: Record, user: str) -> Result:
         res.lines.append("cannot tell whether the OpenSSH server is installed")
         return res
     mine = rec is not None and rec.get("before") == "absent"
-    if rec is None and state == "present":  # mutcheck: win-sshd-prior-state-ignored
+    if rec is None and state == "present":  # mutcheck: win-sshd-no-record-present-taken
         res.foreign = True  # 사람의 sshd — 설정은 건드리지 않는다
         res.lines.append(
             "the OpenSSH server was not installed by rcm (nothing in the record says so); "
             "its settings were left as they are"
         )
         return res
-    if rec is not None and rec.get("before") == "present":
+    if rec is not None and rec.get("before") == "present":  # mutcheck: win-sshd-prior-state-ignored
         res.foreign = True
         res.lines.append(
             "the OpenSSH server was there before rcm; its settings were left as they are"
