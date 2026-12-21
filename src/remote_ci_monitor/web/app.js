@@ -5710,7 +5710,7 @@
     var single = m.pools.length === 1;
     var h = '<div class="board-groups">';
     m.pools.forEach(function (p) {
-      h += '<div class="board-group" style="--n:' + Math.max(1, p.cards.length) + '" data-board-pool="' + esc(p.name) + '">' + boardPoolHtml(p, m, single, lang)
+      h += '<div class="board-group" data-n="' + Math.max(1, p.cards.length) + '" data-board-pool="' + esc(p.name) + '">' + boardPoolHtml(p, m, single, lang)
         + '<div class="board-cards">' + p.cards.map(function (c) { return boardCardHtml(c, m, o, lang); }).join("") + "</div></div>";
     });
     return h + '</div><div class="board-foot" data-board-foot>' + boardFootHtml(m, lang) + "</div>";
@@ -6648,7 +6648,11 @@
     // 「연결된 기기에서 관리」는 카드마다 되풀이하지 않고 절 머리에 하나만 둔다(관리자 · 원격 워커가 있을 때)
     if (manage) manage.hidden = !(admin && m.kind === "ok" && m.cards.some(function (c) { return !!c.worker; }));   // mutcheck: board-manage-link-for-everyone
     var out = boardHtml(m, { lang: L(), nowMs: now(), narrow: state.boardNarrow, open: state.boardOpen, memo: state.hostVerdicts });
-    if (out !== state.boardHtml) { body.innerHTML = out; state.boardHtml = out; }
+    if (out !== state.boardHtml) {
+      body.innerHTML = out; state.boardHtml = out;
+      // 덩어리 폭의 카드 수 — HTML 의 `style=` 은 CSP(`style-src 'self'`)가 버리므로 넣은 뒤에 준다
+      $$("[data-n]", body).forEach(function (el) { el.style.setProperty("--n", el.getAttribute("data-n")); });
+    }
     renderExpectedWait(m);
     announceBoard(m);
   }
