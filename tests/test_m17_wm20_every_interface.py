@@ -6,8 +6,8 @@
 같은 바이트(이 컴퓨터의 모든 주소 — WSL `vEthernet` · Tailscale 포함)를 실어 보냈다. 받은 쪽은
 `ips[0]` 로 붙으므로 닿지 않는 주소를 고를 수 있다.
 
-고침: 찾기는 모든 OS 에서 IPv4 인터페이스마다 보내고, Windows 응답기는 인터페이스마다 그 인터페이스의
-주소 하나만 싣는다. 여러 주소가 오면 답이 온 쪽과 같은 서브넷의 것이 앞선다.
+고침: 찾기는 모든 OS 에서 IPv4 인터페이스마다 보내고, Windows 응답기는 인터페이스마다 그
+인터페이스의 주소 하나만 싣는다. 여러 주소가 오면 답이 온 쪽과 같은 서브넷의 것이 앞선다.
 """
 
 from __future__ import annotations
@@ -96,7 +96,11 @@ def mac(monkeypatch) -> SimpleNamespace:
 def pc(monkeypatch) -> SimpleNamespace:
     """WSL · Wi-Fi · Tailscale 이 있는 Windows PC."""
     seen = SimpleNamespace(
-        adapters=[adapter(WSL, kind=6, index=9), adapter(WIFI, kind=71), adapter(TAILSCALE, kind=53)]
+        adapters=[
+            adapter(WSL, kind=6, index=9),
+            adapter(WIFI, kind=71),
+            adapter(TAILSCALE, kind=53),
+        ]
     )
     monkeypatch.setattr(winapi, "IS_WINDOWS", True)
     monkeypatch.setattr(winapi, "ipv4_adapters", lambda: list(seen.adapters))
@@ -168,7 +172,8 @@ def test_wm20_a_query_that_is_already_on_loopback_is_not_repeated_on_the_interfa
 
 
 @posix_only
-def test_wm20_the_real_posix_interface_list_has_no_loopback_and_no_link_local():
+def test_wm20_the_real_posix_interface_list_has_no_loopback_and_no_link_local(monkeypatch):
+    monkeypatch.undo()  # conftest 의 대역을 걷고 진짜 `getifaddrs` 를 읽는다
     ips = mdns.posix_interface_ips()
     assert len(ips) == len(set(ips))
     assert all(not ip.startswith(("127.", "169.254.")) for ip in ips)
@@ -180,6 +185,7 @@ def test_wm20_the_posix_interface_list_is_the_up_multicast_ones_with_an_ipv4(mon
     up, multicast = 0x1 | 0x40, getattr(mdns, "IFF_MULTICAST", 0x1000)
     rows = [
         ("lo0", up | multicast | 0x8, "127.0.0.1"),  # 루프백
+        ("lo", up | multicast | 0x8, "10.255.255.254"),  # 루프백 인터페이스의 127 밖 주소(WSL)
         ("en0", up | multicast, EN0),
         ("en1", up | multicast, EN1),
         ("en1", up | multicast, EN1),  # 같은 주소 두 번
@@ -322,3 +328,11 @@ def test_wm20_a_loopback_answer_keeps_the_order_it_came_with(mac):
 
 def test_wm20_found_records_still_parse_after_the_reorder():
     assert found_from_records(records_of(reply([WIFI])))[0].ips == (WIFI,)
+
+
+def test_wm20_a_unicast_answer_whose_route_is_not_one_of_our_addresses_keeps_every_address(pc):
+    query = encode_query([(SERVICE, TYPE_PTR)])
+    asker = ("127.0.0.1", 51234)  # 같은 PC 의 질의기 — 길이 루프백이다
+    sock, _ = served(pc, [(query, asker)], route=lambda _ip: "127.0.0.1")
+    direct = [a_records(p) for _iface, p, dest in sock.sent if dest == asker]
+    assert direct == [[WSL, WIFI, TAILSCALE]]

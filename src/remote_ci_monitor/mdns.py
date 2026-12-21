@@ -5,6 +5,8 @@
   서비스에 대한 질의에만 답한다. 시작 announce 2회, 종료 goodbye. A 레코드는 질의자에게 가는
   인터페이스의 주소를 맨 앞에 — 노트북은 첫 A 로 붙는다. 루프백에도 가입한다(아래).
 - 질의기: 임의 포트에서 PTR 질의를 멀티캐스트하고 timeout 동안 응답을 모은다. 표준 라이브러리만.
+  질의는 기본 경로 한 번에 더해 IPv4 인터페이스마다 따로 보낸다(`IP_MULTICAST_IF`, 모든 OS —
+  두 망에 물린 맥이 기본 경로가 아닌 쪽 LAN 의 서버를 못 찾던 것, WM20 실기 2026-12-22).
   같은 질의를 루프백 인터페이스로 한 번 더 보낸다 — 같은 호스트의 서버가 LAN 인터페이스로 오는
   멀티캐스트를 받지 못해도(실측 2026-11-26: macOS 에서 터미널로 띄운 서버는 en0 로 온 질의를 하나도
   못 받았고 lo0 로 온 것은 받았다) 루프백으로 듣고 답한다.
@@ -21,6 +23,7 @@
 from __future__ import annotations
 
 import contextlib
+import ctypes
 import errno
 import socket
 import struct
@@ -75,6 +78,13 @@ SEND_ERROR = "cannot send on this network: "
 SEND_FAILURES_BEFORE_ERROR = 2
 #: 같은 호스트의 서버와 질의기가 만나는 인터페이스
 LOOPBACK_IF = "127.0.0.1"
+#: `getifaddrs` 의 `ifa_flags`. 올라와 있고 달려 있는 인터페이스만 묻는다. `IFF_MULTICAST` 만
+#: OS 마다 값이 다르다(Linux 0x1000, macOS · BSD 0x8000)
+IFF_UP = 0x1
+IFF_LOOPBACK = 0x8
+IFF_RUNNING = 0x40
+_BSD_LIKE = sys.platform == "darwin" or "bsd" in sys.platform
+IFF_MULTICAST = 0x8000 if _BSD_LIKE else 0x1000
 #: 검색 한 번에서 knock id 하나에 남기는 출발 주소 수(목록 행의 `addrs` 상한과 같다, §4.4)
 KNOCK_SEARCH_ADDRS_MAX = 4
 
@@ -140,6 +150,84 @@ def interface_ips() -> list[str]:
         if usable and not one.address.startswith(("127.", "169.254.")) and one.address not in found:
             found.append(one.address)
     return found
+
+
+class _IfAddrs(ctypes.Structure):
+    pass
+
+
+_IfAddrs._fields_ = [
+    ("next", ctypes.POINTER(_IfAddrs)),
+    ("name", ctypes.c_char_p),
+    ("flags", ctypes.c_uint),
+    ("addr", ctypes.c_void_p),
+    ("netmask", ctypes.c_void_p),
+    ("dest", ctypes.c_void_p),
+    ("data", ctypes.c_void_p),
+]
+
+
+def _ifaddrs_rows() -> list[tuple[str, int, str | None]]:
+    """POSIX 의 `getifaddrs`(표준 라이브러리 밖의 패키지 없이 ctypes) — 주소마다 (인터페이스 이름,
+    플래그, IPv4 주소). IPv4 가 아닌 행(링크 · IPv6)의 주소는 None 이다. 못 읽으면 `OSError`."""
+    try:
+        libc = ctypes.CDLL(None, use_errno=True)
+        libc.getifaddrs.argtypes = [ctypes.POINTER(ctypes.POINTER(_IfAddrs))]
+        libc.getifaddrs.restype = ctypes.c_int
+        libc.freeifaddrs.argtypes = [ctypes.POINTER(_IfAddrs)]
+        libc.freeifaddrs.restype = None
+    except (AttributeError, TypeError, OSError) as e:
+        raise OSError(f"getifaddrs is not available: {e}") from e
+    head = ctypes.POINTER(_IfAddrs)()
+    if libc.getifaddrs(ctypes.byref(head)) != 0:
+        code = ctypes.get_errno()
+        raise OSError(code, "getifaddrs failed")
+    rows: list[tuple[str, int, str | None]] = []
+    try:
+        entry = head
+        while entry:
+            one = entry.contents
+            address: str | None = None
+            if one.addr:
+                raw = ctypes.string_at(
+                    one.addr, 8
+                )  # sockaddr_in 의 앞 8바이트(길이 · 계열 · 포트 · 주소)
+                family = raw[1] if _BSD_LIKE else int.from_bytes(raw[:2], sys.byteorder)
+                if family == socket.AF_INET:
+                    address = ".".join(str(part) for part in raw[4:8])
+            name = one.name.decode("ascii", "replace") if one.name else ""
+            rows.append((name, int(one.flags), address))
+            entry = one.next
+    finally:
+        libc.freeifaddrs(head)
+    return rows
+
+
+def posix_interface_ips() -> list[str]:
+    """POSIX(맥 · Linux)에서 질의를 따로 보낼 IPv4 인터페이스의 주소들. 올라와 있고 달려 있고
+    멀티캐스트를 하는 것 가운데 루프백도 링크 로컬(169.254/16)도 아닌 것이다. 같은 주소는 한
+    번이다. Windows 와 목록을 못 읽을 때는 빈 목록이고, 그때는 기본 경로 한 번이다."""
+    if winapi.IS_WINDOWS:
+        return []
+    try:
+        rows = _ifaddrs_rows()
+    except (OSError, AttributeError, ValueError, TypeError):
+        return []
+    found: list[str] = []
+    want = IFF_UP | IFF_RUNNING | IFF_MULTICAST
+    for _name, flags, address in rows:
+        if address is None or flags & want != want or flags & IFF_LOOPBACK:
+            continue
+        if address.startswith(("127.", "169.254.")) or address in found:
+            continue
+        found.append(address)
+    return found
+
+
+def query_interface_ips() -> list[str]:
+    """찾기가 질의를 따로 보낼 인터페이스의 주소들 — Windows 는 `GetAdaptersAddresses`, 그 밖은
+    `getifaddrs`. 비면 기본 경로 한 번이다."""
+    return interface_ips() if winapi.IS_WINDOWS else posix_interface_ips()
 
 
 def join_addresses() -> list[str]:
@@ -243,10 +331,17 @@ class Responder:
         """떠날 때 보내는 바이트(TTL 0)."""
         return encode_goodbye(self.instance, self.host, self.port)
 
-    def response(self, query_id: int = 0, *, prefer: str | None = None) -> bytes:
-        """응답 바이트. `prefer` 가 우리 주소 중 하나면 그것을 첫 A 로(질의자가 닿는 주소)."""
+    def response(
+        self, query_id: int = 0, *, prefer: str | None = None, only: str | None = None
+    ) -> bytes:
+        """응답 바이트. `prefer` 가 우리 주소 중 하나면 그것을 첫 A 로(질의자가 닿는 주소).
+        `only` 가 있으면 A 레코드는 그 주소 하나뿐이다 — Windows 가 인터페이스마다 그 인터페이스의
+        주소만 싣는다(받은 쪽이 `ips[0]` 로 붙어도 닿지 않는 WSL · Tailscale 주소를 고르지
+        않는다)."""
         ips = list(self.ips_fn())
-        if prefer and prefer in ips:
+        if only:
+            ips = [only]
+        elif prefer and prefer in ips:
             ips = [prefer, *(ip for ip in ips if ip != prefer)]
         return encode_response(
             self.instance, self.host, self.port, ips, self.txt_fn(), query_id=query_id
@@ -284,7 +379,11 @@ class Responder:
             except Exception:  # noqa: BLE001 — 라우팅을 못 알아내면 기본 순서
                 prefer = None
         try:
-            return self.response(query_id=query_id(packet) if legacy else 0, prefer=prefer)
+            # Windows 는 물은 쪽에 닿는 우리 주소 하나만 싣는다(인터페이스마다 광고하는 것과 같은
+            # 규칙). 그 주소를 모르면 전체 목록에 닿는 주소를 앞세운다
+            narrow = bool(legacy and prefer and winapi.IS_WINDOWS and prefer in self.ips_fn())
+            only = {"only": prefer} if narrow else {}
+            return self.response(query_id=query_id(packet) if legacy else 0, prefer=prefer, **only)
         except MdnsError as e:
             self.log(f"mdns: cannot build response: {e}")
             return None
@@ -294,16 +393,31 @@ class Responder:
 
     # ── 스레드 ──────────────────────────────────────────────────────────────
 
-    def _send(self, payload: bytes, addr: tuple[str, int] | None = None) -> None:
+    def _own_address_response(self, ip: str | None) -> bytes:
+        """인터페이스 `ip` 로 나가는 광고 — 그 인터페이스의 주소 하나만 싣는다. `ip` 가 None 이면
+        (인터페이스를 가르지 못할 때) 전체 목록이다."""
+        return self.response(only=ip) if ip else self.response()
+
+    def _answer_with(self, out: bytes) -> Callable[[str | None], bytes]:
+        """멀티캐스트 질의의 답: 인터페이스를 알면 그 주소 하나, 모르면 `handle` 이 만든 `out`."""
+        return lambda ip: self._own_address_response(ip) if ip else out
+
+    def _send(
+        self,
+        payload: bytes | Callable[[str | None], bytes],
+        addr: tuple[str, int] | None = None,
+    ) -> None:
         """멀티캐스트(기본)나 질의자에게 그대로. 실패는 errno 이름으로 남긴다 — 「OSError」만으로는
-        무엇이 막았는지 알 수 없다(실측: macOS launchd 서비스의 EHOSTUNREACH)."""
+        무엇이 막았는지 알 수 없다(실측: macOS launchd 서비스의 EHOSTUNREACH). `payload` 가 함수면
+        Windows 의 인터페이스별 전송이 그 인터페이스의 주소로 부르고, 그 밖에는 None 으로 부른다."""
         if self._sock is None:
             return
         try:
             if addr is None and winapi.IS_WINDOWS:
                 self._send_on_every_interface(payload)
             else:
-                self._sock.sendto(payload, addr or (MDNS_GROUP, self.mdns_port))
+                body = payload(None) if callable(payload) else payload
+                self._sock.sendto(body, addr or (MDNS_GROUP, self.mdns_port))
         except OSError as e:
             self._send_failed(e)
             return
@@ -312,17 +426,18 @@ class Responder:
         if self.error is not None and self.error.startswith(SEND_ERROR):
             self.error = None
 
-    def _send_on_every_interface(self, payload: bytes) -> None:
+    def _send_on_every_interface(self, payload: bytes | Callable[[str | None], bytes]) -> None:
         """Windows: 기본 경로가 Tailscale 같은 가상 인터페이스라 멀티캐스트가 Wi-Fi 로 나가지
         않는다(F53). 인터페이스마다 `IP_MULTICAST_IF` 를 바꿔 가며 보내고 기본으로 되돌린다.
         하나라도 나갔으면 보낸 것이다. 목록이 비면 기본 경로 한 번이다. 다 실패하면 처음 오류를
-        올린다."""
+        올린다. `payload` 가 함수면 인터페이스마다 그 주소로 불러 그 인터페이스의 주소만 싣는다
+        (WM20 실기: 한 답에 WSL · Tailscale 주소까지 실려 맥이 닿지 않는 주소를 고를 수 있었다)."""
         sock = self._sock
         assert sock is not None
         group = (MDNS_GROUP, self.mdns_port)
         ips = interface_ips()
         if not ips:
-            sock.sendto(payload, group)
+            sock.sendto(payload(None) if callable(payload) else payload, group)
             return
         sent = False
         first: OSError | None = None
@@ -330,7 +445,7 @@ class Responder:
             for ip in ips:
                 try:
                     sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(ip))
-                    sock.sendto(payload, group)
+                    sock.sendto(payload(ip) if callable(payload) else payload, group)
                     sent = True
                 except OSError as e:
                     first = first or e
@@ -368,7 +483,7 @@ class Responder:
         next_announce = self.clock() + self._first_announce_delay
         while not self._stop.is_set():
             if announces_left and self.clock() >= next_announce:
-                self._send(self.response())
+                self._send(self._own_address_response)
                 announces_left -= 1
                 next_announce = self.clock() + 1.0
             try:
@@ -383,7 +498,9 @@ class Responder:
             if addr and addr[1] != self.mdns_port:  # legacy unicast: 물어본 그 주소로
                 self._send(out, addr)
             else:
-                self._send(out)
+                # 멀티캐스트 질의의 답도 인터페이스마다 그 주소로(`handle` 이 만든 `out` 은 Windows
+                # 밖의 한 번짜리 전송에 쓴다)
+                self._send(self._answer_with(out))
 
     def start(self) -> bool:
         """소켓을 열고 스레드를 띄운다. 못 열면 False + `error`(발견은 부가 기능 — 서버는 계속)."""
@@ -417,6 +534,20 @@ class Responder:
             except OSError:
                 pass
             self._sock = None
+
+
+def nearest_first(ips: tuple[str, ...], source: str) -> tuple[str, ...]:
+    """답이 온 출발 주소 `source` 에 가까운 주소를 앞에 둔다: 그 주소 자체, 같은 /24, 나머지 순서다
+    (그 안에서는 받은 순서). `Found.address` 가 `ips[0]` 이라, 맥이 닿지 않는 WSL · Tailscale 주소
+    대신 답이 온 LAN 의 주소로 붙는다. 출발지가 루프백이거나 모르면 그대로다."""
+    if not ips or not source or source.startswith("127."):
+        return ips
+    net = source.rsplit(".", 1)[0]
+
+    def rank(ip: str) -> int:
+        return 0 if ip == source else 1 if ip.rsplit(".", 1)[0] == net else 2
+
+    return tuple(sorted(ips, key=rank))
 
 
 def _no_route(_ip: str) -> str | None:
@@ -466,8 +597,10 @@ class KnockResponder(Responder):
     def _should_answer(self, questions: list[Any]) -> bool:
         return should_answer_knock(questions, self.instance)
 
-    def response(self, query_id: int = 0, *, prefer: str | None = None) -> bytes:
-        """knock 응답 바이트(PTR + TXT). `prefer` 는 쓰지 않는다(A 레코드가 없다)."""
+    def response(
+        self, query_id: int = 0, *, prefer: str | None = None, only: str | None = None
+    ) -> bytes:
+        """knock 응답 바이트(PTR + TXT). `prefer` · `only` 는 쓰지 않는다(A 레코드가 없다)."""
         return encode_knock_response(self.instance, self.txt_fn(), query_id=query_id)
 
     def goodbye(self) -> bytes:
@@ -717,7 +850,8 @@ def search_servers(
                         # 쓸 수 없는 주소뿐인 응답(0.0.0.0 · 멀티캐스트 · 남의 루프백)
                         unlisted = True
                         continue
-                    f = replace(f, ips=usable[:KNOCK_SEARCH_ADDRS_MAX])
+                    near = nearest_first(usable, str(addr[0]) if addr else "")
+                    f = replace(f, ips=near[:KNOCK_SEARCH_ADDRS_MAX])
                 elif not pick.usable_host(f.host, from_loopback=from_loopback):
                     unlisted = True
                     continue
@@ -799,7 +933,7 @@ def discover(
                 break
             try:
                 sock.settimeout(min(0.2, remaining))
-                packet, _addr = sock.recvfrom(RECV_SIZE)
+                packet, addr = sock.recvfrom(RECV_SIZE)
             except TimeoutError:
                 continue
             except OSError:
@@ -810,10 +944,19 @@ def discover(
                 _, records = decode(packet)
             except MdnsError:
                 continue
+            source = str(addr[0]) if addr else ""
             for f in found_from_records(records):
+                f = replace(f, ips=nearest_first(f.ips, source))
                 key = (f.name, f.port)
-                if key not in found or (not found[key].ips and f.ips):
+                prev = found.get(key)
+                if prev is None or (not prev.ips and f.ips):
                     found[key] = f
+                    continue
+                # 같은 서버가 두 망으로 답하면 주소를 합친다 — 먼저 온 답의 순서가 앞선다
+                more = tuple(ip for ip in f.ips if ip not in prev.ips)
+                if more:
+                    keep = max(len(prev.ips), KNOCK_SEARCH_ADDRS_MAX)
+                    found[key] = replace(prev, ips=(*prev.ips, *more)[:keep])
     finally:
         try:
             sock.close()
@@ -834,7 +977,7 @@ def _send_query(
     보낸다 — 하나라도 나갔으면 True. `legs` 를 주면 보낸 쪽마다(`"lan"` · `"loopback"`) 결과를
     남긴다: 나갔으면 None, 실패했으면 그 OSError(검색이 같은 망에 묻지 못한 것을 알리려고).
     소켓이 처음부터 루프백이면 첫 송신은 `"loopback"` 이고 `"lan"` 은 남지 않는다. `asked` 를
-    주면 Windows 의 인터페이스별 송신이 **나간** 주소를 그 목록에 더한다(한 주소는 한 번만)."""
+    주면 인터페이스별 송신이 **나간** 주소를 그 목록에 더한다(한 주소는 한 번만)."""
     sent = False
     first: OSError | None = None
     try:
@@ -849,10 +992,12 @@ def _send_query(
         if legs is not None:
             legs["lan"] = first
         return sent
-    if winapi.IS_WINDOWS and before != loopback:
-        # Windows 는 기본 경로 인터페이스(Tailscale 등)로만 나가므로 인터페이스마다 묻는다(F53).
-        # 하나라도 나가면 같은 망에 물은 것이다
-        for ip in interface_ips():
+    if before != loopback:
+        # 기본 경로 인터페이스로만 나가면 다른 망의 서버를 못 찾는다 — Windows 는 Tailscale 이
+        # 기본 경로일 때(F53), 맥은 두 망에 물려 기본 경로가 아닌 쪽 LAN 일 때(WM20 실기
+        # 2026-12-22). 그래서 모든 OS 가 인터페이스마다 묻는다. 하나라도 나가면 같은 망에 물은
+        # 것이다
+        for ip in query_interface_ips():
             try:
                 sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(ip))
                 sock.sendto(query, dest)
