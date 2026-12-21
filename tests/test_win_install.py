@@ -1,6 +1,6 @@
 """새 Windows 컴퓨터를 한 번의 실행으로 네이티브 워커로 만드는 설치 (docs/m5y-workplan.md §4.12).
 
-앞 절반은 `examples/windows/rcm-native-worker.ps1`(Windows · Python · rcm), 뒤 절반은
+앞 절반은 `examples/windows/rcm-install-windows.ps1`(Windows · Python · rcm), 뒤 절반은
 `remote_ci_monitor.worker_install`(git · 짝짓기 · `Path` · 부팅 작업 · 확인)이다.
 
 - 글로 읽는 시험: `rcm/ci`(macOS)는 PowerShell 을 못 돌린다. 순서와 갈래를 ps1 의 글에서 잠근다.
@@ -27,7 +27,15 @@ from types import SimpleNamespace
 
 import pytest
 
-from remote_ci_monitor import __version__, cli, setup, winapi, winfiles, worker_install
+from remote_ci_monitor import (
+    __version__,
+    cli,
+    setup,
+    win_installer,
+    winapi,
+    winfiles,
+    worker_install,
+)
 from remote_ci_monitor.core import setup as core
 from remote_ci_monitor.pair_state import PairStateWriter
 from remote_ci_monitor.worker_install import LABEL, Process, World
@@ -38,8 +46,8 @@ from test_windows_wsl_install import with_functions
 windows_only = pytest.mark.skipif(sys.platform != "win32", reason="real Windows API")
 
 ROOT = Path(__file__).resolve().parents[1]
-SCRIPT = ROOT / "examples" / "windows" / "rcm-native-worker.ps1"
-LAUNCH = ROOT / "examples" / "windows" / "rcm-native-worker.cmd"
+SCRIPT = ROOT / "examples" / "windows" / "rcm-install-windows.ps1"
+LAUNCH = ROOT / "examples" / "windows" / "rcm-install-windows.cmd"
 SERVER = "http://192.0.2.10:8787"
 SID = "S-1-5-21-1-2-3-1001"
 TOKEN = "worker-token-of-the-test"
@@ -92,10 +100,12 @@ def test_nw108_the_script_calls_rcm_commands_that_exist():
 def test_nw108_the_script_passes_options_the_second_half_knows():
     flags = re.findall(r"' ?(--[a-z]+)'|\" (--[a-z]+) \$", body("Invoke-Install"))
     given = sorted(a or b for a, b in flags)
-    assert given == ["--lanes", "--pair", "--pool", "--server"]
-    words = ["--server", SERVER, "--pair", "--lanes", "2", "--pool", "windows"]
-    args = worker_install.build_parser().parse_args(words)
+    # 스크립트가 넘기는 것은 이제 설치기(win_installer)가 받는다 — 역할과 지우기가 더해졌다(M17 PR9)
+    assert given == ["--lanes", "--pair", "--pool", "--role", "--server", "--uninstall"]
+    words = ["--server", SERVER, "--pair", "--lanes", "2", "--pool", "windows", "--role", "worker"]
+    args = win_installer.parse_args(words)
     assert (args.server, args.pair, args.lanes, args.pool) == (SERVER, True, 2, "windows")
+    assert args.role == "worker" and win_installer.parse_args(["--uninstall"]).uninstall
 
 
 def test_nw126_the_elevation_check_comes_before_anything_is_made():
@@ -197,7 +207,8 @@ def test_the_file_to_double_click_runs_only_its_own_download():
     code = "\n".join(line for line in lines if not line.startswith("rem "))
     # 받은 글은 새로 만든 폴더에 있고, 다 받은 뒤에야 그 이름이 된다
     assert (
-        "%TEMP%\\rcm-native-worker-%RANDOM%" in code and "%TEMP%\\rcm-native-worker.ps1" not in code
+        "%TEMP%\\rcm-install-windows-%RANDOM%" in code
+        and "%TEMP%\\rcm-install-windows.ps1" not in code
     )
     assert re.search(r'mkdir "%folder%" \|\| \(set "folder=" & set "script="\)', code)
     # PowerShell 5.1 은 끊긴 다운로드를 다 받은 것으로 안다. 마지막 줄로 안다
@@ -310,7 +321,7 @@ class Computer:
             account_sid=self.account_sid,
             processes=self.processes,
             service_path=lambda: "",
-            which=lambda name: None,
+            winget=lambda: None,
             run=self.run,
             rcm=self.rcm,
             ask_code=lambda: "ABCDE-FGHJK\n",
@@ -938,7 +949,7 @@ def test_the_task_file_is_written_again_when_it_is_gone(pc):
 
 
 def test_git_is_installed_for_this_account_and_its_absence_is_no_failure(pc, tmp_path):
-    pc.world.which = {"winget": "/apps/winget.exe"}.get
+    pc.world.winget = lambda: "/apps/winget.exe"
     assert pc.install("--server", SERVER) == 0
     ((program, arguments),) = pc.ran
     assert program == "/apps/winget.exe" and "--id Git.Git" in arguments
@@ -1241,7 +1252,7 @@ def wheel(folder: Path, version: str = __version__) -> Path:
     parts = {
         "remote_ci_monitor/__init__.py": f'__version__ = "{version}"\n',
         "remote_ci_monitor/cli.py": STUB_CLI,
-        "remote_ci_monitor/worker_install.py": STUB_INSTALL,
+        "remote_ci_monitor/win_installer_real.py": STUB_INSTALL,
         f"{info}/METADATA": f"Metadata-Version: 2.1\nName: remote-ci-monitor\nVersion: {version}\n",
         f"{info}/WHEEL": "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
     }
@@ -1316,7 +1327,9 @@ def drive(tmp_path: Path, github, more: str = "", **given: object):
         re.search(r"(?s)\$WingetPython = .*?'\n\n", script())[0],
         "$Pair = $false",
         "$Lanes = 0",
-        "$Venv = Join-Path $Root 'venv'",
+        "$Role = ''",
+        "$Uninstall = $false",
+        r'$Venv = Join-Path $Root "versions\$Wanted\venv"',
         "$VenvPython = Join-Path $Venv 'Scripts\\python.exe'",
         "$ProgressPreference = 'SilentlyContinue'",
         "function Test-Elevated { return $false }",
@@ -1327,12 +1340,13 @@ def drive(tmp_path: Path, github, more: str = "", **given: object):
     return with_functions(tmp_path, "\n".join(lines), script=SCRIPT)
 
 
-def venv_of(tmp_path: Path) -> Path:
-    return tmp_path / "local" / "Programs" / "rcm" / "venv"
+def venv_of(tmp_path: Path, version: str = __version__) -> Path:
+    """판마다 자기 폴더다(M17 §4.7) — 새 판은 도는 판을 건드리지 않고 그 옆에 선다."""
+    return tmp_path / "local" / "Programs" / "rcm" / "versions" / version / "venv"
 
 
-def packages(tmp_path: Path) -> list[str]:
-    found = venv_of(tmp_path).glob("Lib/site-packages/remote_ci_monitor*")
+def packages(tmp_path: Path, version: str = __version__) -> list[str]:
+    found = venv_of(tmp_path, version).glob("Lib/site-packages/remote_ci_monitor*")
     return sorted(p.name for p in found)
 
 
@@ -1433,19 +1447,19 @@ def test_nw131_a_running_install_is_not_changed(tmp_path, github, how):
         python = venv / "Scripts" / "python.exe"
         child = subprocess.Popen([python, "-c", "input()"], stdin=subprocess.PIPE)
     try:
+        # 새 판은 도는 판 옆에 서고 도는 판의 파일은 그대로다
         before = files(venv)
         r = drive(tmp_path, github, more, Wheel=newer)
-        assert r.returncode == 0, (r.stdout, r.stderr)
+        assert r.returncode == 0 and "rcm 99.0.0 is installed" in r.stdout, (r.stdout, r.stderr)
         assert files(venv) == before
-        assert f"rcm {__version__} stays as it is" in r.stdout and "run this again" in r.stdout
-        if child:
-            assert f"process {child.pid}  python.exe" in r.stdout and "Ctrl-C" in r.stdout
-            assert "schtasks /End /TN" in r.stdout  # 보통 창은 그 작업을 못 볼 수 있다
         # 망가진 설치본도 도는 중이면 지우지 않는다
         (venv / "Lib" / "site-packages" / "remote_ci_monitor" / "cli.py").write_text("broken(")
         before = files(venv)
-        r = drive(tmp_path, github, more, Wheel=newer)
+        r = drive(tmp_path, github, more)
         assert r.returncode == 1 and "nothing was deleted" in r.stdout, (r.stdout, r.stderr)
+        if child:
+            assert f"process {child.pid}  python.exe" in r.stdout and "Ctrl-C" in r.stdout
+            assert "schtasks /End /TN" in r.stdout  # 보통 창은 그 작업을 못 볼 수 있다
         assert files(venv) == before
     finally:
         if child:
@@ -1462,13 +1476,10 @@ def test_an_idle_install_is_brought_to_the_given_version_and_a_broken_one_is_mad
     r = drive(tmp_path, github, Wheel=newer)
     assert r.returncode == 0 and "rcm 99.0.0 is installed" in r.stdout, (r.stdout, r.stderr)
     assert "checksum is not compared" in r.stdout
-    # 이 스크립트보다 새것이 있으면 내리지 않는다
+    # 새 판은 옆에 섰다 — 이 스크립트의 판은 그대로 있다
     r = drive(tmp_path, github)
-    assert r.returncode == 0 and "rcm 99.0.0 is there; it is newer" in r.stdout, (
-        r.stdout,
-        r.stderr,
-    )
-    assert any("99.0.0" in name for name in packages(tmp_path))
+    assert r.returncode == 0 and f"rcm {__version__} is there" in r.stdout, (r.stdout, r.stderr)
+    assert any("99.0.0" in name for name in packages(tmp_path, "99.0.0"))
     venv = venv_of(tmp_path)
     (venv / "Lib" / "site-packages" / "remote_ci_monitor" / "cli.py").write_text("broken(")
     (venv / "left-over.txt").write_text("x")
@@ -1563,7 +1574,7 @@ def web():
 
 @windows_only
 def test_the_file_to_double_click_downloads_the_script_when_it_is_alone(tmp_path, web):
-    web.pages["/script"] = b"'downloaded runs'; exit 7\n# end of rcm-native-worker.ps1\n"
+    web.pages["/script"] = b"'downloaded runs'; exit 7\n# end of rcm-install-windows.ps1\n"
     code, out = double_click(tmp_path, web.url + "/script")
     assert code == 7 and "downloaded runs" in out
     assert list((tmp_path / "temp").iterdir()) == []

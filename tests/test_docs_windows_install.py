@@ -34,8 +34,8 @@ from test_docs_windows_wsl import (
 )
 
 ROOT = Path(__file__).resolve().parents[1]
-SCRIPT = ROOT / "examples" / "windows" / "rcm-native-worker.ps1"
-LAUNCH = ROOT / "examples" / "windows" / "rcm-native-worker.cmd"
+SCRIPT = ROOT / "examples" / "windows" / "rcm-install-windows.ps1"
+LAUNCH = ROOT / "examples" / "windows" / "rcm-install-windows.cmd"
 GUIDES = [pytest.param(USAGE, id="en"), pytest.param(USAGE_KO, id="ko")]
 #: 절의 네 부분 — 한 번 설치, 손으로, 따라가기, 작업이 도는 방식
 PARTS = {
@@ -74,7 +74,7 @@ def test_one_run_comes_before_the_steps_by_hand(path: Path):
     sec = native_section(path)
     places = [sec.index(f"#### {title}\n") for title in PARTS[path]]
     assert places == sorted(places)
-    assert sec.index("rcm-native-worker.cmd") < sec.index("winget install")
+    assert sec.index("rcm-install-windows.cmd") < sec.index("winget install")
 
 
 @pytest.mark.parametrize("path", GUIDES)

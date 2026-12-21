@@ -20829,7 +20829,7 @@ MUTANTS = (
     # 릴리스의 체크섬과 다른 wheel 을 깐다(NW127)
     Mutant(
         name="win-install-digest-unchecked",
-        path="examples/windows/rcm-native-worker.ps1",
+        path="examples/windows/rcm-install-windows.ps1",
         old="    if ($have -ne $digest) {\n",
         new="    if ($false) {\n",
         tests=(
@@ -20882,7 +20882,7 @@ MUTANTS = (
     # 프로세스 조회가 실패하면 안 도는 것으로 친다(NW131)
     Mutant(
         name="win-install-failed-query-is-idle",
-        path="examples/windows/rcm-native-worker.ps1",
+        path="examples/windows/rcm-install-windows.ps1",
         old="catch { return @{ Known = $false; Rows = @() } }",
         new="catch { return @{ Known = $true; Rows = @() } }",
         tests=(
@@ -20892,7 +20892,7 @@ MUTANTS = (
     # 도는 venv 를 지우거나 덮어쓴다(NW131)
     Mutant(
         name="win-install-running-branch-dropped",
-        path="examples/windows/rcm-native-worker.ps1",
+        path="examples/windows/rcm-install-windows.ps1",
         old="        if (-not $busy.Known -or $busy.Rows.Count) {\n",
         new="        if ($false) {\n",
         tests=(
@@ -20910,7 +20910,7 @@ MUTANTS = (
     # Python 을 깐 뒤에야 승격된 창인지 본다(NW126)
     Mutant(
         name="win-install-elevation-check-late",
-        path="examples/windows/rcm-native-worker.ps1",
+        path="examples/windows/rcm-install-windows.ps1",
         old=("    Assert-Computer\n    Write-Step 'Python'\n    $script:Python = Get-Python\n"),
         new=("    Write-Step 'Python'\n    $script:Python = Get-Python\n    Assert-Computer\n"),
         tests=(
@@ -21123,7 +21123,7 @@ MUTANTS = (
     # 이 설치가 만들지 않은 폴더를 비운다(NW133)
     Mutant(
         name="win-install-unmarked-folder-emptied",
-        path="examples/windows/rcm-native-worker.ps1",
+        path="examples/windows/rcm-install-windows.ps1",
         old="        if (-not $marked -and ",
         new="        if ($false -and ",
         tests=(
@@ -21133,7 +21133,7 @@ MUTANTS = (
     # -Server 뒤에 붙은 다른 옵션을 명령 줄에 넣는다
     Mutant(
         name="win-install-server-word-open",
-        path="examples/windows/rcm-native-worker.ps1",
+        path="examples/windows/rcm-install-windows.ps1",
         old="(:[0-9]{1,5})?\\z'",
         new="(:[0-9]{1,5})?'",
         tests=("tests/test_win_install.py::test_what_goes_into_a_command_line_is_a_plain_word",),
@@ -21141,7 +21141,7 @@ MUTANTS = (
     # -Pool 뒤에 붙은 다른 옵션을 명령 줄에 넣는다
     Mutant(
         name="win-install-pool-word-open",
-        path="examples/windows/rcm-native-worker.ps1",
+        path="examples/windows/rcm-install-windows.ps1",
         old="[A-Za-z0-9._-]{0,63}\\z'",
         new="[A-Za-z0-9._-]{0,63}'",
         tests=("tests/test_win_install.py::test_what_goes_into_a_command_line_is_a_plain_word",),
@@ -21149,7 +21149,7 @@ MUTANTS = (
     # PowerShell 5.1 이 옛 TLS 로 받으려 한다
     Mutant(
         name="win-install-old-tls",
-        path="examples/windows/rcm-native-worker.ps1",
+        path="examples/windows/rcm-install-windows.ps1",
         old=" -bor [Net.SecurityProtocolType]::Tls12",
         new="",
         tests=("tests/test_win_install.py::test_tls_is_raised_before_anything_is_downloaded",),
@@ -21157,7 +21157,7 @@ MUTANTS = (
     # 따라간 버전을 설치된 버전으로 읽는다
     Mutant(
         name="win-install-followed-version-answers",
-        path="examples/windows/rcm-native-worker.ps1",
+        path="examples/windows/rcm-install-windows.ps1",
         old="remote_ci_monitor.cli --no-follow version --json",
         new="remote_ci_monitor.cli version --json",
         tests=("tests/test_win_install.py::test_nw108_the_script_calls_rcm_commands_that_exist",),
@@ -21165,7 +21165,7 @@ MUTANTS = (
     # 두 번 누르는 파일이 실패를 성공으로 끝낸다
     Mutant(
         name="win-install-cmd-exit-lost",
-        path="examples/windows/rcm-native-worker.cmd",
+        path="examples/windows/rcm-install-windows.cmd",
         old="exit /b %code%",
         new="exit /b 0",
         tests=(
@@ -21175,8 +21175,8 @@ MUTANTS = (
     # 받지 못하면 TEMP 에 있던 파일을 돌린다
     Mutant(
         name="win-install-cmd-planted-file-runs",
-        path="examples/windows/rcm-native-worker.cmd",
-        old="\\rcm-native-worker-%RANDOM%%RANDOM%%RANDOM%",
+        path="examples/windows/rcm-install-windows.cmd",
+        old="\\rcm-install-windows-%RANDOM%%RANDOM%%RANDOM%",
         new="",
         tests=(
             "tests/test_win_install.py::test_the_file_to_double_click_runs_only_its_own_download",
@@ -21185,7 +21185,7 @@ MUTANTS = (
     # 끊긴 다운로드를 다 받은 것으로 알고 돌린다
     Mutant(
         name="win-install-cmd-half-file-runs",
-        path="examples/windows/rcm-native-worker.cmd",
+        path="examples/windows/rcm-install-windows.cmd",
         old=" { throw 'the download is not whole' }",
         new=" { }",
         tests=(
@@ -39671,15 +39671,15 @@ MUTANTS = (
         name="win-key-fetched-before-sshd",
         path="src/remote_ci_monitor/elevated.py",
         old=(
-            "        if req.sshd is not None:\n"
+            "        if self.req.sshd is not None:\n"
             '            found.append(("the OpenSSH server", self.sshd))\n'
-            "        if req.admin_key is not None:\n"
+            "        if self.req.admin_key is not None:\n"
             '            found.append(("the administrator key", self.admin_key))\n'
         ),
         new=(
-            "        if req.admin_key is not None:\n"
+            "        if self.req.admin_key is not None:\n"
             '            found.append(("the administrator key", self.admin_key))\n'
-            "        if req.sshd is not None:\n"
+            "        if self.req.sshd is not None:\n"
             '            found.append(("the OpenSSH server", self.sshd))\n'
         ),
         tests=(
@@ -39703,6 +39703,35 @@ MUTANTS = (
         new="    if False:  # mutcheck: win-upgrade-restores-without-asking\n",
         tests=(
             "tests/test_m17_pr9_upgrade.py::test_wm59_a_no_answer_leaves_the_database_alone_and_a_yes_puts_the_backup_back",
+        ),
+    ),
+    Mutant(
+        name="win-installer-lock-after-writes",
+        path="src/remote_ci_monitor/win_installer.py",
+        old="    if not world.take_lock():  # mutcheck: win-installer-lock-after-writes\n",
+        new="    if False:  # mutcheck: win-installer-lock-after-writes\n",
+        tests=(
+            "tests/test_m17_pr9_installer.py::test_wm149_a_second_installer_stops_with_1_and_touches_nothing",
+        ),
+    ),
+    Mutant(
+        name="win-pairing-into-half-moved-root",
+        path="src/remote_ci_monitor/win_installer.py",
+        old="    deferred = half  # mutcheck: win-pairing-into-half-moved-root\n",
+        new="    deferred = False  # mutcheck: win-pairing-into-half-moved-root\n",
+        tests=(
+            "tests/test_m17_pr9_installer.py::test_wm182_a_half_moved_pc_pairs_only_after_the_move_has_finished",
+        ),
+    ),
+    Mutant(
+        name="win-move-before-drain",
+        path="src/remote_ci_monitor/win_installer.py",
+        old=(
+            "    if upgrading and role in COORDINATOR_ROLES:  # mutcheck: win-move-before-drain\n"
+        ),
+        new="    if False:  # mutcheck: win-move-before-drain\n",
+        tests=(
+            "tests/test_m17_pr9_installer.py::test_wm92_an_upgrade_with_a_move_drains_first_and_shows_one_uac",
         ),
     ),
 )

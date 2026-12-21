@@ -1,0 +1,558 @@
+"""설치기의 진짜 세계 — `win_installer.World` 와 `win_upgrade.World` 를 Windows 에 잇는다(M17 §4.7).
+
+순서와 판단은 `win_installer` · `win_upgrade` 에 있고 여기에는 Windows 에 묻고 시키는 줄만
+있다. 그래서 가짜 세계로 도는 단위 시험은 이 파일을 지나지 않는다 — 읽기만 하는 줄은
+`windows_only` 시험이, 쓰는 줄은 마지막 실기(`scripts/acceptance/m17_pr9_live.sh`)가 본다.
+
+코디네이터 역할의 첫 설치는 `rcm setup` 이 이미 하는 일(설정 쓰기 · 작업 · 방화벽 · 망 범주 ·
+되돌리기 · 대기 작업)을 **그대로 쓴다**. 설치기는 `rcm setup` 이 승격 요청을 보내는 자리에서
+요청에 PR9 의 칸(옮기기 · sshd · 관리자 키)만 더해 UAC 를 한 번으로 만든다.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import dataclasses
+import os
+import re
+import subprocess
+import sys
+import time
+from argparse import Namespace
+from collections.abc import Mapping
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from . import (
+    __version__,
+    elevated,
+    install,
+    paths,
+    setup,
+    win_move,
+    win_upgrade,
+    winapi,
+    winnet,
+    worker_install,
+)
+from . import setup as rcm_setup
+from .core import install as ci
+from .core import setup as core
+from .win_installer import Args, Facts, Layout, Rcmw, UserStop
+
+LABELS = {"server": "com.remote-ci-monitor.server", "worker": "com.remote-ci-monitor.worker"}
+_VERSIONS = "versions"
+_VERSION_DIR = re.compile(r"[0-9A-Za-z][0-9A-Za-z.+_-]{0,63}")
+HEALTH_SECONDS = win_upgrade.HEALTH_SECONDS
+_MUTEX_SDDL = "D:(A;;GA;;;{sid})(A;;GA;;;SY)(A;;GA;;;BA)"
+
+
+def program_root(environ: Mapping[str, str]) -> Path:
+    """`%LOCALAPPDATA%\\Programs\\rcm` — 판 폴더와 일지가 있는 곳."""
+    return Path(environ["LOCALAPPDATA"]) / "Programs" / "rcm"
+
+
+def version_python(root: Path, version: str, *, windowless: bool = True) -> Path:
+    name = "pythonw.exe" if windowless else "python.exe"
+    return root / _VERSIONS / version / "venv" / "Scripts" / name
+
+
+def installed_version_of(xml: bytes | None, root: Path) -> str | None:
+    """등록된 서버 작업이 가리키는 판 폴더의 이름. 판 폴더 밖이거나 읽지 못하면 None."""
+    if xml is None:
+        return None
+    try:
+        command = core.task_facts(xml).command
+    except ValueError:
+        return None
+    found = re.search(r"[\\/]versions[\\/]([^\\/]+)[\\/]venv[\\/]", command, re.IGNORECASE)
+    if found is None or _VERSION_DIR.fullmatch(found[1]) is None:
+        return None
+    base = os.path.normcase(os.path.normpath(str(root / _VERSIONS)))
+    return found[1] if os.path.normcase(os.path.normpath(command)).startswith(base) else None
+
+
+def place_rcmw(config: Path, version: str, say: Any, release_asset: Any = None) -> Rcmw:
+    """이 판의 Rust 워커 바이너리를 `worker_binaries_dir` 에 둔다(1.0.0 과 같은 길 — `SHA256SUMS` 와
+    견주고 틀리면 두지 않는다, WM62). 설정이 없거나 둘 자리가 없으면 아무것도 하지 않는다."""
+    lines: list[str] = []
+    shim = Namespace(
+        say=lambda line, **kw: lines.append(line),
+        release_asset=release_asset or install._real_release_asset,
+        platform="win32",
+        environ=dict(os.environ),
+    )
+    if install._binaries_folder(config) is None:
+        return Rcmw(True, "no place for it is set in the server configuration yet")
+    placed = install.place_binaries(shim, config, version)  # type: ignore[arg-type]
+    if placed:
+        return Rcmw(True)
+    return Rcmw(False, lines[-1] if lines else "it could not be placed")
+
+
+class Console:
+    """질문과 말 — 콘솔이 없으면 기본 답이다."""
+
+    def say(self, line: str) -> None:
+        print(line, flush=True)
+
+    def ask(self, prompt: str, default: bool) -> bool:
+        try:
+            answer = input(prompt)
+        except (EOFError, OSError):
+            return default
+        text = answer.strip().lower()
+        return default if not text else text in ("y", "yes")
+
+
+class InstallerWorld(Console):
+    """`win_installer.World` 의 진짜 세계. 쓰는 줄은 실기가 본다."""
+
+    def __init__(self, args: Args) -> None:
+        self.args = args
+        self.environ = os.environ
+        self.root = program_root(self.environ)
+        self.home = Path.home()
+        self.local = Path(self.environ["LOCALAPPDATA"])
+        self.sid = winapi.user_sid()
+        self._mutex: int | None = None
+        self.net = winnet.Real()
+        self.wi = worker_install.World()
+        self.role = ""
+
+    # 이 컴퓨터
+
+    def is_admin(self) -> bool:
+        try:
+            return winapi.is_elevated()
+        except OSError:
+            return True  # 모르면 승격된 것으로 친다
+
+    def take_lock(self) -> bool:
+        name = f"Global\\rcm-installer-{self.sid}"
+        try:
+            handle = winapi.open_mutex(name, _MUTEX_SDDL.format(sid=self.sid))
+            status = winapi.wait_mutex(handle, 0.0)
+        except OSError:
+            return False
+        if status == "timeout":
+            winapi.close_handle(handle)
+            return False
+        self._mutex = handle
+        return True
+
+    def release_lock(self) -> None:
+        if self._mutex is not None:
+            with contextlib.suppress(OSError):
+                winapi.release_mutex(self._mutex)
+            winapi.close_handle(self._mutex)
+            self._mutex = None
+
+    def discover(self) -> list[str]:
+        try:
+            return [str(d.address) for d in setup._discover()]
+        except OSError:
+            return []
+
+    def layout(self) -> Layout:
+        marker = self.root / "venv" / "made-by-rcm-native-worker.txt"
+        state = paths.moving_state(self.environ)
+        old = any(os.path.lexists(self.home.joinpath(*item.old)) for item in win_move.ITEMS)
+        new_root = paths.new_root(self.environ)
+        xml = None
+        with contextlib.suppress(OSError, ValueError):
+            xml = self.net.task_xml(LABELS["server"])
+        try:
+            admin = winapi.is_admin_member()
+        except OSError:
+            admin = False
+        return Layout(
+            legacy_venv=marker.is_file(),
+            old_places=old,
+            new_places=bool(new_root and new_root.is_dir()),
+            moving_phase=None if state == "none" else state,
+            installed_version=installed_version_of(xml, self.root),
+            version=__version__,
+            admin_account=admin,
+        )
+
+    def migrate_legacy_venv(self) -> bool:
+        """옛 단일 `venv`(1.0.x 의 워커)는 새 판 폴더가 일하게 된 뒤에도 그 자리에 둔다 — 도는
+        작업이 그 안의 Python 을 가리킨다. 작업을 새 판으로 바꾼 뒤에 사람이 지운다."""
+        self.say(
+            "an older rcm folder (venv) was found; the new version is installed beside it and "
+            "the task is pointed at the new one"
+        )
+        return True
+
+    def install_version_folder(self) -> None:
+        python = version_python(self.root, __version__)
+        if not python.is_file():
+            raise UserStop(
+                f"rcm {__version__} is not in {python.parent}; run rcm-install-windows.ps1 again"
+            )
+
+    def fetch_rcmw(self) -> Rcmw:
+        config = paths.config_dir(name="server.toml") / "server.toml"
+        return place_rcmw(config, __version__, self.say)
+
+    def task_conflict(self, label: str) -> str | None:
+        try:
+            xml = self.net.task_xml(label)
+        except OSError as e:
+            return f"it cannot be read ({e.strerror or e})"
+        if xml is None:
+            return None
+        try:
+            found = core.task_facts(xml)
+        except ValueError:
+            return "it cannot be read as a task"
+        if core.keeper_line(found.arguments) is not None:
+            return None  # rcm 의 지킴이 줄이다 — 승격된 단계가 같은 계정이면 바꾼다
+        return f"it runs {found.command}"
+
+    def revert_wanted(self) -> bool:
+        return setup.revert_wanted()
+
+    def retired_network(self) -> elevated.NetworkChange | None:
+        return None  # 코디네이터 역할은 `rcm setup` 이 같은 질문을 한다(WM44)
+
+    def facts(self, role: str) -> Facts:
+        self.role = role
+        home = str(self.home)
+        move = elevated.MoveSpec(home, str(self.local))
+        worker_config = paths.config_dir(name="worker.toml") / "worker.toml"
+        python = str(version_python(self.root, __version__))
+        spec = lambda label, kind, config: elevated.TaskSpec(  # noqa: E731
+            label=label,
+            role=kind,
+            user=self.sid,
+            command=python,
+            arguments=tuple(core.keeper_arguments(config, "serve" if kind == "server" else kind)),
+            replace=True,
+        )
+        if role == "worker":
+            tasks = (spec(LABELS["worker"], "worker", str(worker_config)),)
+            prepare: tuple[elevated.TaskSpec, ...] = ()
+        else:
+            tasks, prepare = (), ()  # `rcm setup` 이 서버 작업 · 대기 작업을 요청에 싣는다
+        return Facts(
+            tasks=tasks,
+            prepare=prepare,
+            port=None,
+            move=move,
+            user=os.environ.get("USERNAME", ""),
+            config=str(worker_config),
+            user_sid=self.sid,
+        )
+
+    def pair(self, args: Args, role: str) -> bool:
+        config = paths.config_dir(name="worker.toml") / "worker.toml"
+        staged = core.staged_service_dir(config) / core.service_file_name(
+            worker_install.LABEL, core.TASK
+        )
+        ns = Namespace(
+            server=args.server or None,
+            pair=args.pair,
+            lanes=args.lanes or None,
+            pool=args.pool or None,
+        )
+        try:
+            if os.path.lexists(config):
+                worker_install.check_pairing(ns, self.wi, config, staged)
+            else:
+                worker_install.connect(ns, self.wi, config, staged)
+        except worker_install.Stop as e:
+            self.say(f"FAILED: {e}")
+            for line in e.lines:
+                self.say(f"  {line}")
+            return False
+        return True
+
+    # 승격 한 번
+
+    def _launch(self, request: elevated.Request) -> elevated.Outcome:
+        environ = {"ProgramData": winapi.program_data_folder()}
+        python = core.console_python(str(version_python(self.root, __version__)))
+        return elevated.launch(
+            request, run_elevated=winapi.run_elevated, python=python, environ=environ
+        )
+
+    def elevate(self, request: elevated.Request) -> elevated.Outcome:
+        if self.role in ("coordinator", "coordinator-worker"):
+            return self._through_setup(request)
+        return self._launch(request)
+
+    def _through_setup(self, extra: elevated.Request) -> elevated.Outcome:
+        """`rcm setup --role <역할> --yes` 가 승격 요청을 보내는 자리에서 PR9 의 칸을 더한다."""
+        seen: list[elevated.Outcome] = []
+
+        def merged(req: elevated.Request) -> elevated.Outcome:
+            full = dataclasses.replace(
+                req, move=extra.move, sshd=extra.sshd, admin_key=extra.admin_key
+            )
+            out = self._launch(full)
+            seen.append(out)
+            return out
+
+        argv = ["--role", self.role, "--yes"]
+        world = rcm_setup.World(elevate=merged)
+        code = rcm_setup.run(rcm_setup.build_parser().parse_args(argv), world)
+        if seen:
+            return seen[-1]
+        return elevated.Outcome(code, [f"rcm setup ended with {code}"] if code else [])
+
+    def upgrade(self, request: elevated.Request, previous: str, current: str) -> int:
+        world = UpgradeWorld(self, request, previous, current)
+        res = win_upgrade.run(world, from_=previous, to=current)
+        for line in res.lines:
+            self.say(line)
+        return res.code
+
+    def healthy(self, role: str) -> bool:
+        config = paths.config_dir(name="server.toml") / "server.toml"
+        end = time.monotonic() + HEALTH_SECONDS
+        while True:
+            if install._real_health_version(config) == __version__:
+                return True
+            if time.monotonic() >= end:
+                return False
+            time.sleep(2.0)
+
+    def web_link(self) -> str:
+        if self.role not in ("coordinator", "coordinator-worker"):
+            return ""
+        try:
+            config = paths.config_dir(name="server.toml") / "server.toml"
+            return install._server_url(config) + "/"
+        except Exception:  # noqa: BLE001 — 주소를 못 읽으면 링크만 뺀다
+            return ""
+
+    def tools(self, role: str) -> None:
+        name = "worker.toml" if role == "worker" else "server.toml"
+        file = paths.config_dir(name=name) / name
+        worker_install.install_tools(self.wi, file, own_config=role != "worker")
+
+    def sshd_installed_by_rcm(self) -> bool:
+        from . import installed, win_sshd
+
+        try:
+            doc = installed.Store().snapshot()
+        except (OSError, installed.Refused):
+            return False
+        ssh = doc.get("ssh")
+        return win_sshd.rcm_installed(ssh.get("sshd") if isinstance(ssh, dict) else None)
+
+    def admin_key_recorded(self) -> bool:
+        from . import installed
+
+        try:
+            ssh = installed.Store().snapshot().get("ssh")
+        except (OSError, installed.Refused):
+            return False
+        return isinstance(ssh, dict) and "admin_key" in ssh
+
+    def removal_hints(self) -> list[str]:
+        lines = ["rcm's files are left in place; to take the rest out of this account:"]
+        for label in LABELS.values():
+            task = core.task_lines(label, Path("unused.xml"))
+            lines.append(f"  {task['end']}")
+            lines.append(f"  {task['delete']}")
+        lines.append(f"  delete the folder {self.root} and {paths.new_root(self.environ)}")
+        return lines
+
+    def new_run_id(self) -> str:
+        import secrets
+
+        return secrets.token_hex(16)
+
+
+class UpgradeWorld:
+    """`win_upgrade.World` — 큐 · 토큰은 옛 판의 `rcm`, 작업은 `install` 의 멈춤과 승격 한 번."""
+
+    interactive = True
+
+    def __init__(
+        self, outer: InstallerWorld, request: elevated.Request, previous: str, current: str
+    ) -> None:
+        self.outer, self.request = outer, request
+        self.previous, self.current = previous, current
+        self.config = paths.config_dir(name="server.toml") / "server.toml"
+        self.api = install._RealApi(self.config)
+
+    # 일지
+
+    @property
+    def _journal_path(self) -> Path:
+        return self.outer.root / install.UPGRADE_JOURNAL
+
+    def read_journal(self) -> ci.Journal | None:
+        try:
+            return ci.parse_journal(self._journal_path.read_text(encoding="utf-8"))
+        except OSError:
+            return None
+
+    def write_journal(self, journal: ci.Journal) -> None:
+        self._journal_path.parent.mkdir(parents=True, exist_ok=True)
+        install._write_new(self._journal_path, journal.text().encode("utf-8"), 0o600)
+
+    def drop_journal(self) -> None:
+        with contextlib.suppress(FileNotFoundError):
+            self._journal_path.unlink()
+
+    # 토큰 · HTTP
+
+    def _token(self, build: str, *words: str) -> tuple[int, str]:
+        rcm = self.outer.root / _VERSIONS / build / "venv" / "Scripts" / "rcm.exe"
+        try:
+            done = subprocess.run(
+                [str(rcm), "token", "--config", str(self.config), *words],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=60,
+                check=False,
+                encoding="utf-8",
+                errors="replace",
+                creationflags=winapi.CREATE_NO_WINDOW,
+            )
+        except (OSError, subprocess.SubprocessError) as e:
+            return 1, str(e)
+        return done.returncode, done.stdout
+
+    def mint(self, build: str, name: str) -> str | None:
+        code, out = self._token(build, "add", name, "--admin")
+        secret = next((ln.strip() for ln in out.splitlines() if ln.strip()), "")
+        if code != 0 or len(secret) < 16 or " " in secret:
+            return None
+        who = self.api.whoami(secret)
+        return secret if who and who.get("admin") else None
+
+    def revoke(self, build: str, name: str) -> None:
+        self._token(build, "revoke", name)
+
+    def _call(self, call: Any, *args: Any) -> Any:
+        try:
+            return call(*args)
+        except Exception as e:  # noqa: BLE001 — 코디네이터가 답하지 않은 모든 것
+            raise win_upgrade.ApiProblem(str(e)) from None
+
+    def status(self, secret: str) -> Mapping[str, Any]:
+        return self._call(self.api.status, secret)
+
+    def pause(self, secret: str) -> None:
+        self._call(self.api.pause, secret)
+
+    def resume(self, secret: str) -> None:
+        self._call(self.api.resume, secret)
+
+    # 작업 · 판
+
+    def place_binaries(self) -> None:
+        with contextlib.suppress(Exception):  # 못 두어도 올리기는 간다
+            res = place_rcmw(self.config, self.current, self.outer.say)
+            if not res.ok:
+                self.outer.say(f"the Rust worker was not placed: {res.reason}")
+
+    def stop_task(self) -> None:
+        install._stop_task(LABELS["server"])
+
+    def switch(self, version: str) -> None:
+        self.target = version  # 판은 작업의 XML 이 가리킨다 — 심링크는 없다
+
+    def start_version(self, version: str) -> bool:
+        if version == self.current:
+            request = self.request
+        else:  # 되돌아가기 — 옛 판의 `pythonw.exe` 로 서버 작업만 다시 등록한다
+            python = str(version_python(self.outer.root, version))
+            args = tuple(core.keeper_arguments(str(self.config), "serve"))
+            spec = elevated.TaskSpec(
+                LABELS["server"], "server", self.outer.sid, python, args, replace=True
+            )
+            request = elevated.Request(
+                run_id=self.outer.new_run_id(), user_sid=self.outer.sid, tasks=(spec,)
+            )
+        out = self.outer.elevate(request)
+        for line in out.lines:
+            self.outer.say(line)
+        return out.code == 0
+
+    def wait_healthy(self, version: str) -> bool:
+        end = time.monotonic() + HEALTH_SECONDS
+        while True:
+            if install._real_health_version(self.config) == version:
+                return True
+            if time.monotonic() >= end:
+                return False
+            time.sleep(2.0)
+
+    # DB
+
+    def _db(self) -> Path:
+        from .config import load_server_config
+
+        return load_server_config(self.config, environ={}, check_tools=False).data_dir / (
+            "rcm.sqlite3"
+        )
+
+    def db_header(self) -> int | None:
+        try:
+            return rcm_setup.db_header_version(self._db())
+        except Exception:  # noqa: BLE001
+            return None
+
+    def backup_header(self, version: int) -> int | None:
+        try:
+            return rcm_setup.db_header_version(
+                self._db().parent / "backup" / f"rcm.sqlite3.v{version}.bak"
+            )
+        except Exception:  # noqa: BLE001
+            return None
+
+    def restore_db(self, kept_name: str) -> bool:
+        try:
+            db = self._db()
+            journal = self.read_journal()
+            backup = (
+                db.parent
+                / "backup"
+                / f"rcm.sqlite3.v{journal.db_user_version if journal else 0}.bak"
+            )
+            kept = db.parent / "backup" / kept_name
+            self.stop_task()
+            os.replace(db, kept)
+            for suffix in ("-wal", "-shm"):
+                side = db.with_name(db.name + suffix)
+                if side.exists():
+                    os.replace(side, kept.with_name(kept.name + suffix))
+            install._write_new(db, backup.read_bytes(), 0o600)
+        except (OSError, install.ServiceError) as e:
+            self.outer.say(f"could not put the old database back ({e})")
+            return False
+        return True
+
+    def ask(self, prompt: str) -> str | None:
+        try:
+            return input(prompt + " ")
+        except (EOFError, OSError):
+            return None
+
+    def sleep(self, seconds: float) -> None:
+        time.sleep(seconds)
+
+    def now_stamp(self) -> str:
+        return datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+
+    def log_tail(self) -> str:
+        return ""
+
+
+def main(argv: list[str] | None = None) -> int:
+    from . import win_installer
+
+    args = win_installer.parse_args(argv)
+    return win_installer.run(args, InstallerWorld(args))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

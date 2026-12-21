@@ -1,0 +1,314 @@
+"""Windows 설치기의 순서와 판단(M17 §4.7, 결정 761 · 765 · 770 · 774).
+
+`rcm-install-windows.ps1` 이 Python 과 판 폴더의 rcm 을 깐 뒤 이 모듈을 부른다. 이 모듈은 §4.7 의
+표 1 ~ 6 의 **순서와 판단**만 가진다 — 잠금, 역할, 옛 `venv` 옮기기, `rcmw` 내려받기, 같은 이름의
+작업, 짝짓기, 승격 한 번, 확인, 도구. 바깥 세계(뮤텍스 · 작업 스케줄러 · 네트워크 · UAC)는 모두
+`World` 의 메서드라 어느 OS 에서나 시험한다.
+
+원칙:
+
+- **UAC 는 한 번이다(WM92).** 새 설치도, 옮기기가 든 업그레이드도 `world.elevate` 를 한 번만 부른다.
+  업그레이드는 `win_upgrade` 가 큐를 멈추고 잡이 끝나기를 기다린 **뒤에** 그 한 번을 쓴다 — 옮기기는
+  잡이 끝난 뒤에만 한다(`win-move-before-drain`).
+- **아무것도 쓰기 전에 설치기 잠금을 쥔다(WM149).** 못 쥐면 종료 1.
+- **관리자 창이면 종료 2 다**(WM61, M5y 규칙 그대로).
+- **UAC 에서 아니요면 아무것도 바뀌지 않고 종료 1**이다. 같은 줄을 다시 실행하면 처음부터
+  한다(WM136).
+- 짝짓기는 옮기기보다 앞이다. 다만 새 뿌리에 `phase: "moving"` 이 있으면(옮기다 멈춘 PC)
+  옮기기가 끝난 **뒤로** 미룬다(WM182).
+"""
+
+from __future__ import annotations
+
+import argparse
+import re
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from typing import Protocol
+
+from . import elevated
+
+ROLES = ("coordinator", "coordinator-worker", "worker")
+HALF_MOVED = ("waiting", "moving")
+COORDINATOR_ROLES = ("coordinator", "coordinator-worker")
+BUSY_LINE = "another rcm installer is running"
+ADMIN_WINDOW_LINE = (
+    "run this in an ordinary window, not as administrator; it asks for the rights it needs"
+)
+RCMW_MISSING_LINE = "Rust worker: not installed"
+SSHD_QUESTION = (
+    "Install the OpenSSH server so that your main computer can reach this one over SSH? "
+    "It takes keys only, never passwords. [Y/n] "
+)
+SSHD_REMOVE_QUESTION = "Remove the OpenSSH server too? rcm installed it. [y/N] "
+NETWORK_QUESTION = (
+    "rcm made the network {name} Private before, and this computer is the main again. "
+    "Keep it Private so that other computers can reach it? [Y/n] "
+)
+NETWORK_NO_LINE = (
+    "the network {name} stays Public, so other computers may not be able to reach this one"
+)
+LEFT_ENABLING_LINE = (
+    "rcm was moving its files when it stopped; run the Windows installer again to finish"
+)
+DELETE_HINT = "to remove it: schtasks /Delete /TN {label} /F  (in an administrator window)"
+
+
+class UserStop(Exception):
+    """사람이 그만두라 했다."""
+
+
+@dataclass
+class Args:
+    role: str | None = None
+    server: str = ""
+    pair: bool = False
+    lanes: int = 0
+    pool: str = ""
+    wheel: str = ""
+    uninstall: bool = False
+
+
+@dataclass
+class Layout:
+    """이 PC 의 지금 모습 — 옛 단일 `venv`, 옛 배치, 새 뿌리의 옮기기 표지."""
+
+    legacy_venv: bool = False
+    old_places: bool = False
+    new_places: bool = False
+    moving_phase: str | None = None  # `waiting` · `moving` · `enabling` · None
+    installed_version: str | None = None
+    version: str = ""
+    admin_account: bool = False
+
+
+@dataclass
+class Rcmw:
+    ok: bool
+    reason: str = ""
+
+
+@dataclass
+class Facts:
+    """승격된 단계에 실을 값들 — 설치기가 승격 전에 푼 것이다."""
+
+    tasks: tuple[elevated.TaskSpec, ...] = ()
+    #: 메인 역할이 나중에 은퇴할 때 쓸 대기 워커 작업 — 등록만 하고 시작하지 않는다(PR8 D1)
+    prepare: tuple[elevated.TaskSpec, ...] = ()
+    port: int | None = None
+    move: elevated.MoveSpec | None = None
+    user: str = ""
+    config: str = ""
+    user_sid: str = ""
+
+
+class World(Protocol):
+    def is_admin(self) -> bool: ...
+    def take_lock(self) -> bool: ...
+    def release_lock(self) -> None: ...
+    def discover(self) -> list[str]: ...
+    def layout(self) -> Layout: ...
+    def migrate_legacy_venv(self) -> bool: ...
+    def install_version_folder(self) -> None: ...
+    def fetch_rcmw(self) -> Rcmw: ...
+    def task_conflict(self, label: str) -> str | None: ...
+    def revert_wanted(self) -> bool: ...
+    def retired_network(self) -> elevated.NetworkChange | None: ...
+    def facts(self, role: str) -> Facts: ...
+    def pair(self, args: Args, role: str) -> bool: ...
+    def upgrade(self, request: elevated.Request, previous: str, current: str) -> int: ...
+    def elevate(self, request: elevated.Request) -> elevated.Outcome: ...
+    def healthy(self, role: str) -> bool: ...
+    def web_link(self) -> str: ...
+    def tools(self, role: str) -> None: ...
+    def sshd_installed_by_rcm(self) -> bool: ...
+    def admin_key_recorded(self) -> bool: ...
+    def removal_hints(self) -> list[str]: ...
+    def ask(self, prompt: str, default: bool) -> bool: ...
+    def say(self, line: str) -> None: ...
+    def new_run_id(self) -> str: ...
+
+
+@dataclass
+class Summary:
+    lines: list[str] = field(default_factory=list)
+
+
+def decide_role(args: Args, found: Sequence[str]) -> str:
+    """역할 — 인자가 있으면 그것, 없으면 같은 망의 메인이 0 대면 coordinator-worker, 1 대 이상이면
+    worker 다(1.0.0 의 `rcm-install.sh` 와 같은 규칙)."""
+    if args.role is not None:
+        return args.role
+    return "worker" if found else "coordinator-worker"
+
+
+def run(args: Args, world: World) -> int:
+    """종료 코드를 돌려준다 — 0 은 끝까지 됐다, 1 은 덜 됐다(다시 실행하면 이어진다), 2 는 이 창에서
+    안 된다."""
+    if world.is_admin():  # 아무것도 하기 전에 — 잠금도 쥐지 않는다
+        world.say(ADMIN_WINDOW_LINE)
+        return 2
+    if args.role is not None and args.role not in ROLES:
+        world.say(f"-Role takes one of {', '.join(ROLES)}")
+        return 2
+    if not world.take_lock():  # mutcheck: win-installer-lock-after-writes
+        world.say(BUSY_LINE)
+        return 1
+    try:
+        return _uninstall(world) if args.uninstall else _install(args, world)
+    finally:
+        world.release_lock()
+
+
+def _install(args: Args, world: World) -> int:
+    summary = Summary()
+    found = world.discover() if args.role is None else []
+    role = decide_role(args, found)
+    layout = world.layout()
+    if layout.legacy_venv and not world.migrate_legacy_venv():  # 옛 단일 venv 를 판 폴더로(WM60)
+        return 1
+    try:
+        world.install_version_folder()
+    except UserStop as e:
+        world.say(str(e))
+        return 1
+    if role in COORDINATOR_ROLES:
+        rcmw = world.fetch_rcmw()
+        if not rcmw.ok:  # 두지 않고 이유 한 줄, 설치는 이어 간다(WM62)
+            world.say(f"the Rust worker for Macs was not installed: {rcmw.reason}")
+            summary.lines.append(RCMW_MISSING_LINE)
+    facts = world.facts(role)
+    for spec in facts.tasks:  # 같은 이름의 다른 작업은 덮지 않는다(WM135)
+        why = world.task_conflict(spec.label)
+        if why is not None:
+            world.say(f"a task named {spec.label} is there and it is not rcm's own: {why}")
+            world.say(DELETE_HINT.format(label=spec.label))
+            return 1
+    # 반쯤 옮긴 PC 는 짝짓기를 옮기기 뒤로 미룬다(WM182)
+    half = layout.moving_phase in HALF_MOVED
+    deferred = half  # mutcheck: win-pairing-into-half-moved-root
+    if role == "worker" and not deferred and not world.pair(args, role):
+        return 1
+    request = _request(args, world, role, layout, facts, summary)
+    if request is None:
+        return 1
+    previous = layout.installed_version
+    upgrading = bool(previous and layout.version and previous != layout.version)
+    if upgrading and role in COORDINATOR_ROLES:  # mutcheck: win-move-before-drain
+        code = world.upgrade(request, previous, layout.version)  # 잡이 끝난 뒤 그 한 번의 UAC
+        if code:
+            return code
+    else:
+        outcome = world.elevate(request)
+        if outcome.code != 0:
+            for line in outcome.lines:
+                world.say(line)
+            if outcome.refused:
+                world.say("nothing was changed; run the installer again to start from the top")
+            return 1
+    if role == "worker" and deferred and not world.pair(args, role):  # 옮긴 뒤에 새 자리에 쓴다
+        return 1
+    if role in COORDINATOR_ROLES and not world.healthy(role):
+        world.say("the coordinator did not answer /api/health with this version yet")
+        return 1
+    world.tools(role)
+    for line in summary.lines:
+        world.say(line)
+    link = world.web_link()
+    if link:
+        world.say(f"open the web page of this computer: {link}")
+    return 0
+
+
+def _request(
+    args: Args, world: World, role: str, layout: Layout, facts: Facts, summary: Summary
+) -> elevated.Request | None:
+    """승격된 단계에 맡길 일 전부 — 한 요청이다. 순서는 승격된 쪽이 정한다(옮기기, 되돌리기, 작업,
+    방화벽, 망, sshd, 관리자 키)."""
+    network: tuple[elevated.NetworkChange, ...] = ()
+    revert = world.revert_wanted()  # 같은 승격에서 되돌리고 표시를 지운다(WM142)
+    if revert and role in COORDINATOR_ROLES:
+        retired = world.retired_network()
+        if retired is not None:
+            if world.ask(NETWORK_QUESTION.format(name=retired.name), True):
+                network = (retired,)
+            else:
+                summary.lines.append(NETWORK_NO_LINE.format(name=retired.name))
+    sshd = key = None
+    if role in ("worker", "coordinator-worker") and world.ask(SSHD_QUESTION, True):
+        sshd = elevated.SshdSpec(user=facts.user)
+        if layout.admin_account:
+            key = elevated.AdminKeySpec(action="fetch", config=facts.config)
+    move = facts.move if layout.old_places and not layout.new_places else None
+    if move is None and layout.moving_phase is not None and facts.move is not None:
+        move = facts.move  # 멈춘 옮기기는 같은 요청으로 이어 간다
+    return elevated.Request(
+        run_id=world.new_run_id(),
+        user_sid=facts.user_sid,
+        tasks=facts.tasks,
+        prepare=facts.prepare if role == "coordinator" else (),
+        port=facts.port if role in COORDINATOR_ROLES else None,
+        network=network,
+        revert=revert,
+        move=move,
+        sshd=sshd,
+        admin_key=key,
+        restart=False,
+    )
+
+
+def _uninstall(world: World) -> int:
+    """`-Uninstall` — 기록의 규칙을 지우고(rcm 이 바꾼 범주는 옛 범주로) rcm 줄을 뺀다. rcm 이 깐
+    sshd 는 사람이 예라고 할 때만 지운다(기본 아니오, WM100 · WM137)."""
+    remove_sshd = world.sshd_installed_by_rcm() and world.ask(SSHD_REMOVE_QUESTION, False)
+    facts = world.facts("worker")
+    request = elevated.Request(
+        run_id=world.new_run_id(),
+        user_sid=facts.user_sid,
+        mode="revert",
+        sshd=elevated.SshdSpec(user=facts.user, action="remove") if remove_sshd else None,
+        admin_key=elevated.AdminKeySpec(action="remove") if world.admin_key_recorded() else None,
+    )
+    outcome = world.elevate(request)
+    for line in outcome.lines:
+        world.say(line)
+    if outcome.code != 0:
+        return 1
+    for line in world.removal_hints():
+        world.say(line)
+    return 0
+
+
+_SERVER = re.compile(r"https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?")
+_POOL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+
+
+def parse_args(argv: Sequence[str] | None = None) -> Args:
+    """`rcm-install-windows.ps1` 이 넘기는 인자. 값은 평범한 낱말이어야 한다 — 명령 줄 · 화면에
+    들어간다. 틀리면 종료 2 다."""
+    p = argparse.ArgumentParser(prog="rcm-install-windows", allow_abbrev=False)
+    p.add_argument("--role", choices=ROLES)
+    p.add_argument("--server", default="")
+    p.add_argument("--pair", action="store_true")
+    p.add_argument("--lanes", type=int, default=0)
+    p.add_argument("--pool", default="")
+    p.add_argument("--wheel", default="")
+    p.add_argument("--uninstall", action="store_true")
+    got = p.parse_args(argv)
+    if got.server and _SERVER.fullmatch(got.server) is None:
+        p.error("--server takes an address like http://192.0.2.10:8787")
+    if got.pool and _POOL.fullmatch(got.pool) is None:
+        p.error("--pool takes letters, digits, dot, dash and underscore")
+    if got.pair and not got.server:
+        p.error("--pair needs --server")
+    if got.lanes and not 1 <= got.lanes <= 64:
+        p.error("--lanes takes 1 to 64")
+    return Args(
+        role=got.role,
+        server=got.server,
+        pair=got.pair,
+        lanes=got.lanes,
+        pool=got.pool,
+        wheel=got.wheel,
+        uninstall=got.uninstall,
+    )
