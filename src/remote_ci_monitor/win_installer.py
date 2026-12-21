@@ -270,6 +270,13 @@ def _install(args: Args, world: World) -> int:
         )
         return 1
     if layout.upgrade_journal is not None:  # 올리기 일지는 역할을 찾기 전에 그 메인을 이어 올린다
+        if args.role == "worker" or args.server or args.pair:  # 조용히 무시하지 않는다(S-MED-4)
+            world.say(
+                "an unfinished upgrade of this computer's coordinator is waiting; -Role worker, "
+                "-Server and -Pair do not apply until it is finished — nothing was changed. "
+                "Run the installer again without them"
+            )
+            return 1
         kept = existing_role(world.existing_roles())
         role = kept if kept in COORDINATOR_ROLES else "coordinator"
         if args.role in COORDINATOR_ROLES:

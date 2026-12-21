@@ -41665,6 +41665,16 @@ MUTANTS = (
             "test_r4_s_med_5_a_failed_restore_says_the_server_task_stays_off",
         ),
     ),
+    Mutant(
+        name="win-installer-journal-overrides-explicit-role",
+        path="src/remote_ci_monitor/win_installer.py",
+        old='if args.role == "worker" or args.server or args.pair:',
+        new="if False:",
+        tests=(
+            "tests/test_m17_pr9_round6_firstmain.py::"
+            "test_r4_s_med_4_a_pending_upgrade_journal_refuses_a_conflicting_explicit_role",
+        ),
+    ),
 )
 
 

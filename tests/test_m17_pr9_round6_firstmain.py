@@ -51,3 +51,16 @@ def test_r4_high_r3_5_an_explicit_role_is_not_marked(iw, monkeypatch):
         )
     )
     assert seen and not getattr(seen[0], "installer_auto", False)
+
+
+def test_r4_s_med_4_a_pending_upgrade_journal_refuses_a_conflicting_explicit_role():
+    from test_m17_pr9_installer import Fake
+    from test_m17_pr9_installer import go as install_go
+
+    for kw in ({"role": "worker"}, {"server": "http://m:8787"}, {"pair": "ABCD"}):
+        world = Fake()
+        world.lay.upgrade_journal = "pending"
+        world.lay.installed_version = "1.1.0"
+        assert install_go(world, **kw) == 1, world.text
+        assert world.count("drain") == 0 and world.count("elevate") == 0
+        assert "unfinished upgrade" in world.text
