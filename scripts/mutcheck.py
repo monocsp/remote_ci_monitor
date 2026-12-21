@@ -39901,6 +39901,39 @@ MUTANTS = (
             "test_r2_h16_a_program_outside_rcms_tree_is_not_replaced_wm56",
         ),
     ),
+    Mutant(
+        # R2 H9 WM56 — 메인의 업그레이드가 `rcm setup` 을 거쳐 새 판을 띄운다(--bind 가 없어 종료 2)
+        name="win-upgrade-starts-through-setup",
+        path="src/remote_ci_monitor/win_installer_real.py",
+        old='        if self.role in ("coordinator", "coordinator-worker") and not request.tasks:\n',  # noqa: E501
+        new='        if self.role in ("coordinator", "coordinator-worker"):\n',
+        tests=(
+            "tests/test_m17_pr9_round2.py::"
+            "test_r2_h9_the_coordinator_upgrade_starts_the_new_version_through_one_direct_request_wm56",
+        ),
+    ),
+    Mutant(
+        # R2 H10 WM187 — 큐를 읽지 못한 상태(null 큐)를 도는 잡 0 으로 센다
+        name="win-upgrade-unknown-queue-is-idle",
+        path="src/remote_ci_monitor/win_upgrade.py",
+        old='        if not isinstance(queue, list) or pool.get("queue_error"):\n            return None\n',  # noqa: E501
+        new='        if not isinstance(queue, list) or pool.get("queue_error"):\n            continue\n',  # noqa: E501
+        tests=(
+            "tests/test_m17_pr9_round2.py::"
+            "test_r2_h10_a_status_that_does_not_show_the_whole_queue_never_ends_the_task_wm187",
+        ),
+    ),
+    Mutant(
+        # R2 H11 WM57 — `stopping` 에서 다시 실행하면 서비스가 아직 도는데도 바로 멈춘다
+        name="win-upgrade-stopping-resume-skips-drain",
+        path="src/remote_ci_monitor/win_upgrade.py",
+        old="    if not running:\n        return _late(up)\n    return _early(up, first=False)\n",
+        new="    return _late(up)\n",
+        tests=(
+            "tests/test_m17_pr9_round2.py::"
+            "test_r2_h11_a_stopping_resume_with_the_old_service_still_up_drains_again_wm57",
+        ),
+    ),
 )
 
 

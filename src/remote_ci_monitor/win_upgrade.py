@@ -41,6 +41,7 @@ class World(Protocol):
     def pause(self, secret: str) -> None: ...
     def resume(self, secret: str) -> None: ...
     def place_binaries(self) -> None: ...
+    def service_running(self) -> bool | None: ...
     def stop_task(self) -> None: ...
     def start_version(self, version: str) -> bool: ...
     def switch(self, version: str) -> None: ...
@@ -67,13 +68,27 @@ def _paused_by(status: Mapping[str, Any]) -> str | None:
     return by if isinstance(by, str) else ("" if paused else None)
 
 
-def _busy_and_scheduled(status: Mapping[str, Any]) -> tuple[int, int]:
+def _busy_and_scheduled(status: Mapping[str, Any]) -> tuple[int, int] | None:
+    """도는 잡 수와 예약 수. **완전한** 풀·큐 문서가 아니면 None(모름) — 널 큐 · 큐 조회 오류 · 빠진
+    칸 · 꼴이 틀린 줄은 0 이 아니다(P-b, H10). 모르면 작업을 끝내지 않는다."""
+    pools = status.get("pools")
+    if not isinstance(pools, list):
+        return None
     busy = scheduled = 0
-    for pool in status.get("pools") or []:
-        for row in pool.get("queue") or []:
-            if row.get("state") in BUSY_JOB_STATES:
+    for pool in pools:
+        if not isinstance(pool, dict):
+            return None
+        queue = pool.get("queue")
+        if not isinstance(queue, list) or pool.get("queue_error"):
+            return None
+        for row in queue:
+            if not isinstance(row, dict) or not isinstance(row.get("state"), str):
+                return None
+            if row["state"] in BUSY_JOB_STATES:
                 busy += 1
-        scheduled += len(pool.get("scheduled") or [])
+        planned = pool.get("scheduled")
+        if isinstance(planned, list):
+            scheduled += len(planned)
     return busy, scheduled
 
 
@@ -142,6 +157,8 @@ def run(world: World, *, from_: str, to: str) -> Result:
     up = _Up(world, journal or ci.Journal(from_, to, "token"), res)
     if up.j.stage == "rolling-back":
         return _back_to_old(up)
+    if up.j.stage == "stopping":
+        return _resume_stopping(up)
     if up.j.stage in ci.LATE_STAGES:
         return _late(up)
     return _early(up, first=first)
@@ -188,6 +205,22 @@ def _early(up: _Up, *, first: bool) -> Result:
     return _late(up)
 
 
+def _resume_stopping(up: _Up) -> Result:
+    """`stopping` 에서 죽은 뒤 — 옛 서비스가 **멈췄다고 확인되면** 이어 가고, 아직 돈다면(큐를 누가
+    풀었거나 새 잡이 들어왔을 수 있다) 처음부터 다시 멈추고 기다린다. 모르면 하지 않는다(H11)."""
+    running = up.w.service_running()
+    if running is None:
+        up.say(
+            "rcm-install: cannot tell whether the old rcm service is still running — nothing was "
+            "changed; run this line again"
+        )
+        up.res.code = ci.EXIT_FAILED
+        return up.res
+    if not running:
+        return _late(up)
+    return _early(up, first=False)
+
+
 def _pause(up: _Up) -> None:
     secret = up.secret or ""
     if _paused_by(up.w.status(secret)) is None:  # 멈춰 있지 않다 — 이 이름으로 멈춘다
@@ -200,7 +233,10 @@ def _wait_for_jobs(up: _Up) -> None:
     `/End` 하지 않는다(WM132 · WM187)."""
     said = False
     while True:
-        busy, scheduled = _busy_and_scheduled(up.w.status(up.secret or ""))
+        seen = _busy_and_scheduled(up.w.status(up.secret or ""))
+        if seen is None:
+            raise ApiProblem("the status does not show the whole queue")
+        busy, scheduled = seen
         if not said and scheduled:
             up.say(ci.scheduled_line(scheduled))
         if busy == 0:  # mutcheck: win-upgrade-skips-job-wait

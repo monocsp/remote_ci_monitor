@@ -104,7 +104,12 @@ class Fake:
     def place_binaries(self) -> None:
         self.note("binaries")
 
+    def service_running(self):
+        """옛 서비스가 도는가 — 모르면 None(P2-2 B4)"""
+        return None if getattr(self, "service_unknown", False) else self.up
+
     def stop_task(self) -> None:
+        self.hit("before-end")
         self.up = False
         self.note("end")
         self.hit("after-end")

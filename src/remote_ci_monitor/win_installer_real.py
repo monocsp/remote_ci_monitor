@@ -280,12 +280,13 @@ class InstallerWorld(Console):
         )
 
     def elevate(self, request: elevated.Request) -> elevated.Outcome:
-        if self.role in ("coordinator", "coordinator-worker"):
-            return self._through_setup(request)
-        return self._launch(request)
+        if self.role in ("coordinator", "coordinator-worker") and not request.tasks:
+            return self._through_setup(request)  # 처음 설치 — `rcm setup` 이 작업을 계획한다
+        return self._launch(request)  # 이미 작업이 정해진 요청(업그레이드 · 되돌리기 · 워커)
 
     def _through_setup(self, extra: elevated.Request) -> elevated.Outcome:
-        """`rcm setup --role <역할> --yes` 가 승격 요청을 보내는 자리에서 PR9 의 칸을 더한다."""
+        """`rcm setup --role <역할>` 이 승격 요청을 보내는 자리에서 PR9 의 칸을 더한다. 처음 설치만
+        이 길을 탄다 — `--bind` 같은 질문은 setup 이 사람에게 묻는다(`--yes` 를 주지 않는다)."""
         seen: list[elevated.Outcome] = []
 
         def merged(req: elevated.Request) -> elevated.Outcome:
@@ -296,12 +297,15 @@ class InstallerWorld(Console):
             seen.append(out)
             return out
 
-        argv = ["--role", self.role, "--yes"]
+        argv = ["--role", self.role]
         world = rcm_setup.World(elevate=merged)
         code = rcm_setup.run(rcm_setup.build_parser().parse_args(argv), world)
+        if code != 0:  # 앞선 자식이 성공했어도 setup 의 실패가 이긴다(H9)
+            failed = dataclasses.replace(seen[-1], code=code) if seen else None
+            return failed or elevated.Outcome(code, [f"rcm setup ended with {code}"])
         if seen:
             return seen[-1]
-        return elevated.Outcome(code, [f"rcm setup ended with {code}"] if code else [])
+        return elevated.Outcome(0, [])
 
     def upgrade(self, request: elevated.Request, previous: str, current: str) -> int:
         world = UpgradeWorld(self, request, previous, current)
@@ -465,6 +469,17 @@ class UpgradeWorld:
             if not res.ok:
                 self.outer.say(f"the Rust worker was not placed: {res.reason}")
 
+    def service_running(self) -> bool | None:
+        """서버 작업이 돌고 있나. `Running` 이면 참, `Ready` · `Disabled` 면 거짓. 못 읽은 것 ·
+        없는 작업 · `Queued` · `Unknown` 은 모름(None)이다 — 멈췄다고 말하지 않는다(P-b)."""
+        try:
+            state = self.outer.net.task_state(LABELS["server"])
+        except (OSError, ValueError):
+            return None
+        if state == "Running":
+            return True
+        return False if state in ("Ready", "Disabled") else None
+
     def stop_task(self) -> None:
         install._stop_task(LABELS["server"])
 
@@ -472,14 +487,15 @@ class UpgradeWorld:
         self.target = version  # 판은 작업의 XML 이 가리킨다 — 심링크는 없다
 
     def start_version(self, version: str) -> bool:
-        if version == self.current:
-            request = self.request
-        else:  # 되돌아가기 — 옛 판의 `pythonw.exe` 로 서버 작업만 다시 등록한다
-            python = str(version_python(self.outer.root, version))
-            args = tuple(core.keeper_arguments(str(self.config), "serve"))
-            spec = elevated.TaskSpec(
-                LABELS["server"], "server", self.outer.sid, python, args, replace=True
-            )
+        python = str(version_python(self.outer.root, version))
+        args = tuple(core.keeper_arguments(str(self.config), "serve"))
+        spec = elevated.TaskSpec(
+            LABELS["server"], "server", self.outer.sid, python, args, replace=True
+        )
+        if version == self.current:  # 새 판 — 계획한 요청의 옮기기 · sshd · 키에 서버 작업을 더한다
+            others = tuple(t for t in self.request.tasks if t.label != spec.label)
+            request = dataclasses.replace(self.request, tasks=(spec, *others))
+        else:  # 되돌아가기 — 옛 판의 `pythonw.exe` 로 서버 작업만 다시 등록한다(옛 작업을 싣는다)
             request = elevated.Request(
                 run_id=self.outer.new_run_id(), user_sid=self.outer.sid, tasks=(spec,)
             )
