@@ -39831,6 +39831,49 @@ MUTANTS = (
             "test_wm157_a_rerun_with_the_mark_and_no_new_key_takes_the_rcm_line_out",
         ),
     ),
+    # 되돌리기가 새 규칙을 만든 뒤에 돈다 — 방금 만든 규칙을 되돌리기가 지운다(WM173)
+    Mutant(
+        name="win-revert-after-firewall",
+        path="src/remote_ci_monitor/elevated.py",
+        old='        if req.mode == "revert" or req.revert:\n            found.append(("the revert", self.revert))\n        if req.mode == "revert":\n            return found + self.tail()\n        for spec in req.tasks:\n            found.append((f"the task {spec.label}", lambda spec=spec: self.task(spec)))\n        for spec in req.prepare:\n            found.append(\n                (f"the prepared task {spec.label}", lambda spec=spec: self.task(spec, prepare=True))\n            )\n        if req.port is not None:\n            port = req.port\n            found.append(("the firewall rules", lambda: self.firewall(port)))\n        if req.network:\n            found.append(("the network category", self.network))\n        return found + self.tail()\n',  # noqa: E501
+        new='        if req.mode == "revert":\n            found.append(("the revert", self.revert))\n        if req.mode == "revert":\n            return found + self.tail()\n        for spec in req.tasks:\n            found.append((f"the task {spec.label}", lambda spec=spec: self.task(spec)))\n        for spec in req.prepare:\n            found.append(\n                (f"the prepared task {spec.label}", lambda spec=spec: self.task(spec, prepare=True))\n            )\n        if req.port is not None:\n            port = req.port\n            found.append(("the firewall rules", lambda: self.firewall(port)))\n        if req.revert:\n            found.append(("the revert", self.revert))\n        if req.network:\n            found.append(("the network category", self.network))\n        return found + self.tail()\n',  # noqa: E501
+        tests=(
+            "tests/test_m17_pr9_elevated.py::"
+            "test_wm173_the_revert_runs_before_the_new_rules_are_made",
+        ),
+    ),
+    # WM175: 파이썬 시작 코드의 해시 비교다 — PR7 변이와 같은 규칙에 행의 이름을 단다
+    Mutant(
+        name="win-elevated-script-hash-unchecked",
+        path="src/remote_ci_monitor/elevated.py",
+        old='    "and hmac.compare_digest(d,HS(S)) "  # mutcheck: win-bootstrap-digest-not-compared\n',  # noqa: E501
+        new='    "and True "\n',
+        tests=(
+            "tests/test_m17_pr9_launch_rows.py::"
+            "test_wm175_a_child_whose_files_differ_from_the_digest_does_nothing_and_ends_with_1",
+        ),
+    ),
+    # WM159: 승격된 쪽이 사용자가 쓸 수 있는 파일을 읽는다 — PR7 변이와 같은 규칙에 행의 이름을 단다
+    Mutant(
+        name="win-elevated-reads-user-file",
+        path="src/remote_ci_monitor/elevated.py",
+        old="        doc = self.store.snapshot()  # mutcheck: win-elevated-trusts-user-state\n",
+        new=(
+            "        doc = self.store.snapshot()\n"
+            "        import os as _os\n"
+            '        _user = Path(_os.environ.get("LOCALAPPDATA", "")) / "rcm" / "state"\n'
+            "        try:\n"
+            '            for _n in json.loads((_user / "firewall.json").read_text("utf-8"))["rules"]:\n'  # noqa: E501
+            '                if _n != "*":\n'
+            "                    self.world.firewall_remove(_n)\n"
+            "        except (OSError, ValueError, KeyError):\n"
+            "            pass\n"
+        ),
+        tests=(
+            "tests/test_m17_pr7_elevated.py::"
+            "test_wm138_the_elevated_side_reads_the_record_and_nothing_a_user_can_write",
+        ),
+    ),
 )
 
 
