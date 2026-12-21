@@ -359,17 +359,20 @@ def _item_link(spec: Spec, item: Item) -> Path | None:
     return _link_in(spec.home, item.old) or _link_in(spec.root, item.new[:-1])
 
 
-def final_path(spec: Spec, name: str, *, same_volume: bool = True) -> Path:
-    """이 이름이 옮기기가 끝난 뒤에 있을 자리. 옮길 것이면 새 자리, 옮기지 않거나 이미 옮겼으면
-    지금 있는 자리다(둘 다 없으면 새 자리). 설치기가 작업 · 키 받기 요청에 **끝난 뒤의 경로**를
-    싣는다(C1). 표지가 있으면 표지의 `planned` 가 계획이다."""
+def final_path(
+    spec: Spec, name: str, *, same_volume: bool = True, scheduled: bool | None = None
+) -> Path:
+    """이 이름이 옮기기가 끝난 뒤에 있을 자리. 설치기가 작업 · 키 받기 요청에 **끝난 뒤의 경로**를
+    싣는다(C1). `scheduled` 는 요청이 옮기기를 싣는가 — 거짓이면 아무것도 옮기지 않으니 런타임이
+    읽을 자리(`paths` 의 고르기와 같다: 새 자리에 있으면 새 자리, 아니면 옛 자리)다. 두 자리에 다
+    있으면 런타임이 새 자리를 읽으므로 새 자리다. 표지가 있으면 표지의 `planned` 가 계획이다."""
     item = _BY_NAME[name]
     old = spec.home.joinpath(*item.old)
     new = spec.root.joinpath(*item.new)
-    if not os.path.lexists(old):
-        return new
-    if os.path.lexists(new):
-        return old  # 둘 다 있으면 옮기지 않는다
+    if not os.path.lexists(old) or os.path.lexists(new):
+        return new  # 옛 것이 없거나 둘 다 있으면 런타임은 새 자리를 읽는다
+    if scheduled is False:
+        return old
     doc, why = read_marker(spec.root)
     if why is not None:
         return old

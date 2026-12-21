@@ -40440,8 +40440,8 @@ MUTANTS = (
         # C1 WM118 — 요청에 싣는 설정 경로가 옮기기 전의 옛 자리다
         name="win-installer-final-config-is-the-old-place",
         path="src/remote_ci_monitor/win_installer_real.py",
-        old="        return win_move.final_path(spec, name, same_volume=self._same_volume())\n",
-        new="        return paths.config_dir(name=name) / name\n",
+        old="        return win_move.final_path(\n",
+        new="        return paths.config_dir(name=name) / name\n        return win_move.final_path(\n",  # noqa: E501
         tests=(
             "tests/test_m17_pr9_round3_move.py::"
             "test_r2_med4_the_requests_carry_the_config_path_after_the_move_wm118",
@@ -41406,6 +41406,39 @@ MUTANTS = (
         tests=(
             "tests/test_m17_pr9_round5_prepare.py::"
             "test_r3_med_r2_2_both_tasks_are_checked_before_either_is_changed",
+        ),
+    ),
+    Mutant(
+        # R3 MED-R2-5 WM118 — 두 자리에 다 있을 때 런타임과 달리 옛 자리를 싣는다
+        name="win-move-final-path-both-present-names-the-old",
+        path="src/remote_ci_monitor/win_move.py",
+        old="    if not os.path.lexists(old) or os.path.lexists(new):\n",
+        new="    if os.path.lexists(new):\n        return old\n    if not os.path.lexists(old):\n",
+        tests=(
+            "tests/test_m17_pr9_round5_finalpath.py::"
+            "test_r3_med_r2_5_both_copies_present_name_the_new_one_like_the_runtime_wm118",
+        ),
+    ),
+    Mutant(
+        # R3 MED-R2-5 WM118 — 옮기지 않는 요청에도 옮길 것으로 짐작한 새 자리를 싣는다
+        name="win-move-final-path-ignores-the-scheduled-decision",
+        path="src/remote_ci_monitor/win_move.py",
+        old="    if scheduled is False:\n        return old\n",
+        new="",
+        tests=(
+            "tests/test_m17_pr9_round5_finalpath.py::"
+            "test_r3_med_r2_5_a_move_that_is_not_scheduled_names_the_runtime_choice_wm118",
+        ),
+    ),
+    Mutant(
+        # R3 MED-R2-5 WM118 — 설치기가 요청의 옮기기 결정을 final_path 에 알리지 않는다
+        name="win-installer-final-config-ignores-the-request-decision",
+        path="src/remote_ci_monitor/win_installer_real.py",
+        old=", scheduled=self.move_scheduled()",
+        new="",
+        tests=(
+            "tests/test_m17_pr9_round5_finalpath.py::"
+            "test_r3_med_r2_5_an_unrelated_folder_in_the_new_root_does_not_schedule_a_move_wm118",
         ),
     ),
 )

@@ -391,7 +391,18 @@ class InstallerWorld(Console):
         if self.environ.get("XDG_CONFIG_HOME"):
             return paths.config_dir(name=name) / name
         spec = win_move.Spec(self.home, self.local)
-        return win_move.final_path(spec, name, same_volume=self._same_volume())
+        return win_move.final_path(
+            spec, name, same_volume=self._same_volume(), scheduled=self.move_scheduled()
+        )
+
+    def move_scheduled(self) -> bool:
+        """설치기의 요청이 옮기기를 싣는가 — `win_installer._request` 와 같은 판단이다: 옛 자리에
+        것이 있고 새 뿌리가 아직 없거나, 멈춘 옮기기(표지)가 있다(MED-R2-5)."""
+        old = any(os.path.lexists(self.home.joinpath(*item.old)) for item in win_move.ITEMS)
+        new_root = paths.new_root(self.environ)
+        return (old and not (new_root and new_root.is_dir())) or (
+            paths.moving_state(self.environ) != "none"
+        )
 
     def recovery_request(self) -> elevated.Request:
         """옮기다 멈춘 PC 의 복구 — 옮기기만 하는 요청. 두 뿌리는 이 사용자의 것으로 이미 안다."""
