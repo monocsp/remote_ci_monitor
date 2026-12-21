@@ -41742,7 +41742,7 @@ MUTANTS = (
         old="            narrow = bool(legacy and prefer and winapi.IS_WINDOWS and prefer in self.ips_fn())\n",  # noqa: E501
         new="            narrow = False\n",
         tests=(
-            "tests/test_m17_wm20_every_interface.py::test_wm20_an_answer_to_a_unicast_asker_carries_only_the_address_that_reaches_it",
+            "tests/test_m17_wm20_every_interface.py::test_wm20_the_answer_handle_builds_for_a_unicast_asker_names_the_address_that_reaches_it",
         ),
     ),
     Mutant(
@@ -41773,6 +41773,36 @@ MUTANTS = (
         new="        if address is None or flags & want != want:\n",
         tests=(
             "tests/test_m17_wm20_every_interface.py::test_wm20_the_posix_interface_list_is_the_up_multicast_ones_with_an_ipv4",
+        ),
+    ),
+    Mutant(
+        # WM20 실기(2026-12-22) — 윈도우의 단방향 답이 인터페이스마다 나간다(Tailscale 경로 때문에)
+        name="wm20-unicast-answer-takes-the-route-table",
+        path="src/remote_ci_monitor/mdns.py",
+        old='                    sock.setsockopt(socket.IPPROTO_IP, IP_UNICAST_IF, struct.pack("!I", index))\n',  # noqa: E501
+        new="                    pass\n",
+        tests=(
+            "tests/test_m17_wm20_every_interface.py::test_wm20_a_unicast_answer_leaves_on_every_interface_with_that_interfaces_own_address",
+        ),
+    ),
+    Mutant(
+        # WM20 실기(2026-12-22) — 윈도우의 단방향 답이 인터페이스마다 나간다(Tailscale 경로 때문에)
+        name="wm20-unicast-steering-stays-set",
+        path="src/remote_ci_monitor/mdns.py",
+        old='                    sock.setsockopt(socket.IPPROTO_IP, IP_UNICAST_IF, struct.pack("!I", 0))\n',  # noqa: E501
+        new="                    pass\n",
+        tests=(
+            "tests/test_m17_wm20_every_interface.py::test_wm20_a_unicast_answer_leaves_on_every_interface_with_that_interfaces_own_address",
+        ),
+    ),
+    Mutant(
+        # WM20 실기(2026-12-22) — 윈도우의 단방향 답이 인터페이스마다 나간다(Tailscale 경로 때문에)
+        name="wm20-unicast-answer-skips-the-loopback-check",
+        path="src/remote_ci_monitor/mdns.py",
+        old='            elif callable(payload) and winapi.IS_WINDOWS and not str(addr[0]).startswith("127."):\n',  # noqa: E501
+        new="            elif callable(payload) and winapi.IS_WINDOWS:\n",
+        tests=(
+            "tests/test_m17_wm20_every_interface.py::test_wm20_a_unicast_answer_to_the_same_pc_is_not_steered_to_an_interface",
         ),
     ),
 )
