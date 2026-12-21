@@ -132,6 +132,7 @@ class World(Protocol):
     def admin_key_recorded(self) -> bool: ...
     def admin_wanted(self) -> bool: ...
     def key_written(self) -> bool: ...
+    def commit_admin_pending(self) -> None: ...
     def clear_admin_wanted(self) -> None: ...
     def clear_revert(self) -> None: ...
     def removal_hints(self) -> list[str]: ...
@@ -292,6 +293,15 @@ def _install(args: Args, world: World) -> int:
             world.clear_revert()
         except OSError as e:
             world.say(f"the mark revert-wanted could not be deleted ({e.strerror or e})")
+    if (
+        request.admin_key is not None
+        and request.admin_key.action == "fetch"
+        and world.key_written()
+    ):
+        try:  # 승격된 단계는 워커 상태를 쓰지 않는다 — 요청이 돌아온 뒤 승격 없이 적는다(R3)
+            world.commit_admin_pending()
+        except (OSError, ValueError) as e:
+            world.say(f"the worker's ssh state was not updated ({e}); it is not needed to go on")
     if request.admin_key is not None and world.admin_wanted():
         if not world.key_written():  # 키를 받지 못한 채 0 으로 끝났다 — 표시는 그대로 둔다(A12)
             world.say(

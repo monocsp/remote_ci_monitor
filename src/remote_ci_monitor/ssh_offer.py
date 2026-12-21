@@ -272,6 +272,38 @@ def state_lock(
         winfiles.unlock(fd)
 
 
+def commit_admin_pending(
+    data_path: Path, pair_id: str | None, fingerprint: str, *, now: Callable[[], datetime]
+) -> None:
+    """승격된 단계가 관리자 키를 받아 적은 **뒤에** 승격 없는 설치기가 부른다 — 워커가 같은 키를
+    다시 제안하지 않게 `admin_pending` 을 적는다(R3). 상태 파일은 사용자의 것이므로 사용자의
+    권한으로 쓴다."""
+    with state_lock(data_path):
+        old = read_state(data_path) or {}
+        write_state(
+            data_path,
+            {
+                "v": 1,
+                "pair_id": pair_id,
+                "server": old.get("server", ""),
+                "path": None,
+                "line": None,
+                "host_keys": old.get("host_keys", []),
+                "port": old.get("port"),
+                "user": old.get("user"),
+                "prev_line": None,
+                "prev_path": None,
+                "state": "admin_pending",
+                "why": None,
+                "expires_at": None,
+                "renewed_at": None,
+                "at": _iso(now()),
+                "fingerprint": fingerprint,
+                "last_fingerprint": fingerprint,
+            },
+        )
+
+
 def write_state(data_path: Path, doc: dict[str, Any]) -> None:
     path = state_path(data_path)
     sf.make_folder(path.parent)
@@ -573,12 +605,15 @@ class SshOffer:
             return None
         return expires
 
-    def fetch_main_key(self, *, cleanup: bool = True) -> AdminKey | None:
+    def fetch_main_key(self, *, cleanup: bool = True, record: bool = True) -> AdminKey | None:
         """관리자 계정이 키 파일 없이 메인의 키만 받는다(M17 §4.4 · 메인 세션의 결정). 설치기가
         승격하기 앞에 부른다. `prepared` 제안과 답 검사는 `prepare` 와 같고 키 파일 · 자체 시험은
         건너뛴다. 받으면 상태에 `admin_pending` 과 지문을 적고 키를 돌려준다. 관리자 계정이 아니거나
         준비할 수 없거나 답이 어긋나면 None 이다. `cleanup=False`(승격된 쪽)는 메인이 거절해도
-        워커의 키 줄을 치우지 않는다 — 상태 파일이 가리키는 파일은 사용자가 쓸 수 있다(A2)."""
+        워커의 키 줄을 치우지 않는다 — 상태 파일이 가리키는 파일은 사용자가 쓸 수 있다(A2).
+        `record=False`(승격된 쪽)는 워커의 상태 파일도 쓰지 않는다 — 그 파일의 자리는 사용자가 바꿀
+        수 있고 이 쓰기는 링크를 따라간다. 상태는 승격 없는 설치기가 `commit_admin_pending` 으로
+        적는다(R3)."""
         with self._lock:
             env = self.env
             if self._closed or self.pair_id is None:
@@ -596,16 +631,17 @@ class SshOffer:
             if verdict != "ok" or public is None:
                 return None
             fingerprint = sf.key_fingerprint(public)  # mutcheck: ssh-fetch-writes-the-key-line
-            self._record(
-                "admin_pending",
-                None,
-                line=None,
-                path=None,
-                fingerprint=fingerprint,
-                host_keys=plan.host_keys,
-                port=plan.port,
-                user=plan.user,
-            )
+            if record:  # mutcheck: win-elevated-fetch-writes-worker-state
+                self._record(
+                    "admin_pending",
+                    None,
+                    line=None,
+                    path=None,
+                    fingerprint=fingerprint,
+                    host_keys=plan.host_keys,
+                    port=plan.port,
+                    user=plan.user,
+                )
             # 주소에 `user:pass@` 가 있어도 승격된 쪽의 확인 화면 · 로그에는 싣지 않는다
             shown = redact_userinfo(self.server)
             return AdminKey(public, fingerprint, shown, plan.user, plan.port, self.pair_id)

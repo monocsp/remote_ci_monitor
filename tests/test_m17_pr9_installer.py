@@ -24,6 +24,8 @@ def spec(label: str, role: str) -> elevated.TaskSpec:
 
 
 class Fake:
+    committed = 0
+
     def __init__(self) -> None:
         self.events: list[str] = []
         self.said: list[str] = []
@@ -166,6 +168,9 @@ class Fake:
 
     def key_written(self) -> bool:
         return self.key_done
+
+    def commit_admin_pending(self) -> None:
+        self.committed += 1
 
     def admin_wanted(self) -> bool:
         return self.wanted

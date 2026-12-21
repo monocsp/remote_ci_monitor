@@ -647,7 +647,7 @@ def fetch_main_key(
             env=env or offer_env(),
             server=cfg.server,
         )
-        got = offer.fetch_main_key(cleanup=False)
+        got = offer.fetch_main_key(cleanup=False, record=False)
     except (OSError, ValueError) as e:
         say(f"ssh: no key was received ({e})")
         return None

@@ -41133,6 +41133,39 @@ MUTANTS = (
             "test_r3_r7_a_queue_that_is_no_longer_paused_is_paused_again_during_the_drain_wm132",
         ),
     ),
+    Mutant(
+        # R3 HIGH-R2-5 WM167 — 승격된 키 받기가 워커 상태 파일을 쓴다(링크를 따라간다)
+        name="win-elevated-fetch-writes-worker-state",
+        path="src/remote_ci_monitor/ssh_offer.py",
+        old="            if record:  # mutcheck: win-elevated-fetch-writes-worker-state\n",
+        new="            if True:\n",
+        tests=(
+            "tests/test_m17_pr9_round5_fetch.py::"
+            "test_r3_high_r2_5_a_fetch_that_records_nothing_leaves_the_state_file_alone_wm167",
+        ),
+    ),
+    Mutant(
+        # R3 HIGH-R2-5 WM167 — 승격된 쪽에 `record=False` 를 주지 않는다
+        name="win-elevated-fetch-asks-for-state-writing",
+        path="src/remote_ci_monitor/win_real.py",
+        old="offer.fetch_main_key(cleanup=False, record=False)",
+        new="offer.fetch_main_key(cleanup=False)",
+        tests=(
+            "tests/test_m17_pr9_round5_fetch.py::"
+            "test_r3_high_r2_5_the_elevated_fetch_asks_for_no_worker_state_to_be_written_wm167",
+        ),
+    ),
+    Mutant(
+        # R3 HIGH-R2-5 WM167 — 설치기가 요청 뒤에 대기 상태를 적지 않는다
+        name="win-installer-pending-state-not-committed",
+        path="src/remote_ci_monitor/win_installer.py",
+        old='        and request.admin_key.action == "fetch"\n',
+        new="        and False\n",
+        tests=(
+            "tests/test_m17_pr9_round5_fetch.py::"
+            "test_r3_high_r2_5_the_installer_commits_the_pending_state_after_the_key_was_written_wm167",
+        ),
+    ),
 )
 
 

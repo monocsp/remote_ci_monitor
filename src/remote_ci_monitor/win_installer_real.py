@@ -576,6 +576,25 @@ class InstallerWorld(Console):
         """방금의 승격이 관리자 키 파일을 실제로 바꿨다고 기록에 적었나(A12)."""
         return any("administrators' key file" in text for text in self._last_done)
 
+    def commit_admin_pending(self) -> None:
+        """승격된 단계가 받아 적은 관리자 키의 지문을 `installed.json` 에서 읽어 워커의 `ssh` 상태에
+        `admin_pending` 으로 적는다 — 사용자 권한으로(R3). 못 읽으면 적지 않는다."""
+        from . import installed, ssh_offer
+        from .config import load_worker_config
+
+        ssh = installed.read(self.environ).get("ssh")
+        key = ssh.get("admin_key") if isinstance(ssh, dict) else None
+        if not isinstance(key, dict) or not isinstance(key.get("fingerprint"), str):
+            raise OSError("installed.json has no administrator key record")
+        cfg = load_worker_config(self.final_config("worker.toml"), environ={})
+        pair_id = key.get("pair_id")
+        ssh_offer.commit_admin_pending(
+            cfg.data_path,
+            pair_id if isinstance(pair_id, str) else None,
+            key["fingerprint"],
+            now=lambda: datetime.now(UTC),
+        )
+
     def clear_admin_wanted(self) -> None:
         rcm_setup.clear_admin_wanted()
 
