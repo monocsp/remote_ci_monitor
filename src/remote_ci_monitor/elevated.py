@@ -956,9 +956,9 @@ class _Run:
         key = None
         if spec.action == "fetch":
             key = self.world.fetch_main_key(spec)
-            if (
-                key is None
-            ):  # 받지 못했다 — 설치는 이어 간다. `rcm setup --apply-ssh-key` 가 뒤에 넣는다
+            if key is None and self.req.mode == "key":  # mutcheck: win-key-mode-fetch-failure-ok
+                self.stop("the main computer's key was not received; nothing was changed")
+            if key is None:  # 받지 못했다 — 설치는 이어 간다. `--apply-ssh-key` 가 뒤에 넣는다
                 self.say(
                     "the main computer's key was not received; run rcm setup --apply-ssh-key "
                     "from an administrator window later"

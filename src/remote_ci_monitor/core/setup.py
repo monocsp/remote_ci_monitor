@@ -1835,6 +1835,13 @@ def add_arguments(p: argparse.ArgumentParser) -> None:
         "(asks for administrator rights once)",
     )
     p.add_argument(
+        "--apply-ssh-key",
+        dest="apply_ssh_key",
+        action="store_true",
+        help="Windows, administrator account: take the main computer's current key and put it "
+        "into the administrators' key file (asks for administrator rights once)",
+    )
+    p.add_argument(
         "--prepare",
         choices=("main", "worker"),
         help="Windows: get this computer ready for a coordinator handover, once, with "

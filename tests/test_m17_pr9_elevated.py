@@ -381,3 +381,13 @@ def test_wm100_the_uninstall_leaves_an_sshd_that_rcm_did_not_install(pd, sec):
 def test_wm100_a_revert_that_asks_to_install_an_sshd_is_still_refused():
     req = request(mode="revert", sshd=elevated.SshdSpec(user="me"))
     assert "revert asks for nothing else" in (elevated.problem(req) or "")
+
+
+def test_wm167_a_key_request_that_cannot_fetch_the_key_fails_and_keeps_the_mark(pd, sec):
+    seed(pd, sec, {"worker_sid": ME})
+    world = World()
+    world.fetched = None  # 메인이 키를 내주지 않는다
+    spec = elevated.AdminKeySpec(action="fetch", config="C:\\cfg\\worker.toml")
+    out = go(pd, world, request(mode="key", admin_key=spec))
+    assert out.code == 1 and world.keys.text is None, out.lines
+    assert any("key was not received" in line for line in out.lines)

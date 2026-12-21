@@ -39734,6 +39734,27 @@ MUTANTS = (
             "tests/test_m17_pr9_installer.py::test_wm92_an_upgrade_with_a_move_drains_first_and_shows_one_uac",
         ),
     ),
+    # `--apply-ssh-key` 가 승격된 단계의 실패에도 표시를 지우면 다음 실행이 바꿀 키가 있다는
+    # 것을 잊는다
+    Mutant(
+        name="win-apply-key-clears-mark-on-failure",
+        path="src/remote_ci_monitor/setup.py",
+        old="    if outcome.code != 0:  # mutcheck: win-apply-key-clears-mark-on-failure",
+        new="    if False:  # mutcheck: win-apply-key-clears-mark-on-failure",
+        tests=(
+            "tests/test_m17_pr9_apply_key.py::test_wm167_the_mark_is_cleared_only_when_the_step_succeeded",
+        ),
+    ),
+    # `key` 요청이 키를 받지 못했는데 성공으로 끝나면 표시를 지우게 된다
+    Mutant(
+        name="win-key-mode-fetch-failure-ok",
+        path="src/remote_ci_monitor/elevated.py",
+        old='if key is None and self.req.mode == "key":  # mutcheck: win-key-mode-fetch-failure-ok',
+        new="if False:  # mutcheck: win-key-mode-fetch-failure-ok",
+        tests=(
+            "tests/test_m17_pr9_elevated.py::test_wm167_a_key_request_that_cannot_fetch_the_key_fails_and_keeps_the_mark",
+        ),
+    ),
 )
 
 

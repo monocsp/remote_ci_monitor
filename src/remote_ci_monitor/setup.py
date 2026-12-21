@@ -742,6 +742,10 @@ class World:
     #: `revert-wanted` 표시가 있나 · 지운다. 표시는 「있다 / 없다」만 뜻한다(WM138)
     revert_wanted: Callable[[], bool] = field(default_factory=lambda: revert_wanted)
     clear_revert: Callable[[], None] = field(default_factory=lambda: clear_revert)
+    #: `ssh-admin-wanted` 표시를 지운다(`--apply-ssh-key` 가 끝났을 때). 못 지우면 `OSError`
+    clear_admin_wanted: Callable[[], None] = field(default_factory=lambda: clear_admin_wanted)
+    #: 이 계정의 `worker.toml` — 없으면 None
+    worker_config: Callable[[], Path | None] = field(default_factory=lambda: _worker_config)
     #: 이 창이 이미 승격됐나 — 그러면 `--revert-network` 이 UAC 없이 여기서 한다
     is_elevated: Callable[[], bool] = field(default_factory=lambda: _is_elevated)
     #: 승격된 창에서 요청을 이 프로세스 안에서 한다(UAC 없이)
@@ -1041,6 +1045,21 @@ def clear_revert() -> None:
         _revert_mark().unlink(missing_ok=True)
     except paths.Moving as e:
         raise OSError(f"the state folder is being moved ({e})") from None
+
+
+def clear_admin_wanted() -> None:
+    """`ssh-admin-wanted` 표시를 지운다. 없으면 조용하고 지우지 못하면 `OSError` 다."""
+    from remote_ci_monitor import leave_ssh_flag
+
+    try:
+        leave_ssh_flag.flag_path().unlink(missing_ok=True)
+    except paths.Moving as e:
+        raise OSError(f"the state folder is being moved ({e})") from None
+
+
+def _worker_config() -> Path | None:
+    found = paths.config_dir(name="worker.toml") / "worker.toml"
+    return found if found.is_file() else None
 
 
 def record_reverted() -> None:
@@ -4323,6 +4342,52 @@ def _revert_network(args: argparse.Namespace, world: World) -> int:
     return EXIT_FAILED
 
 
+def _apply_ssh_key(args: argparse.Namespace, world: World) -> int:
+    """`rcm setup --apply-ssh-key`(M17 §4.4 RE2 · WM167 · WM178) — 관리자 계정의 SSH 키는 승격해야
+    고치므로, 승격된 단계에 「메인에서 지금 키를 받아 관리자 키 파일의 rcm 줄을 바꿔라」 하나만
+    맡긴다. 확인 화면(지문 · 메인 · 계정)과 기록한 계정 검사는 승격된 쪽이 한다. 되면 표시
+    (`ssh-admin-wanted`)를 지운다. 이미 승격된 창이면 여기서 하고 아니면 UAC 를 한 번 띄운다."""
+    if world.platform != "win32":
+        _say(world, "rcm: --apply-ssh-key is for Windows — SSH keys of other systems need no step")
+        return EXIT_USAGE
+    plain = build_parser().parse_args(["--apply-ssh-key"])
+    given = sorted(
+        "--" + dest.replace("_", "-")
+        for dest, value in vars(args).items()
+        if dest != "apply_ssh_key" and value != getattr(plain, dest, value)
+    )
+    if given:
+        _say(world, f"rcm: --apply-ssh-key takes no other option ({', '.join(given)})")
+        return EXIT_USAGE
+    config = world.worker_config()
+    if config is None:
+        _say(world, "rcm: there is no worker configuration for this account; nothing to apply")
+        return EXIT_FAILED
+    spec = elevated.AdminKeySpec(action="fetch", config=str(config))
+    request = elevated.Request(
+        run_id=secrets.token_hex(16), user_sid="", mode="key", admin_key=spec
+    )
+    try:
+        outcome = world.run_here(request) if world.is_elevated() else world.elevate(request)
+    except KeyboardInterrupt:
+        _say(world, "\nrcm: interrupted — the administrator step may have finished")
+        return EXIT_INTERRUPTED
+    for line in outcome.lines:
+        _say(world, line)
+    if outcome.code != 0:  # mutcheck: win-apply-key-clears-mark-on-failure
+        return EXIT_FAILED
+    try:  # 키가 들어간 것이 확인된 뒤에만 표시를 지운다
+        world.clear_admin_wanted()
+    except OSError as e:
+        _say(
+            world,
+            f"rcm: the key is in place, but the mark ssh-admin-wanted could not be deleted "
+            f"({_one_line(e)}) — delete it yourself",
+        )
+        return EXIT_FAILED
+    return EXIT_OK
+
+
 def _prepare(args: argparse.Namespace, world: World) -> int:
     """`rcm setup --prepare main|worker`(M17 PR8 D1) — 메인 교체에 Windows 가 낄 때 교체가 승인을
     받지 않도록 승격된 단계가 미리 대기 작업(`--standby`)을 등록하고 서버 포트의 방화벽 규칙을
@@ -4427,6 +4492,8 @@ def run(args: argparse.Namespace, world: World, _redo: _Redo | None = None) -> i
     탄다 — 메인이 되었다는 말은 쓴 뒤에만 한다."""
     if getattr(args, "revert_network", False):
         return _revert_network(args, world)
+    if getattr(args, "apply_ssh_key", False):
+        return _apply_ssh_key(args, world)
     if getattr(args, "prepare", None):
         return _prepare(args, world)
     plan: Plan | None = None
