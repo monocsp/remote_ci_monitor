@@ -41441,6 +41441,26 @@ MUTANTS = (
             "test_r3_med_r2_5_an_unrelated_folder_in_the_new_root_does_not_schedule_a_move_wm118",
         ),
     ),
+    Mutant(
+        # R4 HIGH-R3-1 — 멈춘 뒤 뜬 새 워커를 다시 끝낸다
+        name='win-worker-restart-ends-the-new-worker',
+        path='src/remote_ci_monitor/elevated.py',
+        old='if restart and label in self.quiesced and state == "Running":',
+        new='if False:',
+        tests=(
+            'tests/test_m17_pr9_round6_elevated.py::test_r4_high_r3_1_a_replacement_that_started_by_itself_is_not_ended_again',
+        ),
+    ),
+    Mutant(
+        # R4 HIGH-R3-1 — 바꾸지 않는 재시작이 쉬는지 보지 않는다
+        name='win-worker-restart-without-idle',
+        path='src/remote_ci_monitor/elevated.py',
+        old='if restart and state == "Running" and not label.endswith(".server"):',
+        new='if False:',
+        tests=(
+            'tests/test_m17_pr9_round6_elevated.py::test_r4_high_r3_1_a_restart_of_an_unchanged_busy_worker_waits_for_it_to_rest',
+        ),
+    ),
 )
 
 

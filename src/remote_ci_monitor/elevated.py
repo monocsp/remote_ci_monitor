@@ -710,6 +710,7 @@ class _Run:
         #: 옮기기가 꺼 둔 채 둔 작업 — 작업 단계가 최종 등록으로 켠다. 꺼져 있다는 것만 다른 같은
         #: 작업으로 본다(C1)
         self.deferred_off: set[str] = set()
+        self.quiesced: set[str] = set()  # 옛 워커를 멈춘 것을 본 작업 — 뒤에 도는 것은 새 워커다
 
     # 말하기
 
@@ -1529,6 +1530,7 @@ class _Run:
                 )
             if replaced and spec.role == "worker":  # mutcheck: win-worker-replaced-without-idle
                 self.quiesce_worker(label)
+                self.quiesced.add(label)
             self.register(label, xml, wanted, existed)
         if prepare:  # mutcheck: win-prepared-task-is-started
             # 등록해 두기만 한다 — 시작은 메인 교체가 사용자 권한으로 한다(D1)
@@ -1623,6 +1625,18 @@ class _Run:
         pending = self.restart_pending(label)  # 앞선 실행이 다시 띄우다 만 것(N4)
         restart = existed and (replaced or self.port_changed or self.req.restart or pending)
         state = self.state_of(label)
+        if restart and label in self.quiesced and state == "Running":
+            # 옛 워커는 멈춘 것을 읽었다 — 지금 도는 것은 등록이 띄운 새 워커이니 다시 끝내지 않는다
+            self.out.tasks[label] = "running"
+            self.set_pending(label, False)
+            return
+        if restart and state == "Running" and not label.endswith(".server"):
+            # 바꾸지 않고 다시 띄우는 워커도 쉬는 것을 보고 멈춘다
+            self.quiesce_worker(label)
+            self.quiesced.add(label)
+            if self.state_of(label) == "Disabled":
+                self.world.task_set_enabled(label, True)
+            state = self.state_of(label)
         if state == "Running" and not restart:
             self.out.tasks[label] = "running"
             self.set_pending(label, False)
