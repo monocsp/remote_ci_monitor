@@ -41324,6 +41324,33 @@ MUTANTS = (
             "token_wm167",
         ),
     ),
+    Mutant(
+        # R3 N2 — 프로필 경로의 다른 % 변수도 사용자 환경으로 푼다
+        name="win-profile-path-expands-any-variable",
+        path="src/remote_ci_monitor/winapi.py",
+        old='    if "%" in out:\n        raise OSError("the',
+        new='    out = os.path.expandvars(out)\n    if False:\n        raise OSError("the',
+        tests=("tests/test_m17_pr9_round5_profile.py::test_r3_n2_any_other_percent_is_refused",),
+    ),
+    Mutant(
+        # R3 N2 — `%SystemDrive%` 를 시스템이 아닌 환경 변수로 푼다
+        name="win-profile-path-system-drive-from-the-environment",
+        path="src/remote_ci_monitor/winapi.py",
+        old='    swaps = {"%systemdrive%": drive,',
+        new='    swaps = {"%systemdrive%": os.environ.get("SystemDrive", drive),',
+        tests=(
+            "tests/test_m17_pr9_round5_profile.py::"
+            "test_r3_n2_the_system_variables_are_expanded_from_the_system_not_the_environment",
+        ),
+    ),
+    Mutant(
+        # R3 N2 — 상대 경로도 받는다
+        name="win-profile-path-relative-accepted",
+        path="src/remote_ci_monitor/winapi.py",
+        old="    if not ntpath.isabs(out) or not ntpath.splitdrive(out)[0]:\n",
+        new="    if False:\n",
+        tests=("tests/test_m17_pr9_round5_profile.py::test_r3_n2_a_relative_path_is_refused",),
+    ),
 )
 
 

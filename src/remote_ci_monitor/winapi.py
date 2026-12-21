@@ -449,7 +449,20 @@ def profile_path(sid: str) -> str:
         value, kind = winreg.QueryValueEx(handle, "ProfileImagePath")
     if kind not in (winreg.REG_SZ, winreg.REG_EXPAND_SZ) or not isinstance(value, str) or not value:
         raise OSError("no profile path")
-    return os.path.expandvars(value) if kind == winreg.REG_EXPAND_SZ else value
+    return expand_profile(value, ntpath.dirname(system_folder().rstrip("\\")))
+
+
+def expand_profile(value: str, system_root: str) -> str:
+    """프로필 경로의 `%SystemDrive%` · `%SystemRoot%` 만 시스템이 준 값으로 풀고 다른 `%` 는
+    거부한다 — 사용자가 바꿀 수 있는 환경 변수는 보지 않는다. 풀린 경로는 절대여야 한다(N2)."""
+    drive = ntpath.splitdrive(system_root)[0]
+    swaps = {"%systemdrive%": drive, "%systemroot%": system_root}
+    out = re.sub(r"%[^%]*%", lambda m: swaps.get(m.group(0).casefold(), m.group(0)), value)
+    if "%" in out:
+        raise OSError("the profile path uses a variable other than SystemDrive or SystemRoot")
+    if not ntpath.isabs(out) or not ntpath.splitdrive(out)[0]:
+        raise OSError("the profile path is not absolute")
+    return out
 
 
 # ── 파일과 접근 목록 ──────────────────────────────────────────────────────────
