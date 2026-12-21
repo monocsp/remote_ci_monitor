@@ -16,6 +16,7 @@ import dataclasses
 import functools
 import ntpath
 import os
+import re
 import sys
 from ctypes import POINTER, byref, c_int32, c_size_t, c_uint32, c_uint64, c_void_p, c_wchar_p
 from typing import Any
@@ -419,6 +420,24 @@ def long_paths_enabled() -> bool:
             return winreg.QueryValueEx(key, "LongPathsEnabled")[0] == 1
     except OSError:
         return False
+
+
+def profile_path(sid: str) -> str:
+    """이 SID 계정의 프로필 폴더 — 환경 변수가 아니라 `ProfileList` 레지스트리에서 읽는다.
+    승격된 쪽이 사용자 환경을 믿지 않고 사용자의 폴더를 찾는 길이다(M17 PR9b R2). 못 읽으면
+    `OSError`."""
+    if sys.platform != "win32":
+        raise OSError("not Windows")
+    import winreg
+
+    if not re.fullmatch(r"S-1-[0-9-]{1,100}", sid):
+        raise OSError("not a SID")
+    key = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList" + "\\" + sid
+    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key) as handle:
+        value, kind = winreg.QueryValueEx(handle, "ProfileImagePath")
+    if kind not in (winreg.REG_SZ, winreg.REG_EXPAND_SZ) or not isinstance(value, str) or not value:
+        raise OSError("no profile path")
+    return os.path.expandvars(value) if kind == winreg.REG_EXPAND_SZ else value
 
 
 # ── 파일과 접근 목록 ──────────────────────────────────────────────────────────

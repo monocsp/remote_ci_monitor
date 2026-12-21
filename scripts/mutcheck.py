@@ -39874,6 +39874,33 @@ MUTANTS = (
             "test_wm138_the_elevated_side_reads_the_record_and_nothing_a_user_can_write",
         ),
     ),
+    # ── M17 PR9b 검증 1라운드(P2-2) ──────────────────────────────────────────────
+    Mutant(
+        # R2 H16 WM56 — 같은 이름의 작업을 바꾸는 조건이 인자를 보지 않는다
+        # (13.15 는 프로그램 경로만 다를 때)
+        name="win-rc15-replaces-on-argument-difference",
+        path="src/remote_ci_monitor/elevated.py",
+        old=(
+            "            and tuple(found.arguments) == tuple(wanted.arguments)\n"
+            "            and found.command.strip().casefold() != wanted.command.strip().casefold()\n"  # noqa: E501
+        ),
+        new="",
+        tests=(
+            "tests/test_m17_pr9_round2.py::"
+            "test_r2_h16_a_task_that_differs_only_in_the_arguments_is_not_replaced_wm56",
+        ),
+    ),
+    Mutant(
+        # R2 H16 WM56 — 옛 프로그램이 rcm 자신의 Programs 폴더 아래인지 보지 않는다
+        name="win-rc15-replaces-a-program-outside-rcm",
+        path="src/remote_ci_monitor/elevated.py",
+        old="        return self.under_programs(found.command)\n",
+        new="        return True\n",
+        tests=(
+            "tests/test_m17_pr9_round2.py::"
+            "test_r2_h16_a_program_outside_rcms_tree_is_not_replaced_wm56",
+        ),
+    ),
 )
 
 

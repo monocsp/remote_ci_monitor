@@ -87,6 +87,10 @@ class FakeWorld:
         #: 등록하는 순간 `RegistrationTrigger` 가 시작시킨 작업 — 스케줄러가 하는 일(M17 PR8 R4)
         self.trigger_started: list[str] = []
 
+    def program_roots(self, sid: str) -> tuple[str, ...]:
+        """rcm 이 자기 파이썬을 두는 `Programs\\rcm` — 요청한 사용자의 프로필 아래(M17 PR9b R2)"""
+        return (r"C:\Users\me\AppData\Local\Programs\rcm",)
+
     def _maybe(self, op: str) -> None:
         if op in self.fail:
             raise self.fail[op]
@@ -413,14 +417,24 @@ OTHER_CONFIG = (
 )
 
 
-def test_rc15_a_task_of_rcm_whose_arguments_differ_is_replaced_when_the_installer_asks(pd, sec):
+OLD_PYTHONW = r"C:\Users\me\AppData\Local\Programs\rcm\venv\Scripts\pythonw.exe"
+
+
+def test_rc15_a_task_of_rcm_whose_program_differs_is_replaced_when_the_installer_asks(pd, sec):
     world = FakeWorld()
-    world.tasks[SERVER] = the_task_xml(arguments=OTHER_CONFIG)
+    world.tasks[SERVER] = the_task_xml(command=OLD_PYTHONW)
     out = go(pd, world, request(tasks=(spec(replace=True),)))
     assert out.code == 0, out.lines
     (call,) = world.ops("task_create")
     assert call[2] is True
-    assert core.task_facts(world.tasks[SERVER]).arguments == spec().arguments
+    assert core.task_facts(world.tasks[SERVER]).command == PYTHONW
+
+
+def test_rc15_a_task_whose_arguments_differ_is_not_replaced_even_when_asked(pd, sec):
+    world = FakeWorld()
+    world.tasks[SERVER] = the_task_xml(arguments=OTHER_CONFIG)
+    out = go(pd, world, request(tasks=(spec(replace=True),)))
+    assert out.code == 1 and not world.ops("task_create")
 
 
 def test_rc15_without_the_flag_a_differing_task_is_still_refused(pd, sec):

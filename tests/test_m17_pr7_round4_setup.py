@@ -309,11 +309,20 @@ def test_m2_a_task_that_differs_in_more_than_the_program_is_not_the_same_task(pd
     assert word in "\n".join(out.lines)
 
 
-def test_m2_an_argument_only_difference_is_the_only_one_the_keeper_replace_covers(pd, sec):
+def test_m2_a_program_only_difference_is_the_only_one_the_keeper_replace_covers(pd, sec):
+    world = FakeWorld()
+    world.tasks[SERVER] = the_task_xml(
+        command=r"C:\Users\me\AppData\Local\Programs\rcm\venv\Scripts\pythonw.exe"
+    )
+    out = go(pd, world, request(tasks=(spec(replace=True),)))
+    assert out.code == 0 and world.ops("task_create"), out.lines
+
+
+def test_m2_an_argument_only_difference_is_not_replaced(pd, sec):
     world = FakeWorld()
     world.tasks[SERVER] = edited("server.toml", "other.toml")
     out = go(pd, world, request(tasks=(spec(replace=True),)))
-    assert out.code == 0 and world.ops("task_create"), out.lines
+    assert out.code == 1 and not world.ops("task_create"), out.lines
 
 
 def test_m2_arguments_and_disabled_triggers_together_are_not_replaced(pd, sec):

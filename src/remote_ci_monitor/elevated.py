@@ -25,6 +25,7 @@ import dataclasses
 import hashlib
 import hmac
 import json
+import ntpath
 import os
 import re
 import subprocess
@@ -1483,16 +1484,43 @@ class _Run:
 
         self.store.update(edit)
 
-    @staticmethod
-    def is_our_keeper(found: core.TaskFacts, wanted: core.TaskFacts, words: list[str]) -> bool:
-        """같은 프로그램 · 같은 계정의 rcm 열쇠지기 작업이고 인자만 다르다."""
+    def is_our_keeper(
+        self, found: core.TaskFacts, wanted: core.TaskFacts, words: list[str]
+    ) -> bool:
+        """rcm 의 열쇠지기 작업이고 **프로그램 경로만** 다르다(§13.15 RC15): 인자 목록은 그대로이고
+        (인자가 다르면 다른 설정을 쓰는 서버일 수 있다) 옛 프로그램은 rcm 자신의 `Programs\\rcm`
+        아래 파이썬이다. 새 프로그램으로 바꾸는 업그레이드만 이 길을 탄다."""
         head = ("-m", core.KEEPER_MODULE)
-        return (
+        if not (
             words == ["program"]
-            and found.command.strip().casefold() == wanted.command.strip().casefold()
-            and found.arguments[:2] == head
-            and wanted.arguments[:2] == head
-        )
+            and tuple(found.arguments) == tuple(wanted.arguments)
+            and found.command.strip().casefold() != wanted.command.strip().casefold()
+            and tuple(found.arguments[:2]) == head
+            and tuple(wanted.arguments[:2]) == head
+        ):
+            return False
+        return self.under_programs(found.command)
+
+    def under_programs(self, command: str) -> bool:
+        """`command` 가 이 사용자의 rcm 파이썬 폴더(`Programs\\rcm\\venv` 나
+        `Programs\\rcm\\versions\\<판>\\venv`) 아래인가. 뿌리는 요청한 SID 의 프로필에서 읽는다 —
+        사용자가 쓸 수 있는 환경을 믿지 않는다."""
+        sid = self.req.user_sid
+        roots = self.read(lambda: self.world.program_roots(sid), "cannot find rcm's folder")
+        have = ntpath.normcase(ntpath.normpath(command.strip()))
+        for root in roots:
+            base = ntpath.normcase(ntpath.normpath(root))
+            if not ntpath.isabs(base):
+                continue
+            rest = have[len(base) + 1 :] if have.startswith(base + "\\") else None
+            if rest is None:
+                continue
+            parts = rest.split("\\")
+            if parts[0] == "venv" and len(parts) > 1:
+                return True
+            if parts[0] == "versions" and len(parts) > 3 and parts[1] and parts[2] == "venv":
+                return True
+        return False
 
     def sid_of(self, user: str) -> str:
         if _SID.fullmatch(user):
@@ -1818,6 +1846,10 @@ class RealWorld(winnet.Real):
 
     def account_sid(self, name: str) -> str:
         return winapi.account_sid(name)
+
+    def program_roots(self, sid: str) -> tuple[str, ...]:
+        """이 SID 계정의 `Programs\rcm` — 프로필은 `ProfileList` 에서 읽는다(환경 변수 아님)."""
+        return (ntpath.join(winapi.profile_path(sid), "AppData", "Local", "Programs", "rcm"),)
 
     def sleep(self, seconds: float) -> None:
         time.sleep(seconds)
