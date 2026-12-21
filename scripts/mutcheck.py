@@ -41648,8 +41648,8 @@ MUTANTS = (
     Mutant(
         name="win-quiesce-trusts-a-disabled-task",
         path="src/remote_ci_monitor/elevated.py",
-        old='if state == "Disabled" and win_move.alive(_MoveWorld(self, self.world), label) is not False:',
-        new="if False:",
+        old='if state == "Disabled" and win_move.alive(',
+        new="if False and win_move.alive(",
         tests=(
             "tests/test_m17_pr9_round6_elevated.py::"
             "test_r4_s_med_1_a_disabled_task_with_a_live_instance_is_not_treated_as_stopped",
