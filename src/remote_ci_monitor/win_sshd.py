@@ -140,10 +140,8 @@ def run(world: Any, record: Record, user: str) -> Result:
         # 규칙을 좁히는 것이 어떤 시작보다 먼저다 — 처음 한 번 띄울 때도 개인 · 도메인 망뿐이다(D1)
         if not _narrow(world, res):
             return _fail_safe(world, saved, res)
-        if world.read("sshd_config") is None:
-            world.service_start()
-            world.service_stop()
-            res.changed.append("started sshd once so that it writes its settings file")
+        # 처음 띄우기 전에 설정과 키 전용 정책을 놓는다 — 서비스를 한 번 띄워 설정이 생기게 하지
+        # 않는다(그 사이 비밀번호를 받는 수신기가 열린다, R6)
         if world.read("sshd_config") is None:
             default = world.read("sshd_config_default")
             if default is None:
@@ -153,7 +151,9 @@ def run(world: Any, record: Record, user: str) -> Result:
         saved = (world.read("sshd_config"), world.read(CONF))
         _write_conf(world, saved[0], res)
         res.wrote = True
-        if not _verify(world, user, res):  # 키 전용이라고 확인되기 전에는 다시 띄우지 않는다
+        world.generate_host_keys()  # `sshd -T` 는 호스트 키가 있어야 돈다 — 서비스를 띄우지 않고 만든다
+        res.changed.append("made sure sshd has its host keys")
+        if not _verify(world, user, res):  # 키 전용이라고 확인되기 전에는 띄우지 않는다
             return _fail_safe(world, saved, res)
         world.service_restart()
         world.service_auto()
@@ -167,13 +167,14 @@ def run(world: Any, record: Record, user: str) -> Result:
 
 
 def _narrow(world: Any, res: Result) -> bool:
-    """규칙을 개인 · 도메인으로 좁히고 **바꾼 뒤의 범주를 읽어** 확인한다. 규칙이 없으면 받는 쪽이
-    막혀 있다(기본 거부) — 그렇다고 말하고 이어 간다."""
+    """규칙을 개인 · 도메인으로 좁히고 **바꾼 뒤의 범주를 읽어** 확인한다. 규칙이 없거나 확인할 수
+    없으면 실패다 — 노출이 어디까지인지 보장할 수 없는 채로 띄우지 않는다(R6)."""
     if not world.narrow_firewall():
         res.lines.append(
-            "the firewall rule OpenSSH-Server-In-TCP was not found; it was not narrowed"
+            "the firewall rule OpenSSH-Server-In-TCP was not found, so rcm cannot limit who can "
+            "reach sshd; sshd was not started"
         )
-        return True
+        return False
     seen = world.firewall_profile()
     if _profiles(seen) != {"private", "domain"}:
         res.lines.append(

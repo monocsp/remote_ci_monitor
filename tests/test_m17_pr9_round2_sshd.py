@@ -26,7 +26,8 @@ def test_r2_h17_nothing_is_restarted_or_made_automatic_before_the_policy_is_veri
     assert win_sshd.run(world, Rec().handle(), USER).ok
     calls = world.calls
     assert calls.index("effective") < calls.index("service_restart") < calls.index("service_auto")
-    assert calls.index("narrow_firewall") < calls.index("service_start")
+    assert calls.index("narrow_firewall") < calls.index("service_restart")  # 어떤 시작보다 앞(R6)
+    assert "service_start" not in calls  # 정책이 놓이기 전에 한 번 띄워 보지 않는다
 
 
 def test_r2_h17_a_password_policy_stops_sshd_and_never_makes_it_automatic_wm164():

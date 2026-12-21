@@ -140,9 +140,9 @@ def test_r4_g1_a_new_sshd_is_narrowed_then_started_then_key_only_then_automatic_
     res = win_sshd.run(pc.sshd, records.record, "me")
     assert res.ok and res.wrote, res.lines
     kinds = pc.boundary.kinds()
-    # 규칙을 좁히는 것이 어떤 시작보다 먼저다
-    assert kinds.index("Set-NetFirewallRule") < kinds.index("Start-Service")
-    assert kinds.index("Start-Service") < kinds.index("Stop-Service")
+    # 규칙을 좁히는 것이 어떤 시작보다 먼저이고 설정을 놓은 뒤에야 처음 뜬다(R6, P2-5)
+    assert "Start-Service" not in kinds and "Stop-Service" not in kinds
+    assert kinds.index("Set-NetFirewallRule") < kinds.index("Restart-Service")
     assert kinds.index("Restart-Service") < kinds.index("Set-Service")
     assert records.value == {"state": "installed", "before": "absent"}
     # 진짜 파일: Include 는 전역 구역(첫 Match 앞)에 있고 줄바꿈은 파일의 것(CRLF)이다
@@ -155,7 +155,7 @@ def test_r4_g1_a_new_sshd_is_narrowed_then_started_then_key_only_then_automatic_
 
 def test_r4_g1_sshd_t_runs_the_system_program_with_a_clean_environment_wm179(pc):
     win_sshd.run(pc.sshd, Records().record, "me")
-    (call,) = pc.ran
+    call = next(c for c in pc.ran if c["argv"][1:2] == ["-T"])
     assert call["argv"][0] == str(pc.system / "OpenSSH" / "sshd.exe")
     assert call["argv"][1:3] == ["-T", "-C"] and "user=me" in call["argv"][3]
     assert call["env"] == {"PATH": str(pc.system)}  # 이 창의 환경을 물려주지 않는다

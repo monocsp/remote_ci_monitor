@@ -262,6 +262,9 @@ class SshdWorld:
     def service_restart(self) -> None:
         self.calls.append("service_restart")
 
+    def generate_host_keys(self) -> None:
+        self.calls.append("host_keys")
+
     def service_auto(self) -> None:
         self.calls.append("service_auto")
 

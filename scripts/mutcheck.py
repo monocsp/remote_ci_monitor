@@ -40062,7 +40062,7 @@ MUTANTS = (
         # R2 H17 WM164 — 키 전용이라고 확인하기 전에 sshd 를 다시 띄우고 자동 시작으로 바꾼다
         name="win-sshd-restarted-before-verified",
         path="src/remote_ci_monitor/win_sshd.py",
-        old="        if not _verify(world, user, res):  # 키 전용이라고 확인되기 전에는 다시 띄우지 않는다\n            return _fail_safe(world, saved, res)\n        world.service_restart()\n        world.service_auto()\n",  # noqa: E501
+        old="        if not _verify(world, user, res):  # 키 전용이라고 확인되기 전에는 띄우지 않는다\n            return _fail_safe(world, saved, res)\n        world.service_restart()\n        world.service_auto()\n",  # noqa: E501
         new="        world.service_restart()\n        world.service_auto()\n        if not _verify(world, user, res):\n            return _fail_safe(world, saved, res)\n",  # noqa: E501
         tests=(
             "tests/test_m17_pr9_round2_sshd.py::"
@@ -41233,6 +41233,39 @@ MUTANTS = (
         tests=(
             "tests/test_m17_pr9_round5_installer.py::"
             "test_r3_med_r2_6_a_pending_upgrade_journal_is_recovered_before_the_role_is_chosen_med10",
+        ),
+    ),
+    Mutant(
+        # R6 HIGH-17 WM179 — 정책을 확인하기 전에 sshd 를 한 번 띄운다
+        name="win-sshd-started-before-the-policy-is-verified",
+        path="src/remote_ci_monitor/win_sshd.py",
+        old="        world.generate_host_keys()  #",
+        new="        world.service_start()  #",
+        tests=(
+            "tests/test_m17_pr9_round5_sshd.py::"
+            "test_r3_high_17_sshd_is_not_started_before_the_key_only_policy_is_verified_wm179",
+        ),
+    ),
+    Mutant(
+        # R6 HIGH-17 WM179 — 호스트 키를 만들지 않아 `sshd -T` 가 돌 수 없다
+        name="win-sshd-host-keys-not-made",
+        path="src/remote_ci_monitor/win_sshd.py",
+        old="        world.generate_host_keys()  #",
+        new="        pass  #",
+        tests=(
+            "tests/test_m17_pr9_round5_sshd.py::"
+            "test_r3_high_17_the_host_keys_are_made_before_sshd_t_needs_them_wm179",
+        ),
+    ),
+    Mutant(
+        # R6 HIGH-17 WM179 — 방화벽 규칙이 없어도 그대로 띄운다
+        name="win-sshd-missing-firewall-rule-passes",
+        path="src/remote_ci_monitor/win_sshd.py",
+        old='            "reach sshd; sshd was not started"\n        )\n        return False\n',
+        new='            "reach sshd; sshd was not started"\n        )\n        return True\n',
+        tests=(
+            "tests/test_m17_pr9_round5_sshd.py::"
+            "test_r3_high_17_a_missing_firewall_rule_is_a_failure_and_sshd_stays_stopped_wm179",
         ),
     ),
 )

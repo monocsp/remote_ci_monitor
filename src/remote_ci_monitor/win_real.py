@@ -187,6 +187,21 @@ class Sshd:
     def service_restart(self) -> None:
         self._service("Restart-Service sshd")
 
+    def generate_host_keys(self) -> None:
+        """`ssh-keygen -A` — 시스템 OpenSSH 폴더의 프로그램을 깨끗한 환경으로(A1). 이미 있는 키는
+        건드리지 않는다. 서비스는 띄우지 않는다."""
+        done = subprocess.run(
+            [str(self.system / "OpenSSH" / "ssh-keygen.exe"), "-A"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=60,
+            check=False,
+            env=winapi.clean_environment(),
+            creationflags=winapi.CREATE_NO_WINDOW,
+        )
+        if done.returncode != 0:
+            raise OSError("ssh-keygen -A failed")
+
     def service_auto(self) -> None:
         self._service("Set-Service sshd -StartupType Automatic")
 

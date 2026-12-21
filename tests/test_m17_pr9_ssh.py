@@ -80,7 +80,7 @@ def test_wm155_a_missing_sshd_config_is_made_and_a_second_run_keeps_one_include(
     if have:
         assert text.startswith("Include rcm.conf\r\n")  # 파일의 줄바꿈을 따른다
     else:
-        assert "service_start" in world.calls and "write:sshd_config" in world.calls
+        assert "service_start" not in world.calls and "write:sshd_config" in world.calls
 
 
 def test_wm155_an_include_that_is_already_there_is_not_added_again():
@@ -147,7 +147,7 @@ def test_wm104_the_rule_the_feature_makes_is_narrowed_to_private_and_domain():
     missing = SshdWorld()
     missing.rule = False
     out = win_sshd.run(missing, Rec().handle(), USER)
-    assert out.ok and any("OpenSSH-Server-In-TCP" in line for line in out.lines)
+    assert not out.ok and any("OpenSSH-Server-In-TCP" in line for line in out.lines)  # R6
 
 
 def test_an_sshd_that_cannot_be_read_stops_before_anything_is_written():
