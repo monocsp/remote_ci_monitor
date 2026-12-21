@@ -55,6 +55,7 @@ def _hold_world(iw, monkeypatch, command):
     monkeypatch.setattr(iw.net, "task_state", lambda label: "Disabled")
     monkeypatch.setattr(install.SYSTEM, "run", lambda argv, **kw: ran.append(argv))
     monkeypatch.setattr(install, "_stopped", lambda label: True)
+    monkeypatch.setattr(install, "_schtasks_argv", lambda *a: ["schtasks", *a])
     up = win_installer_real.UpgradeWorld(iw, _plan_request(iw), "1.0.0", "1.1.0")
     return up, ran
 
@@ -76,4 +77,4 @@ def test_r4_high_15_hold_task_disables_rcms_own_server_task(iw, monkeypatch):
     own = str(win_installer_real.version_python(iw.root, "1.0.0"))
     up, ran = _hold_world(iw, monkeypatch, own)
     assert up.hold_task() is True
-    assert ran  # 끄기와 끝내기를 불렀다(명령 줄의 꼴은 OS 마다 다르다)
+    assert any("/DISABLE" in " ".join(a) for a in ran)
