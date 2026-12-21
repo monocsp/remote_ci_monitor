@@ -40029,8 +40029,8 @@ MUTANTS = (
         # R2 MED-14 WM157 — 기록한 짝이 아니라 rcm 처럼 보이는 첫 줄을 뺀다
         name="win-key-removes-the-first-rcm-line",
         path="src/remote_ci_monitor/admin_key.py",
-        old='        old = sf.find_line(text or "", pair_id)\n',
-        new='        old = sf.find_line(text or "")\n',
+        old='        span = managed_span(text or "", pair_id, fingerprint)\n',
+        new='        span = managed_span(text or "")\n',
         tests=(
             "tests/test_m17_pr9_round2_key.py::"
             "test_r2_m14_the_removal_takes_the_recorded_pair_not_the_first_rcm_looking_line_wm157",
@@ -41164,6 +41164,42 @@ MUTANTS = (
         tests=(
             "tests/test_m17_pr9_round5_fetch.py::"
             "test_r3_high_r2_5_the_installer_commits_the_pending_state_after_the_key_was_written_wm167",
+        ),
+    ),
+    Mutant(
+        # R4 HIGH-R2-6 WM157 — CRLF 로 저장된 rcm 줄을 알아보지 못한다
+        name="win-key-crlf-line-not-recognised",
+        path="src/remote_ci_monitor/admin_key.py",
+        old='        body = raw[:-1] if raw.endswith("\\r") else raw\n',
+        new="        body = raw\n",
+        tests=(
+            "tests/test_m17_pr9_round5_key.py::"
+            "test_r3_high_r2_6_the_managed_line_is_removed_with_either_line_ending_wm157",
+        ),
+    ),
+    Mutant(
+        # R4 HIGH-R2-6 WM157 — 기록한 지문이 아닌 같은 짝의 줄도 뺀다
+        name="win-key-remove-ignores-the-fingerprint",
+        path="src/remote_ci_monitor/admin_key.py",
+        old=(
+            "            and (fingerprint is None or "
+            "sf.key_fingerprint(got.public_key) == fingerprint)\n"
+        ),
+        new="            and True\n",
+        tests=(
+            "tests/test_m17_pr9_round5_key.py::"
+            "test_r3_high_r2_6_a_line_of_the_pair_with_another_fingerprint_is_left_alone_wm157",
+        ),
+    ),
+    Mutant(
+        # R4 HIGH-R2-6 WM157 — 뺀 줄이 아직 보이는데도 성공으로 센다
+        name="win-key-remove-absence-unverified",
+        path="src/remote_ci_monitor/admin_key.py",
+        old="    if managed_span(back, pair_id, fingerprint) is not None or guarded is not True:\n",
+        new="    if guarded is not True:\n",
+        tests=(
+            "tests/test_m17_pr9_round5_key.py::"
+            "test_r3_high_r2_6_a_line_still_there_after_the_write_keeps_the_record_wm157",
         ),
     ),
 )

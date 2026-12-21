@@ -1080,6 +1080,13 @@ class _Run:
         pair = item.get("pair_id") if isinstance(item, dict) else None
         return pair if isinstance(pair, str) else None
 
+    def recorded_fingerprint(self) -> str | None:
+        """`installed.json` 에 적힌 관리자 키의 지문(R4) — 빼는 줄은 이 키의 줄이다."""
+        ssh = self.store.snapshot().get("ssh")
+        item = ssh.get("admin_key") if isinstance(ssh, dict) else None
+        fingerprint = item.get("fingerprint") if isinstance(item, dict) else None
+        return fingerprint if isinstance(fingerprint, str) else None
+
     @staticmethod
     def config_is_the_requesters(config: str, profile: str) -> bool:
         """키를 받아 올 설정은 요청한 계정의 프로필 안의 `worker.toml` 이다(A13) — 승격된 쪽은
@@ -1118,7 +1125,7 @@ class _Run:
         elif spec.action == "set":
             key = spec.key()
         res = (
-            akey.remove(world, self.recorded_pair())
+            akey.remove(world, self.recorded_pair(), self.recorded_fingerprint())
             if spec.action == "remove"
             else akey.apply(world, key)
         )

@@ -156,17 +156,39 @@ def _why(error: BaseException) -> str:
     return str(error) or type(error).__name__
 
 
-def remove(world: Any, pair_id: str | None = None) -> Result:
-    """rcm 줄만 뺀다 — 설치기를 다시 실행하면 남은 줄이 빠진다(WM157). 다른 줄은 그대로다. `pair_id`
-    가 있으면(기록한 짝) 그 짝의 줄만 뺀다 — rcm 처럼 보이는 첫 줄이 아니다(MED-14)."""
+def managed_span(
+    text: str, pair_id: str | None = None, fingerprint: str | None = None
+) -> tuple[int, int] | None:
+    """기록한 짝 · 지문의 rcm 줄이 차지한 글자 범위 `[시작, 끝)`(그 줄의 줄바꿈까지). 줄은 LF 로
+    나누고 줄 끝의 CR 은 그 줄의 줄바꿈으로 센다 — CRLF 로 저장된 줄도 알아본다(R4). 없으면 None."""
+    start = 0
+    for raw in text.split("\n"):
+        end = start + len(raw)
+        has_newline = end < len(text)
+        body = raw[:-1] if raw.endswith("\r") else raw
+        got = sf.parse_line(body)
+        if (
+            got is not None
+            and (pair_id is None or got.pair_id == pair_id)
+            and (fingerprint is None or sf.key_fingerprint(got.public_key) == fingerprint)
+        ):
+            return start, end + (1 if has_newline else 0)
+        start = end + 1
+    return None
+
+
+def remove(world: Any, pair_id: str | None = None, fingerprint: str | None = None) -> Result:
+    """rcm 줄만 뺀다 — 설치기를 다시 실행하면 남은 줄이 빠진다(WM157). 다른 줄은 바이트 그대로다.
+    `pair_id` · `fingerprint` 가 있으면(기록한 것) 그 짝과 그 키의 줄만 뺀다 — rcm 처럼 보이는 첫
+    줄이 아니다(MED-14). 뺀 줄이 아직 보이면 성공이 아니다."""
     res = Result()
     try:
         text = world.read()
-        old = sf.find_line(text or "", pair_id)
-        if text is None or old is None:
+        span = managed_span(text or "", pair_id, fingerprint)
+        if text is None or span is None:
             res.lines.append("the administrators' key file has no rcm line")
             return res
-        updated = sf.remove_line(text, old)
+        updated = text[: span[0]] + text[span[1] :]
     except (OSError, ValueError) as e:
         res.ok = False
         res.lines.append(
@@ -192,7 +214,7 @@ def remove(world: Any, pair_id: str | None = None) -> Result:
             f"the rcm line was taken out, but the key file cannot be checked afterwards ({_why(e)})"
         )
         return res
-    if sf.find_line(back, pair_id) is not None or guarded is not True:
+    if managed_span(back, pair_id, fingerprint) is not None or guarded is not True:
         res.ok = False
         res.lines.append("the rcm line could not be taken out of the administrators' key file")
         return res
