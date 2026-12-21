@@ -12,6 +12,17 @@ from test_m17_pr8_live_script import BASH, SCRIPT
 pytestmark = pytest.mark.skipif(BASH is None, reason="no bash to run the script with")
 
 
+@pytest.fixture(autouse=True)
+def _no_production_home(tmp_path, monkeypatch):  # MAC1
+    """대본의 역할 스캔은 설정 탐색의 옛 자리 `~/.config/rcm` 도 본다. 운영 설정이 있는 컴퓨터
+    (맥미니)에서 실제 홈을 열지 않게 홈을 빈 폴더로 돌린다 — 「깨끗한 컴퓨터」 가 거기서도
+    깨끗하다."""
+    home = tmp_path / "no-production-home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+
+
 def port_gate(port: str) -> subprocess.CompletedProcess[str]:
     """대본에서 `M17_PORT` 를 읽는 부분만 — 폴더를 만들거나 찾기를 돌리기 전 — 그대로 돌린다."""
     text = SCRIPT.read_text(encoding="utf-8").replace("\r\n", "\n")

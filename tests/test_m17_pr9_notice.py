@@ -18,6 +18,8 @@ def local(tmp_path, monkeypatch):
     (root / paths.ROOT_NAME).mkdir(parents=True)
     monkeypatch.setenv("LOCALAPPDATA", str(root))
     monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
+    # 설정 탐색의 옛 자리 `~/.config/rcm` 이 운영 설정이 있는 컴퓨터(맥미니)에서 실제 홈을 열지 않게
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))  # MAC1
     monkeypatch.setattr(winapi, "IS_WINDOWS", True)
     monkeypatch.setattr(paths.winapi, "IS_WINDOWS", True)
     return root
