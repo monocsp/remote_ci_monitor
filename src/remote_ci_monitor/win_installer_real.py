@@ -790,11 +790,29 @@ class UpgradeWorld:
             return None
         return installed_version_of(xml, self.outer.root)
 
+    def task_is_ours(self, label: str) -> bool:
+        """서버 작업이 rcm 의 열쇠지기 줄이고 그 프로그램이 승인한 설치 자리의 판 폴더의 파이썬과
+        같다 — 아니면 끄거나 끝내지 않는다."""
+        try:
+            xml = self.outer.net.task_xml(label)
+            facts = core.task_facts(xml) if xml is not None else None
+        except (OSError, ValueError):
+            return False
+        version = installed_version_of(xml, self.outer.root)
+        line = core.keeper_line(facts.arguments) if facts is not None else None
+        if facts is None or version is None or line is None or line.role != "serve":
+            return False
+        mine = str(version_python(self.outer.root, version))
+        norm = lambda text: os.path.normcase(os.path.normpath(text))  # noqa: E731
+        return norm(facts.command) == norm(mine)
+
     def hold_task(self) -> bool:
         """서버 작업을 **꺼서** 부팅 · 방아쇠로 다시 뜨지 않게 하고 멈춘 것과 꺼진 것을 읽었으면
         참. 되돌리기가 쓰던 DB 를 옆으로 치우는 동안 새 판이 다시 뜨면 빈 DB 를 만들 수 있다(R3).
         다시 켜는 것은 옛 판으로 작업을 등록하는 승격 한 번이다."""
         label = LABELS["server"]
+        if not self.task_is_ours(label):  # 끄기 전에 rcm 이 등록한 작업인지 본다(HIGH-15)
+            return False
         with contextlib.suppress(OSError):
             install.SYSTEM.run(install._schtasks_argv("/Change", "/TN", label, "/DISABLE"))
         if not self.stop_task():

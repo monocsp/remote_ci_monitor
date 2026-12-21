@@ -88,6 +88,9 @@ class TaskSpec:
     """설치기만 켠다: 같은 프로그램의 rcm 작업이 인자만 다르면 바꾼다(RC15)."""
 
 
+_KEEPER_EXES = frozenset({"pythonw.exe", "python.exe"})
+
+
 class _TaskJudgement(NamedTuple):
     """`_Run.judge` 의 답 — 등록할 파일 · 있는 작업 · 다른 점 · 꺼져 있을 뿐인가 · 바꿀 것인가."""
 
@@ -1478,11 +1481,15 @@ class _Run:
         if words and prepare and found is not None and self.plain_form(spec, found):
             words = []  # 대기 줄이 아닌 같은 설정의 보통 지킴이 — 설정이 놓이면 같은 일을 한다
         # 옮기기가 이번 실행에서 꺼 둔 작업은 꺼져 있다는 것만 다르다 — 최종 등록이 켠다(C1)
-        off = found is not None and label in self.deferred_off and "settings" in words
+        # 되돌리기가 꺼 둔 서버 작업을 교체하는 요청(`replace`)도 꺼짐만 다른 것은 같게 본다
+        off = (
+            found is not None
+            and (label in self.deferred_off or spec.replace)
+            and "settings" in words
+            and self.only_off(found, wanted)
+        )
         if off:
-            assert found is not None
             words = [w for w in words if w != "settings"]
-            off = self.only_off(found, wanted)
         replace = False
         if found is not None and (words or off):
             twin = keeper_twins(  # mutcheck: win-elevated-twin-not-replaced
@@ -1744,10 +1751,17 @@ class _Run:
             if rest is None:
                 continue
             parts = rest.split("\\")
-            if parts[0] == "venv" and len(parts) > 1:
-                return True
-            if parts[0] == "versions" and len(parts) > 3 and parts[1] and parts[2] == "venv":
-                return True
+            # rcm 이 두는 프로그램은 `venv\Scripts\python(w).exe` 뿐이다 — 찾은 작업이 가리킨 다른
+            # 이름을 받아들이지 않는다(HIGH-15)
+            if parts[0] == "venv" and len(parts) == 3 and parts[1] == "scripts":
+                return parts[2] in _KEEPER_EXES
+            if (
+                parts[0] == "versions"
+                and len(parts) == 5
+                and parts[1]
+                and parts[2:4] == ["venv", "scripts"]
+            ):
+                return parts[4] in _KEEPER_EXES
         return False
 
     def sid_of(self, user: str) -> str:

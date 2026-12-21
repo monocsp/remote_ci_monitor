@@ -41595,6 +41595,36 @@ MUTANTS = (
             "test_r4_high_r3_6_a_folder_that_is_a_link_gets_no_config_and_no_keys",
         ),
     ),
+    Mutant(
+        name="win-task-program-name-not-pinned",
+        path="src/remote_ci_monitor/elevated.py",
+        old="                return parts[2] in _KEEPER_EXES",
+        new="                return True",
+        tests=(
+            "tests/test_m17_pr9_round6_task.py::"
+            "test_r4_high_15_a_program_that_is_not_rcms_python_stops_the_move_untouched",
+        ),
+    ),
+    Mutant(
+        name="win-rollback-disabled-task-refused",
+        path="src/remote_ci_monitor/elevated.py",
+        old="            and (label in self.deferred_off or spec.replace)",
+        new="            and (label in self.deferred_off)",
+        tests=(
+            "tests/test_m17_pr9_round6_task.py::"
+            "test_r4_med_1_a_task_the_rollback_disabled_is_replaced_and_enabled_again",
+        ),
+    ),
+    Mutant(
+        name="win-hold-task-not-verified",
+        path="src/remote_ci_monitor/win_installer_real.py",
+        old="        if not self.task_is_ours(label):",
+        new="        if False:",
+        tests=(
+            "tests/test_m17_pr9_round6_task.py::"
+            "test_r4_high_15_hold_task_does_not_disable_a_task_that_is_not_rcms",
+        ),
+    ),
 )
 
 
