@@ -39755,6 +39755,38 @@ MUTANTS = (
             "tests/test_m17_pr9_elevated.py::test_wm167_a_key_request_that_cannot_fetch_the_key_fails_and_keeps_the_mark",
         ),
     ),
+    # 지난 실행이 남긴 결과를 이번 실행의 것으로 싣는다(WM180)
+    Mutant(
+        name="win-elevated-result-stale",
+        path="src/remote_ci_monitor/installed.py",
+        old='return doc if doc and doc.get("run_id") == run_id else None',
+        new="return doc or None",
+        tests=(
+            "tests/test_m17_pr9_launch_rows.py::test_wm180_a_summary_of_a_former_run_is_not_shown_for_this_one",
+        ),
+    ),
+    # 옮기기가 끝나지 않았다는 줄을 명령이 말하지 않는다(WM174)
+    Mutant(
+        name="win-unfinished-move-not-said",
+        path="src/remote_ci_monitor/cli.py",
+        old="    if line:  # mutcheck: win-unfinished-move-not-said",
+        new="    if False:  # mutcheck: win-unfinished-move-not-said",
+        tests=(
+            "tests/test_m17_pr9_notice.py::"
+            "test_wm174_a_command_says_to_run_the_installer_again_when_the_task_is_still_off",
+        ),
+    ),
+    # 이미 켜진 작업에도 「끝내라」 고 말한다(WM174)
+    Mutant(
+        name="win-unfinished-move-on-task",
+        path="src/remote_ci_monitor/win_move.py",
+        old=('off = states.get(label) == "Disabled"  # mutcheck: win-unfinished-move-on-task'),
+        new=("off = states.get(label) is not None  # mutcheck: win-unfinished-move-on-task"),
+        tests=(
+            "tests/test_m17_pr9_notice.py::"
+            "test_wm174_nothing_is_said_when_the_task_is_on_or_the_phase_is_another",
+        ),
+    ),
 )
 
 

@@ -157,9 +157,25 @@ def unfinished_line(local: Path | str, states: dict[str, str | None]) -> str | N
     if doc is None or why is not None or doc["phase"] != paths.PHASE_ENABLING:
         return None
     for label, was_on in doc["tasks"].items():
-        if was_on and states.get(label) == "Disabled":
+        off = states.get(label) == "Disabled"  # mutcheck: win-unfinished-move-on-task
+        if was_on and off:
             return FINISH_LINE
     return None
+
+
+def unfinished_now(local: Path | str, state_of: Any) -> str | None:
+    """`unfinished_line` 에 작업의 지금 상태를 읽어 넣는다. 표지가 `enabling` 이 아니면 작업을 읽지
+    않는다. 읽지 못한 작업은 모르는 것이라 말하지 않는다."""
+    doc, why = read_marker(Path(local) / paths.ROOT_NAME)
+    if doc is None or why is not None or doc["phase"] != paths.PHASE_ENABLING:
+        return None
+    states: dict[str, str | None] = {}
+    for label in doc["tasks"]:
+        try:
+            states[label] = state_of(label)
+        except (OSError, ValueError):
+            states[label] = None
+    return unfinished_line(local, states)
 
 
 # ── 미리 보기 ────────────────────────────────────────────────────────────────

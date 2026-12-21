@@ -8375,6 +8375,25 @@ def main(argv: list[str] | None = None) -> int:
     return _main(argv, follow_enabled=argv is None, execve=follow.reexec())
 
 
+def _task_state(label: str) -> str | None:
+    from remote_ci_monitor import winnet
+
+    return winnet.Real().task_state(label)
+
+
+def _say_unfinished_move() -> None:
+    """옮기기가 `enabling` 에서 멈췄고 작업이 아직 꺼져 있으면 설치기를 다시 실행하라고 말한다(M17
+    WM174). 하던 일은 막지 않는다 — 표지가 `enabling` 일 때만 작업을 읽는다."""
+    if not winapi.IS_WINDOWS or paths.moving_state() != paths.PHASE_ENABLING:
+        return
+    from remote_ci_monitor import win_move
+
+    local = os.environ.get("LOCALAPPDATA")
+    line = win_move.unfinished_now(local, _task_state) if local else None
+    if line:  # mutcheck: win-unfinished-move-not-said
+        _info(line)
+
+
 def _main(argv: list[str] | None, *, follow_enabled: bool, execve: Any = os.execve) -> int:
     global _DISCOVERY, _FOUND_SAID
     _DISCOVERY, _FOUND_SAID = None, False
@@ -8402,6 +8421,7 @@ def _main(argv: list[str] | None, *, follow_enabled: bool, execve: Any = os.exec
     args = parser.parse_args(argv)
     if winapi.IS_WINDOWS and (refused := _refused_on_windows(args)):
         return _usage(refused)
+    _say_unfinished_move()
     if getattr(args, "json", False):
         _json_is_utf8()  # doctor 처럼 `_print_json` 을 거치지 않는 명령도 있다
     # `rcm worker` 는 argparse 뒤에 따라간다(M5q B1) — 그때 쓸 것을 넘긴다. 인자 목록으로 부른
