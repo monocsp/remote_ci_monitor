@@ -94,6 +94,8 @@ def home(tmp_path, monkeypatch):
     old_layout(base)
     local = tmp_path / "local"
     local.mkdir()
+    # 이 시험들은 진짜 폴더를 옮긴다 — 어느 OS 에서나 도는 경로는 Windows 절대 경로 꼴이 아니다
+    monkeypatch.setattr(elevated, "_absolute_config", lambda path: True)
     monkeypatch.setattr(win_real, "main_idle", lambda home, get=None: "idle")
     monkeypatch.setattr(win_real, "tree_idle", lambda world, label: "idle")
     monkeypatch.setattr(win_real, "take_locks", lambda home: lambda: None)
