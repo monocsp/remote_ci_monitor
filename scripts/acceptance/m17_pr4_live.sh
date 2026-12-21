@@ -85,7 +85,8 @@ NAME=${M17_NAME:-$(date +%Y%m%d-%H%M%S)}
 D="$HOME/.local/share/${PREFIX}${NAME}"
 [ ! -e "$D" ] || die "$D exists — pick another M17_NAME (this script never deletes a folder)"
 mkdir -p "$(dirname "$D")" && mkdir "$D" && mkdir "$D/home" "$D/out" "$D/tree" || die "cannot make $D"
-# 모든 rcm 명령이 보는 홈 · XDG · 윈도 사용자 폴더는 시험 폴더 안이다. 진짜 %LOCALAPPDATA%cm 은 건드리지 않는다.
+# 모든 rcm 명령이 보는 홈 · XDG · 윈도 사용자 폴더는 시험 폴더 안이다. 진짜 %LOCALAPPDATA%
+cm 은 건드리지 않는다.
 # ssh 는 이 환경 없이 부른다(진짜 ~/.ssh 가 필요하다).
 mkdir -p "$D/home/.config" "$D/home/.local/share" "$D/home/.cache" "$D/home/.local/state" "$D/home/local"
 win_path() { if command -v cygpath >/dev/null 2>&1; then cygpath -w "$1"; else echo "$1"; fi; }
@@ -119,6 +120,16 @@ stop_all() {
     fi
   done
   PIDS=()
+  # 로컬 ssh 를 끊어도 맥의 워커는 남는다 — 이 실행의 데이터 폴더를 쓰는 워커만 맥에서 끈다
+  if [ -n "${MAC_DIR:-}" ]; then
+    ssh -o BatchMode=yes -o ConnectTimeout=10 "$M17_MAC_SSH" \
+      "pkill -f -- '/.local/share/$MAC_DIR/worker' ; sleep 3; pkill -9 -f -- '/.local/share/$MAC_DIR/worker'; true" \
+      >/dev/null 2>&1 || true
+  fi
+}
+mac_worker_left() {
+  [ -n "${MAC_DIR:-}" ] || return 1
+  ssh -o BatchMode=yes -o ConnectTimeout=10 "$M17_MAC_SSH" "pgrep -f -- '/.local/share/$MAC_DIR/worker'" >/dev/null 2>&1
 }
 trap 'stop_all; echo "evidence: $D"' EXIT
 trap 'stop_all; exit 130' INT TERM
@@ -212,7 +223,7 @@ fi
 if [ "$mac_ready" = 0 ]; then
   unknown WM15 "맥을 가리키지 않았다(M17_LAN_IP · M17_MAC_SSH · M17_MAC_RCM)"
 else
-  # 토큰은 ssh 표준입력으로만 건넨다. 맥의 워커는 이 하네스가 끝날 때 맥에서 stop 파일로 거둔다
+  # 토큰은 ssh 표준입력으로만 건넨다. 맥의 워커는 이 하네스가 끝날 때 stop_all 이 맥에서 끈다
   MAC_DIR="rcm-devtest-m17pr4-$NAME"
   ssh -o BatchMode=yes "$M17_MAC_SSH" "mkdir -p \$HOME/.local/share/$MAC_DIR/home" >/dev/null 2>&1 || true
   (
@@ -272,6 +283,8 @@ stop_all
 sleep 1
 if "$PY" -c "import urllib.request,sys; urllib.request.urlopen(sys.argv[1]+'/api/health',timeout=2)" "$URL" 2>/dev/null; then
   fail CLEANUP "서버가 아직 답한다"
+elif mac_worker_left; then
+  fail CLEANUP "맥에 이 실행의 워커가 남았다(~/.local/share/$MAC_DIR/worker)"
 else
   pass CLEANUP "띄운 프로세스가 사라졌다"
 fi
