@@ -175,7 +175,19 @@ class InstallerWorld(Console):
             installed_version=installed_version_of(xml, self.root),
             version=__version__,
             admin_account=admin,
+            upgrade_journal=self._journal_state(),
         )
+
+    def _journal_state(self) -> str | None:
+        """올리기 일지: 없으면 None, 있으면 `pending`, 못 읽거나 믿을 수 없으면 `unreadable`."""
+        path = self.root / install.UPGRADE_JOURNAL
+        try:
+            text = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError):
+            return "unreadable"
+        return "pending" if ci.parse_journal(text) is not None else "unreadable"
 
     def migrate_legacy_venv(self) -> bool:
         """옛 단일 `venv`(1.0.x 의 워커)는 새 판 폴더가 일하게 된 뒤에도 그 자리에 둔다 — 도는
@@ -436,10 +448,17 @@ class UpgradeWorld:
         return self.outer.root / install.UPGRADE_JOURNAL
 
     def read_journal(self) -> ci.Journal | None:
+        """없으면 None. 있는데 못 읽거나 믿을 수 없으면 `JournalProblem`(없는 것이 아니다, B6)."""
         try:
-            return ci.parse_journal(self._journal_path.read_text(encoding="utf-8"))
-        except OSError:
+            text = self._journal_path.read_text(encoding="utf-8")
+        except FileNotFoundError:
             return None
+        except (OSError, ValueError) as e:
+            raise win_upgrade.JournalProblem(str(e)) from None
+        journal = ci.parse_journal(text)
+        if journal is None:
+            raise win_upgrade.JournalProblem("it is not a journal this rcm knows")
+        return journal
 
     def write_journal(self, journal: ci.Journal) -> None:
         self._journal_path.parent.mkdir(parents=True, exist_ok=True)
@@ -452,6 +471,7 @@ class UpgradeWorld:
     # 토큰 · HTTP
 
     def _token(self, build: str, *words: str) -> tuple[int, str]:
+        self._token_err = ""
         rcm = self.outer.root / _VERSIONS / build / "venv" / "Scripts" / "rcm.exe"
         try:
             done = subprocess.run(
@@ -465,7 +485,9 @@ class UpgradeWorld:
                 creationflags=winapi.CREATE_NO_WINDOW,
             )
         except (OSError, subprocess.SubprocessError) as e:
+            self._token_err = str(e)
             return 1, str(e)
+        self._token_err = done.stderr or ""
         return done.returncode, done.stdout
 
     def mint(self, build: str, name: str) -> str | None:
@@ -476,8 +498,10 @@ class UpgradeWorld:
         who = self.api.whoami(secret)
         return secret if who and who.get("admin") else None
 
-    def revoke(self, build: str, name: str) -> None:
-        self._token(build, "revoke", name)
+    def revoke(self, build: str, name: str) -> bool:
+        """폐기했거나 이미 없는 이름이면 참. 못 했으면 거짓 — 일지가 이름을 남긴다(B7)."""
+        code, _out = self._token(build, "revoke", name)
+        return code == 0 or "no active token" in self._token_err
 
     def _call(self, call: Any, *args: Any) -> Any:
         try:
@@ -533,9 +557,18 @@ class UpgradeWorld:
                 run_id=self.outer.new_run_id(), user_sid=self.outer.sid, tasks=(spec,)
             )
         out = self.outer.elevate(request)
+        self._refused = out.refused
         for line in out.lines:
             self.outer.say(line)
         return out.code == 0
+
+    def start_refused(self) -> bool:
+        """방금의 시작 요청이 「아니요」로 아무것도 하지 않고 끝났다(B9)."""
+        return getattr(self, "_refused", False)
+
+    def restart_old(self) -> bool:
+        """멈춰 둔 옛 서비스를 옛 판으로 다시 띄운다(승격 한 번)."""
+        return self.start_version(self.previous)
 
     def wait_healthy(self, version: str) -> bool:
         end = time.monotonic() + HEALTH_SECONDS
@@ -569,24 +602,45 @@ class UpgradeWorld:
         except Exception:  # noqa: BLE001
             return None
 
+    def _restoring(self) -> Path:
+        db = self._db()
+        return db.with_name(db.name + ".restoring")
+
+    def restore_pending(self) -> bool:
+        """DB 를 되돌리다 멈춘 자리가 있나 — 임시 사본이 남았거나 DB 가 없다(B5)."""
+        try:
+            db = self._db()
+            return self._restoring().exists() or not db.exists()
+        except Exception:  # noqa: BLE001
+            return False
+
     def restore_db(self, kept_name: str) -> bool:
+        """① 쓰던 DB 를 옆으로 ② 백업을 임시 사본으로 ③ 임시 사본을 DB 자리로. 각 걸음 뒤에 죽어도
+        다시 실행이 이어 끝낸다(`kept_name` 이 비면 옆으로 치우기는 이미 했다)."""
         try:
             db = self._db()
             journal = self.read_journal()
-            backup = (
-                db.parent
-                / "backup"
-                / f"rcm.sqlite3.v{journal.db_user_version if journal else 0}.bak"
-            )
-            kept = db.parent / "backup" / kept_name
+            if journal is None or journal.db_user_version is None:
+                raise OSError("the journal does not say which database version to restore")
+            backup = db.parent / "backup" / f"rcm.sqlite3.v{journal.db_user_version}.bak"
+            restoring = self._restoring()
             self.stop_task()
-            os.replace(db, kept)
-            for suffix in ("-wal", "-shm"):
-                side = db.with_name(db.name + suffix)
-                if side.exists():
-                    os.replace(side, kept.with_name(kept.name + suffix))
-            install._write_new(db, backup.read_bytes(), 0o600)
-        except (OSError, install.ServiceError) as e:
+            if kept_name and db.exists() and not restoring.exists():
+                kept = db.parent / "backup" / kept_name
+                if kept.exists():  # 있는 보관본은 덮지 않는다
+                    raise OSError(f"{kept.name} is already kept; not overwriting it")
+                os.replace(db, kept)
+                for suffix in ("-wal", "-shm"):
+                    side = db.with_name(db.name + suffix)
+                    if side.exists():
+                        os.replace(side, kept.with_name(kept.name + suffix))
+            if not restoring.exists():
+                install._write_new(restoring, backup.read_bytes(), 0o600)
+            head = rcm_setup.db_header_version(restoring)
+            if head is not None and head != journal.db_user_version:  # 사본이 옛 판이 아니다
+                raise OSError(f"the staged copy is version {head}, not {journal.db_user_version}")
+            os.replace(restoring, db)
+        except (OSError, install.ServiceError, win_upgrade.JournalProblem) as e:
             self.outer.say(f"could not put the old database back ({e})")
             return False
         return True

@@ -40443,6 +40443,112 @@ MUTANTS = (
             "test_r2_med5_a_give_back_that_fails_keeps_the_first_run_marker_wm117",
         ),
     ),
+    # ── M17 PR9b 2라운드(P2-3) — 올리기 ──
+    Mutant(
+        # C4 WM69 — 서버 쪽 넘김이 도는 중에도 서버를 멈춘다
+        name="win-upgrade-ignores-the-handover",
+        path="src/remote_ci_monitor/win_upgrade.py",
+        old='        if _handover_state(status) == "busy":\n',
+        new="        if False:\n",
+        tests=(
+            "tests/test_m17_pr9_round3_upgrade.py::"
+            "test_r2_c4_a_handover_in_flight_gives_the_queue_back_and_stops_wm69",
+        ),
+    ),
+    Mutant(
+        # B6 — 읽을 수 없는 일지를 없는 일지로 읽는다
+        name="win-upgrade-broken-journal-is-absent",
+        path="src/remote_ci_monitor/win_installer_real.py",
+        old='            raise win_upgrade.JournalProblem("it is not a journal this rcm knows")\n',
+        new="            return None\n",
+        tests=(
+            "tests/test_m17_pr9_round3_upgrade.py::"
+            "test_r2_b6_the_real_journal_reader_tells_absent_from_broken",
+        ),
+    ),
+    Mutant(
+        # B6 — 일지가 있어도 판이 같으면 복구를 돌리지 않는다
+        name="win-installer-pending-journal-not-dispatched",
+        path="src/remote_ci_monitor/win_installer.py",
+        old="    if layout.upgrade_journal is not None:  # 일지는",
+        new="    if False:  # 일지는",
+        tests=(
+            "tests/test_m17_pr9_round3_upgrade.py::"
+            "test_r2_b6_a_pending_journal_dispatches_recovery_even_when_the_task_is_on_the_new_version",
+        ),
+    ),
+    Mutant(
+        # B8 — 옛 설치기가 더 새 판의 작업을 옛 판으로 돌린다
+        name="win-installer-downgrade-allowed",
+        path="src/remote_ci_monitor/win_installer.py",
+        old="    if layout.upgrade_journal is None and _older_than_installed(layout):\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_m17_pr9_round3_upgrade.py::"
+            "test_r2_b8_an_older_installer_does_not_redirect_a_newer_task_med20",
+        ),
+    ),
+    Mutant(
+        # B7 — 큐를 풀었다고 답한 것을 읽지 않고 믿는다
+        name="win-upgrade-resume-unverified",
+        path="src/remote_ci_monitor/win_upgrade.py",
+        old="            if not up.queue_resumed():\n                raise ApiProblem",
+        new="            if False:\n                raise ApiProblem",
+        tests=(
+            "tests/test_m17_pr9_round3_upgrade.py::"
+            "test_r2_b7_a_queue_that_stays_paused_after_resume_keeps_the_journal",
+        ),
+    ),
+    Mutant(
+        # B7 — 폐기하지 못한 토큰도 일지에서 뺀다
+        name="win-upgrade-revoke-unrecorded",
+        path="src/remote_ci_monitor/win_upgrade.py",
+        old=(
+            "        left = [name for name in "
+            "self.j.upgrade_tokens if not self.w.revoke(build, name)]\n"
+        ),
+        new=(
+            "        left = [name for name in "
+            "self.j.upgrade_tokens if not self.w.revoke(build, name) and False]\n"
+        ),
+        tests=(
+            "tests/test_m17_pr9_round3_upgrade.py::"
+            "test_r2_b7_a_token_that_cannot_be_revoked_stays_named_in_the_journal",
+        ),
+    ),
+    Mutant(
+        # B5 — 보관본이 이미 있어도 덮는다
+        name="win-upgrade-restore-overwrites-kept",
+        path="src/remote_ci_monitor/win_installer_real.py",
+        old="                if kept.exists():  # 있는 보관본은 덮지 않는다\n",
+        new="                if False:  # 있는 보관본은 덮지 않는다\n",
+        tests=(
+            "tests/test_m17_pr9_round3_upgrade.py::"
+            "test_r2_b5_a_restore_never_overwrites_an_existing_kept_copy_wm59",
+        ),
+    ),
+    Mutant(
+        # B5 — DB 머리글을 읽지 않고 옛 빌드를 띄운다
+        name="win-upgrade-old-build-on-wrong-database",
+        path="src/remote_ci_monitor/win_upgrade.py",
+        old="    if up.j.db_user_version is not None and w.db_header() != up.j.db_user_version:\n",
+        new="    if False:\n",
+        tests=(
+            "tests/test_m17_pr9_round3_upgrade.py::"
+            "test_r2_b5_the_old_build_is_not_started_on_a_database_that_is_not_the_old_version_wm59",
+        ),
+    ),
+    Mutant(
+        # B9 — 「아니요」 뒤에 멈춘 옛 서비스를 그대로 둔다
+        name="win-upgrade-declined-leaves-the-old-service-down",
+        path="src/remote_ci_monitor/win_upgrade.py",
+        old="        if w.start_refused():\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_m17_pr9_round3_upgrade.py::"
+            "test_r2_b9_a_refused_administrator_step_puts_the_old_service_back_wm58",
+        ),
+    ),
 )
 
 

@@ -81,6 +81,7 @@ class Layout:
     installed_version: str | None = None
     version: str = ""
     admin_account: bool = False
+    upgrade_journal: str | None = None  # `pending`(올리기 일지가 있다) · `unreadable` · None
 
 
 @dataclass
@@ -164,6 +165,22 @@ def run(args: Args, world: World) -> int:
         world.release_lock()
 
 
+def version_key(text: str) -> tuple[int, ...] | None:
+    """`1.10.0` 같은 판을 숫자로 견준다. 숫자가 아닌 마디가 있으면 None(견주지 않는다)."""
+    parts = text.split(".")
+    if not parts or not all(p.isascii() and p.isdigit() for p in parts):
+        return None
+    return tuple(int(p) for p in parts)
+
+
+def _older_than_installed(layout: Layout) -> bool:
+    """이 설치기가 이미 깔린 판보다 옛 판인가 — 더 새 판의 작업을 옛 판으로 돌리지 않는다(B8)."""
+    if not layout.installed_version or not layout.version:
+        return False
+    have, mine = version_key(layout.installed_version), version_key(layout.version)
+    return have is not None and mine is not None and mine < have
+
+
 def _install(args: Args, world: World) -> int:
     summary = Summary()
     layout = world.layout()
@@ -173,6 +190,13 @@ def _install(args: Args, world: World) -> int:
         if (code := _recover_move(world)) != 0:
             return code
         layout = dataclasses.replace(world.layout(), moving_phase=None)
+    if layout.upgrade_journal is None and _older_than_installed(layout):
+        world.say(
+            f"rcm {layout.installed_version} is installed here and this installer is "
+            f"{layout.version}, which is older — nothing was changed; use the installer of "
+            f"{layout.installed_version} or a newer one"
+        )
+        return 1
     found = world.discover() if args.role is None else []
     role = decide_role(args, found)
     if layout.legacy_venv and not world.migrate_legacy_venv():  # 옛 단일 venv 를 판 폴더로(WM60)
@@ -201,6 +225,8 @@ def _install(args: Args, world: World) -> int:
         return 1
     previous = layout.installed_version
     upgrading = bool(previous and layout.version and previous != layout.version)
+    if layout.upgrade_journal is not None:  # 일지는 복구의 입력이다 — 같은 판이어도 복구가 돈다(B6)
+        upgrading, previous = True, previous or layout.version
     if upgrading and role in COORDINATOR_ROLES:  # mutcheck: win-move-before-drain
         code = world.upgrade(request, previous, layout.version)  # 잡이 끝난 뒤 그 한 번의 UAC
         if code:

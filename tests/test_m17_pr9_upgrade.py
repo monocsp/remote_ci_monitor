@@ -41,6 +41,13 @@ class Fake:
         self.crash_at: str | None = None
         self.asked: list[str] = []
         self.restored: list[str] = []
+        self.revoke_fails: set[str] = set()
+        self.refused = False
+        self.old_back = True
+        self.pending_restore = False
+        self.stuck_pause = False
+        self.handover: Any = "absent"
+        self.journal_problem: str | None = None
 
     def hit(self, name: str) -> None:
         if self.crash_at == name:
@@ -52,6 +59,8 @@ class Fake:
 
     # 일지
     def read_journal(self):
+        if self.journal_problem:
+            raise win_upgrade.JournalProblem(self.journal_problem)
         return self.journal
 
     def write_journal(self, journal) -> None:
@@ -77,19 +86,26 @@ class Fake:
         self.note(f"mint:{name}")
         return "secret-" + name
 
-    def revoke(self, build: str, name: str) -> None:
+    def revoke(self, build: str, name: str) -> bool:
+        if name in self.revoke_fails:
+            self.note(f"revoke-failed:{name}")
+            return False
         self.tokens.discard(name)
         self.note(f"revoke:{name}")
+        return True
 
     def status(self, secret: str) -> dict[str, Any]:
         self.hit("status")
         busy = self.busy[0] if len(self.busy) == 1 else self.busy.pop(0)
         queue = [{"state": "running"} for _ in range(busy)]
         self.note(f"status:busy={busy}")
-        return {
+        doc: dict[str, Any] = {
             "server": {"paused": None if self.paused_by is None else {"by": self.paused_by}},
             "pools": [{"queue": queue, "scheduled": [{}] * self.scheduled}],
         }
+        if self.handover != "absent":  # 1.0.x 의 서버는 칸이 없다
+            doc["handover"] = self.handover
+        return doc
 
     def pause(self, secret: str) -> None:
         self.paused_by = secret.removeprefix("secret-")
@@ -97,7 +113,8 @@ class Fake:
         self.hit("after-pause")
 
     def resume(self, secret: str) -> None:
-        self.paused_by = None
+        if not self.stuck_pause:  # 풀었다고 답하고 실제로는 안 풀리는 서버
+            self.paused_by = None
         self.note("resume")
 
     # 작업 · 판
@@ -137,8 +154,20 @@ class Fake:
     def backup_header(self, version: int):
         return self.backup
 
+    def restore_pending(self) -> bool:
+        return self.pending_restore
+
+    def start_refused(self) -> bool:
+        return self.refused
+
+    def restart_old(self) -> bool:
+        self.note("restart-old")
+        self.up, self.version, self.serving = True, OLD, True
+        return self.old_back
+
     def restore_db(self, kept_name: str) -> bool:
         self.restored.append(kept_name)
+        self.pending_restore = False
         self.header = self.backup
         self.note("restore-db")
         return True

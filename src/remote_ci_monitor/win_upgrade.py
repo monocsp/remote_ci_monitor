@@ -29,6 +29,10 @@ class ApiProblem(Exception):
     """코디네이터가 답하지 않았거나 요청을 받지 않았다."""
 
 
+class JournalProblem(Exception):
+    """일지가 있는데 읽을 수 없거나 믿을 수 없다 — 없는 것(None)과 다르다(B6)."""
+
+
 class World(Protocol):
     interactive: bool
 
@@ -36,7 +40,7 @@ class World(Protocol):
     def write_journal(self, journal: ci.Journal) -> None: ...
     def drop_journal(self) -> None: ...
     def mint(self, build: str, name: str) -> str | None: ...
-    def revoke(self, build: str, name: str) -> None: ...
+    def revoke(self, build: str, name: str) -> bool: ...
     def status(self, secret: str) -> Mapping[str, Any]: ...
     def pause(self, secret: str) -> None: ...
     def resume(self, secret: str) -> None: ...
@@ -48,7 +52,10 @@ class World(Protocol):
     def wait_healthy(self, version: str) -> bool: ...
     def db_header(self) -> int | None: ...
     def backup_header(self, version: int) -> int | None: ...
+    def restore_pending(self) -> bool: ...
     def restore_db(self, kept_name: str) -> bool: ...
+    def start_refused(self) -> bool: ...
+    def restart_old(self) -> bool: ...
     def ask(self, prompt: str) -> str | None: ...
     def sleep(self, seconds: float) -> None: ...
     def now_stamp(self) -> str: ...
@@ -96,6 +103,7 @@ class _Up:
     def __init__(self, world: World, journal: ci.Journal, res: Result) -> None:
         self.w, self.j, self.res = world, journal, res
         self.secret: str | None = None
+        self.ours: set[str] = set(journal.upgrade_tokens)  # 폐기한 이름이 멈춘 큐도 우리 것이다
 
     def say(self, line: str) -> None:
         self.res.lines.append(line)
@@ -105,15 +113,19 @@ class _Up:
             self.j.stage = stage
         self.w.write_journal(self.j)
 
-    def revoke_all(self, build: str) -> None:
-        for name in self.j.upgrade_tokens:
-            self.w.revoke(build, name)  # 이미 없는 이름은 끝난 일이다
+    def revoke_all(self, build: str) -> bool:
+        """일지의 토큰을 폐기한다. 폐기를 확인한 이름만 일지에서 빼고, 못 한 것은 일지에 남긴다 —
+        다음 실행이 다시 폐기한다(B7)."""
+        left = [name for name in self.j.upgrade_tokens if not self.w.revoke(build, name)]
+        self.j.upgrade_tokens[:] = left
         self.secret = None
+        return not left
 
     def mint(self, build: str) -> bool:
         """새 이름을 **일지에 먼저** 적고 관리자 토큰을 만든다(IN103)."""
         name = ci.upgrade_token_name(_secrets.token_hex(4))
         self.j.upgrade_tokens.append(name)
+        self.ours.add(name)
         self.save()
         secret = self.w.mint(build, name)
         if not secret:
@@ -122,33 +134,66 @@ class _Up:
         return True
 
     def give_up_token(self, build: str, *, late: bool) -> Result:
-        self.revoke_all(build)
-        if late:
+        revoked = self.revoke_all(build)
+        if late or not revoked:  # 못 폐기한 이름은 일지에 남아야 다음 실행이 폐기한다(B7)
             self.save()
-            self.say(ci.NOT_ADMIN_LATE)
+            self.say(ci.NOT_ADMIN_LATE if late else ci.NOT_ADMIN_FIRST)
         else:
             self.w.drop_journal()
             self.say(ci.NOT_ADMIN_FIRST)
         self.res.code = ci.EXIT_FAILED
         return self.res
 
-    def give_queue_back(self, build: str) -> None:
-        """자기가 멈춘 큐면 풀고 토큰을 폐기하고 일지를 지운다."""
+    def queue_resumed(self) -> bool | None:
+        """이 일지의 이름이 멈춘 큐가 풀렸나 — 상태를 **다시 읽어** 확인한다. 읽지 못하면 None."""
+        try:
+            by = _paused_by(self.w.status(self.secret or ""))
+        except (ApiProblem, OSError):
+            return None
+        return by is None or by not in self.ours
+
+    def give_queue_back(self, build: str) -> bool:
+        """자기가 멈춘 큐면 풀고 풀린 것을 읽어 확인한 뒤 토큰을 폐기하고 일지를 지운다. 풀림 ·
+        폐기를 확인하지 못하면 일지(와 못 폐기한 토큰 이름)를 남기고 False — 정리가 끝났다고
+        말하지 않는다(B7)."""
         if self.secret is not None:
             try:
                 by = _paused_by(self.w.status(self.secret))
-                if by is not None and by in self.j.upgrade_tokens:
+                if by is not None and by in self.ours:
                     self.w.resume(self.secret)
+                    if not self.queue_resumed():  # 풀었다고 믿지 않고 읽는다
+                        self.save()
+                        return False
             except (ApiProblem, OSError):
-                pass  # 풀지 못해도 토큰과 일지는 정리한다
-        self.revoke_all(build)
+                self.save()  # 풀렸는지 모른다 — 토큰도 일지도 남긴다
+                return False
+        if not self.revoke_all(build):
+            self.save()
+            return False
         self.w.drop_journal()
+        return True
+
+    def left_line(self) -> str:
+        return (
+            "rcm-install: the queue may still be paused and the upgrade tokens "
+            "(rcm-install-upgrade-*) stay active — run this line again to finish"
+        )
 
 
 def run(world: World, *, from_: str, to: str) -> Result:
-    """새 판 `to` 로 올린다. `from_` 는 지금 도는 판. 일지가 있으면 이어 간다."""
+    """새 판 `to` 로 올린다. `from_` 는 지금 도는 판. 일지가 있으면 이어 간다. 일지를 **먼저** 읽고
+    믿는다 — 읽을 수 없는 일지는 없는 일지가 아니다(B6)."""
     res = Result()
-    journal = world.read_journal()
+    try:
+        journal = world.read_journal()
+    except JournalProblem as e:
+        res.lines.append(
+            f"rcm-install: the upgrade journal cannot be used ({ci.one_line(str(e), 120)}) — "
+            "nothing was changed. Look at upgrade.json in the rcm program folder; delete it only "
+            "if no upgrade is under way, then run this line again"
+        )
+        res.code = ci.EXIT_FAILED
+        return res
     if journal is not None and journal.to != to:  # IN79
         res.lines.append(ci.interrupted_upgrade_line(journal.to))
         res.code = ci.EXIT_USAGE
@@ -182,24 +227,47 @@ def _early(up: _Up, *, first: bool) -> Result:
         up.save("waiting")
         _wait_for_jobs(up)
     except KeyboardInterrupt:
-        up.give_queue_back(build)
-        up.say("rcm-install: stopped — the queue was given back and nothing was changed")
+        clean = up.give_queue_back(build)
+        up.say(
+            "rcm-install: stopped — the queue was given back and nothing was changed"
+            if clean
+            else up.left_line()
+        )
         up.res.code = 130
         return up.res
+    except HandoverBusy as e:
+        clean = up.give_queue_back(build)
+        up.say(f"rcm-install: {e}; the old version keeps running, nothing was changed")
+        if not clean:
+            up.say(up.left_line())
+        up.res.code = ci.EXIT_FAILED
+        return up.res
     except ApiProblem as e:
-        up.give_queue_back(build)
+        clean = up.give_queue_back(build)
         up.say(
             f"rcm-install: could not talk to the coordinator ({ci.one_line(str(e), 120)}) — "
-            "the queue was given back and nothing was changed"
+            + (
+                "the queue was given back and nothing was changed"
+                if clean
+                else "the queue may still be paused; nothing else was changed"
+            )
         )
+        if not clean:
+            up.say(up.left_line())
         up.res.code = ci.EXIT_FAILED
         return up.res
     except OSError as e:
-        up.give_queue_back(build)
+        clean = up.give_queue_back(build)
         up.say(
             f"rcm-install: stopped by a local error ({ci.one_line(str(e), 120)}) — "
-            "the queue was given back and nothing was changed"
+            + (
+                "the queue was given back and nothing was changed"
+                if clean
+                else "the queue may still be paused; nothing else was changed"
+            )
         )
+        if not clean:
+            up.say(up.left_line())
         up.res.code = ci.EXIT_FAILED
         return up.res
     return _late(up)
@@ -228,14 +296,30 @@ def _pause(up: _Up) -> None:
     # 이 일지의 이름이 멈춰 둔 것이거나 운영자가 멈춘 것(건드리지 않는다)이면 그대로 간다
 
 
+class HandoverBusy(Exception):
+    """메인 교체(넘김)가 도는 중이라 서버를 멈추지 않는다(C4)."""
+
+
+def _handover_state(status: Mapping[str, Any]) -> str:
+    """`none`(없다고 말한다 — 옛 판은 칸이 없다) · `busy`(진행 중이거나 못 읽는다고 한다). 칸이
+    있는데 비어 있지 않으면 진행 중이다 — 오래된 판의 칸 없음만 「없음」이다."""
+    if "handover" not in status:
+        return "none"
+    value = status["handover"]
+    return "none" if value is None else "busy"
+
+
 def _wait_for_jobs(up: _Up) -> None:
     """도는 잡이 모두 끝나기를 기다린다. `irreversible` 잡도 도는 잡이다 — 끝나기 전에는 작업을
-    `/End` 하지 않는다(WM132 · WM187)."""
+    `/End` 하지 않는다(WM132 · WM187). 서버 쪽 넘김이 도는 중이면 멈추지 않고 물러난다(C4)."""
     said = False
     while True:
-        seen = _busy_and_scheduled(up.w.status(up.secret or ""))
+        status = up.w.status(up.secret or "")
+        seen = _busy_and_scheduled(status)
         if seen is None:
             raise ApiProblem("the status does not show the whole queue")
+        if _handover_state(status) == "busy":
+            raise HandoverBusy("a handover to or from this coordinator is not finished")
         busy, scheduled = seen
         if not said and scheduled:
             up.say(ci.scheduled_line(scheduled))
@@ -260,8 +344,37 @@ def _late(up: _Up) -> Result:
         up.save("switched")
     started = _start_new(up)
     if not started:
+        if w.start_refused():
+            return _declined(up)
         return _start_failed(up)
     return _finish_ok(up, previous)
+
+
+def _declined(up: _Up) -> Result:
+    """승격 요청이 받아들여지지 않았다(UAC 아니요 따위) — 새 판은 시작하지 않았다. 멈춰 둔 옛
+    서비스를 다시 띄우고 큐를 풀어 설치기가 한 일을 되돌린다. 못 하면 남은 것을 말한다(B9)."""
+    old = up.j.from_
+    up.w.switch(old)
+    if up.w.restart_old() and up.w.wait_healthy(old):
+        up.say(
+            f"rcm-install: the administrator step was not allowed — rcm {old} keeps running and "
+            "nothing was changed; run this line again to upgrade"
+        )
+        if up.secret is None:
+            up.mint(old)
+        clean = up.give_queue_back(old)
+        if not clean:
+            up.say(up.left_line())
+        up.res.code = ci.EXIT_FAILED
+        return up.res
+    up.say(
+        f"rcm-install: the administrator step was not allowed and rcm {old} did not come back — "
+        "start it with: schtasks /Run /TN com.remote-ci-monitor.server (the queue stays paused "
+        "and the upgrade tokens stay active until you run this line again)"
+    )
+    up.save()
+    up.res.code = ci.EXIT_FAILED
+    return up.res
 
 
 def _start_new(up: _Up) -> bool:
@@ -274,14 +387,17 @@ def _start_new(up: _Up) -> bool:
 
 
 def _finish_ok(up: _Up, previous: str) -> Result:
-    """새 판이 답했다 — 큐를 풀고(자기가 멈춘 것만) 토큰을 폐기하고 일지를 지운다."""
+    """새 판이 답했다 — 큐를 풀고(자기가 멈춘 것만) 푼 것을 읽어 확인하고 토큰을 폐기하고 일지를
+    지운다. 풀림 · 폐기를 확인하지 못하면 일지를 남긴다."""
     build = up.j.to
     if up.secret is None and not up.mint(build):  # 늦은 다시 실행(IN65) — 서비스가 답한 뒤에야
         return up.give_up_token(build, late=True)
     try:
         by = _paused_by(up.w.status(up.secret or ""))
-        if by is not None and by in up.j.upgrade_tokens:
+        if by is not None and by in up.ours:
             up.w.resume(up.secret or "")
+            if not up.queue_resumed():
+                raise ApiProblem("the queue is still paused after it was resumed")
     except (ApiProblem, OSError) as e:  # 큐를 못 풀었다 — 토큰은 폐기하고 일지는 남긴다
         up.revoke_all(build)
         up.save()
@@ -291,7 +407,14 @@ def _finish_ok(up: _Up, previous: str) -> Result:
         )
         up.res.code = ci.EXIT_FAILED
         return up.res
-    up.revoke_all(build)
+    if not up.revoke_all(build):
+        up.save()
+        up.say(
+            "rcm-install: the new version runs but an upgrade token could not be revoked — "
+            "run this line again to finish"
+        )
+        up.res.code = ci.EXIT_FAILED
+        return up.res
     up.w.drop_journal()
     up.say(f"rcm {build} is running (was {previous})")
     return up.res
@@ -316,10 +439,7 @@ def _start_failed(up: _Up) -> Result:
     if not said_yes:  # mutcheck: win-upgrade-restores-without-asking
         return _going_back(up, header_changed=True)
     up.save("rolling-back")  # 멈추기 전에 — 여기서 죽어도 다시 실행이 새 판을 또 띄우지 않는다
-    if not w.restore_db(kept):
-        up.save("started")  # 반쯤 옮겼을 수 있다 — 다시 실행이 머리글부터 다시 본다
-        return _going_back(up, header_changed=True)
-    return _back_to_old(up)
+    return _back_to_old(up, kept=kept)
 
 
 def _going_back(up: _Up, *, header_changed: bool) -> Result:
@@ -337,21 +457,33 @@ def _going_back(up: _Up, *, header_changed: bool) -> Result:
     return up.res
 
 
-def _back_to_old(up: _Up) -> Result:
-    """옛 판으로 돌리고 띄운다 — 옛 판이 답하면 큐를 풀고 정리한다. 종료 1."""
-    old = up.j.from_
-    up.w.switch(old)
+def _back_to_old(up: _Up, *, kept: str | None = None) -> Result:
+    """옛 판으로 돌리고 띄운다 — 옛 판이 답하면 큐를 풀고 정리한다. 종료 1.
+
+    DB 를 되돌리다 멈춘 실행은 이어서 끝내고(`restore_pending`), 옛 빌드를 띄우기 **전에** DB
+    머리글이 옛 판 그대로인지 읽는다 — 아니면 옛 빌드를 띄우지 않는다(B5)."""
+    old, w = up.j.from_, up.w
+    if kept is not None or w.restore_pending():
+        if not w.restore_db(kept or ""):
+            up.save("rolling-back")  # 반쯤 옮겼을 수 있다 — 다시 실행이 이어서 끝낸다
+            return _going_back(up, header_changed=True)
+    if up.j.db_user_version is not None and w.db_header() != up.j.db_user_version:
+        up.say("the database is not the old version's; the old build is not started")
+        return _going_back(up, header_changed=True)
+    w.switch(old)
     up.save("rolling-back")
-    answered = up.w.start_version(old) and up.w.wait_healthy(old)
+    answered = w.start_version(old) and w.wait_healthy(old)
     if not answered:
         up.say(f"rcm-install: the old version {old} did not answer either — see the service log")
-        changed = up.w.db_header() != up.j.db_user_version
+        changed = w.db_header() != up.j.db_user_version
         return _going_back(up, header_changed=changed)
     if up.secret is None and not up.mint(old):
         return up.give_up_token(old, late=True)
-    up.give_queue_back(old)
+    clean = up.give_queue_back(old)
     up.say(f"rcm-install: {up.j.to} did not start — went back to {old}")
-    tail = ci.one_line(up.w.log_tail()[-400:], 200)
+    if not clean:
+        up.say(up.left_line())
+    tail = ci.one_line(w.log_tail()[-400:], 200)
     if tail:
         up.say(f"the end of the server log: {tail}")
     up.res.code = ci.EXIT_FAILED
