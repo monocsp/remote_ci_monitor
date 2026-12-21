@@ -49,6 +49,7 @@ class World(Protocol):
     def service_running(self) -> bool | None: ...
     def registered_version(self) -> str | None: ...
     def hold_task(self) -> bool: ...
+    def release_task(self) -> bool: ...
     def stop_task(self) -> bool: ...
     def start_version(self, version: str) -> bool: ...
     def switch(self, version: str) -> None: ...
@@ -531,6 +532,8 @@ def _back_to_old(up: _Up) -> Result:
                 "not touched; run this line again"
             )
             return _going_back(up, header_changed=True)
+        restore.held = True  # 우리가 껐다 — 되돌린 뒤 다시 켠다(GAP-ROLLBACK-TASK)
+        up.save("rolling-back")
 
         def mark(stage: str) -> None:  # 보이는 일이 하나 일어난 **바로 뒤** 적는다
             restore.stage = stage
@@ -546,6 +549,15 @@ def _back_to_old(up: _Up) -> Result:
     if up.j.db_user_version is None or w.db_header() != up.j.db_user_version:
         up.say("the database is not known to be the old version's; the old build is not started")
         return _going_back(up, header_changed=True)
+    if restore is not None and restore.held:  # mutcheck: win-upgrade-rollback-task-left-disabled
+        if not w.release_task():
+            up.say(
+                "rcm-install: the server task is still turned off; turn it on with: "
+                "schtasks /Change /TN com.remote-ci-monitor.server /ENABLE, then run again"
+            )
+            return _going_back(up, header_changed=False)
+        restore.held = False
+        up.save("rolling-back")
     w.switch(old)
     up.save("rolling-back")
     answered = w.start_version(old) and w.wait_healthy(old)

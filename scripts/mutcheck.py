@@ -41091,6 +41091,17 @@ MUTANTS = (
         ),
     ),
     Mutant(
+        # GAP-ROLLBACK-TASK — 되돌리느라 끈 서버 작업을 다시 켜지 않고 옛 판을 띄운다
+        name="win-upgrade-rollback-task-left-disabled",
+        path="src/remote_ci_monitor/win_upgrade.py",
+        old="    if restore is not None and restore.held:",
+        new="    if False:",
+        tests=(
+            "tests/test_m17_pr9_rollback_task.py::"
+            "test_gap_rollback_task_released_after_restore_before_old_version_starts",
+        ),
+    ),
+    Mutant(
         # R3 HIGH-R2-3 WM164 — 옛 DB 판을 모르는데 옛 빌드를 띄운다
         name="win-upgrade-unknown-header-starts-old",
         path="src/remote_ci_monitor/win_upgrade.py",

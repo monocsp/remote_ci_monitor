@@ -1302,6 +1302,8 @@ class Restore:
 
     kept: str
     stage: str = "begin"
+    #: 설치기가 서버 작업을 꺼 두었다 — 사람이 끈 작업은 다시 켜지 않는다(GAP-ROLLBACK-TASK)
+    held: bool = False
 
 
 @dataclass
@@ -1332,6 +1334,8 @@ class Journal:
             doc["pause_owners"] = list(self.pause_owners)
         if self.restore is not None:  # 되돌리지 않는 올리기의 일지는 1.0.0 의 꼴 그대로다
             doc["restore"] = {"kept": self.restore.kept, "stage": self.restore.stage}
+            if self.restore.held:
+                doc["restore"]["held"] = True
         return json.dumps(doc, indent=2) + "\n"
 
 
@@ -1346,7 +1350,10 @@ def _parse_restore(raw: object) -> Restore | None | Literal[False]:
         return False
     if stage not in RESTORE_STAGES:
         return False
-    return Restore(kept, stage)
+    held = raw.get("held", False)
+    if not isinstance(held, bool):
+        return False
+    return Restore(kept, stage, held)
 
 
 def parse_journal(text: str) -> Journal | None:

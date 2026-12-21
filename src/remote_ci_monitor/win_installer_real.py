@@ -812,6 +812,20 @@ class UpgradeWorld:
         except (OSError, ValueError):
             return False
 
+    def release_task(self) -> bool:
+        """`hold_task` 가 끈 서버 작업을 다시 켜고 켜진 것을 읽었으면 참. 끄기처럼 rcm 의 작업인지
+        먼저 본다(GAP-ROLLBACK-TASK)."""
+        label = LABELS["server"]
+        ours = self.task_is_ours(label)
+        if not ours:
+            return False
+        with contextlib.suppress(OSError):
+            install.SYSTEM.run(install._schtasks_argv("/Change", "/TN", label, "/ENABLE"))
+        try:
+            return self.outer.net.task_state(label) not in ("Disabled", None)
+        except (OSError, ValueError):
+            return False
+
     def stop_task(self) -> bool:
         """서버 작업이 멈춘 것을 **읽었으면** 참. 승격 없이 `/End` 하고 읽는다 — 안 멈추면 따로
         승격을 띄우지 않고 거짓이다(승격은 설치기의 한 번뿐 — 작업 바꾸기가 끝내고 읽는다, B9)."""

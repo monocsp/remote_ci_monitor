@@ -93,7 +93,9 @@ def test_r4_b5_a_resume_restores_from_the_names_in_the_journal_wm59():
     world.restore_db = dies
     with pytest.raises(Crash):
         go(world)
-    assert world.journal is not None and world.journal.restore == ci.Restore(KEPT, "staged")
+    assert world.journal is not None and world.journal.restore == ci.Restore(
+        KEPT, "staged", held=True
+    )
     # 다시 실행 — 이름은 일지에서 온다(묻지 않고, 새 이름을 짓지 않는다)
     world.asked.clear()
     seen: list[ci.Restore] = []
@@ -133,6 +135,10 @@ class Harness(real.UpgradeWorld):
 
     def hold_task(self) -> bool:  # 작업을 끄는 바깥 일 — P2-5 R3
         self.events.append("hold")
+        return True
+
+    def release_task(self) -> bool:
+        self.events.append("release")
         return True
 
     def mint(self, build, name):
