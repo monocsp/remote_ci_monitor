@@ -4543,7 +4543,7 @@ def run(args: argparse.Namespace, world: World, _redo: _Redo | None = None) -> i
                 _knock_nothing_appeared(args, plan)  # claim 뒤에 생긴 파일(P5 1라운드 GAP 1)
             else:
                 _check_free(args, plan)  # 잠금 안에서 본 파일 — 잠금을 쥔 뒤의 것이다
-            auto = bool(getattr(args, "auto_main", False))
+            auto = bool(getattr(args, "auto_main", False) or getattr(args, "installer_auto", False))
             if auto:
                 _recheck_before_write(world)  # 쓰기 바로 앞 — 메인이 보이면 `_Redo`
                 _check_free(args, plan)  # 그 찾기 동안 다른 실행이 파일을 만들었으면 덮지 않는다
@@ -4559,6 +4559,14 @@ def run(args: argparse.Namespace, world: World, _redo: _Redo | None = None) -> i
                 # `_apply_boot` 가 같은 일을 한다
                 _clear_left_mark(plan)  # mutcheck: win-plain-worker-setup-keeps-the-left-mark
     except _Redo as again:
+        # 설치기가 자동으로 고른 첫 메인 — 다시 계획하지 않고 쓰지 않은 채 멈춘다
+        if getattr(original, "installer_auto", False):
+            _say(
+                world,
+                "rcm: another coordinator appeared or the network state changed while the "
+                "installer prepared this computer; nothing was written. Run the installer again",
+            )
+            return EXIT_FAILED
         return run(original, world, again)
     except SetupUsage as e:
         _say(world, f"rcm: {e}")

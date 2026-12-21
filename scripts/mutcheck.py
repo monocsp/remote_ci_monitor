@@ -41531,6 +41531,26 @@ MUTANTS = (
             "test_r4_s_med_2_a_line_of_the_pair_with_another_fingerprint_is_a_failure_not_absence",
         ),
     ),
+    Mutant(
+        name="win-installer-auto-main-not-rechecked",
+        path="src/remote_ci_monitor/win_installer_real.py",
+        old="        parsed.installer_auto = bool(",
+        new="        parsed.installer_auto = False and bool(",
+        tests=(
+            "tests/test_m17_pr9_round6_firstmain.py::"
+            "test_r4_high_r3_5_the_installer_marks_an_automatic_first_main",
+        ),
+    ),
+    Mutant(
+        name="win-installer-auto-main-redo-loops",
+        path="src/remote_ci_monitor/setup.py",
+        old='if getattr(original, "installer_auto", False):',
+        new="if False:",
+        tests=(
+            "tests/test_m17_pr9_round6_firstmain.py::"
+            "test_r4_high_r3_5_a_main_that_appears_before_the_write_stops_the_installers_setup",
+        ),
+    ),
 )
 
 

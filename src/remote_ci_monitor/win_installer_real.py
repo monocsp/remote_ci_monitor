@@ -39,7 +39,7 @@ from . import (
 from . import setup as rcm_setup
 from .core import install as ci
 from .core import setup as core
-from .win_installer import Args, Facts, Layout, Rcmw, UserStop
+from .win_installer import Args, Facts, Layout, Rcmw, UserStop, existing_role
 
 LABELS = {"server": "com.remote-ci-monitor.server", "worker": "com.remote-ci-monitor.worker"}
 _VERSIONS = "versions"
@@ -524,7 +524,15 @@ class InstallerWorld(Console):
 
         argv = ["--role", self.role]
         world = rcm_setup.World(elevate=merged)
-        code = rcm_setup.run(rcm_setup.build_parser().parse_args(argv), world)
+        parsed = rcm_setup.build_parser().parse_args(argv)
+        # 역할을 설치기가 자동으로 고른 첫 메인이면 setup 이 쓰기 바로 앞에 한 번 더 찾는다(R3-5)
+        parsed.installer_auto = bool(
+            self.role == "coordinator-worker"
+            and self.args.role is None
+            and not (self.args.server or self.args.pair)
+            and existing_role(self.existing_roles()) is None
+        )
+        code = rcm_setup.run(parsed, world)
         if code != 0:  # 앞선 자식이 성공했어도 setup 의 실패가 이긴다(H9)
             failed = dataclasses.replace(seen[-1], code=code) if seen else None
             return failed or elevated.Outcome(code, [f"rcm setup ended with {code}"])
