@@ -105,7 +105,7 @@ prompt to register the boot task, open the firewall and (if you agree) change th
 that carries the server to Private, and `rcm init worker --service-file`, which writes the Task Scheduler file and prints the
 `schtasks` line that registers it. `rcm setup --revert-network` undoes the firewall rules and the
 network change, and `rcm setup --prepare main` or `--prepare worker` prepares the computer for a
-coordinator handover to or from it, so the handover itself asks for no administrator prompt. A worker with `implementation = "rust"` stops. Everything else works there; see
+coordinator handover to or from it, so the handover itself asks for no administrator prompt. A worker with `implementation = "rust"` runs there too, as `rcmw.exe`. Everything else works there; see
 [Windows](usage.md#windows).
 
 ## Exit codes

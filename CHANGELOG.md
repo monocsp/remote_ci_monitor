@@ -9,10 +9,30 @@ of a key bumps that number and is listed here.
 
 ### Added
 
+- **A Windows 11 computer can be the main, and decisions 448 and 585 are reversed (M17).** Decision 448
+  of M5y refused the coordinator commands on Windows, and decision 585 of M9 kept Windows from becoming
+  the main. Both are reversed, and so is the Rust half of decision 448: `rcmw.exe` is built for
+  Windows. A paired Windows worker can take the main over, and a Windows main can hand it to a Mac or
+  Linux worker. Install, upgrade, retire (leaving the role), SSH, the firewall and the paths per
+  system are in the entries below and in [Windows main: install, upgrade and
+  firewall](docs/usage.md#windows-main-install-upgrade-and-firewall).
+- **A Windows computer installed as a worker is also prepared to become the main, in one administrator
+  prompt (M17).** The preparation is a standby server task that never starts on its own and a firewall
+  rule for the server port on Private and Domain networks. A handover then needs no administrator
+  prompt. Known limits: the task runs without network credentials (S4U), so a preset that needs an
+  SMB share or the credential store fails, as on an M5y worker; and the firewall rule has no remote
+  address range, because the Mac must reach it over Tailscale, so the token authentication is what
+  guards the port.
+- **A Windows main that hands the main over retires, and keeps its server task in the retired mode
+  (M17).** The retirement prints `rcm setup --revert-network` and leaves the revert-wanted mark, and
+  the computer reads as a worker afterwards. `rcm leave` works on a Windows worker.
+- **A Windows main upgrades by following the server's version (M17).** A running job finishes first,
+  the same way as on macOS and Linux.
+
 - **rcm runs on Windows 11 itself, as a client and as a worker, without WSL (M5y).** Setting the
-  coordinator up as a service (`rcm setup --role coordinator`) stops on Windows with one line and exit
-  2 before it writes anything; running the coordinator itself is described in the entry "The
-  coordinator runs on Windows 11" below. `rcm setup --role worker` writes a Task Scheduler file meant
+  coordinator up as a service (`rcm setup --role coordinator`) works on Windows too, see the entries
+  "The coordinator runs on Windows 11" and "`rcm setup --role coordinator` and `coordinator-worker`
+  work on Windows 11" below. `rcm setup --role worker` writes a Task Scheduler file meant
   to start the worker with Windows, and prints the line that registers it in an administrator window. Starting
 - **SSH works on Windows, on both sides (M17).** A Windows worker prepares SSH like any other: the
   line goes into the account's `.ssh\authorized_keys`, written as a private file, and the word
@@ -40,8 +60,8 @@ of a key bumps that number and is listed here.
   the install: the summary and `rcm doctor` list what is missing and what to type. The Windows
   installer that calls this is not in this release yet. (M17)
 - **rcm runs on Windows 11 itself, as a client and as a worker, without WSL (M5y).** The coordinator
-  stays on macOS or Linux: its commands, such as `rcm serve`, stop on Windows with one line and exit 2
-  before they write anything. `rcm setup --role worker` writes a Task Scheduler file meant to start the
+  commands such as `rcm serve` run there too (M17 reverses that decision, see the first entry of this
+  list). `rcm setup --role worker` writes a Task Scheduler file meant to start the
   worker with Windows, and prints the line that registers it in an administrator window. Starting
   without a sign-in has not been verified over a real restart yet. A job ends with everything it
   started, also when the worker stops or dies. A snapshot or commit with a name Windows cannot hold is
@@ -112,8 +132,7 @@ of a key bumps that number and is listed here.
   %LOCALAPPDATA%\rcm; run the Windows installer again to finish` and exit 1; `rcm doctor` prints it and
   goes on. macOS and Linux keep their places. (M17)
 - **The coordinator runs on Windows 11.** `rcm init server`, `rcm token`, `rcm serve` and the other
-  coordinator commands no longer stop with "not supported on Windows"; only `rcm setup --role
-  coordinator` and the service-file writers still do until the installer lands. The server takes its
+  coordinator commands no longer stop with "not supported on Windows". The server takes its
   port exclusively, so a second `rcm serve` on 8787 fails with `Address already in use` instead of
   sharing the port, and after a restart it waits up to 15 seconds for a port that nothing answers on.
   If the port stays refused, the error says so and names `netsh int ipv4 show excludedportrange

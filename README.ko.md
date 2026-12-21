@@ -42,9 +42,9 @@
   Docker, 데이터베이스 서버가 없어도 됩니다.
 - **필요할 때 머신을 늘립니다.** 두 번째 머신을 붙이면 같은 큐에서 작업을 가져갑니다.
 
-빌드 머신은 macOS 나 Linux 에서 돕니다. Windows 11 컴퓨터는 작업을 보낼 수 있고, 워커로 붙어 작업을
-돌릴 수도 있습니다. [Windows 에 바로](docs/usage.ko.md#windows) 깔거나
-[WSL 안에](docs/usage.ko.md#windows-wsl) 깝니다.
+빌드 머신은 macOS, Linux, Windows 11 에서 돕니다. Windows 11 컴퓨터는 작업을 보내고, 워커로 작업을 돌리고,
+메인이 될 수도 있습니다([Windows 에 바로](docs/usage.ko.md#windows)). 워커로만 붙을 때는
+[WSL 안에](docs/usage.ko.md#windows-wsl) 깔 수도 있습니다.
 
 Status: **v1.0.1**. 바뀐 내용은 [변경 이력](CHANGELOG.md)에 있습니다.
 

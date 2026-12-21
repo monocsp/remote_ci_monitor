@@ -103,7 +103,7 @@ Windows 에 바로 깐 rcm 에서 코디네이터의 명령을 쓸 수 있다: `
 열고, 동의하면 서버가 쓰는 공용 네트워크를 개인 네트워크로 바꾼다. `rcm init worker --service-file` 은 작업 스케줄러 파일을
 쓰고 그 파일을 등록하는 `schtasks` 줄을 찍는다. `rcm setup --revert-network` 는 방화벽 규칙과 네트워크 변경을
 되돌린다. `rcm setup --prepare main` 이나 `--prepare worker` 는 이 컴퓨터로 오거나 이 컴퓨터에서 가는
-메인 교체를 미리 준비해, 교체 자체는 관리자 승인을 묻지 않게 한다. `implementation = "rust"` 인 워커는 뜨지 않는다. 나머지 명령은 쓸 수 있다([Windows](usage.ko.md#windows)).
+메인 교체를 미리 준비해, 교체 자체는 관리자 승인을 묻지 않게 한다. `implementation = "rust"` 인 워커도 `rcmw.exe` 로 돈다. 나머지 명령도 쓸 수 있다([Windows](usage.ko.md#windows)).
 
 ## 종료 코드
 

@@ -40,8 +40,9 @@ or just slow, did it pass? `rcm` answers that with one command and one web page.
   client. No GitHub, no Docker, no database server.
 - **Grows with you.** Add a second machine and it takes jobs from the same queue.
 
-The build machine runs macOS or Linux. A Windows 11 computer can send jobs, and can join as a worker
-that runs them, [on Windows itself](docs/usage.md#windows) or [inside WSL](docs/usage.md#windows-wsl).
+The build machine runs macOS, Linux or Windows 11. A Windows 11 computer can send jobs, run them as a
+worker, and be the main itself ([on Windows itself](docs/usage.md#windows)), or join as a worker
+[inside WSL](docs/usage.md#windows-wsl).
 
 Status: **v1.0.1**. What changed is in the [changelog](CHANGELOG.md).
 
