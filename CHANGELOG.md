@@ -68,6 +68,15 @@ of a key bumps that number and is listed here.
   move that stopped half way says `run the Windows installer again to finish` until it is run again.
   Everything needs one administrator prompt. The administrator prompt, a real OpenSSH server and an
   upgrade of a real coordinator have never been run yet, only stand-ins for them. (M17)
+- **A Windows upgrade that stops half way can be resumed, and an older installer leaves a newer
+  install alone (M17).** The upgrade writes the names of the database copies it has made and the
+  step it is at into its journal, so an installer that died after any visible step carries on from
+  that step; a restore never overwrites the copy it keeps. The database, the web calls and the token
+  subprocess use one resolved configuration with a clean environment (no proxy, no `RCM_SERVER_*`
+  from the window). An installer older than the installed version stops without changing the task
+  or the database. A Windows worker installer checks at the end that the worker is registered, and
+  an upgrade of a computer that already has the server task asks about a Public network, which a
+  first install leaves to `rcm setup`. (M17)
 - **A Windows worker install also gets the computer ready to become the coordinator (M17).** The same administrator prompt registers the stand-by server task, which has no trigger, and opens the server port for private and domain networks only, so a worker installed today can be promoted without a second prompt. (M17)
 - **The Windows installer can install the OpenSSH server and the administrator key (M17).** If you
   agree, it installs and starts the server, adds `rcm.conf` with one `Include` line and checks the
