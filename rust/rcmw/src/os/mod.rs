@@ -95,6 +95,19 @@ mod tests {
         OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path).unwrap()
     }
 
+    /// 닫힌 핸들의 잠금을 잡는다. 다른 스레드의 시험이 프로세스를 띄우는 동안 그 자식은 `exec` 하기 전까지
+    /// 열린 파일의 사본을 쥐고, 그동안은 닫아도 잠금이 풀리지 않는다(macOS 에서 실제로 보였다). 풀리는
+    /// 것은 자식이 `exec` 한 직후라 몇 번 더 본다 — 끝내 안 풀리면 시험이 빨갛다
+    fn take_after_close(file: &std::fs::File) -> bool {
+        for _ in 0..500 {
+            if try_lock(file).unwrap() {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        false
+    }
+
     #[test]
     fn wm78_the_lock_byte_is_two_to_the_fortieth() {
         // Python `winfiles` 와 같은 자리(결정 776) — 이 값이 달라지면 서로 보지 못한다
@@ -113,7 +126,38 @@ mod tests {
         assert!(try_lock(&second).unwrap(), "after the unlock the second handle takes it");
         assert!(!try_lock(&first).unwrap(), "and now the first one sees it held");
         drop(second);
-        assert!(try_lock(&first).unwrap(), "closing the holder frees it");
+        assert!(take_after_close(&first), "closing the holder frees it");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 잠금을 놓은 직후 다른 스레드가 프로세스를 띄우면 그 자식이 `exec` 하기 전까지 열린 파일의 사본을
+    /// 쥔다 — 닫아도 그동안은 잠금이 풀리지 않는다(`rcm-ci` #5363, macOS). 이 시험은 그 상황을 만든다
+    #[test]
+    fn wm78_closing_the_holder_frees_the_lock_even_while_other_threads_start_processes() {
+        let dir = scratch("lock-spawn");
+        let path = dir.join("spawn.lock");
+        let churn = std::thread::spawn(|| {
+            for _ in 0..300 {
+                #[cfg(unix)]
+                let mut cmd = std::process::Command::new("true");
+                #[cfg(windows)]
+                let mut cmd = {
+                    let mut c = std::process::Command::new("cmd");
+                    c.args(["/c", "exit", "0"]);
+                    c
+                };
+                let _ = cmd.status();
+            }
+        });
+        let waiter = open_lock_file(&path);
+        for _ in 0..300 {
+            let holder = open_lock_file(&path);
+            assert!(try_lock(&holder).unwrap(), "the holder takes it");
+            drop(holder);
+            assert!(take_after_close(&waiter), "closing the holder frees it");
+            unlock(&waiter).unwrap();
+        }
+        churn.join().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 
