@@ -538,3 +538,20 @@ def test_wm167_the_mark_stays_when_the_step_failed():
     world.wanted = True
     world.outcome = elevated.Outcome(1, ["the administrator key was not written"])
     assert go(world, role="worker", server="http://192.0.2.10:8787") == 1 and world.cleared == 0
+
+
+def test_wm105_a_no_to_the_openssh_question_asks_for_no_server_and_no_key():
+    world = Fake()
+    world.lay = Layout(version="1.2.0", admin_account=True)
+    world.answers["OpenSSH"] = False
+    assert go(world, role="worker", server="http://192.0.2.10:8787") == 0, world.text
+    req = world.requests[0]
+    assert req.sshd is None and req.admin_key is None
+
+
+def test_wm105_a_yes_asks_for_the_server_and_for_the_key_on_an_administrator_account():
+    world = Fake()
+    world.lay = Layout(version="1.2.0", admin_account=True)
+    assert go(world, role="worker", server="http://192.0.2.10:8787") == 0, world.text
+    req = world.requests[0]
+    assert req.sshd is not None and req.admin_key.action == "fetch"
