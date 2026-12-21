@@ -614,13 +614,32 @@ def _idle_now(world: Any) -> bool:
     return main == "idle" and tree == "idle"  # mutcheck: win-worker-move-without-idle
 
 
+_KNOWN_STATES = ("Running", "Ready", "Disabled")
+
+
+def _unknown_state(world: Any, labels: list[str]) -> str | None:
+    """있는 작업 가운데 상태를 읽지 못했거나 낯선 것이 있으면 그 줄(P-b: 모르면 멈춘다)."""
+    for label in labels:
+        state = world.task_state(label)
+        if state not in _KNOWN_STATES:
+            return (
+                f"the task {label} is {state or 'unreadable'}, so rcm cannot tell whether it is "
+                "stopped; nothing was changed. Try again in a minute"
+            )
+    return None
+
+
 def _wait_and_stop(world: Any, doc: dict[str, Any], res: Result) -> None:
     """돌고 있는 작업이 있으면 **쉬기를 기다리고 → 끄고 → 다시 쉬는지 보고 → 끝낸다**. 끈 뒤에 쉬지
     않으면 다시 켜고 기다린다(끄는 사이에 일이 들어올 수 있다). 끝낸 뒤 멈춘 것을 상태로 읽는다(C2).
-    돌고 있는 것이 없으면 아무것도 하지 않는다 — 켜져 있는 채 놓인 작업만 끈다."""
+    돌고 있는 것이 없으면 아무것도 하지 않는다 — 켜져 있는 채 놓인 작업만 끈다. 끄거나 끝낸 뒤
+    상태가 낯설거나 읽히지 않으면 멈춘다(R7)."""
     deadline = world.now() + WAIT_SECONDS
     while True:
         states = _tasks_now(world, list(doc["tasks"]))
+        present = [label for label, state in states.items() if state is not None]
+        if (why := _unknown_state(world, present)) is not None:
+            raise _Stop(why, keep=False)
         running = [label for label, state in states.items() if state == "Running"]
         if running and not _idle_now(world):
             _wait_or_give_up(world, deadline)
@@ -632,19 +651,48 @@ def _wait_and_stop(world: Any, doc: dict[str, Any], res: Result) -> None:
                 res.changed.append(f"turned the task {label} off")
                 turned.append(label)
         after = _tasks_now(world, list(doc["tasks"]))
+        if any(after[label] not in _KNOWN_STATES for label in present):
+            _turn_back_on(world, doc, res, turned)
+            raise _Stop(
+                "a task did not report its state after it was turned off, so rcm cannot tell "
+                "whether it is safe; nothing was changed. Try again in a minute",
+                keep=False,
+            )
         still = [label for label, state in after.items() if state == "Running"]
-        if still and not _idle_now(world):  # 끄는 사이 일이 들어왔다 — 켜 두었던 것은 다시 켠다
-            for label in turned:
-                if doc["tasks"].get(label):
-                    world.task_set_enabled(label, True)
-                    res.changed.append(f"turned the task {label} on again (a job came in)")
+        # 끄는 사이 일이 들어왔다 — 켜 두었던 것은 다시 켠다
+        if (running or still) and not _idle_now(world):
+            _turn_back_on(world, doc, res, turned)
             _wait_or_give_up(world, deadline)
             continue
-        for label in still:
-            world.task_end(label)
+        # 끈 작업은 상태가 `Disabled` 로만 읽힐 수 있다 — 끄기 전에 돌던 작업은 모두 끝낸다
+        for label in dict.fromkeys([*running, *still]):
+            ended = world.task_end(label)
             res.changed.append(f"ended the task {label}")
-        _wait_ended(world, still)
+            if ended is False and _alive(world, label) is not False:
+                raise _Stop(
+                    f"the task {label} did not accept the end request and still runs; "
+                    "nothing was moved",
+                    keep=False,
+                )
+        _wait_ended(world, list(dict.fromkeys([*running, *still])))
         return
+
+
+def _alive(world: Any, label: str) -> bool | None:
+    """작업의 돌고 있는 인스턴스가 있나. 세계가 `task_alive` 를 주면 그것(끈 작업도 본다), 아니면
+    상태가 `Running` 인가. 모르면 None."""
+    look = getattr(world, "task_alive", None)
+    if look is not None:
+        return look(label)
+    state = world.task_state(label)
+    return None if state not in _KNOWN_STATES else state == "Running"
+
+
+def _turn_back_on(world: Any, doc: dict[str, Any], res: Result, turned: list[str]) -> None:
+    for label in turned:
+        if doc["tasks"].get(label):
+            world.task_set_enabled(label, True)
+            res.changed.append(f"turned the task {label} on again (a job came in)")
 
 
 def _wait_or_give_up(world: Any, deadline: float) -> None:
@@ -656,13 +704,35 @@ def _wait_or_give_up(world: Any, deadline: float) -> None:
 def _wait_ended(world: Any, labels: list[str]) -> None:
     end = world.now() + END_SECONDS
     for label in labels:
-        while world.task_state(label) == "Running":
+        while (alive := _alive(world, label)) is True:
             if world.now() >= end:
                 raise _Stop(
                     f"the task {label} still runs after it was ended; nothing was moved",
                     keep=False,
                 )
             world.sleep(1.0)
+        if alive is None:
+            raise _Stop(
+                f"the task {label} did not report that it stopped; nothing was moved",
+                keep=False,
+            )
+
+
+def quiesce(world: Any, label: str, state: str) -> Result:
+    """옮기지 않는 교체(R1): 도는 워커 작업 하나를 옮기기와 같은 규칙 — 쉬기를 기다림 → 끔 → 다시
+    쉬는지 봄 → 끝냄 → 멈춘 것을 읽음 — 으로 멈춘다. 멈추지 못하면 켜 두었던 작업을 다시 켜고
+    `code` 1 이다. 도는 작업이 아니면 아무것도 하지 않는다."""
+    res = Result()
+    if state != "Running":
+        return res
+    try:
+        _wait_and_stop(world, {"tasks": {label: True}}, res)
+    except _Stop as stop:
+        res.code = 1
+        res.lines += stop.lines
+        if problems := _give_back(world, {label: state}):
+            res.lines += problems[:-1]  # 「표지가 남는다」는 옮기기의 말이다
+    return res
 
 
 def _make_parent(spec: Spec, item: Item) -> None:

@@ -883,6 +883,35 @@ class _Run:
         if not same(spec.local, ntpath.join(profile, "AppData", "Local")):
             self.stop("the move's local folder is not this account's AppData; nothing was moved")
 
+    def worker_roots(self) -> tuple[Path, Path]:
+        """옮기기 없이 도는 작업을 멈출 때 쉬는지 보고 잠그는 두 뿌리 — 요청한 계정의 프로필과 그
+        아래 `AppData` 의 `Local`(프로필은 `ProfileList` 에서 읽는다)."""
+        profile = self.read(
+            lambda: self.world.profile_dir(self.req.user_sid), "cannot find this account's profile"
+        )
+        base = Path(ntpath.normpath(profile))
+        return base, base / "AppData" / "Local"
+
+    def quiesce_worker(self, label: str) -> None:
+        """도는 워커 작업을 **바꾸기 전에** 옮기기와 같은 규칙으로 멈춘다(R1) — 등록이 곧 실행을
+        일으킬 수 있고 지킴이를 끝내면 그 아래의 일도 끝나기 때문이다. 이미 꺼졌거나 서 있으면
+        아무것도 하지 않는다. 상태를 읽지 못하면 멈춘다."""
+        state = self.state_of(label)
+        if state in ("Ready", "Disabled"):
+            return
+        if state != "Running":
+            self.stop(
+                f"the task {label} is {state or 'unreadable'}, so rcm cannot tell whether a job "
+                "runs; it was not changed"
+            )
+        res = win_move.quiesce(_MoveWorld(self, self.world), label, state)
+        for text in res.changed:
+            self.mark(text)
+        for text in res.lines:
+            self.say(text)
+        if res.code:
+            self.stop(f"the task {label} was not replaced: its worker may be running a job")
+
     def move(self) -> None:
         """4.9 의 0~8. 작업 이름은 닫힌 목록에서만 받고, 다시 등록하는 것은 설정 경로뿐이다. 작업
         단계가 등록해 시작할 작업은 꺼 둔 채 두고(C1) `finish_move` 가 켜진 것을 확인한 뒤 표지를
@@ -1454,6 +1483,8 @@ class _Run:
                     "then run the setup again (the first line ends the program and its jobs):",
                     *(f"  {line}" for line in by_hand),
                 )
+            if replaced and spec.role == "worker":  # mutcheck: win-worker-replaced-without-idle
+                self.quiesce_worker(label)
             self.register(label, xml, wanted, existed)
         if prepare:  # mutcheck: win-prepared-task-is-started
             # 등록해 두기만 한다 — 시작은 메인 교체가 사용자 권한으로 한다(D1)
@@ -2055,6 +2086,18 @@ class RealWorld(winnet.Real):
         except OSError:
             return False
 
+    def task_instances(self, label: str) -> int:
+        """작업 스케줄러가 말하는 이 작업의 돌고 있는 인스턴스 수(꺼진 작업도 센다). 못 읽으면
+        `OSError`."""
+        if not label.replace(".", "").replace("-", "").isalnum():
+            raise ValueError("not a plain task name")
+        text = self._ps(
+            winnet.PREAMBLE + "$s = New-Object -ComObject Schedule.Service\n$s.Connect()\n"
+            f"$s.GetRunningTasks(1) | Where-Object {{ $_.Name -eq '{label}' }} | "
+            "ForEach-Object { [string]$_.EnginePID }\n"
+        )
+        return len(text.split())
+
     def task_end(self, label: str) -> bool:
         """`/End` 가 받아들여졌나. 돌지 않는 작업은 실패로 답한다 — 부른 쪽이 상태를 읽어 가른다."""
         try:
@@ -2072,6 +2115,12 @@ class _MoveWorld:
     def __init__(self, run: _Run, world: Any) -> None:
         self.run, self.world = run, world
 
+    def _roots(self) -> tuple[Path, Path]:
+        spec = self.run.req.move
+        if spec is not None:
+            return Path(spec.home), Path(spec.local)
+        return self.run.worker_roots()
+
     def same_volume(self, a: Path, b: Path) -> bool:
         return (
             os.path.splitdrive(os.path.abspath(a))[0].casefold()
@@ -2088,6 +2137,18 @@ class _MoveWorld:
     def task_end(self, label: str) -> bool:
         return self.world.task_end(label)
 
+    def task_alive(self, label: str) -> bool | None:
+        """돌고 있는 인스턴스가 있나 — 끈 작업의 상태는 `Disabled` 로만 읽힐 수 있어서 세계가
+        인스턴스를 직접 보면 그것을 쓴다. 모르면 None."""
+        look = getattr(self.world, "task_instances", None)
+        if look is not None:
+            try:
+                return look(label) > 0
+            except (OSError, ValueError):
+                return None
+        state = self.world.task_state(label)
+        return None if state not in ("Running", "Ready", "Disabled") else state == "Running"
+
     def task_run(self, label: str) -> bool:
         return self.world.task_run(label)
 
@@ -2100,9 +2161,8 @@ class _MoveWorld:
     def idle(self) -> tuple[str, str]:
         from . import win_real
 
-        spec = self.run.req.move
-        assert spec is not None
-        home, root = Path(spec.home), Path(spec.local) / paths.ROOT_NAME
+        home_dir, local_dir = self._roots()
+        home, root = home_dir, local_dir / paths.ROOT_NAME
         config = next(
             (
                 c
@@ -2125,9 +2185,8 @@ class _MoveWorld:
     def take_locks(self) -> Callable[[], None] | None:
         from . import win_real
 
-        spec = self.run.req.move
-        assert spec is not None
-        return win_real.take_locks(Path(spec.home), Path(spec.local) / paths.ROOT_NAME)
+        home, local = self._roots()
+        return win_real.take_locks(home, local / paths.ROOT_NAME)
 
     def rename(self, src: Path, dst: Path) -> None:
         from . import winfiles

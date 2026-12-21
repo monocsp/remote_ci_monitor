@@ -40336,7 +40336,7 @@ MUTANTS = (
         # C2 WM172 — 끈 뒤 다시 쉬는지 보지 않는다
         name="win-move-stop-without-recheck",
         path="src/remote_ci_monitor/win_move.py",
-        old="        if still and not _idle_now(world):",
+        old="        if (running or still) and not _idle_now(world):",
         new="        if False:",
         tests=(
             "tests/test_m17_pr9_round3_move.py::"
@@ -40347,7 +40347,7 @@ MUTANTS = (
         # C2 WM101 — 끝낸 작업이 멈춘 것을 읽지 않는다
         name="win-move-end-not-verified",
         path="src/remote_ci_monitor/win_move.py",
-        old="        _wait_ended(world, still)\n",
+        old="        _wait_ended(world, list(dict.fromkeys([*running, *still])))\n",
         new="        pass\n",
         tests=(
             "tests/test_m17_pr9_round3_move.py::"
@@ -41007,6 +41007,39 @@ MUTANTS = (
         tests=(
             "tests/test_m17_pr9_round4_sshd.py::"
             "test_r4_g1_a_new_sshd_is_narrowed_then_started_then_key_only_then_automatic_wm179",
+        ),
+    ),
+    Mutant(
+        # R1 HIGH-R2-1 WM172 — 도는 워커 작업을 쉬는지 보지 않고 바꾼다
+        name="win-worker-replaced-without-idle",
+        path="src/remote_ci_monitor/elevated.py",
+        old='if replaced and spec.role == "worker":',
+        new="if False:",
+        tests=(
+            "tests/test_m17_pr9_round5_elevated.py::"
+            "test_r3_high_r2_1_a_running_worker_is_not_replaced_while_it_works_wm172",
+        ),
+    ),
+    Mutant(
+        # R7 HIGH-13 WM101 — 끈 뒤 상태를 읽지 못해도 지나간다
+        name="win-move-unknown-state-passes",
+        path="src/remote_ci_monitor/win_move.py",
+        old="        if any(after[label] not in _KNOWN_STATES for label in present):\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_m17_pr9_round5_move.py::"
+            "test_r3_r7_a_task_that_reads_unknown_after_the_disable_stops_the_move_wm101",
+        ),
+    ),
+    Mutant(
+        # R7 HIGH-13 WM101 — 끝낸 작업이 멈췄다고 답하지 않아도 지나간다
+        name="win-move-end-state-unknown-passes",
+        path="src/remote_ci_monitor/win_move.py",
+        old="        if alive is None:\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_m17_pr9_round5_move.py::"
+            "test_r3_r7_an_end_that_is_accepted_but_never_reads_stopped_stops_the_move_wm101",
         ),
     ),
 )
