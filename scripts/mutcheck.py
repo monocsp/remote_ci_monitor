@@ -33906,10 +33906,12 @@ MUTANTS = (
         old=(
             "                    sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, "
             "socket.inet_aton(ip))\n"
-            "                    sock.sendto(payload, group)\n"
+            "                    sock.sendto(payload(ip) if callable(payload) else payload, "
+            "group)\n"
         ),
         new=(
-            "                    sock.sendto(payload, group)\n"
+            "                    sock.sendto(payload(ip) if callable(payload) else payload, "
+            "group)\n"
             "                    sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, "
             "socket.inet_aton(ip))\n"
         ),
@@ -41710,6 +41712,67 @@ MUTANTS = (
             "test_r4_high_14_a_held_handover_lock_stops_the_move_before_any_task_is_touched",
             "tests/test_m17_pr9_round6_move.py::"
             "test_r4_high_14_the_quiesce_path_takes_the_handover_lock_first",
+        ),
+    ),
+    Mutant(
+        # WM20 실기(2026-12-22) — 맥 찾기가 인터페이스마다 묻고 윈도우 광고가 주소 하나씩 싣는다
+        name="wm20-discover-asks-only-the-default-route",
+        path="src/remote_ci_monitor/mdns.py",
+        old="        for ip in query_interface_ips():\n",
+        new="        for ip in interface_ips():\n",
+        tests=(
+            "tests/test_m17_wm20_every_interface.py::test_wm20_a_two_homed_mac_asks_on_both_networks_not_only_the_default_route",
+            "tests/test_m17_wm20_every_interface.py::test_wm20_discover_on_a_mac_sends_the_query_on_every_interface",
+        ),
+    ),
+    Mutant(
+        # WM20 실기(2026-12-22) — 맥 찾기가 인터페이스마다 묻고 윈도우 광고가 주소 하나씩 싣는다
+        name="wm20-announce-carries-every-address",
+        path="src/remote_ci_monitor/mdns.py",
+        old="        return self.response(only=ip) if ip else self.response()\n",
+        new="        return self.response()\n",
+        tests=(
+            "tests/test_m17_wm20_every_interface.py::test_wm20_each_announce_carries_only_the_address_of_the_interface_it_leaves_on",
+        ),
+    ),
+    Mutant(
+        # WM20 실기(2026-12-22) — 맥 찾기가 인터페이스마다 묻고 윈도우 광고가 주소 하나씩 싣는다
+        name="wm20-unicast-answer-keeps-every-address",
+        path="src/remote_ci_monitor/mdns.py",
+        old="            narrow = bool(legacy and prefer and winapi.IS_WINDOWS and prefer in self.ips_fn())\n",  # noqa: E501
+        new="            narrow = False\n",
+        tests=(
+            "tests/test_m17_wm20_every_interface.py::test_wm20_an_answer_to_a_unicast_asker_carries_only_the_address_that_reaches_it",
+        ),
+    ),
+    Mutant(
+        # WM20 실기(2026-12-22) — 맥 찾기가 인터페이스마다 묻고 윈도우 광고가 주소 하나씩 싣는다
+        name="wm20-found-keeps-the-first-address",
+        path="src/remote_ci_monitor/mdns.py",
+        old="    return tuple(sorted(ips, key=rank))\n",
+        new="    return ips\n",
+        tests=(
+            "tests/test_m17_wm20_every_interface.py::test_wm20_found_prefers_the_address_on_the_network_the_answer_came_from",
+        ),
+    ),
+    Mutant(
+        # WM20 실기(2026-12-22) — 맥 찾기가 인터페이스마다 묻고 윈도우 광고가 주소 하나씩 싣는다
+        name="wm20-discover-drops-the-second-network-answer",
+        path="src/remote_ci_monitor/mdns.py",
+        old="                more = tuple(ip for ip in f.ips if ip not in prev.ips)\n",
+        new="                more = ()\n",
+        tests=(
+            "tests/test_m17_wm20_every_interface.py::test_wm20_answers_on_two_networks_for_one_server_are_merged_not_dropped",
+        ),
+    ),
+    Mutant(
+        # WM20 실기(2026-12-22) — 맥 찾기가 인터페이스마다 묻고 윈도우 광고가 주소 하나씩 싣는다
+        name="wm20-posix-list-counts-loopback-interface",
+        path="src/remote_ci_monitor/mdns.py",
+        old="        if address is None or flags & want != want or flags & IFF_LOOPBACK:\n",
+        new="        if address is None or flags & want != want:\n",
+        tests=(
+            "tests/test_m17_wm20_every_interface.py::test_wm20_the_posix_interface_list_is_the_up_multicast_ones_with_an_ipv4",
         ),
     ),
 )
