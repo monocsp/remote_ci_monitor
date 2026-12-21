@@ -470,7 +470,11 @@ def data_dir_problem(home: Path, root: Path) -> str | None:
         ),
         None,
     )
-    for data in _data_dirs(home, root, config):
+    return _dirs_problem(_data_dirs(home, root, config), home)
+
+
+def _dirs_problem(dirs: list[Path], home: Path) -> str | None:
+    for data in dirs:
         if not os.path.lexists(data):
             continue
         if not _under(data, home):
@@ -530,18 +534,23 @@ def take_locks(
         return True
 
     try:
-        # 검증한 뿌리 밖에는 잠금도 폴더도 만들지 않는다
-        if data_dir_problem(home, root) is not None:
-            raise config_lock.Interrupted
+        # 설정 잠금 아래에서 폴더를 한 번만 읽고 검증한다 — 그 목록만 쓴다(HIGH-R3-3)
         if config is not None:
+            if _is_reparse(config):
+                raise config_lock.Interrupted
             locks.config.enter_context(
                 config_lock.hold(
                     config, stop=lambda: monotonic() >= deadline, sleep=sleep, monotonic=monotonic
                 )
             )
+        dirs = _data_dirs(home, root, config)
+        if _dirs_problem(dirs, home) is not None:  # 검증한 뿌리 밖에는 잠금도 폴더도 만들지 않는다
+            raise config_lock.Interrupted
         taken: set[str] = set()  # 같은 잠금은 한 번만 — 두 손잡이는 서로를 막는다(MED-R2-3)
 
         def take_once(path: Path) -> bool:
+            if _is_reparse(path) or not _under(path, home):
+                return False
             key = os.path.normcase(os.path.realpath(path))
             if key in taken:
                 return True
@@ -550,7 +559,7 @@ def take_locks(
             taken.add(key)
             return True
 
-        for data in _data_dirs(home, root, config):
+        for data in dirs:
             if not data.is_dir():
                 continue
             if not take_once(data / "helper-handover.lock"):
@@ -566,7 +575,7 @@ def take_locks(
                     if child.is_dir() and lock.is_file() and not take_once(lock):
                         raise config_lock.Interrupted
             front = front_folder(data)
-            if _is_reparse(sessions):
+            if _is_reparse(front):  # 만들기 전에 본다(S-LOW-1)
                 raise config_lock.Interrupted
             front.mkdir(parents=True, exist_ok=True)
             if _is_reparse(front) or not take_once(front / "lock"):

@@ -41471,6 +41471,27 @@ MUTANTS = (
             'tests/test_m17_pr9_round6_upgrade.py::test_r4_high_r3_2_a_stopping_retry_whose_new_version_runs_does_not_end_it',
         ),
     ),
+    Mutant(
+        # R4 HIGH-R3-3 — 검증한 목록 말고 다시 읽은 목록으로 잠근다
+        name='win-lock-dirs-read-again-after-the-check',
+        path='src/remote_ci_monitor/win_real.py',
+        old='        for data in dirs:\n            if not data.is_dir():',
+        new='        for data in _data_dirs(home, root, config):\n            if not data.is_dir():',
+        tests=(
+            'tests/test_m17_pr9_round6_locks.py::test_r4_high_r3_3_the_data_folders_are_read_once_and_that_list_is_the_one_locked',
+        ),
+    ),
+    Mutant(
+        # R4 HIGH-R3-3 — 링크이거나 밖인 잠금 파일도 쥔다
+        name='win-lock-file-link-or-outside-taken',
+        path='src/remote_ci_monitor/win_real.py',
+        old='if _is_reparse(path) or not _under(path, home):',
+        new='if False:',
+        tests=(
+            'tests/test_m17_pr9_round6_locks.py::test_r4_high_r3_3_a_handover_lock_that_is_a_link_is_not_taken',
+            'tests/test_m17_pr9_round6_locks.py::test_r4_high_r3_3_a_lock_file_outside_the_profile_is_not_taken',
+        ),
+    ),
 )
 
 
