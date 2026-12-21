@@ -23,6 +23,10 @@ of a key bumps that number and is listed here.
   SMB share or the credential store fails, as on an M5y worker; and the firewall rule has no remote
   address range, because the Mac must reach it over Tailscale, so the token authentication is what
   guards the port.
+  A third known limit: if two confirms of one handover overlap and the proof cannot be read, the
+  target can act on an unauthenticated `409 no_handover` and roll back after the old main has retired;
+  then no computer is the main until a person runs the handover again. No job is lost and two mains
+  cannot happen. Closing it needs an authenticated refusal, which changes the wire format with 1.0.x.
 - **A Windows main that hands the main over retires, and keeps its server task in the retired mode
   (M17).** The retirement prints `rcm setup --revert-network` and leaves the revert-wanted mark, and
   the computer reads as a worker afterwards. `rcm leave` works on a Windows worker.
