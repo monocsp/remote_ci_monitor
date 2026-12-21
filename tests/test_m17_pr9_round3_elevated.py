@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import sys
 from pathlib import Path
@@ -287,6 +288,14 @@ def test_r2_med3_the_data_folder_is_found_without_the_runtime_picker_wm188(tmp_p
     from remote_ci_monitor import paths
 
     monkeypatch.setattr(paths.winapi, "IS_WINDOWS", True)
+    if sys.platform != "win32":
+        # 이 시험이 보는 것은 데이터 폴더를 찾는 길이다. 가짜 `IS_WINDOWS` 아래의 설정 잠금은
+        # Windows 의 `msvcrt` 를 부르는데 POSIX 에는 그 모듈이 없다 — 잠금은 건너뛰는 것으로 바꾼다
+        @contextlib.contextmanager
+        def no_config_lock(config, **kw):
+            yield
+
+        monkeypatch.setattr(config_lock, "hold", no_config_lock)
     local = tmp_path / "AppData" / "Local"
     (local / "rcm").mkdir(parents=True)
     (local / "rcm" / ".moving.json").write_text(
