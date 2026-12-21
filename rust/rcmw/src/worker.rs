@@ -7324,6 +7324,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    #[cfg(unix)]
     #[test]
     fn rq32_worker_git_ref_lines_reach_the_server() {
         // M15 RQ32 — 워커가 자재화하며 남기는 줄은 서버 로그에도 간다. 로컬 레인의 로그와 같은 꼴로
