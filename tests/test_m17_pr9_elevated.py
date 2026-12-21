@@ -105,7 +105,7 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setattr(elevated, "_absolute_config", lambda path: True)
     monkeypatch.setattr(win_real, "main_idle", lambda home, get=None, config=None: "idle")
     monkeypatch.setattr(win_real, "tree_idle", lambda world, label: "idle")
-    monkeypatch.setattr(win_real, "take_locks", lambda home, root=None: lambda: None)
+    monkeypatch.setattr(win_real, "take_locks", lambda home, root=None, **kw: lambda: None)
     return base, local
 
 

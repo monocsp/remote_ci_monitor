@@ -516,6 +516,7 @@ def take_locks(
     home: Path,
     root: Path | None = None,
     *,
+    handover_only: bool = False,
     try_lock: Callable[[Any], int | None] | None = None,
     unlock: Callable[[int], None] | None = None,
     monotonic: Callable[[], float] = time.monotonic,
@@ -586,6 +587,8 @@ def take_locks(
                 continue
             if not take_once(data / "helper-handover.lock"):
                 raise config_lock.Interrupted
+            if handover_only:  # 작업을 끝내기 전의 이른 잠금 — 세션 잠금은 작업이 끝난 뒤에 쥔다
+                continue
             sessions = data / "worker-sessions"
             if sessions.is_dir():
                 if _is_reparse(sessions):

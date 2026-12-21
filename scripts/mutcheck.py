@@ -41685,6 +41685,18 @@ MUTANTS = (
             "test_r4_high_3_an_appdata_link_between_the_profile_and_local_stops_the_move",
         ),
     ),
+    Mutant(
+        name="win-move-handover-lock-not-taken-before-end",
+        path="src/remote_ci_monitor/win_move.py",
+        old="    early = take() if take is not None else True",
+        new="    early = True",
+        tests=(
+            "tests/test_m17_pr9_round6_move.py::"
+            "test_r4_high_14_a_held_handover_lock_stops_the_move_before_any_task_is_touched",
+            "tests/test_m17_pr9_round6_move.py::"
+            "test_r4_high_14_the_quiesce_path_takes_the_handover_lock_first",
+        ),
+    ),
 )
 
 

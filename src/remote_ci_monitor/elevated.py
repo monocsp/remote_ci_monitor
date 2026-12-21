@@ -2266,6 +2266,16 @@ class _MoveWorld:
             return None
         return win_real.take_locks(home, local / paths.ROOT_NAME)
 
+    def take_handover_lock(self) -> Callable[[], None] | None:
+        """작업을 끝내기 전에 넘김 잠금만 쥔다(HIGH-14) — 폴더 검사는 `take_locks` 와 같다."""
+        from . import win_real
+
+        home, local = self._roots()
+        if (why := win_real.data_dir_problem(home, local / paths.ROOT_NAME)) is not None:
+            self.run.say(why)
+            return None
+        return win_real.take_locks(home, local / paths.ROOT_NAME, handover_only=True)
+
     def rename(self, src: Path, dst: Path) -> None:
         from . import winfiles
 

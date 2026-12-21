@@ -641,6 +641,25 @@ def _unknown_state(world: Any, labels: list[str]) -> str | None:
 
 
 def _wait_and_stop(world: Any, doc: dict[str, Any], res: Result) -> None:
+    """작업을 끝내기 **전에** 넘김 잠금만 먼저 쥔다 — 워커의 데이터 폴더가 어디든 넘김 러너가 쥐고
+    있으면 물러난다(작업을 끝내면 그 잠금이 풀려 뒤의 잠금이 성공해 버린다, HIGH-14). 쥐는 쪽이 없는
+    세계(`take_handover_lock` 이 없는)에서는 아무것도 하지 않는다."""
+    take = getattr(world, "take_handover_lock", None)
+    early = take() if take is not None else True
+    if early is None:
+        raise _Stop(
+            "a handover runner holds the handover lock; nothing was changed. Run the Windows "
+            "installer again when the handover has finished",
+            keep=False,
+        )
+    try:
+        _stop_tasks(world, doc, res)
+    finally:
+        if callable(early):
+            early()
+
+
+def _stop_tasks(world: Any, doc: dict[str, Any], res: Result) -> None:
     """돌고 있는 작업이 있으면 **쉬기를 기다리고 → 끄고 → 다시 쉬는지 보고 → 끝낸다**. 끈 뒤에 쉬지
     않으면 다시 켜고 기다린다(끄는 사이에 일이 들어올 수 있다). 끝낸 뒤 멈춘 것을 상태로 읽는다(C2).
     돌고 있는 것이 없으면 아무것도 하지 않는다 — 켜져 있는 채 놓인 작업만 끈다. 끄거나 끝낸 뒤
