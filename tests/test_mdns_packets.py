@@ -815,9 +815,14 @@ def test_handle_ignores_responses_unrelated_questions_and_garbage(packet: bytes)
     assert make_responder().handle(packet, ADDR) is None
 
 
-def test_handle_copies_the_query_id_only_for_legacy_unicast_queries() -> None:
+def test_handle_copies_the_query_id_only_for_legacy_unicast_queries(monkeypatch) -> None:
     """RFC 6762 §6.7: 5353 이 아닌 포트에서 온 질의(한 번 묻고 마는 질의기)에는 질의 id 를 되돌려
-    준다. 5353 에서 온 질의(멀티캐스트 응답)는 id 0."""
+    준다. 5353 에서 온 질의(멀티캐스트 응답)는 id 0. (이 시험은 주소 목록 전체를 견준다 — Windows
+    는 단방향 답에 주소 하나만 싣는 규칙이 따로 있어 `tests/test_m17_wm20_every_interface.py` 가
+    잠근다. 여기서는 OS 를 고정해 어느 컴퓨터에서든 같게 한다.)"""
+    from remote_ci_monitor import winapi
+
+    monkeypatch.setattr(winapi, "IS_WINDOWS", False)
     q = with_id(encode_query([(SERVICE, TYPE_PTR)]), 0x1234)
     legacy = make_responder().handle(q, LEGACY_ADDR)
     assert legacy is not None and header(legacy)[0] == 0x1234 and legacy[2:] == response()[2:]
