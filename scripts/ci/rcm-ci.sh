@@ -591,7 +591,8 @@ settle() {  # $1 = 올린 성공의 설명
 # 무엇을 돌릴지 알기 전에 첫 줄의 도구를 본다. 빠졌으면 코드가 아니라 기기의 문제이므로 failure 가 아니라 75 로 끝낸다
 if [ "$PORTABLE" = 1 ]; then
   need_tools python3.11 git gitleaks env
-  if [ "$MUTCHECK_MODE" = only ]; then need_tools chrome cargo cc; fi
+  # 변이 시험만 도는 판도 node 를 본다 — mutcheck.py 에 node 로 도는 변이가 있다
+  if [ "$MUTCHECK_MODE" = only ]; then need_tools node chrome cargo cc; fi
   tools_gate
 fi
 # 변이 시험만 도는 판은 결과를 rcm/mutcheck 로 올리는 것이 일의 전부다. 토큰을 못 읽으면 올릴 수 없으니

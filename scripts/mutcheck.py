@@ -33218,20 +33218,30 @@ MUTANTS = (
         # 변이 시험만 도는 판이 chrome · cargo · cc 를 하나도 보지 않는다
         name="m16-ci-tools-mutcheck-only-needs-nothing",
         path="scripts/ci/rcm-ci.sh",
-        old='  if [ "$MUTCHECK_MODE" = only ]; then need_tools chrome cargo cc; fi\n',
+        old='  if [ "$MUTCHECK_MODE" = only ]; then need_tools node chrome cargo cc; fi\n',
         new="",
         tests=(
             LM + "test_lc54_a_mutcheck_only_run_needs_cargo_and_cc",
             LM + "test_lc54_a_mutcheck_only_run_without_chrome_is_75",
+            LM + "test_lc54_a_mutcheck_only_run_needs_node_22",
         ),
     ),
     Mutant(
         # 변이 시험만 도는 판이 cc 를 보지 않는다
         name="m16-ci-tools-mutcheck-only-cc-unchecked",
         path="scripts/ci/rcm-ci.sh",
-        old="then need_tools chrome cargo cc; fi",
-        new="then need_tools chrome cargo; fi",
+        old="then need_tools node chrome cargo cc; fi",
+        new="then need_tools node chrome cargo; fi",
         tests=(LM + "test_lc54_a_mutcheck_only_run_needs_cargo_and_cc",),
+    ),
+    Mutant(
+        # 변이 시험만 도는 판이 node 를 보지 않는다 — node 없는 기기가 변이 시험 안에서
+        # 1 로 죽는다(E15)
+        name="m16-ci-tools-mutcheck-only-node-unchecked",
+        path="scripts/ci/rcm-ci.sh",
+        old="then need_tools node chrome cargo cc; fi",
+        new="then need_tools chrome cargo cc; fi",
+        tests=(LM + "test_lc54_a_mutcheck_only_run_needs_node_22",),
     ),
     Mutant(
         # python3.14 의 부 판을 보지 않는다

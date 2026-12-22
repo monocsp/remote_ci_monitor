@@ -963,7 +963,7 @@ def test_lc54_a_mutcheck_only_run_needs_node_22(ci: Checkout, answer, item):
     del ci.env["RCM_CI_MUTCHECK"]
     ci.env["RCM_INPUT_MUTCHECK"] = "only"
     result = ci.run()
-    assert_tools_75(result, "node")
+    assert_tools_75(result, item)
     assert tool_items(result) == [item]
     assert not [s for s in result.steps if "-m venv" in s]
     assert MUTCHECK not in result.steps
