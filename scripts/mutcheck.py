@@ -427,6 +427,8 @@ WR = "tests/test_worker_tree_routes_m11.py::"
 TC = "tests/test_tree_cache_m11.py::"
 HB = "tests/test_web_browser_handover.py::"
 LM = "tests/test_rcm_ci_linux_m16.py::"
+AM = "tests/test_rcm_ci_anonymous_m16.py::"
+PM = "tests/test_ci_plan_anonymous_m16.py::"
 
 MUTANTS = (
     # ── M14 PR1 — rcm check --preset · --json (docs/m14-workplan.md §7.2) ──
@@ -33285,6 +33287,106 @@ MUTANTS = (
         old='    gitleaks)   [ "$V1" -gt 8 ] || { [ "$V1" -eq 8 ] && [ "$V2" -ge 19 ]; } ;;',
         new='    gitleaks)   [[ "$V1.$V2" > "8.19" ]] || [ "$V1.$V2" = 8.19 ] ;;',
         tests=(LM + "test_lc61_the_right_versions_pass",),
+    ),
+    # ── M16 PR2 — 토큰 없는 계획 (docs/m16-workplan.md §7.2) ──
+    Mutant(
+        # 토큰이 읽히는 실행이 gh 가 아니라 익명으로 묻는다 — 계획이 60 번/시간 한도에 걸린다
+        name="m16-ci-token-run-uses-anonymous",
+        path="scripts/ci/rcm-ci.sh",
+        old='GH_TOKEN="$tok" "$PY" -I "$dir/ci_plan.py" --repo "$PWD" >"$dir/answer"',
+        new='GH_TOKEN="$tok" "$PY" -I "$dir/ci_plan.py" --repo "$PWD" --anonymous >"$dir/answer"',
+        tests=(AM + "test_lc34_a_run_with_a_token_reads_through_gh",),
+    ),
+    Mutant(
+        # 익명으로 dev 끝의 시계를 못 읽으면 지금 시각을 시계로 삼는다 — 못 읽어도 Rust 를 건너뛴다
+        name="m16-ci-rust-clock-anonymous-trusts-failure",
+        path="scripts/ci/rcm-ci.sh",
+        old='"$REPO_SLUG" "$dev" 2>/dev/null </dev/null) || return 1',
+        new='"$REPO_SLUG" "$dev" 2>/dev/null </dev/null) || RUST_LAST=$(date -u +%Y-%m-%dT%H:%M:%SZ)',  # noqa: E501
+        tests=(AM + "test_lc31_an_unreadable_dev_tip_runs_the_rust_tests",),
+    ),
+    Mutant(
+        # 익명 읽기의 거절을 빈 목록으로 삼킨다 — 한 조상을 못 읽고도 다른 조상을 더 묻는다
+        name="m16-plan-anonymous-error-not-full",
+        path="tools/ci_plan.py",
+        old='            raise Unknown(f"GitHub 이 {said}(HTTP {error.code})") from None\n',
+        new="            return []\n",
+        tests=(
+            PM + "test_lc31_one_failed_read_ends_the_asking",
+            PM + "test_lc31_an_anonymous_read_that_fails_is_full",
+        ),
+    ),
+    Mutant(
+        # 익명 길이 올린 사람을 건너뛴다 — 아무나 올린 초록이 조상이 된다
+        name="m16-plan-anonymous-skips-creator",
+        path="tools/ci_plan.py",
+        old="        read = statuses or (public_statuses if args.anonymous else gh_statuses)(args.slug)\n",  # noqa: E501
+        new=(
+            "        read = statuses or (public_statuses if args.anonymous else gh_statuses)(args.slug)\n"  # noqa: E501
+            "        if args.anonymous and statuses is None:\n"
+            "            inner = read\n"
+            '            read = lambda sha: [{**s, "creator": {"login": args.creator}} for s in inner(sha)]\n'  # noqa: E501
+        ),
+        tests=(PM + "test_lc15_the_anonymous_read_checks_the_creator_too",),
+    ),
+    Mutant(
+        # 서버가 중계한 「passed · #N · …」 를 전체 실행의 초록으로 친다
+        name="m16-plan-anonymous-accepts-relay-text",
+        path="tools/ci_plan.py",
+        old="    full = FULL_RUN_RE.fullmatch(description)\n",
+        new=(
+            '    if description.startswith("passed · #"):\n'
+            "        return posted\n"
+            "    full = FULL_RUN_RE.fullmatch(description)\n"
+        ),
+        tests=(
+            PM + "test_lc13_a_relayed_green_is_not_a_green_for_verdict",
+            PM + "test_lc14_a_forged_summary_relayed_is_not_a_green",
+        ),
+    ),
+    Mutant(
+        # Mac 길도 토큰이 없으면 익명으로 계획을 묻는다 — 빌드 머신의 동작이 바뀐다
+        name="m16-ci-anonymous-flag-on-mac-path",
+        path="scripts/ci/rcm-ci.sh",
+        old='  elif [ "$PORTABLE" = 1 ]; then\n    # Linux 길이고 토큰이 없다(M16',
+        new="  elif true; then\n    # Linux 길이고 토큰이 없다(M16",
+        tests=(AM + "test_lc53_the_mac_path_without_a_token_asks_nobody",),
+    ),
+    Mutant(
+        # Mac 길의 Rust 시계도 토큰이 없으면 익명으로 읽는다
+        name="m16-ci-rust-clock-anonymous-on-mac-path",
+        path="scripts/ci/rcm-ci.sh",
+        old='  elif [ "$PORTABLE" = 1 ]; then\n    # Linux 길이고 토큰이 없다: dev',
+        new="  elif true; then\n    # Linux 길이고 토큰이 없다: dev",
+        tests=(AM + "test_lc53_the_mac_rust_clock_without_a_token_reads_nothing",),
+    ),
+    # 명세 §7.2 에 없는 셋 — 계획서 §3 의 권고(결함 하나에 영구 변이 하나)
+    Mutant(
+        # 환경에 토큰이 있으면 익명 읽기가 Authorization 을 보낸다
+        name="m16-plan-anonymous-sends-the-token",
+        path="tools/ci_plan.py",
+        old='                "User-Agent": "rcm-ci-plan",\n',
+        new=(
+            '                "User-Agent": "rcm-ci-plan",\n'
+            '                "Authorization": "Bearer " + os.environ.get("GH_TOKEN", ""),\n'
+        ),
+        tests=(PM + "test_lc30_the_anonymous_read_is_one_unauthenticated_get",),
+    ),
+    Mutant(
+        # 익명 읽기가 리다이렉트를 따라간다
+        name="m16-plan-anonymous-follows-redirects",
+        path="tools/ci_plan.py",
+        old="urllib.request.build_opener(_NoRedirect)",
+        new="urllib.request.build_opener()",
+        tests=(PM + "test_lc31_an_anonymous_read_that_fails_is_full",),
+    ),
+    Mutant(
+        # 토큰이 읽히는 Linux 실행도 익명으로 계획을 묻는다
+        name="m16-ci-linux-token-run-goes-anonymous",
+        path="scripts/ci/rcm-ci.sh",
+        old='  if tok=$(token); then\n    if ! GH_TOKEN="$tok" "$PY" -I "$dir/ci_plan.py"',
+        new='  if [ "$PORTABLE" != 1 ] && tok=$(token); then\n    if ! GH_TOKEN="$tok" "$PY" -I "$dir/ci_plan.py"',  # noqa: E501
+        tests=(AM + "test_lc34_a_run_with_a_token_reads_through_gh",),
     ),
 )
 
