@@ -1,15 +1,20 @@
 # rcm-ci on a Linux worker as well (CONTRIBUTING.md, "rcm-ci on a Linux worker").
 #
 # This is NOT a whole preset. It lists the keys to change in the `rcm-ci` preset you already have
-# on the coordinator (the machine that runs `rcm serve`). Leave every other key as it is:
-# `[presets.env]`, `requires`, `sample`, `supersede`, `timeout_seconds`, the inputs. Do not add
-# `[presets.retry]`: exit code 75 means "this machine could not run it" and must stay visible.
+# on the coordinator (the machine that runs `rcm serve`). Leave every other key as it is: keep your
+# `pool` line (it is where a job with no `--pool` runs; `pools` below only adds the pool a person
+# may name), `requires`, `sample`, `supersede`, `timeout_seconds`, the inputs, and your `env` table or
+# `env_passthrough` if you have them (the example adds none). Do not add `[presets.retry]`:
+# exit code 75 means "this machine could not run it" and must stay visible.
 #
 # Order:
 #   1. Install the new script on the build machine and look at its first job (gate G1).
 #   2. Set up the Linux worker and run the preflight there (install steps 0-8).
-#   3. Stage 1: set `pools` and `argv` below, then `rcm reload --dry-run` — it must name only
-#      `argv` and `pools` — then `rcm reload`. Look at the next job (gate G2).
+#   3. Stage 1: first copy the whole `rcm-ci` preset table of your server config to a file of your
+#      own (the rollback needs the old `argv`). Then add the `pools` line below and replace the whole `argv`
+#      with the one below (the old `argv` is not merged: the launcher carries its own
+#      `/usr/bin/nice -n 10`). `rcm reload --dry-run` must name only `argv` and `pools`; then
+#      `rcm reload`. Look at the next job (gate G2).
 #   4. Prove the worker: ten different green commits with `--pool linux`.
 #   5. Stage 2: un-comment the three lines of the stage 2 block, `rcm reload --dry-run` — it must
 #      name only those keys — then `rcm reload`.
@@ -22,8 +27,9 @@ name = "rcm-ci"
 # watcher submits carry no pool and stay in the preset's own pool.
 pools = ["linux"]
 # The same command on every machine. It finds the installed script in that machine's home, ends
-# with exit 75 when it is not there, and on Linux only drops the three variables that
-# `[presets.env]` sets for the build machine.
+# with exit 75 when it is not there, and on Linux only drops the three variables the build machine
+# may hand to a job (RCM_CI_PYTHON, RCM_CI_SMOKE_PYTHON, RCM_CHROME: from the preset's `env` table
+# or from the service's environment through `env_passthrough`).
 argv = ["/usr/bin/nice", "-n", "10", "/bin/bash", "-c", '''
 f="$HOME/.config/rcm/scripts/rcm-ci.sh"
 [ -f "$f" ] || { echo "::rcm::summary::rcm-ci.sh is not installed on this machine"; exit 75; }

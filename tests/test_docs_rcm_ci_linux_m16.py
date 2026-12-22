@@ -350,10 +350,12 @@ def test_r2_every_name_this_order_links_has_a_marker_and_the_rollback_obeys_it()
     for name in ("python3.11", "python3.14", "gitleaks", "google-chrome"):
         assert f"save {name}" in block, f"no save {name}"
         assert f"mark {name}" in block[block.index(f"save {name}") :], f"no marker for {name}"
-    loop = next(ln for ln in block.splitlines() if "save $b" in ln)
-    assert "for b in node npm npx" in loop and "mark $b" in loop, loop
+    loops = [ln for ln in block.splitlines() if "save $b" in ln]
+    assert any("for b in node npm npx" in ln and "mark $b" in ln for ln in loops), loops
     for name in ("node-dir", "chrome-dir"):
-        assert f"rcm-m16-made-{name}" in block, f"the install writes no folder marker {name}"
+        assert f"rcm-m16-made-{name}" in block or f"mark {name}" in block, (
+            f"the install writes no folder marker {name}"
+        )
     names = re.search(r"^for n in ([^;\n]+); do", back, re.M)
     assert names and set(names.group(1).split()) == set(LINKED), names and names.group(1)
     assert '[ -e "$MK/rcm-m16-made-$n" ] || continue' in back, "a tool goes only with its marker"
@@ -416,12 +418,14 @@ def test_r5_nothing_in_local_bin_changes_before_its_download_succeeded():
         ("save google-chrome", "--dump-dom"),
     ):
         assert block.index(earlier) < block.index(later), f"{later!r} must come after {earlier!r}"
-    assert not re.search(r'ldd "\$C"[^\n]*\|', block), "the ldd check must not be a pipe"
+    assert not re.search(r'ldd "\$C"[^\n]*(?<!\|)\|(?!\|)', block), (
+        "the ldd check must not be a pipe"
+    )
     assert '*"not found"*' in block, "a missing library must stop the block with one line"
 
 
 def test_r6_save_skips_only_what_this_order_made_and_never_overwrites_a_backup():
-    m = re.search(r"^save\(\) \{\n(.*?)^\}$", install(), re.M | re.S)
+    m = re.search(r"^save\(\) \{[^\n]*\n(.*?)^\}$", install(), re.M | re.S)
     assert m, "save() must be a multi-line function ending in a } at the line start"
     body = m.group(1)
     assert "rcm-m16-made-$1" in body, "save skips only a name with this order's marker"
@@ -451,7 +455,7 @@ def test_r10_stage_one_is_written_for_a_preset_that_has_pool_and_no_env_table():
     assert "replace the whole `argv`" in flat.lower()
     assert "env_passthrough" in flat
     assert "the three variables `[presets.env]` sets" not in squash(section())
-    head = squash(pools.example().split("[[presets]]", 1)[0])
+    head = squash(re.sub(r"^# ?", "", pools.example().split("[[presets]]", 1)[0], flags=re.M))
     assert re.search(r"keep your `pool`", head, re.I), "the example header must keep `pool`"
     assert "whole `argv`" in head, "the example header must say the new argv replaces the old"
     assert "`[presets.env]`, `requires`" not in head, "the header must not assume an env table"

@@ -214,9 +214,16 @@ The owner turns this on in two stages with
 preset. It lists the keys to add to the `rcm-ci` preset the coordinator already has, and it has no
 `[presets.retry]`, because exit code 75 means «this machine could not run it» and must stay visible.
 
-- **Stage 1** is `pools = ["linux"]` and a launcher `argv`. Only a run that a person sends with
-  `--pool linux` goes to the Linux worker. The jobs the watcher submits carry no pool and stay on the
-  build machine, so pull requests are unchanged.
+- **Stage 1** is one new line and one replaced line in the `rcm-ci` preset you already have. Before you
+  change anything, copy the whole `[[presets]]` block of `rcm-ci` from your server config to a file of
+  your own: gate G2 and the rollback need the old `argv`. Then add the line `pools = ["linux"]` under
+  the `pool` line, and replace the whole `argv` with the launcher's. Keep your `pool` line as it is
+  (the build machine's pool; with no `pool` line the preset runs in `default`, and that stays too):
+  `pool` is where a job with no `--pool` runs, `pools` lists the other pools a person may name, and a
+  preset may have both. The new `argv` replaces the old one entirely; the launcher carries its own
+  `/usr/bin/nice -n 10`, so read the old `argv` first, because anything else it started with is gone.
+  Only a run that a person sends with `--pool linux` goes to the Linux worker. The jobs the watcher
+  submits carry no pool and stay on the build machine, so pull requests are unchanged.
 - **Stage 2** is `placement = "any-capable"`, `concurrency_group = "rcm-ci"` and
   `concurrency_scope = "host"`. rcm then gives the job to the first capable lane that asks, and on one
   computer only one `rcm-ci` runs at a time. It does not promise two things: the build machine's own
@@ -226,10 +233,12 @@ preset. It lists the keys to add to the `rcm-ci` preset the coordinator already 
 The launcher is the same command on every machine. It looks for
 `~/.config/rcm/scripts/rcm-ci.sh` in that machine's home. When the file is not there it prints
 `::rcm::summary::rcm-ci.sh is not installed on this machine` and ends with exit code 75. When `uname -s`
-prints exactly `Linux`, it unsets `RCM_CI_PYTHON`, `RCM_CI_SMOKE_PYTHON` and `RCM_CHROME`, the three
-variables `[presets.env]` sets for the build machine, and touches nothing else. Then it replaces itself
-with the script and passes on every argument after `rcm-ci`: none in a job, `--preflight` by hand. The
-script's exit code is the job's.
+prints exactly `Linux`, it unsets `RCM_CI_PYTHON`, `RCM_CI_SMOKE_PYTHON` and `RCM_CHROME` and touches
+nothing else. Those are the three variables the build machine may hand to a job: from the preset's
+`[presets.env]` table when it has one, or from the worker service's own environment when the preset
+lists their names in `env_passthrough`. The example adds no `[presets.env]` table and your preset does
+not need one. Then the launcher replaces itself with the script and passes on every argument after
+`rcm-ci`: none in a job, `--preflight` by hand. The script's exit code is the job's.
 
 ### What the Linux path checks
 
@@ -248,78 +257,122 @@ never `failure`. The worker has no token, so nothing is posted there and the wat
 
 ### Install order on the Linux worker, eight steps
 
-Do this once, without root, as the user the worker service runs as. Run it in bash. Each step skips
-what is already there. Step 8 catches what is wrong.
+Do this once, without root, as the user the worker service runs as. Save the block below as a file,
+`m16-install.sh`, and run it with `bash m16-install.sh`. Do not paste it line by line: it starts with
+`set -e`, and in a shell you are typing into that would close the shell at the first error. The block
+stops at the first failed command and prints one line that says what failed. Each step skips what is
+already there, so after you fix the cause you run the whole file again. Step 8 catches what is wrong.
+
+Every download goes into a temporary folder first. `~/.local/bin` is touched only after the download of
+that tool has succeeded, and every name the order puts there gets a marker file
+`~/.local/share/rcm-m16-made-<name>` at the moment it is made. The rollback below acts on those
+markers and on nothing else.
 
 ```sh
-# 0. Prepare: the PATH the worker's service has (step 8 uses it), the folders, and the save function
-set -o pipefail   # run this in bash: without it a failed download in "curl … | sh" or "… | tar" goes unnoticed
+# 0. Prepare: stop at the first failure, the PATH the worker's service has (step 8 uses it), the folders, the helper functions
+set -e
+set -o pipefail   # a failure on the left of a pipe counts too; this block has no pipe left, the downloads go to files first
 SVC_PATH=/usr/local/bin:/usr/bin:/bin      # replace with the PATH the worker's service has
-mkdir -p ~/.local/bin ~/.local/share ~/.config/rcm/scripts
-save() {   # $1 = a name in ~/.local/bin. Moves an existing entry to <name>.pre-m16 once; skips what this order made
+MK=~/.local/share                          # the markers of this order live here: one file rcm-m16-made-<name> for each thing it made
+mkdir -p ~/.local/bin "$MK" ~/.config/rcm/scripts
+T=$(mktemp -d); trap 'rm -r "$T"' EXIT     # every download lands in this folder first; it is removed when the block ends
+die() { echo "m16 install stopped: $*" >&2; exit 1; }
+get() { curl --proto '=https' --tlsv1.2 -fsSL "$1" -o "$2" || die "download failed: $1"; }
+mark() { : > "$MK/rcm-m16-made-$1"; }     # $1 = a name this order has just put in ~/.local/bin
+save() {   # $1 = a name in ~/.local/bin. Moves what is there to <name>.pre-m16, unless this order made it (its marker is there)
   p="$HOME/.local/bin/$1"
   { [ -e "$p" ] || [ -L "$p" ]; } || return 0
-  { [ -e "$p.pre-m16" ] || [ -L "$p.pre-m16" ]; } && return 0
-  case "$(readlink "$p" 2>/dev/null)" in "$HOME"/.local/share/*) return 0 ;; esac
-  grep -qs chrome-for-testing "$p" && return 0
+  [ ! -e "$MK/rcm-m16-made-$1" ] || return 0
+  if [ -e "$p.pre-m16" ] || [ -L "$p.pre-m16" ]; then die "$p.pre-m16 exists already: look at it, move it away, run again"; fi
   mv "$p" "$p.pre-m16"
 }
 
 # 1. The script: no checkout needed, the repository is public. Same shape as the build machine's install (the old copy stays as .bak-)
 D=~/.config/rcm/scripts
-curl -fsSL https://raw.githubusercontent.com/monocsp/remote_ci_monitor/dev/scripts/ci/rcm-ci.sh -o "$D/rcm-ci.sh.new" \
-  && bash -n "$D/rcm-ci.sh.new" && chmod 755 "$D/rcm-ci.sh.new" \
-  && { [ ! -f "$D/rcm-ci.sh" ] || cp -p "$D/rcm-ci.sh" "$D/rcm-ci.sh.bak-$(date +%Y%m%d-%H%M%S)"; } \
-  && mv -f "$D/rcm-ci.sh.new" "$D/rcm-ci.sh"
+get https://raw.githubusercontent.com/monocsp/remote_ci_monitor/dev/scripts/ci/rcm-ci.sh "$T/rcm-ci.sh"
+bash -n "$T/rcm-ci.sh" || die "the downloaded script is not valid bash"
+chmod 755 "$T/rcm-ci.sh"
+if [ ! -e "$MK/rcm-m16-made-script" ]; then   # the first run only: write down what the rollback must do ("fresh", or the copy of your script)
+  if [ -f "$D/rcm-ci.sh" ]; then
+    B="$D/rcm-ci.sh.bak-$(date +%Y%m%d-%H%M%S)"; cp -p "$D/rcm-ci.sh" "$B"; echo "$B" > "$MK/rcm-m16-made-script"
+  else
+    echo fresh > "$MK/rcm-m16-made-script"
+  fi
+fi
+cp -p "$T/rcm-ci.sh" "$D/rcm-ci.sh.new" && mv -f "$D/rcm-ci.sh.new" "$D/rcm-ci.sh"
 
 # 2. Python 3.11 and 3.14: uv puts its builds in ~/.local/share/uv and leaves the shell profile alone.
 #    uv itself goes outside ~/.local/bin, into ~/.local/share/uv/bin, and is called by its full path, so its env stays out of ~/.local/bin.
 #    If uv is already there it is not installed again. The marker below is written only when ~/.local/share/uv did not exist
 #    before this step; the rollback removes that folder only when the marker is there.
 UV="$HOME/.local/share/uv/bin/uv"
-[ -e ~/.local/share/uv ] || : > ~/.local/share/rcm-m16-made-uv
-[ -x "$UV" ] || curl -LsSf https://astral.sh/uv/install.sh | UV_INSTALL_DIR="$HOME/.local/share/uv/bin" UV_NO_MODIFY_PATH=1 sh
+if [ ! -x "$UV" ]; then
+  get https://astral.sh/uv/install.sh "$T/uv-install.sh"
+  [ -e ~/.local/share/uv ] || : > ~/.local/share/rcm-m16-made-uv
+  UV_INSTALL_DIR="$HOME/.local/share/uv/bin" UV_NO_MODIFY_PATH=1 sh "$T/uv-install.sh" || die "the uv installer failed"
+fi
 export PATH="$HOME/.local/bin:$PATH"
-"$UV" python install 3.11 3.14
-save python3.11; ln -sf "$("$UV" python find 3.11)" ~/.local/bin/python3.11
-save python3.14; ln -sf "$("$UV" python find 3.14)" ~/.local/bin/python3.14
+"$UV" python install 3.11 3.14 || die "uv could not install Python 3.11 and 3.14"
+P311=$("$UV" python find 3.11)
+P314=$("$UV" python find 3.14)
+save python3.11; ln -sf "$P311" ~/.local/bin/python3.11; mark python3.11
+save python3.14; ln -sf "$P314" ~/.local/bin/python3.14; mark python3.14
 
 # 3. node: one pinned version, skipped when it is already that one. Step 2 put ~/.local/bin first, so an older system node does not win
 NV=22.22.3
-[ "$(node --version 2>/dev/null)" = "v$NV" ] || {
-  mkdir -p ~/.local/share/node
-  curl -fsSL "https://nodejs.org/dist/v$NV/node-v$NV-linux-x64.tar.gz" | tar -xz -C ~/.local/share/node --strip-components=1
-  for b in node npm npx; do save $b; ln -sf ~/.local/share/node/bin/$b ~/.local/bin/$b; done
-}
+if [ "$(node --version 2>/dev/null)" != "v$NV" ]; then
+  [ ! -e ~/.local/share/node ] || die "~/.local/share/node exists and is not node v$NV: move it away, run again"
+  get "https://nodejs.org/dist/v$NV/node-v$NV-linux-x64.tar.gz" "$T/node.tar.gz"
+  mkdir "$T/node" && tar -xzf "$T/node.tar.gz" -C "$T/node" --strip-components=1 || die "the node archive did not unpack"
+  for b in node npm npx; do save $b; done      # first, so that a name you own stops the block before anything moves
+  mv "$T/node" ~/.local/share/node && mark node-dir
+  for b in node npm npx; do save $b; ln -sf ~/.local/share/node/bin/$b ~/.local/bin/$b; mark $b; done
+fi
 node --version                      # must print v$NV; if an older system node still wins, this line shows it
 
-# 4. cargo: rustup in the user area, shell files untouched (the script puts ~/.cargo/bin first). The marker says this order installed it
-[ -x ~/.cargo/bin/cargo ] || { curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --no-modify-path && : > ~/.local/share/rcm-m16-made-rust; }
+# 4. cargo: rustup in the user area, shell files untouched (the script puts ~/.cargo/bin first).
+#    The marker is written only when neither ~/.cargo nor ~/.rustup existed before this step
+if [ ! -x ~/.cargo/bin/cargo ]; then
+  get https://sh.rustup.rs "$T/rustup-init.sh"
+  [ -e ~/.cargo ] || [ -e ~/.rustup ] || : > ~/.local/share/rcm-m16-made-rust
+  sh "$T/rustup-init.sh" -y --profile minimal --no-modify-path || die "rustup failed"
+fi
 ~/.cargo/bin/cargo --version
-command -v cc                       # a C compiler; without it cargo cannot link and installing one needs root
+command -v cc > /dev/null || die "there is no C compiler (cc): cargo cannot link, and installing one needs root"
 
 # 5. gitleaks: one pinned version, 8.19 or newer (older ones have no `gitleaks git`), skipped when it is already that one
 GV=8.30.1
-gitleaks version 2>/dev/null | grep -q "$GV" || {
-  save gitleaks
-  curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v$GV/gitleaks_${GV}_linux_x64.tar.gz" | tar -xz -C ~/.local/bin gitleaks
-}
+case "$(gitleaks version 2>/dev/null)" in
+  *"$GV"*) ;;
+  *)
+    get "https://github.com/gitleaks/gitleaks/releases/download/v$GV/gitleaks_${GV}_linux_x64.tar.gz" "$T/gitleaks.tar.gz"
+    tar -xzf "$T/gitleaks.tar.gz" -C "$T" gitleaks || die "the gitleaks archive did not unpack"
+    save gitleaks; install -m 755 "$T/gitleaks" ~/.local/bin/gitleaks; mark gitleaks ;;
+esac
 gitleaks version
 
-# 6. Chrome: the exact version of Chrome for Testing named below, never a moving name
+# 6. Chrome: the exact version of Chrome for Testing named below, never a moving name. ~/.local/bin is touched last
 CFT=159.0.8154.112
-npx --yes @puppeteer/browsers install chrome@$CFT --path ~/.local/share/chrome-for-testing
-C=~/.local/share/chrome-for-testing/chrome/linux-$CFT/chrome-linux64/chrome
-[ -x "$C" ] || { echo "chrome is not at $C"; false; }
-ldd "$C" | grep 'not found'          # nothing may print; if something does, this way does not work (see below)
-save google-chrome
-printf '#!/bin/sh\nexec "%s" "$@"\n' "$C" > ~/.local/bin/google-chrome && chmod 755 ~/.local/bin/google-chrome
-google-chrome --headless=new --no-sandbox --disable-gpu --dump-dom about:blank > /dev/null && echo chrome ok
+CD=~/.local/share/chrome-for-testing
+[ -e "$CD" ] || : > "$MK/rcm-m16-made-chrome-dir"
+npx --yes @puppeteer/browsers install chrome@$CFT --path "$CD" || die "the Chrome download failed"
+C=$CD/chrome/linux-$CFT/chrome-linux64/chrome
+[ -x "$C" ] || die "chrome is not at $C"
+deps=$(ldd "$C") || die "ldd could not read $C"
+case "$deps" in *"not found"*) die "chrome needs libraries this machine lacks (see below): $deps" ;; esac
+"$C" --headless=new --no-sandbox --disable-gpu --dump-dom about:blank > /dev/null || die "chrome does not start"
+printf '#!/bin/sh\nexec "%s" "$@"\n' "$C" > "$T/google-chrome"
+save google-chrome; install -m 755 "$T/google-chrome" ~/.local/bin/google-chrome; mark google-chrome
+google-chrome --headless=new --no-sandbox --disable-gpu --dump-dom about:blank > /dev/null || die "the google-chrome wrapper does not start chrome"
+echo chrome ok
 
-# 7. worker.toml needs a [[repos]] entry for this repository (its name is the `repo` of the rcm-ci preset)
+# 7. worker.toml: its pool and a [[repos]] entry for this repository (its name is the `repo` of the rcm-ci preset)
 W="${XDG_CONFIG_HOME:-$HOME/.config}/rcm/worker.toml"
-grep -n -B1 -A3 '^\[\[repos\]\]' "$W"
-#   if it is missing, first copy the file: cp -p "$W" "$W.bak-$(date +%Y%m%d-%H%M%S)"
+grep -n '^pool' "$W" || echo "worker.toml has no pool line"
+grep -n -B1 -A3 '^\[\[repos\]\]' "$W" || echo "worker.toml has no [[repos]] entry"
+#   the worker must be in pool linux: pool = "linux" at the top of worker.toml (or `rcm pair --worker --pool linux`).
+#   `rcm machines` on the coordinator lists every worker with its pool: this one must show linux
+#   if [[repos]] is missing, first copy the file: cp -p "$W" "$W.bak-$(date +%Y%m%d-%H%M%S)"
 #   then add the three [[repos]] lines from the head of examples/preset/linux-checks.toml to the end of the file
 #   and restart the worker service
 
@@ -332,45 +385,85 @@ f="$HOME/.config/rcm/scripts/rcm-ci.sh"
 exec /bin/bash "$f" "$@"
 EOF
 )
-env -i HOME="$HOME" PATH="$SVC_PATH" /usr/bin/nice -n 10 /bin/bash -c "$L" rcm-ci --preflight; echo "exit $?"
+rc=0
+env -i HOME="$HOME" PATH="$SVC_PATH" /usr/bin/nice -n 10 /bin/bash -c "$L" rcm-ci --preflight || rc=$?
+echo "exit $rc"
+exit "$rc"
 ```
 
 - The text in step 8 is the launcher of `examples/preset/rcm-ci-linux.toml`, character for character.
-- With `pipefail`, `ldd "$C" | grep 'not found'` ends non-zero when nothing is missing. That is the good
-  case. Read what it prints, not its exit code.
+  The build machine check below holds the same text a second time.
+- `set -e` stops the block at the first failed command, and with `set -o pipefail` a failed command on
+  the left of a pipe counts too. The block has no pipe left: each download goes to a file first. The
+  Chrome library check is a test on the `ldd` output, not a pipe into `grep`: it stops with one line
+  when `ldd` prints `not found`, and passes when nothing is missing. A failed download stops the block
+  before `save` and before any link, so `~/.local/bin` stays as it was.
 - No step edits the service `PATH`. The script puts `~/.local/bin` first and `~/.cargo/bin` before that.
   Step 8 runs under `env -i` with the service's `PATH`, so a tool that only your login shell has shows up
   there.
 - `requires` in the preset looks names up on the service `PATH`. If `node` or `gitleaks` is only in
   `~/.local/bin`, `rcm machines` shows `tool_missing`. The versions are proven by step 8 and by nothing
   else.
-- `save` moves an entry that was already in `~/.local/bin` to `<name>.pre-m16`, once. It skips what this
-  order made: a link into `~/.local/share` and the Chrome wrapper. It does not recognise the `gitleaks`
-  that step 5 untarred. If you change `GV` and run the order again, that older `gitleaks` is moved to
-  `gitleaks.pre-m16`, and the rollback then puts it back as if it were yours.
+- `save` moves an entry that was already in `~/.local/bin` to `<name>.pre-m16`, once. It skips a name only
+  when this order made it, which it knows from the marker `~/.local/share/rcm-m16-made-<name>`; a link
+  of yours that points into `~/.local/share`, or a `gitleaks` you installed, is saved like any other
+  entry. When `<name>.pre-m16` exists already, `save` stops the block and moves nothing: look at that
+  file, move it away, and run the file again.
+- One marker per name in `~/.local/bin`: `rcm-m16-made-python3.11`, `rcm-m16-made-python3.14`,
+  `rcm-m16-made-node`, `rcm-m16-made-npm`, `rcm-m16-made-npx`, `rcm-m16-made-gitleaks` and
+  `rcm-m16-made-google-chrome`, each written when the link or file is made. A node that is already the
+  pinned version, or a gitleaks that is already that version, is not touched and gets no marker, so the
+  rollback leaves it alone. Folder markers are `rcm-m16-made-node-dir`, `rcm-m16-made-chrome-dir`,
+  `rcm-m16-made-uv` and `rcm-m16-made-rust`; `rcm-m16-made-script` holds `fresh`, or the name of the
+  `.bak-` copy of the script you had.
 - The marker `~/.local/share/rcm-m16-made-uv` is written only when `~/.local/share/uv` did not exist
   before step 2. When that folder already existed, step 2 leaves no marker and the rollback does not
   touch the folder. What this order added inside it stays: `bin/uv`, `bin/uvx`, `bin/env` (when step 2
   installed uv there) and the Python 3.11 and 3.14 builds. Remove them by hand only if they were not
-  yours. The marker `~/.local/share/rcm-m16-made-rust` works the same way for `~/.cargo` and `~/.rustup`.
+  yours.
+- The marker `~/.local/share/rcm-m16-made-rust` is written only when neither `~/.cargo` nor `~/.rustup`
+  existed before step 4, and before the installer runs. When one of them already existed, step 4 leaves
+  no marker and the rollback touches neither folder. What rustup added there stays: `~/.cargo/bin/cargo`
+  and the other tools in `~/.cargo/bin`, and the toolchain in `~/.rustup`. Remove them by hand only if
+  they were not yours. `rcm-m16-made-chrome-dir` follows the same rule for
+  `~/.local/share/chrome-for-testing`.
+- The worker must be in pool `linux`. The key is `pool` in `worker.toml` (the default is `default`), or
+  `rcm pair --worker --pool linux` when you pair it. On the coordinator `rcm machines` lists every worker
+  with its pool; the Linux worker has to show `linux`, or a `--pool linux` job waits for a worker that
+  does not exist. A worker token bound to another pool is refused at start with `pool_mismatch`.
 - **When it does not work.** If `ldd` in step 6 shows missing libraries, there is no Chrome that starts
   without root. If `cc` is missing in step 4, `cargo` cannot link. If the download addresses of steps 2
-  to 6 are blocked, nothing installs. In each case the worker cannot run a full plan. Do not start the
-  proof or stage 2, and tell the owner.
+  to 6 are blocked, nothing installs, and the block stops on the first one with `download failed`. In
+  each case the worker cannot run a full plan. Do not start the proof or stage 2, and tell the owner.
 
 ### Check the build machine too
 
-The launcher runs on the build machine as well, so run the same text there with `--preflight`. On the
-build machine the answer is one line and exit 0.
+The launcher runs on the build machine as well, so run the same text there with `--preflight`. The block
+below is complete on its own: it defines `L` itself, with the same launcher text as step 8. Run it as
+the user the build machine's worker service runs as, under `env -i` with that service's `HOME` and
+`PATH`, not with your shell's. On the build machine the answer is one line and exit 0.
 
 ```sh
-env -i HOME=<the service's HOME> PATH=<the service's PATH> /usr/bin/nice -n 10 /bin/bash -c "$L" rcm-ci --preflight; echo "exit $?"
+SVC_HOME="$HOME"                           # replace with the HOME the build machine's worker service has, if it is not this one
+SVC_PATH=/usr/local/bin:/usr/bin:/bin      # replace with the PATH that service has
+L=$(cat <<'EOF'
+f="$HOME/.config/rcm/scripts/rcm-ci.sh"
+[ -f "$f" ] || { echo "::rcm::summary::rcm-ci.sh is not installed on this machine"; exit 75; }
+[ "$(uname -s 2>/dev/null)" = Linux ] && unset RCM_CI_PYTHON RCM_CI_SMOKE_PYTHON RCM_CHROME
+exec /bin/bash "$f" "$@"
+EOF
+)
+rc=0
+env -i HOME="$SVC_HOME" PATH="$SVC_PATH" /usr/bin/nice -n 10 /bin/bash -c "$L" rcm-ci --preflight || rc=$?
+echo "exit $rc"
+# expected, these two lines and nothing else:
 # rcm-ci preflight: build machine path: nothing to check here
 # exit 0
 ```
 
-`$L` is the launcher text of step 8. The `HOME` and `PATH` are the ones the build machine's worker
-service has.
+Both lines must be there. With no first line, or with any other exit code, it is not a pass: the
+launcher found no script (it prints `::rcm::summary::rcm-ci.sh is not installed on this machine` and
+exits 75), or `HOME` or `PATH` is not the service's.
 
 ### What `ok` in `rcm machines` does not tell
 
@@ -437,21 +530,63 @@ instead of step 1. Twice in a row means the rollback below.
 
 Go back in reverse. Nothing is lost: the statuses live on GitHub, and a new push posts a new one.
 
-1. The preset: remove the keys you added (`pools`, the launcher `argv`, the stage 2 keys), then
-   `rcm reload --dry-run` and `rcm reload`.
-2. On the Linux worker:
-   - Remove `google-chrome`, `python3.11`, `python3.14`, `node`, `npm`, `npx` and `gitleaks` from
-     `~/.local/bin`, and **then** `mv` each `<name>.pre-m16` back to its name. That restores what was
-     yours.
-   - Remove what was downloaded: `~/.local/share/node`, `~/.local/share/chrome-for-testing`,
-     `~/.config/rcm/scripts/rcm-ci.sh` and its `.bak-` copies.
-   - `~/.local/share/uv` only when `~/.local/share/rcm-m16-made-uv` exists; remove the marker too. Step 2
-     put uv in `bin` inside that folder, so `uv`, `uvx` and `env` go with it. `~/.cargo` and `~/.rustup`
-     only when `~/.local/share/rcm-m16-made-rust` exists; remove that marker too. Without a marker the
-     tool was there before this order, so leave it.
+1. The preset: put back the `argv` the preset had before (from the copy of the `[[presets]]` block you
+   made before stage 1), remove the `pools` line and the stage 2 keys you added, then
+   `rcm reload --dry-run` and `rcm reload`. The dry run names `argv`, `pools` and, if stage 2 was on, the
+   stage 2 keys. Do not only delete the `argv`: a preset without an `argv` does not load.
+2. On the Linux worker, run the block below in bash as the user the worker service runs as. It is safe
+   to run twice. It acts only on the markers that are still there and removes each marker as it goes,
+   so a second run finds nothing to do.
+
+```sh
+MK=~/.local/share
+for n in python3.11 python3.14 node npm npx gitleaks google-chrome; do
+  [ -e "$MK/rcm-m16-made-$n" ] || continue      # this order did not make it: leave it alone
+  rm -f "$MK/rcm-m16-made-$n"                   # the marker first, so a second run cannot touch what is put back below
+  if [ -e ~/.local/bin/$n.pre-m16 ] || [ -L ~/.local/bin/$n.pre-m16 ]; then
+    mv -f ~/.local/bin/$n.pre-m16 ~/.local/bin/$n    # what was yours goes back over the link
+  else
+    rm -f ~/.local/bin/$n
+  fi
+done
+drop() {   # $1 = a marker name, then folders: removes the folders and then the marker, only when the marker is there
+  m="$MK/rcm-m16-made-$1"; shift
+  [ -e "$m" ] || return 0
+  for d in "$@"; do [ ! -d "$d" ] || rm -r "$d"; done
+  rm -f "$m"
+}
+drop node-dir ~/.local/share/node
+drop chrome-dir ~/.local/share/chrome-for-testing
+drop uv ~/.local/share/uv
+drop rust ~/.cargo ~/.rustup
+S=~/.config/rcm/scripts/rcm-ci.sh
+if [ -e "$MK/rcm-m16-made-script" ]; then
+  B=$(cat "$MK/rcm-m16-made-script")
+  rm -f "$MK/rcm-m16-made-script"
+  if [ "$B" = fresh ]; then rm -f "$S"; elif [ -f "$B" ]; then mv -f "$B" "$S"; fi
+fi
+```
+
+   - A name in `~/.local/bin` goes only when its marker exists (`rcm-m16-made-node`,
+     `rcm-m16-made-gitleaks`, `rcm-m16-made-google-chrome`, and the same for the other four names), then
+     the `<name>.pre-m16` it saved is moved back over it. That restores what was yours. A node or a
+     gitleaks that was already the pinned version has no marker and stays.
+   - `~/.local/share/node` and `~/.local/share/chrome-for-testing` go with their folder markers. If
+     `~/.local/share/chrome-for-testing` already existed before step 6, there is no marker and the
+     folder stays; the Chrome this order added is `chrome/linux-<CFT>` inside it, and you remove that
+     by hand if it was not yours.
+   - `~/.local/share/uv` only when `~/.local/share/rcm-m16-made-uv` exists, and `~/.cargo` and
+     `~/.rustup` only when `~/.local/share/rcm-m16-made-rust` exists. Step 2 put uv in `bin` inside its
+     folder, so `uv`, `uvx` and `env` go with it. Without a marker the tool was there before this order,
+     so the block leaves it; what stays behind is listed after the install block.
+   - The script `~/.config/rcm/scripts/rcm-ci.sh`: the marker `rcm-m16-made-script` holds `fresh` when
+     step 1 found no script, and the block removes the one it installed. Otherwise it holds the name of
+     the `.bak-` copy of the script the worker had, and the block puts that copy back with `mv`. Older
+     `.bak-` copies are not touched.
    - The caches `~/.cache/uv` and `~/.npm` may go or stay.
    - The shell profile lines the uv installer may have added to `~/.profile`, `~/.bashrc` or `~/.zshrc`
-     (`UV_NO_MODIFY_PATH=1` prevents them): remove them only when the uv marker existed.
+     (`UV_NO_MODIFY_PATH=1` prevents them): look at them before you run the block, and remove them
+     only when `~/.local/share/rcm-m16-made-uv` exists, because the block removes that marker.
    - Restore `worker.toml` from the `.bak-` copy that step 7 made, restart the worker service, and
      remove `accept_any = false` if the stop rule put it there. If step 7 added nothing, there is no
      copy and nothing to restore.
