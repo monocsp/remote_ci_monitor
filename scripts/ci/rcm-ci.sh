@@ -30,6 +30,19 @@
 # RCM_CI_RERUN_MAX(기본 5)개 이하일 때, 그 시험만 `--lf` 로 다시 돌려 초록이면 초록이다. 상태 설명에
 # `reran N flaky: 이름` 이 남아 흔들리는 시험이 보인다. 다시 돌아도 빨가면 빨갛다. 첫 실행에서 tests/conftest.py 의
 # 세션 가드(slow 표식 없는 느린 시험 · 쓸모없는 doc_readers 줄)가 어긴 것이 있으면 다시 돌지 않는다.
+#
+# 두 기기가 이 파일을 돌린다(M16 · 결정 753): 빌드 머신(맥미니)과 Linux 워커. 이 파일이 둘의 정본이다.
+#   빌드 머신 길  uname 이 Linux 가 아니거나 RCM_CI_PYTHON 을 받았다 — 지금까지 하던 그대로다.
+#   Linux 길      uname 이 Linux 이고 RCM_CI_PYTHON 이 비었다 — umask 022 · PATH 맨 앞 ~/.local/bin ·
+#                 python3.11 · python3.14 를 PATH 에서 찾고 Chrome 을 찾아 RCM_CHROME 으로 내보낸다.
+#   Linux 길은 단계마다 필요한 도구와 판을 먼저 본다. 모자라면 ::rcm::fail::tools 를 남기고 75 로 끝낸다
+#   (상태는 failure 가 아니라 error · unavailable at tools). 75 는 코드가 아니라 기기의 문제라는 뜻이다.
+#   75 로 끝나는 곳은 이 파일에 셋이다: 도구 검사, 토큰을 못 읽는 mutcheck=only 판, --preflight 에서 모자란 도구.
+#   (설치된 사본이 없을 때 75 를 내는 것은 실행기 쪽이다.)
+#   --preflight 는 잡 없이 이 기기를 점검한다: 도구마다 한 줄, 모두 있으면 0, 모자라면 75. 빌드 머신 길에서는
+#   한 줄만 말하고 0 이다. 잡은 인자 없이 돌므로 --preflight 는 잡에 보이지 않는다.
+#   빌드 머신 길이 전과 다른 것은 셋뿐이다: uname 을 한 번 부른다, --preflight 를 받는다, 토큰을 못 읽는
+#   mutcheck=only 가 아무것도 올리지 않고 0 이 아니라 75 로 끝난다. 그 밖의 단계 · 상태 문구 · 실패 1 은 그대로다.
 set -uo pipefail
 # ── 어느 길인가(M16 · 결정 753) ──
 # Linux 길은 uname 이 정확히 Linux 라고 답하고 RCM_CI_PYTHON 이 비었을 때만 탄다. uname 이 없거나 실패하면

@@ -7,6 +7,15 @@ of a key bumps that number and is listed here.
 
 ## [Unreleased]
 
+### Added
+- **`scripts/ci/rcm-ci.sh` runs on a Linux worker.** A run takes the Linux path when `uname -s` prints `Linux` and `RCM_CI_PYTHON` is empty; anything else, including a missing or failing `uname`, stays on the build machine path. On the Linux path the script sets `umask 022`, puts `~/.local/bin` first on `PATH`, uses `python3.11` and `python3.14` from `PATH`, finds Chrome by the names the browser tests use (`google-chrome`, `google-chrome-stable`, `chromium`, `chromium-browser`) and exports it as `RCM_CHROME`.
+- **A `tools` check and exit code 75 for a machine that cannot run `rcm-ci`.** On the Linux path the script looks, stage by stage and only as far as the plan needs, for Python 3.11.x and 3.14.x, node 22.x, gitleaks 8.19 or newer, git, the system `env` (`/usr/bin/env` or `/bin/env`, not a shadowing copy), cargo and cc where Rust tests or mutation tests run, and Chrome on a full run. A missing or wrong tool prints `::rcm::fail::tools` and `cannot run rcm-ci here: …` naming every tool of that stage, posts `error` · `rcm job N unavailable at tools` when a GitHub token is readable (never `failure`), and ends with exit code 75. Each tool found is logged as `rcm-ci: <name> from PATH: <path>`.
+- **`rcm-ci.sh --preflight`.** It prints one line per tool with its path and version and exits 75 when anything is missing, without a job, a checkout, `git` or `gh`. On the build machine it prints one line and exits 0.
+
+### Changed
+- **A `mutcheck=only` run that cannot read the GitHub token now ends with exit code 75** and the line `cannot post rcm/mutcheck: no gh token on this machine`, before any step runs. It used to run to the end and exit 0 with nothing posted. This holds on both paths; a trial run (`RCM_TRIAL=1`) posts nothing by design and is unchanged.
+- **Nothing else changes on the build machine:** steps, status texts and exit 1 for every failure stay as they were. The installed copy of the script is replaced only when the owner reinstalls it (`CONTRIBUTING.md`, "What `rcm/ci` runs").
+
 ## [1.0.1] - 2026-12-16
 
 rcm 1.0.1 serves what projects that use rcm asked for. A string input can declare `max_length`
