@@ -33,7 +33,7 @@ CLAUDE = ROOT / "CLAUDE.md"
 CHANGELOG = ROOT / "CHANGELOG.md"
 TITLE = "rcm-ci on a Linux worker"
 #: 메인 세션이 주소를 직접 열어 확인한 판(결정 A3)
-PINNED = {"NV": "22.22.3", "GV": "8.30.1", "CFT": "159.0.8154.112"}
+PINNED = {"NV": "22.22.3", "GV": "8.30.1", "GHV": "2.108.0", "CFT": "159.0.8154.112"}
 
 
 def read(path: Path) -> str:
@@ -318,7 +318,7 @@ def test_lc38_the_changelog_has_the_entry():
 # 이 시험들은 글을 읽을 뿐 설치 글을 돌리지 않는다(`bash -n` 은 문법만 본다).
 
 #: 이 순서가 `~/.local/bin` 에 만들 수 있는 이름의 전부 — 이름마다 표지 하나
-LINKED = ("python3.11", "python3.14", "node", "npm", "npx", "gitleaks", "google-chrome")
+LINKED = ("python3.11", "python3.14", "node", "npm", "npx", "gitleaks", "gh", "google-chrome")
 
 
 def sh_blocks() -> list[str]:
@@ -612,6 +612,12 @@ case "${archive##*/}" in
     if torn; then kill_group; fi
     @CP@ "$STATE/gitleaks-stub.sh" "$dir/$member"
     @CHMOD@ 755 "$dir/$member" ;;
+  gh.tar.gz)
+    if [ "$FAIL_TAR" = gh ]; then echo "tar: invalid archive" >&2; exit 2; fi
+    if torn; then kill_group; fi
+    @MKDIR@ -p "$dir/${member%/*}"
+    @CP@ "$STATE/gh-stub.sh" "$dir/$member"
+    @CHMOD@ 755 "$dir/$member" ;;
   *) echo "tar: unknown archive $archive" >&2; exit 2 ;;
 esac
 tock
@@ -647,7 +653,7 @@ case "$url" in
     fi ;;
   *astral.sh/uv*) @CP@ "$STATE/uv-installer.sh" "$out" ;;
   *sh.rustup.rs*) @CP@ "$STATE/rustup-init.sh" "$out" ;;
-  *nodejs.org*|*github.com/gitleaks*) printf 'ARCHIVE %s\n' "$url" > "$out" ;;
+  *nodejs.org*|*github.com/gitleaks*|*github.com/cli/cli*) printf 'ARCHIVE %s\n' "$url" > "$out" ;;
   *) echo "curl: unexpected url $url" >&2; exit 22 ;;
 esac
 tock
@@ -770,6 +776,7 @@ SIMPLE_STUBS = {
     "node-stub.sh": '#!/bin/bash\ncase "$1" in --version|-v) echo v22.22.3 ;; esac\n',
     "npm-stub.sh": "#!/bin/bash\necho 10.9.0\n",
     "gitleaks-stub.sh": '#!/bin/bash\ncase "$1" in version) echo 8.30.1 ;; esac\n',
+    "gh-stub.sh": '#!/bin/bash\ncase "$1" in --version) echo "gh version 2.108.0" ;; esac\n',
     "cargo-stub.sh": "#!/bin/bash\necho cargo 1.100.1\n",
 }
 KNOB_DEFAULTS = {
@@ -854,6 +861,8 @@ class Box:
             _put(self.bin / name, self._fill(text, real))
         _put(self.bin / "tar", self._fill(TAR_SH, real))
         _put(self.bin / "curl", self._fill(CURL_SH, real))
+        # 시스템의 git — 설치가 만들지 않는다
+        _put(self.bin / "git", "#!/bin/bash\necho git version 2.43.0\n")
         _put(self.bin / "ldd", LDD_SH)
         _put(self.bin / "uname", UNAME_SH)
 
@@ -948,6 +957,7 @@ def seed_state(box: Box, name: str) -> None:
         _put(b / "npm", "#!/bin/bash\necho 10.9.0\n")
         _put(b / "npx", (box.state / "npx-stub.sh").read_text(encoding="utf-8"))
         _put(b / "gitleaks", '#!/bin/bash\ncase "$1" in version) echo 8.30.1 ;; esac\n')
+        _put(b / "gh", '#!/bin/bash\ncase "$1" in --version) echo "gh version 2.40.0" ;; esac\n')
         _put(b / "google-chrome", '#!/bin/sh\nexec /nonexistent/chrome "$@"\n')
         uvp = h / ".local/share/uv/python/cpython-3.12/bin/python3.12"
         _put(uvp, "#!/bin/sh\necho owner python\n")
@@ -972,6 +982,8 @@ def seed_state(box: Box, name: str) -> None:
     (b / "npm").symlink_to("../lib/node_modules/npm/bin/npm-cli.js")
     (b / "npx").symlink_to("npm")
     _put(b / "gitleaks", '#!/bin/bash\ncase "$1" in version) echo 8.18.0 ;; esac\n')
+    # 오너의 gh — 돌지 않는다
+    _put(b / "gh", "#!/bin/sh\necho owner gh that does not run >&2\nexit 1\n")
     # 이 순서가 만든 것처럼 `~/.local/share` 를 가리키는 오너의 링크 — 모양으로 짐작하면 건너뛴다
     _put(h / ".local/share/owner-chrome/google-chrome", "#!/bin/sh\necho owner chrome\n")
     (b / "google-chrome").symlink_to(h / ".local/share/owner-chrome/google-chrome")
@@ -984,14 +996,18 @@ def seed_state(box: Box, name: str) -> None:
     _put(h / ".profile", "# owner profile\n", 0o644)
 
 
-def block_file(box: Box, name: str, text: str) -> Path:
-    """블록을 파일로 쓴다. `SVC_PATH` 는 글이 시키는 대로(서비스의 PATH) 바꾼다."""
-    text = re.sub(r"^SVC_PATH=[^\s#]*", f'SVC_PATH="{box.bin}"', text, count=1, flags=re.M)
+def block_file(box: Box, name: str, text: str, svc: str | None = None) -> Path:
+    """블록을 파일로 쓴다. `SVC_PATH` 는 글이 시키는 대로(서비스의 PATH) 바꾼다.
+
+    기본은 오너가 서비스 PATH 에 `~/.local/bin` 을 넣은 모양이다(글이 시키는 것).
+    """
+    svc = svc if svc is not None else f"{box.local_bin}:{box.bin}"
+    text = re.sub(r"^SVC_PATH=[^\s#]*", f'SVC_PATH="{svc}"', text, count=1, flags=re.M)
     return _put(box.root / name, text, 0o644)
 
 
-def install_file(box: Box) -> Path:
-    return block_file(box, "m16-install.sh", install())
+def install_file(box: Box, svc: str | None = None) -> Path:
+    return block_file(box, "m16-install.sh", install(), svc)
 
 
 def rollback_file(box: Box) -> Path:
@@ -1129,6 +1145,8 @@ FAILURES = {
     "no-c-compiler": ({"NO_CC": "1"}, ()),
     "download-gitleaks": ({"FAIL_CURL": "github.com/gitleaks"}, ("gitleaks",)),
     "unpack-gitleaks": ({"FAIL_TAR": "gitleaks"}, ("gitleaks",)),
+    "download-gh": ({"FAIL_CURL": "github.com/cli/cli"}, ("gh",)),
+    "unpack-gh": ({"FAIL_TAR": "gh"}, ("gh",)),
     "chrome-download": ({"FAIL_NPX": "1"}, ("google-chrome",)),
     "chrome-needs-libraries": ({"LDD_MISSING": "1"}, ("google-chrome",)),
     "ldd-fails": ({"LDD_FAIL": "1"}, ("google-chrome",)),
@@ -1160,10 +1178,10 @@ def test_x4_a_failing_step_stops_with_one_line_and_touches_nothing_of_its_own(tm
 
 #: 가짜 `mv` · `ln` · `install` · `cp` · `chmod` 의 n번째 부름이 실패하는 길 — 없으면 표가 낡은 것
 FAIL_POINTS = [
-    *(("mv", n) for n in (1, 2, 3, 5, 9)),
+    *(("mv", n) for n in (1, 2, 3, 5, 9, 10)),
     *(("ln", n) for n in (1, 2, 3, 5)),
-    *(("install", n) for n in (1, 2)),
-    *(("cp", n) for n in (1, 2, 3, 6, 9, 12)),
+    *(("install", n) for n in (1, 2, 3)),
+    *(("cp", n) for n in (1, 2, 3, 6, 9, 12, 13)),
     *(("chmod", n) for n in (1, 3)),
 ]
 
@@ -1222,14 +1240,14 @@ def test_x6_an_empty_marker_never_costs_the_owner_anything(tmp_path):
 # ── 끊긴 길 — 어느 명령 앞 · 뒤에서 죽어도 되돌림이 오너의 것을 돌려준다 ──────────
 #: 설치가 부르는 명령마다 몇 번째 부름까지 죽여 볼지(상태 c 의 한 번 완주가 부르는 수 이상)
 KILL_MAX = {
-    "curl": 5,
-    "tar": 2,
+    "curl": 6,
+    "tar": 3,
     "sh": 2,
-    "mv": 9,
+    "mv": 10,
     "ln": 7,
-    "install": 2,
-    "cp": 12,
-    "rm": 9,
+    "install": 3,
+    "cp": 13,
+    "rm": 10,
     "uvpy": 2,
     "npx": 1,
 }
@@ -1240,13 +1258,13 @@ TORN = ("mv", "tar", "curl", "uvpy", "npx")
 #: 끝을 고른다. 완주의 부름 수가 KILL_MAX 를 넘으면 아래 test_x5_the_kill_table 이 이 자리를
 #: 다시 보라고 실패한다.
 KILL_FULL = [
-    *(("curl", n) for n in (1, 4)),
-    *(("tar", n) for n in (1, 2)),
+    *(("curl", n) for n in (1, 4, 6)),
+    *(("tar", n) for n in (1, 2, 3)),
     *(("sh", n) for n in (1, 2)),
-    *(("mv", n) for n in (1, 2, 3, 5, 7, 9)),
+    *(("mv", n) for n in (1, 2, 3, 5, 7, 9, 10)),
     *(("ln", n) for n in (1, 2, 3, 5)),
-    *(("install", n) for n in (1, 2)),
-    *(("cp", n) for n in (1, 2, 3, 6, 9, 12)),
+    *(("install", n) for n in (1, 2, 3)),
+    *(("cp", n) for n in (1, 2, 3, 6, 9, 12, 13)),
     *(("rm", n) for n in (1, 2, 5)),
     *(("uvpy", n) for n in (1, 2)),
     ("npx", 1),
@@ -1351,6 +1369,159 @@ def test_x7_the_list_of_what_stays_behind_is_exactly_what_stays(tmp_path):
         seen |= check_restored(box, before, f"state {state}, uv {mode}")
     stale = [t for t in tokens if not any(covered(p, [t]) for p in seen)]
     assert not stale, f"the doc lists what no rollback leaves behind: {stale}"
+
+
+# ── gh — 프리셋의 `requires` 가 이름을 요구한다(로그인은 필요 없다) ───────────────────────────────
+# 서비스 PATH 로 이름을 찾는 쪽은 코디네이터다. `~/.local/bin` 에만 있는 이름은 안 보인다.
+
+GH_URL = "https://github.com/cli/cli/releases/download/v2.108.0/gh_2.108.0_linux_amd64.tar.gz"
+
+
+def gh_downloads(box: Box) -> list[str]:
+    return [c for c in box.calls() if c.startswith("curl ") and "cli/cli" in c]
+
+
+def run_gh(box: Box) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [str(box.local_bin / "gh"), "--version"],
+        capture_output=True,
+        text=True,
+        timeout=10,
+        env=box.env(),
+        check=False,
+    )
+
+
+@needs_bash_run
+@pytest.mark.parametrize("state,word", (("a", "new"), ("c", "had")))
+def test_gh1_the_install_leaves_a_working_gh_and_a_marker(tmp_path, state, word):
+    box, _ = fresh(tmp_path, "gh", state)
+    own = (box.local_bin / "gh").read_bytes() if state == "c" else None
+    assert_installed(box, box.run(install_file(box)), f"state {state}")
+    shown = run_gh(box)
+    assert shown.returncode == 0 and "gh version" in shown.stdout, (shown.stdout, shown.stderr)
+    marker = box.share / "rcm-m16-made-gh"
+    assert marker.read_text(encoding="utf-8").strip() == word
+    got = gh_downloads(box)
+    assert len(got) == 1 and got[0].endswith(GH_URL), got
+    kept = box.local_bin / "gh.pre-m16"
+    if own is None:
+        assert not kept.exists()
+    else:
+        assert kept.read_bytes() == own, "a gh of the owner's must be copied to gh.pre-m16 first"
+
+
+@needs_bash_run
+def test_gh2_a_gh_that_runs_is_left_alone_and_a_rerun_skips(tmp_path):
+    box, _ = fresh(tmp_path, "gh-have", "b")
+    own = (box.local_bin / "gh").read_bytes()
+    assert_installed(box, box.run(install_file(box)), "a gh that already runs")
+    assert (box.local_bin / "gh").read_bytes() == own, "the owner's working gh was replaced"
+    assert not (box.share / "rcm-m16-made-gh").exists(), "a gh that is left alone gets no marker"
+    assert not gh_downloads(box), "a gh that already runs must not be downloaded"
+
+    again, _ = fresh(tmp_path, "gh-twice", "a")
+    assert_installed(again, again.run(install_file(again)), "first run")
+    assert len(gh_downloads(again)) == 1
+    settled = snapshot(again.home)
+    assert_installed(again, again.run(install_file(again)), "second run")
+    assert not gh_downloads(again), "the second run downloaded gh again"
+    assert snapshot(again.home) == settled
+
+
+@needs_bash_run
+def test_gh3_the_rollback_puts_the_owners_own_gh_back_and_removes_ours(tmp_path):
+    box, before = fresh(tmp_path, "gh-back", "c")
+    own = (box.local_bin / "gh").read_bytes()
+    assert_installed(box, box.run(install_file(box)), "state c")
+    assert (box.local_bin / "gh").read_bytes() != own
+    assert (box.local_bin / "gh.pre-m16").read_bytes() == own
+    assert box.run(rollback_file(box)).returncode == 0
+    assert (box.local_bin / "gh").read_bytes() == own, "the owner's gh did not come back"
+    assert not (box.local_bin / "gh.pre-m16").exists()
+    assert not (box.share / "rcm-m16-made-gh").exists()
+    check_restored(box, before, "gh of the owner's")
+
+    clean, start = fresh(tmp_path, "gh-new", "a")
+    assert_installed(clean, clean.run(install_file(clean)), "state a")
+    assert clean.run(rollback_file(clean)).returncode == 0
+    assert not (clean.local_bin / "gh").exists(), "the gh this order made stayed after the rollback"
+    check_restored(clean, start, "gh of ours")
+
+
+@needs_bash_run
+def test_gh4_a_required_tool_that_only_the_login_path_has_is_named(tmp_path):
+    """`requires` is read on the service PATH; the block adds ~/.local/bin on its own."""
+    box, before = fresh(tmp_path, "svc", "a")
+    proc = box.run(install_file(box, svc=str(box.bin)))
+    must_stop(proc, "a service PATH without ~/.local/bin")
+    err = proc.stderr
+    for name in ("node", "gitleaks", "gh"):
+        assert re.search(rf"^step 8: {name} is only in \S*\.local/bin", err, re.M), (name, err)
+    assert not re.search(r"^step 8: git ", err, re.M), "git is on the service PATH"
+    assert re.search(r"add \S*\.local/bin .*PATH of the worker's service", err), err
+    assert "restart" in err and "SVC_PATH" in err, err
+    stop = STOP_LINE.search(err)
+    assert stop and all(n in stop.group(0) for n in ("node", "gitleaks", "gh")), err
+    assert os.path.exists(box.local_bin / "gh"), "the tools are installed; only the PATH is wrong"
+    assert box.run(rollback_file(box)).returncode == 0
+    check_restored(box, before, "service PATH without ~/.local/bin, rolled back")
+
+    fixed, _ = fresh(tmp_path, "svc-fixed", "a")
+    assert_installed(fixed, fixed.run(install_file(fixed)), "~/.local/bin on the service PATH")
+
+
+@needs_bash_run
+def test_gh4_a_required_tool_that_is_nowhere_is_named_too(tmp_path):
+    box, _ = fresh(tmp_path, "svc-git", "a")
+    proc = box.run(install_file(box, svc=str(box.local_bin)))
+    must_stop(proc, "a service PATH with no git")
+    assert re.search(r"^step 8: git is not on the service PATH", proc.stderr, re.M), proc.stderr
+    assert STOP_LINE.search(proc.stderr).group(0).count("git") >= 1
+
+
+def test_gh5_the_step_checks_every_name_the_preset_requires():
+    block = install()
+    step8 = block.split("# 8.")[1]
+    loop = re.search(r"^for n in ([^;\n]+); do", step8, re.M)
+    assert loop and loop.group(1).split() == ["git", "node", "gitleaks", "gh"], loop
+    assert "hash -r" in step8, "a name hashed from ~/.local/bin must not pass for the service PATH"
+    assert step8.index("for n in git") < step8.index("/bin/bash -c"), "check the names first"
+    assert "# 5." in block and "gh_${GHV}_linux_amd64" in block
+    code = [ln for ln in block.splitlines() if not ln.lstrip().startswith("#")]
+    assert not any("gh auth" in ln for ln in code), "gh needs no login: the name only has to exist"
+
+
+def test_gh6_the_prose_says_how_requires_is_checked_and_that_gh_needs_no_login():
+    sec = section()
+    part = re.search(r"^### What the Linux path checks$(.+?)^### ", sec, re.M | re.S)
+    assert part, "no «What the Linux path checks» part"
+    para = paragraph(part.group(1), "`requires`")
+    for needle in (
+        "`git`",
+        "`node`",
+        "`gitleaks`",
+        "`gh`",
+        "service `PATH`",
+        "before the job starts",
+        "required tool <name> is missing",
+        "no status",
+    ):
+        assert needle in para, f"the paragraph on `requires` lacks {needle!r}: {para}"
+    flat = squash(prose(sec))
+    assert "gh auth login" in flat, "say that no login is needed"
+    assert "`~/.local/bin` to the PATH of the worker's service" in flat, (
+        "say what to do when a name is only in ~/.local/bin"
+    )
+    assert "rcm-m16-made-gh" in flat
+
+
+def test_gh7_the_changelog_names_gh_and_its_pr():
+    entry = squash(unreleased())
+    assert "[#399](https://github.com/monocsp/remote_ci_monitor/pull/399)" in entry
+    mine = next(e for e in re.split(r"\n(?=- )", unreleased()) if "#399" in e)
+    flat = squash(mine.split("\n\n")[0])
+    assert "`gh`" in flat and "service `PATH`" in flat and "required tool" in flat, flat
 
 
 # ── 빌드 머신 확인 블록 ─────────────────────────────────────────────────────────
