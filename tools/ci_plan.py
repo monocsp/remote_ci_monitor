@@ -86,6 +86,8 @@ PUBLIC_TOTAL_TIMEOUT = 120.0
 PUBLIC_CHUNK = 64 * 1024
 PUBLIC_MAX_BYTES = 4 * 1024 * 1024
 PUBLIC_SHA_RE = re.compile(r"[0-9a-f]{40}")
+#: 요청 주소에 들어가는 이름이라 ASCII 만 받고, 점뿐인 저장소 이름(`.` · `..`)은 받지 않는다
+PUBLIC_SLUG_RE = re.compile(r"[A-Za-z0-9_-]+/(?!\.+\Z)[A-Za-z0-9._-]+")
 REASON_MAX = 120
 DEV_REF = "refs/remotes/origin/dev"
 MUTCHECK = b"scripts/mutcheck.py"
@@ -575,7 +577,7 @@ def public_statuses(slug: str, clock: Callable[[], float] = time.monotonic) -> C
     first_read: list[float] = []
 
     def read(sha: str) -> Any:
-        if not SLUG_RE.fullmatch(slug) or not PUBLIC_SHA_RE.fullmatch(sha):
+        if not PUBLIC_SLUG_RE.fullmatch(slug) or not PUBLIC_SHA_RE.fullmatch(sha):
             raise Unknown("GitHub 에 물을 주소를 만들 수 없다")
         started = clock()
         if not first_read:
