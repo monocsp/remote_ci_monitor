@@ -262,8 +262,8 @@ The worker checks one more thing, and not the script: the `requires` of the pres
 the `PATH` the job gets, and the `~/.local/bin` that the script adds to its own `PATH` does not count there, because
 the script has not started yet. The job gets the `PATH` of the worker's service when the preset's `env_passthrough`
 lists `PATH` (it does by default) and its `env` table sets none; a `PATH` in that table replaces it, and a preset
-whose `env_passthrough` leaves `PATH` out gives the job no `PATH`. A name it does not find ends the job at once with
-`required tool <name> is missing`, before the launcher runs, so the script never starts and no status is posted. The
+whose `env_passthrough` leaves `PATH` out and whose `env` sets none gives the job no `PATH`. A name it does not find ends the job at once with
+`required tool <name> is missing`, before the launcher runs, so the script never starts and posts nothing: a run sent by hand leaves no status on the commit. The
 preset keeps one list for every machine, so the Linux worker needs a `gh` on that `PATH` too, although the Linux path
 never calls it and no login is needed (step 5). Step 8 of the install checks all four names.
 
