@@ -302,7 +302,9 @@ def test_lc38_no_machine_names_or_home_paths():
     for where, text in wide.items():
         for banned in ("/Users/", "/home/", "mac2-worker"):
             assert banned not in text, f"{where} contains {banned!r}"
-    assert "SVC_PATH=/usr/local/bin:/usr/bin:/bin" in install(), "SVC_PATH is a generic placeholder"
+    assert re.search(r"^SVC_PATH=REPLACE-ME\b", install(), re.M), (
+        "SVC_PATH is a placeholder to fill"
+    )
 
 
 def test_lc38_the_changelog_has_the_entry():
@@ -506,6 +508,14 @@ guard() {
     esac
   done
 }
+failpath() {
+  local a
+  if [ -z "$FAIL_PATH" ]; then return 0; fi
+  for a in "$@"; do
+    case "$a" in *"$FAIL_PATH") echo "stub: cannot touch $a" >&2; exit 1 ;; esac
+  done
+  return 0
+}
 kill_group() { local pg; read -r pg < "$STATE/blockpid"; kill -KILL -- "-$pg"; exit 137; }
 tick() {
   local c=0 k=0
@@ -534,6 +544,7 @@ STATE="${0%/bin/*}/state"
 PLAIN_SH = (
     HEAD_SH
     + r"""@GUARD@
+failpath "$@"
 @TICK@
 @REAL@ "$@"
 rc=$?
@@ -545,6 +556,7 @@ exit $rc
 MV_SH = (
     HEAD_SH
     + r"""guard "$@"
+failpath "$@"
 tick mv "$@"
 if torn; then
   src=""; dest=""
@@ -762,6 +774,7 @@ KNOB_DEFAULTS = {
     "KILL_MODE": "before",
     "FAIL_CMD": "",
     "FAIL_NTH": "0",
+    "FAIL_PATH": "",
     "FAIL_UVFIND": "",
     "FAIL_CURL": "",
     "FAIL_TAR": "",
@@ -914,7 +927,7 @@ def snapshot(root: Path) -> dict[str, tuple]:
 
 
 def seed_state(box: Box, name: str) -> None:
-    """시작 상태 — a: 깨끗한 사용자, b: 도구가 이미 그 판, c: 오너가 쓰던 것들."""
+    """시작 상태 — a: 깨끗한 사용자, b: 도구가 이미 그 판, c: 오너의 것들, d: c + 매달린 링크."""
     h, b = box.home, box.local_bin
     if name == "a":
         return
@@ -936,7 +949,11 @@ def seed_state(box: Box, name: str) -> None:
         )
         _put(h / ".config/rcm/scripts/rcm-ci.sh", "#!/bin/bash\n# owner script, installed before\n")
         return
-    assert name == "c", name
+    assert name in ("c", "d"), name
+    if name == "d":  # c 에 더해, 관리 이름 하나가 오너의 매달린 링크다
+        seed_state(box, "c")
+        (b / "python3.14").symlink_to("../share/gone-python")
+        return
     _put(b / "python3.11", "#!/bin/sh\necho owner python3.11\n")
     _put(b / "node", '#!/bin/bash\ncase "$1" in --version) echo v18.20.0 ;; esac\n')
     _put(h / ".local/lib/node_modules/npm/bin/npm-cli.js", "// owner npm\n", 0o644)
@@ -1012,6 +1029,9 @@ def check_restored(box: Box, before: dict, label: str) -> set[str]:
 
 def assert_installed(box: Box, proc: subprocess.CompletedProcess, label: str) -> None:
     assert proc.returncode == 0, f"{label}: install rc {proc.returncode}\n{proc.stderr[-800:]}"
+    assert not STOP_LINE.search(proc.stderr), (
+        f"{label}: a successful install printed «m16 install stopped:»:\n{proc.stderr[-600:]}"
+    )
     assert proc.stdout.rstrip().splitlines()[-1] == "exit 0", proc.stdout[-300:]
     for n in LINKED:
         assert os.path.exists(box.local_bin / n), f"{label}: {n} is not usable after the install"
@@ -1019,7 +1039,7 @@ def assert_installed(box: Box, proc: subprocess.CompletedProcess, label: str) ->
 
 
 needs_bash_run = pytest.mark.skipif(not HAS_NICE, reason="/usr/bin/nice and /bin/bash are needed")
-STATES = ("a", "b", "c")
+STATES = ("a", "b", "c", "d")
 UV_MODES = ("honor", "ignore")
 
 
@@ -1052,8 +1072,10 @@ def fresh(tmp_path: Path, name: str, state: str, uv_mode: str = "honor") -> tupl
 
 def must_stop(proc: subprocess.CompletedProcess, label: str) -> None:
     assert proc.returncode != 0, f"{label}: the block went on although a step failed"
-    assert STOP_LINE.search(proc.stderr), (
-        f"{label}: the block stopped without its «m16 install stopped:» line:\n{proc.stderr[-500:]}"
+    lines = STOP_LINE.findall(proc.stderr)
+    assert len(lines) == 1, (
+        f"{label}: the block must stop with exactly one «m16 install stopped:» line, "
+        f"it printed {len(lines)}:\n{proc.stderr[-600:]}"
     )
 
 
@@ -1124,7 +1146,7 @@ def test_x4_a_failing_step_stops_with_one_line_and_touches_nothing_of_its_own(tm
         check_restored(box, before, f"after {name}, fixed, installed, rolled back")
 
 
-#: 가짜 `mv` · `ln` · `install` · `cp` · `chmod` 의 n번째 부름이 실패하는 길 — 없으면 건너뛴다
+#: 가짜 `mv` · `ln` · `install` · `cp` · `chmod` 의 n번째 부름이 실패하는 길 — 없으면 표가 낡은 것
 FAIL_POINTS = [
     *(("mv", n) for n in (1, 2, 3, 5, 9)),
     *(("ln", n) for n in (1, 2, 3, 5)),
@@ -1139,8 +1161,7 @@ FAIL_POINTS = [
 def test_x4_any_command_that_fails_in_the_middle_is_named_and_taken_back(tmp_path, cmd, nth):
     box, before = fresh(tmp_path, "cmd", "c")
     failed = box.run(install_file(box), FAIL_CMD=cmd, FAIL_NTH=str(nth))
-    if failed.returncode == 0:
-        pytest.skip(f"the install has no {cmd} call number {nth}")
+    assert failed.returncode != 0, f"the fail table is stale: the install has no {cmd} call #{nth}"
     must_stop(failed, f"{cmd} #{nth}")
     assert box.run(rollback_file(box)).returncode == 0
     check_restored(box, before, f"{cmd} #{nth} failed, rolled back")
@@ -1231,8 +1252,10 @@ KILL_RERUN = [
     ("uvpy", 2),
     ("npx", 1),
 ]
+KILL_SMALL_D = [("cp", 4), ("mv", 4), ("ln", 1), ("ln", 2)]
 KILL_X5 = (
     [("a", "honor", c, n) for c, n in KILL_SMALL_A]
+    + [("d", "ignore", c, n) for c, n in KILL_SMALL_D]
     + [("c", "honor", c, n) for c, n in KILL_SMALL_C]
     + [("c", "ignore", c, n) for c, n in KILL_FULL]
 )
@@ -1252,27 +1275,23 @@ def kill_modes(cmd: str) -> tuple[str, ...]:
     "state,uv_mode,cmd,nth", KILL_X5, ids=[f"{s}-{u}-{c}{n}" for s, u, c, n in KILL_X5]
 )
 def test_x5_a_run_cut_off_at_any_point_is_taken_back_whole(tmp_path, state, uv_mode, cmd, nth):
-    reached = 0
     for mode in kill_modes(cmd):
         box, before = fresh(tmp_path, mode, state, uv_mode)
-        if killed(box, cmd, nth, mode) is None:
-            continue
-        reached += 1
+        assert killed(box, cmd, nth, mode) is not None, (
+            f"the kill table is stale: {mode} {cmd} #{nth} not reached (state {state}, {uv_mode})"
+        )
         assert box.run(rollback_file(box)).returncode == 0
         check_restored(box, before, f"state {state}, killed {mode} {cmd} #{nth}, rolled back")
-    if not reached:
-        pytest.skip(f"the install has no {cmd} call number {nth}")
 
 
 @needs_bash_run
 @pytest.mark.parametrize("cmd,nth", KILL_RERUN, ids=[f"{c}{n}" for c, n in KILL_RERUN])
 def test_x6_after_a_cut_the_file_either_carries_on_or_sends_you_to_the_rollback(tmp_path, cmd, nth):
-    reached = 0
     for mode in ("before", "after"):
         box, before = fresh(tmp_path, mode, "c", "ignore")
-        if killed(box, cmd, nth, mode) is None:
-            continue
-        reached += 1
+        assert killed(box, cmd, nth, mode) is not None, (
+            f"the kill table is stale: {mode} {cmd} #{nth} was not reached"
+        )
         again = box.run(install_file(box))
         if again.returncode == 0:
             assert_installed(box, again, f"rerun after {mode} {cmd} #{nth}")
@@ -1283,8 +1302,6 @@ def test_x6_after_a_cut_the_file_either_carries_on_or_sends_you_to_the_rollback(
             )
         assert box.run(rollback_file(box)).returncode == 0
         check_restored(box, before, f"killed {mode} {cmd} #{nth}, rerun, rolled back")
-    if not reached:
-        pytest.skip(f"the install has no {cmd} call number {nth}")
 
 
 @needs_bash_run
@@ -1365,3 +1382,102 @@ def test_x8_the_build_machine_check_needs_the_service_values_and_uses_them(tmp_p
         "rcm-ci preflight: build machine path: nothing to check here",
         "exit 0",
     ], ok.stdout
+
+
+# ── 4차 검토(P2-4) — 덜 된 되돌림은 성공이 아니다 · 서비스 PATH 자리 · 끊긴 시험 ──────────────────
+
+
+@needs_bash_run
+@pytest.mark.parametrize(
+    "stuck,marker",
+    (
+        (".local/share/node", "node-dir"),
+        (".local/bin/node.pre-m16", "node"),
+        (".config/rcm/scripts/rcm-ci.sh", "script"),
+    ),
+    ids=("node-folder", "copy-of-your-node", "your-script"),
+)
+def test_x11_an_incomplete_rollback_says_so_keeps_the_flag_and_can_be_run_again(
+    tmp_path, stuck, marker
+):
+    """N1 — 하나라도 못 지우면 0 으로 끝나지 않고, 실행 중 표지와 그 일의 표지를 남긴다."""
+    box, before = fresh(tmp_path, "stuck", "c", "honor")
+    cut = box.run(install_file(box), KILL_CMD="ln", KILL_NTH="4", KILL_MODE="before")
+    assert cut.returncode == -9, "the install was not cut off where this test needs it"
+    flag = box.share / "rcm-m16-running"
+    assert flag.exists() and (box.share / f"rcm-m16-made-{marker}").exists()
+
+    bad = box.run(rollback_file(box), FAIL_PATH=stuck)
+    assert bad.returncode != 0, f"the rollback said it was done although {stuck} is still there"
+    assert stuck in bad.stderr, f"it must say what is left:\n{bad.stderr[-600:]}"
+    assert flag.exists(), "the running flag must stay while the rollback is incomplete"
+    assert (box.share / f"rcm-m16-made-{marker}").exists(), "the marker of what is left must stay"
+    again = box.run(install_file(box))
+    must_stop(again, "install over an incomplete rollback")
+    assert "rollback" in again.stderr.lower()
+
+    good = box.run(rollback_file(box))
+    assert good.returncode == 0, good.stderr
+    assert not flag.exists()
+    check_restored(box, before, f"{stuck} stuck, then rolled back again")
+
+
+@needs_bash_run
+@pytest.mark.parametrize(
+    "value",
+    (None, "", "bin:/usr/bin", "/usr/bin::/bin", "/usr/bin:", "~/bin:/usr/bin"),
+    ids=("as-shipped", "empty", "relative-entry", "empty-entry", "trailing-colon", "tilde"),
+)
+def test_x9_the_install_needs_the_services_path_before_it_touches_anything(tmp_path, value):
+    """N7 — SVC_PATH is a placeholder with absolute entries, never a default."""
+    box = Box(tmp_path)
+    text = install()
+    if value is not None:
+        fill = f'SVC_PATH="{value}"'
+        text = re.sub(r"^SVC_PATH=[^\s#]*", lambda _: fill, text, count=1, flags=re.M)
+    proc = box.run(_put(box.root / "m16-install.sh", text, 0o644))
+    must_stop(proc, f"SVC_PATH={value!r}")
+    assert "SVC_PATH" in proc.stderr, proc.stderr
+    assert snapshot(box.home) == {}, "the block touched the home before it checked SVC_PATH"
+    assert not box.calls(), f"the block ran commands before it checked SVC_PATH: {box.calls()[:3]}"
+
+
+def test_r11_the_prose_says_to_roll_back_before_installing_by_hand():
+    """N8 — a marker from a cut-off run is never decided again, so the order of the two matters."""
+    flat = squash(prose(section()))
+    assert "Run the rollback before you install" in flat, (
+        "say that the rollback comes before a hand install of uv, rustup, node, gitleaks or Chrome"
+    )
+    assert "removes what the marker names" in flat
+
+
+def _gone(pid: int) -> bool:
+    """프로세스가 없거나 좀비(부모가 거두기를 기다리는 것)다."""
+    seen = subprocess.run(
+        ["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True, timeout=10
+    ).stdout.strip()
+    return not seen or seen.startswith("Z")
+
+
+@needs_bash_run
+def test_x10_a_timeout_ends_the_whole_process_group_and_fails(tmp_path):
+    """N9 — the harness kills the block's group, not only its direct child."""
+    box = Box(tmp_path)
+    pidfile = box.root / "child.pid"
+    script = _put(box.root / "hang.sh", f'/bin/sleep 300 &\necho $! > "{pidfile}"\nwait\n', 0o644)
+    try:
+        box.run(script, timeout=2)
+        raised = False
+    except (pytest.fail.Exception, subprocess.TimeoutExpired):
+        raised = True
+    pid = int(pidfile.read_text())
+    gone = False
+    for _ in range(100):  # 부모 없는 자식이 거두어지는 시간 — 시계가 아니라 상태를 본다
+        gone = _gone(pid)
+        if gone:
+            break
+        subprocess.run(["sleep", "0.1"], timeout=10, check=False)
+    if not gone:  # 시험이 남긴 것은 시험이 치운다
+        os.kill(pid, 9)
+    assert gone, "a child of the block outlived the timeout"
+    assert raised, "a timeout must fail the test"
