@@ -15,6 +15,7 @@ git 읽기는 그대로 돈다 — 가짜인 것은 HTTP 한 번뿐이다.
 from __future__ import annotations
 
 import json
+import re
 import shutil
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -103,6 +104,24 @@ if [ "$*" = "auth token --user monocsp" ]; then
 fi
 exec "$STUB_REAL_PYTHON" -I -S "$STUB_BIN/gh.py" "$@"
 """
+
+#: M16 앞의 도구를 흉내 낸다 — `--anonymous` 를 모르고(argparse 가 종료 코드 2 로 끝난다)
+#: `public_statuses` 도 없다. 진짜 소스에서 그 둘만 도려낸다
+_ANON_ARG = re.compile(r'    ap\.add_argument\(\n        "--anonymous",.*?\n    \)\n', re.S)
+_ANON_USE = "(public_statuses if args.anonymous else gh_statuses)(args.slug)"
+assert len(_ANON_ARG.findall(_REAL_SOURCE)) == 1 and _REAL_SOURCE.count(_ANON_USE) == 1
+OLD_TOOL = _ANON_ARG.sub("", _REAL_SOURCE).replace(_ANON_USE, "gh_statuses(args.slug)")
+assert '"--anonymous",' not in OLD_TOOL and "args.anonymous" not in OLD_TOOL
+assert OLD_TOOL.count("def public_statuses(") == 1
+OLD_TOOL = OLD_TOOL.replace("def public_statuses(", "def _gone_public_statuses(")
+#: `--anonymous` 는 알지만 모듈에 `public_statuses` 라는 이름이 없는 도구 — 계획은 읽고
+#: `rust_clock` 의 조각(`ci_plan.public_statuses`)에서만 죽는다. 옛 도구는 둘 다 없어 이 길에
+#: 닿지 못하므로, 이 도구로 조각만 따로 본다
+NO_PUBLIC_TOOL = _REAL_SOURCE.replace(
+    _ANON_USE, "(_pub if args.anonymous else gh_statuses)(args.slug)"
+)
+NO_PUBLIC_TOOL = NO_PUBLIC_TOOL.replace("def public_statuses(", "def _pub(")
+assert "def public_statuses(" not in NO_PUBLIC_TOOL and NO_PUBLIC_TOOL.count("_pub") == 2
 
 
 def plant_tool(ci: Checkout, source: str) -> tuple[str, str]:
@@ -396,3 +415,39 @@ def test_lc53_the_old_test_still_covers_the_mac_path_without_a_token():
     assert "def test_a_gh_that_cannot_post_does_not_change_the_exit_code" in source
     assert '["post-fails", "no-token", "empty-token"]' in source
     assert "assert PLAN_CALL not in result.steps" in source
+
+
+# ── E20 · 옛 도구가 origin/dev 에 있을 때 ────────────────────────────────
+
+
+def test_e20_an_old_plan_tool_without_the_flag_plans_full_and_runs_everything(ci: Checkout):
+    """잠금. `origin/dev` 의 도구가 M16 앞의 것이면 `--anonymous` 에서 종료 코드 2 로 끝난다 —
+    스크립트는 「계획 도구가 실패했다」인 `full` 로 읽고 Rust 시험까지 모두 돈다."""
+    linux_path(ci)
+    plant_tool(ci, OLD_TOOL)
+    public(ci, {"*": [dev_status()]})
+    ci.env.pop("RCM_CI_RUST")
+    result = ci.run(gh="no-token")
+    assert result.code == 0, result.output
+    assert result.plan_lines[0].startswith("== plan full · "), result.plan_lines
+    assert "계획 도구가 실패했다" in result.plan_lines[0]
+    assert result.steps == [*PREPARE, ANON_CALL, *FULL[len(PREPARE) :]]
+    assert result.skip[PYTEST] == ""
+    assert public_calls(ci) == []
+    assert result.posts == []
+
+
+def test_e20_an_old_dev_tool_without_public_statuses_does_not_skip_rust(ci: Checkout):
+    """잠금. 계획은 읽었는데 `origin/dev` 의 도구에 `public_statuses` 가 없으면 `rust_clock` 의
+    조각이 죽는다 — 시계를 못 읽은 것이라 Rust 시험이 돈다(건너뛰지 않는다)."""
+    linux_path(ci)
+    plant_tool(ci, NO_PUBLIC_TOOL)
+    code_changed(ci)
+    ci.env.pop("RCM_CI_RUST")
+    result = ci.run(gh="no-token")
+    assert result.code == 0, result.output
+    assert "뒤로 코드가 바뀌었다: tools/other.py" in result.plan_lines[0]
+    assert RUST_UNREAD in marker_lines(result)
+    assert not [x for x in marker_lines(result) if x.startswith("== rust skipped")]
+    assert result.skip[PYTEST] == ""
+    assert result.posts == []
