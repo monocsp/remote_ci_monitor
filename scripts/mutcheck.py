@@ -33167,6 +33167,104 @@ MUTANTS = (
         new="  need_tools python3.11 git gitleaks\n",
         tests=(LM + "test_lc64_a_shadowing_env_is_75_in_every_plan",),
     ),
+    # ── M16 PR1 · 리뷰 라운드 2 — 지킴이마다 변이 하나 ──
+    Mutant(
+        # Rust 시험이 돌 때 cargo · cc 를 보지 않는다 — 변이 시험이 도는 판만 본다
+        name="m16-ci-tools-cargo-unchecked-when-rust-runs",
+        path="scripts/ci/rcm-ci.sh",
+        old=(
+            'if [ "$RUST_SKIPPED" != 1 ] || [ "$MUTCHECK_MODE" = changed ]'
+            ' || [ "$MUTCHECK_MODE" = on ]; then need_tools cargo cc; fi'
+        ),
+        new=(
+            'if [ "$MUTCHECK_MODE" = changed ] || [ "$MUTCHECK_MODE" = on ];'
+            " then need_tools cargo cc; fi"
+        ),
+        tests=(LM + "test_lc62_cargo_and_cc_are_needed_because_the_rust_tests_run",),
+    ),
+    Mutant(
+        # HOME 이 없는 잡이 75 로 끝나지 않고 set -u 로 1 에 죽는다
+        name="m16-ci-home-unset-job-not-75",
+        path="scripts/ci/rcm-ci.sh",
+        old='if [ "$PORTABLE" = 1 ] && [ -z "${HOME:-}" ]; then',
+        new="if false; then",
+        tests=(LM + "test_lc21_a_job_without_home_is_75",),
+    ),
+    Mutant(
+        # HOME 이 없는 --preflight 가 75 로 말하지 않고 1 에 죽는다
+        name="m16-ci-home-unset-preflight-not-75",
+        path="scripts/ci/rcm-ci.sh",
+        old='  if [ -z "${HOME:-}" ]; then echo "rcm-ci preflight: HOME missing"; exit 75; fi\n',
+        new="",
+        tests=(LM + "test_lc44_preflight_without_home_is_75",),
+    ),
+    Mutant(
+        # 도구가 빠진 --preflight 가 75 가 아니라 0 으로 끝난다
+        name="m16-ci-preflight-missing-exits-0",
+        path="scripts/ci/rcm-ci.sh",
+        old='  [ -z "$TOOLS_BAD" ] || exit 75\n',
+        new="  :\n",
+        tests=(LM + "test_lc44_preflight_names_the_one_missing_tool",),
+    ),
+    Mutant(
+        # full 판이 Chrome 을 보지 않는다 — 브라우저 시험이 이상한 곳에서 빨개진다
+        name="m16-ci-tools-chrome-unchecked-on-full",
+        path="scripts/ci/rcm-ci.sh",
+        old="      need_tools chrome\n",
+        new="",
+        tests=(LM + "test_lc46_none_of_the_four_names_is_75_on_a_full_run",),
+    ),
+    Mutant(
+        # 변이 시험만 도는 판이 chrome · cargo · cc 를 하나도 보지 않는다
+        name="m16-ci-tools-mutcheck-only-needs-nothing",
+        path="scripts/ci/rcm-ci.sh",
+        old='  if [ "$MUTCHECK_MODE" = only ]; then need_tools chrome cargo cc; fi\n',
+        new="",
+        tests=(
+            LM + "test_lc54_a_mutcheck_only_run_needs_cargo_and_cc",
+            LM + "test_lc54_a_mutcheck_only_run_without_chrome_is_75",
+        ),
+    ),
+    Mutant(
+        # 변이 시험만 도는 판이 cc 를 보지 않는다
+        name="m16-ci-tools-mutcheck-only-cc-unchecked",
+        path="scripts/ci/rcm-ci.sh",
+        old="then need_tools chrome cargo cc; fi",
+        new="then need_tools chrome cargo; fi",
+        tests=(LM + "test_lc54_a_mutcheck_only_run_needs_cargo_and_cc",),
+    ),
+    Mutant(
+        # python3.14 의 부 판을 보지 않는다
+        name="m16-ci-python314-minor-unchecked",
+        path="scripts/ci/rcm-ci.sh",
+        old='    python3.14) [ "$V1" -eq 3 ] && [ "$V2" -eq 14 ] ;;',
+        new="    python3.14) true ;;",
+        tests=(LM + "test_lc26_the_wrong_python_minor_is_75",),
+    ),
+    Mutant(
+        # env 가 시스템의 것과 같은 파일인지 보지 않는다 — 가린 env 를 통과시킨다
+        name="m16-ci-env-identity-unchecked",
+        path="scripts/ci/rcm-ci.sh",
+        old='      if [ "$path" -ef /usr/bin/env ] || [ "$path" -ef /bin/env ]; then',
+        new="      if true; then",
+        tests=(LM + "test_lc64_a_shadowing_env_is_75_in_every_plan",),
+    ),
+    Mutant(
+        # 도구 75 가 error 가 아니라 failure 를 올린다 — 기기의 문제가 코드 실패로 보인다
+        name="m16-ci-tools-posts-failure-not-error",
+        path="scripts/ci/rcm-ci.sh",
+        old='post error "rcm job ${RCM_JOB_ID:-?} unavailable at tools"',
+        new='post failure "rcm job ${RCM_JOB_ID:-?} unavailable at tools"',
+        tests=(LM + "test_lc48_a_tools_75_with_a_token_ends_on_error",),
+    ),
+    Mutant(
+        # gitleaks 의 판을 글자로 견준다 — 8.100 이 8.19 보다 작아진다
+        name="m16-ci-gitleaks-compared-as-text",
+        path="scripts/ci/rcm-ci.sh",
+        old='    gitleaks)   [ "$V1" -gt 8 ] || { [ "$V1" -eq 8 ] && [ "$V2" -ge 19 ]; } ;;',
+        new='    gitleaks)   [[ "$V1.$V2" > "8.19" ]] || [ "$V1.$V2" = 8.19 ] ;;',
+        tests=(LM + "test_lc61_the_right_versions_pass",),
+    ),
 )
 
 
