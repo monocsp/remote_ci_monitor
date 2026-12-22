@@ -13,6 +13,7 @@ GitHub 은 진짜가 아니라 `127.0.0.1` 의 작은 `http.server` 다. 도구�
 
 from __future__ import annotations
 
+import inspect
 import json
 import socket
 import subprocess
@@ -60,7 +61,8 @@ class Public:
     """`127.0.0.1` 의 공개 GitHub. sha → 답, 받은 요청의 경로와 머리글."""
 
     def __init__(self) -> None:
-        #: sha → (코드, 머리글, 몸) 또는 "hang"(오래 안 답한다) · "cut"(몸이 모자란 채 끊는다)
+        #: sha → (코드, 머리글, 몸) 또는 "hang"(오래 안 답한다) · "cut"(몸이 모자란 채 끊는다) ·
+        #: "drip"(몸을 한 바이트씩 0.1초 간격으로 5초쯤 흘린다 — 소켓의 시간 초과에는 안 걸린다)
         self.answers: dict[str, object] = {}
         self.requests: list[tuple[str, dict[str, str]]] = []
         #: `/redirected/...` 로 들어오면 주는 몸 — 따라가면 초록이 보이게 하려는 것
@@ -81,6 +83,19 @@ class Public:
                 answer = owner.answers.get(sha, served())
                 if answer == "hang":
                     owner.release.wait(5)
+                    return None
+                if answer == "drip":
+                    self.send_response(200)
+                    self.send_header("Content-Length", "1000")
+                    self.end_headers()
+                    for _ in range(50):
+                        if owner.release.wait(0.1):
+                            break
+                        try:
+                            self.wfile.write(b" ")
+                        except OSError:  # 읽는 쪽이 끊었다
+                            break
+                    self.close_connection = True
                     return None
                 if answer == "cut":
                     self.send_response(200)
@@ -285,6 +300,8 @@ def test_lc30_the_anonymous_read_is_one_unauthenticated_get(public, monkeypatch)
     headers = public.requests[0][1]
     assert headers["accept"] == "application/vnd.github+json"
     assert headers.get("user-agent", "").strip()
+    # E17: 인증 없는 답은 `max-age=60` 으로 캐시되어 온다 — 캐시를 거치지 않게 묻는다
+    assert headers.get("cache-control") == "no-cache"
     assert "authorization" not in headers
     assert "tok-from-the-environment" not in json.dumps(headers)
 
@@ -429,3 +446,103 @@ def test_lc32_a_relayed_dev_tip_alone_is_full(repo, plan, kind):
     assert got.plan == "full"
     assert tip[:8] in got.reason
     assert NOT_A_RUN in got.reason
+
+
+# ── R1 · 읽기 하나의 전체 마감과 한 번의 실행 전체의 예산 ──────────────────
+
+
+def test_r1_a_peer_that_drips_bytes_is_cut_off_by_the_total_deadline(public, monkeypatch):
+    """빨강. 소켓의 시간 초과는 읽을 때마다 새로 시작한다 — 한 바이트씩 흘리는 상대는 읽기를
+    몇 시간이고 붙든다. 마감은 읽기 하나 전체(연결 · 머리글 · 몸)에 걸리고, 넘으면 「시간 초과」인
+    Unknown 이다. 흘림의 간격(0.1초)이 소켓 시간 초과(0.6초)보다 짧아 전체 마감만이 끊는다."""
+    monkeypatch.setattr(cp, "PUBLIC_TIMEOUT", 0.6)
+    sha = "a" * 40
+    public.answers[sha] = "drip"
+    with pytest.raises(cp.Unknown, match="시간 초과"):
+        public_statuses()(SLUG)(sha)
+    assert len(public.requests) == 1
+
+
+def test_r1_all_reads_of_one_run_share_a_total_budget(public, monkeypatch):
+    """빨강. 한 번 실행의 익명 읽기 전부가 `PUBLIC_TOTAL_TIMEOUT` 초를 나눠 쓴다. 다 쓰면 다음
+    읽기는 요청 없이 Unknown 이다. 시계는 손으로 민다(기다리지 않는다) — 예산 안의 읽기는 통과."""
+    monkeypatch.setattr(cp, "PUBLIC_TOTAL_TIMEOUT", 100.0, raising=False)
+    factory = public_statuses()
+    assert "clock" in inspect.signature(factory).parameters, "public_statuses 에 clock 인자가 없다"
+    now = [1000.0]
+    read = factory(SLUG, clock=lambda: now[0])
+    first, second, third = "a" * 40, "b" * 40, "c" * 40
+    for sha in (first, second, third):
+        public.answers[sha] = served(status())
+    assert read(first) == [status()]
+    now[0] += 99.0
+    assert read(second) == [status()]  # 통제: 예산이 남은 읽기는 통과한다
+    now[0] += 2.0
+    with pytest.raises(cp.Unknown, match="시간"):
+        read(third)
+    assert public.paths() == [
+        f"/repos/{SLUG}/commits/{sha}/statuses?per_page=100" for sha in (first, second)
+    ]
+
+
+# ── R2 · 공개 길의 slug 는 ASCII 만, 점뿐인 이름은 없다 ───────────────────
+
+
+@pytest.mark.parametrize(
+    "slug", ["a/..", "a/.", "a/...", "é/x", "a/é", "a b/c", "a/b/c", "/a", "a/"]
+)
+def test_r2_a_slug_that_is_not_plain_ascii_is_never_sent(public, slug):
+    """빨강. 요청을 만들기 전에 slug 의 꼴을 본다: 점뿐인 이름 · ASCII 가 아닌 글자 · 공백 ·
+    슬래시 둘이면 서버에 묻지 않고 Unknown 이다(`UnicodeEncodeError` 가 새지 않는다)."""
+    with pytest.raises(cp.Unknown):
+        public_statuses()(slug)("a" * 40)
+    assert public.requests == []
+
+
+@pytest.mark.parametrize(
+    "slug", ["monocsp/remote_ci_monitor", "a/b.c", "a-b/.github", "A_1/x-y_z.git"]
+)
+def test_r2_a_plain_slug_is_still_read(public, slug):
+    """잠금. 보통의 이름은 그대로 읽는다 — 점으로 시작하는 `.github` 도."""
+    sha = "a" * 40
+    public.answers[sha] = served(status())
+    assert public_statuses()(slug)(sha) == [status()]
+    assert public.paths() == [f"/repos/{slug}/commits/{sha}/statuses?per_page=100"]
+
+
+def test_r2_a_non_ascii_slug_through_the_tool_is_unknown_not_a_crash(repo, public, anonymous):
+    """빨강. `--slug` 가 사용법 검사를 지나도 도구는 `full` 이고 「모름: …」이다 — 도구가 멈췄다는
+    (잡히지 않은 예외의) 이유가 아니라 주소를 만들 수 없다는 이유다."""
+    repo.commit()
+    got = anonymous("--slug", "é/x")
+    assert got.plan == "full"
+    assert got.reason.startswith("모름: "), got.reason
+    assert "도구가 멈췄다" not in got.reason
+    assert public.requests == []
+
+
+# ── E5 · 한 쪽을 다 채운 목록은 모름이다 ──────────────────────────────────
+
+
+def test_e5_a_full_page_of_statuses_may_be_cut_off_and_is_unknown(public):
+    """빨강. 한 쪽(100개)을 다 채운 목록은 뒤가 잘렸을 수 있어 `Unknown`. 99개는 읽는다(통제)."""
+    sha = "a" * 40
+    listed = [status(sid=n) for n in range(1, 100)]
+    public.answers[sha] = served(*listed)
+    assert public_statuses()(SLUG)(sha) == listed
+    public.answers[sha] = served(*listed, status(sid=100))
+    with pytest.raises(cp.Unknown, match="너무 많"):
+        public_statuses()(SLUG)(sha)
+    public.answers[sha] = served(*listed, status(sid=100), status(sid=101))
+    with pytest.raises(cp.Unknown, match="너무 많"):
+        public_statuses()(SLUG)(sha)
+
+
+def test_e5_a_full_page_plans_full(repo, public, anonymous):
+    """빨강. 계획 길에서도: 가까운 조상의 목록이 한 쪽을 채우면 안에 초록이 있어도 `full` 이다."""
+    repo.commit()
+    public.answers[repo.base] = served(*[status(sid=n) for n in range(1, 101)])
+    got = anonymous()
+    assert got.plan == "full"
+    assert got.reason.startswith("모름: "), got.reason
+    assert "너무 많" in got.reason
