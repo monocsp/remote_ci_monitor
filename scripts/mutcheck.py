@@ -33524,6 +33524,20 @@ MUTANTS = (
             "test_e19_a_status_only_run_whose_final_post_is_lost_ends_75",
         ),
     ),
+    Mutant(
+        # 다시 도는 판도 가장 느린 시험 표를 찍는다 — 실패 출력이 표 위로 밀린다(SL2)
+        name="ci-script-rerun-prints-the-slowest-table",
+        path="scripts/ci/rcm-ci.sh",
+        old='.venv/bin/pytest $PYTEST_ARGS -o "cache_dir=$PYTEST_CACHE" "$@" --lf --lfnf=none',
+        new=(
+            ".venv/bin/pytest $PYTEST_ARGS $PYTEST_SLOWEST"
+            ' -o "cache_dir=$PYTEST_CACHE" "$@" --lf --lfnf=none'
+        ),
+        tests=(
+            "tests/test_rcm_ci_script.py::"
+            "test_sl2_the_rerun_of_failed_tests_does_not_print_the_table",
+        ),
+    ),
 )
 
 
