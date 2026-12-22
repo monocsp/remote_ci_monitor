@@ -67,6 +67,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 import traceback
 import urllib.error
 import urllib.request
@@ -78,7 +79,11 @@ GIT_TIMEOUT = 60.0
 GH_TIMEOUT = 60.0
 #: 토큰 없이 공개 상태를 읽는 길(`--anonymous`). 주소는 모듈 상수 하나이고 환경 변수로 바꿀 수 없다
 PUBLIC_API = "https://api.github.com"
+#: 읽기 하나(연결 · 머리글 · 몸 전부)의 마감. 소켓 한 번의 시간 초과가 아니다
 PUBLIC_TIMEOUT = 60.0
+#: 한 번 실행의 익명 읽기 전부가 나눠 쓰는 시간 — 첫 읽기를 시작한 때부터 센다
+PUBLIC_TOTAL_TIMEOUT = 120.0
+PUBLIC_CHUNK = 64 * 1024
 PUBLIC_MAX_BYTES = 4 * 1024 * 1024
 PUBLIC_SHA_RE = re.compile(r"[0-9a-f]{40}")
 REASON_MAX = 120
@@ -555,15 +560,30 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def public_statuses(slug: str) -> Callable[[str], Any]:
+def public_statuses(slug: str, clock: Callable[[], float] = time.monotonic) -> Callable[[str], Any]:
     """gh 도 토큰도 없이 공개 저장소의 상태를 읽는다. 무엇이 틀려도 Unknown 이다.
 
     목록을 거르지 않고 그대로 돌려준다 — 누가 올렸는지 · 어떤 설명인지는 `verdict` 가 본다.
+
+    시간에는 두 겹의 마감이 있다. 읽기 하나는 연결 · 머리글 · 몸을 합쳐 `PUBLIC_TIMEOUT` 초 안에
+    끝나야 하고(몸은 조각으로 읽어 조각마다 시계를 본다 — 소켓의 시간 초과는 조각마다 새로 시작해
+    한 바이트씩 흘리는 상대를 못 끊는다), 한 번 실행의 읽기 전부는 첫 읽기를 시작한 때부터
+    `PUBLIC_TOTAL_TIMEOUT` 초를 나눠 쓴다. 다 쓰면 다음 읽기는 요청 없이 Unknown 이다.
+    조각 하나를 기다리는 동안은 마감을 넘길 수 있다(최대 소켓 시간 초과 한 번).
+    `clock` 은 단조 시계다.
     """
+    first_read: list[float] = []
 
     def read(sha: str) -> Any:
         if not SLUG_RE.fullmatch(slug) or not PUBLIC_SHA_RE.fullmatch(sha):
             raise Unknown("GitHub 에 물을 주소를 만들 수 없다")
+        started = clock()
+        if not first_read:
+            first_read.append(started)
+        budget_end = first_read[0] + PUBLIC_TOTAL_TIMEOUT
+        if started >= budget_end:
+            raise Unknown("GitHub 이 답하지 않았다(시간 초과: 이번 실행의 읽기 시간을 다 썼다)")
+        deadline = min(started + PUBLIC_TIMEOUT, budget_end)
         # 토큰은 어떤 환경 변수에 있어도 보내지 않는다 — 익명으로 묻는 것이 이 길의 뜻이다
         request = urllib.request.Request(
             f"{PUBLIC_API}/repos/{slug}/commits/{sha}/statuses?per_page=100",
@@ -573,12 +593,24 @@ def public_statuses(slug: str) -> Callable[[str], Any]:
                 "User-Agent": "rcm-ci-plan",
             },
         )
+        parts: list[bytes] = []
+        size = 0
         try:
             opener = urllib.request.build_opener(_NoRedirect)
-            with opener.open(request, timeout=PUBLIC_TIMEOUT) as response:
+            with opener.open(request, timeout=deadline - started) as response:
                 if response.status != 200:
                     raise Unknown(f"GitHub 이 거절했다(HTTP {response.status})")
-                body = response.read(PUBLIC_MAX_BYTES + 1)
+                while True:
+                    # read1 은 소켓을 한 번만 읽는다 — read(n) 은 n 바이트가 찰 때까지 돈다
+                    chunk = response.read1(PUBLIC_CHUNK)
+                    if not chunk:
+                        break
+                    size += len(chunk)
+                    if size > PUBLIC_MAX_BYTES:
+                        raise Unknown("GitHub 의 답이 너무 크다")
+                    parts.append(chunk)
+                    if clock() >= deadline:
+                        raise Unknown("GitHub 이 답하지 않았다(시간 초과)")
         except urllib.error.HTTPError as error:
             said = "답하지 않았다" if error.code >= 500 else "거절했다"
             raise Unknown(f"GitHub 이 {said}(HTTP {error.code})") from None
@@ -590,10 +622,8 @@ def public_statuses(slug: str) -> Callable[[str], Any]:
             raise Unknown(f"GitHub 이 답하지 않았다({type(error).__name__})") from None
         except (OSError, http.client.HTTPException) as error:
             raise Unknown(f"GitHub 이 답하지 않았다({type(error).__name__})") from None
-        if len(body) > PUBLIC_MAX_BYTES:
-            raise Unknown("GitHub 의 답이 너무 크다")
         try:
-            return json.loads(body)
+            return json.loads(b"".join(parts))
         except (ValueError, RecursionError):
             raise Unknown("GitHub 의 답을 읽을 수 없다") from None
 
