@@ -488,6 +488,7 @@ pub(crate) mod testserver {
     //! 시험용 가짜 서버 — 받은 요청을 적고 정한 답을 낸다. 연결마다 요청 하나
     use std::io::{Read, Write};
     use std::net::TcpListener;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
     use std::thread;
 
@@ -513,6 +514,17 @@ pub(crate) mod testserver {
         pub port: u16,
         pub seen: Arc<Mutex<Vec<Seen>>>,
         pub connections: Arc<Mutex<usize>>,
+        stop: Arc<AtomicBool>,
+    }
+
+    /// 서버가 버려지면 귀(listener)를 닫는다. 닫지 않으면 시험이 수백 개 도는 동안 열린 파일이 쌓여
+    /// 256 개로 막힌 셸(macOS 기본)에서 "Too many open files" 가 난다. 받는 스레드는 `accept` 에서 자고
+    /// 있으므로 자기 포트에 한 번 연결해 깨운다
+    impl Drop for Server {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::SeqCst);
+            let _ = std::net::TcpStream::connect(self.addr());
+        }
     }
 
     impl Server {
@@ -555,8 +567,13 @@ pub(crate) mod testserver {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let connections = Arc::new(Mutex::new(0usize));
         let (s2, c2) = (seen.clone(), connections.clone());
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop2 = stop.clone();
         thread::spawn(move || {
             for conn in listener.incoming() {
+                if stop2.load(Ordering::SeqCst) {
+                    break;
+                }
                 let Ok(mut conn) = conn else { break };
                 *c2.lock().unwrap() += 1;
                 let Some(req) = read_request(&mut conn) else { continue };
@@ -579,7 +596,7 @@ pub(crate) mod testserver {
                 }
             }
         });
-        Server { port, seen, connections }
+        Server { port, seen, connections, stop }
     }
 
     /// `start` 와 같되 연결마다 제 스레드에서 답한다 — 한 요청을 붙잡아 두는 동안 다른 요청에 답하는
@@ -594,8 +611,13 @@ pub(crate) mod testserver {
         let connections = Arc::new(Mutex::new(0usize));
         let (s2, c2) = (seen.clone(), connections.clone());
         let answer = Arc::new(answer);
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop2 = stop.clone();
         thread::spawn(move || {
             for conn in listener.incoming() {
+                if stop2.load(Ordering::SeqCst) {
+                    break;
+                }
                 let Ok(mut conn) = conn else { break };
                 *c2.lock().unwrap() += 1;
                 let (s3, answer) = (s2.clone(), answer.clone());
@@ -618,7 +640,7 @@ pub(crate) mod testserver {
                 });
             }
         });
-        Server { port, seen, connections }
+        Server { port, seen, connections, stop }
     }
 
     pub fn json(status: u16, body: &str) -> Vec<u8> {
@@ -642,6 +664,23 @@ mod tests {
             headers: vec![("Content-Type".into(), "application/json".into())],
             body: Body::Bytes(body),
             timeout: Duration::from_secs(5),
+        }
+    }
+
+    #[test]
+    fn f4_a_dropped_test_server_gives_its_listener_back() {
+        // macOS 의 셸은 열린 파일을 256 개로 막는다. 시험 서버가 끝난 뒤에도 귀를 닫지 않으면 시험이 수백 개 도는
+        // 동안 쌓여 "Too many open files" 로 연결이 안 되고, 워커 시험이 재시도를 끝없이 돈다(rcm-ci 맥미니 조사)
+        let srv = start(|_, _| None);
+        let port = srv.port;
+        drop(srv);
+        let began = std::time::Instant::now();
+        while std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+            assert!(
+                began.elapsed() < Duration::from_secs(5),
+                "the listener of a dropped test server is still open"
+            );
+            std::thread::sleep(Duration::from_millis(10));
         }
     }
 
