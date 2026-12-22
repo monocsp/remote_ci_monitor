@@ -245,6 +245,9 @@ PYTEST_CACHE="$TMPDIR/pytest-cache"
 GUARD_FILE="$TMPDIR/guard-violations"
 GUARD_DONE="rcm-guard-done"
 PYTEST_ARGS="${RCM_CI_PYTEST_ARGS:--q}"
+# 첫 판만 pytest 가 가장 느린 40개(2초 이상)를 끝에 표로 찍는다 — setup · teardown 단계도 센다. 잡 로그에만 남고
+# 상태 · 요약은 그대로다. 다시 도는 판에는 주지 않는다(실패 출력을 덮는다)
+PYTEST_SLOWEST="--durations=40 --durations-min=2.0"
 # 다시 돌 수 있는 실패의 상한 — 이보다 많이 빨가면 흔들리는 시험이 아니라 진짜 깨진 것이다
 RERUN_MAX="${RCM_CI_RERUN_MAX:-5}"
 case "$RERUN_MAX" in ""|*[!0-9]*) RERUN_MAX=5 ;; esac
@@ -455,7 +458,7 @@ run_pytest() {
   local code ids count
   # 캐시 경로는 따옴표로 한 낱말로 준다(PYTEST_ARGS 는 낱말로 나뉘지만 이 경로는 나뉘지 않는다)
   : > "$GUARD_FILE"   # 비어 있는 채로 남으면(끝 표식 없음) 가드를 믿지 않는다
-  RCM_GUARD_FILE="$GUARD_FILE" .venv/bin/pytest $PYTEST_ARGS -o "cache_dir=$PYTEST_CACHE" "$@"; code=$?
+  RCM_GUARD_FILE="$GUARD_FILE" .venv/bin/pytest $PYTEST_ARGS $PYTEST_SLOWEST -o "cache_dir=$PYTEST_CACHE" "$@"; code=$?
   [ "$code" -eq 0 ] && return 0
   if [ "$code" -ne 1 ]; then
     echo "rcm-ci: pytest 가 $code 로 끝났다 — 실패한 시험이 아니라 수집 · 세션 오류라 다시 돌리지 않는다"
