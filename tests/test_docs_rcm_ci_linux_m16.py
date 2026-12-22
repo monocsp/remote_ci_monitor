@@ -663,6 +663,12 @@ exit 0
 
 SCRIPT_STUB = r"""#!/bin/bash
 . "@STATE@/knobs.sh"
+# like the real script: ~/.local/bin goes in front of its PATH; SCRIPT_NEEDS names are looked up
+PATH="$HOME/.local/bin:$PATH"
+for n in $SCRIPT_NEEDS; do
+  p=$(command -v "$n") || { echo "rcm-ci preflight: $n missing"; exit 75; }
+  echo "rcm-ci preflight: $n $p"
+done
 echo "rcm-ci preflight: stub script ($*)"
 exit "${SCRIPT_RC:-0}"
 """
@@ -797,6 +803,7 @@ KNOB_DEFAULTS = {
     "LDD_FAIL": "",
     "CHROME_BROKEN": "",
     "SCRIPT_RC": "0",
+    "SCRIPT_NEEDS": "",
     "SCRIPT_INVALID": "",
     "UV_MODE": "honor",
     "NO_CC": "",
@@ -970,6 +977,18 @@ def seed_state(box: Box, name: str) -> None:
             "#!/bin/sh\nexit 0\n",
         )
         _put(h / ".config/rcm/scripts/rcm-ci.sh", "#!/bin/bash\n# owner script, installed before\n")
+        return
+    if name == "e":  # a, but the owner's gh is a link to a file that does not run
+        _put(
+            h / ".local/share/owner-gh/gh",
+            "#!/bin/sh\necho owner gh that does not run >&2\nexit 1\n",
+        )
+        b.mkdir(parents=True, exist_ok=True)
+        (b / "gh").symlink_to(h / ".local/share/owner-gh/gh")
+        return
+    if name == "f":  # a, but the owner's gh is a dangling link
+        b.mkdir(parents=True, exist_ok=True)
+        (b / "gh").symlink_to("../share/gone-gh")
         return
     assert name in ("c", "d"), name
     if name == "d":  # c 에 더해, 관리 이름 하나가 오너의 매달린 링크다
@@ -1450,6 +1469,52 @@ def test_gh3_the_rollback_puts_the_owners_own_gh_back_and_removes_ours(tmp_path)
 
 
 @needs_bash_run
+@pytest.mark.parametrize("state", ("e", "f"))
+def test_gh8_an_owner_gh_that_is_a_link_is_saved_replaced_and_put_back(tmp_path, state):
+    """e: a link to a gh that does not run; f: a dangling link. `install` must not write through."""
+    box, before = fresh(tmp_path, f"gh-link-{state}", state)
+    target = box.home / ".local/share/owner-gh/gh"
+    kept = target.read_bytes() if target.exists() else None
+    link = os.readlink(box.local_bin / "gh")
+    assert_installed(box, box.run(install_file(box)), f"state {state}")
+    gh = box.local_bin / "gh"
+    assert not gh.is_symlink(), "the link of the owner's must be replaced, not written through"
+    shown = run_gh(box)
+    assert shown.returncode == 0 and "gh version" in shown.stdout, (shown.stdout, shown.stderr)
+    saved = box.local_bin / "gh.pre-m16"
+    assert saved.is_symlink() and os.readlink(saved) == link, "the link itself must be saved"
+    if kept is not None:
+        assert target.read_bytes() == kept, "the file the owner's link points at was written to"
+    assert (box.share / "rcm-m16-made-gh").read_text(encoding="utf-8").strip() == "had"
+    assert box.run(rollback_file(box)).returncode == 0
+    assert (box.local_bin / "gh").is_symlink() and os.readlink(box.local_bin / "gh") == link
+    check_restored(box, before, f"an owner's gh that is a link, state {state}")
+
+
+@needs_bash_run
+def test_gh9_the_launcher_of_step_8_still_finds_what_only_the_scripts_own_path_has(tmp_path):
+    """The four names are on the service PATH, python3.14 only in ~/.local/bin."""
+    box, _ = fresh(tmp_path, "svc-own", "a")
+    svc = box.root / "svc-bin"
+    for name, stub in (
+        ("node", "node-stub.sh"),
+        ("gitleaks", "gitleaks-stub.sh"),
+        ("gh", "gh-stub.sh"),
+    ):
+        _put(svc / name, (box.state / stub).read_text(encoding="utf-8"))
+    path = f"{svc}:{box.bin}"
+    proc = box.run(install_file(box, svc=path), SCRIPT_NEEDS="python3.14")
+    assert proc.returncode == 0, proc.stderr
+    assert not re.search(r"^step 8: ", proc.stderr, re.M), proc.stderr
+    assert f"rcm-ci preflight: python3.14 {box.local_bin}/python3.14" in proc.stdout, proc.stdout
+    assert proc.stdout.rstrip().splitlines()[-1] == "exit 0"
+    # a name that is in neither place: the launcher's own line is what ends it
+    again = box.run(install_file(box, svc=path), SCRIPT_NEEDS="python3.14 nosuchtool")
+    assert "nosuchtool missing" in again.stdout, again.stdout
+    assert again.stdout.rstrip().splitlines()[-1] == "exit 75", again.stdout
+
+
+@needs_bash_run
 def test_gh4_a_required_tool_that_only_the_login_path_has_is_named(tmp_path):
     """`requires` is read on the service PATH; the block adds ~/.local/bin on its own."""
     box, before = fresh(tmp_path, "svc", "a")
@@ -1487,9 +1552,16 @@ def test_gh5_the_step_checks_every_name_the_preset_requires():
     assert loop and loop.group(1).split() == ["git", "node", "gitleaks", "gh"], loop
     assert "hash -r" in step8, "a name hashed from ~/.local/bin must not pass for the service PATH"
     assert step8.index("for n in git") < step8.index("/bin/bash -c"), "check the names first"
+    comment = squash(" ".join(ln.lstrip("# ") for ln in step8.splitlines() if ln.startswith("#")))
+    assert "the worker looks each one up just before it starts a job" in comment, comment
+    assert "coordinator" not in comment, "the worker checks `requires`, not the coordinator"
     assert "# 5." in block and "gh_${GHV}_linux_amd64" in block
     code = [ln for ln in block.splitlines() if not ln.lstrip().startswith("#")]
     assert not any("gh auth" in ln for ln in code), "gh needs no login: the name only has to exist"
+
+
+def flat_of(text: str) -> str:
+    return squash(prose(text))
 
 
 def test_gh6_the_prose_says_how_requires_is_checked_and_that_gh_needs_no_login():
@@ -1502,18 +1574,29 @@ def test_gh6_the_prose_says_how_requires_is_checked_and_that_gh_needs_no_login()
         "`node`",
         "`gitleaks`",
         "`gh`",
-        "service `PATH`",
-        "before the job starts",
+        "The worker looks each name up",
+        "just before it starts the job",
+        "the `PATH` the job gets",
+        "`PATH` of the worker's service",
+        "`env_passthrough`",
+        "replaces it",
         "required tool <name> is missing",
         "no status",
     ):
         assert needle in para, f"the paragraph on `requires` lacks {needle!r}: {para}"
+    # 이름을 보는 쪽은 워커다 — 코디네이터가 잡이 시작되기 전에 본다는 옛 문장은 틀렸다
+    for stale in ("The coordinator looks each name", "before the job starts"):
+        assert stale not in para, f"the paragraph still says {stale!r}: {para}"
+    assert "The coordinator checks one more thing" not in flat_of(sec)
     flat = squash(prose(sec))
     assert "gh auth login" in flat, "say that no login is needed"
     assert "`~/.local/bin` to the PATH of the worker's service" in flat, (
         "say what to do when a name is only in ~/.local/bin"
     )
     assert "rcm-m16-made-gh" in flat
+    assert "`SVC_PATH` is the `PATH` the job gets only when" in flat, (
+        "say that step 8 reads the PATH the owner typed: the job's PATH only if it is the service's"
+    )
 
 
 def test_gh7_the_changelog_names_gh_and_its_pr():
@@ -1522,6 +1605,8 @@ def test_gh7_the_changelog_names_gh_and_its_pr():
     mine = next(e for e in re.split(r"\n(?=- )", unreleased()) if "#399" in e)
     flat = squash(mine.split("\n\n")[0])
     assert "`gh`" in flat and "service `PATH`" in flat and "required tool" in flat, flat
+    assert "the worker" in flat and "just before" in flat, "say who checks and when"
+    assert "coordinator" not in flat.split("The section")[0], "the worker checks"
 
 
 # ── 빌드 머신 확인 블록 ─────────────────────────────────────────────────────────
