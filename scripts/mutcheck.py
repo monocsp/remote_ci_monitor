@@ -33510,6 +33510,20 @@ MUTANTS = (
         new='# concurrency_scope = "pool"',
         tests=(QM + "test_lc41_stage_two_is_any_capable_with_one_job_per_computer",),
     ),
+    Mutant(
+        # 변이 시험만 도는 판이 마지막 상태를 못 올려도 0 으로 끝난다(E19)
+        name="m16-ci-mutcheck-only-lost-final-post-exits-0",
+        path="scripts/ci/rcm-ci.sh",
+        old=(
+            '  if [ "$POST_LOST" = 1 ]; then\n'
+            '    echo "::rcm::summary::cannot post rcm/mutcheck: the final'
+        ),
+        new=('  if false; then\n    echo "::rcm::summary::cannot post rcm/mutcheck: the final'),
+        tests=(
+            "tests/test_rcm_ci_mutcheck_only_post_m16.py::"
+            "test_e19_a_status_only_run_whose_final_post_is_lost_ends_75",
+        ),
+    ),
 )
 
 

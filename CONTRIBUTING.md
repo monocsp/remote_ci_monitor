@@ -109,7 +109,7 @@ the step passes at once and says so. The preset input `mutcheck` picks:
 | `changed` (default; any other value too) | the steps above, with the mutants of the changed files in a full run |
 | `off` | the steps above, without the mutation check |
 | `on` | the steps above, with every mutant in a full run |
-| `only` | the virtual environment, the dependencies and every mutant alone; it posts the commit status `rcm/mutcheck`, never `rcm/ci` |
+| `only` | the virtual environment, the dependencies and every mutant alone; it posts the commit status `rcm/mutcheck`, never `rcm/ci`. When that last status cannot be posted the job ends with exit code 75, not 0 |
 
 `rcm/mutcheck` is not a required check. Run it on `dev` after a merge that changes code, and on the
 release pull request before it merges into `main`:
