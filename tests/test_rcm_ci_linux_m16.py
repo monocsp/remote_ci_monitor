@@ -433,16 +433,33 @@ def test_lc33_lc39_no_python_given_is_still_the_mac_path_unless_uname_says_linux
     assert " from PATH: " not in result.output
 
 
+@pytest.mark.parametrize("python", ["given", "empty"])
 @pytest.mark.parametrize("uname", ["Darwin", "failing"])
-def test_lc39_a_missing_tool_on_the_mac_path_is_1(ci: Checkout, uname):
+def test_lc39_a_missing_tool_on_the_mac_path_is_1(ci: Checkout, uname, python):
+    """`node` 가 없는 맥 길은 도구 검사 없이 그 단계가 1 로 빨개진다.
+
+    `python=given`: `RCM_CI_PYTHON` 을 받았으니 `uname` 이 무엇이든 맥 길이다. 이 칸이 보이는 것은
+    「준 값이 있으면 도구 검사를 하지 않는다」까지이고, `uname` 이 실패한 기기라는 점은
+    가리지 못한다.
+    `python=empty`: 값이 없어 `uname` 만이 길을 가른다. `uname` 이 Darwin 이거나 실패하면
+    맥 길이어야 하므로 75 가 아니라 기본 인터프리터가 없는 `venv` 에서 1 이다.
+    그 인터프리터는 대역으로 바꿀 수 없어(계획서 A8) `node` 까지는 못 가고 `venv` 까지만 본다.
+    잘못 Linux 길을 타면 `node` 가 없어 75 가 된다."""
     mac_path(ci, uname)
     ci.env["PATH"] = f"{ci.bin}:{make_sysdir(ci.repo.parent)}"
     (ci.bin / "node").unlink()
+    failed_at = "node"
+    if python == "empty":
+        ci.env["RCM_CI_PYTHON"] = ""
+        ci.env["RCM_CI_SMOKE_PYTHON"] = ""
+        ci.env["PIP_NO_INDEX"] = "1"
+        put(ci.repo / ".venv", "")  # `venv` 단계를 어느 호스트에서나 확실히 1 로 만든다
+        failed_at = "venv"
     ci.say("docs")
     result = ci.run()
     assert result.code == 1, result.output
     assert result.code != 75
-    assert result.posts[-1] == ("failure", "rcm job 77 failed at node")
+    assert result.posts[-1] == ("failure", f"rcm job 77 failed at {failed_at}")
     assert "::rcm::fail::tools" not in marker_lines(result)
     assert " from PATH: " not in result.output
 
@@ -584,6 +601,7 @@ def test_lc44_preflight_names_the_one_missing_tool(pf: Preflight, tool):
         (pf.bin / tool).unlink()
     proc = pf.run()
     assert proc.returncode == 75, proc.stdout + proc.stderr
+    assert pf.called() == []  # 도구가 빠져도 git · gh · mktemp 는 부르지 않는다
     lines = preflight_lines(pf, proc)
     assert len(lines) == 9
     for name, line in zip(PREFLIGHT_ORDER, lines, strict=True):
@@ -821,6 +839,31 @@ def test_lc54_cargo_is_needed_whenever_mutcheck_runs(ci: Checkout, mode):
         )
 
 
+@pytest.mark.parametrize("missing", ["cargo", "cc"])
+def test_lc54_a_mutcheck_only_run_needs_cargo_and_cc(ci: Checkout, missing):
+    # 변이 시험만 도는 판은 첫 줄에서 cargo 와 cc 를 본다 — 하나만 없어도 75, 요약은 그것만 말한다
+    linux_path(ci)
+    drop(ci, missing)
+    del ci.env["RCM_CI_MUTCHECK"]
+    ci.env["RCM_INPUT_MUTCHECK"] = "only"
+    result = ci.run()
+    assert_tools_75(result, missing)
+    assert tool_items(result) == [missing]
+    assert not [s for s in result.steps if "-m venv" in s]
+    assert result.statuses[-1]["context"] == "rcm/mutcheck"
+
+
+def test_lc54_a_mutcheck_only_run_without_chrome_is_75(ci: Checkout):
+    linux_path(ci)
+    drop(ci, "chrome")
+    del ci.env["RCM_CI_MUTCHECK"]
+    ci.env["RCM_INPUT_MUTCHECK"] = "only"
+    result = ci.run()
+    assert_tools_75(result, "chrome")
+    assert tool_items(result) == ["chrome"]
+    assert not [s for s in result.steps if "-m venv" in s]
+
+
 # ── LC60 · LC61 · LC62 · LC64 · 판과 순서 ──────────────────────────────
 
 
@@ -872,6 +915,8 @@ def test_lc61_node_and_gitleaks_versions_are_checked(ci: Checkout, plan, case, k
         {"node": "v22.11.0", "gitleaks": "8.21.2"},
         {"node": "v22.0.0", "gitleaks": "8.19.0"},
         {"node": "v22.11.0", "gitleaks": "9.0.0"},
+        # 숫자로 견준다 — 글자로 견주면 「8.100」이 「8.19」보다 작다
+        {"node": "v22.11.0", "gitleaks": "8.100.0"},
     ],
 )
 def test_lc61_the_right_versions_pass(ci: Checkout, plan, kwargs):
@@ -893,6 +938,21 @@ def test_lc61_on_reuse_node_is_not_looked_at_but_gitleaks_is(ci: Checkout):
     write_tools(ci, node="v20.11.1", gitleaks="8.18.4")
     ci.say("reuse")
     assert_tools_75(ci.run(), "gitleaks 8.18.4 (needs 8.19+)")
+
+
+@pytest.mark.parametrize("missing", ["cargo", "cc"])
+def test_lc62_cargo_and_cc_are_needed_because_the_rust_tests_run(ci: Checkout, missing):
+    # 변이 시험을 끈 판(`off`)에서 Rust 시험이 돌면 cargo 와 cc 는 그 시험 때문에 필요하다 —
+    # 변이 시험이 도는 판의 까닭과 따로 본다
+    linux_path(ci)
+    drop(ci, missing)
+    ci.env["RCM_CI_MUTCHECK"] = "off"
+    ci.say("full")
+    result = ci.run()
+    assert "== rust runs" in result.output and "== rust skipped" not in result.output
+    assert_tools_75(result, missing)
+    assert tool_items(result) == [missing]
+    assert PYTEST not in result.steps  # 시험은 돌기 전에 멈췄다
 
 
 @pytest.mark.parametrize("plan", ["full-rust", "full-mutcheck", "docs", "reuse"])
@@ -926,8 +986,16 @@ def test_lc64_a_shadowing_env_is_75_in_every_plan(ci: Checkout, plan):
 # ── LC11 · 토큰이 없는 Linux 기기 ────────────────────────────────────
 
 
+#: 부른 인자를 그대로 적고 1 로 끝나는 `gh` — 토큰을 못 읽는 기기의 `gh`
+GH_ARGV_LOG = (
+    "#!/bin/bash\n" + TMPDIR_LINE + "\n" + 'printf \'%s\\n\' "$*" >> "$STUB_LOG.gh"\nexit 1\n'
+)
+
+
 def test_lc11_a_job_on_the_linux_worker_has_no_github_token(ci: Checkout):
     linux_path(ci)
+    # 이 시험의 `ci.bin` 사본에서만 `gh` 를 바꾼다 — 부른 인자를 모두 적는다
+    put(ci.bin / "gh", GH_ARGV_LOG, executable=True)
     put(
         ci.bin / "venv" / "pytest",
         PYTEST_STUB.replace(STUB_HEAD, STUB_HEAD + 'env > "$STUB_LOG.env"\n', 1),
@@ -943,3 +1011,8 @@ def test_lc11_a_job_on_the_linux_worker_has_no_github_token(ci: Checkout):
     assert marker_lines(result).count("rcm-ci: gh 토큰을 못 읽어 상태를 못 올린다") == 2
     assert result.posts == [] and result.reads == 0 and result.statuses == []
     assert (ci.repo.parent / "calls.token").read_text() == ""
+    # 위의 「올린 것이 없다」는 가짜 gh 가 기록 전에 끝나서 늘 참이다.
+    # 진짜 증거는 `gh` 를 부른 인자다
+    called = (ci.repo.parent / "calls.gh").read_text(encoding="utf-8").splitlines()
+    assert "auth token --user monocsp" in called  # 토큰을 읽으려 했다(이 시험이 비어 있지 않다)
+    assert not [line for line in called if not line.startswith("auth token")], called
