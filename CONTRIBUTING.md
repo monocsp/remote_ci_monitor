@@ -257,12 +257,14 @@ A missing tool or a wrong version ends the job with 75, `::rcm::fail::tools` and
 `cannot run rcm-ci here: <names>`. With a token the status is `error` · `rcm job N unavailable at tools`,
 never `failure`. The worker has no token, so nothing is posted there and the watcher posts the status.
 
-The coordinator checks one more thing, and not the script: the `requires` of the preset. For
-`rcm-ci` they are `git`, `node`, `gitleaks` and `gh`. The coordinator looks each name up on the service `PATH`
-(the `PATH` of the worker's service) before the job starts, and the `~/.local/bin` that the script adds to its own
-`PATH` does not count there. A name it does not find ends the job at once with
-`required tool <name> is missing`, before the launcher runs, and posts no status. The preset keeps one
-list for every machine, so the Linux worker needs a `gh` on that `PATH` too, although the Linux path
+The worker checks one more thing, and not the script: the `requires` of the preset. For
+`rcm-ci` they are `git`, `node`, `gitleaks` and `gh`. The worker looks each name up just before it starts the job, on
+the `PATH` the job gets, and the `~/.local/bin` that the script adds to its own `PATH` does not count there, because
+the script has not started yet. The job gets the `PATH` of the worker's service when the preset's `env_passthrough`
+lists `PATH` (it does by default) and its `env` table sets none; a `PATH` in that table replaces it, and a preset
+whose `env_passthrough` leaves `PATH` out gives the job no `PATH`. A name it does not find ends the job at once with
+`required tool <name> is missing`, before the launcher runs, so the script never starts and no status is posted. The
+preset keeps one list for every machine, so the Linux worker needs a `gh` on that `PATH` too, although the Linux path
 never calls it and no login is needed (step 5). Step 8 of the install checks all four names.
 
 ### Install order on the Linux worker, eight steps
@@ -464,9 +466,10 @@ grep -n -B1 -A3 '^\[\[repos\]\]' "$W" || echo "worker.toml has no [[repos]] entr
 #   then add the three [[repos]] lines from the head of examples/preset/linux-checks.toml to the end of the file
 #   and restart the worker service
 
-# 8. Check, with the PATH the worker's service has. First the names the preset `requires`: the coordinator looks each one up on that PATH
-#    before a job starts. The block puts its tools in ~/.local/bin and adds that folder to its own PATH, so a name that only
-#    ~/.local/bin has passes everywhere but there, and a job then ends at once with `required tool <name> is missing`.
+# 8. Check, with the PATH the worker's service has. First the names the preset `requires`: the worker looks each one up just before it starts a job,
+#    on the PATH the job gets (the service's PATH, unless the preset's `env` sets another). The block puts its tools in ~/.local/bin and adds
+#    that folder to its own PATH, so a name that only ~/.local/bin has passes everywhere but there, and a job then ends at once with
+#    `required tool <name> is missing`. SVC_PATH is the PATH you typed at the top: it is the job's only if it is the service's.
 #    Then the launcher text of the example with --preflight. Every line must say ok (path and version) and the last line must be `exit 0`
 GAP=
 for n in git node gitleaks gh; do
@@ -513,10 +516,12 @@ echo "exit $rc"
 - No step edits the service `PATH`. The script puts `~/.local/bin` first and `~/.cargo/bin` before that.
   Step 8 runs under `env -i` with the service's `PATH`, so a tool that only your login shell has shows up
   there.
-- `requires` in the preset looks names up on the service `PATH`. If `node`, `gitleaks` or `gh` is only in
+- The worker looks the `requires` names up just before it starts a job, on the `PATH` the job gets (the
+  service's, unless the preset's `env` sets another). If `node`, `gitleaks` or `gh` is only in
   `~/.local/bin`, `rcm machines` shows `tool_missing`. Step 8 therefore looks up every name the
   `rcm-ci` preset requires (`git`, `node`, `gitleaks` and `gh`) on the `PATH` you gave it, before it runs
-  the launcher. A name it finds only in `~/.local/bin` stops the block (the tools stay installed) and
+  the launcher. `SVC_PATH` is the `PATH` the job gets only when you copied the service's `PATH` into it
+  and the preset's `env` sets none of its own. A name it finds only in `~/.local/bin` stops the block (the tools stay installed) and
   tells you what to do: add `~/.local/bin` to the PATH of the worker's service, restart the worker
   service, put that PATH into `SVC_PATH` at the top of the file, and run the file again. Write the
   folder out as an absolute path; a `~` is not expanded in a service's `PATH`. A name found nowhere

@@ -1552,7 +1552,8 @@ def test_gh5_the_step_checks_every_name_the_preset_requires():
     assert loop and loop.group(1).split() == ["git", "node", "gitleaks", "gh"], loop
     assert "hash -r" in step8, "a name hashed from ~/.local/bin must not pass for the service PATH"
     assert step8.index("for n in git") < step8.index("/bin/bash -c"), "check the names first"
-    comment = squash(" ".join(ln.lstrip("# ") for ln in step8.splitlines() if ln.startswith("#")))
+    lines = ("# 8." + step8).splitlines()
+    comment = squash(" ".join(ln.lstrip("# ") for ln in lines if ln.startswith("#")))
     assert "the worker looks each one up just before it starts a job" in comment, comment
     assert "coordinator" not in comment, "the worker checks `requires`, not the coordinator"
     assert "# 5." in block and "gh_${GHV}_linux_amd64" in block
@@ -1604,7 +1605,7 @@ def test_gh7_the_changelog_names_gh_and_its_pr():
     assert "[#399](https://github.com/monocsp/remote_ci_monitor/pull/399)" in entry
     mine = next(e for e in re.split(r"\n(?=- )", unreleased()) if "#399" in e)
     flat = squash(mine.split("\n\n")[0])
-    assert "`gh`" in flat and "service `PATH`" in flat and "required tool" in flat, flat
+    assert "`gh`" in flat and "the service's `PATH`" in flat and "required tool" in flat, flat
     assert "the worker" in flat and "just before" in flat, "say who checks and when"
     assert "coordinator" not in flat.split("The section")[0], "the worker checks"
 
