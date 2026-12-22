@@ -569,6 +569,10 @@ def public_statuses(slug: str, clock: Callable[[], float] = time.monotonic) -> C
 
     목록을 거르지 않고 그대로 돌려준다 — 누가 올렸는지 · 어떤 설명인지는 `verdict` 가 본다.
 
+    인증 없는 답은 GitHub 이 `max-age=60` 으로 캐시해서 주므로 최대 1분 묵은 것일 수 있다
+    (`Cache-Control: no-cache` 를 보내지만 중간 캐시가 무시해도 그대로다). 방금 올라온 초록을 못
+    보면 `full` 이 되지만, 1분 안에 올라온 실패는 못 보고 그 전의 초록을 읽을 수 있다.
+
     시간에는 두 겹의 마감이 있다. 읽기 하나는 연결 · 머리글 · 몸을 합쳐 `PUBLIC_TIMEOUT` 초 안에
     끝나야 하고(몸은 조각으로 읽어 조각마다 시계를 본다 — 소켓의 시간 초과는 조각마다 새로 시작해
     한 바이트씩 흘리는 상대를 못 끊는다), 한 번 실행의 읽기 전부는 첫 읽기를 시작한 때부터
@@ -595,6 +599,8 @@ def public_statuses(slug: str, clock: Callable[[], float] = time.monotonic) -> C
                 "Accept": "application/vnd.github+json",
                 "X-GitHub-Api-Version": "2022-11-28",
                 "User-Agent": "rcm-ci-plan",
+                # 인증 없는 답은 `max-age=60` 으로 캐시되어 온다 — 캐시를 건너뛰게 묻는다
+                "Cache-Control": "no-cache",
             },
         )
         parts: list[bytes] = []
