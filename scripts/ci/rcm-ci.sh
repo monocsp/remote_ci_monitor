@@ -664,8 +664,10 @@ if [ "$PORTABLE" = 1 ] && [ "$PLAN" != reuse ]; then need_tools node python3.14;
 if [ "$PLAN" != reuse ]; then
   step ruff      .venv/bin/ruff check .
   step format    .venv/bin/ruff format --check .
-  # 10코어에 10워커면 시험이 띄우는 서버 · 워커와 겹쳐 시간 문턱 시험이 밀린다(2026-11-20) — 6 으로 여유를 둔다
-  if grep -q "pytest-xdist" pyproject.toml; then PYTEST_ARGS="$PYTEST_ARGS -n 6"; fi
+  # 10코어에 10워커면 시험이 띄우는 서버 · 워커와 겹쳐 시간 문턱 시험이 밀린다(2026-11-20) — 여유를 둔다.
+  # 놀고 있는 한 대에서 시험 전체(한 파일 뺀 것)를 한 번씩 재니 6 은 1,121초, 8 은 944초(−16%)로 실패 0,
+  # 10 은 878초에 실패 2 와 817초에 실패 0 이었다(2026-12-22). 시험은 계산보다 기다리는 시간이 길다
+  if grep -q "pytest-xdist" pyproject.toml; then PYTEST_ARGS="$PYTEST_ARGS -n 8"; fi
   # 문서만 바뀐 판의 pytest 는 문서 시험뿐이라 Rust 를 부르지 않는다 — 판정은 full 판만 한다
   if [ "$PLAN" = full ]; then
     if rust_untouched; then

@@ -216,8 +216,8 @@ RUFF = ".venv/bin/ruff check ."
 FORMAT = ".venv/bin/ruff format --check ."
 #: 캐시는 잡 임시 폴더에 둔다 — `--lf` 가 읽을 수 있고 작업 공간을 더럽히지 않는다
 #: 첫 판만 가장 느린 시험 표를 요청한다(SL1) — 다시 도는 판은 요청하지 않는다(SL2)
-PYTEST = ".venv/bin/pytest -q -n 6 --durations=40 --durations-min=2.0 -o cache_dir=TMP/pytest-cache"
-AGAIN = ".venv/bin/pytest -q -n 6 -o cache_dir=TMP/pytest-cache"
+PYTEST = ".venv/bin/pytest -q -n 8 --durations=40 --durations-min=2.0 -o cache_dir=TMP/pytest-cache"
+AGAIN = ".venv/bin/pytest -q -n 8 -o cache_dir=TMP/pytest-cache"
 #: 실패한 것만 다시 — 한 번이다. 지난 판에 실패가 없으면 하나도 고르지 않는다(`--lfnf=none`)
 RERUN = " --lf --lfnf=none"
 DOC_FILES_LINE = (
@@ -773,7 +773,7 @@ def test_cq11_an_older_checkout_runs_serial_pytest_and_mutcheck_as_today(ci: Che
     put(ci.repo / "pyproject.toml", "")
     put(ci.repo / "scripts/mutcheck.py", "")
     ci.say("full")
-    serial = {PYTEST: PYTEST.replace(" -n 6", ""), MUTCHECK: MUTCHECK.removesuffix("-j 0")}
+    serial = {PYTEST: PYTEST.replace(" -n 8", ""), MUTCHECK: MUTCHECK.removesuffix("-j 0")}
     result = ci.run()
     assert [s.rstrip() for s in result.steps_without_the_plan] == [
         serial.get(s, s).rstrip() for s in FULL
@@ -891,7 +891,7 @@ SLOWEST = ["--durations=40", "--durations-min=2.0"]
 
 def pytest_flags(result: Result) -> list[str]:
     (tmpdir,) = result.tmpdirs
-    return ["-q", "-n", "6", *SLOWEST, "-o", f"cache_dir={tmpdir}/pytest-cache"]
+    return ["-q", "-n", "8", *SLOWEST, "-o", f"cache_dir={tmpdir}/pytest-cache"]
 
 
 def test_cq12_a_listed_node_reaches_pytest_as_one_argument(ci: Checkout):
