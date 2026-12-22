@@ -1318,3 +1318,33 @@ def test_cq7_gh_that_is_not_installed_is_full(repo, tmp_path):
     got = Run(proc.stdout.decode("utf-8"))
     assert got.plan == "full"
     assert "gh" in got.reason
+
+
+# ── M16 PR2 · 토큰 없는 읽기의 깃발(LC30 · LC34) ─────────────────────────────
+
+
+def test_lc30_anonymous_is_a_flag_that_is_off_by_default():
+    """빨강. 깃발은 꺼져 있는 것이 기본이다 — 모르는 깃발이면 `parse` 가 2 로 끝난다."""
+    assert cp.parse([]).anonymous is False
+    assert cp.parse(["--anonymous"]).anonymous is True
+    assert "--anonymous" in cp._parser().format_help()
+
+
+def test_lc34_without_the_flag_the_process_reads_through_gh(repo, stub_gh, tmp_path):
+    """잠금. 깃발 없이 부르면 `gh api` 로 읽는다 — 호출자의 토큰으로, 한 번만. 공개 주소로 가는 길이
+    있더라도(도구 사본의 `PUBLIC_API` 를 닫힌 포트로 바꿔 둔다) 그 길은 타지 않는다."""
+    away = tmp_path / "away"
+    away.mkdir()
+    text = TOOL.read_text(encoding="utf-8")
+    closed = text.replace(
+        'PUBLIC_API = "https://api.github.com"', 'PUBLIC_API = "http://127.0.0.1:1"'
+    )
+    (away / "plan.py").write_text(closed, encoding="utf-8")
+    repo.commit()
+    log = stub_gh(json.dumps([live_status()]))
+    proc = run_tool(repo, tool=away / "plan.py")
+    assert proc.returncode == 0, proc.stderr
+    got = Run(proc.stdout.decode("utf-8"))
+    assert (got.plan, got.green) == ("reuse", repo.base)
+    path = f"repos/monocsp/remote_ci_monitor/commits/{repo.base}/statuses?per_page=100"
+    assert log.read_text() == repr((["api", path], "token-of-the-caller")) + "\n"

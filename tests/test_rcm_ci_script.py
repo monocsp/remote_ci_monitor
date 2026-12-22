@@ -11,16 +11,19 @@
 from __future__ import annotations
 
 import importlib.util
+import io
 import json
 import os
 import shutil
 import signal
 import subprocess
 import sys
+import tarfile
 import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import NamedTuple
 
 import pytest
 
@@ -212,13 +215,17 @@ PLAN_CALL = "python3.11 -I TMP/plan/ci_plan.py --repo REPO"
 RUFF = ".venv/bin/ruff check ."
 FORMAT = ".venv/bin/ruff format --check ."
 #: 캐시는 잡 임시 폴더에 둔다 — `--lf` 가 읽을 수 있고 작업 공간을 더럽히지 않는다
-PYTEST = ".venv/bin/pytest -q -n 6 -o cache_dir=TMP/pytest-cache"
+#: 첫 판만 가장 느린 시험 표를 요청한다(SL1) — 다시 도는 판은 요청하지 않는다(SL2)
+PYTEST = ".venv/bin/pytest -q -n 6 --durations=40 --durations-min=2.0 -o cache_dir=TMP/pytest-cache"
+AGAIN = ".venv/bin/pytest -q -n 6 -o cache_dir=TMP/pytest-cache"
 #: 실패한 것만 다시 — 한 번이다. 지난 판에 실패가 없으면 하나도 고르지 않는다(`--lfnf=none`)
 RERUN = " --lf --lfnf=none"
-DOC_PYTEST = (
-    f"{PYTEST} tests/test_docs_links.py tests/test_docs_usage.py"
+DOC_FILES_LINE = (
+    "tests/test_docs_links.py tests/test_docs_usage.py"
     " tests/test_reads_readme.py tests/test_smoke_readme.py"
 )
+DOC_PYTEST = f"{PYTEST} {DOC_FILES_LINE}"
+DOC_AGAIN = f"{AGAIN} {DOC_FILES_LINE}"
 NODE = "node --test tests/web/a.test.js tests/web/b.test.js"
 MUTCHECK = ".venv/bin/python scripts/mutcheck.py -j 0"
 WHEEL = ".venv/bin/python -m build --wheel -q"
@@ -259,10 +266,36 @@ def git(repo: Path, *args: str) -> str:
             for what, value in (("NAME", "t"), ("EMAIL", "t@example.com"))
         },
     }
+    # gc · maintenance 는 커밋마다 뒤에서 돌 수 있는 쓰는 쪽이다 — 시험 레포는 시험만 바꾼다
+    # (2026-12-22: 틀 레포의 `.git/objects` 폴더가 복사하는 사이 없어졌다)
+    quiet = ["-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "core.fsmonitor=false"]
     proc = subprocess.run(
-        ["git", "-C", str(repo), *args], env=env, capture_output=True, text=True, check=True
+        ["git", *quiet, "-C", str(repo), *args], env=env, capture_output=True, text=True, check=True
     )
     return proc.stdout.strip()
+
+
+def pack_tree(root: Path) -> bytes:
+    """폴더 하나를 모드 · 시각 그대로 메모리로 담는다."""
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tar:
+        tar.add(root, arcname=".")
+    return buf.getvalue()
+
+
+def unpack_tree(blob: bytes, dest: Path) -> None:
+    dest.mkdir(parents=True)
+    with tarfile.open(fileobj=io.BytesIO(blob)) as tar:
+        tar.extractall(dest, filter="fully_trusted")
+
+
+class Template(NamedTuple):
+    """`template` 픽스처가 주는 것. 앞의 셋은 예전 그대로고, `packed` 가 복사본의 원본이다."""
+
+    root: Path
+    green: dict[str, str]
+    sha: str
+    packed: bytes
 
 
 def put(path: Path, text: str, *, executable: bool = False) -> None:
@@ -448,8 +481,11 @@ class Checkout:
 
 
 @pytest.fixture(scope="module")
-def template(tmp_path_factory) -> tuple[Path, dict[str, str], str]:
-    """도구가 없는 첫 커밋 → origin/dev → README 만 고친 커밋 → 파일이 같은 HEAD, 그리고 대역들."""
+def template(tmp_path_factory) -> Template:
+    """도구가 없는 첫 커밋 → origin/dev → README 만 고친 커밋 → 파일이 같은 HEAD, 그리고 대역들.
+
+    만든 직후 한 번 메모리로 담는다. 시험마다 이 폴더를 다시 훑으면 그 사이 바뀐 것에 시험이 죽는다
+    (`shutil.Error ... .git/objects/7d`, 2026-12-22) — 복사본은 담은 바이트에서만 나온다."""
     root = tmp_path_factory.mktemp("rcm-ci")
     repo, bindir = root / "repo", root / "bin"
     put(repo / ".gitignore", ".venv/\ndist/\n")
@@ -489,14 +525,14 @@ def template(tmp_path_factory) -> tuple[Path, dict[str, str], str]:
         put(bindir / name, STUB_HEAD, executable=True)
     put(bindir / "venv/pytest", PYTEST_STUB, executable=True)
     put(bindir / "venv/python", VENV_PYTHON, executable=True)
-    return root, green, git(repo, "rev-parse", "HEAD")
+    return Template(root, green, git(repo, "rev-parse", "HEAD"), pack_tree(root))
 
 
 @pytest.fixture
-def ci(template, tmp_path: Path) -> Checkout:
-    root, green, sha = template
+def ci(template: Template, tmp_path: Path) -> Checkout:
+    green, sha = template.green, template.sha
     work = tmp_path / "w"
-    shutil.copytree(root, work)
+    unpack_tree(template.packed, work)
     put(work / "repo/dist/stale.whl", "")  # 지난 빌드의 휠은 smoke 로 가지 않는다
     return Checkout(repo=work / "repo", bin=work / "bin", green=dict(green), sha=sha)
 
@@ -850,11 +886,12 @@ NODES = [
     "tests/test_reads_readme.py",
 ]
 DOC_FILES = ["tests/test_docs_links.py", "tests/test_docs_usage.py"]
+SLOWEST = ["--durations=40", "--durations-min=2.0"]
 
 
 def pytest_flags(result: Result) -> list[str]:
     (tmpdir,) = result.tmpdirs
-    return ["-q", "-n", "6", "-o", f"cache_dir={tmpdir}/pytest-cache"]
+    return ["-q", "-n", "6", *SLOWEST, "-o", f"cache_dir={tmpdir}/pytest-cache"]
 
 
 def test_cq12_a_listed_node_reaches_pytest_as_one_argument(ci: Checkout):
@@ -896,9 +933,10 @@ def test_cq12_the_list_of_this_repository_is_accepted_line_by_line(ci: Checkout)
     result = ci.run()
     documents = [name for name in names if name.startswith("tests/test_docs_")]
     got = result.pytest_argv
-    assert got[:5] == pytest_flags(result)
-    assert sorted(got[5 : 5 + len(documents)]) == documents
-    assert got[5 + len(documents) :] == lines
+    head = len(pytest_flags(result))
+    assert got[:head] == pytest_flags(result)
+    assert sorted(got[head : head + len(documents)]) == documents
+    assert got[head + len(documents) :] == lines
     assert result.code == 0
 
 
@@ -1850,8 +1888,8 @@ def test_a_single_flaky_failure_turns_green_on_the_rerun_and_the_status_names_it
     result = ci.run()
     assert result.code == 0, result.output
     # 실패한 것만, 같은 인자로 한 번 — 그 뒤 단계는 그대로 이어진다
-    want = [PYTEST + RERUN if s == PYTEST else s for s in FULL]
-    want.insert(want.index(PYTEST + RERUN), PYTEST)
+    want = [AGAIN + RERUN if s == PYTEST else s for s in FULL]
+    want.insert(want.index(AGAIN + RERUN), PYTEST)
     assert result.steps_without_the_plan == want
     assert result.posts == [PENDING, ("success", "rcm job 77 passed · reran 1 flaky: test_flaky")]
     assert A in result.output  # 로그에는 노드 전체가 남는다
@@ -1871,7 +1909,7 @@ def test_a_failure_that_stays_red_on_the_rerun_stays_red(ci: Checkout):
     flaky(ci, f"1|{A}", f"1|{A}")
     result = ci.run()
     assert result.code == 1
-    assert result.steps[-1] == PYTEST + RERUN
+    assert result.steps[-1] == AGAIN + RERUN
     assert NODE not in result.steps
     assert result.posts == [PENDING, ("failure", "rcm job 77 failed at pytest")]
     assert result.summaries == ["FAIL at pytest"]
@@ -1967,7 +2005,7 @@ def test_a_flaky_docs_run_is_named_in_its_status_too(ci: Checkout):
     assert result.steps == [
         *DOCS[: DOCS.index(DOC_PYTEST)],
         DOC_PYTEST,
-        DOC_PYTEST + RERUN,
+        DOC_AGAIN + RERUN,
         *DOCS[DOCS.index(DOC_PYTEST) + 1 :],
     ]
     said = f"documents only since {ci.green['docs'][:8]} · full {SINCE} · rcm job 77"
@@ -2033,6 +2071,9 @@ def real_run_pytest(
     text = SCRIPT.read_text("utf-8")
     block = re.search(r"^LASTFAILED='.*?(?=^# 상태 설명 · 요약에 붙이는 말)", text, re.S | re.M)
     assert block, "LASTFAILED · run_pytest 를 스크립트에서 못 찾았다"
+    # 첫 판이 쓰는 느린 시험 표 인자도 스크립트의 것을 그대로 가져온다(SL1)
+    slowest = re.search(r'^PYTEST_SLOWEST="(.*)"$', text, re.M)
+    assert slowest, "PYTEST_SLOWEST 를 스크립트에서 못 찾았다"
     project = tmp_path / "project"
     (project / ".venv/bin").mkdir(parents=True)
     (project / ".venv/bin/pytest").symlink_to(pytest_bin)
@@ -2059,6 +2100,7 @@ def real_run_pytest(
                 "set -uo pipefail",
                 f"PY='{sys.executable}'",
                 "PYTEST_ARGS='-q -n 2 -p no:randomly'",
+                f"PYTEST_SLOWEST='{slowest.group(1)}'",
                 f"export PYTHONPATH='{project / 'tests'}'",
                 f"PYTEST_CACHE='{tmp_path / 'cache dir'}'",
                 f"GUARD_FILE='{guard_file}'",
@@ -2249,7 +2291,7 @@ def test_a_flaky_rerun_and_a_rust_skip_are_both_said(ci: Checkout):
     said = f"{RUST_SKIPPED[1]} · reran 1 flaky: test_flaky"
     assert result.posts == [PENDING, ("success", said)]
     # 다시 돌 때도 Rust 는 같은 이유로 건너뛴다
-    assert result.skip[PYTEST + RERUN] == "1"
+    assert result.skip[AGAIN + RERUN] == "1"
 
 
 def test_a_rerun_status_that_is_too_long_is_cut_but_still_a_success(ci: Checkout):
@@ -2260,3 +2302,47 @@ def test_a_rerun_status_that_is_too_long_is_cut_but_still_a_success(ci: Checkout
     state, text = result.posts[-1]
     assert state == "success" and text.startswith("rcm job 77 passed · reran 5 flaky: ")
     assert len(text) <= 139
+
+
+# ── 가장 느린 시험 (SL1~SL4) ─────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("plan", ["full", "docs"])
+def test_sl1_the_first_pass_asks_pytest_for_its_slowest_tests(ci: Checkout, plan):
+    # SL1: 첫 판은 2초 이상 걸린 것 중 가장 느린 40개를 로그에 찍게 한다
+    ci.say(plan)
+    result = ci.run()
+    assert result.code == 0, result.output
+    got = result.pytest_argv
+    assert got[got.index("--durations=40") :][:2] == SLOWEST
+    assert got.count("--durations=40") == 1 and got.count("--durations-min=2.0") == 1
+
+
+def test_sl2_the_rerun_of_failed_tests_does_not_print_the_table(ci: Checkout):
+    # SL2: 다시 도는 판은 실패 출력을 덮지 않게 표를 찍지 않는다
+    flaky(ci, f"1|{A}", "0|")
+    result = ci.run()
+    assert result.code == 0, result.output
+    first, again = [s for s in result.steps if s.startswith(".venv/bin/pytest")]
+    assert all(flag in first for flag in SLOWEST)
+    assert not any(flag in again for flag in ("--durations", "--durations-min"))
+    assert again.endswith(RERUN)
+    assert not any(flag in result.pytest_argv for flag in SLOWEST)
+
+
+@pytest.mark.parametrize("plan", ["reuse"])
+def test_sl3_a_plan_that_skips_pytest_asks_for_nothing(ci: Checkout, plan):
+    # SL3: pytest 를 건너뛰는 판은 새 것이 없다
+    ci.say(plan)
+    result = ci.run()
+    assert result.pytest_argv == []
+    assert not any("--durations" in s for s in result.steps)
+
+
+def test_sl4_the_table_changes_no_status_text_or_summary(ci: Checkout):
+    # SL4: 표는 잡 로그에만 간다 — 상태 · 요약 줄은 그대로다
+    ci.say("full")
+    result = ci.run()
+    short = git(ci.repo, "rev-parse", "--short", "HEAD")
+    assert result.posts == [PENDING, PASSED]
+    assert result.summaries == [f"ALL GREEN {short}"]
