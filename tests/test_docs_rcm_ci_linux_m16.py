@@ -12,7 +12,11 @@
 
 from __future__ import annotations
 
+import fnmatch
+import hashlib
+import os
 import re
+import shlex
 import shutil
 import subprocess
 from pathlib import Path
@@ -470,3 +474,866 @@ def test_r_the_shell_blocks_are_valid_bash():
             assert r.returncode == 0, f"bash -n failed:\n{r.stderr}\n{b}"
             checked += 1
     assert checked >= 3, f"expected the install, build machine and rollback blocks: {checked}"
+
+
+# ── 3차 검토(P2-3) — 설치 · 되돌림 글을 진짜로 돌린다 ─────────────────────────────
+# 글에서 sh 블록을 꺼내 가짜 HOME 안에서 bash 로 돌린다. PATH 는 이 시험이 만든 폴더 하나뿐이고,
+# 그 안의 curl · tar · uv · npx · ldd 따위는 진짜 도구가 만들 파일을 만들고 부른 기록을 남기는
+# 가짜다. 샌드박스(tmp_path) 밖 경로를 받으면 가짜가 99 로 끝나고 시험이 실패한다.
+# `kill` 시험은 가짜가 블록의 프로세스 그룹을 SIGKILL 로 죽인다(전원이 나간 것과 같다).
+
+BASH = shutil.which("bash") or "/bin/bash"
+HAS_NICE = Path("/usr/bin/nice").exists() and Path("/bin/bash").exists()
+STOP_LINE = re.compile(r"^m16 install stopped: .+", re.M)
+
+#: 진짜 도구를 그대로 부르는 감싸개 — (이름, 부를 때마다 세는가)
+WRAPPED = {
+    "mkdir": True,
+    "rm": True,
+    "cp": True,
+    "mv": True,
+    "ln": True,
+    "install": True,
+    "chmod": True,
+    "sh": True,
+    "mktemp": False,
+    "date": False,
+    "cat": False,
+    "grep": False,
+    "readlink": False,
+    "env": False,
+    "bash": False,
+}
+#: 경로 검사를 하지 않는 감싸개(절대 경로 인자가 당연한 것)
+UNGUARDED = {"env", "bash"}
+
+LIB_SH = r"""
+. "$STATE/knobs.sh"
+SANDBOX="${STATE%/*}"
+guard() {
+  local a
+  for a in "$@"; do
+    case "$a" in -*=*) a="${a#*=}" ;; esac
+    case "$a" in
+      /dev/null) ;;
+      "$SANDBOX"|"$SANDBOX"/*) ;;
+      /*) echo "$a" >> "$STATE/violations.log"
+          echo "stub: a path outside the sandbox: $a" >&2; exit 99 ;;
+    esac
+  done
+}
+kill_group() { local pg; read -r pg < "$STATE/blockpid"; kill -KILL -- "-$pg"; exit 137; }
+tick() {
+  local c=0 k=0
+  if [ -e "$STATE/ticks" ]; then read -r c < "$STATE/ticks"; fi
+  c=$((c + 1)); echo "$c" > "$STATE/ticks"
+  if [ -e "$STATE/n-$1" ]; then read -r k < "$STATE/n-$1"; fi
+  k=$((k + 1)); echo "$k" > "$STATE/n-$1"
+  echo "$1 $k $*" >> "$STATE/calls.log"
+  if [ "$FAIL_CMD" = "$1" ] && [ "$FAIL_NTH" = "$k" ]; then
+    echo "stub $1: failed on purpose (call $k)" >&2; exit 1
+  fi
+  HIT=0
+  if [ "$KILL_CMD" = "$1" ] && [ "$KILL_NTH" = "$k" ]; then HIT=1; fi
+  if [ "$HIT" = 1 ] && [ "$KILL_MODE" = before ]; then kill_group; fi
+  return 0
+}
+tock() { if [ "${HIT:-0}" = 1 ] && [ "$KILL_MODE" = after ]; then kill_group; fi; return 0; }
+torn() { [ "${HIT:-0}" = 1 ] && [ "$KILL_MODE" = torn ]; }
+"""
+
+HEAD_SH = r"""#!/bin/bash
+STATE="$(cd "${0%/*}/../state" && pwd -P)"
+. "$STATE/lib.sh"
+"""
+
+PLAIN_SH = (
+    HEAD_SH
+    + r"""@GUARD@
+@TICK@
+@REAL@ "$@"
+rc=$?
+tock
+exit $rc
+"""
+)
+
+MV_SH = (
+    HEAD_SH
+    + r"""guard "$@"
+tick mv "$@"
+if torn; then
+  src=""; dest=""
+  for a in "$@"; do
+    case "$a" in -*) ;; *) if [ -z "$src" ]; then src="$a"; else dest="$a"; fi ;; esac
+  done
+  if [ -d "$src" ]; then
+    @MKDIR@ -p "$dest"
+    for f in "$src"/*; do @CP@ -R "$f" "$dest/"; break; done
+  fi
+  kill_group
+fi
+@REAL@ "$@"
+rc=$?
+tock
+exit $rc
+"""
+)
+
+#: GNU 의 `mktemp -d` 는 `$TMPDIR` 아래에 만든다. macOS 의 것은 그러지 않아서 같게 만든다
+MKTEMP_SH = (
+    HEAD_SH
+    + r"""if [ "$*" = "-d" ]; then exec @REAL@ -d "$TMPDIR/tmp.XXXXXXXXXX"; fi
+exec @REAL@ "$@"
+"""
+)
+
+TAR_SH = (
+    HEAD_SH
+    + r"""guard "$@"
+tick tar "$@"
+archive=""; dir=""; member=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -xzf) archive="$2"; shift 2 ;;
+    -C) dir="$2"; shift 2 ;;
+    --strip-components=*) shift ;;
+    *) member="$1"; shift ;;
+  esac
+done
+case "${archive##*/}" in
+  node.tar.gz)
+    if [ "$FAIL_TAR" = node ]; then echo "tar: invalid archive" >&2; exit 2; fi
+    @MKDIR@ -p "$dir/bin"
+    @CP@ "$STATE/node-stub.sh" "$dir/bin/node"
+    if torn; then kill_group; fi
+    @CP@ "$STATE/npm-stub.sh" "$dir/bin/npm"
+    @CP@ "$STATE/npx-stub.sh" "$dir/bin/npx"
+    @CHMOD@ 755 "$dir/bin/node" "$dir/bin/npm" "$dir/bin/npx" ;;
+  gitleaks.tar.gz)
+    if [ "$FAIL_TAR" = gitleaks ]; then echo "tar: invalid archive" >&2; exit 2; fi
+    if torn; then kill_group; fi
+    @CP@ "$STATE/gitleaks-stub.sh" "$dir/$member"
+    @CHMOD@ 755 "$dir/$member" ;;
+  *) echo "tar: unknown archive $archive" >&2; exit 2 ;;
+esac
+tock
+exit 0
+"""
+)
+
+CURL_SH = (
+    HEAD_SH
+    + r"""url=""; out=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --proto) shift 2 ;;
+    -o) out="$2"; shift 2 ;;
+    -*) shift ;;
+    *) url="$1"; shift ;;
+  esac
+done
+guard "$out"
+tick curl "$url"
+if [ -n "$FAIL_CURL" ]; then
+  case "$url" in
+    *"$FAIL_CURL"*) echo "curl: (22) The requested URL returned error: 404" >&2; exit 22 ;;
+  esac
+fi
+if torn; then printf 'part' > "$out"; kill_group; fi
+case "$url" in
+  *rcm-ci.sh)
+    if [ -n "$SCRIPT_INVALID" ]; then
+      echo 'if then' > "$out"
+    else
+      @CP@ "$STATE/script-stub.sh" "$out"
+    fi ;;
+  *astral.sh/uv*) @CP@ "$STATE/uv-installer.sh" "$out" ;;
+  *sh.rustup.rs*) @CP@ "$STATE/rustup-init.sh" "$out" ;;
+  *nodejs.org*|*github.com/gitleaks*) printf 'ARCHIVE %s\n' "$url" > "$out" ;;
+  *) echo "curl: unexpected url $url" >&2; exit 22 ;;
+esac
+tock
+exit 0
+"""
+)
+
+SCRIPT_STUB = r"""#!/bin/bash
+. "@STATE@/knobs.sh"
+echo "rcm-ci preflight: stub script ($*)"
+exit "${SCRIPT_RC:-0}"
+"""
+UV_INSTALLER = r"""#!/bin/sh
+. "@STATE@/knobs.sh"
+if [ -n "$FAIL_UVINSTALL" ]; then echo "uv installer failed" >&2; exit 1; fi
+d="${UV_INSTALL_DIR:-$HOME/.local/bin}"
+mkdir -p "$d"
+cp "@STATE@/uv-stub.sh" "$d/uv"
+cp "@STATE@/uv-stub.sh" "$d/uvx"
+chmod 755 "$d/uv" "$d/uvx"
+if [ "$UV_NO_MODIFY_PATH" != 1 ]; then
+  echo 'export PATH="$HOME/.local/bin:$PATH"' >> "$HOME/.profile"
+fi
+"""
+RUSTUP_INIT = r"""#!/bin/sh
+. "@STATE@/knobs.sh"
+if [ -n "$FAIL_RUSTUP" ]; then echo "rustup: failed" >&2; exit 1; fi
+mkdir -p "$HOME/.cargo/bin" "$HOME/.rustup/toolchains/stable"
+cp "@STATE@/cargo-stub.sh" "$HOME/.cargo/bin/cargo"
+chmod 755 "$HOME/.cargo/bin/cargo"
+case " $* " in
+  *" --no-modify-path "*) ;;
+  *) echo 'export PATH="$HOME/.cargo/bin:$PATH"' >> "$HOME/.profile" ;;
+esac
+"""
+UV_STUB = r"""#!/bin/bash
+STATE=@STATE@
+. "$STATE/lib.sh"
+UVHOME="$HOME/.local/share/uv"
+if [ "$1 $2" = "python find" ]; then
+  if [ -n "$FAIL_UVFIND" ]; then echo "error: no interpreter found" >&2; exit 2; fi
+  p="$UVHOME/python/cpython-$3/bin/python$3"
+  if [ -x "$p" ]; then echo "$p"; exit 0; fi
+  echo "error: no interpreter found for $3" >&2; exit 2
+fi
+if [ "$1 $2" = "python install" ]; then
+  shift 2
+  tick uvpy "$@"
+  if [ -n "$FAIL_UVPY" ]; then echo "error: failed to download cpython" >&2; exit 1; fi
+  i=0
+  for v in "$@"; do
+    i=$((i + 1))
+    if [ "$i" = 2 ] && torn; then kill_group; fi
+    mkdir -p "$UVHOME/python/cpython-$v/bin"
+    printf '#!/bin/sh\necho Python %s\n' "$v" > "$UVHOME/python/cpython-$v/bin/python$v"
+    chmod 755 "$UVHOME/python/cpython-$v/bin/python$v"
+  done
+  mkdir -p "$HOME/.cache/uv"
+  : > "$HOME/.cache/uv/stub"
+  if [ "$UV_MODE" = honor ]; then
+    case "$UV_PYTHON_INSTALL_BIN" in 0|false) exit 0 ;; esac
+  fi
+  bd="$HOME/.local/bin"
+  if [ "$UV_MODE" = honor ] && [ -n "$UV_PYTHON_BIN_DIR" ]; then bd="$UV_PYTHON_BIN_DIR"; fi
+  mkdir -p "$bd"
+  for v in "$@"; do
+    l="$bd/python$v"
+    if [ -L "$l" ]; then
+      case "$(readlink "$l")" in "$UVHOME"/python/*) rm -f "$l" ;; esac
+    fi
+    if [ -e "$l" ] || [ -L "$l" ]; then
+      echo "error: Executable already exists at \`$l\` but is not managed by uv;" >&2
+      echo "use \`--force\` to replace it" >&2
+      exit 2
+    fi
+    ln -s "$UVHOME/python/cpython-$v/bin/python$v" "$l"
+  done
+  exit 0
+fi
+echo "uv stub: $*"
+"""
+NPX_STUB = r"""#!/bin/bash
+STATE=@STATE@
+. "$STATE/lib.sh"
+tick npx "$@"
+if [ -n "$FAIL_NPX" ]; then echo "npx: the download failed" >&2; exit 1; fi
+v=""; dir=""
+while [ $# -gt 0 ]; do
+  case "$1" in chrome@*) v="${1#chrome@}"; shift ;; --path) dir="$2"; shift 2 ;; *) shift ;; esac
+done
+guard "$dir"
+mkdir -p "$dir/chrome/linux-$v/chrome-linux64"
+if torn; then kill_group; fi
+cp "$STATE/chrome-stub.sh" "$dir/chrome/linux-$v/chrome-linux64/chrome"
+chmod 755 "$dir/chrome/linux-$v/chrome-linux64/chrome"
+mkdir -p "$HOME/.npm/_cacache"
+: > "$HOME/.npm/_cacache/stub"
+"""
+CHROME_STUB = """#!/bin/bash
+. "@STATE@/knobs.sh"
+if [ -n "$CHROME_BROKEN" ]; then echo "chrome: cannot start" >&2; exit 1; fi
+exit 0
+"""
+LDD_SH = (
+    HEAD_SH
+    + r"""guard "$@"
+if [ -n "$LDD_FAIL" ]; then echo "ldd: not a dynamic executable" >&2; exit 1; fi
+echo "	linux-vdso.so.1 (0x00007ffd)"
+if [ -n "$LDD_MISSING" ]; then echo "	libnss3.so => not found"; fi
+exit 0
+"""
+)
+UNAME_SH = r"""#!/bin/bash
+case "$1" in -m) echo x86_64 ;; *) echo Linux ;; esac
+"""
+SIMPLE_STUBS = {
+    "node-stub.sh": '#!/bin/bash\ncase "$1" in --version|-v) echo v22.22.3 ;; esac\n',
+    "npm-stub.sh": "#!/bin/bash\necho 10.9.0\n",
+    "gitleaks-stub.sh": '#!/bin/bash\ncase "$1" in version) echo 8.30.1 ;; esac\n',
+    "cargo-stub.sh": "#!/bin/bash\necho cargo 1.100.1\n",
+}
+KNOB_DEFAULTS = {
+    "KILL_CMD": "",
+    "KILL_NTH": "0",
+    "KILL_MODE": "before",
+    "FAIL_CMD": "",
+    "FAIL_NTH": "0",
+    "FAIL_UVFIND": "",
+    "FAIL_CURL": "",
+    "FAIL_TAR": "",
+    "FAIL_UVINSTALL": "",
+    "FAIL_UVPY": "",
+    "FAIL_RUSTUP": "",
+    "FAIL_NPX": "",
+    "LDD_MISSING": "",
+    "LDD_FAIL": "",
+    "CHROME_BROKEN": "",
+    "SCRIPT_RC": "0",
+    "SCRIPT_INVALID": "",
+    "UV_MODE": "honor",
+    "NO_CC": "",
+}
+
+
+def _put(path: Path, text: str, mode: int = 0o755) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    path.chmod(mode)
+    return path
+
+
+class Box:
+    """가짜 HOME 하나 — 홈 · TMPDIR · 가짜 도구 폴더 · 상태 폴더가 한 뿌리 아래에 있다."""
+
+    def __init__(self, tmp_path: Path, *, uv_mode: str = "honor"):
+        self.root = Path(os.path.realpath(tmp_path))
+        self.home = self.root / "home"
+        self.tmp = self.root / "tmp"
+        self.bin = self.root / "bin"
+        self.state = self.root / "state"
+        self.cwd = self.root / "cwd"
+        for d in (self.home, self.tmp, self.bin, self.state, self.cwd):
+            d.mkdir(parents=True)
+        self.local_bin = self.home / ".local/bin"
+        self.share = self.home / ".local/share"
+        self.uv_mode = uv_mode
+        self._build_tools()
+        self.knobs()
+
+    @staticmethod
+    def _real(name: str) -> str:
+        found = shutil.which(name, path="/bin:/usr/bin:/usr/sbin:/sbin")
+        assert found, f"the test needs /bin/{name} or /usr/bin/{name}"
+        return found
+
+    def _build_tools(self) -> None:
+        st = str(self.state)
+        _put(self.state / "lib.sh", LIB_SH, 0o644)
+        for name, body in SIMPLE_STUBS.items():
+            _put(self.state / name, body)
+        for name, body in {
+            "script-stub.sh": SCRIPT_STUB,
+            "uv-installer.sh": UV_INSTALLER,
+            "rustup-init.sh": RUSTUP_INIT,
+            "uv-stub.sh": UV_STUB,
+            "npx-stub.sh": NPX_STUB,
+            "chrome-stub.sh": CHROME_STUB,
+        }.items():
+            _put(self.state / name, body.replace("@STATE@", st))
+        real = {n: self._real(n) for n in ("mkdir", "cp", "chmod")}
+        for name, counted in WRAPPED.items():
+            if name == "mv":
+                text = MV_SH.replace("@REAL@", self._real("mv"))
+            elif name == "mktemp":
+                text = MKTEMP_SH.replace("@REAL@", self._real("mktemp"))
+            else:
+                text = PLAIN_SH.replace("@REAL@", self._real(name))
+                text = text.replace("@GUARD@", "" if name in UNGUARDED else 'guard "$@"')
+                text = text.replace("@TICK@", f'tick {name} "$@"' if counted else "")
+            _put(self.bin / name, self._fill(text, real))
+        _put(self.bin / "tar", self._fill(TAR_SH, real))
+        _put(self.bin / "curl", self._fill(CURL_SH, real))
+        _put(self.bin / "ldd", LDD_SH)
+        _put(self.bin / "uname", UNAME_SH)
+
+    @staticmethod
+    def _fill(text: str, real: dict[str, str]) -> str:
+        for k, v in real.items():
+            text = text.replace(f"@{k.upper()}@", v)
+        return text
+
+    def knobs(self, **values: str) -> None:
+        unknown = set(values) - set(KNOB_DEFAULTS)
+        assert not unknown, f"unknown knobs {unknown}"
+        merged_knobs = {**KNOB_DEFAULTS, "UV_MODE": self.uv_mode, **values}
+        lines = [f"{k}={shlex.quote(str(v))}" for k, v in merged_knobs.items()]
+        (self.state / "knobs.sh").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        cc = self.bin / "cc"
+        if merged_knobs["NO_CC"]:
+            cc.unlink(missing_ok=True)
+        elif not cc.exists():
+            _put(cc, "#!/bin/bash\nexit 0\n")
+
+    def env(self) -> dict[str, str]:
+        return {
+            "HOME": str(self.home),
+            "TMPDIR": str(self.tmp),
+            "PATH": str(self.bin),
+            "LANG": "C",
+        }
+
+    def reset_ticks(self) -> None:
+        for p in self.state.glob("n-*"):
+            p.unlink()
+        for name in ("ticks", "calls.log", "blockpid"):
+            (self.state / name).unlink(missing_ok=True)
+
+    def run(self, script: Path, *, timeout: int = 90, **knobs: str) -> subprocess.CompletedProcess:
+        self.knobs(**knobs)
+        self.reset_ticks()
+        launch = 'echo $$ > "$1"; shift; exec "$@"'
+        proc = subprocess.run(
+            [BASH, "-c", launch, "x", str(self.state / "blockpid"), BASH, str(script)],
+            env=self.env(),
+            cwd=self.cwd,
+            capture_output=True,
+            text=True,
+            start_new_session=True,
+            timeout=timeout,
+        )
+        bad = self.state / "violations.log"
+        assert not bad.exists(), (
+            f"a stub was asked for a path outside the sandbox:\n{bad.read_text()}"
+        )
+        return proc
+
+    def calls(self) -> list[str]:
+        p = self.state / "calls.log"
+        return p.read_text(encoding="utf-8").splitlines() if p.exists() else []
+
+
+def snapshot(root: Path) -> dict[str, tuple]:
+    """홈 아래의 모든 것 — 내용(해시) · 링크 대상 · 실행 비트까지."""
+    out: dict[str, tuple] = {}
+    for base, dirs, files in os.walk(root, followlinks=False):
+        for name in dirs + files:
+            p = Path(base) / name
+            rel = str(p.relative_to(root))
+            if p.is_symlink():
+                out[rel] = ("link", os.readlink(p))
+            elif p.is_dir():
+                out[rel] = ("dir",)
+            else:
+                digest = hashlib.sha256(p.read_bytes()).hexdigest()
+                out[rel] = ("file", digest, bool(p.stat().st_mode & 0o111))
+    return out
+
+
+def seed_state(box: Box, name: str) -> None:
+    """시작 상태 — a: 깨끗한 사용자, b: 도구가 이미 그 판, c: 오너가 쓰던 것들."""
+    h, b = box.home, box.local_bin
+    if name == "a":
+        return
+    if name == "b":
+        _put(b / "node", '#!/bin/bash\ncase "$1" in --version) echo v22.22.3 ;; esac\n')
+        _put(b / "npm", "#!/bin/bash\necho 10.9.0\n")
+        _put(b / "npx", (box.state / "npx-stub.sh").read_text(encoding="utf-8"))
+        _put(b / "gitleaks", '#!/bin/bash\ncase "$1" in version) echo 8.30.1 ;; esac\n')
+        _put(b / "google-chrome", '#!/bin/sh\nexec /nonexistent/chrome "$@"\n')
+        uvp = h / ".local/share/uv/python/cpython-3.12/bin/python3.12"
+        _put(uvp, "#!/bin/sh\necho owner python\n")
+        (b / "python3.11").symlink_to(uvp)
+        _put(h / ".local/share/uv/bin/uv", (box.state / "uv-stub.sh").read_text(encoding="utf-8"))
+        _put(h / ".cargo/bin/cargo", (box.state / "cargo-stub.sh").read_text(encoding="utf-8"))
+        _put(h / ".rustup/toolchains/stable/marker", "owner toolchain\n", 0o644)
+        _put(
+            h / ".local/share/chrome-for-testing/chrome/linux-150.0.1/chrome-linux64/chrome",
+            "#!/bin/sh\nexit 0\n",
+        )
+        _put(h / ".config/rcm/scripts/rcm-ci.sh", "#!/bin/bash\n# owner script, installed before\n")
+        return
+    assert name == "c", name
+    _put(b / "python3.11", "#!/bin/sh\necho owner python3.11\n")
+    _put(b / "node", '#!/bin/bash\ncase "$1" in --version) echo v18.20.0 ;; esac\n')
+    _put(h / ".local/lib/node_modules/npm/bin/npm-cli.js", "// owner npm\n", 0o644)
+    (b / "npm").symlink_to("../lib/node_modules/npm/bin/npm-cli.js")
+    (b / "npx").symlink_to("npm")
+    _put(b / "gitleaks", '#!/bin/bash\ncase "$1" in version) echo 8.18.0 ;; esac\n')
+    _put(h / ".local/opt/chrome/google-chrome", "#!/bin/sh\necho owner chrome\n")
+    (b / "google-chrome").symlink_to(h / ".local/opt/chrome/google-chrome")
+    (b / "dangling-before").symlink_to("../share/gone")
+    _put(h / ".cargo/config.toml", "# owner cargo config\n", 0o644)
+    _put(h / ".local/share/uv/owner.txt", "owner uv folder\n", 0o644)
+    _put(h / ".config/rcm/scripts/rcm-ci.sh", "#!/bin/bash\n# owner script v1\n")
+    _put(h / ".config/rcm/scripts/rcm-ci.sh.bak-20250101-000000", "# an older copy\n", 0o644)
+    _put(h / ".config/rcm/worker.toml", 'pool = "default"\n', 0o644)
+    _put(h / ".profile", "# owner profile\n", 0o644)
+
+
+def block_file(box: Box, name: str, text: str) -> Path:
+    """블록을 파일로 쓴다. `SVC_PATH` 는 글이 시키는 대로(서비스의 PATH) 바꾼다."""
+    text = re.sub(r"^SVC_PATH=[^\s#]*", f'SVC_PATH="{box.bin}"', text, count=1, flags=re.M)
+    return _put(box.root / name, text, 0o644)
+
+
+def install_file(box: Box) -> Path:
+    return block_file(box, "m16-install.sh", install())
+
+
+def rollback_file(box: Box) -> Path:
+    return block_file(box, "m16-rollback.sh", rollback_code())
+
+
+def leftover_tokens() -> list[str]:
+    """글의 「What stays behind by design:」 목록에 적힌 `~/…` 경로 — 끝이 `/` 면 그 아래 전부."""
+    m = re.search(r"What stays behind by design:\n\n((?:- .*\n(?:  .*\n)*)+)", rollback())
+    assert m, "the rollback needs a list that starts «What stays behind by design:»"
+    tokens = re.findall(r"`(~/[^`\s]+)`", m.group(1))
+    assert tokens, "the leftover list names no `~/…` path"
+    return tokens
+
+
+def covered(rel: str, tokens: list[str]) -> bool:
+    path = "~/" + rel
+    for t in tokens:
+        if t.endswith("/"):
+            if path == t[:-1] or path.startswith(t):
+                return True
+        elif fnmatch.fnmatch(path, t):
+            return True
+    return False
+
+
+def check_restored(box: Box, before: dict, label: str) -> set[str]:
+    """되돌림 뒤: 오너의 것이 그대로, 표지 없음, 매달린 링크 없음, 남은 것은 글에 적힌 것뿐."""
+    after = snapshot(box.home)
+    broken = [p for p, rec in before.items() if after.get(p) != rec]
+    assert not broken, f"{label}: the owner's entries changed or are gone: {broken[:6]}"
+    extras = set(after) - set(before)
+    markers = [p for p in extras if os.path.basename(p).startswith("rcm-m16-")]
+    assert not markers, f"{label}: markers left behind: {markers}"
+    pre = [p for p in extras if ".pre-m16" in p]
+    assert not pre, f"{label}: .pre-m16 files left behind: {pre}"
+    dangling = [
+        p
+        for p, rec in after.items()
+        if rec[0] == "link" and not os.path.exists(box.home / p) and before.get(p) != rec
+    ]
+    assert not dangling, f"{label}: dangling links left behind: {dangling}"
+    stray = sorted(p for p in extras if not covered(p, leftover_tokens()))
+    assert not stray, f"{label}: left behind and not in the doc's list: {stray[:8]}"
+    return extras
+
+
+def assert_installed(box: Box, proc: subprocess.CompletedProcess, label: str) -> None:
+    assert proc.returncode == 0, f"{label}: install rc {proc.returncode}\n{proc.stderr[-800:]}"
+    assert proc.stdout.rstrip().splitlines()[-1] == "exit 0", proc.stdout[-300:]
+    for n in LINKED:
+        assert os.path.exists(box.local_bin / n), f"{label}: {n} is not usable after the install"
+    assert not (box.share / "rcm-m16-running").exists(), f"{label}: the running flag stayed"
+
+
+needs_bash_run = pytest.mark.skipif(not HAS_NICE, reason="/usr/bin/nice and /bin/bash are needed")
+STATES = ("a", "b", "c")
+UV_MODES = ("honor", "ignore")
+
+
+@needs_bash_run
+@pytest.mark.parametrize("uv_mode", UV_MODES)
+@pytest.mark.parametrize("state", STATES)
+def test_x1_install_then_rollback_gives_the_owner_back_everything(tmp_path, state, uv_mode):
+    box = Box(tmp_path, uv_mode=uv_mode)
+    seed_state(box, state)
+    before = snapshot(box.home)
+    label = f"state {state}, uv {uv_mode}"
+    assert_installed(box, box.run(install_file(box)), label)
+    first = box.run(rollback_file(box))
+    assert first.returncode == 0, first.stderr
+    check_restored(box, before, label)
+    settled = snapshot(box.home)
+    again = box.run(rollback_file(box))
+    assert again.returncode == 0, again.stderr
+    assert snapshot(box.home) == settled, f"{label}: the second rollback changed something"
+
+
+def fresh(tmp_path: Path, name: str, state: str, uv_mode: str = "honor") -> tuple[Box, dict]:
+    """같은 시험 안에서 따로 쓰는 샌드박스 — 시작 상태를 심고 그 모습을 적어 둔다."""
+    root = tmp_path / name
+    root.mkdir()
+    box = Box(root, uv_mode=uv_mode)
+    seed_state(box, state)
+    return box, snapshot(box.home)
+
+
+def must_stop(proc: subprocess.CompletedProcess, label: str) -> None:
+    assert proc.returncode != 0, f"{label}: the block went on although a step failed"
+    assert STOP_LINE.search(proc.stderr), (
+        f"{label}: the block stopped without its «m16 install stopped:» line:\n{proc.stderr[-500:]}"
+    )
+
+
+@needs_bash_run
+@pytest.mark.parametrize("state", ("a", "c"))
+def test_x2_installing_twice_changes_nothing_and_one_rollback_still_restores(tmp_path, state):
+    box, before = fresh(tmp_path, "twice", state)
+    assert_installed(box, box.run(install_file(box)), f"{state} first")
+    once = snapshot(box.home)
+    assert_installed(box, box.run(install_file(box)), f"{state} second")
+    assert snapshot(box.home) == once, "the second install changed the tree"
+    assert box.run(rollback_file(box)).returncode == 0
+    check_restored(box, before, f"state {state}, installed twice")
+
+
+@needs_bash_run
+def test_x3_install_rollback_install_rollback(tmp_path):
+    box, before = fresh(tmp_path, "again", "c")
+    assert_installed(box, box.run(install_file(box)), "first install")
+    assert box.run(rollback_file(box)).returncode == 0
+    check_restored(box, before, "after the first rollback")
+    assert_installed(box, box.run(install_file(box)), "install after a rollback")
+    assert box.run(rollback_file(box)).returncode == 0
+    check_restored(box, before, "after the second rollback")
+
+
+#: 한 단계가 실패하는 길 — (가짜의 손잡이, 그 단계가 건드리는 `~/.local/bin` 의 이름들)
+FAILURES = {
+    "download-the-script": ({"FAIL_CURL": "rcm-ci.sh"}, ()),
+    "script-is-not-bash": ({"SCRIPT_INVALID": "1"}, ()),
+    "download-uv": ({"FAIL_CURL": "astral.sh"}, ("python3.11", "python3.14")),
+    "uv-installer": ({"FAIL_UVINSTALL": "1"}, ("python3.11", "python3.14")),
+    "uv-python-download": ({"FAIL_UVPY": "1"}, ("python3.11", "python3.14")),
+    "uv-python-find": ({"FAIL_UVFIND": "1"}, ()),
+    "download-node": ({"FAIL_CURL": "nodejs.org"}, ("node", "npm", "npx")),
+    "unpack-node": ({"FAIL_TAR": "node"}, ("node", "npm", "npx")),
+    "download-rustup": ({"FAIL_CURL": "sh.rustup.rs"}, ()),
+    "rustup-installer": ({"FAIL_RUSTUP": "1"}, ()),
+    "no-c-compiler": ({"NO_CC": "1"}, ()),
+    "download-gitleaks": ({"FAIL_CURL": "github.com/gitleaks"}, ("gitleaks",)),
+    "unpack-gitleaks": ({"FAIL_TAR": "gitleaks"}, ("gitleaks",)),
+    "chrome-download": ({"FAIL_NPX": "1"}, ("google-chrome",)),
+    "chrome-needs-libraries": ({"LDD_MISSING": "1"}, ("google-chrome",)),
+    "ldd-fails": ({"LDD_FAIL": "1"}, ("google-chrome",)),
+    "chrome-does-not-start": ({"CHROME_BROKEN": "1"}, ("google-chrome",)),
+    "preflight-fails": ({"SCRIPT_RC": "75"}, ()),
+}
+
+
+@needs_bash_run
+@pytest.mark.parametrize("flow", ("rollback", "fix-and-rerun"))
+@pytest.mark.parametrize("name", sorted(FAILURES))
+def test_x4_a_failing_step_stops_with_one_line_and_touches_nothing_of_its_own(tmp_path, name, flow):
+    knobs, names = FAILURES[name]
+    box, before = fresh(tmp_path, "fail", "c")
+    failed = box.run(install_file(box), **knobs)
+    must_stop(failed, name)
+    mid = snapshot(box.home)
+    for n in names:
+        key = f".local/bin/{n}"
+        assert mid.get(key) == before.get(key), f"{name}: {n} changed although its step failed"
+    if flow == "rollback":
+        assert box.run(rollback_file(box)).returncode == 0
+        check_restored(box, before, f"after {name}, rolled back")
+        assert_installed(box, box.run(install_file(box)), f"{name}: install after the rollback")
+        assert box.run(rollback_file(box)).returncode == 0
+        check_restored(box, before, f"after {name}, install and rollback again")
+    else:
+        assert_installed(box, box.run(install_file(box)), f"{name}: rerun without the fault")
+        assert box.run(rollback_file(box)).returncode == 0
+        check_restored(box, before, f"after {name}, fixed, installed, rolled back")
+
+
+#: 가짜 `mv` · `ln` · `install` · `cp` · `chmod` 의 n번째 부름이 실패하는 길 — 없으면 건너뛴다
+FAIL_CMDS = {"mv": 9, "ln": 7, "install": 2, "cp": 9, "chmod": 5}
+
+
+@needs_bash_run
+@pytest.mark.parametrize(
+    "cmd,nth", [(c, n) for c, top in FAIL_CMDS.items() for n in range(1, top + 1)]
+)
+def test_x4_any_command_that_fails_in_the_middle_is_named_and_taken_back(tmp_path, cmd, nth):
+    box, before = fresh(tmp_path, "cmd", "c")
+    failed = box.run(install_file(box), FAIL_CMD=cmd, FAIL_NTH=str(nth))
+    if failed.returncode == 0:
+        pytest.skip(f"the install has no {cmd} call number {nth}")
+    must_stop(failed, f"{cmd} #{nth}")
+    assert box.run(rollback_file(box)).returncode == 0
+    check_restored(box, before, f"{cmd} #{nth} failed, rolled back")
+
+
+@needs_bash_run
+def test_x4_a_stale_pre_m16_stops_the_node_step_before_anything_moves(tmp_path):
+    box, _ = fresh(tmp_path, "stale", "c")
+    _put(box.local_bin / "npm.pre-m16", "# stale, not from this order\n", 0o644)
+    before = snapshot(box.home)
+    failed = box.run(install_file(box))
+    must_stop(failed, "stale npm.pre-m16")
+    assert "npm.pre-m16" in failed.stderr, failed.stderr[-400:]
+    mid = snapshot(box.home)
+    for n in ("node", "npm", "npx"):
+        assert mid[f".local/bin/{n}"] == before[f".local/bin/{n}"], f"{n} moved before the stop"
+        assert f".local/bin/{n}.pre-m16" in before or f".local/bin/{n}.pre-m16" not in mid
+    assert ".local/share/node" not in mid, "the node folder was made before the names were checked"
+    assert box.run(rollback_file(box)).returncode == 0
+    check_restored(box, before, "stale npm.pre-m16, rolled back")
+
+
+@needs_bash_run
+def test_x4_a_node_folder_that_is_not_ours_stops_the_block_untouched(tmp_path):
+    box, _ = fresh(tmp_path, "nodedir", "c")
+    _put(box.share / "node/owner.txt", "the owner's node folder\n", 0o644)
+    before = snapshot(box.home)
+    failed = box.run(install_file(box))
+    must_stop(failed, "a node folder of the owner's")
+    assert box.run(rollback_file(box)).returncode == 0
+    check_restored(box, before, "owner's node folder, rolled back")
+
+
+@needs_bash_run
+def test_x6_an_empty_marker_never_costs_the_owner_anything(tmp_path):
+    """표지를 쓰다 죽으면 빈 파일이 남는다 — 되돌림은 그것으로 아무것도 지우지 않는다."""
+    box, before = fresh(tmp_path, "empty", "c")
+    for n in (*LINKED, "script", "node-dir", "chrome-dir", "uv", "rust"):
+        _put(box.share / f"rcm-m16-made-{n}", "", 0o644)
+    assert box.run(rollback_file(box)).returncode == 0
+    check_restored(box, before, "empty markers")
+
+
+# ── 끊긴 길 — 어느 명령 앞 · 뒤에서 죽어도 되돌림이 오너의 것을 돌려준다 ──────────
+#: 설치가 부르는 명령마다 몇 번째 부름까지 죽여 볼지(상태 c 의 한 번 완주가 부르는 수 이상)
+KILL_MAX = {
+    "curl": 5,
+    "tar": 2,
+    "sh": 2,
+    "mv": 9,
+    "ln": 7,
+    "install": 2,
+    "cp": 9,
+    "uvpy": 1,
+    "npx": 1,
+}
+#: 반쯤 하다 죽는 길이 있는 명령 — 폴더 옮기기 · 풀기 · 내려받기 · 설치
+TORN = ("mv", "tar", "curl", "uvpy", "npx")
+KILL_POINTS = [(c, n) for c, top in KILL_MAX.items() for n in range(1, top + 1)]
+
+
+def killed(box: Box, cmd: str, nth: int, mode: str) -> subprocess.CompletedProcess | None:
+    proc = box.run(install_file(box), KILL_CMD=cmd, KILL_NTH=str(nth), KILL_MODE=mode)
+    return proc if proc.returncode == -9 else None
+
+
+def kill_modes(cmd: str) -> tuple[str, ...]:
+    return ("before", "after", "torn") if cmd in TORN else ("before", "after")
+
+
+@needs_bash_run
+@pytest.mark.parametrize("state", ("a", "c"))
+@pytest.mark.parametrize("cmd,nth", KILL_POINTS, ids=[f"{c}{n}" for c, n in KILL_POINTS])
+def test_x5_a_run_cut_off_at_any_point_is_taken_back_whole(tmp_path, state, cmd, nth):
+    reached = 0
+    for mode in kill_modes(cmd):
+        box, before = fresh(tmp_path, mode, state)
+        if killed(box, cmd, nth, mode) is None:
+            continue
+        reached += 1
+        assert box.run(rollback_file(box)).returncode == 0
+        check_restored(box, before, f"state {state}, killed {mode} {cmd} #{nth}, rolled back")
+    if not reached:
+        pytest.skip(f"the install has no {cmd} call number {nth}")
+
+
+@needs_bash_run
+@pytest.mark.parametrize("cmd,nth", KILL_POINTS, ids=[f"{c}{n}" for c, n in KILL_POINTS])
+def test_x6_after_a_cut_the_file_either_carries_on_or_sends_you_to_the_rollback(tmp_path, cmd, nth):
+    reached = 0
+    for mode in ("before", "after"):
+        box, before = fresh(tmp_path, mode, "c")
+        if killed(box, cmd, nth, mode) is None:
+            continue
+        reached += 1
+        again = box.run(install_file(box))
+        if again.returncode == 0:
+            assert_installed(box, again, f"rerun after {mode} {cmd} #{nth}")
+        else:
+            must_stop(again, f"rerun after {mode} {cmd} #{nth}")
+            assert "rollback" in again.stderr.lower(), (
+                f"a refused rerun must say to run the rollback first:\n{again.stderr[-500:]}"
+            )
+        assert box.run(rollback_file(box)).returncode == 0
+        check_restored(box, before, f"killed {mode} {cmd} #{nth}, rerun, rolled back")
+    if not reached:
+        pytest.skip(f"the install has no {cmd} call number {nth}")
+
+
+@needs_bash_run
+def test_x5_the_kill_table_reaches_every_call_of_a_full_install(tmp_path):
+    """표가 낡아 새 부름이 빠지지 않게 — 완주가 부른 수가 표를 넘으면 실패한다."""
+    box, _ = fresh(tmp_path, "full", "c")
+    assert_installed(box, box.run(install_file(box)), "a full install in state c")
+    counts: dict[str, int] = {}
+    for line in box.calls():
+        counts[line.split()[0]] = counts.get(line.split()[0], 0) + 1
+    over = {c: n for c, n in counts.items() if c in KILL_MAX and n > KILL_MAX[c]}
+    assert not over, f"extend KILL_MAX (the install now calls more): {over}"
+    unknown = sorted(set(counts) - set(KILL_MAX) - {"mkdir", "rm", "chmod"})
+    assert not unknown, f"calls the kill table does not know: {unknown}"
+
+
+# ── 되돌린 뒤에 남는 것 — 글의 목록이 거짓이 아닌지 ────────────────────────────
+
+
+@needs_bash_run
+def test_x7_the_list_of_what_stays_behind_is_exactly_what_stays(tmp_path):
+    tokens = leftover_tokens()
+    seen: set[str] = set()
+    for i, (state, mode) in enumerate(
+        (("a", "honor"), ("b", "honor"), ("c", "honor"), ("c", "ignore"))
+    ):
+        box, before = fresh(tmp_path, f"left{i}", state, mode)
+        assert_installed(box, box.run(install_file(box)), f"state {state}, uv {mode}")
+        assert box.run(rollback_file(box)).returncode == 0
+        seen |= check_restored(box, before, f"state {state}, uv {mode}")
+    stale = [t for t in tokens if not any(covered(p, [t]) for p in seen)]
+    assert not stale, f"the doc lists what no rollback leaves behind: {stale}"
+
+
+# ── 빌드 머신 확인 블록 ─────────────────────────────────────────────────────────
+
+
+def build_block() -> str:
+    mine = [b for b in sh_blocks() if heredoc(b) is not None and "save()" not in b]
+    assert len(mine) == 1, f"expected one build machine block, found {len(mine)}"
+    return mine[0]
+
+
+@needs_bash_run
+def test_x8_the_build_machine_check_needs_the_service_values_and_uses_them(tmp_path):
+    box = Box(tmp_path)
+    text = build_block()
+    svc_home = box.root / "svc-home"
+    script = _put(
+        svc_home / ".config/rcm/scripts/rcm-ci.sh",
+        "#!/bin/bash\necho 'rcm-ci preflight: build machine path: nothing to check here'\n",
+    )
+    assert script.exists()
+
+    def fill(**values: str) -> Path:
+        out = text
+        for key, value in values.items():
+            out = re.sub(rf"^{key}=\S*", f'{key}="{value}"', out, count=1, flags=re.M)
+        return _put(box.root / "m16-build-check.sh", out, 0o644)
+
+    for label, values in (
+        ("nothing filled in", {}),
+        ("only HOME", {"SVC_HOME": str(svc_home)}),
+        ("only PATH", {"SVC_PATH": str(box.bin)}),
+    ):
+        r = box.run(fill(**values))
+        assert r.returncode != 0, f"{label}: the block ran with an unset placeholder"
+        assert "SVC_HOME" in r.stderr and "SVC_PATH" in r.stderr, r.stderr
+        assert "exit " not in r.stdout, f"{label}: it ran the check: {r.stdout}"
+    ok = box.run(fill(SVC_HOME=str(svc_home), SVC_PATH=str(box.bin)))
+    assert ok.returncode == 0, ok.stderr
+    assert ok.stdout.splitlines() == [
+        "rcm-ci preflight: build machine path: nothing to check here",
+        "exit 0",
+    ], ok.stdout
