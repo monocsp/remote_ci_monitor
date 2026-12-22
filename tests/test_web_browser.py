@@ -137,6 +137,12 @@ class Chrome:
         "--disable-extensions",
         "--hide-scrollbars",
         "--force-device-scale-factor=1",
+        # 키체인을 묻지 않는다(2026-12-22): 키체인이 없는 `HOME` 에서 Chrome 이 macOS 에 「Chrome」
+        # 키체인을 물어 SecurityAgent 대화상자가 빌드 머신 화면에 떴다. 앞은 맥에서 가짜 키체인을,
+        # 뒤는 리눅스에서 gnome-keyring · kwallet 대신 평문 저장소를 쓰게 한다(다른 곳에선 무시).
+        # tests/test_chrome_keychain.py 가 두 스위치가 늘 붙는지 잠근다.
+        "--use-mock-keychain",
+        "--password-store=basic",
     )
 
     def __init__(self, profile: Path, *, window: str):

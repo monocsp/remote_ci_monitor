@@ -11,16 +11,19 @@
 from __future__ import annotations
 
 import importlib.util
+import io
 import json
 import os
 import shutil
 import signal
 import subprocess
 import sys
+import tarfile
 import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import NamedTuple
 
 import pytest
 
@@ -259,10 +262,36 @@ def git(repo: Path, *args: str) -> str:
             for what, value in (("NAME", "t"), ("EMAIL", "t@example.com"))
         },
     }
+    # gc · maintenance 는 커밋마다 뒤에서 돌 수 있는 쓰는 쪽이다 — 시험 레포는 시험만 바꾼다
+    # (2026-12-22: 틀 레포의 `.git/objects` 폴더가 복사하는 사이 없어졌다)
+    quiet = ["-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "core.fsmonitor=false"]
     proc = subprocess.run(
-        ["git", "-C", str(repo), *args], env=env, capture_output=True, text=True, check=True
+        ["git", *quiet, "-C", str(repo), *args], env=env, capture_output=True, text=True, check=True
     )
     return proc.stdout.strip()
+
+
+def pack_tree(root: Path) -> bytes:
+    """폴더 하나를 모드 · 시각 그대로 메모리로 담는다."""
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tar:
+        tar.add(root, arcname=".")
+    return buf.getvalue()
+
+
+def unpack_tree(blob: bytes, dest: Path) -> None:
+    dest.mkdir(parents=True)
+    with tarfile.open(fileobj=io.BytesIO(blob)) as tar:
+        tar.extractall(dest, filter="fully_trusted")
+
+
+class Template(NamedTuple):
+    """`template` 픽스처가 주는 것. 앞의 셋은 예전 그대로고, `packed` 가 복사본의 원본이다."""
+
+    root: Path
+    green: dict[str, str]
+    sha: str
+    packed: bytes
 
 
 def put(path: Path, text: str, *, executable: bool = False) -> None:
@@ -448,8 +477,11 @@ class Checkout:
 
 
 @pytest.fixture(scope="module")
-def template(tmp_path_factory) -> tuple[Path, dict[str, str], str]:
-    """도구가 없는 첫 커밋 → origin/dev → README 만 고친 커밋 → 파일이 같은 HEAD, 그리고 대역들."""
+def template(tmp_path_factory) -> Template:
+    """도구가 없는 첫 커밋 → origin/dev → README 만 고친 커밋 → 파일이 같은 HEAD, 그리고 대역들.
+
+    만든 직후 한 번 메모리로 담는다. 시험마다 이 폴더를 다시 훑으면 그 사이 바뀐 것에 시험이 죽는다
+    (`shutil.Error ... .git/objects/7d`, 2026-12-22) — 복사본은 담은 바이트에서만 나온다."""
     root = tmp_path_factory.mktemp("rcm-ci")
     repo, bindir = root / "repo", root / "bin"
     put(repo / ".gitignore", ".venv/\ndist/\n")
@@ -489,14 +521,14 @@ def template(tmp_path_factory) -> tuple[Path, dict[str, str], str]:
         put(bindir / name, STUB_HEAD, executable=True)
     put(bindir / "venv/pytest", PYTEST_STUB, executable=True)
     put(bindir / "venv/python", VENV_PYTHON, executable=True)
-    return root, green, git(repo, "rev-parse", "HEAD")
+    return Template(root, green, git(repo, "rev-parse", "HEAD"), pack_tree(root))
 
 
 @pytest.fixture
-def ci(template, tmp_path: Path) -> Checkout:
-    root, green, sha = template
+def ci(template: Template, tmp_path: Path) -> Checkout:
+    green, sha = template.green, template.sha
     work = tmp_path / "w"
-    shutil.copytree(root, work)
+    unpack_tree(template.packed, work)
     put(work / "repo/dist/stale.whl", "")  # 지난 빌드의 휠은 smoke 로 가지 않는다
     return Checkout(repo=work / "repo", bin=work / "bin", green=dict(green), sha=sha)
 
