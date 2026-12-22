@@ -67,6 +67,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 import traceback
 import urllib.error
@@ -81,8 +82,10 @@ GH_TIMEOUT = 60.0
 PUBLIC_API = "https://api.github.com"
 #: 읽기 하나(연결 · 머리글 · 몸 전부)의 마감. 소켓 한 번의 시간 초과가 아니다
 PUBLIC_TIMEOUT = 60.0
-#: 한 번 실행의 익명 읽기 전부가 나눠 쓰는 시간 — 첫 읽기를 시작한 때부터 센다
+#: 한 계획(이 도구 프로세스 하나)의 익명 읽기 전부가 나눠 쓰는 시간 — 첫 읽기를 시작한 때부터 센다
 PUBLIC_TOTAL_TIMEOUT = 120.0
+#: 마감을 넘겨 버려진 스레드의 소켓은 마감보다 이만큼 더 기다린다 — 마감은 소켓이 아니라 바깥이 건다
+PUBLIC_SOCKET_GRACE = 5.0
 PUBLIC_CHUNK = 64 * 1024
 #: 한 번에 묻는 상태의 수. 이만큼 오면 뒤가 잘렸을 수 있다(쪽을 넘겨 읽지는 않는다)
 PUBLIC_PER_PAGE = 100
@@ -564,6 +567,47 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def _anonymous_get(request: urllib.request.Request, timeout: float) -> Any:
+    """요청 하나를 보내 몸을 읽고 JSON 으로 푼다. 틀리면 Unknown. 마감은 부르는 쪽이 바깥에서 건다.
+
+    `timeout` 은 소켓 한 번의 시간 초과일 뿐이다(마감이 아니다). 몸은 조각으로 읽어 크기를 센다 —
+    `read(n)` 은 n 바이트가 찰 때까지 돈다."""
+    parts: list[bytes] = []
+    size = 0
+    try:
+        opener = urllib.request.build_opener(_NoRedirect)
+        with opener.open(request, timeout=timeout) as response:
+            if response.status != 200:
+                raise Unknown(f"GitHub 이 거절했다(HTTP {response.status})")
+            while True:
+                chunk = response.read1(PUBLIC_CHUNK)
+                if not chunk:
+                    break
+                size += len(chunk)
+                if size > PUBLIC_MAX_BYTES:
+                    raise Unknown("GitHub 의 답이 너무 크다")
+                parts.append(chunk)
+    except urllib.error.HTTPError as error:
+        said = "답하지 않았다" if error.code >= 500 else "거절했다"
+        raise Unknown(f"GitHub 이 {said}(HTTP {error.code})") from None
+    except TimeoutError:
+        raise Unknown("GitHub 이 답하지 않았다(시간 초과)") from None
+    except urllib.error.URLError as error:
+        if isinstance(error.reason, TimeoutError):
+            raise Unknown("GitHub 이 답하지 않았다(시간 초과)") from None
+        raise Unknown(f"GitHub 이 답하지 않았다({type(error).__name__})") from None
+    except (OSError, http.client.HTTPException) as error:
+        raise Unknown(f"GitHub 이 답하지 않았다({type(error).__name__})") from None
+    try:
+        listed = json.loads(b"".join(parts))
+    except (ValueError, RecursionError):
+        raise Unknown("GitHub 의 답을 읽을 수 없다") from None
+    # 최신순으로 오는 한 쪽이 가득 차면 더 있을 수 있다 — 초록이 뒤에 묻혔는지 모르니 모름이다
+    if isinstance(listed, list) and len(listed) >= PUBLIC_PER_PAGE:
+        raise Unknown("상태가 너무 많아 한 쪽에 다 읽을 수 없다")
+    return listed
+
+
 def public_statuses(slug: str, clock: Callable[[], float] = time.monotonic) -> Callable[[str], Any]:
     """gh 도 토큰도 없이 공개 저장소의 상태를 읽는다. 무엇이 틀려도 Unknown 이다.
 
@@ -574,10 +618,13 @@ def public_statuses(slug: str, clock: Callable[[], float] = time.monotonic) -> C
     보면 `full` 이 되지만, 1분 안에 올라온 실패는 못 보고 그 전의 초록을 읽을 수 있다.
 
     시간에는 두 겹의 마감이 있다. 읽기 하나는 연결 · 머리글 · 몸을 합쳐 `PUBLIC_TIMEOUT` 초 안에
-    끝나야 하고(몸은 조각으로 읽어 조각마다 시계를 본다 — 소켓의 시간 초과는 조각마다 새로 시작해
-    한 바이트씩 흘리는 상대를 못 끊는다), 한 번 실행의 읽기 전부는 첫 읽기를 시작한 때부터
+    끝나야 하고, 한 계획(이 도구 프로세스 하나)의 읽기 전부는 첫 읽기를 시작한 때부터
     `PUBLIC_TOTAL_TIMEOUT` 초를 나눠 쓴다. 다 쓰면 다음 읽기는 요청 없이 Unknown 이다.
-    조각 하나를 기다리는 동안은 마감을 넘길 수 있다(최대 소켓 시간 초과 한 번).
+    마감은 읽는 쪽 바깥에서 건다 — 요청과 읽기는 읽기마다 새 데몬 스레드에서 돌고 부른 쪽은
+    그 스레드를 마감까지만 기다린다. 소켓의 시간 초과나 우리가 읽는 사이의 시계 확인은
+    `http.client` 안에서 한 바이트씩 흘리는 상태 줄 · 머리글을 끊지 못하기 때문이다. 마감을 넘기면
+    그 스레드의 결과는 버린다: 결과는 읽기마다 따로 둔 곳에 담기므로 늦게 온 답이 다음 읽기에
+    섞이지 않는다. 버려진 스레드는 소켓 시간 초과(마감 + `PUBLIC_SOCKET_GRACE`)에 스스로 끝난다.
     `clock` 은 단조 시계다.
     """
     first_read: list[float] = []
@@ -603,43 +650,24 @@ def public_statuses(slug: str, clock: Callable[[], float] = time.monotonic) -> C
                 "Cache-Control": "no-cache",
             },
         )
-        parts: list[bytes] = []
-        size = 0
-        try:
-            opener = urllib.request.build_opener(_NoRedirect)
-            with opener.open(request, timeout=deadline - started) as response:
-                if response.status != 200:
-                    raise Unknown(f"GitHub 이 거절했다(HTTP {response.status})")
-                while True:
-                    # read1 은 소켓을 한 번만 읽는다 — read(n) 은 n 바이트가 찰 때까지 돈다
-                    chunk = response.read1(PUBLIC_CHUNK)
-                    if not chunk:
-                        break
-                    size += len(chunk)
-                    if size > PUBLIC_MAX_BYTES:
-                        raise Unknown("GitHub 의 답이 너무 크다")
-                    parts.append(chunk)
-                    if clock() >= deadline:
-                        raise Unknown("GitHub 이 답하지 않았다(시간 초과)")
-        except urllib.error.HTTPError as error:
-            said = "답하지 않았다" if error.code >= 500 else "거절했다"
-            raise Unknown(f"GitHub 이 {said}(HTTP {error.code})") from None
-        except TimeoutError:
-            raise Unknown("GitHub 이 답하지 않았다(시간 초과)") from None
-        except urllib.error.URLError as error:
-            if isinstance(error.reason, TimeoutError):
-                raise Unknown("GitHub 이 답하지 않았다(시간 초과)") from None
-            raise Unknown(f"GitHub 이 답하지 않았다({type(error).__name__})") from None
-        except (OSError, http.client.HTTPException) as error:
-            raise Unknown(f"GitHub 이 답하지 않았다({type(error).__name__})") from None
-        try:
-            listed = json.loads(b"".join(parts))
-        except (ValueError, RecursionError):
-            raise Unknown("GitHub 의 답을 읽을 수 없다") from None
-        # 최신순으로 오는 한 쪽이 가득 차면 더 있을 수 있다 — 초록이 뒤에 묻혔는지 모르니 모름이다
-        if isinstance(listed, list) and len(listed) >= PUBLIC_PER_PAGE:
-            raise Unknown("상태가 너무 많아 한 쪽에 다 읽을 수 없다")
-        return listed
+        box: dict[str, Any] = {}  # 이 읽기의 결과만 담는다 — 스레드와 나누는 유일한 곳
+
+        def work() -> None:
+            try:
+                box["listed"] = _anonymous_get(request, deadline - started + PUBLIC_SOCKET_GRACE)
+            except Unknown as error:
+                box["error"] = error
+            except Exception as error:  # 무엇이 틀려도 Unknown 이다
+                box["error"] = Unknown(f"GitHub 이 답하지 않았다({type(error).__name__})")
+
+        worker = threading.Thread(target=work, daemon=True)
+        worker.start()
+        worker.join(timeout=max(0.0, deadline - clock()))
+        if "error" in box:
+            raise box["error"]
+        if "listed" in box:
+            return box["listed"]
+        raise Unknown("GitHub 이 답하지 않았다(시간 초과)")
 
     return read
 
