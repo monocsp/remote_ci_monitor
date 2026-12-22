@@ -84,6 +84,8 @@ PUBLIC_TIMEOUT = 60.0
 #: 한 번 실행의 익명 읽기 전부가 나눠 쓰는 시간 — 첫 읽기를 시작한 때부터 센다
 PUBLIC_TOTAL_TIMEOUT = 120.0
 PUBLIC_CHUNK = 64 * 1024
+#: 한 번에 묻는 상태의 수. 이만큼 오면 뒤가 잘렸을 수 있다(쪽을 넘겨 읽지는 않는다)
+PUBLIC_PER_PAGE = 100
 PUBLIC_MAX_BYTES = 4 * 1024 * 1024
 PUBLIC_SHA_RE = re.compile(r"[0-9a-f]{40}")
 #: 요청 주소에 들어가는 이름이라 ASCII 만 받고, 점뿐인 저장소 이름(`.` · `..`)은 받지 않는다
@@ -588,7 +590,7 @@ def public_statuses(slug: str, clock: Callable[[], float] = time.monotonic) -> C
         deadline = min(started + PUBLIC_TIMEOUT, budget_end)
         # 토큰은 어떤 환경 변수에 있어도 보내지 않는다 — 익명으로 묻는 것이 이 길의 뜻이다
         request = urllib.request.Request(
-            f"{PUBLIC_API}/repos/{slug}/commits/{sha}/statuses?per_page=100",
+            f"{PUBLIC_API}/repos/{slug}/commits/{sha}/statuses?per_page={PUBLIC_PER_PAGE}",
             headers={
                 "Accept": "application/vnd.github+json",
                 "X-GitHub-Api-Version": "2022-11-28",
@@ -625,9 +627,13 @@ def public_statuses(slug: str, clock: Callable[[], float] = time.monotonic) -> C
         except (OSError, http.client.HTTPException) as error:
             raise Unknown(f"GitHub 이 답하지 않았다({type(error).__name__})") from None
         try:
-            return json.loads(b"".join(parts))
+            listed = json.loads(b"".join(parts))
         except (ValueError, RecursionError):
             raise Unknown("GitHub 의 답을 읽을 수 없다") from None
+        # 최신순으로 오는 한 쪽이 가득 차면 더 있을 수 있다 — 초록이 뒤에 묻혔는지 모르니 모름이다
+        if isinstance(listed, list) and len(listed) >= PUBLIC_PER_PAGE:
+            raise Unknown("상태가 너무 많아 한 쪽에 다 읽을 수 없다")
+        return listed
 
     return read
 
