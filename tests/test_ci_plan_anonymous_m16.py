@@ -541,7 +541,8 @@ def test_r1_all_reads_of_one_run_share_a_total_budget(public, monkeypatch):
     now[0] += 99.0
     assert read(second) == [status()]  # 통제: 예산이 남은 읽기는 통과한다
     now[0] += 2.0
-    with pytest.raises(cp.Unknown, match="시간"):
+    # 요청을 보내 마감 0초로 끊긴 것이 아니라 예산이 다 찬 것으로 묻기 전에 멈춘다
+    with pytest.raises(cp.Unknown, match="읽기 시간을 다 썼다"):
         read(third)
     assert public.paths() == [
         f"/repos/{SLUG}/commits/{sha}/statuses?per_page=100" for sha in (first, second)
