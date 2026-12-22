@@ -267,7 +267,9 @@ When a command fails, the block stops at once and prints one line that starts wi
 wrong instead. Each step skips what is already there, so after you fix the cause you run the whole file
 again. A run that is cut off without a chance to print anything (Ctrl-C, a kill, a power cut) leaves the
 flag file `~/.local/share/rcm-m16-running`. While it is there the file refuses to start and tells you to
-run the rollback block below first; the rollback copes with a run that stopped at any point. Step 8
+run the rollback block below first; the rollback copes with a run that stopped at any point. Run the
+rollback before you install uv, rustup, node, gitleaks or Chrome by hand: a marker that a cut-off run
+left still says this order made that folder, and the rollback removes what the marker names. Step 8
 catches what is wrong.
 
 Every download goes into a temporary folder first. Before a step replaces anything of yours in
@@ -281,7 +283,12 @@ there. The rollback below acts on those markers and on nothing else.
 set -e
 set -E            # the ERR trap below also fires for a failure inside a function
 set -o pipefail   # a failure on the left of a pipe counts too; this block has no pipe left, the downloads go to files first
-SVC_PATH=/usr/local/bin:/usr/bin:/bin      # replace with the PATH the worker's service has
+SVC_PATH=REPLACE-ME                        # replace with the PATH the worker's service has: absolute entries, a colon between them
+case ":$SVC_PATH:" in
+  *::* | *:[!/]*)
+    echo "m16 install stopped: set SVC_PATH at the top of this file to the PATH of the worker's service first (every entry an absolute path)" >&2
+    exit 1 ;;
+esac
 MK=~/.local/share                          # the markers of this order live here: one file rcm-m16-made-<name> for each thing it made or saved
 BIN=~/.local/bin
 RUN="$MK/rcm-m16-running"                  # exists while a run is going; a run that is cut off leaves it behind
@@ -313,7 +320,7 @@ claim() {   # $@ = names in ~/.local/bin. Looks at all of them first (a stop lea
   done
 }
 save() {   # $1 = a name in ~/.local/bin. Puts a copy of what is yours next to it as <name>.pre-m16, once, and only when its marker says it was yours (had)
-  if [ "$(cat "$MK/rcm-m16-made-$1" 2>/dev/null)" != had ]; then return 0; fi
+  if [ "$(cat "$MK/rcm-m16-made-$1" 2>/dev/null || true)" != had ]; then return 0; fi
   if has "$1" && ! has "$1.pre-m16"; then
     rm -f "$BIN/$1.pre-m16.part"
     cp -pP "$BIN/$1" "$BIN/$1.pre-m16.part"   # the copy is written under another name and renamed, so a copy that exists is a whole one
@@ -365,15 +372,15 @@ if [ "$rc" != 0 ] && grep -q 'already exists' "$T/uv.err"; then   # uv met a pyt
   cat "$T/uv.err" >&2
 fi
 [ "$rc" = 0 ] || die "uv could not install Python 3.11 and 3.14 (its message is above); a python3.1x of yours is saved as <name>.pre-m16, the rollback puts it back"
-P311=$("$UV" python find 3.11)
-P314=$("$UV" python find 3.14)
+P311=$(trap - ERR; "$UV" python find 3.11) || die "uv found no Python 3.11 (its message is above)"
+P314=$(trap - ERR; "$UV" python find 3.14) || die "uv found no Python 3.14 (its message is above)"
 ln -sf "$P311" "$BIN/python3.11"
 ln -sf "$P314" "$BIN/python3.14"
 
 # 3. node: one pinned version, skipped when it is already that one. Step 2 put ~/.local/bin first, so an older system node does not win
 NV=22.22.3
 ND=~/.local/share/node
-if [ "$(node --version 2>/dev/null)" != "v$NV" ]; then
+if [ "$(node --version 2>/dev/null || true)" != "v$NV" ]; then   # a probe: no node yet is fine, so it ends in || true
   if [ ! -x "$ND/bin/node" ]; then
     if [ -e "$ND" ] || [ -L "$ND" ]; then die "$ND exists and is not node v$NV: move it away, run again"; fi
     get "https://nodejs.org/dist/v$NV/node-v$NV-linux-x64.tar.gz" "$T/node.tar.gz"
@@ -403,7 +410,7 @@ command -v cc > /dev/null || die "there is no C compiler (cc): cargo cannot link
 
 # 5. gitleaks: one pinned version, 8.19 or newer (older ones have no `gitleaks git`), skipped when it is already that one
 GV=8.30.1
-case "$(gitleaks version 2>/dev/null)" in
+case "$(gitleaks version 2>/dev/null || true)" in
   *"$GV"*) ;;
   *)
     get "https://github.com/gitleaks/gitleaks/releases/download/v$GV/gitleaks_${GV}_linux_x64.tar.gz" "$T/gitleaks.tar.gz"
@@ -419,7 +426,7 @@ CD=~/.local/share/chrome-for-testing
 npx --yes @puppeteer/browsers install chrome@$CFT --path "$CD" || die "the Chrome download failed"
 C=$CD/chrome/linux-$CFT/chrome-linux64/chrome
 [ -x "$C" ] || die "chrome is not at $C"
-deps=$(ldd "$C") || die "ldd could not read $C"
+deps=$(trap - ERR; ldd "$C") || die "ldd could not read $C"
 case "$deps" in *"not found"*) die "chrome needs libraries this machine lacks (see below): $deps" ;; esac
 "$C" --headless=new --no-sandbox --disable-gpu --dump-dom about:blank > /dev/null || die "chrome does not start"
 printf '#!/bin/sh\nexec "%s" "$@"\n' "$C" > "$T/google-chrome"
@@ -457,8 +464,12 @@ echo "exit $rc"
 - `set -e` stops the block at the first failed command, and the `ERR` trap (`set -E` makes it work inside
   the helper functions too) prints the `m16 install stopped:` line with the line number and the command.
   The checks the block makes itself, such as a missing file or a name you own, go through `die` and say
-  what is wrong. No line that carries a step is an `a && b` list, because under `set -e` a failing first
-  command of such a list does not stop the block. With `set -o pipefail`, a failed command on the left
+  what is wrong. A failing step prints one such line, and a run that ends well prints none. Two things
+  keep it so: a probe that may fail on a clean machine (`node --version` when there is no node yet) ends
+  in `|| true` inside its `$( )`, because a failing command substitution in a condition would run the
+  trap too; and a substitution whose failure stops the block starts with `trap - ERR;` and is followed
+  by `|| die`, so the stop line is printed once, by `die`. No line that carries a step is an `a && b`
+  list, because under `set -e` a failing first command of such a list does not stop the block. With `set -o pipefail`, a failed command on the left
   of a pipe would count too; the block has no pipe left, each download goes to a file first. The Chrome
   library check is a test on the `ldd` output, not a pipe into `grep`: it stops with one line when `ldd`
   prints `not found`, and passes when nothing is missing. A failed download stops the block before any
@@ -626,37 +637,48 @@ Go back in reverse. Nothing is lost: the statuses live on GitHub, and a new push
    made before stage 1), remove the `pools` line and the stage 2 keys you added, then
    `rcm reload --dry-run` and `rcm reload`. The dry run names `argv`, `pools` and, if stage 2 was on, the
    stage 2 keys. Do not only delete the `argv`: a preset without an `argv` does not load.
-2. On the Linux worker, run the block below in bash as the user the worker service runs as. It is safe
-   to run twice, and it is the way back from a run of the install file that was cut off at any point. It
-   acts only on the markers that are still there and removes each marker as it goes, so a second run
-   finds nothing to do.
+2. On the Linux worker, save the block below as a file, `m16-rollback.sh`, and run it with
+   `bash m16-rollback.sh` as the user the worker service runs as. It is safe to run twice, and it is the
+   way back from a run of the install file that was cut off at any point. It acts only on the markers
+   that are still there and removes each marker as it goes, so a second run finds nothing to do. If one
+   thing cannot be taken back (a folder it cannot remove, a copy it cannot move), the block says so,
+   keeps that thing's marker and the running flag, and ends with a non-zero exit code; the install file
+   keeps refusing to start. Fix the cause and run the block again.
 
 ```sh
 MK=~/.local/share
 BIN=~/.local/bin
+BAD=                                            # set when something could not be taken back; the block then ends non-zero and keeps the running flag
+left() { echo "rollback: could not take back $*" >&2; BAD=1; }
 for n in python3.11 python3.14 node npm npx gitleaks google-chrome; do
   m="$MK/rcm-m16-made-$n"
   [ -e "$m" ] || continue                       # this order did not touch it: leave it alone
-  s=$(cat "$m")
+  s=$(cat "$m") || { left "$m (it cannot be read)"; continue; }
+  ok=1
   if [ "$s" = new ]; then
-    rm -f "$BIN/$n"                             # nothing of yours was there: what stands there now is ours (or a link uv made)
+    rm -f "$BIN/$n" || ok=                      # nothing of yours was there: what stands there now is ours (or a link uv made)
   elif [ "$s" = had ]; then
     if [ -e "$BIN/$n.pre-m16" ] || [ -L "$BIN/$n.pre-m16" ]; then
-      mv -f "$BIN/$n.pre-m16" "$BIN/$n"         # the copy of what was yours goes back over the link; with no .pre-m16 yours was never replaced and stays
+      mv -f "$BIN/$n.pre-m16" "$BIN/$n" || ok=  # the copy of what was yours goes back over the link; with no .pre-m16 yours was never replaced and stays
     fi
   fi
-  rm -f "$BIN/$n.pre-m16.part"                  # a copy that was cut off
-  rm -f "$m"                                    # an empty marker (a write that was cut off) changes nothing and goes too
+  rm -f "$BIN/$n.pre-m16.part" || ok=           # a copy that was cut off
+  if [ -z "$ok" ]; then
+    left "$BIN/$n (its marker stays, so a second run tries again)"
+  else
+    rm -f "$m" || left "$m"                     # an empty marker (a write that was cut off) changes nothing and goes too
+  fi
 done
-drop() {   # $1 = a marker name, then folders: removes the folders and then the marker, only when the marker is there
+drop() {   # $1 = a marker name, then folders: removes the folders and then the marker, only when the marker is there and every folder went
   m="$MK/rcm-m16-made-$1"; shift
   [ -e "$m" ] || return 0
+  ok=1
   for d in "$@"; do
     if [ -e "$d" ] || [ -L "$d" ]; then
-      rm -r "$d" || { echo "could not remove $d: fix that, then run this block again"; return 0; }
+      rm -r "$d" || { left "$d (its marker stays, so a second run tries again)"; ok=; }
     fi
   done
-  rm -f "$m"
+  if [ -n "$ok" ]; then rm -f "$m" || left "$m"; fi
 }
 drop node-dir ~/.local/share/node ~/.local/share/node.m16-new
 drop chrome-dir ~/.local/share/chrome-for-testing
@@ -664,17 +686,22 @@ drop uv ~/.local/share/uv
 drop rust ~/.cargo ~/.rustup
 S=~/.config/rcm/scripts/rcm-ci.sh
 if [ -e "$MK/rcm-m16-made-script" ]; then
-  B=$(cat "$MK/rcm-m16-made-script")
-  rm -f "$S.new"
+  ok=1
+  B=$(cat "$MK/rcm-m16-made-script") || ok=       # an empty marker (a write that was cut off) leaves B empty and changes nothing
+  rm -f "$S.new" || ok=
   if [ "$B" = fresh ]; then
-    rm -f "$S"
+    rm -f "$S" || ok=
   elif [ -n "$B" ] && [ -f "$B" ]; then
-    mv -f "$B" "$S"
+    mv -f "$B" "$S" || ok=
   fi
-  if [ -n "$B" ] && [ "$B" != fresh ]; then rm -f "$B.part"; fi
-  rm -f "$MK/rcm-m16-made-script"
+  if [ -n "$B" ] && [ "$B" != fresh ]; then rm -f "$B.part" || ok=; fi
+  if [ -n "$ok" ]; then rm -f "$MK/rcm-m16-made-script" || left "$MK/rcm-m16-made-script"; else left "$S (its marker stays, so a second run tries again)"; fi
 fi
-rm -f "$MK/rcm-m16-running"
+if [ -n "$BAD" ]; then
+  echo "rollback is NOT complete: what is named above is still there. The running flag stays, so the install file still refuses to start. Fix the cause, then run this block again." >&2
+  exit 1
+fi
+rm -f "$MK/rcm-m16-running" || { echo "rollback: could not remove $MK/rcm-m16-running; remove it by hand" >&2; exit 1; }
 ```
 
    - A name in `~/.local/bin` goes by its marker (`rcm-m16-made-node`, `rcm-m16-made-gitleaks`,
