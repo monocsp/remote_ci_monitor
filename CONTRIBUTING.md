@@ -257,6 +257,14 @@ A missing tool or a wrong version ends the job with 75, `::rcm::fail::tools` and
 `cannot run rcm-ci here: <names>`. With a token the status is `error` · `rcm job N unavailable at tools`,
 never `failure`. The worker has no token, so nothing is posted there and the watcher posts the status.
 
+The coordinator checks one more thing, and not the script: the `requires` of the preset. For
+`rcm-ci` they are `git`, `node`, `gitleaks` and `gh`. The coordinator looks each name up on the service `PATH`
+(the `PATH` of the worker's service) before the job starts, and the `~/.local/bin` that the script adds to its own
+`PATH` does not count there. A name it does not find ends the job at once with
+`required tool <name> is missing`, before the launcher runs, and posts no status. The preset keeps one
+list for every machine, so the Linux worker needs a `gh` on that `PATH` too, although the Linux path
+never calls it and no login is needed (step 5). Step 8 of the install checks all four names.
+
 ### Install order on the Linux worker, eight steps
 
 Do this once, without root, as the user the worker service runs as. Save the block below as a file,
@@ -270,7 +278,7 @@ wrong instead. Each step skips what is already there, so after you fix the cause
 again. A run that is cut off without a chance to print anything (Ctrl-C, a kill, a power cut) leaves the
 flag file `~/.local/share/rcm-m16-running`. While it is there the file refuses to start and tells you to
 run the rollback block below first; the rollback copes with a run that stopped at any point. Run the
-rollback before you install uv, rustup, node, gitleaks or Chrome by hand: a marker that a cut-off run
+rollback before you install uv, rustup, node, gitleaks, gh or Chrome by hand: a marker that a cut-off run
 left still says this order made that folder, and the rollback removes what the marker names. Step 8
 catches what is wrong.
 
@@ -410,7 +418,7 @@ fi
 ~/.cargo/bin/cargo --version
 command -v cc > /dev/null || die "there is no C compiler (cc): cargo cannot link, and installing one needs root"
 
-# 5. gitleaks: one pinned version, 8.19 or newer (older ones have no `gitleaks git`), skipped when it is already that one
+# 5. gitleaks and gh. gitleaks: one pinned version, 8.19 or newer (older ones have no `gitleaks git`), skipped when it is already that one
 GV=8.30.1
 case "$(gitleaks version 2>/dev/null || true)" in
   *"$GV"*) ;;
@@ -420,6 +428,16 @@ case "$(gitleaks version 2>/dev/null || true)" in
     claim gitleaks; save gitleaks; install -m 755 "$T/gitleaks" "$BIN/gitleaks" ;;
 esac
 gitleaks version
+#    gh: the preset `requires` it by name, and only the name has to exist. The Linux path never calls gh and the worker has no
+#    token, so there is no `gh auth login`. One pinned release, skipped when a gh already runs (any version). The probe sits in an `if`,
+#    because a machine with no gh yet is fine
+GHV=2.108.0
+if ! gh --version > /dev/null 2>&1; then
+  get "https://github.com/cli/cli/releases/download/v$GHV/gh_${GHV}_linux_amd64.tar.gz" "$T/gh.tar.gz"
+  tar -xzf "$T/gh.tar.gz" -C "$T" "gh_${GHV}_linux_amd64/bin/gh" || die "the gh archive did not unpack"
+  claim gh; save gh; install -m 755 "$T/gh_${GHV}_linux_amd64/bin/gh" "$BIN/gh"
+fi
+gh --version
 
 # 6. Chrome: the exact version of Chrome for Testing named below, never a moving name. ~/.local/bin is touched last
 CFT=159.0.8154.112
@@ -446,8 +464,22 @@ grep -n -B1 -A3 '^\[\[repos\]\]' "$W" || echo "worker.toml has no [[repos]] entr
 #   then add the three [[repos]] lines from the head of examples/preset/linux-checks.toml to the end of the file
 #   and restart the worker service
 
-# 8. Check: the launcher text of the example with --preflight, run with the PATH the worker's service has.
-#    Every line must say ok (path and version) and the last line must be `exit 0`
+# 8. Check, with the PATH the worker's service has. First the names the preset `requires`: the coordinator looks each one up on that PATH
+#    before a job starts. The block puts its tools in ~/.local/bin and adds that folder to its own PATH, so a name that only
+#    ~/.local/bin has passes everywhere but there, and a job then ends at once with `required tool <name> is missing`.
+#    Then the launcher text of the example with --preflight. Every line must say ok (path and version) and the last line must be `exit 0`
+GAP=
+for n in git node gitleaks gh; do
+  if ! ( PATH="$SVC_PATH"; hash -r; command -v "$n" > /dev/null ); then
+    if [ -x "$BIN/$n" ]; then
+      echo "step 8: $n is only in $BIN, not on the service PATH: add $BIN to the PATH of the worker's service, restart the worker service, set SVC_PATH at the top of this file to that PATH, and run this file again" >&2
+    else
+      echo "step 8: $n is not on the service PATH: install it where the service finds it, or add its folder to the PATH of the worker's service" >&2
+    fi
+    GAP="$GAP $n"
+  fi
+done
+if [ -n "$GAP" ]; then die "step 8: the preset requires names that are not on the service PATH:$GAP"; fi
 L=$(cat <<'EOF'
 f="$HOME/.config/rcm/scripts/rcm-ci.sh"
 [ -f "$f" ] || { echo "::rcm::summary::rcm-ci.sh is not installed on this machine"; exit 75; }
@@ -481,9 +513,21 @@ echo "exit $rc"
 - No step edits the service `PATH`. The script puts `~/.local/bin` first and `~/.cargo/bin` before that.
   Step 8 runs under `env -i` with the service's `PATH`, so a tool that only your login shell has shows up
   there.
-- `requires` in the preset looks names up on the service `PATH`. If `node` or `gitleaks` is only in
-  `~/.local/bin`, `rcm machines` shows `tool_missing`. The versions are proven by step 8 and by nothing
-  else.
+- `requires` in the preset looks names up on the service `PATH`. If `node`, `gitleaks` or `gh` is only in
+  `~/.local/bin`, `rcm machines` shows `tool_missing`. Step 8 therefore looks up every name the
+  `rcm-ci` preset requires (`git`, `node`, `gitleaks` and `gh`) on the `PATH` you gave it, before it runs
+  the launcher. A name it finds only in `~/.local/bin` stops the block (the tools stay installed) and
+  tells you what to do: add `~/.local/bin` to the PATH of the worker's service, restart the worker
+  service, put that PATH into `SVC_PATH` at the top of the file, and run the file again. Write the
+  folder out as an absolute path; a `~` is not expanded in a service's `PATH`. A name found nowhere
+  stops it too, with its own line. The versions are proven by the launcher run in step 8 and by
+  nothing else.
+- `gh` is installed because the preset requires its name, and for nothing else. The Linux path of the
+  script never calls `gh` and the worker holds no token, so there is no `gh auth login` and nobody
+  needs to log in; the name only has to be found. Step 5 downloads one pinned release of the official
+  `cli/cli` archive for Linux amd64 over https (the node and gitleaks steps are amd64 only too) and
+  skips the step when a `gh` already runs, whatever its version. Like the other steps it makes no
+  checksum check; the pinned address is the only protection.
 - `claim` and `save` guard what is yours in `~/.local/bin`. `claim` first looks at all the names a step
   is about to make (three for node) and stops the block when one of yours has an older `<name>.pre-m16`
   next to it; nothing has been written or copied by then. Then it writes the marker
@@ -503,10 +547,10 @@ echo "exit $rc"
   out of the way and runs uv once more. Either way the rollback leaves no dangling link in
   `~/.local/bin`.
 - One marker per name in `~/.local/bin`: `rcm-m16-made-python3.11`, `rcm-m16-made-python3.14`,
-  `rcm-m16-made-node`, `rcm-m16-made-npm`, `rcm-m16-made-npx`, `rcm-m16-made-gitleaks` and
-  `rcm-m16-made-google-chrome`, each written before the link or file is made. A node that is already the
-  pinned version, or a gitleaks that is already that version, is not touched and gets no marker, so the
-  rollback leaves it alone. Folder markers are `rcm-m16-made-node-dir`, `rcm-m16-made-chrome-dir`,
+  `rcm-m16-made-node`, `rcm-m16-made-npm`, `rcm-m16-made-npx`, `rcm-m16-made-gitleaks`,
+  `rcm-m16-made-gh` and `rcm-m16-made-google-chrome`, each written before the link or file is made. A
+  node that is already the pinned version, a gitleaks that is already that version, or a `gh` that
+  already runs is not touched and gets no marker, so the rollback leaves it alone. Folder markers are `rcm-m16-made-node-dir`, `rcm-m16-made-chrome-dir`,
   `rcm-m16-made-uv` and `rcm-m16-made-rust`; `rcm-m16-made-script` holds `fresh`, or the name of the
   `.bak-` copy of the script you had.
 - The marker `~/.local/share/rcm-m16-made-uv` is written only when `~/.local/share/uv` did not exist
@@ -652,7 +696,7 @@ MK=~/.local/share
 BIN=~/.local/bin
 BAD=                                            # set when something could not be taken back; the block then ends non-zero and keeps the running flag
 left() { echo "rollback: could not take back $*" >&2; BAD=1; }
-for n in python3.11 python3.14 node npm npx gitleaks google-chrome; do
+for n in python3.11 python3.14 node npm npx gitleaks gh google-chrome; do
   m="$MK/rcm-m16-made-$n"
   [ -e "$m" ] || continue                       # this order did not touch it: leave it alone
   s=$(cat "$m") || { left "$m (it cannot be read)"; continue; }
@@ -707,12 +751,13 @@ rm -f "$MK/rcm-m16-running" || { echo "rollback: could not remove $MK/rcm-m16-ru
 ```
 
    - A name in `~/.local/bin` goes by its marker (`rcm-m16-made-node`, `rcm-m16-made-gitleaks`,
-     `rcm-m16-made-google-chrome`, and the same for the other four names), which says `had` or `new`.
+     `rcm-m16-made-gh`, `rcm-m16-made-google-chrome`, and the same for the other four names), which
+     says `had` or `new`.
      For `new`, nothing of yours was there, so whatever stands there now is removed: our link or file,
      or a link uv made. For `had`, the `<name>.pre-m16` copy the install made is moved back over it. That
      restores what was yours, content and link target. When there is no `.pre-m16`, the install was cut
-     off before it replaced yours, and yours is still in place. A node or a gitleaks that was already the pinned version has no marker
-     and stays.
+     off before it replaced yours, and yours is still in place. A node or a gitleaks that was already the pinned version, or a `gh` that
+     already ran, has no marker and stays.
    - `~/.local/share/node` (and `~/.local/share/node.m16-new`, the folder the unpack uses) and
      `~/.local/share/chrome-for-testing` go with their folder markers, `rcm-m16-made-node-dir` and
      `rcm-m16-made-chrome-dir`. If
