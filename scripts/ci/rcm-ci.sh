@@ -162,6 +162,7 @@ if [ "${1:-}" = --preflight ]; then
   # HOME 이 없으면 ~/.local/bin 을 둘 수 없다 — set -u 가 스크립트를 1 로 죽이게 두지 않고 75 로 말한다
   if [ -z "${HOME:-}" ]; then echo "rcm-ci preflight: HOME missing"; exit 75; fi
   TOOL_MODE=preflight
+  SMOKE_CMD=${RCM_CI_SMOKE_PYTHON:-python3.14}   # 잡이 묻는 것과 같은 명령(아래 SMOKE_PY)
   portable_path
   if [ -x "$HOME/.cargo/bin/cargo" ]; then PATH="$HOME/.cargo/bin:$PATH"; fi
   need_tools python3.11 git gitleaks env node python3.14 cargo cc chrome

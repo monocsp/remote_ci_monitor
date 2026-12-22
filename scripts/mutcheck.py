@@ -33244,6 +33244,17 @@ MUTANTS = (
         tests=(LM + "test_lc54_a_mutcheck_only_run_needs_node_22",),
     ),
     Mutant(
+        # --preflight 가 RCM_CI_SMOKE_PYTHON 을 읽지 않고 PATH 의 python3.14 만 묻는다(E34)
+        name="m16-ci-preflight-ignores-given-smoke-python",
+        path="scripts/ci/rcm-ci.sh",
+        old="  SMOKE_CMD=${RCM_CI_SMOKE_PYTHON:-python3.14}",
+        new="  SMOKE_CMD=python3.14",
+        tests=(
+            LM + "test_lc44_preflight_asks_the_given_smoke_interpreter_like_the_job",
+            LM + "test_lc44_preflight_accepts_a_given_smoke_interpreter_that_path_lacks",
+        ),
+    ),
+    Mutant(
         # python3.14 의 부 판을 보지 않는다
         name="m16-ci-python314-minor-unchecked",
         path="scripts/ci/rcm-ci.sh",
