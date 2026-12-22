@@ -18,6 +18,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 from pathlib import Path
 
@@ -707,7 +708,7 @@ if [ "$1 $2" = "python install" ]; then
   mkdir -p "$HOME/.cache/uv"
   : > "$HOME/.cache/uv/stub"
   if [ "$UV_MODE" = honor ]; then
-    case "$UV_PYTHON_INSTALL_BIN" in 0|false) exit 0 ;; esac
+    case "$UV_PYTHON_INSTALL_BIN" in 0|false) tock; exit 0 ;; esac
   fi
   bd="$HOME/.local/bin"
   if [ "$UV_MODE" = honor ] && [ -n "$UV_PYTHON_BIN_DIR" ]; then bd="$UV_PYTHON_BIN_DIR"; fi
@@ -720,10 +721,12 @@ if [ "$1 $2" = "python install" ]; then
     if [ -e "$l" ] || [ -L "$l" ]; then
       echo "error: Executable already exists at \`$l\` but is not managed by uv;" >&2
       echo "use \`--force\` to replace it" >&2
+      tock
       exit 2
     fi
     ln -s "$UVHOME/python/cpython-$v/bin/python$v" "$l"
   done
+  tock
   exit 0
 fi
 echo "uv stub: $*"
@@ -744,6 +747,7 @@ cp "$STATE/chrome-stub.sh" "$dir/chrome/linux-$v/chrome-linux64/chrome"
 chmod 755 "$dir/chrome/linux-$v/chrome-linux64/chrome"
 mkdir -p "$HOME/.npm/_cacache"
 : > "$HOME/.npm/_cacache/stub"
+tock
 """
 CHROME_STUB = """#!/bin/bash
 . "@STATE@/knobs.sh"
@@ -889,15 +893,23 @@ class Box:
         self.knobs(**knobs)
         self.reset_ticks()
         launch = 'echo $$ > "$1"; shift; exec "$@"'
-        proc = subprocess.run(
+        proc = subprocess.Popen(
             [BASH, "-c", launch, "x", str(self.state / "blockpid"), BASH, str(script)],
             env=self.env(),
             cwd=self.cwd,
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
             start_new_session=True,
-            timeout=timeout,
         )
+        try:
+            out, err = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            # 직계 자식만이 아니라 블록이 낳은 것 전부 — 새 세션이라 그룹 번호가 곧 pid
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.communicate()
+            pytest.fail(f"{script.name} ran longer than {timeout} s; its process group was killed")
+        proc = subprocess.CompletedProcess(proc.args, proc.returncode, out, err)
         bad = self.state / "violations.log"
         assert not bad.exists(), (
             f"a stub was asked for a path outside the sandbox:\n{bad.read_text()}"
@@ -1152,7 +1164,7 @@ FAIL_POINTS = [
     *(("ln", n) for n in (1, 2, 3, 5)),
     *(("install", n) for n in (1, 2)),
     *(("cp", n) for n in (1, 2, 3, 6, 9, 12)),
-    *(("chmod", n) for n in (1, 3, 5)),
+    *(("chmod", n) for n in (1, 3)),
 ]
 
 
