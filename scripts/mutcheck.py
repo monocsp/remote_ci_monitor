@@ -33312,8 +33312,8 @@ MUTANTS = (
         # 익명 읽기의 거절을 빈 목록으로 삼킨다 — 한 조상을 못 읽고도 다른 조상을 더 묻는다
         name="m16-plan-anonymous-error-not-full",
         path="tools/ci_plan.py",
-        old='            raise Unknown(f"GitHub 이 {said}(HTTP {error.code})") from None\n',
-        new="            return []\n",
+        old='        raise Unknown(f"GitHub 이 {said}(HTTP {error.code})") from None\n',
+        new="        return []\n",
         tests=(
             PM + "test_lc31_one_failed_read_ends_the_asking",
             PM + "test_lc31_an_anonymous_read_that_fails_is_full",
@@ -33393,12 +33393,23 @@ MUTANTS = (
     ),
     # ── M16 PR2 검토에서 더한 규칙(R1 R2 E5 E17) — 규칙 하나에 영구 변이 하나 ──
     Mutant(
-        # 읽기 하나의 전체 마감을 조각마다 보지 않는다 — 한 바이트씩 흘리는 상대가 읽기를 붙든다
+        # 읽기 스레드를 마감까지만 기다리지 않고 끝날 때까지 기다린다 — 흘리는 상대가 읽기를 붙든다
         name="m16-plan-anonymous-no-read-deadline",
         path="tools/ci_plan.py",
-        old="                    if clock() >= deadline:\n",
-        new="                    if False:\n",
-        tests=(PM + "test_r1_a_peer_that_drips_bytes_is_cut_off_by_the_total_deadline",),
+        old="        worker.join(timeout=max(0.0, deadline - clock()))\n",
+        new="        worker.join()\n",
+        tests=(
+            PM + "test_r1_a_peer_that_drips_bytes_is_cut_off_by_the_total_deadline",
+            PM + "test_n1_a_peer_that_drips_the_status_line_and_headers_is_cut_off",
+        ),
+    ),
+    Mutant(
+        # 읽기들이 결과 담는 곳을 나눈다 — 버려진 읽기의 늦은 답이 다음 읽기에 섞인다
+        name="m16-plan-anonymous-shares-the-result-holder",
+        path="tools/ci_plan.py",
+        old="box: dict[str, Any] = {}",
+        new='box: dict[str, Any] = read.__dict__.setdefault("box", {})',
+        tests=(PM + "test_n1_a_late_answer_of_an_abandoned_read_is_never_used_by_the_next_read",),
     ),
     Mutant(
         # 한 번 실행의 총 예산을 안 본다 — 읽기마다 새 60초가 생긴다
