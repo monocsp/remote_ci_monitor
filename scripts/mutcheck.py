@@ -41739,8 +41739,8 @@ MUTANTS = (
         # WM20 실기(2026-12-22) — 맥 찾기가 인터페이스마다 묻고 윈도우 광고가 주소 하나씩 싣는다
         name="wm20-unicast-answer-keeps-every-address",
         path="src/remote_ci_monitor/mdns.py",
-        old="            narrow = bool(legacy and prefer and winapi.IS_WINDOWS and prefer in self.ips_fn())\n",  # noqa: E501
-        new="            narrow = False\n",
+        old='                if one:\n                    only = {"only": one}\n',
+        new='                if False:\n                    only = {"only": one}\n',
         tests=(
             "tests/test_m17_wm20_every_interface.py::test_wm20_the_answer_handle_builds_for_a_unicast_asker_names_the_address_that_reaches_it",
         ),
@@ -41759,8 +41759,8 @@ MUTANTS = (
         # WM20 실기(2026-12-22) — 맥 찾기가 인터페이스마다 묻고 윈도우 광고가 주소 하나씩 싣는다
         name="wm20-discover-drops-the-second-network-answer",
         path="src/remote_ci_monitor/mdns.py",
-        old="                more = tuple(ip for ip in f.ips if ip not in prev.ips)\n",
-        new="                more = ()\n",
+        old="                    if ip not in prev.ips\n",
+        new="                    if False\n",
         tests=(
             "tests/test_m17_wm20_every_interface.py::test_wm20_answers_on_two_networks_for_one_server_are_merged_not_dropped",
         ),
@@ -41803,6 +41803,166 @@ MUTANTS = (
         new="            elif callable(payload) and winapi.IS_WINDOWS:\n",
         tests=(
             "tests/test_m17_wm20_every_interface.py::test_wm20_a_unicast_answer_to_the_same_pc_is_not_steered_to_an_interface",
+        ),
+    ),
+    Mutant(
+        # WM20 1라운드 검토(2026-12-22)
+        name="wm20-unicast-copy-goes-to-every-interface",
+        path="src/remote_ci_monitor/mdns.py",
+        old='        if target in ipaddress.ip_network(f"{one.address}/{one.prefix}", strict=False):\n',  # noqa: E501
+        new="        if True:\n",  # noqa: E501
+        tests=(
+            "tests/test_m17_wm20_every_interface.py::test_wm20_a_lan_asker_gets_one_copy_from_the_wifi_interface_only",
+        ),
+    ),
+    Mutant(
+        # WM20 1라운드 검토(2026-12-22)
+        name="wm20-unicast-copy-uses-tunnel-kinds",
+        path="src/remote_ci_monitor/mdns.py",
+        old="one.address not in usable or one.kind in skipped or not",  # noqa: E501
+        new="one.address not in usable or False or not",  # noqa: E501
+        tests=(
+            "tests/test_m17_wm20_every_interface.py::test_wm20_a_tunnel_or_virtual_kind_interface_never_carries_a_unicast_copy",
+        ),
+    ),
+    Mutant(
+        # WM20 1라운드 검토(2026-12-22)
+        name="wm20-unknown-prefix-is-on-link",
+        path="src/remote_ci_monitor/mdns.py",
+        old="or not 1 <= one.prefix <= 32:",  # noqa: E501
+        new="or False:",  # noqa: E501
+        tests=(
+            "tests/test_m17_wm20_every_interface.py::test_wm20_an_interface_whose_prefix_is_unknown_is_not_on_link",
+        ),
+    ),
+    Mutant(
+        # WM20 1라운드 검토(2026-12-22)
+        name="wm20-unicast-fallback-drops-the-first-address",
+        path="src/remote_ci_monitor/mdns.py",
+        old="                one = prefer if prefer in ours else (ours[0] if ours else None)\n",  # noqa: E501
+        new="                one = prefer if prefer in ours else None\n",  # noqa: E501
+        tests=(
+            "tests/test_m17_wm20_every_interface.py::test_wm20_an_asker_on_no_interface_and_no_known_route_gets_the_first_address_only",
+        ),
+    ),
+    Mutant(
+        # WM20 1라운드 검토(2026-12-22)
+        name="wm20-unicast-fallback-sends-the-full-list",
+        path="src/remote_ci_monitor/mdns.py",
+        old="                one = prefer if prefer in ours else (ours[0] if ours else None)\n",  # noqa: E501
+        new="                one = None\n",  # noqa: E501
+        tests=(
+            "tests/test_m17_wm20_every_interface.py::test_wm20_an_asker_on_no_interface_gets_one_routed_send_with_the_route_address",
+        ),
+    ),
+    Mutant(
+        # WM20 1라운드 검토(2026-12-22)
+        name="wm20-response-for-an-interface-reads-the-list",
+        path="src/remote_ci_monitor/mdns.py",
+        old="            ips = [only]  # 주소 목록은 읽지 않는다\n",  # noqa: E501
+        new="            list(self.ips_fn())\n            ips = [only]\n",  # noqa: E501
+        tests=(
+            "tests/test_m17_wm20_every_interface.py::test_wm20_an_answer_for_one_interface_does_not_read_the_address_list",
+        ),
+    ),
+    Mutant(
+        # WM20 1라운드 검토(2026-12-22)
+        name="wm20-send-lets-a-build-failure-kill-the-thread",
+        path="src/remote_ci_monitor/mdns.py",
+        old="        except Exception as e:  # noqa: BLE001 — 답을 만들다 무엇이 나와도 응답기 스레드는 산다\n",  # noqa: E501
+        new="        except ZeroDivisionError as e:  # noqa: BLE001\n",  # noqa: E501
+        tests=(
+            "tests/test_m17_wm20_every_interface.py::test_wm20_a_failure_that_is_not_an_oserror_while_building_an_answer_keeps_the_thread",
+        ),
+    ),
+    Mutant(
+        # WM20 1라운드 검토(2026-12-22)
+        name="wm20-discover-merges-unusable-addresses",
+        path="src/remote_ci_monitor/mdns.py",
+        old='                    and pick.usable_ip(ip, from_loopback=source.startswith("127."))\n',  # noqa: E501
+        new="                    and True\n",  # noqa: E501
+        tests=(
+            "tests/test_m17_wm20_every_interface.py::test_wm20_a_merged_answer_does_not_bring_in_addresses_nobody_can_use",
+        ),
+    ),
+    Mutant(
+        # WM20 1라운드 검토(2026-12-22)
+        name="wm20-multicast-answer-is-one-payload-for-every-interface",
+        path="src/remote_ci_monitor/mdns.py",
+        old="        return lambda ip: self._own_address_response(ip) if ip else out\n",  # noqa: E501
+        new="        return lambda ip: out\n",  # noqa: E501
+        tests=(
+            "tests/test_m17_wm20_every_interface.py::test_wm20_an_answer_to_a_multicast_query_is_per_interface_too",
+        ),
+    ),
+    Mutant(
+        # WM20 1라운드 검토(2026-12-22)
+        name="wm20-unicast-without-a-send-has-no-fallback",
+        path="src/remote_ci_monitor/mdns.py",
+        old="            if not sent:\n",  # noqa: E501
+        new="            if False:\n",  # noqa: E501
+        tests=(
+            "tests/test_m17_wm20_every_interface.py::test_wm20_an_on_link_interface_that_cannot_send_falls_back_to_the_routed_send",
+        ),
+    ),
+    Mutant(
+        # WM20 1라운드 검토(2026-12-22)
+        name="wm20-nearest-first-ignores-the-same-subnet",
+        path="src/remote_ci_monitor/mdns.py",
+        old='        return 0 if ip == source else 1 if ip.rsplit(".", 1)[0] == net else 2\n',  # noqa: E501
+        new="        return 0 if ip == source else 2\n",  # noqa: E501
+        tests=(
+            "tests/test_m17_wm20_every_interface.py::test_wm20_an_address_on_the_same_subnet_wins_when_the_source_is_not_one_of_them",
+        ),
+    ),
+    Mutant(
+        # WM20 1라운드 검토(2026-12-22)
+        name="wm20-sockaddr-family-read-from-the-wrong-byte",
+        path="src/remote_ci_monitor/mdns.py",
+        old="    family = raw[1] if bsd else int.from_bytes(raw[:2], sys.byteorder)\n",  # noqa: E501
+        new="    family = raw[0] if bsd else int.from_bytes(raw[:2], sys.byteorder)\n",  # noqa: E501
+        tests=(
+            "tests/test_m17_wm20_every_interface.py::test_wm20_a_sockaddr_is_read_in_the_layout_of_its_platform",
+        ),
+    ),
+    Mutant(
+        # WM20 1라운드 검토(2026-12-22)
+        name="wm20-multicast-flag-has-the-other-platforms-value",
+        path="src/remote_ci_monitor/mdns.py",
+        old="IFF_MULTICAST = 0x8000 if _BSD_LIKE else 0x1000\n",  # noqa: E501
+        new="IFF_MULTICAST = 0x1000 if _BSD_LIKE else 0x8000\n",  # noqa: E501
+        tests=(
+            "tests/test_m17_wm20_every_interface.py::test_wm20_the_interface_flags_have_the_values_of_this_platform",
+        ),
+    ),
+    Mutant(
+        # WM20 1라운드 검토(2026-12-22)
+        name="wm20-running-flag-is-not-needed",
+        path="src/remote_ci_monitor/mdns.py",
+        old="IFF_RUNNING = 0x40\n",  # noqa: E501
+        new="IFF_RUNNING = 0x0\n",  # noqa: E501
+        tests=(
+            "tests/test_m17_wm20_every_interface.py::test_wm20_an_interface_must_be_up_and_running_and_multicast_to_be_asked",
+        ),
+    ),
+    Mutant(
+        # WM20 1라운드 검토(2026-12-22)
+        name="wm20-bsd-detection-is-off",
+        path="src/remote_ci_monitor/mdns.py",
+        old='_BSD_LIKE = sys.platform == "darwin" or "bsd" in sys.platform\n',  # noqa: E501
+        new="_BSD_LIKE = False\n",  # noqa: E501
+        tests=(
+            "tests/test_m17_wm20_every_interface.py::test_wm20_the_real_getifaddrs_rows_have_the_loopback_with_its_flag",
+        ),
+    ),
+    Mutant(
+        # WM20 1라운드 검토(2026-12-22)
+        name="wm20-ifaddrs-list-is-freed-only-on-success",
+        path="src/remote_ci_monitor/mdns.py",
+        old="    finally:\n        libc.freeifaddrs(head)\n    return rows\n",  # noqa: E501
+        new="    except ZeroDivisionError:\n        pass\n    libc.freeifaddrs(head)\n    return rows\n",  # noqa: E501
+        tests=(
+            "tests/test_m17_wm20_every_interface.py::test_wm20_the_real_getifaddrs_list_is_freed_even_when_reading_a_row_fails",
         ),
     ),
 )
