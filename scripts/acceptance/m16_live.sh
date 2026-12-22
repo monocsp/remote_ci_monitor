@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # M16 PR1 실기 — docs/m16-workplan.md §7.1 의 LC4 · LC9 (live) 두 행.
 #   LC4 : 풀 `linux` 의 워커를 kill -9 하면 잡은 유예(disconnect_grace_seconds) 뒤 `lost` 가 되고,
-#         `rcm wait --job N` 은 종료 3 이며, 워커가 다시 와도 잡은 `lost` 그대로다(`succeeded` 가 되지 않는다).
+#         `rcm wait --job N` 은 종료 3 이며, 워커가 다시 오고 끊긴 잡의 프로세스가 끝난 뒤에도 잡은 `lost`
+#         그대로다(`succeeded` 가 되지 않고 종료 코드 · 요약 · 끝난 시각도 그대로이며, 늦은 결과는 있다면 `late_result` 에만 보인다).
 #   LC9 : `supersede = "all"` · `concurrency_group = "rcm-ci"` · `concurrency_scope = "host"` ·
 #         `placement = "any-capable"` 프리셋을 같은 ref 로 두 번(그 사이에 새 커밋) 내면 첫 잡은
 #         `cancelled`(`cancelled_by = superseded`, `superseded_by` = 둘째 잡)이고 둘째 잡은 `running` 이며
@@ -52,7 +53,7 @@ usage() {
 
 steps_table() {
   cat <<'EOF'
-LC4|live|run_lc4|워커 kill -9 → 유예 뒤 lost · rcm wait --job 종료 3 · 워커가 돌아와도 lost 그대로
+LC4|live|run_lc4|워커 kill -9 → 유예 뒤 lost · rcm wait --job 종료 3 · 워커가 돌아오고 잡의 프로세스가 끝나도 lost 그대로
 LC9|live|run_lc9|supersede=all 로 같은 ref 를 두 번 → 첫 잡 cancelled(superseded_by 둘째) · 둘째 running 은 풀 linux 워커
 EOF
 }
@@ -135,7 +136,7 @@ url = "$BARE"
 [[presets]]
 name = "lc4"
 pool = "$POOL"
-argv = ["sh", "-c", 'echo ::rcm::step::long; echo \$\$ > "\$RCM_MARK_DIR/\$RCM_JOB_ID.pid"; exec sleep $PRESET_SLEEP']
+argv = ["sh", "-c", 'echo ::rcm::step::long; echo \$\$ > "\$RCM_MARK_DIR/\$RCM_JOB_ID.pid"; i=0; while [ \$i -lt $PRESET_SLEEP ] && [ ! -e "\$RCM_MARK_DIR/\$RCM_JOB_ID.go" ]; do i=\$((i+1)); sleep 1; done']
 timeout_seconds = 600
 [presets.env]
 RCM_MARK_DIR = "$MARKS"
@@ -276,15 +277,27 @@ cleanup() {
 
 # ── LC4 ─────────────────────────────────────────────────────────────────
 
+# 잡이 적어 둔 pid 의 프로세스가 끝났는가 — 시작 시각을 적어 둔 것(note_marks)과 달라졌거나 없으면 끝난 것이다
+orphan_gone() { # orphan_gone <pid> <적어 둔 시작 시각>
+  [ "$(proc_start "$1")" != "$2" ]
+}
+
 run_lc4() {
-  local job code state again
+  local job code pidf pid rec i ended
+  local state code_before code_after exit_after done_before done_after late
   job=$(submit lc4)
   [ -n "$job" ] || { verdict LC4 UNKNOWN "the job was not submitted (out/submit.err)"; return 0; }
   if ! wait_field "$job" state running 60; then
     verdict LC4 UNKNOWN "job #$job never ran on the $POOL worker"
     return 0
   fi
+  pidf="$MARKS/$job.pid"
+  for i in $(seq 1 50); do [ -s "$pidf" ] && break; sleep 0.2; done
+  [ -s "$pidf" ] || { verdict LC4 UNKNOWN "the job never wrote its pid file ($pidf)"; return 0; }
   note_marks
+  pid=$(cat "$pidf")
+  rec=$(cat "$pidf.start" 2>/dev/null || true)
+  [ -n "$rec" ] || { verdict LC4 UNKNOWN "could not record the start time of the job's process"; return 0; }
   lp signal --dir "$B" --name worker --sig KILL --expect-config "$WCONF" >>"$OUT/signal.txt" 2>&1 ||
     { verdict LC4 UNKNOWN "could not signal the worker (out/signal.txt)"; return 0; }
   log "LC4 worker killed; waiting for the grace of ${G}s"
@@ -294,14 +307,35 @@ run_lc4() {
   fi
   code=0
   client wait --job "$job" >"$OUT/lc4-wait.txt" 2>&1 || code=$?
+  code_before=$(job_field "$job" summary_code)
+  done_before=$(job_field "$job" finished_at)
   worker_start || { verdict LC4 UNKNOWN "the worker did not come back (out/worker.start)"; return 0; }
-  sleep 8
+  # 끊긴 잡의 프로세스는 아직 자고 있다 — 워커가 돌아온 지금 끝나게 해서 「늦게 온 결과」가
+  # 생길 수 있는 상황을 만든다. 프로세스가 끝나고도 몇 초를 더 기다린 뒤에 잡을 읽는다
+  : >"$MARKS/$job.go"
+  ended=no
+  for i in $(seq 1 60); do
+    if orphan_gone "$pid" "$rec"; then ended=yes; break; fi
+    sleep 0.5
+  done
+  if [ "$ended" != yes ]; then
+    verdict LC4 UNKNOWN "the orphaned job process $pid did not end after the worker came back"
+    return 0
+  fi
+  log "LC4 the orphaned job process ended; reading the job after $((T + 2))s"
+  sleep $((T + 2))
   state=$(job_field "$job" state)
-  again=$(job_field "$job" summary_code)
-  if [ "$code" = 3 ] && [ "$state" = lost ]; then
-    verdict LC4 PASS "job #$job lost after the grace · rcm wait exit 3 · still $state ($again) after the worker came back"
+  code_after=$(job_field "$job" summary_code)
+  exit_after=$(job_field "$job" exit_code)
+  done_after=$(job_field "$job" finished_at)
+  late=$(job_field "$job" late_result.outcome)
+  # 잡의 결과는 `lost` 그대로고 늦게 온 결과가 있어도 `late_result` 에만 보인다: 상태 · 종료 코드 ·
+  # 요약 · 끝난 시각이 그대로다(서버는 같은 세션의 늦은 finish 만 받는다 — 새 워커는 새 세션이라 보통 none)
+  if [ "$code" = 3 ] && [ "$state" = lost ] && [ -z "$exit_after" ] &&
+    [ "$code_after" = "$code_before" ] && [ "$done_after" = "$done_before" ]; then
+    verdict LC4 PASS "job #$job lost after the grace · rcm wait exit 3 · still $state ($code_after, no exit code) after the worker came back and its process ended · late_result: ${late:-none}"
   else
-    verdict LC4 FAIL "rcm wait exit $code (want 3) · state after the worker came back: $state (want lost)"
+    verdict LC4 FAIL "rcm wait exit $code (want 3) · after the worker came back and the process ended: state=$state (want lost) exit_code='$exit_after' (want empty) summary_code=$code_after (was $code_before) finished_at=$done_after (was $done_before) late_result=${late:-none}"
   fi
 }
 
