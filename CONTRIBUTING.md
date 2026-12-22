@@ -80,6 +80,8 @@ where the time is the last full run that included the Rust tests (read from the 
 that time is not green. `RCM_REQUIRE_RUST=1` stays on, so a machine without cargo still fails where
 Rust is needed, and the changed-file check of the mutation set (below) still runs its Rust mutants.
 
+**The job log lists the slowest tests.** The first pytest run of a full or documents-only plan ends with pytest's own table of the 40 slowest phases that took 2 seconds or more (`--durations=40 --durations-min=2.0`; setup and teardown count too). The rerun below does not print it, and no status text or summary changes.
+
 **A failed test runs once more.** When pytest ends with exit code 1 and at most 5 tests failed
 (`RCM_CI_RERUN_MAX`), only those tests run again (`--lf --lfnf=none`; the cache is in the job's
 temporary folder). A green rerun keeps the step green, and the log and the status say which tests
