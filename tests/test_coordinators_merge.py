@@ -386,6 +386,7 @@ def test_review1_med2_a_marker_that_already_exists_is_found_before_the_service_i
     assert write_marker_new(srv.cfg.data_dir, {"v": 1, "kind": "merge", "id": "old"})
     merge(srv)
     srv.app.tick_merge()
+    assert srv.knock.calls == []  # 틱을 시작할 때 이미 있는 표식은 두드리기 전에 멈춘다(S7)
     assert srv.services.words("bootstrap") == []
     assert srv.retired_calls == []
     assert not worker_config_path(srv.cfg).exists()
@@ -394,9 +395,9 @@ def test_review1_med2_a_marker_that_already_exists_is_found_before_the_service_i
 def test_review1_med2_a_marker_that_appears_during_the_knock_is_found_before_the_service_is_touched(
     srv,
 ):
-    # `tick_merge` already returns early for a marker that exists when the tick starts (S7), so
-    # that case never reaches `_join`. A marker that shows up while the knock waits for the
-    # approval does: `_join` must find it before it writes the config or starts the service.
+    # 틱을 시작할 때 이미 있는 표식은 `tick_merge` 가 먼저 멈추므로(S7) `_join` 에 닿지 않는다.
+    # 두드림이 승낙을 기다리는 사이에 생긴 표식은 닿는다 — `_join` 이 설정을 쓰거나 서비스를
+    # 올리기 전에 그것을 찾아야 한다.
     from remote_ci_monitor.handover import write_marker_new
 
     def other_main_wins():
