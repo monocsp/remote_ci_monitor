@@ -1374,6 +1374,8 @@ def web_page(live: Live, report: Report) -> None:
             page.write_text(GPU_PAGE, encoding="utf-8")
             drawing = live.spawn(
                 [chrome, "--headless=new", "--no-first-run", "--force_high_performance_gpu"]
+                # 키체인 · 지갑을 묻지 않는다(tests/test_chrome_keychain.py 가 이 줄을 잠근다)
+                + ["--use-mock-keychain", "--password-store=basic"]
                 + [f"--user-data-dir={live.base / 'chrome'}", page.as_uri()],
                 env=None,
                 stdout=subprocess.DEVNULL,

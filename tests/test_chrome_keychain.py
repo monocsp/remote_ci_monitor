@@ -57,7 +57,8 @@ def _python_files():
                 yield path
 
 
-def _launch_marker_files() -> list[str]:
+def _launch_marker_files(also: tuple[str, ...] = ()) -> list[str]:
+    """Chrome 명령줄의 표지를 리터럴로 든 파일. `also` 를 주면 그 문자열들도 리터럴로 든 파일만."""
     found = []
     for path in _python_files():
         if path == Path(__file__).resolve():
@@ -75,7 +76,9 @@ def _launch_marker_files() -> list[str]:
                 if isinstance(e, ast.Constant) and isinstance(e.value, str)
             }
             if literals & set(LAUNCH_MARKERS):
-                found.append(str(path.relative_to(ROOT)))
+                source = path.read_text(encoding="utf-8")
+                if all(f'"{flag}"' in source for flag in also):
+                    found.append(path.relative_to(ROOT).as_posix())
                 break
     return found
 
@@ -83,7 +86,12 @@ def _launch_marker_files() -> list[str]:
 def test_only_the_harness_builds_a_chrome_command_line():
     """Chrome 명령줄을 만드는 곳이 하나 더 생기면(그 곳은 위 검사가 못 본다) 여기서 빨개진다.
     하네스에 기대거나, 이 시험에 그 곳을 더하고 같은 두 스위치를 싣는다."""
-    assert _launch_marker_files() == ["tests/test_web_browser.py"]
+    # scripts/acceptance/m5y_live.py 는 Windows 에서 GPU 를 바쁘게 하려고 그 PC 의 Chrome 이나
+    # Edge 를 하네스 없이 띄운다(M5y 실기). 하네스에 기댈 수 없는 곳이라 여기 적고 같은 두 스위치를
+    # 싣게 한다.
+    known = ["tests/test_web_browser.py", "scripts/acceptance/m5y_live.py"]
+    assert _launch_marker_files() == known
+    assert _launch_marker_files(also=KEYCHAIN_FLAGS) == known
 
 
 def test_every_chrome_subclass_extends_the_harness_flags():
