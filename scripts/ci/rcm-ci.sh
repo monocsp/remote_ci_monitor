@@ -30,7 +30,151 @@
 # RCM_CI_RERUN_MAX(기본 5)개 이하일 때, 그 시험만 `--lf` 로 다시 돌려 초록이면 초록이다. 상태 설명에
 # `reran N flaky: 이름` 이 남아 흔들리는 시험이 보인다. 다시 돌아도 빨가면 빨갛다. 첫 실행에서 tests/conftest.py 의
 # 세션 가드(slow 표식 없는 느린 시험 · 쓸모없는 doc_readers 줄)가 어긴 것이 있으면 다시 돌지 않는다.
+#
+# 두 기기가 이 파일을 돌린다(M16 · 결정 753): 빌드 머신(맥미니)과 Linux 워커. 이 파일이 둘의 정본이다.
+#   빌드 머신 길  uname 이 Linux 가 아니거나 RCM_CI_PYTHON 을 받았다 — 지금까지 하던 그대로다.
+#   Linux 길      uname 이 Linux 이고 RCM_CI_PYTHON 이 비었다 — umask 022 · PATH 맨 앞 ~/.local/bin ·
+#                 python3.11 · python3.14 를 PATH 에서 찾고 Chrome 을 찾아 RCM_CHROME 으로 내보낸다.
+#   Linux 길은 단계마다 필요한 도구와 판을 먼저 본다. 모자라면 ::rcm::fail::tools 를 남기고 75 로 끝낸다
+#   (상태는 failure 가 아니라 error · unavailable at tools). 75 는 코드가 아니라 기기의 문제라는 뜻이다.
+#   75 로 끝나는 곳은 이 파일에 셋이다: 도구 검사, 토큰을 못 읽는 mutcheck=only 판, --preflight 에서 모자란 도구.
+#   (HOME 이 없는 Linux 길도 도구 검사의 한 가지다 — 잡은 ::rcm::fail::tools 와 요약 `HOME`, --preflight 는 `HOME missing`.)
+#   (설치된 사본이 없을 때 75 를 내는 것은 실행기 쪽이다.)
+#   --preflight 는 잡 없이 이 기기를 점검한다: 도구마다 한 줄, 모두 있으면 0, 모자라면 75. 빌드 머신 길에서는
+#   한 줄만 말하고 0 이다. 잡은 인자 없이 돌므로 --preflight 는 잡에 보이지 않는다.
+#   빌드 머신 길이 전과 다른 것은 셋뿐이다: uname 을 한 번 부른다, --preflight 를 받는다, 토큰을 못 읽는
+#   mutcheck=only 가 아무것도 올리지 않고 0 이 아니라 75 로 끝난다. 그 밖의 단계 · 상태 문구 · 실패 1 은 그대로다.
 set -uo pipefail
+# ── 어느 길인가(M16 · 결정 753) ──
+# Linux 길은 uname 이 정확히 Linux 라고 답하고 RCM_CI_PYTHON 이 비었을 때만 탄다. uname 이 없거나 실패하면
+# 빌드 머신 길이다 — 「Darwin 이 아니면 Linux」로 쓰지 않는다(모르면 지금까지 하던 대로).
+UNAME_S=$(uname -s 2>/dev/null) || UNAME_S=""
+PORTABLE=0
+if [ "$UNAME_S" = Linux ] && [ -z "${RCM_CI_PYTHON:-}" ]; then PORTABLE=1; fi
+# 사용자 폴더의 도구(uv 가 까는 python3.11 · node 따위)를 서비스의 PATH 앞에 둔다(결정 772). 이 줄은 파일에 한 번만 둔다
+portable_path() { export PATH="$HOME/.local/bin:$PATH"; }
+
+# ── 도구 검사(M16 · 결정 767) ── Linux 길에서만 부른다. 빠진 도구는 문자열 TOOLS_BAD 에 모은다(bash 3.2 는 빈 배열을
+# set -u 로 펼치면 죽는다). 도구를 실행하는 것은 판을 묻는 한 번뿐이고 git · env · cargo · cc · Chrome 은 찾기만 한다.
+VERSION_RE='([0-9]+)\.([0-9]+)\.([0-9]+)'
+# 아래 한 줄은 tests/test_web_browser.py 의 CHROME_NAMES 와 같아야 한다(LC47 이 이 줄을 읽는다) — 줄 끝에 말을 달지 않는다
+CHROME_NAMES=(google-chrome google-chrome-stable chromium chromium-browser)
+TOOLS_BAD=""        # 요약에 댈 항목들, ", " 로 잇는다
+TOOLS_DONE=" "      # 이미 통과해 로그 줄을 남긴 이름들
+TOOL_MODE=run       # run | preflight
+SMOKE_CMD=python3.14  # python3.14 검사가 묻는 명령(사람이 준 RCM_CI_SMOKE_PYTHON 이 있으면 그 값)
+V1=0 V2=0 V3=0 TOOL_VERSION=""
+
+find_chrome() {     # CHROME_NAMES 가운데 PATH 에서 처음 찾은 것의 경로. 없으면 1
+  local n p
+  for n in "${CHROME_NAMES[@]}"; do
+    p=$(command -v "$n" 2>/dev/null) || continue
+    [ -n "$p" ] && { printf '%s' "$p"; return 0; }
+  done
+  return 1
+}
+
+read_version() {    # "$@" = 판을 묻는 명령. 처음 나오는 숫자.숫자.숫자 를 V1 V2 V3 TOOL_VERSION 에 둔다. 못 읽으면 1
+  local out
+  out=$("$@" 2>&1 </dev/null) || return 1
+  [[ $out =~ $VERSION_RE ]] || return 1
+  V1=$((10#${BASH_REMATCH[1]})) V2=$((10#${BASH_REMATCH[2]})) V3=$((10#${BASH_REMATCH[3]}))
+  TOOL_VERSION="$V1.$V2.$V3"
+}
+
+tool_version_ok() { # $1 = 이름 — 글자가 아니라 숫자로 견준다
+  case "$1" in
+    python3.11) [ "$V1" -eq 3 ] && [ "$V2" -eq 11 ] ;;
+    python3.14) [ "$V1" -eq 3 ] && [ "$V2" -eq 14 ] ;;
+    node)       [ "$V1" -eq 22 ] ;;
+    gitleaks)   [ "$V1" -gt 8 ] || { [ "$V1" -eq 8 ] && [ "$V2" -ge 19 ]; } ;;
+  esac
+}
+
+tool_ok() {         # $1 이름, $2 경로, $3 판(없으면 빈 글)
+  if [ "$TOOL_MODE" = preflight ]; then
+    echo "rcm-ci preflight: $1 ok $2${3:+ $3}"
+  else
+    case "$TOOLS_DONE" in *" $1 "*) ;; *) echo "rcm-ci: $1 from PATH: $2${3:+ ($3)}"; TOOLS_DONE="$TOOLS_DONE$1 " ;; esac
+  fi
+  return 0
+}
+
+tool_bad() {        # $1 이름, $2 요약 항목, $3 preflight 줄의 꼬리(앞 공백 포함, 없으면 빈 글)
+  TOOLS_BAD="$TOOLS_BAD${TOOLS_BAD:+, }$2"
+  if [ "$TOOL_MODE" = preflight ]; then echo "rcm-ci preflight: $1 missing$3"; fi
+  return 0
+}
+
+check_tool() {      # $1 = python3.11 | python3.14 | node | gitleaks | git | env | cargo | cc | chrome
+  local name=$1 cmd=$1 path want=""
+  if [ "$name" = chrome ]; then
+    if path=$(find_chrome); then
+      export RCM_CHROME="$path"
+      tool_ok chrome "$path" ""
+    else
+      tool_bad chrome chrome ""
+    fi
+    return 0
+  fi
+  [ "$name" = python3.14 ] && cmd=$SMOKE_CMD
+  path=$(command -v "$cmd" 2>/dev/null) || path=""
+  if [ -z "$path" ]; then tool_bad "$name" "$name" ""; return 0; fi
+  case "$name" in
+    git|cargo|cc) tool_ok "$name" "$path" ""; return 0 ;;
+    env)
+      # 이름이 아니라 같은 파일인지 본다 — 시스템의 env 를 uv 같은 것이 가린 PATH 를 잡는다
+      if [ "$path" -ef /usr/bin/env ] || [ "$path" -ef /bin/env ]; then
+        tool_ok env "$path" ""
+      else
+        tool_bad env env " $path (needs /usr/bin/env or /bin/env)"
+      fi
+      return 0 ;;
+    python3.11) want=3.11.x; read_version "$path" -I -c 'import sys; print("%d.%d.%d" % sys.version_info[:3])' ;;
+    python3.14) want=3.14.x; read_version "$path" -I -c 'import sys; print("%d.%d.%d" % sys.version_info[:3])' ;;
+    node)       want=22.x;   read_version "$path" --version ;;
+    gitleaks)   want=8.19+;  read_version "$path" version ;;
+  esac
+  if [ $? -ne 0 ]; then    # esac 바로 뒤여야 한다 — 위 read_version 의 상태다
+    tool_bad "$name" "$name version unreadable (needs $want)" " $path version unreadable (needs $want)"
+  elif ! tool_version_ok "$name"; then
+    tool_bad "$name" "$name $TOOL_VERSION (needs $want)" " $path $TOOL_VERSION (needs $want)"
+  else
+    tool_ok "$name" "$path" "$TOOL_VERSION"
+  fi
+  return 0
+}
+
+need_tools() { local name; for name; do check_tool "$name"; done; }   # 인자 없이 부르지 않는다
+
+tools_gate() {      # 빠진 것이 있으면 여기서 75 로 끝난다(결정 767). post 는 아래에서 정의되지만 부를 때는 이미 있다
+  [ -n "$TOOLS_BAD" ] || return 0
+  echo "::rcm::fail::tools"
+  echo "::rcm::summary::cannot run rcm-ci here: $TOOLS_BAD"
+  post error "rcm job ${RCM_JOB_ID:-?} unavailable at tools"
+  exit 75
+}
+
+# ── 설치 점검(--preflight) ── 잡 없이 이 기기가 Linux 길을 돌릴 수 있는지만 본다. git 도 gh 도 부르지 않고
+# 임시 폴더도 만들지 않으며 체크아웃 밖에서 돈다. 빌드 머신 길에서는 할 것이 없다.
+if [ "${1:-}" = --preflight ]; then
+  if [ "$UNAME_S" != Linux ]; then echo "rcm-ci preflight: build machine path: nothing to check here"; exit 0; fi
+  # HOME 이 없으면 ~/.local/bin 을 둘 수 없다 — set -u 가 스크립트를 1 로 죽이게 두지 않고 75 로 말한다
+  if [ -z "${HOME:-}" ]; then echo "rcm-ci preflight: HOME missing"; exit 75; fi
+  TOOL_MODE=preflight
+  SMOKE_CMD=${RCM_CI_SMOKE_PYTHON:-python3.14}   # 잡이 묻는 것과 같은 명령(아래 SMOKE_PY)
+  portable_path
+  if [ -x "$HOME/.cargo/bin/cargo" ]; then PATH="$HOME/.cargo/bin:$PATH"; fi
+  need_tools python3.11 git gitleaks env node python3.14 cargo cc chrome
+  [ -z "$TOOLS_BAD" ] || exit 75
+  exit 0
+fi
+# 잡도 같다: Linux 길은 HOME 이 없으면 PATH 를 못 만든다. 상태를 올릴 길(git · gh)도 그 앞이라 요약만 남기고 75 로 끝낸다
+if [ "$PORTABLE" = 1 ] && [ -z "${HOME:-}" ]; then
+  echo "::rcm::fail::tools"
+  echo "::rcm::summary::cannot run rcm-ci here: HOME"
+  exit 75
+fi
 REPO_SLUG="monocsp/remote_ci_monitor"
 CONTEXT="rcm/ci"
 MUTCHECK_MODE="${RCM_CI_MUTCHECK:-${RCM_INPUT_MUTCHECK:-changed}}"
@@ -40,6 +184,14 @@ SHA=$(git rev-parse HEAD)
 # 두 인터프리터는 시험(tests/test_rcm_ci_script.py)이 대역으로 바꿀 수 있게 변수로 둔다
 PY="${RCM_CI_PYTHON:-/opt/homebrew/bin/python3.11}"
 SMOKE_PY="${RCM_CI_SMOKE_PYTHON:-/opt/homebrew/bin/python3.14}"
+# Linux 길: 인터프리터는 PATH 에서 이름으로 찾는다. 파일 권한은 022(결정 755) — Linux 길에만 건다
+if [ "$PORTABLE" = 1 ]; then
+  umask 022
+  portable_path
+  PY=python3.11
+  if [ -z "${RCM_CI_SMOKE_PYTHON:-}" ]; then SMOKE_PY=python3.14; fi
+  SMOKE_CMD=$SMOKE_PY
+fi
 # 잡마다 자기 임시 폴더 — 같은 맥미니의 다른 시험(세션 · 에이전트)과 /tmp 를 나눠 쓰다 부딪히지 않게.
 # 경로는 짧게 둔다(유닉스 소켓 경로 길이 제한)
 export TMPDIR=$(mktemp -d /tmp/rcmci.XXXXXX)
@@ -437,6 +589,20 @@ settle() {  # $1 = 올린 성공의 설명
   return 0
 }
 
+# 무엇을 돌릴지 알기 전에 첫 줄의 도구를 본다. 빠졌으면 코드가 아니라 기기의 문제이므로 failure 가 아니라 75 로 끝낸다
+if [ "$PORTABLE" = 1 ]; then
+  need_tools python3.11 git gitleaks env
+  # 변이 시험만 도는 판도 node 를 본다 — mutcheck.py 에 node 로 도는 변이가 있다
+  if [ "$MUTCHECK_MODE" = only ]; then need_tools node chrome cargo cc; fi
+  tools_gate
+fi
+# 변이 시험만 도는 판은 결과를 rcm/mutcheck 로 올리는 것이 일의 전부다. 토큰을 못 읽으면 올릴 수 없으니
+# 시험을 돌리기 전에 75 로 끝낸다(결정 756 — 전에는 아무것도 올리지 않고 0 으로 끝나 초록처럼 보였다).
+# 시험 삼아 돌린 판(RCM_TRIAL=1)은 애초에 올리지 않으므로 그대로 둔다. 두 길 모두에 적용된다
+if [ "$MUTCHECK_MODE" = only ] && [ "${RCM_TRIAL:-}" != 1 ] && ! token >/dev/null; then
+  echo "::rcm::summary::cannot post rcm/mutcheck: no gh token on this machine"
+  exit 75
+fi
 post pending "rcm job ${RCM_JOB_ID:-?} running"
 step venv      "$PY" -m venv .venv
 step deps      .venv/bin/python -m pip install -q --upgrade pip
@@ -465,6 +631,7 @@ if [ "$MUTCHECK_MODE" = only ]; then
 fi
 ask_plan
 printf '== plan %s · %s\n' "$PLAN" "$REASON"
+if [ "$PORTABLE" = 1 ] && [ "$PLAN" != reuse ]; then need_tools node python3.14; tools_gate; fi
 if [ "$PLAN" != reuse ]; then
   step ruff      .venv/bin/ruff check .
   step format    .venv/bin/ruff format --check .
@@ -478,6 +645,12 @@ if [ "$PLAN" != reuse ]; then
       echo "== rust skipped · $RUST_REASON"
     else
       echo "== rust runs · $RUST_REASON"
+    fi
+    # Chrome 은 웹 브라우저 시험이, cargo 와 cc 는 Rust 시험과 변이 시험이 쓴다
+    if [ "$PORTABLE" = 1 ]; then
+      if [ "$RUST_SKIPPED" != 1 ] || [ "$MUTCHECK_MODE" = changed ] || [ "$MUTCHECK_MODE" = on ]; then need_tools cargo cc; fi
+      need_tools chrome
+      tools_gate
     fi
   fi
   if [ "$PLAN" = docs ]; then

@@ -426,6 +426,7 @@ RA = "tests/test_run_again_m11.py::"
 WR = "tests/test_worker_tree_routes_m11.py::"
 TC = "tests/test_tree_cache_m11.py::"
 HB = "tests/test_web_browser_handover.py::"
+LM = "tests/test_rcm_ci_linux_m16.py::"
 
 MUTANTS = (
     # ── M14 PR1 — rcm check --preset · --json (docs/m14-workplan.md §7.2) ──
@@ -32961,6 +32962,329 @@ MUTANTS = (
         old="    mode = stat.S_IMODE(st.st_mode) & 0o777  # mutcheck: m15-skills-mode-high-bits-kept\n",  # noqa: E501
         new="    mode = stat.S_IMODE(st.st_mode) & 0o7777\n",
         tests=("tests/test_skills_refresh_m15.py::test_rq70d_high_mode_bits_are_not_carried",),
+    ),
+    # ── M16 PR1 — rcm-ci.sh 의 Linux 길 (docs/m16-workplan.md §7.2) ──
+    Mutant(
+        # 도구가 모자란데 75 가 아니라 1 로 끝낸다 — 기기의 문제가 코드 실패로 읽힌다
+        name="m16-ci-tools-missing-exits-1",
+        path="scripts/ci/rcm-ci.sh",
+        old='  post error "rcm job ${RCM_JOB_ID:-?} unavailable at tools"\n  exit 75\n}',
+        new='  post error "rcm job ${RCM_JOB_ID:-?} unavailable at tools"\n  exit 1\n}',
+        tests=(LM + "test_lc21_a_missing_tool_ends_75_and_names_it",),
+    ),
+    Mutant(
+        # 모자란 도구 가운데 첫 것만 요약에 적는다
+        name="m16-ci-tools-names-not-listed",
+        path="scripts/ci/rcm-ci.sh",
+        old='cannot run rcm-ci here: $TOOLS_BAD"',
+        new='cannot run rcm-ci here: ${TOOLS_BAD%%, *}"',
+        tests=(LM + "test_lc21_every_missing_tool_of_a_stage_is_named",),
+    ),
+    Mutant(
+        # reuse 판도 node 와 python3.14 를 요구한다
+        name="m16-ci-tools-reuse-needs-full-tools",
+        path="scripts/ci/rcm-ci.sh",
+        old='[ "$PORTABLE" = 1 ] && [ "$PLAN" != reuse ]; then need_tools node',
+        new='[ "$PORTABLE" = 1 ]; then need_tools node',
+        tests=(LM + "test_lc21_a_missing_tool_ends_75_and_names_it",),
+    ),
+    Mutant(
+        # RCM_CI_PYTHON 이 가리키는 파일이 없으면 Linux 길로 돌아선다 — 준 값을 조용히 바꾼다
+        name="m16-ci-set-python-falls-back",
+        path="scripts/ci/rcm-ci.sh",
+        old='&& [ -z "${RCM_CI_PYTHON:-}" ]; then PORTABLE=1',
+        new='&& { [ -z "${RCM_CI_PYTHON:-}" ] || [ ! -e "$RCM_CI_PYTHON" ]; }; then PORTABLE=1',
+        tests=(LM + "test_lc25_a_given_interpreter_is_never_replaced",),
+    ),
+    Mutant(
+        # python3.11 의 부 판을 보지 않는다
+        name="m16-ci-python-minor-unchecked",
+        path="scripts/ci/rcm-ci.sh",
+        old='    python3.11) [ "$V1" -eq 3 ] && [ "$V2" -eq 11 ] ;;',
+        new="    python3.11) true ;;",
+        tests=(
+            LM + "test_lc26_the_wrong_python_minor_is_75",
+            LM + "test_lc44_preflight_says_the_found_and_the_needed_version",
+        ),
+    ),
+    Mutant(
+        # uname 을 보지 않고 RCM_CI_PYTHON 이 비면 Linux 길이다 — 맥미니가 Linux 길을 탄다
+        name="m16-ci-linux-path-also-on-darwin",
+        path="scripts/ci/rcm-ci.sh",
+        old='if [ "$UNAME_S" = Linux ] && [ -z',
+        new="if [ -z",
+        tests=(
+            LM + "test_lc33_lc39_no_python_given_is_still_the_mac_path_unless_uname_says_linux",
+        ),
+    ),
+    Mutant(
+        # Darwin 이 아니면 Linux 로 읽는다 — uname 이 실패한 기기가 Linux 길을 탄다
+        name="m16-ci-linux-path-when-uname-fails",
+        path="scripts/ci/rcm-ci.sh",
+        old='if [ "$UNAME_S" = Linux ] && [ -z',
+        new='if [ "$UNAME_S" != Darwin ] && [ -z',
+        tests=(
+            LM + "test_lc33_lc39_no_python_given_is_still_the_mac_path_unless_uname_says_linux",
+        ),
+    ),
+    Mutant(
+        # 도구 75 가 error 상태를 올리지 않는다 — 커밋이 pending 에 머문다
+        name="m16-ci-tools-error-not-posted",
+        path="scripts/ci/rcm-ci.sh",
+        old='  post error "rcm job ${RCM_JOB_ID:-?} unavailable at tools"\n',
+        new="",
+        tests=(LM + "test_lc48_a_tools_75_with_a_token_ends_on_error",),
+    ),
+    Mutant(
+        # 찾은 Chrome 을 RCM_CHROME 으로 내보내지 않는다
+        name="m16-ci-chrome-not-exported",
+        path="scripts/ci/rcm-ci.sh",
+        old='      export RCM_CHROME="$path"\n',
+        new='      RCM_CHROME="$path"\n',
+        tests=(LM + "test_lc46_chrome_is_found_by_name_and_exported",),
+    ),
+    Mutant(
+        # --preflight 가 아무 도구도 보지 않고 0 으로 끝난다
+        name="m16-ci-preflight-checks-nothing",
+        path="scripts/ci/rcm-ci.sh",
+        old="  need_tools python3.11 git gitleaks env node python3.14 cargo cc chrome\n",
+        new="  :\n",
+        tests=(LM + "test_lc44_preflight_names_the_one_missing_tool",),
+    ),
+    Mutant(
+        # 빌드 머신 길의 --preflight 가 한 줄도 말하지 않는다
+        name="m16-ci-preflight-mac-line-missing",
+        path="scripts/ci/rcm-ci.sh",
+        old='echo "rcm-ci preflight: build machine path: nothing to check here"; exit 0',
+        new="exit 0",
+        tests=(LM + "test_lc45_preflight_on_the_build_machine_path",),
+    ),
+    Mutant(
+        # Linux 길이 umask 를 걸지 않는다
+        name="m16-ci-umask-022-removed",
+        path="scripts/ci/rcm-ci.sh",
+        old="  umask 022\n",
+        new="",
+        tests=(LM + "test_lc23_umask_is_022_only_on_the_linux_path",),
+    ),
+    Mutant(
+        # umask 022 를 두 길 모두에 건다 — 빌드 머신의 파일 권한이 바뀐다
+        name="m16-ci-umask-on-mac-path",
+        path="scripts/ci/rcm-ci.sh",
+        old='if [ "$PORTABLE" = 1 ]; then\n  umask 022\n',
+        new='umask 022\nif [ "$PORTABLE" = 1 ]; then\n',
+        tests=(LM + "test_lc23_umask_is_022_only_on_the_linux_path",),
+    ),
+    Mutant(
+        # 토큰 없는 변이 시험 전용 판이 75 로 끝나지 않고 0 으로 끝난다
+        name="m16-ci-mutcheck-only-silent-green",
+        path="scripts/ci/rcm-ci.sh",
+        old=(
+            'if [ "$MUTCHECK_MODE" = only ] && [ "${RCM_TRIAL:-}" != 1 ]'
+            " && ! token >/dev/null; then"
+        ),
+        new="if false; then",
+        tests=(LM + "test_lc6_a_status_only_run_that_cannot_post_is_75",),
+    ),
+    Mutant(
+        # 시험 삼아 돌린 변이 전용 판도 토큰이 없으면 75 로 끝난다
+        name="m16-ci-trial-mutcheck-only-exits-75",
+        path="scripts/ci/rcm-ci.sh",
+        old='&& [ "${RCM_TRIAL:-}" != 1 ] && ! token >/dev/null; then',
+        new="&& ! token >/dev/null; then",
+        tests=(LM + "test_lc52_a_trial_status_only_run_without_a_token_is_still_0",),
+    ),
+    Mutant(
+        # Rust 를 건너뛰면 변이 시험이 돌아도 cargo 를 보지 않는다
+        name="m16-ci-tools-cargo-unchecked-when-mutcheck-runs",
+        path="scripts/ci/rcm-ci.sh",
+        old=(
+            'if [ "$RUST_SKIPPED" != 1 ] || [ "$MUTCHECK_MODE" = changed ]'
+            ' || [ "$MUTCHECK_MODE" = on ]; then need_tools cargo cc; fi'
+        ),
+        new='if [ "$RUST_SKIPPED" != 1 ]; then need_tools cargo cc; fi',
+        tests=(LM + "test_lc54_cargo_is_needed_whenever_mutcheck_runs",),
+    ),
+    Mutant(
+        # Chrome 이름 목록이 브라우저 시험의 목록과 어긋난다
+        name="m16-ci-chrome-names-drift",
+        path="scripts/ci/rcm-ci.sh",
+        old="CHROME_NAMES=(google-chrome google-chrome-stable chromium chromium-browser)\n",
+        new="CHROME_NAMES=(google-chrome google-chrome-stable chromium)\n",
+        tests=(LM + "test_lc47_the_chrome_names_are_the_browser_tests_names",),
+    ),
+    Mutant(
+        # ~/.local/bin 을 PATH 맨 앞이 아니라 맨 뒤에 붙인다
+        name="m16-ci-local-bin-appended-last",
+        path="scripts/ci/rcm-ci.sh",
+        old='export PATH="$HOME/.local/bin:$PATH"',
+        new='export PATH="$PATH:$HOME/.local/bin"',
+        tests=(LM + "test_lc60_the_users_bin_comes_before_the_system_path",),
+    ),
+    Mutant(
+        # node 의 큰 판을 보지 않는다
+        name="m16-ci-node-major-unchecked",
+        path="scripts/ci/rcm-ci.sh",
+        old='    node)       [ "$V1" -eq 22 ] ;;',
+        new="    node)       true ;;",
+        tests=(
+            LM + "test_lc61_node_and_gitleaks_versions_are_checked",
+            LM + "test_lc44_preflight_says_the_found_and_the_needed_version",
+        ),
+    ),
+    Mutant(
+        # gitleaks 의 최소 판을 보지 않는다
+        name="m16-ci-gitleaks-min-unchecked",
+        path="scripts/ci/rcm-ci.sh",
+        old='    gitleaks)   [ "$V1" -gt 8 ] || { [ "$V1" -eq 8 ] && [ "$V2" -ge 19 ]; } ;;',
+        new="    gitleaks)   true ;;",
+        tests=(
+            LM + "test_lc61_node_and_gitleaks_versions_are_checked",
+            LM + "test_lc44_preflight_says_the_found_and_the_needed_version",
+        ),
+    ),
+    Mutant(
+        # 판을 읽지 못한 도구를 통과시킨다
+        name="m16-ci-version-unreadable-passes",
+        path="scripts/ci/rcm-ci.sh",
+        old="  [[ $out =~ $VERSION_RE ]] || return 1\n",
+        new="  [[ $out =~ $VERSION_RE ]] || { V1=22 V2=19 V3=0 TOOL_VERSION=unknown; return 0; }\n",
+        tests=(LM + "test_lc61_node_and_gitleaks_versions_are_checked",),
+    ),
+    Mutant(
+        # cargo 만 보고 cc 는 보지 않는다
+        name="m16-ci-cc-unchecked",
+        path="scripts/ci/rcm-ci.sh",
+        old="then need_tools cargo cc; fi",
+        new="then need_tools cargo; fi",
+        tests=(LM + "test_lc62_cc_is_needed_where_cargo_is",),
+    ),
+    Mutant(
+        # 첫 줄의 도구에서 env 를 뺀다 — 가린 env 를 못 잡는다
+        name="m16-ci-env-shadow-unchecked",
+        path="scripts/ci/rcm-ci.sh",
+        old="  need_tools python3.11 git gitleaks env\n",
+        new="  need_tools python3.11 git gitleaks\n",
+        tests=(LM + "test_lc64_a_shadowing_env_is_75_in_every_plan",),
+    ),
+    # ── M16 PR1 · 리뷰 라운드 2 — 지킴이마다 변이 하나 ──
+    Mutant(
+        # Rust 시험이 돌 때 cargo · cc 를 보지 않는다 — 변이 시험이 도는 판만 본다
+        name="m16-ci-tools-cargo-unchecked-when-rust-runs",
+        path="scripts/ci/rcm-ci.sh",
+        old=(
+            'if [ "$RUST_SKIPPED" != 1 ] || [ "$MUTCHECK_MODE" = changed ]'
+            ' || [ "$MUTCHECK_MODE" = on ]; then need_tools cargo cc; fi'
+        ),
+        new=(
+            'if [ "$MUTCHECK_MODE" = changed ] || [ "$MUTCHECK_MODE" = on ];'
+            " then need_tools cargo cc; fi"
+        ),
+        tests=(LM + "test_lc62_cargo_and_cc_are_needed_because_the_rust_tests_run",),
+    ),
+    Mutant(
+        # HOME 이 없는 잡이 75 로 끝나지 않고 set -u 로 1 에 죽는다
+        name="m16-ci-home-unset-job-not-75",
+        path="scripts/ci/rcm-ci.sh",
+        old='if [ "$PORTABLE" = 1 ] && [ -z "${HOME:-}" ]; then',
+        new="if false; then",
+        tests=(LM + "test_lc21_a_job_without_home_is_75",),
+    ),
+    Mutant(
+        # HOME 이 없는 --preflight 가 75 로 말하지 않고 1 에 죽는다
+        name="m16-ci-home-unset-preflight-not-75",
+        path="scripts/ci/rcm-ci.sh",
+        old='  if [ -z "${HOME:-}" ]; then echo "rcm-ci preflight: HOME missing"; exit 75; fi\n',
+        new="",
+        tests=(LM + "test_lc44_preflight_without_home_is_75",),
+    ),
+    Mutant(
+        # 도구가 빠진 --preflight 가 75 가 아니라 0 으로 끝난다
+        name="m16-ci-preflight-missing-exits-0",
+        path="scripts/ci/rcm-ci.sh",
+        old='  [ -z "$TOOLS_BAD" ] || exit 75\n',
+        new="  :\n",
+        tests=(LM + "test_lc44_preflight_names_the_one_missing_tool",),
+    ),
+    Mutant(
+        # full 판이 Chrome 을 보지 않는다 — 브라우저 시험이 이상한 곳에서 빨개진다
+        name="m16-ci-tools-chrome-unchecked-on-full",
+        path="scripts/ci/rcm-ci.sh",
+        old="      need_tools chrome\n",
+        new="",
+        tests=(LM + "test_lc46_none_of_the_four_names_is_75_on_a_full_run",),
+    ),
+    Mutant(
+        # 변이 시험만 도는 판이 chrome · cargo · cc 를 하나도 보지 않는다
+        name="m16-ci-tools-mutcheck-only-needs-nothing",
+        path="scripts/ci/rcm-ci.sh",
+        old='  if [ "$MUTCHECK_MODE" = only ]; then need_tools node chrome cargo cc; fi\n',
+        new="",
+        tests=(
+            LM + "test_lc54_a_mutcheck_only_run_needs_cargo_and_cc",
+            LM + "test_lc54_a_mutcheck_only_run_without_chrome_is_75",
+            LM + "test_lc54_a_mutcheck_only_run_needs_node_22",
+        ),
+    ),
+    Mutant(
+        # 변이 시험만 도는 판이 cc 를 보지 않는다
+        name="m16-ci-tools-mutcheck-only-cc-unchecked",
+        path="scripts/ci/rcm-ci.sh",
+        old="then need_tools node chrome cargo cc; fi",
+        new="then need_tools node chrome cargo; fi",
+        tests=(LM + "test_lc54_a_mutcheck_only_run_needs_cargo_and_cc",),
+    ),
+    Mutant(
+        # 변이 시험만 도는 판이 node 를 보지 않는다 — node 없는 기기가 변이 시험 안에서
+        # 1 로 죽는다(E15)
+        name="m16-ci-tools-mutcheck-only-node-unchecked",
+        path="scripts/ci/rcm-ci.sh",
+        old="then need_tools node chrome cargo cc; fi",
+        new="then need_tools chrome cargo cc; fi",
+        tests=(LM + "test_lc54_a_mutcheck_only_run_needs_node_22",),
+    ),
+    Mutant(
+        # --preflight 가 RCM_CI_SMOKE_PYTHON 을 읽지 않고 PATH 의 python3.14 만 묻는다(E34)
+        name="m16-ci-preflight-ignores-given-smoke-python",
+        path="scripts/ci/rcm-ci.sh",
+        old="  SMOKE_CMD=${RCM_CI_SMOKE_PYTHON:-python3.14}",
+        new="  SMOKE_CMD=python3.14",
+        tests=(
+            LM + "test_lc44_preflight_asks_the_given_smoke_interpreter_like_the_job",
+            LM + "test_lc44_preflight_accepts_a_given_smoke_interpreter_that_path_lacks",
+        ),
+    ),
+    Mutant(
+        # python3.14 의 부 판을 보지 않는다
+        name="m16-ci-python314-minor-unchecked",
+        path="scripts/ci/rcm-ci.sh",
+        old='    python3.14) [ "$V1" -eq 3 ] && [ "$V2" -eq 14 ] ;;',
+        new="    python3.14) true ;;",
+        tests=(LM + "test_lc26_the_wrong_python_minor_is_75",),
+    ),
+    Mutant(
+        # env 가 시스템의 것과 같은 파일인지 보지 않는다 — 가린 env 를 통과시킨다
+        name="m16-ci-env-identity-unchecked",
+        path="scripts/ci/rcm-ci.sh",
+        old='      if [ "$path" -ef /usr/bin/env ] || [ "$path" -ef /bin/env ]; then',
+        new="      if true; then",
+        tests=(LM + "test_lc64_a_shadowing_env_is_75_in_every_plan",),
+    ),
+    Mutant(
+        # 도구 75 가 error 가 아니라 failure 를 올린다 — 기기의 문제가 코드 실패로 보인다
+        name="m16-ci-tools-posts-failure-not-error",
+        path="scripts/ci/rcm-ci.sh",
+        old='post error "rcm job ${RCM_JOB_ID:-?} unavailable at tools"',
+        new='post failure "rcm job ${RCM_JOB_ID:-?} unavailable at tools"',
+        tests=(LM + "test_lc48_a_tools_75_with_a_token_ends_on_error",),
+    ),
+    Mutant(
+        # gitleaks 의 판을 글자로 견준다 — 8.100 이 8.19 보다 작아진다
+        name="m16-ci-gitleaks-compared-as-text",
+        path="scripts/ci/rcm-ci.sh",
+        old='    gitleaks)   [ "$V1" -gt 8 ] || { [ "$V1" -eq 8 ] && [ "$V2" -ge 19 ]; } ;;',
+        new='    gitleaks)   [[ "$V1.$V2" > "8.19" ]] || [ "$V1.$V2" = 8.19 ] ;;',
+        tests=(LM + "test_lc61_the_right_versions_pass",),
     ),
 )
 
