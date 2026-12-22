@@ -84,8 +84,19 @@ LOOPBACK_IF = "127.0.0.1"
 IFF_UP = 0x1
 IFF_LOOPBACK = 0x8
 IFF_RUNNING = 0x40
-_BSD_LIKE = sys.platform == "darwin" or "bsd" in sys.platform
-IFF_MULTICAST = 0x8000 if _BSD_LIKE else 0x1000
+
+
+def _bsd_like(platform: str) -> bool:
+    return platform == "darwin" or "bsd" in platform
+
+
+def _multicast_flag(platform: str) -> int:
+    """플랫폼 이름으로 고른 `IFF_MULTICAST`: macOS · BSD 0x8000, 그 밖(Linux)은 0x1000."""
+    return 0x8000 if _bsd_like(platform) else 0x1000
+
+
+_BSD_LIKE = _bsd_like(sys.platform)
+IFF_MULTICAST = _multicast_flag(sys.platform)
 #: Windows 의 `IP_UNICAST_IF` — 단방향(unicast) 전송이 나갈 인터페이스를 라우팅 표와 상관없이
 #: 정한다. IPv4 는 색인을 네트워크 바이트 순서로 준다. Python 의 `socket` 모듈에는 이름이 없다
 IP_UNICAST_IF = 31
@@ -171,16 +182,15 @@ def interface_indexes() -> dict[str, int]:
 def on_link_interfaces(asker: str) -> list[tuple[str, int]]:
     """질의자 `asker` 와 이어진 Windows 인터페이스의 (주소, 색인): 서브넷이 질의자의 주소를 품은
     것이다(RFC 6762 §11 — 이어진 질의자에게만 답한다). 서브넷 길이를 모르는 것(0), 가상(53) ·
-    터널(131) 종류, `interface_ips()` 에 없는 것은 서브넷이 품어도 뺀다."""
+    터널(131) 종류는 서브넷이 품어도 뺀다."""
     try:
         target = ipaddress.ip_address(asker)
     except ValueError:
         return []
-    usable = set(interface_ips())
     skipped = (winapi.IF_TYPE_VIRTUAL, winapi.IF_TYPE_TUNNEL)
     found: list[tuple[str, int]] = []
-    for one in _usable_adapters():
-        if one.address not in usable or one.kind in skipped or not 1 <= one.prefix <= 32:
+    for one in _usable_adapters():  # 질의 하나에 어댑터 목록을 한 번만 읽는다
+        if one.kind in skipped or not 1 <= one.prefix <= 32:
             continue
         if target in ipaddress.ip_network(f"{one.address}/{one.prefix}", strict=False):
             found.append((one.address, one.index))
@@ -432,8 +442,7 @@ class Responder:
             # 같은 PC 의 질의기(루프백)에만 간다
             only: dict[str, str] = {}
             if legacy and winapi.IS_WINDOWS and not str(addr[0]).startswith("127."):
-                ours = list(self.ips_fn())
-                one = prefer if prefer in ours else (ours[0] if ours else None)
+                one = self._narrowed_address(prefer)
                 if one:
                     only = {"only": one}
             return self.response(query_id=query_id(packet) if legacy else 0, prefer=prefer, **only)
@@ -445,6 +454,19 @@ class Responder:
             return None
 
     # ── 스레드 ──────────────────────────────────────────────────────────────
+
+    def _narrowed_address(self, route: str | None) -> str | None:
+        """길이 알려 준 우리 주소 `route`, 우리 주소가 아니거나 모르면 `ips_fn` 의 맨 앞(LAN 이
+        먼저다). 목록이 비면 None. 인터페이스를 가르지 못하는 Windows 의 전송이 전체 목록 대신
+        싣는 주소 하나다."""
+        ours = list(self.ips_fn())
+        return route if route in ours else (ours[0] if ours else None)
+
+    def _route_address(self, peer: str) -> str | None:
+        try:
+            return self._narrowed_address(self.route_fn(peer))
+        except Exception:  # noqa: BLE001 — 라우팅을 못 알아내면 목록 맨 앞
+            return self._narrowed_address(None)
 
     def _own_address_response(self, ip: str | None) -> bytes:
         """인터페이스 `ip` 로 나가는 광고 — 그 인터페이스의 주소 하나만 싣는다. `ip` 가 None 이면
@@ -485,6 +507,8 @@ class Responder:
             return
         except Exception as e:  # noqa: BLE001 — 답을 만들다 무엇이 나와도 응답기 스레드는 산다
             self.log(f"mdns: cannot build response: {type(e).__name__}: {e}")
+            if self.error is None:  # 첫 오류만 — `/api/health` 의 advertise.error 가 이유를 말한다
+                self.error = f"{type(e).__name__}: {e}"
             return
         self.send_failures = 0
         self._last_send_code = None
@@ -502,22 +526,29 @@ class Responder:
         group = (MDNS_GROUP, self.mdns_port)
         ips = interface_ips()
         if not ips:
-            sock.sendto(payload(None) if callable(payload) else payload, group)
+            # 인터페이스를 가르지 못하면 기본 길로 한 번이다. 그때도 전체 목록이 아니라 기본 길의
+            # 주소(길이 알려 준 것)나 목록 맨 앞 하나만 싣는다
+            body = payload(self._route_address(MDNS_GROUP)) if callable(payload) else payload
+            sock.sendto(body, group)
             return
         sent = False
         first: OSError | None = None
         with self._send_lock:
-            for ip in ips:
-                try:
-                    sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(ip))
-                    sock.sendto(payload(ip) if callable(payload) else payload, group)
-                    sent = True
-                except OSError as e:
-                    first = first or e
-            with contextlib.suppress(OSError):
-                sock.setsockopt(
-                    socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton("0.0.0.0")
-                )
+            try:
+                for ip in ips:
+                    try:
+                        sock.setsockopt(
+                            socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(ip)
+                        )
+                        sock.sendto(payload(ip) if callable(payload) else payload, group)
+                        sent = True
+                    except OSError as e:
+                        first = first or e
+            finally:  # 답을 만들다 다른 예외가 나도 소켓을 기본 인터페이스로 되돌린다
+                with contextlib.suppress(OSError):
+                    sock.setsockopt(
+                        socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton("0.0.0.0")
+                    )
         if not sent and first is not None:
             raise first
 
@@ -537,16 +568,18 @@ class Responder:
         targets = on_link_interfaces(str(addr[0]))
         sent = False
         with self._send_lock:
-            for ip, index in targets:
-                try:
-                    sock.setsockopt(socket.IPPROTO_IP, IP_UNICAST_IF, struct.pack("!I", index))
-                    sock.sendto(payload(ip), addr)
-                    sent = True
-                except OSError:
-                    continue
-            if targets:
-                with contextlib.suppress(OSError):
-                    sock.setsockopt(socket.IPPROTO_IP, IP_UNICAST_IF, struct.pack("!I", 0))
+            try:
+                for ip, index in targets:
+                    try:
+                        sock.setsockopt(socket.IPPROTO_IP, IP_UNICAST_IF, struct.pack("!I", index))
+                        sock.sendto(payload(ip), addr)
+                        sent = True
+                    except OSError:
+                        continue
+            finally:  # 답을 만들다 다른 예외가 나도 길을 정해 둔 채로 두지 않는다
+                if targets:
+                    with contextlib.suppress(OSError):
+                        sock.setsockopt(socket.IPPROTO_IP, IP_UNICAST_IF, struct.pack("!I", 0))
             if not sent:
                 sock.sendto(payload(None), addr)
 

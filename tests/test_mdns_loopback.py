@@ -26,7 +26,7 @@ from collections.abc import Callable, Iterator
 
 import pytest
 
-from remote_ci_monitor import __version__
+from remote_ci_monitor import __version__, winapi
 from remote_ci_monitor.core.mdns import (
     SERVICE,
     TYPE_PTR,
@@ -64,6 +64,14 @@ def _test_port() -> int:
 
 PORT = _test_port()
 IPS = ("192.0.2.10", "192.0.2.11")  # TEST-NET-1 — A 레코드가 그대로 실려 오는지 본다(해석이 아니라)
+
+
+def announced(ips: tuple[str, ...] = IPS) -> tuple[str, ...]:
+    """멀티캐스트로 나가는 광고가 싣는 주소. Windows 는 인터페이스를 가르지 못하면(이 파일은 목록을
+    비워 둔다) 목록 맨 앞 하나만 싣는다(WM20 2라운드 R2-2). 그 밖의 OS 는 전체다."""
+    return ips[:1] if winapi.IS_WINDOWS else ips
+
+
 INSTANCE = instance_name("macmini")
 
 
@@ -211,7 +219,8 @@ def test_one_responder_is_found_by_a_multicast_querier(
     그대로 받는다(멀티캐스트 응답 경로)."""
     querier = member_socket()  # start 전에 — 첫 announce 부터 이 소켓에 쌓인다
     start(responders, logs, "macmini", 8787)
-    assert find(sock=querier) == [Found("macmini", "macmini.local.", 8787, IPS, __version__, 2)]
+    expected = Found("macmini", "macmini.local.", 8787, announced(), __version__, 2)
+    assert find(sock=querier) == [expected]
 
 
 def test_one_responder_is_found_by_an_ephemeral_port_querier(
@@ -234,7 +243,7 @@ def test_two_responders_with_different_names_are_both_found(
     found = find(sock=querier)
     assert [(f.name, f.host, f.port, f.ips, f.version, f.lanes) for f in found] == [
         ("buildbox", "buildbox.local.", 8788, ("192.0.2.20",), __version__, 4),
-        ("macmini", "macmini.local.", 8787, IPS, __version__, 2),
+        ("macmini", "macmini.local.", 8787, announced(), __version__, 2),
     ]
 
 
