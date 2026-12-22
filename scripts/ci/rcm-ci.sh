@@ -38,6 +38,7 @@
 #   Linux 길은 단계마다 필요한 도구와 판을 먼저 본다. 모자라면 ::rcm::fail::tools 를 남기고 75 로 끝낸다
 #   (상태는 failure 가 아니라 error · unavailable at tools). 75 는 코드가 아니라 기기의 문제라는 뜻이다.
 #   75 로 끝나는 곳은 이 파일에 셋이다: 도구 검사, 토큰을 못 읽는 mutcheck=only 판, --preflight 에서 모자란 도구.
+#   (HOME 이 없는 Linux 길도 도구 검사의 한 가지다 — 잡은 ::rcm::fail::tools 와 요약 `HOME`, --preflight 는 `HOME missing`.)
 #   (설치된 사본이 없을 때 75 를 내는 것은 실행기 쪽이다.)
 #   --preflight 는 잡 없이 이 기기를 점검한다: 도구마다 한 줄, 모두 있으면 0, 모자라면 75. 빌드 머신 길에서는
 #   한 줄만 말하고 0 이다. 잡은 인자 없이 돌므로 --preflight 는 잡에 보이지 않는다.
@@ -158,12 +159,20 @@ tools_gate() {      # 빠진 것이 있으면 여기서 75 로 끝난다(결정 
 # 임시 폴더도 만들지 않으며 체크아웃 밖에서 돈다. 빌드 머신 길에서는 할 것이 없다.
 if [ "${1:-}" = --preflight ]; then
   if [ "$UNAME_S" != Linux ]; then echo "rcm-ci preflight: build machine path: nothing to check here"; exit 0; fi
+  # HOME 이 없으면 ~/.local/bin 을 둘 수 없다 — set -u 가 스크립트를 1 로 죽이게 두지 않고 75 로 말한다
+  if [ -z "${HOME:-}" ]; then echo "rcm-ci preflight: HOME missing"; exit 75; fi
   TOOL_MODE=preflight
   portable_path
   if [ -x "$HOME/.cargo/bin/cargo" ]; then PATH="$HOME/.cargo/bin:$PATH"; fi
   need_tools python3.11 git gitleaks env node python3.14 cargo cc chrome
   [ -z "$TOOLS_BAD" ] || exit 75
   exit 0
+fi
+# 잡도 같다: Linux 길은 HOME 이 없으면 PATH 를 못 만든다. 상태를 올릴 길(git · gh)도 그 앞이라 요약만 남기고 75 로 끝낸다
+if [ "$PORTABLE" = 1 ] && [ -z "${HOME:-}" ]; then
+  echo "::rcm::fail::tools"
+  echo "::rcm::summary::cannot run rcm-ci here: HOME"
+  exit 75
 fi
 REPO_SLUG="monocsp/remote_ci_monitor"
 CONTEXT="rcm/ci"
