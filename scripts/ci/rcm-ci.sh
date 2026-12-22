@@ -39,6 +39,107 @@ PORTABLE=0
 if [ "$UNAME_S" = Linux ] && [ -z "${RCM_CI_PYTHON:-}" ]; then PORTABLE=1; fi
 # 사용자 폴더의 도구(uv 가 까는 python3.11 · node 따위)를 서비스의 PATH 앞에 둔다(결정 772). 이 줄은 파일에 한 번만 둔다
 portable_path() { export PATH="$HOME/.local/bin:$PATH"; }
+
+# ── 도구 검사(M16 · 결정 767) ── Linux 길에서만 부른다. 빠진 도구는 문자열 TOOLS_BAD 에 모은다(bash 3.2 는 빈 배열을
+# set -u 로 펼치면 죽는다). 도구를 실행하는 것은 판을 묻는 한 번뿐이고 git · env · cargo · cc · Chrome 은 찾기만 한다.
+VERSION_RE='([0-9]+)\.([0-9]+)\.([0-9]+)'
+# 아래 한 줄은 tests/test_web_browser.py 의 CHROME_NAMES 와 같아야 한다(LC47 이 이 줄을 읽는다) — 줄 끝에 말을 달지 않는다
+CHROME_NAMES=(google-chrome google-chrome-stable chromium chromium-browser)
+TOOLS_BAD=""        # 요약에 댈 항목들, ", " 로 잇는다
+TOOLS_DONE=" "      # 이미 통과해 로그 줄을 남긴 이름들
+TOOL_MODE=run       # run | preflight
+SMOKE_CMD=python3.14  # python3.14 검사가 묻는 명령(사람이 준 RCM_CI_SMOKE_PYTHON 이 있으면 그 값)
+V1=0 V2=0 V3=0 TOOL_VERSION=""
+
+find_chrome() {     # CHROME_NAMES 가운데 PATH 에서 처음 찾은 것의 경로. 없으면 1
+  local n p
+  for n in "${CHROME_NAMES[@]}"; do
+    p=$(command -v "$n" 2>/dev/null) || continue
+    [ -n "$p" ] && { printf '%s' "$p"; return 0; }
+  done
+  return 1
+}
+
+read_version() {    # "$@" = 판을 묻는 명령. 처음 나오는 숫자.숫자.숫자 를 V1 V2 V3 TOOL_VERSION 에 둔다. 못 읽으면 1
+  local out
+  out=$("$@" 2>&1 </dev/null) || return 1
+  [[ $out =~ $VERSION_RE ]] || return 1
+  V1=$((10#${BASH_REMATCH[1]})) V2=$((10#${BASH_REMATCH[2]})) V3=$((10#${BASH_REMATCH[3]}))
+  TOOL_VERSION="$V1.$V2.$V3"
+}
+
+tool_version_ok() { # $1 = 이름 — 글자가 아니라 숫자로 견준다
+  case "$1" in
+    python3.11) [ "$V1" -eq 3 ] && [ "$V2" -eq 11 ] ;;
+    python3.14) [ "$V1" -eq 3 ] && [ "$V2" -eq 14 ] ;;
+    node)       [ "$V1" -eq 22 ] ;;
+    gitleaks)   [ "$V1" -gt 8 ] || { [ "$V1" -eq 8 ] && [ "$V2" -ge 19 ]; } ;;
+  esac
+}
+
+tool_ok() {         # $1 이름, $2 경로, $3 판(없으면 빈 글)
+  if [ "$TOOL_MODE" = preflight ]; then
+    echo "rcm-ci preflight: $1 ok $2${3:+ $3}"
+  else
+    case "$TOOLS_DONE" in *" $1 "*) ;; *) echo "rcm-ci: $1 from PATH: $2${3:+ ($3)}"; TOOLS_DONE="$TOOLS_DONE$1 " ;; esac
+  fi
+  return 0
+}
+
+tool_bad() {        # $1 이름, $2 요약 항목, $3 preflight 줄의 꼬리(앞 공백 포함, 없으면 빈 글)
+  TOOLS_BAD="$TOOLS_BAD${TOOLS_BAD:+, }$2"
+  if [ "$TOOL_MODE" = preflight ]; then echo "rcm-ci preflight: $1 missing$3"; fi
+  return 0
+}
+
+check_tool() {      # $1 = python3.11 | python3.14 | node | gitleaks | git | env | cargo | cc | chrome
+  local name=$1 cmd=$1 path want=""
+  if [ "$name" = chrome ]; then
+    if path=$(find_chrome); then
+      export RCM_CHROME="$path"
+      tool_ok chrome "$path" ""
+    else
+      tool_bad chrome chrome ""
+    fi
+    return 0
+  fi
+  [ "$name" = python3.14 ] && cmd=$SMOKE_CMD
+  path=$(command -v "$cmd" 2>/dev/null) || path=""
+  if [ -z "$path" ]; then tool_bad "$name" "$name" ""; return 0; fi
+  case "$name" in
+    git|cargo|cc) tool_ok "$name" "$path" ""; return 0 ;;
+    env)
+      # 이름이 아니라 같은 파일인지 본다 — 시스템의 env 를 uv 같은 것이 가린 PATH 를 잡는다
+      if [ "$path" -ef /usr/bin/env ] || [ "$path" -ef /bin/env ]; then
+        tool_ok env "$path" ""
+      else
+        tool_bad env env " $path (needs /usr/bin/env or /bin/env)"
+      fi
+      return 0 ;;
+    python3.11) want=3.11.x; read_version "$path" -I -c 'import sys; print("%d.%d.%d" % sys.version_info[:3])' ;;
+    python3.14) want=3.14.x; read_version "$path" -I -c 'import sys; print("%d.%d.%d" % sys.version_info[:3])' ;;
+    node)       want=22.x;   read_version "$path" --version ;;
+    gitleaks)   want=8.19+;  read_version "$path" version ;;
+  esac
+  if [ $? -ne 0 ]; then    # esac 바로 뒤여야 한다 — 위 read_version 의 상태다
+    tool_bad "$name" "$name version unreadable (needs $want)" " $path version unreadable (needs $want)"
+  elif ! tool_version_ok "$name"; then
+    tool_bad "$name" "$name $TOOL_VERSION (needs $want)" " $path $TOOL_VERSION (needs $want)"
+  else
+    tool_ok "$name" "$path" "$TOOL_VERSION"
+  fi
+  return 0
+}
+
+need_tools() { local name; for name; do check_tool "$name"; done; }   # 인자 없이 부르지 않는다
+
+tools_gate() {      # 빠진 것이 있으면 여기서 75 로 끝난다(결정 767). post 는 아래에서 정의되지만 부를 때는 이미 있다
+  [ -n "$TOOLS_BAD" ] || return 0
+  echo "::rcm::fail::tools"
+  echo "::rcm::summary::cannot run rcm-ci here: $TOOLS_BAD"
+  post error "rcm job ${RCM_JOB_ID:-?} unavailable at tools"
+  exit 75
+}
 REPO_SLUG="monocsp/remote_ci_monitor"
 CONTEXT="rcm/ci"
 MUTCHECK_MODE="${RCM_CI_MUTCHECK:-${RCM_INPUT_MUTCHECK:-changed}}"
@@ -54,6 +155,7 @@ if [ "$PORTABLE" = 1 ]; then
   portable_path
   PY=python3.11
   if [ -z "${RCM_CI_SMOKE_PYTHON:-}" ]; then SMOKE_PY=python3.14; fi
+  SMOKE_CMD=$SMOKE_PY
 fi
 # 잡마다 자기 임시 폴더 — 같은 맥미니의 다른 시험(세션 · 에이전트)과 /tmp 를 나눠 쓰다 부딪히지 않게.
 # 경로는 짧게 둔다(유닉스 소켓 경로 길이 제한)
@@ -452,6 +554,12 @@ settle() {  # $1 = 올린 성공의 설명
   return 0
 }
 
+# 무엇을 돌릴지 알기 전에 첫 줄의 도구를 본다. 빠졌으면 코드가 아니라 기기의 문제이므로 failure 가 아니라 75 로 끝낸다
+if [ "$PORTABLE" = 1 ]; then
+  need_tools python3.11 git gitleaks env
+  if [ "$MUTCHECK_MODE" = only ]; then need_tools chrome cargo cc; fi
+  tools_gate
+fi
 post pending "rcm job ${RCM_JOB_ID:-?} running"
 step venv      "$PY" -m venv .venv
 step deps      .venv/bin/python -m pip install -q --upgrade pip
@@ -480,6 +588,7 @@ if [ "$MUTCHECK_MODE" = only ]; then
 fi
 ask_plan
 printf '== plan %s · %s\n' "$PLAN" "$REASON"
+if [ "$PORTABLE" = 1 ] && [ "$PLAN" != reuse ]; then need_tools node python3.14; tools_gate; fi
 if [ "$PLAN" != reuse ]; then
   step ruff      .venv/bin/ruff check .
   step format    .venv/bin/ruff format --check .
@@ -493,6 +602,12 @@ if [ "$PLAN" != reuse ]; then
       echo "== rust skipped · $RUST_REASON"
     else
       echo "== rust runs · $RUST_REASON"
+    fi
+    # Chrome 은 웹 브라우저 시험이, cargo 와 cc 는 Rust 시험과 변이 시험이 쓴다
+    if [ "$PORTABLE" = 1 ]; then
+      if [ "$RUST_SKIPPED" != 1 ] || [ "$MUTCHECK_MODE" = changed ] || [ "$MUTCHECK_MODE" = on ]; then need_tools cargo cc; fi
+      need_tools chrome
+      tools_gate
     fi
   fi
   if [ "$PLAN" = docs ]; then
