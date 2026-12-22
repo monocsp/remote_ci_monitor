@@ -37,13 +37,13 @@
 #                 python3.11 · python3.14 를 PATH 에서 찾고 Chrome 을 찾아 RCM_CHROME 으로 내보낸다.
 #   Linux 길은 단계마다 필요한 도구와 판을 먼저 본다. 모자라면 ::rcm::fail::tools 를 남기고 75 로 끝낸다
 #   (상태는 failure 가 아니라 error · unavailable at tools). 75 는 코드가 아니라 기기의 문제라는 뜻이다.
-#   75 로 끝나는 곳은 이 파일에 셋이다: 도구 검사, 토큰을 못 읽는 mutcheck=only 판, --preflight 에서 모자란 도구.
+#   75 로 끝나는 곳은 이 파일에 넷이다: 도구 검사, 토큰을 못 읽는 mutcheck=only 판, 마지막 상태를 못 올린 mutcheck=only 판, --preflight 에서 모자란 도구.
 #   (HOME 이 없는 Linux 길도 도구 검사의 한 가지다 — 잡은 ::rcm::fail::tools 와 요약 `HOME`, --preflight 는 `HOME missing`.)
 #   (설치된 사본이 없을 때 75 를 내는 것은 실행기 쪽이다.)
 #   --preflight 는 잡 없이 이 기기를 점검한다: 도구마다 한 줄, 모두 있으면 0, 모자라면 75. 빌드 머신 길에서는
 #   한 줄만 말하고 0 이다. 잡은 인자 없이 돌므로 --preflight 는 잡에 보이지 않는다.
 #   빌드 머신 길이 전과 다른 것은 셋뿐이다: uname 을 한 번 부른다, --preflight 를 받는다, 토큰을 못 읽는
-#   mutcheck=only 가 아무것도 올리지 않고 0 이 아니라 75 로 끝난다. 그 밖의 단계 · 상태 문구 · 실패 1 은 그대로다.
+#   mutcheck=only 가 아무것도 올리지 않고 0 이 아니라 75 로 끝난다(마지막 상태를 못 올려도 같다 — 두 길 모두). 그 밖의 단계 · 상태 문구 · 실패 1 은 그대로다.
 set -uo pipefail
 # ── 어느 길인가(M16 · 결정 753) ──
 # Linux 길은 uname 이 정확히 Linux 라고 답하고 RCM_CI_PYTHON 이 비었을 때만 탄다. uname 이 없거나 실패하면
@@ -264,11 +264,14 @@ post() {  # $1 state, $2 description — 토큰은 출력하지 않는다
   # 시운전(M7 결정 530): rcm 이 같은 일을 다른 컴퓨터에서 다시 돌려 결과만 견준다. 그 판이 이 커밋의 상태를 올리면
   # 시운전이 머지 근거를 바꾸게 된다 — 아무것도 올리지 않는다. 종료 코드는 그대로다(견줄 결과다).
   if [ "${RCM_TRIAL:-}" = 1 ]; then echo "rcm-ci: RCM_TRIAL=1 시운전이라 상태를 올리지 않는다($1)"; return 0; fi
-  local tok; tok=$(token) || { echo "rcm-ci: gh 토큰을 못 읽어 상태를 못 올린다"; return 0; }
+  # 마지막 올리기가 안 올라갔는지는 POST_LOST 로 남긴다 — 종료 코드는 여기서 바꾸지 않는다(mutcheck=only 만 읽는다)
+  POST_LOST=0
+  local tok; tok=$(token) || { POST_LOST=1; echo "rcm-ci: gh 토큰을 못 읽어 상태를 못 올린다"; return 0; }
   GH_TOKEN="$tok" gh api -X POST "repos/$REPO_SLUG/statuses/$SHA" \
     -f state="$1" -f context="$CONTEXT" -f description="${2:0:139}" >/dev/null 2>&1 \
-    || echo "rcm-ci: 상태 올리기 실패($1)"
+    || { POST_LOST=1; echo "rcm-ci: 상태 올리기 실패($1)"; }
 }
+POST_LOST=0
 
 STEP=start
 fail() { echo "::rcm::summary::FAIL at $STEP"; post failure "rcm job ${RCM_JOB_ID:-?} failed at $STEP"; exit 1; }
@@ -644,6 +647,12 @@ if [ "$MUTCHECK_MODE" = only ]; then
   run_mutcheck
   echo "::rcm::summary::MUTCHECK GREEN $(git rev-parse --short HEAD)"
   post success "rcm job ${RCM_JOB_ID:-?} mutcheck passed"
+  # 이 판의 일은 rcm/mutcheck 를 올리는 것이다. 시작할 때는 토큰이 읽혔는데 마지막 올리기가 안 됐으면 코드가 아니라
+  # 기기 · 망의 문제라 0 으로 끝내지 않고 75 로 끝낸다(M16 E19). 시운전은 post 가 일찍 돌아와 POST_LOST 가 0 이다
+  if [ "$POST_LOST" = 1 ]; then
+    echo "::rcm::summary::cannot post rcm/mutcheck: the final status was not posted"
+    exit 75
+  fi
   exit 0
 fi
 ask_plan
