@@ -4621,13 +4621,19 @@ def gone(pidfile: Path, seconds: float = 5.0) -> bool:
     return False
 
 
-def time_out_once_the_helper_exists(monkeypatch, pidfile: Path, seconds: float = 30.0) -> None:
+def time_out_once_the_helper_exists(
+    monkeypatch, pidfile: Path, seconds: float = 30.0
+) -> list[float | None]:
     """git 이 손자를 띄운 **뒤에** 시한이 지난다 — 시한과 가짜 git 이 뜨는 속도의 경주를 없앤다.
     시한이 먼저 지나면 손자가 아직 없어 「남지 않았다」 를 아무것도 보지 않고 말하거나(`rcm-ci`
-    #5363) 막 태어나는 손자를 그룹 정리가 놓친다. `subprocess` 가 시한에 내는 예외를 그대로 낸다."""
+    #5363) 막 태어나는 손자를 그룹 정리가 놓친다. `subprocess` 가 시한에 내는 예외를 그대로 낸다.
+    코드가 넘긴 시한을 적어 돌려준다 — 시험이 그 값이 맞는지 본다."""
     import time
 
+    given: list[float | None] = []
+
     def communicate(self, input=None, timeout=None):
+        given.append(timeout)
         deadline = time.monotonic() + seconds
         while time.monotonic() < deadline:
             if pidfile.exists() and pidfile.read_text().strip():
@@ -4636,24 +4642,27 @@ def time_out_once_the_helper_exists(monkeypatch, pidfile: Path, seconds: float =
         raise subprocess.TimeoutExpired(self.args, timeout or 0)
 
     monkeypatch.setattr(subprocess.Popen, "communicate", communicate)
+    return given
 
 
 def test_e2_a_timed_out_ls_remote_leaves_no_helper_behind(tmp_path, monkeypatch):
     """`git ls-remote` 가 시한을 넘기면 git 만이 아니라 그 그룹(자격 헬퍼 · `git-remote-https`)을
     거둔다 — doctor 가 끝난 뒤 남지 않는다(P6 GAP E2)."""
     git, pidfile = lingering_git(tmp_path)
-    time_out_once_the_helper_exists(monkeypatch, pidfile)
+    given = time_out_once_the_helper_exists(monkeypatch, pidfile)
     got = cli._ls_remote_problem(
         "https://example.invalid/app.git", 0.5, git=str(git), env={"PATH": "/usr/bin:/bin"}
     )
     assert isinstance(got, doctor_core.Unsure), got
+    assert given == [0.5]  # 부른 쪽이 정한 시한이 git 에 그대로 간다
     assert gone(pidfile), "the helper outlived git ls-remote"
 
 
 def test_e2_a_timed_out_git_version_leaves_no_helper_behind(tmp_path, monkeypatch):
     git, pidfile = lingering_git(tmp_path)
-    time_out_once_the_helper_exists(monkeypatch, pidfile)
+    given = time_out_once_the_helper_exists(monkeypatch, pidfile)
     assert doctor._git_version(str(git), {"PATH": "/usr/bin:/bin"}) is None
+    assert given == [doctor.GIT_VERSION_TIMEOUT]  # 시한을 바꾸지 않아도 그 값이 간다
     assert gone(pidfile), "the helper outlived git --version"
 
 
