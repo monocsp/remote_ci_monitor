@@ -20,6 +20,9 @@ def local(tmp_path, monkeypatch):
     monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
     # 설정 탐색의 옛 자리 `~/.config/rcm` 이 운영 설정이 있는 컴퓨터(맥미니)에서 실제 홈을 열지 않게
     monkeypatch.setenv("HOME", str(tmp_path / "home"))  # MAC1
+    # 개발자 셸이 운영 설정 · 데이터 폴더를 가리키고 있어도 따라가지 않는다
+    for name in ("XDG_CONFIG_HOME", "RCM_CONFIG", "RCM_SERVER_DATA_DIR"):
+        monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(winapi, "IS_WINDOWS", True)
     monkeypatch.setattr(paths.winapi, "IS_WINDOWS", True)
     return root

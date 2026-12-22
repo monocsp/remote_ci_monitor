@@ -21,6 +21,9 @@ def _no_production_home(tmp_path, monkeypatch):  # MAC1
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
+    # 개발자 셸이 운영 설정 · 데이터 폴더를 가리키고 있어도 따라가지 않는다
+    for name in ("XDG_CONFIG_HOME", "RCM_CONFIG", "RCM_SERVER_DATA_DIR"):
+        monkeypatch.delenv(name, raising=False)
 
 
 def port_gate(port: str) -> subprocess.CompletedProcess[str]:
