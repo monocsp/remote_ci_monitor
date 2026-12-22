@@ -25,6 +25,7 @@ from __future__ import annotations
 import contextlib
 import ctypes
 import errno
+import ipaddress
 import socket
 import struct
 import sys
@@ -167,6 +168,25 @@ def interface_indexes() -> dict[str, int]:
     return {one.address: one.index for one in _usable_adapters()}
 
 
+def on_link_interfaces(asker: str) -> list[tuple[str, int]]:
+    """질의자 `asker` 와 이어진 Windows 인터페이스의 (주소, 색인): 서브넷이 질의자의 주소를 품은
+    것이다(RFC 6762 §11 — 이어진 질의자에게만 답한다). 서브넷 길이를 모르는 것(0), 가상(53) ·
+    터널(131) 종류, `interface_ips()` 에 없는 것은 서브넷이 품어도 뺀다."""
+    try:
+        target = ipaddress.ip_address(asker)
+    except ValueError:
+        return []
+    usable = set(interface_ips())
+    skipped = (winapi.IF_TYPE_VIRTUAL, winapi.IF_TYPE_TUNNEL)
+    found: list[tuple[str, int]] = []
+    for one in _usable_adapters():
+        if one.address not in usable or one.kind in skipped or not 1 <= one.prefix <= 32:
+            continue
+        if target in ipaddress.ip_network(f"{one.address}/{one.prefix}", strict=False):
+            found.append((one.address, one.index))
+    return found
+
+
 class _IfAddrs(ctypes.Structure):
     pass
 
@@ -182,9 +202,18 @@ _IfAddrs._fields_ = [
 ]
 
 
-def _ifaddrs_rows() -> list[tuple[str, int, str | None]]:
-    """POSIX 의 `getifaddrs`(표준 라이브러리 밖의 패키지 없이 ctypes) — 주소마다 (인터페이스 이름,
-    플래그, IPv4 주소). IPv4 가 아닌 행(링크 · IPv6)의 주소는 None 이다. 못 읽으면 `OSError`."""
+def _sockaddr_ipv4(raw: bytes, *, bsd: bool = _BSD_LIKE) -> str | None:
+    """`sockaddr` 의 앞 8바이트에서 IPv4 주소. BSD · macOS 는 `sin_len`(1바이트) 뒤에
+    `sin_family`(1바이트)가 오고, Linux 는 `sin_family` 가 2바이트다. 계열이 IPv4 가 아니면
+    (링크 · IPv6) None."""
+    family = raw[1] if bsd else int.from_bytes(raw[:2], sys.byteorder)
+    if family != socket.AF_INET:
+        return None
+    return ".".join(str(part) for part in raw[4:8])
+
+
+def _libc() -> Any:
+    """`getifaddrs` · `freeifaddrs` 를 가진 C 라이브러리. 없으면 `OSError`."""
     try:
         libc = ctypes.CDLL(None, use_errno=True)
         libc.getifaddrs.argtypes = [ctypes.POINTER(ctypes.POINTER(_IfAddrs))]
@@ -193,6 +222,13 @@ def _ifaddrs_rows() -> list[tuple[str, int, str | None]]:
         libc.freeifaddrs.restype = None
     except (AttributeError, TypeError, OSError) as e:
         raise OSError(f"getifaddrs is not available: {e}") from e
+    return libc
+
+
+def _ifaddrs_rows() -> list[tuple[str, int, str | None]]:
+    """POSIX 의 `getifaddrs`(표준 라이브러리 밖의 패키지 없이 ctypes) — 주소마다 (인터페이스 이름,
+    플래그, IPv4 주소). IPv4 가 아닌 행(링크 · IPv6)의 주소는 None 이다. 못 읽으면 `OSError`."""
+    libc = _libc()
     head = ctypes.POINTER(_IfAddrs)()
     if libc.getifaddrs(ctypes.byref(head)) != 0:
         code = ctypes.get_errno()
@@ -204,12 +240,8 @@ def _ifaddrs_rows() -> list[tuple[str, int, str | None]]:
             one = entry.contents
             address: str | None = None
             if one.addr:
-                raw = ctypes.string_at(
-                    one.addr, 8
-                )  # sockaddr_in 의 앞 8바이트(길이 · 계열 · 포트 · 주소)
-                family = raw[1] if _BSD_LIKE else int.from_bytes(raw[:2], sys.byteorder)
-                if family == socket.AF_INET:
-                    address = ".".join(str(part) for part in raw[4:8])
+                # sockaddr_in 의 앞 8바이트: 길이 · 계열 · 포트 · 주소
+                address = _sockaddr_ipv4(ctypes.string_at(one.addr, 8))
             name = one.name.decode("ascii", "replace") if one.name else ""
             rows.append((name, int(one.flags), address))
             entry = one.next
@@ -353,11 +385,12 @@ class Responder:
         `only` 가 있으면 A 레코드는 그 주소 하나뿐이다 — Windows 가 인터페이스마다 그 인터페이스의
         주소만 싣는다(받은 쪽이 `ips[0]` 로 붙어도 닿지 않는 WSL · Tailscale 주소를 고르지
         않는다)."""
-        ips = list(self.ips_fn())
         if only:
-            ips = [only]
-        elif prefer and prefer in ips:
-            ips = [prefer, *(ip for ip in ips if ip != prefer)]
+            ips = [only]  # 주소 목록은 읽지 않는다
+        else:
+            ips = list(self.ips_fn())
+            if prefer and prefer in ips:
+                ips = [prefer, *(ip for ip in ips if ip != prefer)]
         return encode_response(
             self.instance, self.host, self.port, ips, self.txt_fn(), query_id=query_id
         )
@@ -395,9 +428,14 @@ class Responder:
                 prefer = None
         try:
             # Windows 는 물은 쪽에 닿는 우리 주소 하나만 싣는다(인터페이스마다 광고하는 것과 같은
-            # 규칙). 그 주소를 모르면 전체 목록에 닿는 주소를 앞세운다
-            narrow = bool(legacy and prefer and winapi.IS_WINDOWS and prefer in self.ips_fn())
-            only = {"only": prefer} if narrow else {}
+            # 규칙): 길이 알려 준 우리 주소, 아니면 목록의 맨 앞(LAN 이 먼저다) 하나. 전체 목록은
+            # 같은 PC 의 질의기(루프백)에만 간다
+            only: dict[str, str] = {}
+            if legacy and winapi.IS_WINDOWS and not str(addr[0]).startswith("127."):
+                ours = list(self.ips_fn())
+                one = prefer if prefer in ours else (ours[0] if ours else None)
+                if one:
+                    only = {"only": one}
             return self.response(query_id=query_id(packet) if legacy else 0, prefer=prefer, **only)
         except MdnsError as e:
             self.log(f"mdns: cannot build response: {e}")
@@ -445,6 +483,9 @@ class Responder:
         except OSError as e:
             self._send_failed(e)
             return
+        except Exception as e:  # noqa: BLE001 — 답을 만들다 무엇이 나와도 응답기 스레드는 산다
+            self.log(f"mdns: cannot build response: {type(e).__name__}: {e}")
+            return
         self.send_failures = 0
         self._last_send_code = None
         if self.error is not None and self.error.startswith(SEND_ERROR):
@@ -486,14 +527,14 @@ class Responder:
         """Windows: 5353 이 아닌 포트에서 온 질의(legacy unicast)의 답은 물은 주소로 간다. 기본은
         라우팅 표를 따라 나가는데, 이 PC 에서는 Tailscale 이 192.168.0.0/24 를 경로로 광고해
         같은 LAN 의 맥으로 가는 길이 Tailscale 로 잡혔다(2026-12-22 실기: 답 4개가 맥에 하나도
-        닿지 않았다). 그래서 인터페이스마다 `IP_UNICAST_IF` 로 나갈 길을 정하고 그 인터페이스의
-        주소 하나만 실어 보낸다. 물은 쪽과 이어진 인터페이스의 것이 닿는다. 하나라도 나갔으면
-        보낸 것이다. 인터페이스 목록이 없거나 모두 실패하면 옛 길(기본 길, 전체 주소) 한 번이다."""
+        닿지 않았다). 그래서 서브넷이 물은 주소를 품은 인터페이스(`on_link_interfaces`)로만
+        `IP_UNICAST_IF` 로 길을 정해 그 인터페이스의 주소 하나만 실어 보낸다(RFC 6762 §11 —
+        이어진 질의자에게만, 터널 · 가상 인터페이스로는 보내지 않는다). 이어진 인터페이스가 없거나
+        보낸 것이 하나도 없으면 라우팅을 따르는 한 번이다. 그 답은 `payload(None)`, 곧 길이 알려 준
+        우리 주소나 목록 맨 앞 하나만 싣는다. 전체 목록이 아니다."""
         sock = self._sock
         assert sock is not None
-        ips = interface_ips()
-        indexes = interface_indexes() if ips else {}
-        targets = [(ip, indexes[ip]) for ip in ips if ip in indexes]
+        targets = on_link_interfaces(str(addr[0]))
         sent = False
         with self._send_lock:
             for ip, index in targets:
@@ -808,7 +849,7 @@ class ServerSearch:
     found: tuple[Found, ...]
     error: str | None
     dropped: int = 0
-    #: 질의가 **나간** 인터페이스의 IPv4 주소(Windows 만 — 인터페이스마다 따로 보낸다). 한 번도
+    #: 질의가 **나간** 인터페이스의 IPv4 주소(모든 OS — 인터페이스마다 따로 보낸다). 한 번도
     #: 못 보낸 인터페이스는 없다: 「그 망에 없다」는 판정은 이 주소들로만 한다(M17 §4.6, 결정 780).
     #: 만들 때 주지 않으면 None 이고, 그때는 어느 인터페이스로 물었는지 모른다
     asked: tuple[str, ...] | None = None
@@ -1006,7 +1047,12 @@ def discover(
                     found[key] = f
                     continue
                 # 같은 서버가 두 망으로 답하면 주소를 합친다 — 먼저 온 답의 순서가 앞선다
-                more = tuple(ip for ip in f.ips if ip not in prev.ips)
+                more = tuple(
+                    ip
+                    for ip in f.ips
+                    if ip not in prev.ips
+                    and pick.usable_ip(ip, from_loopback=source.startswith("127."))
+                )
                 if more:
                     keep = max(len(prev.ips), KNOCK_SEARCH_ADDRS_MAX)
                     found[key] = replace(prev, ips=(*prev.ips, *more)[:keep])

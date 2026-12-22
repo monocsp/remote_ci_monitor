@@ -293,8 +293,8 @@ of a key bumps that number and is listed here.
   Ethernet) found no server on the network that was not its default route. A Windows main now puts
   only the address of the interface an answer leaves on into that answer, so a Mac no longer picks
   the address of the WSL virtual adapter or of Tailscale, which it cannot reach. It also sends the
-  answer to a searching computer out of every interface, so a Tailscale subnet route that covers
-  the LAN no longer swallows it. When a server answers with several addresses, the one on the
+  answer to a searching computer out of the interface on that computer's own network (never a
+  tunnel or virtual one), so a Tailscale subnet route that covers the LAN no longer swallows it. When a server answers with several addresses, the one on the
   network the answer came from is used first.
 - A handover to or from Windows no longer asks for administrator permission, deletes a task or
   starts something on its own. A standby task starts only when the handover has written its
