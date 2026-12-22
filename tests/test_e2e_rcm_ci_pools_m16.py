@@ -458,16 +458,21 @@ class Rig:
         remote_root.mkdir()
         self.remote = build_remote(remote_root)
         self.server = PoolsServer(tmp_path, url=self.remote.url)
-        self.server.write_config(preset)
-        # 런처가 찾는 스크립트 — 워커의 HOME(= 서버 env 의 HOME) 아래, 모든 잡이 같은 것을 본다
-        script = self.server.home / ".config" / "rcm" / "scripts" / "rcm-ci.sh"
-        script.parent.mkdir(parents=True)
-        script.write_text(STUB_SCRIPT)
-        script.chmod(stat.S_IRUSR | stat.S_IWUSR | stat.S_IRGRP | stat.S_IROTH)
-        self.server.start()
-        self.client = self.server.token("laptop")
-        self.admin = self.server.token("ops", admin=True)
         self.workers: dict[str, PoolWorker] = {}
+        try:
+            self.server.write_config(preset)
+            # 런처가 찾는 스크립트 — 워커의 HOME(= 서버 env 의 HOME) 아래, 모든 잡이 같은 것을 본다
+            script = self.server.home / ".config" / "rcm" / "scripts" / "rcm-ci.sh"
+            script.parent.mkdir(parents=True)
+            script.write_text(STUB_SCRIPT)
+            script.chmod(stat.S_IRUSR | stat.S_IWUSR | stat.S_IRGRP | stat.S_IROTH)
+            self.server.start()
+            self.client = self.server.token("laptop")
+            self.admin = self.server.token("ops", admin=True)
+        except BaseException:
+            # R7 — 만들다 실패한 Rig 는 fixture 의 `made` 에 들어가지 못한다. 켠 서버를 여기서 끈다
+            self.server.kill()
+            raise
 
     def start_worker(self, name: str, *, accept_any: bool = True) -> PoolWorker:
         w = PoolWorker(self, name, accept_any=accept_any)
@@ -572,9 +577,15 @@ class Rig:
         return job.worker_name, job.pool
 
     def teardown(self) -> None:
-        for w in self.workers.values():
-            w.kill()
-        self.server.kill()
+        """워커 · 서버를 모두 끈다. 하나가 실패해도 나머지는 끄고, 첫 실패를 마지막에 올린다(R7)."""
+        first: BaseException | None = None
+        for part in (*self.workers.values(), self.server):
+            try:
+                part.kill()
+            except BaseException as e:  # noqa: BLE001 — 나머지를 끈 뒤 다시 올린다
+                first = first or e
+        if first is not None:
+            raise first
 
 
 @pytest.fixture
@@ -587,8 +598,14 @@ def rig_factory(tmp_path: Path):
         return rig
 
     yield make
+    first: BaseException | None = None
     for rig in made:
-        rig.teardown()
+        try:
+            rig.teardown()
+        except BaseException as e:  # noqa: BLE001 — 다음 Rig 도 꺼야 한다
+            first = first or e
+    if first is not None:
+        raise first
 
 
 # R7 — 시작이 실패해도 서버가 남지 않고, 끄는 길 하나가 실패해도 나머지가 꺼진다
