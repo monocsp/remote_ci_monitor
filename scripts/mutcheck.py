@@ -427,6 +427,7 @@ WR = "tests/test_worker_tree_routes_m11.py::"
 TC = "tests/test_tree_cache_m11.py::"
 HB = "tests/test_web_browser_handover.py::"
 LM = "tests/test_rcm_ci_linux_m16.py::"
+PM = "tests/test_e2e_rcm_ci_pools_m16.py::"
 
 MUTANTS = (
     # ── M14 PR1 — rcm check --preset · --json (docs/m14-workplan.md §7.2) ──
@@ -33285,6 +33286,69 @@ MUTANTS = (
         old='    gitleaks)   [ "$V1" -gt 8 ] || { [ "$V1" -eq 8 ] && [ "$V2" -ge 19 ]; } ;;',
         new='    gitleaks)   [[ "$V1.$V2" > "8.19" ]] || [ "$V1.$V2" = 8.19 ] ;;',
         tests=(LM + "test_lc61_the_right_versions_pass",),
+    ),
+    # ── M16 PR3 — 예시 프리셋의 런처 (docs/m16-workplan.md §7.2) ──
+    Mutant(
+        # 설치된 스크립트가 없을 때 75 가 아니라 127 로 끝난다(LC37)
+        name="m16-launcher-missing-script-not-75",
+        path="examples/preset/rcm-ci-linux.toml",
+        old='is not installed on this machine"; exit 75; }',
+        new='is not installed on this machine"; exit 127; }',
+        tests=(PM + "test_lc37_a_home_without_the_script_ends_75_on_both_paths",),
+    ),
+    Mutant(
+        # 런처가 스크립트에 인자를 넘기지 않는다 — `--preflight` 가 사라진다(LC37)
+        name="m16-launcher-drops-args",
+        path="examples/preset/rcm-ci-linux.toml",
+        old='exec /bin/bash "$f" "$@"\n',
+        new='exec /bin/bash "$f"\n',
+        tests=(PM + "test_lc37_an_installed_script_is_execed_with_the_arguments",),
+    ),
+    Mutant(
+        # Linux 에서도 빌드 머신의 세 변수를 지우지 않는다(LC50)
+        name="m16-launcher-keeps-vars-on-linux",
+        path="examples/preset/rcm-ci-linux.toml",
+        old=(
+            '[ "$(uname -s 2>/dev/null)" = Linux ] && unset RCM_CI_PYTHON RCM_CI_SMOKE_PYTHON '
+            "RCM_CHROME\n"
+        ),
+        new="",
+        tests=(PM + "test_lc50_only_a_positive_linux_drops_the_three_variables",),
+    ),
+    Mutant(
+        # `uname` 이 실패해도 지운다 — 빌드 머신의 `RCM_CHROME` 이 사라진다(LC50)
+        name="m16-launcher-unsets-unless-darwin",
+        path="examples/preset/rcm-ci-linux.toml",
+        old="= Linux ] && unset",
+        new="!= Darwin ] && unset",
+        tests=(PM + "test_lc50_only_a_positive_linux_drops_the_three_variables",),
+    ),
+    Mutant(
+        # 예시에 재시도를 넣는다 — 75 가 가려진다(LC36)
+        name="m16-example-adds-retry",
+        path="examples/preset/rcm-ci-linux.toml",
+        old="''', \"rcm-ci\"]\n",
+        new="''', \"rcm-ci\"]\n\n[presets.retry]\non_exit = 75\n",
+        tests=(PM + "test_lc36_both_stages_load_and_leave_the_rest_of_the_preset_alone",),
+    ),
+    Mutant(
+        # 1단계에서 `pools` 가 비어 `--pool linux` 가 거절된다(LC19 · LC36)
+        name="m16-example-drops-pools",
+        path="examples/preset/rcm-ci-linux.toml",
+        old='pools = ["linux"]',
+        new="pools = []",
+        tests=(
+            PM + "test_lc36_the_example_holds_one_delta_table_and_names_the_order",
+            PM + "test_lc19_stage_one_sends_each_job_to_its_own_pool",
+        ),
+    ),
+    Mutant(
+        # 2단계의 범위가 `host` 가 아니라 `pool` 이다 — 한 컴퓨터에서 둘이 돈다(LC41)
+        name="m16-example-stage2-scope-pool",
+        path="examples/preset/rcm-ci-linux.toml",
+        old='# concurrency_scope = "host"',
+        new='# concurrency_scope = "pool"',
+        tests=(PM + "test_lc41_stage_two_is_any_capable_with_one_job_per_computer",),
     ),
 )
 
