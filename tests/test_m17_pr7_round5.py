@@ -141,6 +141,7 @@ def test_r5a_the_parent_keeps_its_files_when_a_task_was_started_and_a_later_step
     tmp_path,
     monkeypatch,
 ):
+    from remote_ci_monitor import setup
     from remote_ci_monitor.core import setup as core
     from test_m17_pr7_setup import LABEL, PORT, PYTHONW, SID
 
@@ -158,6 +159,20 @@ def test_r5a_the_parent_keeps_its_files_when_a_task_was_started_and_a_later_step
         role="server",
     )
     world.states[LABEL] = "Ready"
+    # 대기 워커 작업(PR8 이 이 요청에 더한다)이 이미 있어야 그 등록이 `done` 에 한 줄을 남기지
+    # 않는다. 그 줄이 있으면 장부가 `changed` 만이라는 이 시험의 전제가 사라져, 「장부에 바뀐 것이
+    # 있어도 되돌린다」는 변이가 초록으로 살아남는다
+    standby = setup._prepared_spec(
+        "worker", probe.config.with_name("worker.toml"), user=SID, pythonw=PYTHONW
+    )
+    world.tasks[standby.label] = core.task_xml(
+        command=PYTHONW,
+        arguments=list(standby.arguments),
+        user=SID,
+        label=standby.label,
+        role="worker",
+    )
+    world.states[standby.label] = "Ready"
     seed(
         pd,
         state,

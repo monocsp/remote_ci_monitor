@@ -363,6 +363,9 @@ def test_wm20_a_unicast_answer_with_no_interface_list_is_one_plain_send_with_one
 
 
 def test_wm20_a_unicast_answer_to_the_same_pc_keeps_every_address_and_is_not_steered(pc):
+    # 서브넷이 127.0.0.1 을 품는 인터페이스가 하나 있어야 한다(/1). 없으면 「이어진 인터페이스
+    # 없음」으로 어차피 길을 정하지 않아, 루프백 질의자를 가르는 검사를 지워도 시험이 초록이다
+    pc.adapters.append(adapter("10.9.9.9", kind=71, index=99, prefix=1))
     query = encode_query([(SERVICE, TYPE_PTR)])
     asker = ("127.0.0.1", 51234)
     sock, _ = served(pc, [(query, asker)], route=lambda _ip: "127.0.0.1")
