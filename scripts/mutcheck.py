@@ -31532,7 +31532,7 @@ MUTANTS = (
         old="        # mutcheck: m9-join-marker-checked-late\n        if read_marker(data_dir) is not None:  # 서비스를 건드리기 전에 본다(표식이 맨 끝이다)\n",  # noqa: E501
         new="        # mutcheck: m9-join-marker-checked-late\n        if False:\n",
         tests=(
-            "tests/test_coordinators_merge.py::test_review1_med2_a_marker_that_already_exists_is_found_before_the_service_is_touched",
+            "tests/test_coordinators_merge.py::test_review1_med2_a_marker_that_appears_during_the_knock_is_found_before_the_service_is_touched",
         ),
     ),
     # 리뷰 MED 2: 표식을 못 써도 워커 서비스를 내리지 않는다.

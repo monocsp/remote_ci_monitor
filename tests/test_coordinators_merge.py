@@ -391,6 +391,28 @@ def test_review1_med2_a_marker_that_already_exists_is_found_before_the_service_i
     assert not worker_config_path(srv.cfg).exists()
 
 
+def test_review1_med2_a_marker_that_appears_during_the_knock_is_found_before_the_service_is_touched(
+    srv,
+):
+    # `tick_merge` already returns early for a marker that exists when the tick starts (S7), so
+    # that case never reaches `_join`. A marker that shows up while the knock waits for the
+    # approval does: `_join` must find it before it writes the config or starts the service.
+    from remote_ci_monitor.handover import write_marker_new
+
+    def other_main_wins():
+        assert write_marker_new(srv.cfg.data_dir, {"v": 1, "kind": "merge", "id": "old"})
+
+    srv.knock.on_show = other_main_wins
+    merge(srv)
+    srv.app.tick_merge()
+    assert srv.knock.calls == [OTHER]
+    assert read_marker(srv.cfg.data_dir)["id"] == "old"
+    assert srv.services.words("bootstrap") == []
+    assert srv.services.words("bootout") == []
+    assert srv.retired_calls == []
+    assert not worker_config_path(srv.cfg).exists()
+
+
 def test_review1_med2_a_failed_marker_write_takes_the_worker_service_down_again(srv, monkeypatch):
     from remote_ci_monitor import coordinators
 
