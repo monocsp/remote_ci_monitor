@@ -427,7 +427,9 @@ WR = "tests/test_worker_tree_routes_m11.py::"
 TC = "tests/test_tree_cache_m11.py::"
 HB = "tests/test_web_browser_handover.py::"
 LM = "tests/test_rcm_ci_linux_m16.py::"
-PM = "tests/test_e2e_rcm_ci_pools_m16.py::"
+AM = "tests/test_rcm_ci_anonymous_m16.py::"
+PM = "tests/test_ci_plan_anonymous_m16.py::"
+QM = "tests/test_e2e_rcm_ci_pools_m16.py::"
 
 MUTANTS = (
     # ── M14 PR1 — rcm check --preset · --json (docs/m14-workplan.md §7.2) ──
@@ -33287,6 +33289,164 @@ MUTANTS = (
         new='    gitleaks)   [[ "$V1.$V2" > "8.19" ]] || [ "$V1.$V2" = 8.19 ] ;;',
         tests=(LM + "test_lc61_the_right_versions_pass",),
     ),
+    # ── M16 PR2 — 토큰 없는 계획 (docs/m16-workplan.md §7.2) ──
+    Mutant(
+        # 토큰이 읽히는 실행이 gh 가 아니라 익명으로 묻는다 — 계획이 60 번/시간 한도에 걸린다
+        name="m16-ci-token-run-uses-anonymous",
+        path="scripts/ci/rcm-ci.sh",
+        old='GH_TOKEN="$tok" "$PY" -I "$dir/ci_plan.py" --repo "$PWD" >"$dir/answer"',
+        new='GH_TOKEN="$tok" "$PY" -I "$dir/ci_plan.py" --repo "$PWD" --anonymous >"$dir/answer"',
+        tests=(AM + "test_lc34_a_run_with_a_token_reads_through_gh",),
+    ),
+    Mutant(
+        # 익명으로 dev 끝의 시계를 못 읽으면 지금 시각을 시계로 삼는다 — 못 읽어도 Rust 를 건너뛴다
+        name="m16-ci-rust-clock-anonymous-trusts-failure",
+        path="scripts/ci/rcm-ci.sh",
+        old='"$REPO_SLUG" "$dev" 2>/dev/null </dev/null) || return 1',
+        new='"$REPO_SLUG" "$dev" 2>/dev/null </dev/null) || RUST_LAST=$(date -u +%Y-%m-%dT%H:%M:%SZ)',  # noqa: E501
+        tests=(
+            AM + "test_lc31_an_unreadable_dev_tip_runs_the_rust_tests",
+            AM + "test_e20_an_old_dev_tool_without_public_statuses_does_not_skip_rust",
+        ),
+    ),
+    Mutant(
+        # 익명 읽기의 거절을 빈 목록으로 삼킨다 — 한 조상을 못 읽고도 다른 조상을 더 묻는다
+        name="m16-plan-anonymous-error-not-full",
+        path="tools/ci_plan.py",
+        old='        raise Unknown(f"GitHub 이 {said}(HTTP {error.code})") from None\n',
+        new="        return []\n",
+        tests=(
+            PM + "test_lc31_one_failed_read_ends_the_asking",
+            PM + "test_lc31_an_anonymous_read_that_fails_is_full",
+        ),
+    ),
+    Mutant(
+        # 익명 길이 올린 사람을 건너뛴다 — 아무나 올린 초록이 조상이 된다
+        name="m16-plan-anonymous-skips-creator",
+        path="tools/ci_plan.py",
+        old="        read = statuses or (public_statuses if args.anonymous else gh_statuses)(args.slug)\n",  # noqa: E501
+        new=(
+            "        read = statuses or (public_statuses if args.anonymous else gh_statuses)(args.slug)\n"  # noqa: E501
+            "        if args.anonymous and statuses is None:\n"
+            "            inner = read\n"
+            '            read = lambda sha: [{**s, "creator": {"login": args.creator}} for s in inner(sha)]\n'  # noqa: E501
+        ),
+        tests=(PM + "test_lc15_the_anonymous_read_checks_the_creator_too",),
+    ),
+    Mutant(
+        # 서버가 중계한 「passed · #N · …」 를 전체 실행의 초록으로 친다
+        name="m16-plan-anonymous-accepts-relay-text",
+        path="tools/ci_plan.py",
+        old="    full = FULL_RUN_RE.fullmatch(description)\n",
+        new=(
+            '    if description.startswith("passed · #"):\n'
+            "        return posted\n"
+            "    full = FULL_RUN_RE.fullmatch(description)\n"
+        ),
+        tests=(
+            PM + "test_lc13_a_relayed_green_is_not_a_green_for_verdict",
+            PM + "test_lc14_a_forged_summary_relayed_is_not_a_green",
+        ),
+    ),
+    Mutant(
+        # Mac 길도 토큰이 없으면 익명으로 계획을 묻는다 — 빌드 머신의 동작이 바뀐다
+        name="m16-ci-anonymous-flag-on-mac-path",
+        path="scripts/ci/rcm-ci.sh",
+        old='  elif [ "$PORTABLE" = 1 ]; then\n    # Linux 길이고 토큰이 없다(M16',
+        new="  elif true; then\n    # Linux 길이고 토큰이 없다(M16",
+        tests=(AM + "test_lc53_the_mac_path_without_a_token_asks_nobody",),
+    ),
+    Mutant(
+        # Mac 길의 Rust 시계도 토큰이 없으면 익명으로 읽는다
+        name="m16-ci-rust-clock-anonymous-on-mac-path",
+        path="scripts/ci/rcm-ci.sh",
+        old='  elif [ "$PORTABLE" = 1 ]; then\n    # Linux 길이고 토큰이 없다: dev',
+        new="  elif true; then\n    # Linux 길이고 토큰이 없다: dev",
+        tests=(AM + "test_lc53_the_mac_rust_clock_without_a_token_reads_nothing",),
+    ),
+    # 명세 §7.2 에 없는 셋 — 계획서 §3 의 권고(결함 하나에 영구 변이 하나)
+    Mutant(
+        # 환경에 토큰이 있으면 익명 읽기가 Authorization 을 보낸다
+        name="m16-plan-anonymous-sends-the-token",
+        path="tools/ci_plan.py",
+        old='                "User-Agent": "rcm-ci-plan",\n',
+        new=(
+            '                "User-Agent": "rcm-ci-plan",\n'
+            '                "Authorization": "Bearer " + os.environ.get("GH_TOKEN", ""),\n'
+        ),
+        tests=(PM + "test_lc30_the_anonymous_read_is_one_unauthenticated_get",),
+    ),
+    Mutant(
+        # 익명 읽기가 리다이렉트를 따라간다
+        name="m16-plan-anonymous-follows-redirects",
+        path="tools/ci_plan.py",
+        old="urllib.request.build_opener(_NoRedirect)",
+        new="urllib.request.build_opener()",
+        tests=(PM + "test_lc31_an_anonymous_read_that_fails_is_full",),
+    ),
+    Mutant(
+        # 토큰이 읽히는 Linux 실행도 익명으로 계획을 묻는다
+        name="m16-ci-linux-token-run-goes-anonymous",
+        path="scripts/ci/rcm-ci.sh",
+        old='  if tok=$(token); then\n    if ! GH_TOKEN="$tok" "$PY" -I "$dir/ci_plan.py"',
+        new='  if [ "$PORTABLE" != 1 ] && tok=$(token); then\n    if ! GH_TOKEN="$tok" "$PY" -I "$dir/ci_plan.py"',  # noqa: E501
+        tests=(AM + "test_lc34_a_run_with_a_token_reads_through_gh",),
+    ),
+    # ── M16 PR2 검토에서 더한 규칙(R1 R2 E5 E17) — 규칙 하나에 영구 변이 하나 ──
+    Mutant(
+        # 읽기 스레드를 마감까지만 기다리지 않고 끝날 때까지 기다린다 — 흘리는 상대가 읽기를 붙든다
+        name="m16-plan-anonymous-no-read-deadline",
+        path="tools/ci_plan.py",
+        old="        worker.join(timeout=max(0.0, deadline - clock()))\n",
+        new="        worker.join()\n",
+        tests=(
+            PM + "test_r1_a_peer_that_drips_bytes_is_cut_off_by_the_total_deadline",
+            PM + "test_n1_a_peer_that_drips_the_status_line_and_headers_is_cut_off",
+        ),
+    ),
+    Mutant(
+        # 읽기들이 결과 담는 곳을 나눈다 — 버려진 읽기의 늦은 답이 다음 읽기에 섞인다
+        name="m16-plan-anonymous-shares-the-result-holder",
+        path="tools/ci_plan.py",
+        old="box: dict[str, Any] = {}",
+        new='box: dict[str, Any] = read.__dict__.setdefault("box", {})',
+        tests=(PM + "test_n1_a_late_answer_of_an_abandoned_read_is_never_used_by_the_next_read",),
+    ),
+    Mutant(
+        # 한 번 실행의 총 예산을 안 본다 — 읽기마다 새 60초가 생긴다
+        name="m16-plan-anonymous-no-total-budget",
+        path="tools/ci_plan.py",
+        old="        if started >= budget_end:\n",
+        new="        if False:\n",
+        tests=(PM + "test_r1_all_reads_of_one_run_share_a_total_budget",),
+    ),
+    Mutant(
+        # 공개 길이 예전 slug 꼴(유니코드 · 점뿐인 이름)을 받는다
+        name="m16-plan-anonymous-lax-slug",
+        path="tools/ci_plan.py",
+        old="        if not PUBLIC_SLUG_RE.fullmatch(slug) or",
+        new="        if not SLUG_RE.fullmatch(slug) or",
+        tests=(PM + "test_r2_a_slug_that_is_not_plain_ascii_is_never_sent",),
+    ),
+    Mutant(
+        # 한 쪽을 가득 채운 목록도 믿는다 — 100번째부터 잘린 목록에서 초록을 찾는다
+        name="m16-plan-anonymous-trusts-a-full-page",
+        path="tools/ci_plan.py",
+        old="len(listed) >= PUBLIC_PER_PAGE",
+        new="len(listed) > PUBLIC_PER_PAGE",
+        tests=(
+            PM + "test_e5_a_full_page_of_statuses_may_be_cut_off_and_is_unknown",
+            PM + "test_e5_a_full_page_plans_full",
+        ),
+    ),
+    Mutant(
+        # 캐시를 건너뛰라는 머리글을 안 보낸다 — 최대 1분 묵은 답을 읽는다
+        name="m16-plan-anonymous-allows-a-cached-answer",
+        path="tools/ci_plan.py",
+        old='                "Cache-Control": "no-cache",\n',
+        new="",
+        tests=(PM + "test_lc30_the_anonymous_read_is_one_unauthenticated_get",),
+    ),
     # ── M16 PR3 — 예시 프리셋의 런처 (docs/m16-workplan.md §7.2) ──
     Mutant(
         # 설치된 스크립트가 없을 때 75 가 아니라 127 로 끝난다(LC37)
@@ -33294,7 +33454,7 @@ MUTANTS = (
         path="examples/preset/rcm-ci-linux.toml",
         old='is not installed on this machine"; exit 75; }',
         new='is not installed on this machine"; exit 127; }',
-        tests=(PM + "test_lc37_a_home_without_the_script_ends_75_on_both_paths",),
+        tests=(QM + "test_lc37_a_home_without_the_script_ends_75_on_both_paths",),
     ),
     Mutant(
         # 런처가 스크립트에 인자를 넘기지 않는다 — `--preflight` 가 사라진다(LC37)
@@ -33302,7 +33462,7 @@ MUTANTS = (
         path="examples/preset/rcm-ci-linux.toml",
         old='exec /bin/bash "$f" "$@"\n',
         new='exec /bin/bash "$f"\n',
-        tests=(PM + "test_lc37_an_installed_script_is_execed_with_the_arguments",),
+        tests=(QM + "test_lc37_an_installed_script_is_execed_with_the_arguments",),
     ),
     Mutant(
         # Linux 에서도 빌드 머신의 세 변수를 지우지 않는다(LC50)
@@ -33313,7 +33473,7 @@ MUTANTS = (
             "RCM_CHROME\n"
         ),
         new="",
-        tests=(PM + "test_lc50_only_a_positive_linux_drops_the_three_variables",),
+        tests=(QM + "test_lc50_only_a_positive_linux_drops_the_three_variables",),
     ),
     Mutant(
         # `uname` 이 실패해도 지운다 — 빌드 머신의 `RCM_CHROME` 이 사라진다(LC50)
@@ -33321,7 +33481,7 @@ MUTANTS = (
         path="examples/preset/rcm-ci-linux.toml",
         old="= Linux ] && unset",
         new="!= Darwin ] && unset",
-        tests=(PM + "test_lc50_only_a_positive_linux_drops_the_three_variables",),
+        tests=(QM + "test_lc50_only_a_positive_linux_drops_the_three_variables",),
     ),
     Mutant(
         # 예시에 재시도를 넣는다 — 75 가 가려진다(LC36)
@@ -33329,7 +33489,7 @@ MUTANTS = (
         path="examples/preset/rcm-ci-linux.toml",
         old="''', \"rcm-ci\"]\n",
         new="''', \"rcm-ci\"]\n\n[presets.retry]\non_exit = 75\n",
-        tests=(PM + "test_lc36_both_stages_load_and_leave_the_rest_of_the_preset_alone",),
+        tests=(QM + "test_lc36_both_stages_load_and_leave_the_rest_of_the_preset_alone",),
     ),
     Mutant(
         # 1단계에서 `pools` 가 비어 `--pool linux` 가 거절된다(LC19 · LC36)
@@ -33338,8 +33498,8 @@ MUTANTS = (
         old='pools = ["linux"]',
         new="pools = []",
         tests=(
-            PM + "test_lc36_the_example_holds_one_delta_table_and_names_the_order",
-            PM + "test_lc19_stage_one_sends_each_job_to_its_own_pool",
+            QM + "test_lc36_the_example_holds_one_delta_table_and_names_the_order",
+            QM + "test_lc19_stage_one_sends_each_job_to_its_own_pool",
         ),
     ),
     Mutant(
@@ -33348,7 +33508,7 @@ MUTANTS = (
         path="examples/preset/rcm-ci-linux.toml",
         old='# concurrency_scope = "host"',
         new='# concurrency_scope = "pool"',
-        tests=(PM + "test_lc41_stage_two_is_any_capable_with_one_job_per_computer",),
+        tests=(QM + "test_lc41_stage_two_is_any_capable_with_one_job_per_computer",),
     ),
 )
 
