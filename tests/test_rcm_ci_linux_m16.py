@@ -534,7 +534,14 @@ class Preflight:
         for name in ("cargo", "cc", "google-chrome"):
             put(self.bin / name, LOOKUP_ONLY, executable=True)
 
-    def run(self, *, extra_env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+    def run(
+        self,
+        *,
+        extra_env: dict[str, str] | None = None,
+        args: tuple[str, ...] = ("--preflight",),
+        unset: tuple[str, ...] = (),
+    ) -> subprocess.CompletedProcess:
+        """`args` 가 비면 잡처럼 인자 없이 돈다. `unset` 의 이름은 환경에서 뺀다."""
         env = {
             "PATH": f"{self.bin}:{self.sysdir}",
             "HOME": str(self.home),
@@ -542,8 +549,10 @@ class Preflight:
             "PIP_NO_INDEX": "1",
             **(extra_env or {}),
         }
+        for name in unset:
+            env.pop(name, None)
         return subprocess.run(
-            ["/bin/bash", str(SCRIPT), "--preflight"],
+            ["/bin/bash", str(SCRIPT), *args],
             cwd=self.cwd,
             env=env,
             capture_output=True,
@@ -638,6 +647,40 @@ def test_lc44_preflight_still_checks_when_an_interpreter_is_given(pf: Preflight)
     pf.install(uname="Linux", answers={"python3.11": "3.12.3"})
     proc = pf.run(extra_env={"RCM_CI_PYTHON": "/no/such/python"})
     assert proc.returncode == 75, proc.stdout + proc.stderr  # 그 값이 아니라 PATH 의 것을 본다
+
+
+#: HOME 이 없는 환경 — 안 놓였거나(None) 비었다("")
+HOMES = [None, ""]
+
+
+def without_home(pf: Preflight, home, **kwargs) -> subprocess.CompletedProcess:
+    if home is None:
+        return pf.run(unset=("HOME",), **kwargs)
+    return pf.run(extra_env={"HOME": home}, **kwargs)
+
+
+@pytest.mark.parametrize("home", HOMES, ids=["unset", "empty"])
+def test_lc44_preflight_without_home_is_75(pf: Preflight, home):
+    # C3 — 기기의 문제는 1 이 아니라 75 다. HOME 이 없으면 ~/.local/bin 을 못 두므로
+    # 다른 도구를 보기 전에 멈춘다
+    proc = without_home(pf, home)
+    assert proc.returncode == 75, proc.stdout + proc.stderr
+    assert proc.stdout == "rcm-ci preflight: HOME missing\n"
+    assert "unbound variable" not in proc.stderr
+    assert pf.called() == []
+
+
+@pytest.mark.parametrize("home", HOMES, ids=["unset", "empty"])
+def test_lc21_a_job_without_home_is_75(pf: Preflight, home):
+    # C3 — 잡도 같다: 인자 없이 도는 Linux 길은 HOME 이 없으면 75, 요약은 HOME 을 말한다
+    proc = without_home(pf, home, args=())
+    assert proc.returncode == 75, proc.stdout + proc.stderr
+    assert proc.stdout.splitlines() == [
+        "::rcm::fail::tools",
+        "::rcm::summary::cannot run rcm-ci here: HOME",
+    ]
+    assert "unbound variable" not in proc.stderr
+    assert pf.called() == []  # git · gh · mktemp 어느 것도 부르기 전이다
 
 
 @pytest.mark.parametrize("uname", ["Darwin", "failing"])
