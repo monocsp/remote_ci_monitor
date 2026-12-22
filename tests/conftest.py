@@ -225,12 +225,28 @@ def _no_lan_query(request, monkeypatch):
     monkeypatch.setattr(mdns, "_querier_socket", stub)  # mutcheck: m8-search-asks-the-real-lan
 
 
+def _real_ifaddrs_rows():
+    from remote_ci_monitor import mdns
+
+    return mdns._ifaddrs_rows
+
+
+#: 대역을 끼우기 전의 진짜 `getifaddrs` 읽기 — 진짜 목록을 읽는 시험은 `real_ifaddrs_rows` 를 쓴다
+_REAL_IFADDRS_ROWS = _real_ifaddrs_rows()
+
+
+@pytest.fixture
+def real_ifaddrs_rows():
+    """진짜 `mdns._ifaddrs_rows`(`getifaddrs`) — 아래 자동 대역이 가리기 전의 함수."""
+    return _REAL_IFADDRS_ROWS
+
+
 @pytest.fixture(autouse=True)
 def _no_host_interfaces(monkeypatch):
     """찾기는 모든 OS 에서 IPv4 인터페이스마다 질의를 보낸다(WM20). 시험은 이 컴퓨터의 인터페이스를
     보지 않는다 — `mdns._ifaddrs_rows`(`getifaddrs`)가 읽을 수 없다고 답해 목록이 비고, 찾기는
     기본 경로 한 번이다. 목록이 필요한 시험은 `mdns.posix_interface_ips` 나 `_ifaddrs_rows` 를
-    바꾼다. 진짜 목록을 읽는 시험은 `monkeypatch.undo()` 로 이 대역을 걷는다."""
+    바꾼다. 진짜 목록을 읽는 시험은 `real_ifaddrs_rows` 를 `_ifaddrs_rows` 자리에 끼운다."""
     from remote_ci_monitor import mdns
 
     def unreadable() -> list:

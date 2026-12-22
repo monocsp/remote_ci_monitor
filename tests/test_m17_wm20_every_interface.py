@@ -92,8 +92,10 @@ class Clock:
         return self.now
 
 
-def adapter(address: str, *, kind: int = 6, index: int = 1) -> winapi.Adapter:
-    return winapi.Adapter(name=f"if{index}", index=index, kind=kind, address=address, up=True)
+def adapter(address: str, *, kind: int = 6, index: int = 1, prefix: int = 24) -> winapi.Adapter:
+    return winapi.Adapter(
+        name=f"if{index}", index=index, kind=kind, address=address, up=True, prefix=prefix
+    )
 
 
 @pytest.fixture
@@ -110,9 +112,9 @@ def pc(monkeypatch) -> SimpleNamespace:
     """WSL · Wi-Fi · Tailscale 이 있는 Windows PC."""
     seen = SimpleNamespace(
         adapters=[
-            adapter(WSL, kind=6, index=IDX["wsl"]),
-            adapter(WIFI, kind=71, index=IDX["wifi"]),
-            adapter(TAILSCALE, kind=53, index=IDX["tailscale"]),
+            adapter(WSL, kind=6, index=IDX["wsl"], prefix=20),
+            adapter(WIFI, kind=71, index=IDX["wifi"], prefix=24),
+            adapter(TAILSCALE, kind=53, index=IDX["tailscale"], prefix=32),
         ]
     )
     monkeypatch.setattr(winapi, "IS_WINDOWS", True)
@@ -185,8 +187,10 @@ def test_wm20_a_query_that_is_already_on_loopback_is_not_repeated_on_the_interfa
 
 
 @posix_only
-def test_wm20_the_real_posix_interface_list_has_no_loopback_and_no_link_local(monkeypatch):
-    monkeypatch.undo()  # conftest 의 대역을 걷고 진짜 `getifaddrs` 를 읽는다
+def test_wm20_the_real_posix_interface_list_has_no_loopback_and_no_link_local(
+    monkeypatch, real_ifaddrs_rows
+):
+    monkeypatch.setattr(mdns, "_ifaddrs_rows", real_ifaddrs_rows)  # conftest 의 대역을 거른다
     ips = mdns.posix_interface_ips()
     assert len(ips) == len(set(ips))
     assert all(not ip.startswith(("127.", "169.254.")) for ip in ips)
@@ -287,56 +291,81 @@ def unicasts(sock: FakeSocket, dest: tuple[str, int]) -> list[tuple[int, list[st
     ]
 
 
-def test_wm20_a_unicast_answer_leaves_on_every_interface_with_that_interfaces_own_address(pc):
-    # 2026-12-22 실기: 이 PC 는 Tailscale 이 192.168.0.0/24 를 광고해 라우팅 표가 맥으로 가는
-    # 길을 Tailscale 로 잡았다. 물은 쪽으로 보내는 답이 기본 길로만 나가면 맥에 닿지 않는다
+def test_wm20_a_lan_asker_gets_one_copy_from_the_wifi_interface_only(pc):
+    # 2026-12-22 실기: 이 PC 는 Tailscale 이 192.168.0.0/24 를 광고해 라우팅 표가 맥으로 가는 길을
+    # Tailscale 로 잡았다. 물은 쪽과 이어진 인터페이스(서브넷이 물은 주소를 품은 것)로만 보낸다
+    # (RFC 6762 §11). Tailscale · WSL 인터페이스로는 나가지 않는다
     query = encode_query([(SERVICE, TYPE_PTR)])
     sock, _ = served(pc, [(query, ASKER)])
-    direct = unicasts(sock, ASKER)
-    assert direct == [
-        (IDX["wsl"], [WSL]),
-        (IDX["wifi"], [WIFI]),
-        (IDX["tailscale"], [TAILSCALE]),
-    ]
+    assert unicasts(sock, ASKER) == [(IDX["wifi"], [WIFI])]
     assert sock.unicast_if == 0  # 다음 전송이 기본 길로 가도록 되돌려 둔다
 
 
-def test_wm20_an_interface_that_cannot_send_the_unicast_answer_does_not_stop_the_others(pc):
+def test_wm20_an_asker_on_the_wsl_network_gets_a_copy_from_that_interface_only(pc):
     query = encode_query([(SERVICE, TYPE_PTR)])
-    sock = FakeSocket([(query, ASKER)])
-    sock.fail_unicast_if = {IDX["wsl"], IDX["tailscale"]}
-    served_on(pc, sock)
-    direct = [a_records(p) for _i, p, dest in sock.sent if dest == ASKER]
-    assert direct == [[WIFI]]
+    asker = ("172.25.64.5", 51234)
+    sock, _ = served(pc, [(query, asker)])
+    assert unicasts(sock, asker) == [(IDX["wsl"], [WSL])]
 
 
-def test_wm20_a_unicast_answer_that_no_interface_could_send_falls_back_to_the_plain_send(pc):
+@pytest.mark.parametrize("kind", [53, 131])
+def test_wm20_a_tunnel_or_virtual_kind_interface_never_carries_a_unicast_copy(pc, kind):
+    # 서브넷이 물은 주소를 품어도(/8) 가상 · 터널 종류의 인터페이스로는 보내지 않는다. 물은 쪽에
+    # 닿는 길(라우팅)로 한 번, 그 길의 인터페이스 주소 하나만 싣는다
+    pc.adapters = [
+        adapter(WIFI, kind=71, index=IDX["wifi"], prefix=24),
+        adapter(TAILSCALE, kind=kind, index=IDX["tailscale"], prefix=8),
+    ]
+    asker = ("100.75.116.13", 51234)
+    query = encode_query([(SERVICE, TYPE_PTR)])
+    sock, _ = served(pc, [(query, asker)], route=lambda _ip: TAILSCALE)
+    assert unicasts(sock, asker) == [(0, [TAILSCALE])]
+
+
+def test_wm20_an_asker_on_no_interface_gets_one_routed_send_with_the_route_address(pc):
+    query = encode_query([(SERVICE, TYPE_PTR)])
+    asker = ("203.0.113.9", 51234)  # 어느 인터페이스의 서브넷에도 없다
+    sock, _ = served(pc, [(query, asker)], route=lambda _ip: WIFI)
+    assert unicasts(sock, asker) == [(0, [WIFI])]  # 전체 목록이 아니다
+
+
+def test_wm20_an_asker_on_no_interface_and_no_known_route_gets_the_first_address_only(pc):
+    query = encode_query([(SERVICE, TYPE_PTR)])
+    asker = ("203.0.113.9", 51234)
+    sock, _ = served(pc, [(query, asker)])
+    assert unicasts(sock, asker) == [(0, [WSL])]  # `ips_fn` 의 맨 앞 하나
+
+
+def test_wm20_an_interface_whose_prefix_is_unknown_is_not_on_link(pc):
+    pc.adapters = [adapter(WIFI, kind=71, index=IDX["wifi"], prefix=0)]
+    query = encode_query([(SERVICE, TYPE_PTR)])
+    sock, _ = served(pc, [(query, ASKER)], route=lambda _ip: WIFI)
+    assert unicasts(sock, ASKER) == [(0, [WIFI])]
+
+
+def test_wm20_an_on_link_interface_that_cannot_send_falls_back_to_the_routed_send(pc):
     query = encode_query([(SERVICE, TYPE_PTR)])
     sock = FakeSocket([(query, ASKER)])
-    sock.fail_unicast_if = set(IDX.values())
-    served_on(pc, sock)
-    # 인터페이스마다의 전송이 모두 막히면 옛 길(색인 0, 전체 목록) 한 번이다 — 답을 잃지 않는다
-    direct = unicasts(sock, ASKER)
-    assert direct == [(0, [WSL, WIFI, TAILSCALE])]
+    sock.fail_unicast_if = {IDX["wifi"]}
+    served_on(pc, sock, route=lambda _ip: WIFI)
+    assert unicasts(sock, ASKER) == [(0, [WIFI])]
     assert sock.unicast_if == 0
 
 
-def test_wm20_a_unicast_answer_with_no_interface_list_is_one_plain_send_with_every_address(
+def test_wm20_a_unicast_answer_with_no_interface_list_is_one_plain_send_with_one_address(
     pc, monkeypatch
 ):
     monkeypatch.setattr(mdns, "interface_ips", lambda: [])
     query = encode_query([(SERVICE, TYPE_PTR)])
-    sock, _ = served(pc, [(query, ASKER)])
-    direct = unicasts(sock, ASKER)
-    assert direct == [(0, [WSL, WIFI, TAILSCALE])]
+    sock, _ = served(pc, [(query, ASKER)], route=lambda _ip: WIFI)
+    assert unicasts(sock, ASKER) == [(0, [WIFI])]
 
 
-def test_wm20_a_unicast_answer_to_the_same_pc_is_not_steered_to_an_interface(pc):
+def test_wm20_a_unicast_answer_to_the_same_pc_keeps_every_address_and_is_not_steered(pc):
     query = encode_query([(SERVICE, TYPE_PTR)])
     asker = ("127.0.0.1", 51234)
     sock, _ = served(pc, [(query, asker)], route=lambda _ip: "127.0.0.1")
-    direct = unicasts(sock, asker)
-    assert direct == [(0, [WSL, WIFI, TAILSCALE])]
+    assert unicasts(sock, asker) == [(0, [WSL, WIFI, TAILSCALE])]
 
 
 def test_wm20_the_answer_handle_builds_for_a_unicast_asker_names_the_address_that_reaches_it(pc):
@@ -348,6 +377,14 @@ def test_wm20_the_answer_handle_builds_for_a_unicast_asker_names_the_address_tha
         route_fn=lambda _ip: WIFI,
     )
     out = one.handle(encode_query([(SERVICE, TYPE_PTR)]), ASKER)
+    assert out is not None and a_records(out) == [WIFI]
+
+
+def test_wm20_a_route_the_kernel_reports_that_is_not_ours_still_answers_with_one_address(pc):
+    # 진짜 `route_fn`(`_source_ipv4_for`)을 쓴다: 이 컴퓨터의 라우팅이 무엇을 답하든(우리 주소가
+    # 아니거나 길이 없어 None) 답은 `ips_fn` 의 주소 하나다
+    one = mdns.Responder("rcm-test", "fm.local.", 8787, ips_fn=lambda: [WIFI, WSL])
+    out = one.handle(encode_query([(SERVICE, TYPE_PTR)]), ("192.0.2.77", 51234))
     assert out is not None and a_records(out) == [WIFI]
 
 
@@ -408,3 +445,133 @@ def test_wm20_a_loopback_answer_keeps_the_order_it_came_with(mac):
 
 def test_wm20_found_records_still_parse_after_the_reorder():
     assert found_from_records(records_of(reply([WIFI])))[0].ips == (WIFI,)
+
+
+# ── 리뷰 1라운드: getifaddrs 읽기를 잠근다(F2) ────────────────────────────────
+
+windows_only = pytest.mark.skipif(sys.platform != "win32", reason="real Windows API")
+IPV4 = bytes([192, 168, 0, 15])
+PAD = bytes(8)
+BSD_V4 = bytes([16, 2, 0, 0]) + IPV4 + PAD  # sin_len, sin_family(AF_INET), port, addr
+LINUX_V4 = bytes([2, 0, 0, 0]) + IPV4 + PAD  # sin_family(u16 little endian), port, addr
+
+
+def test_wm20_a_sockaddr_is_read_in_the_layout_of_its_platform():
+    assert mdns._sockaddr_ipv4(BSD_V4, bsd=True) == "192.168.0.15"
+    assert mdns._sockaddr_ipv4(LINUX_V4, bsd=False) == "192.168.0.15"
+    # 다른 OS 의 배치로 읽으면 IPv4 가 아니다(계열 바이트의 자리가 다르다)
+    assert mdns._sockaddr_ipv4(LINUX_V4, bsd=True) is None
+    assert mdns._sockaddr_ipv4(BSD_V4, bsd=False) is None
+
+
+@pytest.mark.parametrize(
+    ("raw", "bsd"),
+    [
+        (bytes([28, 30]) + bytes(14), True),  # macOS AF_INET6
+        (bytes([20, 18]) + bytes(14), True),  # macOS AF_LINK
+        (bytes([10, 0]) + bytes(14), False),  # Linux AF_INET6
+        (bytes([17, 0]) + bytes(14), False),  # Linux AF_PACKET
+    ],
+)
+def test_wm20_a_sockaddr_that_is_not_ipv4_has_no_address(raw, bsd):
+    assert mdns._sockaddr_ipv4(raw, bsd=bsd) is None
+
+
+def test_wm20_the_interface_flags_have_the_values_of_this_platform():
+    bsd = sys.platform == "darwin" or "bsd" in sys.platform
+    assert mdns.IFF_UP == 0x1
+    assert mdns.IFF_LOOPBACK == 0x8
+    assert mdns.IFF_RUNNING == 0x40
+    assert mdns.IFF_MULTICAST == (0x8000 if bsd else 0x1000)
+
+
+def test_wm20_an_interface_must_be_up_and_running_and_multicast_to_be_asked(monkeypatch):
+    up, running, multicast = mdns.IFF_UP, mdns.IFF_RUNNING, mdns.IFF_MULTICAST
+    rows = [
+        ("en0", up | running | multicast, EN0),
+        ("en1", up | multicast, "198.51.100.1"),  # 올라와 있지만 달려 있지 않다(선이 빠졌다)
+        ("en2", running | multicast, "198.51.100.2"),  # 달려 있다고 하지만 올라와 있지 않다
+        ("en3", up | running, "198.51.100.3"),  # 멀티캐스트를 못 한다
+    ]
+    monkeypatch.setattr(winapi, "IS_WINDOWS", False)
+    monkeypatch.setattr(mdns, "_ifaddrs_rows", lambda: rows)
+    assert mdns.posix_interface_ips() == [EN0]
+
+
+@posix_only
+def test_wm20_the_real_getifaddrs_rows_have_the_loopback_with_its_flag(real_ifaddrs_rows):
+    rows = real_ifaddrs_rows()
+    assert any(
+        address == "127.0.0.1" and flags & mdns.IFF_LOOPBACK and flags & mdns.IFF_UP
+        for _name, flags, address in rows
+    ), rows
+
+
+@posix_only
+def test_wm20_the_real_getifaddrs_list_is_freed_even_when_reading_a_row_fails(
+    monkeypatch, real_ifaddrs_rows
+):
+    real = mdns._libc()
+    freed: list[int] = []
+
+    class Counting:
+        def getifaddrs(self, pointer):
+            return real.getifaddrs(pointer)
+
+        def freeifaddrs(self, head):
+            freed.append(1)
+            return real.freeifaddrs(head)
+
+    def broken(raw, *, bsd=mdns._BSD_LIKE):
+        raise ValueError("odd row")
+
+    monkeypatch.setattr(mdns, "_libc", Counting)
+    monkeypatch.setattr(mdns, "_sockaddr_ipv4", broken)
+    with pytest.raises(ValueError, match="odd row"):
+        real_ifaddrs_rows()
+    assert freed == [1]
+
+
+@windows_only
+def test_wm20_the_real_adapters_carry_their_on_link_prefix_length():
+    found = winapi.ipv4_adapters()
+    assert all(0 <= one.prefix <= 32 for one in found)
+    assert any(one.address == "127.0.0.1" and one.prefix == 8 for one in found)
+    assert any(one.address != "127.0.0.1" and 1 <= one.prefix <= 32 for one in found)
+
+
+# ── F4: 답을 만들 때 ──────────────────────────────────────────────────────────
+
+
+def test_wm20_an_answer_for_one_interface_does_not_read_the_address_list():
+    def boom() -> list[str]:
+        raise AssertionError("ips_fn must not be called when `only` is given")
+
+    one = mdns.Responder("rcm-test", "fm.local.", 8787, ips_fn=boom)
+    assert a_records(one.response(only=WIFI)) == [WIFI]
+
+
+def test_wm20_a_failure_that_is_not_an_oserror_while_building_an_answer_keeps_the_thread(pc):
+    def boom() -> dict[str, str]:
+        raise RuntimeError("txt broke")
+
+    logs: list[str] = []
+    one = mdns.Responder(
+        "rcm-test", "fm.local.", 8787, ips_fn=lambda: [WIFI], txt_fn=boom, log=logs.append,
+        clock=Clock(step=10.0),
+    )  # fmt: skip
+    one._sock = Ending()  # type: ignore[assignment]
+    one._announces = 1
+    one._serve()  # 던지지 않는다
+    assert any("cannot build" in line and "RuntimeError" in line for line in logs)
+
+
+# ── F8: 두 망의 답을 합칠 때 쓸 수 없는 주소는 거른다 ─────────────────────────
+
+
+def test_wm20_a_merged_answer_does_not_bring_in_addresses_nobody_can_use(mac):
+    first = reply([WIFI])
+    second = reply(["0.0.0.0", "224.0.0.251", "127.0.0.1", "10.1.1.6"])
+    sock = FakeSocket([(first, (WIFI, MDNS_PORT)), (second, ("10.1.1.6", MDNS_PORT))])
+    (found,) = mdns.discover(timeout=1.0, sock_factory=lambda: sock, clock=Clock())
+    assert found.ips == (WIFI, "10.1.1.6")
