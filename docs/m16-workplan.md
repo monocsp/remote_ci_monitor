@@ -932,7 +932,8 @@ RQ26~RQ29 의 원문은 `.verify/handoff/m15/scenarios-RQ.md` 에 있고 레포 
 | 명세에 없음 | `scripts/acceptance/m16_live.sh` | §5 의 PR1 파일 목록에 없다 | PR1 이 이 파일을 더한다 | LC4 · LC9 가 PR1 의 `(live)` 행이고 실기 스크립트는 그 PR 이 쓴다(`build-pr` 스킬) | 구현 판단(P2), 오너 확인 전 |
 | 명세에 없음 | LC9 실기에서 서버 자신의 레인 | 정의 없음(「살아 있는 워커가 하나뿐」) | 실기 설정에 `[server] lanes = 0` | 2단계 프리셋을 글자 그대로 두고도 잡이 워커로만 간다 | 구현 판단(P2), 오너 확인 전 |
 | 명세에 없음 | `tools` 요약과 `--preflight` 의 글 | 꼴만 말하고 글자는 없다 | `<이름>`, `<이름> <찾은 판> (needs <바라는 판>)`, `<이름> version unreadable (needs <바라는 판>)`; `from PATH` 줄은 판 번호 세 마디를 다 적는다; Mac 길의 한 줄은 `rcm-ci preflight: ` 로 시작한다 | 다른 `::rcm::summary::` 처럼 영어로 맞췄다 | 구현 판단(P2), 오너 확인 전 |
-| 명세에 없음 | `mutcheck=only` 실행의 node | 표의 그 줄에 node 가 없다 | 표대로 node 를 미리 보지 않는다. node 가 없으면 75가 아니라 `mutcheck` 에서 1로 끝난다 | 표를 글자 그대로 따랐다 | 구현 판단(P2), 오너 확인 전 |
+| 명세와 다름 | `mutcheck=only` 실행의 node | 표의 그 줄에 node 가 없다 | Linux 길의 `mutcheck=only` 실행도 node 22 를 미리 본다. 없거나 판이 다르면 75로 끝난다 | `scripts/mutcheck.py` 에 node 로 도는 변이가 있다. 미리 보지 않으면 node 가 없는 기기가 `mutcheck` 에서 1로 끝나 기기의 문제가 코드 실패로 보인다(엣지 점검 E15) | 구현 판단(P6), 오너 확인 전 |
+| 명세에 없음 | `--preflight` 가 3.14 인터프리터를 보는 법 | 정의 없음 | 잡과 같은 명령을 본다: `RCM_CI_SMOKE_PYTHON` 을 줬으면 그 값, 아니면 `python3.14` | `--preflight` 와 잡의 판정이 어긋나면 안 된다(엣지 점검 E34) | 구현 판단(P6), 오너 확인 전 |
 | 명세에 없음 | Python 3.11 의 끝자리 | 「3.11.x 인가」 | 3.11.0~3.11.3 도 `tools` 를 지난다. `pyproject.toml` 이 3.11.4 이상을 바라므로 그 판은 `deps` 에서 1로 끝난다 | 명세의 글을 따랐다 | 구현 판단(P2), 오너 확인 전 |
 | 명세에 없음 | Linux 길에서 `RCM_CI_SMOKE_PYTHON` 을 준 경우 | 정의 없음 | 준 값을 쓰고, `python3.14` 검사는 그 명령의 판이 3.14.x 인지 본다 | 실제로 돌 명령을 봐야 검사가 뜻이 있다 | 구현 판단(P2), 오너 확인 전 |
 | 명세에 없음 | Linux 길에 `HOME` 이 없거나 빈 경우 | 정의 없음 | 75로 끝난다. 잡은 `::rcm::fail::tools` 와 `::rcm::summary::cannot run rcm-ci here: HOME` 을 적고 상태는 올리지 않는다. `--preflight` 는 `rcm-ci preflight: HOME missing` 한 줄을 적는다 | `set -u` 때문에 1로 죽었다. 기기의 문제는 75여야 한다(격리 검토 1라운드) | 구현 판단(P3), 오너 확인 전 |
