@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import socket
 import struct
 import sys
@@ -355,7 +356,7 @@ def test_wm20_an_on_link_interface_that_cannot_send_falls_back_to_the_routed_sen
 def test_wm20_a_unicast_answer_with_no_interface_list_is_one_plain_send_with_one_address(
     pc, monkeypatch
 ):
-    monkeypatch.setattr(mdns, "interface_ips", lambda: [])
+    monkeypatch.setattr(winapi, "ipv4_adapters", lambda: [])
     query = encode_query([(SERVICE, TYPE_PTR)])
     sock, _ = served(pc, [(query, ASKER)], route=lambda _ip: WIFI)
     assert unicasts(sock, ASKER) == [(0, [WIFI])]
@@ -564,6 +565,7 @@ def test_wm20_a_failure_that_is_not_an_oserror_while_building_an_answer_keeps_th
     one._announces = 1
     one._serve()  # 던지지 않는다
     assert any("cannot build" in line and "RuntimeError" in line for line in logs)
+    assert one.error is not None and "RuntimeError" in one.error  # health 의 advertise.error 로
 
 
 # ── F8: 두 망의 답을 합칠 때 쓸 수 없는 주소는 거른다 ─────────────────────────
@@ -575,3 +577,106 @@ def test_wm20_a_merged_answer_does_not_bring_in_addresses_nobody_can_use(mac):
     sock = FakeSocket([(first, (WIFI, MDNS_PORT)), (second, ("10.1.1.6", MDNS_PORT))])
     (found,) = mdns.discover(timeout=1.0, sock_factory=lambda: sock, clock=Clock())
     assert found.ips == (WIFI, "10.1.1.6")
+
+
+# ── 2라운드 검토 ──────────────────────────────────────────────────────────────
+
+QID = 0x1234
+
+
+def asked_with_id() -> bytes:
+    query = encode_query([(SERVICE, TYPE_PTR)])
+    return struct.pack("!H", QID) + query[2:]
+
+
+def answer_ids(sock: FakeSocket, dest: tuple[str, int]) -> list[int]:
+    return [struct.unpack("!H", p[:2])[0] for _i, p, d in sock.sent if d == dest]
+
+
+def test_wm20_the_on_link_unicast_copy_carries_the_query_id(pc):
+    sock, _ = served(pc, [(asked_with_id(), ASKER)])
+    assert unicasts(sock, ASKER) == [(IDX["wifi"], [WIFI])]
+    assert answer_ids(sock, ASKER) == [QID]
+
+
+def test_wm20_the_routed_unicast_copy_carries_the_query_id(pc):
+    asker = ("203.0.113.9", 51234)  # 어느 인터페이스에도 이어져 있지 않다
+    sock, _ = served(pc, [(asked_with_id(), asker)], route=lambda _ip: WIFI)
+    assert unicasts(sock, asker) == [(0, [WIFI])]
+    assert answer_ids(sock, asker) == [QID]
+
+
+def no_adapters(monkeypatch) -> None:
+    monkeypatch.setattr(winapi, "ipv4_adapters", lambda: [])
+
+
+def test_wm20_an_announce_with_no_interface_list_carries_one_address_not_the_list(pc, monkeypatch):
+    # 인터페이스 목록을 못 읽으면 기본 길로 한 번 나간다. 그때도 길이 알려 준 우리 주소, 없으면
+    # 목록 맨 앞 하나다(단방향 답의 대비와 같은 규칙)
+    no_adapters(monkeypatch)
+    sock, _ = served(pc)
+    assert [a_records(p) for _i, p, d in sock.sent if d == GROUP] == [[WSL]]
+
+
+def test_wm20_an_announce_with_no_interface_list_uses_the_address_of_the_route_to_the_group(
+    pc, monkeypatch
+):
+    no_adapters(monkeypatch)
+    sock, _ = served(pc, route=lambda peer: WIFI if peer == MDNS_GROUP else None)
+    assert [a_records(p) for _i, p, d in sock.sent if d == GROUP] == [[WIFI]]
+
+
+def test_wm20_a_multicast_answer_with_no_interface_list_carries_one_address(pc, monkeypatch):
+    no_adapters(monkeypatch)
+    query = encode_query([(SERVICE, TYPE_PTR)])
+    sock, _ = served(pc, [(query, ("192.168.0.15", MDNS_PORT))])
+    assert [a_records(p) for _i, p, d in sock.sent if d == GROUP] == [[WSL], [WSL]]
+
+
+def test_wm20_the_multicast_interface_is_reset_even_when_building_an_answer_fails(pc):
+    sock = FakeSocket()
+    one = mdns.Responder("rcm-test", "fm.local.", 8787, ips_fn=lambda: [WIFI])
+    one._sock = sock  # type: ignore[assignment]
+    calls: list[str | None] = []
+
+    def payload(ip: str | None) -> bytes:
+        calls.append(ip)
+        if len(calls) == 2:
+            raise RuntimeError("txt broke")
+        return b"announce"
+
+    one._send(payload)
+    assert len(calls) == 2  # 둘째 인터페이스에서 죽었다
+    assert sock.interface == "0.0.0.0"  # 그래도 기본으로 되돌려 둔다
+
+
+def test_wm20_the_unicast_interface_is_reset_even_when_building_an_answer_fails(pc):
+    sock = FakeSocket()
+    pc.adapters = [adapter(WIFI, kind=71, index=IDX["wifi"], prefix=24)]
+    one = mdns.Responder("rcm-test", "fm.local.", 8787, ips_fn=lambda: [WIFI])
+    one._sock = sock  # type: ignore[assignment]
+
+    def payload(ip: str | None) -> bytes:
+        raise RuntimeError("txt broke")
+
+    one._send(payload, ASKER)
+    assert sock.unicast_if == 0  # 길을 정해 둔 채로 두지 않는다
+
+
+def test_wm20_the_unicast_address_struct_has_the_windows_layout():
+    # `OnLinkPrefixLength` 는 IP_ADAPTER_UNICAST_ADDRESS 의 56번째 바이트(64비트)다.
+    # SOCKET_ADDRESS 의 뒤 채움과 `LeaseLifetime` 이 하나라도 빠지면 어긋나 서브넷 길이를
+    # 엉뚱한 곳에서 읽는다
+    if ctypes.sizeof(ctypes.c_void_p) != 8:
+        pytest.skip("64-bit layout")
+    assert winapi._UnicastAddress.OnLinkPrefixLength.offset == 56
+    assert winapi._UnicastAddress.Address.offset == 16
+    assert winapi._UnicastAddress.Next.offset == 8
+
+
+def test_wm20_the_multicast_flag_is_chosen_by_platform_name():
+    assert mdns._multicast_flag("darwin") == 0x8000
+    assert mdns._multicast_flag("freebsd14") == 0x8000
+    assert mdns._multicast_flag("openbsd7") == 0x8000
+    assert mdns._multicast_flag("linux") == 0x1000
+    assert mdns._multicast_flag("win32") == 0x1000
