@@ -31,6 +31,14 @@
 # `reran N flaky: 이름` 이 남아 흔들리는 시험이 보인다. 다시 돌아도 빨가면 빨갛다. 첫 실행에서 tests/conftest.py 의
 # 세션 가드(slow 표식 없는 느린 시험 · 쓸모없는 doc_readers 줄)가 어긴 것이 있으면 다시 돌지 않는다.
 set -uo pipefail
+# ── 어느 길인가(M16 · 결정 753) ──
+# Linux 길은 uname 이 정확히 Linux 라고 답하고 RCM_CI_PYTHON 이 비었을 때만 탄다. uname 이 없거나 실패하면
+# 빌드 머신 길이다 — 「Darwin 이 아니면 Linux」로 쓰지 않는다(모르면 지금까지 하던 대로).
+UNAME_S=$(uname -s 2>/dev/null) || UNAME_S=""
+PORTABLE=0
+if [ "$UNAME_S" = Linux ] && [ -z "${RCM_CI_PYTHON:-}" ]; then PORTABLE=1; fi
+# 사용자 폴더의 도구(uv 가 까는 python3.11 · node 따위)를 서비스의 PATH 앞에 둔다(결정 772). 이 줄은 파일에 한 번만 둔다
+portable_path() { export PATH="$HOME/.local/bin:$PATH"; }
 REPO_SLUG="monocsp/remote_ci_monitor"
 CONTEXT="rcm/ci"
 MUTCHECK_MODE="${RCM_CI_MUTCHECK:-${RCM_INPUT_MUTCHECK:-changed}}"
@@ -40,6 +48,13 @@ SHA=$(git rev-parse HEAD)
 # 두 인터프리터는 시험(tests/test_rcm_ci_script.py)이 대역으로 바꿀 수 있게 변수로 둔다
 PY="${RCM_CI_PYTHON:-/opt/homebrew/bin/python3.11}"
 SMOKE_PY="${RCM_CI_SMOKE_PYTHON:-/opt/homebrew/bin/python3.14}"
+# Linux 길: 인터프리터는 PATH 에서 이름으로 찾는다. 파일 권한은 022(결정 755) — Linux 길에만 건다
+if [ "$PORTABLE" = 1 ]; then
+  umask 022
+  portable_path
+  PY=python3.11
+  if [ -z "${RCM_CI_SMOKE_PYTHON:-}" ]; then SMOKE_PY=python3.14; fi
+fi
 # 잡마다 자기 임시 폴더 — 같은 맥미니의 다른 시험(세션 · 에이전트)과 /tmp 를 나눠 쓰다 부딪히지 않게.
 # 경로는 짧게 둔다(유닉스 소켓 경로 길이 제한)
 export TMPDIR=$(mktemp -d /tmp/rcmci.XXXXXX)
