@@ -2260,3 +2260,49 @@ def test_a_rerun_status_that_is_too_long_is_cut_but_still_a_success(ci: Checkout
     state, text = result.posts[-1]
     assert state == "success" and text.startswith("rcm job 77 passed · reran 5 flaky: ")
     assert len(text) <= 139
+
+
+# ── 가장 느린 시험 (SL1~SL4) ─────────────────────────────────────────────
+
+SLOWEST = ["--durations=40", "--durations-min=2.0"]
+
+
+@pytest.mark.parametrize("plan", ["full", "docs"])
+def test_sl1_the_first_pass_asks_pytest_for_its_slowest_tests(ci: Checkout, plan):
+    # SL1: 첫 판은 2초 이상 걸린 것 중 가장 느린 40개를 로그에 찍게 한다
+    ci.say(plan)
+    result = ci.run()
+    assert result.code == 0, result.output
+    got = result.pytest_argv
+    assert got[got.index("--durations=40") :][:2] == SLOWEST
+    assert got.count("--durations=40") == 1 and got.count("--durations-min=2.0") == 1
+
+
+def test_sl2_the_rerun_of_failed_tests_does_not_print_the_table(ci: Checkout):
+    # SL2: 다시 도는 판은 실패 출력을 덮지 않게 표를 찍지 않는다
+    flaky(ci, f"1|{A}", "0|")
+    result = ci.run()
+    assert result.code == 0, result.output
+    first, again = [s for s in result.steps if s.startswith(".venv/bin/pytest")]
+    assert all(flag in first for flag in SLOWEST)
+    assert not any(flag in again for flag in ("--durations", "--durations-min"))
+    assert again.endswith(RERUN)
+    assert not any(flag in result.pytest_argv for flag in SLOWEST)
+
+
+@pytest.mark.parametrize("plan", ["reuse"])
+def test_sl3_a_plan_that_skips_pytest_asks_for_nothing(ci: Checkout, plan):
+    # SL3: pytest 를 건너뛰는 판은 새 것이 없다
+    ci.say(plan)
+    result = ci.run()
+    assert result.pytest_argv == []
+    assert not any("--durations" in s for s in result.steps)
+
+
+def test_sl4_the_table_changes_no_status_text_or_summary(ci: Checkout):
+    # SL4: 표는 잡 로그에만 간다 — 상태 · 요약 줄은 그대로다
+    ci.say("full")
+    result = ci.run()
+    short = git(ci.repo, "rev-parse", "--short", "HEAD")
+    assert result.posts == [PENDING, PASSED]
+    assert result.summaries == [f"ALL GREEN {short}"]
