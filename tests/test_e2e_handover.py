@@ -689,6 +689,7 @@ def install_retired_main(bed: Bed, fake_services, port: int) -> Path:  # noqa: F
     return server_toml
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="FakeServices fakes only launchctl")
 def test_ho159_a_retired_old_main_as_the_target_loses_its_service_and_keeps_its_port(
     srv,
     tmp_path,
@@ -1961,6 +1962,7 @@ def test_review2_m1_a_503_between_unreachable_answers_does_not_start_the_clock_e
     assert bed.infile()["retired_proof"]
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="FakeServices fakes only launchctl")
 @pytest.mark.parametrize("how", ["raises", "raises_late", "marker_gone"])
 def test_review2_l2_a_restore_that_fails_does_not_put_the_retired_service_back(
     srv,
@@ -1980,13 +1982,15 @@ def test_review2_l2_a_restore_that_fails_does_not_put_the_retired_service_back(
 
     real = become.HandoverRunner._restore_local
 
-    def broken(self):
+    def broken(self, stopped):  # `_restore_local(stopped)` 는 끝났는지를 돌려준다(M17 PR8)
         if how == "raises":
             raise OSError(errno.EIO, "Input/output error")
-        real(self)  # 표식은 돌아왔지만 끝에서 실패한다 · 또는 표식이 없다
+        done = real(self, stopped)  # 표식은 돌아왔지만 끝에서 실패한다 · 또는 표식이 없다
         if how == "raises_late":
             raise OSError(errno.EIO, "Input/output error")
+        assert done is True  # 표식이 없어진 것은 이 대역이 지웠기 때문이다 — 진짜 복구는 끝났다
         (self.server_data_dir / "handed-over.json").unlink()
+        return done
 
     monkeypatch.setattr(become.HandoverRunner, "_restore_local", broken)
     assert bed.run() == "rolled_back"

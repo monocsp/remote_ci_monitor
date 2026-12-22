@@ -42073,6 +42073,24 @@ MUTANTS = (
             "tests/test_m17_wm20_every_interface.py::test_wm20_the_unicast_address_struct_has_the_windows_layout",
         ),
     ),
+    Mutant(
+        # POSIX: 시한이 지난 git 을 그 그룹째 거두지 않고 git 만 죽인다 — 손자(자격 헬퍼 ·
+        # `git-remote-https`)가 남는다. 시험은 손자가 뜬 뒤에 시한을 낸다(macOS 에서 새 스크립트가
+        # 늦게 뜨는 경주를 없앤 뒤에도 이것을 잡는지 본다)
+        name="posix-git-timeout-kills-git-only",
+        path="src/remote_ci_monitor/gitops.py",
+        old=(
+            "                if own_group:\n"
+            "                    os.killpg(proc.pid, signal.SIGKILL)\n"
+        ),
+        new=(
+            "                if False:\n                    os.killpg(proc.pid, signal.SIGKILL)\n"
+        ),
+        tests=(
+            "tests/test_doctor_cli.py::test_e2_a_timed_out_git_version_leaves_no_helper_behind",
+            "tests/test_doctor_cli.py::test_e2_a_timed_out_ls_remote_leaves_no_helper_behind",
+        ),
+    ),
 )
 
 
