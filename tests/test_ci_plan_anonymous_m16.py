@@ -18,6 +18,7 @@ import json
 import socket
 import subprocess
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -57,12 +58,21 @@ def served(*items: dict) -> tuple[int, dict, bytes]:
     return 200, {}, json.dumps(list(items)).encode()
 
 
+class Gate:
+    """문이 열릴 때까지 답을 붙들었다가 `body` 를 200 으로 준다 — 늦게 오는 답을 만든다."""
+
+    def __init__(self, body: bytes) -> None:
+        self.opened = threading.Event()
+        self.body = body
+
+
 class Public:
     """`127.0.0.1` 의 공개 GitHub. sha → 답, 받은 요청의 경로와 머리글."""
 
     def __init__(self) -> None:
         #: sha → (코드, 머리글, 몸) 또는 "hang"(오래 안 답한다) · "cut"(몸이 모자란 채 끊는다) ·
-        #: "drip"(몸을 한 바이트씩 0.1초 간격으로 5초쯤 흘린다 — 소켓의 시간 초과에는 안 걸린다)
+        #: "drip"(몸을 한 바이트씩 0.1초 간격으로 5초쯤 흘린다 — 소켓의 시간 초과에는 안 걸린다) ·
+        #: "drip-head"(상태 줄과 머리글을 그렇게 흘린다 — 머리글이 끝나지 않는다) · `Gate`
         self.answers: dict[str, object] = {}
         self.requests: list[tuple[str, dict[str, str]]] = []
         #: `/redirected/...` 로 들어오면 주는 몸 — 따라가면 초록이 보이게 하려는 것
@@ -97,6 +107,23 @@ class Public:
                             break
                     self.close_connection = True
                     return None
+                if answer == "drip-head":
+                    raw = b"HTTP/1.1 200 OK\r\nX-Pad: " + b"x" * 100
+                    for i in range(50):
+                        if owner.release.wait(0.1):
+                            break
+                        try:
+                            self.wfile.write(raw[i : i + 1])
+                        except OSError:  # 읽는 쪽이 끊었다
+                            break
+                    self.close_connection = True
+                    return None
+                if isinstance(answer, Gate):
+                    answer.opened.wait(10)
+                    try:
+                        return self.reply(200, {}, answer.body)
+                    except OSError:  # 읽는 쪽이 이미 떠났다
+                        return None
                 if answer == "cut":
                     self.send_response(200)
                     self.send_header("Content-Length", "1000")
@@ -461,6 +488,42 @@ def test_r1_a_peer_that_drips_bytes_is_cut_off_by_the_total_deadline(public, mon
     with pytest.raises(cp.Unknown, match="시간 초과"):
         public_statuses()(SLUG)(sha)
     assert len(public.requests) == 1
+
+
+def test_n1_a_peer_that_drips_the_status_line_and_headers_is_cut_off(public, monkeypatch):
+    """빨강. 마감을 우리 읽기 사이에서 재면 `http.client` 안에서 막힌 호출은 못 끊는다 — 상태 줄과
+    머리글을 한 바이트씩(0.1초, 소켓 시간 초과 0.6초보다 짧게) 흘리는 상대가 읽기를 붙든다.
+    마감은 바깥에서 건다: 마감 즈음에 「시간 초과」 Unknown 이고 몇 초 안에 끝난다."""
+    monkeypatch.setattr(cp, "PUBLIC_TIMEOUT", 0.6)
+    sha = "a" * 40
+    public.answers[sha] = "drip-head"
+    began = time.monotonic()
+    with pytest.raises(cp.Unknown, match="시간 초과"):
+        public_statuses()(SLUG)(sha)
+    assert time.monotonic() - began < 4.0  # 흘림은 5초 — 마감이 끊었다
+    assert len(public.requests) == 1
+
+
+def test_n1_a_late_answer_of_an_abandoned_read_is_never_used_by_the_next_read(public, monkeypatch):
+    """읽기 A 가 마감을 넘겨 버려진 뒤에 A 의 좋은 답이 도착한다. 그때 기다리던 읽기 B 는 그것을
+    받으면 안 된다 — 읽기마다 결과를 담는 곳이 따로다. B 는 자기 마감에 「시간 초과」다."""
+    monkeypatch.setattr(cp, "PUBLIC_TIMEOUT", 0.5)
+    first, second = "a" * 40, "b" * 40
+    gate = Gate(json.dumps([status()]).encode())
+    public.answers[first] = gate
+    public.answers[second] = "hang"
+    read = public_statuses()(SLUG)
+    with pytest.raises(cp.Unknown, match="시간 초과"):
+        read(first)
+    # A 의 늦은 답은 B 가 기다리는 동안(0.5초) 도착한다
+    opener = threading.Timer(0.15, gate.opened.set)
+    opener.start()
+    try:
+        with pytest.raises(cp.Unknown, match="시간 초과"):
+            read(second)
+    finally:
+        opener.cancel()
+        gate.opened.set()
 
 
 def test_r1_all_reads_of_one_run_share_a_total_budget(public, monkeypatch):
