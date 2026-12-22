@@ -857,19 +857,31 @@ _ERROR_BUFFER_OVERFLOW = 111
 _IF_OPER_STATUS_UP = 1
 #: `IfType` — 4.6 의 「가상 · 터널은 세지 않는다」 판정이 쓴다
 IF_TYPE_LOOPBACK = 24
+IF_TYPE_VIRTUAL = 53
 IF_TYPE_TUNNEL = 131
+
+
+class _SocketAddress(ctypes.Structure):
+    _fields_ = [("Sockaddr", c_void_p), ("SockaddrLength", c_int32)]
 
 
 class _UnicastAddress(ctypes.Structure):
     pass
 
 
+# IP_ADAPTER_UNICAST_ADDRESS(Vista 이상): 주소 뒤로 `OnLinkPrefixLength` 까지 읽는다
 _UnicastAddress._fields_ = [
     ("Length", c_uint32),
     ("Flags", c_uint32),
     ("Next", POINTER(_UnicastAddress)),
-    ("Sockaddr", c_void_p),
-    ("SockaddrLength", c_int32),
+    ("Address", _SocketAddress),
+    ("PrefixOrigin", c_int32),
+    ("SuffixOrigin", c_int32),
+    ("DadState", c_int32),
+    ("ValidLifetime", c_uint32),
+    ("PreferredLifetime", c_uint32),
+    ("LeaseLifetime", c_uint32),
+    ("OnLinkPrefixLength", ctypes.c_ubyte),
 ]
 
 
@@ -908,6 +920,8 @@ class Adapter:
     kind: int  #: `IfType` — 6 이더넷 · 71 Wi-Fi · 24 루프백 · 53 가상 · 131 터널
     address: str
     up: bool
+    #: 이 주소의 서브넷 길이(`OnLinkPrefixLength`). 모르면 0 — 0 은 어느 주소도 품지 않는다고 본다
+    prefix: int = 0
 
 
 def ipv4_adapters() -> list[Adapter]:
@@ -940,8 +954,8 @@ def ipv4_adapters() -> list[Adapter]:
         address = one.FirstUnicast
         while address:
             sock = address.contents
-            if sock.Sockaddr and sock.SockaddrLength >= 8:
-                raw = ctypes.string_at(sock.Sockaddr, 8)
+            if sock.Address.Sockaddr and sock.Address.SockaddrLength >= 8:
+                raw = ctypes.string_at(sock.Address.Sockaddr, 8)
                 if int.from_bytes(raw[:2], "little") == _AF_INET:
                     found.append(
                         Adapter(
@@ -950,6 +964,7 @@ def ipv4_adapters() -> list[Adapter]:
                             kind=one.IfType,
                             address=".".join(str(part) for part in raw[4:8]),
                             up=one.OperStatus == _IF_OPER_STATUS_UP,
+                            prefix=int(sock.OnLinkPrefixLength),
                         )
                     )
             address = sock.Next
