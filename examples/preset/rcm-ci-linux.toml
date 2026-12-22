@@ -1,0 +1,41 @@
+# rcm-ci on a Linux worker as well (CONTRIBUTING.md, "rcm-ci on a Linux worker").
+#
+# This is NOT a whole preset. It lists the keys to change in the `rcm-ci` preset you already have
+# on the coordinator (the machine that runs `rcm serve`). Leave every other key as it is:
+# `[presets.env]`, `requires`, `sample`, `supersede`, `timeout_seconds`, the inputs. Do not add
+# `[presets.retry]`: exit code 75 means "this machine could not run it" and must stay visible.
+#
+# Order:
+#   1. Install the new script on the build machine and look at its first job (gate G1).
+#   2. Set up the Linux worker and run the preflight there (install steps 0-8).
+#   3. Stage 1: set `pools` and `argv` below, then `rcm reload --dry-run` — it must name only
+#      `argv` and `pools` — then `rcm reload`. Look at the next job (gate G2).
+#   4. Prove the worker: ten different green commits with `--pool linux`.
+#   5. Stage 2: un-comment the three lines of the stage 2 block, `rcm reload --dry-run` — it must
+#      name only those keys — then `rcm reload`.
+# To stop stage 2, comment the three lines again and `rcm reload`. No machine needs a restart.
+
+[[presets]]
+name = "rcm-ci"
+
+# ── stage 1 ── a person may send one run to the Linux worker with `--pool linux`. Jobs the
+# watcher submits carry no pool and stay in the preset's own pool.
+pools = ["linux"]
+# The same command on every machine. It finds the installed script in that machine's home, ends
+# with exit 75 when it is not there, and on Linux only drops the three variables that
+# `[presets.env]` sets for the build machine.
+argv = ["/usr/bin/nice", "-n", "10", "/bin/bash", "-c", '''
+f="$HOME/.config/rcm/scripts/rcm-ci.sh"
+[ -f "$f" ] || { echo "::rcm::summary::rcm-ci.sh is not installed on this machine"; exit 75; }
+[ "$(uname -s 2>/dev/null)" = Linux ] && unset RCM_CI_PYTHON RCM_CI_SMOKE_PYTHON RCM_CHROME
+exec /bin/bash "$f" "$@"
+''', "rcm-ci"]
+
+# ── stage 2 ── only after the ten proof runs and the gate before stage 2 (S6b). rcm then gives
+# the job to whichever capable lane asks first; on one computer only one `rcm-ci` runs at a time.
+# Keep `pools` above: `--pool linux` is refused without it.
+# >>> stage 2
+# placement = "any-capable"
+# concurrency_group = "rcm-ci"     # keep the name your preset already uses, if it has one
+# concurrency_scope = "host"
+# <<< stage 2
