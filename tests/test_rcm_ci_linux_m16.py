@@ -649,6 +649,47 @@ def test_lc44_preflight_still_checks_when_an_interpreter_is_given(pf: Preflight)
     assert proc.returncode == 75, proc.stdout + proc.stderr  # 그 값이 아니라 PATH 의 것을 본다
 
 
+def smoke_stub(pf: Preflight, answer: str) -> Path:
+    """`RCM_CI_SMOKE_PYTHON` 으로 줄 절대 경로의 대역 — PATH 의 python3.14 와 다른 파일이다."""
+    folder = pf.root / "given"
+    folder.mkdir(exist_ok=True)
+    path = folder / "python-given"
+    put(
+        path,
+        "#!/bin/bash\n"
+        f"case \"$*\" in *sys.version_info*) printf '%s\\n' {shlex.quote(answer)}; exit 0 ;; esac\n"
+        "exit 0\n",
+        executable=True,
+    )
+    return path
+
+
+def test_lc44_preflight_asks_the_given_smoke_interpreter_like_the_job(pf: Preflight):
+    # E34 — 잡은 RCM_CI_SMOKE_PYTHON 이 있으면 그 값을 python3.14 로 검사한다.
+    # 점검도 같은 명령을 묻는다
+    given = smoke_stub(pf, "3.13.1")
+    proc = pf.run(extra_env={"RCM_CI_SMOKE_PYTHON": str(given)})
+    assert proc.returncode == 75, proc.stdout + proc.stderr
+    lines = preflight_lines(pf, proc)
+    assert f"rcm-ci preflight: python3.14 missing {given} 3.13.1 (needs 3.14.x)" in lines
+    assert len(lines) == 9 and sum(" ok " in x for x in lines) == 8
+    assert pf.called() == []
+
+
+def test_lc44_preflight_accepts_a_given_smoke_interpreter_that_path_lacks(pf: Preflight):
+    (pf.bin / "python3.14").unlink()  # PATH 에는 python3.14 가 없다
+    given = smoke_stub(pf, "3.14.2")
+    proc = pf.run(extra_env={"RCM_CI_SMOKE_PYTHON": str(given)})
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    lines = preflight_lines(pf, proc)
+    assert f"rcm-ci preflight: python3.14 ok {given} 3.14.2" in lines
+    assert len(lines) == 9 and sum(" ok " in x for x in lines) == 9
+    # 비었으면 PATH 의 python3.14 를 묻는다 — 거기엔 없다
+    proc = pf.run(extra_env={"RCM_CI_SMOKE_PYTHON": ""})
+    assert proc.returncode == 75, proc.stdout + proc.stderr
+    assert "rcm-ci preflight: python3.14 missing" in preflight_lines(pf, proc)
+
+
 #: HOME 이 없는 환경 — 안 놓였거나(None) 비었다("")
 HOMES = [None, ""]
 
@@ -905,6 +946,31 @@ def test_lc54_a_mutcheck_only_run_without_chrome_is_75(ci: Checkout):
     assert_tools_75(result, "chrome")
     assert tool_items(result) == ["chrome"]
     assert not [s for s in result.steps if "-m venv" in s]
+
+
+@pytest.mark.parametrize(
+    ("answer", "item"),
+    [(None, "node"), ("v20.11.1", "node 20.11.1 (needs 22.x)")],
+    ids=["missing", "node20"],
+)
+def test_lc54_a_mutcheck_only_run_needs_node_22(ci: Checkout, answer, item):
+    # E15 — mutcheck.py 에는 node 로 도는 변이가 있다. 기기에 node 22 가 없으면 변이 시험 안에서
+    # 1 과 failure 로 죽지 말고 첫 줄에서 75 로 끝나야 한다
+    # (기기의 문제를 코드의 문제로 올리지 않는다)
+    linux_path(ci, **({"node": answer} if answer else {}))
+    if answer is None:
+        drop(ci, "node")
+    del ci.env["RCM_CI_MUTCHECK"]
+    ci.env["RCM_INPUT_MUTCHECK"] = "only"
+    result = ci.run()
+    assert_tools_75(result, "node")
+    assert tool_items(result) == [item]
+    assert not [s for s in result.steps if "-m venv" in s]
+    assert MUTCHECK not in result.steps
+    assert (result.statuses[-1]["context"], result.statuses[-1]["state"]) == (
+        "rcm/mutcheck",
+        "error",
+    )
 
 
 # ── LC60 · LC61 · LC62 · LC64 · 판과 순서 ──────────────────────────────
