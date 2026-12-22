@@ -33303,7 +33303,10 @@ MUTANTS = (
         path="scripts/ci/rcm-ci.sh",
         old='"$REPO_SLUG" "$dev" 2>/dev/null </dev/null) || return 1',
         new='"$REPO_SLUG" "$dev" 2>/dev/null </dev/null) || RUST_LAST=$(date -u +%Y-%m-%dT%H:%M:%SZ)',  # noqa: E501
-        tests=(AM + "test_lc31_an_unreadable_dev_tip_runs_the_rust_tests",),
+        tests=(
+            AM + "test_lc31_an_unreadable_dev_tip_runs_the_rust_tests",
+            AM + "test_e20_an_old_dev_tool_without_public_statuses_does_not_skip_rust",
+        ),
     ),
     Mutant(
         # 익명 읽기의 거절을 빈 목록으로 삼킨다 — 한 조상을 못 읽고도 다른 조상을 더 묻는다
@@ -33387,6 +33390,50 @@ MUTANTS = (
         old='  if tok=$(token); then\n    if ! GH_TOKEN="$tok" "$PY" -I "$dir/ci_plan.py"',
         new='  if [ "$PORTABLE" != 1 ] && tok=$(token); then\n    if ! GH_TOKEN="$tok" "$PY" -I "$dir/ci_plan.py"',  # noqa: E501
         tests=(AM + "test_lc34_a_run_with_a_token_reads_through_gh",),
+    ),
+    # ── M16 PR2 검토에서 더한 규칙(R1 R2 E5 E17) — 규칙 하나에 영구 변이 하나 ──
+    Mutant(
+        # 읽기 하나의 전체 마감을 조각마다 보지 않는다 — 한 바이트씩 흘리는 상대가 읽기를 붙든다
+        name="m16-plan-anonymous-no-read-deadline",
+        path="tools/ci_plan.py",
+        old="                    if clock() >= deadline:\n",
+        new="                    if False:\n",
+        tests=(PM + "test_r1_a_peer_that_drips_bytes_is_cut_off_by_the_total_deadline",),
+    ),
+    Mutant(
+        # 한 번 실행의 총 예산을 안 본다 — 읽기마다 새 60초가 생긴다
+        name="m16-plan-anonymous-no-total-budget",
+        path="tools/ci_plan.py",
+        old="        if started >= budget_end:\n",
+        new="        if False:\n",
+        tests=(PM + "test_r1_all_reads_of_one_run_share_a_total_budget",),
+    ),
+    Mutant(
+        # 공개 길이 예전 slug 꼴(유니코드 · 점뿐인 이름)을 받는다
+        name="m16-plan-anonymous-lax-slug",
+        path="tools/ci_plan.py",
+        old="        if not PUBLIC_SLUG_RE.fullmatch(slug) or",
+        new="        if not SLUG_RE.fullmatch(slug) or",
+        tests=(PM + "test_r2_a_slug_that_is_not_plain_ascii_is_never_sent",),
+    ),
+    Mutant(
+        # 한 쪽을 가득 채운 목록도 믿는다 — 100번째부터 잘린 목록에서 초록을 찾는다
+        name="m16-plan-anonymous-trusts-a-full-page",
+        path="tools/ci_plan.py",
+        old="len(listed) >= PUBLIC_PER_PAGE",
+        new="len(listed) > PUBLIC_PER_PAGE",
+        tests=(
+            PM + "test_e5_a_full_page_of_statuses_may_be_cut_off_and_is_unknown",
+            PM + "test_e5_a_full_page_plans_full",
+        ),
+    ),
+    Mutant(
+        # 캐시를 건너뛰라는 머리글을 안 보낸다 — 최대 1분 묵은 답을 읽는다
+        name="m16-plan-anonymous-allows-a-cached-answer",
+        path="tools/ci_plan.py",
+        old='                "Cache-Control": "no-cache",\n',
+        new="",
+        tests=(PM + "test_lc30_the_anonymous_read_is_one_unauthenticated_get",),
     ),
 )
 
