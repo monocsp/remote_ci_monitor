@@ -723,6 +723,18 @@ pub fn windows_candidates(argv0: &str, path: Option<&str>, pathext: Option<&str>
     out
 }
 
+/// Windows 에서 띄울 프로그램 — 후보(`windows_candidates`) 가운데 파일인 첫 것이다. 경로 없는 이름이 후보에서 안
+/// 나왔으면 도구가 없다(`None`): 이름 그대로 `Command::new` 에 넘기면 std 가 자식의 PATH(상대 칸 포함)로 다시 찾는다
+/// (Python `_popen`: `windows_tool` 이 None 이면 ENOENT). 경로가 있는 이름은 그대로 시도한다. `is_file` 을 받아
+/// 어느 OS 에서나 시험한다
+pub fn windows_program(argv0: &str, path: Option<&str>, pathext: Option<&str>, is_file: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+    match windows_candidates(argv0, path, pathext).into_iter().find(|c| is_file(c)) {
+        Some(found) => Some(found),
+        None if !argv0.contains(['\\', '/', ':']) => None, // mutcheck: rs-win-job-bare-name-falls-back-to-std-search
+        None => Some(PathBuf::from(argv0)),
+    }
+}
+
 /// Windows 의 잡 띄우기 — `argv[0]` 은 잡의 `PATH` · `PATHEXT` 로 찾고, 새 Job Object(`KILL_ON_JOB_CLOSE`)
 /// 안에서 멈춘 채 만들어 넣은 뒤 재개한다(손자까지 같은 Job). 잡 env 는 비우고 `build_env` 만 준다.
 /// 자식이 물려받는 핸들은 표준 입출력 셋뿐이다(std 의 파이프 · 파일은 상속 불가로 열린다)
@@ -749,14 +761,8 @@ fn spawn(argv: &[String], env: &[(OsString, OsString)], cwd: &Path, shown: &str)
     let var = |name: &str| env.iter().find(|(k, _)| k.to_string_lossy().eq_ignore_ascii_case(name)).map(|(_, v)| v.to_string_lossy().into_owned());
     let path = var("PATH").or_else(|| std::env::var("PATH").ok());
     let pathext = var("PATHEXT").or_else(|| std::env::var("PATHEXT").ok());
-    let program = match windows_candidates(argv0, path.as_deref(), pathext.as_deref()).into_iter().find(|c| c.is_file()) {
-        Some(found) => found,
-        // 경로 없는 이름이 후보에서 안 나왔으면 도구가 없다 — 이름 그대로 넘기면 std 가 자식의 PATH(상대 칸 포함)로 다시
-        // 찾는다(Python `_popen`: `windows_tool` 이 None 이면 ENOENT)
-        None if !argv0.contains(['\\', '/', ':']) => { // mutcheck: rs-win-job-bare-name-falls-back-to-std-search
-            return Err(fail(launch_error(&io::Error::from_raw_os_error(libc::ENOENT), shown)));
-        }
-        None => PathBuf::from(argv0),
+    let Some(program) = windows_program(argv0, path.as_deref(), pathext.as_deref(), Path::is_file) else {
+        return Err(fail(launch_error(&io::Error::from_raw_os_error(libc::ENOENT), shown)));
     };
     let _spawning = SPAWN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let (reader, writer) = io::pipe().map_err(|e| fail(launch_error(&e, shown)))?;
@@ -1592,6 +1598,20 @@ mod tests {
         assert_eq!(windows_candidates("x", Some("C:\\a"), None).len(), 5);
         // PATH 가 없거나 비면 후보가 없다 — 그때는 이름 그대로 OS 가 찾는다
         assert!(windows_candidates("x", None, None).is_empty());
+    }
+
+    #[test]
+    fn f1_pure_a_bare_name_without_a_candidate_is_not_started_by_name() {
+        // `windows_program` 은 Windows 의 `spawn` 이 쓰는 판정이고 어느 OS 에서나 돈다. 경로 없는 이름이 후보에서 안
+        // 나왔으면 `None` 이다 — 이름 그대로 넘기면 std 가 자식의 PATH 의 상대 칸(`.`)으로 다시 찾는다(F1)
+        assert_eq!(windows_program("tool", Some("."), Some(".EXE"), |_| true), None);
+        assert_eq!(windows_program("tool", Some(r"C:\a"), Some(".EXE"), |_| false), None);
+        assert_eq!(windows_program("tool", None, None, |_| true), None);
+        // 후보 가운데 파일인 첫 것이다
+        let found = windows_program("tool", Some(r"C:\a"), Some(".EXE"), |p| p.to_string_lossy().ends_with("tool.EXE"));
+        assert!(found.is_some_and(|p| p.to_string_lossy().ends_with("tool.EXE")));
+        // 경로가 있는 이름은 후보에 파일이 없어도 그대로 시도한다
+        assert_eq!(windows_program(r"tools\run", Some(r"C:\a"), Some(".CMD"), |_| false), Some(PathBuf::from(r"tools\run")));
     }
 
     #[test]
