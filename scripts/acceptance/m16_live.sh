@@ -87,6 +87,7 @@ except OSError:
 finally:
     c.close()
 s = socket.socket()
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
 try:
     s.bind(("127.0.0.1", port))
     print("free")
@@ -360,7 +361,7 @@ run_lc9() {
   [ -n "$second" ] || { verdict LC9 UNKNOWN "the second job was not submitted (out/submit.err)"; return 0; }
   wait_field "$second" state running 90 || true
   wait_field "$first" state cancelled 30 || true
-  who=$(job_field "$second" ran_on.worker)
+  who=$(job_field "$second" ran_on)
   if [ "$(job_field "$first" state)" = cancelled ] &&
     [ "$(job_field "$first" cancelled_by)" = superseded ] &&
     [ "$(job_field "$first" superseded_by)" = "$second" ] &&
