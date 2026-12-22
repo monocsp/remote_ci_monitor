@@ -332,12 +332,18 @@ ask_plan() {
     REASON="origin/dev 에서 tools/ci_plan.py 를 꺼내지 못했다"; return
   fi
   # 상태를 읽는 것도 올리는 토큰으로 — 지금 켜진 gh 로그인에 기대지 않는다. 토큰은 이 명령의 환경에만 둔다.
-  if ! tok=$(token); then
-    REASON="monocsp 의 gh 토큰을 못 읽어 어느 조상이 초록인지 물을 수 없다"; return
-  fi
   # venv 가 아니라 빌드 머신의 파이썬이다 — venv 에는 PR 이 깐 .pth 가 있고 인터프리터가 뜰 때 돈다
-  if ! GH_TOKEN="$tok" "$PY" -I "$dir/ci_plan.py" --repo "$PWD" >"$dir/answer"; then
-    REASON="계획 도구가 실패했다"; return
+  if tok=$(token); then
+    if ! GH_TOKEN="$tok" "$PY" -I "$dir/ci_plan.py" --repo "$PWD" >"$dir/answer"; then
+      REASON="계획 도구가 실패했다"; return
+    fi
+  elif [ "$PORTABLE" = 1 ]; then
+    # Linux 길이고 토큰이 없다(M16 · 결정 757): 공개 상태를 토큰 없이 읽는다. GH_TOKEN 을 주지 않는다
+    if ! "$PY" -I "$dir/ci_plan.py" --repo "$PWD" --anonymous >"$dir/answer"; then
+      REASON="계획 도구가 실패했다"; return
+    fi
+  else
+    REASON="monocsp 의 gh 토큰을 못 읽어 어느 조상이 초록인지 물을 수 없다"; return
   fi
   REASON="계획 도구의 답을 읽을 수 없다"
   # 정확히 네 줄: 읽은 네 줄을 다시 적은 것이 받은 바이트와 같아야 한다(더 있는 줄 · 빠진 줄바꿈 · NUL 이 여기서
@@ -505,8 +511,13 @@ import json, sys
 from datetime import UTC, datetime
 sys.path.insert(0, sys.argv[1])
 import ci_plan
+# 인자가 셋이면 공개 상태를 토큰 없이 읽는다(Linux 길 · 토큰 없음). 옛 도구에는 그 함수가 없어 여기서 죽고 1 이다
+if len(sys.argv) == 4:
+    body = ci_plan.public_statuses(sys.argv[2])(sys.argv[3])
+else:
+    body = json.load(sys.stdin)
 verdict = ci_plan.verdict(
-    json.load(sys.stdin), context="rcm/ci", creator="monocsp", now=datetime.now(UTC), max_age_days=7
+    body, context="rcm/ci", creator="monocsp", now=datetime.now(UTC), max_age_days=7
 )
 if verdict.since is None:
     sys.exit(1)
@@ -515,9 +526,15 @@ print(verdict.since.astimezone(UTC).strftime(ci_plan.TIME_FORMAT))
 rust_clock() {
   local dev tok body
   dev=$(git rev-parse --verify -q "refs/remotes/origin/dev^{commit}" 2>/dev/null) || return 1
-  tok=$(token) || return 1
-  body=$(GH_TOKEN="$tok" gh api "repos/$REPO_SLUG/commits/$dev/statuses?per_page=100" 2>/dev/null) || return 1
-  RUST_LAST=$(printf '%s' "$body" | "$PY" -I -X utf8 -c "$DEV_CLOCK" "$TMPDIR/plan" 2>/dev/null) || return 1
+  if tok=$(token); then
+    body=$(GH_TOKEN="$tok" gh api "repos/$REPO_SLUG/commits/$dev/statuses?per_page=100" 2>/dev/null) || return 1
+    RUST_LAST=$(printf '%s' "$body" | "$PY" -I -X utf8 -c "$DEV_CLOCK" "$TMPDIR/plan" 2>/dev/null) || return 1
+  elif [ "$PORTABLE" = 1 ]; then
+    # Linux 길이고 토큰이 없다: dev 끝의 공개 상태를 읽는다. 못 읽으면 1 이고 Rust 시험이 돈다
+    RUST_LAST=$("$PY" -I -X utf8 -c "$DEV_CLOCK" "$TMPDIR/plan" "$REPO_SLUG" "$dev" 2>/dev/null </dev/null) || return 1
+  else
+    return 1
+  fi
   [[ $RUST_LAST =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]
 }
 
