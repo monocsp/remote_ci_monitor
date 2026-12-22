@@ -183,7 +183,9 @@ def test_wm112_a_missing_or_unreadable_answer_is_unsure():
 
 
 def test_wm143_a_default_gateway_without_a_connection_profile_is_still_identifying():
-    doc = with_interface(view(), "Wi-Fi", category=None)  # 게이트웨이 있음 · 프로필 없음
+    # 게이트웨이 있음 · 프로필 없음. 프로필 수도 0 이어야 범주와 수가 어긋났다는 다른 이유로 막히지
+    # 않고 게이트웨이 가지에 닿는다
+    doc = with_interface(view(), "Wi-Fi", category=None, profile_count=0)
     got = verdict(doc)
     assert not got.reliable
     assert any("Wi-Fi" in r for r in got.reasons), got.reasons

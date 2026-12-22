@@ -35398,11 +35398,14 @@ MUTANTS = (
         name="rs-win-job-bare-name-falls-back-to-std-search",
         path="rust/rcmw/src/runner.rs",
         old=(
-            "        None if !argv0.contains(['\\\\', '/', ':']) => {"
+            "        None if !argv0.contains(['\\\\', '/', ':']) => None,"
             " // mutcheck: rs-win-job-bare-name-falls-back-to-std-search\n"
         ),
-        new="        None if false => {\n",
+        new="        None if false => None,\n",
         tests=(
+            # Windows 의 `spawn` 은 `#[cfg(windows)]` 라 맥에서는 컴파일되지 않는다 — 판정을 뺀
+            # 순수 함수의 시험이 어느 OS 에서나 변이를 잡고, 아래 시험이 진짜 띄우기까지 본다
+            "runner::tests::f1_pure_a_bare_name_without_a_candidate_is_not_started_by_name",
             "runner::tests::f1_a_bare_name_is_not_found_through_a_relative_path_entry_of_the_job",
         ),
         runner="cargo",
@@ -40773,6 +40776,8 @@ MUTANTS = (
         new='rcm-install-windows.cmd" & call exit',
         tests=(
             "tests/test_m17_pr9_round3_forwarder.py::"
+            "test_r2_f5_the_old_cmd_text_hands_every_argument_to_the_new_one",
+            "tests/test_m17_pr9_round3_forwarder.py::"
             "test_r2_f5_the_old_cmd_forwards_every_argument_to_the_new_one_beside_it",
         ),
     ),
@@ -41789,20 +41794,22 @@ MUTANTS = (
         # WM20 실기(2026-12-22) — 윈도우의 단방향 답이 인터페이스마다 나간다(Tailscale 경로 때문에)
         name="wm20-unicast-answer-takes-the-route-table",
         path="src/remote_ci_monitor/mdns.py",
-        old='                    sock.setsockopt(socket.IPPROTO_IP, IP_UNICAST_IF, struct.pack("!I", index))\n',  # noqa: E501
-        new="                    pass\n",
+        old='                        sock.setsockopt(socket.IPPROTO_IP, IP_UNICAST_IF, struct.pack("!I", index))\n',  # noqa: E501
+        new="                        pass\n",
         tests=(
-            "tests/test_m17_wm20_every_interface.py::test_wm20_a_unicast_answer_leaves_on_every_interface_with_that_interfaces_own_address",
+            "tests/test_m17_wm20_every_interface.py::test_wm20_a_lan_asker_gets_one_copy_from_the_wifi_interface_only",
+            "tests/test_m17_wm20_every_interface.py::test_wm20_an_asker_on_the_wsl_network_gets_a_copy_from_that_interface_only",
         ),
     ),
     Mutant(
         # WM20 실기(2026-12-22) — 윈도우의 단방향 답이 인터페이스마다 나간다(Tailscale 경로 때문에)
         name="wm20-unicast-steering-stays-set",
         path="src/remote_ci_monitor/mdns.py",
-        old='                    sock.setsockopt(socket.IPPROTO_IP, IP_UNICAST_IF, struct.pack("!I", 0))\n',  # noqa: E501
-        new="                    pass\n",
+        old='                        sock.setsockopt(socket.IPPROTO_IP, IP_UNICAST_IF, struct.pack("!I", 0))\n',  # noqa: E501
+        new="                        pass\n",
         tests=(
-            "tests/test_m17_wm20_every_interface.py::test_wm20_a_unicast_answer_leaves_on_every_interface_with_that_interfaces_own_address",
+            "tests/test_m17_wm20_every_interface.py::test_wm20_a_lan_asker_gets_one_copy_from_the_wifi_interface_only",
+            "tests/test_m17_wm20_every_interface.py::test_wm20_the_unicast_interface_is_reset_even_when_building_an_answer_fails",
         ),
     ),
     Mutant(
@@ -41812,7 +41819,7 @@ MUTANTS = (
         old='            elif callable(payload) and winapi.IS_WINDOWS and not str(addr[0]).startswith("127."):\n',  # noqa: E501
         new="            elif callable(payload) and winapi.IS_WINDOWS:\n",
         tests=(
-            "tests/test_m17_wm20_every_interface.py::test_wm20_a_unicast_answer_to_the_same_pc_is_not_steered_to_an_interface",
+            "tests/test_m17_wm20_every_interface.py::test_wm20_a_unicast_answer_to_the_same_pc_keeps_every_address_and_is_not_steered",
         ),
     ),
     Mutant(

@@ -98,6 +98,10 @@ def keep(tmp_path, spawner, config, role="serve", **kw) -> int:
 def test_d1_a_standby_keeper_without_its_config_starts_nothing_and_ends_with_0(tmp_path, role):
     spawner = Spawner(Clock(), [])
     gone = tmp_path / "cfg" / "none.toml"
+    # 켜진 대기 작업이어야 한다. 켜지 않았으면 활성 표시 검사(R4)가 같은 일을 하므로 설정 파일을
+    # 먼저 보는 줄을 지워도 시험이 초록으로 남는다
+    home = tmp_path / "home"
+    worker_keeper.activate(role, str(gone), environ={"USERPROFILE": str(home)}, home=home)
     assert keep(tmp_path, spawner, str(gone), role=role, standby=True, python="py") == 0
     assert spawner.started == []
 

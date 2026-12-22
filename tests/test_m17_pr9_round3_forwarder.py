@@ -36,6 +36,13 @@ def test_r2_f5_the_old_cmd_stays_short_and_names_the_new_one():
     assert "github.com/monocsp/remote_ci_monitor/releases" in text  # 어디서 받는지 말한다
 
 
+def test_r2_f5_the_old_cmd_text_hands_every_argument_to_the_new_one():
+    # 아래 cmd.exe 시험은 Windows 에서만 돈다. 글이 `%*` 로 인자를 넘기는지는 어디서나 본다 —
+    # 맥의 변이 시험이 `%*` 를 지운 변이를 이 줄로 잡는다
+    text = OLD.read_text("ascii")
+    assert 'call "%~dp0rcm-install-windows.cmd" %* & call exit /b' in text
+
+
 @windows_only
 def test_r2_f5_the_old_cmd_forwards_every_argument_to_the_new_one_beside_it(tmp_path):
     (tmp_path / OLD.name).write_bytes(OLD.read_bytes())

@@ -170,7 +170,10 @@ def test_d3_an_rcm_keeper_of_another_python_does_not_print_the_program_either():
 
 def test_d4_a_registered_task_whose_state_cannot_be_read_is_unknown_never_ok():
     got = row(task(), state=None, staged=staged_argv())
-    assert got["state"] == "unknown" and "state" in got["detail"]
+    assert got["state"] == "unknown"
+    # 읽지 못한 것과 모르는 값은 다른 말이다. 뒤 검사(모르는 상태)가 `None` 도 unknown 으로
+    # 받아 주므로 말까지 봐야 앞 검사를 지운 변이가 초록으로 남지 않는다
+    assert "cannot be read" in got["detail"], got["detail"]
     assert row(task(), state="Ready", staged=staged_argv())["state"] == "ok"
 
 
