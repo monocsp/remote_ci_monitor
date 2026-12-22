@@ -258,48 +258,86 @@ never `failure`. The worker has no token, so nothing is posted there and the wat
 ### Install order on the Linux worker, eight steps
 
 Do this once, without root, as the user the worker service runs as. Save the block below as a file,
-`m16-install.sh`, and run it with `bash m16-install.sh`. Do not paste it line by line: it starts with
-`set -e`, and in a shell you are typing into that would close the shell at the first error. The block
-stops at the first failed command and prints one line that says what failed. Each step skips what is
-already there, so after you fix the cause you run the whole file again. Step 8 catches what is wrong.
+`m16-install.sh`, and run it with `bash m16-install.sh` (bash 3.2 or newer). Do not paste it line by
+line: it starts with `set -e`, and in a shell you are typing into that would close the shell at the
+first error.
 
-Every download goes into a temporary folder first. `~/.local/bin` is touched only after the download of
-that tool has succeeded, and every name the order puts there gets a marker file
-`~/.local/share/rcm-m16-made-<name>` at the moment it is made. The rollback below acts on those
-markers and on nothing else.
+When a command fails, the block stops at once and prints one line that starts with
+`m16 install stopped:` and names the line and the command; a check the block makes itself says what is
+wrong instead. Each step skips what is already there, so after you fix the cause you run the whole file
+again. A run that is cut off without a chance to print anything (Ctrl-C, a kill, a power cut) leaves the
+flag file `~/.local/share/rcm-m16-running`. While it is there the file refuses to start and tells you to
+run the rollback block below first; the rollback copes with a run that stopped at any point. Step 8
+catches what is wrong.
+
+Every download goes into a temporary folder first. Before a step replaces anything of yours in
+`~/.local/bin`, the block writes down what you had there in a marker file,
+`~/.local/share/rcm-m16-made-<name>`, and puts a copy of your entry next to it as `<name>.pre-m16`. The
+node folder is unpacked next to its place under `~/.local/share` and then renamed, so it is never half
+there. The rollback below acts on those markers and on nothing else.
 
 ```sh
-# 0. Prepare: stop at the first failure, the PATH the worker's service has (step 8 uses it), the folders, the helper functions
+# 0. Prepare: stop at the first failure and say where, the PATH the worker's service has (step 8 uses it), the helper functions
 set -e
+set -E            # the ERR trap below also fires for a failure inside a function
 set -o pipefail   # a failure on the left of a pipe counts too; this block has no pipe left, the downloads go to files first
 SVC_PATH=/usr/local/bin:/usr/bin:/bin      # replace with the PATH the worker's service has
-MK=~/.local/share                          # the markers of this order live here: one file rcm-m16-made-<name> for each thing it made
-mkdir -p ~/.local/bin "$MK" ~/.config/rcm/scripts
-T=$(mktemp -d); trap 'rm -r "$T"' EXIT     # every download lands in this folder first; it is removed when the block ends
-die() { echo "m16 install stopped: $*" >&2; exit 1; }
+MK=~/.local/share                          # the markers of this order live here: one file rcm-m16-made-<name> for each thing it made or saved
+BIN=~/.local/bin
+RUN="$MK/rcm-m16-running"                  # exists while a run is going; a run that is cut off leaves it behind
+T=; SAID=; MINE=
+die() { echo "m16 install stopped: $*" >&2; SAID=1; exit 1; }
+trap 'SAID=1; echo "m16 install stopped: line $LINENO: $BASH_COMMAND" >&2' ERR
+finish() {
+  rc=$?
+  if [ -n "$T" ] && [ -d "$T" ]; then rm -r "$T" || true; fi
+  if [ -n "$MINE" ] && { [ "$rc" = 0 ] || [ -n "$SAID" ]; }; then rm -f "$RUN"; fi   # only an orderly end takes the flag away
+}
+trap finish EXIT
+mkdir -p "$BIN" "$MK" ~/.config/rcm/scripts
+if [ -e "$RUN" ]; then die "an earlier run was cut off: run the rollback block first, then this file again"; fi
+: > "$RUN"; MINE=1
+T=$(mktemp -d)                             # every download lands in this folder first; it is removed when the block ends
 get() { curl --proto '=https' --tlsv1.2 -fsSL "$1" -o "$2" || die "download failed: $1"; }
-mark() { : > "$MK/rcm-m16-made-$1"; }     # $1 = a name this order has just put in ~/.local/bin
-save() {   # $1 = a name in ~/.local/bin. Moves what is there to <name>.pre-m16, unless this order made it (its marker is there)
-  p="$HOME/.local/bin/$1"
-  { [ -e "$p" ] || [ -L "$p" ]; } || return 0
-  [ ! -e "$MK/rcm-m16-made-$1" ] || return 0
-  if [ -e "$p.pre-m16" ] || [ -L "$p.pre-m16" ]; then die "$p.pre-m16 exists already: look at it, move it away, run again"; fi
-  mv "$p" "$p.pre-m16"
+mark() { [ -e "$MK/rcm-m16-made-$1" ] || : > "$MK/rcm-m16-made-$1"; }   # a folder marker: this order may have made that folder
+has() { [ -e "$BIN/$1" ] || [ -L "$BIN/$1" ]; }                         # is there an entry by this name in ~/.local/bin (a dangling link counts)
+claim() {   # $@ = names in ~/.local/bin. Looks at all of them first (a stop leaves nothing written), then writes down for each: had = yours, new = nothing there
+  for n in "$@"; do
+    if [ ! -s "$MK/rcm-m16-made-$n" ] && has "$n" && has "$n.pre-m16"; then
+      die "$BIN/$n.pre-m16 exists already: look at it, move it away, run again"
+    fi
+  done
+  for n in "$@"; do
+    if [ -s "$MK/rcm-m16-made-$n" ]; then continue; fi    # an earlier run wrote it down; it is not decided again
+    if has "$n"; then echo had > "$MK/rcm-m16-made-$n"; else echo new > "$MK/rcm-m16-made-$n"; fi
+  done
+}
+save() {   # $1 = a name in ~/.local/bin. Puts a copy of what is yours next to it as <name>.pre-m16, once, and only when its marker says it was yours (had)
+  if [ "$(cat "$MK/rcm-m16-made-$1" 2>/dev/null)" != had ]; then return 0; fi
+  if has "$1" && ! has "$1.pre-m16"; then
+    rm -f "$BIN/$1.pre-m16.part"
+    cp -pP "$BIN/$1" "$BIN/$1.pre-m16.part"   # the copy is written under another name and renamed, so a copy that exists is a whole one
+    mv "$BIN/$1.pre-m16.part" "$BIN/$1.pre-m16"
+  fi
 }
 
-# 1. The script: no checkout needed, the repository is public. Same shape as the build machine's install (the old copy stays as .bak-)
+# 1. The script: no checkout needed, the repository is public. Same shape as the build machine's install (your old copy is kept as .bak- until the rollback)
 D=~/.config/rcm/scripts
 get https://raw.githubusercontent.com/monocsp/remote_ci_monitor/dev/scripts/ci/rcm-ci.sh "$T/rcm-ci.sh"
 bash -n "$T/rcm-ci.sh" || die "the downloaded script is not valid bash"
 chmod 755 "$T/rcm-ci.sh"
-if [ ! -e "$MK/rcm-m16-made-script" ]; then   # the first run only: write down what the rollback must do ("fresh", or the copy of your script)
+if [ ! -s "$MK/rcm-m16-made-script" ]; then   # the first run only: write down what the rollback must do ("fresh", or the copy of your script), before anything changes
   if [ -f "$D/rcm-ci.sh" ]; then
-    B="$D/rcm-ci.sh.bak-$(date +%Y%m%d-%H%M%S)"; cp -p "$D/rcm-ci.sh" "$B"; echo "$B" > "$MK/rcm-m16-made-script"
+    B="$D/rcm-ci.sh.bak-$(date +%Y%m%d-%H%M%S)"
+    echo "$B" > "$MK/rcm-m16-made-script"
+    cp -p "$D/rcm-ci.sh" "$B.part"
+    mv "$B.part" "$B"
   else
     echo fresh > "$MK/rcm-m16-made-script"
   fi
 fi
-cp -p "$T/rcm-ci.sh" "$D/rcm-ci.sh.new" && mv -f "$D/rcm-ci.sh.new" "$D/rcm-ci.sh"
+cp -p "$T/rcm-ci.sh" "$D/rcm-ci.sh.new"
+mv -f "$D/rcm-ci.sh.new" "$D/rcm-ci.sh"
 
 # 2. Python 3.11 and 3.14: uv puts its builds in ~/.local/share/uv and leaves the shell profile alone.
 #    uv itself goes outside ~/.local/bin, into ~/.local/share/uv/bin, and is called by its full path, so its env stays out of ~/.local/bin.
@@ -311,22 +349,45 @@ if [ ! -x "$UV" ]; then
   [ -e ~/.local/share/uv ] || : > ~/.local/share/rcm-m16-made-uv
   UV_INSTALL_DIR="$HOME/.local/share/uv/bin" UV_NO_MODIFY_PATH=1 sh "$T/uv-install.sh" || die "the uv installer failed"
 fi
-export PATH="$HOME/.local/bin:$PATH"
-"$UV" python install 3.11 3.14 || die "uv could not install Python 3.11 and 3.14"
+export PATH="$BIN:$PATH"
+#    What is in ~/.local/bin under the two names is written down, and copied, before uv runs. A newer uv may put its own python3.11
+#    and python3.14 links there, or replace a link of yours; it is asked not to, and the block is right if it does anyway
+claim python3.11 python3.14
+save python3.11; save python3.14
+pyi() { UV_PYTHON_INSTALL_BIN=0 UV_PYTHON_BIN_DIR="$T/uv-bin" "$UV" python install 3.11 3.14 2> "$T/uv.err"; }
+rc=0; pyi || rc=$?
+cat "$T/uv.err" >&2
+if [ "$rc" != 0 ] && grep -q 'already exists' "$T/uv.err"; then   # uv met a python3.1x of yours where its own link goes: yours is saved, so it is taken out of the way, then once more
+  for n in python3.11 python3.14; do
+    if [ "$(cat "$MK/rcm-m16-made-$n")" = had ]; then rm -f "$BIN/$n"; fi
+  done
+  rc=0; pyi || rc=$?
+  cat "$T/uv.err" >&2
+fi
+[ "$rc" = 0 ] || die "uv could not install Python 3.11 and 3.14 (its message is above); a python3.1x of yours is saved as <name>.pre-m16, the rollback puts it back"
 P311=$("$UV" python find 3.11)
 P314=$("$UV" python find 3.14)
-save python3.11; ln -sf "$P311" ~/.local/bin/python3.11; mark python3.11
-save python3.14; ln -sf "$P314" ~/.local/bin/python3.14; mark python3.14
+ln -sf "$P311" "$BIN/python3.11"
+ln -sf "$P314" "$BIN/python3.14"
 
 # 3. node: one pinned version, skipped when it is already that one. Step 2 put ~/.local/bin first, so an older system node does not win
 NV=22.22.3
+ND=~/.local/share/node
 if [ "$(node --version 2>/dev/null)" != "v$NV" ]; then
-  [ ! -e ~/.local/share/node ] || die "~/.local/share/node exists and is not node v$NV: move it away, run again"
-  get "https://nodejs.org/dist/v$NV/node-v$NV-linux-x64.tar.gz" "$T/node.tar.gz"
-  mkdir "$T/node" && tar -xzf "$T/node.tar.gz" -C "$T/node" --strip-components=1 || die "the node archive did not unpack"
-  for b in node npm npx; do save $b; done      # first, so that a name you own stops the block before anything moves
-  mv "$T/node" ~/.local/share/node && mark node-dir
-  for b in node npm npx; do save $b; ln -sf ~/.local/share/node/bin/$b ~/.local/bin/$b; mark $b; done
+  if [ ! -x "$ND/bin/node" ]; then
+    if [ -e "$ND" ] || [ -L "$ND" ]; then die "$ND exists and is not node v$NV: move it away, run again"; fi
+    get "https://nodejs.org/dist/v$NV/node-v$NV-linux-x64.tar.gz" "$T/node.tar.gz"
+    claim node npm npx                    # all three names are looked at first: one of yours with an old .pre-m16 stops the block here, before anything is copied or replaced
+    mark node-dir                         # written before the folder exists; the rollback copes with a marker and no folder
+    if [ -e "$ND.m16-new" ]; then rm -r "$ND.m16-new"; fi
+    mkdir "$ND.m16-new"
+    tar -xzf "$T/node.tar.gz" -C "$ND.m16-new" --strip-components=1 || die "the node archive did not unpack"
+    mv "$ND.m16-new" "$ND"                # same disk as its place, so this is one rename
+  else
+    if [ ! -e "$MK/rcm-m16-made-node-dir" ]; then die "$ND exists and is not node v$NV: move it away, run again"; fi
+    claim node npm npx                    # this order's own folder from a run that stopped before the links were made
+  fi
+  for b in node npm npx; do save $b; ln -sf "$ND/bin/$b" "$BIN/$b"; done
 fi
 node --version                      # must print v$NV; if an older system node still wins, this line shows it
 
@@ -347,14 +408,14 @@ case "$(gitleaks version 2>/dev/null)" in
   *)
     get "https://github.com/gitleaks/gitleaks/releases/download/v$GV/gitleaks_${GV}_linux_x64.tar.gz" "$T/gitleaks.tar.gz"
     tar -xzf "$T/gitleaks.tar.gz" -C "$T" gitleaks || die "the gitleaks archive did not unpack"
-    save gitleaks; install -m 755 "$T/gitleaks" ~/.local/bin/gitleaks; mark gitleaks ;;
+    claim gitleaks; save gitleaks; install -m 755 "$T/gitleaks" "$BIN/gitleaks" ;;
 esac
 gitleaks version
 
 # 6. Chrome: the exact version of Chrome for Testing named below, never a moving name. ~/.local/bin is touched last
 CFT=159.0.8154.112
 CD=~/.local/share/chrome-for-testing
-[ -e "$CD" ] || : > "$MK/rcm-m16-made-chrome-dir"
+[ -e "$CD" ] || mark chrome-dir
 npx --yes @puppeteer/browsers install chrome@$CFT --path "$CD" || die "the Chrome download failed"
 C=$CD/chrome/linux-$CFT/chrome-linux64/chrome
 [ -x "$C" ] || die "chrome is not at $C"
@@ -362,7 +423,7 @@ deps=$(ldd "$C") || die "ldd could not read $C"
 case "$deps" in *"not found"*) die "chrome needs libraries this machine lacks (see below): $deps" ;; esac
 "$C" --headless=new --no-sandbox --disable-gpu --dump-dom about:blank > /dev/null || die "chrome does not start"
 printf '#!/bin/sh\nexec "%s" "$@"\n' "$C" > "$T/google-chrome"
-save google-chrome; install -m 755 "$T/google-chrome" ~/.local/bin/google-chrome; mark google-chrome
+claim google-chrome; save google-chrome; install -m 755 "$T/google-chrome" "$BIN/google-chrome"
 google-chrome --headless=new --no-sandbox --disable-gpu --dump-dom about:blank > /dev/null || die "the google-chrome wrapper does not start chrome"
 echo chrome ok
 
@@ -388,37 +449,56 @@ EOF
 rc=0
 env -i HOME="$HOME" PATH="$SVC_PATH" /usr/bin/nice -n 10 /bin/bash -c "$L" rcm-ci --preflight || rc=$?
 echo "exit $rc"
-exit "$rc"
+[ "$rc" = 0 ] || die "step 8: --preflight exited $rc (its lines are above)"
 ```
 
 - The text in step 8 is the launcher of `examples/preset/rcm-ci-linux.toml`, character for character.
   The build machine check below holds the same text a second time.
-- `set -e` stops the block at the first failed command, and with `set -o pipefail` a failed command on
-  the left of a pipe counts too. The block has no pipe left: each download goes to a file first. The
-  Chrome library check is a test on the `ldd` output, not a pipe into `grep`: it stops with one line
-  when `ldd` prints `not found`, and passes when nothing is missing. A failed download stops the block
-  before `save` and before any link, so `~/.local/bin` stays as it was.
+- `set -e` stops the block at the first failed command, and the `ERR` trap (`set -E` makes it work inside
+  the helper functions too) prints the `m16 install stopped:` line with the line number and the command.
+  The checks the block makes itself, such as a missing file or a name you own, go through `die` and say
+  what is wrong. No line that carries a step is an `a && b` list, because under `set -e` a failing first
+  command of such a list does not stop the block. With `set -o pipefail`, a failed command on the left
+  of a pipe would count too; the block has no pipe left, each download goes to a file first. The Chrome
+  library check is a test on the `ldd` output, not a pipe into `grep`: it stops with one line when `ldd`
+  prints `not found`, and passes when nothing is missing. A failed download stops the block before any
+  link is made or replaced, so the entries in `~/.local/bin` stay as they were. At most a
+  `<name>.pre-m16` copy of one of yours has been added next to it (step 2 makes its copies before uv
+  runs), and the rollback takes that away.
 - No step edits the service `PATH`. The script puts `~/.local/bin` first and `~/.cargo/bin` before that.
   Step 8 runs under `env -i` with the service's `PATH`, so a tool that only your login shell has shows up
   there.
 - `requires` in the preset looks names up on the service `PATH`. If `node` or `gitleaks` is only in
   `~/.local/bin`, `rcm machines` shows `tool_missing`. The versions are proven by step 8 and by nothing
   else.
-- `save` moves an entry that was already in `~/.local/bin` to `<name>.pre-m16`, once. It skips a name only
-  when this order made it, which it knows from the marker `~/.local/share/rcm-m16-made-<name>`; a link
-  of yours that points into `~/.local/share`, or a `gitleaks` you installed, is saved like any other
-  entry. When `<name>.pre-m16` exists already, `save` stops the block and moves nothing: look at that
-  file, move it away, and run the file again.
+- `claim` and `save` guard what is yours in `~/.local/bin`. `claim` first looks at all the names a step
+  is about to make (three for node) and stops the block when one of yours has an older `<name>.pre-m16`
+  next to it; nothing has been written or copied by then. Then it writes the marker
+  `~/.local/share/rcm-m16-made-<name>` with one word: `had` when you had an entry by that name, `new`
+  when you had none, before anything else happens to that name. `save` puts the copy
+  `<name>.pre-m16` next to your entry, once, and only for `had`; the copy is written under another name
+  and renamed, so a `.pre-m16` that exists is a whole one. The block's own link or file then replaces
+  your entry. A link that an earlier run, or uv, made is never taken for yours, because the word was
+  written before any of them existed. A marker from an earlier run is not decided again.
+- uv may put its own `python3.11` and `python3.14` links in `~/.local/bin` during `uv python install`
+  (newer versions do), and it may replace a link of yours that points into its own folder. Step 2 asks
+  it not to: `UV_PYTHON_INSTALL_BIN=0`, and a folder of its own in the temporary folder for the links.
+  The block does not rely on that. Your entries are written down and copied before uv runs. Where you
+  had nothing, a link uv made is overwritten by the block's own link, and the rollback removes whatever
+  stands there. Where you had a `python3.11` or `python3.14` that uv replaced, the copy is what the
+  rollback puts back. Where uv refuses because of one of yours (`already exists`), the block takes yours
+  out of the way and runs uv once more. Either way the rollback leaves no dangling link in
+  `~/.local/bin`.
 - One marker per name in `~/.local/bin`: `rcm-m16-made-python3.11`, `rcm-m16-made-python3.14`,
   `rcm-m16-made-node`, `rcm-m16-made-npm`, `rcm-m16-made-npx`, `rcm-m16-made-gitleaks` and
-  `rcm-m16-made-google-chrome`, each written when the link or file is made. A node that is already the
+  `rcm-m16-made-google-chrome`, each written before the link or file is made. A node that is already the
   pinned version, or a gitleaks that is already that version, is not touched and gets no marker, so the
   rollback leaves it alone. Folder markers are `rcm-m16-made-node-dir`, `rcm-m16-made-chrome-dir`,
   `rcm-m16-made-uv` and `rcm-m16-made-rust`; `rcm-m16-made-script` holds `fresh`, or the name of the
   `.bak-` copy of the script you had.
 - The marker `~/.local/share/rcm-m16-made-uv` is written only when `~/.local/share/uv` did not exist
   before step 2. When that folder already existed, step 2 leaves no marker and the rollback does not
-  touch the folder. What this order added inside it stays: `bin/uv`, `bin/uvx`, `bin/env` (when step 2
+  touch the folder. What this order added inside it stays: `bin/uv`, `bin/uvx` and `bin/env` (when step 2
   installed uv there) and the Python 3.11 and 3.14 builds. Remove them by hand only if they were not
   yours.
 - The marker `~/.local/share/rcm-m16-made-rust` is written only when neither `~/.cargo` nor `~/.rustup`
@@ -427,6 +507,9 @@ exit "$rc"
   and the other tools in `~/.cargo/bin`, and the toolchain in `~/.rustup`. Remove them by hand only if
   they were not yours. `rcm-m16-made-chrome-dir` follows the same rule for
   `~/.local/share/chrome-for-testing`.
+- Run again after a stop that printed its line: the markers of the steps that already ran are kept, so
+  your entries are not decided twice, and a node folder this order made is used as it is. A run that was
+  cut off (the flag file) is different: run the rollback block, then this file.
 - The worker must be in pool `linux`. The key is `pool` in `worker.toml` (the default is `default`), or
   `rcm pair --worker --pool linux` when you pair it. On the coordinator `rcm machines` lists every worker
   with its pool; the Linux worker has to show `linux`, or a `--pool linux` job waits for a worker that
@@ -438,14 +521,23 @@ exit "$rc"
 
 ### Check the build machine too
 
-The launcher runs on the build machine as well, so run the same text there with `--preflight`. The block
-below is complete on its own: it defines `L` itself, with the same launcher text as step 8. Run it as
-the user the build machine's worker service runs as, under `env -i` with that service's `HOME` and
-`PATH`, not with your shell's. On the build machine the answer is one line and exit 0.
+The launcher runs on the build machine as well, so run the same text there with `--preflight`. Save the
+block below as a file, `m16-build-check.sh`, replace the two `REPLACE-ME` values at its top, and run it
+with `bash m16-build-check.sh` as the user the build machine's worker service runs as. The block refuses
+to run while either value is missing or is not an absolute path. Read the values from the service's own
+definition, not from your shell: the `EnvironmentVariables` of its launchd plist, or the `Environment=`
+lines of its systemd unit, and the home folder of the account it runs as. A check under your own `HOME`
+and `PATH` proves the wrong thing when the service has other ones. The block is complete on its own: it
+defines `L` itself, with the same launcher text as step 8, and runs it under `env -i` with those two
+values. On the build machine the answer is one line and exit 0.
 
 ```sh
-SVC_HOME="$HOME"                           # replace with the HOME the build machine's worker service has, if it is not this one
-SVC_PATH=/usr/local/bin:/usr/bin:/bin      # replace with the PATH that service has
+SVC_HOME=REPLACE-ME                        # the HOME the build machine's worker service has: an absolute path
+SVC_PATH=REPLACE-ME                        # the PATH that service has
+case "$SVC_HOME:$SVC_PATH" in
+  /*:/*) ;;
+  *) echo "set SVC_HOME and SVC_PATH at the top of this file to the service's values first (absolute paths)" >&2; exit 1 ;;
+esac
 L=$(cat <<'EOF'
 f="$HOME/.config/rcm/scripts/rcm-ci.sh"
 [ -f "$f" ] || { echo "::rcm::summary::rcm-ci.sh is not installed on this machine"; exit 75; }
@@ -535,50 +627,73 @@ Go back in reverse. Nothing is lost: the statuses live on GitHub, and a new push
    `rcm reload --dry-run` and `rcm reload`. The dry run names `argv`, `pools` and, if stage 2 was on, the
    stage 2 keys. Do not only delete the `argv`: a preset without an `argv` does not load.
 2. On the Linux worker, run the block below in bash as the user the worker service runs as. It is safe
-   to run twice. It acts only on the markers that are still there and removes each marker as it goes,
-   so a second run finds nothing to do.
+   to run twice, and it is the way back from a run of the install file that was cut off at any point. It
+   acts only on the markers that are still there and removes each marker as it goes, so a second run
+   finds nothing to do.
 
 ```sh
 MK=~/.local/share
+BIN=~/.local/bin
 for n in python3.11 python3.14 node npm npx gitleaks google-chrome; do
-  [ -e "$MK/rcm-m16-made-$n" ] || continue      # this order did not make it: leave it alone
-  rm -f "$MK/rcm-m16-made-$n"                   # the marker first, so a second run cannot touch what is put back below
-  if [ -e ~/.local/bin/$n.pre-m16 ] || [ -L ~/.local/bin/$n.pre-m16 ]; then
-    mv -f ~/.local/bin/$n.pre-m16 ~/.local/bin/$n    # what was yours goes back over the link
-  else
-    rm -f ~/.local/bin/$n
+  m="$MK/rcm-m16-made-$n"
+  [ -e "$m" ] || continue                       # this order did not touch it: leave it alone
+  s=$(cat "$m")
+  if [ "$s" = new ]; then
+    rm -f "$BIN/$n"                             # nothing of yours was there: what stands there now is ours (or a link uv made)
+  elif [ "$s" = had ]; then
+    if [ -e "$BIN/$n.pre-m16" ] || [ -L "$BIN/$n.pre-m16" ]; then
+      mv -f "$BIN/$n.pre-m16" "$BIN/$n"         # the copy of what was yours goes back over the link; with no .pre-m16 yours was never replaced and stays
+    fi
   fi
+  rm -f "$BIN/$n.pre-m16.part"                  # a copy that was cut off
+  rm -f "$m"                                    # an empty marker (a write that was cut off) changes nothing and goes too
 done
 drop() {   # $1 = a marker name, then folders: removes the folders and then the marker, only when the marker is there
   m="$MK/rcm-m16-made-$1"; shift
   [ -e "$m" ] || return 0
-  for d in "$@"; do [ ! -d "$d" ] || rm -r "$d"; done
+  for d in "$@"; do
+    if [ -e "$d" ] || [ -L "$d" ]; then
+      rm -r "$d" || { echo "could not remove $d: fix that, then run this block again"; return 0; }
+    fi
+  done
   rm -f "$m"
 }
-drop node-dir ~/.local/share/node
+drop node-dir ~/.local/share/node ~/.local/share/node.m16-new
 drop chrome-dir ~/.local/share/chrome-for-testing
 drop uv ~/.local/share/uv
 drop rust ~/.cargo ~/.rustup
 S=~/.config/rcm/scripts/rcm-ci.sh
 if [ -e "$MK/rcm-m16-made-script" ]; then
   B=$(cat "$MK/rcm-m16-made-script")
+  rm -f "$S.new"
+  if [ "$B" = fresh ]; then
+    rm -f "$S"
+  elif [ -n "$B" ] && [ -f "$B" ]; then
+    mv -f "$B" "$S"
+  fi
+  if [ -n "$B" ] && [ "$B" != fresh ]; then rm -f "$B.part"; fi
   rm -f "$MK/rcm-m16-made-script"
-  if [ "$B" = fresh ]; then rm -f "$S"; elif [ -f "$B" ]; then mv -f "$B" "$S"; fi
 fi
+rm -f "$MK/rcm-m16-running"
 ```
 
-   - A name in `~/.local/bin` goes only when its marker exists (`rcm-m16-made-node`,
-     `rcm-m16-made-gitleaks`, `rcm-m16-made-google-chrome`, and the same for the other four names), then
-     the `<name>.pre-m16` it saved is moved back over it. That restores what was yours. A node or a
-     gitleaks that was already the pinned version has no marker and stays.
-   - `~/.local/share/node` and `~/.local/share/chrome-for-testing` go with their folder markers. If
+   - A name in `~/.local/bin` goes by its marker (`rcm-m16-made-node`, `rcm-m16-made-gitleaks`,
+     `rcm-m16-made-google-chrome`, and the same for the other four names), which says `had` or `new`.
+     For `new`, nothing of yours was there, so whatever stands there now is removed: our link or file,
+     or a link uv made. For `had`, the `<name>.pre-m16` copy the install made is moved back over it. That
+     restores what was yours, content and link target. When there is no `.pre-m16`, the install was cut
+     off before it replaced yours, and yours is still in place. A node or a gitleaks that was already the pinned version has no marker
+     and stays.
+   - `~/.local/share/node` (and `~/.local/share/node.m16-new`, the folder the unpack uses) and
+     `~/.local/share/chrome-for-testing` go with their folder markers, `rcm-m16-made-node-dir` and
+     `rcm-m16-made-chrome-dir`. If
      `~/.local/share/chrome-for-testing` already existed before step 6, there is no marker and the
      folder stays; the Chrome this order added is `chrome/linux-<CFT>` inside it, and you remove that
      by hand if it was not yours.
    - `~/.local/share/uv` only when `~/.local/share/rcm-m16-made-uv` exists, and `~/.cargo` and
      `~/.rustup` only when `~/.local/share/rcm-m16-made-rust` exists. Step 2 put uv in `bin` inside its
      folder, so `uv`, `uvx` and `env` go with it. Without a marker the tool was there before this order,
-     so the block leaves it; what stays behind is listed after the install block.
+     so the block leaves it; what stays behind is listed below.
    - The script `~/.config/rcm/scripts/rcm-ci.sh`: the marker `rcm-m16-made-script` holds `fresh` when
      step 1 found no script, and the block removes the one it installed. Otherwise it holds the name of
      the `.bak-` copy of the script the worker had, and the block puts that copy back with `mv`. Older
@@ -592,6 +707,20 @@ fi
      copy and nothing to restore.
 3. On the build machine, put the `.bak-` copy of `rcm-ci.sh` back with the same `mv` as the install
    (see «Never copy over» above).
+
+What stays behind by design:
+
+- The empty folders the install made: `~/.local`, `~/.local/bin`, `~/.local/share`, `~/.config`,
+  `~/.config/rcm`, `~/.config/rcm/scripts` and `~/.cache`.
+- The caches `~/.cache/uv/` and `~/.npm/`.
+- What this order added inside a folder that was yours before it, because the folder has no marker:
+  `~/.local/share/uv/bin/` and `~/.local/share/uv/python/` (uv and its Python builds),
+  `~/.cargo/bin/` and `~/.rustup/` (rustup and the toolchain), and
+  `~/.local/share/chrome-for-testing/chrome/` (the Chrome that was downloaded).
+
+Everything else the install made is gone, and everything you had is where it was, with the same content
+and the same link targets. A test runs the install and this block in a throw-away home to prove it, and
+fails when a path stays that this list does not name.
 
 ## House rules
 

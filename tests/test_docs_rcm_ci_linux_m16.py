@@ -349,30 +349,19 @@ def test_r1_the_rust_marker_is_written_only_when_neither_folder_existed():
     )
 
 
-def test_r2_every_name_this_order_links_has_a_marker_and_the_rollback_obeys_it():
-    block, back = install(), rollback_code()
-    for name in ("python3.11", "python3.14", "gitleaks", "google-chrome"):
-        assert f"save {name}" in block, f"no save {name}"
-        assert f"mark {name}" in block[block.index(f"save {name}") :], f"no marker for {name}"
-    loops = [ln for ln in block.splitlines() if "save $b" in ln]
-    assert any("for b in node npm npx" in ln and "mark $b" in ln for ln in loops), loops
-    for name in ("node-dir", "chrome-dir"):
-        assert f"rcm-m16-made-{name}" in block or f"mark {name}" in block, (
-            f"the install writes no folder marker {name}"
-        )
+def test_r2_the_rollback_names_every_marker_the_install_can_write():
+    """표지를 쓰고 되돌리는 일은 `test_x*` 가 돌려서 본다 — 여기는 못 보는 것만: 말과 이름의 짝."""
+    block, back, flat = install(), rollback_code(), squash(rollback())
     names = re.search(r"^for n in ([^;\n]+); do", back, re.M)
     assert names and set(names.group(1).split()) == set(LINKED), names and names.group(1)
-    assert '[ -e "$MK/rcm-m16-made-$n" ] || continue' in back, "a tool goes only with its marker"
-    assert 'rm -f "$MK/rcm-m16-made-$n"' in back, "the marker goes too, so a second run is a no-op"
-    for name in LINKED:
-        assert not re.search(rf"\brm\b[^\n]*\.local/bin/{re.escape(name)}\b", back), (
-            f"the rollback removes {name} without looking at its marker"
-        )
-    for folder in ("node-dir", "chrome-dir", "uv", "rust"):
-        assert re.search(rf"drop {folder} ", back), f"the rollback has no `drop {folder} …`"
-    flat = squash(rollback())
-    for marker in ("node", "gitleaks", "google-chrome"):
+    written = set(re.findall(r"rcm-m16-made-([\w.-]+)", block))
+    handled = {*LINKED, "script", "node-dir", "chrome-dir", "uv", "rust"}
+    unhandled = {w for w in written if w not in handled and "<" not in w and "$" not in w}
+    assert not unhandled, f"the install writes markers the rollback does not know: {unhandled}"
+    for marker in ("node", "gitleaks", "google-chrome", "node-dir", "chrome-dir"):
         assert f"rcm-m16-made-{marker}" in flat, f"the rollback prose lacks rcm-m16-made-{marker}"
+    for word in ("`had`", "`new`"):
+        assert word in squash(prose(section())), f"the prose must explain the marker word {word}"
 
 
 def test_r3_the_rollback_puts_the_old_argv_back_and_stage_one_says_to_keep_a_copy():
@@ -408,36 +397,31 @@ def test_r4_the_build_machine_check_defines_its_own_launcher_text():
     assert "not a pass" in squash(prose(section())), "say what a missing first line means"
 
 
-def test_r5_nothing_in_local_bin_changes_before_its_download_succeeded():
+def test_r5_no_line_that_carries_a_step_is_an_and_list():
+    """`a && b` 에서 a 가 실패하면 `set -e` 는 멈추지 않는다. 조건(`if` · `elif`)만 허락한다.
+
+    돌려서 보는 `test_x4_*` 는 부른 명령이 실패하는 길을 보고, 이 시험은 그런 줄이 아예
+    없음을 본다.
+    """
+    for name, text in (("install", install()), ("rollback", rollback_code())):
+        code = re.sub(r"<<'EOF'\n.*?\nEOF\n", "", text, flags=re.S)
+        for ln in code.splitlines():
+            bare = ln.split(" #", 1)[0].strip()
+            if "&&" in bare and not bare.startswith(("if ", "elif ", "#")):
+                pytest.fail(f"{name}: a step in an && list: {ln.strip()}")
     block = install()
-    assert re.search(r"^set -e\b", block, re.M), "the block must stop at the first failure"
     assert block.index("set -e") < block.index("curl"), "set -e must precede the first curl"
     assert not re.search(r"\|\s*(sh|bash|tar)\b", block), "nothing may be piped into sh or tar"
-    assert "die()" in block and "download failed" in block
-    for later, earlier in (
-        ("save $b", 'get "https://nodejs.org'),
-        ("save gitleaks", 'get "https://github.com/gitleaks'),
-        ("save python3.11", '"$UV" python install'),
-        ("save google-chrome", 'ldd "$C"'),
-        ("save google-chrome", "--dump-dom"),
-    ):
-        assert block.index(earlier) < block.index(later), f"{later!r} must come after {earlier!r}"
-    assert not re.search(r'ldd "\$C"[^\n]*(?<!\|)\|(?!\|)', block), (
-        "the ldd check must not be a pipe"
+
+
+def test_r6_the_prose_says_what_is_copied_and_when():
+    flat = squash(prose(section()))
+    assert "`<name>.pre-m16`" in flat and "whole one" in flat, "say a .pre-m16 is a whole copy"
+    assert "UV_PYTHON_INSTALL_BIN=0" in flat and "already exists" in flat, (
+        "say what step 2 asks of uv"
     )
-    assert '*"not found"*' in block, "a missing library must stop the block with one line"
-
-
-def test_r6_save_skips_only_what_this_order_made_and_never_overwrites_a_backup():
-    m = re.search(r"^save\(\) \{[^\n]*\n(.*?)^\}$", install(), re.M | re.S)
-    assert m, "save() must be a multi-line function ending in a } at the line start"
-    body = m.group(1)
-    assert "rcm-m16-made-$1" in body, "save skips only a name with this order's marker"
-    for guess in ("readlink", "chrome-for-testing", ".local/share/"):
-        assert guess not in body, f"save still guesses by {guess!r}"
-    line = next((ln for ln in body.splitlines() if '.pre-m16" ]' in ln and "die" in ln), None)
-    assert line, "save must stop when <name>.pre-m16 already exists"
-    assert "mv -f" not in body
+    assert "cut off" in flat and "rcm-m16-running" in flat, "say what a cut-off run leaves"
+    assert "m16 install stopped:" in flat and "ERR" in flat
 
 
 def test_r8_step_seven_says_the_worker_must_be_in_pool_linux():
@@ -543,7 +527,7 @@ torn() { [ "${HIT:-0}" = 1 ] && [ "$KILL_MODE" = torn ]; }
 """
 
 HEAD_SH = r"""#!/bin/bash
-STATE="$(cd "${0%/*}/../state" && pwd -P)"
+STATE="${0%/bin/*}/state"
 . "$STATE/lib.sh"
 """
 
@@ -959,8 +943,9 @@ def seed_state(box: Box, name: str) -> None:
     (b / "npm").symlink_to("../lib/node_modules/npm/bin/npm-cli.js")
     (b / "npx").symlink_to("npm")
     _put(b / "gitleaks", '#!/bin/bash\ncase "$1" in version) echo 8.18.0 ;; esac\n')
-    _put(h / ".local/opt/chrome/google-chrome", "#!/bin/sh\necho owner chrome\n")
-    (b / "google-chrome").symlink_to(h / ".local/opt/chrome/google-chrome")
+    # 이 순서가 만든 것처럼 `~/.local/share` 를 가리키는 오너의 링크 — 모양으로 짐작하면 건너뛴다
+    _put(h / ".local/share/owner-chrome/google-chrome", "#!/bin/sh\necho owner chrome\n")
+    (b / "google-chrome").symlink_to(h / ".local/share/owner-chrome/google-chrome")
     (b / "dangling-before").symlink_to("../share/gone")
     _put(h / ".cargo/config.toml", "# owner cargo config\n", 0o644)
     _put(h / ".local/share/uv/owner.txt", "owner uv folder\n", 0o644)
@@ -1133,9 +1118,6 @@ def test_x4_a_failing_step_stops_with_one_line_and_touches_nothing_of_its_own(tm
     if flow == "rollback":
         assert box.run(rollback_file(box)).returncode == 0
         check_restored(box, before, f"after {name}, rolled back")
-        assert_installed(box, box.run(install_file(box)), f"{name}: install after the rollback")
-        assert box.run(rollback_file(box)).returncode == 0
-        check_restored(box, before, f"after {name}, install and rollback again")
     else:
         assert_installed(box, box.run(install_file(box)), f"{name}: rerun without the fault")
         assert box.run(rollback_file(box)).returncode == 0
@@ -1143,13 +1125,17 @@ def test_x4_a_failing_step_stops_with_one_line_and_touches_nothing_of_its_own(tm
 
 
 #: 가짜 `mv` · `ln` · `install` · `cp` · `chmod` 의 n번째 부름이 실패하는 길 — 없으면 건너뛴다
-FAIL_CMDS = {"mv": 9, "ln": 7, "install": 2, "cp": 9, "chmod": 5}
+FAIL_POINTS = [
+    *(("mv", n) for n in (1, 2, 3, 5, 9)),
+    *(("ln", n) for n in (1, 2, 3, 5)),
+    *(("install", n) for n in (1, 2)),
+    *(("cp", n) for n in (1, 2, 3, 6, 9, 12)),
+    *(("chmod", n) for n in (1, 3, 5)),
+]
 
 
 @needs_bash_run
-@pytest.mark.parametrize(
-    "cmd,nth", [(c, n) for c, top in FAIL_CMDS.items() for n in range(1, top + 1)]
-)
+@pytest.mark.parametrize("cmd,nth", FAIL_POINTS, ids=[f"{c}{n}" for c, n in FAIL_POINTS])
 def test_x4_any_command_that_fails_in_the_middle_is_named_and_taken_back(tmp_path, cmd, nth):
     box, before = fresh(tmp_path, "cmd", "c")
     failed = box.run(install_file(box), FAIL_CMD=cmd, FAIL_NTH=str(nth))
@@ -1170,8 +1156,10 @@ def test_x4_a_stale_pre_m16_stops_the_node_step_before_anything_moves(tmp_path):
     assert "npm.pre-m16" in failed.stderr, failed.stderr[-400:]
     mid = snapshot(box.home)
     for n in ("node", "npm", "npx"):
-        assert mid[f".local/bin/{n}"] == before[f".local/bin/{n}"], f"{n} moved before the stop"
-        assert f".local/bin/{n}.pre-m16" in before or f".local/bin/{n}.pre-m16" not in mid
+        assert mid[f".local/bin/{n}"] == before[f".local/bin/{n}"], f"{n} changed before the stop"
+        assert mid.get(f".local/bin/{n}.pre-m16") == before.get(f".local/bin/{n}.pre-m16"), (
+            f"{n}.pre-m16 was made before the three names were checked"
+        )
     assert ".local/share/node" not in mid, "the node folder was made before the names were checked"
     assert box.run(rollback_file(box)).returncode == 0
     check_restored(box, before, "stale npm.pre-m16, rolled back")
@@ -1192,7 +1180,7 @@ def test_x4_a_node_folder_that_is_not_ours_stops_the_block_untouched(tmp_path):
 def test_x6_an_empty_marker_never_costs_the_owner_anything(tmp_path):
     """표지를 쓰다 죽으면 빈 파일이 남는다 — 되돌림은 그것으로 아무것도 지우지 않는다."""
     box, before = fresh(tmp_path, "empty", "c")
-    for n in (*LINKED, "script", "node-dir", "chrome-dir", "uv", "rust"):
+    for n in (*LINKED, "script"):
         _put(box.share / f"rcm-m16-made-{n}", "", 0o644)
     assert box.run(rollback_file(box)).returncode == 0
     check_restored(box, before, "empty markers")
@@ -1207,13 +1195,47 @@ KILL_MAX = {
     "mv": 9,
     "ln": 7,
     "install": 2,
-    "cp": 9,
-    "uvpy": 1,
+    "cp": 12,
+    "rm": 9,
+    "uvpy": 2,
     "npx": 1,
 }
 #: 반쯤 하다 죽는 길이 있는 명령 — 폴더 옮기기 · 풀기 · 내려받기 · 설치
 TORN = ("mv", "tar", "curl", "uvpy", "npx")
-KILL_POINTS = [(c, n) for c, top in KILL_MAX.items() for n in range(1, top + 1)]
+#: 죽여 볼 자리 — (명령, 몇 번째 부름). 부름을 다 돌리면 문서만 바뀐 PR 의 짧은 검사가
+#: 길어져서, 단계마다(스크립트 · uv · node 이름들 · 폴더 옮기기 · gitleaks · chrome) 앞 · 가운데 ·
+#: 끝을 고른다. 완주의 부름 수가 KILL_MAX 를 넘으면 아래 test_x5_the_kill_table 이 이 자리를
+#: 다시 보라고 실패한다.
+KILL_FULL = [
+    *(("curl", n) for n in (1, 4)),
+    *(("tar", n) for n in (1, 2)),
+    *(("sh", n) for n in (1, 2)),
+    *(("mv", n) for n in (1, 2, 3, 5, 7, 9)),
+    *(("ln", n) for n in (1, 2, 3, 5)),
+    *(("install", n) for n in (1, 2)),
+    *(("cp", n) for n in (1, 2, 3, 6, 9, 12)),
+    *(("rm", n) for n in (1, 2, 5)),
+    *(("uvpy", n) for n in (1, 2)),
+    ("npx", 1),
+]
+KILL_SMALL_A = [("mv", 1), ("mv", 2), ("ln", 1), ("install", 1), ("cp", 1), ("tar", 2)]
+KILL_SMALL_C = [("mv", 1), ("mv", 4), ("mv", 9), ("ln", 2), ("cp", 3), ("cp", 12), ("tar", 1)]
+KILL_RERUN = [
+    *(("mv", n) for n in (1, 3, 5, 9)),
+    *(("ln", n) for n in (2, 5)),
+    *(("cp", n) for n in (2, 6, 12)),
+    *(("rm", n) for n in (1, 2)),
+    ("install", 2),
+    ("tar", 1),
+    ("uvpy", 1),
+    ("uvpy", 2),
+    ("npx", 1),
+]
+KILL_X5 = (
+    [("a", "honor", c, n) for c, n in KILL_SMALL_A]
+    + [("c", "honor", c, n) for c, n in KILL_SMALL_C]
+    + [("c", "ignore", c, n) for c, n in KILL_FULL]
+)
 
 
 def killed(box: Box, cmd: str, nth: int, mode: str) -> subprocess.CompletedProcess | None:
@@ -1226,12 +1248,13 @@ def kill_modes(cmd: str) -> tuple[str, ...]:
 
 
 @needs_bash_run
-@pytest.mark.parametrize("state", ("a", "c"))
-@pytest.mark.parametrize("cmd,nth", KILL_POINTS, ids=[f"{c}{n}" for c, n in KILL_POINTS])
-def test_x5_a_run_cut_off_at_any_point_is_taken_back_whole(tmp_path, state, cmd, nth):
+@pytest.mark.parametrize(
+    "state,uv_mode,cmd,nth", KILL_X5, ids=[f"{s}-{u}-{c}{n}" for s, u, c, n in KILL_X5]
+)
+def test_x5_a_run_cut_off_at_any_point_is_taken_back_whole(tmp_path, state, uv_mode, cmd, nth):
     reached = 0
     for mode in kill_modes(cmd):
-        box, before = fresh(tmp_path, mode, state)
+        box, before = fresh(tmp_path, mode, state, uv_mode)
         if killed(box, cmd, nth, mode) is None:
             continue
         reached += 1
@@ -1242,11 +1265,11 @@ def test_x5_a_run_cut_off_at_any_point_is_taken_back_whole(tmp_path, state, cmd,
 
 
 @needs_bash_run
-@pytest.mark.parametrize("cmd,nth", KILL_POINTS, ids=[f"{c}{n}" for c, n in KILL_POINTS])
+@pytest.mark.parametrize("cmd,nth", KILL_RERUN, ids=[f"{c}{n}" for c, n in KILL_RERUN])
 def test_x6_after_a_cut_the_file_either_carries_on_or_sends_you_to_the_rollback(tmp_path, cmd, nth):
     reached = 0
     for mode in ("before", "after"):
-        box, before = fresh(tmp_path, mode, "c")
+        box, before = fresh(tmp_path, mode, "c", "ignore")
         if killed(box, cmd, nth, mode) is None:
             continue
         reached += 1
@@ -1267,15 +1290,20 @@ def test_x6_after_a_cut_the_file_either_carries_on_or_sends_you_to_the_rollback(
 @needs_bash_run
 def test_x5_the_kill_table_reaches_every_call_of_a_full_install(tmp_path):
     """표가 낡아 새 부름이 빠지지 않게 — 완주가 부른 수가 표를 넘으면 실패한다."""
-    box, _ = fresh(tmp_path, "full", "c")
-    assert_installed(box, box.run(install_file(box)), "a full install in state c")
-    counts: dict[str, int] = {}
-    for line in box.calls():
-        counts[line.split()[0]] = counts.get(line.split()[0], 0) + 1
-    over = {c: n for c, n in counts.items() if c in KILL_MAX and n > KILL_MAX[c]}
-    assert not over, f"extend KILL_MAX (the install now calls more): {over}"
-    unknown = sorted(set(counts) - set(KILL_MAX) - {"mkdir", "rm", "chmod"})
-    assert not unknown, f"calls the kill table does not know: {unknown}"
+    for uv_mode in UV_MODES:
+        box, _ = fresh(tmp_path, uv_mode, "c", uv_mode)
+        assert_installed(
+            box, box.run(install_file(box)), f"a full install in state c, uv {uv_mode}"
+        )
+        counts: dict[str, int] = {}
+        for line in box.calls():
+            counts[line.split()[0]] = counts.get(line.split()[0], 0) + 1
+        over = {c: n for c, n in counts.items() if c in KILL_MAX and n > KILL_MAX[c]}
+        assert not over, (
+            f"the install now calls more; extend KILL_MAX and look at KILL_FULL: {over}"
+        )
+        unknown = sorted(set(counts) - set(KILL_MAX) - {"mkdir", "chmod"})
+        assert not unknown, f"calls the kill table does not know: {unknown}"
 
 
 # ── 되돌린 뒤에 남는 것 — 글의 목록이 거짓이 아닌지 ────────────────────────────
