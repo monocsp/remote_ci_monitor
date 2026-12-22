@@ -140,6 +140,18 @@ tools_gate() {      # 빠진 것이 있으면 여기서 75 로 끝난다(결정 
   post error "rcm job ${RCM_JOB_ID:-?} unavailable at tools"
   exit 75
 }
+
+# ── 설치 점검(--preflight) ── 잡 없이 이 기기가 Linux 길을 돌릴 수 있는지만 본다. git 도 gh 도 부르지 않고
+# 임시 폴더도 만들지 않으며 체크아웃 밖에서 돈다. 빌드 머신 길에서는 할 것이 없다.
+if [ "${1:-}" = --preflight ]; then
+  if [ "$UNAME_S" != Linux ]; then echo "rcm-ci preflight: build machine path: nothing to check here"; exit 0; fi
+  TOOL_MODE=preflight
+  portable_path
+  if [ -x "$HOME/.cargo/bin/cargo" ]; then PATH="$HOME/.cargo/bin:$PATH"; fi
+  need_tools python3.11 git gitleaks env node python3.14 cargo cc chrome
+  [ -z "$TOOLS_BAD" ] || exit 75
+  exit 0
+fi
 REPO_SLUG="monocsp/remote_ci_monitor"
 CONTEXT="rcm/ci"
 MUTCHECK_MODE="${RCM_CI_MUTCHECK:-${RCM_INPUT_MUTCHECK:-changed}}"
