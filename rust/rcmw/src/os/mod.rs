@@ -152,6 +152,14 @@ mod tests {
         let waiter = open_lock_file(&path);
         for _ in 0..300 {
             let holder = open_lock_file(&path);
+            // 잠금 파일은 exec 하는 자식에게 넘어가지 않는다 — 기다림은 fork 와 exec 사이의 틈뿐이다
+            #[cfg(unix)]
+            {
+                use std::os::fd::AsRawFd;
+                // SAFETY: 열린 fd 의 플래그를 읽기만 한다
+                let flags = unsafe { libc::fcntl(holder.as_raw_fd(), libc::F_GETFD) };
+                assert!(flags >= 0 && flags & libc::FD_CLOEXEC != 0, "the lock file is close-on-exec");
+            }
             assert!(try_lock(&holder).unwrap(), "the holder takes it");
             drop(holder);
             assert!(take_after_close(&waiter), "closing the holder frees it");
