@@ -13513,11 +13513,17 @@ MUTANTS = (
         # 「모름」이 되고 홀드가 풀리지 않는다
         name="rs-orphan-term-ignoring-group-left",
         path="rust/rcmw/src/session.rs",
+        # M17 이 윗줄에 `#[cfg(unix)]` 를 붙였다 — 줄만 지우면 속성이 매달려 컴파일이 안 된다.
+        # 속성째로 바꾸고, 속성이 붙은 `let` 으로 어느 OS 에서도 컴파일되게 한다
         old=(
+            "        #[cfg(unix)]\n"
             "        unsafe { libc::killpg(pg, libc::SIGKILL) };"
             " // mutcheck: rs-orphan-term-ignoring-group-left"
         ),
-        new="",
+        new=(
+            "        #[cfg(unix)]\n"
+            "        let _ = pg; // mutcheck: rs-orphan-term-ignoring-group-left"
+        ),
         tests=("session::tests::rl15_a_group_that_ignores_sigterm_gets_sigkill_after_the_grace",),
         runner="cargo",
     ),
