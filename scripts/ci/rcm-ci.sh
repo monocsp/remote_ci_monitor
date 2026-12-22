@@ -572,6 +572,13 @@ if [ "$PORTABLE" = 1 ]; then
   if [ "$MUTCHECK_MODE" = only ]; then need_tools chrome cargo cc; fi
   tools_gate
 fi
+# 변이 시험만 도는 판은 결과를 rcm/mutcheck 로 올리는 것이 일의 전부다. 토큰을 못 읽으면 올릴 수 없으니
+# 시험을 돌리기 전에 75 로 끝낸다(결정 756 — 전에는 아무것도 올리지 않고 0 으로 끝나 초록처럼 보였다).
+# 시험 삼아 돌린 판(RCM_TRIAL=1)은 애초에 올리지 않으므로 그대로 둔다. 두 길 모두에 적용된다
+if [ "$MUTCHECK_MODE" = only ] && [ "${RCM_TRIAL:-}" != 1 ] && ! token >/dev/null; then
+  echo "::rcm::summary::cannot post rcm/mutcheck: no gh token on this machine"
+  exit 75
+fi
 post pending "rcm job ${RCM_JOB_ID:-?} running"
 step venv      "$PY" -m venv .venv
 step deps      .venv/bin/python -m pip install -q --upgrade pip
