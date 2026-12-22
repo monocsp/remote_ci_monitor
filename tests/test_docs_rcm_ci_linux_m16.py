@@ -13,6 +13,8 @@
 from __future__ import annotations
 
 import re
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -303,3 +305,164 @@ def test_lc38_the_changelog_has_the_entry():
     entry = squash(unreleased())
     assert "examples/preset/rcm-ci-linux.toml" in entry, "[Unreleased] must name the example file"
     assert TITLE in entry, f"the entry must name the section «{TITLE}»"
+
+
+# ── 2차 검토(P2-2) — 오너가 붙여 넣는 설치 · 되돌림 글이 오너의 도구를 지우거나 가리지 않는다 ─────
+# 이 시험들은 글을 읽을 뿐 설치 글을 돌리지 않는다(`bash -n` 은 문법만 본다).
+
+#: 이 순서가 `~/.local/bin` 에 만들 수 있는 이름의 전부 — 이름마다 표지 하나
+LINKED = ("python3.11", "python3.14", "node", "npm", "npx", "gitleaks", "google-chrome")
+
+
+def sh_blocks() -> list[str]:
+    return re.findall(r"^```(?:sh|bash)\n(.*?)^```$", section(), flags=re.M | re.S)
+
+
+def heredoc(block: str) -> str | None:
+    m = re.search(r"L=\$\(cat <<'EOF'\n(.*?)\nEOF\n\)", block, re.S)
+    return m.group(1) if m else None
+
+
+def rollback_code() -> str:
+    blocks = re.findall(r"^```(?:sh|bash)\n(.*?)^```$", rollback(), flags=re.M | re.S)
+    assert len(blocks) == 1, f"the rollback needs one sh block for the worker, found {len(blocks)}"
+    return blocks[0]
+
+
+def test_r1_the_rust_marker_is_written_only_when_neither_folder_existed():
+    block = install()
+    line = next(ln for ln in block.splitlines() if ": > ~/.local/share/rcm-m16-made-rust" in ln)
+    assert "[ -e ~/.cargo ]" in line and "[ -e ~/.rustup ]" in line, (
+        f"the rust marker must check both folders before the installer runs: {line}"
+    )
+    assert block.index(line) < block.index("--no-modify-path"), "decide before installing"
+    paras = [squash(p) for p in prose(section()).split("\n\n")]
+    assert any(
+        "rcm-m16-made-rust" in p and "nor `~/.rustup`" in p and "stays" in p for p in paras
+    ), "the prose must say what stays behind when ~/.cargo or ~/.rustup already existed"
+    assert not any("works the same way" in p and "rcm-m16-made-rust" in p for p in paras), (
+        "the rust marker does not work like the uv marker; the old sentence must go"
+    )
+
+
+def test_r2_every_name_this_order_links_has_a_marker_and_the_rollback_obeys_it():
+    block, back = install(), rollback_code()
+    for name in ("python3.11", "python3.14", "gitleaks", "google-chrome"):
+        assert f"save {name}" in block, f"no save {name}"
+        assert f"mark {name}" in block[block.index(f"save {name}") :], f"no marker for {name}"
+    loop = next(ln for ln in block.splitlines() if "save $b" in ln)
+    assert "for b in node npm npx" in loop and "mark $b" in loop, loop
+    for name in ("node-dir", "chrome-dir"):
+        assert f"rcm-m16-made-{name}" in block, f"the install writes no folder marker {name}"
+    names = re.search(r"^for n in ([^;\n]+); do", back, re.M)
+    assert names and set(names.group(1).split()) == set(LINKED), names and names.group(1)
+    assert '[ -e "$MK/rcm-m16-made-$n" ] || continue' in back, "a tool goes only with its marker"
+    assert 'rm -f "$MK/rcm-m16-made-$n"' in back, "the marker goes too, so a second run is a no-op"
+    for name in LINKED:
+        assert not re.search(rf"\brm\b[^\n]*\.local/bin/{re.escape(name)}\b", back), (
+            f"the rollback removes {name} without looking at its marker"
+        )
+    for folder in ("node-dir", "chrome-dir", "uv", "rust"):
+        assert re.search(rf"drop {folder} ", back), f"the rollback has no `drop {folder} …`"
+    flat = squash(rollback())
+    for marker in ("node", "gitleaks", "google-chrome"):
+        assert f"rcm-m16-made-{marker}" in flat, f"the rollback prose lacks rcm-m16-made-{marker}"
+
+
+def test_r3_the_rollback_puts_the_old_argv_back_and_stage_one_says_to_keep_a_copy():
+    back = squash(rollback())
+    assert not re.search(r"remove[^.]*launcher `argv`", back), (
+        "removing the launcher argv leaves a preset with no argv; `rcm reload` fails"
+    )
+    assert "put back the `argv` the preset had before" in back
+    assert "`pools`" in back and "rcm reload --dry-run" in back
+    stage = re.search(r"^- \*\*Stage 1\*\*.*?(?=^- \*\*Stage 2\*\*)", section(), re.M | re.S)
+    assert stage, "no Stage 1 bullet"
+    text = squash(stage.group(0))
+    assert "copy" in text and "[[presets]]" in text and "argv" in text, (
+        f"Stage 1 must say to copy the preset block before changing it: {text}"
+    )
+
+
+def test_r4_the_build_machine_check_defines_its_own_launcher_text():
+    blocks = [b for b in sh_blocks() if heredoc(b) is not None]
+    assert len(blocks) == 2, (
+        f"the install order and the build machine check each hold L: {len(blocks)}"
+    )
+    for b in blocks:
+        assert heredoc(b) == pools.launcher()[5].removesuffix("\n"), "a launcher copy differs"
+    (build,) = [b for b in blocks if "save()" not in b]
+    assert 'env -i HOME="$SVC_HOME" PATH="$SVC_PATH"' in build, (
+        "run under env -i with the service's HOME and PATH"
+    )
+    assert '/usr/bin/nice -n 10 /bin/bash -c "$L" rcm-ci --preflight' in build
+    assert "<the service" not in section(), "a placeholder in angle brackets is not shell"
+    flat = squash(section())
+    assert "rcm-ci preflight: build machine path: nothing to check here" in flat
+    assert "not a pass" in squash(prose(section())), "say what a missing first line means"
+
+
+def test_r5_nothing_in_local_bin_changes_before_its_download_succeeded():
+    block = install()
+    assert re.search(r"^set -e\b", block, re.M), "the block must stop at the first failure"
+    assert block.index("set -e") < block.index("curl"), "set -e must precede the first curl"
+    assert not re.search(r"\|\s*(sh|bash|tar)\b", block), "nothing may be piped into sh or tar"
+    assert "die()" in block and "download failed" in block
+    for later, earlier in (
+        ("save $b", 'get "https://nodejs.org'),
+        ("save gitleaks", 'get "https://github.com/gitleaks'),
+        ("save python3.11", '"$UV" python install'),
+        ("save google-chrome", 'ldd "$C"'),
+        ("save google-chrome", "--dump-dom"),
+    ):
+        assert block.index(earlier) < block.index(later), f"{later!r} must come after {earlier!r}"
+    assert not re.search(r'ldd "\$C"[^\n]*\|', block), "the ldd check must not be a pipe"
+    assert '*"not found"*' in block, "a missing library must stop the block with one line"
+
+
+def test_r6_save_skips_only_what_this_order_made_and_never_overwrites_a_backup():
+    m = re.search(r"^save\(\) \{\n(.*?)^\}$", install(), re.M | re.S)
+    assert m, "save() must be a multi-line function ending in a } at the line start"
+    body = m.group(1)
+    assert "rcm-m16-made-$1" in body, "save skips only a name with this order's marker"
+    for guess in ("readlink", "chrome-for-testing", ".local/share/"):
+        assert guess not in body, f"save still guesses by {guess!r}"
+    line = next((ln for ln in body.splitlines() if '.pre-m16" ]' in ln and "die" in ln), None)
+    assert line, "save must stop when <name>.pre-m16 already exists"
+    assert "mv -f" not in body
+
+
+def test_r8_step_seven_says_the_worker_must_be_in_pool_linux():
+    step7 = install().split("# 7.")[1].split("# 8.")[0]
+    assert 'pool = "linux"' in step7 and "rcm machines" in step7 and "worker.toml" in step7
+
+
+def test_r9_the_rollback_restores_the_script_the_worker_had_before():
+    block, back = install(), squash(rollback())
+    assert "rcm-m16-made-script" in block and "rcm-m16-made-script" in back
+    assert "and its `.bak-` copies" not in back, "the only copy of an earlier script must not go"
+    assert "mv -f" in rollback_code() and ".bak-" in back
+
+
+def test_r10_stage_one_is_written_for_a_preset_that_has_pool_and_no_env_table():
+    flat = squash(prose(section()))
+    assert "Keep your `pool` line" in flat
+    assert 'add the line `pools = ["linux"]`' in flat
+    assert "replace the whole `argv`" in flat.lower()
+    assert "env_passthrough" in flat
+    assert "the three variables `[presets.env]` sets" not in squash(section())
+    head = squash(pools.example().split("[[presets]]", 1)[0])
+    assert re.search(r"keep your `pool`", head, re.I), "the example header must keep `pool`"
+    assert "whole `argv`" in head, "the example header must say the new argv replaces the old"
+    assert "`[presets.env]`, `requires`" not in head, "the header must not assume an env table"
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="bash is not on PATH")
+def test_r_the_shell_blocks_are_valid_bash():
+    checked = 0
+    for b in [*sh_blocks(), rollback_code()]:
+        if "save()" in b or "L=$(cat" in b or "drop()" in b:
+            r = subprocess.run(["bash", "-n"], input=b, capture_output=True, text=True, timeout=10)
+            assert r.returncode == 0, f"bash -n failed:\n{r.stderr}\n{b}"
+            checked += 1
+    assert checked >= 3, f"expected the install, build machine and rollback blocks: {checked}"

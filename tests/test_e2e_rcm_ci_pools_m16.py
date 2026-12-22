@@ -591,6 +591,43 @@ def rig_factory(tmp_path: Path):
         rig.teardown()
 
 
+# R7 — 시작이 실패해도 서버가 남지 않고, 끄는 길 하나가 실패해도 나머지가 꺼진다
+
+
+@needs_git
+def test_r7_a_failed_start_leaves_no_server_behind(tmp_path: Path, monkeypatch):
+    killed: list[str] = []
+
+    def no_start(self: PoolsServer) -> None:
+        raise RuntimeError("the server did not start")
+
+    monkeypatch.setattr(PoolsServer, "start", no_start)
+    monkeypatch.setattr(PoolsServer, "kill", lambda self: killed.append("server"))
+    with pytest.raises(RuntimeError, match="did not start"):
+        Rig(tmp_path, None)
+    assert killed == ["server"], "a Rig that failed to start must stop what it started"
+
+
+def test_r7_teardown_stops_everything_even_when_one_stop_fails():
+    killed: list[str] = []
+
+    class Part:
+        def __init__(self, name: str, fails: bool = False):
+            self.name, self.fails = name, fails
+
+        def kill(self) -> None:
+            killed.append(self.name)
+            if self.fails:
+                raise RuntimeError(f"{self.name} would not stop")
+
+    rig = object.__new__(Rig)
+    rig.workers = {"a": Part("a", fails=True), "b": Part("b")}  # type: ignore[assignment]
+    rig.server = Part("server")  # type: ignore[assignment]
+    with pytest.raises(RuntimeError, match="would not stop"):
+        rig.teardown()
+    assert killed == ["a", "b", "server"], f"a failed stop left the rest running: {killed}"
+
+
 e2e_needs = [needs_git, needs_launcher_tools]
 
 
