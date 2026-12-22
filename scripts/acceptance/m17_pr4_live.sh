@@ -85,8 +85,7 @@ NAME=${M17_NAME:-$(date +%Y%m%d-%H%M%S)}
 D="$HOME/.local/share/${PREFIX}${NAME}"
 [ ! -e "$D" ] || die "$D exists — pick another M17_NAME (this script never deletes a folder)"
 mkdir -p "$(dirname "$D")" && mkdir "$D" && mkdir "$D/home" "$D/out" "$D/tree" || die "cannot make $D"
-# 모든 rcm 명령이 보는 홈 · XDG · 윈도 사용자 폴더는 시험 폴더 안이다. 진짜 %LOCALAPPDATA%
-cm 은 건드리지 않는다.
+# 모든 rcm 명령이 보는 홈 · XDG · 윈도 사용자 폴더는 시험 폴더 안이다. 진짜 %LOCALAPPDATA%\rcm 은 건드리지 않는다.
 # ssh 는 이 환경 없이 부른다(진짜 ~/.ssh 가 필요하다).
 mkdir -p "$D/home/.config" "$D/home/.local/share" "$D/home/.cache" "$D/home/.local/state" "$D/home/local"
 win_path() { if command -v cygpath >/dev/null 2>&1; then cygpath -w "$1"; else echo "$1"; fi; }
@@ -123,13 +122,13 @@ stop_all() {
   # 로컬 ssh 를 끊어도 맥의 워커는 남는다 — 이 실행의 데이터 폴더를 쓰는 워커만 맥에서 끈다
   if [ -n "${MAC_DIR:-}" ]; then
     ssh -o BatchMode=yes -o ConnectTimeout=10 "$M17_MAC_SSH" \
-      "pkill -f -- '/.local/share/$MAC_DIR/worker' ; sleep 3; pkill -9 -f -- '/.local/share/$MAC_DIR/worker'; true" \
+      "pkill -f -- '[/].local/share/$MAC_DIR/worker' ; sleep 3; pkill -9 -f -- '[/].local/share/$MAC_DIR/worker'; true" \
       >/dev/null 2>&1 || true
   fi
 }
 mac_worker_left() {
   [ -n "${MAC_DIR:-}" ] || return 1
-  ssh -o BatchMode=yes -o ConnectTimeout=10 "$M17_MAC_SSH" "pgrep -f -- '/.local/share/$MAC_DIR/worker'" >/dev/null 2>&1
+  ssh -o BatchMode=yes -o ConnectTimeout=10 "$M17_MAC_SSH" "pgrep -f -- '[/].local/share/$MAC_DIR/worker'" >/dev/null 2>&1
 }
 trap 'stop_all; echo "evidence: $D"' EXIT
 trap 'stop_all; exit 130' INT TERM
