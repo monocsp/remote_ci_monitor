@@ -683,6 +683,7 @@ rcm release golive app --build-name 1.2.0 --platform ios --confirm-build-number 
 #   follow: rcm wait --job 412 · cancel: rcm cancel 412
 
 # the same plan from a client token that has no grant: the last line says so, and no next: line
+rcm release golive app --build-name 1.2.0 --platform both --plan
 #   this token cannot go live: alice has no release grant for app — on the server: rcm token grant alice release --repo app
 rcm token grant alice release --repo app                   # on the server: alice may now go live for app
 ```

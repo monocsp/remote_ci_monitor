@@ -241,4 +241,35 @@ def test_gl42_the_store_skill_reads_can_release_first():
     assert "this computer cannot go live" in part
 
 
+def test_gl42_the_plan_check_and_token_rows_say_what_a_token_can_go_live_for():
+    """P3 1라운드 -b #4 · unknown 2 — `--plan` 이 `can_release` 를 알린다는 것, `rcm check` 의
+    token 행, 설정의 url 을 바꾼 뒤의 grant 를 두 언어가 같은 사실로 적는다."""
+    golive_en = flat(command_row("docs/commands.md", "`rcm release golive")[1])
+    golive_ko = flat(command_row("docs/commands.ko.md", "`rcm release golive")[1])
+    assert "`--plan` also says whether this token can go live (`can_release` in `--json`)" in (
+        golive_en
+    )
+    assert "`--plan` 은 이 토큰으로 출시할 수 있는지도 알린다(`--json` 의 `can_release`)" in (
+        golive_ko
+    )
+    check_en = flat(command_row("docs/commands.md", "`rcm check")[1])
+    check_ko = flat(command_row("docs/commands.ko.md", "`rcm check")[1])
+    assert "the `token` row also names the repositories this token can go live for" in check_en
+    assert "`token` 행은 이 토큰으로 출시할 수 있는 저장소도 보인다" in check_ko
+    token_en = flat(command_row("docs/commands.md", "`rcm token add")[1])
+    token_ko = flat(command_row("docs/commands.ko.md", "`rcm token add")[1])
+    assert (
+        "After you change a repository's `url` in the config, have the server re-read it "
+        "(`rcm reload`) before you `grant`" in token_en
+    )
+    assert (
+        "설정에서 저장소의 `url` 을 바꿨으면 "
+        "서버가 설정을 다시 읽은 뒤(`rcm reload`) `grant` 를 준다" in token_ko
+    )
+    guide = read("docs/configuration.md")
+    start = guide.index("# the same plan from a client token that has no grant")
+    example = guide[start : guide.index("#   this token cannot go live: alice", start)]
+    assert "\nrcm release golive app --build-name 1.2.0 --platform both --plan" in example
+
+
 # ── PR C — 웹의 출시 예약 영역(GL43) ────────────────────────────────────────────────────
