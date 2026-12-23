@@ -33685,6 +33685,22 @@ MUTANTS = (
             "test_gap2_a_cancel_made_while_the_server_was_down_is_announced_once_after_it_starts",
         ),
     ),
+    Mutant(
+        # `revoke-grant` 가 설정의 저장소를 본다 — 설정에서 사라진 저장소의 grant 를 거둘 수
+        # 없고 그 grant 로 건 예약도 남는다(P5 GAP 3, 결정 795)
+        name="m19-revoke-grant-needs-configured-repo",
+        path="src/remote_ci_monitor/cli.py",
+        old="            withdrawn = store.revoke_release_grant(args.name, args.repo, now)\n",
+        new=(
+            "            if _golive_repo(cfg, args.repo)[0] is None:\n"
+            "                return _usage(str(_golive_repo(cfg, args.repo)[1]))\n"
+            "            withdrawn = store.revoke_release_grant(args.name, args.repo, now)\n"
+        ),
+        tests=(
+            "tests/test_token_grant_cli_m19.py::"
+            "test_gap3_revoke_grant_takes_back_a_grant_for_a_repository_gone_from_the_config",
+        ),
+    ),
 )
 
 

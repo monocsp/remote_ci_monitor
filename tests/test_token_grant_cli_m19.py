@@ -779,6 +779,27 @@ def test_gl12_revoking_an_admin_cancels_its_bookings_and_its_browsers(cg, capsys
     assert states(cg, [mine])[mine] == ("scheduled", None)
 
 
+def test_gap3_revoke_grant_takes_back_a_grant_for_a_repository_gone_from_the_config(cg, capsys):
+    """GAP 3 (P5, 결정 795) — 권한 행은 있고 설정에는 없는 저장소(`ghost`)의 grant 도 거둘 수
+    있다. `revoke-grant` 는 설정을 보지 않고 행을 지우며, 그 grant 로 건 시작 전 출시 잡을
+    취소한다. `revoke-grant` 에 설정 검사를 넣으면 이 시험이 빨개진다."""
+    cg.store.grant_release("macbook", "ghost", url_hash(PLAIN_URL), NOW)
+    booked = put_release(cg, "macbook", auth("macbook", "ghost", PLAIN_URL), repo="ghost")
+    _, rows = list_rows(capsys, cg)
+    assert grants_cell(rows["macbook"]) == "release:app, release:ghost (not configured)"
+    code, out, err = token(capsys, cg, "revoke-grant", "macbook", "release", "--repo", "ghost")
+    assert code == 0, err
+    assert out == "", out
+    assert [ln for ln in err.splitlines() if ln.strip()] == [
+        "release grant for ghost withdrawn from token 'macbook'",
+        f"cancelled go-live job(s) #{booked} (not started)",
+    ], err
+    assert states(cg, [booked])[booked] == ("cancelled", WITHDRAWN)
+    assert [g for g in cg.grants() if g[0] == "macbook"] == [("macbook", "app")]
+    _, rows = list_rows(capsys, cg)
+    assert grants_cell(rows["macbook"]) == "release:app", rows["macbook"]
+
+
 def test_revoking_a_token_without_go_live_jobs_prints_only_the_revoked_line(cg, capsys):
     code, out, err = token(capsys, cg, "revoke", "alice")
     assert code == 0, err
