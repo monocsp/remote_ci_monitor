@@ -3744,13 +3744,17 @@ WHY = f"{GOLIVE} [data-golive-why]"
 # 실제로 잡았는지 시험이 단언한다. `rcmReleaseWhoami()` 가 붙잡은 요청을 진짜 서버로 보낸다.
 # GL26 (c) — `rcmFailWhoamiFor` 의 토큰이면 whoami 를 네트워크 오류로 실패시키고
 # `rcmFailedWhoami` 를 센다
+# GL26 (d) — `rcmRejectWhoamiFor` 의 토큰이면 whoami 가 401 이다(옮겨 온 토큰을 받는 갈래).
+# 풀어 준 whoami 는 본문까지 다 읽은 뒤 페이지에 넘기고 `rcmWhoamiDelivered` 를 센다
 WHOAMI_HOLD_JS = r"""
 (() => {
   window.rcmHoldWhoamiFor = null;
   window.rcmHeldWhoami = 0;
   window.rcmWhoamiPending = false;
+  window.rcmWhoamiDelivered = 0;
   window.rcmFailWhoamiFor = null;
   window.rcmFailedWhoami = 0;
+  window.rcmRejectWhoamiFor = null;
   let held = [];
   const realFetch = window.fetch.bind(window);
   window.rcmReleaseWhoami = () => {
@@ -3762,6 +3766,11 @@ WHOAMI_HOLD_JS = r"""
   };
   window.fetch = (url, opts) => {
     const auth = opts && opts.headers && opts.headers.Authorization;
+    if (window.rcmRejectWhoamiFor && String(url).indexOf("/api/whoami") >= 0
+        && auth === "Bearer " + window.rcmRejectWhoamiFor) {
+      return Promise.resolve(new Response('{"error":"unauthorized"}',
+        { status: 401, headers: { "Content-Type": "application/json" } }));
+    }
     if (window.rcmFailWhoamiFor && String(url).indexOf("/api/whoami") >= 0
         && auth === "Bearer " + window.rcmFailWhoamiFor) {
       window.rcmFailedWhoami += 1;
@@ -3772,7 +3781,10 @@ WHOAMI_HOLD_JS = r"""
       window.rcmHeldWhoami += 1;
       window.rcmWhoamiPending = true;
       return new Promise((resolve, reject) => {
-        held.push(() => realFetch(url, opts).then(resolve, reject));
+        held.push(() => realFetch(url, opts).then((r) => r.text().then((body) => {
+          window.rcmWhoamiDelivered += 1;
+          resolve(new Response(body, { status: r.status, headers: r.headers }));
+        })).catch(reject));
       });
     }
     return realFetch(url, opts);
@@ -4125,6 +4137,60 @@ def test_gl26_c_a_403_or_a_sign_out_closes_the_button_without_waiting_for_the_se
             _wait(c, _q("#tok-btn", ".classList.contains('bad')"))
             _wait(c, "window.rcmGoAtReload !== null")
             assert c.eval("window.rcmGoAtReload") is True
+            assert c.page_errors() == []
+    finally:
+        srv.close()
+
+
+def _back_to_golive(c: Chrome) -> None:
+    """옮겨 온 링크를 받은 페이지는 큐 화면으로 간다. 같은 버전 페이지로 돌아가 보내기를 그린다."""
+    c.eval("location.hash = '#/store/app/v/7'; true")
+    _wait(c, _q(GO) + " !== null")
+
+
+def test_gl26_d_a_moved_token_closes_the_button_before_its_check_and_after_a_failed_one(tmp_path):
+    """GL26 · 결정 809 · 827 · M19 가장자리 점검 3.1-1 — 이미 연 페이지에 `#/moved/<토큰>` 을 붙여
+    넣으면, 저장된 토큰을 이 출처가 거절할 때 페이지는 옮겨 온 토큰을 받는다(`adoptMovedToken`).
+    그 토큰의 확인(whoami)이 끝나기 전에도, 그 확인이 네트워크에서 실패한 뒤에도 앞 토큰
+    (`macbook`, app 의 grant)의 출시 권한으로 보내기를 켜지 않는다. 옮겨 온 토큰은 grant 가 없는
+    `alice` 다."""
+    srv = _grant_server(tmp_path)
+    try:
+        base = f"http://127.0.0.1:{srv.port}/?poll=1&lang=en"
+        with Chrome(tmp_path / "chrome-golive-moved", window="1240,900") as c:
+            c.call("Page.addScriptToEvaluateOnNewDocument", {"source": WHOAMI_HOLD_JS})
+            _open_golive_page(c, base, srv, who="macbook")
+            _signed_in(c, "macbook")
+            _golive_ready_to_type(c)
+            _wait(c, _q(GO, ".disabled") + " === false")
+            mac = json.dumps(srv.tokens["macbook"])
+            alice = json.dumps(srv.tokens["alice"])
+            # (1) 저장된 macbook 은 이 출처가 거절한다. 옮겨 온 alice 의 확인은 붙잡는다
+            c.eval(
+                f"window.rcmRejectWhoamiFor = {mac}; window.rcmHoldWhoamiFor = {alice}; "
+                f"location.hash = '#/moved/' + {alice}; true"
+            )
+            _wait(c, "window.rcmHeldWhoami === 1")
+            assert c.eval("localStorage.getItem('rcm.token')") == srv.tokens["alice"]
+            _back_to_golive(c)
+            assert c.eval("window.rcmWhoamiPending") is True, "the check must still be held here"
+            assert c.eval(_q(GO, ".disabled")) is True
+            assert "This token cannot go live for app" in c.eval(_q(WHY, ".textContent"))
+            assert c.eval("window.rcmReleaseWhoami()") == 1
+            _signed_in(c, "alice-laptop")
+            assert c.eval(_q(GO, ".disabled")) is True
+            # (2) macbook 으로 돌아간 뒤, 옮겨 온 alice 의 확인이 네트워크에서 실패한다
+            c.eval("window.rcmRejectWhoamiFor = null; true")
+            _golive_back_on(c, srv)
+            c.eval(
+                f"window.rcmRejectWhoamiFor = {mac}; window.rcmFailWhoamiFor = {alice}; "
+                f"location.hash = '#/moved/' + {alice}; true"
+            )
+            _wait(c, "window.rcmFailedWhoami === 1")
+            assert c.eval("localStorage.getItem('rcm.token')") == srv.tokens["alice"]
+            _back_to_golive(c)
+            assert c.eval(_q(GO, ".disabled")) is True
+            assert "This token cannot go live for app" in c.eval(_q(WHY, ".textContent"))
             assert c.page_errors() == []
     finally:
         srv.close()
