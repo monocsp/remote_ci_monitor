@@ -209,17 +209,19 @@ def test_gl42_the_token_rows_say_what_the_grants_marks_mean():
 
 
 def test_gl42_the_token_rows_say_what_revoke_prints_and_what_already_granted_adds():
-    """P3 3라운드 -b #1 · -b #3, P5 GAP 1 — `revoke` · `revoke-grant` 가 stderr 에 찍는 두 줄과 종료
-    0, `already granted` 뒤에 붙는 reload 줄, 설정 파일 없이 돈 `grant` · `add --release` 의 거절을
-    두 언어가 같은 사실로 적는다. 잡 번호 예는 `#N` 꼴만 쓴다."""
+    """P3 3라운드 -b #1 · -b #3, P5 GAP 1, P6 6차 2 — `revoke` · `revoke-grant` 가 stderr 에 찍는
+    두 줄과 종료 0, `already granted` · `granted … again` 뒤에 붙는 reload 줄(설정을 바꿨다는
+    조건이 문장에 있다), 설정 파일 없이 돈 `grant` · `add --release` 의 거절을 두 언어가 같은
+    사실로 적는다. 잡 번호 예는 `#N` 꼴만 쓴다."""
     en = flat(command_row("docs/commands.md", "`rcm token add")[1])
     ko = flat(command_row("docs/commands.ko.md", "`rcm token add")[1])
     for words in (
         "Both print on stderr the jobs they cancelled (`cancelled go-live job(s) #N (not "
         "started)`) and one line for each running job they left (`still running: #N — rcm "
         "cancel N stops it`), and exit **0**.",
-        "When the token already had the grant, `grant` adds a line saying that if the server "
-        "still refuses the release, it has not re-read a changed config, so run `rcm reload`.",
+        "When the token already had the grant, or had it for an older `url` of the repository "
+        "(`granted … again`), `grant` adds a line: if you changed the config and the server "
+        "still refuses the release, the server has not re-read it, so run `rcm reload`.",
         "Without one, `grant` and `add --release` cannot check the repository: they exit **2** "
         "and ask for `--config`.",
     ):
@@ -228,8 +230,9 @@ def test_gl42_the_token_rows_say_what_revoke_prints_and_what_already_granted_add
         "두 명령 모두 취소한 잡을 stderr 에 `cancelled go-live job(s) #N (not started)` 로 찍고, "
         "남겨 둔 도는 잡마다 `still running: #N — rcm cancel N stops it` 한 줄을 찍은 뒤 **0** "
         "으로 끝난다.",
-        "토큰에 출시 권한이 이미 있으면 `grant` 는 한 줄을 더 찍는다. 그래도 서버가 출시를 "
-        "거절한다면 서버가 바뀐 설정을 아직 읽지 않은 것이니 `rcm reload` 를 돌리라는 줄이다.",
+        "토큰에 출시 권한이 이미 있었거나 그 저장소의 예전 `url` 로 받은 권한이 있었으면"
+        "(`granted … again`) `grant` 는 한 줄을 더 찍는다. 설정을 바꿨는데도 서버가 출시를 "
+        "거절한다면 서버가 그 설정을 아직 다시 읽지 않은 것이니 `rcm reload` 를 돌리라는 줄이다.",
         "설정 파일 없이 돌린 `grant` 와 `add --release` 는 저장소를 확인할 수 없어서 "
         "`--config` 를 달라고 하고 **2** 로 끝난다.",
     ):
@@ -366,15 +369,20 @@ def test_gl42_the_plan_check_and_token_rows_say_what_a_token_can_go_live_for():
     token 행, 설정의 url 을 바꾼 뒤의 grant 를 두 언어가 같은 사실로 적는다."""
     golive_en = flat(command_row("docs/commands.md", "`rcm release golive")[1])
     golive_ko = flat(command_row("docs/commands.ko.md", "`rcm release golive")[1])
-    # P3 2라운드 -b #4 — `--json` 의 두 새 키와 옛 서버의 `null`
+    # P3 2라운드 -b #4 — `--json` 의 두 새 키와 `null`. P6 6차 1 — `null` 은 옛 서버만이 아니라
+    # 지금 서버가 권한을 읽지 못했을 때도 온다(A 의 plan 갈래). CLI 는 그때 줄을 더하지 않는다
     assert (
         "`--plan` also says whether this token can go live (`can_release` and `can_release_why` "
-        "in `--json`). From an older server both are `null`." in golive_en
+        "in `--json`). Both are `null` from an older server, or when the server could not read "
+        "the right; the plan then adds no line about it." in golive_en
     )
     assert (
         "`--plan` 은 이 토큰으로 출시할 수 있는지도 알린다(`--json` 의 `can_release` 와 "
-        "`can_release_why`). 옛 서버에서는 둘 다 `null` 이다." in golive_ko
+        "`can_release_why`). 옛 서버이거나 서버가 권한을 읽지 못했을 때는 둘 다 `null` 이고, "
+        "그때 plan 출력에는 이 일에 관한 줄이 붙지 않는다." in golive_ko
     )
+    assert "From an older server both are `null`." not in golive_en
+    assert "옛 서버에서는 둘 다 `null` 이다." not in golive_ko
     check_en = flat(command_row("docs/commands.md", "`rcm check")[1])
     check_ko = flat(command_row("docs/commands.ko.md", "`rcm check")[1])
     assert "the `token` row also names the repositories this token can go live for" in check_en
@@ -395,6 +403,21 @@ def test_gl42_the_plan_check_and_token_rows_say_what_a_token_can_go_live_for():
     start = guide.index("# the same plan from a client token that has no grant")
     example = guide[start : guide.index("#   this token cannot go live: alice", start)]
     assert "\nrcm release golive app --build-name 1.2.0 --platform both --plan" in example
+
+
+def test_gl42_the_changelog_b_lines_say_both_nulls_and_the_renewed_reload_line():
+    """P6 6차 1 · 2 — CHANGELOG 의 B 항목(#405)이 `null` 의 두 경우와, `granted … again` 에도 붙는
+    reload 줄의 조건을 commands 문서와 같은 사실로 적는다."""
+    log = flat(section(read("CHANGELOG.md"), "## [Unreleased]"))
+    assert (
+        "`--json` carries `can_release` and `can_release_why` at the top (`null` from an older "
+        "server, or when the server could not read the right)." in log
+    )
+    assert (
+        "When the token already has the grant, or had it for an older `url` of the repository, "
+        "`grant` adds a line: if you changed the config and the server still refuses the "
+        "release, the server has not re-read it, so run `rcm reload`." in log
+    )
 
 
 # ── PR C — 웹의 출시 예약 영역(GL43) ────────────────────────────────────────────────────
