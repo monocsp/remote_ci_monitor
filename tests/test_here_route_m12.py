@@ -320,7 +320,8 @@ def test_wb30_the_old_documents_and_their_consumers_are_unchanged(tmp_path, monk
         assert status == 200 and doc["schema_version"] == 1
         assert {"schema_version", "generated_at", "server", "presets", "pools"} <= set(doc)
         assert "computer" not in doc and "here" not in doc
-        assert srv.store._conn().execute("PRAGMA user_version").fetchone()[0] == 27
+        # M19 가 27 에서 올렸다
+        assert srv.store._conn().execute("PRAGMA user_version").fetchone()[0] == 28
         # 새 라우트는 읽기만 받는다
         assert srv.req("POST", "/api/here", token="alice", json_body={})[0] == 405
         assert json.dumps(srv.req("GET", "/api/here", token="alice")[1])

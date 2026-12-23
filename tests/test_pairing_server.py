@@ -97,7 +97,7 @@ def test_pi28_an_old_copy_migrates_to_v27_and_keeps_tokens_and_workers(tmp_path,
     assert not set(NEW_TOKEN_COLUMNS) & set(columns(db, "tokens"))
     s = Store(db)
     try:
-        assert s.user_version() == DB_VERSION == 27
+        assert s.user_version() == DB_VERSION == 28  # v28 은 M19 의 출시 권한
         assert columns(db, "tokens")[-4:] == NEW_TOKEN_COLUMNS
         info = s.verify_token(client)
         assert (info.name, info.kind, info.pool, info.pair_id) == (

@@ -99,7 +99,23 @@ from remote_ci_monitor.core.trial import TRIAL_REQUESTER, BaseCandidate
 #: `reused_result` 도 뺀다 — 돌지 않은 잡이 분모에 들면 「4 중 3」 이 거짓으로 묽어진다.
 WINDOW_EXCLUDED_CODES: tuple[str, ...] = ("tool_missing", REUSED_CODE)
 
-DB_VERSION = 27
+DB_VERSION = 28
+#: 출시 권한(M19 · docs/m19-workplan.md §4)이 들어온 판 — `migrate()` 가 이 판에서 옛 잡을 채운다
+RELEASE_AUTH_DB_VERSION = 28
+#: 권한의 종류(`token_grants.grant_kind`). 지금은 golive `mode = release` 하나다(결정 790)
+GRANT_RELEASE = "release"
+#: golive 출시 잡의 `inputs.mode` — `release_state.GOLIVE_RELEASE_MODE` 와 같은 글자다. store 는
+#: 설정을 모르므로 이 글자와 행의 모양으로만 가른다(F43)
+GOLIVE_RELEASE_INPUT = "release"
+#: 권한 출처의 `via` — admin 토큰이 걸었나, grant 로 걸었나(결정 804)
+RELEASE_VIA_ADMIN = "admin"
+RELEASE_VIA_GRANT = "grant"
+#: 권한이 거둬져 닫힌 잡의 `cancelled_by` — 토큰 이름이 아니라 서버가 쓰는 표지다(결정 792 · 810).
+#: 이 닫힘을 가리는 근거는 요약 코드 `release_right_withdrawn` 이다(§4.4)
+RELEASE_WITHDRAWN_BY = "release-right-withdrawn"
+#: 서버 밖의 프로세스(`rcm token`)가 닫은 잡의 우편함(결정 806). 행 하나가 잡 하나이고 서버의
+#: janitor 가 읽어 알린 뒤 지운다. 값은 `closed_by_cli_value` 가 만든다
+CLOSED_BY_CLI_PREFIX = "closed_by_cli:"
 #: 이 컴퓨터에서 웹 열기(M8 §4.16)의 `server_state` 행 — 스키마는 그대로다. 표는 키에 sha256 만,
 #: 이 컴퓨터의 브라우저 토큰마다 그것을 청한 토큰(부모)의 이름을 `login_parent:<이름>` 에 둔다
 LOGIN_TICKET_PREFIX = "login_ticket:"
@@ -321,7 +337,10 @@ CREATE TABLE IF NOT EXISTS jobs (
   claim_seq INTEGER,
   log_offset INTEGER,
   log_file_bytes INTEGER,
-  log_complete INTEGER
+  log_complete INTEGER,
+  -- v28(M19 §4.1 · 결정 804): golive 출시 잡의 권한 출처 JSON `{repo, url_sha256, via, holder}`.
+  -- 나머지 잡은 NULL 이다. 서버 안의 값이라 잡 JSON 에 싣지 않는다(결정 820). 맨 끝이다
+  release_auth TEXT
 );
 CREATE INDEX IF NOT EXISTS jobs_state ON jobs(state, id);
 CREATE INDEX IF NOT EXISTS jobs_worker ON jobs(worker_name, state);
@@ -399,6 +418,16 @@ CREATE TABLE IF NOT EXISTS tokens (
   paired_addr TEXT
 );
 CREATE UNIQUE INDEX IF NOT EXISTS tokens_pair_id ON tokens(pair_id);
+-- v28(M19 §4.1 · 결정 790 · 796): 토큰에 저장소 단위로 붙인 권한. 지금은 `release` 하나다.
+-- `repo_url_sha256` 은 grant 할 때 설정 url 원문의 sha256 이다(원문은 남기지 않는다)
+CREATE TABLE IF NOT EXISTS token_grants (
+  token_name TEXT NOT NULL,
+  grant_kind TEXT NOT NULL,
+  repo TEXT NOT NULL,
+  repo_url_sha256 TEXT NOT NULL,
+  granted_at REAL NOT NULL,
+  PRIMARY KEY (token_name, grant_kind, repo)
+);
 CREATE TABLE IF NOT EXISTS server_state (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
@@ -560,6 +589,11 @@ _MACHINE_CHECKS_INDEX_SQL = (
 )
 _JOBS_CHECK_INDEX_SQL = (
     "CREATE INDEX IF NOT EXISTS jobs_check ON jobs(worker_name, preset, fingerprint_hash, id)"
+)
+_TOKEN_GRANTS_SQL = (
+    "CREATE TABLE IF NOT EXISTS token_grants (token_name TEXT NOT NULL, grant_kind TEXT NOT NULL, "
+    "repo TEXT NOT NULL, repo_url_sha256 TEXT NOT NULL, granted_at REAL NOT NULL, "
+    "PRIMARY KEY (token_name, grant_kind, repo))"
 )
 _NOTIFICATIONS_SQL = (
     "CREATE TABLE IF NOT EXISTS notifications (job_id INTEGER NOT NULL, notify_name TEXT NOT NULL, "
@@ -804,6 +838,13 @@ _MIGRATIONS: dict[int, tuple[str, ...]] = {
         "ALTER TABLE tokens ADD COLUMN paired_host TEXT",
         "ALTER TABLE tokens ADD COLUMN paired_addr TEXT",
         "CREATE UNIQUE INDEX IF NOT EXISTS tokens_pair_id ON tokens(pair_id)",
+    ),
+    # v27 → v28(M19 · docs/m19-workplan.md §4.1 · 결정 790 · 804): 토큰의 저장소 단위 출시 권한 표와
+    # golive 출시 잡의 권한 출처 열. 옛 잡 채우기(결정 807 · 817 · 823)는 문장이 아니라 Python 이라
+    # `migrate()` 가 이 판의 문장들 **뒤**, 같은 트랜잭션에서 부른다(F44 · F53)
+    28: (
+        _TOKEN_GRANTS_SQL,
+        "ALTER TABLE jobs ADD COLUMN release_auth TEXT",
     ),
 }
 
@@ -1101,6 +1142,78 @@ class TokenInfo:
 
 class TokenNameTaken(StoreError):
     """그 이름의 토큰 행이 이미 있다(폐기된 행 포함 — 이름은 행이 점유한다, F1)."""
+
+
+# ── 출시 권한(M19 · docs/m19-workplan.md §4.1 ~ §4.6) ─────────────────────────
+
+
+def release_url_sha256(url: str) -> str:
+    """grant 가 저장소 신원으로 적는 값 — 설정의 `[[repos]].url` 원문의 sha256(결정 796).
+
+    원문은 자격이 섞여 있을 수 있어 남기지 않는다. 서버의 문과 `rcm token grant` 가 같은 함수를
+    쓴다. url 글자가 바뀌면(https → ssh) 다른 저장소로 보고 grant 는 없는 것이 된다(닫힌 쪽)."""
+    return hashlib.sha256(url.encode()).hexdigest()
+
+
+def closed_by_cli_key(job_id: int) -> str:
+    """우편함 행의 키(결정 806) — `closed_by_cli:<잡 번호>`."""
+    return f"{CLOSED_BY_CLI_PREFIX}{int(job_id)}"
+
+
+def closed_by_cli_value(by: str, at: datetime) -> str:
+    """우편함 행의 값 — `{"by": <닫은 이유 표지>, "at": <ISO 시각>}` JSON. 서버는 키의 번호만
+    읽는다. 값은 사람이 DB 를 열어 볼 때 무엇이 언제 닫았는지 알게 하려고 둔다."""
+    return json.dumps({"by": by, "at": iso(at)}, separators=(",", ":"))
+
+
+@dataclass(frozen=True)
+class ReleaseRight:
+    """golive 출시를 걸 수 있다는 판정(§4.2). `holder` 는 `login_parent:` 사슬의 뿌리 토큰이다."""
+
+    via: str  # RELEASE_VIA_ADMIN | RELEASE_VIA_GRANT
+    holder: str
+
+
+@dataclass(frozen=True)
+class ReleaseGrant:
+    """`token_grants` 의 release 행 하나(`list_release_grants`)."""
+
+    token_name: str
+    repo: str
+    repo_url_sha256: str
+    granted_at: datetime
+
+
+@dataclass(frozen=True)
+class Withdrawal:
+    """거두기 · 폐기의 훑기가 한 일(§4.5) — 취소한 시작 전 잡과 두고 온 도는 잡. 번호는 오름차순."""
+
+    cancelled: tuple[int, ...] = ()
+    running: tuple[int, ...] = ()
+
+
+class ReleaseRightGone(StoreError):
+    """잡을 넣는 트랜잭션 안에서 권한을 다시 봤더니 없다(결정 805) — 서버는 403 으로 바꾼다."""
+
+    def __init__(self, token: str, repo: str | None):
+        super().__init__(f"this token ({token}) cannot go live for {repo}")
+        self.token = token
+        self.repo = repo
+
+
+class GrantRefused(StoreError):
+    """`grant_release` 가 거절했다. `reason` 은 `no_token` · `revoked` · `admin` · `worker` ·
+    `browser` 가운데 하나이고 `browser` 면 `parent` 에 부모 이름이 있다(결정 795 · 814)."""
+
+    def __init__(self, name: str, reason: str, parent: str | None = None):
+        super().__init__(f"cannot grant release to token '{name}': {reason}")
+        self.name = name
+        self.reason = reason
+        self.parent = parent
+
+
+class GrantNotFound(StoreError):
+    """거둘 grant 행이 없다(`revoke_release_grant`)."""
 
 
 @dataclass(frozen=True)
@@ -1585,6 +1698,10 @@ class Store:
                         if _already_added(conn, stmt):
                             continue  # 더하려는 열이 이미 있다 — 할 일이 없다
                         conn.execute(stmt)
+                    if target == RELEASE_AUTH_DB_VERSION:
+                        # 판 올림과 옛 출시 잡 채우기가 한 커밋이다(M19 결정 807) — DB 를 처음 여는
+                        # 프로세스가 무엇이든(serve · rcm token · 다른 명령) 틈이 없다
+                        self._backfill_release_auth_tx(conn, datetime.now(UTC))
                     conn.execute(f"PRAGMA user_version={target}")
                     conn.execute("COMMIT")
                 except Exception:
@@ -5256,6 +5373,131 @@ class Store:
             "UPDATE tokens SET revoked_at=? WHERE name=? AND revoked_at IS NULL", (_ts(now), name)
         )
         return cur.rowcount == 1
+
+    # ── 출시 권한(M19 · docs/m19-workplan.md §4.2 ~ §4.6) ─────────────────────
+
+    def _release_root(self, name: str) -> str | None:
+        """`name` 토큰이 살아 있으면 `login_parent:` 사슬의 뿌리 이름, 아니면 None(§4.2 단계 1 · 2).
+
+        뿌리는 사슬을 따라 올라가서 만나는, 브라우저 토큰이 아닌 토큰이다. 짝지은 토큰은 뿌리다.
+        살아 있다는 판정은 `verify_token` 의 `_parent_alive` 와 같다 — 행이 폐기되지 않았고 부모가
+        그 sha256 그대로 살아 있으며 깊이는 `LOGIN_PARENT_DEPTH` 까지다. 표시를 읽을 수 없으면
+        None 이다(닫힌 쪽). 열린 트랜잭션 안에서 불러도 된다(같은 스레드의 연결을 쓴다)."""
+        conn = self._conn()
+        current = name
+        for depth in range(LOGIN_PARENT_DEPTH + 1):
+            row = conn.execute(
+                "SELECT revoked_at, pair_id FROM tokens WHERE name=?", (current,)
+            ).fetchone()
+            if row is None or row["revoked_at"] is not None:
+                return None
+            mark = conn.execute(
+                "SELECT value FROM server_state WHERE key=?", (LOGIN_PARENT_PREFIX + current,)
+            ).fetchone()
+            if mark is None or row["pair_id"] is not None:
+                return current
+            if depth >= LOGIN_PARENT_DEPTH:
+                return None
+            try:
+                parsed = json.loads(mark["value"])
+                parent, sha256 = parsed["name"], parsed["sha256"]
+            except (ValueError, KeyError, TypeError):
+                return None
+            if not isinstance(parent, str) or not self._token_is(parent, sha256):
+                return None
+            current = parent
+        return None
+
+    @staticmethod
+    def _note_closed_by_cli_tx(
+        conn: sqlite3.Connection, job_ids: Iterable[int], by: str, now: datetime
+    ) -> None:
+        """열린 트랜잭션 안에서 — 닫은 잡을 우편함에 적는다(결정 806). 서버의 janitor 가 읽어
+        `[[notify]]` 와 SSE 의 `job_finished` 를 낸다. 서버 안에서 닫아도 같은 길이다."""
+        value = closed_by_cli_value(by, now)
+        for job_id in job_ids:
+            conn.execute(
+                "INSERT OR REPLACE INTO server_state (key, value) VALUES (?, ?)",
+                (closed_by_cli_key(job_id), value),
+            )
+
+    @staticmethod
+    def _golive_release_shape(row: sqlite3.Row) -> tuple[bool, str | None]:
+        """릴리스 라우트의 golive `mode = release` 가 만드는 잡의 모양인가(결정 807 · 823, F43 ·
+        F55) — `(맞나, source 의 저장소 이름)`. 설정 없이 행만 본다. 요청자 행의 kind 는 부르는
+        쪽이 본다."""
+        try:
+            inputs = json.loads(row["inputs_json"] or "{}")
+            source = json.loads(row["source_json"] or "{}")
+        except ValueError:
+            return False, None
+        if not isinstance(inputs, dict) or not isinstance(source, dict):
+            return False, None
+        confirm = inputs.get("confirm_build_number")
+        ok = (
+            inputs.get("mode") == GOLIVE_RELEASE_INPUT
+            and row["requester_label"] == f"store:{row['requester_name']}"
+            and source.get("mode") == MODE_GIT_REF
+            and isinstance(inputs.get("build_name"), str)
+            and isinstance(inputs.get("platform"), str)
+            and isinstance(confirm, str)
+            and confirm.isascii()
+            and confirm.isdigit()
+        )
+        repo = source.get("repo")
+        return ok, repo if isinstance(repo, str) else None
+
+    def _backfill_release_auth_tx(self, conn: sqlite3.Connection, now: datetime) -> list[int]:
+        """판 28 의 트랜잭션 안에서 — v28 전에 건 golive 출시 잡에 권한 출처를 채운다(결정 807 ·
+        817 · 823). 닫은 시작 전 잡의 번호를 돌려준다.
+
+        대상은 종료가 아니고 `release_auth` 가 NULL 이며 릴리스 라우트의 모양이고 요청자 행이 admin
+        인 잡이다. v28 전의 문은 admin 에게만 열렸다. 요청자 행이 있고 admin 이 아니면 golive 출시가
+        아니라서 NULL 그대로 둔다. 뿌리를 정하지 못하면(행 없음 · 폐기 · 사슬이 죽음) 닫힌 쪽이다:
+        시작 전 잡은 `cancelled` 로 닫고 우편함에 적는다. 도는 잡은 요청자 이름을 holder 로 적어
+        75 뒤에 다음 시도가 없게 한다. `release_auth IS NULL` 인 행만 보므로 두 번 불러도 같다."""
+        live = tuple(sorted({UPLOADING, QUEUED, SCHEDULED, RUNNING, CANCELLING}))
+        marks = ",".join("?" * len(live))
+        rows = conn.execute(
+            "SELECT id, state, inputs_json, source_json, requester_name, requester_label "
+            f"FROM jobs WHERE release_auth IS NULL AND state IN ({marks}) ORDER BY id",
+            live,
+        ).fetchall()
+        ts = _ts(now)
+        closed: list[int] = []
+        for row in rows:
+            shaped, repo = self._golive_release_shape(row)
+            if not shaped:
+                continue
+            requester = row["requester_name"]
+            token = conn.execute("SELECT kind FROM tokens WHERE name=?", (requester,)).fetchone()
+            if token is not None and token["kind"] != TOKEN_ADMIN:
+                continue
+            holder = self._release_root(requester) if token is not None else None
+            if holder is None and row["state"] in (UPLOADING, QUEUED, SCHEDULED):
+                self._set_state(
+                    conn,
+                    int(row["id"]),
+                    CANCELLED,
+                    ts,
+                    finished_at=ts,
+                    cancelled_by=RELEASE_WITHDRAWN_BY,
+                    **_outcome("cancelled_before_start"),
+                )
+                closed.append(int(row["id"]))
+                continue
+            auth = {
+                "repo": repo,
+                "url_sha256": None,
+                "via": RELEASE_VIA_ADMIN,
+                "holder": holder if holder is not None else requester,
+            }
+            conn.execute(
+                "UPDATE jobs SET release_auth=? WHERE id=?",
+                (json.dumps(auth, separators=(",", ":")), int(row["id"])),
+            )
+        self._note_closed_by_cli_tx(conn, closed, RELEASE_WITHDRAWN_BY, now)
+        return closed
 
     # ── 이 컴퓨터에서 웹 열기: 로그인 표와 브라우저 토큰(M8 §4.16) ──────────────
 
