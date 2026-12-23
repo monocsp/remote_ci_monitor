@@ -1,0 +1,97 @@
+"""M19 — 문서가 golive 출시 권한(grant)을 말한다(docs/m19-workplan.md §4.11 · §7 GL41 ~ GL43).
+
+이 파일은 세 PR 이 함께 쓴다. 각 PR 은 자기 머리글 아래에 함수만 더한다(§5 의 shared 규칙).
+문서를 읽는 시험이라 이름이 `test_docs_` 로 시작한다(`tests/conftest.py`).
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def read(rel: str) -> str:
+    return (ROOT / rel).read_text(encoding="utf-8")
+
+
+def section(text: str, heading: str) -> str:
+    """`heading` 줄부터 같은 단계나 더 높은 머리까지."""
+    level = len(heading) - len(heading.lstrip("#"))
+    start = text.find(heading)
+    assert start >= 0, f"no heading {heading!r}"
+    nxt = re.compile(rf"^#{{1,{level}}} ", re.M).search(text, start + len(heading))
+    return text[start : nxt.start() if nxt else len(text)]
+
+
+def flat(text: str) -> str:
+    """줄바꿈을 지운 글 — 문장이 줄을 넘어가도 찾는다."""
+    return re.sub(r"\s+", " ", text)
+
+
+# ── PR A — 계약 6절 · configuration.md 의 A 구역 · PLAN.md · CHANGELOG(GL41) ──────────────
+
+
+def test_gl41_the_contract_says_a_granted_client_token_can_go_live():
+    rules = flat(section(read("docs/release-contract.md"), "## 6. Rules the page enforces"))
+    first = rules.split("- **Submitting for review")[0]
+    assert "an admin token, or a client token granted release for that repository" in first
+    # 잠긴 두 문장(tests/test_docs_m5s.py)은 그대로다
+    assert "**Nothing goes live on approval by itself." in first
+    assert "A release runs only when a person asks for it with the version, the build number" in (
+        first
+    )
+    assert "`mode = release`, admin token)" not in first
+
+
+def test_gl41_the_configuration_guide_says_who_can_go_live():
+    guide = read("docs/configuration.md")
+    routes = section(guide, "### Release routes and the driver")
+    row = next(line for line in routes.splitlines() if line.startswith("| `POST …/release/golive`"))
+    assert "**admin or a release grant for `mode = release`**" in row
+    assert "admin for `mode = release`**" not in row.replace("admin or a release grant for", "")
+    text = flat(routes)
+    assert "the `golive` `mode = release` also need an admin token" not in text
+    assert "403 `release_grant_required`" in text
+    golive = flat(section(guide, "### Going live (`golive`)"))
+    assert "- `release` (admin or a release grant) asks the stores to go live." in golive
+    assert "- `release` (admin) asks" not in golive
+    for words in (
+        "403 `release_grant_required`",
+        "`rcm token grant <name> release --repo <repo>`",
+        "`rcm token revoke-grant <name> release --repo <repo>`",
+        "`rcm token revoke`",
+        "`rcm pair --replace` (which also deletes the token's grants)",
+        "`cancelled_by` `release-right-withdrawn`",
+        "`release_right_withdrawn`",
+        "409 `role_not_configured` for every token, admin included",
+        "`can_release` and `can_release_why`",
+    ):
+        assert words in golive, words
+
+
+def test_gl41_the_plan_lists_the_release_key_and_the_grant_command():
+    plan = read("PLAN.md")
+    whoami = next(line for line in plan.splitlines() if line.startswith("| `GET /api/whoami`"))
+    assert "`{name, admin, kind, release}`" in whoami
+    security = flat(section(plan, "## 보안"))
+    assert "`rcm token grant <name> release --repo <저장소>`" in security
+
+
+def test_gl41_the_changelog_names_the_new_database_and_the_changed_answers():
+    log = read("CHANGELOG.md")
+    unreleased = flat(section(log, "## [Unreleased]"))
+    for words in (
+        "**Database v28.**",
+        "403 `release_grant_required` instead of `admin_required`",
+        "409 `role_not_configured` for every token, admin included",
+        "`rcm token grant <name> release --repo <repo>`",
+    ):
+        assert words in unreleased, words
+
+
+# ── PR B — rcm token · rcm release golive · rcm check · doctor · 운영 문서(GL27 · GL28 · GL42) ──
+
+
+# ── PR C — 웹의 출시 예약 영역(GL43) ────────────────────────────────────────────────────

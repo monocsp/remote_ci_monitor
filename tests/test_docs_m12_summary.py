@@ -1,7 +1,8 @@
 """M12 PR2 — 문서가 요약의 새 동작을 말한다(docs/m12-workplan.md §5.1 · §5.2 · 약속 L15).
 
 잠그는 것: 사용 문서의 새 소절(영어 · 한국어)과 「내 작업」의 한 문장, `PLAN.md` 의 서버 API 표
-두 줄(whoami 는 코드대로 `{name, admin, kind}`, 새 `GET /api/here`), `CHANGELOG.md` 의
+두 줄(whoami 는 코드대로 `{name, admin, kind, release}` — M19 가 `release` 를 더했다, 새
+`GET /api/here`), `CHANGELOG.md` 의
 `[Unreleased]` 항목. 문서를 읽는 시험이라 이름이 `test_docs_` 로 시작한다(`tests/conftest.py`).
 """
 
