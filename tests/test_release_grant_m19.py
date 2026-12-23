@@ -469,7 +469,7 @@ def test_revoking_a_browser_token_cancels_the_bookings_it_made_itself(st, root, 
     """batch-4 §3.1 (a)(b)(c) · 결정 794 — 브라우저 토큰 하나를 폐기하면 **그 토큰이 건** 시작 전
     출시 잡을 취소한다. `release_auth.holder` 는 뿌리라서 holder 만 보면 아무것도 닫히지 않는다.
     뿌리가 직접 건 잡과 형제 브라우저 토큰이 건 잡은 그대로다(권한은 뿌리에 살아 있다). 그 토큰이
-    건 도는 잡은 두고 `running` 으로 알린다. 뒤이어 뿌리를 폐기하면 남은 것이 닫힌다(GL12)."""
+    건 도는 잡은 두고 `running` 으로 알린다. 뒤이어 뿌리를 폐기하면 남은 것이 닫힌다."""
     st.add_token(root, admin=root == "boss", now=T0)
     if via == "grant":
         st.grant_release(root, "app", url_hash(APP_URL), T0)
@@ -497,7 +497,7 @@ def test_revoking_a_browser_token_cancels_the_bookings_it_made_itself(st, root, 
     assert mailbox(st) == {box(mine)}
     assert grants_of(st) == ({(root, "app")} if via == "grant" else set())
 
-    after = st.revoke_token_report(root, T0)  # GL12 — 뿌리의 폐기는 후손이 건 것까지 닫는다
+    after = st.revoke_token_report(root, T0)  # 결정 794 — 뿌리의 폐기는 후손이 건 것까지 닫는다
     assert (after.cancelled, after.running) == ((by_root, by_sibling), (running,))
 
 
