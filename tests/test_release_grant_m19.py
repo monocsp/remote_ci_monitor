@@ -1251,3 +1251,121 @@ def test_gl31_b_a_remote_75_after_a_withdrawn_grant_answers_cancelled(tmp_path):
         assert_closed_by_withdrawal(s.store, job.id)
     finally:
         s.close()
+
+
+# ── 미리 알기 · 우편함(§4.5 · §4.7 · GL15 · GL30 · GL33 · 결정 799 ~ 802 · 806 · 821 · 829) ──
+
+
+def whoami(srv, token: str) -> dict:
+    status, body = srv.req("GET", "/api/whoami", token=token)
+    assert status == 200, body
+    return body
+
+
+def test_gl15_whoami_names_the_repositories_each_token_can_go_live_for(gl, monkeypatch):
+    gl.cfg.presets = (parse_preset(golive_preset("other-golive", "other")), *gl.cfg.presets)
+    gl.cfg.repos = (*gl.cfg.repos, repo_with_golive("other", gl.url, "other-golive"))
+    gl.tokens["macbook2"] = gl.store.add_token("macbook2", now=NOW, kind="client")
+    gl.store.grant_release("macbook2", "ghost", url_hash(gl.url), NOW)
+    parent_sha = gl.store.token_row("boss").sha256
+    secret, _ = gl.store.add_browser_token(
+        "boss-web", "admin", None, "boss", NOW, parent_sha=parent_sha
+    )
+    gl.tokens["boss-web"] = secret
+    want = {
+        "macbook": ("macbook", False, "client", ["app"]),
+        "alice": ("alice-laptop", False, "client", []),
+        "boss": ("boss", True, "admin", ["app", "other"]),
+        "build-01": ("build-01", False, "worker", []),
+        "macbook2": ("macbook2", False, "client", []),
+        "boss-web": ("boss-web", True, "admin", ["app", "other"]),
+    }
+    for token, (name, admin, kind, release) in want.items():
+        doc = whoami(gl, token)
+        assert doc == {"name": name, "admin": admin, "kind": kind, "release": release}, token
+    # (g) `app` 의 golive 역할이 `other` 의 프리셋을 가리키면 admin 에게도 `app` 이 없다
+    gl.cfg.repos = (
+        repo_with_golive("app", gl.url, "other-golive"),
+        repo_with_golive("other", gl.url, "other-golive"),
+    )
+    assert whoami(gl, "boss")["release"] == ["other"]
+    assert whoami(gl, "macbook")["release"] == []
+
+    def boom(*a, **k):
+        raise RuntimeError("list_tokens must not be read")
+
+    monkeypatch.setattr(Store, "list_tokens", boom)
+    assert whoami(gl, "macbook")["release"] == []
+
+
+def test_gl33_the_plan_answer_says_whether_this_token_can_go_live(gl):
+    """GL33(plan 갈래) — `can_release` 와 `can_release_why` 가 문과 같은 판정을 옮긴다."""
+    answers = {}
+    for who in ("alice", "macbook", "boss"):
+        status, body = gl.golive({"build_name": "1.0.1"}, token=who)
+        assert status == 202, body
+        answers[who] = (body["can_release"], body["can_release_why"])
+        assert {"job_id", "joined", "state", "sha", "submission"} <= set(body)
+    assert answers == {
+        "alice": (False, "release_grant_required"),
+        "macbook": (True, None),
+        "boss": (True, None),
+    }
+    gl.cfg.presets = (parse_preset(golive_preset("other-golive", "other")), *gl.cfg.presets)
+    gl.cfg.repos = (
+        repo_with_golive("app", gl.url, "other-golive"),
+        repo_with_golive("other", gl.url, "other-golive"),
+    )
+    for who in ("boss", "macbook"):
+        status, body = gl.golive({"build_name": "1.0.2"}, token=who)
+        assert status == 202, body
+        assert (body["can_release"], body["can_release_why"]) == (False, "role_not_configured")
+
+
+def test_the_mailbox_drain_announces_jobs_closed_outside_the_server_once(gl):
+    """결정 806 — 다른 프로세스의 거두기가 닫은 잡을 janitor 의 한 바퀴가 알리고 행을 지운다.
+    실제 루프와 알림 훅은 PR B 의 e2e 행이 본다. 여기는 그 메서드를 직접 부른다."""
+    gl.plan_for("1.0.1")
+    status, body = gl.release("macbook", start_in_seconds=600)
+    assert status == 201, body
+    events: list = []
+    gl.app.publish = lambda kind, payload: events.append((kind, payload))
+    other = Store(gl.cfg.data_dir / "rcm.sqlite3")
+    try:
+        other.revoke_release_grant("macbook", "app", NOW)
+    finally:
+        other.close()
+    assert mailbox(gl.store) == {box(body["job_id"])}
+    assert gl.app._drain_closed_by_cli() == [body["job_id"]]
+    finished = [p for k, p in events if k == "job_finished"]
+    assert finished == [{"job_id": body["job_id"], "state": "cancelled", "exit_code": None}]
+    assert mailbox(gl.store) == set()
+    assert gl.app._drain_closed_by_cli() == []  # 한 번만 알린다
+
+
+def test_gl30_pairing_and_browser_tokens_make_no_grant_rows(gl):
+    """GL30 — 회귀 잠금(grant 행 0 개라는 단언 말고는 고치기 전에도 초록, 영수증 밖)."""
+    from remote_ci_monitor.client import Client
+
+    gl.store.add_paired_token(
+        "laptop", kind="client", pool=None, pair_id="pair-lap", paired_host="laptop",
+        paired_addr="192.0.2.7", now=NOW,
+    )  # fmt: skip
+    gl.store.add_paired_token(
+        "laptop", kind="client", pool=None, pair_id="pair-lap2", paired_host="laptop",
+        paired_addr="192.0.2.7", now=NOW, replace=True,
+    )  # fmt: skip
+    kinds = {}
+    for parent in ("boss", "alice-laptop"):
+        sha = gl.store.token_row(parent).sha256
+        kind = "admin" if gl.store.token_row(parent).admin else "client"
+        _, name = gl.store.add_browser_token(
+            f"{parent}-web", kind, None, parent, NOW, parent_sha=sha
+        )
+        kinds[parent] = gl.store.token_row(name).kind
+    assert kinds == {"boss": "admin", "alice-laptop": "client"}
+    rows = gl.store._conn().execute("SELECT token_name FROM token_grants ORDER BY 1").fetchall()
+    assert [r[0] for r in rows] == ["macbook"]  # 픽스처가 준 것 하나뿐이다
+    # Python 원격 워커가 기동할 때 읽는 whoami — `release` 가 들어도 이름을 읽는다
+    me = Client(f"http://127.0.0.1:{gl.port}", gl.tokens["build-01"]).whoami()
+    assert me["name"] == "build-01" and me["release"] == []

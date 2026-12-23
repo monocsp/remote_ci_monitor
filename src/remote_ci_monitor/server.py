@@ -1106,6 +1106,21 @@ class App(
                 self.tick_device_ssh()
             except Exception as e:  # noqa: BLE001
                 self.record_error(f"device ssh: {type(e).__name__}: {_safe(str(e))}")
+            try:
+                # 서버 밖(`rcm token`)이나 판 올림이 닫은 잡을 알린다(M19 결정 806)
+                self._drain_closed_by_cli()
+            except Exception as e:  # noqa: BLE001
+                self.record_error(f"closed jobs: {type(e).__name__}: {_safe(str(e))}")
+
+    def _drain_closed_by_cli(self) -> list[int]:
+        """우편함(`closed_by_cli:<잡>`)을 비운다(M19 결정 806) — 잡마다 `_publish_job` 을 불러
+        SSE `job_finished` 와 `[[notify]]` 를 낸 뒤 그 행을 지운다. 알린 번호들을 돌려준다.
+        알리기 전에 죽으면 행이 남아 다음 바퀴가 다시 알린다(한 번 이상, 빠지지는 않는다)."""
+        pending = self.store.closed_by_cli_pending()
+        for job_id in pending:
+            self._publish_job(None, job_id)
+        self.store.clear_closed_by_cli(pending)
+        return pending
 
     def tick_schedule(self, now: datetime | None = None) -> tuple[list[int], list[int]]:
         """예약의 주기 판정(M5s §4.1 · §4.7) — 5초 루프가 부른다. `(expired, promoted)`.
@@ -2532,7 +2547,11 @@ class App(
                     error_code="golive_plan_now_only",
                 )
             inputs["confirm_build_number"] = ""
-            return self._release_submit(repo, preset, inputs, ref, token, host)
+            status, out = self._release_submit(repo, preset, inputs, ref, token, host)
+            # 미리 알기(M19 결정 800 · 821 · 829) — 문과 같은 판정이다. 권한 · 역할 말고 plan
+            # 상태 · 승인 · 번호는 넣지 않는다
+            allowed, why = self._golive_release_allowed(token, repo)
+            return status, {**out, "can_release": allowed, "can_release_why": why}
         # 출시 문(M19 §4.3) — 역할의 저장소가 어긋나면 409, 권한이 없으면 403. plan · 번호보다 먼저
         # 본다: 권한이 없는 토큰은 plan 이 없어도 403 이다
         # mutcheck: m5s-golive-release-without-admin — 아래 줄이 문의 판정이다
@@ -2605,6 +2624,19 @@ class App(
         if right is None:
             return None, "release_grant_required"
         return right, None
+
+    def release_repos(self, token: TokenInfo) -> list[str]:
+        """whoami 의 `release`(M19 결정 799 · 821) — 이 토큰이 golive 출시를 걸 수 있는 설정의
+        저장소 이름들, 정렬. 문과 같은 판정(`_golive_release_allowed`)을 저장소마다 부른다.
+        worker 는 `[]` 다. `list_tokens` 는 쓰지 않는다."""
+        if token.kind == TOKEN_WORKER:
+            return []
+        names = [
+            repo.name
+            for repo in self.config.repos
+            if repo.release is not None and self._golive_release_allowed(token, repo)[0]
+        ]
+        return sorted(names)
 
     def _golive_release_allowed(
         self, token: TokenInfo, repo: RepoConfig
@@ -7732,7 +7764,9 @@ class Handler(HandoverHandlerMixin, ShelfHandlerMixin, BaseHTTPRequestHandler):
         if path == "/api/whoami":
             self._only(method, "GET")
             t = self._require_read_token()
-            self._send_json(200, {"name": t.name, "admin": t.admin, "kind": t.kind})
+            # M19(결정 799 · 821) — `release` 는 이 토큰이 golive 출시를 걸 수 있는 저장소들
+            doc = {"name": t.name, "admin": t.admin, "kind": t.kind}
+            self._send_json(200, {**doc, "release": self.app.release_repos(t)})
             return
         if path == "/api/here":
             # M12 — 이 브라우저는 어느 컴퓨터인가. 읽기 규칙은 `/api/status` 와 같고 워커 토큰도

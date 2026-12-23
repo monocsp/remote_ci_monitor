@@ -1601,7 +1601,7 @@ def test_pi20_new_routes_answer_413_400_and_503(ps):
 
 def test_pi27_other_token_paths_keep_their_shape(ps):
     status, body = ps.req("GET", "/api/whoami", token="alice")
-    assert status == 200 and set(body) == {"name", "admin", "kind"}
+    assert status == 200 and set(body) == {"name", "admin", "kind", "release"}  # M19
     assert ps.req("GET", "/api/whoami")[0] == 401
     assert ps.req("GET", "/api/machines", token="build-02")[0] == 403
     basic = base64.b64encode(f"alice-laptop:{ps.tokens['alice']}".encode()).decode()
@@ -1700,7 +1700,8 @@ def test_pi27_g6_events_shelf_and_driver_tokens_keep_their_shape(tmp_path, monke
                 server_url="http://127.0.0.1:1",
             )
         name = token_name("app", 1)
-        assert seen["while"] == (200, {"name": name, "admin": False, "kind": "client"})
+        me = {"name": name, "admin": False, "kind": "client", "release": []}  # M19
+        assert seen["while"] == (200, me)
         assert s.req("GET", "/api/whoami", token=seen["secret"])[0] == 401
         row = {t.name: t for t in s.store.list_tokens()}[name]
         assert (row.kind, row.admin, row.revoked_at) == ("client", False, s.clock())

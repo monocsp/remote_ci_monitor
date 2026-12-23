@@ -5730,6 +5730,27 @@ class Store:
                 (closed_by_cli_key(job_id), value),
             )
 
+    def closed_by_cli_pending(self) -> list[int]:
+        """우편함에 적힌 잡 번호들(결정 806) — 읽기만 한다. 번호를 읽을 수 없는 행은 건너뛴다."""
+        rows = self._conn().execute(
+            "SELECT key FROM server_state WHERE key >= ? AND key < ? ORDER BY key",
+            (CLOSED_BY_CLI_PREFIX, CLOSED_BY_CLI_PREFIX[:-1] + chr(ord(":") + 1)),
+        )
+        out: list[int] = []
+        for row in rows.fetchall():
+            tail = row["key"][len(CLOSED_BY_CLI_PREFIX) :]
+            if tail.isascii() and tail.isdigit():
+                out.append(int(tail))
+        return sorted(out)
+
+    def clear_closed_by_cli(self, job_ids: Iterable[int]) -> None:
+        """알린 잡의 우편함 행을 지운다 — 쓰기 하나."""
+        keys = [closed_by_cli_key(job_id) for job_id in job_ids]
+        if not keys:
+            return
+        with self._write() as conn:
+            conn.executemany("DELETE FROM server_state WHERE key=?", [(k,) for k in keys])
+
     @staticmethod
     def _golive_release_shape(row: sqlite3.Row) -> tuple[bool, str | None]:
         """릴리스 라우트의 golive `mode = release` 가 만드는 잡의 모양인가(결정 807 · 823, F43 ·

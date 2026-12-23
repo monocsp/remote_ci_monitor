@@ -185,7 +185,9 @@ def test_health_and_whoami(srv):
     assert srv.req("GET", "/api/whoami")[0] == 401
     assert srv.req("GET", "/api/whoami", token="garbage")[0] == 401
     status, body = srv.req("GET", "/api/whoami", token="admin")
-    assert status == 200 and body == {"name": "macmini-admin", "admin": True, "kind": "admin"}
+    # M19 — `release` 는 golive 역할이 있는 설정 저장소들이다. 이 서버의 설정에는 없다
+    admin = {"name": "macmini-admin", "admin": True, "kind": "admin", "release": []}
+    assert status == 200 and body == admin
 
 
 def test_writes_require_token_and_errors_are_one_line(srv):

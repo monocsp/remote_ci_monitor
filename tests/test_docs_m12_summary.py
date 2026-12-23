@@ -59,7 +59,7 @@ def test_the_plan_api_table_has_the_here_route_and_the_real_whoami_shape():
     assert "`read_auth`" in row and "{computer, how, guess}" in row
     assert "주소는 싣지 않는다" in row
     whoami = next(line for line in plan.splitlines() if line.startswith("| `GET /api/whoami`"))
-    assert "{name, admin, kind}" in whoami
+    assert "{name, admin, kind, release}" in whoami  # M19 가 `release` 를 더했다
 
 
 def test_the_changelog_lists_the_computer_following_summary_under_unreleased():

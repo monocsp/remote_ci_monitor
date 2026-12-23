@@ -178,7 +178,13 @@ def test_run_flow_success_and_failure_exit_codes(live, tmp_path):
     root.mkdir()
     (root / "hello.txt").write_text("hello\n")
     client = Client(f"http://127.0.0.1:{live.port}", live.tokens["alice"])
-    assert client.whoami() == {"name": "alice-laptop", "admin": False, "kind": "client"}
+    # M19 — whoami 에 `release`(이 토큰이 golive 출시를 걸 수 있는 저장소들)가 더해졌다
+    assert client.whoami() == {
+        "name": "alice-laptop",
+        "admin": False,
+        "kind": "client",
+        "release": [],
+    }
     assert set(client.presets()) == {"ok", "bad", "slow", "gate"}
     ok = submit_and_upload(live, client, root, "ok", tmp_path)
     code, job, reason = wait_for_job(client, ok["job_id"], poll_seconds=0.1)
