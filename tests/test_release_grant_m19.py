@@ -17,6 +17,7 @@ from pathlib import Path
 
 import pytest
 
+from remote_ci_monitor.client import exit_code_for
 from remote_ci_monitor.config import RepoConfig, parse_preset, parse_release_profile
 from remote_ci_monitor.store import (
     DB_VERSION,
@@ -502,6 +503,55 @@ def test_gl45_finishing_a_device_removal_revokes_and_cancels(st):
     assert mailbox(st) == {box(booking)}
 
 
+@pytest.mark.parametrize("step", ["begin", "finish"])
+def test_gl45_a_failing_sweep_in_a_device_removal_leaves_the_token_alive(st, monkeypatch, step):
+    """GL45 (a)(b) 의 「같은 커밋」 — 기기 삭제의 두 길에서 훑기가 실패하면 폐기도 없던 일이 된다.
+    토큰 · 예약 · grant · 우편함이 그대로이고, 마무리 길은 다음 차례가 다시 하도록 표시가 남는다."""
+    from remote_ci_monitor.core import devices as device_rules
+
+    st.add_paired_token(
+        "macbook", kind="client", pool=None, pair_id="pair-mac", paired_host="macbook",
+        paired_addr="192.0.2.5", now=T0,
+    )  # fmt: skip
+    st.grant_release("macbook", "app", url_hash(APP_URL), T0)
+    booking = make_job(st, "macbook", auth=grant_auth("macbook"))
+    token = st.token_row("macbook")
+    mark_key = device_rules.removal_key("macbook")
+    if step == "finish":
+        mark = {"by": "boss", "at": "2026-12-23T09:00:00Z"}
+        mark["created_at"] = device_rules.connected_at_text(token.created_at)
+        st._conn().execute(
+            "INSERT INTO server_state (key, value) VALUES (?, ?)", (mark_key, json.dumps(mark))
+        )
+
+    def boom(*a, **k):
+        raise RuntimeError("sweep failed")
+
+    monkeypatch.setattr(Store, "_withdraw_release_rights_tx", boom)
+    with pytest.raises(RuntimeError):
+        if step == "begin":
+            st.begin_device_removal(
+                "macbook",
+                connected_at=device_rules.connected_at_text(token.created_at),
+                shown=(),
+                by="boss",
+                now=T0,
+                grace_seconds=5,
+            )
+        else:
+            st.finish_device_removal("macbook", lambda: T0)
+    assert st.token_row("macbook").revoked_at is None
+    assert (row_of(st, booking)["state"], row_of(st, booking)["cancelled_by"]) == (
+        "scheduled",
+        None,
+    )
+    assert grants_of(st) == {("macbook", "app")}
+    assert mailbox(st) == set()
+    left = st._conn().execute("SELECT count(*) FROM server_state WHERE key=?", (mark_key,))
+    assert left.fetchone()[0] == (1 if step == "finish" else 0)
+    assert not st._conn().in_transaction
+
+
 def test_gl45_a_failing_sweep_leaves_the_token_alive(st, monkeypatch):
     """GL45 (c) — 바깥 트랜잭션 없이 부른 폐기에서 훑기가 실패하면 토큰도 폐기되지 않는다."""
     st.add_token("macbook", now=T0)
@@ -792,16 +842,40 @@ def test_gl3_a_granted_client_books_a_release_like_an_admin(gl):
     assert shapes[0] == shapes[1] == shapes[2]
 
 
+def reload_config(gl, monkeypatch, **changes) -> dict:
+    """설정을 다시 읽는 길(`POST /reload` → `App.reload_config`)로 저장소 · 프리셋을 바꾼다. 파일
+    대신 `load_server_config` 가 고친 사본을 돌려준다(선례 tests/test_pairing_server.py 의
+    `test_pi11_reload_keeps_the_window_and_its_expiry`). 로컬 워커의 설정도 같이 바뀐다."""
+    import dataclasses
+
+    from remote_ci_monitor import server as server_mod
+
+    fresh = dataclasses.replace(gl.app.config, **changes)
+    monkeypatch.setattr(server_mod, "load_server_config", lambda path: fresh)
+    status, body = gl.req("POST", "/reload", token="admin", json_body={})
+    assert status == 200, body
+    assert gl.app.config is fresh  # 정말 다시 읽었다
+    gl.cfg = fresh
+    return body
+
+
 def test_gl4_a_grant_is_for_one_repository_by_its_exact_name(gl, monkeypatch):
-    gl.cfg.presets = (
+    app = next(r for r in gl.cfg.repos if r.name == "app")
+    presets = (
         parse_preset(golive_preset("other-golive", "other")),
         parse_preset(golive_preset("app2-golive", "app2")),
         *gl.cfg.presets,
     )
-    gl.cfg.repos = (
-        *gl.cfg.repos,
-        repo_with_golive("other", gl.url, "other-golive"),
-        repo_with_golive("app2", gl.url, "app2-golive"),
+    # 설정에 있는 `other` 와, 이름이 `app` 으로 시작하는 다른 저장소 `app2`(다른 url)
+    reload_config(
+        gl,
+        monkeypatch,
+        presets=presets,
+        repos=(
+            app,
+            repo_with_golive("other", gl.url, "other-golive"),
+            repo_with_golive("app2", gl.url + ".two", "app2-golive"),
+        ),
     )
     open_gate_for(gl, "other", monkeypatch)
     open_gate_for(gl, "app2", monkeypatch)
@@ -811,12 +885,22 @@ def test_gl4_a_grant_is_for_one_repository_by_its_exact_name(gl, monkeypatch):
         )
         assert (status, body.get("code")) == (403, "release_grant_required"), (name, body)
         assert body["repo"] == name
-    # 설정에서 `app` 을 `app2` 로 바꾼 뒤(같은 url) — grant 의 이름은 `app` 그대로다
-    gl.cfg.repos = tuple(r for r in gl.cfg.repos if r.name != "app")
+    # 설정에서 `app` 을 `app2` 로 바꾸고(url 은 grant 의 url 그대로) reload 한다 — grant 의 이름은
+    # `app` 그대로라 `app2` 는 열리지 않는다
+    body = reload_config(
+        gl,
+        monkeypatch,
+        repos=(
+            repo_with_golive("other", gl.url, "other-golive"),
+            repo_with_golive("app2", gl.url, "app2-golive"),
+        ),
+    )
+    assert body["repos_removed"] == ["app"] and body["repos_changed"] == ["app2"], body
     status, body = gl.req(
         "POST", "/api/repos/app2/release/golive", token="macbook", json_body=release_body()
     )
     assert (status, body.get("code")) == (403, "release_grant_required"), body
+    assert body["repo"] == "app2"
     assert [j for j in gl.store.list_jobs_by_preset(["other-golive", "app2-golive"], 50)] == []
     # plan 은 어느 저장소든 지금처럼 받는다
     status, body = gl.req(
@@ -1100,6 +1184,8 @@ def test_gl33_a_golive_role_of_another_repository_is_409_for_everyone(gl):
     """GL33(출시 갈래) — 역할 프리셋이 다른 저장소의 것이면 admin 도 409 `role_not_configured`."""
     gl.cfg.presets = (parse_preset(golive_preset("other-golive", "other")), *gl.cfg.presets)
     gl.cfg.repos = (repo_with_golive("app", gl.url, "other-golive"),)
+    gl.plan_for("1.0.1")  # plan 이 있어도 역할이 먼저다
+    before = len(golive_jobs(gl))
     for who in ("boss", "macbook"):
         status, body = gl.release(who)
         assert (status, body.get("code"), body.get("role")) == (
@@ -1108,6 +1194,7 @@ def test_gl33_a_golive_role_of_another_repository_is_409_for_everyone(gl):
             "golive",
         ), (who, body)
     assert gl.store.list_jobs_by_preset(["other-golive"], 50) == []
+    assert len(golive_jobs(gl)) == before  # 원래 golive 프리셋에도 잡이 없다
 
 
 def test_gl38_a_granted_client_and_an_admin_racing_make_one_job(gl):
@@ -1174,6 +1261,11 @@ def assert_closed_by_withdrawal(s: Store, job_id: int) -> None:
     )
     nxt = s._conn().execute("SELECT count(*) FROM jobs WHERE retry_of=?", (job_id,)).fetchone()
     assert nxt[0] == 0
+    # GL31 — `rcm wait` 는 이 잡에서 2 로 끝난다(`client.exit_code_for`, `rcm wait` 가 쓰는 사상).
+    # 사상 자체의 잠금은 tests/test_client.py 의 exit_code_for 시험과
+    # tests/test_nowait_resilience.py 의
+    # `test_rcm_wait_still_maps_cancelled_to_2_and_a_waiting_job_to_3` 이다
+    assert exit_code_for({"state": s.get_job(job_id).state}) == 2
 
 
 def test_gl31_a_a_withdrawn_grant_ends_a_local_75_without_a_next_attempt(st, tmp_path, monkeypatch):
@@ -1215,18 +1307,44 @@ def test_gl31_a_a_withdrawn_grant_ends_a_local_75_without_a_next_attempt(st, tmp
     assert st.get_bundle(jid) is None  # 결정 828 — 그 시도의 묶음은 없다
 
 
-def test_gl31_c_a_changed_url_does_not_stop_the_next_attempt(st):
-    """GL31 (c) — grant 는 그대로이고 url 만 바뀌었다. 재시도는 url 을 보지 않는다(결정 818)."""
-    st.add_token("macbook", now=T0)
-    st.grant_release("macbook", "app", url_hash(APP_URL), T0)
-    jid = retry_job(st, grant_auth("macbook"), "macbook")
-    assert st.grant_release("macbook", "app", url_hash("ssh://moved/app"), T0) == "renewed"
-    assert finish_75(st, jid) is True
-    row = row_of(st, jid)
-    assert row["state"] == "retried"
-    (nxt,) = st._conn().execute("SELECT id FROM jobs WHERE retry_of=?", (jid,)).fetchone()
-    assert row_of(st, nxt)["state"] == "scheduled"
-    assert json.loads(row_of(st, nxt)["release_auth"]) == grant_auth("macbook")
+def test_gl31_c_a_changed_url_does_not_stop_the_next_attempt(gl, monkeypatch):
+    """GL31 (c) — grant 는 그대로 두고 설정의 `app` url 을 바꿔 reload 한 뒤, 로컬 레인의 그 시도가
+    75 로 끝난다. 재시도는 url 을 보지 않는다(결정 818). reload 가 정말 들어갔는지는 같은 url 로
+    문이 닫힌 것(GL32)으로 본다."""
+    import dataclasses
+
+    from remote_ci_monitor import worker as worker_mod
+    from remote_ci_monitor.runner import RunResult
+
+    auth = {"repo": "app", "url_sha256": url_hash(gl.url), "via": "grant", "holder": "macbook"}
+    jid = retry_job(gl.store, auth, "macbook")
+    w = worker_mod.Worker(1, gl.store, gl.app.config, now_fn=lambda: T0 + timedelta(minutes=5))
+    app = next(r for r in gl.cfg.repos if r.name == "app")
+    gl.app.workers.append(w)  # reload 가 레인의 설정도 갈아 끼운다
+    try:
+        moved = dataclasses.replace(app, url=gl.url + ".moved")
+        body = reload_config(gl, monkeypatch, repos=(moved,))
+    finally:
+        gl.app.workers.remove(w)  # 스레드를 띄우지 않은 레인 — 서버를 닫을 때 기다리지 않게
+    assert body["repos_changed"] == ["app"], body
+    assert w.config is gl.app.config
+    gl.plan_for("1.0.1")
+    assert code_of(gl.release("macbook")) == (403, "release_grant_required")  # 새 url 이 들어갔다
+
+    monkeypatch.setattr(
+        worker_mod,
+        "run_job",
+        lambda spec, observer, **kw: RunResult(
+            rc=75, started=T0, finished=T0 + timedelta(minutes=5)
+        ),
+    )
+    w.execute(gl.store.get_job(jid))
+    row = row_of(gl.store, jid)
+    assert (row["state"], row["cancelled_by"]) == ("retried", None), tuple(row)
+    (nxt,) = gl.store._conn().execute("SELECT id FROM jobs WHERE retry_of=?", (jid,)).fetchone()
+    assert row_of(gl.store, nxt)["state"] == "scheduled"
+    assert json.loads(row_of(gl.store, nxt)["release_auth"]) == auth
+    assert grants_of(gl.store) == {("macbook", "app")}  # grant 는 그대로다
 
 
 def test_gl31_d_a_revoked_admin_ends_its_75_without_a_next_attempt(st):
@@ -1318,6 +1436,10 @@ def test_gl31_b_a_remote_75_after_a_withdrawn_grant_answers_cancelled(tmp_path):
         assert status == 200, body
         assert body == {"job_id": job.id, "state": "cancelled"}
         assert_closed_by_withdrawal(s.store, job.id)
+        # `rcm wait` 가 읽는 잡 문서(GET /jobs/N)로 셈한 종료 코드도 2 다
+        status, doc = s.req("GET", f"/jobs/{job.id}", token="admin")
+        assert status == 200 and doc["state"] == "cancelled", doc
+        assert exit_code_for(doc) == 2
     finally:
         s.close()
 
@@ -1412,54 +1534,120 @@ def test_the_mailbox_drain_announces_jobs_closed_outside_the_server_once(gl):
     assert gl.app._drain_closed_by_cli() == []  # 한 번만 알린다
 
 
-def test_gl30_pairing_and_browser_tokens_make_no_grant_rows(gl):
-    """GL30 — 회귀 잠금(grant 행 0 개라는 단언 말고는 고치기 전에도 초록, 영수증 밖)."""
-    from remote_ci_monitor.client import Client
+def test_gl30_pairing_makes_no_grant_row_and_a_replace_drops_one(tmp_path):
+    """GL30 짝짓기 갈래 — 진짜 교환 길(`POST /pair` → `POST /pair/exchange`)이다. 처음 짝지을 때
+    grant 행이 생기지 않고, `--replace` 교환은 그 이름의 grant 행을 지운다(결정 795). 회귀 잠금
+    (grant 행 단언 말고는 고치기 전에도 초록, 영수증 밖)."""
+    from test_pairing_server import PairServer
 
-    gl.store.add_paired_token(
-        "laptop", kind="client", pool=None, pair_id="pair-lap", paired_host="laptop",
-        paired_addr="192.0.2.7", now=NOW,
-    )  # fmt: skip
-    gl.store.add_paired_token(
-        "laptop", kind="client", pool=None, pair_id="pair-lap2", paired_host="laptop",
-        paired_addr="192.0.2.7", now=NOW, replace=True,
-    )  # fmt: skip
-    kinds = {}
-    for parent in ("boss", "alice-laptop"):
-        sha = gl.store.token_row(parent).sha256
-        kind = "admin" if gl.store.token_row(parent).admin else "client"
-        _, name = gl.store.add_browser_token(
-            f"{parent}-web", kind, None, parent, NOW, parent_sha=sha
+    ps = PairServer(tmp_path)
+    try:
+        first = ps.paired_by_exchange("client", "laptop")
+        name = first["name"]
+        ps.tokens["first"] = first["token"]
+        assert grants_of(ps.store) == set()  # 처음 짝짓기는 grant 행을 만들지 않는다
+        assert whoami(ps, "first")["name"] == name
+        ps.store.grant_release(name, "app", url_hash(APP_URL), T0)  # `rcm token grant` 의 store 쪽
+        assert grants_of(ps.store) == {(name, "app")}
+        second = ps.paired_by_exchange("client", "laptop", name=name, replace=True)
+        assert second["name"] == name
+        ps.tokens["second"] = second["token"]
+        assert grants_of(ps.store) == set()  # 교체가 grant 행을 지운다(결정 795)
+        assert whoami(ps, "second")["name"] == name
+        assert ps.req("GET", "/api/whoami", token="first")[0] == 401
+    finally:
+        ps.close()
+
+
+def test_gl30_a_login_ticket_makes_a_browser_token_of_its_parents_kind(gl, monkeypatch):
+    """GL30 `<이름>-web` 갈래 — 진짜 로그인 길(`POST /api/login-tickets` → `POST /api/login`,
+    `Store.redeem_login_ticket`)로 표를 바꾸고, 생긴 토큰의 종류와 whoami 를 읽는다."""
+    redeemed: list = []
+    real = Store.redeem_login_ticket
+
+    def spy(self, *a, **k):
+        got = real(self, *a, **k)
+        redeemed.append(got)
+        return got
+
+    monkeypatch.setattr(Store, "redeem_login_ticket", spy)
+    seen = {}
+    for parent in ("boss", "alice", "macbook"):
+        status, doc = gl.req("POST", "/api/login-tickets", token=parent, json_body={})
+        assert status == 200, doc
+        status, got = gl.req("POST", "/api/login", json_body={"ticket": doc["ticket"]})
+        assert status == 200, got
+        gl.tokens[got["name"]] = got["token"]
+        me = whoami(gl, got["name"])
+        seen[parent] = (
+            got["name"],
+            gl.store.token_row(got["name"]).kind,
+            me["kind"],
+            me["release"],
         )
-        kinds[parent] = gl.store.token_row(name).kind
-    assert kinds == {"boss": "admin", "alice-laptop": "client"}
-    rows = gl.store._conn().execute("SELECT token_name FROM token_grants ORDER BY 1").fetchall()
-    assert [r[0] for r in rows] == ["macbook"]  # 픽스처가 준 것 하나뿐이다
-    # Python 원격 워커가 기동할 때 읽는 whoami — `release` 가 들어도 이름을 읽는다
-    me = Client(f"http://127.0.0.1:{gl.port}", gl.tokens["build-01"]).whoami()
-    assert me["name"] == "build-01" and me["release"] == []
+    assert len(redeemed) == 3 and all(redeemed)
+    assert seen == {
+        "boss": ("boss-web", "admin", "admin", ["app"]),
+        "alice": ("alice-laptop-web", "client", "client", []),
+        "macbook": ("macbook-web", "client", "client", ["app"]),
+    }
+    assert grants_of(gl.store) == {("macbook", "app")}  # 로그인 표는 grant 행을 만들지 않는다
+
+
+def test_gl30_the_python_remote_worker_reads_its_name_from_the_whoami_with_release(gl):
+    """GL30 Python 원격 워커 갈래 — 기동 때 지나는 `RemoteWorker._token_name()` 을 진짜 서버에
+    대고 부른다. whoami 에 `release` 가 더해져도 이름을 읽는다."""
+    from remote_ci_monitor import remote_worker as rw
+    from remote_ci_monitor.client import WorkerClient
+    from remote_ci_monitor.config import WorkerConfig
+
+    url = f"http://127.0.0.1:{gl.port}"
+    cfg = WorkerConfig(server=url, token=gl.tokens["build-01"], pool="default", lanes=1)
+    client = WorkerClient(url, cfg.token)
+    assert client.whoami() == {"name": "build-01", "admin": False, "kind": "worker", "release": []}
+    w = rw.RemoteWorker(cfg, client=client, log=lambda _m: None)
+    assert w._token_name() == "build-01"
 
 
 # ── 변이(GL29 · docs/m19-workplan.md §7 「더할 변이」의 A 행) ────────────────────────────
 
 
+SERVER_PY = "src/remote_ci_monitor/server.py"
+STORE_PY = "src/remote_ci_monitor/store.py"
+#: 변이 → (대상 파일, 명세 §7 「더할 변이」 표의 「죽이는 시험(행)」). `glN` 은 이 파일의 그 GL 행
+#: 시험(`test_glN_…`)이고, `::` 가 든 것은 그 시험 하나다
 GL29_MUTANTS = {
-    "m19-golive-release-without-right": "src/remote_ci_monitor/server.py",
-    "m19-grant-any-repo": "src/remote_ci_monitor/store.py",
-    "m19-create-skips-right-recheck": "src/remote_ci_monitor/store.py",
-    "m19-withdraw-ignores-holder": "src/remote_ci_monitor/store.py",
-    "m19-retry-ignores-right": "src/remote_ci_monitor/store.py",
-    "m19-grant-ignores-url": "src/remote_ci_monitor/store.py",
-    "m19-migration-skips-backfill": "src/remote_ci_monitor/store.py",
-    "m5s-golive-release-without-admin": "src/remote_ci_monitor/server.py",
-    "pair-replace-two-statements": "src/remote_ci_monitor/store.py",
+    "m19-golive-release-without-right": (SERVER_PY, ("gl1", "gl4")),
+    "m19-grant-any-repo": (STORE_PY, ("gl4",)),
+    "m19-create-skips-right-recheck": (STORE_PY, ("gl13",)),
+    "m19-withdraw-ignores-holder": (STORE_PY, ("gl46",)),
+    "m19-retry-ignores-right": (STORE_PY, ("gl31_a",)),
+    "m19-grant-ignores-url": (STORE_PY, ("gl32",)),
+    "m19-migration-skips-backfill": (STORE_PY, ("gl35",)),
+    "m5s-golive-release-without-admin": (
+        SERVER_PY,
+        ("tests/test_release_golive.py::test_release_needs_an_admin_token", "gl1"),
+    ),
+    "pair-replace-two-statements": (
+        STORE_PY,
+        ("tests/test_pairing_server.py::test_pi19_b_replace_rewrites_the_row_in_one_update",),
+    ),
 }
 
 
-def test_gl29_each_pr_a_mutant_has_one_anchor_and_a_killing_test_that_exists():
-    """GL29 — 아홉 변이가 `scripts/mutcheck.py` 에 있고, 앵커가 대상 파일에 한 번 있으며, 죽이는
-    시험이 실제로 있는 함수다. 변이가 정말 빨강을 내는지는 `scripts/mutcheck.py --only <이름>` 이
-    본다(`rcm-ci` 의 변이 단계)."""
+def killed_by(target: str, row: str) -> bool:
+    """변이의 `tests=` 한 줄이 명세 표의 한 행(`glN` 이나 시험 하나)에 드는가."""
+    if "::" in row:
+        return target == row
+    file, _, func = target.partition("::")
+    return file == "tests/test_release_grant_m19.py" and func.startswith(f"test_{row}_")
+
+
+def test_gl29_each_pr_a_mutant_has_one_anchor_and_the_killing_tests_of_the_plan():
+    """GL29 — 아홉 변이가 `scripts/mutcheck.py` 에 있고, 앵커가 대상 파일에 한 번 있으며, `tests=`
+    가 명세 §7 변이 표의 「죽이는 시험」과 짝이 맞는다: 표의 행마다 그 행의 시험이 하나 이상 있고,
+    표에 없는 시험은 없으며, 모두 실제로 있는 함수다. 변이가 정말 빨강을 내는지는
+    `scripts/mutcheck.py --only <이름>` 이 본다(`rcm-ci` 의 변이 단계)."""
     import ast
     import importlib.util
     import sys
@@ -1471,12 +1659,15 @@ def test_gl29_each_pr_a_mutant_has_one_anchor_and_a_killing_test_that_exists():
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     by_name = {m.name: m for m in module.MUTANTS}
-    for name, path in GL29_MUTANTS.items():
+    for name, (path, rows) in GL29_MUTANTS.items():
         mutant = by_name[name]
         assert mutant.path == path, name
         assert (root / path).read_text().count(mutant.old) == 1, name
-        assert mutant.tests, name
-        for target in mutant.tests:
+        targets = tuple(mutant.tests)
+        for row in rows:
+            assert any(killed_by(t, row) for t in targets), (name, row, targets)
+        for target in targets:
+            assert any(killed_by(target, row) for row in rows), (name, target, rows)
             file, _, func = target.partition("::")
             tree = ast.parse((root / file).read_text())
             names = {n.name for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
