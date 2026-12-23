@@ -6339,6 +6339,7 @@
   function tokenRejected() {
     state.tokenBad = true; state.me = null; state.admin = false; state.token = null; state.routing = null; lsSet("rcm.token", null); lsSet("rcm.token_via", null);
     state.release = null;
+    state.verifySeq++;   // 날고 있는 확인의 늦은 200 이 방금 잊은 토큰과 그 권한을 되살리지 못하게 한다 — mutcheck: m19-web-401-keeps-late-whoami
     dropTokenAnswer(); refreshComputer(true);
     forgetNearbyWindows();
     renderTokenButton(); render(); if (state.view === "store") renderStore();
