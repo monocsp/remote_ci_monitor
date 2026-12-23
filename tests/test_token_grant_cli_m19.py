@@ -563,10 +563,11 @@ def test_gl23_d_the_same_grant_twice_is_0_and_listed_once(cg, capsys):
 
 #: 서버가 아직 읽지 않은, 디스크의 설정에만 적힌 `app` 의 새 url(GAP 1)
 DRIFTED_URL = "https://git.example.invalid/team/app-moved.git"
-#: `already granted` 뒤에 붙는 한 줄 — 서버가 여전히 거절하면 reload 를 하지 않은 것이다
+#: `already granted` · `granted … again` 뒤에 붙는 한 줄 — 설정을 바꿨는데 서버가 여전히
+#: 거절하면 서버가 다시 읽지 않은 것이다. 원인을 단정하지 않고 조건 둘을 문장에 둔다(P6 6차 2)
 RELOAD_LINE = (
-    "if the server still refuses a release for this token, it has not re-read a changed "
-    "config: run rcm reload on the server"
+    "if you changed the config and the server still refuses a release for this token, "
+    "the server has not re-read it: run rcm reload on the server"
 )
 
 
@@ -574,7 +575,8 @@ def test_gap1_already_granted_after_an_unreloaded_url_change_says_to_reload(cg, 
     """GAP 1 (P5, config drift between CLI and server) — 디스크의 `[[repos]].url` 만 바꾸고
     `rcm reload` 를 하지 않았다. CLI 는 새 url 로 grant 를 넣지만 서버는 읽어 둔 옛 url 로 견줘
     403 을 준다. 다시 돌리면 `already granted` 인데 그 줄만으로는 안내가 제자리를 돈다. 그래서
-    `already granted` 로 끝날 때만 reload 를 말하는 한 줄을 덧붙인다. 처음 주는 줄은 그대로다."""
+    `already granted` 로 끝날 때 reload 를 말하는 한 줄을 덧붙인다(`renewed` 도 같다, 아래 GL23
+    (d) 시험). 처음 주는 `granted` 줄은 그대로 한 줄이다."""
     drifted = write_server_toml(cg.toml.with_name("drifted.toml"), cg.cfg.data_dir, DRIFTED_URL)
     argv = ["token", "--config", str(drifted), "grant", "alice", "release", "--repo", "app"]
     code, out, err = run(capsys, argv)
@@ -601,6 +603,20 @@ def test_gl23_d_a_grant_for_an_old_url_is_renewed(cg, capsys):
     assert code == 0, err
     _, rows = list_rows(capsys, cg)
     assert grants_cell(rows["alice"]) == "release:app"
+
+
+def test_gl23_d_a_renewed_grant_also_says_to_reload(cg, capsys):
+    """P6 6차 2 — 같은 저장소의 권한이 다른 url 해시로 이미 있었다(`renewed`). 설정의 url 이
+    바뀐 뒤이므로 서버가 그 설정을 다시 읽지 않았으면 새 grant 도 거절된다. `already` 처럼
+    `granted … again` 줄 뒤에 reload 줄을 하나 더 찍고 종료 0 이다. stdout 은 비어 있다."""
+    cg.store.grant_release("alice", "app", url_hash("https://old.example.invalid/a.git"), NOW)
+    code, out, err = token(capsys, cg, "grant", "alice", "release", "--repo", "app")
+    assert code == 0, err
+    assert out == "", out
+    assert [ln for ln in err.splitlines() if ln.strip()] == [
+        "token 'alice' granted release for app again (its url changed since the last grant)",
+        RELOAD_LINE,
+    ], err
 
 
 def pair_client(srv: CliGrantServer, name: str, *, replace: bool = False) -> str:
