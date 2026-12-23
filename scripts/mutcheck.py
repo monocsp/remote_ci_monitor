@@ -158,6 +158,7 @@ cargo 의 대상 폴더(`CARGO_TARGET_DIR`)는 동시에 도는 자리(`-j` 의 
      판정을 안 봄 · grant 의 저장소 · 삽입 트랜잭션의 재확인 · 훑기의 holder · 75 뒤 권한 ·
      url 해시 · 판 28 의 채우기) + 앵커만 고친 `m5s-golive-release-without-admin` ·
      `pair-replace-two-statements`
+     + PR C 의 `m19-web-403-drops-token`: 웹의 출시 예약 영역이 403 에도 토큰을 지움(node)
   M5o A — `m5o-*` 셋: 합류자 이름 검사 제거 · 업로드 중 치움 · 취소를 닫는 길이 새 잡 번호를
      잊음 (`docs/m5o-workplan.md` §7.2 · `docs/m5o-test-scenarios-a.md`)
   M5o B — `failure-summary-remote-old-text`(원격 finish 만 옛 `exit 1`) ·
@@ -33628,6 +33629,17 @@ MUTANTS = (
         tests=(
             "tests/test_release_grant_m19.py::test_gl35_opening_fills_the_release_auth_of_old_bookings",
         ),
+    ),
+    # ── M19 PR C — 웹의 출시 예약 영역(docs/m19-workplan.md §7 「더할 변이」 · 결정 824) ──
+    Mutant(
+        # 출시 요청의 403(권한 없음)에도 저장한 토큰을 지운다 — 권한이 없다는 답 하나에 브라우저가
+        # 로그아웃된다(GL40). `goliveGo` 가 이 함수를 부르는 배선은 GL26 (a) 의 Chrome 시험이 본다
+        name="m19-web-403-drops-token",
+        path="src/remote_ci_monitor/web/app.js",
+        old='    if (status === 403) return "reread";  // mutcheck: m19-web-403-drops-token\n',
+        new='    if (status === 403) return "forget";\n',
+        tests=("tests/web/golive.test.js",),
+        runner="node",
     ),
 )
 
