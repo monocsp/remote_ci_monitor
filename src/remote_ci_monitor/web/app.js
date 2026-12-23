@@ -8210,9 +8210,10 @@
     setTimeout(function () { if (state.hl === id) { state.hl = null; renderQueue(); renderRecent(); } }, 4000);
   }
 
-  /** 서버가 준 오류 — 코드가 있으면 그 언어로, 없으면 원문 그대로(결정 37). */
-  function errorText(text, code) {
-    if (code && I18N.has("error." + code)) return tr("error." + code);
+  /** 서버가 준 오류 — 코드가 있으면 그 언어로, 없으면 원문 그대로(결정 37). `args` 는 그 문구가
+      쓰는 본문의 값이다(M19 `release_grant_required` 의 `repo` · `token`). */
+  function errorText(text, code, args) {
+    if (code && I18N.has("error." + code)) return tr("error." + code, args);
     return text || tr("error.internal_error");
   }
 
@@ -8344,7 +8345,7 @@
   }
   function storeErrorDetail(res) {
     var b = res && res.body;
-    if (b && typeof b === "object" && b.error) return errorText(String(b.error), b.code);
+    if (b && typeof b === "object" && b.error) return errorText(String(b.error), b.code, { repo: b.repo, token: b.token });
     return "http " + (res ? res.status : "?");
   }
   function loadRowMemory() { try { return JSON.parse(lsGet(STORE_ROWS_KEY) || "{}") || {}; } catch (e) { return {}; } }
