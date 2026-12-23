@@ -512,6 +512,7 @@ def test_gl22_grant_is_refused_during_a_handover(cg, capsys):
     assert cg.tokens_table() == tokens and cg.grants() == grants
 
 
+@pytest.mark.slow  # Store 의 SQLite busy timeout(5초, store.py `_conn`)을 실제로 기다린다
 def test_gl22_grant_while_another_process_holds_the_write_lock(cg, capsys):
     db = cg.cfg.data_dir / "rcm.sqlite3"
     tokens, grants = cg.tokens_table(), cg.grants()
