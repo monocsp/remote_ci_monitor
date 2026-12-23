@@ -409,6 +409,7 @@ def hello_via_client(
             input=ask,
             capture_output=True,
             text=True,
+            errors="replace",  # mutcheck: ci-watch-hello-decode-strict
             timeout=timeout,
             check=False,
         )
@@ -716,6 +717,7 @@ class Round:
                 env=env,
                 capture_output=True,
                 text=True,
+                errors="replace",  # mutcheck: ci-watch-rcm-decode-strict
                 timeout=min(RCM_TIMEOUT, self.left()),
                 check=False,
             )

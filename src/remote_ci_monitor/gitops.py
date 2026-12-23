@@ -268,6 +268,7 @@ def _run_git(
         "stdin": subprocess.DEVNULL,
         "capture_output": True,
         "text": True,
+        "errors": "replace",  # mutcheck: gitops-run-git-decode-strict
         "timeout": timeout,
         "start_new_session": True,
     }
@@ -460,6 +461,7 @@ def _git_query(mirror: Path, argv: list[str], *, timeout: float = 30) -> str | N
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
+            errors="replace",  # mutcheck: gitops-query-decode-strict
             timeout=timeout,
         )
     except (subprocess.TimeoutExpired, OSError):

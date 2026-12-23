@@ -86,7 +86,13 @@ def _run_command(argv: list[str]) -> str | None:
     if winapi.IS_WINDOWS:
         return _run_windows_command(argv)
     try:
-        proc = subprocess.run(argv, capture_output=True, text=True, timeout=COMMAND_TIMEOUT)
+        proc = subprocess.run(
+            argv,
+            capture_output=True,
+            text=True,
+            errors="replace",  # mutcheck: hostsample-command-decode-strict
+            timeout=COMMAND_TIMEOUT,
+        )
     except (OSError, subprocess.TimeoutExpired):
         return None
     if proc.returncode != 0:
@@ -280,6 +286,7 @@ def _fact_command(argv: list[str], env: dict[str, str]) -> str | None:
             argv,
             capture_output=True,
             text=True,
+            errors="replace",  # mutcheck: hostsample-fact-decode-strict
             timeout=COMMAND_TIMEOUT,
             env=env,
             stdin=subprocess.DEVNULL,

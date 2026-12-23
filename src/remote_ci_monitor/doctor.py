@@ -569,6 +569,7 @@ def _run_probe(
         argv,
         capture_output=True,
         text=True,
+        errors="replace",  # mutcheck: doctor-probe-decode-strict
         timeout=timeout,
         stdin=subprocess.DEVNULL,
         env=dict(env),

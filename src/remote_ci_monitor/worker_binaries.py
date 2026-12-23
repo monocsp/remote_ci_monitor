@@ -352,6 +352,7 @@ def _translated() -> bool | None:
             ["/usr/sbin/sysctl", "-n", "sysctl.proc_translated"],
             capture_output=True,
             text=True,
+            errors="replace",  # mutcheck: worker-binaries-sysctl-decode-strict
             timeout=5,
             check=False,
         )

@@ -746,6 +746,7 @@ def _exec_real(spawn: Spawn, on_line: Callable[[str], None] | None = None) -> tu
                 stdin=None,
                 stdout=subprocess.PIPE,
                 text=True,
+                errors="replace",  # mutcheck: install-tty-step-decode-strict
                 timeout=spawn.timeout,
                 start_new_session=spawn.new_session,
             )
@@ -757,6 +758,7 @@ def _exec_real(spawn: Spawn, on_line: Callable[[str], None] | None = None) -> tu
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
+                errors="replace",  # mutcheck: install-captured-step-decode-strict
                 timeout=spawn.timeout,
                 start_new_session=spawn.new_session,
             )
@@ -768,6 +770,7 @@ def _exec_real(spawn: Spawn, on_line: Callable[[str], None] | None = None) -> tu
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
+            errors="replace",  # mutcheck: install-streamed-step-decode-strict
             start_new_session=spawn.new_session,
         )
         seen: list[str] = []
