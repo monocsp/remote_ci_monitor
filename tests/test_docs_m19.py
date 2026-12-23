@@ -119,26 +119,38 @@ def test_gl41_the_docs_say_what_a_browser_revoke_the_upgrade_and_an_unread_right
     (`_backfill_release_auth_tx`), plan 답의 `null` 을 설정 문서와 CHANGELOG 가 말한다."""
     golive = flat(section(read("docs/configuration.md"), "### Going live (`golive`)"))
     for words in (
-        "Revoking only a browser token cancels the not-started go-live jobs that browser token "
-        "booked itself",
+        "Revoking only a browser token cancels the not-started go-live jobs that browser token, "
+        "and the browsers signed in with it, booked",
         "Any withdrawal or revocation also cancels every not-started go-live job whose recorded "
         "right the server cannot read.",
-        "a running job of that browser token still gets its next attempt",
         "both are `null`: unknown, neither yes nor no",
+        # batch-5 §4.2 — 75 뒤 판정이 요청 토큰과 그 로그인 사슬도 본다
+        "a running job of a revoked browser token gets no next attempt either, even though its "
+        "client keeps the right",
+        # batch-5 §4.3 낮음 — plan 잡은 이미 제출됐고 응답 코드는 그대로다
+        "The plan job was already submitted",
+        "the status code stays the same",
     ):
         assert words in golive, words
+    assert "still gets its next attempt" not in golive
+    assert "plan job is still queued" not in golive
     log = flat(section(read("CHANGELOG.md"), "## [Unreleased]"))
     for words in (
-        "Revoking only a browser token cancels the not-started go-live jobs it booked itself",
+        "Revoking only a browser token cancels the not-started go-live jobs that browser token "
+        "and the browsers signed in with it booked",
         "Any withdrawal or revocation also cancels every not-started go-live job whose recorded "
         "right cannot be read.",
         "the requesting token's row is gone, the admin token is revoked, or the chain from a "
         "browser token to its admin is dead",
         "a running one is left to finish but gets no next attempt when it exits 75",
         "(both `null` when the server could not read the right",
+        "or after the token that booked it is revoked",
+        "the plan job was submitted all the same and the status code does not change",
     ):
         assert words in log, words
     assert "a booked one whose admin token is already revoked is cancelled" not in log
+    assert "go-live jobs it booked itself" not in log
+    assert "the plan job is still queued" not in log
 
 
 # ── PR B — rcm token · rcm release golive · rcm check · doctor · 운영 문서(GL27 · GL28 · GL42) ──

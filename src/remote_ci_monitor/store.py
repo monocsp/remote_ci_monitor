@@ -4797,7 +4797,7 @@ class Store:
         try:
             row = conn.execute(
                 "SELECT state, cancel_by, worker_name, log_offset, log_complete, "
-                "release_auth, attempt, retry_max_attempts FROM jobs WHERE id=?",
+                "release_auth, requester_name, attempt, retry_max_attempts FROM jobs WHERE id=?",
                 (job_id,),
             ).fetchone()
             if row is None or row["state"] in TERMINAL_STATES:
@@ -4807,8 +4807,11 @@ class Store:
                 conn.execute("ROLLBACK")
                 return False
             # 권한이 거둬진 출시 잡의 75(M19 §4.4 · 결정 810 · 816) — 다음 시도를 만들지 않고 이
-            # 시도를 같은 트랜잭션에서 닫는다. exit 75 는 그대로 두고 요약은 서버가 쓴다
-            auth_ok = state != RETRIED or self._release_auth_valid_tx(conn, row["release_auth"])
+            # 시도를 같은 트랜잭션에서 닫는다. exit 75 는 그대로 두고 요약은 서버가 쓴다. 요청
+            # 토큰이 폐기됐거나 그 로그인 사슬이 죽었어도 같다(결정 794, batch-5 §4.2)
+            auth_ok = state != RETRIED or self._release_auth_valid_tx(
+                conn, row["release_auth"], row["requester_name"]
+            )
             if not auth_ok:  # mutcheck: m19-retry-ignores-right
                 state, cancelled_by = CANCELLED, RELEASE_WITHDRAWN_BY
                 summary, summary_code, summary_args = outcome.summary(
@@ -5533,19 +5536,29 @@ class Store:
             return None
         return ReleaseRight(RELEASE_VIA_GRANT, root)
 
-    def _release_auth_valid_tx(self, conn: sqlite3.Connection, raw: Any) -> bool:
-        """잡에 적힌 권한 출처가 지금도 살아 있나(§4.4 「판정」) — 다음 시도를 만들지 정한다.
+    def _release_auth_valid_tx(self, conn: sqlite3.Connection, raw: Any, requester: Any) -> bool:
+        """잡에 적힌 권한 출처와 그 잡의 요청 토큰이 지금도 살아 있나(§4.4 「판정」) — 다음
+        시도를 만들지 정한다.
 
         NULL 은 판정하지 않고 유효로 본다. 출시가 아닌 잡, `POST /jobs` 로 건 잡, 채우기가 NULL 로
         둔 옛 잡이 그렇다. 무효는 셋이다. holder 가 없거나 폐기됐거나 부모가 죽었다. `via=grant`
         인데 그 저장소의 grant 행이 없다. `via=admin` 인데 holder 가 admin 이 아니다. url 은 보지
         않는다(결정 818). 읽을 수 없는 출처도 무효로 본다 — 명세에 없는 닫힌 쪽 규칙이다(P3
-        2라운드 지적)."""
+        2라운드 지적).
+
+        요청 토큰(`requester`, 잡의 `requester_name`)도 살아 있어야 한다(결정 794 「그 토큰(과
+        브라우저 후손)이 건」 잡의 앞으로의 시작을 막는다, batch-5 §4.2). 판정은 `_release_root`
+        다: 행이 폐기되지 않았고 로그인 사슬이 그 sha256 그대로 살아 있다. 브라우저 토큰 하나만
+        폐기해 holder(뿌리)의 권한이 그대로여도 그 토큰이 건 잡은 다음 시도가 없다. 요청 토큰을
+        읽을 수 없으면(글자가 아님 · 행 없음) 무효다. 판 28 채우기는 사슬이 죽은 도는 잡에
+        holder 로 요청자를 적으므로 두 판정은 같은 답을 낸다."""
         if raw is None:
             return True
         auth = _readable_release_auth(raw)
         if auth is None:  # mutcheck: m19-retry-trusts-unreadable-auth
             return False
+        if not isinstance(requester, str) or self._release_root(requester) is None:
+            return False  # mutcheck: m19-retry-ignores-requester
         holder, via, repo = auth["holder"], auth.get("via"), auth.get("repo")
         row = conn.execute(
             "SELECT kind FROM tokens WHERE name=? AND revoked_at IS NULL", (holder,)
@@ -5578,10 +5591,12 @@ class Store:
         먼저 읽고, 찾은 행이 있을 때만 쓴다 — grant 도 잡도 없으면 쓰기 문장이 하나도 없다.
 
         토큰 하나를 폐기하는 훑기(`repo` · `via` 없이 부른다 — `revoke_token`, 기기 삭제,
-        `pair --replace`)는 권한 주인이 그 토큰인 잡에 더해 **그 토큰이 직접 건 잡**(요청자 이름
-        `requester_name`)도 닫는다(결정 794 「그 토큰이 건」). 브라우저 토큰이 건 잡의 holder 는
-        뿌리라서 holder 만 보면 그 브라우저 토큰의 폐기가 아무것도 닫지 못한다. 형제 브라우저
-        토큰이나 뿌리가 건 잡은 그대로다. grant 하나를 거두는 훑기의 범위는 바뀌지 않는다.
+        `pair --replace`)는 권한 주인이 그 토큰인 잡에 더해 **그 토큰이나 그 브라우저 후손이 건
+        잡**(요청자 이름 `requester_name`, `_requested_under_tx`)도 닫는다(결정 794 「그 토큰(과
+        브라우저 후손)이 건」). 브라우저 토큰이 건 잡의 holder 는 뿌리라서 holder 만 보면 가운데
+        브라우저 토큰의 폐기가 아무것도 닫지 못한다. 형제 브라우저 토큰이나 뿌리가 건 잡은
+        그대로다. grant 하나를 거두는 훑기는 이 갈래를 타지 않는다(`whole_token`) — 사슬이 끊긴
+        잡을 닫는 닫힌 쪽 규칙이 남의 잡까지 넓히지 않게, 범위가 그대로다(GL46).
 
         `release_auth` 를 읽을 수 없는 시작 전 잡(`_readable_release_auth` 가 None)은 holder ·
         repo · via 와 상관없이 닫고 `cancelled` 에 넣는다(명세에 없는 닫힌 쪽 규칙, P3 2라운드
@@ -5616,7 +5631,8 @@ class Store:
                 if started:
                     continue
             else:
-                asked = whole_token and row["requester_name"] == holder
+                asker = row["requester_name"]
+                asked = whole_token and self._requested_under_tx(conn, asker, holder)
                 held = auth["holder"] == holder or asked  # mutcheck: m19-revoke-skips-own-bookings
                 mine = held and repo in (None, auth.get("repo"))
                 if not mine:  # mutcheck: m19-withdraw-ignores-holder
@@ -5638,6 +5654,43 @@ class Store:
             cancelled.append(int(row["id"]))
         self._note_closed_by_cli_tx(conn, cancelled, RELEASE_WITHDRAWN_BY, now)
         return Withdrawal(tuple(cancelled), tuple(running))
+
+    @staticmethod
+    def _requested_under_tx(conn: sqlite3.Connection, requester: Any, name: str) -> bool:
+        """요청 토큰 `requester` 가 `name` 이거나 `name` 의 브라우저 후손인가(결정 794).
+
+        `login_parent:` 사슬을 이름으로 올라간다. 폐기 여부와 sha256 은 보지 않는다 — 폐기하는
+        훑기는 막 폐기한 토큰을, 그리고 먼저 폐기된 가운데 토큰을 지나서도 따라가야 한다. 이름은
+        폐기된 뒤에도 그 행이 점유하므로(F1) 이름으로 따라가도 다른 토큰으로 새지 않는다. 뿌리
+        (표시가 없거나 짝지은 토큰, `_release_root` 와 같은 정의)에 닿으면 거기서 멈춘다.
+
+        사슬을 끝까지 따라가지 못하면(요청자를 읽을 수 없음 · 행 없음 · 표시를 읽을 수 없음 ·
+        `LOGIN_PARENT_DEPTH` 를 넘음) 참이다 — 뿌리를 정하지 못한 잡을 닫는 판 28 채우기
+        (`_backfill_release_auth_tx`)와 같은 닫힌 쪽이다."""
+        if not isinstance(requester, str):
+            return True
+        current = requester
+        for depth in range(LOGIN_PARENT_DEPTH + 1):
+            if current == name:
+                return True
+            row = conn.execute("SELECT pair_id FROM tokens WHERE name=?", (current,)).fetchone()
+            if row is None:
+                return True
+            mark = conn.execute(
+                "SELECT value FROM server_state WHERE key=?", (LOGIN_PARENT_PREFIX + current,)
+            ).fetchone()
+            if mark is None or row["pair_id"] is not None:
+                return False
+            if depth >= LOGIN_PARENT_DEPTH:
+                return True
+            try:
+                parent = json.loads(mark["value"])["name"]
+            except (ValueError, KeyError, TypeError):
+                return True
+            if not isinstance(parent, str):
+                return True
+            current = parent  # mutcheck: m19-revoke-skips-descendants
+        return True
 
     def grant_release(self, name: str, repo: str, url_sha256: str, now: datetime) -> str:
         """`name` 토큰에 `repo` 의 release grant 를 준다(§4.5 표 · 결정 795 · 814) — 쓰기 하나.

@@ -659,21 +659,24 @@ a next attempt waiting after exit 75. Revoking the token (`rcm token revoke`, or
 device) and pairing the device again with `rcm pair --replace` (which also deletes the token's
 grants) cancel every go-live job booked with that token's right that has not started, whatever
 the repository. Jobs a browser token booked count as its client's. Revoking only a browser token
-cancels the not-started go-live jobs that browser token booked itself; its client's own jobs and
-those of its other browser tokens stay, because the client still holds the right. Any withdrawal
-or revocation also cancels every not-started go-live job whose recorded right the server cannot
-read. They end `cancelled` with `cancelled_by` `release-right-withdrawn`. A go-live job that is
-already running is left to finish; when it exits 75 after its right is gone (the grant
-withdrawn, its client or admin token revoked or replaced), it gets no next attempt and ends
-`cancelled` with the summary `release_right_withdrawn`. Revoking an admin token does the same to
-the go-live jobs it booked. Revoking only a browser token leaves its client's right in place, so
-a running job of that browser token still gets its next attempt.
+cancels the not-started go-live jobs that browser token, and the browsers signed in with it,
+booked; its client's own jobs and those of its other browser tokens stay, because the client
+still holds the right. Any withdrawal or revocation also cancels every not-started go-live job
+whose recorded right the server cannot read. They end `cancelled` with `cancelled_by`
+`release-right-withdrawn`. A go-live job that is already running is left to finish; when it
+exits 75 after its right is gone (the grant withdrawn, its client or admin token revoked or
+replaced), it gets no next attempt and ends `cancelled` with the summary
+`release_right_withdrawn`. Revoking an admin token does the same to the go-live jobs it booked.
+The same happens when the token that booked the job is revoked, or a token on the browser
+sign-in chain it came through: a running job of a revoked browser token gets no next attempt
+either, even though its client keeps the right.
 The profile's `golive` role must name a preset of that same repository: when it names another
 repository's preset, `mode = release` is 409 `role_not_configured` for every token, admin
 included. `GET /api/whoami` lists in `release` the repositories the token can go live for, and
 the `mode = plan` answer carries `can_release` and `can_release_why` (`null`,
-`release_grant_required` or `role_not_configured`). When the server cannot read the right, the
-plan job is still queued and both are `null`: unknown, neither yes nor no.
+`release_grant_required` or `role_not_configured`). When the server cannot read the right, both
+are `null`: unknown, neither yes nor no. The plan job was already submitted by then (it may have
+joined another plan job, started or even finished), and the status code stays the same.
 
 The same gate stands behind the web page — the version page's «Schedule go-live» area, which opens
 only once `status.json` says that store approved this version and runs the plan first — and behind
