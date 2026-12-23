@@ -159,6 +159,8 @@ cargo 의 대상 폴더(`CARGO_TARGET_DIR`)는 동시에 도는 자리(`-j` 의 
      url 해시 · 판 28 의 채우기 · 75 뒤 읽을 수 없는 출처) + 앵커만 고친
      `m5s-golive-release-without-admin` · `pair-replace-two-statements`
      + PR C 의 `m19-web-403-drops-token`: 웹의 출시 예약 영역이 403 에도 토큰을 지움(node)
+     + PR C 가장자리 점검의 `m19-web-whoami-release-opens`: whoami `release` 를 열린 쪽으로
+     읽음(node)
   M5o A — `m5o-*` 셋: 합류자 이름 검사 제거 · 업로드 중 치움 · 취소를 닫는 길이 새 잡 번호를
      잊음 (`docs/m5o-workplan.md` §7.2 · `docs/m5o-test-scenarios-a.md`)
   M5o B — `failure-summary-remote-old-text`(원격 finish 만 옛 `exit 1`) ·
@@ -33653,6 +33655,21 @@ MUTANTS = (
         path="src/remote_ci_monitor/web/app.js",
         old='    if (status === 403) return "reread";  // mutcheck: m19-web-403-drops-token\n',
         new='    if (status === 403) return "forget";\n',
+        tests=("tests/web/golive.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # whoami 의 `release` 를 열린 쪽으로 읽는다 — 키가 없는 옛 서버나 문자열 "app"
+        # 같은 다른 꼴이 권한 목록이 된다. 진짜 서버는 늘 목록을 주므로 node 시험만
+        # 이 꼴을 잠근다(M19 가장자리 점검)
+        name="m19-web-whoami-release-opens",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            "    return me && Array.isArray(me.release) ? me.release.filter(function (r) "
+            '{ return typeof r === "string"; }) : null;'
+            "  // mutcheck: m19-web-whoami-release-opens\n"
+        ),
+        new="    return me ? me.release || [] : null;  // mutcheck: m19-web-whoami-release-opens\n",
         tests=("tests/web/golive.test.js",),
         runner="node",
     ),
