@@ -180,6 +180,36 @@ def test_gl42_the_token_rows_say_what_the_grants_marks_mean():
         assert words in ko, words
 
 
+def test_gl42_the_token_rows_say_what_revoke_prints_and_what_already_granted_adds():
+    """P3 3라운드 -b #1 · -b #3, P5 GAP 1 — `revoke` · `revoke-grant` 가 stderr 에 찍는 두 줄과 종료
+    0, `already granted` 뒤에 붙는 reload 줄, 설정 파일 없이 돈 `grant` · `add --release` 의 거절을
+    두 언어가 같은 사실로 적는다. 잡 번호 예는 `#N` 꼴만 쓴다."""
+    en = flat(command_row("docs/commands.md", "`rcm token add")[1])
+    ko = flat(command_row("docs/commands.ko.md", "`rcm token add")[1])
+    for words in (
+        "Both print on stderr the jobs they cancelled (`cancelled go-live job(s) #N (not "
+        "started)`) and one line for each running job they left (`still running: #N — rcm "
+        "cancel N stops it`), and exit **0**.",
+        "When the token already had the grant, `grant` adds a line saying that if the server "
+        "still refuses the release, it has not re-read a changed config, so run `rcm reload`.",
+        "Without one, `grant` and `add --release` cannot check the repository: they exit **2** "
+        "and ask for `--config`.",
+    ):
+        assert words in en, words
+    for words in (
+        "두 명령 모두 취소한 잡을 stderr 에 `cancelled go-live job(s) #N (not started)` 로 찍고, "
+        "남겨 둔 도는 잡마다 `still running: #N — rcm cancel N stops it` 한 줄을 찍은 뒤 **0** "
+        "으로 끝난다.",
+        "토큰에 출시 권한이 이미 있으면 `grant` 는 한 줄을 더 찍는다. 그래도 서버가 출시를 "
+        "거절한다면 서버가 바뀐 설정을 아직 읽지 않은 것이니 `rcm reload` 를 돌리라는 줄이다.",
+        "설정 파일 없이 돌린 `grant` 와 `add --release` 는 저장소를 확인할 수 없어서 "
+        "`--config` 를 달라고 하고 **2** 로 끝난다.",
+    ):
+        assert words in ko, words
+    for text in (en, ko):
+        assert not re.search(r"#\d", text), text  # 잡 번호 예는 `#N` 꼴만
+
+
 def test_gl42_the_notify_example_sends_and_says_how_to_apply_it():
     """P3 2라운드 -b #3 — 예의 훅이 실제로 보내고, 출력은 서버가 버린다는 것, `[[notify]]` 를
     고친 뒤 반영하는 법(`reload_config` 의 `RELOADABLE_NOT` 에 `notify` 가 있다), CLI 가 거둔
