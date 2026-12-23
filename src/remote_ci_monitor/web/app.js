@@ -11793,6 +11793,10 @@
       // 옮겨 온 토큰은 확인 전이다 — 앞 토큰의 admin · 출시 권한을 그 곁에 두지 않는다. 확인이 실패해도
       // 이미 같은 토큰이라 verifyToken 의 catch 는 지우지 않는다(M19 결정 809 · 827, 로그인 표 갈래와 같다)
       state.admin = false; state.release = null;
+      // 이름 · 거부 표시도 지우고 토큰 단추를 다시 그린다 — 확인이 날아가 있는 동안에도, 실패한 뒤에도 앞 토큰의
+      // 이름이 머리에 남지 않는다(M19 빈틈 재확인 2, 로그인 표 갈래와 같다)
+      state.me = null; state.tokenBad = false; state.routing = null;   // mutcheck: m19-web-moved-keeps-old-name
+      renderTokenButton();
       renderStore();
       return verifyToken(v, true);
     };
