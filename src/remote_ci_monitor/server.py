@@ -2577,7 +2577,7 @@ class App(
                 self.record_error(
                     f"release/golive: could not read the release rights ({type(e).__name__})"
                 )
-                allowed, why = None, None
+                allowed, why = None, None  # mutcheck: m19-plan-unknown-right-raises
             return status, {**out, "can_release": allowed, "can_release_why": why}
         # 출시 문(M19 §4.3) — 역할의 저장소가 어긋나면 409, 권한이 없으면 403. plan · 번호보다 먼저
         # 본다: 권한이 없는 토큰은 plan 이 없어도 403 이다

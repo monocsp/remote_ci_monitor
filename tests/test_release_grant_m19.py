@@ -1985,7 +1985,8 @@ GL29_MUTANTS = {
             "test_gl31_an_unreadable_or_invalid_release_auth_ends_a_75_without_a_next_attempt",
         ),
     ),
-    # 명세 표 밖 — P5 가장자리 점검이 더한, 폐기 훑기가 그 토큰이 직접 건 잡을 보는지의 변이
+    # 명세 표 밖 — P5 가장자리 점검이 더한 둘: 폐기 훑기가 그 토큰이 직접 건 잡을 보는지,
+    # plan 답이 권한 읽기의 실패를 감싸는지
     "m19-revoke-skips-own-bookings": (
         STORE_PY,
         (
@@ -1993,6 +1994,13 @@ GL29_MUTANTS = {
             "test_revoking_a_browser_token_cancels_the_bookings_it_made_itself",
             "tests/test_release_grant_m19.py::"
             "test_removing_a_browser_device_cancels_the_bookings_it_made_itself",
+        ),
+    ),
+    "m19-plan-unknown-right-raises": (
+        SERVER_PY,
+        (
+            "tests/test_release_grant_m19.py::"
+            "test_gl33_the_plan_answer_says_unknown_when_the_right_cannot_be_read",
         ),
     ),
     "m5s-golive-release-without-admin": (
@@ -2015,7 +2023,7 @@ def killed_by(target: str, row: str) -> bool:
 
 
 def test_gl29_each_pr_a_mutant_has_one_anchor_and_the_killing_tests_of_the_plan():
-    """GL29 — 열한 변이(명세 표의 아홉 + P3 2라운드의 하나 + P5 의 하나)가
+    """GL29 — 열두 변이(명세 표의 아홉 + P3 2라운드의 하나 + P5 의 둘)가
     `scripts/mutcheck.py` 에 있고, 앵커가 대상 파일에 한 번 있으며, `tests=` 가 명세 §7 변이
     표의 「죽이는 시험」과 짝이 맞는다: 표의 행마다 그 행의 시험이 하나 이상 있고, 표에 없는
     시험은 없으며, 모두 실제로 있는 함수다. 변이가 정말 빨강을 내는지는

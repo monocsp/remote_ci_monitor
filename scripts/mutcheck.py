@@ -154,10 +154,10 @@ cargo 의 대상 폴더(`CARGO_TARGET_DIR`)는 동시에 도는 자리(`-j` 의 
   M5s F — `m5s-golive-release-without-admin`: golive release 의 admin 검사를 뺌 ·
      `m5s-golive-retries-not-approved`: 2(미승인)에도 반복함
      (`docs/m5s-workplan.md` §4.5 · §7)
-  M19 A/B/C — golive 출시 권한(`docs/m19-workplan.md` §7): PR A 의 `m19-*` 아홉(문이 권한
+  M19 A/B/C — golive 출시 권한(`docs/m19-workplan.md` §7): PR A 의 `m19-*` 열(문이 권한
      판정을 안 봄 · grant 의 저장소 · 삽입 트랜잭션의 재확인 · 훑기의 holder · 75 뒤 권한 ·
-     url 해시 · 판 28 의 채우기 · 75 뒤 읽을 수 없는 출처 · 폐기가 그 토큰이 건 잡을 안 봄)
-     + 앵커만 고친
+     url 해시 · 판 28 의 채우기 · 75 뒤 읽을 수 없는 출처 · 폐기가 그 토큰이 건 잡을 안 봄 ·
+     plan 답의 읽기 실패가 500) + 앵커만 고친
      `m5s-golive-release-without-admin` · `pair-replace-two-statements`
   M5o A — `m5o-*` 셋: 합류자 이름 검사 제거 · 업로드 중 치움 · 취소를 닫는 길이 새 잡 번호를
      잊음 (`docs/m5o-workplan.md` §7.2 · `docs/m5o-test-scenarios-a.md`)
@@ -33660,6 +33660,20 @@ MUTANTS = (
             "test_revoking_a_browser_token_cancels_the_bookings_it_made_itself",
             "tests/test_release_grant_m19.py::"
             "test_removing_a_browser_device_cancels_the_bookings_it_made_itself",
+        ),
+    ),
+    Mutant(
+        # plan 답이 권한 읽기의 예외를 감싸지 않는다 — plan 잡은 들어갔는데 500 이 나간다
+        # (P5 가장자리 점검)
+        name="m19-plan-unknown-right-raises",
+        path="src/remote_ci_monitor/server.py",
+        old=(
+            "                allowed, why = None, None  # mutcheck: m19-plan-unknown-right-raises\n"
+        ),
+        new="                raise\n",
+        tests=(
+            "tests/test_release_grant_m19.py::"
+            "test_gl33_the_plan_answer_says_unknown_when_the_right_cannot_be_read",
         ),
     ),
 )
