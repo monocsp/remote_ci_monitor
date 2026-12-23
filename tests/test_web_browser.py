@@ -4264,6 +4264,55 @@ def test_gl26_e_a_late_whoami_does_not_bring_back_a_token_a_401_forgot(tmp_path)
         srv.close()
 
 
+def test_gl26_f_a_401_for_the_old_token_keeps_the_check_of_a_newly_typed_one(tmp_path):
+    """GL26 · 결정 824 · M19 빈틈 재확인 1 — 토큰 대화상자는 `state.token` 이 아직 옛 토큰
+    (`macbook`)인 채로 새로 친 토큰(`alice`)을 확인한다. 그 확인이 날고 있는 동안 옛 토큰으로 보낸
+    호출이 401 을 받아 페이지가 옛 토큰을 잊어도, 새 토큰의 확인은 버리지 않는다. 풀린 200 이 새
+    토큰을 저장하고 창을 닫는다. 401 이 버리는 것은 거절된 그 토큰의 확인뿐이다(GL26 (e) 는 같은
+    토큰의 경우다)."""
+    srv = _grant_server(tmp_path)
+    try:
+        base = f"http://127.0.0.1:{srv.port}/?poll=1&lang=en"
+        with Chrome(tmp_path / "chrome-golive-typed", window="1240,900") as c:
+            c.call("Page.addScriptToEvaluateOnNewDocument", {"source": WHOAMI_HOLD_JS})
+            _open_golive_page(c, base, srv, who="macbook")
+            _signed_in(c, "macbook")
+            _golive_ready_to_type(c)
+            _wait(c, _q(GO, ".disabled") + " === false")
+            # 창을 열고 alice 의 토큰을 친다 — 그 확인은 붙잡힌다
+            alice = json.dumps(srv.tokens["alice"])
+            c.eval(
+                "document.getElementById('tok-btn').click(); "
+                f"window.rcmHoldWhoamiFor = {alice}; "
+                f"document.getElementById('tok-input').value = {alice}; "
+                "document.querySelector('#tok-dialog form').dispatchEvent("
+                "new Event('submit', { cancelable: true })); true"
+            )
+            _wait(c, "window.rcmHeldWhoami === 1")
+            assert c.eval("document.getElementById('tok-dialog').open") is True
+            # 그동안 옛 토큰(macbook)으로 보낸 출시 요청이 401 을 받는다 — 페이지는 macbook 을
+            # 잊는다
+            c.eval("window.rcmGolive401 = true; true")
+            c.eval(_q(GO, ".click()"))
+            _wait(c, _q("#tok-btn", ".classList.contains('bad')"))
+            assert c.eval("localStorage.getItem('rcm.token')") is None
+            assert c.eval("window.rcmWhoamiPending") is True, "the check must still be held here"
+            # 풀면 alice 의 200 이 온다 — 버려지지 않고 저장되며 창이 닫힌다
+            assert c.eval("window.rcmReleaseWhoami()") == 1
+            _wait(c, "window.rcmWhoamiDelivered === 1")
+            c.frames(3)
+            assert c.eval("localStorage.getItem('rcm.token')") == srv.tokens["alice"]
+            assert c.eval("document.getElementById('tok-dialog').open") is False
+            tok = c.eval(_q("#tok-btn", ".textContent"))
+            assert "alice-laptop" in tok and "macbook" not in tok, tok
+            assert c.eval(_q("#tok-btn", ".classList.contains('bad')")) is False
+            # alice 는 app 의 grant 가 없다 — 보내기는 꺼진 채다
+            assert c.eval(_q(GO, ".disabled")) is True
+            assert c.page_errors() == []
+    finally:
+        srv.close()
+
+
 # ── 목록 행이 말하는 것: 무엇이 붙잡고 있는가 · 지금 지우는 중인가 ─────────────────────
 #
 # 둘 다 C 단계 격리 검증이 찾은 것이다. (1) «진행 중» 의 이유가 비활성 버튼의 `title` 에만
