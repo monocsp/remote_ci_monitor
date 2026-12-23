@@ -10,6 +10,8 @@ import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+# 1.1.0 릴리스 뒤에는 M19 항목이 `[Unreleased]` 가 아니라 `[1.1.0]` 절에 있다. 그 절을 읽는다
+RELEASED = "## [1.1.0]"
 
 
 def read(rel: str) -> str:
@@ -92,7 +94,7 @@ def test_gl41_the_plan_lists_the_release_key_and_the_grant_command():
 
 def test_gl41_the_changelog_names_the_new_database_and_the_changed_answers():
     log = read("CHANGELOG.md")
-    unreleased = flat(section(log, "## [Unreleased]"))
+    unreleased = flat(section(log, RELEASED))
     for words in (
         "**Database v28.**",
         "403 `release_grant_required` instead of `admin_required`",
@@ -134,7 +136,7 @@ def test_gl41_the_docs_say_what_a_browser_revoke_the_upgrade_and_an_unread_right
         assert words in golive, words
     assert "still gets its next attempt" not in golive
     assert "plan job is still queued" not in golive
-    log = flat(section(read("CHANGELOG.md"), "## [Unreleased]"))
+    log = flat(section(read("CHANGELOG.md"), RELEASED))
     for words in (
         "Revoking only a browser token cancels the not-started go-live jobs that browser token "
         "and the browsers signed in with it booked",
@@ -167,7 +169,7 @@ def test_gl41_the_docs_say_a_withdrawn_job_stays_withdrawn_and_a_lost_chain_canc
         "sign-in chain the server cannot follow",
     ):
         assert words in golive, words
-    log = flat(section(read("CHANGELOG.md"), "## [Unreleased]"))
+    log = flat(section(read("CHANGELOG.md"), RELEASED))
     for words in (
         "signing the browser in again, `rcm pair --replace` or granting the right again later "
         "does not bring that next attempt back: book the go-live again.",
@@ -475,7 +477,7 @@ def test_gl42_the_plan_check_and_token_rows_say_what_a_token_can_go_live_for():
 def test_gl42_the_changelog_b_lines_say_both_nulls_and_the_renewed_reload_line():
     """P6 6차 1 · 2 — CHANGELOG 의 B 항목(#405)이 `null` 의 두 경우와, `granted … again` 에도 붙는
     reload 줄의 조건을 commands 문서와 같은 사실로 적는다."""
-    log = flat(section(read("CHANGELOG.md"), "## [Unreleased]"))
+    log = flat(section(read("CHANGELOG.md"), RELEASED))
     assert (
         "`--json` carries `can_release` and `can_release_why` at the top (`null` from an older "
         "server, or when the server could not read the right)." in log

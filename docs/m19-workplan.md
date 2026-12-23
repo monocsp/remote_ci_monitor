@@ -544,22 +544,22 @@ B 와 C 는 A 의 브랜치 위에 쌓지만 A 의 head 는 A 의 변경만 담�
 
 ## 6. 진행 체크리스트
 
-진행하면서 상태 칸을 채운다. 지금은 모두 ☐ 다.
+진행하면서 상태 칸을 채운다.
 
 | # | 할 일 | PR | 기대는 것 | 상태 |
 |---|---|---|---|---|
-| 1 | 명세 PR 머지(오너의 레인 확인은 2026-12-23 에 받았다) | — | — | ☐ |
-| 2 | A: v28 마이그레이션 · `_SCHEMA_V1` · 마이그레이션 안의 옛 잡 채우기(`_backfill_release_auth_tx`, 모양은 결정 823) · DB 판 잠금 열다섯 자리 · `jobs` 열 자리 잠금 넷(F51) · 픽스처 시험(GL20 · GL35) | A | 1 | ☐ |
-| 3 | A: store 함수와 단위 시험 — `release_right` · `_release_right_tx` · `_release_auth_valid_tx`(NULL 은 유효) · `grant_release` · `revoke_release_grant` · `list_release_grants` · `add_token(grants=)` · `revoke_token_report` · `_withdraw_release_rights_tx`, `revoke_token` · `add_paired_token(replace=True)` · `delete_token_row` 의 `_write()` 계약, 변이 `pair-replace-two-statements` 앵커 고침(GL13 · GL45 · GL46) | A | 2 | ☐ |
-| 4 | A: 서버 문 · 역할 저장소 확인 · `_golive_release_allowed` · `_create_job_tx` 재확인과 UPDATE(결정 822, `test_r2_6` 초록) · `finish(RETRIED)` 닫기 · `worker.py` · `remote_workers.py` 의 실제 끝 상태 · 새 요약 코드(GL1~5 · 7~9 · 14 · 31~33 · 38) | A | 3 | ☐ |
-| 5 | A: whoami `release` · plan `can_release` · `can_release_why`(808 · 829 반영) · 우편함 janitor · whoami 잠금 열한 곳과 문서 잠금 하나 고침(GL15 · GL30) | A | 4 | ☐ |
-| 6 | A: 변이(GL29, §7 변이 표의 A 행) · 문서(계약 6절 · configuration A 구역과 `:541`) · PLAN.md `:273` · `:254` · `tests/test_docs_m19.py` A 절(GL41) · CHANGELOG · §5 A 겉모습 표의 자리를 A 의 head 에서 다시 돌려 확인 | A | 4 · 5 | ☐ |
-| 7 | B: `rcm token` 하위 명령 · 목록 칸(`tests/test_cli_pair.py` · `tests/test_cli_m5b2.py` 고침) · 폐기 출력(GL6 · 10~12 · 21~23 · 34 · 44) | B | 3 (A 브랜치) | ☐ |
-| 8 | B: `rcm release golive` · `rcm check` · doctor(GL16~19 · 36 · 37) | B | 5 | ☐ |
-| 9 | B: notify 예 · 문서(commands en · ko 의 F50 꼴 · operating 의 복원 · 폐기 · 교체 절 · configuration B 구역) · 스킬 절 · `tests/test_docs_m19.py` B 절(GL27 의 문서 비교 · GL28 · GL42) · 변이(GL39) · CHANGELOG · §5 B 겉모습 표의 자리를 B 의 head 에서 다시 돌려 확인 | B | 7 · 8 | ☐ |
-| 10 | C: 웹 모델 · `state.release` 초기화 다섯 자리와 `verifyToken` 두 갈래(827) · `goliveRefusalAction`(824) · i18n · usage en · ko · PLAN.md `:554` · `tests/test_docs_m19.py` C 절(GL43) · 브라우저 시험(GL24~26) · 변이와 node 시험(GL40) · CHANGELOG · §5 C 겉모습 표의 자리를 C 의 head 에서 다시 돌려 확인 | C | 5 (A 브랜치) | ☐ |
-| 11 | A 머지 → B 머지 → C 머지(`tools/merge_pr.py`) | A · B · C | 6 · 9 · 10 | ☐ |
-| 12 | 1.1.0 릴리스(dev → main) · 개인정보 점검(§8) · 운영 반영 전 결정 817 의 운영 DB 읽기 전용 확인과 보고 · 운영 반영 · 오너 grant 한 줄 | — | 11 | ☐ |
+| 1 | 명세 PR 머지(오너의 레인 확인은 2026-12-23 에 받았다) | — | — | 끝 (#403) |
+| 2 | A: v28 마이그레이션 · `_SCHEMA_V1` · 마이그레이션 안의 옛 잡 채우기(`_backfill_release_auth_tx`, 모양은 결정 823) · DB 판 잠금 열다섯 자리 · `jobs` 열 자리 잠금 넷(F51) · 픽스처 시험(GL20 · GL35) | A | 1 | 끝 (#404) |
+| 3 | A: store 함수와 단위 시험 — `release_right` · `_release_right_tx` · `_release_auth_valid_tx`(NULL 은 유효) · `grant_release` · `revoke_release_grant` · `list_release_grants` · `add_token(grants=)` · `revoke_token_report` · `_withdraw_release_rights_tx`, `revoke_token` · `add_paired_token(replace=True)` · `delete_token_row` 의 `_write()` 계약, 변이 `pair-replace-two-statements` 앵커 고침(GL13 · GL45 · GL46) | A | 2 | 끝 (#404) |
+| 4 | A: 서버 문 · 역할 저장소 확인 · `_golive_release_allowed` · `_create_job_tx` 재확인과 UPDATE(결정 822, `test_r2_6` 초록) · `finish(RETRIED)` 닫기 · `worker.py` · `remote_workers.py` 의 실제 끝 상태 · 새 요약 코드(GL1~5 · 7~9 · 14 · 31~33 · 38) | A | 3 | 끝 (#404) |
+| 5 | A: whoami `release` · plan `can_release` · `can_release_why`(808 · 829 반영) · 우편함 janitor · whoami 잠금 열한 곳과 문서 잠금 하나 고침(GL15 · GL30) | A | 4 | 끝 (#404) |
+| 6 | A: 변이(GL29, §7 변이 표의 A 행) · 문서(계약 6절 · configuration A 구역과 `:541`) · PLAN.md `:273` · `:254` · `tests/test_docs_m19.py` A 절(GL41) · CHANGELOG · §5 A 겉모습 표의 자리를 A 의 head 에서 다시 돌려 확인 | A | 4 · 5 | 끝 (#404) |
+| 7 | B: `rcm token` 하위 명령 · 목록 칸(`tests/test_cli_pair.py` · `tests/test_cli_m5b2.py` 고침) · 폐기 출력(GL6 · 10~12 · 21~23 · 34 · 44) | B | 3 (A 브랜치) | 끝 (#405) |
+| 8 | B: `rcm release golive` · `rcm check` · doctor(GL16~19 · 36 · 37) | B | 5 | 끝 (#405) |
+| 9 | B: notify 예 · 문서(commands en · ko 의 F50 꼴 · operating 의 복원 · 폐기 · 교체 절 · configuration B 구역) · 스킬 절 · `tests/test_docs_m19.py` B 절(GL27 의 문서 비교 · GL28 · GL42) · 변이(GL39) · CHANGELOG · §5 B 겉모습 표의 자리를 B 의 head 에서 다시 돌려 확인 | B | 7 · 8 | 끝 (#405) |
+| 10 | C: 웹 모델 · `state.release` 초기화 다섯 자리와 `verifyToken` 두 갈래(827) · `goliveRefusalAction`(824) · i18n · usage en · ko · PLAN.md `:554` · `tests/test_docs_m19.py` C 절(GL43) · 브라우저 시험(GL24~26) · 변이와 node 시험(GL40) · CHANGELOG · §5 C 겉모습 표의 자리를 C 의 head 에서 다시 돌려 확인 | C | 5 (A 브랜치) | 끝 (#406) |
+| 11 | A 머지 → B 머지 → C 머지(`tools/merge_pr.py`) | A · B · C | 6 · 9 · 10 | 끝. A(#404) → C(#406) → B(#405) 순서로 머지했다(§13) |
+| 12 | 1.1.0 릴리스(dev → main) · 개인정보 점검(§8) · 운영 반영 전 결정 817 의 운영 DB 읽기 전용 확인과 보고 · 운영 반영 · 오너 grant 한 줄 | — | 11 | 진행 중. 판 올림은 `release/v1.1.0` |
 
 ## 7. 시험 계획
 
@@ -901,4 +901,107 @@ Live lane: 표시한 행 없음. 조건 3(`edge-scope.md` «Live lane» 표의 �
 
 ## 13. 구현하며 바뀐 것 (Changed while implementing)
 
-아직 없다.
+명세가 승인된 뒤 메인 세션만 이 절을 채운다. 표의 행은 세 PR 본문의 「Differs from the spec」 표와 「Remaining findings」 표에서 옮겼다.
+
+### PR A (#404)
+
+| 표시 | 무엇 | 명세가 말한 것 | 지은 것 | 까닭 | 어디서 정했나 |
+|---|---|---|---|---|---|
+| 명세와 다름 | admin 의 golive 출시 | 출시 역할의 프리셋이 다른 저장소의 것이어도 통과했다 | 모든 토큰에 409 `role_not_configured` | 한 저장소의 권한으로 다른 저장소의 출시가 도는 길을 닫는다 | 명세 §4.3, 결정 808(오너 확인 2026-12-23) |
+| 명세와 다름 | `_withdraw_release_rights_tx` 의 시각 인자 | `ts` | `now: datetime` | 우편함 값과 상태 기록이 같은 시각을 쓴다 | 구현 판단(명세 §12.5 가 맡긴 범위) |
+| 명세와 다름 | store 의 공개 이름 | §4.5 표의 이름 | 그보다 많다: `closed_by_cli_pending` · `clear_closed_by_cli` · `release_url_sha256` · `closed_by_cli_key` · `closed_by_cli_value` · `RELEASE_RIGHT_WITHDRAWN_CODE` | 우편함 형식을 한 곳에서만 만들게 했다 | 구현 판단(§12.5) |
+| 명세와 다름 | 변이 `m5s-golive-release-without-admin` 의 앵커 | — | 새 문의 판정 호출 줄로 옮기고 GL1 을 죽이는 시험에 더했다 | 새 변이와 다른 줄에서 같은 문을 깬다 | 명세 §7 변이 표 |
+| 명세와 다름 | 우편함 단위 시험의 이름 | — | GL34 표식을 붙이지 않았다 | GL34 는 CLI PR 의 e2e 행이다 | 명세 §7 |
+| 명세와 다름 | 권한 없는 토큰이 받는 403 의 문구 | `…admin token` | `this token (<이름>) cannot go live for <저장소>` | 무엇이 모자란지와 어느 토큰인지 말한다 | 명세 §5 의 PR A 겉모습 표 |
+| 명세와 다름 | GL30 · GL31 · GL4 시험의 방식 | 진짜 서버 프로세스와 CLI, 설정 파일 다시 쓰기 | 같은 프로세스의 HTTP 서버에 진짜 라우트(`/pair` · `/api/login` · `/reload`)로 보낸다. `rcm wait` 의 2 는 그 명령이 쓰는 사상 함수로 본다 | CLI 는 다음 PR 의 파일이다 | 구현 판단 |
+| 명세에 없음 | `/api/whoami` 가 출시 권한을 읽다 실패할 때 | 정의 없음 | 200 이고 `release: []`, `last_error` 에 예외 종류를 남긴다 | 명세 §4.7 「배열은 언제나 있다」. 빈 배열이 닫힌 쪽이다 | P3 지적 |
+| 명세에 없음 | 우편함 비우기에서 알리지 못한 잡 | 정의 없음 | 그 잡의 행만 남기고 다음 바퀴에 다시 알린다. 다른 잡은 알리고 행을 지운다 | 결정 806 「빠지지 않는다」 | P3 지적 |
+| 명세에 없음 | 권한 출처(`release_auth`)를 읽을 수 없는 시작 전 출시 잡 | 정의 없음 | 권한을 거두는 훑기가 만나면 누구의 잡이든 취소한다. 75 뒤에도 다음 시도를 만들지 않는다 | 누구의 권한인지 알 수 없는 잡이 출시되면 안 된다(§4.4 「읽을 수 없는 출처는 무효」) | P3 지적, 오너 확인 전 |
+| 명세에 없음 | `add_token(grants=…)` 에서 grant 행이 실패할 때의 문구 | 정의 없음 | `could not add the release grant for '<저장소>'` | 이름이 겹치지 않았는데 겹쳤다고 말하던 것을 고쳤다 | P3 지적 |
+| 명세와 다름 | 토큰 폐기가 취소하는 잡(결정 794) | 권한 주인이 그 토큰인 시작 전 출시 잡 | 그 토큰과 그 브라우저 후손(로그인 사슬을 따라 몇 단계든)이 요청한 잡도 취소한다. 로그인 사슬을 따라갈 수 없는 시작 전 예약도 닫는다(판 28 채우기와 같은 닫힌 쪽 규칙) | 브라우저 토큰 하나만 폐기하면 아무것도 취소되지 않았다. 가운데 브라우저 토큰을 폐기하면 후손의 예약이 남았다. 결정 794 의 「그 토큰(과 브라우저 후손)이 건」 을 따른다 | P5 가장자리 점검 · P6 재확인 |
+| 명세에 없음 | 미리 보기에서 권한 읽기가 실패했을 때 | 정의 없음(500) | 정상 코드, `can_release` · `can_release_why` 는 `null` | plan 잡은 이미 들어갔다. 모름을 거짓이나 참으로 말하지 않는다 | P5 가장자리 점검 · 오너 확인 전 |
+| 명세에 없음 | 폐기된(또는 로그인 사슬이 죽은) 토큰이 요청한 도는 출시 잡의 75 | 정의 없음 | 다음 시도를 받지 않고 `cancelled`(`release_right_withdrawn`)로 끝난다. 뿌리 토큰을 폐기한 경우와 같다 | 폐기는 도는 시도를 건드리지 않지만 앞으로의 시작은 막는다. 정당한 출시가 일시 실패하면 다시 예약해야 할 수 있다 | P6 재확인 · 아스트라와 논의해 선 조치 · 오너 확인 전 |
+| 명세와 다름 | `jobs.release_auth` 의 `via` 값 | `"grant"` · `"admin"`(§4.4) | 권한을 거두는 순간 걸리는 도는 잡은 `"withdrawn"` 으로 바뀐다(키 넷과 나머지 값은 그대로) | 거둔 뒤 다시 로그인하거나 권한을 다시 줘도 그 잡은 다음 시도를 받지 않아야 한다. 서버 안에서만 쓰는 값이고 표 · 열은 그대로다 | P6 재확인 · 오너 답 2026-12-23 「폐기 순간에 막는다 (Recommended)」 |
+
+마지막 줄은 오너의 답을 따랐다. 오너는 2026-12-23 에 「폐기 순간에 막는다 (Recommended)」 를 골랐다. 권한을 거두는 순간 걸리는 도는 출시 잡은 `release_auth.via` 가 `"withdrawn"` 이 된다. 그 뒤 다시 로그인하거나 권한을 다시 줘도 그 잡은 75 로 끝난 뒤 다음 시도를 받지 않는다. §4.4 는 `via` 를 `"grant"|"admin"` 둘로만 적었으므로 이 값은 명세와 다르다. §4.4 의 본문은 고치지 않고 이 줄로 차이를 남긴다.
+
+#### 남긴 지적
+
+고치지 않고 남긴 것이다. 높음은 없다.
+
+| # | 지적 | 등급 | 왜 남겼나 | 어디로 |
+|---|---|---|---|---|
+| 1 | 브라우저의 부모가 폐기가 아니라 다시 로그인해 비밀이 바뀌면 그 아래 브라우저가 건 시작 전 예약이 남는다. 도는 잡의 다음 시도는 막힌다(시험으로 잠금) | medium | 폐기가 아니어서 결정 794 의 범위 밖이다 | 후속 |
+| 2 | 로그인 사슬을 따라갈 수 없는 도는 잡이 관계없는 토큰 폐기의 `running` 목록에 함께 나온다 | low | 닫힌 쪽 동작이고 정상 데이터에서는 생기지 않는다 | 후속 |
+| 3 | 이미 거둠 표시가 된 도는 잡은 나중의 `revoke-grant` 보고에 다시 나오지 않는다 | low | 그 잡은 이미 다음 시도를 받지 않는다 | 후속 |
+| 4 | 명세 §4.4 는 `via` 를 `grant` · `admin` 둘로만 적는다 | low | 명세는 머지 뒤 §13 에만 적는다 | 이 절. 위 표의 마지막 줄이 적는다 |
+| 5 | `POST /jobs` 가 「지금 어느 프로파일의 golive 역할도 아닌 프리셋」 의 `mode=release` 를 막지 않는다 | low | 이 PR 전부터 있던 동작이고 명세 범위 밖이다 | 후속 |
+| 6 | `docs/release-contract.md` 에 폐기 범위를 말하는 절이 없다. 한국어 거울에도 그 구역이 없다 | low | 정본은 `docs/configuration.md` 와 CHANGELOG 다 | 후속 |
+| 7 | `delete_token_row` 뒤에 남는 `login_parent` 표식이 다시 쓰인 이름에 잘못 읽힐 수 있는지 | unknown | 그런 표식을 만드는 길을 찾지 못했다 | 후속 |
+
+### PR B (#405)
+
+| 표시 | 무엇 | 명세가 말한 것 | 지은 것 | 까닭 | 어디서 정했나 |
+|---|---|---|---|---|---|
+| 명세에 없음 | `rcm token add --release` 의 출력 | 정의 없음 | stderr 에 `it can go live for: <repos>` 한 줄을 더 찍는다 | 무엇을 줬는지 바로 보인다 | 구현 판단(§4.8) |
+| 명세에 없음 | 권한을 거둘 때의 줄 | 정의 없음 | `cancelled go-live job(s) #a #b (not started)`, 도는 잡마다 `still running: #N — rcm cancel N stops it`. 건드린 잡이 없으면 찍지 않는다 | 무엇이 취소됐고 무엇이 남았는지 알린다 | 구현 판단(§4.8) |
+| 명세에 없음 | 이름을 모를 때의 명령 예 | 정의 없음 | plan 줄과 403 힌트 모두 이름 자리에 `<token>` 을 쓴다(whoami 가 실패했거나 이름이 규칙에 안 맞을 때). 문장의 주어는 `this token` 이다 | 지어낸 이름을 쓰지 않고 복사할 수 없는 명령도 만들지 않는다 | 구현 판단(§4.7) |
+| 명세에 없음 | worker 토큰의 plan 줄 | 정의 없음 | grant 명령 없이 `this token cannot go live for <repo>` 만 찍는다 | store 가 거절할 명령을 권하지 않는다 | P3 지적 |
+| 명세에 없음 | plan 파일이 없는 갈래 | 정의 없음 | 출시할 수 없으면 cannot 줄을 stderr 에 한 번 찍는다 | 그 갈래에는 stdout 의 plan 줄이 없다 | P3 지적 |
+| 명세에 없음 | grant 거절 문구 | 정의 없음 | 브라우저 토큰 거절에 부모 토큰의 실제 이름을 넣고 없는 토큰 · 폐기된 토큰 거절에 `see rcm token list` 를 붙인다 | 다음에 할 일을 알린다 | P3 지적 |
+| 명세에 없음 | 설정 파일 없이 돈 `rcm token list` | 정의 없음 | grant 에 `(not configured)` · `(url changed)` 를 붙이지 않고 `release:<repo>` 만 보인다 | 읽지 않은 설정에 대해 단정하지 않는다 | P3 지적 |
+| 명세와 다름 | `revoke-grant` 의 도움말과 문서 | 「그 토큰의 출시 잡」 | 「그 저장소에서 그 grant 로 건, 시작 전 출시 잡」 | 실제 동작이 그렇다. 동작은 바뀌지 않았다 | P3 지적 |
+| 명세와 다름 | 알림 예의 훅 | `echo` | `curl` 로 실제로 보내는 꼴 | 서버는 훅의 출력을 버린다 | P3 지적 |
+| 명세에 없음 | 되풀이한 `--release REPO` | 정의 없음 | 한 번으로 친다 | 같은 권한을 두 번 적지 않는다 | 구현 판단 |
+| 명세와 다름 | GL27 의 방식 | 훅 프로세스 | 진짜 `Notifier.deliver` 에 환경을 적는 `run` 을 넣었다 | 프로세스 없이 같은 환경을 본다 | 구현 판단 |
+| 명세와 다름 | GL34 의 방식 | `JANITOR_SECONDS` 를 줄인 실제 루프 하나 | 시험이 둘이다. 하나는 주기를 줄인 진짜 `_janitor_loop` 를 스레드로 돌린다(서버 전체 기동은 아니다). 다른 하나는 `_drain_closed_by_cli()` 를 직접 두 번 부른다 | 루프의 배선과 두 바퀴째의 빈 결과를 따로 본다 | 구현 판단 |
+| 명세와 다름 | `docs/configuration.md` 의 알림 예 자리 | 목록 뒤의 블록 | **Notifications** 불릿 안의 이어지는 문단 | 그 불릿의 설명에 붙는다 | 구현 판단 |
+| 명세에 없음 | `already granted` · `renewed` 로 끝난 `grant` | 정의 없음 | 설정을 바꿨는데 서버가 여전히 거절하면 `rcm reload` 를 하라는 한 줄을 stderr 에 더한다. 처음 주는 `granted` 에는 없다 | 설정의 url 만 바꾸고 reload 하지 않으면 안내가 제자리를 돌았다 | P5 가장자리 점검 |
+| 명세에 없음 | 설정 파일 없이 돈 `grant` · `add --release` | 「설정에 그 저장소가 없다」 | 설정 파일을 찾지 못했다는 것과 `--config` 를 말한다 | 읽지 않은 설정에 대해 단정하지 않는다 | P3 지적 |
+
+#### 남긴 지적
+
+고치지 않고 남긴 것이다. 높음과 중간은 없다.
+
+| # | 지적 | 등급 | 왜 남겼나 | 어디로 |
+|---|---|---|---|---|
+| 1 | 설정의 url 을 바꾸고 reload 하지 않은 채 처음 주는 `grant` 는 `granted` 한 줄만 찍는다(reload 안내는 `already granted` · `renewed` 에만) | low | CLI 는 서버가 읽어 둔 url 을 알 길이 없다. 문서가 reload 를 먼저 하라고 말한다 | 후속 |
+| 2 | reload 안내 줄은 거절의 여러 원인 가운데 하나만 말한다 | low | 조건문으로 쓰여 거짓은 아니다 | 후속 |
+| 3 | 403 의 힌트가 브라우저 토큰에도 `grant` 를 권한다(브라우저 토큰은 부모의 권한을 따른다) | low | 서버가 주는 힌트 문구이고 명세의 문구 그대로다 | 후속 |
+| 4 | `rcm token list` 의 `paired from` 칸이 길면 `grants` 칸이 밀린다 | low | 표 너비는 이 PR 의 범위 밖이다 | 후속 |
+| 5 | plan `--json` 의 종료 코드를 권한 유무별로 견준 실기 확인이 없다 | unknown | 단위 시험은 있다 | 후속 |
+
+### PR C (#406)
+
+| 표시 | 무엇 | 명세가 말한 것 | 지은 것 | 까닭 | 어디서 정했나 |
+|---|---|---|---|---|---|
+| 명세와 다름 | GL24 가 보는 버튼의 자리 | 같은 버전 페이지에서 새 버전 · 초안 버리기 · 비밀 버튼 | 새 버전과 초안 버리기는 버전 목록 화면에서 본다 | 버전 페이지에는 그 버튼들이 없다 | 구현 판단 |
+| 명세와 다름 | `goliveCtx` 가 넘기는 값 | `canRelease` 하나 | `canRelease` 와 `repo` | 거절 이유 문구가 저장소 이름을 말한다 | 구현 판단 |
+| 명세와 다름 | `verifyToken` 이 담는 `release` | 배열 그대로 | 문자열 항목만 거른 배열 | 저장소 이름과 바로 비교하는 값이다(닫힌 쪽) | 구현 판단 |
+| 명세와 다름 | GL26 (a) 의 403 이 나오는 곳 | 진짜 출시 라우트 | 권한은 진짜 서버에서 거두고 403 은 스토어 탭 스텁이 서버와 같은 본문으로 낸다 | 브라우저 시험은 스토어 탭 호출을 스텁으로 갈아 끼운다 | 구현 판단 |
+| 명세와 다름 | GL24 의 비밀 버튼 | 같은 버전 페이지 | 그 버튼이 있는 화면(설정이 덜 된 관문 화면)에서 본다 | 버전 페이지에는 그 버튼이 없다 | 구현 판단 |
+| 명세에 없음 | 403 과 409 토스트의 문구 | §4.9 는 `golive.why.grant` 만 정했다 | `error.release_grant_required` 와 `error.role_not_configured` 를 두 언어로 더했다 | 한국어 화면에 서버의 영어 문장이 나오던 것을 고쳤다 | P3 지적 |
+| 명세에 없음 | 권한이 지워지는 순간의 화면 | §4.9 는 지우는 자리만 정했다 | 지운 직후에 스토어 화면을 다시 그린다. 출시 403 을 받으면 권한을 다시 읽기 전에 보내기를 닫는다 | 새 토큰이 확인되기 전이나 다시 읽기가 실패했을 때 버튼이 켜진 채 보이던 것을 고쳤다 | P3 지적, 결정 827 |
+| 명세와 다름 | i18n 키 `golive.why.admin` | 쓰는 곳이 없어지면 지울 수 있다 | 남겼다 | 다른 PR 과 같은 파일을 더하기만 하기로 했다 | 명세 §5 |
+| 명세에 없음 | `#/moved/` 로 옮겨 온 토큰을 받을 때 · 401 로 토큰을 잊을 때 | 정의 없음 | 앞 토큰의 이름과 출시 권한을 먼저 지우고 거절된 그 토큰의 늦은 whoami 답만 버린다(다른 토큰의 확인은 버리지 않는다) | 확인하지 않은 토큰에 켜진 보내기 버튼을 보이지 않는다 | P5 가장자리 점검 |
+| 명세에 없음 | 이유 줄의 긴 저장소 이름 | 정의 없음 | `style.css` 에 줄바꿈 규칙 한 줄 | 390px 에서 영역을 넘었다. 이 PR 의 범위 밖 파일이라 범위 정정을 받아들였다 | P3 지적 |
+
+#### 남긴 지적
+
+고치지 않고 남긴 것이다. 높음과 중간은 없다.
+
+| # | 지적 | 등급 | 왜 남겼나 | 어디로 |
+|---|---|---|---|---|
+| 1 | 같은 토큰을 입력 창에 다시 넣었는데 그 토큰이 401 을 받으면 창이 「확인 중」 에 머문다 | low | 거절된 그 토큰의 확인을 버린다는 규칙의 결과이고 다시 누르면 풀린다 | 후속 |
+| 2 | 다른 탭이 토큰을 지우면 입력 창에서 확인 중이던 새 토큰의 답이 버려진다 | low | 좁은 시간 창이고 출시 단추는 닫힌 채다 | 후속 |
+| 3 | 새로 친 토큰의 확인이 네트워크 오류로 끝나면 그 토큰이 저장되지 않는다. 그래서 페이지를 다시 열면 앞 토큰으로 돌아간다 | low | 이 PR 전부터 있던 동작이다 | 후속 |
+| 4 | 401 이 거절된 토큰의 확인만 버리게 하는 조건문과 `style.css` 한 줄에 변이가 없다(시험은 있다) | low | 시험이 그 규칙을 잠근다 | 후속 |
+| 5 | CHANGELOG 의 #406 문장을 잠그는 문서 시험이 없다 | low | 동작은 Chrome 시험이 잠근다 | 후속 |
+
+### 묶음 전체
+
+| 표시 | 무엇 | 명세가 말한 것 | 지은 것 | 까닭 | 어디서 정했나 |
+|---|---|---|---|---|---|
+| 명세와 다름 | 머지 순서 | A, B, C(§5 · §6 11번) | A(#404) → C(#406) → B(#405) | C 의 검사가 먼저 초록이 됐다. B 와 C 는 겹치는 레지스트리 파일만 공유한다 | 메인 세션(머지 단계) |
+
+실기 확인(P4)에는 `scripts/acceptance` 스크립트와 `docs/acceptance/reports/` 보고서가 없다. 명세에 `(live)` 행이 없기 때문이다. 대신 검증자 둘이 각자의 시험 서버에서 CLI 행 아홉과 웹 행 여덟을 돌렸고 모두 PASS 였다. 기록은 각 PR 의 `verify-round: … stage=P4` 댓글에 있다.
