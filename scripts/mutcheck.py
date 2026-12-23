@@ -33673,6 +33673,18 @@ MUTANTS = (
             "test_gap1_already_granted_after_an_unreloaded_url_change_says_to_reload",
         ),
     ),
+    Mutant(
+        # 알림이 (잡, 규칙) 행을 선점하지 않는다 — 서버가 꺼진 동안 CLI 가 거둔 잡을 시작 훑기와
+        # 우편함 비우기가 한 번씩, 훅을 두 번 부른다(P5 GAP 2)
+        name="m19-restart-notify-sends-twice",
+        path="src/remote_ci_monitor/notify.py",
+        old="            if not self.store.claim_notification(job.id, rule.name, now):\n",
+        new="            if False:\n",
+        tests=(
+            "tests/test_token_grant_cli_m19.py::"
+            "test_gap2_a_cancel_made_while_the_server_was_down_is_announced_once_after_it_starts",
+        ),
+    ),
 )
 
 

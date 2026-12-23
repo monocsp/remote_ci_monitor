@@ -1279,6 +1279,81 @@ def test_gl34_the_real_janitor_loop_delivers_a_cancel_made_by_another_process(
     assert hooked[0]["RCM_STATE"] == "cancelled"
 
 
+def test_gap2_a_cancel_made_while_the_server_was_down_is_announced_once_after_it_starts(
+    cg, capsys, monkeypatch
+):
+    """GAP 2 (P5, restart recovery) — 서버의 알림과 janitor 가 돌지 않는 동안 CLI 가 출시 예약을
+    거둔다. 그 뒤 서버가 뜨면 두 길이 같은 잡을 본다. Notifier 의 시작 훑기
+    (`list_unnotified_finished`)가 훅을 부르고, janitor 의 우편함 비우기가 같은 잡을 발행한다.
+    `claim_notification` 이 둘째를 막아 훅은 정확히 한 번이고 우편함 행은 비워진다.
+
+    순서는 실제 서버와 같게 둔다. 시작 훑기가 끝난 뒤에 janitor 의 첫 바퀴가 돈다(실제로는 5초
+    뒤). 바퀴는 GL34 처럼 `stop.wait()` 횟수로 세고 진짜로 자지 않는다. 벽시계 상한은 실패를
+    빨리 보이려는 것뿐이다."""
+    import remote_ci_monitor.server as server_mod
+
+    monkeypatch.setattr(server_mod, "JANITOR_SECONDS", 0.05)
+    hooked: list[dict[str, str]] = []
+
+    def hook(argv, **kw):
+        hooked.append(dict(kw["env"]))
+        return subprocess.CompletedProcess(argv, 0)
+
+    job_id = booking(cg, "macbook", "1.0.1")
+    # 서버가 꺼진 동안: 알림 스레드도 janitor 도 없다
+    code, out, err = token(capsys, cg, "revoke-grant", "macbook", "release", "--repo", "app")
+    assert code == 0, err
+    assert cg.store.get_job(job_id).state == "cancelled"
+    assert cg.store.closed_by_cli_pending() == [job_id]
+
+    notifier = notifier_for(
+        cg, {"name": "cancelled", "on": ["cancelled"], "argv": ["/bin/true"]}, hook
+    )
+    scanned = threading.Event()
+    real_scan = notifier.scan
+
+    def scan() -> int:
+        try:
+            return real_scan()
+        finally:
+            scanned.set()
+
+    sent: list[int] = []  # 그 잡에 대해 `deliver` 가 돌려준 수 — 실행한 규칙 수
+    twice = threading.Event()
+    real_deliver = notifier.deliver
+
+    def deliver(job) -> int:
+        n = real_deliver(job)
+        if job.id == job_id:
+            sent.append(n)
+            if len(sent) >= 2:
+                twice.set()
+        return n
+
+    monkeypatch.setattr(notifier, "scan", scan)
+    monkeypatch.setattr(notifier, "deliver", deliver)
+    counter = RoundCounter()
+    monkeypatch.setattr(cg.app, "stop", counter)
+    loop = threading.Thread(target=cg.app._janitor_loop, name="gap2-janitor", daemon=True)
+    notifier.start()
+    try:
+        assert scanned.wait(GL34_DEADLINE), "the start scan never ran"
+        assert [h["RCM_JOB_ID"] for h in hooked] == [str(job_id)]  # 시작 훑기가 보냈다
+        loop.start()
+        # 우편함 비우기가 발행한 job_finished 를 알림 스레드가 받아 `deliver` 를 다시 부른다
+        assert twice.wait(GL34_DEADLINE), (sent, cg.store.closed_by_cli_pending())
+    finally:
+        counter.set()
+        if loop.is_alive():
+            loop.join(GL34_DEADLINE)
+        notifier.stop()
+    assert not loop.is_alive()
+    assert sent == [1, 0], sent  # 둘째는 claim 이 막았다
+    assert [h["RCM_JOB_ID"] for h in hooked] == [str(job_id)], hooked
+    assert hooked[0]["RCM_STATE"] == "cancelled"
+    assert cg.store.closed_by_cli_pending() == []
+
+
 # ── 변이(GL39 · docs/m19-workplan.md §7 「더할 변이」의 B 행) ────────────────────────────
 
 
