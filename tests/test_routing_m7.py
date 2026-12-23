@@ -1093,7 +1093,7 @@ def test_pk60_an_old_database_opens_with_the_same_version_and_counts(tmp_path):
             assert counts(again) == before
         finally:
             again.close()
-        assert before["version"] == 27 and before["events"] > 0
+        assert before["version"] == 28 and before["events"] > 0  # M19 가 올렸다
     finally:
         s.close()
 

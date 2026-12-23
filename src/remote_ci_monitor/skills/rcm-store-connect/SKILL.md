@@ -433,6 +433,25 @@ failed check; do not paper over it. Run the snippets in **bash** (zsh aborts on 
     three lists is non-empty.
     Do not commit; tell the owner which files to commit (never the secrets folder or `build/`).
 
+## Going live from a project skill
+
+This skill never goes live, but the project's own release skill may ask for a release later. Going
+live takes an admin token or a client token the owner granted release for that repository
+(`rcm token grant <name> release --repo <repo>` on the server). A project skill finds out first,
+before it asks anyone for a build number, by reading `can_release` from the plan:
+
+```sh
+rcm release golive <repo> --build-name <x> --platform both --plan --json
+```
+
+- `true` — this token can go live for the repository. Show the plan, ask a person for the approved
+  build number and send the release.
+- `false` — say "this computer cannot go live for <repo>" before asking for any number, and show
+  why from `can_release_why`: `release_grant_required` means the owner grants it on the server,
+  `role_not_configured` means the server's release profile must be fixed first.
+- `null` — an older rcm server that does not say. Ask and send as before, and show the server's
+  refusal as it is.
+
 ## Done means
 
 - `rcm_candidate.py … --check` exits 0 and shows `release <repo>` as `ok` or `warn` with only the

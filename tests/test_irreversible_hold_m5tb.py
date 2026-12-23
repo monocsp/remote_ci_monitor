@@ -141,8 +141,8 @@ def test_rl24_a_v25_database_migrates_to_v26_and_keeps_every_job(tmp_path):
     c.close()
     s = Store(path)
     try:
-        assert DB_VERSION == 27  # v27(M5t-c)은 tokens 에만 열을 더한다
-        assert s.user_version() == 27  # v25 → v26 → v27
+        assert DB_VERSION == 28  # v27(M5t-c)은 tokens 에, v28(M19)은 jobs 끝에 하나
+        assert s.user_version() == 28  # v25 → v26 → v27 → v28
         after = {
             r["id"]: (r["state"], r["summary"], r["worker_name"])
             for r in s._conn().execute("SELECT * FROM jobs")
@@ -170,7 +170,9 @@ def test_rl24_new_database_has_the_v26_tables_and_columns(tmp_path):
     s = Store(tmp_path / "rcm.db")
     try:
         cols = [r[1] for r in s._conn().execute("PRAGMA table_info(jobs)")]
-        assert tuple(cols[-len(V26_JOB_COLUMNS) :]) == V26_JOB_COLUMNS
+        # v28(M19)의 `release_auth` 하나가 그 뒤 맨 끝이다
+        assert tuple(cols[-len(V26_JOB_COLUMNS) - 1 : -1]) == V26_JOB_COLUMNS
+        assert cols[-1] == "release_auth"
         sess = [r[1] for r in s._conn().execute("PRAGMA table_info(worker_sessions)")]
         assert sess == [
             "id",

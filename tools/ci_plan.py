@@ -2,7 +2,7 @@
 """rcm-ci 가 무엇을 돌릴지 정한다 — 이미 시험한 파일은 다시 시험하지 않는다.
 
   python tools/ci_plan.py [--repo PATH] [--head SHA] [--slug OWNER/REPO] [--context rcm/ci]
-                          [--creator LOGIN] [--max-age-days 7] [--limit 30]
+                          [--creator LOGIN] [--max-age-days 7] [--limit 30] [--anonymous]
 
 stdout 에 네 줄을 쓰고 0 으로 끝난다.
 
@@ -44,9 +44,11 @@ stdout 에 네 줄을 쓰고 0 으로 끝난다.
 두 커밋의 파일은 `git diff-tree` 가 아니라 `git ls-tree` 목록 둘을 여기서 비교한다. diff 는 설정
 (`diff.relative`)과 `.gitmodules`(`ignore = all`)로 파일을 숨길 수 있다.
 
-GitHub 은 `gh api` 로 묻고 토큰은 부른 쪽의 환경 그대로다. 차이가 `reuse` 나 `docs` 감인 조상만
-묻는다. 코드를 고친 커밋은 요청 없이 `full` 이다. 시험은 `main()` 에 가짜 `statuses` 와 `now` 를
-넣는다.
+GitHub 은 `gh api` 로 묻고 토큰은 부른 쪽의 환경 그대로다. `--anonymous` 는 같은 주소를 `urllib` 로
+묻는다 — `gh` 도 토큰도 쓰지 않고 `Authorization` 도 보내지 않으며 리다이렉트를 따라가지 않는다.
+무엇이든 틀리면 `full` 이고, 초록의 판정(올린 사람 · 설명의 꼴 · 7일)은 같은 `verdict` 다.
+차이가 `reuse` 나 `docs` 감인 조상만 묻는다. 코드를 고친 커밋은 요청 없이 `full` 이다.
+시험은 `main()` 에 가짜 `statuses` 와 `now` 를 넣는다.
 
 이 파일 하나만 임시 폴더에 복사해 `--repo` 로 써도 된다. 스크립트는 origin/dev 의 것을 꺼내 쓴다.
 PR 이 고친 도구로 자기를 판정하지 못하게 하려는 것이다.
@@ -58,19 +60,39 @@ from __future__ import annotations
 
 import argparse
 import ast
+import http.client
 import json
 import math
 import os
 import re
 import subprocess
 import sys
+import threading
+import time
 import traceback
+import urllib.error
+import urllib.request
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any, NamedTuple
 
 GIT_TIMEOUT = 60.0
 GH_TIMEOUT = 60.0
+#: 토큰 없이 공개 상태를 읽는 길(`--anonymous`). 주소는 모듈 상수 하나이고 환경 변수로 바꿀 수 없다
+PUBLIC_API = "https://api.github.com"
+#: 읽기 하나(연결 · 머리글 · 몸 전부)의 마감. 소켓 한 번의 시간 초과가 아니다
+PUBLIC_TIMEOUT = 60.0
+#: 한 계획(이 도구 프로세스 하나)의 익명 읽기 전부가 나눠 쓰는 시간 — 첫 읽기를 시작한 때부터 센다
+PUBLIC_TOTAL_TIMEOUT = 120.0
+#: 마감을 넘겨 버려진 스레드의 소켓은 마감보다 이만큼 더 기다린다 — 마감은 소켓이 아니라 바깥이 건다
+PUBLIC_SOCKET_GRACE = 5.0
+PUBLIC_CHUNK = 64 * 1024
+#: 한 번에 묻는 상태의 수. 이만큼 오면 뒤가 잘렸을 수 있다(쪽을 넘겨 읽지는 않는다)
+PUBLIC_PER_PAGE = 100
+PUBLIC_MAX_BYTES = 4 * 1024 * 1024
+PUBLIC_SHA_RE = re.compile(r"[0-9a-f]{40}")
+#: 요청 주소에 들어가는 이름이라 ASCII 만 받고, 점뿐인 저장소 이름(`.` · `..`)은 받지 않는다
+PUBLIC_SLUG_RE = re.compile(r"[A-Za-z0-9_-]+/(?!\.+\Z)[A-Za-z0-9._-]+")
 REASON_MAX = 120
 DEV_REF = "refs/remotes/origin/dev"
 MUTCHECK = b"scripts/mutcheck.py"
@@ -538,6 +560,118 @@ def gh_statuses(slug: str) -> Callable[[str], Any]:
     return read
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """리다이렉트를 따라가지 않는다 — 3xx 는 HTTPError 로 올라와 「거절」이 된다."""
+
+    def redirect_request(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+
+def _anonymous_get(request: urllib.request.Request, timeout: float) -> Any:
+    """요청 하나를 보내 몸을 읽고 JSON 으로 푼다. 틀리면 Unknown. 마감은 부르는 쪽이 바깥에서 건다.
+
+    `timeout` 은 소켓 한 번의 시간 초과일 뿐이다(마감이 아니다). 몸은 조각으로 읽어 크기를 센다 —
+    `read(n)` 은 n 바이트가 찰 때까지 돈다."""
+    parts: list[bytes] = []
+    size = 0
+    try:
+        opener = urllib.request.build_opener(_NoRedirect)
+        with opener.open(request, timeout=timeout) as response:
+            if response.status != 200:
+                raise Unknown(f"GitHub 이 거절했다(HTTP {response.status})")
+            while True:
+                chunk = response.read1(PUBLIC_CHUNK)
+                if not chunk:
+                    break
+                size += len(chunk)
+                if size > PUBLIC_MAX_BYTES:
+                    raise Unknown("GitHub 의 답이 너무 크다")
+                parts.append(chunk)
+    except urllib.error.HTTPError as error:
+        said = "답하지 않았다" if error.code >= 500 else "거절했다"
+        raise Unknown(f"GitHub 이 {said}(HTTP {error.code})") from None
+    except TimeoutError:
+        raise Unknown("GitHub 이 답하지 않았다(시간 초과)") from None
+    except urllib.error.URLError as error:
+        if isinstance(error.reason, TimeoutError):
+            raise Unknown("GitHub 이 답하지 않았다(시간 초과)") from None
+        raise Unknown(f"GitHub 이 답하지 않았다({type(error).__name__})") from None
+    except (OSError, http.client.HTTPException) as error:
+        raise Unknown(f"GitHub 이 답하지 않았다({type(error).__name__})") from None
+    try:
+        listed = json.loads(b"".join(parts))
+    except (ValueError, RecursionError):
+        raise Unknown("GitHub 의 답을 읽을 수 없다") from None
+    # 최신순으로 오는 한 쪽이 가득 차면 더 있을 수 있다 — 초록이 뒤에 묻혔는지 모르니 모름이다
+    if isinstance(listed, list) and len(listed) >= PUBLIC_PER_PAGE:
+        raise Unknown("상태가 너무 많아 한 쪽에 다 읽을 수 없다")
+    return listed
+
+
+def public_statuses(slug: str, clock: Callable[[], float] = time.monotonic) -> Callable[[str], Any]:
+    """gh 도 토큰도 없이 공개 저장소의 상태를 읽는다. 무엇이 틀려도 Unknown 이다.
+
+    목록을 거르지 않고 그대로 돌려준다 — 누가 올렸는지 · 어떤 설명인지는 `verdict` 가 본다.
+
+    인증 없는 답은 GitHub 이 `max-age=60` 으로 캐시해서 주므로 최대 1분 묵은 것일 수 있다
+    (`Cache-Control: no-cache` 를 보내지만 중간 캐시가 무시해도 그대로다). 방금 올라온 초록을 못
+    보면 `full` 이 되지만, 1분 안에 올라온 실패는 못 보고 그 전의 초록을 읽을 수 있다.
+
+    시간에는 두 겹의 마감이 있다. 읽기 하나는 연결 · 머리글 · 몸을 합쳐 `PUBLIC_TIMEOUT` 초 안에
+    끝나야 하고, 한 계획(이 도구 프로세스 하나)의 읽기 전부는 첫 읽기를 시작한 때부터
+    `PUBLIC_TOTAL_TIMEOUT` 초를 나눠 쓴다. 다 쓰면 다음 읽기는 요청 없이 Unknown 이다.
+    마감은 읽는 쪽 바깥에서 건다 — 요청과 읽기는 읽기마다 새 데몬 스레드에서 돌고 부른 쪽은
+    그 스레드를 마감까지만 기다린다. 소켓의 시간 초과나 우리가 읽는 사이의 시계 확인은
+    `http.client` 안에서 한 바이트씩 흘리는 상태 줄 · 머리글을 끊지 못하기 때문이다. 마감을 넘기면
+    그 스레드의 결과는 버린다: 결과는 읽기마다 따로 둔 곳에 담기므로 늦게 온 답이 다음 읽기에
+    섞이지 않는다. 버려진 스레드는 소켓 시간 초과(마감 + `PUBLIC_SOCKET_GRACE`)에 스스로 끝난다.
+    `clock` 은 단조 시계다.
+    """
+    first_read: list[float] = []
+
+    def read(sha: str) -> Any:
+        if not PUBLIC_SLUG_RE.fullmatch(slug) or not PUBLIC_SHA_RE.fullmatch(sha):
+            raise Unknown("GitHub 에 물을 주소를 만들 수 없다")
+        started = clock()
+        if not first_read:
+            first_read.append(started)
+        budget_end = first_read[0] + PUBLIC_TOTAL_TIMEOUT
+        if started >= budget_end:
+            raise Unknown("GitHub 이 답하지 않았다(시간 초과: 이번 실행의 읽기 시간을 다 썼다)")
+        deadline = min(started + PUBLIC_TIMEOUT, budget_end)
+        # 토큰은 어떤 환경 변수에 있어도 보내지 않는다 — 익명으로 묻는 것이 이 길의 뜻이다
+        request = urllib.request.Request(
+            f"{PUBLIC_API}/repos/{slug}/commits/{sha}/statuses?per_page={PUBLIC_PER_PAGE}",
+            headers={
+                "Accept": "application/vnd.github+json",
+                "X-GitHub-Api-Version": "2022-11-28",
+                "User-Agent": "rcm-ci-plan",
+                # 인증 없는 답은 `max-age=60` 으로 캐시되어 온다 — 캐시를 건너뛰게 묻는다
+                "Cache-Control": "no-cache",
+            },
+        )
+        box: dict[str, Any] = {}  # 이 읽기의 결과만 담는다 — 스레드와 나누는 유일한 곳
+
+        def work() -> None:
+            try:
+                box["listed"] = _anonymous_get(request, deadline - started + PUBLIC_SOCKET_GRACE)
+            except Unknown as error:
+                box["error"] = error
+            except Exception as error:  # 무엇이 틀려도 Unknown 이다
+                box["error"] = Unknown(f"GitHub 이 답하지 않았다({type(error).__name__})")
+
+        worker = threading.Thread(target=work, daemon=True)
+        worker.start()
+        worker.join(timeout=max(0.0, deadline - clock()))
+        if "error" in box:
+            raise box["error"]
+        if "listed" in box:
+            return box["listed"]
+        raise Unknown("GitHub 이 답하지 않았다(시간 초과)")
+
+    return read
+
+
 # ── 진입점 ────────────────────────────────────────────────────────────────────
 
 
@@ -554,7 +688,8 @@ def _parser() -> argparse.ArgumentParser:
         "passed), `docs` (only documents changed since a green ancestor) or `full`. Anything "
         "unknown is `full`.",
         epilog="prints plan=, green=, reason= and since= and exits 0; exit 2 is a usage error. "
-        "Token: whatever gh uses in the caller's environment (GH_TOKEN).",
+        "Token: whatever gh uses in the caller's environment (GH_TOKEN). "
+        "With --anonymous no token is used.",
     )
     ap.add_argument("--repo", default=".", help="path of the git checkout (default: .)")
     ap.add_argument("--head", default="HEAD", help="the commit to plan for (default: HEAD)")
@@ -565,6 +700,12 @@ def _parser() -> argparse.ArgumentParser:
         "--max-age-days", type=float, default=7.0, help="how old the last full run may be"
     )
     ap.add_argument("--limit", type=int, default=30, help="how many ancestors to look at")
+    ap.add_argument(
+        "--anonymous",
+        action="store_true",
+        help="read the public statuses without gh or a token (GitHub allows 60 such requests "
+        "an hour per address); any failure is `full`",
+    )
     return ap
 
 
@@ -610,7 +751,8 @@ def main(
     except SystemExit as stop:
         return 2 if stop.code else 0  # --help 는 0 이지만 네 줄이 없으니 부른 쪽은 full 로 본다
     try:
-        plan = make_plan(args, statuses or gh_statuses(args.slug), now or datetime.now(UTC))
+        read = statuses or (public_statuses if args.anonymous else gh_statuses)(args.slug)
+        plan = make_plan(args, read, now or datetime.now(UTC))
     except Unknown as why:
         plan = Plan("full", "", f"모름: {why}")
     except Exception as error:  # 도구의 결함도 「모름」이다

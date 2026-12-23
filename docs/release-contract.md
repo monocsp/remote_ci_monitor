@@ -436,7 +436,8 @@ that have run instead of a declared list of stages — so it shows no percentage
 ## 6. Rules the page enforces regardless of project
 
 - **Nothing goes live on approval by itself. A release runs only when a person asks for it with the version, the build number and a time.** Nothing watches for an approval in order to go live. The one way to go live is the
-  version page's «Schedule go-live» area (`golive`, `mode = release`, admin token): it opens only
+  version page's «Schedule go-live» area (`golive`, `mode = release`, an admin token, or a client
+  token granted release for that repository): it opens only
   for a platform whose `status.json` says `approved`, runs the read-only golive plan first, and
   takes now or a time plus the approved build number a person types. `POST /jobs` refuses that mode
   (409 `release_route_required`). Play has no API to publish a held release, so the project's go-live script publishes through a browser or asks a person. The page says the first two sentences in a fixed line: on

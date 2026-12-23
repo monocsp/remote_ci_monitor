@@ -1463,7 +1463,10 @@ ANSWER_SHAPES: dict[str, Shape] = {
             ),
         },
     ),
-    "/api/whoami": Shape((dict,), {"name": _STR, "kind": _req(_NAME), "admin": _BOOL}),
+    # `release` 는 출시할 수 있는 저장소 이름들(M19 결정 811) — 모양만 보고 판정에는 쓰지 않는다
+    "/api/whoami": Shape(
+        (dict,), {"name": _STR, "kind": _req(_NAME), "admin": _BOOL, "release": _NAMES}
+    ),
     "/worker/spec": Shape(
         (dict,),
         {

@@ -154,6 +154,20 @@ cargo 의 대상 폴더(`CARGO_TARGET_DIR`)는 동시에 도는 자리(`-j` 의 
   M5s F — `m5s-golive-release-without-admin`: golive release 의 admin 검사를 뺌 ·
      `m5s-golive-retries-not-approved`: 2(미승인)에도 반복함
      (`docs/m5s-workplan.md` §4.5 · §7)
+  M19 A/B/C — golive 출시 권한(`docs/m19-workplan.md` §7): PR A 의 `m19-*` 열(문이 권한
+     판정을 안 봄 · grant 의 저장소 · 삽입 트랜잭션의 재확인 · 훑기의 holder · 75 뒤 권한 ·
+     url 해시 · 판 28 의 채우기 · 75 뒤 읽을 수 없는 출처 · 폐기가 그 토큰이 건 잡을 안 봄 ·
+     plan 답의 읽기 실패가 500) + 앵커만 고친
+     `m5s-golive-release-without-admin` · `pair-replace-two-statements`
+     + PR C 의 `m19-web-403-drops-token`: 웹의 출시 예약 영역이 403 에도 토큰을 지움(node)
+     + PR C 가장자리 점검의 `m19-web-whoami-release-opens`: whoami `release` 를 열린 쪽으로
+     읽음(node) · `m19-web-401-keeps-late-whoami`: 401 로 잊은 토큰을 늦은 whoami 가 되살림
+     + PR C 빈틈 재확인의 `m19-web-moved-keeps-old-name`: 옮겨 온 토큰 곁에 앞 토큰의 이름이 남음
+     · `m19-web-unverified-keeps-old-name`: 확인이 실패한 새 토큰 곁에 앞 토큰의 이름이 남음
+     + PR B 의 `m19-cli-missing-can-release-is-true`: plan 답에 `can_release` 가 없으면 CLI 가
+     참으로 읽음
+     + PR B 가장자리 점검의 `m19-cli-already-without-reload-line` 과 그 뒤의 빈틈 변이
+     + PR B 빈틈 재확인의 `m19-cli-no-config-refusal-spreads` · `m19-cli-null-can-release-is-false`
   M5o A — `m5o-*` 셋: 합류자 이름 검사 제거 · 업로드 중 치움 · 취소를 닫는 길이 새 잡 번호를
      잊음 (`docs/m5o-workplan.md` §7.2 · `docs/m5o-test-scenarios-a.md`)
   M5o B — `failure-summary-remote-old-text`(원격 finish 만 옛 `exit 1`) ·
@@ -426,6 +440,10 @@ RA = "tests/test_run_again_m11.py::"
 WR = "tests/test_worker_tree_routes_m11.py::"
 TC = "tests/test_tree_cache_m11.py::"
 HB = "tests/test_web_browser_handover.py::"
+LM = "tests/test_rcm_ci_linux_m16.py::"
+AM = "tests/test_rcm_ci_anonymous_m16.py::"
+PM = "tests/test_ci_plan_anonymous_m16.py::"
+QM = "tests/test_e2e_rcm_ci_pools_m16.py::"
 
 MUTANTS = (
     # ── M14 PR1 — rcm check --preset · --json (docs/m14-workplan.md §7.2) ──
@@ -2678,12 +2696,17 @@ MUTANTS = (
     ),
     # ── M5s PR F — golive 라우트 (docs/m5s-workplan.md §4.5 · §7) ──
     Mutant(
-        # golive release 의 admin 검사를 없앤다 — 클라이언트 토큰 하나로 출시를 걸 수 있다
+        # golive release 의 문을 없앤다 — 클라이언트 토큰 하나로 출시를 걸 수 있다. M19 PR A 가
+        # admin 검사를 권한 판정(`_golive_release_check`)으로 바꿔 새 줄에 다시 단다(이름 그대로)
         name="m5s-golive-release-without-admin",
         path="src/remote_ci_monitor/server.py",
-        old='        if not token.admin:\n            raise ApiError(403, "going live',
-        new='        if False:\n            raise ApiError(403, "going live',
-        tests=("tests/test_release_golive.py::test_release_needs_an_admin_token",),
+        old="        right, why = self._golive_release_check(token, repo)\n",
+        new="        right, why = None, None\n",
+        tests=(
+            "tests/test_release_golive.py::test_release_needs_an_admin_token",
+            "tests/test_release_grant_m19.py::"
+            "test_gl1_a_token_without_the_right_gets_403_with_or_without_a_plan",
+        ),
     ),
     Mutant(
         # 2(미승인)에도 반복한다 — golive 가 75 대신 2 로 승인을 기다리게 되고, 승인을 감시하는
@@ -10846,19 +10869,20 @@ MUTANTS = (
     ),
     Mutant(
         # --replace 를 폐기 + 바꾸기 두 문장으로 — 두 토큰이 함께 무효인
-        # 순간이 생긴다(PI19 b · 293)
+        # 순간이 생긴다(PI19 b · 293). M19 PR A 가 교체를 `_write()` 안으로
+        # 옮겨 들여쓰기가 네 칸 깊어졌다 — 같은 규칙을 새 줄에 다시 단다
         name="pair-replace-two-statements",
         path="src/remote_ci_monitor/store.py",
         old=(
-            "            cur = conn.execute(\n"
-            '                "UPDATE tokens SET sha256=?, pair_id=?, pool=?,'
+            "                cur = conn.execute(\n"
+            '                    "UPDATE tokens SET sha256=?, pair_id=?, pool=?,'
             ' paired_host=?, paired_addr=?, "\n'
         ),
         new=(
-            '            conn.execute("UPDATE tokens SET revoked_at=? WHERE name=?",'
+            '                conn.execute("UPDATE tokens SET revoked_at=? WHERE name=?",'
             " (_ts(now), name))\n"
-            "            cur = conn.execute(\n"
-            '                "UPDATE tokens SET sha256=?, pair_id=?, pool=?,'
+            "                cur = conn.execute(\n"
+            '                    "UPDATE tokens SET sha256=?, pair_id=?, pool=?,'
             ' paired_host=?, paired_addr=?, "\n'
         ),
         tests=("tests/test_pairing_server.py::test_pi19_b_replace_rewrites_the_row_in_one_update",),
@@ -32961,6 +32985,926 @@ MUTANTS = (
         old="    mode = stat.S_IMODE(st.st_mode) & 0o777  # mutcheck: m15-skills-mode-high-bits-kept\n",  # noqa: E501
         new="    mode = stat.S_IMODE(st.st_mode) & 0o7777\n",
         tests=("tests/test_skills_refresh_m15.py::test_rq70d_high_mode_bits_are_not_carried",),
+    ),
+    # ── M16 PR1 — rcm-ci.sh 의 Linux 길 (docs/m16-workplan.md §7.2) ──
+    Mutant(
+        # 도구가 모자란데 75 가 아니라 1 로 끝낸다 — 기기의 문제가 코드 실패로 읽힌다
+        name="m16-ci-tools-missing-exits-1",
+        path="scripts/ci/rcm-ci.sh",
+        old='  post error "rcm job ${RCM_JOB_ID:-?} unavailable at tools"\n  exit 75\n}',
+        new='  post error "rcm job ${RCM_JOB_ID:-?} unavailable at tools"\n  exit 1\n}',
+        tests=(LM + "test_lc21_a_missing_tool_ends_75_and_names_it",),
+    ),
+    Mutant(
+        # 모자란 도구 가운데 첫 것만 요약에 적는다
+        name="m16-ci-tools-names-not-listed",
+        path="scripts/ci/rcm-ci.sh",
+        old='cannot run rcm-ci here: $TOOLS_BAD"',
+        new='cannot run rcm-ci here: ${TOOLS_BAD%%, *}"',
+        tests=(LM + "test_lc21_every_missing_tool_of_a_stage_is_named",),
+    ),
+    Mutant(
+        # reuse 판도 node 와 python3.14 를 요구한다
+        name="m16-ci-tools-reuse-needs-full-tools",
+        path="scripts/ci/rcm-ci.sh",
+        old='[ "$PORTABLE" = 1 ] && [ "$PLAN" != reuse ]; then need_tools node',
+        new='[ "$PORTABLE" = 1 ]; then need_tools node',
+        tests=(LM + "test_lc21_a_missing_tool_ends_75_and_names_it",),
+    ),
+    Mutant(
+        # RCM_CI_PYTHON 이 가리키는 파일이 없으면 Linux 길로 돌아선다 — 준 값을 조용히 바꾼다
+        name="m16-ci-set-python-falls-back",
+        path="scripts/ci/rcm-ci.sh",
+        old='&& [ -z "${RCM_CI_PYTHON:-}" ]; then PORTABLE=1',
+        new='&& { [ -z "${RCM_CI_PYTHON:-}" ] || [ ! -e "$RCM_CI_PYTHON" ]; }; then PORTABLE=1',
+        tests=(LM + "test_lc25_a_given_interpreter_is_never_replaced",),
+    ),
+    Mutant(
+        # python3.11 의 부 판을 보지 않는다
+        name="m16-ci-python-minor-unchecked",
+        path="scripts/ci/rcm-ci.sh",
+        old='    python3.11) [ "$V1" -eq 3 ] && [ "$V2" -eq 11 ] ;;',
+        new="    python3.11) true ;;",
+        tests=(
+            LM + "test_lc26_the_wrong_python_minor_is_75",
+            LM + "test_lc44_preflight_says_the_found_and_the_needed_version",
+        ),
+    ),
+    Mutant(
+        # uname 을 보지 않고 RCM_CI_PYTHON 이 비면 Linux 길이다 — 맥미니가 Linux 길을 탄다
+        name="m16-ci-linux-path-also-on-darwin",
+        path="scripts/ci/rcm-ci.sh",
+        old='if [ "$UNAME_S" = Linux ] && [ -z',
+        new="if [ -z",
+        tests=(
+            LM + "test_lc33_lc39_no_python_given_is_still_the_mac_path_unless_uname_says_linux",
+        ),
+    ),
+    Mutant(
+        # Darwin 이 아니면 Linux 로 읽는다 — uname 이 실패한 기기가 Linux 길을 탄다
+        name="m16-ci-linux-path-when-uname-fails",
+        path="scripts/ci/rcm-ci.sh",
+        old='if [ "$UNAME_S" = Linux ] && [ -z',
+        new='if [ "$UNAME_S" != Darwin ] && [ -z',
+        tests=(
+            LM + "test_lc33_lc39_no_python_given_is_still_the_mac_path_unless_uname_says_linux",
+        ),
+    ),
+    Mutant(
+        # 도구 75 가 error 상태를 올리지 않는다 — 커밋이 pending 에 머문다
+        name="m16-ci-tools-error-not-posted",
+        path="scripts/ci/rcm-ci.sh",
+        old='  post error "rcm job ${RCM_JOB_ID:-?} unavailable at tools"\n',
+        new="",
+        tests=(LM + "test_lc48_a_tools_75_with_a_token_ends_on_error",),
+    ),
+    Mutant(
+        # 찾은 Chrome 을 RCM_CHROME 으로 내보내지 않는다
+        name="m16-ci-chrome-not-exported",
+        path="scripts/ci/rcm-ci.sh",
+        old='      export RCM_CHROME="$path"\n',
+        new='      RCM_CHROME="$path"\n',
+        tests=(LM + "test_lc46_chrome_is_found_by_name_and_exported",),
+    ),
+    Mutant(
+        # --preflight 가 아무 도구도 보지 않고 0 으로 끝난다
+        name="m16-ci-preflight-checks-nothing",
+        path="scripts/ci/rcm-ci.sh",
+        old="  need_tools python3.11 git gitleaks env node python3.14 cargo cc chrome\n",
+        new="  :\n",
+        tests=(LM + "test_lc44_preflight_names_the_one_missing_tool",),
+    ),
+    Mutant(
+        # 빌드 머신 길의 --preflight 가 한 줄도 말하지 않는다
+        name="m16-ci-preflight-mac-line-missing",
+        path="scripts/ci/rcm-ci.sh",
+        old='echo "rcm-ci preflight: build machine path: nothing to check here"; exit 0',
+        new="exit 0",
+        tests=(LM + "test_lc45_preflight_on_the_build_machine_path",),
+    ),
+    Mutant(
+        # Linux 길이 umask 를 걸지 않는다
+        name="m16-ci-umask-022-removed",
+        path="scripts/ci/rcm-ci.sh",
+        old="  umask 022\n",
+        new="",
+        tests=(LM + "test_lc23_umask_is_022_only_on_the_linux_path",),
+    ),
+    Mutant(
+        # umask 022 를 두 길 모두에 건다 — 빌드 머신의 파일 권한이 바뀐다
+        name="m16-ci-umask-on-mac-path",
+        path="scripts/ci/rcm-ci.sh",
+        old='if [ "$PORTABLE" = 1 ]; then\n  umask 022\n',
+        new='umask 022\nif [ "$PORTABLE" = 1 ]; then\n',
+        tests=(LM + "test_lc23_umask_is_022_only_on_the_linux_path",),
+    ),
+    Mutant(
+        # 토큰 없는 변이 시험 전용 판이 75 로 끝나지 않고 0 으로 끝난다
+        name="m16-ci-mutcheck-only-silent-green",
+        path="scripts/ci/rcm-ci.sh",
+        old=(
+            'if [ "$MUTCHECK_MODE" = only ] && [ "${RCM_TRIAL:-}" != 1 ]'
+            " && ! token >/dev/null; then"
+        ),
+        new="if false; then",
+        tests=(LM + "test_lc6_a_status_only_run_that_cannot_post_is_75",),
+    ),
+    Mutant(
+        # 시험 삼아 돌린 변이 전용 판도 토큰이 없으면 75 로 끝난다
+        name="m16-ci-trial-mutcheck-only-exits-75",
+        path="scripts/ci/rcm-ci.sh",
+        old='&& [ "${RCM_TRIAL:-}" != 1 ] && ! token >/dev/null; then',
+        new="&& ! token >/dev/null; then",
+        tests=(LM + "test_lc52_a_trial_status_only_run_without_a_token_is_still_0",),
+    ),
+    Mutant(
+        # Rust 를 건너뛰면 변이 시험이 돌아도 cargo 를 보지 않는다
+        name="m16-ci-tools-cargo-unchecked-when-mutcheck-runs",
+        path="scripts/ci/rcm-ci.sh",
+        old=(
+            'if [ "$RUST_SKIPPED" != 1 ] || [ "$MUTCHECK_MODE" = changed ]'
+            ' || [ "$MUTCHECK_MODE" = on ]; then need_tools cargo cc; fi'
+        ),
+        new='if [ "$RUST_SKIPPED" != 1 ]; then need_tools cargo cc; fi',
+        tests=(LM + "test_lc54_cargo_is_needed_whenever_mutcheck_runs",),
+    ),
+    Mutant(
+        # Chrome 이름 목록이 브라우저 시험의 목록과 어긋난다
+        name="m16-ci-chrome-names-drift",
+        path="scripts/ci/rcm-ci.sh",
+        old="CHROME_NAMES=(google-chrome google-chrome-stable chromium chromium-browser)\n",
+        new="CHROME_NAMES=(google-chrome google-chrome-stable chromium)\n",
+        tests=(LM + "test_lc47_the_chrome_names_are_the_browser_tests_names",),
+    ),
+    Mutant(
+        # ~/.local/bin 을 PATH 맨 앞이 아니라 맨 뒤에 붙인다
+        name="m16-ci-local-bin-appended-last",
+        path="scripts/ci/rcm-ci.sh",
+        old='export PATH="$HOME/.local/bin:$PATH"',
+        new='export PATH="$PATH:$HOME/.local/bin"',
+        tests=(LM + "test_lc60_the_users_bin_comes_before_the_system_path",),
+    ),
+    Mutant(
+        # node 의 큰 판을 보지 않는다
+        name="m16-ci-node-major-unchecked",
+        path="scripts/ci/rcm-ci.sh",
+        old='    node)       [ "$V1" -eq 22 ] ;;',
+        new="    node)       true ;;",
+        tests=(
+            LM + "test_lc61_node_and_gitleaks_versions_are_checked",
+            LM + "test_lc44_preflight_says_the_found_and_the_needed_version",
+        ),
+    ),
+    Mutant(
+        # gitleaks 의 최소 판을 보지 않는다
+        name="m16-ci-gitleaks-min-unchecked",
+        path="scripts/ci/rcm-ci.sh",
+        old='    gitleaks)   [ "$V1" -gt 8 ] || { [ "$V1" -eq 8 ] && [ "$V2" -ge 19 ]; } ;;',
+        new="    gitleaks)   true ;;",
+        tests=(
+            LM + "test_lc61_node_and_gitleaks_versions_are_checked",
+            LM + "test_lc44_preflight_says_the_found_and_the_needed_version",
+        ),
+    ),
+    Mutant(
+        # 판을 읽지 못한 도구를 통과시킨다
+        name="m16-ci-version-unreadable-passes",
+        path="scripts/ci/rcm-ci.sh",
+        old="  [[ $out =~ $VERSION_RE ]] || return 1\n",
+        new="  [[ $out =~ $VERSION_RE ]] || { V1=22 V2=19 V3=0 TOOL_VERSION=unknown; return 0; }\n",
+        tests=(LM + "test_lc61_node_and_gitleaks_versions_are_checked",),
+    ),
+    Mutant(
+        # cargo 만 보고 cc 는 보지 않는다
+        name="m16-ci-cc-unchecked",
+        path="scripts/ci/rcm-ci.sh",
+        old="then need_tools cargo cc; fi",
+        new="then need_tools cargo; fi",
+        tests=(LM + "test_lc62_cc_is_needed_where_cargo_is",),
+    ),
+    Mutant(
+        # 첫 줄의 도구에서 env 를 뺀다 — 가린 env 를 못 잡는다
+        name="m16-ci-env-shadow-unchecked",
+        path="scripts/ci/rcm-ci.sh",
+        old="  need_tools python3.11 git gitleaks env\n",
+        new="  need_tools python3.11 git gitleaks\n",
+        tests=(LM + "test_lc64_a_shadowing_env_is_75_in_every_plan",),
+    ),
+    # ── M16 PR1 · 리뷰 라운드 2 — 지킴이마다 변이 하나 ──
+    Mutant(
+        # Rust 시험이 돌 때 cargo · cc 를 보지 않는다 — 변이 시험이 도는 판만 본다
+        name="m16-ci-tools-cargo-unchecked-when-rust-runs",
+        path="scripts/ci/rcm-ci.sh",
+        old=(
+            'if [ "$RUST_SKIPPED" != 1 ] || [ "$MUTCHECK_MODE" = changed ]'
+            ' || [ "$MUTCHECK_MODE" = on ]; then need_tools cargo cc; fi'
+        ),
+        new=(
+            'if [ "$MUTCHECK_MODE" = changed ] || [ "$MUTCHECK_MODE" = on ];'
+            " then need_tools cargo cc; fi"
+        ),
+        tests=(LM + "test_lc62_cargo_and_cc_are_needed_because_the_rust_tests_run",),
+    ),
+    Mutant(
+        # HOME 이 없는 잡이 75 로 끝나지 않고 set -u 로 1 에 죽는다
+        name="m16-ci-home-unset-job-not-75",
+        path="scripts/ci/rcm-ci.sh",
+        old='if [ "$PORTABLE" = 1 ] && [ -z "${HOME:-}" ]; then',
+        new="if false; then",
+        tests=(LM + "test_lc21_a_job_without_home_is_75",),
+    ),
+    Mutant(
+        # HOME 이 없는 --preflight 가 75 로 말하지 않고 1 에 죽는다
+        name="m16-ci-home-unset-preflight-not-75",
+        path="scripts/ci/rcm-ci.sh",
+        old='  if [ -z "${HOME:-}" ]; then echo "rcm-ci preflight: HOME missing"; exit 75; fi\n',
+        new="",
+        tests=(LM + "test_lc44_preflight_without_home_is_75",),
+    ),
+    Mutant(
+        # 도구가 빠진 --preflight 가 75 가 아니라 0 으로 끝난다
+        name="m16-ci-preflight-missing-exits-0",
+        path="scripts/ci/rcm-ci.sh",
+        old='  [ -z "$TOOLS_BAD" ] || exit 75\n',
+        new="  :\n",
+        tests=(LM + "test_lc44_preflight_names_the_one_missing_tool",),
+    ),
+    Mutant(
+        # full 판이 Chrome 을 보지 않는다 — 브라우저 시험이 이상한 곳에서 빨개진다
+        name="m16-ci-tools-chrome-unchecked-on-full",
+        path="scripts/ci/rcm-ci.sh",
+        old="      need_tools chrome\n",
+        new="",
+        tests=(LM + "test_lc46_none_of_the_four_names_is_75_on_a_full_run",),
+    ),
+    Mutant(
+        # 변이 시험만 도는 판이 chrome · cargo · cc 를 하나도 보지 않는다
+        name="m16-ci-tools-mutcheck-only-needs-nothing",
+        path="scripts/ci/rcm-ci.sh",
+        old='  if [ "$MUTCHECK_MODE" = only ]; then need_tools node chrome cargo cc; fi\n',
+        new="",
+        tests=(
+            LM + "test_lc54_a_mutcheck_only_run_needs_cargo_and_cc",
+            LM + "test_lc54_a_mutcheck_only_run_without_chrome_is_75",
+            LM + "test_lc54_a_mutcheck_only_run_needs_node_22",
+        ),
+    ),
+    Mutant(
+        # 변이 시험만 도는 판이 cc 를 보지 않는다
+        name="m16-ci-tools-mutcheck-only-cc-unchecked",
+        path="scripts/ci/rcm-ci.sh",
+        old="then need_tools node chrome cargo cc; fi",
+        new="then need_tools node chrome cargo; fi",
+        tests=(LM + "test_lc54_a_mutcheck_only_run_needs_cargo_and_cc",),
+    ),
+    Mutant(
+        # 변이 시험만 도는 판이 node 를 보지 않는다 — node 없는 기기가 변이 시험 안에서
+        # 1 로 죽는다(E15)
+        name="m16-ci-tools-mutcheck-only-node-unchecked",
+        path="scripts/ci/rcm-ci.sh",
+        old="then need_tools node chrome cargo cc; fi",
+        new="then need_tools chrome cargo cc; fi",
+        tests=(LM + "test_lc54_a_mutcheck_only_run_needs_node_22",),
+    ),
+    Mutant(
+        # --preflight 가 RCM_CI_SMOKE_PYTHON 을 읽지 않고 PATH 의 python3.14 만 묻는다(E34)
+        name="m16-ci-preflight-ignores-given-smoke-python",
+        path="scripts/ci/rcm-ci.sh",
+        old="  SMOKE_CMD=${RCM_CI_SMOKE_PYTHON:-python3.14}",
+        new="  SMOKE_CMD=python3.14",
+        tests=(
+            LM + "test_lc44_preflight_asks_the_given_smoke_interpreter_like_the_job",
+            LM + "test_lc44_preflight_accepts_a_given_smoke_interpreter_that_path_lacks",
+        ),
+    ),
+    Mutant(
+        # python3.14 의 부 판을 보지 않는다
+        name="m16-ci-python314-minor-unchecked",
+        path="scripts/ci/rcm-ci.sh",
+        old='    python3.14) [ "$V1" -eq 3 ] && [ "$V2" -eq 14 ] ;;',
+        new="    python3.14) true ;;",
+        tests=(LM + "test_lc26_the_wrong_python_minor_is_75",),
+    ),
+    Mutant(
+        # env 가 시스템의 것과 같은 파일인지 보지 않는다 — 가린 env 를 통과시킨다
+        name="m16-ci-env-identity-unchecked",
+        path="scripts/ci/rcm-ci.sh",
+        old='      if [ "$path" -ef /usr/bin/env ] || [ "$path" -ef /bin/env ]; then',
+        new="      if true; then",
+        tests=(LM + "test_lc64_a_shadowing_env_is_75_in_every_plan",),
+    ),
+    Mutant(
+        # 도구 75 가 error 가 아니라 failure 를 올린다 — 기기의 문제가 코드 실패로 보인다
+        name="m16-ci-tools-posts-failure-not-error",
+        path="scripts/ci/rcm-ci.sh",
+        old='post error "rcm job ${RCM_JOB_ID:-?} unavailable at tools"',
+        new='post failure "rcm job ${RCM_JOB_ID:-?} unavailable at tools"',
+        tests=(LM + "test_lc48_a_tools_75_with_a_token_ends_on_error",),
+    ),
+    Mutant(
+        # gitleaks 의 판을 글자로 견준다 — 8.100 이 8.19 보다 작아진다
+        name="m16-ci-gitleaks-compared-as-text",
+        path="scripts/ci/rcm-ci.sh",
+        old='    gitleaks)   [ "$V1" -gt 8 ] || { [ "$V1" -eq 8 ] && [ "$V2" -ge 19 ]; } ;;',
+        new='    gitleaks)   [[ "$V1.$V2" > "8.19" ]] || [ "$V1.$V2" = 8.19 ] ;;',
+        tests=(LM + "test_lc61_the_right_versions_pass",),
+    ),
+    # ── M16 PR2 — 토큰 없는 계획 (docs/m16-workplan.md §7.2) ──
+    Mutant(
+        # 토큰이 읽히는 실행이 gh 가 아니라 익명으로 묻는다 — 계획이 60 번/시간 한도에 걸린다
+        name="m16-ci-token-run-uses-anonymous",
+        path="scripts/ci/rcm-ci.sh",
+        old='GH_TOKEN="$tok" "$PY" -I "$dir/ci_plan.py" --repo "$PWD" >"$dir/answer"',
+        new='GH_TOKEN="$tok" "$PY" -I "$dir/ci_plan.py" --repo "$PWD" --anonymous >"$dir/answer"',
+        tests=(AM + "test_lc34_a_run_with_a_token_reads_through_gh",),
+    ),
+    Mutant(
+        # 익명으로 dev 끝의 시계를 못 읽으면 지금 시각을 시계로 삼는다 — 못 읽어도 Rust 를 건너뛴다
+        name="m16-ci-rust-clock-anonymous-trusts-failure",
+        path="scripts/ci/rcm-ci.sh",
+        old='"$REPO_SLUG" "$dev" 2>/dev/null </dev/null) || return 1',
+        new='"$REPO_SLUG" "$dev" 2>/dev/null </dev/null) || RUST_LAST=$(date -u +%Y-%m-%dT%H:%M:%SZ)',  # noqa: E501
+        tests=(
+            AM + "test_lc31_an_unreadable_dev_tip_runs_the_rust_tests",
+            AM + "test_e20_an_old_dev_tool_without_public_statuses_does_not_skip_rust",
+        ),
+    ),
+    Mutant(
+        # 익명 읽기의 거절을 빈 목록으로 삼킨다 — 한 조상을 못 읽고도 다른 조상을 더 묻는다
+        name="m16-plan-anonymous-error-not-full",
+        path="tools/ci_plan.py",
+        old='        raise Unknown(f"GitHub 이 {said}(HTTP {error.code})") from None\n',
+        new="        return []\n",
+        tests=(
+            PM + "test_lc31_one_failed_read_ends_the_asking",
+            PM + "test_lc31_an_anonymous_read_that_fails_is_full",
+        ),
+    ),
+    Mutant(
+        # 익명 길이 올린 사람을 건너뛴다 — 아무나 올린 초록이 조상이 된다
+        name="m16-plan-anonymous-skips-creator",
+        path="tools/ci_plan.py",
+        old="        read = statuses or (public_statuses if args.anonymous else gh_statuses)(args.slug)\n",  # noqa: E501
+        new=(
+            "        read = statuses or (public_statuses if args.anonymous else gh_statuses)(args.slug)\n"  # noqa: E501
+            "        if args.anonymous and statuses is None:\n"
+            "            inner = read\n"
+            '            read = lambda sha: [{**s, "creator": {"login": args.creator}} for s in inner(sha)]\n'  # noqa: E501
+        ),
+        tests=(PM + "test_lc15_the_anonymous_read_checks_the_creator_too",),
+    ),
+    Mutant(
+        # 서버가 중계한 「passed · #N · …」 를 전체 실행의 초록으로 친다
+        name="m16-plan-anonymous-accepts-relay-text",
+        path="tools/ci_plan.py",
+        old="    full = FULL_RUN_RE.fullmatch(description)\n",
+        new=(
+            '    if description.startswith("passed · #"):\n'
+            "        return posted\n"
+            "    full = FULL_RUN_RE.fullmatch(description)\n"
+        ),
+        tests=(
+            PM + "test_lc13_a_relayed_green_is_not_a_green_for_verdict",
+            PM + "test_lc14_a_forged_summary_relayed_is_not_a_green",
+        ),
+    ),
+    Mutant(
+        # Mac 길도 토큰이 없으면 익명으로 계획을 묻는다 — 빌드 머신의 동작이 바뀐다
+        name="m16-ci-anonymous-flag-on-mac-path",
+        path="scripts/ci/rcm-ci.sh",
+        old='  elif [ "$PORTABLE" = 1 ]; then\n    # Linux 길이고 토큰이 없다(M16',
+        new="  elif true; then\n    # Linux 길이고 토큰이 없다(M16",
+        tests=(AM + "test_lc53_the_mac_path_without_a_token_asks_nobody",),
+    ),
+    Mutant(
+        # Mac 길의 Rust 시계도 토큰이 없으면 익명으로 읽는다
+        name="m16-ci-rust-clock-anonymous-on-mac-path",
+        path="scripts/ci/rcm-ci.sh",
+        old='  elif [ "$PORTABLE" = 1 ]; then\n    # Linux 길이고 토큰이 없다: dev',
+        new="  elif true; then\n    # Linux 길이고 토큰이 없다: dev",
+        tests=(AM + "test_lc53_the_mac_rust_clock_without_a_token_reads_nothing",),
+    ),
+    # 명세 §7.2 에 없는 셋 — 계획서 §3 의 권고(결함 하나에 영구 변이 하나)
+    Mutant(
+        # 환경에 토큰이 있으면 익명 읽기가 Authorization 을 보낸다
+        name="m16-plan-anonymous-sends-the-token",
+        path="tools/ci_plan.py",
+        old='                "User-Agent": "rcm-ci-plan",\n',
+        new=(
+            '                "User-Agent": "rcm-ci-plan",\n'
+            '                "Authorization": "Bearer " + os.environ.get("GH_TOKEN", ""),\n'
+        ),
+        tests=(PM + "test_lc30_the_anonymous_read_is_one_unauthenticated_get",),
+    ),
+    Mutant(
+        # 익명 읽기가 리다이렉트를 따라간다
+        name="m16-plan-anonymous-follows-redirects",
+        path="tools/ci_plan.py",
+        old="urllib.request.build_opener(_NoRedirect)",
+        new="urllib.request.build_opener()",
+        tests=(PM + "test_lc31_an_anonymous_read_that_fails_is_full",),
+    ),
+    Mutant(
+        # 토큰이 읽히는 Linux 실행도 익명으로 계획을 묻는다
+        name="m16-ci-linux-token-run-goes-anonymous",
+        path="scripts/ci/rcm-ci.sh",
+        old='  if tok=$(token); then\n    if ! GH_TOKEN="$tok" "$PY" -I "$dir/ci_plan.py"',
+        new='  if [ "$PORTABLE" != 1 ] && tok=$(token); then\n    if ! GH_TOKEN="$tok" "$PY" -I "$dir/ci_plan.py"',  # noqa: E501
+        tests=(AM + "test_lc34_a_run_with_a_token_reads_through_gh",),
+    ),
+    # ── M16 PR2 검토에서 더한 규칙(R1 R2 E5 E17) — 규칙 하나에 영구 변이 하나 ──
+    Mutant(
+        # 읽기 스레드를 마감까지만 기다리지 않고 끝날 때까지 기다린다 — 흘리는 상대가 읽기를 붙든다
+        name="m16-plan-anonymous-no-read-deadline",
+        path="tools/ci_plan.py",
+        old="        worker.join(timeout=max(0.0, deadline - clock()))\n",
+        new="        worker.join()\n",
+        tests=(
+            PM + "test_r1_a_peer_that_drips_bytes_is_cut_off_by_the_total_deadline",
+            PM + "test_n1_a_peer_that_drips_the_status_line_and_headers_is_cut_off",
+        ),
+    ),
+    Mutant(
+        # 읽기들이 결과 담는 곳을 나눈다 — 버려진 읽기의 늦은 답이 다음 읽기에 섞인다
+        name="m16-plan-anonymous-shares-the-result-holder",
+        path="tools/ci_plan.py",
+        old="box: dict[str, Any] = {}",
+        new='box: dict[str, Any] = read.__dict__.setdefault("box", {})',
+        tests=(PM + "test_n1_a_late_answer_of_an_abandoned_read_is_never_used_by_the_next_read",),
+    ),
+    Mutant(
+        # 한 번 실행의 총 예산을 안 본다 — 읽기마다 새 60초가 생긴다
+        name="m16-plan-anonymous-no-total-budget",
+        path="tools/ci_plan.py",
+        old="        if started >= budget_end:\n",
+        new="        if False:\n",
+        tests=(PM + "test_r1_all_reads_of_one_run_share_a_total_budget",),
+    ),
+    Mutant(
+        # 공개 길이 예전 slug 꼴(유니코드 · 점뿐인 이름)을 받는다
+        name="m16-plan-anonymous-lax-slug",
+        path="tools/ci_plan.py",
+        old="        if not PUBLIC_SLUG_RE.fullmatch(slug) or",
+        new="        if not SLUG_RE.fullmatch(slug) or",
+        tests=(PM + "test_r2_a_slug_that_is_not_plain_ascii_is_never_sent",),
+    ),
+    Mutant(
+        # 한 쪽을 가득 채운 목록도 믿는다 — 100번째부터 잘린 목록에서 초록을 찾는다
+        name="m16-plan-anonymous-trusts-a-full-page",
+        path="tools/ci_plan.py",
+        old="len(listed) >= PUBLIC_PER_PAGE",
+        new="len(listed) > PUBLIC_PER_PAGE",
+        tests=(
+            PM + "test_e5_a_full_page_of_statuses_may_be_cut_off_and_is_unknown",
+            PM + "test_e5_a_full_page_plans_full",
+        ),
+    ),
+    Mutant(
+        # 캐시를 건너뛰라는 머리글을 안 보낸다 — 최대 1분 묵은 답을 읽는다
+        name="m16-plan-anonymous-allows-a-cached-answer",
+        path="tools/ci_plan.py",
+        old='                "Cache-Control": "no-cache",\n',
+        new="",
+        tests=(PM + "test_lc30_the_anonymous_read_is_one_unauthenticated_get",),
+    ),
+    # ── M16 PR3 — 예시 프리셋의 런처 (docs/m16-workplan.md §7.2) ──
+    Mutant(
+        # 설치된 스크립트가 없을 때 75 가 아니라 127 로 끝난다(LC37)
+        name="m16-launcher-missing-script-not-75",
+        path="examples/preset/rcm-ci-linux.toml",
+        old='is not installed on this machine"; exit 75; }',
+        new='is not installed on this machine"; exit 127; }',
+        tests=(QM + "test_lc37_a_home_without_the_script_ends_75_on_both_paths",),
+    ),
+    Mutant(
+        # 런처가 스크립트에 인자를 넘기지 않는다 — `--preflight` 가 사라진다(LC37)
+        name="m16-launcher-drops-args",
+        path="examples/preset/rcm-ci-linux.toml",
+        old='exec /bin/bash "$f" "$@"\n',
+        new='exec /bin/bash "$f"\n',
+        tests=(QM + "test_lc37_an_installed_script_is_execed_with_the_arguments",),
+    ),
+    Mutant(
+        # Linux 에서도 빌드 머신의 세 변수를 지우지 않는다(LC50)
+        name="m16-launcher-keeps-vars-on-linux",
+        path="examples/preset/rcm-ci-linux.toml",
+        old=(
+            '[ "$(uname -s 2>/dev/null)" = Linux ] && unset RCM_CI_PYTHON RCM_CI_SMOKE_PYTHON '
+            "RCM_CHROME\n"
+        ),
+        new="",
+        tests=(QM + "test_lc50_only_a_positive_linux_drops_the_three_variables",),
+    ),
+    Mutant(
+        # `uname` 이 실패해도 지운다 — 빌드 머신의 `RCM_CHROME` 이 사라진다(LC50)
+        name="m16-launcher-unsets-unless-darwin",
+        path="examples/preset/rcm-ci-linux.toml",
+        old="= Linux ] && unset",
+        new="!= Darwin ] && unset",
+        tests=(QM + "test_lc50_only_a_positive_linux_drops_the_three_variables",),
+    ),
+    Mutant(
+        # 예시에 재시도를 넣는다 — 75 가 가려진다(LC36)
+        name="m16-example-adds-retry",
+        path="examples/preset/rcm-ci-linux.toml",
+        old="''', \"rcm-ci\"]\n",
+        new="''', \"rcm-ci\"]\n\n[presets.retry]\non_exit = 75\n",
+        tests=(QM + "test_lc36_both_stages_load_and_leave_the_rest_of_the_preset_alone",),
+    ),
+    Mutant(
+        # 1단계에서 `pools` 가 비어 `--pool linux` 가 거절된다(LC19 · LC36)
+        name="m16-example-drops-pools",
+        path="examples/preset/rcm-ci-linux.toml",
+        old='pools = ["linux"]',
+        new="pools = []",
+        tests=(
+            QM + "test_lc36_the_example_holds_one_delta_table_and_names_the_order",
+            QM + "test_lc19_stage_one_sends_each_job_to_its_own_pool",
+        ),
+    ),
+    Mutant(
+        # 2단계의 범위가 `host` 가 아니라 `pool` 이다 — 한 컴퓨터에서 둘이 돈다(LC41)
+        name="m16-example-stage2-scope-pool",
+        path="examples/preset/rcm-ci-linux.toml",
+        old='# concurrency_scope = "host"',
+        new='# concurrency_scope = "pool"',
+        tests=(QM + "test_lc41_stage_two_is_any_capable_with_one_job_per_computer",),
+    ),
+    Mutant(
+        # 변이 시험만 도는 판이 마지막 상태를 못 올려도 0 으로 끝난다(E19)
+        name="m16-ci-mutcheck-only-lost-final-post-exits-0",
+        path="scripts/ci/rcm-ci.sh",
+        old=(
+            '  if [ "$POST_LOST" = 1 ]; then\n'
+            '    echo "::rcm::summary::cannot post rcm/mutcheck: the final'
+        ),
+        new=('  if false; then\n    echo "::rcm::summary::cannot post rcm/mutcheck: the final'),
+        tests=(
+            "tests/test_rcm_ci_mutcheck_only_post_m16.py::"
+            "test_e19_a_status_only_run_whose_final_post_is_lost_ends_75",
+        ),
+    ),
+    Mutant(
+        # 다시 도는 판도 가장 느린 시험 표를 찍는다 — 실패 출력이 표 위로 밀린다(SL2)
+        name="ci-script-rerun-prints-the-slowest-table",
+        path="scripts/ci/rcm-ci.sh",
+        old='.venv/bin/pytest $PYTEST_ARGS -o "cache_dir=$PYTEST_CACHE" "$@" --lf --lfnf=none',
+        new=(
+            ".venv/bin/pytest $PYTEST_ARGS $PYTEST_SLOWEST"
+            ' -o "cache_dir=$PYTEST_CACHE" "$@" --lf --lfnf=none'
+        ),
+        tests=(
+            "tests/test_rcm_ci_script.py::"
+            "test_sl2_the_rerun_of_failed_tests_does_not_print_the_table",
+        ),
+    ),
+    # ── M19 PR A — golive 출시 권한(docs/m19-workplan.md §7 「더할 변이」) ──
+    Mutant(
+        # 문이 권한 판정의 답을 보지 않는다 — 역할 확인만 남아 grant 없는 client 도 plan · 번호
+        # 검사까지 간다(GL29 (a))
+        name="m19-golive-release-without-right",
+        path="src/remote_ci_monitor/server.py",
+        old="        if why is not None:  # mutcheck: m19-golive-release-without-right\n",
+        new='        if why == "role_not_configured":\n',
+        tests=(
+            "tests/test_release_grant_m19.py::"
+            "test_gl1_a_token_without_the_right_gets_403_with_or_without_a_plan",
+            "tests/test_release_grant_m19.py::test_gl4_a_grant_is_for_one_repository_by_its_exact_name",
+        ),
+    ),
+    Mutant(
+        # grant 판정이 저장소를 견주지 않는다 — `app` 의 grant 로 `other` · `app2` 를 출시한다
+        # (GL29 (b))
+        name="m19-grant-any-repo",
+        path="src/remote_ci_monitor/store.py",
+        old='            "AND repo=?",  # mutcheck: m19-grant-any-repo\n',
+        new='            "AND ? IS NOT NULL",\n',
+        tests=(
+            "tests/test_release_grant_m19.py::test_gl4_a_grant_is_for_one_repository_by_its_exact_name",
+        ),
+    ),
+    Mutant(
+        # 잡을 넣는 트랜잭션이 권한을 다시 보지 않는다 — 문을 지난 뒤 끝난 거두기가 잡을 남긴다
+        # (GL29 (c))
+        name="m19-create-skips-right-recheck",
+        path="src/remote_ci_monitor/store.py",
+        old="        if right is None:  # mutcheck: m19-create-skips-right-recheck\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_release_grant_m19.py::"
+            "test_gl13_a_grant_withdrawn_between_the_gate_and_the_insert_leaves_no_job",
+        ),
+    ),
+    Mutant(
+        # 거두기의 훑기가 holder · 저장소를 가리지 않는다 — 남의 예약까지 취소한다(GL29 (d))
+        name="m19-withdraw-ignores-holder",
+        path="src/remote_ci_monitor/store.py",
+        old="            if not mine:  # mutcheck: m19-withdraw-ignores-holder\n",
+        new="            if False:\n",
+        tests=(
+            "tests/test_release_grant_m19.py::"
+            "test_gl46_revoking_one_grant_cancels_only_that_holders_bookings_for_that_repo",
+        ),
+    ),
+    Mutant(
+        # `finish(RETRIED)` 가 권한 출처를 보지 않는다 — 거둔 뒤에도 75 가 다음 시도를 만든다
+        # (GL29 (e))
+        name="m19-retry-ignores-right",
+        path="src/remote_ci_monitor/store.py",
+        old="            if not auth_ok:  # mutcheck: m19-retry-ignores-right\n",
+        new="            if False:\n",
+        tests=(
+            "tests/test_release_grant_m19.py::"
+            "test_gl31_a_a_withdrawn_grant_ends_a_local_75_without_a_next_attempt",
+        ),
+    ),
+    Mutant(
+        # 문이 grant 의 url 해시를 견주지 않는다 — url 이 바뀐 저장소를 옛 grant 로 출시한다
+        # (GL29 (f))
+        name="m19-grant-ignores-url",
+        path="src/remote_ci_monitor/store.py",
+        old="        if known is None or known != url_sha256:  # mutcheck: m19-grant-ignores-url\n",
+        new="        if known is None:\n",
+        tests=(
+            "tests/test_release_grant_m19.py::test_gl32_a_grant_for_an_old_url_does_not_open_the_gate",
+        ),
+    ),
+    Mutant(
+        # 판 28 이 옛 출시 예약을 채우지 않는다 — 폐기 · 75 가 그 예약을 보지 못한다(GL29 (g))
+        name="m19-migration-skips-backfill",
+        path="src/remote_ci_monitor/store.py",
+        old="                        self._backfill_release_auth_tx(conn, datetime.now(UTC))\n",
+        new="                        pass\n",
+        tests=(
+            "tests/test_release_grant_m19.py::test_gl35_opening_fills_the_release_auth_of_old_bookings",
+        ),
+    ),
+    Mutant(
+        # 75 뒤의 판정이 읽을 수 없는 권한 출처를 유효로 친다 — 깨진 `release_auth` 의 출시 잡이
+        # 다음 시도를 만든다(명세에 없는 닫힌 쪽 규칙, P3 2라운드 지적)
+        name="m19-retry-trusts-unreadable-auth",
+        path="src/remote_ci_monitor/store.py",
+        old=(
+            "        if auth is None:  # mutcheck: m19-retry-trusts-unreadable-auth\n"
+            "            return False\n"
+        ),
+        new="        if auth is None:\n            return True\n",
+        tests=(
+            "tests/test_release_grant_m19.py::"
+            "test_gl31_an_unreadable_or_invalid_release_auth_ends_a_75_without_a_next_attempt",
+        ),
+    ),
+    Mutant(
+        # 토큰 하나를 폐기하는 훑기가 그 토큰이 직접 건 잡을 보지 않는다 — 브라우저 토큰을
+        # 폐기해도 그 토큰이 건 예약이 남아 나중에 출시된다(결정 794, P5 가장자리 점검)
+        name="m19-revoke-skips-own-bookings",
+        path="src/remote_ci_monitor/store.py",
+        old=(
+            '                held = auth["holder"] == holder or asked'
+            "  # mutcheck: m19-revoke-skips-own-bookings\n"
+        ),
+        new='                held = auth["holder"] == holder\n',
+        tests=(
+            "tests/test_release_grant_m19.py::"
+            "test_revoking_a_browser_token_cancels_the_bookings_it_made_itself",
+            "tests/test_release_grant_m19.py::"
+            "test_removing_a_browser_device_cancels_the_bookings_it_made_itself",
+        ),
+    ),
+    Mutant(
+        # 토큰 하나를 폐기하는 훑기가 로그인 사슬을 따라 올라가지 않는다 — 가운데 브라우저
+        # 토큰을 폐기해도 그 후손이 건 예약이 남아 나중에 출시된다(결정 794, 빈틈 재확인)
+        name="m19-revoke-skips-descendants",
+        path="src/remote_ci_monitor/store.py",
+        old="            current = parent  # mutcheck: m19-revoke-skips-descendants\n",
+        new="            return False\n",
+        tests=(
+            "tests/test_release_grant_m19.py::"
+            "test_revoking_a_middle_browser_token_cancels_what_its_descendants_booked",
+            "tests/test_release_grant_m19.py::"
+            "test_revoking_a_browser_token_follows_an_already_revoked_middle_token",
+        ),
+    ),
+    Mutant(
+        # 75 뒤의 판정이 요청 토큰을 보지 않는다 — 폐기 훑기를 지나지 않고 요청 토큰의 로그인
+        # 사슬이 죽거나(부모 브라우저의 다시 로그인) 요청 토큰을 읽을 수 없으면, 거둠 표시가
+        # 없는 도는 출시가 다음 시도를 받아 나중에 출시된다(결정 794, 빈틈 재확인). 폐기로
+        # 사슬이 죽은 잡은 거둠 표시(m19-withdraw-no-mark)가 먼저 막는다(batch-7)
+        name="m19-retry-ignores-requester",
+        path="src/remote_ci_monitor/store.py",
+        old="            return False  # mutcheck: m19-retry-ignores-requester\n",
+        new="            pass\n",
+        tests=(
+            "tests/test_release_grant_m19.py::"
+            "test_a_running_job_of_a_descendant_gets_no_next_attempt_after_its_parent_signs_in_again",
+            "tests/test_release_grant_m19.py::"
+            "test_a_75_whose_requesting_token_cannot_be_read_gets_no_next_attempt",
+        ),
+    ),
+    Mutant(
+        # 권한을 거둘 때 도는 출시 잡에 표시를 남기지 않는다 — 거둔 뒤 같은 브라우저가 다시
+        # 로그인하거나 같은 권한을 다시 주면 75 뒤 다음 시도가 생겨 나중에 출시된다(batch-6 §4.1)
+        name="m19-withdraw-no-mark",
+        path="src/remote_ci_monitor/store.py",
+        old=(
+            '                    if auth.get("via") != RELEASE_VIA_WITHDRAWN:'
+            "  # mutcheck: m19-withdraw-no-mark\n"
+        ),
+        new="                    if False:\n",
+        tests=(
+            "tests/test_release_grant_m19.py::"
+            "test_a_browser_that_signs_in_again_after_its_revoke_gets_no_next_attempt",
+            "tests/test_release_grant_m19.py::"
+            "test_a_browser_name_replaced_by_a_pairing_gets_no_next_attempt",
+            "tests/test_release_grant_m19.py::"
+            "test_a_grant_given_again_after_its_withdrawal_gives_no_next_attempt",
+        ),
+    ),
+    Mutant(
+        # plan 답이 권한 읽기의 예외를 감싸지 않는다 — plan 잡은 들어갔는데 500 이 나간다
+        # (P5 가장자리 점검)
+        name="m19-plan-unknown-right-raises",
+        path="src/remote_ci_monitor/server.py",
+        old=(
+            "                allowed, why = None, None  # mutcheck: m19-plan-unknown-right-raises\n"
+        ),
+        new="                raise\n",
+        tests=(
+            "tests/test_release_grant_m19.py::"
+            "test_gl33_the_plan_answer_says_unknown_when_the_right_cannot_be_read",
+        ),
+    ),
+    # ── M19 PR C — 웹의 출시 예약 영역(docs/m19-workplan.md §7 「더할 변이」 · 결정 824) ──
+    Mutant(
+        # 출시 요청의 403(권한 없음)에도 저장한 토큰을 지운다 — 권한이 없다는 답 하나에 브라우저가
+        # 로그아웃된다(GL40). `goliveGo` 가 이 함수를 부르는 배선은 GL26 (a) 의 Chrome 시험이 본다
+        name="m19-web-403-drops-token",
+        path="src/remote_ci_monitor/web/app.js",
+        old='    if (status === 403) return "reread";  // mutcheck: m19-web-403-drops-token\n',
+        new='    if (status === 403) return "forget";\n',
+        tests=("tests/web/golive.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # whoami 의 `release` 를 열린 쪽으로 읽는다 — 키가 없는 옛 서버나 문자열 "app"
+        # 같은 다른 꼴이 권한 목록이 된다. 진짜 서버는 늘 목록을 주므로 node 시험만
+        # 이 꼴을 잠근다(M19 가장자리 점검)
+        name="m19-web-whoami-release-opens",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            "    return me && Array.isArray(me.release) ? me.release.filter(function (r) "
+            '{ return typeof r === "string"; }) : null;'
+            "  // mutcheck: m19-web-whoami-release-opens\n"
+        ),
+        new="    return me ? me.release || [] : null;  // mutcheck: m19-web-whoami-release-opens\n",
+        tests=("tests/web/golive.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 401 로 토큰을 잊어도 확인 순번을 올리지 않는다 — 날고 있던 whoami 의 늦은 200 이
+        # 잊은 토큰과 그 출시 권한을 되살린다(M19 가장자리 점검, here-forget-keeps-late-whoami
+        # 와 같은 꼴)
+        name="m19-web-401-keeps-late-whoami",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            "    state.verifySeq++;   // 날고 있는 확인의 늦은 200 이 방금 잊은 토큰과 그 권한을"
+            " 되살리지 못하게 한다 — mutcheck: m19-web-401-keeps-late-whoami\n"
+        ),
+        new="    // mutcheck: m19-web-401-keeps-late-whoami\n",
+        tests=(
+            "tests/test_web_browser.py::"
+            "test_gl26_e_a_late_whoami_does_not_bring_back_a_token_a_401_forgot",
+        ),
+        needs_chrome=True,
+    ),
+    Mutant(
+        # 옮겨 온 토큰을 받을 때 앞 토큰의 이름 · 거부 표시를 지우지 않는다 — 확인이 날고 있는
+        # 동안, 실패한 뒤에도 토큰 단추가 앞 토큰의 이름을 말한다(M19 빈틈 재확인 2)
+        name="m19-web-moved-keeps-old-name",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            "      state.me = null; state.tokenBad = false; state.routing = null;"
+            "   // mutcheck: m19-web-moved-keeps-old-name\n"
+        ),
+        new="      // mutcheck: m19-web-moved-keeps-old-name\n",
+        tests=(
+            "tests/test_web_browser.py::"
+            "test_gl26_d_a_moved_token_closes_the_button_before_its_check_and_after_a_failed_one",
+        ),
+        needs_chrome=True,
+    ),
+    Mutant(
+        # 확인이 네트워크 오류로 끝난 다른 토큰을 받을 때 앞 토큰의 이름 · 길 안내 답을 지우지
+        # 않는다 — 토큰 단추가 앞 토큰의 이름을 새 토큰 곁에 말한다(M19 빈틈 재확인 7차)
+        name="m19-web-unverified-keeps-old-name",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            "        state.me = null; state.routing = null;"
+            "   // mutcheck: m19-web-unverified-keeps-old-name\n"
+        ),
+        new="        // mutcheck: m19-web-unverified-keeps-old-name\n",
+        tests=(
+            "tests/test_web_browser.py::"
+            "test_gl26_g_a_typed_token_whose_check_fails_does_not_wear_the_old_name",
+        ),
+        needs_chrome=True,
+    ),
+    # ── M19 PR B — rcm release golive 의 미리 알기(docs/m19-workplan.md §7 GL39) ──
+    Mutant(
+        # plan 답에 `can_release` 가 없으면(옛 서버) CLI 가 참으로 읽는다 — 모름이 「출시할 수
+        # 있다」가 된다(GL39)
+        name="m19-cli-missing-can-release-is-true",
+        path="src/remote_ci_monitor/cli.py",
+        old='    can = resp.get("can_release")  # mutcheck: m19-cli-missing-can-release-is-true\n',
+        new='    can = resp.get("can_release", True)\n',
+        tests=(
+            "tests/test_token_grant_cli_m19.py::"
+            "test_gl17_an_old_server_gives_null_and_the_plan_reads_as_before",
+        ),
+    ),
+    # ── M19 PR B — 가장자리 점검(P5)에서 닫은 빈틈 ──
+    Mutant(
+        # `already granted` · `granted … again` 뒤에 reload 를 말하는 줄이 없다 — 디스크의 url
+        # 만 바꾼 사용자가 거절과 grant 사이를 맴돈다(P5 GAP 1, P6 6차 2)
+        name="m19-cli-already-without-reload-line",
+        path="src/remote_ci_monitor/cli.py",
+        old=(
+            '            if done in ("already", "renewed"):'
+            "  # mutcheck: m19-cli-already-without-reload-line\n"
+        ),
+        new="            if False:\n",
+        tests=(
+            "tests/test_token_grant_cli_m19.py::"
+            "test_gap1_already_granted_after_an_unreloaded_url_change_says_to_reload",
+            "tests/test_token_grant_cli_m19.py::test_gl23_d_a_renewed_grant_also_says_to_reload",
+        ),
+    ),
+    Mutant(
+        # 알림이 (잡, 규칙) 행을 선점하지 않는다 — 서버가 꺼진 동안 CLI 가 거둔 잡을 시작 훑기와
+        # 우편함 비우기가 한 번씩, 훅을 두 번 부른다(P5 GAP 2)
+        name="m19-restart-notify-sends-twice",
+        path="src/remote_ci_monitor/notify.py",
+        old="            if not self.store.claim_notification(job.id, rule.name, now):\n",
+        new="            if False:\n",
+        tests=(
+            "tests/test_token_grant_cli_m19.py::"
+            "test_gap2_a_cancel_made_while_the_server_was_down_is_announced_once_after_it_starts",
+        ),
+    ),
+    Mutant(
+        # `revoke-grant` 가 설정의 저장소를 본다 — 설정에서 사라진 저장소의 grant 를 거둘 수
+        # 없고 그 grant 로 건 예약도 남는다(P5 GAP 3, 결정 795)
+        name="m19-revoke-grant-needs-configured-repo",
+        path="src/remote_ci_monitor/cli.py",
+        old="            withdrawn = store.revoke_release_grant(args.name, args.repo, now)\n",
+        new=(
+            "            if _golive_repo(cfg, args.repo)[0] is None:\n"
+            "                return _usage(str(_golive_repo(cfg, args.repo)[1]))\n"
+            "            withdrawn = store.revoke_release_grant(args.name, args.repo, now)\n"
+        ),
+        tests=(
+            "tests/test_token_grant_cli_m19.py::"
+            "test_gap3_revoke_grant_takes_back_a_grant_for_a_repository_gone_from_the_config",
+        ),
+    ),
+    # ── M19 PR B — 빈틈 재확인(P6 6차)의 낮음 ──
+    Mutant(
+        # 설정 없음 갈래가 「설정을 읽었고 저장소가 없다」로 번진다 — 읽은 설정의 없는 저장소에도
+        # `--config` 를 달라고 한다(P6 6차 3)
+        name="m19-cli-no-config-refusal-spreads",
+        path="src/remote_ci_monitor/cli.py",
+        old=(
+            "    if cfg.path is None:\n"
+            "        return None, (\n"
+            '            f"no server config file found'
+        ),
+        new=(
+            "    if cfg.path is None or not any(r.name == name for r in cfg.repos):\n"
+            "        return None, (\n"
+            '            f"no server config file found'
+        ),
+        tests=(
+            "tests/test_token_grant_cli_m19.py::"
+            "test_gl23_c_a_repository_missing_from_a_read_config_keeps_its_refusal_word_for_word",
+        ),
+    ),
+    Mutant(
+        # 키가 있으면 값을 참 · 거짓으로 읽는다 — 권한을 읽지 못한 지금 서버의 `null` 이 거짓이
+        # 되어 `cannot go live` 줄이 붙는다(P6 6차 1)
+        name="m19-cli-null-can-release-is-false",
+        path="src/remote_ci_monitor/cli.py",
+        old=(
+            "    return (can if isinstance(can, bool) else None), "
+            "(why if isinstance(why, str) else None)\n"
+        ),
+        new=(
+            '    return (bool(can) if "can_release" in resp else None), '
+            "(why if isinstance(why, str) else None)\n"
+        ),
+        tests=(
+            "tests/test_token_grant_cli_m19.py::"
+            "test_gl17_a_server_that_could_not_read_the_right_gives_null_and_the_plan_reads_as_before",
+        ),
     ),
 )
 

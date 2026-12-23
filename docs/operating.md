@@ -2052,6 +2052,13 @@ A token that is not in the database at all, because it was paired after the back
 was replaced since, gets a 401 the coordinator cannot prove. That worker does not stop: it retries,
 and its `worker state` says `(not proved by the coordinator)`. Pair it again too.
 
+Restoring an older backup also brings back the release grants and the booked go-live jobs as they
+were then: a grant you withdrew and a release you cancelled after that backup are back. After a
+restore, read the `grants` column of `rcm token list` and the booked go-live jobs (`rcm jobs`),
+then withdraw
+again with `rcm token revoke-grant <name> release --repo <repo>` and cancel again with
+`rcm cancel <job>`.
+
 ### After `rcm pair --replace`
 
 `rcm pair --worker --name <name> --replace` gives the name to the next machine that uses the code.
@@ -2064,6 +2071,11 @@ a 401 without proof, because the old token's row is gone, and logs `the server a
 service — a running worker still holds the old token`: the running process read the old
 `worker.toml` and does not read it again. Restart it: `launchctl kickstart -k gui/<uid>/<label>`
 or `systemctl --user restart <unit>`.
+
+Replacing also deletes the old token's release grants and cancels its go-live jobs that have not
+started (booked, queued, or waiting for a next attempt); a go-live job that is already running is
+left to finish. When the new machine should go live too, grant it again on the server with
+`rcm token grant <name> release --repo <repo>`.
 
 ### Docker, proxies and `public_url`
 
@@ -2307,8 +2319,14 @@ it, with all six digits, and put the numbers of `jobs` and `targeted` of that de
 | 409 `device_changed` | the name was paired again, or it has a job you did not list. Nothing was changed; `device` in the answer is the device as it is now. One case differs, and `error` says so: the name was paired again after the removal had begun. Then the new connection is not removed, but jobs of the earlier one may already be cancelled |
 | 503 `database_busy` | the server could not write just then. Nothing was changed; send the request again |
 
-**Removing a device or revoking its token?** `rcm token revoke` ends the token at once and does
-nothing else. The worker can no longer hear a cancel, so its running jobs go on. The server closes
+**Removing a device or revoking its token?** `rcm token revoke` ends the token at once. It
+cancels the go-live jobs that have not started and that the token, or a browser signed in with it,
+booked, and any go-live job that has not started whose recorded right the server cannot read.
+It also cancels every go-live job that has not started whose booking token's sign-in chain the
+server cannot follow (a token on it is gone, or the chain loops or runs too long). A go-live job
+of theirs that is already running is left to finish, but when it exits 75 it gets no next attempt
+and ends `cancelled`. Apart from these, revoking cancels no job. The worker can no longer hear a
+cancel, so its running jobs go on. The server closes
 them as `lost` after the disconnect grace, and the device stays in the list as `revoked` until it is
 removed or has been quiet for 7 days. Use it when a token leaked and must stop working now. Remove
 the device when you retire the machine.

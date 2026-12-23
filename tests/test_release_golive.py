@@ -3,8 +3,9 @@
 명세: docs/m5s-workplan.md §4.5 · 결정 215 · 216 · 224 · 232 · 235 · §7 S14 · S21 · S23 · S24.
 
 여기서 지키는 것:
-- plan 모드는 아무 클라이언트 토큰으로 받는다. release 모드는 admin 이어야 한다
-  (403 `admin_required`).
+- plan 모드는 아무 클라이언트 토큰으로 받는다. release 모드는 admin 이거나 그 저장소의 출시
+  권한(grant)을 받은 client 토큰이어야 한다(M19, 403 `release_grant_required` —
+  tests/test_release_grant_m19.py).
 - release 의 409 는 서버가 지킨다. 같은 build_name 의 성공한 golive plan 이 없으면
   `golive_plan_required`, 낡았으면 `golive_plan_stale`(거는 순간에만 본다), 고른 플랫폼이 승인
   상태가 아니면 `golive_plan_blocked`(고른 플랫폼의 `approved` 만 본다), 친 번호가 `approved_build`
@@ -188,7 +189,11 @@ def test_golive_needs_the_role_and_the_gate(tmp_path, remote, monkeypatch):
 
 def test_release_needs_an_admin_token(gsrv):
     gsrv.golive_plan_job()
-    assert code_of(gsrv.golive(release_body(), token="alice")) == (403, "admin_required")
+    # M19 — grant 가 없는 client 토큰의 거절 코드는 `release_grant_required` 다
+    assert code_of(gsrv.golive(release_body(), token="alice")) == (
+        403,
+        "release_grant_required",
+    )
     assert len(golive_jobs(gsrv)) == 1  # plan 잡 하나뿐 — release 잡은 생기지 않았다
 
 

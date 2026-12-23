@@ -77,7 +77,8 @@ def test_a_fresh_database_is_version_18_with_the_releases_table():
     # v25: M5s 예약 · 반복 열 (tests/test_schedule_m5s.py)
     # v26: M5t-b 워커 세션 · 그룹 홀드 (tests/test_irreversible_hold_m5tb.py)
     # v27: M5t-c 짝짓기 — tokens 의 네 열 (tests/test_pairing_server.py)
-    assert DB_VERSION == 27
+    # v28: M19 출시 권한 — token_grants 표와 jobs.release_auth (tests/test_release_grant_m19.py)
+    assert DB_VERSION == 28
 
 
 def test_a_fresh_database_has_the_releases_table_and_index(tmp_path):

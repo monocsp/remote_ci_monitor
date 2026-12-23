@@ -538,7 +538,7 @@ keeps its default. Writes take a Bearer token only.
 | `POST …/release/review` | client token; **admin for `mode = submit`** | `{build_name, ref?, mode: plan\|submit, platform?, confirm_build_number?, play_managed_publishing?, listing?, phased?}` → submits `presets.review`. In `plan` mode `confirm_build_number` is sent empty and `play_managed_publishing` as `not-checked` unless this body says `confirmed-on` |
 | `POST …/release/upload` | client token; **admin for `mode = upload`** | `{build_name, ref?, mode: rehearsal\|upload, platform?, confirm_build_number?, android_track?}` → submits `presets.upload` |
 | `POST …/release/status` | client token | `{build_name?, ref?}` → submits `presets.status`, with `build_name` only when the body has one (empty: the script reads the newest versions the stores have) → `202 {job_id, joined, state, sha, submission}`. Read-only for the stores, so any client token will do; 409 `role_not_configured` when the profile has no `status` preset. The review panel's **Check again** sends this route the round's version |
-| `POST …/release/golive` | client token; **admin for `mode = release`** | `{build_name or version_id, ref?, mode: plan\|release, platform: ios\|android\|both, confirm_build_number?, start_at? \| start_in_seconds?}` → submits `presets.golive`. `plan` (the default) reads the stores now → `202`; a time is 400 `golive_plan_now_only`. `release` runs the go-live gate below and goes now → `202`, or at `start_at` / after `start_in_seconds` (read as for `rcm run --at`) → `201` with `not_before`, `start_deadline` and `timezone`. Every answer carries `submission` |
+| `POST …/release/golive` | client token; **admin or a release grant for `mode = release`** | `{build_name or version_id, ref?, mode: plan\|release, platform: ios\|android\|both, confirm_build_number?, start_at? \| start_in_seconds?}` → submits `presets.golive`. `plan` (the default) reads the stores now → `202`; a time is 400 `golive_plan_now_only`. `release` runs the go-live gate below and goes now → `202`, or at `start_at` / after `start_in_seconds` (read as for `rcm run --at`) → `201` with `not_before`, `start_deadline` and `timezone`. Every answer carries `submission` |
 | `GET …/release/versions` | read rule, always | the store version drafts of this repository: `{live: {ios, android, from_plan_job}, hints: {ios, android}, ttl_hours, drafts[], history[]}`. `live` comes from the latest succeeded plan's `store.asc_live` and `store.play.production_name`; `hints` is that document's `next_version_hint` or, failing that, each live name with its last integer + 1 (unknown stays `null`). `drafts[]` is every open draft, newest first; `history[]` the last 20 submitted ones (`{id, ios, android, submitted_at, review_job_id}`). A draft row is `{id, repo, ios_version, android_version, build_name, state, created_by, created_at, last_edit_at, expires_at, expired, expiry_warned, asc_version_id, error, create_job_id, delete_job_id, release_id, review_job_id, upload_job_id, has_prefill, has_edits, changed}` — `state` is `creating`, `editing`, `running`, `submitted`, `discarded` or `failed`; `build_name` is the iOS name, or the Android one when there is no iOS name; `changed` counts the edited listing fields |
 | `POST …/release/versions` | admin | `{ios_version?, android_version?, ref?}` → opens a draft. At least one name, each `major.minor.patch` and greater than that store's live name when the plan knows it. With a `version` preset it submits that preset with `mode = create` → `202 {id, job_id, state: "creating", build_name}`; without one the draft is `editing` at once → `201 {id, job_id: null, state, build_name}`. The job's `version.json` and `prefill.json` then fill `asc_version_id` and the prefilled listing; a failure leaves the row `failed` with an `error` sentence |
 | `GET …/release/versions/<id>` | read rule, always | one draft — the row above plus `prefill`, `edited`, `diff` (the shape of `…/diff`) and `release` (the `GET …/release` document with this version's `build_name`). It runs **no** subprocess, because the version page polls it every five seconds: the driver's `--status` and the two listing commands stay behind `GET …/release/driver` and `GET …/release/listing`, which the page calls at its own pace |
@@ -603,8 +603,10 @@ restart makes the same judgement again.
 | `golive_running` | a `golive` `mode = release` job for the same `build_name` is booked (`scheduled`) or alive — now or later, one at a time (`job_id`, `state` in the body). Cancel it first |
 | `release_route_required` | `POST /jobs` with the `golive` role's preset and `mode = release`, from any token, admin included: going live takes `POST …/release/golive` (or `rcm release golive`), which runs the gate. `review` and `upload` are not refused there — the driver submits `upload` with `rcm run` |
 
-`mode = submit`, `mode = upload` and the `golive` `mode = release` also need an admin token (403 `admin_required`), as do every
-`POST`, `PUT` and `DELETE` under `…/release/versions`. The version routes also answer 404
+`mode = submit` and `mode = upload` also need an admin token (403 `admin_required`), as do every
+`POST`, `PUT` and `DELETE` under `…/release/versions`. The `golive` `mode = release` needs an
+admin token or a release grant for that repository; any other token gets 403
+`release_grant_required` (see «Going live» below). The version routes also answer 404
 `version_not_found` (no such draft in this repository — another repository's number included) and
 400 `empty` (neither version name), `pattern` (not `major.minor.patch`), `not_greater` (not above
 the live name; `platform` and `live` are in the body), `listing_key` (an unknown platform or
@@ -636,13 +638,49 @@ version, the build number and a time. The `golive` role is that request, and it 
 - `plan` (the default, any client token) reads both stores and writes `golive-plan.json`: for each
   platform whether it is `approved` and the `approved_build`. It exits 0 whenever it could read the
   stores, approved or not — the answer is in the file.
-- `release` (admin) asks the stores to go live. It takes the approved build number a person typed —
+- `release` (admin or a release grant) asks the stores to go live. It takes the approved build number a person typed —
   never `auto` — for now, or for `start_at` / `start_in_seconds` like `rcm run --at` / `--in`. The
   gate is checked once, when the release is asked for: a succeeded golive plan for that
   `build_name` no older than `plan_max_age_minutes`, every chosen platform `approved` in it, the
   typed number equal to their `approved_build`, and no other go-live job of that build booked or
   running. A booked release is not checked again when its time comes; the script reads the stores
   again then, and a platform that is not approved ends the job with exit 2, never 75.
+
+**Who can go live.** An admin token, or a client token the owner granted release for that
+repository with `rcm token grant <name> release --repo <repo>` on the server. A browser token
+signed in from a client follows that client's grant; a worker token never goes live. Any other
+token gets 403 `release_grant_required`, with `repo` and `token` (the token's name) in the body.
+A grant is for one repository by its exact name and for the `url` configured when it was given:
+after you change that repository's `url` and reload, grant it again. It opens `mode = release`
+and nothing else, so every other admin route stays closed to that token. `rcm token
+revoke-grant <name> release --repo <repo>` withdraws it. Withdrawing a grant cancels the go-live
+jobs booked with that grant, for that repository only, that have not started: booked, queued, or
+a next attempt waiting after exit 75. Revoking the token (`rcm token revoke`, or removing the
+device) and pairing the device again with `rcm pair --replace` (which also deletes the token's
+grants) cancel every go-live job booked with that token's right that has not started, whatever
+the repository. Jobs a browser token booked count as its client's. Revoking only a browser token
+cancels the not-started go-live jobs that browser token, and the browsers signed in with it,
+booked; its client's own jobs and those of its other browser tokens stay, because the client
+still holds the right. Any withdrawal or revocation also cancels every not-started go-live job
+whose recorded right the server cannot read. They end `cancelled` with `cancelled_by`
+`release-right-withdrawn`. A go-live job that is already running is left to finish; when it
+exits 75 after its right is gone (the grant withdrawn, its client or admin token revoked or
+replaced), it gets no next attempt and ends `cancelled` with the summary
+`release_right_withdrawn`. Revoking an admin token does the same to the go-live jobs it booked.
+The same happens when the token that booked the job is revoked, or a token on the browser
+sign-in chain it came through: a running job of a revoked browser token gets no next attempt
+either, even though its client keeps the right. This is settled when the right is withdrawn:
+signing the same browser in again, pairing that name with `rcm pair --replace`, or granting the
+right again later does not give that job its next attempt back: book the go-live again.
+Revoking a token also cancels every not-started go-live job whose booking token's sign-in chain
+the server cannot follow (a token on it is gone, or the chain loops or runs too long).
+The profile's `golive` role must name a preset of that same repository: when it names another
+repository's preset, `mode = release` is 409 `role_not_configured` for every token, admin
+included. `GET /api/whoami` lists in `release` the repositories the token can go live for, and
+the `mode = plan` answer carries `can_release` and `can_release_why` (`null`,
+`release_grant_required` or `role_not_configured`). When the server cannot read the right, both
+are `null`: unknown, neither yes nor no. The plan job was already submitted by then (it may have
+joined another plan job, started or even finished), and the status code stays the same.
 
 The same gate stands behind the web page — the version page's «Schedule go-live» area, which opens
 only once `status.json` says that store approved this version and runs the plan first — and behind
@@ -657,7 +695,16 @@ rcm release golive app --build-name 1.2.0 --platform both --plan
 rcm release golive app --build-name 1.2.0 --platform ios --confirm-build-number 185 --at 15:00
 #   golive #412 scheduled for 15:00 · start by 16:00 · build 1.2.0 · ios 185
 #   follow: rcm wait --job 412 · cancel: rcm cancel 412
+
+# the same plan from a client token that has no grant: the last line says so, and no next: line
+rcm release golive app --build-name 1.2.0 --platform both --plan
+#   this token cannot go live: alice has no release grant for app — on the server: rcm token grant alice release --repo app
+rcm token grant alice release --repo app                   # on the server: alice may now go live for app
 ```
+
+When a withdrawn right closes the last attempt, a local lane leaves no artifact bundle for it,
+while a remote worker's uploaded bundle stays. The job's log and its `cancelled` state are there
+either way.
 
 `POST /jobs` (and so `rcm run`) refuses the `golive` preset's `mode = release` from every token
 with 409 `release_route_required` — that path would skip the gate. A submitted draft takes
@@ -1439,6 +1486,36 @@ Git mirrors are never pruned.
   `notify failures N` badge (hidden at 0). The count lives in the server's
   memory, so a restart sets it back to 0 — the server log keeps each failure
   (`notify <rule> #<job>: exit 1`).
+
+  There is no notification when a go-live is booked or starts: `on` takes final states and
+  `irreversible_hold` only, so a go-live is announced when it ends. Both `golive` modes run the
+  same preset, and the hook tells a release from a plan by `RCM_INPUTS`. `RCM_REQUESTER` is
+  `store:<token>`, the token that asked for it:
+
+  ```toml
+  [[notify]]
+  name = "go-live"
+  presets = ["release-golive"]
+  argv = ["/usr/local/bin/golive-notify"]
+  ```
+
+  ```sh
+  #!/bin/sh
+  # RCM_INPUTS is the job's inputs as JSON with sorted keys; a release has "mode": "release"
+  case "$RCM_INPUTS" in
+    *'"mode": "release"'*) ;;
+    *) exit 0 ;;                                   # a plan: nothing to announce
+  esac
+  # your chat's incoming webhook; a non-zero exit counts as a notify failure
+  curl -fsS --data-urlencode "text=go-live #$RCM_JOB_ID $RCM_STATE ($RCM_REQUESTER)" \
+    https://chat.example.invalid/hooks/golive
+  ```
+
+  The server throws a hook's output away, so the hook sends the message itself, as `curl` does
+  here; a `url` rule, above, POSTs the job as JSON instead. `rcm reload` refuses a changed
+  `[[notify]]` and keeps the old rules: restart the server to apply it. A go-live that
+  `rcm token revoke-grant` or `rcm token revoke` cancelled is announced when the running server
+  notices it, about 10 seconds later.
 - **Job links** — `RCM_URL`, the `url` in the webhook body and the job URL `rcm run` prints start
   with `[server] public_url` when it is set. Without it the server picks an address another
   computer can open, never `0.0.0.0`:

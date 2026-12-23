@@ -508,7 +508,7 @@ def test_sh15_a_database_without_definition_events_runs_and_keeps_its_versions(s
     srv.store._conn().execute("DELETE FROM events WHERE kind='definition'")
     jid, up = tree_job(srv, snap)
     assert up["state"] == "queued" and reused_of(up) is None
-    assert srv.store._conn().execute("PRAGMA user_version").fetchone()[0] == 27
+    assert srv.store._conn().execute("PRAGMA user_version").fetchone()[0] == 28  # M19
     assert srv.status()["schema_version"] == 1
 
 
