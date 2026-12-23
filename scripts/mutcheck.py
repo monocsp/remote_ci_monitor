@@ -33632,7 +33632,7 @@ MUTANTS = (
     ),
     Mutant(
         # 75 뒤의 판정이 읽을 수 없는 권한 출처를 유효로 친다 — 깨진 `release_auth` 의 출시 잡이
-        # 다음 시도를 만든다(P3 2라운드, 명세 §4.4 「읽을 수 없는 출처는 무효」)
+        # 다음 시도를 만든다(명세에 없는 닫힌 쪽 규칙, P3 2라운드 지적)
         name="m19-retry-trusts-unreadable-auth",
         path="src/remote_ci_monitor/store.py",
         old=(

@@ -856,7 +856,7 @@ def _readable_release_auth(raw: Any) -> dict[str, Any] | None:
 
     JSON 이 아니거나(`json.loads` 의 `ValueError` · `TypeError`) 사전이 아니거나 holder 가
     글자가 아니면 None 이다. 75 뒤의 판정과 거두기 훑기가 같은 읽기를 쓴다. 둘 다 None 을
-    무효로 본다(닫힌 쪽)."""
+    무효로 본다 — 명세에 없는 닫힌 쪽 규칙이다(P3 2라운드 지적)."""
     try:
         auth = json.loads(raw)
     except (ValueError, TypeError):
@@ -5539,7 +5539,8 @@ class Store:
         NULL 은 판정하지 않고 유효로 본다. 출시가 아닌 잡, `POST /jobs` 로 건 잡, 채우기가 NULL 로
         둔 옛 잡이 그렇다. 무효는 셋이다. holder 가 없거나 폐기됐거나 부모가 죽었다. `via=grant`
         인데 그 저장소의 grant 행이 없다. `via=admin` 인데 holder 가 admin 이 아니다. url 은 보지
-        않는다(결정 818). 읽을 수 없는 출처는 무효다(닫힌 쪽)."""
+        않는다(결정 818). 읽을 수 없는 출처도 무효로 본다 — 명세에 없는 닫힌 쪽 규칙이다(P3
+        2라운드 지적)."""
         if raw is None:
             return True
         auth = _readable_release_auth(raw)
