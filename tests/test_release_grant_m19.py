@@ -21,6 +21,7 @@ from remote_ci_monitor.client import exit_code_for
 from remote_ci_monitor.config import RepoConfig, parse_preset, parse_release_profile
 from remote_ci_monitor.store import (
     DB_VERSION,
+    LOGIN_PARENT_DEPTH,
     LOGIN_PARENT_PREFIX,
     Store,
 )
@@ -604,6 +605,56 @@ def test_a_token_revoke_closes_a_booking_whose_login_chain_cannot_be_followed(st
 
     done = st.revoke_token_report("alice", T0)
     assert (done.cancelled, done.running) == ((broken,), ())
+
+
+def break_the_chain(s: Store, case: str) -> str:
+    """`_requested_under_tx` 의 닫힌 갈래 하나를 만든다 — 그 갈래에 든 요청 토큰 이름을 돌려준다."""
+    if case == "requester_row_missing":
+        return "ghost"
+    web = browser_of(s, "macbook", "macbook-web")
+    if case == "parent_row_missing":
+        s._conn().execute(
+            "UPDATE server_state SET value=? WHERE key=?",
+            (json.dumps({"name": "ghost", "sha256": sha("ghost")}), LOGIN_PARENT_PREFIX + web),
+        )
+        return web
+    if case == "too_deep":
+        current = web
+        for n in range(2, LOGIN_PARENT_DEPTH + 2):  # 뿌리 아래 브라우저가 깊이 + 1 개
+            current = browser_of(s, current, f"macbook-web{n}")
+        return current
+    assert case == "cycle"
+    loop = browser_of(s, web, "macbook-loop")
+    s._conn().execute(
+        "UPDATE server_state SET value=? WHERE key=?",
+        (json.dumps({"name": loop, "sha256": s.token_row(loop).sha256}), LOGIN_PARENT_PREFIX + web),
+    )
+    return web
+
+
+@pytest.mark.parametrize(
+    "case", ["requester_row_missing", "parent_row_missing", "too_deep", "cycle"]
+)
+def test_a_token_revoke_closes_a_booking_whose_requester_chain_ends_nowhere(st, case):
+    """batch-6 §4.3 — `_requested_under_tx` 의 닫힌 갈래(요청 토큰의 행이 없다 · 부모의 행이
+    없다 · `LOGIN_PARENT_DEPTH` 를 넘는다 · 사슬이 돈다)마다: 뿌리를 정하지 못한 시작 전 출시
+    잡은 상관없는 토큰 하나의 폐기에서도 닫힌다. grant 하나를 거두는 훑기는 그 잡을 남긴다(GL46)."""
+    st.add_token("macbook", now=T0)
+    st.add_token("alice", now=T0)
+    st.grant_release("macbook", "app", url_hash(APP_URL), T0)
+    st.grant_release("alice", "app", url_hash(APP_URL), T0)
+    requester = break_the_chain(st, case)
+    lost = make_job(st, requester, auth=grant_auth("macbook"), build_name="1.0.1")
+    by_root = make_job(st, "macbook", auth=grant_auth("macbook"), build_name="1.0.2")
+
+    withdrawn = st.revoke_release_grant("alice", "app", T0)
+    assert withdrawn.cancelled == ()  # GL46 의 범위는 넓어지지 않는다
+    assert row_of(st, lost)["state"] == "scheduled"
+
+    done = st.revoke_token_report("alice", T0)
+    assert (done.cancelled, done.running) == ((lost,), ())
+    assert (row_of(st, lost)["state"], row_of(st, lost)["cancelled_by"]) == ("cancelled", WITHDRAWN)
+    assert row_of(st, by_root)["state"] == "scheduled"
 
 
 #: 거두기 훑기가 만난 읽을 수 없는 출처 — `json.loads` 가 `TypeError` 를 내는 값은 표지 글자로 둔다
