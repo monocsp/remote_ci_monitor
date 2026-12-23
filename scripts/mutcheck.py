@@ -42680,6 +42680,21 @@ MUTANTS = (
             "test_sl2_the_rerun_of_failed_tests_does_not_print_the_table",
         ),
     ),
+    # ── M17 실기(2026-12-23) — 서비스 도구의 출력이 다른 인코딩이어도 죽지 않는다 ──
+    Mutant(
+        # 못 읽는 바이트에서 죽는다 — 한국어 Windows 에서 PYTHONUTF8=1 이면 schtasks 의 글이
+        # traceback 이 된다
+        name="install-tool-output-decode-strict",
+        path="src/remote_ci_monitor/install.py",
+        old='            errors="replace",  # mutcheck: install-tool-output-decode-strict\n',
+        new="",
+        tests=(
+            "tests/test_m17_install_tool_output_encoding.py::"
+            "test_tool_output_in_another_encoding_does_not_break_the_run",
+            "tests/test_m17_install_tool_output_encoding.py::"
+            "test_tool_error_output_in_another_encoding_does_not_break_the_run",
+        ),
+    ),
 )
 
 

@@ -120,6 +120,25 @@ boot_time() {
   printf '%s\n' "$out"
 }
 
+# 두 부팅 시각이 같은 부팅인가. Windows 는 LastBootUpTime 을 읽을 때마다 지금 시각에서 가동 시간을 빼서
+# 내므로 같은 부팅에서도 값이 1 초 안쪽으로 흔들린다(2026-12-23: …36.9559180Z 와 …36.9564970Z 가 같은
+# 부팅이었고, 글자로 견준 하네스가 재부팅하지 않은 PC 에 WM40 PASS 를 냈다). 두 값이 120 초 안이면 같은
+# 부팅이다. 읽지 못한 값은 같은 부팅으로 친다 — 모르면 PASS 가 아니다.
+same_boot() {
+  "$PY" -c "
+import sys
+from datetime import datetime
+def at(text):
+    head, _, frac = text.strip().rstrip('Z').partition('.')
+    return datetime.fromisoformat(head + ('.' + frac[:6] if frac else ''))
+try:
+    apart = abs((at(sys.argv[1]) - at(sys.argv[2])).total_seconds())
+except ValueError:
+    sys.exit(0)
+sys.exit(0 if apart < 120 else 1)
+" "$1" "$2"
+}
+
 PD=${PROGRAMDATA:-C:/ProgramData}
 
 # installed.json 에 적힌 방화벽 규칙 이름과 망 프로필 이름 — 한 줄에 하나. 파일이 없으면 아무것도
@@ -497,7 +516,7 @@ if [ -n "$AFTER" ]; then
       unknown WM40 "시작 때 부팅 시각을 저장하지 않았다(state.env 에 BOOT0 가 없다) — 재부팅했는지 알 수 없다"
     elif [ -z "$now_boot" ]; then
       unknown WM40 "지금 부팅 시각을 읽지 못했다 — 재부팅했는지 알 수 없다"
-    elif [ "$now_boot" = "$BOOT0" ]; then
+    elif same_boot "$BOOT0" "$now_boot"; then
       unknown WM40 "이 컴퓨터는 재부팅되지 않았다(부팅 시각이 시작 때와 같다: $BOOT0) — 서버가 답해도 재부팅 시험이 아니다"
     elif [ "$mac_ready" = 1 ]; then
       code=$("${M17_SSH_CMD:-ssh}" -o BatchMode=yes -o ConnectTimeout=10 "$M17_MAC_SSH" "curl -s -m 10 -o /dev/null -w %{http_code} $LAN_URL/api/health" 2>/dev/null || true)

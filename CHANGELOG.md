@@ -300,6 +300,10 @@ of a key bumps that number and is listed here.
 
 ### Fixed
 
+- **Removing or registering a service no longer prints a traceback when the system tool answers in
+  another encoding (M17).** On a Korean Windows with `PYTHONUTF8=1`, `schtasks` prints cp949 and rcm
+  read it as UTF-8: the reading thread died with `UnicodeDecodeError` and the tool's text was lost.
+  Bytes that cannot be read are now replaced.
 - `rcm discover` and the first search of `rcm setup` ask on every network interface, not only on
   the default route, on macOS and Linux as well as Windows. A Mac on two networks (for example
   Wi-Fi and Ethernet) found no server on the network that was not its default route. A Windows

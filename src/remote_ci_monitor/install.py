@@ -49,8 +49,16 @@ _getuid: Callable[[], int] = getattr(os, "getuid", lambda: -1)
 def _run_real(argv: Sequence[str]) -> tuple[int, str]:
     """서비스 관리자 · 사용자 도구를 돌린다 — (종료 코드, 출력). 못 찾으면 127."""
     try:
+        # errors="replace": 도구는 제 나라 말로 찍는다(한국어 Windows 의 schtasks 는 cp949).
+        # 읽는 쪽이 UTF-8 이면(PYTHONUTF8=1) 못 읽는 바이트에서 죽는다 — 사람에게 보일 글이니
+        # 바꿔 적는다
         done = subprocess.run(  # noqa: S603 — argv 는 이 모듈이 만든 목록이다
-            list(argv), capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL
+            list(argv),
+            capture_output=True,
+            text=True,
+            errors="replace",  # mutcheck: install-tool-output-decode-strict
+            timeout=60,
+            stdin=subprocess.DEVNULL,
         )
     except FileNotFoundError:
         return 127, f"{argv[0]}: not found"

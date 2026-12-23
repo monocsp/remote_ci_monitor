@@ -181,6 +181,8 @@ def machine(tmp_path):
                 'case "$2" in *server_interface*) exec env "$pyenv" "$py" "$@" ;; esac\n'
                 'case "$2" in *task_facts*) exec env "$pyenv" "$py" "$@" ;; esac\n'
                 f'case "$2" in *"import json"*) exec "{exe}" "$@" ;; esac\n'
+                # 두 부팅 시각을 견주는 `-c`(same_boot)도 진짜로 돌린다
+                f'case "$2" in *total_seconds*) exec "{exe}" "$@" ;; esac\n'
                 'echo "$@" >>"$FAKE_LOG"\n'
                 'case "$*" in *--revert-network*) exit "${FAKE_REVERT_EXIT:-0}" ;; esac\n'
                 # `rcm setup`: 처음은 FAKE_SETUP_EXIT, 다시 실행은 FAKE_RERUN_EXIT 로 끝난다
@@ -655,6 +657,29 @@ def test_r5f_a_server_that_answers_on_the_same_boot_is_not_a_reboot_pass(machine
     )
     assert "PASS WM40" not in text and "UNKNOWN WM40" in text and "재부팅되지 않았다" in text, text
     assert code == 3
+
+
+@needs_bash
+def test_r5f_a_boot_time_that_differs_by_a_fraction_of_a_second_is_the_same_boot(machine):
+    """Windows 는 LastBootUpTime 을 읽을 때마다 계산해서 같은 부팅에서도 소수점 아래가 달라진다.
+    2026-12-23 실기에서 재부팅하지 않은 PC 가 이 차이로 WM40 PASS 를 받았다 — 그 두 값이다."""
+    code, text = _reboot(
+        machine,
+        state="BOOT0=2026-12-11T15:14:36.9559180Z\n",
+        FAKE_BOOT="2026-12-11T15:14:36.9564970Z",
+    )
+    assert "PASS WM40" not in text and "UNKNOWN WM40" in text and "재부팅되지 않았다" in text, text
+    assert code == 3
+
+
+@needs_bash
+def test_r5f_a_boot_time_days_later_is_another_boot(machine):
+    code, text = _reboot(
+        machine,
+        state="BOOT0=2026-12-11T15:14:36.9559180Z\n",
+        FAKE_BOOT="2026-12-23T00:20:00.1234567Z",
+    )
+    assert "UNKNOWN WM40 waiting" in text and "재부팅되지 않았다" not in text, text
 
 
 @needs_bash
