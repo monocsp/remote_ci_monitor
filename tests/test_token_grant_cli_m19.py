@@ -367,6 +367,49 @@ def test_gl22_a_browser_token_refusal_names_its_parent(cg, capsys):
     assert "'macbook'" in err and "browser" in err, err
 
 
+def test_gl22_refusals_say_what_to_do_next(cg, capsys):
+    """GL22 — 거절은 한 줄 · 종료 2 그대로이고, 다음에 할 일을 말한다. 브라우저 토큰의 명령 예에는
+    자리표시가 아니라 진짜 부모 이름이 들어가고, 없는 토큰 · 폐기된 토큰은 `rcm token list` 를
+    가리킨다."""
+    parent_sha = cg.store.token_row("macbook").sha256
+    cg.store.add_browser_token("macbook-web", "client", None, "macbook", NOW, parent_sha=parent_sha)
+    token(capsys, cg, "add", "gone")
+    assert token(capsys, cg, "revoke", "gone")[0] == 0
+    code, out, err = token(capsys, cg, "grant", "macbook-web", "release", "--repo", "app")
+    assert_one_reason(code, out, err)
+    assert "(rcm token grant macbook release --repo app)" in err, err
+    assert "<parent>" not in err, err
+    for name in ("nobody", "gone"):
+        code, out, err = token(capsys, cg, "grant", name, "release", "--repo", "app")
+        assert_one_reason(code, out, err)
+        assert f"'{name}'" in err and "see rcm token list" in err, (name, err)
+
+
+def test_grant_without_repo_or_with_another_right_is_an_argparse_error(cg, capsys):
+    """argparse 의 두 갈래 — `--repo` 가 없을 때와 권리 낱말이 `release` 가 아닐 때. 지금 동작
+    그대로(종료 2, usage 와 이유, Traceback 없음)를 잠근다. 아무것도 쓰지 않는다."""
+    grants = cg.grants()
+    for argv, word in (
+        (["grant", "alice", "release"], "--repo"),
+        (["grant", "alice", "deploy", "--repo", "app"], "invalid choice"),
+        (["revoke-grant", "macbook", "release"], "--repo"),
+        (["revoke-grant", "macbook", "deploy", "--repo", "app"], "invalid choice"),
+    ):
+        code, out, err = token(capsys, cg, *argv)
+        assert code == 2, (argv, code, out, err)
+        assert "Traceback" not in err and out == "", (argv, err)
+        assert word in err, (argv, err)
+    assert cg.grants() == grants
+
+
+def test_the_release_option_help_names_no_milestone(capsys):
+    code, out, err = run(capsys, ["token", "add", "--help"])
+    assert code == 0, err
+    assert "--release REPO" in out, out
+    assert "client token that may also go live for REPO (repeatable)" in " ".join(out.split())
+    assert "M19" not in out, out
+
+
 def test_gl22_add_with_release_that_fails_leaves_no_token(cg, capsys):
     for argv in (["add", "x3", "--release", "ghost"], ["add", "x4", "--release", "plain"]):
         code, out, err = token(capsys, cg, *argv)
@@ -888,6 +931,77 @@ def test_gl37_an_old_servers_admin_required_gets_no_grant_hint(old, capsys):
     code, out, err = run(capsys, RELEASE_ARGV)
     assert code == 2, (out, err)
     assert "rcm token grant" not in err and "hint:" not in err, err
+
+
+def refused_plan(f: FakeRcm) -> None:
+    """plan 답이 `can_release: false` · `release_grant_required` 인 서버."""
+    f.route(
+        "POST",
+        "/api/repos/app/release/golive",
+        {
+            "job_id": 7,
+            "state": "queued",
+            "can_release": False,
+            "can_release_why": "release_grant_required",
+        },
+        202,
+    )
+
+
+def test_gl16_a_worker_token_is_not_told_to_run_a_grant_it_cannot_get(old, capsys):
+    """GL16 — whoami 의 `kind` 가 `client` 가 아니면 grant 명령을 권하지 않는다. worker 토큰에는
+    grant 가 거절되므로(GL23 b) 중립 줄 하나만 찍는다. client 는 그대로 명령 예를 받는다."""
+    refused_plan(old)
+    old.route("GET", "/api/whoami", {"name": "build-01", "admin": False, "kind": "worker"})
+    code, out, err = run(capsys, PLAN_ARGV)
+    assert code == 0, err
+    assert said(out, "this token cannot go live") == ["this token cannot go live for app"], out
+    assert "rcm token grant" not in out + err, (out, err)
+    assert said(out, "next:") == []
+    old.route("GET", "/api/whoami", {"name": "alice", "admin": False, "kind": "client"})
+    code, out, err = run(capsys, PLAN_ARGV)
+    assert code == 0, err
+    assert said(out, "this token cannot go live") == [GRANT_LINE.format(name="alice")], out
+
+
+def test_gl16_a_plan_that_left_no_file_still_says_this_token_cannot_go_live(old, capsys):
+    """GL16 — plan 잡이 `golive-plan.json` 을 남기지 않은 갈래에도 `can_release` 가 거짓이면 그
+    줄을 stderr 에 한 번 찍는다(그 갈래의 stdout 에는 plan 줄이 없다). 종료 코드는 그대로다."""
+    old.route("GET", "/api/repos/app/release", {"golive": {}})
+    code, out, err = run(capsys, PLAN_ARGV)
+    assert code == 1, (out, err)
+    assert "cannot go live" not in err, err  # 알 때만 말한다
+    refused_plan(old)
+    code, out, err = run(capsys, PLAN_ARGV)
+    assert code == 1, (out, err)
+    assert "left no golive-plan.json" in err, err
+    assert out == "", out
+    lines = [ln for ln in err.splitlines() if "cannot go live" in ln]
+    assert lines == [f"rcm: {GRANT_LINE.format(name='alice')}"], err
+
+
+def test_gl19_the_hint_takes_the_name_and_repo_from_the_body(old, capsys):
+    """§4.7 「본문의 token 과 repo 로 만든다」 — 저장소는 본문의 `repo` 를 먼저 쓰고, 쓸 수 있는
+    이름이 없으면 plan 줄과 같은 자리표시 `<token>` 이다."""
+    hints = {}
+    for case, body in {
+        "no name": {"code": "release_grant_required", "repo": "app"},
+        "bad name": {"code": "release_grant_required", "repo": "app", "token": "a b"},
+        "body repo": {"code": "release_grant_required", "repo": "other", "token": "alice"},
+        "no repo": {"code": "release_grant_required", "token": "alice"},
+    }.items():
+        old.route("POST", "/api/repos/app/release/golive", {"error": "refused", **body}, 403)
+        code, out, err = run(capsys, RELEASE_ARGV)
+        assert code == 2, (case, out, err)
+        hints[case] = [ln for ln in err.splitlines() if "hint:" in ln]
+    head = "rcm: hint: on the server, rcm token grant"
+    tail = " — or go live from the version page with an admin sign-in"
+    assert hints == {
+        "no name": [f"{head} <token> release --repo app{tail}"],
+        "bad name": [f"{head} <token> release --repo app{tail}"],
+        "body repo": [f"{head} alice release --repo other{tail}"],
+        "no repo": [f"{head} alice release --repo app{tail}"],
+    }
 
 
 # ── rcm check 의 token 행(GL36) ──────────────────────────────────────────────
