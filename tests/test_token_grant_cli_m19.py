@@ -23,12 +23,17 @@ from pathlib import Path
 
 import pytest
 
+import remote_ci_monitor.cli as cli
+from fake_rcm_http import FakeRcm
 from home_isolation import isolated_home_env
+from remote_ci_monitor.client import Client, ClientError
 from remote_ci_monitor.config import parse_preset
 from remote_ci_monitor.core.model import Requester, RetryPolicy, Source
+from test_cli_check_m14 import health, preset, row, status
 from test_cli_m4 import run
 from test_cli_release import cli_home, use  # noqa: F401 — 픽스처
-from test_release_golive import BOTH_APPROVED, GOLIVE
+from test_cli_release_golive import finish_on_wait, plan_files
+from test_release_golive import BOTH_APPROVED, GOLIVE, GOLIVE_PLAN
 from test_release_grant_m19 import (
     WITHDRAWN,
     GrantServer,
@@ -38,6 +43,7 @@ from test_release_grant_m19 import (
 )
 from test_server_release_routes import NOW
 from test_server_release_routes import remote as _remote
+from test_server_release_versions import VersionServer
 
 remote = _remote  # 픽스처를 이 모듈의 이름공간에
 
@@ -97,6 +103,8 @@ url = "{PLAIN_URL}"
 
 class CliGrantServer(GrantServer):
     """`GrantServer` 에 `alice`(grant 없는 client) · `other` 저장소와 server.toml 을 더한다."""
+
+    finish_job = VersionServer.finish_job  # `finish_on_wait` 가 plan 잡을 워커처럼 끝낸다
 
     def __init__(self, tmp_path, remote, **overrides):
         super().__init__(tmp_path, remote, **overrides)
@@ -573,3 +581,202 @@ def test_revoking_a_token_without_go_live_jobs_prints_only_the_revoked_line(cg, 
     code, out, err = token(capsys, cg, "revoke", "alice")
     assert code == 0, err
     assert [ln for ln in err.splitlines() if ln.strip()] == ["token 'alice' revoked"]
+
+
+# ── rcm release golive: 미리 알기와 거절 힌트(GL16 · GL17 · GL19 · GL37) ─────────────
+
+PLAN_ARGV = ["release", "golive", "app", "--build-name", "1.0.1", "--platform", "ios", "--plan"]
+RELEASE_ARGV = [
+    "release",
+    "golive",
+    "app",
+    "--build-name",
+    "1.0.1",
+    "--confirm-build-number",
+    "185",
+]
+GRANT_LINE = (
+    "this token cannot go live: {name} has no release grant for app — "
+    "on the server: rcm token grant {name} release --repo app"
+)
+ROLE_LINE = (
+    "this server cannot go live for app: its golive role names a preset of another repository "
+    "— fix the release profile on the server"
+)
+FRESH = {**BOTH_APPROVED, "measured_at": NOW.isoformat().replace("+00:00", "Z")}
+
+
+def plan_run(capsys, monkeypatch, srv, *extra: str) -> tuple[int, str, str]:
+    finish_on_wait(monkeypatch, srv, plan_files(FRESH))
+    return run(capsys, [*PLAN_ARGV, *extra])
+
+
+def said(out: str, start: str) -> list[str]:
+    return [ln for ln in out.splitlines() if ln.startswith(start)]
+
+
+def test_gl16_the_plan_says_whether_this_token_can_go_live(cg, monkeypatch, capsys):
+    want = {
+        "macbook": (True, None),
+        "alice": (False, "release_grant_required"),
+        "boss": (True, None),
+    }
+    for who, (can, why) in want.items():
+        use(monkeypatch, cg, who)
+        code, out, err = plan_run(capsys, monkeypatch, cg, "--json")
+        assert code == 0, (who, err)
+        doc = json.loads(out)
+        assert {"job_id", "state", "plan"} <= set(doc), doc
+        assert doc["state"] == "succeeded" and doc["plan"]["doc"]["plan_verdict"] == "ok"
+        assert (doc.get("can_release", "absent"), doc.get("can_release_why", "absent")) == (
+            can,
+            why,
+        ), who
+        code, out, err = plan_run(capsys, monkeypatch, cg)
+        assert code == 0, (who, err)
+        if who == "alice":
+            assert said(out, "this token cannot go live") == [GRANT_LINE.format(name="alice")]
+            assert said(out, "next:") == []
+        else:
+            assert said(out, "this token cannot go live") == [], out
+            assert len(said(out, "next:")) == 1, out
+
+
+def test_gl16_a_golive_role_of_another_repository_is_said_without_a_grant_hint(
+    cg, monkeypatch, capsys
+):
+    cg.cfg.repos = (
+        repo_with_golive("app", cg.url, "other-golive"),
+        repo_with_golive("other", cg.url, "other-golive"),
+    )
+    for who in ("boss", "macbook"):
+        use(monkeypatch, cg, who)
+        code, out, err = plan_run(capsys, monkeypatch, cg, "--json")
+        assert code == 0, err
+        doc = json.loads(out)
+        assert (doc.get("can_release"), doc.get("can_release_why")) == (
+            False,
+            "role_not_configured",
+        )
+        code, out, err = plan_run(capsys, monkeypatch, cg)
+        assert code == 0, err
+        assert said(out, "this server cannot go live") == [ROLE_LINE], out
+        assert "rcm token grant" not in out and said(out, "next:") == []
+
+
+def test_gl16_the_token_name_falls_back_when_whoami_fails(cg, monkeypatch, capsys):
+    use(monkeypatch, cg, "alice")
+
+    def refused(self):
+        raise ClientError(503, "whoami is down")
+
+    monkeypatch.setattr(Client, "whoami", refused)
+    code, out, err = plan_run(capsys, monkeypatch, cg)
+    assert code == 0, err
+    assert said(out, "this token cannot go live") == [GRANT_LINE.format(name="this token")]
+
+
+@pytest.fixture
+def old(monkeypatch, tmp_path):
+    """옛 서버 — whoami 에 `release` 가 없고 plan 답에 `can_release` 가 없다(GL17 · GL37)."""
+    home = tmp_path / "home"
+    home.mkdir(exist_ok=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.chdir(tmp_path)
+    for var in ("XDG_CONFIG_HOME", "RCM_SERVER", "RCM_TOKEN", "RCM_CONFIG", "RCM_LABEL"):
+        monkeypatch.delenv(var, raising=False)
+    f = FakeRcm()
+    monkeypatch.setenv("RCM_SERVER", f.url)
+    monkeypatch.setenv("RCM_TOKEN", "m19-marker-token")
+    f.route("GET", "/api/whoami", {"name": "alice", "admin": False, "kind": "client"})
+    f.route("GET", "/api/health", health())
+    f.route("GET", "/api/status", status([preset("app")]))
+    f.route("POST", "/api/repos/app/release/golive", {"job_id": 7, "state": "queued"}, 202)
+    entry = {"job_id": 7, "state": "succeeded", "build_name": "1.0.1", "doc": GOLIVE_PLAN}
+    f.route("GET", "/api/repos/app/release", {"golive": {"plan": entry}})
+    done = {"state": "succeeded"}
+    monkeypatch.setattr(cli, "wait_for_job", lambda client, job_id, **kw: (0, done, None))
+    yield f
+    f.close()
+
+
+def test_gl17_an_old_server_gives_null_and_the_plan_reads_as_before(old, capsys):
+    code, out, err = run(capsys, [*PLAN_ARGV, "--json"])
+    assert code == 0, err
+    doc = json.loads(out)
+    assert "can_release" in doc and "can_release_why" in doc, doc
+    assert doc["can_release"] is None and doc["can_release_why"] is None, doc
+    assert doc["job_id"] == 7 and doc["plan"]["job_id"] == 7
+    code, out, err = run(capsys, PLAN_ARGV)
+    assert code == 0, err
+    assert "cannot go live" not in out
+    assert said(out, "next:") == [
+        "next: rcm release golive app --build-name 1.0.1 --platform ios "
+        "--confirm-build-number 185 [--at HH:MM | --in 30m]"
+    ]
+    assert not old.calls("GET", "/api/whoami")  # 모를 때는 이름을 읽지 않는다
+
+
+def test_gl17_an_old_server_keeps_the_check_token_row(old, capsys):
+    code, out, err = run(capsys, ["check"])
+    assert row(out, "token") == ("ok", "alice"), out
+    old.route("GET", "/api/whoami", {"name": "boss", "admin": True, "kind": "admin"})
+    code2, out, err = run(capsys, ["check"])
+    assert row(out, "token") == ("ok", "boss (admin)"), out
+    assert code2 == code
+
+
+def test_a_false_can_release_with_an_unknown_reason_invents_no_next_step(old, capsys):
+    old.route(
+        "POST",
+        "/api/repos/app/release/golive",
+        {"job_id": 7, "state": "queued", "can_release": False, "can_release_why": "new_reason"},
+        202,
+    )
+    code, out, err = run(capsys, PLAN_ARGV)
+    assert code == 0, err
+    assert said(out, "this token cannot go live") == ["this token cannot go live for app"]
+    assert said(out, "next:") == [] and "rcm token grant" not in out
+
+
+def test_gl19_a_refused_release_names_the_token_and_the_grant_command(cg, monkeypatch, capsys):
+    cg.plan_for("1.0.1", BOTH_APPROVED)
+    use(monkeypatch, cg, "alice")
+    code, out, err = run(capsys, RELEASE_ARGV)
+    assert code == 2, (out, err)
+    lines = [ln for ln in err.splitlines() if ln.strip()]
+    hint = (
+        "rcm: hint: on the server, rcm token grant alice release --repo app — "
+        "or go live from the version page with an admin sign-in"
+    )
+    assert hint in lines, lines
+    fail = next(ln for ln in lines if "this token (alice) cannot go live for app" in ln)
+    assert lines.index(hint) < lines.index(fail)  # 집안 모양: 힌트가 실패 줄보다 먼저(결정 801)
+    assert cg.tokens["alice"] not in out + err
+    assert "admin token" not in err
+
+
+def test_gl37_an_old_servers_admin_required_gets_no_grant_hint(old, capsys):
+    old.route(
+        "POST",
+        "/api/repos/app/release/golive",
+        {"error": "going live needs an admin token", "code": "admin_required"},
+        403,
+    )
+    code, out, err = run(capsys, RELEASE_ARGV)
+    assert code == 2, (out, err)
+    assert "rcm token grant" not in err and "hint:" not in err, err
+
+
+# ── rcm check 의 token 행(GL36) ──────────────────────────────────────────────
+
+
+def test_gl36_check_shows_what_each_token_can_go_live_for(cg, monkeypatch, capsys):
+    want = {"macbook": "macbook · release: app", "boss": "boss (admin)", "alice": "alice"}
+    codes = set()
+    for who, detail in want.items():
+        use(monkeypatch, cg, who)
+        code, out, err = run(capsys, ["check"])
+        codes.add(code)
+        assert row(out, "token") == ("ok", detail), out
+    assert len(codes) == 1, codes

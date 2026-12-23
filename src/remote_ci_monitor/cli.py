@@ -3879,6 +3879,18 @@ RELEASE_PLATFORM_LABEL = {"ios": "iOS", "android": "Android"}
 _RELEASE_REPO_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
 
+def _token_row(me: dict[str, Any]) -> str:
+    """`rcm check` 의 token 행 글자. admin 은 `name (admin)`, 출시 권한이 있는 client 는
+    `name · release: a, b`, 그 밖은 이름만이다(M19 §4.8). 옛 서버는 `release` 가 없어 그대로다."""
+    if me.get("admin"):
+        return f"{me['name']} (admin)"
+    release = me.get("release")
+    names = [r for r in release if isinstance(r, str)] if isinstance(release, list) else []
+    if names:
+        return f"{me['name']} · release: {', '.join(names)}"
+    return f"{me['name']}"
+
+
 def _release_repo(client: Client, wanted: str | None) -> str:
     """`--repo` 가 없으면 릴리스 프로파일이 있는 저장소가 **하나일 때만** 그것으로 고른다.
     둘 이상이면 고르지 않고 이름들을 보여 준다 — 엉뚱한 앱에 버전을 만들지 않는다."""
@@ -4034,9 +4046,14 @@ def _cell(value: Any) -> str:
     return "—" if value is None or value == "" else str(value)
 
 
-def _golive_plan_lines(repo: str, entry: dict[str, Any], build_name: str) -> list[str]:
+def _golive_plan_lines(
+    repo: str, entry: dict[str, Any], build_name: str, cannot: str | None = None
+) -> list[str]:
     """golive plan 문서를 사람이 읽는 줄로 — 승인 여부 · 승인된 빌드 · 스토어의 말. 번호를 지어내지
-    않는다: 문서에 없으면 —. 승인된 플랫폼이 있으면 다음에 칠 명령을 한 줄 보여 준다."""
+    않는다: 문서에 없으면 —. 승인된 플랫폼이 있으면 다음에 칠 명령을 한 줄 보여 준다.
+
+    `cannot` 은 이 토큰이 출시할 수 없다는 한 줄이다(M19 §4.8). 있으면 그 줄을 찍고 `next:` 줄은
+    빼낸다 — 칠 수 없는 명령을 권하지 않는다."""
     doc = entry.get("doc") if isinstance(entry.get("doc"), dict) else {}
     platforms = doc.get("platforms") if isinstance(doc.get("platforms"), dict) else {}
     head = f"golive plan #{entry.get('job_id')} {entry.get('state')}"
@@ -4056,13 +4073,47 @@ def _golive_plan_lines(repo: str, entry: dict[str, Any], build_name: str) -> lis
         label = RELEASE_PLATFORM_LABEL[p]
         lines.append(f"{label:<8} {word:<13} build {build:<6} {_cell(part.get('raw_state'))}")
     builds = {b for b in approved.values() if b is not None}
-    if approved and len(builds) == 1:
+    if cannot is not None:
+        lines.append(cannot)
+    elif approved and len(builds) == 1:
         which = "both" if len(approved) == 2 else next(iter(approved))
         lines.append(
             f"next: rcm release golive {repo} --build-name {build_name} --platform {which} "
             f"--confirm-build-number {next(iter(builds))} [--at HH:MM | --in 30m]"
         )
     return lines
+
+
+def _can_release(resp: dict[str, Any]) -> tuple[bool | None, str | None]:
+    """plan 응답의 `can_release` · `can_release_why`(M19 결정 802 · 829). 옛 서버는 키가 없다 —
+    그때는 모름(None)이지 참이 아니다. 참 · 거짓이 아닌 값도 모름이다."""
+    can = resp.get("can_release")
+    why = resp.get("can_release_why")
+    return (can if isinstance(can, bool) else None), (why if isinstance(why, str) else None)
+
+
+def _cannot_go_live_line(client: Client, repo: str, why: str | None) -> str:
+    """`can_release` 가 거짓일 때 plan 끝에 찍는 한 줄(M19 §4.8). 토큰 이름은 이때만 whoami 로
+    읽고, 못 읽으면 `this token` 으로 둔다 — 줄과 종료 코드는 그대로다."""
+    if why == "role_not_configured":
+        return (
+            f"this server cannot go live for {repo}: its golive role names a preset of another "
+            "repository — fix the release profile on the server"
+        )
+    if why != "release_grant_required":
+        return f"this token cannot go live for {repo}"
+    name = "this token"
+    try:
+        me = client.whoami()
+    except ClientError:
+        me = None
+    if isinstance(me, dict) and isinstance(me.get("name"), str):
+        if _RELEASE_REPO_RE.match(me["name"]):  # 토큰 이름 규칙과 같다 — 터미널에 그대로 찍는다
+            name = me["name"]
+    return (
+        f"this token cannot go live: {name} has no release grant for {repo} — "
+        f"on the server: rcm token grant {name} release --repo {repo}"
+    )
 
 
 def _release_golive(client: Client, repo: str, args: argparse.Namespace) -> int:
@@ -4079,18 +4130,22 @@ def _release_golive(client: Client, repo: str, args: argparse.Namespace) -> int:
             {"mode": "plan", "build_name": build_name, "platform": args.platform},
         )
         job_id = int(resp["job_id"])
+        can, why = _can_release(resp)
+        right = {"can_release": can, "can_release_why": why}
         _info(f"golive plan job #{job_id} {resp.get('state')} — reading the stores (no release)")
         code, job = _role_wait(client, job_id, "golive plan")
         entry = _role_entry(client, repo, "golive", "plan")
         if entry is None or entry.get("job_id") != job_id:
             _err(f"golive plan job #{job_id} left no golive-plan.json")
             if args.json:
-                _print_json({"job_id": job_id, "state": (job or {}).get("state"), "plan": None})
+                state = (job or {}).get("state")
+                _print_json({"job_id": job_id, "state": state, "plan": None, **right})
             return code if code else 1
         if args.json:
-            _print_json({"job_id": job_id, "state": entry.get("state"), "plan": entry})
+            _print_json({"job_id": job_id, "state": entry.get("state"), "plan": entry, **right})
         else:
-            for text in _golive_plan_lines(repo, entry, build_name):
+            cannot = _cannot_go_live_line(client, repo, why) if can is False else None
+            for text in _golive_plan_lines(repo, entry, build_name, cannot):
                 print(text)
         return code
     if args.confirm_build_number is None:
@@ -4123,6 +4178,15 @@ def _release_golive(client: Client, repo: str, args: argparse.Namespace) -> int:
                 f"hint: rcm release golive {repo} --build-name {build_name} "
                 f"--platform {args.platform} --plan"
             )
+        if e.status == 403 and isinstance(e.body, dict):
+            if e.body.get("code") == "release_grant_required":
+                # 옛 서버의 `admin_required` 에는 붙이지 않는다 — 그 서버에는 grant 가 없다(GL37)
+                who = e.body.get("token")
+                name = who if isinstance(who, str) and _RELEASE_REPO_RE.match(who) else "NAME"
+                _err(
+                    f"hint: on the server, rcm token grant {name} release --repo {repo} — "
+                    "or go live from the version page with an admin sign-in"
+                )
         raise
     job_id = int(resp["job_id"])
     _keep_submission(client, job_id, resp)
@@ -5442,9 +5506,7 @@ def _check_body(
         if client.token:
             try:
                 me = client.whoami()
-                rows.append(
-                    ("token", True, f"{me['name']}" + (" (admin)" if me.get("admin") else ""))
-                )
+                rows.append(("token", True, _token_row(me)))
             except ClientError as e:
                 rows.append(("token", False, e.message))
         else:

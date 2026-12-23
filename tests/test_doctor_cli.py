@@ -5386,3 +5386,61 @@ def test_pi50_c_doctor_without_hashlib_scrypt_warns_and_keeps_the_exit_code(
         " cannot run with it; rcm token add still works"
     )
     assert code == 0, doc
+
+
+# ── GL18 — whoami 의 `release` 칸(M19 결정 811) ─────────────────────────────
+#
+# 판정에는 쓰지 않는 선택 칸이다. 없거나 이름 목록이면 오늘과 같은 결과이고, 모양이 틀리면
+# `admin` 이 `"yes"` 일 때와 같은 「알아볼 수 없는 답」이다(docs/m19-workplan.md §4.8).
+
+ABSENT = object()
+
+
+def _doctor_with_whoami(env, svcbin, monkeypatch, capsys, role: str, extra: dict[str, Any]):
+    srv = broken_server(role)
+    try:
+        kind = "worker" if role == "worker" else "client"
+        srv.route("GET", "/api/whoami", {"name": "mbp", "admin": False, "kind": kind, **extra})
+        if role == "worker":
+            monkeypatch.setenv("RCM_WORKER_TOKEN", TOKEN)
+            cfg = worker_toml(env, srv.url)
+            sf = plist(env / "svc", f"{svcbin}:/usr/bin:/bin")
+            argv = ["--role", role, "--config", str(cfg), "--service-file", str(sf)]
+        else:
+            monkeypatch.setenv("RCM_TOKEN", CLIENT_TOKEN)
+            argv = ["--role", role, "--server", srv.url]
+        code, out, err = run_guarded(capsys, *argv, "--json")
+        assert srv.calls("GET", "/api/whoami"), "whoami was never asked"
+        assert "Traceback" not in err, err
+        doc = json.loads(out)
+        return code, doc["problems"], doc["undecided"]
+    finally:
+        srv.close()
+
+
+@pytest.mark.parametrize(
+    "role,ok_values",
+    [("client", (ABSENT, ["app"])), ("worker", (ABSENT, []))],
+)
+def test_gl18_a_readable_release_field_changes_nothing(
+    env, svcbin, monkeypatch, capsys, role, ok_values
+):
+    results = []
+    for value in ok_values:
+        extra = {} if value is ABSENT else {"release": value}
+        results.append(_doctor_with_whoami(env, svcbin, monkeypatch, capsys, role, extra))
+    assert results[0] == results[-1], results
+    assert results[0][0] in (0, 1) and not any("/api/whoami" in u for u in results[0][2])
+
+
+@pytest.mark.parametrize("role", ["client", "worker"])
+@pytest.mark.parametrize("value", ["app", [1]], ids=["string", "number-item"])
+def test_gl18_a_release_field_of_the_wrong_shape_is_an_unreadable_answer(
+    env, svcbin, monkeypatch, capsys, role, value
+):
+    want = _doctor_with_whoami(env, svcbin, monkeypatch, capsys, role, {"admin": "yes"})
+    got = _doctor_with_whoami(env, svcbin, monkeypatch, capsys, role, {"release": value})
+    unreadable = "gave /api/whoami an answer rcm cannot read (release"
+    assert want[0] == 3 and any("/api/whoami" in u for u in want[2]), want
+    assert got[:2] == want[:2], (got, want)
+    assert len(got[2]) == len(want[2]) == 1 and unreadable in got[2][0], got
