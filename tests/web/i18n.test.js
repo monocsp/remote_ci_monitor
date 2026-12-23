@@ -189,7 +189,8 @@ test("outcome 코드가 두 언어 모두에 있다 — 서버가 보내는 것�
     "preset_missing", "tool_missing", "snapshot_missing", "blob_missing", "repo_missing",
     "commit_missing", "git_failed", "snapshot_download_failed", "launch_executable_missing",
     "launch_permission_denied", "launch_failed", "log_unavailable", "workspace_failed",
-    "reused_result"  // M11 — 통과한 잡의 결과로 답한 재사용 잡
+    "reused_result",  // M11 — 통과한 잡의 결과로 답한 재사용 잡
+    "release_right_withdrawn"  // M19 — 출시 권한이 거둬져 다음 시도가 없다
   ];
   codes.forEach((c) => {
     assert.ok(I18N.has("outcome." + c), "카탈로그에 outcome." + c + " 이 없다");

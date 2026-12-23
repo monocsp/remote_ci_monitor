@@ -191,7 +191,8 @@ def test_a_client_token_cannot_go_live(csrv, monkeypatch, capsys):
             "185",
         ],
     )
-    assert code == 2 and "admin token" in err, err
+    # M19 — 서버의 거절 문구는 그 토큰과 저장소를 말한다(힌트는 PR B 의 CLI 몫)
+    assert code == 2 and "cannot go live for app" in err, err
 
 
 def test_two_different_repositories_are_a_usage_error(csrv, capsys):

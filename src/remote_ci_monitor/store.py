@@ -113,6 +113,8 @@ RELEASE_VIA_GRANT = "grant"
 #: 권한이 거둬져 닫힌 잡의 `cancelled_by` — 토큰 이름이 아니라 서버가 쓰는 표지다(결정 792 · 810).
 #: 이 닫힘을 가리는 근거는 요약 코드 `release_right_withdrawn` 이다(§4.4)
 RELEASE_WITHDRAWN_BY = "release-right-withdrawn"
+#: 그 닫힘의 요약 코드(`core/outcome.py`) — `exit {code} on attempt {attempt} of {max}; no retry…`
+RELEASE_RIGHT_WITHDRAWN_CODE = "release_right_withdrawn"
 #: 서버 밖의 프로세스(`rcm token`)가 닫은 잡의 우편함(결정 806). 행 하나가 잡 하나이고 서버의
 #: janitor 가 읽어 알린 뒤 지운다. 값은 `closed_by_cli_value` 가 만든다
 CLOSED_BY_CLI_PREFIX = "closed_by_cli:"
@@ -3155,6 +3157,26 @@ class Store:
         )
         return job
 
+    def _recheck_release_right_tx(
+        self,
+        conn: sqlite3.Connection,
+        release_auth: dict[str, Any],
+        release_token: tuple[str, str] | None,
+    ) -> None:
+        """`_create_job_tx` 의 BEGIN IMMEDIATE 안에서 — 문이 본 권한이 지금도 있나(§4.4).
+
+        url 해시는 문이 같은 요청에서 계산해 `release_auth` 에 실은 값이다(결정 818). 권한이
+        없으면 그 자리에서 ROLLBACK 하고 `ReleaseRightGone` 을 던진다."""
+        name = release_token[0] if release_token else str(release_auth.get("holder"))
+        sha256 = release_token[1] if release_token else None
+        repo = str(release_auth.get("repo"))
+        right = self._release_right_tx(
+            conn, name, repo=repo, url_sha256=release_auth.get("url_sha256"), sha256=sha256
+        )
+        if right is None:  # mutcheck: m19-create-skips-right-recheck
+            conn.execute("ROLLBACK")
+            raise ReleaseRightGone(name, repo)
+
     def create_job_with_submission(
         self, *, participant: str, **kwargs: Any
     ) -> tuple[Job, str, str]:
@@ -3197,11 +3219,19 @@ class Store:
         reuse_eligible: bool = False,
         verified: dict[str, Any] | None = None,
         reused: dict[str, Any] | None = None,
+        release_auth: dict[str, Any] | None = None,
+        release_token: tuple[str, str] | None = None,
     ) -> tuple[Job, tuple[str, str] | None]:
         """`reuse_eligible` 는 사건 `reuse_eligible` 을 같은 트랜잭션에 쓴다(tree 제출의 자격, 결정
         637). `verified` 는 `source_verified` 의 payload 다(git_ref 는 만들 때 `{"sha": …}`).
         `reused` 는 재사용 잡 — 요약 인자 `{job_id, requester, ran_on, finished_at}` 를 주면 잡 행을
-        곧바로 `succeeded` 로 넣는다(전이는 `succeeded` 하나, 홀드 확인도 이 트랜잭션 안이다)."""
+        곧바로 `succeeded` 로 넣는다(전이는 `succeeded` 하나, 홀드 확인도 이 트랜잭션 안이다).
+
+        `release_auth` 는 golive 출시 잡의 권한 출처다(M19 §4.4 · 결정 805 · 822). 주면 같은
+        트랜잭션에서 `release_token`(인증한 토큰의 이름 · sha256)의 권한을 다시 판정한다. 문을
+        지난 뒤 끝난 거두기가 있으면 잡을 넣지 않고 `ReleaseRightGone` 이다. 있으면 INSERT 는
+        그대로 두고 같은 트랜잭션에서 그 열만 UPDATE 한다. 주지 않는 생성은 오늘과 같은 문장만
+        돈다."""
         if reused is not None:
             if state != QUEUED:
                 raise StoreError("a reused job is created as a would-be queued job")
@@ -3230,6 +3260,8 @@ class Store:
         conn.execute("BEGIN IMMEDIATE")
         try:
             self._refuse_if_handing_over(conn)  # M9 §4.3 7 — 스토어 관문
+            if release_auth is not None:
+                self._recheck_release_right_tx(conn, release_auth, release_token)
             # 부르는 쪽이 머신 목록을 읽은 뒤 ref 를 푸는 몇 초 사이에 그 기기가 지워졌을 수 있다.
             # 없는 기기를 지정한 잡은 아무도 집지 못하고 경보에도 안 든다(M5z). `@local` 은 뺀다
             remote = target_worker is not None and target_worker != LOCAL_WORKER_ID
@@ -3292,6 +3324,12 @@ class Store:
                 ),
             )
             job_id = int(cur.lastrowid)
+            if release_auth is not None:
+                # 권한 출처(M19 결정 822) — 위 INSERT 의 글자는 그대로 두고 같은 트랜잭션에서 쓴다
+                conn.execute(
+                    "UPDATE jobs SET release_auth=? WHERE id=?",
+                    (json.dumps(release_auth, sort_keys=True), job_id),
+                )
             if retry is not None:
                 # 반복 정책을 얼린다(M5s 결정 229) — 끝날 때 프리셋을 다시 읽지 않는다. 사슬의
                 # 뿌리는 자기 자신이다(결정 228). 같은 트랜잭션이라 정책 없는 반복 잡은 생기지
@@ -3324,7 +3362,8 @@ class Store:
             if participant is not None:
                 issued = self._insert_submission(conn, job_id, ROLE_CANCEL_JOB, participant, now)
             conn.execute("COMMIT")
-        except ScheduleExists:
+        except (ScheduleExists, ReleaseRightGone):
+            # 둘 다 그 자리에서 ROLLBACK 했다 — 한 번 더 내면 403 · 409 가 500 이 된다
             raise
         except Exception:
             conn.execute("ROLLBACK")
@@ -4748,8 +4787,8 @@ class Store:
         conn.execute("BEGIN IMMEDIATE")
         try:
             row = conn.execute(
-                "SELECT state, cancel_by, worker_name, log_offset, log_complete "
-                "FROM jobs WHERE id=?",
+                "SELECT state, cancel_by, worker_name, log_offset, log_complete, "
+                "release_auth, attempt, retry_max_attempts FROM jobs WHERE id=?",
                 (job_id,),
             ).fetchone()
             if row is None or row["state"] in TERMINAL_STATES:
@@ -4758,6 +4797,17 @@ class Store:
             if only_from is not None and row["state"] not in set(only_from):
                 conn.execute("ROLLBACK")
                 return False
+            # 권한이 거둬진 출시 잡의 75(M19 §4.4 · 결정 810 · 816) — 다음 시도를 만들지 않고 이
+            # 시도를 같은 트랜잭션에서 닫는다. exit 75 는 그대로 두고 요약은 서버가 쓴다
+            auth_ok = state != RETRIED or self._release_auth_valid_tx(conn, row["release_auth"])
+            if not auth_ok:  # mutcheck: m19-retry-ignores-right
+                state, cancelled_by = CANCELLED, RELEASE_WITHDRAWN_BY
+                summary, summary_code, summary_args = outcome.summary(
+                    RELEASE_RIGHT_WITHDRAWN_CODE,
+                    code=exit_code,
+                    attempt=int(row["attempt"] or 1),
+                    max=int(row["retry_max_attempts"] or 0),
+                )
             if state == RETRIED:
                 next_id, attempt, limit, at = self._next_attempt_tx(conn, job_id, ts)
                 if summary is None:
@@ -4845,6 +4895,7 @@ class Store:
         "retry_max_attempts",
         "retry_disabled",
         "join_count",
+        "release_auth",  # M19 — 다음 시도도 같은 권한 출처로 판정한다
     )
 
     def _next_attempt_tx(

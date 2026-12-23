@@ -305,12 +305,15 @@ from remote_ci_monitor.store import (
     VERSION_FAILED,
     VERSION_RUNNING,
     VERSION_SUBMITTED,
+    ReleaseRight,
+    ReleaseRightGone,
     ReuseBlocked,
     ScheduleExists,
     Store,
     StoreError,
     TargetGone,
     TokenInfo,
+    release_url_sha256,
 )
 from remote_ci_monitor.trials import TrialsMixin
 from remote_ci_monitor.worker import Worker, start_workers, tail_lines
@@ -2255,13 +2258,17 @@ class App(
         host: str | None,
         *,
         schedule: dict[str, Any] | None = None,
+        release_auth: dict[str, Any] | None = None,
     ) -> tuple[int, dict[str, Any]]:
         """정규 제출 경로(`submit`)로 — 같은 검증 · 합류 · 우선순위 · 풀 · 예약.
 
         `schedule` 은 본문의 `start_at`·`start_in_seconds` 그대로다(M5s §4.5 「제출 전달」). 지금
         돌리는 제출은 오늘처럼 202, 시각을 정한 제출은 잡을 만들었다는 뜻으로 201 이고 정해진 시각과
         시간대를 싣는다. `submit` 의 409(`schedule_exists` 같은)는 그대로 올라간다. 응답에는
-        `submission`(취소 비밀)을 싣는다 — `rcm cancel` 과 같은 권한으로 그 잡을 취소할 수 있다."""
+        `submission`(취소 비밀)을 싣는다 — `rcm cancel` 과 같은 권한으로 그 잡을 취소할 수 있다.
+
+        `release_auth` 는 golive 출시의 권한 출처다(M19 §4.3). 잡을 넣는 트랜잭션이 인증한 토큰의
+        권한을 다시 보고 같은 트랜잭션에서 잡 행에 적는다."""
         body: dict[str, Any] = {
             "preset": preset.name,
             "inputs": inputs,
@@ -2269,7 +2276,9 @@ class App(
             "requester_label": f"store:{token.name}",
             **(schedule or {}),
         }
-        _status, doc = self.submit(body, token, host, via_release_route=True)
+        _status, doc = self.submit(
+            body, token, host, via_release_route=True, release_auth=release_auth
+        )
         out = {
             "job_id": doc["job_id"],
             "joined": doc.get("joined", False),
@@ -2524,8 +2533,20 @@ class App(
                 )
             inputs["confirm_build_number"] = ""
             return self._release_submit(repo, preset, inputs, ref, token, host)
-        if not token.admin:
-            raise ApiError(403, "going live needs an admin token", code="admin_required")
+        # 출시 문(M19 §4.3) — 역할의 저장소가 어긋나면 409, 권한이 없으면 403. plan · 번호보다 먼저
+        # 본다: 권한이 없는 토큰은 plan 이 없어도 403 이다
+        # mutcheck: m5s-golive-release-without-admin — 아래 줄이 문의 판정이다
+        right, why = self._golive_release_check(token, repo)
+        if why is not None:  # mutcheck: m19-golive-release-without-right
+            raise self._golive_refusal(token, repo, why)
+        release_auth = None
+        if right is not None:
+            release_auth = {
+                "repo": repo.name,
+                "url_sha256": release_url_sha256(repo.url),
+                "via": right.via,
+                "holder": right.holder,
+            }
         chosen = PLATFORMS if platform == "both" else (platform,)
         typed = self._body_str(body, "confirm_build_number", default="") or ""
         inputs["confirm_build_number"] = str(
@@ -2548,8 +2569,70 @@ class App(
                     state=live[0]["state"],
                 )
             return self._release_submit(
-                repo, preset, inputs, ref, token, host, schedule=schedule or None
+                repo,
+                preset,
+                inputs,
+                ref,
+                token,
+                host,
+                schedule=schedule or None,
+                release_auth=release_auth,
             )
+
+    def _golive_release_check(
+        self, token: TokenInfo, repo: RepoConfig
+    ) -> tuple[ReleaseRight | None, str | None]:
+        """이 토큰이 `repo` 의 golive 출시를 걸 수 있나(M19 §4.3 · 결정 808 · 821) — 문 · whoami ·
+        plan 의 `can_release` 가 같은 판정을 쓴다.
+
+        첫 단계는 역할 프리셋의 저장소다. 역할이 없거나 그 프리셋이 다른 저장소의 것이면 누구든
+        `role_not_configured` 다. 둘째는 토큰의 권한이다(`Store.release_right`, 인증한 sha256 과
+        설정의 지금 url 해시로). 돌려주는 값은 `(권한, 이유)` 이고 이유는 None ·
+        `release_grant_required` · `role_not_configured` 가운데 하나다."""
+        profile = repo.release
+        name = profile.preset_for("golive") if profile is not None else None
+        preset = self.config.preset(name) if name else None
+        if preset is None or preset.repo != repo.name:
+            return None, "role_not_configured"
+        if token.kind == TOKEN_WORKER:
+            return None, "release_grant_required"
+        right = self.store.release_right(
+            token.name,
+            repo=repo.name,
+            url_sha256=release_url_sha256(repo.url),
+            sha256=token.sha256,
+        )
+        if right is None:
+            return None, "release_grant_required"
+        return right, None
+
+    def _golive_release_allowed(
+        self, token: TokenInfo, repo: RepoConfig
+    ) -> tuple[bool, str | None]:
+        """`(allowed, why)` — 미리 알기(whoami `release` · plan `can_release`)가 문과 같은 답을
+        내도록 `_golive_release_check` 를 그대로 옮긴다(결정 821)."""
+        found, why = self._golive_release_check(token, repo)
+        return found is not None, why
+
+    @staticmethod
+    def _golive_refusal(token: TokenInfo, repo: RepoConfig, why: str) -> ApiError:
+        """문의 거절(§4.3) — 역할이 어긋나면 409, 권한이 없으면 403. 토큰 이름은 비밀이 아니다."""
+        if why == "role_not_configured":
+            return ApiError(
+                409,
+                "profile.presets.golive names a preset of another repository",
+                code="role_not_configured",
+                error_code="role_not_configured",
+                role="golive",
+            )
+        return ApiError(
+            403,
+            f"this token ({token.name}) cannot go live for {repo.name}",
+            code="release_grant_required",
+            error_code="release_grant_required",
+            repo=repo.name,
+            token=token.name,
+        )
 
     @staticmethod
     def _check_golive_plan(
@@ -4984,6 +5067,7 @@ class App(
         *,
         via_release_route: bool = False,
         rerun_sha: str | None = None,
+        release_auth: dict[str, Any] | None = None,
     ) -> tuple[int, dict[str, Any]]:
         """`POST /jobs`. 스토어 탭 라우트도 이 길로 잡을 낸다(`via_release_route`).
 
@@ -5076,6 +5160,7 @@ class App(
                 retry=retry,
                 via_release_route=via_release_route,
                 rerun_sha=rerun_sha,
+                release_auth=release_auth,
             )
         if mode != MODE_TREE:
             raise ApiError(400, f"unknown source mode {mode!r}")
@@ -5326,6 +5411,16 @@ class App(
             return self.store.create_job_with_submission(**kwargs)
         except TargetGone as e:
             raise ApiError(400, f"unknown machine {e.worker!r} — see rcm machines") from e
+        except ReleaseRightGone as e:
+            # 문을 지난 뒤 · 잡을 넣기 전에 끝난 거두기(M19 §4.4) — 문과 같은 403 이다
+            raise ApiError(
+                403,
+                str(e),
+                code="release_grant_required",
+                error_code="release_grant_required",
+                repo=e.repo,
+                token=e.token,
+            ) from e
         except ScheduleExists as e:
             raise ApiError(
                 409,
@@ -5334,6 +5429,19 @@ class App(
                 error_code="schedule_exists",
                 job_id=e.job_id,
             ) from e
+
+    @staticmethod
+    def _release_auth_kwargs(
+        release_auth: dict[str, Any] | None, token: TokenInfo
+    ) -> dict[str, Any]:
+        """golive 출시면 `create_job_with_submission` 에 넘길 권한 출처와 인증한 토큰(M19 §4.3).
+        출시가 아니면 키가 없다 — 그 생성은 오늘과 같은 문장만 돈다."""
+        if release_auth is None:
+            return {}
+        return {
+            "release_auth": release_auth,
+            "release_token": (token.name, token.sha256 or ""),
+        }
 
     @staticmethod
     def _schedule_fields(
@@ -6053,6 +6161,7 @@ class App(
         retry: dict[str, Any] | None = None,
         via_release_route: bool = False,
         rerun_sha: str | None = None,
+        release_auth: dict[str, Any] | None = None,
     ) -> tuple[int, dict[str, Any]]:
         """git_ref 제출:ref 검증 → 원격에서 sha 확정(DB 락 밖) → 합류 판정 → (재사용) → queued.
 
@@ -6202,6 +6311,7 @@ class App(
             verified={"sha": sha},
             **retry,
             **placed,
+            **self._release_auth_kwargs(release_auth, token),
         )
         if supersede and schedule is None:
             # 제출이 곧 queued 다 — 이 자리가 git_ref 잡의 「큐에 들어온 순간」이다(M5o 결정 111).

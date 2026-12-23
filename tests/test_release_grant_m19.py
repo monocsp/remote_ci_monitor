@@ -17,7 +17,26 @@ from pathlib import Path
 
 import pytest
 
-from remote_ci_monitor.store import DB_VERSION, LOGIN_PARENT_PREFIX, Store
+from remote_ci_monitor.config import RepoConfig, parse_preset, parse_release_profile
+from remote_ci_monitor.store import (
+    DB_VERSION,
+    LOGIN_PARENT_PREFIX,
+    Store,
+)
+from test_release_golive import (
+    BOTH_APPROVED,
+    GOLIVE,
+    GOLIVE_INPUTS,
+    GOLIVE_PLAN,
+    GoliveServer,
+    code_of,
+    golive_jobs,
+    release_body,
+)
+from test_server_release_routes import NOW, PROFILE, preset
+from test_server_release_routes import remote as _remote
+
+remote = _remote  # 픽스처를 이 모듈의 이름공간에
 
 FIXTURE = Path(__file__).parent / "fixtures" / "db_v0_16_0_schema.sql"
 T0 = datetime(2026, 12, 23, 9, 0, tzinfo=UTC)
@@ -620,3 +639,615 @@ def test_the_sweep_refuses_to_run_outside_a_transaction(st):
 
     with pytest.raises(StoreError):
         st._withdraw_release_rights_tx(st._conn(), "macbook", now=T0)
+
+
+# ── 서버의 출시 문(§4.3 · §4.4 · GL1 ~ GL5 · GL7 ~ GL9 · GL13 · GL14 · GL31 ~ GL33 · GL38) ──
+
+
+def golive_preset(name: str, repo: str) -> dict:
+    return {**preset(name, GOLIVE_INPUTS), "repo": repo}
+
+
+def repo_with_golive(name: str, url: str, golive: str) -> RepoConfig:
+    profile = {**PROFILE, "presets": {**PROFILE["presets"], "golive": golive}}
+    return RepoConfig(name=name, url=url, release=parse_release_profile(name, profile))
+
+
+def open_gate_for(srv: GoliveServer, name: str, monkeypatch) -> None:
+    """`ReleaseServer.open_gate` 와 같되 `app` 이 아닌 저장소의 비밀 폴더에 쓴다."""
+    from remote_ci_monitor import release_verify
+    from remote_ci_monitor.release_verify import VerifyResult
+    from test_release_secrets import TOKEN
+
+    for kind, detail in (("github", "login: x"), ("keystore", "1 entry"), ("asc", "app")):
+        monkeypatch.setitem(
+            release_verify.VERIFIERS, kind, lambda ctx, d=detail: VerifyResult(None, d)
+        )
+    octet = {"Content-Type": "application/octet-stream"}
+    text = {"Content-Type": "text/plain"}
+    for secret, data, headers in (
+        ("GH_TOKEN", TOKEN.encode(), text),
+        ("AuthKey.p8", b"-----KEY-----", octet),
+        ("upload-keystore.jks", b"\xfe\xed", octet),
+        ("review_information/demo_user.txt", b"demo", text),
+        ("review_information/demo_password.txt", b"pw", text),
+    ):
+        path = f"/api/repos/{name}/secrets/{secret}"
+        assert srv.req("PUT", path, token="admin", body=data, headers=headers)[0] == 200
+    status, _ = srv.req("POST", f"/api/repos/{name}/verify", token="admin", json_body={})
+    assert status == 200
+    assert srv.req("GET", f"/api/repos/{name}")[1]["setup"]["complete"] is True
+
+
+class GrantServer(GoliveServer):
+    """`macbook`(app grant) · `boss`(admin) · `build-01`(worker) 토큰이 더 있는 golive 서버."""
+
+    def __init__(self, tmp_path, remote, **overrides):
+        super().__init__(tmp_path, remote, **overrides)
+        self.url = remote.url
+        add = self.store.add_token
+        self.tokens["macbook"] = add("macbook", now=NOW, kind="client")
+        self.tokens["boss"] = add("boss", now=NOW, kind="admin")
+        self.tokens["build-01"] = add("build-01", now=NOW, kind="worker")
+        self.store.grant_release("macbook", "app", url_hash(remote.url), NOW)
+
+    def plan_for(self, build: str, doc: dict = GOLIVE_PLAN) -> int:
+        return self.golive_plan_job({**doc, "build_name": build})
+
+    def release(self, token: str, **body):
+        return self.golive(release_body(**body), token=token)
+
+    def releases(self) -> list:
+        return [j for j in golive_jobs(self) if j.inputs.get("mode") == "release"]
+
+    def before_start(self, holder: str) -> list:
+        rows = self.store._conn().execute(
+            "SELECT id FROM jobs WHERE state IN ('uploading','queued','scheduled') "
+            "AND json_extract(release_auth, '$.holder')=? "
+            "AND json_extract(release_auth, '$.repo')='app'",
+            (holder,),
+        )
+        return [r[0] for r in rows]
+
+
+@pytest.fixture
+def gl(tmp_path, remote, monkeypatch):
+    s = GrantServer(tmp_path, remote)
+    try:
+        s.open_gate(monkeypatch)
+        yield s
+    finally:
+        s.close()
+
+
+def keys_deep(value) -> set[str]:
+    if isinstance(value, dict):
+        return set(value) | {k for v in value.values() for k in keys_deep(v)}
+    if isinstance(value, list):
+        return {k for v in value for k in keys_deep(v)}
+    return set()
+
+
+def test_gl1_a_token_without_the_right_gets_403_with_or_without_a_plan(gl):
+    """GL1 — 본문이 모두 맞아도 403 `release_grant_required` 이고, plan 이 없어도 409 가 아니다."""
+    before = len(golive_jobs(gl))
+    status, body = gl.release("alice")
+    assert (status, body.get("code")) == (403, "release_grant_required"), body
+    assert body["repo"] == "app" and body["token"] == "alice-laptop"
+    assert body["error"] == "this token (alice-laptop) cannot go live for app"
+    gl.plan_for("1.0.1", BOTH_APPROVED)
+    assert code_of(gl.release("alice")) == (403, "release_grant_required")
+    assert len(golive_jobs(gl)) == before + 1  # 늘어난 것은 위의 plan 잡 하나다
+
+
+def test_gl2_a_granted_client_and_an_admin_go_live_the_same_way(gl):
+    gl.plan_for("1.0.1")
+    status, mine = gl.release("macbook")
+    assert status == 202, mine
+    assert set(mine) == {"job_id", "joined", "state", "sha", "submission"}
+    gl.plan_for("1.0.2")
+    status, boss = gl.release("boss", build_name="1.0.2")
+    assert status == 202, boss
+    assert set(boss) == set(mine)
+    _, doc = gl.req("GET", f"/jobs/{mine['job_id']}", token="alice")
+    _, bdoc = gl.req("GET", f"/jobs/{boss['job_id']}", token="alice")
+    assert doc["requester"]["name"] == "macbook"
+    assert doc["requester"]["label"] == "store:macbook"
+    assert doc["preset"] == GOLIVE and doc["inputs"]["mode"] == "release"
+    assert set(doc) == set(bdoc)
+    assert "release_auth" not in keys_deep(doc) | keys_deep(bdoc)  # 결정 820
+    auth = json.loads(
+        gl.store._conn()
+        .execute("SELECT release_auth FROM jobs WHERE id=?", (mine["job_id"],))
+        .fetchone()[0]
+    )
+    assert auth == {
+        "repo": "app",
+        "url_sha256": url_hash(gl.url),
+        "via": "grant",
+        "holder": "macbook",
+    }
+
+
+def test_gl3_a_granted_client_books_a_release_like_an_admin(gl):
+    shapes = []
+    for n, (who, when) in enumerate(
+        (
+            ("macbook", {"start_in_seconds": 600}),
+            ("macbook", {"start_at": "2026-09-17T15:00:00Z"}),
+            ("boss", {"start_in_seconds": 600}),
+        )
+    ):
+        build = f"1.0.{n + 1}"
+        gl.plan_for(build)
+        status, body = gl.release(who, build_name=build, **when)
+        assert status == 201, body
+        assert body["state"] == "scheduled" and body["submission"]
+        want = NOW + timedelta(seconds=600) if "start_in_seconds" in when else None
+        if want is not None:
+            assert datetime.fromisoformat(body["not_before"].replace("Z", "+00:00")) == want
+        else:
+            assert body["not_before"].startswith("2026-09-17T15:00:00")
+        shapes.append(set(body))
+    assert shapes[0] == shapes[1] == shapes[2]
+
+
+def test_gl4_a_grant_is_for_one_repository_by_its_exact_name(gl, monkeypatch):
+    gl.cfg.presets = (
+        parse_preset(golive_preset("other-golive", "other")),
+        parse_preset(golive_preset("app2-golive", "app2")),
+        *gl.cfg.presets,
+    )
+    gl.cfg.repos = (
+        *gl.cfg.repos,
+        repo_with_golive("other", gl.url, "other-golive"),
+        repo_with_golive("app2", gl.url, "app2-golive"),
+    )
+    open_gate_for(gl, "other", monkeypatch)
+    open_gate_for(gl, "app2", monkeypatch)
+    for name in ("other", "app2"):
+        status, body = gl.req(
+            "POST", f"/api/repos/{name}/release/golive", token="macbook", json_body=release_body()
+        )
+        assert (status, body.get("code")) == (403, "release_grant_required"), (name, body)
+        assert body["repo"] == name
+    # 설정에서 `app` 을 `app2` 로 바꾼 뒤(같은 url) — grant 의 이름은 `app` 그대로다
+    gl.cfg.repos = tuple(r for r in gl.cfg.repos if r.name != "app")
+    status, body = gl.req(
+        "POST", "/api/repos/app2/release/golive", token="macbook", json_body=release_body()
+    )
+    assert (status, body.get("code")) == (403, "release_grant_required"), body
+    assert [j for j in gl.store.list_jobs_by_preset(["other-golive", "app2-golive"], 50)] == []
+    # plan 은 어느 저장소든 지금처럼 받는다
+    status, body = gl.req(
+        "POST",
+        "/api/repos/other/release/golive",
+        token="macbook",
+        json_body={"build_name": "1.0.1"},
+    )
+    assert status == 202, body
+    assert gl.store.get_job(body["job_id"]).inputs["mode"] == "plan"
+
+
+GL5_CASES = {
+    "no_plan": (None, {}),
+    "plan_failed": ("failed", {}),
+    "plan_stale": ({**GOLIVE_PLAN, "measured_at": "2026-09-17T11:00:00Z"}, {}),
+    "not_approved": (GOLIVE_PLAN, {"platform": "android"}),
+    "two_builds": (
+        {
+            **BOTH_APPROVED,
+            "platforms": {
+                **BOTH_APPROVED["platforms"],
+                "android": {**BOTH_APPROVED["platforms"]["android"], "approved_build": 186},
+            },
+        },
+        {"platform": "both"},
+    ),
+    "number_differs": (GOLIVE_PLAN, {"confirm_build_number": "999"}),
+    "auto": (GOLIVE_PLAN, {"confirm_build_number": "auto"}),
+    "running": (GOLIVE_PLAN, {}),
+}
+
+
+@pytest.mark.parametrize("case", sorted(GL5_CASES))
+def test_gl5_a_granted_client_meets_the_same_409s_as_an_admin(gl, case):
+    doc, body = GL5_CASES[case]
+    if doc == "failed":
+        gl.golive_plan_job(state="failed")
+    elif doc is not None:
+        gl.golive_plan_job(doc)
+    if case == "running":
+        assert gl.release("boss", start_in_seconds=600)[0] == 201
+    before = len(golive_jobs(gl))
+    answers = {}
+    for who in ("macbook", "boss"):
+        status, out = gl.release(who, **body)
+        answers[who] = (status, out.get("code"), out.get("job_id"))
+    assert answers["macbook"] == answers["boss"], answers
+    assert answers["macbook"][0] == 409, answers
+    assert len(golive_jobs(gl)) == before
+
+
+def test_gl7_post_jobs_and_basic_auth_stay_closed(tmp_path, remote, monkeypatch):
+    """GL7 — 회귀 잠금(고치기 전에도 초록, 영수증에 넣지 않는다)."""
+    import base64
+
+    s = GrantServer(tmp_path, remote, read_auth="basic")
+    try:
+        # 게이트를 열지 않는다 — 두 거절 모두 게이트보다 앞에서 난다
+        s.plan_for("1.0.1")
+        inputs = {"build_name": "1.0.1", "confirm_build_number": "185", "mode": "release"}
+        for who in ("macbook", "alice", "boss"):
+            status, body = s.post_jobs(GOLIVE, inputs, token=who)
+            assert (status, body.get("code")) == (409, "release_route_required"), (who, body)
+        basic = base64.b64encode(f"macbook:{s.tokens['macbook']}".encode()).decode()
+        status, _ = s.req(
+            "POST",
+            "/api/repos/app/release/golive",
+            json_body=release_body(),
+            headers={"Authorization": f"Basic {basic}"},
+        )
+        assert status == 401
+        assert s.releases() == []
+    finally:
+        s.close()
+
+
+GL8_REQUESTS = [
+    ("POST", "/pause", {}),
+    ("POST", "/resume", {}),
+    ("POST", "/reload", {}),
+    ("POST", "/gc", {}),
+    ("POST", "/jobs/1/release-hold", {}),
+    ("POST", "/jobs/1/priority", {"priority": 9}),
+    ("POST", "/api/repos/app/share", {"on": True}),
+    ("GET", "/pair", None),
+    ("POST", "/pair", {}),
+    ("GET", "/pair/nearby", None),
+    ("GET", "/api/devices/ssh", None),
+    ("POST", "/api/merge", {}),
+    ("PUT", "/api/repos/app/secrets/GH_TOKEN", b"x"),
+    ("DELETE", "/api/repos/app/secrets/GH_TOKEN", None),
+    ("POST", "/api/repos/app/release/versions", {"build_name": "1.0.9"}),
+    ("DELETE", "/api/repos/app/release/versions/1", None),
+    ("PUT", "/api/repos/app/release/versions/1/listing", {}),
+    ("POST", "/api/repos/app/release/review", {"build_name": "1.0.1", "mode": "submit"}),
+    ("POST", "/api/repos/app/release/upload", {"build_name": "1.0.1", "mode": "upload"}),
+    ("POST", "/api/repos/app/release/start", {}),
+    ("POST", "/api/repos/app/release/confirm", {}),
+    ("POST", "/api/repos/app/release/abort", {}),
+    ("POST", "/api/repos/app/release/retry", {}),
+]
+
+
+def test_gl8_a_grant_opens_nothing_but_the_go_live(gl):
+    """GL8 — grant 를 가진 `macbook` 은 admin 만 하는 일에서 `alice` 와 같은 답을 받는다. 회귀
+    잠금이다(고치기 전에도 초록, 영수증에 넣지 않는다)."""
+    gl.plan_for("1.0.1")
+    jid = gl.release("boss")[1]["job_id"]
+    extra = [
+        ("POST", f"/jobs/{jid}/priority", {"priority": 9}),
+        ("POST", f"/jobs/{jid}/release-hold", {}),
+        (
+            "POST",
+            "/jobs",
+            {
+                "preset": GOLIVE,
+                "inputs": {"build_name": "1.0.1"},
+                "source": {"mode": "git_ref", "ref": "main"},
+                "priority": "high",
+            },
+        ),
+    ]
+    for method, path, body in [*GL8_REQUESTS, *extra]:
+        answers = {}
+        for who in ("macbook", "alice"):
+            kw = {"json_body": body} if isinstance(body, dict) else {}
+            if isinstance(body, bytes):
+                kw = {"body": body, "headers": {"Content-Type": "text/plain"}}
+            status, out = gl.req(method, path, token=who, **kw)
+            out = out if isinstance(out, dict) else {}
+            answers[who] = (status, out.get("error"), out.get("code"))
+        assert answers["macbook"] == answers["alice"], (method, path, answers)
+        assert answers["macbook"][0] == 403, (method, path, answers)
+    assert len(gl.releases()) == 1
+
+
+def test_gl9_worker_and_revoked_tokens_cannot_go_live(gl):
+    """GL9 — 회귀 잠금(고치기 전에도 초록, 영수증에 넣지 않는다)."""
+    gl.plan_for("1.0.1")
+    status, body = gl.release("build-01")
+    assert (status, body["error"]) == (403, "worker tokens cannot use the client API")
+    gl.store.revoke_token("macbook", NOW)
+    assert gl.release("macbook")[0] == 401
+    assert gl.releases() == []
+
+
+def test_gl13_a_grant_withdrawn_between_the_gate_and_the_insert_leaves_no_job(gl, monkeypatch):
+    """GL13 앞 순서 — 문을 지난 직후 · 잡 삽입 직전에 다른 Store 연결의 거두기가 커밋된다."""
+    gl.plan_for("1.0.1")
+    other = Store(gl.cfg.data_dir / "rcm.sqlite3")
+    real = Store.create_job_with_submission
+
+    def late(self, **kwargs):
+        if kwargs.get("release_auth") is not None:
+            other.revoke_release_grant("macbook", "app", NOW)
+        return real(self, **kwargs)
+
+    monkeypatch.setattr(Store, "create_job_with_submission", late)
+    try:
+        status, body = gl.release("macbook")
+    finally:
+        other.close()
+    assert (status, body.get("code")) == (403, "release_grant_required"), body
+    assert body["error"] == "this token (macbook) cannot go live for app"
+    assert gl.releases() == []
+    assert gl.before_start("macbook") == []
+
+
+def test_gl13_a_grant_withdrawn_after_the_insert_cancels_the_job(gl):
+    """GL13 뒤 순서 — 삽입이 커밋된 뒤의 거두기는 그 잡을 취소한다."""
+    gl.plan_for("1.0.1")
+    status, body = gl.release("macbook", start_in_seconds=600)
+    assert status == 201, body
+    other = Store(gl.cfg.data_dir / "rcm.sqlite3")
+    try:
+        done = other.revoke_release_grant("macbook", "app", NOW)
+    finally:
+        other.close()
+    assert done.cancelled == (body["job_id"],)
+    job = gl.store.get_job(body["job_id"])
+    assert job.state == "cancelled"
+    assert gl.before_start("macbook") == []
+
+
+def test_gl14_a_browser_token_follows_its_parents_grant(gl):
+    parent_sha = gl.store.token_row("macbook").sha256
+    secret, name = gl.store.add_browser_token(
+        "macbook-web", "client", None, "macbook", NOW, parent_sha=parent_sha
+    )
+    gl.tokens["macbook-web"] = secret
+    gl.plan_for("1.0.1")
+    status, body = gl.release("macbook-web")
+    assert status == 202, body
+    grants = gl.store._conn().execute("SELECT token_name FROM token_grants").fetchall()
+    assert [r[0] for r in grants] == ["macbook"]
+    gl.store.revoke_release_grant("macbook", "app", NOW)
+    assert code_of(gl.release("macbook-web")) == (403, "release_grant_required")
+    assert gl.req("GET", "/api/whoami", token="macbook-web")[0] == 200
+
+
+def test_gl32_a_grant_for_an_old_url_does_not_open_the_gate(gl):
+    """GL32 — grant 뒤에 설정의 url 이 바뀌면(reload) 그 grant 로는 출시하지 못한다(결정 796)."""
+    gl.plan_for("1.0.1")
+    moved = repo_with_golive("app", gl.url + ".moved", GOLIVE)
+    gl.cfg.repos = (moved,)
+    assert code_of(gl.release("macbook")) == (403, "release_grant_required")
+    assert gl.releases() == []
+
+
+def test_gl33_a_golive_role_of_another_repository_is_409_for_everyone(gl):
+    """GL33(출시 갈래) — 역할 프리셋이 다른 저장소의 것이면 admin 도 409 `role_not_configured`."""
+    gl.cfg.presets = (parse_preset(golive_preset("other-golive", "other")), *gl.cfg.presets)
+    gl.cfg.repos = (repo_with_golive("app", gl.url, "other-golive"),)
+    for who in ("boss", "macbook"):
+        status, body = gl.release(who)
+        assert (status, body.get("code"), body.get("role")) == (
+            409,
+            "role_not_configured",
+            "golive",
+        ), (who, body)
+    assert gl.store.list_jobs_by_preset(["other-golive"], 50) == []
+
+
+def test_gl38_a_granted_client_and_an_admin_racing_make_one_job(gl):
+    import threading
+
+    gl.plan_for("1.0.1")
+    barrier = threading.Barrier(2)
+    results: list = []
+    lock = threading.Lock()
+
+    def send(who: str) -> None:
+        barrier.wait()
+        resp = gl.release(who)
+        with lock:
+            results.append(code_of(resp))
+
+    threads = [threading.Thread(target=send, args=(who,)) for who in ("macbook", "boss")]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(30)
+    assert sorted(results) == [(202, None), (409, "golive_running")], results
+    assert len(gl.releases()) == 1
+
+
+# ── 75 뒤의 다음 시도(§4.4 · 결정 810 · 816 · 818 · GL31 · GL35 (d)) ──────────────────
+
+
+def retry_job(s: Store, auth: dict, requester: str) -> int:
+    """권한 출처를 단 golive 출시 잡 하나를 `running` 으로 둔다(반복 정책 75 · 최대 3번)."""
+    from remote_ci_monitor.core.model import Requester, RetryPolicy, Source
+
+    src = Source(mode="git_ref", repo="app", ref="main", sha="ab" * 20, base_sha="ab" * 20)
+    job = s.create_job(
+        preset="release-golive",
+        inputs=golive_inputs(),
+        key="release-golive",
+        concurrency_group=None,
+        source=src,
+        requester=Requester(name=requester, label=f"store:{requester}"),
+        timeout_seconds=600,
+        join_key=None,
+        now=T0,
+        state="queued",
+        retry=RetryPolicy(on_exit=75, interval_seconds=60, max_attempts=3),
+    )
+    s._conn().execute(
+        "UPDATE jobs SET state='running', started_at=?, lane=1, release_auth=? WHERE id=?",
+        (T0.timestamp(), json.dumps(auth), job.id),
+    )
+    return job.id
+
+
+def finish_75(s: Store, job_id: int) -> bool:
+    return s.finish(job_id, "retried", now=T0 + timedelta(minutes=5), exit_code=75)
+
+
+def assert_closed_by_withdrawal(s: Store, job_id: int) -> None:
+    row = row_of(s, job_id)
+    assert (row["state"], row["cancelled_by"]) == ("cancelled", WITHDRAWN), tuple(row)
+    assert (row["summary_code"], row["exit_code"]) == ("release_right_withdrawn", 75)
+    assert row["summary"] == (
+        "exit 75 on attempt 1 of 3; no retry: the release right was withdrawn"
+    )
+    nxt = s._conn().execute("SELECT count(*) FROM jobs WHERE retry_of=?", (job_id,)).fetchone()
+    assert nxt[0] == 0
+
+
+def test_gl31_a_a_withdrawn_grant_ends_a_local_75_without_a_next_attempt(st, tmp_path, monkeypatch):
+    """GL31 (a) — 로컬 레인. 다음 시도가 없고 보존은 `cancelled` 잡의 규칙이며 묶음이 없다."""
+    from remote_ci_monitor import worker as worker_mod
+    from remote_ci_monitor.config import ServerConfig
+    from remote_ci_monitor.runner import RunResult
+
+    st.add_token("macbook", now=T0)
+    st.grant_release("macbook", "app", url_hash(APP_URL), T0)
+    jid = retry_job(st, grant_auth("macbook"), "macbook")
+    st.revoke_release_grant("macbook", "app", T0)
+    assert row_of(st, jid)["state"] == "running"  # 도는 잡은 거두기가 건드리지 않는다
+
+    cfg = ServerConfig()
+    cfg.server.data_dir = str(tmp_path / "data")
+    cfg.presets = (
+        parse_preset(
+            {
+                **golive_preset("release-golive", "app"),
+                "retry": {"on_exit": 75, "interval_seconds": 60, "max_attempts": 3},
+                "artifacts": ["out/*"],
+            }
+        ),
+    )
+    w = worker_mod.Worker(1, st, cfg, now_fn=lambda: T0 + timedelta(minutes=5))
+    _, workspace, _ = w._paths(st.get_job(jid))
+
+    def fake_run(spec, observer, **kw):
+        spec.workspace.mkdir(parents=True, exist_ok=True)
+        (spec.workspace / "out").mkdir()
+        (spec.workspace / "out" / "result.txt").write_text("x")
+        return RunResult(rc=75, started=T0, finished=T0 + timedelta(minutes=5))
+
+    monkeypatch.setattr(worker_mod, "run_job", fake_run)
+    w.execute(st.get_job(jid))
+    assert_closed_by_withdrawal(st, jid)
+    assert workspace.is_dir()  # `cancelled` 잡의 규칙(keep_workspace_on_failure 기본 참)
+    assert st.get_bundle(jid) is None  # 결정 828 — 그 시도의 묶음은 없다
+
+
+def test_gl31_c_a_changed_url_does_not_stop_the_next_attempt(st):
+    """GL31 (c) — grant 는 그대로이고 url 만 바뀌었다. 재시도는 url 을 보지 않는다(결정 818)."""
+    st.add_token("macbook", now=T0)
+    st.grant_release("macbook", "app", url_hash(APP_URL), T0)
+    jid = retry_job(st, grant_auth("macbook"), "macbook")
+    assert st.grant_release("macbook", "app", url_hash("ssh://moved/app"), T0) == "renewed"
+    assert finish_75(st, jid) is True
+    row = row_of(st, jid)
+    assert row["state"] == "retried"
+    (nxt,) = st._conn().execute("SELECT id FROM jobs WHERE retry_of=?", (jid,)).fetchone()
+    assert row_of(st, nxt)["state"] == "scheduled"
+    assert json.loads(row_of(st, nxt)["release_auth"]) == grant_auth("macbook")
+
+
+def test_gl31_d_a_revoked_admin_ends_its_75_without_a_next_attempt(st):
+    st.add_token("boss", admin=True, now=T0)
+    jid = retry_job(st, grant_auth("boss", via="admin"), "boss")
+    st.revoke_token("boss", T0)
+    assert finish_75(st, jid) is True
+    assert_closed_by_withdrawal(st, jid)
+
+
+def test_gl31_e_a_replaced_paired_client_ends_its_75_without_a_next_attempt(st):
+    st.add_paired_token(
+        "macbook", kind="client", pool=None, pair_id="pair-mac", paired_host="macbook",
+        paired_addr="192.0.2.5", now=T0,
+    )  # fmt: skip
+    st.grant_release("macbook", "app", url_hash(APP_URL), T0)
+    jid = retry_job(st, grant_auth("macbook"), "macbook")
+    st.add_paired_token(
+        "macbook", kind="client", pool=None, pair_id="pair-mac2", paired_host="macbook",
+        paired_addr="192.0.2.5", now=T0, replace=True,
+    )  # fmt: skip
+    assert finish_75(st, jid) is True
+    assert_closed_by_withdrawal(st, jid)
+
+
+def test_gl31_a_job_without_a_release_auth_retries_as_before(st):
+    """NULL 은 판정하지 않는다 — 출시가 아닌 잡 · `POST /jobs` 로 건 잡의 반복은 지금과 같다."""
+    jid = retry_job(st, grant_auth("ghost"), "alice")
+    st._conn().execute("UPDATE jobs SET release_auth=NULL WHERE id=?", (jid,))
+    assert finish_75(st, jid) is True
+    assert row_of(st, jid)["state"] == "retried"
+
+
+def test_gl35_a_running_old_job_of_a_revoked_admin_has_no_next_attempt(tmp_path):
+    """GL35 (d) — 채우기가 holder 로 적은 폐기된 `old3` 의 도는 잡은 75 뒤에 다음 시도가 없다."""
+    path = tmp_path / "rcm.sqlite3"
+    ids = gl35_db(path)
+    s = Store(path)
+    try:
+        s._conn().execute(
+            "UPDATE jobs SET chain_id=id, retry_on_exit=75, retry_interval_seconds=60, "
+            "retry_max_attempts=3, attempt=1 WHERE id=?",
+            (ids["d"],),
+        )
+        assert finish_75(s, ids["d"]) is True
+        assert_closed_by_withdrawal(s, ids["d"])
+    finally:
+        s.close()
+
+
+def test_gl31_b_a_remote_75_after_a_withdrawn_grant_answers_cancelled(tmp_path):
+    """GL31 (b) — 원격 워커의 finish 답은 키 둘(`job_id` · `state`)이고 `state` 가 `cancelled`."""
+    from remote_ci_monitor.core.model import Requester, RetryPolicy, Source
+    from test_server import sh
+    from test_worker_api import GIT_SHA, WorkerServer
+
+    s = WorkerServer(tmp_path)
+    try:
+        retry = {"on_exit": 75, "interval_seconds": 60, "max_attempts": 3}
+        s.cfg.presets = (
+            *s.cfg.presets,
+            parse_preset(
+                sh("golive", "exit 75", source_modes=["git_ref"], repo="app", retry=retry)
+            ),
+        )
+        s.store.add_token("macbook", now=T0)
+        s.store.grant_release("macbook", "app", url_hash(APP_URL), T0)
+        src = Source(mode="git_ref", repo="app", ref="main", sha=GIT_SHA, base_sha=GIT_SHA)
+        job = s.store.create_job(
+            preset="golive",
+            inputs={},
+            key="golive",
+            concurrency_group=None,
+            source=src,
+            requester=Requester(name="macbook", label="store:macbook"),
+            timeout_seconds=600,
+            join_key=None,
+            now=s.app.now_fn(),
+            state="queued",
+            retry=RetryPolicy(on_exit=75, interval_seconds=60, max_attempts=3),
+        )
+        s.store._conn().execute(
+            "UPDATE jobs SET release_auth=? WHERE id=?", (json.dumps(grant_auth("macbook")), job.id)
+        )
+        s.registered("build-02")
+        assert s.claimed("build-02") == job.id
+        s.store.revoke_release_grant("macbook", "app", T0)
+        status, body = s.finish("build-02", job.id, "failed", exit_code=75)
+        assert status == 200, body
+        assert body == {"job_id": job.id, "state": "cancelled"}
+        assert_closed_by_withdrawal(s.store, job.id)
+    finally:
+        s.close()

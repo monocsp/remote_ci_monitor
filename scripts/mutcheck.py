@@ -2682,12 +2682,17 @@ MUTANTS = (
     ),
     # ── M5s PR F — golive 라우트 (docs/m5s-workplan.md §4.5 · §7) ──
     Mutant(
-        # golive release 의 admin 검사를 없앤다 — 클라이언트 토큰 하나로 출시를 걸 수 있다
+        # golive release 의 문을 없앤다 — 클라이언트 토큰 하나로 출시를 걸 수 있다. M19 PR A 가
+        # admin 검사를 권한 판정(`_golive_release_check`)으로 바꿔 새 줄에 다시 단다(이름 그대로)
         name="m5s-golive-release-without-admin",
         path="src/remote_ci_monitor/server.py",
-        old='        if not token.admin:\n            raise ApiError(403, "going live',
-        new='        if False:\n            raise ApiError(403, "going live',
-        tests=("tests/test_release_golive.py::test_release_needs_an_admin_token",),
+        old="        right, why = self._golive_release_check(token, repo)\n",
+        new="        right, why = None, None\n",
+        tests=(
+            "tests/test_release_golive.py::test_release_needs_an_admin_token",
+            "tests/test_release_grant_m19.py::"
+            "test_gl1_a_token_without_the_right_gets_403_with_or_without_a_plan",
+        ),
     ),
     Mutant(
         # 2(미승인)에도 반복한다 — golive 가 75 대신 2 로 승인을 기다리게 되고, 승인을 감시하는

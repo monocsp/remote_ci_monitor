@@ -967,6 +967,10 @@
     "outcome.retries_exhausted": function (a) {
       return "exit " + a.code + " on all " + a.attempts + " attempts";
     },
+    // M19 결정 810 — 출시 권한이 거둬져 다음 시도를 만들지 않았다
+    "outcome.release_right_withdrawn": function (a) {
+      return "exit " + a.code + " on attempt " + a.attempt + " of " + a.max + "; no retry: the release right was withdrawn";
+    },
     "outcome.server_restarted_during_upload": "server restarted during upload",
     "outcome.server_stopped_while_running": "server stopped while running",
     "outcome.upload_abandoned": function (a) { return "upload abandoned after " + a.seconds; },
@@ -2700,6 +2704,9 @@
     },
     "outcome.retries_exhausted": function (a) {
       return a.attempts + "번 시도 모두 exit " + a.code;
+    },
+    "outcome.release_right_withdrawn": function (a) {
+      return a.max + "번 중 " + a.attempt + "번째 시도가 exit " + a.code + " — 출시 권한이 거둬져 다시 돌지 않음";
     },
     "outcome.server_restarted_during_upload": "업로드 중 서버 재시작",
     "outcome.server_stopped_while_running": "실행 중 서버가 멈춤",
