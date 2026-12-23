@@ -110,6 +110,12 @@ GOLIVE_RELEASE_INPUT = "release"
 #: 권한 출처의 `via` — admin 토큰이 걸었나, grant 로 걸었나(결정 804)
 RELEASE_VIA_ADMIN = "admin"
 RELEASE_VIA_GRANT = "grant"
+#: 거두기 훑기가 그 거두기에 걸린 도는 잡의 `via` 에 남기는 표시(batch-6 §4.1 · 결정 794,
+#: 2026-12-23 오너 답 「폐기 순간에 막는다」). 키 넷은 그대로이고 holder · repo · url 해시도
+#: 그대로라 DB 를 보는 사람이 「누구의 권한을 거뒀나」를 읽을 수 있다. 75 뒤 판정은 이 값을
+#: 무효로 읽는다 — 그 뒤에 같은 브라우저가 다시 로그인하거나 같은 권한을 다시 줘도 그 잡은
+#: 다음 시도를 받지 않는다
+RELEASE_VIA_WITHDRAWN = "withdrawn"
 #: 권한이 거둬져 닫힌 잡의 `cancelled_by` — 토큰 이름이 아니라 서버가 쓰는 표지다(결정 792 · 810).
 #: 이 닫힘을 가리는 근거는 요약 코드 `release_right_withdrawn` 이다(§4.4)
 RELEASE_WITHDRAWN_BY = "release-right-withdrawn"
@@ -5551,11 +5557,17 @@ class Store:
         다: 행이 폐기되지 않았고 로그인 사슬이 그 sha256 그대로 살아 있다. 브라우저 토큰 하나만
         폐기해 holder(뿌리)의 권한이 그대로여도 그 토큰이 건 잡은 다음 시도가 없다. 요청 토큰을
         읽을 수 없으면(글자가 아님 · 행 없음) 무효다. 판 28 채우기는 사슬이 죽은 도는 잡에
-        holder 로 요청자를 적으므로 두 판정은 같은 답을 낸다."""
+        holder 로 요청자를 적으므로 두 판정은 같은 답을 낸다.
+
+        거두기 훑기가 남긴 표시(`via` 가 `RELEASE_VIA_WITHDRAWN`)가 있으면 그 뒤의 토큰 · 권한
+        상태와 상관없이 무효다(batch-6 §4.1). 지금 상태만 보면 거둔 뒤 다시 로그인하거나 권한을
+        다시 준 경우가 통한다."""
         if raw is None:
             return True
         auth = _readable_release_auth(raw)
         if auth is None:  # mutcheck: m19-retry-trusts-unreadable-auth
+            return False
+        if auth.get("via") == RELEASE_VIA_WITHDRAWN:
             return False
         if not isinstance(requester, str) or self._release_root(requester) is None:
             return False  # mutcheck: m19-retry-ignores-requester
@@ -5640,6 +5652,10 @@ class Store:
                 if via is not None and auth.get("via") != via:
                     continue
                 if started:
+                    # 도는 시도는 그대로 두고 「이 잡의 권한은 거둬졌다」를 같은 트랜잭션에 남긴다
+                    # (batch-6 §4.1). 이미 표시된 잡은 쓰지 않는다(멱등)
+                    if auth.get("via") != RELEASE_VIA_WITHDRAWN:  # mutcheck: m19-withdraw-no-mark
+                        self._mark_release_withdrawn_tx(conn, int(row["id"]), auth)
                     running.append(int(row["id"]))
                     continue
             self._set_state(
@@ -5654,6 +5670,22 @@ class Store:
             cancelled.append(int(row["id"]))
         self._note_closed_by_cli_tx(conn, cancelled, RELEASE_WITHDRAWN_BY, now)
         return Withdrawal(tuple(cancelled), tuple(running))
+
+    @staticmethod
+    def _mark_release_withdrawn_tx(
+        conn: sqlite3.Connection, job_id: int, auth: dict[str, Any]
+    ) -> None:
+        """열린 트랜잭션 안에서 — 거두기에 걸린 도는 잡의 권한 출처에 표시를 남긴다(batch-6 §4.1).
+
+        키 집합(`repo` · `url_sha256` · `via` · `holder`)은 그대로이고 `via` 만
+        `RELEASE_VIA_WITHDRAWN` 이 된다. 출처는 읽을 수 있는 그대로라 「읽을 수 없는 권한」 과
+        갈리고, 75 뒤 판정(`_release_auth_valid_tx`)은 이 값을 무효로 읽는다. 상태 · 알림 칸은
+        건드리지 않는다."""
+        marked = {**auth, "via": RELEASE_VIA_WITHDRAWN}
+        conn.execute(
+            "UPDATE jobs SET release_auth=? WHERE id=?",
+            (json.dumps(marked, sort_keys=True), job_id),
+        )
 
     @staticmethod
     def _requested_under_tx(conn: sqlite3.Connection, requester: Any, name: str) -> bool:

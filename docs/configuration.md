@@ -669,7 +669,11 @@ replaced), it gets no next attempt and ends `cancelled` with the summary
 `release_right_withdrawn`. Revoking an admin token does the same to the go-live jobs it booked.
 The same happens when the token that booked the job is revoked, or a token on the browser
 sign-in chain it came through: a running job of a revoked browser token gets no next attempt
-either, even though its client keeps the right.
+either, even though its client keeps the right. This is settled when the right is withdrawn:
+signing the same browser in again, pairing that name with `rcm pair --replace`, or granting the
+right again later does not give that job its next attempt back: book the go-live again.
+Revoking a token also cancels every not-started go-live job whose booking token's sign-in chain
+the server cannot follow (a token on it is gone, or the chain loops or runs too long).
 The profile's `golive` role must name a preset of that same repository: when it names another
 repository's preset, `mode = release` is 409 `role_not_configured` for every token, admin
 included. `GET /api/whoami` lists in `release` the repositories the token can go live for, and
