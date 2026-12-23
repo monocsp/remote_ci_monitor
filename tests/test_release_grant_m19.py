@@ -829,11 +829,12 @@ def test_gl4_a_grant_is_for_one_repository_by_its_exact_name(gl, monkeypatch):
     assert gl.store.get_job(body["job_id"]).inputs["mode"] == "plan"
 
 
+#: 갈래 → (plan 문서, 본문, 명세 GL5 가 적은 `code`)
 GL5_CASES = {
-    "no_plan": (None, {}),
-    "plan_failed": ("failed", {}),
-    "plan_stale": ({**GOLIVE_PLAN, "measured_at": "2026-09-17T11:00:00Z"}, {}),
-    "not_approved": (GOLIVE_PLAN, {"platform": "android"}),
+    "no_plan": (None, {}, "golive_plan_required"),
+    "plan_failed": ("failed", {}, "golive_plan_required"),
+    "plan_stale": ({**GOLIVE_PLAN, "measured_at": "2026-09-17T11:00:00Z"}, {}, "golive_plan_stale"),
+    "not_approved": (GOLIVE_PLAN, {"platform": "android"}, "golive_plan_blocked"),
     "two_builds": (
         {
             **BOTH_APPROVED,
@@ -843,29 +844,37 @@ GL5_CASES = {
             },
         },
         {"platform": "both"},
+        "build_number_mismatch",
     ),
-    "number_differs": (GOLIVE_PLAN, {"confirm_build_number": "999"}),
-    "auto": (GOLIVE_PLAN, {"confirm_build_number": "auto"}),
-    "running": (GOLIVE_PLAN, {}),
+    "number_differs": (GOLIVE_PLAN, {"confirm_build_number": "999"}, "build_number_mismatch"),
+    "auto": (GOLIVE_PLAN, {"confirm_build_number": "auto"}, "build_number_mismatch"),
+    "running": (GOLIVE_PLAN, {}, "golive_running"),
 }
 
 
 @pytest.mark.parametrize("case", sorted(GL5_CASES))
 def test_gl5_a_granted_client_meets_the_same_409s_as_an_admin(gl, case):
-    doc, body = GL5_CASES[case]
+    """GL5 — 갈래마다 명세가 적은 409 `code` 를 글자로 보고, `macbook` 과 `boss` 가 같은 답이다.
+    `running` 은 두 답 모두 이미 있는 잡의 번호를 싣는다."""
+    doc, body, code = GL5_CASES[case]
     if doc == "failed":
         gl.golive_plan_job(state="failed")
     elif doc is not None:
         gl.golive_plan_job(doc)
+    existing = None
     if case == "running":
-        assert gl.release("boss", start_in_seconds=600)[0] == 201
+        status, first = gl.release("boss", start_in_seconds=600)
+        assert status == 201, first
+        existing = first["job_id"]
     before = len(golive_jobs(gl))
     answers = {}
     for who in ("macbook", "boss"):
         status, out = gl.release(who, **body)
         answers[who] = (status, out.get("code"), out.get("job_id"))
-    assert answers["macbook"] == answers["boss"], answers
-    assert answers["macbook"][0] == 409, answers
+    assert answers["macbook"] == (409, code, existing), answers
+    assert answers["boss"] == (409, code, existing), answers
+    if existing is not None:
+        assert isinstance(existing, int)
     assert len(golive_jobs(gl)) == before
 
 
@@ -918,15 +927,68 @@ GL8_REQUESTS = [
     ("POST", "/api/repos/app/release/confirm", {}),
     ("POST", "/api/repos/app/release/abort", {}),
     ("POST", "/api/repos/app/release/retry", {}),
+    # golive 아닌 프리셋의 `--machine`(admin 만, 결정 96) · recheck · handover
+    (
+        "POST",
+        "/jobs",
+        {
+            "preset": "gate-smoke",
+            "inputs": {},
+            "source": {"mode": "git_ref", "ref": "main"},
+            "machine": "@local",
+        },
+    ),
+    ("POST", "/machines/@local/recheck", {}),
+    ("GET", "/api/handover/targets", None),
+    ("POST", "/api/handover", {"target": "build-01"}),
+    ("POST", "/api/handover/start", {}),
 ]
 
 
+def gl8_state(gl) -> dict:
+    """GL8 「확인할 결과」의 상태 — DB 전체(큐 · 잡 · 홀드 · 우선순위 · 초안 행 · 일시정지 표지 ·
+    토큰 · grant), 설정 객체, 비밀 폴더와 데이터 폴더의 파일(DB 파일 제외)."""
+
+    def files(root: Path) -> dict[str, bytes]:
+        if not root.is_dir():
+            return {}
+        return {
+            str(p.relative_to(root)): p.read_bytes()
+            for p in sorted(root.rglob("*"))
+            if p.is_file() and not p.name.startswith("rcm.sqlite3")
+        }
+
+    conn = gl.store._conn()
+    return {
+        "db": list(conn.iterdump()),
+        "paused": gl.store.get_paused(),
+        "queued": conn.execute("SELECT count(*) FROM jobs WHERE state='queued'").fetchone()[0],
+        "config": id(gl.app.config),
+        "repos": gl.app.config.repos,
+        "presets": gl.app.config.presets,
+        "secrets": files(gl.cfg.path.parent),
+        "data": files(gl.cfg.data_dir),
+    }
+
+
 def test_gl8_a_grant_opens_nothing_but_the_go_live(gl):
-    """GL8 — grant 를 가진 `macbook` 은 admin 만 하는 일에서 `alice` 와 같은 답을 받는다. 회귀
-    잠금이다(고치기 전에도 초록, 영수증에 넣지 않는다)."""
+    """GL8 — grant 를 가진 `macbook` 은 admin 만 하는 일에서 `alice` 와 같은 답을 받고, 요청 묶음
+    전후로 상태가 그대로다. 회귀 잠금이다(고치기 전에도 초록, 영수증에 넣지 않는다)."""
     gl.plan_for("1.0.1")
     jid = gl.release("boss")[1]["job_id"]
+    # 지우기 · 목록 쓰기가 겨눌 초안 행 — 요청 뒤에도 그대로여야 한다
+    draft = gl.store.create_version(
+        repo="app",
+        ios_version="1.0.9",
+        android_version=None,
+        state="editing",
+        created_by="boss",
+        now=NOW,
+        expires_at=NOW + timedelta(days=30),
+    )
     extra = [
+        ("DELETE", f"/api/repos/app/release/versions/{draft}", None),
+        ("PUT", f"/api/repos/app/release/versions/{draft}/listing", {}),
         ("POST", f"/jobs/{jid}/priority", {"priority": 9}),
         ("POST", f"/jobs/{jid}/release-hold", {}),
         (
@@ -940,6 +1002,10 @@ def test_gl8_a_grant_opens_nothing_but_the_go_live(gl):
             },
         ),
     ]
+    before = gl8_state(gl)
+    assert before["queued"] == 1 and before["paused"] is None  # 큐에 boss 의 출시 잡 하나
+    assert any(name.startswith("secrets/app/") for name in before["secrets"])  # 게이트의 비밀
+    assert any('INSERT INTO "versions"' in line for line in before["db"])  # 초안 행
     for method, path, body in [*GL8_REQUESTS, *extra]:
         answers = {}
         for who in ("macbook", "alice"):
@@ -951,6 +1017,9 @@ def test_gl8_a_grant_opens_nothing_but_the_go_live(gl):
             answers[who] = (status, out.get("error"), out.get("code"))
         assert answers["macbook"] == answers["alice"], (method, path, answers)
         assert answers["macbook"][0] == 403, (method, path, answers)
+    after = gl8_state(gl)
+    for key in before:
+        assert after[key] == before[key], key
     assert len(gl.releases()) == 1
 
 
