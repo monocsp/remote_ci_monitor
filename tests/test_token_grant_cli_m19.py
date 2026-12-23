@@ -517,6 +517,39 @@ def test_gl23_d_the_same_grant_twice_is_0_and_listed_once(cg, capsys):
     assert cg.grants().count(("alice", "app")) == 1
 
 
+#: 서버가 아직 읽지 않은, 디스크의 설정에만 적힌 `app` 의 새 url(GAP 1)
+DRIFTED_URL = "https://git.example.invalid/team/app-moved.git"
+#: `already granted` 뒤에 붙는 한 줄 — 서버가 여전히 거절하면 reload 를 하지 않은 것이다
+RELOAD_LINE = (
+    "if the server still refuses a release for this token, it has not re-read a changed "
+    "config: run rcm reload on the server"
+)
+
+
+def test_gap1_already_granted_after_an_unreloaded_url_change_says_to_reload(cg, capsys):
+    """GAP 1 (P5, config drift between CLI and server) — 디스크의 `[[repos]].url` 만 바꾸고
+    `rcm reload` 를 하지 않았다. CLI 는 새 url 로 grant 를 넣지만 서버는 읽어 둔 옛 url 로 견줘
+    403 을 준다. 다시 돌리면 `already granted` 인데 그 줄만으로는 안내가 제자리를 돈다. 그래서
+    `already granted` 로 끝날 때만 reload 를 말하는 한 줄을 덧붙인다. 처음 주는 줄은 그대로다."""
+    drifted = write_server_toml(cg.toml.with_name("drifted.toml"), cg.cfg.data_dir, DRIFTED_URL)
+    argv = ["token", "--config", str(drifted), "grant", "alice", "release", "--repo", "app"]
+    code, out, err = run(capsys, argv)
+    assert code == 0, err
+    assert [ln for ln in err.splitlines() if ln.strip()] == [
+        "token 'alice' granted release for app"
+    ], err
+    cg.plan_for("1.0.1", BOTH_APPROVED)
+    status, body = cg.release("alice")
+    assert (status, body.get("code")) == (403, "release_grant_required"), body
+    code, out, err = run(capsys, argv)
+    assert code == 0, err
+    assert out == "", out
+    assert [ln for ln in err.splitlines() if ln.strip()] == [
+        "token 'alice' already granted release for app",
+        RELOAD_LINE,
+    ], err
+
+
 def test_gl23_d_a_grant_for_an_old_url_is_renewed(cg, capsys):
     cg.store.grant_release("alice", "app", url_hash("https://old.example.invalid/a.git"), NOW)
     assert cg.release("alice")[0] == 403
