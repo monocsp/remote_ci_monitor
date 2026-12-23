@@ -4321,6 +4321,56 @@ def test_gl26_f_a_401_for_the_old_token_keeps_the_check_of_a_newly_typed_one(tmp
         srv.close()
 
 
+def _type_token_and_fail_its_check(c: Chrome, token: str, failed: int) -> None:
+    """토큰 창을 열고 `token` 을 쳐 보낸다. 그 확인(whoami)은 네트워크 오류로 실패하고, 페이지가
+    「확인하지 못했습니다」 를 적을 때까지(확인의 끝 갈래가 토큰 단추를 다시 그린 뒤) 기다린다."""
+    tok = json.dumps(token)
+    c.eval(
+        "document.getElementById('tok-btn').click(); "
+        f"window.rcmFailWhoamiFor = {tok}; "
+        f"document.getElementById('tok-input').value = {tok}; "
+        "document.querySelector('#tok-dialog form').dispatchEvent("
+        "new Event('submit', { cancelable: true })); true"
+    )
+    _wait(c, f"window.rcmFailedWhoami === {failed}")
+    kept = json.dumps("couldn’t verify — kept")
+    _wait(c, _q("[data-tok-status]", ".textContent") + f" === {kept}")
+    c.frames(3)
+
+
+def test_gl26_g_a_typed_token_whose_check_fails_does_not_wear_the_old_name(tmp_path):
+    """GL26 · 결정 827 · M19 빈틈 재확인(7차) — 토큰 창에 다른 토큰(`alice`)을 넣었는데 그 확인이
+    네트워크에서 실패하면, 페이지는 확인하지 못한 그 토큰을 받는다. 그 곁에 앞 토큰(`macbook`)의
+    이름도 출시 권한도 남지 않는다 — 토큰 단추는 「token (unverified)」 를 말하고 보내기는 꺼진다.
+    같은 토큰을 다시 넣어 그 확인이 실패한 경우는 이미 확인된 이름을 그대로 둔다(회귀)."""
+    srv = _grant_server(tmp_path)
+    try:
+        base = f"http://127.0.0.1:{srv.port}/?poll=1&lang=en"
+        with Chrome(tmp_path / "chrome-golive-typed-fail", window="1240,900") as c:
+            c.call("Page.addScriptToEvaluateOnNewDocument", {"source": WHOAMI_HOLD_JS})
+            _open_golive_page(c, base, srv, who="macbook")
+            _signed_in(c, "macbook")
+            _golive_ready_to_type(c)
+            _wait(c, _q(GO, ".disabled") + " === false")
+            # (1) 같은 토큰을 다시 넣고 그 확인이 실패한다 — 이미 확인된 이름은 그대로다
+            _type_token_and_fail_its_check(c, srv.tokens["macbook"], 1)
+            tok = c.eval(_q("#tok-btn", ".textContent"))
+            assert "macbook" in tok and "token (unverified)" not in tok, tok
+            assert c.eval(_q("#tok-btn", ".classList.contains('bad')")) is False
+            c.eval("document.getElementById('tok-dialog').close(); true")
+            # (2) 다른 토큰(alice)을 넣고 그 확인이 실패한다 — 앞 토큰의 이름이 남지 않는다
+            _type_token_and_fail_its_check(c, srv.tokens["alice"], 2)
+            tok = c.eval(_q("#tok-btn", ".textContent"))
+            assert "macbook" not in tok and "token (unverified)" in tok, tok
+            assert c.eval(_q("#tok-btn", ".classList.contains('bad')")) is False
+            _wait(c, _q(GO) + " !== null")
+            assert c.eval(_q(GO, ".disabled")) is True
+            assert "This token cannot go live for app" in c.eval(_q(WHY, ".textContent"))
+            assert c.page_errors() == []
+    finally:
+        srv.close()
+
+
 # ── 목록 행이 말하는 것: 무엇이 붙잡고 있는가 · 지금 지우는 중인가 ─────────────────────
 #
 # 둘 다 C 단계 격리 검증이 찾은 것이다. (1) «진행 중» 의 이유가 비활성 버튼의 `title` 에만
