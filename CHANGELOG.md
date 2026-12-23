@@ -7,6 +7,16 @@ of a key bumps that number and is listed here.
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-24
+
+rcm 1.1.0 lets the owner give a client token the right to go live for one repository without making
+it an admin: `rcm token grant NAME release --repo REPO` on the server gives it and
+`rcm token revoke-grant` takes it back. `rcm release golive --plan`, `rcm check` and the web's
+go-live area show that right before a release is sent, and a token without it gets 403
+`release_grant_required`. `scripts/ci/rcm-ci.sh` also runs on a Linux worker: it checks its tools
+first and ends with exit code 75 on a machine that cannot run it. The database moves to v28;
+opening a v27 database backs it up and upgrades it.
+
 ### Added
 - **`scripts/ci/rcm-ci.sh` runs on a Linux worker.** A run takes the Linux path when `uname -s` prints `Linux` and `RCM_CI_PYTHON` is empty; anything else, including a missing or failing `uname`, stays on the build machine path. On the Linux path the script sets `umask 022`, puts `~/.local/bin` first on `PATH`, uses `python3.11` and `python3.14` from `PATH`, finds Chrome by the names the browser tests use (`google-chrome`, `google-chrome-stable`, `chromium`, `chromium-browser`) and exports it as `RCM_CHROME`. ([#393](https://github.com/monocsp/remote_ci_monitor/pull/393))
 - **A `tools` check and exit code 75 for a machine that cannot run `rcm-ci`.** On the Linux path the script looks, stage by stage and only as far as the plan needs, for Python 3.11.x and 3.14.x, node 22.x, gitleaks 8.19 or newer, git, the system `env` (`/usr/bin/env` or `/bin/env`, not a shadowing copy), cargo and cc where Rust tests or mutation tests run, and Chrome on a full run. A `mutcheck=only` run checks node, Chrome, cargo and cc as well, because some mutants run node tests. A missing or wrong tool prints `::rcm::fail::tools` and `cannot run rcm-ci here: …` naming every tool of that stage, posts `error` · `rcm job N unavailable at tools` when a GitHub token is readable (never `failure`), and ends with exit code 75. Each tool found is logged as `rcm-ci: <name> from PATH: <path>`, followed by ` (<x.y.z>)` when the tool has a version that is checked. A Linux machine with no `HOME` also ends with exit code 75 and `cannot run rcm-ci here: HOME` instead of dying with exit 1, but posts no `error` status, because nothing can be posted before git and gh are looked at. ([#393](https://github.com/monocsp/remote_ci_monitor/pull/393))
@@ -3700,7 +3710,8 @@ Python 3.11+ standard library only — zero runtime dependencies. API schema: `s
 - No partial-upload resume: an interrupted snapshot upload ends as `cancelled`; run `rcm run` again.
 - Basic auth is clear text — use it only behind TLS (Tailscale HTTPS or a reverse proxy).
 
-[Unreleased]: https://github.com/monocsp/remote_ci_monitor/compare/v1.0.1...HEAD
+[Unreleased]: https://github.com/monocsp/remote_ci_monitor/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/monocsp/remote_ci_monitor/compare/v1.0.1...v1.1.0
 [1.0.1]: https://github.com/monocsp/remote_ci_monitor/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/monocsp/remote_ci_monitor/compare/v0.16.0...v1.0.0
 [0.16.0]: https://github.com/monocsp/remote_ci_monitor/compare/v0.15.1...v0.16.0

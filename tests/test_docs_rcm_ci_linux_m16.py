@@ -93,10 +93,11 @@ def sentences(text: str) -> list[str]:
     return re.split(r"(?<=[.!?])\s+", squash(text))
 
 
-def unreleased() -> str:
+def released() -> str:
+    """1.1.0 릴리스 뒤에는 M16 항목이 `[Unreleased]` 가 아니라 `[1.1.0]` 절에 있다."""
     text = read(CHANGELOG)
-    m = re.search(r"^## \[Unreleased\]$(.+?)(?=^## \[)", text, re.M | re.S)
-    assert m, "CHANGELOG.md has no [Unreleased] part"
+    m = re.search(r"^## \[1\.1\.0\] - [0-9-]+$(.+?)(?=^## \[)", text, re.M | re.S)
+    assert m, "CHANGELOG.md has no [1.1.0] part"
     return m.group(1)
 
 
@@ -298,7 +299,7 @@ def test_lc38_no_machine_names_or_home_paths():
         "the example": pools.example(),
         "AGENTS.md": read(AGENTS),
         "CLAUDE.md": read(CLAUDE),
-        "the Unreleased changelog": unreleased(),
+        "the 1.1.0 changelog": released(),
     }
     for where, text in wide.items():
         for banned in ("/Users/", "/home/", "mac2-worker"):
@@ -309,8 +310,8 @@ def test_lc38_no_machine_names_or_home_paths():
 
 
 def test_lc38_the_changelog_has_the_entry():
-    entry = squash(unreleased())
-    assert "examples/preset/rcm-ci-linux.toml" in entry, "[Unreleased] must name the example file"
+    entry = squash(released())
+    assert "examples/preset/rcm-ci-linux.toml" in entry, "[1.1.0] must name the example file"
     assert TITLE in entry, f"the entry must name the section «{TITLE}»"
 
 
@@ -1601,9 +1602,9 @@ def test_gh6_the_prose_says_how_requires_is_checked_and_that_gh_needs_no_login()
 
 
 def test_gh7_the_changelog_names_gh_and_its_pr():
-    entry = squash(unreleased())
+    entry = squash(released())
     assert "[#399](https://github.com/monocsp/remote_ci_monitor/pull/399)" in entry
-    mine = next(e for e in re.split(r"\n(?=- )", unreleased()) if "#399" in e)
+    mine = next(e for e in re.split(r"\n(?=- )", released()) if "#399" in e)
     flat = squash(mine.split("\n\n")[0])
     assert "`gh`" in flat and "the service's `PATH`" in flat and "required tool" in flat, flat
     assert "the worker" in flat and "just before" in flat, "say who checks and when"
