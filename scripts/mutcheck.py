@@ -42869,6 +42869,29 @@ MUTANTS = (
             "tests/test_m17_tool_output_encoding_everywhere.py::test_enc_rcm_candidate_check_output",
         ),
     ),
+    # ── M17 PR7 실기(2026-12-23) — 대기 워커 작업이 남고 WM108 을 다시 보지 않던 것 ──
+    Mutant(
+        # 거두기가 대기 워커 작업을 건너뛴다 — 시험 폴더를 가리키는 작업이 PC 에 남는다
+        name="m17-live-cleanup-skips-the-worker-task",
+        path="scripts/acceptance/m17_pr7_live.sh",
+        old="  remove_worker_task\n  sleep 2\n",
+        new="  sleep 2\n",
+        tests=(
+            "tests/test_m17_pr7_live_script.py::"
+            "test_r9_a_run_that_made_both_tasks_removes_both_and_passes_the_cleanup",
+        ),
+    ),
+    Mutant(
+        # Private 으로 바꾼 뒤에도 맥에 다시 묻지 않는다 — WM108 이 UNKNOWN 으로 남는다
+        name="m17-live-wm108-not-asked-again",
+        path="scripts/acceptance/m17_pr7_live.sh",
+        old='    if [ "$M17_ANSWER" = y ] && [ "$wm108_public" = 1 ]; then\n',
+        new="    if false; then\n",
+        tests=(
+            "tests/test_m17_pr7_live_script.py::"
+            "test_r9_wm108_is_asked_again_once_the_network_became_private",
+        ),
+    ),
 )
 
 

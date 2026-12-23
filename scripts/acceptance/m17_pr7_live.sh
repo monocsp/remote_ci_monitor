@@ -3,18 +3,21 @@
 # (Windows 에서 `rcm setup --role coordinator-worker`: 부팅 작업 · 방화벽 · 망 범주).
 #
 #   WM39   setup 이 관리자 승인 한 번으로 작업을 등록하고 재부팅 없이 서버가 뜬다(/api/health).
-#          (워크플랜의 「설정 둘 · 작업 둘」 은 구현에서 server.toml 하나 · 작업 하나다 — 워커 자리는
-#          그 서버의 레인이다. 이 줄은 구현을 본다.)
+#          (워크플랜의 「설정 둘 · 작업 둘」 은 구현에서 server.toml 하나 · 서버 작업 하나다 — 워커
+#          자리는 그 서버의 레인이다. 이 줄은 구현을 본다. setup 은 나중에 서브가 될 때 쓸 대기 워커
+#          작업 com.remote-ci-monitor.worker 도 등록만 해 둔다(`setup._prepared_spec`) — 판정하지 않고
+#          거두기만 한다.)
 #   WM43   방화벽 규칙 rcm-tcp-<포트> · rcm-mdns 가 들어옴 · 허용 · Private,Domain · 프로그램 Any 로
 #          생기고 installed.json 에 이름이 적힌다. 다시 실행해도 규칙이 늘지 않는다.
 #   WM44   Public 망이면 범주를 바꿀지 묻는다(사람이 터미널에서 답한다).
 #   WM90   예 → Private 으로 바뀌고 규칙이 있다 · 아니요 → 범주 그대로, 규칙은 있다.
-#   WM108  규칙의 프로그램 조건이 Any 이고 맥이 포트로 닿는다.
+#   WM108  규칙의 프로그램 조건이 Any 이고 맥이 포트로 닿는다. 망이 Public 이라 UNKNOWN 이었고 WM90 이
+#          답 y 로 통과하면 Private 이 된 뒤 맥에 다시 물어 WM108 줄을 하나 더 쓴다(마지막 줄이 이긴다).
 #   WM40   재부팅 뒤 아무도 로그인하지 않아도 서버가 뜬다 — 이 하네스가 재부팅하지 않는다.
 #          M17_KEEP=1 로 한 번 돌리고, 사람이 재부팅한 뒤 `--after-reboot <시험 폴더>` 로 보고 거둔다.
 #
 # Windows PC 의 Git Bash 에서 돌린다. 관리자 승인 창이 뜬다 — 사람이 승인해야 한다(setup 한 번,
-# 되돌리기 한 번, 작업 지우기 한 번 더 뜰 수 있다). 승인하지 않으면 그 줄은 UNKNOWN 이다.
+# 되돌리기 한 번, 작업 둘을 지울 때 한 번씩 더 뜰 수 있다). 승인하지 않으면 그 줄은 UNKNOWN 이다.
 #
 #   M17_PORT=8851                시험 범위(8790~8899)의 빈 포트. 없으면 8790 부터 고른다
 #   M17_NAME=<새 이름>           시험 폴더 ~/.local/share/rcm-devtest-m17pr7-<새 이름> · 작업 라벨
@@ -40,13 +43,17 @@
 #     (`rcm setup --revert-network` · 작업 지우기)가 되돌린다. 작업이 띄우는 서버의 server.log 는 진짜
 #     %LOCALAPPDATA%\rcm\logs 에 쓴다.
 #   - 시작 전 검사(종료 2): %ProgramData%\rcm\installed.json 에 방화벽 규칙 · 망 프로필이 적혀 있거나,
-#     rcm-* 방화벽 규칙이 있거나, 작업 com.remote-ci-monitor.server 가 있으면 아무것도 만들지 않고
-#     멈춘다. 거두는 단계가 이 실행이 만든 것만 되돌리게 하려는 것이다 — 거두기 앞에서도 적힌 규칙이
-#     이 실행의 이름(rcm-tcp-<포트> · rcm-mdns)이 아니면 되돌리지 않는다.
+#     rcm-* 방화벽 규칙이 있거나, 작업 com.remote-ci-monitor.server · com.remote-ci-monitor.worker
+#     가운데 하나라도 있으면 아무것도 만들지 않고 멈춘다. 거두는 단계가 이 실행이 만든 것만 되돌리게
+#     하려는 것이다 — 거두기 앞에서도 적힌 규칙이 이 실행의 이름(rcm-tcp-<포트> · rcm-mdns)이
+#     아니면 되돌리지 않는다.
 #   - 소유 증거: 망은 어댑터 GUID 와 이름이 모두 같고 질문 앞뒤의 기록 차이에서 새로 생긴 항목만 이
 #     실행의 것이다(모호하면 거두기를 거절한다). 작업은 등록 때 저장한 작업 정의(out/task.xml)가 이
 #     실행의 시험 폴더를 가리킬 때만 지우고, 지우다 난 오류는 판정에 싣는다. WM40 은 시작 때 저장한
 #     부팅 시각(BOOT0)과 다른 부팅 시각을 볼 때만 통과한다. 읽지 못한 것은 모두 「없다」가 아니다.
+#   - 대기 워커 작업은 첫 실행의 시작 전 검사가 없음을 봤고(state.env 의 WORKER_FREE) 지금의 작업
+#     정의가 이 실행의 시험 폴더의 worker.toml 을 가리킬 때만 지운다. 두 작업 가운데 하나라도 남으면
+#     CLEANUP 은 FAIL 이다.
 #   - 신호는 이 하네스가 띄운 자식에게만 보낸다. 비밀(토큰)은 찍지 않는다.
 #
 # 판정 줄(out/summary.txt): `PASS|FAIL|UNKNOWN <ID> <글>`. 모르면 PASS 가 아니다. 종료 코드: FAIL 이
@@ -57,6 +64,8 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 PREFIX="rcm-devtest-m17pr7-"
 PORT_LO=8790
 PORT_HI=8899
+# setup 이 서버 작업과 함께 등록만 해 두는 대기 워커 작업의 이름 — 라벨을 고를 수 없다
+WORKER_LABEL="com.remote-ci-monitor.worker"
 
 die() {
   echo "m17_pr7_live: $*" >&2
@@ -282,10 +291,16 @@ preflight() {
   state=$?
   [ "$state" != 2 ] || die "cannot read the scheduled tasks to look for the production task (nothing was made)"
   [ "$state" != 0 ] || found="$found; the task com.remote-ci-monitor.server exists"
+  task_state "$WORKER_LABEL"
+  state=$?
+  [ "$state" != 2 ] || die "cannot read the scheduled tasks to look for the worker task (nothing was made)"
+  [ "$state" != 0 ] || found="$found; the task $WORKER_LABEL exists"
   [ -z "$found" ] || die "pre-flight: this machine already has rcm state${found} — this run reverts what it made, so it needs a machine without any (nothing was made)"
 }
 
 if [ -n "$AFTER" ]; then
+  # 대기 워커 작업이 없었다는 것은 첫 실행의 state.env 만 말한다 — 셸에 남은 값은 증거가 아니다
+  WORKER_FREE=0
   # shellcheck disable=SC1091
   . "$AFTER/state.env"
   D=$AFTER
@@ -373,6 +388,16 @@ wait_health() { # 최대 $1 초
   return 1
 }
 task_exists() { task_state "$LABEL"; }
+# 맥에서 이 서버의 /api/health 를 불러 WM108 을 판정한다
+judge_wm108() {
+  local code
+  code=$("${M17_SSH_CMD:-ssh}" -o BatchMode=yes -o ConnectTimeout=10 "$M17_MAC_SSH" "curl -s -m 10 -o /dev/null -w %{http_code} $LAN_URL/api/health" 2>/dev/null || true)
+  if [ "$code" = 200 ]; then
+    pass WM108 "규칙의 프로그램 조건이 Any 이고 맥이 $LAN_URL/api/health 에서 200 을 받았다"
+  else
+    fail WM108 "프로그램 조건은 Any 인데 맥에서 닿지 않는다(HTTP ${code:-없음})"
+  fi
+}
 
 # 방화벽 규칙을 읽는다(승격 없이 읽힌다) — 한 줄에 JSON 하나씩
 cat >"$OUT/rules.ps1" <<'EOF'
@@ -421,6 +446,42 @@ for r in rows:
         print(r.get(key, ''))
 " "$1" "$2"; }
 
+# 작업 하나를 제품의 코드로 지운다. 지우지 못하면 그 까닭을 찍는다
+remove_task_with_rcm() {
+  "$PY" -c "
+from remote_ci_monitor import install
+from remote_ci_monitor.core import setup as c
+try:
+    install.remove_service('$1', manager=c.TASK)
+except install.ServiceError as e:
+    print(e)
+"
+}
+
+# 대기 워커 작업(setup 이 등록만 해 둔다). 증거 둘이 있을 때만 지운다: 첫 실행의 시작 전 검사가 이
+# 작업이 없음을 봤고(WORKER_FREE), 지금의 정의가 이 실행의 시험 폴더의 worker.toml 을 가리킨다. 작업이
+# 없으면 아무것도 하지 않는다. 지운 뒤에도 남았는지는 `cleanup` 이 본다. 부른 쪽의 `left` 에 적는다
+remove_worker_task() {
+  task_state "$WORKER_LABEL" || return 0
+  if [ "$WORKER_FREE" != 1 ] || [ -z "$CONFIG" ]; then
+    left="$left worker-task-evidence(none)"
+    return
+  fi
+  if ! MSYS2_ARG_CONV_EXCL='*' schtasks /Query /TN "$WORKER_LABEL" /XML >"$OUT/worker-task.xml" 2>"$OUT/worker-task.err"; then
+    left="$left worker-task-evidence(unreadable)"
+    return
+  fi
+  task_is_ours "$OUT/worker-task.xml" "" "${CONFIG%server.toml}worker.toml"
+  case $? in
+    0)
+      remove_task_with_rcm "$WORKER_LABEL" >"$OUT/remove-worker-task.txt" 2>&1 || left="$left worker-task-removal(exit $?)"
+      [ ! -s "$OUT/remove-worker-task.txt" ] || left="$left worker-task-removal($(tr '\n\r' '  ' <"$OUT/remove-worker-task.txt" | cut -c1-200))"
+      ;;
+    1) left="$left worker-task-evidence(elsewhere)" ;;
+    *) left="$left worker-task-evidence(unreadable)" ;;
+  esac
+}
+
 # 거두기 — 되돌리기(승인 창) · 작업 지우기 · 서버가 멈췄는지
 cleanup() {
   # 이 실행이 만든 것만 거둔다. 시작 전 검사가 규칙 · 기록 · 서버 작업이 없음을 보였으니 지금 적힌 것은
@@ -464,14 +525,7 @@ cleanup() {
       task_is_ours "$OUT/task.xml" "$OUT/task-now.xml" "$CONFIG"
       case $? in
         0)
-          "$PY" -c "
-from remote_ci_monitor import install
-from remote_ci_monitor.core import setup as c
-try:
-    install.remove_service('$LABEL', manager=c.TASK)
-except install.ServiceError as e:
-    print(e)
-" >"$OUT/remove-task.txt" 2>&1 || left="$left task-removal(exit $?)"
+          remove_task_with_rcm "$LABEL" >"$OUT/remove-task.txt" 2>&1 || left="$left task-removal(exit $?)"
           [ ! -s "$OUT/remove-task.txt" ] || left="$left task-removal($(tr '\n\r' '  ' <"$OUT/remove-task.txt" | cut -c1-200))"
           ;;
         1) left="$left registration-evidence(changed)" ;;
@@ -479,6 +533,7 @@ except install.ServiceError as e:
       esac
     fi
   fi
+  remove_worker_task
   sleep 2
   # 읽지 못한 것은 「남지 않았다」가 아니다 — 없음은 읽는 데 성공하고 비었을 때뿐이다
   listed=$(rules) || left="$left rules(unreadable)"
@@ -500,11 +555,21 @@ except install.ServiceError as e:
     [ "$REGISTERED" = 1 ] || left="$left registration-evidence(none)"
   fi
   [ "$state" != 2 ] || left="$left task(unreadable)"
+  task_state "$WORKER_LABEL"
+  case $? in
+    0) left="$left worker-task" ;;
+    2) left="$left worker-task-list(unreadable)" ;;
+  esac
   ! health_ok || left="$left server"
   if [ -z "$left" ]; then
     pass CLEANUP "규칙 · 작업 · 서버가 사라졌다"
   else
-    fail CLEANUP "남은 것:$left(out/revert.txt · out/remove-task.txt) — 손으로: rcm setup --revert-network, schtasks /Delete /TN $LABEL"
+    # 워커 작업은 남의 것일 수 있다 — 정의를 보지 않고 지우라고 하지 않는다
+    local hint=""
+    case "$left" in
+      *worker-task*) hint=" · 작업 $WORKER_LABEL 은 정의(schtasks /Query /TN $WORKER_LABEL /XML)가 이 시험 폴더를 가리킬 때만 지운다" ;;
+    esac
+    fail CLEANUP "남은 것:$left(out/revert.txt · out/remove-task.txt) — 손으로: rcm setup --revert-network, schtasks /Delete /TN $LABEL$hint"
   fi
 }
 
@@ -541,6 +606,9 @@ fi
 BOOT0=$(boot_time) || die "cannot read the boot time (nothing was made); WM40 needs it"
 printf 'PORT=%s\nLABEL=%s\nNAME=%s\nBIND=%s\nM17_LAN_IP=%s\nM17_MAC_SSH=%s\nBOOT0=%s\n' \
   "$PORT" "$LABEL" "$NAME" "$BIND" "${M17_LAN_IP:-}" "${M17_MAC_SSH:-}" "$BOOT0" >"$D/state.env"
+# 시작 전 검사가 대기 워커 작업이 없음을 봤다 — 거두기가 그 작업을 지울 수 있는 첫 증거다
+WORKER_FREE=1
+echo "WORKER_FREE=1" >>"$D/state.env"
 
 CONFIG=$(win_path "$D/server.toml")
 printf 'CONFIG=%q\n' "$CONFIG" >>"$D/state.env"
@@ -642,6 +710,8 @@ fi
 prog=$(jfield "$tcp" program <"$OUT/rules2.jsonl")
 profiles_ok=1
 profiles >"$OUT/profiles1.jsonl" || profiles_ok=0
+# 망이 Public 이라는 것 하나 때문에 미뤘나 — 그러면 WM90 이 Private 으로 바꾼 뒤에 다시 본다
+wm108_public=0
 if [ "$prog" != Any ]; then
   fail WM108 "규칙 $tcp 의 프로그램 조건이 Any 가 아니다(${prog:-없음})"
 elif [ "$profiles_ok" = 0 ]; then
@@ -649,14 +719,10 @@ elif [ "$profiles_ok" = 0 ]; then
 elif [ "$mac_ready" = 0 ]; then
   unknown WM108 "프로그램 조건은 Any 이다. 맥을 가리키지 않아(M17_LAN_IP · M17_MAC_SSH) 맥에서 닿는지는 보지 못했다"
 elif grep -q '"category":"Public"' "$OUT/profiles1.jsonl"; then
+  wm108_public=1
   unknown WM108 "프로그램 조건은 Any 이다. 연결된 망이 Public 이라 닿지 않는 것이 맞다 — Private 으로 바꾼 뒤 다시 본다"
 else
-  code=$("${M17_SSH_CMD:-ssh}" -o BatchMode=yes -o ConnectTimeout=10 "$M17_MAC_SSH" "curl -s -m 10 -o /dev/null -w %{http_code} $LAN_URL/api/health" 2>/dev/null || true)
-  if [ "$code" = 200 ]; then
-    pass WM108 "규칙의 프로그램 조건이 Any 이고 맥이 $LAN_URL/api/health 에서 200 을 받았다"
-  else
-    fail WM108 "프로그램 조건은 Any 인데 맥에서 닿지 않는다(HTTP ${code:-없음})"
-  fi
+  judge_wm108
 fi
 
 # ── WM44 · WM90 — Public 망의 물음 ─────────────────────────────────────
@@ -743,6 +809,9 @@ for line in sys.stdin:
   fi
   if [ -z "$bad90" ]; then
     pass WM90 "답 $M17_ANSWER 뒤 $netname 은 $now 이고 규칙 둘이 그대로 있다($(wc -l <"$OUT/rules4.jsonl" | tr -d ' ') 개)"
+    if [ "$M17_ANSWER" = y ] && [ "$wm108_public" = 1 ]; then
+      judge_wm108
+    fi
   else
     fail WM90 "맞지 않는 것:$bad90(out/profiles2.jsonl · out/rules3.jsonl · out/rules4.jsonl)"
   fi

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -72,13 +73,19 @@ FAKE_POWERSHELL = (
     # `-File rules.ps1` 은 규칙 JSON 줄들(설정이 돈 뒤에만), `-File profiles.ps1` 은 망 프로필들
     'case "$*" in *rules.ps1*)\n'
     '  [ -f "$FAKE_STATE/setup-ran" ] || exit "${FAKE_PS_EXIT:-0}"\n'
+    '  [ ! -f "$FAKE_STATE/reverted" ] || exit 0\n'
     '  n=$(cat "$FAKE_STATE/setups" 2>/dev/null || echo 0)\n'
     '  if [ "$n" -ge 2 ] && [ -n "${FAKE_RULES_JSON_2:-}" ];'
     " then printf '%s' \"$FAKE_RULES_JSON_2\"\n"
     "  else printf '%s' \"${FAKE_RULES_JSON:-}\"; fi\n"
     '  exit "${FAKE_PS_EXIT:-0}" ;; esac\n'
     'case "$*" in *profiles.ps1*)\n'
-    "  printf '%s' \"${FAKE_PROFILES:-}\"\n"
+    # 셋째 setup(물음을 거친 것) 뒤부터 되돌리기 전까지는 FAKE_PROFILES_ANSWERED 가 있으면 그것이다
+    '  n=$(cat "$FAKE_STATE/setups" 2>/dev/null || echo 0)\n'
+    '  if [ "$n" -ge 3 ] && [ ! -f "$FAKE_STATE/reverted" ]'
+    ' && [ -n "${FAKE_PROFILES_ANSWERED:-}" ];'
+    " then printf '%s' \"$FAKE_PROFILES_ANSWERED\"\n"
+    "  else printf '%s' \"${FAKE_PROFILES:-}\"; fi\n"
     '  exit "${FAKE_PROFILES_EXIT:-${FAKE_PS_EXIT:-0}}" ;; esac\n'
     "printf '%s' \"${FAKE_RULES:-}\"\n"
     'exit "${FAKE_PS_EXIT:-0}"\n'
@@ -92,6 +99,10 @@ FAKE_SCHTASKS = (
     "fi\n"
     # `/Query /TN <라벨> /XML`: 첫 질의는 FAKE_TASK_XML, 다음부터는 FAKE_TASK_XML_2(없으면 같은 것).
     # FAKE_TASK_QUERY_EXIT 가 있으면 읽지 못한다
+    # 대기 워커 작업의 정의는 FAKE_WORKER_XML 이고 FAKE_WORKER_QUERY_EXIT 면 읽지 못한다
+    'case "$*" in *"/TN com.remote-ci-monitor.worker /XML"*)\n'
+    '  [ -z "${FAKE_WORKER_QUERY_EXIT:-}" ] || exit "$FAKE_WORKER_QUERY_EXIT"\n'
+    "  printf '%s' \"${FAKE_WORKER_XML:-}\"; exit 0 ;; esac\n"
     'case "$*" in *"/XML"*)\n'
     '  [ -z "${FAKE_TASK_QUERY_EXIT:-}" ]'
     ' || { echo "ERROR: cannot read" >&2; exit "$FAKE_TASK_QUERY_EXIT"; }\n'
@@ -102,21 +113,23 @@ FAKE_SCHTASKS = (
     "  else printf '%s' \"${FAKE_TASK_XML_2:-${FAKE_TASK_XML:-}}\"; fi\n"
     "  exit 0 ;; esac\n"
     'case "$*" in *"/TN"*) exit 1 ;; esac\n'
-    # 목록: FAKE_TASKS 는 늘 있고, FAKE_TASKS_AFTER 는 setup 이 돈 뒤에 생긴다
-    "for t in ${FAKE_TASKS:-}; do\n"
-    '  printf \'"\\\\%s","N/A","Ready"\\r\\n\' "$t"\n'
-    "done\n"
+    # 목록: FAKE_TASKS 는 늘 있고, FAKE_TASKS_AFTER 는 setup 이 돈 뒤에 생긴다. 지우기가 불린 이름은
+    # 빠진다(FAKE_KEEP_TASKS 에 든 이름은 지워도 남는다)
+    "row() {\n"
+    '  case " ${FAKE_KEEP_TASKS:-} " in *" $1 "*) ;;\n'
+    '  *) ! grep -qF "\'$1\'" "$FAKE_STATE/removed" 2>/dev/null || return 0 ;; esac\n'
+    '  printf \'"\\\\%s","N/A","Ready"\\r\\n\' "$1"\n'
+    "}\n"
+    'for t in ${FAKE_TASKS:-}; do row "$t"; done\n'
     'if [ -f "$FAKE_STATE/setup-ran" ]; then\n'
-    "  for t in ${FAKE_TASKS_AFTER:-}; do\n"
-    '    printf \'"\\\\%s","N/A","Ready"\\r\\n\' "$t"\n'
-    "  done\n"
+    '  for t in ${FAKE_TASKS_AFTER:-}; do row "$t"; done\n'
     "fi\n"
     "exit 0\n"
 )
 
 
-#: 맥에서 부른 `curl` 이 늘 200 을 받는다
-FAKE_SSH = "#!/usr/bin/env bash\necho 200\n"
+#: 맥에서 부른 `curl` 이 받는 상태 — FAKE_SSH_CODE 가 없으면 200
+FAKE_SSH = '#!/usr/bin/env bash\necho "${FAKE_SSH_CODE:-200}"\n'
 
 
 @pytest.fixture
@@ -184,7 +197,10 @@ def machine(tmp_path):
                 # 두 부팅 시각을 견주는 `-c`(same_boot)도 진짜로 돌린다
                 f'case "$2" in *total_seconds*) exec "{exe}" "$@" ;; esac\n'
                 'echo "$@" >>"$FAKE_LOG"\n'
-                'case "$*" in *--revert-network*) exit "${FAKE_REVERT_EXIT:-0}" ;; esac\n'
+                'case "$*" in *--revert-network*)\n'
+                '  [ "${FAKE_REVERT_EXIT:-0}" != 0 ] || touch "$FAKE_STATE/reverted"\n'
+                '  exit "${FAKE_REVERT_EXIT:-0}" ;; esac\n'
+                'case "$2" in *remove_service*) echo "$2" >>"$FAKE_STATE/removed" ;; esac\n'
                 # `rcm setup`: 처음은 FAKE_SETUP_EXIT, 다시 실행은 FAKE_RERUN_EXIT 로 끝난다
                 'case "$3" in setup) touch "$FAKE_STATE/setup-ran"\n'
                 '  n=$(cat "$FAKE_STATE/setups" 2>/dev/null || echo 0)\n'
@@ -259,30 +275,46 @@ def machine(tmp_path):
             )
             return done.stdout.strip()
 
-        def full_run(self, **env: str) -> tuple[int, str]:
+        def answer_at_a_terminal(self) -> None:
+            """시험에는 터미널이 없다 — 대본 사본의 터미널 검사 하나만 지운다. 답은 `full_run` 의
+            `answers` 가 표준 입력으로 준다."""
+            copy = script.read_bytes()
+            check = b"[ ! -t 0 ] || [ ! -t 1 ]"
+            assert copy.count(check) == 1
+            script.write_bytes(copy.replace(check, b"false"))
+
+        def removed(self) -> list[str]:
+            """지우기가 불린 작업 라벨 — 부른 순서대로."""
+            found = fake_state / "removed"
+            logged = found.read_text(encoding="utf-8") if found.exists() else ""
+            return re.findall(r"remove_service\('([^']*)'", logged)
+
+        def full_run(self, answers: str = "", **env: str) -> tuple[int, str]:
             """정상 길(시작 전 검사 · 등록 · 다시 실행 · 거두기)을 끝까지 돌린다. 승격 쪽은 껍데기고
             터미널이 없어 WM44 · WM90 은 UNKNOWN 이다. 어댑터 · 작업 · 규칙은 시험이 정한 가짜다."""
             self.log_calls()
-            full = self.env(
-                FAKE_LOG=str(self.log),
-                FAKE_COUNT=str(self.log) + ".n",
-                M17_PORT="8851",
-                M17_NAME="fullrun",
-                FAKE_BOOT="2026-12-01T00:00:00Z",
-                FAKE_TASKS_AFTER=self.label,
-                FAKE_HEALTH_UP="1",
-                **env,
-            )
-            done = subprocess.run(
-                [BASH, str(script)],
-                env=full,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                timeout=120,
-                stdin=subprocess.DEVNULL,
-                check=False,
-            )
+            defaults = {
+                "FAKE_LOG": str(self.log),
+                "FAKE_COUNT": str(self.log) + ".n",
+                "M17_PORT": "8851",
+                "M17_NAME": "fullrun",
+                "FAKE_BOOT": "2026-12-01T00:00:00Z",
+                "FAKE_TASKS_AFTER": self.label,
+                "FAKE_HEALTH_UP": "1",
+            }
+            typed = tmp_path / "answers.txt"
+            typed.write_bytes(answers.encode("utf-8"))  # 줄 끝은 LF 그대로 — `read` 가 읽는다
+            with typed.open("rb") as keyboard:
+                done = subprocess.run(
+                    [BASH, str(script)],
+                    env=self.env(**{**defaults, **env}),
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    timeout=120,
+                    stdin=keyboard,
+                    check=False,
+                )
             return done.returncode, done.stdout + done.stderr
 
         def env(self, **env: str) -> dict[str, str]:
@@ -697,3 +729,207 @@ def test_r5f_a_boot_time_that_cannot_be_read_cannot_pass_the_reboot_check(machin
 def test_r5f_the_boot_time_is_saved_when_the_run_starts():
     text = _script_text()
     assert "LastBootUpTime" in text and "BOOT0=" in text
+
+
+# ── R9 — 대기 워커 작업(PR9b D3)과 Private 으로 바꾼 뒤의 WM108 ─────────────────────────────
+
+WORKER_LABEL = "com.remote-ci-monitor.worker"
+WORKER_CONFIG = "C:\\x\\after\\worker.toml"
+#: 첫 실행이 시작 전 검사에서 대기 워커 작업이 없음을 보았다고 적은 것
+REGISTERED_AND_FREE = REGISTERED + "WORKER_FREE=1\n"
+
+
+def worker_definition(config: str) -> str:
+    """setup 이 등록만 해 두는 대기 워커 작업의 정의."""
+    from remote_ci_monitor.core import setup as core
+
+    return core.task_xml(
+        command="C:\\Py\\pythonw.exe",
+        arguments=core.keeper_arguments(config, "worker", standby=True),
+        user="S-1-5-21-1-2-3-1001",
+        label=WORKER_LABEL,
+        role="worker",
+    ).decode("utf-16")
+
+
+def _cleanup_line(text: str) -> str:
+    return next(line for line in text.splitlines() if line.startswith(("PASS CLEANUP", "FAIL CL")))
+
+
+def _run_with_both_tasks(machine, worker_xml: str | None = None, **env: str) -> tuple[int, str]:
+    config = machine.config_path()
+    if worker_xml is None:
+        worker_xml = worker_definition(config.replace("server.toml", "worker.toml"))
+    return machine.full_run(
+        FAKE_TASKS_AFTER=f"{machine.label} {WORKER_LABEL}",
+        FAKE_TASK_XML=task_definition(config),
+        FAKE_WORKER_XML=worker_xml,
+        **env,
+    )
+
+
+@needs_bash
+def test_r9_the_preflight_refuses_a_standby_worker_task_that_is_already_there(machine):
+    code, text = machine.run(FAKE_TASKS=f"other.task {WORKER_LABEL}")
+    assert code == 2 and f"the task {WORKER_LABEL} exists" in text, text
+    assert "nothing was made" in text
+    assert not (machine.home_dir / ".local").exists()
+
+
+@needs_bash
+def test_r9_a_run_that_made_both_tasks_removes_both_and_passes_the_cleanup(machine):
+    code, text = _run_with_both_tasks(machine)
+    assert machine.removed() == [machine.label, WORKER_LABEL], text
+    assert _cleanup_line(text).startswith("PASS CLEANUP"), text
+    state = machine.home_dir / ".local/share/rcm-devtest-m17pr7-fullrun/state.env"
+    assert "WORKER_FREE=1" in state.read_text(encoding="utf-8").splitlines()
+
+
+@needs_bash
+def test_r9_a_run_that_made_no_worker_task_still_passes_the_cleanup(machine):
+    code, text = machine.full_run(FAKE_TASK_XML=task_definition(machine.config_path()))
+    assert machine.removed() == [machine.label], text
+    assert _cleanup_line(text).startswith("PASS CLEANUP"), text
+
+
+@needs_bash
+def test_r9_a_worker_task_of_another_folder_is_left_and_fails_the_cleanup(machine):
+    other = worker_definition("C:\\other\\place\\worker.toml")
+    code, text = _run_with_both_tasks(machine, other)
+    assert machine.removed() == [machine.label], text
+    assert "worker-task-evidence(elsewhere)" in _cleanup_line(text), text
+    assert _cleanup_line(text).startswith("FAIL CLEANUP") and code == 1
+
+
+@needs_bash
+def test_r9_a_worker_task_definition_that_cannot_be_read_is_left_and_fails(machine):
+    code, text = _run_with_both_tasks(machine, FAKE_WORKER_QUERY_EXIT="1")
+    assert machine.removed() == [machine.label], text
+    assert "worker-task-evidence(unreadable)" in _cleanup_line(text), text
+    assert _cleanup_line(text).startswith("FAIL CLEANUP")
+
+
+@needs_bash
+def test_r9_a_worker_task_still_listed_after_the_removal_fails_the_cleanup(machine):
+    code, text = _run_with_both_tasks(machine, FAKE_KEEP_TASKS=WORKER_LABEL)
+    assert machine.removed() == [machine.label, WORKER_LABEL], text
+    line = _cleanup_line(text)
+    assert line.startswith("FAIL CLEANUP") and re.search(r" worker-task(?=[ (])", line), line
+    assert code == 1
+
+
+@needs_bash
+def test_r9_an_error_while_removing_the_worker_task_is_part_of_the_verdict(machine):
+    code, text = machine.after_reboot(
+        state_extra=REGISTERED_AND_FREE,
+        baseline="",
+        task_xml=OURS,
+        FAKE_TASK_XML=OURS,
+        FAKE_TASKS=WORKER_LABEL,
+        FAKE_WORKER_XML=worker_definition(WORKER_CONFIG),
+        FAKE_REMOVE_OUT="cannot delete the task: access is denied",
+    )
+    line = _cleanup_line(text)
+    assert "worker-task-removal(cannot delete the task: access is denied" in line, line
+
+
+@needs_bash
+def test_r9_the_cleanup_after_a_reboot_removes_the_worker_task_on_the_same_evidence(machine):
+    code, text = machine.after_reboot(
+        state_extra=REGISTERED_AND_FREE,
+        baseline="",
+        task_xml=OURS,
+        FAKE_TASK_XML=OURS,
+        FAKE_TASKS=f"com.example.rcm-test-m17pr7-x {WORKER_LABEL}",
+        FAKE_WORKER_XML=worker_definition(WORKER_CONFIG),
+    )
+    assert machine.removed() == ["com.example.rcm-test-m17pr7-x", WORKER_LABEL], text
+    assert _cleanup_line(text).startswith("PASS CLEANUP"), text
+
+
+@needs_bash
+def test_r9_a_first_run_that_did_not_look_for_the_worker_task_gives_no_evidence(machine):
+    """옛 하네스가 남긴 state.env — 셸에 남은 값도 증거가 아니다."""
+    code, text = machine.after_reboot(
+        state_extra=REGISTERED,
+        baseline="",
+        task_xml=OURS,
+        FAKE_TASK_XML=OURS,
+        FAKE_TASKS=WORKER_LABEL,
+        FAKE_WORKER_XML=worker_definition(WORKER_CONFIG),
+        WORKER_FREE="1",
+    )
+    assert WORKER_LABEL not in machine.removed(), text
+    assert "worker-task-evidence(none)" in _cleanup_line(text), text
+
+
+@needs_bash
+def test_r9_a_task_list_that_cannot_be_read_does_not_vouch_for_the_worker_task(machine):
+    code, text = machine.after_reboot(baseline="", FAKE_SCHTASKS_EXIT="1")
+    assert "worker-task-list(unreadable)" in _cleanup_line(text), text
+
+
+def _answered_run(
+    machine, answer: str, *, typed: str, after: str = "Private", **env: str
+) -> tuple[int, str]:
+    """Public 망에서 시작해 물음에 `answer` 로 답하는 전체 실행. 물음 뒤의 범주는 `after` 다."""
+    public = f'{{"name":"Cafe","index":7,"guid":"{GUID}","category":"Public"}}\n'
+    rules = "".join(
+        json.dumps(
+            {"name": name, "program": "Any", "profile": "Domain, Private"}, separators=(",", ":")
+        )
+        + "\n"
+        for name in ("rcm-tcp-8851", "rcm-mdns")
+    )
+    machine.answer_at_a_terminal()
+    return machine.full_run(
+        answers=typed,
+        FAKE_TASK_XML=task_definition(machine.config_path()),
+        FAKE_PROFILES=public,
+        FAKE_PROFILES_ANSWERED=public.replace("Public", after),
+        FAKE_COUNTED="7",
+        FAKE_RULES_JSON=rules,
+        M17_ANSWER=answer,
+        M17_LAN_IP="192.0.2.9",
+        M17_MAC_SSH="me@mac",
+        **env,
+    )
+
+
+def _verdicts(text: str, item: str) -> list[str]:
+    """`item` 의 판정 줄들 — 화면에 한 번, 끝의 요약에 한 번 더 나온다. 요약만 센다."""
+    summary = text.split("summary.txt\n", 1)[1]
+    return [
+        line.split()[0]
+        for line in summary.splitlines()
+        if line.split()[1:2] == [item] and line.split()[0] in ("PASS", "FAIL", "UNKNOWN")
+    ]
+
+
+@needs_bash
+def test_r9_wm108_is_asked_again_once_the_network_became_private(machine):
+    code, text = _answered_run(machine, "y", typed="y\n")
+    assert _verdicts(text, "WM90") == ["PASS"], text
+    assert _verdicts(text, "WM108") == ["UNKNOWN", "PASS"], text
+    assert _cleanup_line(text).startswith("PASS CLEANUP"), text
+
+
+@needs_bash
+def test_r9_wm108_fails_when_the_mac_gets_no_200_after_the_change(machine):
+    code, text = _answered_run(machine, "y", typed="y\n", FAKE_SSH_CODE="000")
+    assert _verdicts(text, "WM108") == ["UNKNOWN", "FAIL"], text
+    assert "HTTP 000" in text, text
+
+
+@needs_bash
+def test_r9_wm108_stays_unknown_when_the_answer_was_no(machine):
+    code, text = _answered_run(machine, "n", typed="y\ny\n", after="Public")
+    assert _verdicts(text, "WM90") == ["PASS"], text
+    assert _verdicts(text, "WM108") == ["UNKNOWN"], text
+
+
+@needs_bash
+def test_r9_wm108_stays_unknown_when_wm90_did_not_pass(machine):
+    code, text = _answered_run(machine, "y", typed="y\n", after="Public")
+    assert _verdicts(text, "WM90") == ["FAIL"], text
+    assert _verdicts(text, "WM108") == ["UNKNOWN"], text
