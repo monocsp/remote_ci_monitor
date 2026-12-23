@@ -7776,7 +7776,15 @@ class Handler(HandoverHandlerMixin, ShelfHandlerMixin, BaseHTTPRequestHandler):
             t = self._require_read_token()
             # M19(결정 799 · 821) — `release` 는 이 토큰이 golive 출시를 걸 수 있는 저장소들
             doc = {"name": t.name, "admin": t.admin, "kind": t.kind}
-            self._send_json(200, {**doc, "release": self.app.release_repos(t)})
+            try:
+                release = self.app.release_repos(t)
+            except Exception as e:  # noqa: BLE001
+                # 미리 알기 칸 하나 때문에 로그인 확인이 500 이 되지 않는다. 배열은 언제나 있고
+                # 읽지 못하면 빈 배열이다(닫힌 쪽 — 문은 따로 다시 판정한다). 로그에는 `/api/here`
+                # 처럼 예외 종류만 적는다
+                self.app.log(f"api/whoami: could not read the release rights ({type(e).__name__})")
+                release = []
+            self._send_json(200, {**doc, "release": release})
             return
         if path == "/api/here":
             # M12 — 이 브라우저는 어느 컴퓨터인가. 읽기 규칙은 `/api/status` 와 같고 워커 토큰도

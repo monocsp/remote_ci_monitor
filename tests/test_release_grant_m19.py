@@ -1489,6 +1489,31 @@ def test_gl15_whoami_names_the_repositories_each_token_can_go_live_for(gl, monke
     assert whoami(gl, "macbook")["release"] == []
 
 
+def test_gl15_whoami_answers_200_with_an_empty_release_when_the_rights_cannot_be_read(
+    gl, monkeypatch
+):
+    """P3 1라운드 — 권한을 읽다 예외가 나도 로그인 확인은 500 이 아니다. `release` 는 그래도 있는
+    배열이고 비어 있다(닫힌 쪽, 명세 §4.7 「배열은 언제나 있다」). 나머지 키는 그대로다."""
+    log: list[str] = []
+    gl.app.log = log.append
+
+    def boom(*a, **k):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(Store, "release_right", boom)
+    for token, (name, admin, kind) in {
+        "macbook": ("macbook", False, "client"),
+        "boss": ("boss", True, "admin"),
+    }.items():
+        status, body = gl.req("GET", "/api/whoami", token=token)
+        assert (status, body) == (
+            200,
+            {"name": name, "admin": admin, "kind": kind, "release": []},
+        ), token
+    assert any("whoami" in line and "OperationalError" in line for line in log), log
+    assert all("database is locked" not in line for line in log)  # `/api/here` 처럼 종류만 적는다
+
+
 def test_gl33_the_plan_answer_says_whether_this_token_can_go_live(gl):
     """GL33(plan 갈래) — `can_release` 와 `can_release_why` 가 문과 같은 판정을 옮긴다."""
     answers = {}
