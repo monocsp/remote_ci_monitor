@@ -139,9 +139,69 @@ def test_gl42_the_token_rows_carry_grant_and_revoke_grant_in_both_languages():
         assert form in en[0], form
     text = flat(en[1])
     assert "`grant`" in text and "`revoke-grant`" in text
-    assert "cancel that token's go-live jobs that have not started" in text
+    # 「그 토큰의 시작 전 출시 잡 모두」는 `revoke` 만, `revoke-grant` 는 그 저장소에서 그 grant 로
+    # 건 것만(GL11 · configuration.md 「Who can go live」) — P3 2라운드 -a #2 · -b #1
+    assert "`revoke` cancels every go-live job of that token that has not started." in text
+    assert (
+        "`revoke-grant` cancels the go-live jobs booked with that grant in that repository that "
+        "have not started." in text
+    )
+    assert "`revoke` and `revoke-grant` cancel that token's go-live jobs" not in text
     ko_text = flat(ko[1])
-    assert "시작 전 출시 예약을 취소한다" in ko_text and "`revoke-grant`" in ko_text
+    assert "`revoke` 는 그 토큰의 시작 전 출시 예약을 모두 취소한다." in ko_text
+    assert (
+        "`revoke-grant` 는 그 저장소에서 그 출시 권한으로 건 시작 전 출시 예약만 취소한다."
+        in ko_text
+    )
+    assert "`revoke` 와 `revoke-grant` 는 그 토큰의" not in ko_text
+
+
+def test_gl42_the_token_rows_say_what_the_grants_marks_mean():
+    """P3 2라운드 -b #2 · -a #1 — `grants` 칸의 두 표식과 고치는 법, 설정 없이 돌린 `list` 를
+    두 언어가 같은 사실로 적는다."""
+    en = flat(command_row("docs/commands.md", "`rcm token add")[1])
+    ko = flat(command_row("docs/commands.ko.md", "`rcm token add")[1])
+    for words in (
+        "In the `grants` column, `(not configured)` means that repository is no longer in the "
+        "config.",
+        "`(url changed)` means the config's `url` for it is not the one the grant was given for, "
+        "so the grant no longer opens a release once the server has re-read the config: have the "
+        "server re-read it (`rcm reload`), then `grant` again.",
+        "Without a config file `list` shows neither mark.",
+    ):
+        assert words in en, words
+    for words in (
+        "`grants` 칸의 `(not configured)` 는 그 저장소가 설정에서 빠졌다는 표시다.",
+        "`(url changed)` 는 설정에 적힌 그 저장소의 `url` 이 출시 권한을 줄 때와 다르다는 표시다.",
+        "서버가 설정을 다시 읽고 나면 그 권한으로는 출시할 수 없다. 서버가 설정을 다시 읽게 "
+        "한 뒤(`rcm reload`) 출시 권한을 다시 준다.",
+        "설정 파일 없이 `list` 를 돌리면 두 표시 모두 붙지 않는다.",
+    ):
+        assert words in ko, words
+
+
+def test_gl42_the_notify_example_sends_and_says_how_to_apply_it():
+    """P3 2라운드 -b #3 — 예의 훅이 실제로 보내고, 출력은 서버가 버린다는 것, `[[notify]]` 를
+    고친 뒤 반영하는 법(`reload_config` 의 `RELOADABLE_NOT` 에 `notify` 가 있다), CLI 가 거둔
+    출시 잡의 알림이 늦게 온다는 것(`JANITOR_SECONDS`)을 적는다."""
+    guide = read("docs/configuration.md")
+    start = guide.index("- **Notifications** —")
+    notes = guide[start : guide.index("- **Job links** —", start)]
+    assert 'echo "go-live #$RCM_JOB_ID' not in notes
+    assert (
+        'curl -fsS --data-urlencode "text=go-live #$RCM_JOB_ID $RCM_STATE ($RCM_REQUESTER)"'
+        in notes
+    )
+    text = flat(notes)
+    for words in (
+        "The server throws a hook's output away, so the hook sends the message itself",
+        "a `url` rule, above, POSTs the job as JSON instead",
+        "`rcm reload` refuses a changed `[[notify]]` and keeps the old rules: restart the server "
+        "to apply it.",
+        "A go-live that `rcm token revoke-grant` or `rcm token revoke` cancelled is announced "
+        "when the running server notices it, about 10 seconds later.",
+    ):
+        assert words in text, words
 
 
 def test_gl42_golive_and_pair_rows_say_who_can_go_live_and_what_replace_does():
@@ -172,6 +232,8 @@ def test_gl42_operating_says_what_restore_revoke_and_replace_do_to_releases():
         "`rcm cancel <job>`",
     ):
         assert words in restore, words
+    # P3 2라운드 -b #8 — 예약된 출시 잡을 보는 명령(`rcm jobs` 는 대기 · 예약 · 최근 잡을 보인다)
+    assert "and the booked go-live jobs (`rcm jobs`)" in restore
     replace = flat(section(ops, "### After `rcm pair --replace`"))
     assert (
         "Replacing also deletes the old token's release grants and cancels its go-live jobs that "
@@ -246,11 +308,14 @@ def test_gl42_the_plan_check_and_token_rows_say_what_a_token_can_go_live_for():
     token 행, 설정의 url 을 바꾼 뒤의 grant 를 두 언어가 같은 사실로 적는다."""
     golive_en = flat(command_row("docs/commands.md", "`rcm release golive")[1])
     golive_ko = flat(command_row("docs/commands.ko.md", "`rcm release golive")[1])
-    assert "`--plan` also says whether this token can go live (`can_release` in `--json`)" in (
-        golive_en
+    # P3 2라운드 -b #4 — `--json` 의 두 새 키와 옛 서버의 `null`
+    assert (
+        "`--plan` also says whether this token can go live (`can_release` and `can_release_why` "
+        "in `--json`). From an older server both are `null`." in golive_en
     )
-    assert "`--plan` 은 이 토큰으로 출시할 수 있는지도 알린다(`--json` 의 `can_release`)" in (
-        golive_ko
+    assert (
+        "`--plan` 은 이 토큰으로 출시할 수 있는지도 알린다(`--json` 의 `can_release` 와 "
+        "`can_release_why`). 옛 서버에서는 둘 다 `null` 이다." in golive_ko
     )
     check_en = flat(command_row("docs/commands.md", "`rcm check")[1])
     check_ko = flat(command_row("docs/commands.ko.md", "`rcm check")[1])
@@ -262,10 +327,12 @@ def test_gl42_the_plan_check_and_token_rows_say_what_a_token_can_go_live_for():
         "After you change a repository's `url` in the config, have the server re-read it "
         "(`rcm reload`) before you `grant`" in token_en
     )
+    # P3 2라운드 -b #6 — 「grant 를 준다」 대신 「출시 권한을 준다」(명령 이름만 코드 표기)
     assert (
-        "설정에서 저장소의 `url` 을 바꿨으면 "
-        "서버가 설정을 다시 읽은 뒤(`rcm reload`) `grant` 를 준다" in token_ko
+        "설정에서 저장소의 `url` 을 바꿨으면 서버가 설정을 다시 읽게 한 뒤(`rcm reload`) "
+        "출시 권한을 준다. 서버는 자기가 읽어 둔 url 로 출시 권한을 확인한다." in token_ko
     )
+    assert "grant 를 견준다" not in token_ko and "`grant` 를 준다" not in token_ko
     guide = read("docs/configuration.md")
     start = guide.index("# the same plan from a client token that has no grant")
     example = guide[start : guide.index("#   this token cannot go live: alice", start)]

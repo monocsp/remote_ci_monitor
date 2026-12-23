@@ -1492,8 +1492,16 @@ Git mirrors are never pruned.
     *'"mode": "release"'*) ;;
     *) exit 0 ;;                                   # a plan: nothing to announce
   esac
-  echo "go-live #$RCM_JOB_ID $RCM_STATE ($RCM_REQUESTER)"
+  # your chat's incoming webhook; a non-zero exit counts as a notify failure
+  curl -fsS --data-urlencode "text=go-live #$RCM_JOB_ID $RCM_STATE ($RCM_REQUESTER)" \
+    https://chat.example.invalid/hooks/golive
   ```
+
+  The server throws a hook's output away, so the hook sends the message itself, as `curl` does
+  here; a `url` rule, above, POSTs the job as JSON instead. `rcm reload` refuses a changed
+  `[[notify]]` and keeps the old rules: restart the server to apply it. A go-live that
+  `rcm token revoke-grant` or `rcm token revoke` cancelled is announced when the running server
+  notices it, about 10 seconds later.
 - **Job links** — `RCM_URL`, the `url` in the webhook body and the job URL `rcm run` prints start
   with `[server] public_url` when it is set. Without it the server picks an address another
   computer can open, never `0.0.0.0`:

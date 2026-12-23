@@ -2054,7 +2054,8 @@ and its `worker state` says `(not proved by the coordinator)`. Pair it again too
 
 Restoring an older backup also brings back the release grants and the booked go-live jobs as they
 were then: a grant you withdrew and a release you cancelled after that backup are back. After a
-restore, read the `grants` column of `rcm token list` and the booked go-live jobs, then withdraw
+restore, read the `grants` column of `rcm token list` and the booked go-live jobs (`rcm jobs`),
+then withdraw
 again with `rcm token revoke-grant <name> release --repo <repo>` and cancel again with
 `rcm cancel <job>`.
 
