@@ -2213,6 +2213,18 @@ GL29_MUTANTS = {
             "test_revoking_a_browser_token_follows_an_already_revoked_middle_token",
         ),
     ),
+    # 명세 표 밖 — 빈틈 재확인이 더한 것: 75 뒤 판정이 요청 토큰과 그 로그인 사슬을 보는지
+    "m19-retry-ignores-requester": (
+        STORE_PY,
+        (
+            "tests/test_release_grant_m19.py::"
+            "test_a_revoked_browser_token_gets_no_next_attempt_on_the_local_lane",
+            "tests/test_release_grant_m19.py::"
+            "test_a_revoked_browser_token_gets_no_next_attempt_from_a_remote_worker",
+            "tests/test_release_grant_m19.py::"
+            "test_a_running_job_of_a_descendant_gets_no_next_attempt_after_its_middle_token_is_revoked",
+        ),
+    ),
     "m19-plan-unknown-right-raises": (
         SERVER_PY,
         (
@@ -2240,7 +2252,7 @@ def killed_by(target: str, row: str) -> bool:
 
 
 def test_gl29_each_pr_a_mutant_has_one_anchor_and_the_killing_tests_of_the_plan():
-    """GL29 — 열세 변이(명세 표의 아홉 + P3 2라운드의 하나 + P5 의 둘 + 빈틈 재확인의 하나)가
+    """GL29 — 열네 변이(명세 표의 아홉 + P3 2라운드의 하나 + P5 의 둘 + 빈틈 재확인의 둘)가
     `scripts/mutcheck.py` 에 있고, 앵커가 대상 파일에 한 번 있으며, `tests=` 가 명세 §7 변이
     표의 「죽이는 시험」과 짝이 맞는다: 표의 행마다 그 행의 시험이 하나 이상 있고, 표에 없는
     시험은 없으며, 모두 실제로 있는 함수다. 변이가 정말 빨강을 내는지는

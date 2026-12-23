@@ -33677,6 +33677,22 @@ MUTANTS = (
         ),
     ),
     Mutant(
+        # 75 뒤의 판정이 요청 토큰을 보지 않는다 — 브라우저 토큰 하나만 폐기하면 그 토큰이 건
+        # 도는 출시가 다음 시도를 받아 나중에 출시된다(결정 794, 빈틈 재확인)
+        name="m19-retry-ignores-requester",
+        path="src/remote_ci_monitor/store.py",
+        old="            return False  # mutcheck: m19-retry-ignores-requester\n",
+        new="            pass\n",
+        tests=(
+            "tests/test_release_grant_m19.py::"
+            "test_a_revoked_browser_token_gets_no_next_attempt_on_the_local_lane",
+            "tests/test_release_grant_m19.py::"
+            "test_a_revoked_browser_token_gets_no_next_attempt_from_a_remote_worker",
+            "tests/test_release_grant_m19.py::"
+            "test_a_running_job_of_a_descendant_gets_no_next_attempt_after_its_middle_token_is_revoked",
+        ),
+    ),
+    Mutant(
         # plan 답이 권한 읽기의 예외를 감싸지 않는다 — plan 잡은 들어갔는데 500 이 나간다
         # (P5 가장자리 점검)
         name="m19-plan-unknown-right-raises",
