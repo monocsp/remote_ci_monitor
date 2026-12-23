@@ -4094,7 +4094,8 @@ def _can_release(resp: dict[str, Any]) -> tuple[bool | None, str | None]:
 
 def _cannot_go_live_line(client: Client, repo: str, why: str | None) -> str:
     """`can_release` 가 거짓일 때 plan 끝에 찍는 한 줄(M19 §4.8). 토큰 이름은 이때만 whoami 로
-    읽고, 못 읽으면 `this token` 으로 둔다 — 줄과 종료 코드는 그대로다."""
+    읽고, 못 읽으면 문장의 이름은 `this token`, 명령 예의 이름은 자리표시 `<token>` 으로 둔다 —
+    `rcm token grant this token …` 은 복사해 쓸 수 없는 명령이다. 줄과 종료 코드는 그대로다."""
     if why == "role_not_configured":
         return (
             f"this server cannot go live for {repo}: its golive role names a preset of another "
@@ -4102,17 +4103,17 @@ def _cannot_go_live_line(client: Client, repo: str, why: str | None) -> str:
         )
     if why != "release_grant_required":
         return f"this token cannot go live for {repo}"
-    name = "this token"
+    name, arg = "this token", "<token>"
     try:
         me = client.whoami()
     except ClientError:
         me = None
     if isinstance(me, dict) and isinstance(me.get("name"), str):
         if _RELEASE_REPO_RE.match(me["name"]):  # 토큰 이름 규칙과 같다 — 터미널에 그대로 찍는다
-            name = me["name"]
+            name = arg = me["name"]
     return (
         f"this token cannot go live: {name} has no release grant for {repo} — "
-        f"on the server: rcm token grant {name} release --repo {repo}"
+        f"on the server: rcm token grant {arg} release --repo {repo}"
     )
 
 

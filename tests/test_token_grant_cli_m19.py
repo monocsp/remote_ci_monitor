@@ -675,7 +675,12 @@ def test_gl16_the_token_name_falls_back_when_whoami_fails(cg, monkeypatch, capsy
     monkeypatch.setattr(Client, "whoami", refused)
     code, out, err = plan_run(capsys, monkeypatch, cg)
     assert code == 0, err
-    assert said(out, "this token cannot go live") == [GRANT_LINE.format(name="this token")]
+    # 주어는 `this token` 이고, 명령 예의 이름 자리는 복사해 고칠 자리표시 `<token>` 이다 —
+    # `rcm token grant this token release …` 는 그대로 쳐서 쓸 수 없는 명령이다
+    assert said(out, "this token cannot go live") == [
+        "this token cannot go live: this token has no release grant for app — "
+        "on the server: rcm token grant <token> release --repo app"
+    ]
 
 
 @pytest.fixture
