@@ -11781,6 +11781,10 @@
     var use = function () {
       lsSet("rcm.token_via", null);   // 옮겨 온 토큰은 이 브라우저가 어느 컴퓨터인지 말하지 않는다
       lsSet("rcm.token", v); state.token = v;
+      // 옮겨 온 토큰은 확인 전이다 — 앞 토큰의 admin · 출시 권한을 그 곁에 두지 않는다. 확인이 실패해도
+      // 이미 같은 토큰이라 verifyToken 의 catch 는 지우지 않는다(M19 결정 809 · 827, 로그인 표 갈래와 같다)
+      state.admin = false; state.release = null;
+      renderStore();
       return verifyToken(v, true);
     };
     if (!stored) return use();
