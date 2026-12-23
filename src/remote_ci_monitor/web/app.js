@@ -8818,7 +8818,9 @@
         toast(storeErrorDetail(res));
         var act = goliveRefusalAction(res.status);
         if (act === "forget") tokenRejectedFor(res);
-        // 403 은 출시 권한이 없다는 답이다 — 로그인은 두고 권한을 다시 읽어 보내기를 닫는다(M19 결정 809)
+        // 403 은 출시 권한이 없다는 답이다 — 로그인은 두고 권한을 다시 읽어 보내기를 닫는다(M19 결정 809 · 824).
+        // 다시 읽기 전에 먼저 닫는다 — 그 whoami 가 네트워크에서 실패해도 옛 권한으로 켜지지 않는다(모르면 거짓)
+        if (act === "reread") { state.release = null; renderStore(); }
         var reread = act === "reread" && state.token ? verifyToken(state.token, true) : null;
         return Promise.resolve(reread).then(function () { return loadVersion(); }).then(function () { renderStore(); });
       }
