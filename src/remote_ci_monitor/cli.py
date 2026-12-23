@@ -4095,19 +4095,23 @@ def _can_release(resp: dict[str, Any]) -> tuple[bool | None, str | None]:
 def _cannot_go_live_line(client: Client, repo: str, why: str | None) -> str:
     """`can_release` 가 거짓일 때 plan 끝에 찍는 한 줄(M19 §4.8). 토큰 이름은 이때만 whoami 로
     읽고, 못 읽으면 문장의 이름은 `this token`, 명령 예의 이름은 자리표시 `<token>` 으로 둔다 —
-    `rcm token grant this token …` 은 복사해 쓸 수 없는 명령이다. 줄과 종료 코드는 그대로다."""
+    `rcm token grant this token …` 은 복사해 쓸 수 없는 명령이다. whoami 의 `kind` 가 `client`
+    가 아니면(worker) grant 가 거절되므로 명령 예 없이 중립 줄만 낸다. 줄과 종료 코드는 그대로다."""
     if why == "role_not_configured":
         return (
             f"this server cannot go live for {repo}: its golive role names a preset of another "
             "repository — fix the release profile on the server"
         )
+    neutral = f"this token cannot go live for {repo}"
     if why != "release_grant_required":
-        return f"this token cannot go live for {repo}"
+        return neutral
     name, arg = "this token", "<token>"
     try:
         me = client.whoami()
     except ClientError:
         me = None
+    if isinstance(me, dict) and isinstance(me.get("kind"), str) and me["kind"] != "client":
+        return neutral  # grant 는 client 토큰에만 준다 — 거절될 명령을 권하지 않는다
     if isinstance(me, dict) and isinstance(me.get("name"), str):
         if _RELEASE_REPO_RE.match(me["name"]):  # 토큰 이름 규칙과 같다 — 터미널에 그대로 찍는다
             name = arg = me["name"]
@@ -4141,6 +4145,9 @@ def _release_golive(client: Client, repo: str, args: argparse.Namespace) -> int:
             if args.json:
                 state = (job or {}).get("state")
                 _print_json({"job_id": job_id, "state": state, "plan": None, **right})
+            elif can is False:
+                # 이 갈래는 stdout 에 plan 줄이 없다 — 출시할 수 없다는 답은 stderr 에 한 번
+                _err(_cannot_go_live_line(client, repo, why))
             return code if code else 1
         if args.json:
             _print_json({"job_id": job_id, "state": entry.get("state"), "plan": entry, **right})
@@ -4181,11 +4188,16 @@ def _release_golive(client: Client, repo: str, args: argparse.Namespace) -> int:
             )
         if e.status == 403 and isinstance(e.body, dict):
             if e.body.get("code") == "release_grant_required":
-                # 옛 서버의 `admin_required` 에는 붙이지 않는다 — 그 서버에는 grant 가 없다(GL37)
+                # 옛 서버의 `admin_required` 에는 붙이지 않는다 — 그 서버에는 grant 가 없다(GL37).
+                # 명령 예는 본문의 `token` 과 `repo` 로 만든다(§4.7). 쓸 수 없는 이름이면 plan
+                # 줄과 같은 자리표시 `<token>`, 본문에 저장소가 없으면 인자의 저장소다
                 who = e.body.get("token")
-                name = who if isinstance(who, str) and _RELEASE_REPO_RE.match(who) else "NAME"
+                name = who if isinstance(who, str) and _RELEASE_REPO_RE.match(who) else "<token>"
+                where = e.body.get("repo")
+                if not (isinstance(where, str) and _RELEASE_REPO_RE.match(where)):
+                    where = repo
                 _err(
-                    f"hint: on the server, rcm token grant {name} release --repo {repo} — "
+                    f"hint: on the server, rcm token grant {name} release --repo {where} — "
                     "or go live from the version page with an admin sign-in"
                 )
         raise
@@ -6534,13 +6546,14 @@ def _grant_refusal(e: Any, repo: str) -> str:
     name = e.name
     if e.reason == "browser":
         parent = f"'{e.parent}'" if e.parent else "the token that signed it in"
+        arg = e.parent if e.parent else "<parent>"  # 부모를 알면 명령 예에 그 이름을 그대로
         return (
             f"token '{name}' is a browser sign-in and follows {parent} — "
-            f"grant release to that token instead (rcm token grant <parent> release --repo {repo})"
+            f"grant release to that token instead (rcm token grant {arg} release --repo {repo})"
         )
     return {
-        "no_token": f"no token named '{name}'",
-        "revoked": f"token '{name}' is revoked",
+        "no_token": f"no token named '{name}' — see rcm token list",
+        "revoked": f"token '{name}' is revoked — see rcm token list",
         "admin": f"token '{name}' is an admin token — admin tokens can already go live",
         "worker": f"token '{name}' is a worker token — release grants are for client tokens",
     }.get(e.reason, str(e))
@@ -8105,7 +8118,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--release",
         action="append",
         metavar="REPO",
-        help="client token that may also go live for REPO (repeatable; M19)",
+        help="client token that may also go live for REPO (repeatable)",
     )
     tsub.add_parser("list", help="list tokens and their release grants (never shows secrets)")
     revoke = tsub.add_parser(
