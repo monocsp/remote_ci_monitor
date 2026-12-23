@@ -147,6 +147,10 @@ def row_of(s: Store, job_id: int) -> sqlite3.Row:
     return s._conn().execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
 
 
+#: `token_grants` 표를 만든 문장 그대로(GL20)
+GRANTS_DDL = "SELECT sql FROM sqlite_master WHERE type='table' AND name='token_grants'"
+
+
 def mailbox(s: Store) -> set[str]:
     rows = s._conn().execute("SELECT key FROM server_state WHERE key LIKE 'closed_by_cli:%'")
     return {r[0] for r in rows}
@@ -184,6 +188,7 @@ def test_gl20_a_v27_database_opens_as_v28_and_keeps_every_token(tmp_path):
                 if r[1] == "release_auth"
             ],
         }
+        upgraded_sql = s._conn().execute(GRANTS_DDL).fetchone()[0]
     finally:
         s.close()
     bak = path.parent / "backup" / "rcm.sqlite3.v27.bak"
@@ -204,11 +209,15 @@ def test_gl20_a_v27_database_opens_as_v28_and_keeps_every_token(tmp_path):
                 if r[1] == "release_auth"
             ],
         }
+        made_sql = fresh._conn().execute(GRANTS_DDL).fetchone()[0]
     finally:
         fresh.close()
     # 열의 자리(cid)는 표마다 다를 수 있어 이름 · 형 · NOT NULL · 기본값 · PK 만 견준다
     assert [r[1:] for r in made["grants"]] == [r[1:] for r in upgraded["grants"]]
     assert [r[1:] for r in made["auth"]] == [r[1:] for r in upgraded["auth"]] != []
+    # P3 2라운드 — 새 DB 와 올린 DB 가 같은 문장 하나로 표를 만든다(`_SHELF_ITEMS_SQL` 선례).
+    # `sqlite_master` 의 글자까지 같아야 두 DB 가 같다
+    assert made_sql == upgraded_sql
 
 
 def test_gl20_a_number_27_database_that_already_has_the_v28_structure_still_opens(tmp_path):
@@ -423,6 +432,76 @@ def test_gl46_a_running_job_is_left_and_named(st):
     assert done == type(done)(cancelled=(), running=(running,))
     assert row_of(st, running)["state"] == "running"
     assert row_of(st, running)["cancel_requested_at"] is None
+
+
+def test_gl46_revoking_a_grant_leaves_the_same_holders_admin_booked_job(st):
+    """GL46 의 `via` 거르기(P3 2라운드) — 한 holder 가 admin 출처 잡과 grant 출처 잡을 함께 가져도
+    grant 를 거두면 grant 출처 잡만 닫는다. admin 출처 잡은 그 토큰의 폐기가 닫는다(결정 794)."""
+    st.add_token("macbook", now=T0)
+    st.grant_release("macbook", "app", url_hash(APP_URL), T0)
+    by_grant = make_job(st, "macbook", auth=grant_auth("macbook"))
+    by_admin = make_job(st, "macbook", auth=grant_auth("macbook", via="admin"), build_name="1.0.2")
+
+    done = st.revoke_release_grant("macbook", "app", T0)
+
+    assert done.cancelled == (by_grant,) and done.running == ()
+    assert (row_of(st, by_admin)["state"], row_of(st, by_admin)["cancelled_by"]) == (
+        "scheduled",
+        None,
+    )
+    assert mailbox(st) == {box(by_grant)}
+
+
+#: 거두기 훑기가 만난 읽을 수 없는 출처 — `json.loads` 가 `TypeError` 를 내는 값은 표지 글자로 둔다
+UNREADABLE_AUTHS = {
+    "not_json": "{not json",
+    "not_a_dict": json.dumps(["macbook"]),
+    "no_holder": json.dumps({"repo": "app", "url_sha256": None, "via": "grant"}),
+    "holder_not_text": json.dumps({"repo": "app", "url_sha256": None, "via": "grant", "holder": 7}),
+    "type_error": "type-error-on-read",
+}
+
+
+def test_the_sweep_closes_a_booking_whose_release_auth_cannot_be_read(st, monkeypatch):
+    """P3 2라운드 — 읽을 수 없는 출처는 무효다(닫힌 쪽). 누구의 권한인지 알 수 없는 시작 전 출시
+    잡이 남아 출시되면 안 되므로, 거두기 훑기가 만나면 닫고 우편함에 적는다. `TypeError` 도 폐기
+    전체를 되돌리지 않는다. 읽을 수 있는 남의 잡과 도는 잡은 그대로다."""
+    real_loads = json.loads
+
+    def loads(raw, *a, **k):
+        if raw == UNREADABLE_AUTHS["type_error"]:
+            raise TypeError("the JSON object must be str, bytes or bytearray")
+        return real_loads(raw, *a, **k)
+
+    st.add_token("macbook", now=T0)
+    st.add_token("alice", now=T0)
+    st.grant_release("macbook", "app", url_hash(APP_URL), T0)
+    mine = make_job(st, "macbook", auth=grant_auth("macbook"))
+    unreadable = {}
+    for n, (key, raw) in enumerate(UNREADABLE_AUTHS.items(), start=2):
+        jid = make_job(st, "alice", auth=None, build_name=f"1.0.{n}")
+        st._conn().execute("UPDATE jobs SET release_auth=? WHERE id=?", (raw, jid))
+        unreadable[key] = jid
+    running = make_job(st, "alice", auth=None, state="running", build_name="1.1.0")
+    st._conn().execute("UPDATE jobs SET release_auth='{not json' WHERE id=?", (running,))
+    readable = make_job(st, "alice", auth=grant_auth("alice"), build_name="1.1.1")
+    monkeypatch.setattr(json, "loads", loads)
+
+    try:
+        done = st.revoke_release_grant("macbook", "app", T0)
+    except TypeError as e:  # 한 행의 TypeError 가 폐기 전체를 되돌리면 여기로 온다
+        done = f"raised: {e}"
+
+    closed = tuple(sorted([mine, *unreadable.values()]))
+    assert (getattr(done, "cancelled", done), getattr(done, "running", None)) == (closed, ())
+    for key, jid in unreadable.items():
+        row = row_of(st, jid)
+        assert (row["state"], row["cancelled_by"]) == ("cancelled", WITHDRAWN), key
+        assert row["summary_code"] == "cancelled_before_start", key
+    assert row_of(st, running)["state"] == "running"  # 도는 잡은 75 뒤의 판정이 닫는다
+    assert row_of(st, readable)["state"] == "scheduled"  # 읽을 수 있는 남의 잡은 거르기대로 둔다
+    assert grants_of(st) == set()  # 폐기는 되돌려지지 않았다
+    assert mailbox(st) == {box(j) for j in closed}
 
 
 def test_revoke_grant_of_a_grant_that_is_not_there_writes_nothing(st):
@@ -678,9 +757,15 @@ def test_add_token_with_grants_is_one_write(st):
         "CREATE TRIGGER no_ghost BEFORE INSERT ON token_grants WHEN NEW.repo = 'ghost' "
         "BEGIN SELECT RAISE(ABORT, 'ghost refused'); END"
     )
-    with pytest.raises(StoreError):
+    with pytest.raises(StoreError) as e:
         st.add_token("macbook2", now=T0, grants=[("app", url_hash(APP_URL)), ("ghost", "x")])
     assert st.token_row("macbook2") is None
+    assert grants_of(st) == {("macbook", "app")}
+    # P3 2라운드 — grant 가 실패했는데 「이미 있다」고 말하지 않는다. 이름 충돌만 그 문구다
+    assert str(e.value) == "token 'macbook2': could not add the release grant for 'ghost'"
+    with pytest.raises(StoreError) as e:
+        st.add_token("macbook", now=T0, grants=[("other", url_hash(OTHER_URL))])
+    assert str(e.value) == "token 'macbook' already exists"
     assert grants_of(st) == {("macbook", "app")}
 
 
@@ -1378,6 +1463,36 @@ def test_gl31_a_job_without_a_release_auth_retries_as_before(st):
     assert row_of(st, jid)["state"] == "retried"
 
 
+def auth_text(holder, via: str = "grant", *, drop: str = "") -> str:
+    doc = {"repo": "app", "url_sha256": url_hash(APP_URL), "via": via, "holder": holder}
+    return json.dumps({k: v for k, v in doc.items() if k != drop})
+
+
+#: `_release_auth_valid_tx` 의 닫힌 갈래(§4.4 「판정」 · P3 2라운드) — 출처 글자 그대로
+CLOSED_AUTHS = {
+    "not_json": "{not json",
+    "not_a_dict": json.dumps(["macbook"]),
+    "no_holder": auth_text("macbook", drop="holder"),
+    "holder_not_text": auth_text(7),
+    "unknown_via": auth_text("macbook", via="owner"),
+    "admin_via_but_not_an_admin": auth_text("macbook", via="admin"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(CLOSED_AUTHS))
+def test_gl31_an_unreadable_or_invalid_release_auth_ends_a_75_without_a_next_attempt(st, case):
+    """읽을 수 없는 출처는 무효다(닫힌 쪽) — 갈래마다 75 뒤에 다음 시도가 없고 `cancelled` +
+    `release_right_withdrawn` 이다. `macbook` 과 `7` 은 살아 있고 `app` 의 grant 를 가져, 지운 것은
+    그 갈래의 규칙 하나뿐이다(`7` 은 정수 holder 가 글자 열과 같게 견줘지는 자리를 막는다)."""
+    for name in ("macbook", "7"):
+        st.add_token(name, now=T0)
+        st.grant_release(name, "app", url_hash(APP_URL), T0)
+    jid = retry_job(st, grant_auth("macbook"), "macbook")
+    st._conn().execute("UPDATE jobs SET release_auth=? WHERE id=?", (CLOSED_AUTHS[case], jid))
+    assert finish_75(st, jid) is True
+    assert_closed_by_withdrawal(st, jid)
+
+
 def test_gl35_a_running_old_job_of_a_revoked_admin_has_no_next_attempt(tmp_path):
     """GL35 (d) — 채우기가 holder 로 적은 폐기된 `old3` 의 도는 잡은 75 뒤에 다음 시도가 없다."""
     path = tmp_path / "rcm.sqlite3"
@@ -1512,6 +1627,8 @@ def test_gl15_whoami_answers_200_with_an_empty_release_when_the_rights_cannot_be
         ), token
     assert any("whoami" in line and "OperationalError" in line for line in log), log
     assert all("database is locked" not in line for line in log)  # `/api/here` 처럼 종류만 적는다
+    # P3 2라운드 — 운영자가 `last_error` 로도 본다. 공개면이라 예외 종류만이다
+    assert gl.app._last_error == "api/whoami: could not read the release rights (OperationalError)"
 
 
 def test_gl33_the_plan_answer_says_whether_this_token_can_go_live(gl):
@@ -1599,6 +1716,44 @@ def test_the_mailbox_drain_keeps_going_past_a_job_whose_announcement_fails(gl):
     gl.app._publish_job = lambda job, job_id: (announced.append(job_id), real(job, job_id))
     assert gl.app._drain_closed_by_cli() == [bad]
     assert announced == [bad]  # 이미 알린 잡은 다시 알리지 않는다
+    assert mailbox(gl.store) == set()
+
+
+def test_the_mailbox_drain_keeps_the_row_of_a_job_it_could_not_read(gl, monkeypatch):
+    """P3 2라운드 — 잡을 읽지 못한 바퀴는 알리지 못했으므로 행을 남기고, 다음 바퀴가 알린 뒤 지운다.
+    행만 남은 잡(잡 행이 없다)은 알릴 것이 없으니 행을 지우고 알렸다고 세지 않는다."""
+    gl.plan_for("1.0.1")
+    status, body = gl.release("macbook", start_in_seconds=600)
+    assert status == 201, body
+    jid = body["job_id"]
+    other = Store(gl.cfg.data_dir / "rcm.sqlite3")
+    try:
+        other.revoke_release_grant("macbook", "app", NOW)
+    finally:
+        other.close()
+    gone = jid + 100
+    gl.store._conn().execute(
+        "INSERT INTO server_state (key, value) VALUES (?, ?)", (box(gone), "{}")
+    )
+    events: list = []
+    gl.app.publish = lambda kind, payload: events.append((kind, payload))
+    real = gl.store.get_job
+    fail = [jid]
+
+    def get_job(job_id, *a, **k):
+        if job_id in fail:
+            fail.remove(job_id)
+            raise sqlite3.OperationalError("database is locked")
+        return real(job_id, *a, **k)
+
+    monkeypatch.setattr(gl.store, "get_job", get_job)
+    assert gl.app._drain_closed_by_cli() == []
+    assert [p for k, p in events if k == "job_finished"] == []
+    assert mailbox(gl.store) == {box(jid)}  # 알리지 못한 잡의 행은 남는다
+    assert gl.app._last_error == f"closed jobs: #{jid}: OperationalError"
+    assert gl.app._drain_closed_by_cli() == [jid]
+    finished = [p for k, p in events if k == "job_finished"]
+    assert finished == [{"job_id": jid, "state": "cancelled", "exit_code": None}]
     assert mailbox(gl.store) == set()
 
 
@@ -1692,6 +1847,14 @@ GL29_MUTANTS = {
     "m19-retry-ignores-right": (STORE_PY, ("gl31_a",)),
     "m19-grant-ignores-url": (STORE_PY, ("gl32",)),
     "m19-migration-skips-backfill": (STORE_PY, ("gl35",)),
+    # 명세 표 밖 — P3 2라운드가 더한 75 뒤 읽을 수 없는 출처의 변이
+    "m19-retry-trusts-unreadable-auth": (
+        STORE_PY,
+        (
+            "tests/test_release_grant_m19.py::"
+            "test_gl31_an_unreadable_or_invalid_release_auth_ends_a_75_without_a_next_attempt",
+        ),
+    ),
     "m5s-golive-release-without-admin": (
         SERVER_PY,
         ("tests/test_release_golive.py::test_release_needs_an_admin_token", "gl1"),
@@ -1712,9 +1875,10 @@ def killed_by(target: str, row: str) -> bool:
 
 
 def test_gl29_each_pr_a_mutant_has_one_anchor_and_the_killing_tests_of_the_plan():
-    """GL29 — 아홉 변이가 `scripts/mutcheck.py` 에 있고, 앵커가 대상 파일에 한 번 있으며, `tests=`
-    가 명세 §7 변이 표의 「죽이는 시험」과 짝이 맞는다: 표의 행마다 그 행의 시험이 하나 이상 있고,
-    표에 없는 시험은 없으며, 모두 실제로 있는 함수다. 변이가 정말 빨강을 내는지는
+    """GL29 — 열 변이(명세 표의 아홉 + P3 2라운드의 하나)가 `scripts/mutcheck.py` 에 있고,
+    앵커가 대상 파일에 한 번 있으며, `tests=` 가 명세 §7 변이 표의 「죽이는 시험」과 짝이
+    맞는다: 표의 행마다 그 행의 시험이 하나 이상 있고, 표에 없는 시험은 없으며, 모두 실제로
+    있는 함수다. 변이가 정말 빨강을 내는지는
     `scripts/mutcheck.py --only <이름>` 이 본다(`rcm-ci` 의 변이 단계)."""
     import ast
     import importlib.util

@@ -154,10 +154,10 @@ cargo 의 대상 폴더(`CARGO_TARGET_DIR`)는 동시에 도는 자리(`-j` 의 
   M5s F — `m5s-golive-release-without-admin`: golive release 의 admin 검사를 뺌 ·
      `m5s-golive-retries-not-approved`: 2(미승인)에도 반복함
      (`docs/m5s-workplan.md` §4.5 · §7)
-  M19 A/B/C — golive 출시 권한(`docs/m19-workplan.md` §7): PR A 의 `m19-*` 일곱(문이 권한
+  M19 A/B/C — golive 출시 권한(`docs/m19-workplan.md` §7): PR A 의 `m19-*` 여덟(문이 권한
      판정을 안 봄 · grant 의 저장소 · 삽입 트랜잭션의 재확인 · 훑기의 holder · 75 뒤 권한 ·
-     url 해시 · 판 28 의 채우기) + 앵커만 고친 `m5s-golive-release-without-admin` ·
-     `pair-replace-two-statements`
+     url 해시 · 판 28 의 채우기 · 75 뒤 읽을 수 없는 출처) + 앵커만 고친
+     `m5s-golive-release-without-admin` · `pair-replace-two-statements`
      + PR C 의 `m19-web-403-drops-token`: 웹의 출시 예약 영역이 403 에도 토큰을 지움(node)
   M5o A — `m5o-*` 셋: 합류자 이름 검사 제거 · 업로드 중 치움 · 취소를 닫는 길이 새 잡 번호를
      잊음 (`docs/m5o-workplan.md` §7.2 · `docs/m5o-test-scenarios-a.md`)
@@ -33628,6 +33628,21 @@ MUTANTS = (
         new="                        pass\n",
         tests=(
             "tests/test_release_grant_m19.py::test_gl35_opening_fills_the_release_auth_of_old_bookings",
+        ),
+    ),
+    Mutant(
+        # 75 뒤의 판정이 읽을 수 없는 권한 출처를 유효로 친다 — 깨진 `release_auth` 의 출시 잡이
+        # 다음 시도를 만든다(P3 2라운드, 명세 §4.4 「읽을 수 없는 출처는 무효」)
+        name="m19-retry-trusts-unreadable-auth",
+        path="src/remote_ci_monitor/store.py",
+        old=(
+            "        if auth is None:  # mutcheck: m19-retry-trusts-unreadable-auth\n"
+            "            return False\n"
+        ),
+        new="        if auth is None:\n            return True\n",
+        tests=(
+            "tests/test_release_grant_m19.py::"
+            "test_gl31_an_unreadable_or_invalid_release_auth_ends_a_75_without_a_next_attempt",
         ),
     ),
     # ── M19 PR C — 웹의 출시 예약 영역(docs/m19-workplan.md §7 「더할 변이」 · 결정 824) ──
