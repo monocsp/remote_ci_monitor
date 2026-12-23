@@ -139,6 +139,40 @@ describe("M19 — a release grant opens the button; a 403 keeps the token (결�
   });
 });
 
+// M19 가장자리 점검(batch-4 §3.2) — whoami `release` 를 읽는 한 줄은 닫힌 쪽이다. 브라우저 시험의 진짜 서버는
+// 늘 목록을 주므로 그 밖의 꼴은 여기서만 잠근다(변이 m19-web-whoami-release-opens).
+describe("M19 — whoami `release` is read closed: only a list of names opens (결정 796 · 799 · 809)", () => {
+  test("no key (an older server), null, a string, an object or no answer is unknown, and unknown is closed", () => {
+    assert.equal(typeof S.goliveReleaseOf, "function");
+    assert.equal(typeof S.goliveCanRelease, "function");
+    [["no key", { name: "macbook", admin: false }], ["null", { release: null }], ["a string", { release: "app" }],
+      ["an object", { release: { app: true } }], ["no answer", null]].forEach(([label, me]) => {
+      assert.equal(S.goliveReleaseOf(me), null, label);
+      assert.equal(S.goliveCanRelease(false, S.goliveReleaseOf(me), "app"), false, label);
+    });
+  });
+  test("only the names in the list count; other items are dropped", () => {
+    const mixed = S.goliveReleaseOf({ release: [1, "app", null] });
+    assert.deepEqual(mixed, ["app"]);
+    assert.equal(S.goliveCanRelease(false, mixed, "app"), true);
+    assert.deepEqual(S.goliveReleaseOf({ release: [] }), []);
+  });
+  test("names are compared as written — App is not app", () => {
+    assert.equal(S.goliveCanRelease(false, S.goliveReleaseOf({ release: ["App"] }), "app"), false);
+  });
+  test("a grant for another repository leaves app's button off, with app's reason", () => {
+    const canRelease = S.goliveCanRelease(false, S.goliveReleaseOf({ release: ["other-repo"] }), "app");
+    assert.equal(canRelease, false);
+    const rel = { status: status("approved", "approved"), golive: { plan: plan(OK185, NOT), result: null, live: [] }, jobs: [] };
+    const m = model(rel, { platform: "ios", typed: "185" }, { admin: false, canRelease: canRelease });
+    assert.equal(m.can, false);
+    assert.match(m.why, /cannot go live for app/);
+  });
+  test("an admin token can send whatever the list says", () => {
+    [null, [], ["other-repo"]].forEach((release) => assert.equal(S.goliveCanRelease(true, release, "app"), true, String(release)));
+  });
+});
+
 describe("the last result — not_attempted is not a failure", () => {
   test("golive.json words become tones; reason not_attempted is drawn as «not attempted»", () => {
     const result = { job_id: 30, state: "failed",
