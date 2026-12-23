@@ -12,7 +12,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -305,3 +305,318 @@ def test_gl35_the_fill_runs_once(tmp_path):
         assert auth_of(s, ids["a"])["holder"] == "boss"
     finally:
         s.close()
+
+
+# ── store 의 판정 · grant · 거두기 · 훑기(§4.2 · §4.5 · 결정 792 · 794 · 795 · 819) ──
+
+APP_URL = "https://git.example.invalid/team/app.git"
+OTHER_URL = "https://git.example.invalid/team/other.git"
+
+
+def url_hash(url: str) -> str:
+    return hashlib.sha256(url.encode()).hexdigest()
+
+
+def make_job(
+    s: Store, requester: str, *, auth: dict | None, state: str = "scheduled", **inp
+) -> int:
+    """잡 하나를 만들고 권한 출처를 적는다 — 서버 없이 store 만으로(GL46)."""
+    from remote_ci_monitor.core.model import Requester, Source
+
+    src = Source(mode="git_ref", repo=(auth or {}).get("repo") or "app", ref="main", sha="ab" * 20)
+    job = s.create_job(
+        preset="release-golive",
+        inputs=golive_inputs(**inp),
+        key="release-golive",
+        concurrency_group=None,
+        source=src,
+        requester=Requester(name=requester, label=f"store:{requester}"),
+        timeout_seconds=600,
+        join_key=None,
+        now=T0,
+        state="scheduled" if state == "scheduled" else "queued",
+        not_before=T0 + timedelta(hours=1) if state == "scheduled" else None,
+    )
+    if auth is not None:
+        s._conn().execute("UPDATE jobs SET release_auth=? WHERE id=?", (json.dumps(auth), job.id))
+    if state == "running":
+        s._conn().execute(
+            "UPDATE jobs SET state='running', started_at=? WHERE id=?", (T0.timestamp(), job.id)
+        )
+    return job.id
+
+
+def grant_auth(holder: str, repo: str = "app", via: str = "grant") -> dict:
+    url = APP_URL if repo == "app" else OTHER_URL
+    return {"repo": repo, "url_sha256": url_hash(url), "via": via, "holder": holder}
+
+
+def grants_of(s: Store) -> set[tuple[str, str]]:
+    rows = s._conn().execute("SELECT token_name, repo FROM token_grants")
+    return {(r[0], r[1]) for r in rows}
+
+
+@pytest.fixture
+def st(tmp_path):
+    s = Store(tmp_path / "rcm.sqlite3")
+    try:
+        yield s
+    finally:
+        s.close()
+
+
+def test_gl46_revoking_one_grant_cancels_only_that_holders_bookings_for_that_repo(st):
+    """GL46 — 다른 저장소 · 다른 holder · plan 잡 · admin 잡은 그대로다(변이 GL29 (d))."""
+    st.add_token("macbook", now=T0)
+    st.add_token("macbook2", now=T0)
+    st.add_token("boss", admin=True, now=T0)
+    st.grant_release("macbook", "app", url_hash(APP_URL), T0)
+    st.grant_release("macbook", "other", url_hash(OTHER_URL), T0)
+    st.grant_release("macbook2", "app", url_hash(APP_URL), T0)
+    mine = make_job(st, "macbook", auth=grant_auth("macbook"))
+    others = {
+        "other": make_job(st, "macbook", auth=grant_auth("macbook", "other"), build_name="1.0.2"),
+        "plan": make_job(st, "macbook", auth=None, mode="plan", confirm_build_number=""),
+        "macbook2": make_job(st, "macbook2", auth=grant_auth("macbook2"), build_name="1.0.3"),
+        "boss": make_job(st, "boss", auth=grant_auth("boss", via="admin"), build_name="1.0.4"),
+    }
+    before = {k: (row_of(st, j)["state"], row_of(st, j)["cancelled_by"]) for k, j in others.items()}
+
+    done = st.revoke_release_grant("macbook", "app", T0)
+
+    assert done.cancelled == (mine,) and done.running == ()
+    row = row_of(st, mine)
+    assert (row["state"], row["cancelled_by"]) == ("cancelled", WITHDRAWN)
+    assert row["summary_code"] == "cancelled_before_start"
+    after = {k: (row_of(st, j)["state"], row_of(st, j)["cancelled_by"]) for k, j in others.items()}
+    assert after == before
+    assert grants_of(st) == {("macbook", "other"), ("macbook2", "app")}
+    assert mailbox(st) == {box(mine)}
+
+
+def test_gl46_a_running_job_is_left_and_named(st):
+    """GL11 의 store 쪽 — 도는 잡은 건드리지 않고 번호를 돌려준다(결정 792)."""
+    st.add_token("macbook", now=T0)
+    st.grant_release("macbook", "app", url_hash(APP_URL), T0)
+    running = make_job(st, "macbook", auth=grant_auth("macbook"), state="running")
+    done = st.revoke_release_grant("macbook", "app", T0)
+    assert done == type(done)(cancelled=(), running=(running,))
+    assert row_of(st, running)["state"] == "running"
+    assert row_of(st, running)["cancel_requested_at"] is None
+
+
+def test_revoke_grant_of_a_grant_that_is_not_there_writes_nothing(st):
+    from remote_ci_monitor.store import GrantNotFound
+
+    st.add_token("alice", now=T0)
+    with pytest.raises(GrantNotFound):
+        st.revoke_release_grant("alice", "app", T0)
+    assert grants_of(st) == set()
+
+
+def test_gl35_revoking_the_admin_cancels_the_filled_bookings_and_leaves_the_lookalikes(tmp_path):
+    """GL35 (a)(b)(f) — 채운 예약은 `boss` 의 폐기가 닫고(결정 794) 흉내만 낸 잡은 그대로다."""
+    path = tmp_path / "rcm.sqlite3"
+    ids = gl35_db(path)
+    s = Store(path)
+    try:
+        assert s.revoke_token("boss", T0) is True
+        for key in ("a", "b"):
+            row = row_of(s, ids[key])
+            assert (row["state"], row["cancelled_by"]) == ("cancelled", WITHDRAWN), key
+        for key in ("f_tree", "f_shape", "e_plan"):
+            assert row_of(s, ids[key])["state"] == "scheduled", key
+        assert {box(ids["a"]), box(ids["b"])} <= mailbox(s)
+    finally:
+        s.close()
+
+
+def test_gl45_device_removal_revokes_and_cancels_in_one_commit(st):
+    """GL45 (a) — 기기 삭제의 client 갈래가 폐기와 취소를 같은 커밋에서 한다(결정 819)."""
+    from remote_ci_monitor.core import devices as device_rules
+
+    st.add_paired_token(
+        "macbook", kind="client", pool=None, pair_id="pair-mac", paired_host="macbook",
+        paired_addr="192.0.2.5", now=T0,
+    )  # fmt: skip
+    st.grant_release("macbook", "app", url_hash(APP_URL), T0)
+    booking = make_job(st, "macbook", auth=grant_auth("macbook"))
+    token = st.token_row("macbook")
+    step = st.begin_device_removal(
+        "macbook",
+        connected_at=device_rules.connected_at_text(token.created_at),
+        shown=(),
+        by="boss",
+        now=T0,
+        grace_seconds=5,
+    )
+    assert step.outcome == "revoked", step
+    assert st.token_row("macbook").revoked_at is not None
+    row = row_of(st, booking)
+    assert (row["state"], row["cancelled_by"]) == ("cancelled", WITHDRAWN)
+    assert grants_of(st) == set()
+    assert mailbox(st) == {box(booking)}
+
+
+def test_gl45_finishing_a_device_removal_revokes_and_cancels(st):
+    """GL45 (b) — 마무리(`finish_device_removal`)의 폐기도 같은 트랜잭션에서 훑는다."""
+    from remote_ci_monitor.core import devices as device_rules
+
+    st.add_paired_token(
+        "macbook", kind="client", pool=None, pair_id="pair-mac", paired_host="macbook",
+        paired_addr="192.0.2.5", now=T0,
+    )  # fmt: skip
+    st.grant_release("macbook", "app", url_hash(APP_URL), T0)
+    booking = make_job(st, "macbook", auth=grant_auth("macbook"))
+    token = st.token_row("macbook")
+    mark = {"by": "boss", "at": "2026-12-23T09:00:00Z"}
+    mark["created_at"] = device_rules.connected_at_text(token.created_at)
+    st._conn().execute(
+        "INSERT INTO server_state (key, value) VALUES (?, ?)",
+        (device_rules.removal_key("macbook"), json.dumps(mark)),
+    )
+    step = st.finish_device_removal("macbook", lambda: T0)
+    assert step.outcome == "done", step
+    assert st.token_row("macbook").revoked_at is not None
+    row = row_of(st, booking)
+    assert (row["state"], row["cancelled_by"]) == ("cancelled", WITHDRAWN)
+    assert mailbox(st) == {box(booking)}
+
+
+def test_gl45_a_failing_sweep_leaves_the_token_alive(st, monkeypatch):
+    """GL45 (c) — 바깥 트랜잭션 없이 부른 폐기에서 훑기가 실패하면 토큰도 폐기되지 않는다."""
+    st.add_token("macbook", now=T0)
+    st.grant_release("macbook", "app", url_hash(APP_URL), T0)
+    booking = make_job(st, "macbook", auth=grant_auth("macbook"))
+
+    def boom(*a, **k):
+        raise RuntimeError("sweep failed")
+
+    monkeypatch.setattr(Store, "_withdraw_release_rights_tx", boom)
+    with pytest.raises(RuntimeError):
+        st.revoke_token("macbook", T0)
+    assert st.token_row("macbook").revoked_at is None
+    assert row_of(st, booking)["state"] == "scheduled"
+    assert grants_of(st) == {("macbook", "app")}
+
+
+def test_a_replaced_paired_client_loses_its_grant_and_its_bookings(st):
+    """GL23 (e)(f) 의 store 쪽 — 교체는 grant 를 지우고 시작 전 출시 예약을 취소한다(결정 795)."""
+    st.add_paired_token(
+        "macbook", kind="client", pool=None, pair_id="pair-mac", paired_host="macbook",
+        paired_addr="192.0.2.5", now=T0,
+    )  # fmt: skip
+    st.grant_release("macbook", "app", url_hash(APP_URL), T0)
+    booking = make_job(st, "macbook", auth=grant_auth("macbook"))
+    st.add_paired_token(
+        "macbook", kind="client", pool=None, pair_id="pair-mac2", paired_host="macbook",
+        paired_addr="192.0.2.5", now=T0, replace=True,
+    )  # fmt: skip
+    assert grants_of(st) == set()
+    assert (row_of(st, booking)["state"], row_of(st, booking)["cancelled_by"]) == (
+        "cancelled",
+        WITHDRAWN,
+    )
+
+
+def test_deleting_a_token_row_deletes_its_grants(st):
+    st.add_token("macbook", now=T0)
+    st.grant_release("macbook", "app", url_hash(APP_URL), T0)
+    assert st.delete_token_row("macbook") is True
+    assert grants_of(st) == set()
+
+
+def test_release_right_follows_the_root_and_the_url(st):
+    """§4.2 — admin(브라우저 admin 포함)은 admin, client 는 뿌리의 grant 와 지금 url 해시."""
+    st.add_token("boss", admin=True, now=T0)
+    st.add_token("macbook", now=T0)
+    st.add_token("alice", now=T0)
+    st.grant_release("macbook", "app", url_hash(APP_URL), T0)
+    now_hash = url_hash(APP_URL)
+    assert st.release_right("boss", repo="app", url_sha256=now_hash).via == "admin"
+    right = st.release_right("macbook", repo="app", url_sha256=now_hash)
+    assert (right.via, right.holder) == ("grant", "macbook")
+    assert st.release_right("macbook", repo="other", url_sha256=url_hash(OTHER_URL)) is None
+    assert st.release_right("macbook", repo="app", url_sha256=url_hash("ssh://moved/app")) is None
+    assert st.release_right("alice", repo="app", url_sha256=now_hash) is None
+    # 브라우저 토큰은 자기 grant 없이 뿌리를 따른다(결정 791)
+    parent = st.token_row("macbook")
+    st._conn().execute(
+        "INSERT INTO server_state (key, value) VALUES (?, ?)",
+        (
+            LOGIN_PARENT_PREFIX + "macbook-web",
+            json.dumps({"name": "macbook", "sha256": parent.sha256}),
+        ),
+    )
+    st.add_token("macbook-web", now=T0)
+    right = st.release_right("macbook-web", repo="app", url_sha256=now_hash)
+    assert (right.via, right.holder) == ("grant", "macbook")
+    st.revoke_release_grant("macbook", "app", T0)
+    assert st.release_right("macbook-web", repo="app", url_sha256=now_hash) is None
+
+
+def test_grant_release_refuses_what_cannot_hold_a_grant(st):
+    """결정 795 · 814 — 없는 · 폐기된 · admin · worker · 브라우저 토큰은 거절하고 행이 그대로다."""
+    from remote_ci_monitor.store import GrantRefused
+
+    st.add_token("boss", admin=True, now=T0)
+    st.add_token("build-01", kind="worker", now=T0)
+    st.add_token("old", now=T0)
+    st.revoke_token("old", T0)
+    st.add_token("macbook", now=T0)
+    parent = st.token_row("macbook")
+    st._conn().execute(
+        "INSERT INTO server_state (key, value) VALUES (?, ?)",
+        (
+            LOGIN_PARENT_PREFIX + "macbook-web",
+            json.dumps({"name": "macbook", "sha256": parent.sha256}),
+        ),
+    )
+    st.add_token("macbook-web", now=T0)
+    want = {
+        "ghost": "no_token",
+        "old": "revoked",
+        "boss": "admin",
+        "build-01": "worker",
+        "macbook-web": "browser",
+    }
+    for name, reason in want.items():
+        with pytest.raises(GrantRefused) as e:
+            st.grant_release(name, "app", url_hash(APP_URL), T0)
+        assert e.value.reason == reason, name
+    with pytest.raises(GrantRefused) as e:
+        st.grant_release("macbook-web", "app", url_hash(APP_URL), T0)
+    assert e.value.parent == "macbook"
+    assert grants_of(st) == set()
+    assert st.grant_release("macbook", "app", url_hash(APP_URL), T0) == "granted"
+    assert st.grant_release("macbook", "app", url_hash(APP_URL), T0) == "already"
+    assert st.grant_release("macbook", "app", url_hash("ssh://moved/app"), T0) == "renewed"
+    assert [(g.token_name, g.repo) for g in st.list_release_grants()] == [("macbook", "app")]
+
+
+def test_add_token_with_grants_is_one_write(st):
+    """§4.5 표 — 토큰과 grant 가 쓰기 하나다. 하나라도 실패하면 토큰 행도 없다."""
+    from remote_ci_monitor.store import StoreError
+
+    st.add_token("macbook", now=T0, kind="client", grants=[("app", url_hash(APP_URL))])
+    assert grants_of(st) == {("macbook", "app")}
+    with pytest.raises(ValueError):
+        st.add_token("boss", admin=True, now=T0, grants=[("app", url_hash(APP_URL))])
+    assert st.token_row("boss") is None
+
+    # grant INSERT 하나가 실패하게 만든다 — 토큰 INSERT 는 그 앞에 이미 지났다
+    st._conn().execute(
+        "CREATE TRIGGER no_ghost BEFORE INSERT ON token_grants WHEN NEW.repo = 'ghost' "
+        "BEGIN SELECT RAISE(ABORT, 'ghost refused'); END"
+    )
+    with pytest.raises(StoreError):
+        st.add_token("macbook2", now=T0, grants=[("app", url_hash(APP_URL)), ("ghost", "x")])
+    assert st.token_row("macbook2") is None
+    assert grants_of(st) == {("macbook", "app")}
+
+
+def test_the_sweep_refuses_to_run_outside_a_transaction(st):
+    from remote_ci_monitor.store import StoreError
+
+    with pytest.raises(StoreError):
+        st._withdraw_release_rights_tx(st._conn(), "macbook", now=T0)

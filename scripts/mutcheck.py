@@ -10850,19 +10850,20 @@ MUTANTS = (
     ),
     Mutant(
         # --replace 를 폐기 + 바꾸기 두 문장으로 — 두 토큰이 함께 무효인
-        # 순간이 생긴다(PI19 b · 293)
+        # 순간이 생긴다(PI19 b · 293). M19 PR A 가 교체를 `_write()` 안으로
+        # 옮겨 들여쓰기가 네 칸 깊어졌다 — 같은 규칙을 새 줄에 다시 단다
         name="pair-replace-two-statements",
         path="src/remote_ci_monitor/store.py",
         old=(
-            "            cur = conn.execute(\n"
-            '                "UPDATE tokens SET sha256=?, pair_id=?, pool=?,'
+            "                cur = conn.execute(\n"
+            '                    "UPDATE tokens SET sha256=?, pair_id=?, pool=?,'
             ' paired_host=?, paired_addr=?, "\n'
         ),
         new=(
-            '            conn.execute("UPDATE tokens SET revoked_at=? WHERE name=?",'
+            '                conn.execute("UPDATE tokens SET revoked_at=? WHERE name=?",'
             " (_ts(now), name))\n"
-            "            cur = conn.execute(\n"
-            '                "UPDATE tokens SET sha256=?, pair_id=?, pool=?,'
+            "                cur = conn.execute(\n"
+            '                    "UPDATE tokens SET sha256=?, pair_id=?, pool=?,'
             ' paired_host=?, paired_addr=?, "\n'
         ),
         tests=("tests/test_pairing_server.py::test_pi19_b_replace_rewrites_the_row_in_one_update",),
