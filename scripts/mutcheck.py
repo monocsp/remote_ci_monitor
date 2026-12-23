@@ -159,6 +159,11 @@ cargo 의 대상 폴더(`CARGO_TARGET_DIR`)는 동시에 도는 자리(`-j` 의 
      url 해시 · 판 28 의 채우기 · 75 뒤 읽을 수 없는 출처 · 폐기가 그 토큰이 건 잡을 안 봄 ·
      plan 답의 읽기 실패가 500) + 앵커만 고친
      `m5s-golive-release-without-admin` · `pair-replace-two-statements`
+     + PR C 의 `m19-web-403-drops-token`: 웹의 출시 예약 영역이 403 에도 토큰을 지움(node)
+     + PR C 가장자리 점검의 `m19-web-whoami-release-opens`: whoami `release` 를 열린 쪽으로
+     읽음(node) · `m19-web-401-keeps-late-whoami`: 401 로 잊은 토큰을 늦은 whoami 가 되살림
+     + PR C 빈틈 재확인의 `m19-web-moved-keeps-old-name`: 옮겨 온 토큰 곁에 앞 토큰의 이름이 남음
+     · `m19-web-unverified-keeps-old-name`: 확인이 실패한 새 토큰 곁에 앞 토큰의 이름이 남음
   M5o A — `m5o-*` 셋: 합류자 이름 검사 제거 · 업로드 중 치움 · 취소를 닫는 길이 새 잡 번호를
      잊음 (`docs/m5o-workplan.md` §7.2 · `docs/m5o-test-scenarios-a.md`)
   M5o B — `failure-summary-remote-old-text`(원격 finish 만 옛 `exit 1`) ·
@@ -33724,6 +33729,81 @@ MUTANTS = (
             "tests/test_release_grant_m19.py::"
             "test_gl33_the_plan_answer_says_unknown_when_the_right_cannot_be_read",
         ),
+    ),
+    # ── M19 PR C — 웹의 출시 예약 영역(docs/m19-workplan.md §7 「더할 변이」 · 결정 824) ──
+    Mutant(
+        # 출시 요청의 403(권한 없음)에도 저장한 토큰을 지운다 — 권한이 없다는 답 하나에 브라우저가
+        # 로그아웃된다(GL40). `goliveGo` 가 이 함수를 부르는 배선은 GL26 (a) 의 Chrome 시험이 본다
+        name="m19-web-403-drops-token",
+        path="src/remote_ci_monitor/web/app.js",
+        old='    if (status === 403) return "reread";  // mutcheck: m19-web-403-drops-token\n',
+        new='    if (status === 403) return "forget";\n',
+        tests=("tests/web/golive.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # whoami 의 `release` 를 열린 쪽으로 읽는다 — 키가 없는 옛 서버나 문자열 "app"
+        # 같은 다른 꼴이 권한 목록이 된다. 진짜 서버는 늘 목록을 주므로 node 시험만
+        # 이 꼴을 잠근다(M19 가장자리 점검)
+        name="m19-web-whoami-release-opens",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            "    return me && Array.isArray(me.release) ? me.release.filter(function (r) "
+            '{ return typeof r === "string"; }) : null;'
+            "  // mutcheck: m19-web-whoami-release-opens\n"
+        ),
+        new="    return me ? me.release || [] : null;  // mutcheck: m19-web-whoami-release-opens\n",
+        tests=("tests/web/golive.test.js",),
+        runner="node",
+    ),
+    Mutant(
+        # 401 로 토큰을 잊어도 확인 순번을 올리지 않는다 — 날고 있던 whoami 의 늦은 200 이
+        # 잊은 토큰과 그 출시 권한을 되살린다(M19 가장자리 점검, here-forget-keeps-late-whoami
+        # 와 같은 꼴)
+        name="m19-web-401-keeps-late-whoami",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            "    state.verifySeq++;   // 날고 있는 확인의 늦은 200 이 방금 잊은 토큰과 그 권한을"
+            " 되살리지 못하게 한다 — mutcheck: m19-web-401-keeps-late-whoami\n"
+        ),
+        new="    // mutcheck: m19-web-401-keeps-late-whoami\n",
+        tests=(
+            "tests/test_web_browser.py::"
+            "test_gl26_e_a_late_whoami_does_not_bring_back_a_token_a_401_forgot",
+        ),
+        needs_chrome=True,
+    ),
+    Mutant(
+        # 옮겨 온 토큰을 받을 때 앞 토큰의 이름 · 거부 표시를 지우지 않는다 — 확인이 날고 있는
+        # 동안, 실패한 뒤에도 토큰 단추가 앞 토큰의 이름을 말한다(M19 빈틈 재확인 2)
+        name="m19-web-moved-keeps-old-name",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            "      state.me = null; state.tokenBad = false; state.routing = null;"
+            "   // mutcheck: m19-web-moved-keeps-old-name\n"
+        ),
+        new="      // mutcheck: m19-web-moved-keeps-old-name\n",
+        tests=(
+            "tests/test_web_browser.py::"
+            "test_gl26_d_a_moved_token_closes_the_button_before_its_check_and_after_a_failed_one",
+        ),
+        needs_chrome=True,
+    ),
+    Mutant(
+        # 확인이 네트워크 오류로 끝난 다른 토큰을 받을 때 앞 토큰의 이름 · 길 안내 답을 지우지
+        # 않는다 — 토큰 단추가 앞 토큰의 이름을 새 토큰 곁에 말한다(M19 빈틈 재확인 7차)
+        name="m19-web-unverified-keeps-old-name",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            "        state.me = null; state.routing = null;"
+            "   // mutcheck: m19-web-unverified-keeps-old-name\n"
+        ),
+        new="        // mutcheck: m19-web-unverified-keeps-old-name\n",
+        tests=(
+            "tests/test_web_browser.py::"
+            "test_gl26_g_a_typed_token_whose_check_fails_does_not_wear_the_old_name",
+        ),
+        needs_chrome=True,
     ),
 )
 

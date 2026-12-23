@@ -1824,6 +1824,17 @@
     "golive.go.now": "Go live now",
     "golive.go.at": "Book go-live",
     "golive.why.admin": "Needs an admin token.",
+    // M19(결정 809) — admin 이 아닌 토큰은 그 저장소의 출시 권한(release grant)이 있어야 보낸다
+    "golive.why.grant": function (a) { return "This token cannot go live for " + a.repo + " — ask for a release grant on the server."; },
+    // M19 — 출시 요청의 403 `release_grant_required`(`errorText` 가 서버 본문의 `repo` · `token` 을 넘긴다)
+    "error.release_grant_required": function (a) {
+      return (a.token ? "Token " + a.token : "This token") + " cannot go live for " + (a.repo || "this repository") + " — ask for a release grant on the server.";
+    },
+    // M19 — 역할이 비었거나 없는 · 다른 저장소의 프리셋을 가리킨 409 `role_not_configured`(본문의 인자는 `role` 하나)
+    "error.role_not_configured": function (a) {
+      return (a.role ? "The release profile's " + a.role + " role" : "A role in the release profile")
+        + " does not name a usable preset of this repository — fix profile.presets" + (a.role ? "." + a.role : "") + " on the server.";
+    },
     "golive.why.running": function (a) { return "#" + a.id + " is already booked or running for this version — cancel it first."; },
     "golive.why.plan": "Wait for the plan.",
     "golive.why.stale": "The plan is stale — close and open this to plan again.",
@@ -3549,6 +3560,14 @@
     "golive.go.now": "지금 출시",
     "golive.go.at": "출시 예약",
     "golive.why.admin": "admin 토큰이 있어야 합니다.",
+    "golive.why.grant": function (a) { return "이 토큰은 " + a.repo + " 저장소에 출시할 권한이 없습니다. 서버에서 출시 권한을 받아야 합니다."; },
+    "error.release_grant_required": function (a) {
+      return (a.token ? a.token + " 토큰은 " : "이 토큰은 ") + (a.repo ? a.repo + " 저장소에" : "이 저장소에") + " 출시할 권한이 없습니다. 서버에서 출시 권한을 받아야 합니다.";
+    },
+    "error.role_not_configured": function (a) {
+      return "출시 프로파일의 " + (a.role ? a.role + " 역할이" : "역할 하나가") + " 이 저장소에서 쓸 수 있는 프리셋을 가리키지 않습니다. 서버 설정의 profile.presets"
+        + (a.role ? "." + a.role : "") + " 값을 고쳐야 합니다.";
+    },
     "golive.why.running": function (a) { return "이 버전에 " + withJosa("#" + a.id, "이/가") + " 이미 예약됐거나 도는 중입니다. 먼저 취소하세요."; },
     "golive.why.plan": "계획을 기다립니다.",
     "golive.why.stale": "계획이 오래됐습니다. 닫고 다시 열면 다시 읽습니다.",
