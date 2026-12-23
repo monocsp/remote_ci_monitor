@@ -6561,7 +6561,8 @@ def _grant_refusal(e: Any, repo: str) -> str:
 
 def _grant_cells(cfg, grants: list[Any]) -> dict[str, list[str]]:
     """`rcm token list` 의 `grants` 칸 — 토큰 이름 → `release:<저장소>` 들(§4.8). 설정에 없는
-    저장소는 `(not configured)`, 그때의 url 이 아니면 `(url changed)` 를 붙인다."""
+    저장소는 `(not configured)`, 그때의 url 이 아니면 `(url changed)` 를 붙인다. 설정 파일을
+    읽지 못했으면(`--data-dir` 만 준 경우) 서버 설정을 모르므로 어느 표식도 붙이지 않는다."""
     from remote_ci_monitor.store import release_url_sha256
 
     repos = {r.name: r for r in cfg.repos}
@@ -6569,7 +6570,9 @@ def _grant_cells(cfg, grants: list[Any]) -> dict[str, list[str]]:
     for g in grants:
         text = f"release:{g.repo}"
         repo = repos.get(g.repo)
-        if repo is None:
+        if cfg.path is None:
+            pass  # 표식 없이 `release:<저장소>` 만
+        elif repo is None:
             text += " (not configured)"
         elif g.repo_url_sha256 != release_url_sha256(repo.url):
             text += " (url changed)"
@@ -8129,7 +8132,8 @@ def build_parser() -> argparse.ArgumentParser:
         ("grant", "let a client token go live for one repository"),
         (
             "revoke-grant",
-            "withdraw that right and cancel the token's go-live jobs that have not started",
+            "take back a token's release grant for one repository and cancel the go-live jobs "
+            "booked with that grant there that have not started",
         ),
     ):
         grant = tsub.add_parser(verb, help=text)
