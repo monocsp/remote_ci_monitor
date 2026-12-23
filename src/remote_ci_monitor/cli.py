@@ -6521,10 +6521,11 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     return doctor.main(args, ctx)
 
 
-#: `rcm token grant` 가 `already granted` 로 끝날 때 덧붙이는 줄(P5 GAP 1)
+#: `rcm token grant` 가 `already granted` · `granted … again` 으로 끝날 때 덧붙이는 줄(P5 GAP 1,
+#: P6 6차 2). 원인을 단정하지 않는다 — 설정을 바꿨고 서버가 여전히 거절할 때의 이야기다
 GRANT_RELOAD_LINE = (
-    "if the server still refuses a release for this token, it has not re-read a changed "
-    "config: run rcm reload on the server"
+    "if you changed the config and the server still refuses a release for this token, "
+    "the server has not re-read it: run rcm reload on the server"
 )
 
 
@@ -6702,10 +6703,11 @@ def cmd_token(args: argparse.Namespace) -> int:
                     "(its url changed since the last grant)",
                 }[done]
             )
-            if done == "already":  # mutcheck: m19-cli-already-without-reload-line
+            if done in ("already", "renewed"):  # mutcheck: m19-cli-already-without-reload-line
                 # CLI 는 서버가 읽어 둔 url 을 모른다(오프라인 명령). 디스크의 url 만 바꾸고
                 # reload 하지 않았으면 서버는 이 grant 를 계속 거절하고 다시 돌려도 여기로 온다
-                # — 그 고리를 끊는 한 줄(P5 GAP 1). 종료 코드는 0 그대로다
+                # — 그 고리를 끊는 한 줄(P5 GAP 1). `renewed` 는 설정의 url 이 바뀐 뒤라 같은
+                # 줄을 찍는다(P6 6차 2). 처음 주는 `granted` 는 한 줄 그대로다. 종료 코드는 0
                 _info(GRANT_RELOAD_LINE)
             return 0
         if args.token_command == "revoke-grant":

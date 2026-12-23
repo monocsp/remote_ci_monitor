@@ -33694,15 +33694,19 @@ MUTANTS = (
     ),
     # ── M19 PR B — 가장자리 점검(P5)에서 닫은 빈틈 ──
     Mutant(
-        # `already granted` 뒤에 reload 를 말하는 줄이 없다 — 디스크의 url 만 바꾼 사용자가
-        # 거절과 `already granted` 사이를 맴돈다(P5 GAP 1)
+        # `already granted` · `granted … again` 뒤에 reload 를 말하는 줄이 없다 — 디스크의 url
+        # 만 바꾼 사용자가 거절과 grant 사이를 맴돈다(P5 GAP 1, P6 6차 2)
         name="m19-cli-already-without-reload-line",
         path="src/remote_ci_monitor/cli.py",
-        old='            if done == "already":  # mutcheck: m19-cli-already-without-reload-line\n',
+        old=(
+            '            if done in ("already", "renewed"):'
+            "  # mutcheck: m19-cli-already-without-reload-line\n"
+        ),
         new="            if False:\n",
         tests=(
             "tests/test_token_grant_cli_m19.py::"
             "test_gap1_already_granted_after_an_unreloaded_url_change_says_to_reload",
+            "tests/test_token_grant_cli_m19.py::test_gl23_d_a_renewed_grant_also_says_to_reload",
         ),
     ),
     Mutant(
