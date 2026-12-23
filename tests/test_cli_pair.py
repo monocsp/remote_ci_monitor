@@ -790,11 +790,12 @@ def test_pi16_c_pi27_token_list_appends_pool_and_paired_from(capsys, tmp_path):
     finally:
         store.close()
     header, rows = token_list(capsys, tmp_path)
-    assert header == ["name", "kind", "created", "revoked", "pool", "paired", "from"], header
+    # M19 §4.8: 마지막 칸 `grants`(출시 권한)가 `paired from` 뒤에 붙는다 — grant 가 없으면 「—」
+    assert header == ["name", "kind", "created", "revoked", "pool", "paired", "from", "grants"]
     assert rows["alice-laptop"].split()[1] == "client"
-    assert rows["alice-laptop"].split()[3:] == ["—", "—", "—"], rows["alice-laptop"]
-    assert rows["build-01"].split()[3:] == ["—", "lin", "build-01", "@", "192.0.2.7"]
-    assert rows["bob-desk"].split()[3:] == ["—", "—", "—", "@", "192.0.2.8"]
+    assert rows["alice-laptop"].split()[3:] == ["—", "—", "—", "—"], rows["alice-laptop"]
+    assert rows["build-01"].split()[3:] == ["—", "lin", "build-01", "@", "192.0.2.7", "—"]
+    assert rows["bob-desk"].split()[3:] == ["—", "—", "—", "@", "192.0.2.8", "—"]
     for secret in (plain, paired, client):
         assert secret not in "".join(rows.values())
 

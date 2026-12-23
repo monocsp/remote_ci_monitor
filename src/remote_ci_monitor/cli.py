@@ -3879,6 +3879,18 @@ RELEASE_PLATFORM_LABEL = {"ios": "iOS", "android": "Android"}
 _RELEASE_REPO_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
 
+def _token_row(me: dict[str, Any]) -> str:
+    """`rcm check` 의 token 행 글자. admin 은 `name (admin)`, 출시 권한이 있는 client 는
+    `name · release: a, b`, 그 밖은 이름만이다(M19 §4.8). 옛 서버는 `release` 가 없어 그대로다."""
+    if me.get("admin"):
+        return f"{me['name']} (admin)"
+    release = me.get("release")
+    names = [r for r in release if isinstance(r, str)] if isinstance(release, list) else []
+    if names:
+        return f"{me['name']} · release: {', '.join(names)}"
+    return f"{me['name']}"
+
+
 def _release_repo(client: Client, wanted: str | None) -> str:
     """`--repo` 가 없으면 릴리스 프로파일이 있는 저장소가 **하나일 때만** 그것으로 고른다.
     둘 이상이면 고르지 않고 이름들을 보여 준다 — 엉뚱한 앱에 버전을 만들지 않는다."""
@@ -4034,9 +4046,14 @@ def _cell(value: Any) -> str:
     return "—" if value is None or value == "" else str(value)
 
 
-def _golive_plan_lines(repo: str, entry: dict[str, Any], build_name: str) -> list[str]:
+def _golive_plan_lines(
+    repo: str, entry: dict[str, Any], build_name: str, cannot: str | None = None
+) -> list[str]:
     """golive plan 문서를 사람이 읽는 줄로 — 승인 여부 · 승인된 빌드 · 스토어의 말. 번호를 지어내지
-    않는다: 문서에 없으면 —. 승인된 플랫폼이 있으면 다음에 칠 명령을 한 줄 보여 준다."""
+    않는다: 문서에 없으면 —. 승인된 플랫폼이 있으면 다음에 칠 명령을 한 줄 보여 준다.
+
+    `cannot` 은 이 토큰이 출시할 수 없다는 한 줄이다(M19 §4.8). 있으면 그 줄을 찍고 `next:` 줄은
+    빼낸다 — 칠 수 없는 명령을 권하지 않는다."""
     doc = entry.get("doc") if isinstance(entry.get("doc"), dict) else {}
     platforms = doc.get("platforms") if isinstance(doc.get("platforms"), dict) else {}
     head = f"golive plan #{entry.get('job_id')} {entry.get('state')}"
@@ -4056,13 +4073,52 @@ def _golive_plan_lines(repo: str, entry: dict[str, Any], build_name: str) -> lis
         label = RELEASE_PLATFORM_LABEL[p]
         lines.append(f"{label:<8} {word:<13} build {build:<6} {_cell(part.get('raw_state'))}")
     builds = {b for b in approved.values() if b is not None}
-    if approved and len(builds) == 1:
+    if cannot is not None:
+        lines.append(cannot)
+    elif approved and len(builds) == 1:
         which = "both" if len(approved) == 2 else next(iter(approved))
         lines.append(
             f"next: rcm release golive {repo} --build-name {build_name} --platform {which} "
             f"--confirm-build-number {next(iter(builds))} [--at HH:MM | --in 30m]"
         )
     return lines
+
+
+def _can_release(resp: dict[str, Any]) -> tuple[bool | None, str | None]:
+    """plan 응답의 `can_release` · `can_release_why`(M19 결정 802 · 829). 옛 서버는 키가 없다 —
+    그때는 모름(None)이지 참이 아니다. 참 · 거짓이 아닌 값도 모름이다."""
+    can = resp.get("can_release")  # mutcheck: m19-cli-missing-can-release-is-true
+    why = resp.get("can_release_why")
+    return (can if isinstance(can, bool) else None), (why if isinstance(why, str) else None)
+
+
+def _cannot_go_live_line(client: Client, repo: str, why: str | None) -> str:
+    """`can_release` 가 거짓일 때 plan 끝에 찍는 한 줄(M19 §4.8). 토큰 이름은 이때만 whoami 로
+    읽고, 못 읽으면 문장의 이름은 `this token`, 명령 예의 이름은 자리표시 `<token>` 으로 둔다 —
+    `rcm token grant this token …` 은 복사해 쓸 수 없는 명령이다. whoami 의 `kind` 가 `client`
+    가 아니면(worker) grant 가 거절되므로 명령 예 없이 중립 줄만 낸다. 줄과 종료 코드는 그대로다."""
+    if why == "role_not_configured":
+        return (
+            f"this server cannot go live for {repo}: its golive role names a preset of another "
+            "repository — fix the release profile on the server"
+        )
+    neutral = f"this token cannot go live for {repo}"
+    if why != "release_grant_required":
+        return neutral
+    name, arg = "this token", "<token>"
+    try:
+        me = client.whoami()
+    except ClientError:
+        me = None
+    if isinstance(me, dict) and isinstance(me.get("kind"), str) and me["kind"] != "client":
+        return neutral  # grant 는 client 토큰에만 준다 — 거절될 명령을 권하지 않는다
+    if isinstance(me, dict) and isinstance(me.get("name"), str):
+        if _RELEASE_REPO_RE.match(me["name"]):  # 토큰 이름 규칙과 같다 — 터미널에 그대로 찍는다
+            name = arg = me["name"]
+    return (
+        f"this token cannot go live: {name} has no release grant for {repo} — "
+        f"on the server: rcm token grant {arg} release --repo {repo}"
+    )
 
 
 def _release_golive(client: Client, repo: str, args: argparse.Namespace) -> int:
@@ -4079,18 +4135,25 @@ def _release_golive(client: Client, repo: str, args: argparse.Namespace) -> int:
             {"mode": "plan", "build_name": build_name, "platform": args.platform},
         )
         job_id = int(resp["job_id"])
+        can, why = _can_release(resp)
+        right = {"can_release": can, "can_release_why": why}
         _info(f"golive plan job #{job_id} {resp.get('state')} — reading the stores (no release)")
         code, job = _role_wait(client, job_id, "golive plan")
         entry = _role_entry(client, repo, "golive", "plan")
         if entry is None or entry.get("job_id") != job_id:
             _err(f"golive plan job #{job_id} left no golive-plan.json")
             if args.json:
-                _print_json({"job_id": job_id, "state": (job or {}).get("state"), "plan": None})
+                state = (job or {}).get("state")
+                _print_json({"job_id": job_id, "state": state, "plan": None, **right})
+            elif can is False:
+                # 이 갈래는 stdout 에 plan 줄이 없다 — 출시할 수 없다는 답은 stderr 에 한 번
+                _err(_cannot_go_live_line(client, repo, why))
             return code if code else 1
         if args.json:
-            _print_json({"job_id": job_id, "state": entry.get("state"), "plan": entry})
+            _print_json({"job_id": job_id, "state": entry.get("state"), "plan": entry, **right})
         else:
-            for text in _golive_plan_lines(repo, entry, build_name):
+            cannot = _cannot_go_live_line(client, repo, why) if can is False else None
+            for text in _golive_plan_lines(repo, entry, build_name, cannot):
                 print(text)
         return code
     if args.confirm_build_number is None:
@@ -4123,6 +4186,20 @@ def _release_golive(client: Client, repo: str, args: argparse.Namespace) -> int:
                 f"hint: rcm release golive {repo} --build-name {build_name} "
                 f"--platform {args.platform} --plan"
             )
+        if e.status == 403 and isinstance(e.body, dict):
+            if e.body.get("code") == "release_grant_required":
+                # 옛 서버의 `admin_required` 에는 붙이지 않는다 — 그 서버에는 grant 가 없다(GL37).
+                # 명령 예는 본문의 `token` 과 `repo` 로 만든다(§4.7). 쓸 수 없는 이름이면 plan
+                # 줄과 같은 자리표시 `<token>`, 본문에 저장소가 없으면 인자의 저장소다
+                who = e.body.get("token")
+                name = who if isinstance(who, str) and _RELEASE_REPO_RE.match(who) else "<token>"
+                where = e.body.get("repo")
+                if not (isinstance(where, str) and _RELEASE_REPO_RE.match(where)):
+                    where = repo
+                _err(
+                    f"hint: on the server, rcm token grant {name} release --repo {where} — "
+                    "or go live from the version page with an admin sign-in"
+                )
         raise
     job_id = int(resp["job_id"])
     _keep_submission(client, job_id, resp)
@@ -5442,9 +5519,7 @@ def _check_body(
         if client.token:
             try:
                 me = client.whoami()
-                rows.append(
-                    ("token", True, f"{me['name']}" + (" (admin)" if me.get("admin") else ""))
-                )
+                rows.append(("token", True, _token_row(me)))
             except ClientError as e:
                 rows.append(("token", False, e.message))
         else:
@@ -6446,8 +6521,90 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     return doctor.main(args, ctx)
 
 
+#: `rcm token grant` 가 `already granted` · `granted … again` 으로 끝날 때 덧붙이는 줄(P5 GAP 1,
+#: P6 6차 2). 원인을 단정하지 않는다 — 설정을 바꿨고 서버가 여전히 거절할 때의 이야기다
+GRANT_RELOAD_LINE = (
+    "if you changed the config and the server still refuses a release for this token, "
+    "the server has not re-read it: run rcm reload on the server"
+)
+
+
+def _golive_repo(cfg, name: str) -> tuple[Any, str | None]:
+    """`rcm token grant` · `add --release` 가 받는 저장소(M19 §4.8 · 결정 795 · 808) — (저장소, 거절
+    글). 설정의 `[[repos]]` 에 있고 릴리스 프로파일의 golive 역할이 그 저장소의 프리셋이어야 한다.
+    store 는 설정을 모르므로 여기서 본다. 문이 그 저장소를 409 로 거절하는 설정이면 grant 도
+    주지 않는다. 설정 파일을 찾지 못했으면(`--data-dir` 만 준 경우) 읽지 않은 설정에 대해 「그
+    저장소가 없다」고 말하지 않고 `--config` 를 말한다(`_grant_cells` 와 같은 경우)."""
+    if cfg.path is None:
+        return None, (
+            f"no server config file found, so repository '{name}' cannot be checked — "
+            "give it with rcm token --config PATH"
+        )
+    repo = next((r for r in cfg.repos if r.name == name), None)
+    if repo is None:
+        return None, f"no repository named '{name}' in the server config"
+    role = repo.release.preset_for("golive") if repo.release is not None else None
+    if not role:
+        return None, f"repository '{name}' has no golive role in its release profile"
+    preset = cfg.preset(role)
+    if preset is None or preset.repo != repo.name:
+        return None, (
+            f"repository '{name}': its golive role names a preset of another repository — "
+            "fix the release profile first"
+        )
+    return repo, None
+
+
+def _grant_refusal(e: Any, repo: str) -> str:
+    """store 가 grant 를 거절한 이유를 한 줄로(`GrantRefused.reason`, §4.5 표)."""
+    name = e.name
+    if e.reason == "browser":
+        parent = f"'{e.parent}'" if e.parent else "the token that signed it in"
+        arg = e.parent if e.parent else "<parent>"  # 부모를 알면 명령 예에 그 이름을 그대로
+        return (
+            f"token '{name}' is a browser sign-in and follows {parent} — "
+            f"grant release to that token instead (rcm token grant {arg} release --repo {repo})"
+        )
+    return {
+        "no_token": f"no token named '{name}' — see rcm token list",
+        "revoked": f"token '{name}' is revoked — see rcm token list",
+        "admin": f"token '{name}' is an admin token — admin tokens can already go live",
+        "worker": f"token '{name}' is a worker token — release grants are for client tokens",
+    }.get(e.reason, str(e))
+
+
+def _grant_cells(cfg, grants: list[Any]) -> dict[str, list[str]]:
+    """`rcm token list` 의 `grants` 칸 — 토큰 이름 → `release:<저장소>` 들(§4.8). 설정에 없는
+    저장소는 `(not configured)`, 그때의 url 이 아니면 `(url changed)` 를 붙인다. 설정 파일을
+    읽지 못했으면(`--data-dir` 만 준 경우) 서버 설정을 모르므로 어느 표식도 붙이지 않는다."""
+    from remote_ci_monitor.store import release_url_sha256
+
+    repos = {r.name: r for r in cfg.repos}
+    out: dict[str, list[str]] = {}
+    for g in grants:
+        text = f"release:{g.repo}"
+        repo = repos.get(g.repo)
+        if cfg.path is None:
+            pass  # 표식 없이 `release:<저장소>` 만
+        elif repo is None:
+            text += " (not configured)"
+        elif g.repo_url_sha256 != release_url_sha256(repo.url):
+            text += " (url changed)"
+        out.setdefault(g.token_name, []).append(text)
+    return out
+
+
+def _withdrawal_lines(w: Any) -> None:
+    """거두기 · 폐기의 훑기 결과(결정 803) — 취소한 시작 전 출시 잡과 두고 온 도는 잡을 stderr 에.
+    도는 잡이 남아도 명령은 자기 일을 했으므로 종료 코드는 0 이다."""
+    if w.cancelled:
+        _info(f"cancelled go-live job(s) {' '.join(f'#{i}' for i in w.cancelled)} (not started)")
+    for job_id in w.running:
+        _info(f"still running: #{job_id} — rcm cancel {job_id} stops it")
+
+
 def cmd_token(args: argparse.Namespace) -> int:
-    from remote_ci_monitor.store import Store, StoreError
+    from remote_ci_monitor.store import GrantRefused, Store, StoreError, release_url_sha256
 
     try:
         cfg = _server_config(args)
@@ -6480,8 +6637,18 @@ def cmd_token(args: argparse.Namespace) -> int:
             worker = bool(getattr(args, "worker", False))
             if args.admin and worker:
                 return _usage("--admin and --worker cannot be combined")
+            wanted = list(dict.fromkeys(getattr(args, "release", None) or ()))
+            if wanted and (args.admin or worker):
+                # 출시 권한은 client 토큰에만 준다 — admin 은 이미 출시를 걸 수 있다(M19 §4.8)
+                return _usage("--release is for client tokens: drop --admin or --worker")
+            grants: list[tuple[str, str]] = []
+            for name in wanted:
+                repo, why = _golive_repo(cfg, name)
+                if repo is None:
+                    return _usage(str(why))
+                grants.append((repo.name, release_url_sha256(repo.url)))
             kind = "worker" if worker else ("admin" if args.admin else "client")
-            secret = store.add_token(args.name, kind=kind, now=now)
+            secret = store.add_token(args.name, kind=kind, now=now, grants=grants)
             where = (
                 "RCM_WORKER_TOKEN on the worker machine" if worker else "RCM_TOKEN on the client"
             )
@@ -6490,14 +6657,19 @@ def cmd_token(args: argparse.Namespace) -> int:
             if worker:
                 # 다음에 칠 명령 — 비밀은 다시 찍지 않는다(M5n §9)
                 _info("on the worker machine: RCM_WORKER_TOKEN=<token above> rcm worker --check")
+            if grants:
+                _info(f"it can go live for: {', '.join(r for r, _ in grants)}")
             return 0
         if args.token_command == "list":
-            # 앞 네 열의 자리 · 문구는 그대로이고 `pool` · `paired from` 이 뒤에 붙는다(PI27)
+            # 앞 네 열의 자리 · 문구는 그대로이고 `pool` · `paired from` · `grants` 가 뒤에 붙는다
+            # (PI27 · M19 §4.8). 읽기만 한다 — 판 올림 말고는 DB 에 쓰지 않는다(GL44)
             print(
-                f"{'name':<24} {'kind':<7} {'created':<11} {'revoked':<11} {'pool':<16} paired from"
+                f"{'name':<24} {'kind':<7} {'created':<11} {'revoked':<11} {'pool':<16} "
+                f"{'paired from':<24} grants"
             )
             # 부모가 죽은 브라우저 토큰은 행이 폐기되지 않았어도 이미 401 이다
             dead = store.dead_browser_tokens()
+            cells = _grant_cells(cfg, store.list_release_grants())
             for t in store.list_tokens():
                 revoked = f"{t.revoked_at:%Y-%m-%d}" if t.revoked_at else "—"
                 if t.revoked_at is None and t.name in dead:
@@ -6505,14 +6677,45 @@ def cmd_token(args: argparse.Namespace) -> int:
                 pool = _pair_text(t.pool, 64) or "—"
                 print(
                     f"{t.name:<24} {t.kind:<7} {t.created_at:%Y-%m-%d}  {revoked:<11} {pool:<16} "
-                    f"{_paired_from(t)}"
+                    f"{_paired_from(t):<24} {', '.join(cells.get(t.name, ())) or '—'}"
                 )
             return 0
         if args.token_command == "revoke":
-            if store.revoke_token(args.name, now):
+            withdrawn = store.revoke_token_report(args.name, now)
+            if withdrawn is not None:
                 _info(f"token '{args.name}' revoked")
+                _withdrawal_lines(withdrawn)
                 return 0
             return _usage(f"no active token named '{args.name}'")
+        if args.token_command == "grant":
+            repo, why = _golive_repo(cfg, args.repo)
+            if repo is None:
+                return _usage(str(why))
+            try:
+                done = store.grant_release(args.name, repo.name, release_url_sha256(repo.url), now)
+            except GrantRefused as e:
+                return _usage(_grant_refusal(e, repo.name))
+            _info(
+                {
+                    "granted": f"token '{args.name}' granted release for {repo.name}",
+                    "already": f"token '{args.name}' already granted release for {repo.name}",
+                    "renewed": f"token '{args.name}' granted release for {repo.name} again "
+                    "(its url changed since the last grant)",
+                }[done]
+            )
+            if done in ("already", "renewed"):  # mutcheck: m19-cli-already-without-reload-line
+                # CLI 는 서버가 읽어 둔 url 을 모른다(오프라인 명령). 디스크의 url 만 바꾸고
+                # reload 하지 않았으면 서버는 이 grant 를 계속 거절하고 다시 돌려도 여기로 온다
+                # — 그 고리를 끊는 한 줄(P5 GAP 1). `renewed` 는 설정의 url 이 바뀐 뒤라 같은
+                # 줄을 찍는다(P6 6차 2). 처음 주는 `granted` 는 한 줄 그대로다. 종료 코드는 0
+                _info(GRANT_RELOAD_LINE)
+            return 0
+        if args.token_command == "revoke-grant":
+            # 설정에서 사라진 저장소의 grant 도 거둘 수 있다 — 저장소는 보지 않는다(결정 795)
+            withdrawn = store.revoke_release_grant(args.name, args.repo, now)
+            _info(f"release grant for {args.repo} withdrawn from token '{args.name}'")
+            _withdrawal_lines(withdrawn)
+            return 0
     except (StoreError, sqlite3.Error) as e:
         # 중복 이름(StoreError) · 다른 프로세스의 쓰기 잠금(`database is locked`) 도 한 줄로
         return _usage(str(e))
@@ -7934,9 +8137,29 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="worker token for `rcm worker` on another machine (/worker/* only)",
     )
-    tsub.add_parser("list", help="list tokens (never shows secrets)")
-    revoke = tsub.add_parser("revoke", help="revoke a token")
+    add.add_argument(
+        "--release",
+        action="append",
+        metavar="REPO",
+        help="client token that may also go live for REPO (repeatable)",
+    )
+    tsub.add_parser("list", help="list tokens and their release grants (never shows secrets)")
+    revoke = tsub.add_parser(
+        "revoke", help="revoke a token and cancel its go-live jobs that have not started"
+    )
     revoke.add_argument("name")
+    for verb, text in (
+        ("grant", "let a client token go live for one repository"),
+        (
+            "revoke-grant",
+            "take back a token's release grant for one repository and cancel the go-live jobs "
+            "booked with that grant there that have not started",
+        ),
+    ):
+        grant = tsub.add_parser(verb, help=text)
+        grant.add_argument("name")
+        grant.add_argument("grant_kind", choices=("release",), metavar="release")
+        grant.add_argument("--repo", required=True, metavar="REPO", help="repository name")
     token.set_defaults(func=cmd_token)
 
     web = sub.add_parser(

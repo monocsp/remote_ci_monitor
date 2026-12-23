@@ -164,6 +164,10 @@ cargo 의 대상 폴더(`CARGO_TARGET_DIR`)는 동시에 도는 자리(`-j` 의 
      읽음(node) · `m19-web-401-keeps-late-whoami`: 401 로 잊은 토큰을 늦은 whoami 가 되살림
      + PR C 빈틈 재확인의 `m19-web-moved-keeps-old-name`: 옮겨 온 토큰 곁에 앞 토큰의 이름이 남음
      · `m19-web-unverified-keeps-old-name`: 확인이 실패한 새 토큰 곁에 앞 토큰의 이름이 남음
+     + PR B 의 `m19-cli-missing-can-release-is-true`: plan 답에 `can_release` 가 없으면 CLI 가
+     참으로 읽음
+     + PR B 가장자리 점검의 `m19-cli-already-without-reload-line` 과 그 뒤의 빈틈 변이
+     + PR B 빈틈 재확인의 `m19-cli-no-config-refusal-spreads` · `m19-cli-null-can-release-is-false`
   M5o A — `m5o-*` 셋: 합류자 이름 검사 제거 · 업로드 중 치움 · 취소를 닫는 길이 새 잡 번호를
      잊음 (`docs/m5o-workplan.md` §7.2 · `docs/m5o-test-scenarios-a.md`)
   M5o B — `failure-summary-remote-old-text`(원격 finish 만 옛 `exit 1`) ·
@@ -33804,6 +33808,103 @@ MUTANTS = (
             "test_gl26_g_a_typed_token_whose_check_fails_does_not_wear_the_old_name",
         ),
         needs_chrome=True,
+    ),
+    # ── M19 PR B — rcm release golive 의 미리 알기(docs/m19-workplan.md §7 GL39) ──
+    Mutant(
+        # plan 답에 `can_release` 가 없으면(옛 서버) CLI 가 참으로 읽는다 — 모름이 「출시할 수
+        # 있다」가 된다(GL39)
+        name="m19-cli-missing-can-release-is-true",
+        path="src/remote_ci_monitor/cli.py",
+        old='    can = resp.get("can_release")  # mutcheck: m19-cli-missing-can-release-is-true\n',
+        new='    can = resp.get("can_release", True)\n',
+        tests=(
+            "tests/test_token_grant_cli_m19.py::"
+            "test_gl17_an_old_server_gives_null_and_the_plan_reads_as_before",
+        ),
+    ),
+    # ── M19 PR B — 가장자리 점검(P5)에서 닫은 빈틈 ──
+    Mutant(
+        # `already granted` · `granted … again` 뒤에 reload 를 말하는 줄이 없다 — 디스크의 url
+        # 만 바꾼 사용자가 거절과 grant 사이를 맴돈다(P5 GAP 1, P6 6차 2)
+        name="m19-cli-already-without-reload-line",
+        path="src/remote_ci_monitor/cli.py",
+        old=(
+            '            if done in ("already", "renewed"):'
+            "  # mutcheck: m19-cli-already-without-reload-line\n"
+        ),
+        new="            if False:\n",
+        tests=(
+            "tests/test_token_grant_cli_m19.py::"
+            "test_gap1_already_granted_after_an_unreloaded_url_change_says_to_reload",
+            "tests/test_token_grant_cli_m19.py::test_gl23_d_a_renewed_grant_also_says_to_reload",
+        ),
+    ),
+    Mutant(
+        # 알림이 (잡, 규칙) 행을 선점하지 않는다 — 서버가 꺼진 동안 CLI 가 거둔 잡을 시작 훑기와
+        # 우편함 비우기가 한 번씩, 훅을 두 번 부른다(P5 GAP 2)
+        name="m19-restart-notify-sends-twice",
+        path="src/remote_ci_monitor/notify.py",
+        old="            if not self.store.claim_notification(job.id, rule.name, now):\n",
+        new="            if False:\n",
+        tests=(
+            "tests/test_token_grant_cli_m19.py::"
+            "test_gap2_a_cancel_made_while_the_server_was_down_is_announced_once_after_it_starts",
+        ),
+    ),
+    Mutant(
+        # `revoke-grant` 가 설정의 저장소를 본다 — 설정에서 사라진 저장소의 grant 를 거둘 수
+        # 없고 그 grant 로 건 예약도 남는다(P5 GAP 3, 결정 795)
+        name="m19-revoke-grant-needs-configured-repo",
+        path="src/remote_ci_monitor/cli.py",
+        old="            withdrawn = store.revoke_release_grant(args.name, args.repo, now)\n",
+        new=(
+            "            if _golive_repo(cfg, args.repo)[0] is None:\n"
+            "                return _usage(str(_golive_repo(cfg, args.repo)[1]))\n"
+            "            withdrawn = store.revoke_release_grant(args.name, args.repo, now)\n"
+        ),
+        tests=(
+            "tests/test_token_grant_cli_m19.py::"
+            "test_gap3_revoke_grant_takes_back_a_grant_for_a_repository_gone_from_the_config",
+        ),
+    ),
+    # ── M19 PR B — 빈틈 재확인(P6 6차)의 낮음 ──
+    Mutant(
+        # 설정 없음 갈래가 「설정을 읽었고 저장소가 없다」로 번진다 — 읽은 설정의 없는 저장소에도
+        # `--config` 를 달라고 한다(P6 6차 3)
+        name="m19-cli-no-config-refusal-spreads",
+        path="src/remote_ci_monitor/cli.py",
+        old=(
+            "    if cfg.path is None:\n"
+            "        return None, (\n"
+            '            f"no server config file found'
+        ),
+        new=(
+            "    if cfg.path is None or not any(r.name == name for r in cfg.repos):\n"
+            "        return None, (\n"
+            '            f"no server config file found'
+        ),
+        tests=(
+            "tests/test_token_grant_cli_m19.py::"
+            "test_gl23_c_a_repository_missing_from_a_read_config_keeps_its_refusal_word_for_word",
+        ),
+    ),
+    Mutant(
+        # 키가 있으면 값을 참 · 거짓으로 읽는다 — 권한을 읽지 못한 지금 서버의 `null` 이 거짓이
+        # 되어 `cannot go live` 줄이 붙는다(P6 6차 1)
+        name="m19-cli-null-can-release-is-false",
+        path="src/remote_ci_monitor/cli.py",
+        old=(
+            "    return (can if isinstance(can, bool) else None), "
+            "(why if isinstance(why, str) else None)\n"
+        ),
+        new=(
+            '    return (bool(can) if "can_release" in resp else None), '
+            "(why if isinstance(why, str) else None)\n"
+        ),
+        tests=(
+            "tests/test_token_grant_cli_m19.py::"
+            "test_gl17_a_server_that_could_not_read_the_right_gives_null_and_the_plan_reads_as_before",
+        ),
     ),
 )
 

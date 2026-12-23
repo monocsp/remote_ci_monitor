@@ -695,7 +695,16 @@ rcm release golive app --build-name 1.2.0 --platform both --plan
 rcm release golive app --build-name 1.2.0 --platform ios --confirm-build-number 185 --at 15:00
 #   golive #412 scheduled for 15:00 · start by 16:00 · build 1.2.0 · ios 185
 #   follow: rcm wait --job 412 · cancel: rcm cancel 412
+
+# the same plan from a client token that has no grant: the last line says so, and no next: line
+rcm release golive app --build-name 1.2.0 --platform both --plan
+#   this token cannot go live: alice has no release grant for app — on the server: rcm token grant alice release --repo app
+rcm token grant alice release --repo app                   # on the server: alice may now go live for app
 ```
+
+When a withdrawn right closes the last attempt, a local lane leaves no artifact bundle for it,
+while a remote worker's uploaded bundle stays. The job's log and its `cancelled` state are there
+either way.
 
 `POST /jobs` (and so `rcm run`) refuses the `golive` preset's `mode = release` from every token
 with 409 `release_route_required` — that path would skip the gate. A submitted draft takes
@@ -1477,6 +1486,36 @@ Git mirrors are never pruned.
   `notify failures N` badge (hidden at 0). The count lives in the server's
   memory, so a restart sets it back to 0 — the server log keeps each failure
   (`notify <rule> #<job>: exit 1`).
+
+  There is no notification when a go-live is booked or starts: `on` takes final states and
+  `irreversible_hold` only, so a go-live is announced when it ends. Both `golive` modes run the
+  same preset, and the hook tells a release from a plan by `RCM_INPUTS`. `RCM_REQUESTER` is
+  `store:<token>`, the token that asked for it:
+
+  ```toml
+  [[notify]]
+  name = "go-live"
+  presets = ["release-golive"]
+  argv = ["/usr/local/bin/golive-notify"]
+  ```
+
+  ```sh
+  #!/bin/sh
+  # RCM_INPUTS is the job's inputs as JSON with sorted keys; a release has "mode": "release"
+  case "$RCM_INPUTS" in
+    *'"mode": "release"'*) ;;
+    *) exit 0 ;;                                   # a plan: nothing to announce
+  esac
+  # your chat's incoming webhook; a non-zero exit counts as a notify failure
+  curl -fsS --data-urlencode "text=go-live #$RCM_JOB_ID $RCM_STATE ($RCM_REQUESTER)" \
+    https://chat.example.invalid/hooks/golive
+  ```
+
+  The server throws a hook's output away, so the hook sends the message itself, as `curl` does
+  here; a `url` rule, above, POSTs the job as JSON instead. `rcm reload` refuses a changed
+  `[[notify]]` and keeps the old rules: restart the server to apply it. A go-live that
+  `rcm token revoke-grant` or `rcm token revoke` cancelled is announced when the running server
+  notices it, about 10 seconds later.
 - **Job links** — `RCM_URL`, the `url` in the webhook body and the job URL `rcm run` prints start
   with `[server] public_url` when it is set. Without it the server picks an address another
   computer can open, never `0.0.0.0`:
