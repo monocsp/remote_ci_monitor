@@ -3971,6 +3971,28 @@ def test_gl25_without_the_grant_the_button_stays_off_with_its_reason_in_both_lan
                 width = c.eval("document.documentElement.clientWidth")
                 assert width == 390, f"viewport is {width}px wide"
                 assert c.eval("document.documentElement.scrollWidth") <= width, lang
+                # 저장소 이름이 길어도(끊을 자리 없는 50자) 이유 줄이 제 칸을 넘지 않는다(M19
+                # 가장자리 점검 4). 같은 줄에 같은 문장을 그 이름으로 다시 쓰고, 이유 줄부터
+                # 영역까지 넘치는 칸이 없는지 본다
+                long_repo = "warehouse_workflow_monitor_mobile_marketplace_web1"
+                assert len(long_repo) == 50
+                long_why = json.dumps({"repo": long_repo})
+                c.eval(
+                    _q(WHY, ".textContent = ")
+                    + f"rcmI18n.t({json.dumps(lang)}, 'golive.why.grant', {long_why})"
+                )
+                assert long_repo in c.eval(_q(WHY, ".textContent")), lang
+                assert c.eval("document.documentElement.scrollWidth") <= width, (lang, "long repo")
+                overflow = c.eval(
+                    "(() => { const out = []; const top = "
+                    + _q(GOLIVE)
+                    + "; let e = "
+                    + _q(WHY)
+                    + "; while (e) { if (e.scrollWidth > e.clientWidth) out.push([e.className,"
+                    " e.scrollWidth, e.clientWidth]); if (e === top) break; e = e.parentElement; }"
+                    " return out; })()"
+                )
+                assert overflow == [], (lang, overflow)
                 page = c.eval("document.documentElement.outerHTML")
                 assert srv.tokens["alice"] not in page and srv.tokens["macbook"] not in page
                 assert c.page_errors() == []
