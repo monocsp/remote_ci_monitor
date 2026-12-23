@@ -162,6 +162,7 @@ cargo 의 대상 폴더(`CARGO_TARGET_DIR`)는 동시에 도는 자리(`-j` 의 
      + PR C 의 `m19-web-403-drops-token`: 웹의 출시 예약 영역이 403 에도 토큰을 지움(node)
      + PR C 가장자리 점검의 `m19-web-whoami-release-opens`: whoami `release` 를 열린 쪽으로
      읽음(node) · `m19-web-401-keeps-late-whoami`: 401 로 잊은 토큰을 늦은 whoami 가 되살림
+     + PR C 빈틈 재확인의 `m19-web-moved-keeps-old-name`: 옮겨 온 토큰 곁에 앞 토큰의 이름이 남음
   M5o A — `m5o-*` 셋: 합류자 이름 검사 제거 · 업로드 중 치움 · 취소를 닫는 길이 새 잡 번호를
      잊음 (`docs/m5o-workplan.md` §7.2 · `docs/m5o-test-scenarios-a.md`)
   M5o B — `failure-summary-remote-old-text`(원격 finish 만 옛 `exit 1`) ·
@@ -33719,6 +33720,22 @@ MUTANTS = (
         tests=(
             "tests/test_web_browser.py::"
             "test_gl26_e_a_late_whoami_does_not_bring_back_a_token_a_401_forgot",
+        ),
+        needs_chrome=True,
+    ),
+    Mutant(
+        # 옮겨 온 토큰을 받을 때 앞 토큰의 이름 · 거부 표시를 지우지 않는다 — 확인이 날고 있는
+        # 동안, 실패한 뒤에도 토큰 단추가 앞 토큰의 이름을 말한다(M19 빈틈 재확인 2)
+        name="m19-web-moved-keeps-old-name",
+        path="src/remote_ci_monitor/web/app.js",
+        old=(
+            "      state.me = null; state.tokenBad = false; state.routing = null;"
+            "   // mutcheck: m19-web-moved-keeps-old-name\n"
+        ),
+        new="      // mutcheck: m19-web-moved-keeps-old-name\n",
+        tests=(
+            "tests/test_web_browser.py::"
+            "test_gl26_d_a_moved_token_closes_the_button_before_its_check_and_after_a_failed_one",
         ),
         needs_chrome=True,
     ),
