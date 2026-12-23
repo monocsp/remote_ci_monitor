@@ -181,14 +181,24 @@ def test_gl42_the_token_rows_carry_grant_and_revoke_grant_in_both_languages():
     assert "`grant`" in text and "`revoke-grant`" in text
     # 「그 토큰의 시작 전 출시 잡 모두」는 `revoke` 만, `revoke-grant` 는 그 저장소에서 그 grant 로
     # 건 것만(GL11 · configuration.md 「Who can go live」) — P3 2라운드 -a #2 · -b #1
-    assert "`revoke` cancels every go-live job of that token that has not started." in text
+    # batch-7 — A 가 합쳐진 뒤 `revoke` 는 그 토큰으로 로그인한 브라우저들이 건 예약도 닫는다
+    # (configuration.md 「Who can go live」 · CHANGELOG #404)
+    assert (
+        "`revoke` cancels every go-live job that has not started and that the token, or a "
+        "browser signed in with it, booked." in text
+    )
+    assert "`revoke` cancels every go-live job of that token that has not started." not in text
     assert (
         "`revoke-grant` cancels the go-live jobs booked with that grant in that repository that "
         "have not started." in text
     )
     assert "`revoke` and `revoke-grant` cancel that token's go-live jobs" not in text
     ko_text = flat(ko[1])
-    assert "`revoke` 는 그 토큰의 시작 전 출시 예약을 모두 취소한다." in ko_text
+    assert (
+        "`revoke` 는 그 토큰이나 그 토큰으로 로그인한 브라우저가 건 시작 전 출시 예약을 모두 "
+        "취소한다." in ko_text
+    )
+    assert "`revoke` 는 그 토큰의 시작 전 출시 예약을 모두 취소한다." not in ko_text
     assert (
         "`revoke-grant` 는 그 저장소에서 그 출시 권한으로 건 시작 전 출시 예약만 취소한다."
         in ko_text
@@ -231,6 +241,8 @@ def test_gl42_the_token_rows_say_what_revoke_prints_and_what_already_granted_add
         "Both print on stderr the jobs they cancelled (`cancelled go-live job(s) #N (not "
         "started)`) and one line for each running job they left (`still running: #N — rcm "
         "cancel N stops it`), and exit **0**.",
+        # batch-7 — 남겨 둔 도는 잡은 75 로 끝나도 다음 시도가 없다(CHANGELOG #404)
+        "A running job they left gets no next attempt: when it exits 75, it ends `cancelled`.",
         "When the token already had the grant, or had it for an older `url` of the repository "
         "(`granted … again`), `grant` adds a line: if you changed the config and the server "
         "still refuses the release, the server has not re-read it, so run `rcm reload`.",
@@ -242,6 +254,7 @@ def test_gl42_the_token_rows_say_what_revoke_prints_and_what_already_granted_add
         "두 명령 모두 취소한 잡을 stderr 에 `cancelled go-live job(s) #N (not started)` 로 찍고, "
         "남겨 둔 도는 잡마다 `still running: #N — rcm cancel N stops it` 한 줄을 찍은 뒤 **0** "
         "으로 끝난다.",
+        "남겨 둔 도는 잡은 75 로 끝나도 다음 시도를 받지 않고 `cancelled` 로 끝난다.",
         "토큰에 출시 권한이 이미 있었거나 그 저장소의 예전 `url` 로 받은 권한이 있었으면"
         "(`granted … again`) `grant` 는 한 줄을 더 찍는다. 설정을 바꿨는데도 서버가 출시를 "
         "거절한다면 서버가 그 설정을 아직 다시 읽지 않은 것이니 `rcm reload` 를 돌리라는 줄이다.",
@@ -314,8 +327,20 @@ def test_gl42_operating_says_what_restore_revoke_and_replace_do_to_releases():
     )
     start = ops.index("**Removing a device or revoking its token?**")
     revoke = flat(ops[start : ops.index("**After you remove a worker.**", start)])
-    assert "cancels the go-live jobs that token booked and that have not started" in revoke
-    assert "ends the token at once and does nothing else" not in revoke
+    # batch-7 — A 가 합쳐진 뒤 폐기는 브라우저 후손의 예약과 읽을 수 없는 권한의 예약도 닫고,
+    # 도는 잡은 75 뒤에 다음 시도를 받지 않는다
+    # (configuration.md 「Who can go live」 · CHANGELOG #404)
+    for words in (
+        "`rcm token revoke` ends the token at once. It cancels the go-live jobs that have not "
+        "started and that the token, or a browser signed in with it, booked, and any go-live job "
+        "that has not started whose recorded right the server cannot read.",
+        "A go-live job of theirs that is already running is left to finish, but when it exits 75 "
+        "it gets no next attempt and ends `cancelled`.",
+        "Revoking cancels no other job.",
+    ):
+        assert words in revoke, words
+    assert "cancels the go-live jobs that token booked and that have not started" not in revoke
+    assert "does nothing else" not in revoke
 
 
 def test_gl42_the_notify_example_is_the_one_gl27_runs():
@@ -429,6 +454,12 @@ def test_gl42_the_changelog_b_lines_say_both_nulls_and_the_renewed_reload_line()
         "When the token already has the grant, or had it for an older `url` of the repository, "
         "`grant` adds a line: if you changed the config and the server still refuses the "
         "release, the server has not re-read it, so run `rcm reload`." in log
+    )
+    # batch-7 — `still running` 줄로 남긴 잡은 75 뒤에 다음 시도가 없다(A 의 #404 항목과 같은 사실)
+    assert (
+        "Withdrawing or revoking prints the go-live jobs it cancelled and each running one it "
+        "left, with `rcm cancel N` to stop it; a running one it left gets no next attempt when it "
+        "exits 75." in log
     )
 
 

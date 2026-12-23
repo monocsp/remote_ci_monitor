@@ -2319,8 +2319,11 @@ it, with all six digits, and put the numbers of `jobs` and `targeted` of that de
 | 409 `device_changed` | the name was paired again, or it has a job you did not list. Nothing was changed; `device` in the answer is the device as it is now. One case differs, and `error` says so: the name was paired again after the removal had begun. Then the new connection is not removed, but jobs of the earlier one may already be cancelled |
 | 503 `database_busy` | the server could not write just then. Nothing was changed; send the request again |
 
-**Removing a device or revoking its token?** `rcm token revoke` ends the token at once and
-cancels the go-live jobs that token booked and that have not started; it does nothing else. The
+**Removing a device or revoking its token?** `rcm token revoke` ends the token at once. It
+cancels the go-live jobs that have not started and that the token, or a browser signed in with it,
+booked, and any go-live job that has not started whose recorded right the server cannot read. A
+go-live job of theirs that is already running is left to finish, but when it exits 75 it gets no
+next attempt and ends `cancelled`. Revoking cancels no other job. The
 worker can no longer hear a cancel, so its running jobs go on. The server closes
 them as `lost` after the disconnect grace, and the device stays in the list as `revoked` until it is
 removed or has been quiet for 7 days. Use it when a token leaked and must stop working now. Remove
