@@ -181,6 +181,19 @@ describe("Korean — particles follow the name, sentences end in 합쇼체 (#255
     assert.match(text, /니다\.$/);
     assert.doesNotMatch(text, /admin/);
   });
+  test("the 409 role_not_configured toast is in the page's language and names the role (M19 P3 r1)", () => {
+    // 서버 본문의 인자는 `role` 하나다(server.py `_role_preset` · `_golive_refusal`)
+    assert.ok(I18N.has("error.role_not_configured"));
+    const ko = I18N.t("ko", "error.role_not_configured", { role: "golive" });
+    assert.match(ko, /golive 역할/);
+    assert.match(ko, /profile\.presets\.golive/);
+    assert.match(ko, /니다\.$/);
+    assert.doesNotMatch(ko, /names a preset|is empty/);
+    assert.match(I18N.t("en", "error.role_not_configured", { role: "golive" }), /golive role/);
+    // 본문에 role 이 없어도 빈 자리를 말하지 않는다
+    ["en", "ko"].forEach((lang) =>
+      assert.doesNotMatch(I18N.t(lang, "error.role_not_configured", {}), /undefined|null/, lang));
+  });
   test("#N takes 가 after the number, never a fixed 이 (#255 재검증 P3)", () => {
     const a = { id: 12, n: 30, state: "failed", detail: "iOS" };
     assert.match(I18N.t("ko", "golive.plan.no_doc", a), /작업 #12가 /);

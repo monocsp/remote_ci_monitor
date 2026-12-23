@@ -3520,6 +3520,12 @@ GOLIVE_STUB_JS = r"""
   window.rcmStoreApi.golive = (name, body) => {
     window.rcmGoliveCalls.push(body);
     const id = next++;
+    if (window.rcmGoliveRole409) {
+      // 역할이 비었거나 없는 프리셋을 가리킨 서버의 답(server.py `_role_preset` 과 같은 모양)
+      return Promise.resolve({ ok: false, status: 409, body: {
+        error: "profile.presets.golive is empty or names a preset that does not exist",
+        code: "role_not_configured", error_code: "role_not_configured", role: "golive" } });
+    }
     if (body.mode === "plan") {
       window.rcmRelease.golive.plan = { job_id: id, state: "succeeded", stale: false,
         age_seconds: 1, build_name: "1.0.2",
@@ -3998,6 +4004,15 @@ def test_gl26_a_403_keeps_the_sign_in_and_a_changed_token_closes_the_button_befo
             assert c.eval("localStorage.getItem('rcm.token')") == srv.tokens["macbook"]
             assert c.eval(_q("#tok-btn", ".classList.contains('bad')")) is False
             assert "macbook" in c.eval(_q("#tok-btn", ".textContent"))
+            # 역할이 어긋난 서버의 409 `role_not_configured` 도 화면의 언어로 말한다. 영역을 닫았다
+            # 다시 열면 plan 을 보내고, 스텁이 서버의 `_role_preset` 과 같은 본문으로 거절한다
+            c.eval("window.rcmGoliveRole409 = true")
+            c.eval(_q(f"{GOLIVE} [data-golive='close']", ".click()"))
+            c.eval(_q(f"{GOLIVE} [data-golive='open']", ".click()"))
+            role_ko = json.dumps("golive 역할")
+            _wait(c, _q("#toast", ".textContent") + f".indexOf({role_ko}) >= 0")
+            assert "names a preset" not in c.eval(_q("#toast", ".textContent"))
+            c.eval("window.rcmGoliveRole409 = false")
             # (b) 다시 준 grant 로 새로 연 뒤, 다른 탭이 토큰을 바꾼다 — 그 확인은 붙잡혀 있다
             srv.store.grant_release(
                 "macbook", "app", release_url_sha256(GRANT_URL), datetime.now(UTC)
