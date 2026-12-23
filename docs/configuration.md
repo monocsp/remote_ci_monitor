@@ -653,10 +653,12 @@ token gets 403 `release_grant_required`, with `repo` and `token` (the token's na
 A grant is for one repository by its exact name and for the `url` configured when it was given:
 after you change that repository's `url` and reload, grant it again. It opens `mode = release`
 and nothing else, so every other admin route stays closed to that token. `rcm token
-revoke-grant <name> release --repo <repo>` withdraws it. Withdrawing a grant, revoking the token
-(`rcm token revoke`, or removing the device) and pairing the device again with `rcm pair
---replace` (which also deletes the token's grants) cancel that token's go-live jobs that have not
-started: booked, queued, or a next attempt waiting after exit 75. They end `cancelled` with
+revoke-grant <name> release --repo <repo>` withdraws it. Withdrawing a grant cancels the go-live
+jobs booked with that grant, for that repository only, that have not started: booked, queued, or
+a next attempt waiting after exit 75. Revoking the token (`rcm token revoke`, or removing the
+device) and pairing the device again with `rcm pair --replace` (which also deletes the token's
+grants) cancel every go-live job booked with that token's right that has not started, whatever
+the repository. Jobs a browser token booked count as its client's. They end `cancelled` with
 `cancelled_by` `release-right-withdrawn`. A go-live job that is already running is left to
 finish; when it exits 75 it gets no next attempt and ends `cancelled` with the summary
 `release_right_withdrawn`. Revoking an admin token does the same to the go-live jobs it booked.

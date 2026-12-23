@@ -95,11 +95,14 @@ def test_in126_a_ticket_is_worth_one_token_and_only_once(ls):
     status, doc = exchange(ls, t)
     assert status == 200 and set(doc) == {"token", "name"}, doc
     assert doc["name"] == "macmini-web"
-    me = whoami(ls, doc["token"])[1]  # M19 — `release` 는 시험 서버의 설정을 따른다
-    assert {k: me[k] for k in ("name", "admin", "kind")} == {
+    # M19 — admin 의 `release` 는 설정에서 golive 역할이 있는 저장소들이다. 이 시험 서버의 `app` 은
+    # 출시 프로파일이 없으므로 빈 배열이다
+    assert [r.name for r in ls.cfg.repos if r.release is not None] == []
+    assert whoami(ls, doc["token"])[1] == {
         "name": "macmini-web",
         "admin": True,
         "kind": "admin",
+        "release": [],
     }
     # (b) 같은 표를 다시 — 403 이고 답은 하나뿐이다
     assert exchange(ls, t) == BAD
