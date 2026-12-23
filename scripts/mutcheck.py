@@ -37142,10 +37142,22 @@ MUTANTS = (
         # WM40 이 같은 부팅 시각에서도 통과한다(R5 F)
         name="m17-live-boot-time-not-compared",
         path="scripts/acceptance/m17_pr7_live.sh",
-        old='    elif [ "$now_boot" = "$BOOT0" ]; then\n',
+        old='    elif same_boot "$BOOT0" "$now_boot"; then\n',
         new="    elif false; then\n",
         tests=(
             "tests/test_m17_pr7_live_script.py::test_r5f_a_server_that_answers_on_the_same_boot_is_not_a_reboot_pass",
+        ),
+    ),
+    Mutant(
+        # 부팅 시각을 글자로 견준다 — 같은 부팅에서 소수점 아래만 다른 값이 재부팅으로 읽힌다
+        # (2026-12-23 실기: 재부팅하지 않은 PC 가 WM40 PASS 를 받았다)
+        name="m17-live-boot-time-compared-as-text",
+        path="scripts/acceptance/m17_pr7_live.sh",
+        old='    elif same_boot "$BOOT0" "$now_boot"; then\n',
+        new='    elif [ "$now_boot" = "$BOOT0" ]; then\n',
+        tests=(
+            "tests/test_m17_pr7_live_script.py::"
+            "test_r5f_a_boot_time_that_differs_by_a_fraction_of_a_second_is_the_same_boot",
         ),
     ),
     Mutant(
