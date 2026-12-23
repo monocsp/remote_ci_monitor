@@ -33693,6 +33693,25 @@ MUTANTS = (
         ),
     ),
     Mutant(
+        # 권한을 거둘 때 도는 출시 잡에 표시를 남기지 않는다 — 거둔 뒤 같은 브라우저가 다시
+        # 로그인하거나 같은 권한을 다시 주면 75 뒤 다음 시도가 생겨 나중에 출시된다(batch-6 §4.1)
+        name="m19-withdraw-no-mark",
+        path="src/remote_ci_monitor/store.py",
+        old=(
+            '                    if auth.get("via") != RELEASE_VIA_WITHDRAWN:'
+            "  # mutcheck: m19-withdraw-no-mark\n"
+        ),
+        new="                    if False:\n",
+        tests=(
+            "tests/test_release_grant_m19.py::"
+            "test_a_browser_that_signs_in_again_after_its_revoke_gets_no_next_attempt",
+            "tests/test_release_grant_m19.py::"
+            "test_a_browser_name_replaced_by_a_pairing_gets_no_next_attempt",
+            "tests/test_release_grant_m19.py::"
+            "test_a_grant_given_again_after_its_withdrawal_gives_no_next_attempt",
+        ),
+    ),
+    Mutant(
         # plan 답이 권한 읽기의 예외를 감싸지 않는다 — plan 잡은 들어갔는데 500 이 나간다
         # (P5 가장자리 점검)
         name="m19-plan-unknown-right-raises",
