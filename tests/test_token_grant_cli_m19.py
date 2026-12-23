@@ -450,6 +450,30 @@ def test_gl22_add_with_release_that_fails_leaves_no_token(cg, capsys):
     assert "x3" not in names and "x4" not in names
 
 
+def test_grant_and_add_release_without_a_config_file_say_no_config_was_read(cg, capsys):
+    """P3 3라운드 -b #3 — `--data-dir` 만 주고 설정 파일을 찾지 못한 `grant` · `add --release` 는
+    읽지 않은 설정에 대해 「그 저장소가 없다」고 말하지 않는다. 서버 설정 파일을 찾지 못했다는
+    것과 `--config` 를 말하는 한 줄, 종료 2 다. `list` 의 같은 경우(`_grant_cells`)와 맞춘다."""
+    tokens, grants = cg.tokens_table(), cg.grants()
+    data_dir = str(cg.cfg.data_dir)
+    for argv in (
+        ["grant", "alice", "release", "--repo", "app"],
+        ["add", "x5", "--release", "app"],
+    ):
+        code, out, err = run(capsys, ["token", "--data-dir", data_dir, *argv])
+        assert_one_reason(code, out, err)
+        assert out == "", (argv, out)
+        assert err.strip() == "rcm: " + NO_CONFIG_LINE.format(repo="app"), (argv, err)
+    assert cg.tokens_table() == tokens and cg.grants() == grants
+
+
+#: 설정 파일 없이 돈 `grant` · `add --release` 의 거절 줄(`rcm: ` 뒤)
+NO_CONFIG_LINE = (
+    "no server config file found, so repository '{repo}' cannot be checked — "
+    "give it with rcm token --config PATH"
+)
+
+
 def test_gl22_grant_is_refused_during_a_handover(cg, capsys):
     from remote_ci_monitor.handover import marker_path
 
