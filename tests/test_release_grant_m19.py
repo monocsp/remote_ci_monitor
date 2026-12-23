@@ -1534,6 +1534,49 @@ def test_the_mailbox_drain_announces_jobs_closed_outside_the_server_once(gl):
     assert gl.app._drain_closed_by_cli() == []  # 한 번만 알린다
 
 
+def test_the_mailbox_drain_keeps_going_past_a_job_whose_announcement_fails(gl):
+    """결정 806 · P3 1라운드 — 잡마다 알리고 그 잡의 행만 지운다. 한 잡의 알림이 예외를 내도 다른
+    잡은 알려지고 지워지며, 알린 잡을 다음 바퀴에 다시 알리지 않는다. 실패한 잡의 행은 남아 다음
+    바퀴가 다시 해 본다(빠지지 않는다)."""
+    ids = []
+    for n in (1, 2, 3):
+        gl.plan_for(f"1.0.{n}")
+        status, body = gl.release("macbook", build_name=f"1.0.{n}", start_in_seconds=600)
+        assert status == 201, body
+        ids.append(body["job_id"])
+    other = Store(gl.cfg.data_dir / "rcm.sqlite3")
+    try:
+        assert other.revoke_release_grant("macbook", "app", NOW).cancelled == tuple(ids)
+    finally:
+        other.close()
+    assert mailbox(gl.store) == {box(j) for j in ids}
+    bad = ids[0]
+    announced: list[int] = []
+    real = gl.app._publish_job
+
+    def publish(job, job_id):
+        if job_id == bad:
+            raise RuntimeError("notify hook exploded")
+        announced.append(job_id)
+        real(job, job_id)
+
+    gl.app._publish_job = publish
+    try:
+        got = gl.app._drain_closed_by_cli()
+    except RuntimeError as e:  # 한 잡의 예외가 바퀴 전체를 멈추면 여기로 온다
+        got = f"raised: {e}"
+    assert got == ids[1:]
+    assert announced == ids[1:]
+    assert mailbox(gl.store) == {box(bad)}  # 실패한 잡의 행만 남는다
+    assert "closed jobs" in (gl.app._last_error or "")  # 조용히 빠지지 않는다
+    gl.app._publish_job = real
+    announced.clear()
+    gl.app._publish_job = lambda job, job_id: (announced.append(job_id), real(job, job_id))
+    assert gl.app._drain_closed_by_cli() == [bad]
+    assert announced == [bad]  # 이미 알린 잡은 다시 알리지 않는다
+    assert mailbox(gl.store) == set()
+
+
 def test_gl30_pairing_makes_no_grant_row_and_a_replace_drops_one(tmp_path):
     """GL30 짝짓기 갈래 — 진짜 교환 길(`POST /pair` → `POST /pair/exchange`)이다. 처음 짝지을 때
     grant 행이 생기지 않고, `--replace` 교환은 그 이름의 grant 행을 지운다(결정 795). 회귀 잠금

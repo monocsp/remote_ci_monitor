@@ -1115,12 +1115,22 @@ class App(
     def _drain_closed_by_cli(self) -> list[int]:
         """우편함(`closed_by_cli:<잡>`)을 비운다(M19 결정 806) — 잡마다 `_publish_job` 을 불러
         SSE `job_finished` 와 `[[notify]]` 를 낸 뒤 그 행을 지운다. 알린 번호들을 돌려준다.
-        알리기 전에 죽으면 행이 남아 다음 바퀴가 다시 알린다(한 번 이상, 빠지지는 않는다)."""
-        pending = self.store.closed_by_cli_pending()
-        for job_id in pending:
-            self._publish_job(None, job_id)
-        self.store.clear_closed_by_cli(pending)
-        return pending
+
+        잡마다 알리고 그 잡의 행만 지운다. 한 잡의 알림이 예외를 내면 그 잡의 행은 남겨 다음 바퀴가
+        다시 해 보고(한 번 이상, 빠지지는 않는다) 다른 잡은 막히지 않는다. 알린 잡의 행은 바로
+        지우므로 다음 바퀴가 다시 알리지 않는다. 지우기 전에 죽으면 그 잡 하나만 다시 알린다."""
+        announced: list[int] = []
+        for job_id in self.store.closed_by_cli_pending():
+            try:
+                self._publish_job(None, job_id)
+            except Exception as e:  # noqa: BLE001
+                self.record_error(
+                    f"closed jobs: #{job_id}: {type(e).__name__}", detail=_safe(str(e))
+                )
+                continue
+            self.store.clear_closed_by_cli([job_id])
+            announced.append(job_id)
+        return announced
 
     def tick_schedule(self, now: datetime | None = None) -> tuple[list[int], list[int]]:
         """예약의 주기 판정(M5s §4.1 · §4.7) — 5초 루프가 부른다. `(expired, promoted)`.
