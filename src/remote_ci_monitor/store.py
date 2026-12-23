@@ -5578,10 +5578,12 @@ class Store:
         먼저 읽고, 찾은 행이 있을 때만 쓴다 — grant 도 잡도 없으면 쓰기 문장이 하나도 없다.
 
         토큰 하나를 폐기하는 훑기(`repo` · `via` 없이 부른다 — `revoke_token`, 기기 삭제,
-        `pair --replace`)는 권한 주인이 그 토큰인 잡에 더해 **그 토큰이 직접 건 잡**(요청자 이름
-        `requester_name`)도 닫는다(결정 794 「그 토큰이 건」). 브라우저 토큰이 건 잡의 holder 는
-        뿌리라서 holder 만 보면 그 브라우저 토큰의 폐기가 아무것도 닫지 못한다. 형제 브라우저
-        토큰이나 뿌리가 건 잡은 그대로다. grant 하나를 거두는 훑기의 범위는 바뀌지 않는다.
+        `pair --replace`)는 권한 주인이 그 토큰인 잡에 더해 **그 토큰이나 그 브라우저 후손이 건
+        잡**(요청자 이름 `requester_name`, `_requested_under_tx`)도 닫는다(결정 794 「그 토큰(과
+        브라우저 후손)이 건」). 브라우저 토큰이 건 잡의 holder 는 뿌리라서 holder 만 보면 가운데
+        브라우저 토큰의 폐기가 아무것도 닫지 못한다. 형제 브라우저 토큰이나 뿌리가 건 잡은
+        그대로다. grant 하나를 거두는 훑기는 이 갈래를 타지 않는다(`whole_token`) — 사슬이 끊긴
+        잡을 닫는 닫힌 쪽 규칙이 남의 잡까지 넓히지 않게, 범위가 그대로다(GL46).
 
         `release_auth` 를 읽을 수 없는 시작 전 잡(`_readable_release_auth` 가 None)은 holder ·
         repo · via 와 상관없이 닫고 `cancelled` 에 넣는다(명세에 없는 닫힌 쪽 규칙, P3 2라운드
@@ -5616,7 +5618,8 @@ class Store:
                 if started:
                     continue
             else:
-                asked = whole_token and row["requester_name"] == holder
+                asker = row["requester_name"]
+                asked = whole_token and self._requested_under_tx(conn, asker, holder)
                 held = auth["holder"] == holder or asked  # mutcheck: m19-revoke-skips-own-bookings
                 mine = held and repo in (None, auth.get("repo"))
                 if not mine:  # mutcheck: m19-withdraw-ignores-holder
@@ -5638,6 +5641,43 @@ class Store:
             cancelled.append(int(row["id"]))
         self._note_closed_by_cli_tx(conn, cancelled, RELEASE_WITHDRAWN_BY, now)
         return Withdrawal(tuple(cancelled), tuple(running))
+
+    @staticmethod
+    def _requested_under_tx(conn: sqlite3.Connection, requester: Any, name: str) -> bool:
+        """요청 토큰 `requester` 가 `name` 이거나 `name` 의 브라우저 후손인가(결정 794).
+
+        `login_parent:` 사슬을 이름으로 올라간다. 폐기 여부와 sha256 은 보지 않는다 — 폐기하는
+        훑기는 막 폐기한 토큰을, 그리고 먼저 폐기된 가운데 토큰을 지나서도 따라가야 한다. 이름은
+        폐기된 뒤에도 그 행이 점유하므로(F1) 이름으로 따라가도 다른 토큰으로 새지 않는다. 뿌리
+        (표시가 없거나 짝지은 토큰, `_release_root` 와 같은 정의)에 닿으면 거기서 멈춘다.
+
+        사슬을 끝까지 따라가지 못하면(요청자를 읽을 수 없음 · 행 없음 · 표시를 읽을 수 없음 ·
+        `LOGIN_PARENT_DEPTH` 를 넘음) 참이다 — 뿌리를 정하지 못한 잡을 닫는 판 28 채우기
+        (`_backfill_release_auth_tx`)와 같은 닫힌 쪽이다."""
+        if not isinstance(requester, str):
+            return True
+        current = requester
+        for depth in range(LOGIN_PARENT_DEPTH + 1):
+            if current == name:
+                return True
+            row = conn.execute("SELECT pair_id FROM tokens WHERE name=?", (current,)).fetchone()
+            if row is None:
+                return True
+            mark = conn.execute(
+                "SELECT value FROM server_state WHERE key=?", (LOGIN_PARENT_PREFIX + current,)
+            ).fetchone()
+            if mark is None or row["pair_id"] is not None:
+                return False
+            if depth >= LOGIN_PARENT_DEPTH:
+                return True
+            try:
+                parent = json.loads(mark["value"])["name"]
+            except (ValueError, KeyError, TypeError):
+                return True
+            if not isinstance(parent, str):
+                return True
+            current = parent  # mutcheck: m19-revoke-skips-descendants
+        return True
 
     def grant_release(self, name: str, repo: str, url_sha256: str, now: datetime) -> str:
         """`name` 토큰에 `repo` 의 release grant 를 준다(§4.5 표 · 결정 795 · 814) — 쓰기 하나.

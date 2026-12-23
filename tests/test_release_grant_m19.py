@@ -530,6 +530,82 @@ def test_removing_a_browser_device_cancels_the_bookings_it_made_itself(st):
     assert grants_of(st) == {("macbook", "app")}
 
 
+@pytest.mark.parametrize(
+    ("root", "via"), [("macbook", "grant"), ("boss", "admin")], ids=["client", "admin"]
+)
+def test_revoking_a_middle_browser_token_cancels_what_its_descendants_booked(st, root, via):
+    """batch-5 §4.1 · 결정 794 「그 토큰(과 브라우저 후손)」 — 뿌리 → `web1` → `web2` 사슬에서
+    가운데 `web1` 만 폐기하면 `web1` 과 그 후손 `web2` 가 건 시작 전 출시 잡을 닫는다. `web2` 의
+    잡은 요청자가 `web2`, holder 가 뿌리라서 「요청자 == 폐기하는 토큰」 만 보면 남는다. 뿌리가
+    직접 건 잡과 형제 `web1b` 가 건 잡은 그대로이고, `web2` 의 도는 잡은 `running` 으로 알린다."""
+    st.add_token(root, admin=root == "boss", now=T0)
+    if via == "grant":
+        st.grant_release(root, "app", url_hash(APP_URL), T0)
+    web1 = browser_of(st, root, f"{root}-web1")
+    web2 = browser_of(st, web1, f"{root}-web2")
+    sibling = browser_of(st, root, f"{root}-web1b")
+    auth = grant_auth(root, via=via)
+    by_web1 = make_job(st, web1, auth=auth, build_name="1.0.1")
+    by_web2 = make_job(st, web2, auth=auth, build_name="1.0.2")
+    running = make_job(st, web2, auth=auth, state="running", build_name="1.0.3")
+    by_root = make_job(st, root, auth=auth, build_name="1.0.4")
+    by_sibling = make_job(st, sibling, auth=auth, build_name="1.0.5")
+
+    done = st.revoke_token_report(web1, T0)
+
+    assert (done.cancelled, done.running) == ((by_web1, by_web2), (running,))
+    for jid in (by_web1, by_web2):
+        assert (row_of(st, jid)["state"], row_of(st, jid)["cancelled_by"]) == (
+            "cancelled",
+            WITHDRAWN,
+        )
+    assert row_of(st, running)["state"] == "running"
+    for jid in (by_root, by_sibling):
+        assert (row_of(st, jid)["state"], row_of(st, jid)["cancelled_by"]) == ("scheduled", None)
+    assert mailbox(st) == {box(by_web1), box(by_web2)}
+    assert grants_of(st) == ({(root, "app")} if via == "grant" else set())
+
+
+def test_revoking_a_browser_token_follows_an_already_revoked_middle_token(st):
+    """batch-5 §4.1 — 사슬 가운데에 이미 폐기된 토큰이 끼어 있어도 따라간다. `web2` 가 먼저
+    폐기된 뒤 `web1` 을 폐기하면 `web2` 아래 `web3` 이 건 예약도 닫힌다(`web1` 의 후손이다)."""
+    st.add_token("macbook", now=T0)
+    st.grant_release("macbook", "app", url_hash(APP_URL), T0)
+    web1 = browser_of(st, "macbook", "macbook-web1")
+    web2 = browser_of(st, web1, "macbook-web2")
+    web3 = browser_of(st, web2, "macbook-web3")
+    assert st.revoke_token(web2, T0) is True
+    by_web3 = make_job(st, web3, auth=grant_auth("macbook"), build_name="1.0.1")
+    by_root = make_job(st, "macbook", auth=grant_auth("macbook"), build_name="1.0.2")
+
+    done = st.revoke_token_report(web1, T0)
+
+    assert (done.cancelled, done.running) == ((by_web3,), ())
+    assert row_of(st, by_root)["state"] == "scheduled"
+
+
+def test_a_token_revoke_closes_a_booking_whose_login_chain_cannot_be_followed(st):
+    """batch-5 §4.1 — 사슬을 따라가다 끊기면(표시를 읽을 수 없다) 판 28 채우기와 같은 닫힌 쪽이다:
+    뿌리를 정하지 못한 시작 전 출시 잡은 토큰 하나를 폐기하는 훑기에서 닫힌다. grant 하나를
+    거두는 훑기(GL46)는 남의 그 잡을 보지 않는다."""
+    st.add_token("macbook", now=T0)
+    st.add_token("alice", now=T0)
+    st.grant_release("macbook", "app", url_hash(APP_URL), T0)
+    st.grant_release("alice", "app", url_hash(APP_URL), T0)
+    web = browser_of(st, "macbook", "macbook-web")
+    broken = make_job(st, web, auth=grant_auth("macbook"), build_name="1.0.1")
+    st._conn().execute(
+        "UPDATE server_state SET value='{not json' WHERE key=?", (LOGIN_PARENT_PREFIX + web,)
+    )
+
+    withdrawn = st.revoke_release_grant("alice", "app", T0)
+    assert withdrawn.cancelled == ()  # GL46 의 범위는 넓어지지 않는다
+    assert row_of(st, broken)["state"] == "scheduled"
+
+    done = st.revoke_token_report("alice", T0)
+    assert (done.cancelled, done.running) == ((broken,), ())
+
+
 #: 거두기 훑기가 만난 읽을 수 없는 출처 — `json.loads` 가 `TypeError` 를 내는 값은 표지 글자로 둔다
 UNREADABLE_AUTHS = {
     "not_json": "{not json",
