@@ -6226,6 +6226,7 @@
         state.release = null;   // 출시 권한도 새 토큰의 확인 전에는 모른다(M19 결정 809)
         dropTokenAnswer(); refreshComputer(true);   // 확인(시한 없음)이 끝나기를 기다리지 않고 새 토큰으로 바로 묻는다
         renderTokenButton(); render();
+        renderStore();   // 지운 권한을 화면에도 바로 낸다 — 확인을 기다리는 동안 출시 보내기가 켜진 채 남지 않는다
       }
       return verifyToken(tok, true).then(function (ok) {
         if (ok === true && hadOld && prev !== tok) {
@@ -6440,6 +6441,8 @@
         state.token = ev.newValue; state.tokenBad = false; state.me = null; state.admin = false; state.routing = null;
         state.release = null;   // 다른 탭의 토큰은 확인 전이다 — 앞 토큰의 출시 권한으로 보내기를 켜지 않는다(M19 결정 809)
         renderTokenButton();   // 확인이 끝나기 전에도 머리에 옛 이름이 남지 않는다(M12 PR3) — mutcheck: storage-token-change-keeps-old-name
+        // 지운 권한을 화면에도 바로 낸다 — 확인을 기다리는 동안 출시 보내기 · admin 단추가 켜진 채 남지 않는다
+        renderStore();
         if (state.token) {
           // 다른 탭이 토큰을 바꿨다 — 옛 토큰으로 안 컴퓨터는 확인이 끝나기 전에도 버린다(M12 §4.1.2 c)
           var other = state.hereFor !== state.token && !!state.here && state.here.how === "token";
@@ -8493,6 +8496,7 @@
     });
   }
   function storeAuthChanged() {
+    renderStore();   // 바뀐 권한(admin · 출시)을 다시 읽기 전에 지금 화면에 낸다 — 옛 권한의 단추가 켜진 채 남지 않는다
     if (!nearbyAdmin()) forgetNearbyWindows();   // 토큰을 잃었다 — 새 토큰에 옛 창 줄이 되살아나지 않게
     if (state.store.repo && state.view === "store") loadStore();
     renderNav();
