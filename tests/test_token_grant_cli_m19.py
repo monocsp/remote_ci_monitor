@@ -493,6 +493,21 @@ NO_CONFIG_LINE = (
 )
 
 
+def test_gl23_c_a_repository_missing_from_a_read_config_keeps_its_refusal_word_for_word(cg, capsys):
+    """P6 6차 3 — 설정 파일을 읽었고 그 저장소가 없을 때의 거절은 옛 글자 그대로다. 위의 설정
+    없음 갈래(`NO_CONFIG_LINE`)가 이쪽으로 번지면 이 시험이 빨개진다."""
+    tokens, grants = cg.tokens_table(), cg.grants()
+    for argv in (
+        ["grant", "alice", "release", "--repo", "ghost"],
+        ["add", "x6", "--release", "ghost"],
+    ):
+        code, out, err = token(capsys, cg, *argv)
+        assert_one_reason(code, out, err)
+        assert out == "", (argv, out)
+        assert err.strip() == "rcm: no repository named 'ghost' in the server config", (argv, err)
+    assert cg.tokens_table() == tokens and cg.grants() == grants
+
+
 def test_gl22_grant_is_refused_during_a_handover(cg, capsys):
     from remote_ci_monitor.handover import marker_path
 
@@ -1027,6 +1042,32 @@ def test_gl17_an_old_server_gives_null_and_the_plan_reads_as_before(old, capsys)
     assert not old.calls("GET", "/api/whoami")  # 모를 때는 이름을 읽지 않는다
 
 
+def test_gl17_a_server_that_could_not_read_the_right_gives_null_and_the_plan_reads_as_before(
+    old, capsys
+):
+    """P6 6차 1 — 지금 서버도 권한을 읽지 못하면 두 키를 `null` 로 준다(A 의 plan 갈래). 키가
+    있고 값이 `null` 인 답도 옛 서버(키 없음)와 같이 모름이다: `--json` 은 `null` 그대로, 사람
+    출력에 `cannot go live` 줄이 없고 `next:` 줄은 지금처럼 있으며 whoami 를 읽지 않는다."""
+    old.route(
+        "POST",
+        "/api/repos/app/release/golive",
+        {"job_id": 7, "state": "queued", "can_release": None, "can_release_why": None},
+        202,
+    )
+    code, out, err = run(capsys, [*PLAN_ARGV, "--json"])
+    assert code == 0, err
+    doc = json.loads(out)
+    assert (doc["can_release"], doc["can_release_why"]) == (None, None), doc
+    code, out, err = run(capsys, PLAN_ARGV)
+    assert code == 0, err
+    assert "cannot go live" not in out + err
+    assert said(out, "next:") == [
+        "next: rcm release golive app --build-name 1.0.1 --platform ios "
+        "--confirm-build-number 185 [--at HH:MM | --in 30m]"
+    ]
+    assert not old.calls("GET", "/api/whoami")
+
+
 def test_gl17_an_old_server_keeps_the_check_token_row(old, capsys):
     code, out, err = run(capsys, ["check"])
     assert row(out, "token") == ("ok", "alice"), out
@@ -1369,8 +1410,9 @@ def test_gap2_a_cancel_made_while_the_server_was_down_is_announced_once_after_it
     `claim_notification` 이 둘째를 막아 훅은 정확히 한 번이고 우편함 행은 비워진다.
 
     순서는 실제 서버와 같게 둔다. 시작 훑기가 끝난 뒤에 janitor 의 첫 바퀴가 돈다(실제로는 5초
-    뒤). 바퀴는 GL34 처럼 `stop.wait()` 횟수로 세고 진짜로 자지 않는다. 벽시계 상한은 실패를
-    빨리 보이려는 것뿐이다."""
+    뒤). janitor 의 `stop` 은 GL34 처럼 `RoundCounter` 로 바꿔 끼운다. `JANITOR_SECONDS` 를
+    0.05 로 줄였으므로 루프는 바퀴마다 0.05초씩 실제로 기다린다. 판정은 `deliver` 의 답과 훅
+    기록으로 하고 시각으로 하지 않는다. 벽시계 상한은 실패를 빨리 보이려는 것뿐이다."""
     import remote_ci_monitor.server as server_mod
 
     monkeypatch.setattr(server_mod, "JANITOR_SECONDS", 0.05)
