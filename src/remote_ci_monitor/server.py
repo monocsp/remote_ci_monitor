@@ -7788,9 +7788,11 @@ class Handler(HandoverHandlerMixin, ShelfHandlerMixin, BaseHTTPRequestHandler):
                 release = self.app.release_repos(t)
             except Exception as e:  # noqa: BLE001
                 # 미리 알기 칸 하나 때문에 로그인 확인이 500 이 되지 않는다. 배열은 언제나 있고
-                # 읽지 못하면 빈 배열이다(닫힌 쪽 — 문은 따로 다시 판정한다). 로그에는 `/api/here`
-                # 처럼 예외 종류만 적는다
-                self.app.log(f"api/whoami: could not read the release rights ({type(e).__name__})")
+                # 읽지 못하면 빈 배열이다(닫힌 쪽 — 문은 따로 다시 판정한다). `/api/here` 처럼
+                # 예외 종류만 적고, 운영자가 `last_error` 로도 보게 `record_error` 로 남긴다
+                self.app.record_error(
+                    f"api/whoami: could not read the release rights ({type(e).__name__})"
+                )
                 release = []
             self._send_json(200, {**doc, "release": release})
             return

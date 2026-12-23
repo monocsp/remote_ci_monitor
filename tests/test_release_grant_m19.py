@@ -1627,6 +1627,8 @@ def test_gl15_whoami_answers_200_with_an_empty_release_when_the_rights_cannot_be
         ), token
     assert any("whoami" in line and "OperationalError" in line for line in log), log
     assert all("database is locked" not in line for line in log)  # `/api/here` 처럼 종류만 적는다
+    # P3 2라운드 — 운영자가 `last_error` 로도 본다. 공개면이라 예외 종류만이다
+    assert gl.app._last_error == "api/whoami: could not read the release rights (OperationalError)"
 
 
 def test_gl33_the_plan_answer_says_whether_this_token_can_go_live(gl):
