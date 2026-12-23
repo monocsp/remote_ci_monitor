@@ -18,6 +18,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+import threading
 from datetime import timedelta
 from pathlib import Path
 
@@ -27,8 +28,9 @@ import remote_ci_monitor.cli as cli
 from fake_rcm_http import FakeRcm
 from home_isolation import isolated_home_env
 from remote_ci_monitor.client import Client, ClientError
-from remote_ci_monitor.config import parse_preset
+from remote_ci_monitor.config import parse_notify, parse_preset
 from remote_ci_monitor.core.model import Requester, RetryPolicy, Source
+from remote_ci_monitor.notify import Notifier
 from test_cli_check_m14 import health, preset, row, status
 from test_cli_m4 import run
 from test_cli_release import cli_home, use  # noqa: F401 — 픽스처
@@ -780,3 +782,148 @@ def test_gl36_check_shows_what_each_token_can_go_live_for(cg, monkeypatch, capsy
         codes.add(code)
         assert row(out, "token") == ("ok", detail), out
     assert len(codes) == 1, codes
+
+
+# ── [[notify]] 로 출시를 알리기(GL27) · 다른 프로세스의 취소가 알림에 닿기(GL34) ─────────────
+
+#: configuration.md 의 notify 예와 같은 값이다 — tests/test_docs_m19.py 의 GL42 가 문서와 견준다
+NOTIFY_EXAMPLE_PRESETS = ["release-golive"]
+#: 훅이 출시 잡만 고르는 글자. `RCM_INPUTS` 는 `json.dumps(inputs, sort_keys=True)` 라 콜론 뒤에
+#: 빈칸이 하나 있다
+RELEASE_MATCH = '"mode": "release"'
+
+
+def notifier_for(srv: CliGrantServer, rule: dict, run) -> Notifier:
+    srv.cfg.notify = (parse_notify(rule),)
+    return Notifier(srv.store, srv.cfg, srv.app.bus, now_fn=lambda: NOW, run=run)
+
+
+def test_gl27_a_notify_rule_on_the_golive_preset_tells_a_release_from_a_plan(cg):
+    calls: list[dict[str, str]] = []
+
+    def hook(argv, **kw):
+        calls.append(dict(kw["env"]))
+        return subprocess.CompletedProcess(argv, 0)
+
+    rule = {"name": "go-live", "presets": NOTIFY_EXAMPLE_PRESETS, "argv": ["/bin/true"]}
+    notifier = notifier_for(cg, rule, hook)
+    # plan 도 출시도 `macbook` 이 서버 라우트로 낸다 — 잡의 입력은 서버가 만든 그대로다
+    status, body = cg.golive(
+        {"mode": "plan", "build_name": "1.0.1", "platform": "both"}, token="macbook"
+    )
+    assert status == 202, body
+    plan_id = int(body["job_id"])
+    cg.finish_job(plan_id, plan_files(FRESH))
+    status, body = cg.release("macbook", build_name="1.0.1")
+    assert status == 202, body
+    release_id = int(body["job_id"])
+    cg.finish_job(release_id, None)
+    for job_id in (release_id, plan_id):
+        assert notifier.deliver(cg.store.get_job(job_id)) == 1
+        assert notifier.deliver(cg.store.get_job(job_id)) == 0  # 잡마다 한 번
+    release, plan = calls
+    assert release["RCM_JOB_ID"] == str(release_id) and plan["RCM_JOB_ID"] == str(plan_id)
+    assert release["RCM_REQUESTER"] == "store:macbook"
+    assert (release["RCM_STATE"], release["RCM_EVENT"]) == ("succeeded", "job_finished")
+    assert json.loads(release["RCM_INPUTS"])["mode"] == "release"
+    assert json.loads(plan["RCM_INPUTS"])["mode"] == "plan"
+    assert RELEASE_MATCH in release["RCM_INPUTS"] and RELEASE_MATCH not in plan["RCM_INPUTS"]
+
+
+def sse_job_stream(srv: CliGrantServer, job_id: int):
+    """`/jobs/N/events` 를 열고 `hello` 프레임까지 읽는다 — 그 뒤에 나는 사건은 이 연결이 받는다."""
+    import http.client
+
+    conn = http.client.HTTPConnection("127.0.0.1", srv.port, timeout=60)
+    conn.request(
+        "GET",
+        f"/jobs/{job_id}/events",
+        headers={"Accept": "text/event-stream", "Authorization": f"Bearer {srv.tokens['alice']}"},
+    )
+    resp = conn.getresponse()
+    assert resp.status == 200
+    assert next_event(resp)[0] == "hello"
+    return conn, resp
+
+
+def next_event(resp) -> tuple[str, dict]:
+    kind, data = "", {}
+    while True:
+        line = resp.readline()
+        assert line, "the event stream closed"
+        text = line.decode("utf-8").rstrip("\r\n")
+        if text.startswith("event:"):
+            kind = text.partition(":")[2].strip()
+        elif text.startswith("data:"):
+            data = json.loads(text.partition(":")[2])
+        elif text == "" and kind:
+            return kind, data
+
+
+@pytest.mark.slow
+def test_gl34_a_cancel_by_another_process_reaches_the_hook_and_the_stream_within_two_rounds(
+    cg, tmp_path
+):
+    # GL34 — 결정 806. CLI 는 서버 버스에 닿지 않는다. 우편함 행을 janitor 가 읽어 알린다.
+    hooked: list[dict[str, str]] = []
+    called = threading.Event()
+
+    def hook(argv, **kw):
+        hooked.append(dict(kw["env"]))
+        called.set()
+        return subprocess.CompletedProcess(argv, 0)
+
+    job_id = booking(cg, "macbook", "1.0.1")
+    rule = {"name": "cancelled", "on": ["cancelled"], "argv": ["/bin/true"]}
+    notifier = notifier_for(cg, rule, hook)
+    notifier.start()
+    conn, stream = sse_job_stream(cg, job_id)
+    try:
+        proc = token_proc(cg, tmp_path, "revoke-grant", "macbook", "release", "--repo", "app")
+        assert proc.returncode == 0, proc.stderr
+        assert f"#{job_id}" in proc.stderr
+        assert cg.store.get_job(job_id).state == "cancelled"
+        assert hooked == []  # CLI 프로세스는 알리지 못한다 — 서버의 바퀴가 알린다
+        # janitor 한 바퀴가 부르는 것을 그대로 두 번까지 — 시계 대신 바퀴를 센다
+        rounds = [cg.app._drain_closed_by_cli() for _ in range(2)]
+        assert rounds == [[job_id], []], rounds
+        assert called.wait(60), "the cancelled hook was never called"
+        assert next_event(stream) == (
+            "job_finished",
+            {"job_id": job_id, "state": "cancelled", "exit_code": None},
+        )
+    finally:
+        conn.close()
+        notifier.stop()
+    assert [h["RCM_JOB_ID"] for h in hooked] == [str(job_id)]
+    assert hooked[0]["RCM_STATE"] == "cancelled"
+    assert notifier.deliver(cg.store.get_job(job_id)) == 0  # 정확히 한 번
+
+
+# ── 변이(GL39 · docs/m19-workplan.md §7 「더할 변이」의 B 행) ────────────────────────────
+
+
+def test_gl39_the_pr_b_mutant_has_one_anchor_and_a_killing_test_that_exists():
+    """GL39 — 변이가 `scripts/mutcheck.py` 에 있고, 앵커가 `cli.py` 에 한 번 있으며, 죽이는 시험이
+    GL17 의 함수다. 변이가 정말 빨강을 내는지는 `scripts/mutcheck.py --only <이름>` 이 본다."""
+    import ast
+    import importlib.util
+
+    root = Path(__file__).resolve().parents[1]
+    spec = importlib.util.spec_from_file_location("mutcheck_m19b", root / "scripts" / "mutcheck.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    by_name = {m.name: m for m in module.MUTANTS}
+    mutant = by_name.get("m19-cli-missing-can-release-is-true")
+    assert mutant is not None, sorted(n for n in by_name if n.startswith("m19-"))
+    assert mutant.path == "src/remote_ci_monitor/cli.py"
+    assert (root / mutant.path).read_text().count(mutant.old) == 1
+    assert mutant.tests == (
+        "tests/test_token_grant_cli_m19.py::"
+        "test_gl17_an_old_server_gives_null_and_the_plan_reads_as_before",
+    )
+    tree = ast.parse(Path(__file__).read_text())
+    names = {n.name for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
+    assert "test_gl17_an_old_server_gives_null_and_the_plan_reads_as_before" in names

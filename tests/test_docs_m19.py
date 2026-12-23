@@ -93,5 +93,130 @@ def test_gl41_the_changelog_names_the_new_database_and_the_changed_answers():
 
 # ── PR B — rcm token · rcm release golive · rcm check · doctor · 운영 문서(GL27 · GL28 · GL42) ──
 
+#: F50 — `rcm token` 행 첫 칸의 세 꼴. 두 언어에 글자 그대로 같다
+TOKEN_FORMS = (
+    r"`rcm token add NAME [--admin\|--worker] [--release REPO]`",
+    "`rcm token grant NAME release --repo REPO`",
+    "`rcm token revoke-grant NAME release --repo REPO`",
+)
+
+
+def command_row(rel: str, start: str) -> list[str]:
+    """명령 표에서 첫 칸이 `start` 로 시작하는 행의 칸들."""
+    for line in read(rel).splitlines():
+        if line.startswith(f"| {start}"):
+            return [c.strip() for c in re.split(r"(?<!\\)\|", line)[1:-1]]
+    raise AssertionError(f"{rel}: no row starting with {start!r}")
+
+
+def test_gl42_the_token_rows_carry_grant_and_revoke_grant_in_both_languages():
+    en = command_row("docs/commands.md", "`rcm token add")
+    ko = command_row("docs/commands.ko.md", "`rcm token add")
+    assert en[0] == ko[0], (en[0], ko[0])
+    for form in TOKEN_FORMS:
+        assert form in en[0], form
+    text = flat(en[1])
+    assert "`grant`" in text and "`revoke-grant`" in text
+    assert "cancel that token's go-live jobs that have not started" in text
+    ko_text = flat(ko[1])
+    assert "시작 전 출시 예약을 취소한다" in ko_text and "`revoke-grant`" in ko_text
+
+
+def test_gl42_golive_and_pair_rows_say_who_can_go_live_and_what_replace_does():
+    golive_en = flat(command_row("docs/commands.md", "`rcm release golive")[1])
+    golive_ko = flat(command_row("docs/commands.ko.md", "`rcm release golive")[1])
+    assert "(admin)" not in golive_en and "(관리자)" not in golive_ko
+    assert "a client token granted release for that repository" in golive_en
+    assert "그 저장소의 출시 권한을 받은 클라이언트 토큰" in golive_ko
+    pair_en = flat(command_row("docs/commands.md", "`rcm pair --worker")[1])
+    pair_ko = flat(command_row("docs/commands.ko.md", "`rcm pair --worker")[1])
+    assert (
+        "`--replace` deletes that name's release grants and cancels its go-live jobs that have "
+        "not started" in pair_en
+    )
+    assert "`--replace` 는 그 이름의 출시 권한을 지우고 시작 전 출시 예약을 취소한다" in pair_ko
+
+
+def test_gl42_operating_says_what_restore_revoke_and_replace_do_to_releases():
+    ops = read("docs/operating.md")
+    restore = flat(section(ops, "### Before you restore the database or revoke a token"))
+    assert (
+        "Restoring an older backup also brings back the release grants and the booked go-live "
+        "jobs as they were then" in restore
+    )
+    for words in (
+        "`grants` column of `rcm token list`",
+        "`rcm token revoke-grant <name> release --repo <repo>`",
+        "`rcm cancel <job>`",
+    ):
+        assert words in restore, words
+    replace = flat(section(ops, "### After `rcm pair --replace`"))
+    assert (
+        "Replacing also deletes the old token's release grants and cancels its go-live jobs that "
+        "have not started" in replace
+    )
+    start = ops.index("**Removing a device or revoking its token?**")
+    revoke = flat(ops[start : ops.index("**After you remove a worker.**", start)])
+    assert "cancels the go-live jobs that token booked and that have not started" in revoke
+    assert "ends the token at once and does nothing else" not in revoke
+
+
+def test_gl42_the_notify_example_is_the_one_gl27_runs():
+    # 이 파일의 머리는 A 의 것이라 B 의 import 는 함수 안에 둔다(§5 shared 규칙)
+    import json
+
+    from test_token_grant_cli_m19 import NOTIFY_EXAMPLE_PRESETS, RELEASE_MATCH
+
+    guide = read("docs/configuration.md")
+    start = guide.index("- **Notifications** —")
+    notes = guide[start : guide.index("- **Job links** —", start)]
+    assert f"presets = {json.dumps(NOTIFY_EXAMPLE_PRESETS)}" in notes
+    assert f"*'{RELEASE_MATCH}'*" in notes  # 훅이 `RCM_INPUTS` 에서 찾는 글자 그대로
+    assert "`RCM_REQUESTER` is `store:<token>`" in flat(notes)
+
+
+def test_gl28_booking_and_start_are_no_notify_events():
+    import pytest
+
+    from remote_ci_monitor.config import ConfigError, parse_notify
+
+    for state in ("scheduled", "running"):
+        rule = {"name": "go-live", "on": [state], "argv": ["/bin/true"]}
+        with pytest.raises(ConfigError, match="on must be terminal states or irreversible_hold"):
+            parse_notify(rule)
+    guide = read("docs/configuration.md")
+    start = guide.index("- **Notifications** —")
+    notes = flat(guide[start : guide.index("- **Job links** —", start)])
+    assert (
+        "There is no notification when a go-live is booked or starts: `on` takes final states and "
+        "`irreversible_hold` only" in notes
+    )
+
+
+def test_gl42_the_golive_guide_shows_the_grant_and_what_a_withdrawal_leaves():
+    guide = read("docs/configuration.md")
+    # `section` 은 `sh` 예의 `#   …` 주석 줄을 머리로 읽어 멈춘다 — 다음 `##` 머리까지 자른다
+    start = guide.index("### Going live (`golive`)")
+    golive = guide[start : guide.index("## Getting files back out of a job", start)]
+    assert "rcm token grant alice release --repo app" in golive
+    assert "#   this token cannot go live: alice has no release grant for app" in golive
+    text = flat(golive)
+    sentence = (
+        "When a withdrawn right closes the last attempt, a local lane leaves no artifact bundle "
+        "for it, while a remote worker's uploaded bundle stays."
+    )
+    assert sentence in text
+    # 결정 828 문장은 B 의 `sh` 예 뒤에 있다(A 의 새 문단과 줄이 겹치지 않는다)
+    assert text.index(sentence) > text.index("rcm token grant alice release --repo app")
+
+
+def test_gl42_the_store_skill_reads_can_release_first():
+    skill = read("src/remote_ci_monitor/skills/rcm-store-connect/SKILL.md")
+    part = flat(section(skill, "## Going live from a project skill"))
+    assert "--plan --json" in part and "`can_release`" in part
+    for value in ("`true`", "`false`", "`null`"):
+        assert f"- {value} —" in part, value
+    assert "this computer cannot go live" in part
+
 
 # ── PR C — 웹의 출시 예약 영역(GL43) ────────────────────────────────────────────────────

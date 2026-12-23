@@ -4087,7 +4087,7 @@ def _golive_plan_lines(
 def _can_release(resp: dict[str, Any]) -> tuple[bool | None, str | None]:
     """plan 응답의 `can_release` · `can_release_why`(M19 결정 802 · 829). 옛 서버는 키가 없다 —
     그때는 모름(None)이지 참이 아니다. 참 · 거짓이 아닌 값도 모름이다."""
-    can = resp.get("can_release")
+    can = resp.get("can_release")  # mutcheck: m19-cli-missing-can-release-is-true
     why = resp.get("can_release_why")
     return (can if isinstance(can, bool) else None), (why if isinstance(why, str) else None)
 
