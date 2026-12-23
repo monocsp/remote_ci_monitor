@@ -305,6 +305,25 @@ def test_gl21_add_takes_release_more_than_once(cg, capsys):
     assert grants_cell(rows["macbook3"]) == "release:app, release:other", rows["macbook3"]
 
 
+def test_gl21_add_says_what_it_can_go_live_for_and_counts_a_repeated_release_once(cg, capsys):
+    """P3 3라운드 -b #2 — `add --release` 가 stderr 끝에 `it can go live for: <repos>` 를 찍고,
+    되풀이한 `--release REPO` 는 한 번으로 친다(`dict.fromkeys`). 그 규칙을 빼면 줄이
+    `app, app` 이 된다. 서로 다른 둘은 준 순서대로 쉼표로 잇는다."""
+    code, out, err = token(capsys, cg, "add", "x6", "--release", "app", "--release", "app")
+    assert code == 0, err
+    said = [ln for ln in err.splitlines() if ln.startswith("it can go live for:")]
+    assert said == ["it can go live for: app"], err
+    assert cg.grants().count(("x6", "app")) == 1
+    code, out, err = token(
+        capsys, cg, "add", "x7", "--release", "other", "--release", "app", "--release", "other"
+    )
+    assert code == 0, err
+    assert err.splitlines()[-1] == "it can go live for: other, app", err
+    code, out, err = token(capsys, cg, "add", "x8")
+    assert code == 0, err
+    assert "it can go live for" not in err, err  # `--release` 없이는 그 줄이 없다
+
+
 def test_gl21_list_marks_a_grant_whose_repo_is_gone_or_whose_url_changed(cg, capsys):
     cg.store.grant_release("macbook", "ghost", url_hash(PLAIN_URL), NOW)
     cg.store.grant_release("alice", "other", url_hash("https://old.example.invalid/o.git"), NOW)
