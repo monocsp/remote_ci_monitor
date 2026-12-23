@@ -1760,6 +1760,31 @@ def test_gl33_the_plan_answer_says_whether_this_token_can_go_live(gl):
         assert (body["can_release"], body["can_release_why"]) == (False, "role_not_configured")
 
 
+def test_gl33_the_plan_answer_says_unknown_when_the_right_cannot_be_read(gl, monkeypatch):
+    """batch-4 §3.2 — plan 잡은 권한을 읽기 전에 들어간다. 그 읽기가 실패해도 잡이 생긴 요청은
+    500 이 아니라 정상 코드이고, `can_release` · `can_release_why` 는 키가 있되 `null`(모름)이다.
+    whoami 처럼 예외 종류만 `last_error` 에 남기고 예외 문구는 본문에 싣지 않는다."""
+    log: list[str] = []
+    gl.app.log = log.append
+
+    def boom(*a, **k):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(Store, "release_right", boom)
+    before = len(golive_jobs(gl))
+    status, body = gl.golive({"build_name": "1.0.1"}, token="macbook")
+    assert status == 202, body
+    assert isinstance(body.get("job_id"), int)
+    assert {"job_id", "joined", "state", "sha", "submission"} <= set(body)
+    assert "can_release" in body and "can_release_why" in body
+    assert (body["can_release"], body["can_release_why"]) == (None, None)
+    assert "database is locked" not in json.dumps(body)
+    assert len(golive_jobs(gl)) == before + 1
+    assert gl.app._last_error == (
+        "release/golive: could not read the release rights (OperationalError)"
+    )
+
+
 def test_the_mailbox_drain_announces_jobs_closed_outside_the_server_once(gl):
     """결정 806 — 다른 프로세스의 거두기가 닫은 잡을 janitor 의 한 바퀴가 알리고 행을 지운다.
     실제 루프와 알림 훅은 PR B 의 e2e 행이 본다. 여기는 그 메서드를 직접 부른다."""
