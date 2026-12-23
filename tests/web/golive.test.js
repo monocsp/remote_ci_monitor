@@ -3,6 +3,8 @@
 // 잠그는 것: status 가 그 플랫폼을 approved 라고 말할 때만 열린다 · both 는 둘 다 승인됐을 때만 ·
 // 보내기는 admin · 신선한 plan · 고른 플랫폼 승인 · 사람이 친 번호가 승인 빌드와 같을 때만 ·
 // 살아 있는 사슬이 있으면 닫힌다 · 시도하지 않은 플랫폼은 실패가 아니라 「시도 안 함」.
+// M19(결정 809 · 824) — 보내기는 admin 이거나 이 저장소의 출시 권한(whoami `release`)이 있을 때만이고,
+// 거절이 403 이면 토큰을 지우지 않고 권한을 다시 읽는다(`goliveRefusalAction`, 변이 m19-web-403-drops-token).
 
 const { test, describe } = require("node:test");
 const assert = require("node:assert/strict");
@@ -30,7 +32,7 @@ const NOT = { approved: false, approved_build: null, raw_state: "IN_REVIEW" };
 
 function model(release, form, extra) {
   return S.goliveModel(Object.assign({ version: VERSION, release: release, profile: PROFILE,
-    form: Object.assign({ open: true, when: "now", typed: "" }, form || {}), admin: true, token: true, maxAge: 30 }, extra || {}), "en");
+    form: Object.assign({ open: true, when: "now", typed: "" }, form || {}), admin: true, token: true, maxAge: 30, repo: "app" }, extra || {}), "en");
 }
 
 describe("opening — only on a store's approved word for this version", () => {
@@ -72,7 +74,10 @@ describe("going live — the server's gate, drawn before sending", () => {
     assert.equal(at.goLabel, "Book go-live");
   });
   test("each gate closes the button with its own reason; the number is never filled in", () => {
-    assert.match(model(rel(plan(OK185, NOT)), { platform: "ios", typed: "185" }, { admin: false }).why, /admin/);
+    // M19 — 권한이 없는 토큰의 이유는 admin 이 아니라 이 저장소의 출시 권한이다(GL25)
+    const denied = model(rel(plan(OK185, NOT)), { platform: "ios", typed: "185" }, { admin: false });
+    assert.equal(denied.why, "This token cannot go live for app — ask for a release grant on the server.");
+    assert.equal(denied.can, false);
     assert.match(model(rel(plan(OK185, NOT)), { platform: "ios", typed: "" }).why, /Type the approved build number/);
     assert.match(model(rel(plan(OK185, NOT)), { platform: "ios", typed: "auto" }).why, /Type the approved build number/);
     assert.match(model(rel(plan(OK185, NOT)), { platform: "ios", typed: "184" }).why, /not the approved build/);
@@ -98,6 +103,39 @@ describe("going live — the server's gate, drawn before sending", () => {
     assert.match(running.why, /Wait for the plan/);
     r.jobs = [{ id: 95, state: "failed" }];
     assert.equal(model(r, { planJob: 95 }).plan.state, "failed");
+  });
+});
+
+describe("M19 — a release grant opens the button; a 403 keeps the token (결정 809 · 824)", () => {
+  const rel = () => ({ status: status("approved", "approved"), golive: { plan: plan(OK185, NOT), result: null, live: [] }, jobs: [] });
+  test("GL24: a client token granted release for this repository can send, like an admin", () => {
+    const m = model(rel(), { platform: "ios", typed: "185" }, { admin: false, canRelease: true });
+    assert.equal(m.why, null);
+    assert.equal(m.can, true);
+    assert.deepEqual(m.body, { version_id: 7, mode: "release", platform: "ios", confirm_build_number: "185" });
+  });
+  test("GL25: without the grant the reason names the repository and never asks for an admin token", () => {
+    ["en", "ko"].forEach((lang) => {
+      const m = S.goliveModel({ version: VERSION, release: rel(), profile: PROFILE, repo: "app",
+        form: { open: true, when: "now", typed: "185", platform: "ios" }, admin: false, canRelease: false, token: true, maxAge: 30 }, lang);
+      assert.equal(m.can, false, lang);
+      assert.match(m.why, /app/, lang);
+      assert.doesNotMatch(m.why, /admin/, lang);
+    });
+    // 모름(확인 전 · 옛 서버)은 닫힌 쪽이다 — 키가 없으면 권한 없음으로 그린다
+    assert.equal(model(rel(), { platform: "ios", typed: "185" }, { admin: false }).can, false);
+  });
+  test("GL25: the grant reason comes before the plan and the number, as the admin reason did", () => {
+    const m = model({ status: status("approved", "approved"), golive: { plan: null, result: null, live: [] }, jobs: [] },
+      { platform: "ios", typed: "" }, { admin: false, canRelease: false });
+    assert.match(m.why, /cannot go live for app/);
+  });
+  test("GL40: 401 forgets the token, 403 keeps it and reads the right again, anything else does neither", () => {
+    assert.equal(typeof S.goliveRefusalAction, "function");
+    assert.equal(S.goliveRefusalAction(401), "forget");
+    assert.equal(S.goliveRefusalAction(403), "reread");
+    [409, 400, 404, 500, 0, undefined, null, "403"].forEach((status) =>
+      assert.equal(S.goliveRefusalAction(status), "none", String(status)));
   });
 });
 
@@ -136,6 +174,12 @@ describe("Korean — particles follow the name, sentences end in 합쇼체 (#255
     assert.equal(I18N.t("ko", "golive.result.requested"), "출시 요청됨");
     ["requested", "released", "published", "pending", "needs_login", "failed", "not_attempted"].forEach((w) =>
       assert.ok(!/니다\.?$/.test(I18N.t("ko", "golive.result." + w)), w));
+  });
+  test("the grant reason is one 합쇼체 sentence that names the repository (M19)", () => {
+    const text = I18N.t("ko", "golive.why.grant", { repo: "app" });
+    assert.match(text, /app/);
+    assert.match(text, /니다\.$/);
+    assert.doesNotMatch(text, /admin/);
   });
   test("#N takes 가 after the number, never a fixed 이 (#255 재검증 P3)", () => {
     const a = { id: 12, n: 30, state: "failed", detail: "iOS" };
