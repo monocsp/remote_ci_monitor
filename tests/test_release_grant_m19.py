@@ -452,6 +452,84 @@ def test_gl46_revoking_a_grant_leaves_the_same_holders_admin_booked_job(st):
     assert mailbox(st) == {box(by_grant)}
 
 
+def browser_of(s: Store, root: str, name: str) -> str:
+    """`root` 에서 나온 브라우저 토큰 `name` 을 만든다(로그인 표가 부르는 `add_browser_token`)."""
+    kind = s.token_row(root).kind
+    _secret, made = s.add_browser_token(
+        name, kind, None, root, T0, parent_sha=s.token_row(root).sha256
+    )
+    assert made == name
+    return made
+
+
+@pytest.mark.parametrize(
+    ("root", "via"), [("macbook", "grant"), ("boss", "admin")], ids=["client", "admin"]
+)
+def test_revoking_a_browser_token_cancels_the_bookings_it_made_itself(st, root, via):
+    """batch-4 §3.1 (a)(b)(c) · 결정 794 — 브라우저 토큰 하나를 폐기하면 **그 토큰이 건** 시작 전
+    출시 잡을 취소한다. `release_auth.holder` 는 뿌리라서 holder 만 보면 아무것도 닫히지 않는다.
+    뿌리가 직접 건 잡과 형제 브라우저 토큰이 건 잡은 그대로다(권한은 뿌리에 살아 있다). 그 토큰이
+    건 도는 잡은 두고 `running` 으로 알린다. 뒤이어 뿌리를 폐기하면 남은 것이 닫힌다(GL12)."""
+    st.add_token(root, admin=root == "boss", now=T0)
+    if via == "grant":
+        st.grant_release(root, "app", url_hash(APP_URL), T0)
+    web = browser_of(st, root, f"{root}-web")
+    sibling = browser_of(st, root, f"{root}-web2")
+    auth = grant_auth(root, via=via)
+    mine = make_job(st, web, auth=auth, build_name="1.0.1")
+    running = make_job(st, web, auth=auth, state="running", build_name="1.0.2")
+    by_root = make_job(st, root, auth=auth, build_name="1.0.3")
+    by_sibling = make_job(st, sibling, auth=auth, build_name="1.0.4")
+
+    done = st.revoke_token_report(web, T0)
+
+    assert (done.cancelled, done.running) == ((mine,), (running,))
+    row = row_of(st, mine)
+    assert (row["state"], row["cancelled_by"], row["summary_code"]) == (
+        "cancelled",
+        WITHDRAWN,
+        "cancelled_before_start",
+    )
+    assert row_of(st, running)["state"] == "running"
+    assert row_of(st, running)["cancel_requested_at"] is None
+    for jid in (by_root, by_sibling):
+        assert (row_of(st, jid)["state"], row_of(st, jid)["cancelled_by"]) == ("scheduled", None)
+    assert mailbox(st) == {box(mine)}
+    assert grants_of(st) == ({(root, "app")} if via == "grant" else set())
+
+    after = st.revoke_token_report(root, T0)  # GL12 — 뿌리의 폐기는 후손이 건 것까지 닫는다
+    assert (after.cancelled, after.running) == ((by_root, by_sibling), (running,))
+
+
+def test_removing_a_browser_device_cancels_the_bookings_it_made_itself(st):
+    """batch-4 §3.1 (d) — 기기 목록에 나오는 client 브라우저 토큰을 기기 삭제로 폐기하는 길도
+    그 토큰이 건 시작 전 출시 잡을 같은 커밋에서 취소한다. 뿌리의 예약은 그대로다."""
+    from remote_ci_monitor.core import devices as device_rules
+
+    st.add_token("macbook", now=T0)
+    st.grant_release("macbook", "app", url_hash(APP_URL), T0)
+    web = browser_of(st, "macbook", "macbook-web")
+    mine = make_job(st, web, auth=grant_auth("macbook"), build_name="1.0.1")
+    by_root = make_job(st, "macbook", auth=grant_auth("macbook"), build_name="1.0.2")
+    token = st.token_row(web)
+    step = st.begin_device_removal(
+        web,
+        connected_at=device_rules.connected_at_text(token.created_at),
+        shown=(),
+        by="boss",
+        now=T0,
+        grace_seconds=5,
+    )
+    assert step.outcome == "revoked", step
+    assert (row_of(st, mine)["state"], row_of(st, mine)["cancelled_by"]) == (
+        "cancelled",
+        WITHDRAWN,
+    )
+    assert row_of(st, by_root)["state"] == "scheduled"
+    assert mailbox(st) == {box(mine)}
+    assert grants_of(st) == {("macbook", "app")}
+
+
 #: 거두기 훑기가 만난 읽을 수 없는 출처 — `json.loads` 가 `TypeError` 를 내는 값은 표지 글자로 둔다
 UNREADABLE_AUTHS = {
     "not_json": "{not json",
@@ -1256,6 +1334,33 @@ def test_gl14_a_browser_token_follows_its_parents_grant(gl):
     assert gl.req("GET", "/api/whoami", token="macbook-web")[0] == 200
 
 
+def test_revoking_the_browser_token_cancels_the_booking_it_made_through_the_route(gl):
+    """batch-4 §3.1 (a) 의 진짜 길 — 로그인 표(`POST /api/login-tickets` → `POST /api/login`)로
+    받은 `macbook-web` 이 출시 문으로 예약을 건다. 문은 그 잡의 요청자를 브라우저 토큰 이름으로
+    적고 holder 는 뿌리(`macbook`)로 적는다. 그 브라우저 토큰을 폐기하면 그 예약만 닫힌다."""
+    status, doc = gl.req("POST", "/api/login-tickets", token="macbook", json_body={})
+    assert status == 200, doc
+    status, got = gl.req("POST", "/api/login", json_body={"ticket": doc["ticket"]})
+    assert status == 200, got
+    web = got["name"]
+    gl.tokens[web] = got["token"]
+    booked = {}
+    for n, who in enumerate((web, "macbook"), start=1):
+        gl.plan_for(f"1.0.{n}")
+        status, body = gl.release(who, build_name=f"1.0.{n}", start_in_seconds=600)
+        assert status == 201, body
+        booked[who] = body["job_id"]
+    assert row_of(gl.store, booked[web])["requester_name"] == web
+    assert auth_of(gl.store, booked[web])["holder"] == "macbook"
+
+    done = gl.store.revoke_token_report(web, NOW)
+
+    assert (done.cancelled, done.running) == ((booked[web],), ())
+    assert gl.store.get_job(booked[web]).state == "cancelled"
+    assert gl.before_start("macbook") == [booked["macbook"]]
+    assert mailbox(gl.store) == {box(booked[web])}
+
+
 def test_gl32_a_grant_for_an_old_url_does_not_open_the_gate(gl):
     """GL32 — grant 뒤에 설정의 url 이 바뀌면(reload) 그 grant 로는 출시하지 못한다(결정 796)."""
     gl.plan_for("1.0.1")
@@ -1855,6 +1960,16 @@ GL29_MUTANTS = {
             "test_gl31_an_unreadable_or_invalid_release_auth_ends_a_75_without_a_next_attempt",
         ),
     ),
+    # 명세 표 밖 — P5 가장자리 점검이 더한, 폐기 훑기가 그 토큰이 직접 건 잡을 보는지의 변이
+    "m19-revoke-skips-own-bookings": (
+        STORE_PY,
+        (
+            "tests/test_release_grant_m19.py::"
+            "test_revoking_a_browser_token_cancels_the_bookings_it_made_itself",
+            "tests/test_release_grant_m19.py::"
+            "test_removing_a_browser_device_cancels_the_bookings_it_made_itself",
+        ),
+    ),
     "m5s-golive-release-without-admin": (
         SERVER_PY,
         ("tests/test_release_golive.py::test_release_needs_an_admin_token", "gl1"),
@@ -1875,10 +1990,10 @@ def killed_by(target: str, row: str) -> bool:
 
 
 def test_gl29_each_pr_a_mutant_has_one_anchor_and_the_killing_tests_of_the_plan():
-    """GL29 — 열 변이(명세 표의 아홉 + P3 2라운드의 하나)가 `scripts/mutcheck.py` 에 있고,
-    앵커가 대상 파일에 한 번 있으며, `tests=` 가 명세 §7 변이 표의 「죽이는 시험」과 짝이
-    맞는다: 표의 행마다 그 행의 시험이 하나 이상 있고, 표에 없는 시험은 없으며, 모두 실제로
-    있는 함수다. 변이가 정말 빨강을 내는지는
+    """GL29 — 열한 변이(명세 표의 아홉 + P3 2라운드의 하나 + P5 의 하나)가
+    `scripts/mutcheck.py` 에 있고, 앵커가 대상 파일에 한 번 있으며, `tests=` 가 명세 §7 변이
+    표의 「죽이는 시험」과 짝이 맞는다: 표의 행마다 그 행의 시험이 하나 이상 있고, 표에 없는
+    시험은 없으며, 모두 실제로 있는 함수다. 변이가 정말 빨강을 내는지는
     `scripts/mutcheck.py --only <이름>` 이 본다(`rcm-ci` 의 변이 단계)."""
     import ast
     import importlib.util

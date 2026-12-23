@@ -154,9 +154,10 @@ cargo 의 대상 폴더(`CARGO_TARGET_DIR`)는 동시에 도는 자리(`-j` 의 
   M5s F — `m5s-golive-release-without-admin`: golive release 의 admin 검사를 뺌 ·
      `m5s-golive-retries-not-approved`: 2(미승인)에도 반복함
      (`docs/m5s-workplan.md` §4.5 · §7)
-  M19 A/B/C — golive 출시 권한(`docs/m19-workplan.md` §7): PR A 의 `m19-*` 여덟(문이 권한
+  M19 A/B/C — golive 출시 권한(`docs/m19-workplan.md` §7): PR A 의 `m19-*` 아홉(문이 권한
      판정을 안 봄 · grant 의 저장소 · 삽입 트랜잭션의 재확인 · 훑기의 holder · 75 뒤 권한 ·
-     url 해시 · 판 28 의 채우기 · 75 뒤 읽을 수 없는 출처) + 앵커만 고친
+     url 해시 · 판 28 의 채우기 · 75 뒤 읽을 수 없는 출처 · 폐기가 그 토큰이 건 잡을 안 봄)
+     + 앵커만 고친
      `m5s-golive-release-without-admin` · `pair-replace-two-statements`
   M5o A — `m5o-*` 셋: 합류자 이름 검사 제거 · 업로드 중 치움 · 취소를 닫는 길이 새 잡 번호를
      잊음 (`docs/m5o-workplan.md` §7.2 · `docs/m5o-test-scenarios-a.md`)
@@ -33642,6 +33643,23 @@ MUTANTS = (
         tests=(
             "tests/test_release_grant_m19.py::"
             "test_gl31_an_unreadable_or_invalid_release_auth_ends_a_75_without_a_next_attempt",
+        ),
+    ),
+    Mutant(
+        # 토큰 하나를 폐기하는 훑기가 그 토큰이 직접 건 잡을 보지 않는다 — 브라우저 토큰을
+        # 폐기해도 그 토큰이 건 예약이 남아 나중에 출시된다(결정 794, P5 가장자리 점검)
+        name="m19-revoke-skips-own-bookings",
+        path="src/remote_ci_monitor/store.py",
+        old=(
+            '                held = auth["holder"] == holder or asked'
+            "  # mutcheck: m19-revoke-skips-own-bookings\n"
+        ),
+        new='                held = auth["holder"] == holder\n',
+        tests=(
+            "tests/test_release_grant_m19.py::"
+            "test_revoking_a_browser_token_cancels_the_bookings_it_made_itself",
+            "tests/test_release_grant_m19.py::"
+            "test_removing_a_browser_device_cancels_the_bookings_it_made_itself",
         ),
     ),
 )
