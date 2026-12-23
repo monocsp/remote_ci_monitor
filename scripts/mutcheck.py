@@ -42695,6 +42695,18 @@ MUTANTS = (
             "test_tool_error_output_in_another_encoding_does_not_break_the_run",
         ),
     ),
+    # ── M17 PR7 실기(2026-12-23) — 대기 워커 작업이 남고 WM108 을 다시 보지 않던 것 ──
+    Mutant(
+        # 거두기가 대기 워커 작업을 건너뛴다 — 시험 폴더를 가리키는 작업이 PC 에 남는다
+        name="m17-live-cleanup-skips-the-worker-task",
+        path="scripts/acceptance/m17_pr7_live.sh",
+        old="  remove_worker_task\n  sleep 2\n",
+        new="  sleep 2\n",
+        tests=(
+            "tests/test_m17_pr7_live_script.py::"
+            "test_r9_a_run_that_made_both_tasks_removes_both_and_passes_the_cleanup",
+        ),
+    ),
 )
 
 
