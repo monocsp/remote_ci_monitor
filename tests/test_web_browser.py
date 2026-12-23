@@ -3537,6 +3537,10 @@ GOLIVE_STUB_JS = r"""
                        raw_state: "RELEASE_LIFECYCLE_STATE_IN_REVIEW" } } } };
       return Promise.resolve({ ok: true, status: 202, body: { job_id: id, state: "queued" } });
     }
+    if (window.rcmGolive401) {
+      // M19 GL26 (e) — 토큰을 받지 않는 서버의 답. 페이지는 그 토큰을 잊는다(401 은 forget)
+      return Promise.resolve({ ok: false, status: 401, body: { error: "unauthorized" } });
+    }
     if (window.rcmGoliveRefuse) {
       // M19 GL26 (a) — 서버가 권한을 거둔 뒤의 답(server.py `_golive_refusal` 과 같은 모양).
       // 낸 본문을 남긴다 — 시험이 진짜 서버의 403 본문과 키를 맞춰 본다
@@ -4191,6 +4195,48 @@ def test_gl26_d_a_moved_token_closes_the_button_before_its_check_and_after_a_fai
             _back_to_golive(c)
             assert c.eval(_q(GO, ".disabled")) is True
             assert "This token cannot go live for app" in c.eval(_q(WHY, ".textContent"))
+            assert c.page_errors() == []
+    finally:
+        srv.close()
+
+
+def test_gl26_e_a_late_whoami_does_not_bring_back_a_token_a_401_forgot(tmp_path):
+    """GL26 · 결정 824 · 827 · M19 가장자리 점검 3.1-2 — 토큰의 확인(whoami)이 날고 있는 동안 다른
+    호출이 401 을 받아 토큰을 잊으면(`tokenRejected`), 늦게 온 그 확인의 200 이 잊은 토큰과 그
+    출시 권한을 되살리지 못한다. 토큰 잊기 · 다른 탭의 토큰 지우기와 같은 규칙이다."""
+    srv = _grant_server(tmp_path)
+    try:
+        base = f"http://127.0.0.1:{srv.port}/?poll=1&lang=en"
+        with Chrome(tmp_path / "chrome-golive-late", window="1240,900") as c:
+            c.call("Page.addScriptToEvaluateOnNewDocument", {"source": WHOAMI_HOLD_JS})
+            _open_golive_page(c, base, srv, who="macbook")
+            _signed_in(c, "macbook")
+            _golive_ready_to_type(c)
+            _wait(c, _q(GO, ".disabled") + " === false")
+            # 같은 토큰을 대화상자에 다시 넣는다 — 그 확인은 붙잡히고 보내기는 켜진 채다
+            mac = json.dumps(srv.tokens["macbook"])
+            c.eval(
+                f"window.rcmHoldWhoamiFor = {mac}; "
+                f"document.getElementById('tok-input').value = {mac}; "
+                "document.querySelector('#tok-dialog form').dispatchEvent("
+                "new Event('submit', { cancelable: true })); true"
+            )
+            _wait(c, "window.rcmHeldWhoami === 1")
+            assert c.eval(_q(GO, ".disabled")) is False
+            # 확인이 날고 있는 동안 출시 요청이 401 을 받는다 — 페이지는 토큰을 잊는다
+            c.eval("window.rcmGolive401 = true; true")
+            c.eval(_q(GO, ".click()"))
+            _wait(c, _q("#tok-btn", ".classList.contains('bad')"))
+            assert c.eval("localStorage.getItem('rcm.token')") is None
+            # 늦게 풀린 확인은 서버의 200(macbook, app 의 grant)을 가져온다
+            assert c.eval("window.rcmReleaseWhoami()") == 1
+            _wait(c, "window.rcmWhoamiDelivered === 1")
+            c.frames(3)
+            assert c.eval("localStorage.getItem('rcm.token')") is None
+            tok = c.eval(_q("#tok-btn", ".textContent"))
+            assert "macbook" not in tok, tok
+            assert c.eval(_q("#tok-btn", ".classList.contains('bad')")) is True
+            assert c.eval(_q(GO, ".disabled")) is True
             assert c.page_errors() == []
     finally:
         srv.close()
