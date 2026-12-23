@@ -2321,10 +2321,12 @@ it, with all six digits, and put the numbers of `jobs` and `targeted` of that de
 
 **Removing a device or revoking its token?** `rcm token revoke` ends the token at once. It
 cancels the go-live jobs that have not started and that the token, or a browser signed in with it,
-booked, and any go-live job that has not started whose recorded right the server cannot read. A
-go-live job of theirs that is already running is left to finish, but when it exits 75 it gets no
-next attempt and ends `cancelled`. Revoking cancels no other job. The
-worker can no longer hear a cancel, so its running jobs go on. The server closes
+booked, and any go-live job that has not started whose recorded right the server cannot read.
+It also cancels every go-live job that has not started whose booking token's sign-in chain the
+server cannot follow (a token on it is gone, or the chain loops or runs too long). A go-live job
+of theirs that is already running is left to finish, but when it exits 75 it gets no next attempt
+and ends `cancelled`. Apart from these, revoking cancels no job. The worker can no longer hear a
+cancel, so its running jobs go on. The server closes
 them as `lost` after the disconnect grace, and the device stays in the list as `revoked` until it is
 removed or has been quiet for 7 days. Use it when a token leaked and must stop working now. Remove
 the device when you retire the machine.

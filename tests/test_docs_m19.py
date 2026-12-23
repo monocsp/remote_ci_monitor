@@ -360,9 +360,15 @@ def test_gl42_operating_says_what_restore_revoke_and_replace_do_to_releases():
         "that has not started whose recorded right the server cannot read.",
         "A go-live job of theirs that is already running is left to finish, but when it exits 75 "
         "it gets no next attempt and ends `cancelled`.",
-        "Revoking cancels no other job.",
+        # batch-8 — 사슬을 따라갈 수 없는 시작 전 출시 잡도 닫는다(store.py `_requested_under_tx`
+        # 의 닫힌 쪽 · configuration.md A 구역의 같은 문장). 그 밖에는 취소하지 않는다
+        "It also cancels every go-live job that has not started whose booking token's sign-in "
+        "chain the server cannot follow (a token on it is gone, or the chain loops or runs too "
+        "long).",
+        "Apart from these, revoking cancels no job.",
     ):
         assert words in revoke, words
+    assert "Revoking cancels no other job." not in revoke
     assert "cancels the go-live jobs that token booked and that have not started" not in revoke
     assert "does nothing else" not in revoke
 
