@@ -229,6 +229,14 @@ _SHELF_ITEMS_SQL = (
     "shelved_at REAL, last_used_at REAL, stale_since REAL, deleted_at REAL, file_count INTEGER, "
     "total_bytes INTEGER, reason_code TEXT, reason_args TEXT, error_code TEXT, failed_at REAL)"
 )
+#: v28(M19 §4.1 · 결정 790 · 796) — 토큰에 저장소 단위로 붙인 권한. 지금은 `release` 하나다.
+#: `repo_url_sha256` 은 grant 할 때 설정 url 원문의 sha256 이다(원문은 남기지 않는다). 새 DB
+#: (`_SCHEMA_V1`)와 판 28 의 마이그레이션이 이 문장 하나를 쓴다(`_SHELF_ITEMS_SQL` 과 같은 까닭)
+_TOKEN_GRANTS_SQL = (
+    "CREATE TABLE IF NOT EXISTS token_grants (token_name TEXT NOT NULL, grant_kind TEXT NOT NULL, "
+    "repo TEXT NOT NULL, repo_url_sha256 TEXT NOT NULL, granted_at REAL NOT NULL, "
+    "PRIMARY KEY (token_name, grant_kind, repo))"
+)
 _SHELF_STATE_INDEX_SQL = (
     "CREATE INDEX IF NOT EXISTS shelf_items_state ON shelf_items(state, last_used_at)"
 )
@@ -420,16 +428,6 @@ CREATE TABLE IF NOT EXISTS tokens (
   paired_addr TEXT
 );
 CREATE UNIQUE INDEX IF NOT EXISTS tokens_pair_id ON tokens(pair_id);
--- v28(M19 §4.1 · 결정 790 · 796): 토큰에 저장소 단위로 붙인 권한. 지금은 `release` 하나다.
--- `repo_url_sha256` 은 grant 할 때 설정 url 원문의 sha256 이다(원문은 남기지 않는다)
-CREATE TABLE IF NOT EXISTS token_grants (
-  token_name TEXT NOT NULL,
-  grant_kind TEXT NOT NULL,
-  repo TEXT NOT NULL,
-  repo_url_sha256 TEXT NOT NULL,
-  granted_at REAL NOT NULL,
-  PRIMARY KEY (token_name, grant_kind, repo)
-);
 CREATE TABLE IF NOT EXISTS server_state (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
@@ -530,6 +528,7 @@ CREATE INDEX IF NOT EXISTS machine_checks_key ON machine_checks(worker, preset, 
 CREATE INDEX IF NOT EXISTS jobs_check ON jobs(worker_name, preset, fingerprint_hash, id);
 """
 _SCHEMA_V1 += f"{_SHELF_ITEMS_SQL};\n{_SHELF_STATE_INDEX_SQL};\n{_SHELF_LATEST_INDEX_SQL};\n"
+_SCHEMA_V1 += f"{_TOKEN_GRANTS_SQL};\n"
 
 #: v26(M5t-b §4.9) — 워커 프로세스 한 번 = 세션 하나(결정 265). 현재 세션은 그 이름에서
 #: `fenced_at IS NULL` 인 행이고 등록 트랜잭션이 많아야 하나로 지킨다.
@@ -591,11 +590,6 @@ _MACHINE_CHECKS_INDEX_SQL = (
 )
 _JOBS_CHECK_INDEX_SQL = (
     "CREATE INDEX IF NOT EXISTS jobs_check ON jobs(worker_name, preset, fingerprint_hash, id)"
-)
-_TOKEN_GRANTS_SQL = (
-    "CREATE TABLE IF NOT EXISTS token_grants (token_name TEXT NOT NULL, grant_kind TEXT NOT NULL, "
-    "repo TEXT NOT NULL, repo_url_sha256 TEXT NOT NULL, granted_at REAL NOT NULL, "
-    "PRIMARY KEY (token_name, grant_kind, repo))"
 )
 _NOTIFICATIONS_SQL = (
     "CREATE TABLE IF NOT EXISTS notifications (job_id INTEGER NOT NULL, notify_name TEXT NOT NULL, "

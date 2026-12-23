@@ -147,6 +147,10 @@ def row_of(s: Store, job_id: int) -> sqlite3.Row:
     return s._conn().execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
 
 
+#: `token_grants` 표를 만든 문장 그대로(GL20)
+GRANTS_DDL = "SELECT sql FROM sqlite_master WHERE type='table' AND name='token_grants'"
+
+
 def mailbox(s: Store) -> set[str]:
     rows = s._conn().execute("SELECT key FROM server_state WHERE key LIKE 'closed_by_cli:%'")
     return {r[0] for r in rows}
@@ -184,6 +188,7 @@ def test_gl20_a_v27_database_opens_as_v28_and_keeps_every_token(tmp_path):
                 if r[1] == "release_auth"
             ],
         }
+        upgraded_sql = s._conn().execute(GRANTS_DDL).fetchone()[0]
     finally:
         s.close()
     bak = path.parent / "backup" / "rcm.sqlite3.v27.bak"
@@ -204,11 +209,15 @@ def test_gl20_a_v27_database_opens_as_v28_and_keeps_every_token(tmp_path):
                 if r[1] == "release_auth"
             ],
         }
+        made_sql = fresh._conn().execute(GRANTS_DDL).fetchone()[0]
     finally:
         fresh.close()
     # 열의 자리(cid)는 표마다 다를 수 있어 이름 · 형 · NOT NULL · 기본값 · PK 만 견준다
     assert [r[1:] for r in made["grants"]] == [r[1:] for r in upgraded["grants"]]
     assert [r[1:] for r in made["auth"]] == [r[1:] for r in upgraded["auth"]] != []
+    # P3 2라운드 — 새 DB 와 올린 DB 가 같은 문장 하나로 표를 만든다(`_SHELF_ITEMS_SQL` 선례).
+    # `sqlite_master` 의 글자까지 같아야 두 DB 가 같다
+    assert made_sql == upgraded_sql
 
 
 def test_gl20_a_number_27_database_that_already_has_the_v28_structure_still_opens(tmp_path):
