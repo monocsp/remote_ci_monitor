@@ -1369,3 +1369,48 @@ def test_gl30_pairing_and_browser_tokens_make_no_grant_rows(gl):
     # Python 원격 워커가 기동할 때 읽는 whoami — `release` 가 들어도 이름을 읽는다
     me = Client(f"http://127.0.0.1:{gl.port}", gl.tokens["build-01"]).whoami()
     assert me["name"] == "build-01" and me["release"] == []
+
+
+# ── 변이(GL29 · docs/m19-workplan.md §7 「더할 변이」의 A 행) ────────────────────────────
+
+
+GL29_MUTANTS = {
+    "m19-golive-release-without-right": "src/remote_ci_monitor/server.py",
+    "m19-grant-any-repo": "src/remote_ci_monitor/store.py",
+    "m19-create-skips-right-recheck": "src/remote_ci_monitor/store.py",
+    "m19-withdraw-ignores-holder": "src/remote_ci_monitor/store.py",
+    "m19-retry-ignores-right": "src/remote_ci_monitor/store.py",
+    "m19-grant-ignores-url": "src/remote_ci_monitor/store.py",
+    "m19-migration-skips-backfill": "src/remote_ci_monitor/store.py",
+    "m5s-golive-release-without-admin": "src/remote_ci_monitor/server.py",
+    "pair-replace-two-statements": "src/remote_ci_monitor/store.py",
+}
+
+
+def test_gl29_each_pr_a_mutant_has_one_anchor_and_a_killing_test_that_exists():
+    """GL29 — 아홉 변이가 `scripts/mutcheck.py` 에 있고, 앵커가 대상 파일에 한 번 있으며, 죽이는
+    시험이 실제로 있는 함수다. 변이가 정말 빨강을 내는지는 `scripts/mutcheck.py --only <이름>` 이
+    본다(`rcm-ci` 의 변이 단계)."""
+    import ast
+    import importlib.util
+    import sys
+
+    root = Path(__file__).resolve().parents[1]
+    spec = importlib.util.spec_from_file_location("mutcheck_m19", root / "scripts" / "mutcheck.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    by_name = {m.name: m for m in module.MUTANTS}
+    for name, path in GL29_MUTANTS.items():
+        mutant = by_name[name]
+        assert mutant.path == path, name
+        assert (root / path).read_text().count(mutant.old) == 1, name
+        assert mutant.tests, name
+        for target in mutant.tests:
+            file, _, func = target.partition("::")
+            tree = ast.parse((root / file).read_text())
+            names = {n.name for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
+            assert func in names, (name, target)
+    m19 = {n for n in by_name if n.startswith("m19-")}
+    assert m19 >= {n for n in GL29_MUTANTS if n.startswith("m19-")}
