@@ -1903,6 +1903,26 @@ def test_a_running_job_of_a_descendant_gets_no_next_attempt_after_its_middle_tok
     assert_closed_by_withdrawal(st, jid)
 
 
+def test_a_running_job_of_a_descendant_gets_no_next_attempt_after_its_parent_signs_in_again(st):
+    """batch-7 §4 — `macbook` → `web1` → `web2` 에서 `web1` 이 다시 로그인해 비밀이 바뀌면 `web2`
+    의 로그인 사슬이 죽는다(그 표시는 `web1` 의 옛 sha256 을 든다). 다시 로그인은 폐기 훑기를
+    지나지 않아 `web2` 가 건 도는 잡의 출처에 「거둠」 표시가 없고, 뿌리의 grant 도 살아 있다.
+    75 뒤 다음 시도를 막는 것은 요청 토큰을 보는 판정 하나다."""
+    st.add_token("macbook", now=T0)
+    st.grant_release("macbook", "app", url_hash(APP_URL), T0)
+    web1 = browser_of(st, "macbook", "macbook-web1")
+    web2 = browser_of(st, web1, "macbook-web2")
+    jid = retry_job(st, grant_auth("macbook"), web2)
+
+    browser_of(st, "macbook", web1)  # web1 이 다시 로그인한다 — 같은 이름에 새 비밀
+    assert st.token_row(web1).revoked_at is None and st.token_row(web2).revoked_at is None
+    assert st.release_right(web2, repo="app", url_sha256=url_hash(APP_URL)) is None
+    assert json.loads(row_of(st, jid)["release_auth"]) == grant_auth("macbook")  # 표시가 없다
+    assert grants_of(st) == {("macbook", "app")}
+    assert finish_75(st, jid) is True
+    assert_closed_by_withdrawal(st, jid)
+
+
 @pytest.mark.parametrize("requester", ["ghost", ""], ids=["no_row", "empty"])
 def test_a_75_whose_requesting_token_cannot_be_read_gets_no_next_attempt(st, requester):
     """batch-5 §4.2 — 요청 토큰을 읽을 수 없으면(그 이름의 행이 없다 · 이름이 비었다) 닫힌 쪽이다.
@@ -2439,16 +2459,16 @@ GL29_MUTANTS = {
             "test_revoking_a_browser_token_follows_an_already_revoked_middle_token",
         ),
     ),
-    # 명세 표 밖 — 빈틈 재확인이 더한 것: 75 뒤 판정이 요청 토큰과 그 로그인 사슬을 보는지
+    # 명세 표 밖 — 빈틈 재확인이 더한 것: 75 뒤 판정이 요청 토큰과 그 로그인 사슬을 보는지.
+    # 폐기 훑기가 표시를 남기는 길(batch-6)은 표시가 먼저 막으므로, 죽이는 시험은 훑기를
+    # 지나지 않는 둘이다 — 부모의 다시 로그인과 읽을 수 없는 요청 토큰(batch-7)
     "m19-retry-ignores-requester": (
         STORE_PY,
         (
             "tests/test_release_grant_m19.py::"
-            "test_a_revoked_browser_token_gets_no_next_attempt_on_the_local_lane",
+            "test_a_running_job_of_a_descendant_gets_no_next_attempt_after_its_parent_signs_in_again",
             "tests/test_release_grant_m19.py::"
-            "test_a_revoked_browser_token_gets_no_next_attempt_from_a_remote_worker",
-            "tests/test_release_grant_m19.py::"
-            "test_a_running_job_of_a_descendant_gets_no_next_attempt_after_its_middle_token_is_revoked",
+            "test_a_75_whose_requesting_token_cannot_be_read_gets_no_next_attempt",
         ),
     ),
     # 명세 표 밖 — 빈틈 재확인이 더한 것: 거두는 순간 도는 출시 잡에 표시를 남기는지

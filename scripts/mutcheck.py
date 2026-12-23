@@ -33682,19 +33682,19 @@ MUTANTS = (
         ),
     ),
     Mutant(
-        # 75 뒤의 판정이 요청 토큰을 보지 않는다 — 브라우저 토큰 하나만 폐기하면 그 토큰이 건
-        # 도는 출시가 다음 시도를 받아 나중에 출시된다(결정 794, 빈틈 재확인)
+        # 75 뒤의 판정이 요청 토큰을 보지 않는다 — 폐기 훑기를 지나지 않고 요청 토큰의 로그인
+        # 사슬이 죽거나(부모 브라우저의 다시 로그인) 요청 토큰을 읽을 수 없으면, 거둠 표시가
+        # 없는 도는 출시가 다음 시도를 받아 나중에 출시된다(결정 794, 빈틈 재확인). 폐기로
+        # 사슬이 죽은 잡은 거둠 표시(m19-withdraw-no-mark)가 먼저 막는다(batch-7)
         name="m19-retry-ignores-requester",
         path="src/remote_ci_monitor/store.py",
         old="            return False  # mutcheck: m19-retry-ignores-requester\n",
         new="            pass\n",
         tests=(
             "tests/test_release_grant_m19.py::"
-            "test_a_revoked_browser_token_gets_no_next_attempt_on_the_local_lane",
+            "test_a_running_job_of_a_descendant_gets_no_next_attempt_after_its_parent_signs_in_again",
             "tests/test_release_grant_m19.py::"
-            "test_a_revoked_browser_token_gets_no_next_attempt_from_a_remote_worker",
-            "tests/test_release_grant_m19.py::"
-            "test_a_running_job_of_a_descendant_gets_no_next_attempt_after_its_middle_token_is_revoked",
+            "test_a_75_whose_requesting_token_cannot_be_read_gets_no_next_attempt",
         ),
     ),
     Mutant(
