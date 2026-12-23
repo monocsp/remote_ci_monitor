@@ -11,7 +11,8 @@
 #          생기고 installed.json 에 이름이 적힌다. 다시 실행해도 규칙이 늘지 않는다.
 #   WM44   Public 망이면 범주를 바꿀지 묻는다(사람이 터미널에서 답한다).
 #   WM90   예 → Private 으로 바뀌고 규칙이 있다 · 아니요 → 범주 그대로, 규칙은 있다.
-#   WM108  규칙의 프로그램 조건이 Any 이고 맥이 포트로 닿는다.
+#   WM108  규칙의 프로그램 조건이 Any 이고 맥이 포트로 닿는다. 망이 Public 이라 UNKNOWN 이었고 WM90 이
+#          답 y 로 통과하면 Private 이 된 뒤 맥에 다시 물어 WM108 줄을 하나 더 쓴다(마지막 줄이 이긴다).
 #   WM40   재부팅 뒤 아무도 로그인하지 않아도 서버가 뜬다 — 이 하네스가 재부팅하지 않는다.
 #          M17_KEEP=1 로 한 번 돌리고, 사람이 재부팅한 뒤 `--after-reboot <시험 폴더>` 로 보고 거둔다.
 #
@@ -387,6 +388,16 @@ wait_health() { # 최대 $1 초
   return 1
 }
 task_exists() { task_state "$LABEL"; }
+# 맥에서 이 서버의 /api/health 를 불러 WM108 을 판정한다
+judge_wm108() {
+  local code
+  code=$("${M17_SSH_CMD:-ssh}" -o BatchMode=yes -o ConnectTimeout=10 "$M17_MAC_SSH" "curl -s -m 10 -o /dev/null -w %{http_code} $LAN_URL/api/health" 2>/dev/null || true)
+  if [ "$code" = 200 ]; then
+    pass WM108 "규칙의 프로그램 조건이 Any 이고 맥이 $LAN_URL/api/health 에서 200 을 받았다"
+  else
+    fail WM108 "프로그램 조건은 Any 인데 맥에서 닿지 않는다(HTTP ${code:-없음})"
+  fi
+}
 
 # 방화벽 규칙을 읽는다(승격 없이 읽힌다) — 한 줄에 JSON 하나씩
 cat >"$OUT/rules.ps1" <<'EOF'
@@ -699,6 +710,8 @@ fi
 prog=$(jfield "$tcp" program <"$OUT/rules2.jsonl")
 profiles_ok=1
 profiles >"$OUT/profiles1.jsonl" || profiles_ok=0
+# 망이 Public 이라는 것 하나 때문에 미뤘나 — 그러면 WM90 이 Private 으로 바꾼 뒤에 다시 본다
+wm108_public=0
 if [ "$prog" != Any ]; then
   fail WM108 "규칙 $tcp 의 프로그램 조건이 Any 가 아니다(${prog:-없음})"
 elif [ "$profiles_ok" = 0 ]; then
@@ -706,14 +719,10 @@ elif [ "$profiles_ok" = 0 ]; then
 elif [ "$mac_ready" = 0 ]; then
   unknown WM108 "프로그램 조건은 Any 이다. 맥을 가리키지 않아(M17_LAN_IP · M17_MAC_SSH) 맥에서 닿는지는 보지 못했다"
 elif grep -q '"category":"Public"' "$OUT/profiles1.jsonl"; then
+  wm108_public=1
   unknown WM108 "프로그램 조건은 Any 이다. 연결된 망이 Public 이라 닿지 않는 것이 맞다 — Private 으로 바꾼 뒤 다시 본다"
 else
-  code=$("${M17_SSH_CMD:-ssh}" -o BatchMode=yes -o ConnectTimeout=10 "$M17_MAC_SSH" "curl -s -m 10 -o /dev/null -w %{http_code} $LAN_URL/api/health" 2>/dev/null || true)
-  if [ "$code" = 200 ]; then
-    pass WM108 "규칙의 프로그램 조건이 Any 이고 맥이 $LAN_URL/api/health 에서 200 을 받았다"
-  else
-    fail WM108 "프로그램 조건은 Any 인데 맥에서 닿지 않는다(HTTP ${code:-없음})"
-  fi
+  judge_wm108
 fi
 
 # ── WM44 · WM90 — Public 망의 물음 ─────────────────────────────────────
@@ -800,6 +809,9 @@ for line in sys.stdin:
   fi
   if [ -z "$bad90" ]; then
     pass WM90 "답 $M17_ANSWER 뒤 $netname 은 $now 이고 규칙 둘이 그대로 있다($(wc -l <"$OUT/rules4.jsonl" | tr -d ' ') 개)"
+    if [ "$M17_ANSWER" = y ] && [ "$wm108_public" = 1 ]; then
+      judge_wm108
+    fi
   else
     fail WM90 "맞지 않는 것:$bad90(out/profiles2.jsonl · out/rules3.jsonl · out/rules4.jsonl)"
   fi

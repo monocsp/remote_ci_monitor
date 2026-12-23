@@ -867,3 +867,69 @@ def test_r9_a_first_run_that_did_not_look_for_the_worker_task_gives_no_evidence(
 def test_r9_a_task_list_that_cannot_be_read_does_not_vouch_for_the_worker_task(machine):
     code, text = machine.after_reboot(baseline="", FAKE_SCHTASKS_EXIT="1")
     assert "worker-task-list(unreadable)" in _cleanup_line(text), text
+
+
+def _answered_run(
+    machine, answer: str, *, typed: str, after: str = "Private", **env: str
+) -> tuple[int, str]:
+    """Public 망에서 시작해 물음에 `answer` 로 답하는 전체 실행. 물음 뒤의 범주는 `after` 다."""
+    public = f'{{"name":"Cafe","index":7,"guid":"{GUID}","category":"Public"}}\n'
+    rules = "".join(
+        json.dumps(
+            {"name": name, "program": "Any", "profile": "Domain, Private"}, separators=(",", ":")
+        )
+        + "\n"
+        for name in ("rcm-tcp-8851", "rcm-mdns")
+    )
+    machine.answer_at_a_terminal()
+    return machine.full_run(
+        answers=typed,
+        FAKE_TASK_XML=task_definition(machine.config_path()),
+        FAKE_PROFILES=public,
+        FAKE_PROFILES_ANSWERED=public.replace("Public", after),
+        FAKE_COUNTED="7",
+        FAKE_RULES_JSON=rules,
+        M17_ANSWER=answer,
+        M17_LAN_IP="192.0.2.9",
+        M17_MAC_SSH="me@mac",
+        **env,
+    )
+
+
+def _verdicts(text: str, item: str) -> list[str]:
+    """`item` 의 판정 줄들 — 화면에 한 번, 끝의 요약에 한 번 더 나온다. 요약만 센다."""
+    summary = text.split("summary.txt\n", 1)[1]
+    return [
+        line.split()[0]
+        for line in summary.splitlines()
+        if line.split()[1:2] == [item] and line.split()[0] in ("PASS", "FAIL", "UNKNOWN")
+    ]
+
+
+@needs_bash
+def test_r9_wm108_is_asked_again_once_the_network_became_private(machine):
+    code, text = _answered_run(machine, "y", typed="y\n")
+    assert _verdicts(text, "WM90") == ["PASS"], text
+    assert _verdicts(text, "WM108") == ["UNKNOWN", "PASS"], text
+    assert _cleanup_line(text).startswith("PASS CLEANUP"), text
+
+
+@needs_bash
+def test_r9_wm108_fails_when_the_mac_gets_no_200_after_the_change(machine):
+    code, text = _answered_run(machine, "y", typed="y\n", FAKE_SSH_CODE="000")
+    assert _verdicts(text, "WM108") == ["UNKNOWN", "FAIL"], text
+    assert "HTTP 000" in text, text
+
+
+@needs_bash
+def test_r9_wm108_stays_unknown_when_the_answer_was_no(machine):
+    code, text = _answered_run(machine, "n", typed="y\ny\n", after="Public")
+    assert _verdicts(text, "WM90") == ["PASS"], text
+    assert _verdicts(text, "WM108") == ["UNKNOWN"], text
+
+
+@needs_bash
+def test_r9_wm108_stays_unknown_when_wm90_did_not_pass(machine):
+    code, text = _answered_run(machine, "y", typed="y\n", after="Public")
+    assert _verdicts(text, "WM90") == ["FAIL"], text
+    assert _verdicts(text, "WM108") == ["UNKNOWN"], text

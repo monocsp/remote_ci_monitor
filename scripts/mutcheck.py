@@ -42707,6 +42707,17 @@ MUTANTS = (
             "test_r9_a_run_that_made_both_tasks_removes_both_and_passes_the_cleanup",
         ),
     ),
+    Mutant(
+        # Private 으로 바꾼 뒤에도 맥에 다시 묻지 않는다 — WM108 이 UNKNOWN 으로 남는다
+        name="m17-live-wm108-not-asked-again",
+        path="scripts/acceptance/m17_pr7_live.sh",
+        old='    if [ "$M17_ANSWER" = y ] && [ "$wm108_public" = 1 ]; then\n',
+        new="    if false; then\n",
+        tests=(
+            "tests/test_m17_pr7_live_script.py::"
+            "test_r9_wm108_is_asked_again_once_the_network_became_private",
+        ),
+    ),
 )
 
 
