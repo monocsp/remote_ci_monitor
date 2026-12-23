@@ -1,6 +1,6 @@
 # M19 작업 명세: golive 출시 권한을 admin 과 나눈다 (이슈 #402)
 
-> 이 문서는 M19 의 작업 명세 3판이다. 2판(`cdf212f8`)을 두 격리 검증자가 다시 반박했고 이 판은 그 명세 검증 2라운드의 지적을 반영했다. 2라운드의 지적은 심각 2, 중간 6, 낮음 6, 확인 못 함 2 다. 심각 가운데 하나는 두 검증자가 같은 것을 하나씩 낸 것이다. 1라운드와 원인이 같은 지적이 다시 나왔다. 1판과 2판은 PR 이 바꾸는 겉모습(출력, 응답, 표 구조, 문서 문장)을 읽는 기존 시험과 그 PR 의 변이를 죽일 시험을 사람이 하나씩 찾아 그 PR 의 파일 목록(owns)에 적었다. 그래서 찾지 못한 자리가 라운드마다 남았다. 이 판은 자리를 하나씩 더하지 않고 그 원인에서 다시 설계했다(§5 · §7, 결정 826). 2라운드의 지적과 처리는 §12.3 에 있고 1라운드의 기록(§12.2)은 그대로 둔다.
+> 이 문서는 M19 의 작업 명세 4판이다. 3판(`6b664dd8`)을 검증자 둘이 다시 검증했고 이 판은 그 명세 검증 3라운드의 지적을 반영했다. 3라운드의 지적은 심각 0, 중간 2, 낮음 8, 확인 못 함 4 다. 지적과 처리는 §12.4 에 있다. 3판은 2라운드의 지적을 반영한 판이다. 2라운드에서는 2판(`cdf212f8`)을 두 격리 검증자가 다시 반박했다. 그 지적은 심각 2, 중간 6, 낮음 6, 확인 못 함 2 다. 심각 가운데 하나는 두 검증자가 같은 것을 하나씩 낸 것이다. 1라운드와 원인이 같은 지적이 다시 나왔다. 1판과 2판은 PR 이 바꾸는 겉모습(출력, 응답, 표 구조, 문서 문장)을 읽는 기존 시험과 그 PR 의 변이를 죽일 시험을 사람이 하나씩 찾아 그 PR 의 파일 목록(owns)에 적었다. 그래서 찾지 못한 자리가 라운드마다 남았다. 3판은 자리를 하나씩 더하지 않고 그 원인에서 다시 설계했다(§5 · §7, 결정 826). 2라운드의 지적과 처리는 §12.3 에 있고 1라운드의 기록(§12.2)은 그대로 둔다.
 >
 > 출처는 이 레포의 이슈 #402 다. 하류 프로젝트의 세션이 썼고 공개 레포의 이슈라서 프로젝트 이름과 경로 없이 쓰였다. 이슈 전문(`issue-402.md`), 오너의 말 원문(`P1-1-in.md`), 오너의 답(`owner-answers-1.md`), 아스트라와 논의한 기록(`astra-1-out.md`)은 핸드오프 폴더 `.verify/handoff/docs-m19-golive-release-grant-workplan/` 에 있다. 이 폴더는 git 이 무시하므로 레포에 들어가지 않는다.
 >
@@ -13,7 +13,7 @@
 >
 > 오너가 늘 지키라고 한 규칙도 이 명세에 걸린다. 사람 손이 드는 단계를 최소로 한다. 질문은 몇 개로 줄이고 원칙으로 정해 한 번에 확인받는다. fail-open(모를 때 여는 쪽으로 두는 것)은 금지다. 공개 레포에는 하류 프로젝트의 이름을 쓰지 않는다.
 >
-> 결정 번호는 790 부터 828 까지다. 816~821 은 2판에서, 822~828 은 3판에서 더했다. M16 §11 은 772 에서 끝나고 열린 명세 PR #401 의 M18 이 773~786 을 쓴다. 787~789 는 M18 의 여유로 비워 둔다. `git grep` 으로 `결정 79x` 와 `| 79x |` 를 찾으면 0건이다. 3판에서 더한 `결정 822`~`결정 828` 과 `| 822 |`~`| 828 |` 도 `git grep -n -F` 로 찾으면 0건이다. 마일스톤 코드 M17 은 쓰지 않고 비워 둔다. `M19` 라는 글자는 `docs/m5y-workplan.md:131`, `:235`, `:545`, `:1330` 에도 있다. 그 글자는 M5y 의 측정 행 ID(M10~M19)이고 마일스톤이 아니다. 시나리오 접두어는 `GL` 이다. 기준 커밋에서 `tools/scenario_trace.py --prefix-usage GL` 은 `no test uses it — free` 라고 답했다. `RG` 는 이미 쓰인다.
+> 결정 번호는 790 부터 829 까지다. 816~821 은 2판에서, 822~828 은 3판에서, 829 는 4판에서 더했다. M16 §11 은 772 에서 끝나고 열린 명세 PR #401 의 M18 이 773~786 을 쓴다. 787~789 는 M18 의 여유로 비워 둔다. `git grep` 으로 `결정 79x` 와 `| 79x |` 를 찾으면 0건이다. 3판에서 더한 `결정 822`~`결정 828` 과 `| 822 |`~`| 828 |` 도 `git grep -n -F` 로 찾으면 0건이다. 마일스톤 코드 M17 은 쓰지 않고 비워 둔다. `M19` 라는 글자는 `docs/m5y-workplan.md:131`, `:235`, `:545`, `:1330` 에도 있다. 그 글자는 M5y 의 측정 행 ID(M10~M19)이고 마일스톤이 아니다. 시나리오 접두어는 `GL` 이다. 기준 커밋에서 `tools/scenario_trace.py --prefix-usage GL` 은 `no test uses it — free` 라고 답했다. `RG` 는 이미 쓰인다.
 >
 > 기준 커밋은 `fea2d63bb2d15c38af22c5063592c665356e1c3f` 다. 2026-12-23 의 `origin/dev` 와 같다. 이 문서의 `파일:줄` 은 모두 이 커밋의 줄이다. 다만 `PLAN.md` 의 줄은 이 명세 PR 브랜치에 있는 지금 파일의 줄이다. 명세 PR 이 머리에 한 줄을 더해서 25행 뒤의 줄은 `fea2d63b` 보다 한 줄씩 밀렸다. `src/remote_ci_monitor/` 아래의 파일은 `server.py` 처럼 그 폴더부터의 경로만 적는다. 명세 PR 의 브랜치는 `docs/m19-golive-release-grant-workplan` 이다.
 
@@ -121,7 +121,7 @@ M19 는 클라이언트 토큰에 「저장소 X 의 golive 출시를 걸 수 �
 
 | 누가 | 하는 일 |
 |---|---|
-| rcm(이 레포) | PR A · B · C(§5). 명세 PR 이 `PLAN.md` 에 더한 것은 셋이다: 머리의 v2.24 문단(`PLAN.md:25`), 마일스톤 목록의 M19 줄(`:692`), 결정 번호 안내 문장의 「790~828 은 …」 구절(`:815`). 머리 판 번호(`:1`)도 바꿨다. 구현 PR 이 고치는 줄은 셋이다: API 표의 `GET /api/whoami` 행(`PLAN.md:273`)과 보안 절의 토큰 문장(`:254`)은 PR A, 웹 UI 절의 「401/403 만 저장값 삭제」 구절(`:554`)은 PR C 다(§4.9) |
+| rcm(이 레포) | PR A · B · C(§5). 명세 PR 이 `PLAN.md` 에 더한 것은 셋이다: 머리의 v2.24 문단(`PLAN.md:25`), 마일스톤 목록의 M19 줄(`:692`), 결정 번호 안내 문장의 「790~829 는 …」 구절(`:815`). 머리 판 번호(`:1`)도 바꿨다. 구현 PR 이 고치는 줄은 셋이다: API 표의 `GET /api/whoami` 행(`PLAN.md:273`)과 보안 절의 토큰 문장(`:254`)은 PR A, 웹 UI 절의 「401/403 만 저장값 삭제」 구절(`:554`)은 PR C 다(§4.9) |
 | 하류 프로젝트 | 자기 출시 스킬이 plan `--json` 의 `can_release` 를 먼저 읽게 고친다. 그 레포의 일이고 이 계획은 템플릿과 문서의 예만 준다 |
 | 오너 | 레인을 확인했다(결정 813, 2026-12-23). 배포한 뒤 빌드 머신에서 `rcm token grant <다른 컴퓨터 토큰> release --repo <repo>` 를 한 번 돌린다. 서비스 venv 의 rcm 으로 돌리고 `--config` 는 하위 명령 앞에 둔다. 그 밖에 사람 손은 들지 않는다. 다른 컴퓨터의 `client.toml` 은 그대로다 |
 
@@ -129,7 +129,7 @@ M19 는 클라이언트 토큰에 「저장소 X 의 golive 출시를 걸 수 �
 
 ## 3. 실측과 코드 제약
 
-기준 커밋은 `fea2d63b` 다. 이 판을 쓰면서 운영 데이터는 읽지 않았고 시험도 돌리지 않았다. 이 단계는 코드를 쓰지 않는다. 오른쪽 칸은 그 사실이 설계에 미치는 것이다. 본문은 「F4」처럼 번호로 가리킨다.
+기준 커밋은 `fea2d63b` 다. 1판부터 4판까지 쓰면서 운영 데이터는 읽지 않았고 시험도 돌리지 않았다. 이 단계는 코드를 쓰지 않는다. 오른쪽 칸은 그 사실이 설계에 미치는 것이다. 본문은 「F4」처럼 번호로 가리킨다.
 
 ### 출시 문과 그 앞뒤
 
@@ -222,7 +222,7 @@ M19 는 클라이언트 토큰에 「저장소 X 의 golive 출시를 걸 수 �
 |---|---|---|
 | F39 | DB 판 27 을 글자로 잠근 시험은 열다섯 자리다. `tests/test_frozen_m13.py:24`, `:32`, `tests/test_here_route_m12.py:323`, `tests/test_irreversible_hold_m5tb.py:144`, `:145`, `tests/test_job_link.py:239`, `tests/test_pairing_server.py:100`, `tests/test_reuse_submit_m11.py:511`, `tests/test_routing_m7.py:1096`, `tests/test_schedule_m5s.py:192`, `:246`, `tests/test_store_m5n.py:199`, `tests/test_store_m5p.py:357`, `tests/test_store_migration_releases.py:80`, `tests/test_store_versions.py:86`. `tests/test_docs_m5tc.py:136` 의 「Database v27」 는 CHANGELOG `[0.13.0]` 절을 읽는다(`_m5tc_section` `:511-516`) — M19 가 건드리지 않는다 | PR A 가 `DB_VERSION` 을 28 로 올리면 열다섯 자리가 A 의 head 에서 빨개진다. PR A 의 owns 다(§5) |
 | F40 | 잡 JSON 은 손으로 키를 적는 세 함수가 만든다. `queue_row_json`(`core/status.py:314`), `recent_json`(`:408`), `scheduled_json`(`:482`). `GET /jobs/N` 은 `job_view`(`server.py:4749-4777`)가 이 셋을 부르고 알림의 `url` 본문도 `recent_json`(`notify.py:259`, `:297`)이다. `Job` 을 통째로 직렬화하는 곳은 없다(`asdict` 는 `shelf_server.py:340` · `worker_launch.py:416` 뿐). 큐 행과 최근 행의 키 집합은 `tests/test_compat_m5e.py:161`, `:168` 이 잠근다 | `release_auth` 를 `Job` 에 넣지 않고 세 함수에도 넣지 않으면 wire 는 그대로다(결정 820). `core/model.py` 는 고치지 않는다 |
-| F41 | `finish(RETRIED)` 를 부르는 곳은 둘이다. 로컬 레인 `worker.py:790-816` 은 `finish` 가 참이면 넘긴 `oc.state` 로 워크스페이스 보존을 정한다(`:816`). 거절이면 `_close_cancelled_before_start`(`worker.py:568-591`)가 `cancelling` 인 잡만 `exit_code=None` 과 `cancel_outcome` 으로 닫는다. 원격 `remote_workers.py:1819-1859` 는 참이면 넘긴 `state` 를 `{"job_id", "state"}` 로 답한다(`:1859`). 거절이면 `cancelling` 일 때만 `cancelled` 로 다시 닫고 아니면 409 다(`:1833-1853`). 원격 답의 `state` 는 이미 `cancelled` 일 수 있다(`:1838`). Python 워커는 이 답을 버리고(`remote_worker.py:1023-1025`) Rust 워커는 409 `job_closed` 의 `state` 만 읽는다(`rust/rcmw/src/worker.rs:3623`) | 기존 「finish 거절」 길은 결정 810 의 요약 코드와 exit 75 를 잃는다. 그래서 닫기는 store 안에서 하고 부르는 둘이 실제 끝 상태를 다시 읽는다(결정 816). 답의 키와 값의 집합은 그대로다 |
+| F41 | `finish(RETRIED)` 를 부르는 곳은 둘이다. 로컬 레인 `worker.py:790-816` 은 `finish` 가 참이면 넘긴 `oc.state` 로 워크스페이스 보존을 정한다(`:816`). 거절이면 `_close_cancelled_before_start`(`worker.py:568-591`)가 `cancelling` 인 잡만 `exit_code=None` 과 `cancel_outcome` 으로 닫는다. 원격 `remote_workers.py:1819-1859` 는 참이면 넘긴 `state` 를 `{"job_id", "state"}` 로 답한다(`:1859`). 거절이면 `cancelling` 일 때만 `cancelled` 로 다시 닫고 아니면 409 다(`:1833-1853`). 원격 답의 `state` 는 이미 `cancelled` 일 수 있다(`:1838`). Python 워커는 이 답을 버리고(`remote_worker.py:1023-1025`) Rust 워커는 409 `job_closed` 의 `state` 만 읽는다(`rust/rcmw/src/worker.rs:3623`). Rust 의 `finish`(`rust/rcmw/src/client.rs:550`)는 답 본문을 `Option<Value>` 로 돌려줄 뿐이다. 상태를 읽는 곳은 409 `job_closed` 갈래뿐이고(`rust/rcmw/src/sender.rs:871-874`, `:984`, `rust/rcmw/src/worker.rs:3623`) 200 답의 `state` 값은 읽지 않는다 | 기존 「finish 거절」 길은 결정 810 의 요약 코드와 exit 75 를 잃는다. 그래서 닫기는 store 안에서 하고 부르는 둘이 실제 끝 상태를 다시 읽는다(결정 816). 답의 키와 값의 집합은 그대로다. Rust 워커는 고칠 것이 없다(§4.4 「부르는 쪽」) |
 | F42 | `Store._write()`(`store.py:5262-5275`)는 이미 열린 트랜잭션이면 그 안에서 같이 가고 아니면 BEGIN IMMEDIATE 를 연다. `revoke_token` 을 부르는 곳 가운데 기기 삭제 둘(`store.py:7012`, `:7066`)은 BEGIN IMMEDIATE 안이고 CLI(`cli.py:6512`)와 드라이버(`release_driver.py:328`)는 밖이다. `add_paired_token(replace=True)` 는 한 UPDATE 다(`store.py:5232-5240`). 시험 `tests/test_pairing_server.py:197-219` 가 그 호출의 쓰기 문장(UPDATE · INSERT · DELETE)이 정확히 하나인지 본다. 변이 `pair-replace-two-statements`(`scripts/mutcheck.py:10854-10868`)의 앵커는 12칸 들여쓴 `cur = conn.execute(` 다. `finish` 의 `if state == RETRIED:` 두 줄(`store.py:4626-4627`)은 변이 `m5s-retry-overrides-cancel`(`scripts/mutcheck.py:3699-3702`)의 앵커다 | 토큰 쓰기와 훑기는 `_write()` 하나로 묶는다(결정 819). replace 를 `with` 로 감싸면 앵커 들여쓰기가 바뀌므로 A 가 다시 건다. 훑기는 찾은 행이 있을 때만 쓴다 — grant 도 잡도 없는 교체는 쓰기 문장이 하나 그대로다 |
 | F43 | golive 출시 잡을 설정 없이 가르는 근거: 역할별 mode 표 `RELEASE_MODES`(`server.py:375-379`)에서 `"release"` 는 golive 하나뿐이다. 릴리스 라우트의 잡은 `requester_label = "store:<토큰 이름>"`(`server.py:2269`)이다. `POST /jobs` 는 label 을 본문에서 받으므로(`server.py:5011`) label 만으로는 가를 수 없다. golive 출시는 v28 전까지 admin 만 걸 수 있었다(`server.py:2527-2528`). git_ref 잡의 `source_json` 에 저장소 이름이 든다(`store.py:1644-1647`) | 옛 잡 채우기를 설정 없이 마이그레이션 안에서 한다(결정 807 · 817): mode `release` · label `store:<요청자>` · 요청자 행이 admin. 3판에서 결정 823 이 조건을 더했다(§4.6 · F55) |
 | F44 | `migrate`(`store.py:1552-1595`)는 판마다 BEGIN IMMEDIATE 하나에서 `_MIGRATIONS[target]` 를 돌린다(`:1581-1592`). 새 DB 갈래는 같은 트랜잭션에서 Python 함수(`_write_seed`, `:1574`)도 부른다 | v28 의 채우기를 그 판의 트랜잭션 안에서 Python 으로 한다. 따로 부르는 곳(serve · `rcm token`)이 없다 |
@@ -242,7 +242,7 @@ M19 는 클라이언트 토큰에 「저장소 X 의 golive 출시를 걸 수 �
 | F51 | `jobs` 표의 열을 끝에서부터 자리로 잠근 시험이 넷이다. `tests/test_irreversible_hold_m5tb.py:173`(`tuple(cols[-len(V26_JOB_COLUMNS):]) == V26_JOB_COLUMNS`), `tests/test_job_link.py:242`(`[-27:-18]`), `:243`(`[-18] == "keep"`), `tests/test_schedule_m5s.py:215`, `tests/test_store_m5n.py:209`(`[-25:-18]`) 다. `git grep -l -e 'table_info(jobs)' -- tests` 가 찾은 열한 파일 가운데 나머지는 이름이나 집합으로 본다. 판을 내렸다가 다시 올리는 시험(`tests/test_store_m5n.py:248`, `tests/test_store_m5p.py:379-380`, `tests/test_irreversible_hold_m5tb.py:137-145`)은 다시 붙인 열이 끝에 오므로 그대로 통한다 | `release_auth` 를 끝에 붙이면 넷이 A 의 head 에서 빨개진다. 네 파일은 이미 A 의 owns 다(F39). 자리 숫자를 한 칸씩 옮긴다 |
 | F52 | `tests/test_routing_m7.py:1540-1584` 의 `test_r2_6` 은 `tests/fixtures/db_v0_16_0_schema.sql` 로 DB 를 만들고 `PRAGMA user_version = DB_VERSION` 을 찍는다. 그래서 마이그레이션이 돌지 않는다. 그다음 `create_job` 과 `record_routing` 을 부르고 `sqlite_master` 전체가 그대로인지 본다(`:1559`, `:1579`). 그 픽스처에는 `jobs.release_auth` 도 `token_grants` 도 없다. `_create_job_tx` 의 INSERT 는 열 28개를 글자로 적는다(`store.py:3139-3145`). 그 둘레에 변이 앵커 `job-for-gone-worker`(`store.py:3119`)가 있다. `INSERT INTO jobs` 는 이 함수와 `_next_attempt_tx`(`store.py:4733-4795`) 둘뿐이다 | INSERT 가 `release_auth` 를 늘 적으면 이 시험이 빨개지고 픽스처를 다시 만들어야 한다. 결정 822 는 INSERT 를 그대로 두고 값이 있을 때만 UPDATE 한다 |
 | F53 | `_MIGRATIONS` 의 모양을 `tests/test_store_m5h.py:286-295` 가 잠근다(문자열 튜플). `tests/test_offline_gc.py:240` 은 `_MIGRATIONS[DB_VERSION]` 을 실패하는 문장으로 바꾼다. 새 스키마를 다 가진 DB 에 판 번호만 `DB_VERSION - 1` 로 찍고 여는 시험이 셋이다(`git grep -l -F 'DB_VERSION - 1' -- tests`): `tests/test_cli_serve_refusal.py:44-52`(쓰임 `:64-81`), `tests/test_setup_cli.py:277`, `:291`, `tests/test_store_m5i.py:179-195` | 채우기 훅은 `_MIGRATIONS` 밖, `migrate` 안의 `target == 28` 자리에 둔다(F44). 판 28 의 문장은 이미 v28 구조가 있는 DB 에서도 멱등이어야 한다(GL20 의 마지막 갈래). 훅은 그 판의 문장들 **뒤**에 돌아서 `test_offline_gc.py:240` 의 실패 주입과 어긋나지 않는다 |
-| F54 | 요약 코드와 i18n 의 잠금. `tests/test_outcome.py:48` 의 `PLAUSIBLE` 은 `:259` 에서 `set(PLAUSIBLE) == set(CODES)` 로 잠긴다. `:590` 은 모든 코드가 `i18n.js` 의 두 언어에 한 번씩 있어야 한다. `tests/web/i18n.test.js:27-31` 은 두 언어의 키 집합이 같아야 하고, `:58-90` 은 모든 키를 `args`(`repo` `:69`, `code` · `attempt` · `max` `:76`)로 그려 `undefined` 가 없어야 한다. `:312-376` 은 한국어 문장을 `CATALOGUE_ARGS`(`:284-299`)로 그려 괄호 조사(`:324-330`), 「잡」(`:332-340`), 「스텝」 꼴(`:342-349`), 장식 기호(`:351-363`), 합쇼체 아닌 종결(`:365-376`)이 없어야 한다. `retries_exhausted` 는 `core/outcome.py`, `i18n.js`, `worker.py` 와 시험에만 있고 Rust 사본은 없다 | 새 요약 코드 `release_right_withdrawn` 은 `PLAUSIBLE` 항목과 두 언어 키를 함께 더한다(A). 문구는 `outcome.retries_exhausted` 와 같은 인자 이름만 쓴다. 새 한국어 문구(`outcome.release_right_withdrawn`, `golive.why.grant`)에는 「잡」이 없고 문장이면 합쇼체다 |
+| F54 | 요약 코드와 i18n 의 잠금. `tests/test_outcome.py:48` 의 `PLAUSIBLE` 은 `:259` 에서 `set(PLAUSIBLE) == set(CODES)` 로 잠긴다. `:590` 은 모든 코드가 `i18n.js` 의 두 언어에 한 번씩 있어야 한다. `tests/web/i18n.test.js:27-31` 은 두 언어의 키 집합이 같아야 하고, `:58-90` 은 모든 키를 `args`(`repo` `:69`, `code` · `attempt` · `max` `:76`)로 그려 `undefined` 가 없어야 한다. `:312-376` 은 한국어 문장을 `CATALOGUE_ARGS`(`:284-299`)로 그려 괄호 조사(`:324-330`), 「잡」(`:332-340`), 「스텝」 꼴(`:342-349`), 장식 기호(`:351-363`), 합쇼체 아닌 종결(`:365-376`)이 없어야 한다. `retries_exhausted` 는 `core/outcome.py`, `i18n.js`, `worker.py` 와 시험에만 있고 Rust 사본은 없다 | 새 요약 코드 `release_right_withdrawn` 은 `PLAUSIBLE` 항목과 두 언어 키를 함께 더한다(A). 문구는 `retrying` 과 같은 인자 이름 `code` · `attempt` · `max` 만 쓴다(`core/outcome.py:159-162`). `retries_exhausted` 는 `code` · `attempts` 다(`:164`). 새 한국어 문구(`outcome.release_right_withdrawn`, `golive.why.grant`)에는 「잡」이 없고 문장이면 합쇼체다 |
 | F55 | 채우기가 잘못 집는 길(검증 r2 A4). `POST /jobs` 는 `requester_label` 을 본문에서 그대로 받는다(`server.py:5011`). `_refuse_golive_release`(`server.py:5264-5283`)는 golive 역할 프리셋만 막는다. 그래서 admin 이 다른 프리셋에 `inputs.mode = "release"` 와 label `store:<자기>` 를 달면 2판의 모양 넷에 모두 맞는다. golive 출시 라우트가 만드는 잡의 모양은 이렇다. 소스는 `git_ref`(`server.py:2268`, `MODE_GIT_REF` `core/model.py:89`, `source_json` 의 `mode`)이고, 입력은 `build_name` · `mode` · `platform`(`server.py:2510`)과 `confirm_build_number` 다. `confirm_build_number` 는 release 에서 사람이 친 숫자 글자(`:2531`)이고 plan 에서는 빈 글자(`:2525`)다. `"release"` 모드는 golive 하나뿐이다(`RELEASE_MODES` `server.py:375-379`) | 결정 823 이 채우기의 모양에 이 넷을 더한다. admin 이 이 모양까지 일부러 흉내 낸 잡은 여전히 집힌다. 그 결과는 취소나 다음 시도 없음이고 출시를 열지는 않으므로(닫힌 쪽) 받아들인다(§9) |
 | F56 | admin 토큰은 교체되지 않는다(검증 r2 A5 의 전제). 짝짓기의 종류는 `PAIR_KINDS = ("worker", "client")`(`core/pairing.py:58`)이고 `pairing.py:521`, `:683`, `:718` 이 그 밖을 거절한다. `add_paired_token(replace=True)` 는 `WHERE name=? AND kind=?` 로 같은 종류의 행만 바꾸고 행이 없으면 `StoreError` 다(`store.py:5232-5240`). 부르는 곳은 `pairing.py:761`, `:987`, `handover.py:1046` 이다 | admin holder 가 교체되는 경우는 없다. client 를 교체하면 그 이름의 grant 가 지워지므로(§4.5) 도는 시도가 75 로 끝날 때 §4.4 판정의 둘째 경우(grant 행 없음)에 걸린다. 폐기와 결과가 같다. GL31 (e) 가 잠근다 |
 | F57 | 로컬 레인은 다음 시도가 있을 시도의 산출물을 모으지 않는다(`worker.py:767-774`, `bundle = None if retrying else …`, 결정 228). 워크스페이스 보존은 `:816` 의 끝 상태로 정한다. 원격 워커는 반복을 모르고 끝을 알리기 전에 정책대로 묶음을 올린다. 다음 시도를 만들 때 `_next_attempt_tx` 가 그 묶음을 바로 만료시키고(`store.py:4791`) 보관 요청을 접는다(`:4786`) | 결정 816 으로 닫힌 마지막 시도는 로컬이면 묶음이 없고 워크스페이스는 `cancelled` 규칙대로 남는다. 원격이면 `_next_attempt_tx` 를 지나지 않으므로 올린 묶음이 그대로 남는다. 결정 828 |
@@ -308,12 +308,12 @@ golive `mode=release` 잡에만 쓰고 나머지 잡은 NULL 이다. `_CARRIED_C
 
 아스트라 지적 1 을 반영한 절이다.
 
-- **잡 생성.** `_create_job_tx` 의 BEGIN IMMEDIATE 안에 둔다. 위치는 `store.py:3113` 뒤, `_refuse_if_handing_over`(`:3115`) 옆이다. `release_auth` 가 있을 때만 `_release_right_tx`(§4.2)를 같은 연결, 같은 트랜잭션에서 다시 부른다. 인증한 sha256 까지 본다. 거짓이면 ROLLBACK 하고 `ReleaseRightGone(StoreError)` 를 던지며 서버는 403 `release_grant_required` 로 답한다. 참이면 INSERT 를 그대로 하고 같은 트랜잭션에서 `release_auth` 를 UPDATE 한다(결정 822). 그래서 문 통과와 삽입 사이에 끝난 거두기는 잡을 남기지 않는다(GL13). `release_auth` 가 없는 생성(출시가 아닌 모든 잡)은 오늘과 같은 문장만 돈다. `test_r2_6`(F52)은 고치지 않고 초록이다. 앵커 `job-for-gone-worker`(`store.py:3119`)는 건드리지 않는다.
+- **잡 생성.** `_create_job_tx` 의 BEGIN IMMEDIATE 안에 둔다. 위치는 `store.py:3113` 뒤, `_refuse_if_handing_over`(`:3115`) 옆이다. `release_auth` 가 있을 때만 `_release_right_tx`(§4.2)를 같은 연결, 같은 트랜잭션에서 다시 부른다. 인증한 sha256 까지 본다. 거짓이면 그 자리에서 ROLLBACK 한 뒤 `ReleaseRightGone(StoreError)` 를 던진다. `_create_job_tx` 의 예외 절에서는 `except ScheduleExists: raise` 가 `except Exception: conn.execute("ROLLBACK"); raise` 보다 앞에 있다(`store.py:3210-3214`). `ReleaseRightGone` 은 `ScheduleExists` 와 같은 이 통과 절(`store.py:3210-3211`)에 넣어 일반 절의 ROLLBACK 을 다시 지나지 않게 한다. 이미 끝난 트랜잭션에 ROLLBACK 이 한 번 더 나가면 403 이 500 이 된다. 서버는 이 예외를 403 `release_grant_required` 로 바꾼다. 참이면 INSERT 를 그대로 하고 같은 트랜잭션에서 `release_auth` 를 UPDATE 한다(결정 822). 그래서 문 통과와 삽입 사이에 끝난 거두기는 잡을 남기지 않는다(GL13). `release_auth` 가 없는 생성(출시가 아닌 모든 잡)은 오늘과 같은 문장만 돈다. `test_r2_6`(F52)은 고치지 않고 초록이다. 앵커 `job-for-gone-worker`(`store.py:3119`)는 건드리지 않는다.
 - **재시도.** 다음 시도를 만들지 말지는 `finish(state=RETRIED)` 안에서 정한다.
   - **넣는 곳.** `only_from` 검사(`store.py:4641-4643`) 뒤, `_next_attempt_tx` 호출(`:4644-4645`) 앞이다. `:4626-4627` 의 두 줄은 변이 `m5s-retry-overrides-cancel` 의 앵커라서 그대로 둔다. `:4633-4637` 의 SELECT 에는 `release_auth`, `attempt`, `retry_max_attempts` 를 더한다.
   - **판정.** `_release_auth_valid_tx(conn, auth)` 가 한다. `release_auth` 가 NULL 인 잡은 판정하지 않고 유효로 본다. 출시가 아닌 잡, `POST /jobs` 로 건 잡, 채우기가 NULL 로 둔 옛 잡이 그렇다. 그런 잡의 반복은 지금과 같다(`tests/test_retry_m5s.py`, `tests/test_e2e_retry_m5s.py` 는 그대로 초록이다). 출처가 무효인 경우는 셋이다. 첫째, holder 행이 없거나 폐기됐거나 `_parent_alive(holder)` 가 거짓이다. 둘째, `via=grant` 인데 `token_grants(holder, 'release', repo)` 행이 없다. 셋째, `via=admin` 인데 holder 의 kind 가 admin 이 아니다. url 은 보지 않는다(결정 818). store 는 설정을 모르고(F19) 예약 뒤의 설정 변경은 예약을 막지 않기 때문이다(§1.5).
-  - **닫기.** 무효면 다음 시도를 만들지 않고 이 시도를 같은 트랜잭션에서 `cancelled` 로 닫는다. `exit_code` 는 그 시도의 75 그대로다. `cancelled_by = "release-right-withdrawn"` 이고 요약은 `outcome.summary("release_right_withdrawn", code=…, attempt=…, max=…)` 다. 결정 810 이다. 요약 글은 `exit {code} on attempt {attempt} of {max}; no retry: the release right was withdrawn` 꼴이다. `rcm wait` 는 2 로 끝난다. 닫았으므로 `finish` 는 참을 돌려준다. 끝 상태로 버린 안은 셋이다. `exhausted` 는 시도를 다 쓴 것이 아니라서 맞지 않는다. `failed` 도 맞지 않는다. 잡을 멈춘 것은 사람의 철회다. 기존 `cancelled_by` 요약은 「exit 75」를 잃는다.
-  - **부르는 쪽(결정 816).** 로컬 레인 `worker.py:790-816` 은 `closed` 가 참이고 `oc.state == RETRIED` 이면 `self.store.get_job(job.id)` 로 실제 끝 상태를 다시 읽는다. 워크스페이스 보존(`:816`)은 그 상태로 정한다. 원격 `remote_workers.py:1819-1859` 는 같은 경우에 다시 읽은 상태를 답에 싣는다(`:1859`). 끝난 잡은 상태가 다시 바뀌지 않으므로 다시 읽는 동안 상태가 달라지지 않는다. 두 파일은 PR A 의 owns 다. 두 파일의 `# mutcheck:` 표지(`race-closed` `:1832`, `race-closed-retry` `:1851`)는 그대로 둔다. 이렇게 닫힌 시도의 산출물은 결정 828 을 따른다. 로컬은 묶음이 없고 원격은 올린 묶음이 남는다(F57).
+  - **닫기.** 무효면 다음 시도를 만들지 않고 이 시도를 같은 트랜잭션에서 `cancelled` 로 닫는다. `exit_code` 는 그 시도의 75 그대로다. `cancelled_by = "release-right-withdrawn"` 이고 요약은 `outcome.summary("release_right_withdrawn", code=…, attempt=…, max=…)` 다. 결정 810 이다. 요약 글은 `exit {code} on attempt {attempt} of {max}; no retry: the release right was withdrawn` 꼴이다. `rcm wait` 는 2 로 끝난다. 닫았으므로 `finish` 는 참을 돌려준다. 권한이 거둬져 닫을 때는 워커가 넘긴 `summary` · `summary_code` 대신 `release_right_withdrawn` 요약을 쓴다. `cancelled_by` 값 `release-right-withdrawn` 은 토큰 이름이 아니라 서버가 쓰는 표지다. 같은 이름의 토큰이 있어도 뜻이 달라지지 않게 `rcm token add` 가 이 이름을 거절한다. 이 거절은 추천이다. 이미 그 이름의 토큰이 있는 DB 는 그대로 두고 문서에 적는다. 끝 상태로 버린 안은 셋이다. `exhausted` 는 시도를 다 쓴 것이 아니라서 맞지 않는다. `failed` 도 맞지 않는다. 잡을 멈춘 것은 사람의 철회다. 기존 `cancelled_by` 요약은 「exit 75」를 잃는다.
+  - **부르는 쪽(결정 816).** 로컬 레인 `worker.py:790-816` 은 `closed` 가 참이고 `oc.state == RETRIED` 이면 `self.store.get_job(job.id)` 로 실제 끝 상태를 다시 읽는다. 워크스페이스 보존(`:816`)은 그 상태로 정한다. 원격 `remote_workers.py:1819-1859` 는 같은 경우에 다시 읽은 상태를 답에 싣는다(`:1859`). 끝난 잡은 상태가 다시 바뀌지 않으므로 다시 읽는 동안 상태가 달라지지 않는다. 두 파일은 PR A 의 owns 다. 두 파일의 `# mutcheck:` 표지(`race-closed` `:1832`, `race-closed-retry` `:1851`)는 그대로 둔다. 이렇게 닫힌 시도의 산출물은 결정 828 을 따른다. 로컬은 묶음이 없고 원격은 올린 묶음이 남는다(F57). Rust 워커는 고칠 것이 없다. `finish` 의 200 답 본문에서 상태를 읽지 않고(`rust/rcmw/src/client.rs:550`) 상태는 409 `job_closed` 갈래에서만 읽는다(`rust/rcmw/src/sender.rs:871-874`, `:984`, `rust/rcmw/src/worker.rs:3623`). 그래서 답의 값이 `cancelled` 여도 Rust 워커의 동작은 `retried` 를 받았을 때와 같다. 보고가 받아들여진 것이고 워커는 그 잡을 끝낸다.
   - **워커 프로토콜.** 워커 프로토콜 2 는 그대로다. `POST /worker/jobs/N/finish` 의 답은 지금처럼 `{"job_id", "state"}` 두 키다. `state` 가 `cancelled` 인 답은 이미 있다. 취소가 이긴 경우가 그렇다(`remote_workers.py:1838`). 두 워커 구현은 이 답의 `state` 값에 따라 동작을 바꾸지 않는다(F41).
   - **닫는 방법.** 버린 안은 셋이다. 기존 「finish 거절」 길을 쓰는 안에서는 `finish` 가 잡을 `cancelling` 으로 바꾸고 거짓을 돌려주면 부르는 쪽의 대체 경로가 닫는다. 그 길은 `exit_code=None` 과 일반 취소 요약으로 닫아서(`worker.py:576-588`) 결정 810 의 요약 코드와 exit 75 를 잃는다. `finish` 의 반환 형을 바꾸는 안은 부르는 곳이 많고 bool 을 믿는 시험이 많다. 닫은 뒤에도 넘긴 `retried` 를 답하는 안은 DB 와 답이 어긋난다.
 - **claim.** 재확인하지 않는다. 거두기가 같은 트랜잭션에서 시작 전 잡을 `cancelled` 로 바꾸므로 claim 과 하나씩 차례로 실행된다(F16). claim 이 먼저면 잡은 RUNNING 이고 거두기는 그 잡을 「도는 중이라 두었다」로 알린다. 아스트라가 요구한 「두 순서를 프로세스를 넘어 시험」은 GL13 과 GL11 이 맡는다.
@@ -379,16 +379,30 @@ v28 이전에 건 golive 출시 잡 가운데 시작 전이거나 도는 잡은 
 - **1판의 안은 버렸다.** 1판은 `rcm serve` 기동과 `cmd_token` 이 설정의 golive 프리셋으로 채우게 했다. 그러면 읽기 명령(`rcm token list`)이 DB 를 쓴다. `--config` 없이 돈 CLI 에서는 가르지 못하고 설정에서 빠진 저장소도 가르지 못한다. 채우기 전에 돈 폐기는 옛 예약을 놓친다.
 - GL35 와 GL44 가 확인한다.
 
-### 4.7 미리 알기 (결정 799 · 800 · 801 · 802 · 811 · 821)
+### 4.7 미리 알기 (결정 799 · 800 · 801 · 802 · 811 · 821 · 829)
 
 - **whoami.** `/api/whoami` 에 `release` 를 더한다. 저장소 이름의 문자열 배열이고 정렬한다. admin(브라우저 admin 포함)은 설정의 `[[repos]]` 가운데 프로파일에 golive 역할이 있고 그 역할의 프리셋이 그 저장소의 것(`preset.repo == repo.name`, 결정 808)인 것 전부다(결정 799). `*` 같은 표지는 버렸다. 읽는 쪽이 저장소 이름과 바로 비교하기 때문이다. client 는 `_golive_release_allowed` 가 참인 저장소만이다(결정 821). 설정에 없는 저장소와 url 이 바뀐 grant 는 빠진다. worker 는 `[]` 다. 배열은 언제나 있고 비면 `[]` 다. 계산에는 `list_tokens` 를 쓰지 않는다(`tests/test_here_route_m12.py:163-173`). 기존 세 키는 그대로다.
-- **plan 응답.** `POST …/release/golive` `mode=plan` 의 202 응답에 `can_release`(bool)를 싣는다. 그 토큰과 그 저장소의 `_golive_release_allowed` 값이다(결정 800 · 821). 역할 프리셋이 다른 저장소의 것이면 admin 에게도 `false` 다. 그 출시는 409 `role_not_configured` 로 거절되기 때문이다. 버린 안은 `GET …/release` 의 golive 블록에 싣는 것이다. 그 라우트는 `read_auth` 라서 익명일 수 있다. 토큰마다 답이 달라지면 캐시와 계약이 흐려진다.
-- **CLI `--json`.** `rcm release golive --plan --json` 은 최상위에 `can_release` 를 싣는다. 서버 응답의 값이고 키가 없으면 `null` 이다. `null` 은 모름이고 옛 서버에서 나온다. 「left no golive-plan.json」 갈래(`cli.py:4086-4089`)에도 싣는다. 종료 코드는 plan 잡 그대로다.
-- **사람 출력.** `can_release` 가 거짓이면 plan 줄 뒤 stdout 에 아래 한 줄을 찍고 `next:` 줄은 찍지 않는다. 이름은 그때만 `/api/whoami` 로 읽는다. `null`(옛 서버)이면 지금과 똑같다. `next:` 줄이 남고 새 줄은 없다. 결정 801 이다.
+- **plan 응답.** `POST …/release/golive` `mode=plan` 의 202 응답에 `can_release`(bool)를 싣는다. 그 토큰과 그 저장소의 `_golive_release_allowed` 값이다(결정 800 · 821). 역할 프리셋이 다른 저장소의 것이면 admin 에게도 `false` 다. 그 출시는 409 `role_not_configured` 로 거절되기 때문이다. 같은 응답에 `can_release_why` 도 싣는다(결정 829). 값은 `can_release` 가 참이면 `null` 이다. 거짓이면 문이 낼 코드 그대로 `"release_grant_required"` 이거나 `"role_not_configured"` 다. `_golive_release_allowed` 가 어느 단계에서 거짓이었는지에 따라 정해진다(결정 821 의 같은 함수). 버린 안은 `GET …/release` 의 golive 블록에 싣는 것이다. 그 라우트는 `read_auth` 라서 익명일 수 있다. 토큰마다 답이 달라지면 캐시와 계약이 흐려진다.
+- **CLI `--json`.** `rcm release golive --plan --json` 은 최상위에 `can_release` 를 싣는다. 서버 응답의 값이고 키가 없으면 `null` 이다. `null` 은 모름이고 옛 서버에서 나온다. `can_release_why` 도 최상위에 싣는다(결정 829). 서버가 준 값 그대로이고 키가 없으면 `null` 이다. 「left no golive-plan.json」 갈래(`cli.py:4086-4089`)에도 싣는다. 종료 코드는 plan 잡 그대로다.
+- **사람 출력.** `can_release` 가 거짓이면 plan 줄 뒤 stdout 에 한 줄을 찍고 `next:` 줄은 찍지 않는다. `null`(옛 서버)이면 지금과 똑같다. `next:` 줄이 남고 새 줄은 없다. 결정 801 이다. 찍는 줄은 `can_release_why` 의 값마다 다르다(결정 829). `release_grant_required` 이면 3판의 문구 그대로 아래 줄을 찍는다.
 
   ```
   this token cannot go live: <이름> has no release grant for <repo> — on the server: rcm token grant <이름> release --repo <repo>
   ```
+
+  `role_not_configured` 이면 아래 줄을 찍고 grant 안내는 붙이지 않는다. admin 토큰도 이 줄을 본다.
+
+  ```
+  this server cannot go live for <repo>: its golive role names a preset of another repository — fix the release profile on the server
+  ```
+
+  `can_release` 가 거짓인데 `can_release_why` 가 없거나 모르는 값이면 아래 줄만 찍고 다음 행동을 지어내지 않는다.
+
+  ```
+  this token cannot go live for <repo>
+  ```
+
+  줄에 넣을 토큰 이름은 `can_release` 가 거짓일 때만 `/api/whoami` 로 읽는다. 그 호출이 실패하면 이름 자리에 `this token` 을 쓰고 줄은 그대로 찍는다. 종료 코드는 바뀌지 않는다.
 
 - **거절 힌트.** 403 `release_grant_required` 이면 아래 호출로 힌트를 찍는다. 본문의 `token` 과 `repo` 로 만든다. 실패 줄은 지금처럼 `rcm: release golive failed: …` 이고 종료 2 다. 옛 서버의 403 `admin_required` 에는 grant 힌트를 붙이지 않는다. 그 서버는 grant 를 모른다. 결정 801 이다.
 
@@ -465,15 +479,17 @@ PR 의 몫은 규칙 하나로 정한다(결정 826). 그 PR 의 변경이 빨�
 
 B 와 C 는 A 의 브랜치 위에 쌓지만 A 의 head 는 A 의 변경만 담는다. A 의 head 에서 다른 PR 의 owns 에 든 파일이 빨개지면 그것은 A 의 몫이다. B 의 head 는 A 와 B 의 변경을, C 의 head 는 셋의 변경을 담는다. 그래서 B 의 변경이 A 의 owns 에 든 시험을 빨갛게 하면 그것은 B 의 몫이다. 그 파일은 B 가 고치고 `scope_corrections` 에 적는다.
 
+`store.py` · `server.py` · `worker.py` · `remote_workers.py` · `cli.py` · `web/app.js` 에는 기존 변이의 앵커가 300개쯤 걸려 있다. 구현 담당은 첫 커밋 뒤와 마지막 커밋 뒤에 `./.venv/bin/python -m pytest tests/test_mutcheck_anchors.py -q` 를 돌려 앵커가 한 번씩만 맞는지 확인한다(`scripts/mutcheck.py:33687` 의 규칙, `tests/test_mutcheck_anchors.py:89`). 빨갛면 그 PR 이 앵커를 고친다(결정 826 의 규칙).
+
 ### PR 마다 바뀌는 겉모습
 
-겉모습은 PR 이 바꾸는 출력, 응답, 표 구조, 문서 문장을 말한다. 아래 세 표는 PR 마다 바뀌는 겉모습, 그것을 읽는 것을 찾는 검색식, 찾은 자리 전부를 적는다. 검색식은 이 판을 쓰며 레포 루트에서 `git grep -n` 으로 한 줄씩 실제로 돌렸다. 「판정」 칸은 그 PR 의 head 에서 빨강인지 초록인지를 적는다. 빨강이면 「고칠 파일」 칸의 파일이 그 PR 의 owns 나 shared 에 있다.
+겉모습은 PR 이 바꾸는 출력, 응답, 표 구조, 문서 문장을 말한다. 아래 세 표는 PR 마다 바뀌는 겉모습, 그것을 읽는 것을 찾는 검색식, 찾은 자리 전부를 적는다. 검색식은 3판을 쓰며 레포 루트에서 `git grep -n` 으로 한 줄씩 실제로 돌렸다. 「판정」 칸은 그 PR 의 head 에서 빨강인지 초록인지를 적는다. 빨강이면 「고칠 파일」 칸의 파일이 그 PR 의 owns 나 shared 에 있다.
 
 #### PR A 의 겉모습
 
 | # | 바뀌는 겉모습 | 검색식 | 찾은 자리 전부 | 판정 | 고칠 파일 |
 |---|---|---|---|---|---|
-| A-1 | golive 문의 문구 · 코드(`going live needs an admin token`, `admin_required`) | `git grep -n -e 'going live needs' -e '"admin token" in err' -- tests scripts` · `git grep -n -F 'admin_required' -- tests` | `tests/test_release_golive.py:191`, `tests/test_cli_release_golive.py:194`, 변이 `scripts/mutcheck.py:2683-2691` / review · upload · 초안 · 버전 페이지의 것: `tests/test_server_release_routes.py:551`, `:667`, `tests/test_server_release_versions.py:399`, `:609`, `:752`, `:1261`, `tests/test_cli_release.py:179`, `tests/test_web_browser.py:2884` | 앞 셋 빨강 / 나머지 초록(바꾸지 않는 문) | `tests/test_release_golive.py` · `tests/test_cli_release_golive.py`(A owns), `scripts/mutcheck.py`(shared, 앵커 고침) |
+| A-1 | golive 문의 문구 · 코드(`going live needs an admin token`, `admin_required`) | `git grep -n -e 'going live needs' -e '"admin token" in err' -- tests scripts` · `git grep -n -F 'admin_required' -- tests` | `tests/test_release_golive.py:191`, `tests/test_cli_release_golive.py:194`, 변이 `scripts/mutcheck.py:2683-2691` / review · upload · 초안 · 버전 페이지의 것: `tests/test_server_release_routes.py:551`, `:667`, `tests/test_server_release_versions.py:399`, `:609`, `:752`, `:1261`, `tests/test_cli_release.py:179`, `tests/test_web_browser.py:2884`. 끝의 둘은 출시 문이 아니다. `tests/test_cli_release.py:179` 는 `release new` 의 시험이고 `tests/test_web_browser.py:2884` 는 버전 페이지의 읽기 전용 문구다. 둘 다 찾았지만 고칠 것이 없다(초록 그대로) | 앞 셋 빨강 / 나머지 초록(바꾸지 않는 문, 끝의 둘은 출시 문이 아님) | `tests/test_release_golive.py` · `tests/test_cli_release_golive.py`(A owns), `scripts/mutcheck.py`(shared, 앵커 고침) |
 | A-2 | `/api/whoami` 사전에 `release` | `git grep -n -F '/api/whoami' -- tests` 에서 실서버 답을 `==` 로 견주는 줄 | 빨강 열한 곳(F22): `tests/test_client.py:181`, `tests/test_here_route_m12.py:171`, `:316`, `:318`, `tests/test_login_link_m8.py:98`, `:147`, `tests/test_pairing_server.py:1604`, `:1703`, `tests/test_server.py:188`, `tests/test_server_m3.py:378`, `:450-454` / 문서 잠금 `tests/test_docs_m12_summary.py:61-62`(`PLAN.md:273`) / 초록: 상태만 보는 실서버 아홉 곳(F22), 가짜 route(`tests/test_doctor_cli.py:137`, `:773`, `tests/test_cli_check_m14.py:110`, `:650`, `tests/test_ci_connect_watch.py:54` 등), doctor `Shape`(`doctor.py:1370-1389`, `:1466`, 모르는 키 무시) | 빨강 12 · 나머지 초록 | 일곱 시험 파일과 `tests/test_docs_m12_summary.py`(A owns), `PLAN.md`(shared, `:273`) |
 | A-3 | DB 판 27 → 28 | `git grep -n -e 'DB_VERSION' -e 'user_version' -- tests` 에서 `27` 글자 · `git grep -l -F 'DB_VERSION - 1' -- tests` | 빨강 열다섯 곳(F39) / 초록 조건부: `tests/test_cli_serve_refusal.py:44-52`, `tests/test_setup_cli.py:277`, `:291`, `tests/test_store_m5i.py:179-195`(판 28 이 다 가진 스키마에서 멱등이면, F53 · GL20) | 빨강 15 · 조건부 3 | F39 의 열 파일(A owns) |
 | A-4 | `jobs` 표 끝에 열 하나 | `git grep -l -e 'table_info(jobs)' -- tests` (열한 파일) | 빨강 넷(F51): `tests/test_irreversible_hold_m5tb.py:173`, `tests/test_job_link.py:242-243`, `tests/test_schedule_m5s.py:215`, `tests/test_store_m5n.py:209` / 초록: `tests/test_store_m5n.py:248`, `tests/test_store_m5p.py:379-380`, `tests/test_irreversible_hold_m5tb.py:137-145`(다시 붙인 열이 끝), 이름 · 집합으로 보는 `tests/test_outcome_store.py`, `tests/test_store.py`, `tests/test_store_m5.py`, `tests/test_store_m5b.py`, `tests/test_store_m5e.py:233`, `tests/test_store_m5h.py` | 빨강 4 | 네 파일(A owns, F39 로 이미 든다) |
@@ -567,7 +583,7 @@ B 와 C 는 A 의 브랜치 위에 쌓지만 A 의 head 는 A 의 변경만 담�
 | GL13 | 주입한 지연으로 `macbook` 의 출시 요청이 문을 지난 직후 · 잡 삽입 직전에 다른 Store 연결의 거두기(grant 삭제 + 훑기)가 커밋되게 하고, 반대 순서(삽입 커밋 뒤 거두기)도 돌린다 | 앞 순서는 403 `release_grant_required` 로 잡이 없고, 뒤 순서는 그 잡이 `cancelled` 이며, 두 경우 모두 거두기가 끝난 뒤 (macbook · `app` · release) 의 시작 전 잡이 0 개다 | 단위 | A |
 | GL14 | `macbook` 으로 받은 `macbook-web` 브라우저 토큰이 `app` 출시를 보낸다, `macbook` 의 grant 를 거둔 뒤 다시 보낸다(결정 791) | 처음은 202 이고 `macbook-web` 자기 grant 행은 없으며, 거둔 직후 같은 브라우저 토큰의 요청은 403 `release_grant_required` 이고 그 토큰은 여전히 whoami 200 이다 | 단위 | A |
 | GL15 | `/api/whoami` 를 (a) `macbook` (b) `alice` (c) `boss` (d) worker 토큰 (e) 설정에 없는 `ghost` 의 grant 를 가진 `macbook2` (f) `boss-web` 로 부르고, (g) `app` 의 golive 역할이 `repo = "other"` 인 프리셋을 가리키게 설정을 바꿔 reload 한 뒤 `boss` 와 `macbook` 으로 부른다 | `name` · `admin` · `kind` 는 지금과 같고 `release` 는 (a) `["app"]` (b) `[]` (c) golive 역할이 있고 그 프리셋이 그 저장소의 것인 설정 저장소 전부 (d) `[]` (e) `ghost` 없음 (f) (c) 와 같음 (g) 둘 다 `app` 없음이며, `store.list_tokens` 가 예외를 던져도 whoami 는 200 이다 | 단위 | A |
-| GL16 | 진짜 서버에 진짜 CLI 로 `rcm release golive app --build-name X --plan` 을 `macbook` · `alice` · `boss` 로 `--json` 있이와 없이 돌린다 | `--json` 의 `can_release` 가 `true` · `false` · `true` 이고 `job_id` · `state` · `plan` 은 그대로이며, 사람 출력은 `alice` 의 stdout 에만 `this token cannot go live:`(`alice` · `app` 포함) 줄이 있고 `next:` 줄이 없으며, 종료 코드는 셋 모두 plan 잡의 코드다 | e2e | B |
+| GL16 | 진짜 서버에 진짜 CLI 로 `rcm release golive app --build-name X --plan` 을 `macbook` · `alice` · `boss` 로 `--json` 있이와 없이 돌린다 | `--json` 의 `can_release` 가 `true` · `false` · `true` 이고 `job_id` · `state` · `plan` 은 그대로이며, 사람 출력은 `alice` 의 stdout 에만 `this token cannot go live:`(`alice` · `app` 포함) 줄이 있고 `next:` 줄이 없으며, 종료 코드는 셋 모두 plan 잡의 코드다. `can_release_why` 는 `alice` 가 `"release_grant_required"`, 나머지 둘이 `null` 이다. 역할 프리셋이 다른 저장소를 가리키게 한 설정에서는 `boss` 도 `can_release` 가 `false`, `can_release_why` 가 `"role_not_configured"` 이고 stdout 에 `rcm token grant` 가 없다 | e2e | B |
 | GL17 | 옛 서버(whoami 에 `release` 없음 · plan 응답에 `can_release` 없음)에 새 CLI 로 같은 plan 과 `rcm check` 를 돌린다 | `--json` 의 `can_release` 는 `null` 이고 사람 출력에 `cannot go live` 줄이 없고 `next:` 줄은 지금처럼 있으며, plan · check 종료 코드와 token 행 글자(`name` · `(admin)`)가 지금과 같다 | 단위 | B |
 | GL18 | doctor 가 whoami 답의 `release` 가 (a) 없음 (b) `["app"]` (c) `"app"` (d) `[1]` (e) worker 의 `[]` 인 서버를 읽는다 | (a)(b)(e) 는 읽을 수 있는 답이라 발견이 없고 종료 코드가 같으며, (c)(d) 는 `admin` 이 `"yes"` 일 때와 같은 「알아볼 수 없는 답」 결과다 | 단위 | B |
 | GL19 | `alice` 가 `rcm release golive app --build-name 1.0.1 --confirm-build-number 185` 를 보낸다 | 종료 2 이고 stderr 에 `this token (alice) cannot go live for app` 와 `hint:` 줄의 `rcm token grant alice release --repo app` 가 있으며, 토큰 값은 어디에도 없고 `admin token` 이라는 말이 없다 | 단위 | B |
@@ -586,7 +602,7 @@ B 와 C 는 A 의 브랜치 위에 쌓지만 A 의 head 는 A 의 변경만 담�
 | GL32 | `macbook` 에 `app` grant 를 준 뒤 설정에서 `app` 의 url 을 바꾸고 reload 하고 `mode=release` 를 보낸다(결정 796) | 403 `release_grant_required` 이고 잡이 없다 | 단위 | A |
 | GL33 | `app` 프로파일의 golive 역할이 `repo = "other"` 인 프리셋을 가리킨 설정에서 `boss` 와 `macbook` 이 `app` 의 `mode=release` 를 보내고 `mode=plan` 도 보낸다(결정 808 · 821) | release 는 둘 다 409 `role_not_configured`(본문 `role` `golive`)이고 잡이 없으며, plan 은 202 이고 응답의 `can_release` 가 둘 다 `false` 다 | 단위 | A |
 | GL34 | 시험 서버에 `on = ["cancelled"]` 가짜 훅 `[[notify]]` 를 달고, 다른 프로세스의 CLI `revoke-grant` 가 `macbook` 의 예약 출시 잡을 취소한다(결정 806) | 훅이 그 잡에 대해 정확히 한 번, 명령이 끝난 뒤 janitor 두 바퀴(10초) 안에 불리고 `/jobs/N/events` 가 `job_finished` 를 보낸다 | e2e | B |
-| GL35 | v27 픽스처 DB 를 새 빌드의 `Store` 로 연다. 든 잡: (a) `boss` 가 릴리스 라우트로 건 예약 golive 출시(`requester_label` `store:boss`, `mode` `release`, git_ref 소스, `build_name` · `platform` · 숫자 `confirm_build_number`) (b) `boss-web` 이 같은 모양으로 건 예약 출시 (c) 폐기된 admin `old` 가 건 예약 출시와, 부모가 폐기된 `old2-web` 이 건 예약 출시 (d) 폐기된 admin `old3` 이 건 `running` 출시 (e) `boss` 의 `mode` `plan` 잡과, label 이 `store:alice` 인 client `alice` 의 `mode` `release` 입력 잡 (f) `boss` 가 `POST /jobs` 로 golive 가 아닌 프리셋에 `inputs.mode` `release` · label `store:boss` 를 달고 tree 소스로 건 예약 잡과, git_ref 소스이지만 `platform` 과 `confirm_build_number` 가 없는 같은 꼴의 예약 잡(결정 807 · 817 · 823) | 여는 순간(판 올림과 같은 커밋) (a)(b) 의 `release_auth` 는 `via` `admin` · `holder` `boss` · `url_sha256` null 이고 그 뒤 `store.revoke_token("boss")` 가 둘을 `cancelled` · `release-right-withdrawn` 으로 닫으며, (c) 둘은 `cancelled` · `release-right-withdrawn` 이고 `closed_by_cli:<id>` 행이 있으며, (d) 는 `holder` `old3` 이고 75 로 끝나면 다음 시도가 없고, (e) 와 (f) 는 `release_auth` 가 NULL 그대로이고 `revoke_token("boss")` 뒤에도 (f) 둘은 `scheduled` 다 | 단위 | A |
+| GL35 | `tests/fixtures/db_v0_16_0_schema.sql`(v27 스키마, `release_auth` 열과 `token_grants` 표가 없다)로 만들고 `user_version` 을 27 로 찍은 v27 픽스처 DB 를 새 빌드의 `Store` 로 연다. 든 잡: (a) `boss` 가 릴리스 라우트로 건 예약 golive 출시(`requester_label` `store:boss`, `mode` `release`, git_ref 소스, `build_name` · `platform` · 숫자 `confirm_build_number`) (b) `boss-web` 이 같은 모양으로 건 예약 출시 (c) 폐기된 admin `old` 가 건 예약 출시와, 부모가 폐기된 `old2-web` 이 건 예약 출시 (d) 폐기된 admin `old3` 이 건 `running` 출시 (e) `boss` 의 `mode` `plan` 잡과, label 이 `store:alice` 인 client `alice` 의 `mode` `release` 입력 잡 (f) `boss` 가 `POST /jobs` 로 golive 가 아닌 프리셋에 `inputs.mode` `release` · label `store:boss` 를 달고 tree 소스로 건 예약 잡과, git_ref 소스이지만 `platform` 과 `confirm_build_number` 가 없는 같은 꼴의 예약 잡(결정 807 · 817 · 823) | 여는 순간(판 올림과 같은 커밋) (a)(b) 의 `release_auth` 는 `via` `admin` · `holder` `boss` · `url_sha256` null 이고 그 뒤 `store.revoke_token("boss")` 가 둘을 `cancelled` · `release-right-withdrawn` 으로 닫으며, (c) 둘은 `cancelled` · `release-right-withdrawn` 이고 `closed_by_cli:<id>` 행이 있으며, (d) 는 `holder` `old3` 이고 75 로 끝나면 다음 시도가 없고, (e) 와 (f) 는 `release_auth` 가 NULL 그대로이고 `revoke_token("boss")` 뒤에도 (f) 둘은 `scheduled` 다 | 단위 | A |
 | GL36 | 새 서버에 `macbook` · `boss` · `alice` 로 `rcm check` 를 돌린다 | token 행이 각각 `macbook · release: app` · `boss (admin)` · `alice` 이고 상태와 종료 코드는 지금과 같다 | 단위 | B |
 | GL37 | 새 CLI 가 옛 서버의 403 `admin_required` 를 받는다 | 종료 2 이고 stderr 에 `rcm token grant` 힌트가 없다 — 회귀 잠금: 고치기 전에도 초록, redgreen 영수증에 넣지 않는다 | 단위 | B |
 | GL38 | `macbook` 과 `boss` 가 같은 build_name 의 `app` 출시를 동시에 보낸다(장벽으로 맞춤) | 잡은 정확히 하나이고 다른 하나는 409 `golive_running` 이다 | 단위 | A |
@@ -598,6 +614,18 @@ B 와 C 는 A 의 브랜치 위에 쌓지만 A 의 head 는 A 의 변경만 담�
 | GL44 | 이미 v28 인 DB 에서 `rcm token --config … list` 를 돌린다 | 종료 0 이고 명령 전후에 다른 연결로 읽은 DB 의 `iterdump()` 내용이 같으며 `grants` 칸이 보인다 | 단위 | B |
 | GL45 | `macbook`(client, 짝지은 기기) 의 `app` 예약 출시가 있는 채 (a) 기기 삭제의 client 갈래(`store.py:7011-7014`)와 (b) 마무리(`:7066`)로 토큰을 폐기하고, (c) `_withdraw_release_rights_tx` 가 예외를 던지게 주입하고 바깥 트랜잭션 없이 `revoke_token` 을 부른다(결정 819) | (a)(b) 는 같은 커밋에서 토큰이 폐기되고 예약이 `cancelled` · `release-right-withdrawn` 이며 우편함 행이 있고, (c) 는 토큰이 폐기되지 않고 예약 · grant 가 그대로다 | 단위 | A |
 | GL46 | store 만으로: `macbook`(`app` · `other` grant)의 `app` 예약 출시 · `other` 예약 출시 · `app` plan 잡(`release_auth` NULL), `macbook2`(`app` grant)의 `app` 예약 출시, `boss` 의 `app` 예약 출시(`via` admin)를 두고 `store.revoke_release_grant("macbook", "app", now)` 를 부른다(결정 792 · 795, 변이 GL29 (d)) | `macbook` 의 `app` 예약 출시만 `cancelled` · `cancelled_by` `release-right-withdrawn` 이고 돌려준 `Withdrawal.cancelled` 가 그 번호 하나이며, 나머지 넷의 상태 · `cancelled_by` 가 그대로이고 `macbook` 의 `other` grant 행과 `macbook2` 의 `app` grant 행이 남는다 | 단위 | A |
+
+**시간에 기대는 행의 주입 지점.** GL13 · GL34 · GL38 은 시간에 기대는 행이다. 시험이 순서를 맞추는 지점을 아래처럼 정한다.
+
+- GL13: 시험이 `Store.create_job_with_submission` 을 감싸고(monkeypatch) 원래 함수를 부르기 직전에 `revoke_release_grant` 를 돌린다. 그 순간 문은 이미 지났고 삽입은 아직이다. 시험은 잠을 자지 않는다.
+- GL38: `tests/test_release_golive.py:396` 의 기존 동시 제출 시험과 같은 장벽(`threading.Barrier`)을 쓴다.
+- GL34: 우편함을 비우는 일을 janitor 루프에서 메서드 하나로 뗀다. 이름은 `_drain_closed_by_cli` 를 추천한다. 단위 시험은 그 메서드를 직접 부른다. e2e 한 건만 `JANITOR_SECONDS`(`server.py:328`, 루프는 `:1062`)를 시험에서 줄여 실제 루프를 본다. 어느 시험도 20초를 넘지 않는다.
+
+GL35 와 GL20 의 v27 DB 는 픽스처 `tests/fixtures/db_v0_16_0_schema.sql` 로 만든다. 이 파일은 v27 의 열 `start_deadline` 과 `paired_addr` 를 이미 담은 v27 스키마이고(`:61`, `:151`) `release_auth` 열과 `token_grants` 표가 없다. 시험은 이 스키마로 DB 를 만들고 `user_version` 을 27 로 찍은 뒤 새 빌드로 연다. `DB_VERSION-1` 로 다시 찍는 방식(F53)은 열이 이미 있어서 채우기 시험에 쓰지 않는다. 픽스처 파일은 읽기만 하고 고치지 않는다.
+
+4판에서 새로 쓰는 식별자 `can_release_why` 와 `_drain_closed_by_cli` 는 기준 커밋에서 `git grep` 으로 찾으면 0건이다.
+
+4판이 더한 일의 PR 몫은 이렇다. 서버가 plan 응답에 `can_release_why` 를 싣는 일과 `_drain_closed_by_cli` 는 PR A 다. CLI 가 `--json` 에 그 값을 싣고 사람 출력의 줄을 가르는 일, `rcm token add` 가 `release-right-withdrawn` 이라는 이름을 거절하는 일은 PR B 다. 그 거절은 `docs/commands.md` 와 `docs/commands.ko.md` 의 `rcm token` 행에 적는다. GL16 은 서버와 CLI 를 함께 보므로 PR B 에 그대로 있고, PR A 는 plan 응답의 `can_release` 를 확인하는 자기 서버 시험에서 `can_release_why` 의 세 값을 함께 확인한다.
 
 표에 넣지 않은 드문 경우(Excluded)와 Live lane 표시는 아래와 같다. 형식은 `edge-scope.md` 를 따른다.
 
@@ -663,6 +691,7 @@ Live lane: 표시한 행 없음. 조건 3(`edge-scope.md` «Live lane» 표의 �
 | 저장소를 설정에서 뺐다가 다른 url 로 다시 넣는다 | url 해시가 달라 grant 는 없는 것이고(닫힌 쪽) 목록이 `(url changed)` 를 보인다. 같은 url 로 다시 넣으면 같은 신원이라 grant 가 다시 산다(결정 796 의 뜻 그대로). 결정 825 |
 | 채우기가 golive 출시를 흉내 낸 admin 잡을 집는다 | 모양을 넓혀 좁혔다(결정 823, F55). 릴리스 라우트의 모양까지 일부러 흉내 낸 잡은 남는다. 그 결과는 그 admin 의 폐기 때 취소와 75 뒤 다음 시도 없음뿐이고 출시를 열지 않으므로(닫힌 쪽) 받아들인다. GL35 (f) |
 | 권한이 거둬져 닫힌 마지막 시도의 산출물이 없다 | 로컬 레인은 묶음이 없고 워크스페이스는 `cancelled` 규칙대로 남는다. 원격은 올린 묶음이 남는다(F57). 고치지 않고 문서에 적는다(결정 828). GL31 (a) |
+| 부모 표시가 없는 브라우저 토큰이 있다. `add_browser_token` 이 `parent=None` 으로 불려 `login_parent:` 행을 지운 토큰이다(`store.py:5470-5473`). `add_browser_token` 을 부르는 곳은 `redeem_login_ticket` 하나다(`store.py:5398`) | 그 토큰은 자기 자신이 뿌리이고 grant 가 없으므로 출시를 걸 수 없다(닫힌 쪽). 결정 814 의 거절(브라우저 토큰에는 grant 를 주지 않는다)은 `login_parent:` 행으로 가린다. 그래서 이 토큰에는 운영자가 이름을 직접 쳐서 grant 를 줄 수 있다. 그 grant 는 운영자가 그 이름에 준 권한이라 받아들인다 |
 
 ## 10. 이슈에 돌려줄 답
 
@@ -681,7 +710,7 @@ Live lane: 표시한 행 없음. 조건 3(`edge-scope.md` «Live lane» 표의 �
 
 ## 11. 결정 표
 
-결정 번호는 790 부터 828 까지다. 「오너 확인」 칸은 이렇게 읽는다. 확정은 오너가 글자로 답한 것이다. 추천은 이 명세가 권하는 대로 둔 것이고 명세 PR 의 머지가 승인이다. 「추천 — 아스트라와 논의해 선 조치, 오너 사후 확인」은 오너에게 묻지 않고 아스트라와 논의해 먼저 정한 것이고 오너가 나중에 확인한다. 「추천 — 선 조치, 운영 반영 전 보고 후 진행」은 메인 세션이 오너에게 알렸고 답은 아직 없는 것이다. 운영에 반영하기 전에 운영 DB 를 읽기 전용으로 열어 그 영향을 재고 결과를 먼저 보고한다. ⛔ 는 오너가 답해야 하는 것이고 명세를 머지하기 전에 확인받는다.
+결정 번호는 790 부터 829 까지다. 「오너 확인」 칸은 이렇게 읽는다. 확정은 오너가 글자로 답한 것이다. 추천은 이 명세가 권하는 대로 둔 것이고 명세 PR 의 머지가 승인이다. 「추천 — 아스트라와 논의해 선 조치, 오너 사후 확인」은 오너에게 묻지 않고 아스트라와 논의해 먼저 정한 것이고 오너가 나중에 확인한다. 「추천 — 선 조치, 운영 반영 전 보고 후 진행」은 메인 세션이 오너에게 알렸고 답은 아직 없는 것이다. 운영에 반영하기 전에 운영 DB 를 읽기 전용으로 열어 그 영향을 재고 결과를 먼저 보고한다. ⛔ 는 오너가 답해야 하는 것이고 명세를 머지하기 전에 확인받는다.
 
 | # | 항목 | 정한 것 | 오너 확인 | 요청과 다른가 |
 |---|---|---|---|---|
@@ -724,6 +753,7 @@ Live lane: 표시한 행 없음. 조건 3(`edge-scope.md` «Live lane» 표의 �
 | 826 | PR 의 몫을 정하는 법 | §5 에 PR 마다 「바뀌는 겉모습 → 검색식 → 찾은 자리 전부」 표와 규칙 한 줄(빨개지는 기존 시험 · 문서 잠금 · 변이 앵커는 표에 없어도 그 PR 의 몫, build-lead 는 고치고 `scope_corrections` 에 적는다, 판정은 그 PR 의 head 에서 `rcm/ci` 초록), §7 에 변이 → 죽이는 시험 → PR → 종류 표. 겹쳐 쌓기에서 A 의 head 는 A 의 변경만 담는다 | 추천(검증 r1 A1 · r2 A1 · B1 · B2 · B3 · B4 · B6 의 같은 원인) | — |
 | 827 | 웹 토큰 확인의 남은 두 갈래 | `verifyToken` 의 `me.bad` 갈래(`app.js:6361`)는 `state.admin = false` · `state.release = null`, `.catch` 갈래(`:6366-6371`)는 받아들이는 토큰이 지금 토큰과 다를 때만 둘을 비운다. 변이 앵커 줄은 고치지 않는다 | 추천(검증 r2 B8) | — |
 | 828 | 권한이 거둬져 닫힌 마지막 시도의 산출물 | 고치지 않고 문서에 적는다. 로컬 레인은 묶음이 없고(`worker.py:767-774`, 결정 228) 워크스페이스는 `cancelled` 규칙(`:816`)대로 남는다. 원격은 올린 묶음이 남는다(`store.py:4791` 를 지나지 않는다). 버린 안: golive 시도마다 모으기(결정 228 을 어기고 반복마다 묶음이 쌓인다), 끝을 커밋한 뒤 다시 모으기(「종료를 커밋하기 전에 모은다」 순서 `worker.py:767` 를 바꾼다) | 추천(검증 r2 A6) | 이슈 밖 — 그 시도의 산출물이 없을 수 있다 |
+| 829 | 거절 원인 미리 알기 | `mode=plan` 의 202 응답에 `can_release` 와 함께 `can_release_why` 를 싣는다. 값은 `can_release` 가 참이면 `null`, 거짓이면 문이 낼 코드 그대로 `"release_grant_required"` 또는 `"role_not_configured"` 다(`_golive_release_allowed` 가 거짓이 된 단계, 결정 821 의 같은 함수). CLI `--json` 최상위에도 서버 값 그대로 싣고 키가 없으면 `null`. 사람 출력의 줄은 원인마다 다르다. `release_grant_required` 는 3판의 문구 그대로, `role_not_configured` 는 `this server cannot go live for <repo>: its golive role names a preset of another repository — fix the release profile on the server` 이고 grant 안내를 붙이지 않는다(admin 토큰도 이 줄을 본다). `can_release` 가 거짓인데 `can_release_why` 가 없거나 모르는 값이면 `this token cannot go live for <repo>` 만 찍고 다음 행동을 지어내지 않는다 | 추천(검증 r3 B2) | 이슈 밖이 아니다. 이슈 요청 2 의 「this token cannot go live: …」 줄을 원인별로 가른 것이다 |
 
 코드가 이미 답해서 오너에게 묻지 않은 것(RESOLVED)은 넷이다.
 
@@ -734,7 +764,7 @@ Live lane: 표시한 행 없음. 조건 3(`edge-scope.md` «Live lane» 표의 �
 
 ## 12. 격리 반박에서 바뀐 것
 
-1판(`7da9deb6`)을 두 격리 검증자가 반박했다. 검증자 A 의 지적은 high 1, medium 6, low 5, unknown 2 이고 검증자 B 의 지적은 high 0, medium 4, low 4, unknown 1 이다. 지적마다 코드로 확인했고 철회한 것은 없다. 2판을 쓰며 스스로 찾은 것(S1~S4)도 함께 적는다. 표는 §12.2 에 있다. 2판(`cdf212f8`)도 두 격리 검증자가 다시 반박했고 그 표는 §12.3 에 있다.
+1판(`7da9deb6`)을 두 격리 검증자가 반박했다. 검증자 A 의 지적은 high 1, medium 6, low 5, unknown 2 이고 검증자 B 의 지적은 high 0, medium 4, low 4, unknown 1 이다. 지적마다 코드로 확인했고 철회한 것은 없다. 2판을 쓰며 스스로 찾은 것(S1~S4)도 함께 적는다. 표는 §12.2 에 있다. 2판(`cdf212f8`)도 두 격리 검증자가 다시 반박했고 그 표는 §12.3 에 있다. 3판(`6b664dd8`)은 검증자 둘이 다시 검증했고 그 표는 §12.4 에 있다.
 
 ### 12.1 시나리오 작성자 표에서 바꾼 것
 
@@ -751,6 +781,7 @@ Live lane: 표시한 행 없음. 조건 3(`edge-scope.md` «Live lane» 표의 �
 - GL35: 2판에서 e2e(B)를 단위(A)로 옮기고 다섯 갈래로 넓혔다. CLI 가 읽기만 하는지는 GL44(B)로 나눴다.
 - 2판에서 더한 행은 다섯이다. GL41 · GL42 · GL43 은 문서 잠금이다. GL44 는 `rcm token list` 가 DB 에 쓰지 않는지를 보고 GL45 는 토큰 쓰기의 트랜잭션 계약(결정 819)을 본다.
 - 3판에서 더한 행은 GL46 하나다. store 만으로 거두기의 범위를 보는 A 의 시험이고 변이 GL29 (d) 를 죽인다(§12.3 의 B2).
+- 4판에서 바꾼 행은 GL16 과 GL35 둘이다(§12.4 의 B2 · B4).
 - 3판에서 바꾼 행은 열넷이다. GL7 · GL8 · GL9 · GL27 · GL28 · GL29 · GL30 · GL31 · GL35 · GL37 · GL39 · GL40 · GL41 · GL42 이고 처리는 §12.3 에 있다. GL35 는 (f) 를 더해 여섯 갈래가 됐다(결정 823).
 
 시나리오 작성자의 「표에 넣지 않은 것」 가운데 올리지 않은 것은 다섯이다.
@@ -828,6 +859,27 @@ Live lane: 표시한 행 없음. 조건 3(`edge-scope.md` «Live lane» 표의 �
 | S7 | (자체) | 언급 없음 | `goliveGo` 의 `:8788` 줄 글자는 다른 쓰기에도 있어 변이 앵커가 될 수 없다(앵커는 한 번만, `scripts/mutcheck.py:33687`). 새 함수 안에 앵커를 둔다 | 824 |
 | S8 | (자체) | 언급 없음 | GL27 · GL28 의 문서 비교가 문서를 안 읽는 파일에 있으면 `tests/conftest.py` 가 실패시킨다. 문서 단언을 `tests/test_docs_m19.py` 로 모았다 | — |
 | S9 | (자체) | 언급 없음 | 원격에서 닫힌 마지막 시도는 `_next_attempt_tx` 의 만료(`store.py:4791`)를 지나지 않아 올린 묶음이 남는다(F57) | 828 |
+
+### 12.4 명세 검증 3라운드
+
+3판(`6b664dd8`)을 검증자 둘이 다시 검증했다. 지적은 심각 0, 중간 2, 낮음 8, 확인 못 함 4 다. 메인 세션이 기준 커밋의 코드로 확인해 처리를 정했다. 검증 기록은 핸드오프 폴더의 `verify-r3-a.md` 와 `verify-r3-b.md` 에 있다.
+
+지적 칸의 A 와 B 는 검증자다. 등급이 unknown 인 것은 검증자가 확인하지 못했다고 적은 것이다. A3 · A4 와 B-u1 · B-u2 가 그렇다.
+
+| 지적 | 등급 | 3판 | 4판 | 결정 |
+|---|---|---|---|---|
+| A1 · A2 | low | §5 의 A-1 표가 `tests/test_web_browser.py:2884` 와 `tests/test_cli_release.py:179` 를 golive 문의 문구를 읽는 자리와 함께 적었다. 둘은 출시 문이 아니다 | 앞의 것은 버전 페이지의 읽기 전용 문구이고 뒤의 것은 `release new` 의 시험이다. A-1 표에서 두 자리를 「찾았지만 고칠 것이 없다(초록 그대로)」 로 표시했다 | — |
+| A3 · B-u1 | unknown | 검증자 A 는 권한이 거둬져 `cancelled` 로 닫힌 `finish` 답을 Rust 워커가 어떻게 다루는지 명세에서 확인하지 못했다. 검증자 B 는 그 동작을 코드로만 읽고 돌려 보지 못했다 | Rust 워커는 고칠 것이 없다. `finish` 의 200 답 본문에서 상태를 읽지 않고(`rust/rcmw/src/client.rs:550`) 409 `job_closed` 갈래에서만 읽는다. 답의 값이 `cancelled` 여도 동작은 `retried` 를 받았을 때와 같다. §4.4 「부르는 쪽」 과 F41 에 적었다 | — |
+| A4 | unknown | 고치는 파일에 걸린 기존 변이의 앵커가 고친 뒤에도 한 번씩만 맞는지 검증자가 하나씩 확인하지 못했다 | §5 의 규칙 문단 뒤에 문장을 더했다. 구현 담당이 첫 커밋 뒤와 마지막 커밋 뒤에 `tests/test_mutcheck_anchors.py` 를 돌리고 빨갛면 그 PR 이 앵커를 고친다 | 826 |
+| B1 | medium | §4.4 가 `_create_job_tx` 에서 ROLLBACK 하고 `ReleaseRightGone` 을 던진다고만 했다. 일반 절의 ROLLBACK 을 지나지 않는 것은 `ScheduleExists` 뿐이라(`store.py:3210-3214`) 이미 끝난 트랜잭션에 ROLLBACK 이 한 번 더 나간다 | §4.4 「잡 생성」 불릿을 고쳤다. `ReleaseRightGone` 을 `ScheduleExists` 와 같은 통과 절(`store.py:3210-3211`)에 넣는다. 그러지 않으면 403 이 500 이 된다 | — |
+| B2 | medium | `can_release` 가 거짓이면 사람 출력이 원인을 가리지 않고 grant 안내 줄을 찍는다. 역할 프리셋의 저장소가 달라서(409 `role_not_configured`) 거짓일 때는 틀린 다음 행동이다 | plan 응답과 CLI `--json` 에 `can_release_why` 를 싣고 사람 출력의 줄을 원인마다 가른다. §4.7, §11, GL16 을 고쳤다 | 829 |
+| B3 | low | GL13 · GL34 · GL38 은 시간에 기대는데 주입 지점이 적혀 있지 않다 | §7 표 아래에 「시간에 기대는 행의 주입 지점」 문단을 더했다. GL34 는 우편함 비우기를 메서드 하나(`_drain_closed_by_cli`, 이름 추천)로 떼고 어느 시험도 20초를 넘지 않는다 | — |
+| B4 | low | GL35 의 v27 픽스처 DB 를 만드는 법이 없다. F53 의 `DB_VERSION-1` 로 다시 찍는 방식은 열이 이미 있다 | `tests/fixtures/db_v0_16_0_schema.sql` 로 만들고 `user_version` 을 27 로 찍은 뒤 새 빌드로 연다. GL20 도 같은 픽스처를 쓴다. 픽스처 파일은 고치지 않는다. GL35 행과 §7 에 적었다 | — |
+| B5 | low | F54 가 새 요약 코드의 문구에 `retries_exhausted` 와 같은 인자 이름을 쓴다고 했다. `attempt` · `max` 는 `retrying` 의 인자다 | F54 를 고쳤다. `retrying` 과 같은 인자 이름 `code` · `attempt` · `max` 를 쓴다(`core/outcome.py:159-162`). `retries_exhausted` 는 `code` · `attempts` 다(`:164`) | — |
+| B6 | low | 부모 표시가 없는 브라우저 토큰(`add_browser_token` 의 `parent=None` 갈래, `store.py:5470-5473`)을 §9 와 §12 가 받아들인 위험으로 적지 않았다 | §9 에 행을 더했다. 그 토큰은 grant 가 없어 출시를 걸 수 없다(닫힌 쪽). 운영자가 이름을 직접 쳐서 준 grant 는 받아들인다 | — |
+| B7 | low | 사람 출력의 줄에 넣을 이름을 읽는 `/api/whoami` 호출이 실패하면 무엇을 찍는지 없다 | §4.7 에 적었다. 이름 자리에 `this token` 을 쓰고 줄은 그대로 찍는다. 종료 코드는 바뀌지 않는다 | — |
+| B8 | low | 권한이 거둬져 닫을 때 워커가 넘긴 `summary` · `summary_code` 를 `release_right_withdrawn` 요약으로 바꾼다는 것이 암시만 되어 있다. `cancelled_by` 값 `release-right-withdrawn` 이 같은 이름의 토큰과 겹칠 수 있다 | §4.4 「재시도」 불릿에 적었다. 워커가 넘긴 요약 대신 `release_right_withdrawn` 요약을 쓴다. `rcm token add` 가 그 이름을 거절한다(추천) | — |
+| B-u2 | unknown | PR B · C 의 GL 행에 시험이 실제로 단언을 거는지 확인하지 못했다 | 시험이 아직 없어 지금 확인할 수 없다. 구현 끝의 계획 대 시험 검사(build-pr 단계)가 닫는다 | — |
 
 ## 13. 구현하며 바뀐 것 (Changed while implementing)
 
