@@ -857,6 +857,21 @@ def _outcome(code: str, **args: Any) -> dict[str, Any]:
     return {"summary": text, "summary_code": code, "summary_args": dump_args(clean)}
 
 
+def _readable_release_auth(raw: Any) -> dict[str, Any] | None:
+    """잡의 `release_auth` 글자를 읽는다(M19 §4.4) — 누구의 권한인지 알 수 있을 때만 사전이다.
+
+    JSON 이 아니거나(`json.loads` 의 `ValueError` · `TypeError`) 사전이 아니거나 holder 가
+    글자가 아니면 None 이다. 75 뒤의 판정과 거두기 훑기가 같은 읽기를 쓴다. 둘 다 None 을
+    무효로 본다(닫힌 쪽)."""
+    try:
+        auth = json.loads(raw)
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(auth, dict) or not isinstance(auth.get("holder"), str):
+        return None
+    return auth
+
+
 def _ro_uri(path: Path) -> str:
     """살아 있는 DB 를 읽기만 하는 URI — 절대경로 · URL 인코딩 · `mode=ro`. `immutable=1` 은 안 쓴다
     (WAL 을 무시해 다른 프로세스가 쓰는 중인 DB 를 깨진 것처럼 읽는다)."""
@@ -5527,13 +5542,10 @@ class Store:
         않는다(결정 818). 읽을 수 없는 출처는 무효다(닫힌 쪽)."""
         if raw is None:
             return True
-        try:
-            auth = json.loads(raw)
-            holder, via, repo = auth["holder"], auth["via"], auth.get("repo")
-        except (ValueError, KeyError, TypeError):
+        auth = _readable_release_auth(raw)
+        if auth is None:  # mutcheck: m19-retry-trusts-unreadable-auth
             return False
-        if not isinstance(holder, str):
-            return False
+        holder, via, repo = auth["holder"], auth.get("via"), auth.get("repo")
         row = conn.execute(
             "SELECT kind FROM tokens WHERE name=? AND revoked_at IS NULL", (holder,)
         ).fetchone()
@@ -5562,7 +5574,9 @@ class Store:
 
         그 holder 의 grant 를 지우고(`repo` 를 주면 그 저장소 것만) 그 holder 가 건 시작 전 출시
         잡을 `cancelled` 로 닫고 우편함에 적는다. 도는 잡은 건드리지 않고 번호만 모은다. 찾는 것은
-        먼저 읽고, 찾은 행이 있을 때만 쓴다 — grant 도 잡도 없으면 쓰기 문장이 하나도 없다."""
+        먼저 읽고, 찾은 행이 있을 때만 쓴다 — grant 도 잡도 없으면 쓰기 문장이 하나도 없다.
+        `release_auth` 를 읽을 수 없는 시작 전 잡(`_readable_release_auth` 가 None)은 holder ·
+        repo · via 와 상관없이 닫고 `cancelled` 에 넣는다(닫힌 쪽)."""
         if not conn.in_transaction:
             raise StoreError("withdrawing release rights needs an open write transaction")
         ts = _ts(now)
@@ -5582,20 +5596,23 @@ class Store:
         cancelled: list[int] = []
         running: list[int] = []
         for row in rows:
-            try:
-                auth = json.loads(row["release_auth"])
-            except ValueError:
-                continue
-            if not isinstance(auth, dict):
-                continue
-            mine = auth.get("holder") == holder and repo in (None, auth.get("repo"))
-            if not mine:  # mutcheck: m19-withdraw-ignores-holder
-                continue
-            if via is not None and auth.get("via") != via:
-                continue
-            if row["state"] in (RUNNING, CANCELLING):
-                running.append(int(row["id"]))
-                continue
+            auth = _readable_release_auth(row["release_auth"])
+            started = row["state"] in (RUNNING, CANCELLING)
+            if auth is None:
+                # 읽을 수 없는 출처는 무효다(닫힌 쪽, P3 2라운드) — 누구의 권한인지 알 수 없는
+                # 시작 전 잡이 남아 출시되지 않게, 어느 거두기든 만나면 닫는다. 도는 잡은 75 뒤의
+                # 판정(`_release_auth_valid_tx`)이 닫고 이 holder 의 것인지 모르므로 세지 않는다
+                if started:
+                    continue
+            else:
+                mine = auth["holder"] == holder and repo in (None, auth.get("repo"))
+                if not mine:  # mutcheck: m19-withdraw-ignores-holder
+                    continue
+                if via is not None and auth.get("via") != via:
+                    continue
+                if started:
+                    running.append(int(row["id"]))
+                    continue
             self._set_state(
                 conn,
                 int(row["id"]),
