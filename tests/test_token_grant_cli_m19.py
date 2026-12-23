@@ -317,6 +317,22 @@ def test_gl21_list_marks_a_grant_whose_repo_is_gone_or_whose_url_changed(cg, cap
     assert_first_four_columns(capsys, cg, ["macbook", "alice", "boss"])
 
 
+def test_gl21_list_without_a_config_file_puts_no_mark_on_a_grant(cg, capsys):
+    """P3 2라운드 -a #1 — `--data-dir` 만 주고 설정 파일을 찾지 못한 `list` 는 읽지 않은
+    서버 설정에 대해 단정하지 않는다. `(not configured)` 도 `(url changed)` 도 없이
+    `release:<repo>` 만 보인다."""
+    cg.store.grant_release("macbook", "ghost", url_hash(PLAIN_URL), NOW)
+    cg.store.grant_release("alice", "other", url_hash("https://old.example.invalid/o.git"), NOW)
+    code, out, err = run(capsys, ["token", "--data-dir", str(cg.cfg.data_dir), "list"])
+    assert code == 0, err
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    assert lines[0].split()[-1] == "grants", lines[0]
+    rows = {ln.split()[0]: ln for ln in lines[1:]}
+    assert grants_cell(rows["macbook"]) == "release:app, release:ghost", rows["macbook"]
+    assert grants_cell(rows["alice"]) == "release:other", rows["alice"]
+    assert grants_cell(rows["boss"]) == "—", rows["boss"]
+
+
 def test_gl44_list_on_a_v28_database_writes_nothing(cg, capsys):
     db = cg.cfg.data_dir / "rcm.sqlite3"
 
@@ -408,6 +424,21 @@ def test_the_release_option_help_names_no_milestone(capsys):
     assert "--release REPO" in out, out
     assert "client token that may also go live for REPO (repeatable)" in " ".join(out.split())
     assert "M19" not in out, out
+
+
+def test_the_revoke_grant_help_says_which_jobs_it_cancels(capsys):
+    """P3 2라운드 -a #2 · -b #1 · -b #7 — `revoke-grant` 의 help 가 혼자 읽혀도 뜻이 통하고,
+    그 저장소에서 그 grant 로 건 시작 전 출시 잡만 취소한다고 말한다(GL11 이 그 범위를 잠근다).
+    「그 토큰의 시작 전 출시 잡 모두」는 `revoke` 의 help 에만 남는다."""
+    code, out, err = run(capsys, ["token", "--help"])
+    assert code == 0, err
+    text = " ".join(out.split())
+    assert (
+        "revoke-grant take back a token's release grant for one repository and cancel the "
+        "go-live jobs booked with that grant there that have not started"
+    ) in text, text
+    assert "withdraw that right" not in text, text
+    assert "revoke revoke a token and cancel its go-live jobs that have not started" in text
 
 
 def test_gl22_add_with_release_that_fails_leaves_no_token(cg, capsys):
