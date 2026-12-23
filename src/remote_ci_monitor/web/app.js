@@ -6406,7 +6406,12 @@
       // 네트워크 오류 — 저장값은 지키고 검증만 못 한 것
       if (stale()) return STALE;
       // 확인하지 못한 **다른** 토큰을 받는다 — 앞 토큰의 admin · 출시 권한을 그 곁에 두지 않는다(M19 결정 827)
-      if (state.token !== tok) { state.admin = false; state.release = null; }
+      // 앞 토큰의 이름 · 길 안내 답도 지운다 — 토큰 단추가 그 이름을 새 토큰 곁에 말하지 않는다(끝 갈래가 다시
+      // 그린다). 같은 토큰의 확인이 실패하면 이미 확인된 이름은 그대로 둔다(M19 빈틈 재확인 7차)
+      if (state.token !== tok) {
+        state.admin = false; state.release = null;
+        state.me = null; state.routing = null;   // mutcheck: m19-web-unverified-keeps-old-name
+      }
       state.token = tok; state.tokenBad = false;
       if (status) status.textContent = tr("token.kept");
       return null;
