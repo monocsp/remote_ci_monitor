@@ -181,6 +181,25 @@ def grants_cell(row: str) -> str:
     return " ".join(words[i:])
 
 
+#: `rcm token list` 앞 네 열의 머리 — M19 이전(1c6278d6 의 cli.py)과 같은 자리 · 글자다
+FIRST_FOUR_HEADER = f"{'name':<24} {'kind':<7} {'created':<11} {'revoked':<11} "
+
+
+def assert_first_four_columns(capsys, srv: CliGrantServer, names: list[str]) -> None:
+    """GL21 — 머리와 각 행의 앞 네 열(name · kind · created · revoked)이 지금의 자리와 글자
+    그대로다. 칸 값은 DB 행에서 만든다(created 는 날짜, 폐기 안 된 토큰의 revoked 는 「—」)."""
+    code, out, err = token(capsys, srv, "list")
+    assert code == 0, err
+    lines = out.splitlines()
+    assert lines[0].startswith(FIRST_FOUR_HEADER), lines[0]
+    by_name = {ln.split()[0]: ln for ln in lines[1:] if ln.strip()}
+    for name in names:
+        t = srv.store.token_row(name)
+        assert t is not None and t.revoked_at is None, name
+        want = f"{t.name:<24} {t.kind:<7} {t.created_at:%Y-%m-%d}  {'—':<11} "
+        assert by_name[name].startswith(want), (by_name[name], want)
+
+
 def assert_one_reason(code: int, out: str, err: str) -> None:
     assert code == 2, (code, out, err)
     assert "Traceback" not in err, err
@@ -273,6 +292,7 @@ def test_gl21_add_with_release_makes_a_client_token_that_can_go_live_for_app(cg,
     row = rows["macbook3"]
     assert row.split()[1] == "client"
     assert grants_cell(row) == "release:app", row
+    assert_first_four_columns(capsys, cg, ["macbook3", "boss"])
     status, me = cg.req("GET", "/api/whoami", token=secret)
     assert status == 200 and me["release"] == ["app"], me
 
@@ -294,6 +314,7 @@ def test_gl21_list_marks_a_grant_whose_repo_is_gone_or_whose_url_changed(cg, cap
     assert grants_cell(rows["boss"]) == "—"
     # 앞 네 열의 자리와 글자는 그대로(PI27)
     assert rows["boss"].split()[1] == "admin" and rows["boss"].split()[3] == "—"
+    assert_first_four_columns(capsys, cg, ["macbook", "alice", "boss"])
 
 
 def test_gl44_list_on_a_v28_database_writes_nothing(cg, capsys):
@@ -376,6 +397,7 @@ def test_gl22_grant_is_refused_during_a_handover(cg, capsys):
 
 def test_gl22_grant_while_another_process_holds_the_write_lock(cg, capsys):
     db = cg.cfg.data_dir / "rcm.sqlite3"
+    tokens, grants = cg.tokens_table(), cg.grants()
     other = sqlite3.connect(db, timeout=0, isolation_level=None)
     try:
         other.execute("BEGIN IMMEDIATE")
@@ -386,6 +408,7 @@ def test_gl22_grant_while_another_process_holds_the_write_lock(cg, capsys):
     assert_one_reason(code, out, err)
     assert "database is locked" in err
     assert ("alice", "app") not in cg.grants()
+    assert cg.tokens_table() == tokens and cg.grants() == grants  # 토큰 표도 grant 표도 그대로
 
 
 def test_gl23_a_b_c_admin_worker_and_unusable_repositories_are_refused(cg, capsys):
@@ -445,6 +468,9 @@ def pair_client(srv: CliGrantServer, name: str, *, replace: bool = False) -> str
 
 
 def test_gl23_e_a_token_revived_by_replace_has_no_grant(cg, capsys):
+    """GL23 (e) — 사람이 밟는 순서(grant → `rcm token revoke` → 교체로 되살림)다. 폐기가 이미
+    grant 를 지우므로(GL12) 이 시험은 「되살린 토큰에 grant 가 다시 생기지 않는다」만 본다. 교체
+    자체가 grant 를 지우는 것은 (f) 와 아래의 짝짓기 라우트 시험들이 본다."""
     pair_client(cg, "laptop")
     assert token(capsys, cg, "grant", "laptop", "release", "--repo", "app")[0] == 0
     assert token(capsys, cg, "revoke", "laptop")[0] == 0
@@ -469,6 +495,73 @@ def test_gl23_f_replacing_a_live_paired_token_drops_its_grant_and_cancels_its_bo
     cg.plan_for("1.0.2", BOTH_APPROVED)
     status, body = cg.release("laptop", build_name="1.0.2")
     assert (status, body.get("code")) == (403, "release_grant_required")
+
+
+#: 짝짓기 창을 열 수 있게 하는 자리 표시 주소(루프백 bind 는 `public_url` 이 있어야 창을 연다)
+PAIR_PUBLIC = "http://pair.example.invalid:8790"
+
+
+def pair_by_route(srv: CliGrantServer, name: str, *, replace: bool = False) -> str:
+    """`rcm pair [--replace]` 가 지나는 서버 라우트 그대로 — admin 이 `POST /pair` 로 client 창을
+    열고, 기기 쪽이 코드 키 증명으로 `POST /pair/exchange` 를 보낸다. 받은 토큰 값을 돌려준다."""
+    from remote_ci_monitor.core import pairing as cp
+
+    srv.cfg.server.public_url = PAIR_PUBLIC
+    status, doc = srv.req(
+        "POST",
+        "/pair",
+        token="admin",
+        json_body={"kind": "client", "name": name, "replace": replace},
+    )
+    assert status == 201, (status, doc)
+    code_key = cp.pair_code_key(cp.normalize_pair_code(doc["code"]))
+    nonce = os.urandom(32).hex()
+    body = {
+        "v": 1,
+        "kind": "client",
+        "host_name": name,
+        "worker_nonce": nonce,
+        "proof": cp.exchange_proof(code_key, "client", name, nonce),
+    }
+    status, out = srv.req("POST", "/pair/exchange", json_body=body)
+    assert status == 200, (status, out)
+    assert out["name"] == name and out["kind"] == "client"
+    srv.tokens[name] = out["token"]
+    return out["token"]
+
+
+def test_gl23_e_replace_through_the_pair_route_clears_a_grant_a_revoked_row_still_held(cg, capsys):
+    """GL23 (e) — 짝짓기 라우트로 폐기된 토큰을 되살린다. 폐기를 `rcm token revoke` 가 아니라
+    행의 `revoked_at` 만으로 해서 grant 행이 남은 채로 둔다(폐기의 grant 지우기를 건너뛴다).
+    그래서 교체가 grant 를 지우지 않으면 이 시험이 빨개진다."""
+    pair_by_route(cg, "laptop")
+    assert token(capsys, cg, "grant", "laptop", "release", "--repo", "app")[0] == 0
+    cg.store._conn().execute(
+        "UPDATE tokens SET revoked_at=? WHERE name='laptop'", (NOW.timestamp(),)
+    )
+    assert ("laptop", "app") in cg.grants()  # 폐기된 행이 아직 grant 를 가진다
+    pair_by_route(cg, "laptop", replace=True)
+    assert [g for g in cg.grants() if g[0] == "laptop"] == []
+    _, rows = list_rows(capsys, cg)
+    assert grants_cell(rows["laptop"]) == "—"
+    cg.plan_for("1.0.1", BOTH_APPROVED)
+    status, body = cg.release("laptop", build_name="1.0.1")
+    assert (status, body.get("code")) == (403, "release_grant_required"), body
+
+
+def test_gl23_f_replace_through_the_pair_route_drops_the_grant_and_cancels_the_booking(cg, capsys):
+    """GL23 (f) — 폐기를 거치지 않는다. grant 와 `app` 출시 예약을 가진 채 살아 있는 짝 토큰을
+    `rcm pair --replace` 의 라우트로 교체한다."""
+    pair_by_route(cg, "laptop")
+    assert token(capsys, cg, "grant", "laptop", "release", "--repo", "app")[0] == 0
+    booked = booking(cg, "laptop", "1.0.1")
+    assert states(cg, [booked])[booked] == ("scheduled", None)
+    pair_by_route(cg, "laptop", replace=True)
+    assert [g for g in cg.grants() if g[0] == "laptop"] == []
+    assert states(cg, [booked])[booked] == ("cancelled", WITHDRAWN)
+    cg.plan_for("1.0.2", BOTH_APPROVED)
+    status, body = cg.release("laptop", build_name="1.0.2")
+    assert (status, body.get("code")) == (403, "release_grant_required"), body
 
 
 # ── 거두기 · 폐기의 훑기와 그 출력(GL6 · GL10 · GL11 · GL12) ──────────────────
@@ -519,9 +612,9 @@ def test_gl10_withdrawing_cancels_every_go_live_job_that_has_not_started(cg, cap
     for job_id in (later, now_job, waiting):
         assert cg.job(job_id)["state"] == "cancelled"
     use(monkeypatch, cg, "macbook")
-    for job_id in (later, waiting):
+    for job_id in (later, now_job, waiting):  # 셋 모두(예약 · 대기 · 75 뒤의 다음 시도)
         code, out, err = run(capsys, ["wait", "--job", str(job_id), "--timeout", "0"])
-        assert code == 2, (out, err)
+        assert code == 2, (job_id, out, err)
 
 
 def test_gl11_withdrawing_leaves_running_plan_other_repo_and_other_holders_alone(cg, capsys):
@@ -636,12 +729,33 @@ def test_gl16_the_plan_says_whether_this_token_can_go_live(cg, monkeypatch, caps
         ), who
         code, out, err = plan_run(capsys, monkeypatch, cg)
         assert code == 0, (who, err)
+        assert "cannot go live" not in err, (who, err)  # 그 줄은 stdout 에만 있다
         if who == "alice":
             assert said(out, "this token cannot go live") == [GRANT_LINE.format(name="alice")]
             assert said(out, "next:") == []
         else:
             assert said(out, "this token cannot go live") == [], out
             assert len(said(out, "next:")) == 1, out
+
+
+def test_gl16_a_failed_plan_job_gives_its_own_exit_code_to_every_token(cg, monkeypatch, capsys):
+    """GL16 — 「종료 코드는 셋 모두 plan 잡의 코드다」를 실패한 plan 잡(종료 3)으로 본다. 권한
+    없는 `alice` 의 줄이 붙어도 코드는 plan 잡의 것 그대로이고, `can_release` 는 `--json` 에
+    그대로 실린다."""
+    want = {"macbook": True, "alice": False, "boss": True}
+    for who, can in want.items():
+        use(monkeypatch, cg, who)
+        finish_on_wait(monkeypatch, cg, plan_files(FRESH), code=3)
+        code, out, err = run(capsys, [*PLAN_ARGV, "--json"])
+        assert code == 3, (who, out, err)
+        doc = json.loads(out)
+        assert doc["state"] == "failed" and doc.get("can_release") is can, (who, doc)
+        finish_on_wait(monkeypatch, cg, plan_files(FRESH), code=3)
+        code, out, err = run(capsys, PLAN_ARGV)
+        assert code == 3, (who, out, err)
+        assert "cannot go live" not in err, (who, err)
+        lines = said(out, "this token cannot go live")
+        assert lines == ([GRANT_LINE.format(name="alice")] if who == "alice" else []), (who, out)
 
 
 def test_gl16_a_golive_role_of_another_repository_is_said_without_a_grant_hint(
@@ -663,6 +777,7 @@ def test_gl16_a_golive_role_of_another_repository_is_said_without_a_grant_hint(
         code, out, err = plan_run(capsys, monkeypatch, cg)
         assert code == 0, err
         assert said(out, "this server cannot go live") == [ROLE_LINE], out
+        assert "cannot go live" not in err, err  # 그 줄은 stdout 에만 있다
         assert "rcm token grant" not in out and said(out, "next:") == []
 
 
@@ -835,11 +950,11 @@ def test_gl27_a_notify_rule_on_the_golive_preset_tells_a_release_from_a_plan(cg)
     assert RELEASE_MATCH in release["RCM_INPUTS"] and RELEASE_MATCH not in plan["RCM_INPUTS"]
 
 
-def sse_job_stream(srv: CliGrantServer, job_id: int):
+def sse_job_stream(srv: CliGrantServer, job_id: int, *, timeout: float = 60):
     """`/jobs/N/events` 를 열고 `hello` 프레임까지 읽는다 — 그 뒤에 나는 사건은 이 연결이 받는다."""
     import http.client
 
-    conn = http.client.HTTPConnection("127.0.0.1", srv.port, timeout=60)
+    conn = http.client.HTTPConnection("127.0.0.1", srv.port, timeout=timeout)
     conn.request(
         "GET",
         f"/jobs/{job_id}/events",
@@ -903,6 +1018,87 @@ def test_gl34_a_cancel_by_another_process_reaches_the_hook_and_the_stream_within
     assert [h["RCM_JOB_ID"] for h in hooked] == [str(job_id)]
     assert hooked[0]["RCM_STATE"] == "cancelled"
     assert notifier.deliver(cg.store.get_job(job_id)) == 0  # 정확히 한 번
+
+
+class RoundCounter(threading.Event):
+    """janitor 루프의 `stop` — `wait()` 를 부를 때마다 바퀴 수를 하나 올린다. 루프의 n번째 몸통은
+    n번째 `wait()` 가 돌아온 뒤에 돈다."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.rounds = 0
+
+    def wait(self, timeout: float | None = None) -> bool:
+        self.rounds += 1
+        return super().wait(timeout)
+
+
+#: 기다리는 상한(초). 바퀴는 0.05초라 보통은 1초 안에 닿는다. 상한은 붐비는 CI 의 여유다
+GL34_DEADLINE = 15.0
+
+
+@pytest.mark.slow
+def test_gl34_the_real_janitor_loop_delivers_a_cancel_made_by_another_process(
+    cg, tmp_path, monkeypatch
+):
+    """GL34 — 결정 806, 명세 §7 「시간에 기대는 행의 주입 지점」. `JANITOR_SECONDS` 를 줄이고 서버의
+    janitor 루프(`App.start` 가 띄우는 `_janitor_loop`)를 그대로 돌린다. 시험은 우편함 비우기를
+    부르지 않는다. 루프에서 그 호출을 빼면 훅도 SSE 도 오지 않아 이 시험이 빨개진다.
+
+    바퀴는 루프의 `stop.wait()` 횟수로 센다. 명령이 끝났을 때의 바퀴가 r 이면 알림은 그 바퀴나
+    다음 바퀴에서 나야 한다(janitor 두 바퀴 안). 벽시계 상한은 실패를 빨리 보이려는 것뿐이다."""
+    import remote_ci_monitor.server as server_mod
+
+    monkeypatch.setattr(server_mod, "JANITOR_SECONDS", 0.05)
+    hooked: list[dict[str, str]] = []
+    called = threading.Event()
+
+    def hook(argv, **kw):
+        hooked.append(dict(kw["env"]))
+        called.set()
+        return subprocess.CompletedProcess(argv, 0)
+
+    job_id = booking(cg, "macbook", "1.0.1")
+    notifier = notifier_for(
+        cg, {"name": "cancelled", "on": ["cancelled"], "argv": ["/bin/true"]}, hook
+    )
+    notifier.start()
+    counter = RoundCounter()
+    monkeypatch.setattr(cg.app, "stop", counter)
+    published: list[tuple[int, int]] = []  # (바퀴, 잡) — 루프 스레드 안에서 적는다
+    real_publish = cg.app._publish_job
+
+    def publish(*args, **kwargs):  # `_publish_job(job, job_id)` — 부르는 꼴을 가리지 않는다
+        jid = kwargs.get("job_id", args[1] if len(args) > 1 else None)
+        published.append((counter.rounds, jid))
+        return real_publish(*args, **kwargs)
+
+    monkeypatch.setattr(cg.app, "_publish_job", publish)
+    loop = threading.Thread(target=cg.app._janitor_loop, name="gl34-janitor", daemon=True)
+    conn, stream = sse_job_stream(cg, job_id, timeout=GL34_DEADLINE)
+    loop.start()
+    try:
+        proc = token_proc(cg, tmp_path, "revoke-grant", "macbook", "release", "--repo", "app")
+        ended_at = counter.rounds
+        assert proc.returncode == 0, proc.stderr
+        assert f"#{job_id}" in proc.stderr
+        assert cg.store.get_job(job_id).state == "cancelled"
+        assert called.wait(GL34_DEADLINE), "the cancelled hook was never called by the janitor"
+        assert next_event(stream) == (
+            "job_finished",
+            {"job_id": job_id, "state": "cancelled", "exit_code": None},
+        )
+    finally:
+        counter.set()
+        loop.join(GL34_DEADLINE)
+        conn.close()
+        notifier.stop()
+    assert not loop.is_alive()
+    rounds = [r for r, jid in published if jid == job_id]
+    assert len(rounds) == 1, published  # 한 번만 알렸다 — 다음 바퀴들은 우편함이 비었다
+    assert rounds[0] <= ended_at + 1, (rounds, ended_at)  # 두 바퀴 안
+    assert [h["RCM_JOB_ID"] for h in hooked] == [str(job_id)]
+    assert hooked[0]["RCM_STATE"] == "cancelled"
 
 
 # ── 변이(GL39 · docs/m19-workplan.md §7 「더할 변이」의 B 행) ────────────────────────────
