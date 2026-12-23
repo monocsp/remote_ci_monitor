@@ -162,6 +162,7 @@ cargo 의 대상 폴더(`CARGO_TARGET_DIR`)는 동시에 도는 자리(`-j` 의 
      + PR B 의 `m19-cli-missing-can-release-is-true`: plan 답에 `can_release` 가 없으면 CLI 가
      참으로 읽음
      + PR B 가장자리 점검의 `m19-cli-already-without-reload-line` 과 그 뒤의 빈틈 변이
+     + PR B 빈틈 재확인의 `m19-cli-no-config-refusal-spreads` · `m19-cli-null-can-release-is-false`
   M5o A — `m5o-*` 셋: 합류자 이름 검사 제거 · 업로드 중 치움 · 취소를 닫는 길이 새 잡 번호를
      잊음 (`docs/m5o-workplan.md` §7.2 · `docs/m5o-test-scenarios-a.md`)
   M5o B — `failure-summary-remote-old-text`(원격 finish 만 옛 `exit 1`) ·
@@ -33735,6 +33736,45 @@ MUTANTS = (
         tests=(
             "tests/test_token_grant_cli_m19.py::"
             "test_gap3_revoke_grant_takes_back_a_grant_for_a_repository_gone_from_the_config",
+        ),
+    ),
+    # ── M19 PR B — 빈틈 재확인(P6 6차)의 낮음 ──
+    Mutant(
+        # 설정 없음 갈래가 「설정을 읽었고 저장소가 없다」로 번진다 — 읽은 설정의 없는 저장소에도
+        # `--config` 를 달라고 한다(P6 6차 3)
+        name="m19-cli-no-config-refusal-spreads",
+        path="src/remote_ci_monitor/cli.py",
+        old=(
+            "    if cfg.path is None:\n"
+            "        return None, (\n"
+            '            f"no server config file found'
+        ),
+        new=(
+            "    if cfg.path is None or not any(r.name == name for r in cfg.repos):\n"
+            "        return None, (\n"
+            '            f"no server config file found'
+        ),
+        tests=(
+            "tests/test_token_grant_cli_m19.py::"
+            "test_gl23_c_a_repository_missing_from_a_read_config_keeps_its_refusal_word_for_word",
+        ),
+    ),
+    Mutant(
+        # 키가 있으면 값을 참 · 거짓으로 읽는다 — 권한을 읽지 못한 지금 서버의 `null` 이 거짓이
+        # 되어 `cannot go live` 줄이 붙는다(P6 6차 1)
+        name="m19-cli-null-can-release-is-false",
+        path="src/remote_ci_monitor/cli.py",
+        old=(
+            "    return (can if isinstance(can, bool) else None), "
+            "(why if isinstance(why, str) else None)\n"
+        ),
+        new=(
+            '    return (bool(can) if "can_release" in resp else None), '
+            "(why if isinstance(why, str) else None)\n"
+        ),
+        tests=(
+            "tests/test_token_grant_cli_m19.py::"
+            "test_gl17_a_server_that_could_not_read_the_right_gives_null_and_the_plan_reads_as_before",
         ),
     ),
 )
