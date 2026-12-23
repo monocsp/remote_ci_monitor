@@ -153,6 +153,30 @@ def test_gl41_the_docs_say_what_a_browser_revoke_the_upgrade_and_an_unread_right
     assert "the plan job is still queued" not in log
 
 
+def test_gl41_the_docs_say_a_withdrawn_job_stays_withdrawn_and_a_lost_chain_cancels():
+    """batch-6 §4.2 — 거둔 순간 걸린 도는 잡은 뒤에 다시 로그인하거나 권한을 다시 줘도 다음
+    시도가 없다(§4.1, 2026-12-23 오너 답 「폐기 순간에 막는다」). 그리고 5차가 넓힌 범위: 토큰을
+    폐기하면 요청 토큰의 로그인 사슬을 따라갈 수 없는 시작 전 출시 잡도 닫는다. 설정 문서의
+    A 구역과 CHANGELOG 의 A 항목이 한 문장씩 말한다."""
+    golive = flat(section(read("docs/configuration.md"), "### Going live (`golive`)"))
+    for words in (
+        "signing the same browser in again, pairing that name with `rcm pair --replace`, or "
+        "granting the right again later does not give that job its next attempt back: book the "
+        "go-live again.",
+        "Revoking a token also cancels every not-started go-live job whose booking token's "
+        "sign-in chain the server cannot follow",
+    ):
+        assert words in golive, words
+    log = flat(section(read("CHANGELOG.md"), "## [Unreleased]"))
+    for words in (
+        "signing the browser in again, `rcm pair --replace` or granting the right again later "
+        "does not bring that next attempt back: book the go-live again.",
+        "Revoking a token also cancels every not-started go-live job whose booking token's "
+        "sign-in chain cannot be followed",
+    ):
+        assert words in log, words
+
+
 # ── PR B — rcm token · rcm release golive · rcm check · doctor · 운영 문서(GL27 · GL28 · GL42) ──
 
 
