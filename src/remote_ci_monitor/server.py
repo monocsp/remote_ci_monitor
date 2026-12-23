@@ -1118,11 +1118,19 @@ class App(
 
         잡마다 알리고 그 잡의 행만 지운다. 한 잡의 알림이 예외를 내면 그 잡의 행은 남겨 다음 바퀴가
         다시 해 보고(한 번 이상, 빠지지는 않는다) 다른 잡은 막히지 않는다. 알린 잡의 행은 바로
-        지우므로 다음 바퀴가 다시 알리지 않는다. 지우기 전에 죽으면 그 잡 하나만 다시 알린다."""
+        지우므로 다음 바퀴가 다시 알리지 않는다. 지우기 전에 죽으면 그 잡 하나만 다시 알린다.
+
+        잡은 여기서 먼저 읽어 `_publish_job` 에 넘긴다 — `_publish_job` 은 읽기 실패를 스스로
+        삼키므로, 못 읽은 잡을 알린 것으로 치고 행을 지우지 않게 한다(P3 2라운드). 잡 행이 없는
+        번호는 알릴 것이 없으니 행만 지우고 알린 번호에 넣지 않는다."""
         announced: list[int] = []
         for job_id in self.store.closed_by_cli_pending():
             try:
-                self._publish_job(None, job_id)
+                job = self.store.get_job(job_id)
+                if job is None:
+                    self.store.clear_closed_by_cli([job_id])
+                    continue
+                self._publish_job(job, job_id)
             except Exception as e:  # noqa: BLE001
                 self.record_error(
                     f"closed jobs: #{job_id}: {type(e).__name__}", detail=_safe(str(e))

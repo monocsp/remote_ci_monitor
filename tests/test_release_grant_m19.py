@@ -1702,6 +1702,44 @@ def test_the_mailbox_drain_keeps_going_past_a_job_whose_announcement_fails(gl):
     assert mailbox(gl.store) == set()
 
 
+def test_the_mailbox_drain_keeps_the_row_of_a_job_it_could_not_read(gl, monkeypatch):
+    """P3 2라운드 — 잡을 읽지 못한 바퀴는 알리지 못했으므로 행을 남기고, 다음 바퀴가 알린 뒤 지운다.
+    행만 남은 잡(잡 행이 없다)은 알릴 것이 없으니 행을 지우고 알렸다고 세지 않는다."""
+    gl.plan_for("1.0.1")
+    status, body = gl.release("macbook", start_in_seconds=600)
+    assert status == 201, body
+    jid = body["job_id"]
+    other = Store(gl.cfg.data_dir / "rcm.sqlite3")
+    try:
+        other.revoke_release_grant("macbook", "app", NOW)
+    finally:
+        other.close()
+    gone = jid + 100
+    gl.store._conn().execute(
+        "INSERT INTO server_state (key, value) VALUES (?, ?)", (box(gone), "{}")
+    )
+    events: list = []
+    gl.app.publish = lambda kind, payload: events.append((kind, payload))
+    real = gl.store.get_job
+    fail = [jid]
+
+    def get_job(job_id, *a, **k):
+        if job_id in fail:
+            fail.remove(job_id)
+            raise sqlite3.OperationalError("database is locked")
+        return real(job_id, *a, **k)
+
+    monkeypatch.setattr(gl.store, "get_job", get_job)
+    assert gl.app._drain_closed_by_cli() == []
+    assert [p for k, p in events if k == "job_finished"] == []
+    assert mailbox(gl.store) == {box(jid)}  # 알리지 못한 잡의 행은 남는다
+    assert gl.app._last_error == f"closed jobs: #{jid}: OperationalError"
+    assert gl.app._drain_closed_by_cli() == [jid]
+    finished = [p for k, p in events if k == "job_finished"]
+    assert finished == [{"job_id": jid, "state": "cancelled", "exit_code": None}]
+    assert mailbox(gl.store) == set()
+
+
 def test_gl30_pairing_makes_no_grant_row_and_a_replace_drops_one(tmp_path):
     """GL30 짝짓기 갈래 — 진짜 교환 길(`POST /pair` → `POST /pair/exchange`)이다. 처음 짝지을 때
     grant 행이 생기지 않고, `--replace` 교환은 그 이름의 grant 행을 지운다(결정 795). 회귀 잠금
