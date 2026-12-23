@@ -113,6 +113,34 @@ def test_gl41_the_changelog_names_the_new_database_and_the_changed_answers():
         assert line.endswith(link), head
 
 
+def test_gl41_the_docs_say_what_a_browser_revoke_the_upgrade_and_an_unread_right_cancel():
+    """batch-4 §4 — 브라우저 토큰 하나의 폐기가 닫는 범위(결정 794, §3.1 고침), 읽을 수 없는 출처를
+    닫는 규칙(P3 2라운드에 더한, 명세에 없는 닫힌 쪽 규칙), 판 28 채우기가 닫는 경우 전부
+    (`_backfill_release_auth_tx`), plan 답의 `null` 을 설정 문서와 CHANGELOG 가 말한다."""
+    golive = flat(section(read("docs/configuration.md"), "### Going live (`golive`)"))
+    for words in (
+        "Revoking only a browser token cancels the not-started go-live jobs that browser token "
+        "booked itself",
+        "Any withdrawal or revocation also cancels every not-started go-live job whose recorded "
+        "right the server cannot read.",
+        "a running job of that browser token still gets its next attempt",
+        "both are `null`: unknown, neither yes nor no",
+    ):
+        assert words in golive, words
+    log = flat(section(read("CHANGELOG.md"), "## [Unreleased]"))
+    for words in (
+        "Revoking only a browser token cancels the not-started go-live jobs it booked itself",
+        "Any withdrawal or revocation also cancels every not-started go-live job whose recorded "
+        "right cannot be read.",
+        "the requesting token's row is gone, the admin token is revoked, or the chain from a "
+        "browser token to its admin is dead",
+        "a running one is left to finish but gets no next attempt when it exits 75",
+        "(both `null` when the server could not read the right",
+    ):
+        assert words in log, words
+    assert "a booked one whose admin token is already revoked is cancelled" not in log
+
+
 # ── PR B — rcm token · rcm release golive · rcm check · doctor · 운영 문서(GL27 · GL28 · GL42) ──
 
 #: F50 — `rcm token` 행 첫 칸의 세 꼴. 두 언어에 글자 그대로 같다

@@ -2567,8 +2567,17 @@ class App(
             inputs["confirm_build_number"] = ""
             status, out = self._release_submit(repo, preset, inputs, ref, token, host)
             # 미리 알기(M19 결정 800 · 821 · 829) — 문과 같은 판정이다. 권한 · 역할 말고 plan
-            # 상태 · 승인 · 번호는 넣지 않는다
-            allowed, why = self._golive_release_allowed(token, repo)
+            # 상태 · 승인 · 번호는 넣지 않는다. plan 잡은 이미 들어갔으므로 읽기가 실패해도
+            # 500 이 아니다: 두 키는 그대로 두고 값을 `null`(모름)로 준다. whoami 처럼 예외
+            # 종류만 `last_error` 에 남긴다
+            allowed: bool | None
+            try:
+                allowed, why = self._golive_release_allowed(token, repo)
+            except Exception as e:  # noqa: BLE001
+                self.record_error(
+                    f"release/golive: could not read the release rights ({type(e).__name__})"
+                )
+                allowed, why = None, None  # mutcheck: m19-plan-unknown-right-raises
             return status, {**out, "can_release": allowed, "can_release_why": why}
         # 출시 문(M19 §4.3) — 역할의 저장소가 어긋나면 409, 권한이 없으면 403. plan · 번호보다 먼저
         # 본다: 권한이 없는 토큰은 plan 이 없어도 403 이다

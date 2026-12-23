@@ -856,7 +856,7 @@ def _readable_release_auth(raw: Any) -> dict[str, Any] | None:
 
     JSON 이 아니거나(`json.loads` 의 `ValueError` · `TypeError`) 사전이 아니거나 holder 가
     글자가 아니면 None 이다. 75 뒤의 판정과 거두기 훑기가 같은 읽기를 쓴다. 둘 다 None 을
-    무효로 본다(닫힌 쪽)."""
+    무효로 본다 — 명세에 없는 닫힌 쪽 규칙이다(P3 2라운드 지적)."""
     try:
         auth = json.loads(raw)
     except (ValueError, TypeError):
@@ -5539,7 +5539,8 @@ class Store:
         NULL 은 판정하지 않고 유효로 본다. 출시가 아닌 잡, `POST /jobs` 로 건 잡, 채우기가 NULL 로
         둔 옛 잡이 그렇다. 무효는 셋이다. holder 가 없거나 폐기됐거나 부모가 죽었다. `via=grant`
         인데 그 저장소의 grant 행이 없다. `via=admin` 인데 holder 가 admin 이 아니다. url 은 보지
-        않는다(결정 818). 읽을 수 없는 출처는 무효다(닫힌 쪽)."""
+        않는다(결정 818). 읽을 수 없는 출처도 무효로 본다 — 명세에 없는 닫힌 쪽 규칙이다(P3
+        2라운드 지적)."""
         if raw is None:
             return True
         auth = _readable_release_auth(raw)
@@ -5575,8 +5576,16 @@ class Store:
         그 holder 의 grant 를 지우고(`repo` 를 주면 그 저장소 것만) 그 holder 가 건 시작 전 출시
         잡을 `cancelled` 로 닫고 우편함에 적는다. 도는 잡은 건드리지 않고 번호만 모은다. 찾는 것은
         먼저 읽고, 찾은 행이 있을 때만 쓴다 — grant 도 잡도 없으면 쓰기 문장이 하나도 없다.
+
+        토큰 하나를 폐기하는 훑기(`repo` · `via` 없이 부른다 — `revoke_token`, 기기 삭제,
+        `pair --replace`)는 권한 주인이 그 토큰인 잡에 더해 **그 토큰이 직접 건 잡**(요청자 이름
+        `requester_name`)도 닫는다(결정 794 「그 토큰이 건」). 브라우저 토큰이 건 잡의 holder 는
+        뿌리라서 holder 만 보면 그 브라우저 토큰의 폐기가 아무것도 닫지 못한다. 형제 브라우저
+        토큰이나 뿌리가 건 잡은 그대로다. grant 하나를 거두는 훑기의 범위는 바뀌지 않는다.
+
         `release_auth` 를 읽을 수 없는 시작 전 잡(`_readable_release_auth` 가 None)은 holder ·
-        repo · via 와 상관없이 닫고 `cancelled` 에 넣는다(닫힌 쪽)."""
+        repo · via 와 상관없이 닫고 `cancelled` 에 넣는다(명세에 없는 닫힌 쪽 규칙, P3 2라운드
+        지적)."""
         if not conn.in_transaction:
             raise StoreError("withdrawing release rights needs an open write transaction")
         ts = _ts(now)
@@ -5589,23 +5598,27 @@ class Store:
         live = tuple(sorted({UPLOADING, QUEUED, SCHEDULED, RUNNING, CANCELLING}))
         marks = ",".join("?" * len(live))
         rows = conn.execute(
-            f"SELECT id, state, release_auth FROM jobs WHERE release_auth IS NOT NULL "
-            f"AND state IN ({marks}) ORDER BY id",
+            f"SELECT id, state, release_auth, requester_name FROM jobs "
+            f"WHERE release_auth IS NOT NULL AND state IN ({marks}) ORDER BY id",
             live,
         ).fetchall()
+        whole_token = repo is None and via is None
         cancelled: list[int] = []
         running: list[int] = []
         for row in rows:
             auth = _readable_release_auth(row["release_auth"])
             started = row["state"] in (RUNNING, CANCELLING)
             if auth is None:
-                # 읽을 수 없는 출처는 무효다(닫힌 쪽, P3 2라운드) — 누구의 권한인지 알 수 없는
-                # 시작 전 잡이 남아 출시되지 않게, 어느 거두기든 만나면 닫는다. 도는 잡은 75 뒤의
-                # 판정(`_release_auth_valid_tx`)이 닫고 이 holder 의 것인지 모르므로 세지 않는다
+                # 읽을 수 없는 출처는 무효로 본다 — 명세에 없는 닫힌 쪽 규칙(P3 2라운드 지적).
+                # 누구의 권한인지 알 수 없는 시작 전 잡이 남아 출시되지 않게, 어느 거두기든 만나면
+                # 닫는다. 도는 잡은 75 뒤의 판정(`_release_auth_valid_tx`)이 닫고 이 holder 의
+                # 것인지 모르므로 세지 않는다
                 if started:
                     continue
             else:
-                mine = auth["holder"] == holder and repo in (None, auth.get("repo"))
+                asked = whole_token and row["requester_name"] == holder
+                held = auth["holder"] == holder or asked  # mutcheck: m19-revoke-skips-own-bookings
+                mine = held and repo in (None, auth.get("repo"))
                 if not mine:  # mutcheck: m19-withdraw-ignores-holder
                     continue
                 if via is not None and auth.get("via") != via:

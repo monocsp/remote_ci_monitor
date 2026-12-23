@@ -154,9 +154,10 @@ cargo 의 대상 폴더(`CARGO_TARGET_DIR`)는 동시에 도는 자리(`-j` 의 
   M5s F — `m5s-golive-release-without-admin`: golive release 의 admin 검사를 뺌 ·
      `m5s-golive-retries-not-approved`: 2(미승인)에도 반복함
      (`docs/m5s-workplan.md` §4.5 · §7)
-  M19 A/B/C — golive 출시 권한(`docs/m19-workplan.md` §7): PR A 의 `m19-*` 여덟(문이 권한
+  M19 A/B/C — golive 출시 권한(`docs/m19-workplan.md` §7): PR A 의 `m19-*` 열(문이 권한
      판정을 안 봄 · grant 의 저장소 · 삽입 트랜잭션의 재확인 · 훑기의 holder · 75 뒤 권한 ·
-     url 해시 · 판 28 의 채우기 · 75 뒤 읽을 수 없는 출처) + 앵커만 고친
+     url 해시 · 판 28 의 채우기 · 75 뒤 읽을 수 없는 출처 · 폐기가 그 토큰이 건 잡을 안 봄 ·
+     plan 답의 읽기 실패가 500) + 앵커만 고친
      `m5s-golive-release-without-admin` · `pair-replace-two-statements`
      + PR B 의 `m19-cli-missing-can-release-is-true`: plan 답에 `can_release` 가 없으면 CLI 가
      참으로 읽음
@@ -33634,7 +33635,7 @@ MUTANTS = (
     ),
     Mutant(
         # 75 뒤의 판정이 읽을 수 없는 권한 출처를 유효로 친다 — 깨진 `release_auth` 의 출시 잡이
-        # 다음 시도를 만든다(P3 2라운드, 명세 §4.4 「읽을 수 없는 출처는 무효」)
+        # 다음 시도를 만든다(명세에 없는 닫힌 쪽 규칙, P3 2라운드 지적)
         name="m19-retry-trusts-unreadable-auth",
         path="src/remote_ci_monitor/store.py",
         old=(
@@ -33645,6 +33646,37 @@ MUTANTS = (
         tests=(
             "tests/test_release_grant_m19.py::"
             "test_gl31_an_unreadable_or_invalid_release_auth_ends_a_75_without_a_next_attempt",
+        ),
+    ),
+    Mutant(
+        # 토큰 하나를 폐기하는 훑기가 그 토큰이 직접 건 잡을 보지 않는다 — 브라우저 토큰을
+        # 폐기해도 그 토큰이 건 예약이 남아 나중에 출시된다(결정 794, P5 가장자리 점검)
+        name="m19-revoke-skips-own-bookings",
+        path="src/remote_ci_monitor/store.py",
+        old=(
+            '                held = auth["holder"] == holder or asked'
+            "  # mutcheck: m19-revoke-skips-own-bookings\n"
+        ),
+        new='                held = auth["holder"] == holder\n',
+        tests=(
+            "tests/test_release_grant_m19.py::"
+            "test_revoking_a_browser_token_cancels_the_bookings_it_made_itself",
+            "tests/test_release_grant_m19.py::"
+            "test_removing_a_browser_device_cancels_the_bookings_it_made_itself",
+        ),
+    ),
+    Mutant(
+        # plan 답이 권한 읽기의 예외를 감싸지 않는다 — plan 잡은 들어갔는데 500 이 나간다
+        # (P5 가장자리 점검)
+        name="m19-plan-unknown-right-raises",
+        path="src/remote_ci_monitor/server.py",
+        old=(
+            "                allowed, why = None, None  # mutcheck: m19-plan-unknown-right-raises\n"
+        ),
+        new="                raise\n",
+        tests=(
+            "tests/test_release_grant_m19.py::"
+            "test_gl33_the_plan_answer_says_unknown_when_the_right_cannot_be_read",
         ),
     ),
     # ── M19 PR B — rcm release golive 의 미리 알기(docs/m19-workplan.md §7 GL39) ──
