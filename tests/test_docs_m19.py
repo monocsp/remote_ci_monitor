@@ -124,6 +124,33 @@ def test_gl43_the_usage_guides_say_a_release_grant_can_send_a_go_live():
         assert "admin 토큰이 있을 때만 열린다" not in flat(whole)
 
 
+#: 「admin 만 보낼 수 있다」는 뜻의 여러 꼴 — 옛 문장 하나만이 아니라 같은 뜻의 다른 표현도 잡는다
+_ADMIN_ONLY_EN = (
+    re.compile(r"\bonly\b[^.]{0,40}\badmins?\b", re.I),  # only with an admin · Only an admin
+    re.compile(r"\badmins?\b[^.]{0,20}\bonly\b", re.I),  # admin-only · admin tokens only
+    re.compile(r"\b(?:needs?|requires?|must (?:have|use)|with) an admin token\b(?! or)", re.I),
+    re.compile(r"\breserved (?:for|to) (?:an )?admins?\b", re.I),
+)
+_ADMIN_ONLY_KO = (
+    re.compile(r"admin\s*(?:토큰)?\s*(?:만|전용)"),  # admin 만 · admin 토큰만 · admin 전용
+    re.compile(r"admin 토큰이 있(?:을 때만|어야)"),
+    re.compile(r"admin 토큰이어야"),
+    re.compile(r"관리자\s*(?:만|전용)"),
+)
+
+
+def test_gl43_the_go_live_section_has_no_other_admin_only_wording():
+    """GL43 — 출시 예약 영역이 든 절 전체(영어 「The Store tab: review state and going live」,
+    한국어 「스토어 탭: 심사 상태와 출시」)에 「admin 만」이라는 뜻의 다른 표현이 남지 않았다.
+    옛 문장 하나만 빼고 다른 꼴로 같은 말을 남긴 문서도 여기서 빨갛다."""
+    en = flat(section(read("docs/usage.md"), "### The Store tab: review state and going live"))
+    ko = flat(section(read("docs/usage.ko.md"), "### 스토어 탭: 심사 상태와 출시"))
+    assert "Schedule go-live" in en and "출시 예약" in ko  # 절을 제대로 잘랐다
+    for lang, text, patterns in (("en", en, _ADMIN_ONLY_EN), ("ko", ko, _ADMIN_ONLY_KO)):
+        found = [m.group(0) for p in patterns for m in p.finditer(text)]
+        assert found == [], (lang, found)
+
+
 def test_gl43_plan_says_a_golive_403_does_not_erase_the_saved_token():
     """GL43 — PLAN.md 웹 UI 절의 「401/403 만 저장값 삭제」 바로 뒤에 golive 출시의 403 예외가
     붙어 있다(결정 809, F46)."""

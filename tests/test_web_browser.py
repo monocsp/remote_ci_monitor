@@ -41,6 +41,7 @@ from remote_ci_monitor.config import RepoConfig, parse_preset, parse_release_pro
 from remote_ci_monitor.store import release_url_sha256
 from test_release_golive import GOLIVE as GOLIVE_PRESET
 from test_release_golive import GOLIVE_INPUTS
+from test_release_grant_m19 import open_gate_for
 from test_server import PRESETS, TAR, Server, sh
 from test_server_m1 import StubSampler, host_sample, status_until
 from test_server_release_routes import PROFILE as RELEASE_PROFILE
@@ -3531,12 +3532,15 @@ GOLIVE_STUB_JS = r"""
       return Promise.resolve({ ok: true, status: 202, body: { job_id: id, state: "queued" } });
     }
     if (window.rcmGoliveRefuse) {
-      // M19 GL26 (a) — 서버가 권한을 거둔 뒤의 답(server.py `_golive_refusal` 과 같은 모양)
+      // M19 GL26 (a) — 서버가 권한을 거둔 뒤의 답(server.py `_golive_refusal` 과 같은 모양).
+      // 낸 본문을 남긴다 — 시험이 진짜 서버의 403 본문과 키를 맞춰 본다
       const who = window.rcmGoliveRefuse;
-      return Promise.resolve({ ok: false, status: 403, body: {
+      window.rcmGoliveRefused = {
         error: "this token (" + who + ") cannot go live for " + name,
         code: "release_grant_required", error_code: "release_grant_required",
-        repo: name, token: who } });
+        repo: name, token: who };
+      return Promise.resolve({ ok: false, status: 403,
+        body: JSON.parse(JSON.stringify(window.rcmGoliveRefused)) });
     }
     const booked = !!body.start_at;
     window.rcmRelease.golive.live = [{ job_id: id, state: booked ? "scheduled" : "queued",
@@ -3729,19 +3733,46 @@ GRANT_URL = "https://example.invalid/app.git"
 GO = f"{GOLIVE} [data-golive='go']"
 WHY = f"{GOLIVE} [data-golive-why]"
 
-# GL26 (b) — 다른 탭이 넣은 토큰의 whoami 답을 붙잡아 둔다. 확인이 끝나기 전의 화면을 보려고
+# GL26 (b) — 다른 탭이 넣은 토큰의 whoami 답을 붙잡아 둔다. 확인이 끝나기 전의 화면을 보려고.
+# 붙잡은 횟수(`rcmHeldWhoami`)와 아직 붙잡고 있는지(`rcmWhoamiPending`)를 남긴다 — 장치가 그 요청을
+# 실제로 잡았는지 시험이 단언한다. `rcmReleaseWhoami()` 가 붙잡은 요청을 진짜 서버로 보낸다
 WHOAMI_HOLD_JS = r"""
 (() => {
   window.rcmHoldWhoamiFor = null;
+  window.rcmHeldWhoami = 0;
+  window.rcmWhoamiPending = false;
+  let held = [];
   const realFetch = window.fetch.bind(window);
+  window.rcmReleaseWhoami = () => {
+    const go = held; held = [];
+    window.rcmHoldWhoamiFor = null;
+    window.rcmWhoamiPending = false;
+    go.forEach((f) => f());
+    return go.length;
+  };
   window.fetch = (url, opts) => {
     const auth = opts && opts.headers && opts.headers.Authorization;
     if (window.rcmHoldWhoamiFor && String(url).indexOf("/api/whoami") >= 0
-        && auth === "Bearer " + window.rcmHoldWhoamiFor) return new Promise(() => {});
+        && auth === "Bearer " + window.rcmHoldWhoamiFor) {
+      window.rcmHeldWhoami += 1;
+      window.rcmWhoamiPending = true;
+      return new Promise((resolve, reject) => {
+        held.push(() => realFetch(url, opts).then(resolve, reject));
+      });
+    }
     return realFetch(url, opts);
   };
 })();
 """
+
+# GL26 (a) — 진짜 서버의 출시 라우트가 grant 없는 토큰에 내는 403 을 받으려고 보내는 본문.
+# plan · 번호보다 권한을 먼저 보므로(§4.3) plan 잡이 없어도 403 이다
+REAL_GOLIVE_RELEASE = {
+    "mode": "release",
+    "platform": "ios",
+    "build_name": "1.0.2",
+    "confirm_build_number": "185",
+}
 
 
 def _grant_server(tmp_path: Path) -> Server:
@@ -3759,6 +3790,19 @@ def _grant_server(tmp_path: Path) -> Server:
         "macbook", now=datetime.now(UTC), grants=[("app", release_url_sha256(GRANT_URL))]
     )
     return srv
+
+
+def _real_golive_refusal(srv: Server, tmp_path: Path, monkeypatch, who: str) -> dict:
+    """진짜 서버의 `POST /api/repos/app/release/golive` 가 `who` 에게 내는 403 본문
+    (`_golive_refusal`). 쓰기 라우트라 설정 게이트를 먼저 연다(A 의 시험 도우미 `open_gate_for`)."""
+    srv.cfg.path = tmp_path / "etc" / "server.toml"
+    srv.cfg.path.parent.mkdir(parents=True, exist_ok=True)
+    open_gate_for(srv, "app", monkeypatch)
+    status, body = srv.req(
+        "POST", "/api/repos/app/release/golive", token=who, json_body=REAL_GOLIVE_RELEASE
+    )
+    assert (status, body.get("code")) == (403, "release_grant_required"), (status, body)
+    return body
 
 
 def _signed_in(c: Chrome, name: str) -> None:
@@ -3785,8 +3829,15 @@ def test_gl24_a_granted_client_token_books_a_go_live_and_the_other_admin_buttons
     tmp_path,
 ):
     """GL24 · 결정 809 — admin 이 아닌 `macbook` 이 `app` 의 승인된 버전 페이지에서 영역을 열고
-    번호를 맞게 치면 보내기가 켜지고 이유 줄이 빈다. 문안 편집은 읽기 전용 그대로이고, 버전
-    목록의 새 버전 · 초안 버리기도 꺼진 채다. 권한은 출시 요청 하나만 연다."""
+    번호를 맞게 치면 보내기가 켜지고 이유 줄이 빈다. 권한은 출시 요청 하나만 연다. 명세 행이 든
+    다른 admin 단추 셋은 저마다 있는 화면에서 본다.
+
+    - 문안 편집: 같은 버전 페이지에서 배너만이 아니라 편집 칸이 모두 읽기 전용이고 되돌리기가
+      꺼져 있는지 본다.
+    - 새 버전 · 초안 버리기: 버전 페이지(`versionPageHtml`)에는 이 두 단추가 없다. 그래서 두 단추가
+      있는 버전 목록(`#/store/app`)에서 꺼진 채인지 본다.
+    - 비밀: 비밀을 넣는 단추와 드롭존은 설정이 덜 된 관문 화면에만 있다. 그래서 그 화면을 같은
+      `macbook` 토큰으로 따로 열어 꺼진 채인지 본다."""
     srv = _grant_server(tmp_path)
     try:
         base = f"http://127.0.0.1:{srv.port}/?poll=1&lang=en"
@@ -3797,8 +3848,16 @@ def test_gl24_a_granted_client_token_books_a_go_live_and_the_other_admin_buttons
             _golive_ready_to_type(c)
             _wait(c, _q(GO) + " !== null && " + _q(GO, ".disabled") + " === false")
             assert c.eval(_q(WHY, ".textContent")) == ""
-            # 같은 페이지의 admin 일은 그대로 — 문안은 읽기 전용이다
+            # 같은 페이지의 admin 일은 그대로 — 문안 칸이 실제로 읽기 전용이다
             assert c.eval(_q('#store [data-version-readonly="admin"]')) is not None
+            boxes = c.eval(
+                "[...document.querySelectorAll('#store [data-listing-field]')].map(b => b.readOnly)"
+            )
+            assert boxes and all(boxes), boxes
+            reverts = c.eval(
+                "[...document.querySelectorAll('#store [data-field-revert]')].map(b => b.disabled)"
+            )
+            assert reverts and all(reverts), reverts
             c.eval(_q(GO, ".click()"))
             _wait(c, "window.rcmGoliveCalls.length === 2")
             assert c.eval("window.rcmGoliveCalls[1]") == {
@@ -3813,6 +3872,26 @@ def test_gl24_a_granted_client_token_books_a_go_live_and_the_other_admin_buttons
             _wait(c, _q("#store [data-version-new]") + " !== null")
             assert c.eval(_q("#store [data-version-new]", ".disabled")) is True
             assert c.eval(_q('#store [data-version-discard="7"]', ".disabled")) is True
+            assert c.page_errors() == []
+        # 비밀 단추는 설정이 덜 된 관문 화면에 있다 — 같은 토큰으로 그 화면을 연다
+        with Chrome(tmp_path / "chrome-golive-grant-gate", window="1240,900") as c:
+            c.call("Page.addScriptToEvaluateOnNewDocument", {"source": STORE_STUB_JS})
+            c.open(base, ready_js=_q('#view-nav a[data-nav="store"]') + " !== null")
+            c.eval(f"localStorage.setItem('rcm.token', {json.dumps(srv.tokens['macbook'])})")
+            # 쿼리가 달라야 다시 싣는다 — 해시만 바뀌면 boot() 가 안 돌아 토큰을 안 읽는다
+            gate = _q('#store [data-secret="GH_TOKEN"]') + " !== null"
+            c.open(base + "&admin=1#/store/app", ready_js=gate)
+            _signed_in(c, "macbook")
+            _wait(c, _q("#store [data-readonly-reason]") + " !== null")
+            assert "Only an admin token can set up app" in c.eval(
+                _q("#store [data-readonly-reason]", ".textContent")
+            )
+            assert c.eval(_q('#store [data-set-value="GH_TOKEN"]', ".disabled")) is True
+            drops = c.eval(
+                "[...document.querySelectorAll('#store label.drop')]"
+                ".map(l => l.classList.contains('disabled'))"
+            )
+            assert drops and all(drops), drops
             assert c.page_errors() == []
     finally:
         srv.close()
@@ -3855,16 +3934,20 @@ def test_gl25_without_the_grant_the_button_stays_off_with_its_reason_in_both_lan
 
 
 def test_gl26_a_403_keeps_the_sign_in_and_a_changed_token_closes_the_button_before_its_check(
-    tmp_path,
+    tmp_path, monkeypatch
 ):
     """GL26 · 결정 809 · 824 · 827 — (a) 서버가 `macbook` 의 grant 를 거둔 뒤 보내기를 누르면 403
-    이유가 토스트로 보이고, 저장된 토큰과 로그인 표시는 그대로이며, 권한을 다시 읽어 보내기가
-    꺼지고 GL25 의 이유가 보인다. (b) 다른 탭이 토큰을 `alice` 것으로 바꾸면 그 확인(whoami)이
-    끝나기 전에도 보내기가 꺼진다 — 앞 토큰의 권한 목록이 남지 않는다."""
+    이유가 화면의 언어(여기서는 한국어)로 토스트에 보이고, 저장된 토큰과 로그인 표시는 그대로이며,
+    권한을 다시 읽어 보내기가 꺼지고 GL25 의 이유가 보인다. 스텁이 내는 403 본문은 진짜 서버의
+    출시 라우트가 같은 토큰에 내는 본문과 키 · 값이 같다. (b) 다른 탭이 토큰을 `alice` 것으로
+    바꾸면 그 확인(whoami)이 끝나기 전에도 보내기가 꺼진다 — 앞 토큰의 권한 목록이 남지 않는다.
+    붙잡는 장치가 그 확인을 실제로 잡았고 아직 붙잡고 있는 동안에 보고, 그다음에 풀어 결과를
+    본다."""
     srv = _grant_server(tmp_path)
     try:
-        base = f"http://127.0.0.1:{srv.port}/?poll=1&lang=en"
-        url = base + "&admin=1&again=1#/store/app/v/7"  # 다른 주소라야 문서를 새로 읽는다
+        base = f"http://127.0.0.1:{srv.port}/?poll=1&lang=ko"
+        # 다른 주소라야 문서를 새로 읽는다. (b) 는 영어 화면에서 본다
+        url = f"http://127.0.0.1:{srv.port}/?poll=1&lang=en&admin=1&again=1#/store/app/v/7"
         with Chrome(tmp_path / "chrome-golive-403", window="1240,900") as c:
             c.call("Page.addScriptToEvaluateOnNewDocument", {"source": WHOAMI_HOLD_JS})
             _open_golive_page(c, base, srv, who="macbook")
@@ -3873,11 +3956,21 @@ def test_gl26_a_403_keeps_the_sign_in_and_a_changed_token_closes_the_button_befo
             _wait(c, _q(GO, ".disabled") + " === false")
             # (a) 서버에서 거둔 뒤 보낸다 — 403 release_grant_required
             srv.store.revoke_release_grant("macbook", "app", datetime.now(UTC))
+            real = _real_golive_refusal(srv, tmp_path, monkeypatch, "macbook")
             c.eval("window.rcmGoliveRefuse = 'macbook'")
             c.eval(_q(GO, ".click()"))
             _wait(c, "window.rcmGoliveCalls.length === 2")
-            _wait(c, _q("#toast", ".textContent") + ".indexOf('cannot go live for app') >= 0")
-            _wait(c, _q(WHY, ".textContent") + ".indexOf('This token cannot go live for app') >= 0")
+            # 스텁의 403 은 손으로 베낀 것에 기대지 않는다 — 진짜 라우트의 본문과 같은 꼴이다
+            stub = c.eval("window.rcmGoliveRefused")
+            keys = ["code", "error", "error_code", "repo", "token"]
+            assert sorted(stub) == sorted(real) == keys, (stub, real)
+            assert stub == real
+            # 토스트는 화면의 언어로 말한다 — 서버의 영어 문장을 그대로 쓰지 않는다
+            toast = "macbook 토큰은 app 저장소에 출시할 권한이 없습니다"
+            _wait(c, _q("#toast", ".textContent") + f".indexOf({json.dumps(toast)}) >= 0")
+            assert "cannot go live" not in c.eval(_q("#toast", ".textContent"))
+            reason_ko = json.dumps("app 저장소에 출시할 권한이 없습니다")
+            _wait(c, _q(WHY, ".textContent") + f".indexOf({reason_ko}) >= 0")
             assert c.eval(_q(GO, ".disabled")) is True
             assert c.eval("localStorage.getItem('rcm.token')") == srv.tokens["macbook"]
             assert c.eval(_q("#tok-btn", ".classList.contains('bad')")) is False
@@ -3890,16 +3983,32 @@ def test_gl26_a_403_keeps_the_sign_in_and_a_changed_token_closes_the_button_befo
             _signed_in(c, "macbook")
             _golive_ready_to_type(c)
             _wait(c, _q(GO, ".disabled") + " === false")
+            assert c.eval("window.rcmHeldWhoami") == 0
             alice = json.dumps(srv.tokens["alice"])
             c.eval(
                 f"window.rcmHoldWhoamiFor = {alice}; localStorage.setItem('rcm.token', {alice}); "
                 f"window.dispatchEvent(new StorageEvent('storage', {{ key: 'rcm.token', "
                 f"newValue: {alice} }})); true"
             )
+            # 붙잡는 장치가 새 토큰의 확인을 실제로 잡았다 — 헤더 꼴이 어긋나면 여기서 빨갛다
+            assert c.eval("window.rcmHeldWhoami") == 1
+            assert c.eval("window.rcmWhoamiPending") is True
             _golive_type(c, "golive-n", "185")  # 영역을 다시 그린다
             assert c.eval(_q(GO, ".disabled")) is True
             assert "This token cannot go live for app" in c.eval(_q(WHY, ".textContent"))
-            assert "macbook" not in c.eval(_q("#tok-btn", ".textContent"))
+            # 토큰이 없는 것이 아니라 확인 전인 토큰이다 — 단추는 「token (unverified)」 를 말한다
+            tok = c.eval(_q("#tok-btn", ".textContent"))
+            assert "token (unverified)" in tok and "add token" not in tok, tok
+            assert "macbook" not in tok
+            assert c.eval("localStorage.getItem('rcm.token')") == srv.tokens["alice"]
+            assert c.eval("window.rcmWhoamiPending") is True, "the check must still be held here"
+            # 풀면 진짜 서버가 alice 의 권한(없음)을 답한다 — 보내기는 꺼진 채, 이름이 보인다
+            assert c.eval("window.rcmReleaseWhoami()") == 1
+            _signed_in(c, "alice-laptop")
+            _golive_type(c, "golive-n", "185")
+            assert c.eval(_q(GO, ".disabled")) is True
+            assert "This token cannot go live for app" in c.eval(_q(WHY, ".textContent"))
+            assert c.eval("window.rcmHeldWhoami") == 1
             assert c.page_errors() == []
     finally:
         srv.close()
