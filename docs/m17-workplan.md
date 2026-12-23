@@ -1563,3 +1563,40 @@ WM20 은 실기에서 실패했다. 맥의 `dns-sd` 는 Windows 시험 서버의
 고친 뒤 `m17_pr4_live.sh` 에서 WM15 · WM20 · CLEANUP 이 PASS 였다. WM15 에서는 맥 워커가 Windows 시험 서버에 붙어 잡을 돌렸고 `rcm logs` 가 그 잡을 끝까지 보여 줬다. WM20 은 mDNS 고침 뒤에 PASS 였다. `m17_r3_live.sh` 의 WM83-leave 도 PASS 였다. rcmw 워커는 Python 워커와 같은 방식으로 떠난다. 앞단은 0 으로 끝나고 상태는 지워진다. 목록에서도 사라지고 남은 rcmw 는 없다.
 
 WM83-ssh 와 WM83-main 은 아직 열려 있다. 오너가 UAC 창 앞에 있어야 하기 때문이다. 이 PC 에서 오너를 기다리는 것은 이 밖에도 있다. PR7 의 UAC 행, PR9 의 설치기와 sshd 행, 맥의 시험 메인을 두고 하는 WM34 · WM50–WM53 · WM83-ssh · WM83-main 이 남았다. 그다음이 제거와 재설치 확인이다.
+
+### 13.21 M16 합침과 PR7 실기(2026-12-23)
+
+이날 통합 브랜치 `feat/windows-native-worker-together` 에 dev 의 M16 을 합쳤고 PR7 의 실기에서 찾은 결함 셋을 고쳤다. 머리는 `f005eb2f` 다. 이 머리에서 맥 `rcm-ci` 는 ALL GREEN 이었다. PR7 의 실기 행 WM39 · WM43 · WM44 · WM90 · WM108 과 재부팅 뒤의 WM40 도 이 머리에서 PASS 였고 이 PASS 에는 단서가 둘 붙는다. WM40 에는 보지 못한 것이 있고 오너는 지금 있는 근거로 우선 닫기로 했다. 남은 일은 이 절의 마지막 문단에 모았다.
+
+origin/dev `14d73264` 를 `bec6068d` 로 합쳤다. 들어온 것은 M16 인 #393–#398 이다. 충돌은 `CHANGELOG.md` 와 `scripts/mutcheck.py` 두 파일에서 났고 둘 다 양쪽을 모두 남겼다. CHANGELOG 의 `[Unreleased]` 는 절마다 M17 항목 뒤에 M16 항목을 두었다. 합친 뒤 변이는 모두 3547 개다. §13.20 의 2849 개는 합치기 전에 `mutcheck=changed` 가 고른 바뀐 범위의 수다.
+
+맥 `rcm-ci` 잡은 `plan=full`, `mutcheck=off` 로 돌렸다. `bec6068d` 에서 돈 #5388 은 실패했다. #397 이 새로 넣은 시험 `test_only_the_harness_builds_a_chrome_command_line` 이 `scripts/acceptance/m5y_live.py` 를 잡았다. 이 스크립트는 Chrome 을 띄우면서 키체인 플래그를 주지 않았다. 고침은 `501c627a` 다. `m5y_live.py` 의 Chrome 명령줄에 `--use-mock-keychain` 과 `--password-store=basic` 을 더했다. `tests/test_chrome_keychain.py` 의 알려진 목록에도 이 파일을 넣어서 두 파일 모두 플래그를 갖도록 시험이 지키게 했다. 플래그를 빼면 시험이 실패하는 것을 확인했다.
+
+`501c627a` 에서 돈 #5392 는 ALL GREEN 이었다. 다만 M15 의 시험 `test_rq60_status_size_grows_only_by_the_values_and_cli_lines_do_not` 가 첫 판에 실패했고(81980 > 81960) 다시 돌려서 통과했다. #5388 에서도 같았다. `f005eb2f` 에서 돈 #5401 은 ALL GREEN 이었고 다시 돌린 시험이 없었다. cargo 는 555, node 는 1458 이었다. rq60 시험이 흔들리는 원인은 조사하지 않았다. dev 에서도 흔들리는지는 보지 않았다.
+
+PR7 의 실기에서 찾은 결함은 셋이다. 첫째는 글자가 깨진 도구 출력 때문에 하네스의 거두기가 traceback 을 내고 `FAIL CLEANUP` 으로 끝난 결함이다. `install.remove_service` 가 부르는 `_run_real` 은 `text=True` 로 `schtasks` 의 출력을 읽는다. PYTHONUTF8=1 에서는 cp949 로 나온 한국어 출력을 UTF-8 로 풀다가 죽었다. 작업 자체는 지워져 있었다. `24e90b4e` 는 `install._run_real` 의 `subprocess.run` 에 `errors="replace"` 를 주었다. 시험은 `tests/test_m17_install_tool_output_encoding.py` 이고 변이는 `install-tool-output-decode-strict` 다. 빌더 B 의 `95005cd9` 는 같은 꼴 19 곳에 `errors="replace"` 를 주었다. 고친 파일은 `client.py`, `doctor.py`, `gitops.py`, `hostsample.py`, `install.py`, `release_verify.py`, `remote_worker.py`, `ssh_offer.py`, `win_real.py`, `win_tools.py`, `worker_binaries.py` 와 스킬 템플릿 `rcm_ci_watch.py` · `rcm_candidate.py` 다. 시험은 `tests/test_m17_tool_output_encoding_everywhere.py` 이고 `*-decode-strict` 변이 19 개를 넣었다. 일부러 엄격하게 둔 곳도 있다. 토큰 명령(`rcm_ci_watch.py:237`), origin URL(`rcm_candidate.py:186`), `worker_install.py:151` 이다. CHANGELOG 의 Fixed 에 이 고침을 적었고 macOS 와 Linux 에도 적용된다고 적었다.
+
+빌더 B 의 변경은 Sonnet 이 격리 검토를 했고 PASS 였다. 높음 등급과 중간 등급은 없었고 낮음 등급이 다섯이었다. F1 은 고치지 않았다. `sshd -G` 가 낸 경로에 U+FFFD 가 섞이면 그 경로가 키 파일 경로가 될 수 있다. F2 도 고치지 않았다. `client._git` 이 읽은 브랜치 이름이나 레포 이름에 U+FFFD 가 섞이면 그 이름이 서버로 가고 대체(supersede) 판단에 쓰인다. F3 은 CHANGELOG 문구이고 `38ff54c8` 로 고쳤다. F4 는 시험 둘이 None 인지만 본다는 지적이고 고치지 않았다. F5 는 토큰 명령의 stderr 를 엄격하게 푼다는 지적이고 이것도 고치지 않았다. 빌더 B 는 질문 둘을 남겼고 둘 다 아직 정하지 않았다. 하나는 Windows 에서 git 과 rcm 의 출력을 UTF-8 로 읽게 할지다. 다른 하나는 `win_sshd._decode` 가 sshd_config 를 엄격한 utf-8-sig 로 읽는다는 것인데 보았을 뿐 재현하지 않았다.
+
+둘째 결함은 재부팅하지 않은 PC 에 하네스가 WM40 PASS 를 낸 것이다. own1222 실행의 `--after-reboot` 가 `PASS WM40` 을 적었는데 PC 는 재부팅하지 않았다. Windows 의 LastBootUpTime 은 읽을 때마다 1 초 안쪽으로 흔들린다. …36.9559180Z 와 …36.9564970Z 가 같은 부팅이다. 하네스는 이 값을 글자로 견주었다. 그 PASS 는 세지 않는다. 이 결함은 `24e90b4e` 와 `7e17a888` 에서 고쳤다. 고침은 `same_boot()` 다. 두 시각이 120 초 안이면 같은 부팅으로 보고 읽지 못한 값도 같은 부팅으로 친다. 시험은 `test_r5f_a_boot_time_that_differs_by_a_fraction_of_a_second_is_the_same_boot` 와 `test_r5f_a_boot_time_days_later_is_another_boot` 다. 변이 `m17-live-boot-time-not-compared` 는 닻을 `same_boot` 줄로 옮겼고(`7e17a888`) 변이 `m17-live-boot-time-compared-as-text` 를 새로 넣었다. 시험을 쓰다가 본 것도 있다. 시험의 가짜 python 은 모르는 `-c` 본문을 적기만 하고 0 으로 끝났다. 그래서 첫 시험은 아무것도 확인하지 않은 채 통과했다. `*total_seconds*` 본문은 진짜 python 으로 넘기게 고쳤다.
+
+셋째 결함은 하네스가 워커 작업을 PC 에 남긴 것이다. 실행이 끝난 뒤 작업 `com.remote-ci-monitor.worker` 가 남은 일이 두 번 있었다. 작업의 XML 이 시험 폴더를 가리키는 것을 보고 손으로 지웠다. 빌더 A 가 고쳤다(`f005eb2f`). 하네스는 시작하기 전에 그 작업이 이미 있으면 실행을 거부한다. state.env 에는 `WORKER_FREE=1` 을 적는다. 거둘 때는 WORKER_FREE 가 1 이고 작업의 XML 이 시험 폴더의 worker.toml 을 가리킬 때만 그 작업을 지운다. 워커 작업이 남으면 CLEANUP 은 FAIL 이다. 변이는 `m17-live-cleanup-skips-the-worker-task` 다. 같은 PR 이 WM108 의 판정도 고쳤다. WM108 이 UNKNOWN 인 까닭이 망이 Public 이라는 것뿐이었으면 WM90 이 답 y 로 통과한 뒤에 `judge_wm108()` 을 다시 부른다. 변이는 `m17-live-wm108-not-asked-again` 이고 시험은 `test_r9_*` 다. 빌더 A 의 변경은 격리 검토를 받지 않았다. 하네스와 시험만 바꿨고 메인 세션이 diff 를 읽었으며 실기에서 그 코드가 실행됐다.
+
+아래 표는 이 PC 에서 맥미니와 함께 돌린 PR7 실기의 결과다.
+
+| 실행 | 권한 | 결과 |
+|---|---|---|
+| own1222 (12-22) | 오너가 승인 창을 직접 누름 | WM39 PASS, WM90 PASS, WM43 FAIL(두 번째 승인 창이 거절되거나 시간 초과), WM44 FAIL(「물었나」 확인에 y 가 아님), WM108 UNKNOWN |
+| adm1223 | 관리자 권한 세션 | WM39 · 43 · 44 · 90 · CLEANUP PASS, WM108 UNKNOWN |
+| adm1223b (머리 f005eb2f) | 관리자 권한 세션 | WM39 · 43 · 44 · 90 · 108 · CLEANUP PASS |
+| wm40r1 (M17_KEEP=1, 머리 f005eb2f) | 준비는 관리자 권한, 재부팅 뒤 판정은 일반 권한 | WM39 · 43 · 44 · 90 · 108 PASS, 재부팅 뒤 WM40 PASS, CLEANUP FAIL(아래) |
+
+WM108 에서는 망을 Private 으로 바꾼 뒤 맥이 `http://192.168.0.6:8790/api/health` 에서 200 을 받았다. 이 표에는 단서가 둘 있다. 첫째 단서는 UAC 승인 창이다. 관리자 권한 세션에서는 승인 창이 뜨지 않는다. 「승인 창 한 번」은 12-22 의 오너 실행(WM39)에서 본 것이다. 그 실행에서 WM43 과 WM44 는 FAIL 이었고 승인 창이 뜨는 조건에서 이 둘을 다시 돌리지는 않았다. 둘째 단서는 방화벽 규칙이다. 맥이 이 PC 에 닿게 한 것이 어느 방화벽 규칙인지는 하네스가 증명하지 않는다. 이 PC 에는 예전부터 `Python312\python.exe` 를 Private 과 Public 에서 허용하는 규칙이 있다.
+
+WM40 은 wm40r1 실행에서 PC 를 재부팅해 판정했다. 앞 부팅은 2026-12-11T15:14:36Z 이고 새 부팅은 2026-12-23T04:17:45Z 다. 재부팅 뒤 `http://127.0.0.1:8790/api/health` 는 200 이었다. 하네스는 `PASS WM40 재부팅 뒤 서버가 답하고 맥에서도 /api/health 200 이다` 를 적었다. 서버 프로세스(pythonw 둘, 부모 PID 2832 와 자식 PID 4604)는 세션 0 에서 04:18:03.15Z 에 시작했다. 탐색기(세션 1)는 04:18:04.79Z 에 시작했다. 작업은 BootTrigger 와 S4U 로 등록돼 있었다. 보지 못한 것은 「로그인하지 않은 채 몇 분 동안 서버가 답한다」 이다. 부팅한 지 19 초 만에 로그인이 됐다. AutoAdminLogon 값은 비어 있다. Windows 의 재시작 뒤 자동 로그인으로 보이나 확인하지 않았다. 맥에서 10 초마다 이 서버에 요청을 보낸 기록은 02:42Z 에 시작해 03:22Z 에 끝나서 재부팅 구간을 덮지 못했다. 재부팅 뒤 맥이 200 을 받은 것은 하네스가 판정하면서 본 한 번이다. 같은 PC 의 워커가 재부팅 뒤 다시 붙었는지는 보지 않았다. 오너는 2026-12-23 에 「근거로 우선 닫아」 라고 정했다. 위 근거로 WM40 을 닫는다.
+
+wm40r1 의 거두기는 `FAIL CLEANUP` 으로 끝났다(revert exit 1). 재부팅 뒤 세션이 일반 권한이었고 승인 창이 거절됐다. 작업 둘은 하네스가 지웠다. 그 뒤 관리자 권한 세션에서 `rcm setup --revert-network` 를 손으로 돌려 규칙 둘을 지우고 Wi-Fi 를 Public 으로 되돌렸다. 끝 상태는 작업 없음, `rcm-*` 규칙 없음, Wi-Fi Public, 8790 닫힘이다.
+
+mutcheck 기록은 §13.20 의 것이 `837cdbb6` 까지다. 그 뒤의 변경은 M16 합치기, 키체인 시험, 글자 깨짐 고침, 하네스 고침이다. 그래서 맥에서 `f005eb2f` 의 변이 3547 개를 모두 돌렸고 저마다 한 번 이상 잡혔다. 잡은 셋으로 나뉜다. `mutcheck=only` 잡 #5425 는 2569 개를 돌려 모두 잡았고 90 분 제한에서 멈췄다. 나머지 978 개는 그것만 돌게 고친 확인용 가지 `test/m17-mutcheck-rest-probe`(`187ea918`)를 잡 #5431 로 돌렸다. 977 개가 잡혔고 `m16-example-drops-pools` 하나는 변이를 넣기 전의 대조 실행이 실패했다. 이 변이가 쓰는 시험 `test_lc19_stage_one_sends_each_job_to_its_own_pool` 이 30.5 초 걸려서 느린 시험 표시가 없는 시험의 20 초 한도에 걸렸다. 변이 다섯을 함께 돌리는 부하 때문으로 보이나 확인하지 않았다. 이 변이 하나만 돌린 잡 #5434(`e1c86dab`)에서는 잡혔다. 확인용 가지는 합치지 않고 지웠다. 이날 새로 넣은 변이는 이 PC 에서도 `--only` 로 하나씩 돌려 잡히는 것을 보았다.
+
+아직 남은 것이 있다. 빌더 B 의 낮음 등급 넷(F1 · F2 · F4 · F5)과 질문 둘, rq60 시험의 흔들림은 그대로다. `test_lc19_…` 시험이 부하에서 20 초를 넘는 것도 그대로다. 손으로 하는 절차로는 PR9 의 설치기와 sshd 행, WM83-ssh 와 WM83-main, 맥의 시험 메인을 두고 하는 WM34 · WM50–WM53 이 남았다. 이 절차는 이 PC 에 진짜 OpenSSH 서버와 진짜 이름의 작업을 깔므로 제거와 재설치 확인과 함께 한다. §6 의 행 12 · 15 · 16 · 17 은 그대로 열려 있다.
