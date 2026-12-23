@@ -1,0 +1,575 @@
+"""M19 PR B — CLI 가 golive 출시 권한(grant)을 다룬다: `rcm token` · `rcm release golive` ·
+`rcm check` · `rcm doctor`.
+
+명세: docs/m19-workplan.md §4.5 · §4.7 · §4.8 · §7(PR 칸이 B 인 GL 행) · 결정 795 · 801 · 802 ·
+803 · 806 · 811 · 814 · 829.
+
+이름은 명세 §7 머리의 일반 낱말이다. `macbook` 은 `app` 의 grant 를 가진 client 토큰, `alice` 는
+grant 가 없는 client 토큰, `boss` 는 admin 토큰이다. `app` 과 `other` 는 설정에 있는 저장소이고
+`ghost` 는 설정에 없는 저장소다. 서버는 in-process 의 진짜 HTTP 서버(`GrantServer`)이고 `rcm token`
+은 그 서버가 쓰는 DB 를 자기 연결(또는 자기 프로세스)로 연다 — 서버는 그 쓰기를 모른다(F20).
+이 파일은 문서를 읽지 않는다(문서 잠금은 tests/test_docs_m19.py 의 PR B 절).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import subprocess
+import sys
+from datetime import timedelta
+from pathlib import Path
+
+import pytest
+
+from home_isolation import isolated_home_env
+from remote_ci_monitor.config import parse_preset
+from remote_ci_monitor.core.model import Requester, RetryPolicy, Source
+from test_cli_m4 import run
+from test_cli_release import cli_home, use  # noqa: F401 — 픽스처
+from test_release_golive import BOTH_APPROVED, GOLIVE
+from test_release_grant_m19 import (
+    WITHDRAWN,
+    GrantServer,
+    golive_preset,
+    repo_with_golive,
+    url_hash,
+)
+from test_server_release_routes import NOW
+from test_server_release_routes import remote as _remote
+
+remote = _remote  # 픽스처를 이 모듈의 이름공간에
+
+RCM = [sys.executable, "-m", "remote_ci_monitor.cli"]
+SRC = Path(__file__).resolve().parents[1] / "src"
+OTHER_URL = "https://git.example.invalid/team/other.git"
+PLAIN_URL = "https://git.example.invalid/team/plain.git"
+PRE_START = ("uploading", "queued", "scheduled")
+
+
+# ── 서버 · 설정 · CLI ─────────────────────────────────────────────────────────
+
+
+def write_server_toml(
+    path: Path, data_dir: Path, app_url: str, *, app_golive: str = GOLIVE
+) -> Path:
+    """`rcm token --config` 가 읽을 server.toml — 서버의 설정과 같은 저장소 · golive 역할.
+
+    `app` 은 `app_golive` 프리셋을 golive 역할로 둔다. `other` 는 자기 프리셋(`other-golive`),
+    `plain` 은 릴리스 프로파일이 없다. 프리셋은 `rcm token` 이 보는 칸(이름 · 저장소)만 적는다."""
+    path.write_text(
+        f"""[server]
+data_dir = "{data_dir}"
+
+[[presets]]
+name = "{GOLIVE}"
+argv = ["true"]
+source_modes = ["git_ref"]
+repo = "app"
+
+[[presets]]
+name = "other-golive"
+argv = ["true"]
+source_modes = ["git_ref"]
+repo = "other"
+
+[[repos]]
+name = "app"
+url = "{app_url}"
+[repos.release]
+presets = {{ golive = "{app_golive}" }}
+
+[[repos]]
+name = "other"
+url = "{OTHER_URL}"
+[repos.release]
+presets = {{ golive = "other-golive" }}
+
+[[repos]]
+name = "plain"
+url = "{PLAIN_URL}"
+""",
+        encoding="utf-8",
+    )
+    return path
+
+
+class CliGrantServer(GrantServer):
+    """`GrantServer` 에 `alice`(grant 없는 client) · `other` 저장소와 server.toml 을 더한다."""
+
+    def __init__(self, tmp_path, remote, **overrides):
+        super().__init__(tmp_path, remote, **overrides)
+        self.tokens["alice"] = self.store.add_token("alice", now=NOW, kind="client")
+        self.cfg.presets = (
+            parse_preset(golive_preset("other-golive", "other")),
+            *self.cfg.presets,
+        )
+        self.cfg.repos = (*self.cfg.repos, repo_with_golive("other", OTHER_URL, "other-golive"))
+        self.toml = write_server_toml(tmp_path / "server.toml", self.cfg.data_dir, remote.url)
+
+    def grants(self) -> list[tuple[str, str]]:
+        rows = self.store._conn().execute(
+            "SELECT token_name, repo FROM token_grants ORDER BY token_name, repo"
+        )
+        return [(r[0], r[1]) for r in rows]
+
+    def tokens_table(self) -> list[tuple]:
+        return [tuple(r) for r in self.store._conn().execute("SELECT * FROM tokens ORDER BY name")]
+
+    def job(self, job_id: int) -> sqlite3.Row:
+        return self.store._conn().execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+
+    def golive_count(self) -> int:
+        return len(self.store.list_jobs_by_preset([GOLIVE], 200))
+
+
+@pytest.fixture
+def cg(tmp_path: Path, remote, monkeypatch, cli_home):  # noqa: F811
+    s = CliGrantServer(tmp_path / "srv", remote)
+    try:
+        s.open_gate(monkeypatch)
+        use(monkeypatch, s)
+        yield s
+    finally:
+        s.close()
+
+
+def token(capsys, srv: CliGrantServer, *args: str) -> tuple[int, str, str]:
+    """`rcm token --config <server.toml> …` — in-process, 자기 Store 연결로 DB 를 연다."""
+    return run(capsys, ["token", "--config", str(srv.toml), *args])
+
+
+def token_proc(srv: CliGrantServer, tmp_path: Path, *args: str) -> subprocess.CompletedProcess:
+    """`rcm token --config <server.toml> …` — 다른 프로세스(GL6 · GL34)."""
+    env = {**isolated_home_env(tmp_path), "PYTHONPATH": str(SRC), "PYTHONUNBUFFERED": "1"}
+    return subprocess.run(
+        [*RCM, "token", "--config", str(srv.toml), *args],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+
+def list_rows(capsys, srv: CliGrantServer) -> tuple[list[str], dict[str, str]]:
+    """`rcm token list` → (머리 단어들, 이름 → 행 글자)."""
+    code, out, err = token(capsys, srv, "list")
+    assert code == 0, err
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    return lines[0].split(), {ln.split()[0]: ln for ln in lines[1:]}
+
+
+def grants_cell(row: str) -> str:
+    """행의 마지막 칸 `grants` — `paired from` 은 「—」 한 단어이거나 `host @ addr` 다."""
+    words = row.split()
+    i = 5
+    if words[i] != "—":  # `<host> @ <addr>` 이거나 `@ <addr>`
+        i = words.index("@", i) + 2
+    else:
+        i += 1
+    return " ".join(words[i:])
+
+
+def assert_one_reason(code: int, out: str, err: str) -> None:
+    assert code == 2, (code, out, err)
+    assert "Traceback" not in err, err
+    lines = [ln for ln in err.splitlines() if ln.strip()]
+    assert len(lines) == 1 and lines[0].startswith("rcm: "), err
+
+
+def booking(srv: CliGrantServer, who: str, build: str, *, at: dict | None = None) -> int:
+    """`who` 가 `app` 의 `build` 출시를 건다(기본은 10분 뒤 예약)."""
+    srv.plan_for(build, BOTH_APPROVED)
+    status, body = srv.release(who, build_name=build, **(at or {"start_in_seconds": 600}))
+    assert status in (201, 202), body
+    return int(body["job_id"])
+
+
+def auth(holder: str, repo: str, url: str, via: str = "grant") -> dict:
+    return {"repo": repo, "url_sha256": url_hash(url), "via": via, "holder": holder}
+
+
+def put_release(
+    srv: CliGrantServer,
+    requester: str,
+    release_auth: dict | None,
+    *,
+    state: str = "scheduled",
+    mode: str = "release",
+    repo: str = "app",
+    retry: RetryPolicy | None = None,
+) -> int:
+    """store 만으로 golive 잡 하나(GL11 · GL12) — 권한 출처를 적고 상태를 맞춘다."""
+    src = Source(mode="git_ref", repo=repo, ref="main", sha="ab" * 20, base_sha="ab" * 20)
+    inputs = {
+        "build_name": f"1.0.{srv.golive_count() + 10}",
+        "build_name_android": "",
+        "confirm_build_number": "185" if mode == "release" else "",
+        "mode": mode,
+        "platform": "ios",
+    }
+    job = srv.store.create_job(
+        preset=GOLIVE,
+        inputs=inputs,
+        key=GOLIVE,
+        concurrency_group=None,
+        source=src,
+        requester=Requester(name=requester, label=f"store:{requester}"),
+        timeout_seconds=600,
+        join_key=None,
+        now=NOW,
+        state="scheduled" if state == "scheduled" else "queued",
+        not_before=NOW + timedelta(hours=1) if state == "scheduled" else None,
+        retry=retry,
+    )
+    conn = srv.store._conn()
+    if release_auth is not None:
+        conn.execute(
+            "UPDATE jobs SET release_auth=? WHERE id=?", (json.dumps(release_auth), job.id)
+        )
+    if state == "running":
+        conn.execute(
+            "UPDATE jobs SET state='running', started_at=?, lane=1 WHERE id=?",
+            (NOW.timestamp(), job.id),
+        )
+    elif state == "succeeded":
+        conn.execute(
+            "UPDATE jobs SET state='succeeded', started_at=?, finished_at=?, exit_code=0 "
+            "WHERE id=?",
+            (NOW.timestamp(), NOW.timestamp(), job.id),
+        )
+    return job.id
+
+
+def states(srv: CliGrantServer, ids) -> dict[int, tuple[str, str | None]]:
+    return {i: (srv.job(i)["state"], srv.job(i)["cancelled_by"]) for i in ids}
+
+
+# ── rcm token add --release · list(GL21 · GL44) ──────────────────────────────
+
+
+def test_gl21_add_with_release_makes_a_client_token_that_can_go_live_for_app(cg, capsys):
+    code, out, err = token(capsys, cg, "add", "macbook3", "--release", "app")
+    assert code == 0, err
+    lines = out.splitlines()
+    assert len(lines) == 1 and lines[0].strip(), out  # 비밀은 stdout 에 한 번
+    secret = lines[0].strip()
+    assert "created — shown once" in err and secret not in err
+    assert ("macbook3", "app") in cg.grants()
+    header, rows = list_rows(capsys, cg)
+    assert header[:4] == ["name", "kind", "created", "revoked"]
+    assert header[-1] == "grants", header
+    row = rows["macbook3"]
+    assert row.split()[1] == "client"
+    assert grants_cell(row) == "release:app", row
+    status, me = cg.req("GET", "/api/whoami", token=secret)
+    assert status == 200 and me["release"] == ["app"], me
+
+
+def test_gl21_add_takes_release_more_than_once(cg, capsys):
+    code, out, err = token(capsys, cg, "add", "macbook3", "--release", "app", "--release", "other")
+    assert code == 0, err
+    assert ("macbook3", "app") in cg.grants() and ("macbook3", "other") in cg.grants()
+    _, rows = list_rows(capsys, cg)
+    assert grants_cell(rows["macbook3"]) == "release:app, release:other", rows["macbook3"]
+
+
+def test_gl21_list_marks_a_grant_whose_repo_is_gone_or_whose_url_changed(cg, capsys):
+    cg.store.grant_release("macbook", "ghost", url_hash(PLAIN_URL), NOW)
+    cg.store.grant_release("alice", "other", url_hash("https://old.example.invalid/o.git"), NOW)
+    header, rows = list_rows(capsys, cg)
+    assert grants_cell(rows["macbook"]) == "release:app, release:ghost (not configured)"
+    assert grants_cell(rows["alice"]) == "release:other (url changed)"
+    assert grants_cell(rows["boss"]) == "—"
+    # 앞 네 열의 자리와 글자는 그대로(PI27)
+    assert rows["boss"].split()[1] == "admin" and rows["boss"].split()[3] == "—"
+
+
+def test_gl44_list_on_a_v28_database_writes_nothing(cg, capsys):
+    db = cg.cfg.data_dir / "rcm.sqlite3"
+
+    def dump() -> list[str]:
+        con = sqlite3.connect(db)
+        try:
+            return list(con.iterdump())
+        finally:
+            con.close()
+
+    before = dump()
+    header, _rows = list_rows(capsys, cg)
+    assert header[-1] == "grants"
+    assert dump() == before
+
+
+# ── rcm token grant · revoke-grant: 거절과 가장자리(GL22 · GL23) ──────────────
+
+
+def test_gl22_refusals_are_one_line_and_exit_2_and_change_nothing(cg, capsys):
+    parent_sha = cg.store.token_row("macbook").sha256
+    cg.store.add_browser_token("macbook-web", "client", None, "macbook", NOW, parent_sha=parent_sha)
+    token(capsys, cg, "add", "gone")
+    assert token(capsys, cg, "revoke", "gone")[0] == 0
+    tokens, grants = cg.tokens_table(), cg.grants()
+    cases = {
+        "no such token": (["grant", "nobody", "release", "--repo", "app"], "nobody"),
+        "revoked": (["grant", "gone", "release", "--repo", "app"], "gone"),
+        "browser": (["grant", "macbook-web", "release", "--repo", "app"], "macbook"),
+        "add admin": (["add", "x1", "--release", "app", "--admin"], "--release"),
+        "add worker": (["add", "x2", "--release", "app", "--worker"], "--release"),
+        "no grant": (["revoke-grant", "alice", "release", "--repo", "app"], "alice"),
+    }
+    for what, (argv, word) in cases.items():
+        code, out, err = token(capsys, cg, *argv)
+        assert_one_reason(code, out, err)
+        assert word in err, (what, err)
+        assert out == "", (what, out)
+    assert cg.tokens_table() == tokens
+    assert cg.grants() == grants
+
+
+def test_gl22_a_browser_token_refusal_names_its_parent(cg, capsys):
+    parent_sha = cg.store.token_row("macbook").sha256
+    cg.store.add_browser_token("macbook-web", "client", None, "macbook", NOW, parent_sha=parent_sha)
+    code, out, err = token(capsys, cg, "grant", "macbook-web", "release", "--repo", "app")
+    assert_one_reason(code, out, err)
+    assert "'macbook'" in err and "browser" in err, err
+
+
+def test_gl22_add_with_release_that_fails_leaves_no_token(cg, capsys):
+    for argv in (["add", "x3", "--release", "ghost"], ["add", "x4", "--release", "plain"]):
+        code, out, err = token(capsys, cg, *argv)
+        assert_one_reason(code, out, err)
+        assert out == ""
+    names = {r[0] for r in cg.tokens_table()}
+    assert "x3" not in names and "x4" not in names
+
+
+def test_gl22_grant_is_refused_during_a_handover(cg, capsys):
+    from remote_ci_monitor.handover import marker_path
+
+    tokens, grants = cg.tokens_table(), cg.grants()
+    marker = marker_path(cg.cfg.data_dir)
+    marker.write_text("{}")
+    try:
+        for argv in (
+            ["grant", "alice", "release", "--repo", "app"],
+            ["revoke-grant", "macbook", "release", "--repo", "app"],
+        ):
+            code, out, err = token(capsys, cg, *argv)
+            assert_one_reason(code, out, err)
+            assert "handed the coordinator over" in err
+    finally:
+        marker.unlink()
+    assert cg.tokens_table() == tokens and cg.grants() == grants
+
+
+def test_gl22_grant_while_another_process_holds_the_write_lock(cg, capsys):
+    db = cg.cfg.data_dir / "rcm.sqlite3"
+    other = sqlite3.connect(db, timeout=0, isolation_level=None)
+    try:
+        other.execute("BEGIN IMMEDIATE")
+        code, out, err = token(capsys, cg, "grant", "alice", "release", "--repo", "app")
+    finally:
+        other.execute("ROLLBACK")
+        other.close()
+    assert_one_reason(code, out, err)
+    assert "database is locked" in err
+    assert ("alice", "app") not in cg.grants()
+
+
+def test_gl23_a_b_c_admin_worker_and_unusable_repositories_are_refused(cg, capsys):
+    # `app` 의 golive 역할이 `other` 의 프리셋을 가리키는 설정(결정 808)
+    crossed = write_server_toml(
+        cg.toml.with_name("crossed.toml"), cg.cfg.data_dir, cg.url, app_golive="other-golive"
+    )
+    tokens, grants = cg.tokens_table(), cg.grants()
+    cases = [
+        (cg.toml, ["grant", "boss", "release", "--repo", "app"], "can already go live"),
+        (cg.toml, ["grant", "build-01", "release", "--repo", "app"], "worker"),
+        (cg.toml, ["grant", "alice", "release", "--repo", "ghost"], "ghost"),
+        (cg.toml, ["grant", "alice", "release", "--repo", "plain"], "golive"),
+        (crossed, ["grant", "alice", "release", "--repo", "app"], "another repository"),
+    ]
+    for config, argv, word in cases:
+        code, out, err = run(capsys, ["token", "--config", str(config), *argv])
+        assert_one_reason(code, out, err)
+        assert word in err, (argv, err)
+    assert cg.tokens_table() == tokens and cg.grants() == grants
+
+
+def test_gl23_d_the_same_grant_twice_is_0_and_listed_once(cg, capsys):
+    code, out, err = token(capsys, cg, "grant", "alice", "release", "--repo", "app")
+    assert code == 0, err
+    assert "granted" in err and "alice" in err
+    code, out, err = token(capsys, cg, "grant", "alice", "release", "--repo", "app")
+    assert code == 0, err
+    assert "already granted" in err
+    _, rows = list_rows(capsys, cg)
+    assert grants_cell(rows["alice"]) == "release:app"
+    assert cg.grants().count(("alice", "app")) == 1
+
+
+def test_gl23_d_a_grant_for_an_old_url_is_renewed(cg, capsys):
+    cg.store.grant_release("alice", "app", url_hash("https://old.example.invalid/a.git"), NOW)
+    assert cg.release("alice")[0] == 403
+    code, out, err = token(capsys, cg, "grant", "alice", "release", "--repo", "app")
+    assert code == 0, err
+    _, rows = list_rows(capsys, cg)
+    assert grants_cell(rows["alice"]) == "release:app"
+
+
+def pair_client(srv: CliGrantServer, name: str, *, replace: bool = False) -> str:
+    secret = srv.store.add_paired_token(
+        name,
+        kind="client",
+        pool=None,
+        pair_id=os.urandom(8).hex(),
+        paired_host=name,
+        paired_addr="192.0.2.5",
+        now=NOW,
+        replace=replace,
+    )
+    srv.tokens[name] = secret
+    return secret
+
+
+def test_gl23_e_a_token_revived_by_replace_has_no_grant(cg, capsys):
+    pair_client(cg, "laptop")
+    assert token(capsys, cg, "grant", "laptop", "release", "--repo", "app")[0] == 0
+    assert token(capsys, cg, "revoke", "laptop")[0] == 0
+    pair_client(cg, "laptop", replace=True)
+    assert [g for g in cg.grants() if g[0] == "laptop"] == []
+    _, rows = list_rows(capsys, cg)
+    assert grants_cell(rows["laptop"]) == "—"
+    cg.plan_for("1.0.1")
+    assert (cg.release("laptop")[0], cg.release("laptop")[1].get("code")) == (
+        403,
+        "release_grant_required",
+    )
+
+
+def test_gl23_f_replacing_a_live_paired_token_drops_its_grant_and_cancels_its_booking(cg, capsys):
+    pair_client(cg, "laptop")
+    assert token(capsys, cg, "grant", "laptop", "release", "--repo", "app")[0] == 0
+    booked = booking(cg, "laptop", "1.0.1")
+    pair_client(cg, "laptop", replace=True)
+    assert [g for g in cg.grants() if g[0] == "laptop"] == []
+    assert states(cg, [booked])[booked] == ("cancelled", WITHDRAWN)
+    cg.plan_for("1.0.2", BOTH_APPROVED)
+    status, body = cg.release("laptop", build_name="1.0.2")
+    assert (status, body.get("code")) == (403, "release_grant_required")
+
+
+# ── 거두기 · 폐기의 훑기와 그 출력(GL6 · GL10 · GL11 · GL12) ──────────────────
+
+
+def test_gl6_another_process_grants_and_withdraws_while_the_server_runs(cg, tmp_path):
+    secret = cg.tokens["alice"]
+    cg.plan_for("1.0.1", BOTH_APPROVED)
+    assert (cg.release("alice")[0], cg.release("alice")[1].get("code")) == (
+        403,
+        "release_grant_required",
+    )
+    done = token_proc(cg, tmp_path, "grant", "alice", "release", "--repo", "app")
+    assert done.returncode == 0, done.stderr
+    status, body = cg.release("alice")
+    assert status == 202, body
+    done = token_proc(cg, tmp_path, "revoke-grant", "alice", "release", "--repo", "app")
+    assert done.returncode == 0, done.stderr
+    assert f"#{body['job_id']}" in done.stderr  # 걸린 출시가 시작 전이라 취소됐다
+    before = cg.golive_count()
+    status, body = cg.release("alice")
+    assert (status, body.get("code")) == (403, "release_grant_required")
+    assert cg.golive_count() == before
+    assert cg.tokens["alice"] == secret  # 같은 토큰 값 — 재시작 · reload 없이
+
+
+def test_gl10_withdrawing_cancels_every_go_live_job_that_has_not_started(cg, capsys, monkeypatch):
+    later = booking(cg, "macbook", "1.0.1")
+    now_job = booking(cg, "macbook", "1.0.2", at={})
+    # 75 뒤에 기다리는 다음 시도 — 반복 정책이 있는 출시가 75 로 끝났다
+    first = put_release(
+        cg,
+        "macbook",
+        auth("macbook", "app", cg.url),
+        state="running",
+        retry=RetryPolicy(on_exit=75, interval_seconds=600, max_attempts=3),
+    )
+    assert cg.store.finish(first, "retried", now=NOW + timedelta(minutes=2), exit_code=75)
+    waiting = cg.store.get_job(first).retried_as
+    assert waiting is not None and cg.job(waiting)["state"] == "scheduled"
+    code, out, err = token(capsys, cg, "revoke-grant", "macbook", "release", "--repo", "app")
+    assert code == 0, err
+    for job_id in (later, now_job, waiting):
+        assert states(cg, [job_id])[job_id] == ("cancelled", WITHDRAWN), job_id
+    assert f"cancelled go-live job(s) #{later} #{now_job} #{waiting} (not started)" in err, err
+    expired, promoted = cg.app.tick_schedule(NOW + timedelta(hours=2))
+    assert not {later, now_job, waiting} & set(promoted)
+    for job_id in (later, now_job, waiting):
+        assert cg.job(job_id)["state"] == "cancelled"
+    use(monkeypatch, cg, "macbook")
+    for job_id in (later, waiting):
+        code, out, err = run(capsys, ["wait", "--job", str(job_id), "--timeout", "0"])
+        assert code == 2, (out, err)
+
+
+def test_gl11_withdrawing_leaves_running_plan_other_repo_and_other_holders_alone(cg, capsys):
+    cg.store.grant_release("macbook", "other", url_hash(OTHER_URL), NOW)
+    cg.tokens["macbook2"] = cg.store.add_token("macbook2", now=NOW, kind="client")
+    cg.store.grant_release("macbook2", "app", url_hash(cg.url), NOW)
+    running = put_release(cg, "macbook", auth("macbook", "app", cg.url), state="running")
+    plan = put_release(cg, "macbook", None, mode="plan")
+    other = put_release(cg, "macbook", auth("macbook", "other", OTHER_URL), repo="other")
+    by_boss = put_release(cg, "boss", auth("boss", "app", cg.url, via="admin"))
+    by_mac2 = put_release(cg, "macbook2", auth("macbook2", "app", cg.url))
+    done = put_release(cg, "macbook", auth("macbook", "app", cg.url), state="succeeded")
+    ids = [running, plan, other, by_boss, by_mac2, done]
+    before = states(cg, ids)
+    code, out, err = token(capsys, cg, "revoke-grant", "macbook", "release", "--repo", "app")
+    assert code == 0, err
+    assert states(cg, ids) == before
+    assert cg.job(running)["state"] == "running"  # cancelling 도 되지 않는다
+    assert f"still running: #{running} — rcm cancel {running} stops it" in err, err
+    assert "cancelled go-live job(s)" not in err
+
+
+def test_gl12_revoking_a_granted_client_cancels_its_bookings_and_drops_its_grants(cg, capsys):
+    mine = booking(cg, "macbook", "1.0.1")
+    plan = put_release(cg, "macbook", None, mode="plan")
+    by_boss = put_release(cg, "boss", auth("boss", "app", cg.url, via="admin"))
+    code, out, err = token(capsys, cg, "revoke", "macbook")
+    assert code == 0, err
+    assert "token 'macbook' revoked" in err
+    assert f"cancelled go-live job(s) #{mine} (not started)" in err, err
+    assert states(cg, [mine])[mine] == ("cancelled", WITHDRAWN)
+    assert [g for g in cg.grants() if g[0] == "macbook"] == []
+    assert states(cg, [plan, by_boss]) == {
+        plan: ("scheduled", None),
+        by_boss: ("scheduled", None),
+    }
+
+
+def test_gl12_revoking_an_admin_cancels_its_bookings_and_its_browsers(cg, capsys):
+    parent_sha = cg.store.token_row("boss").sha256
+    secret, _ = cg.store.add_browser_token(
+        "boss-web", "admin", None, "boss", NOW, parent_sha=parent_sha
+    )
+    cg.tokens["boss-web"] = secret
+    own = booking(cg, "boss", "1.0.1")
+    from_browser = booking(cg, "boss-web", "1.0.2")
+    mine = booking(cg, "macbook", "1.0.3")
+    code, out, err = token(capsys, cg, "revoke", "boss")
+    assert code == 0, err
+    assert f"cancelled go-live job(s) #{own} #{from_browser} (not started)" in err, err
+    assert states(cg, [own, from_browser]) == {
+        own: ("cancelled", WITHDRAWN),
+        from_browser: ("cancelled", WITHDRAWN),
+    }
+    assert states(cg, [mine])[mine] == ("scheduled", None)
+
+
+def test_revoking_a_token_without_go_live_jobs_prints_only_the_revoked_line(cg, capsys):
+    code, out, err = token(capsys, cg, "revoke", "alice")
+    assert code == 0, err
+    assert [ln for ln in err.splitlines() if ln.strip()] == ["token 'alice' revoked"]
