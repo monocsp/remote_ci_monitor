@@ -757,9 +757,15 @@ def test_add_token_with_grants_is_one_write(st):
         "CREATE TRIGGER no_ghost BEFORE INSERT ON token_grants WHEN NEW.repo = 'ghost' "
         "BEGIN SELECT RAISE(ABORT, 'ghost refused'); END"
     )
-    with pytest.raises(StoreError):
+    with pytest.raises(StoreError) as e:
         st.add_token("macbook2", now=T0, grants=[("app", url_hash(APP_URL)), ("ghost", "x")])
     assert st.token_row("macbook2") is None
+    assert grants_of(st) == {("macbook", "app")}
+    # P3 2라운드 — grant 가 실패했는데 「이미 있다」고 말하지 않는다. 이름 충돌만 그 문구다
+    assert str(e.value) == "token 'macbook2': could not add the release grant for 'ghost'"
+    with pytest.raises(StoreError) as e:
+        st.add_token("macbook", now=T0, grants=[("other", url_hash(OTHER_URL))])
+    assert str(e.value) == "token 'macbook' already exists"
     assert grants_of(st) == {("macbook", "app")}
 
 

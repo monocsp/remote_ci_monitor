@@ -5275,17 +5275,23 @@ class Store:
             except sqlite3.IntegrityError as e:
                 raise StoreError(f"token '{name}' already exists") from e
             return secret
-        try:
-            with self._write() as conn:
+        with self._write() as conn:
+            try:
                 conn.execute(insert, row)
-                for repo, url_sha256 in wanted:
+            except sqlite3.IntegrityError as e:
+                raise StoreError(f"token '{name}' already exists") from e
+            for repo, url_sha256 in wanted:
+                # 이름 충돌만 「이미 있다」다. grant 행이 실패하면 그것을 말한다(P3 2라운드)
+                try:
                     conn.execute(
                         "INSERT OR REPLACE INTO token_grants (token_name, grant_kind, repo, "
                         "repo_url_sha256, granted_at) VALUES (?, ?, ?, ?, ?)",
                         (name, GRANT_RELEASE, repo, url_sha256, _ts(now)),
                     )
-        except sqlite3.IntegrityError as e:
-            raise StoreError(f"token '{name}' already exists") from e
+                except sqlite3.IntegrityError as e:
+                    raise StoreError(
+                        f"token '{name}': could not add the release grant for '{repo}'"
+                    ) from e
         return secret
 
     @staticmethod
