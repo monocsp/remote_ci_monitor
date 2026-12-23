@@ -69,6 +69,17 @@ def test_gl41_the_configuration_guide_says_who_can_go_live():
         "`can_release` and `can_release_why`",
     ):
         assert words in golive, words
+    # 거두기는 그 저장소의 그 grant 로 건 잡만, 폐기와 `--replace` 는 그 토큰이 건 것 전부(§4.5 ·
+    # `_withdraw_release_rights_tx` 의 `repo=` · `via=`) — P3 1라운드
+    assert (
+        "Withdrawing a grant cancels the go-live jobs booked with that grant, for that repository "
+        "only, that have not started"
+    ) in golive
+    assert (
+        "cancel every go-live job booked with that token's right that has not started, "
+        "whatever the repository"
+    ) in golive
+    assert "cancel that token's go-live jobs that have not started:" not in golive
 
 
 def test_gl41_the_plan_lists_the_release_key_and_the_grant_command():
@@ -89,6 +100,17 @@ def test_gl41_the_changelog_names_the_new_database_and_the_changed_answers():
         "`rcm token grant <name> release --repo <repo>`",
     ):
         assert words in unreleased, words
+    # 거두기의 범위(P3 1라운드)와 PR A(#404)의 링크 — A 가 더한 항목 셋마다 하나
+    assert "Withdrawing a grant cancels that token's go-live jobs for that repository" in unreleased
+    assert "cancels that token's go-live jobs that have not started" not in unreleased
+    link = "([#404](https://github.com/monocsp/remote_ci_monitor/pull/404))"
+    for head in (
+        "- **A client token can go live for one repository.**",
+        "- **Database v28.**",
+        "- **A token without the right to go live gets 403 `release_grant_required`",
+    ):
+        line = next(ln for ln in log.splitlines() if ln.startswith(head))
+        assert line.endswith(link), head
 
 
 # ── PR B — rcm token · rcm release golive · rcm check · doctor · 운영 문서(GL27 · GL28 · GL42) ──
