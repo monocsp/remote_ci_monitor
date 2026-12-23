@@ -3766,6 +3766,14 @@ def _signed_in(c: Chrome, name: str) -> None:
     _wait(c, _q("#tok-btn", ".textContent") + f".indexOf({json.dumps(name)}) >= 0", timeout=10.0)
 
 
+def _reopen_golive(c: Chrome, url: str) -> None:
+    """같은 탭에서 다시 연다. 표지를 단 옛 문서가 「준비됨」으로 읽히지 않게 새 문서를 기다린다."""
+    c.eval("window.rcmOldPage = true")
+    c.open(
+        url, ready_js="!window.rcmOldPage && " + _q(f"{GOLIVE} [data-golive='open']") + " !== null"
+    )
+
+
 def _golive_ready_to_type(c: Chrome) -> None:
     """영역을 열고(plan 을 먼저 돌린다) 승인 번호를 맞게 친다."""
     c.eval(_q(f"{GOLIVE} [data-golive='open']", ".click()"))
@@ -3829,7 +3837,7 @@ def test_gl25_without_the_grant_the_button_stays_off_with_its_reason_in_both_lan
                 if n == 0:
                     _open_golive_page(c, base, srv, who="alice")
                 else:
-                    c.open(base + "&admin=1#/store/app/v/7", ready_js=_q(GOLIVE) + " !== null")
+                    _reopen_golive(c, base + "&admin=1#/store/app/v/7")
                 _signed_in(c, "alice-laptop")
                 _golive_ready_to_type(c)
                 _wait(c, _q(WHY, ".textContent") + f".indexOf({json.dumps(reason)}) >= 0")
@@ -3856,7 +3864,7 @@ def test_gl26_a_403_keeps_the_sign_in_and_a_changed_token_closes_the_button_befo
     srv = _grant_server(tmp_path)
     try:
         base = f"http://127.0.0.1:{srv.port}/?poll=1&lang=en"
-        url = base + "&admin=1#/store/app/v/7"
+        url = base + "&admin=1&again=1#/store/app/v/7"  # 다른 주소라야 문서를 새로 읽는다
         with Chrome(tmp_path / "chrome-golive-403", window="1240,900") as c:
             c.call("Page.addScriptToEvaluateOnNewDocument", {"source": WHOAMI_HOLD_JS})
             _open_golive_page(c, base, srv, who="macbook")
@@ -3878,7 +3886,7 @@ def test_gl26_a_403_keeps_the_sign_in_and_a_changed_token_closes_the_button_befo
             srv.store.grant_release(
                 "macbook", "app", release_url_sha256(GRANT_URL), datetime.now(UTC)
             )
-            c.open(url, ready_js=_q(GOLIVE) + " !== null")
+            _reopen_golive(c, url)
             _signed_in(c, "macbook")
             _golive_ready_to_type(c)
             _wait(c, _q(GO, ".disabled") + " === false")

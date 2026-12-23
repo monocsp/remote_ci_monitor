@@ -4010,7 +4010,9 @@
   /**
    * 출시 예약 영역의 모든 것 — 열 수 있나 · plan 의 형편 · 고를 수 있는 플랫폼 · 보낼 수 있나와 그
    * 이유 · 보낼 본문 · 예약 목록 · 마지막 결과. `ctx` = `{version, release, profile, form, admin,
-   * token, maxAge}`. `form` = `{open, planJob, platform, when, at, typed}`(이 브라우저의 state).
+   * canRelease, repo, token, maxAge}`. `form` = `{open, planJob, platform, when, at, typed}`(이 브라우저의 state).
+   * `canRelease` 는 이 토큰이 이 저장소의 출시를 걸 수 있는가다(whoami `release`, M19 결정 809). 모르면
+   * 거짓으로 둔다 — 서버가 문에서 다시 판정하지만 화면도 닫힌 쪽이다.
    */
   function goliveModel(ctx, lang) {
     var c = ctx || {}, v = c.version || {}, rel = c.release || {}, form = c.form || {};
@@ -4080,7 +4082,7 @@
     var typed = typeof form.typed === "string" ? form.typed.trim() : "";
     var builds = chosen.map(function (p) { return plan.builds[p]; });
     var why = null;
-    if (!c.admin) why = T(lang, "golive.why.admin");
+    if (!c.admin && !c.canRelease) why = T(lang, "golive.why.grant", { repo: c.repo != null ? c.repo : DASH });
     else if (!m.platform) why = T(lang, "golive.na.approved");
     else if (m.live.length) why = T(lang, "golive.why.running", { id: m.live[0].job_id });
     else if (plan.state !== "ok") why = T(lang, plan.state === "stale" ? "golive.why.stale" : "golive.why.plan");
@@ -4098,6 +4100,16 @@
     }
     m.goLabel = T(lang, form.when === "at" ? "golive.go.at" : "golive.go.now");
     return m;
+  }
+  /**
+   * 출시 요청이 거절됐을 때 저장한 토큰을 어떻게 하나(M19 결정 809 · 824). 401 은 토큰이 죽었다는
+   * 답이라 잊는다(`"forget"`). 403 은 이 토큰에 이 저장소의 출시 권한이 없다는 답이라 토큰은 두고
+   * 권한(whoami)만 다시 읽는다(`"reread"`). 그 밖(409 · 400 · 네트워크)은 토큰과 상관없다(`"none"`).
+   */
+  function goliveRefusalAction(status) {
+    if (status === 401) return "forget";
+    if (status === 403) return "reread";  // mutcheck: m19-web-403-drops-token
+    return "none";
   }
 
   // ═══════════════════════════════════════════════════════════════════════════
@@ -4977,7 +4989,8 @@
     versionFieldModel: versionFieldModel, versionPageModel: versionPageModel, listingPutBody: listingPutBody,
     remoteListingEdits: remoteListingEdits, saveBadge: saveBadge,
     // 출시 예약(M5s §4.5)
-    goliveModel: goliveModel, goliveStatusApproved: goliveStatusApproved, GOLIVE_RESULT_TONE: GOLIVE_RESULT_TONE
+    goliveModel: goliveModel, goliveStatusApproved: goliveStatusApproved, GOLIVE_RESULT_TONE: GOLIVE_RESULT_TONE,
+    goliveRefusalAction: goliveRefusalAction
   };
 
   // ═══════════════════════════════════════════════════════════════════════════
@@ -5860,7 +5873,7 @@
   var $$ = function (sel, el) { return Array.prototype.slice.call((el || document).querySelectorAll(sel)); };
   var state = {
     status: null, prev: null, skewMs: 0, conn: connection(null, "init", Date.now()),
-    token: null, me: null, admin: false, tokenBad: false, readAuth: false, skewUnknown: false, lastTrigger: null,
+    token: null, me: null, admin: false, release: null, tokenBad: false, readAuth: false, skewUnknown: false, lastTrigger: null,
     navKey: null,  // renderNav 가 마지막으로 그린 모형 — 같으면 다시 그리지 않는다
     lang: I18N.DEFAULT_LANG,
     routing: null,  // M7 PR5 — `/api/routing` 의 마지막 문서(옛 서버 · 못 읽음은 null, 블록이 없다)
@@ -6210,6 +6223,7 @@
       if (prev !== tok) {
         // 옛 이름 · 관리자 표시 · 거부됨 표시를 새 토큰 곁에 두지 않는다 — 새 토큰은 아직 확인 전이다
         state.me = null; state.admin = false; state.tokenBad = false; state.token = tok; state.routing = null;
+        state.release = null;   // 출시 권한도 새 토큰의 확인 전에는 모른다(M19 결정 809)
         dropTokenAnswer(); refreshComputer(true);   // 확인(시한 없음)이 끝나기를 기다리지 않고 새 토큰으로 바로 묻는다
         renderTokenButton(); render();
       }
@@ -6312,6 +6326,7 @@
   // ── 토큰 (항목 4 · 29) ──
   function tokenRejected() {
     state.tokenBad = true; state.me = null; state.admin = false; state.token = null; state.routing = null; lsSet("rcm.token", null); lsSet("rcm.token_via", null);
+    state.release = null;
     dropTokenAnswer(); refreshComputer(true);
     forgetNearbyWindows();
     renderTokenButton(); render(); if (state.view === "store") renderStore();
@@ -6358,14 +6373,19 @@
       return r.json();
     }).then(function (me) {
       if (stale()) return STALE;
-      if (me && me.bad) { state.token = null; state.me = null; state.tokenBad = true; state.routing = null; lsSet("rcm.token", null); lsSet("rcm.token_via", null); if (status) status.textContent = tr("token.rejected"); return false; }
+      // 거절된 토큰의 admin · 출시 권한을 화면에 남기지 않는다(M19 결정 827)
+      if (me && me.bad) { state.token = null; state.me = null; state.admin = false; state.release = null; state.tokenBad = true; state.routing = null; lsSet("rcm.token", null); lsSet("rcm.token_via", null); if (status) status.textContent = tr("token.rejected"); return false; }
       if (state.token !== tok) state.routing = null;
       state.token = tok; state.me = me && me.name ? me.name : null; state.admin = !!(me && me.admin === true); state.tokenBad = false; lsSet("rcm.token", tok);
+      // 이 토큰이 golive 출시를 걸 수 있는 저장소들(M19 결정 799 · 809). 키가 없으면(옛 서버) 모름 — 닫힌 쪽
+      state.release = me && Array.isArray(me.release) ? me.release.filter(function (r) { return typeof r === "string"; }) : null;
       if (status) status.textContent = "ok · " + (state.me || "") + (me && me.admin ? " (admin)" : "");
       return true;
     }).catch(function () {
       // 네트워크 오류 — 저장값은 지키고 검증만 못 한 것
       if (stale()) return STALE;
+      // 확인하지 못한 **다른** 토큰을 받는다 — 앞 토큰의 admin · 출시 권한을 그 곁에 두지 않는다(M19 결정 827)
+      if (state.token !== tok) { state.admin = false; state.release = null; }
       state.token = tok; state.tokenBad = false;
       if (status) status.textContent = tr("token.kept");
       return null;
@@ -6403,6 +6423,7 @@
     $("[data-tok-cancel]").addEventListener("click", function () { dlg.close(); });
     $("[data-tok-forget]").addEventListener("click", function () {
       state.token = null; state.me = null; state.admin = false; state.tokenBad = false; state.routing = null; lsSet("rcm.token", null); lsSet("rcm.token_via", null);
+      state.release = null;
       state.verifySeq++;   // 날고 있는 확인이 방금 잊은 토큰을 되돌려 쓰지 못하게 한다 — mutcheck: here-forget-keeps-late-whoami
       dropTokenAnswer(); refreshComputer(true);
       renderTokenButton(); render(); storeAuthChanged(); dlg.close();
@@ -6417,6 +6438,7 @@
     window.addEventListener("storage", function (ev) {
       if (ev.key === "rcm.token") {
         state.token = ev.newValue; state.tokenBad = false; state.me = null; state.admin = false; state.routing = null;
+        state.release = null;   // 다른 탭의 토큰은 확인 전이다 — 앞 토큰의 출시 권한으로 보내기를 켜지 않는다(M19 결정 809)
         renderTokenButton();   // 확인이 끝나기 전에도 머리에 옛 이름이 남지 않는다(M12 PR3) — mutcheck: storage-token-change-keeps-old-name
         if (state.token) {
           // 다른 탭이 토큰을 바꿨다 — 옛 토큰으로 안 컴퓨터는 확인이 끝나기 전에도 버린다(M12 §4.1.2 c)
@@ -8703,9 +8725,11 @@
     return g;
   }
   function goliveCtx(v) {
-    var profile = currentProfile();
+    var profile = currentProfile(), repo = state.store.repo;
     return { version: v, release: v && v.release && typeof v.release === "object" ? v.release : {}, profile: profile,
-      form: goliveForm(), admin: state.admin, token: !!state.token, maxAge: profile.plan_max_age_minutes };
+      form: goliveForm(), admin: state.admin, token: !!state.token, maxAge: profile.plan_max_age_minutes,
+      // M19 결정 809 — admin 이거나 whoami `release` 에 이 저장소가 있으면 보낼 수 있다. 모르면(null) 거짓
+      repo: repo, canRelease: state.admin === true || (state.release || []).indexOf(repo) >= 0 };
   }
   /**
    * 「출시 예약」 영역 — 버전 페이지의 한 절이다(시트를 덮는 대화상자가 아니다). 출시를 요청하는
@@ -8785,7 +8809,14 @@
     renderStore();
     api.golive(state.store.repo, m.body).then(function (res) {
       form.sending = false;
-      if (!res.ok) { toast(storeErrorDetail(res)); if (res.status === 401 || res.status === 403) tokenRejectedFor(res); return loadVersion().then(function () { renderStore(); }); }
+      if (!res.ok) {
+        toast(storeErrorDetail(res));
+        var act = goliveRefusalAction(res.status);
+        if (act === "forget") tokenRejectedFor(res);
+        // 403 은 출시 권한이 없다는 답이다 — 로그인은 두고 권한을 다시 읽어 보내기를 닫는다(M19 결정 809)
+        var reread = act === "reread" && state.token ? verifyToken(state.token, true) : null;
+        return Promise.resolve(reread).then(function () { return loadVersion(); }).then(function () { renderStore(); });
+      }
       toast(tr("golive.sent", { id: res.body.job_id, state: stateWord(res.body.state, L()) }));
       form.typed = ""; form.open = false;
       return loadVersion().then(function () { renderStore(); });
