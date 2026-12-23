@@ -4202,6 +4202,11 @@ def test_gl26_d_a_moved_token_closes_the_button_before_its_check_and_after_a_fai
             assert c.eval("window.rcmWhoamiPending") is True, "the check must still be held here"
             assert c.eval(_q(GO, ".disabled")) is True
             assert "This token cannot go live for app" in c.eval(_q(WHY, ".textContent"))
+            # 토큰 단추에도 앞 토큰의 이름이 남지 않는다 — 옮겨 온 토큰은 확인 전이다(M19 빈틈
+            # 재확인 2)
+            tok = c.eval(_q("#tok-btn", ".textContent"))
+            assert "macbook" not in tok and "token (unverified)" in tok, tok
+            assert c.eval("window.rcmWhoamiPending") is True, "the check must still be held here"
             assert c.eval("window.rcmReleaseWhoami()") == 1
             _signed_in(c, "alice-laptop")
             assert c.eval(_q(GO, ".disabled")) is True
@@ -4217,6 +4222,9 @@ def test_gl26_d_a_moved_token_closes_the_button_before_its_check_and_after_a_fai
             _back_to_golive(c)
             assert c.eval(_q(GO, ".disabled")) is True
             assert "This token cannot go live for app" in c.eval(_q(WHY, ".textContent"))
+            # 확인이 실패한 뒤에도 토큰 단추는 앞 토큰의 이름을 말하지 않는다
+            tok = c.eval(_q("#tok-btn", ".textContent"))
+            assert "macbook" not in tok and "token (unverified)" in tok, tok
             assert c.page_errors() == []
     finally:
         srv.close()
