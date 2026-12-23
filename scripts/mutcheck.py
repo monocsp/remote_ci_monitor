@@ -154,6 +154,10 @@ cargo 의 대상 폴더(`CARGO_TARGET_DIR`)는 동시에 도는 자리(`-j` 의 
   M5s F — `m5s-golive-release-without-admin`: golive release 의 admin 검사를 뺌 ·
      `m5s-golive-retries-not-approved`: 2(미승인)에도 반복함
      (`docs/m5s-workplan.md` §4.5 · §7)
+  M19 A/B/C — golive 출시 권한(`docs/m19-workplan.md` §7): PR A 의 `m19-*` 일곱(문이 권한
+     판정을 안 봄 · grant 의 저장소 · 삽입 트랜잭션의 재확인 · 훑기의 holder · 75 뒤 권한 ·
+     url 해시 · 판 28 의 채우기) + 앵커만 고친 `m5s-golive-release-without-admin` ·
+     `pair-replace-two-statements`
   M5o A — `m5o-*` 셋: 합류자 이름 검사 제거 · 업로드 중 치움 · 취소를 닫는 길이 새 잡 번호를
      잊음 (`docs/m5o-workplan.md` §7.2 · `docs/m5o-test-scenarios-a.md`)
   M5o B — `failure-summary-remote-old-text`(원격 finish 만 옛 `exit 1`) ·
@@ -33542,6 +33546,87 @@ MUTANTS = (
         tests=(
             "tests/test_rcm_ci_script.py::"
             "test_sl2_the_rerun_of_failed_tests_does_not_print_the_table",
+        ),
+    ),
+    # ── M19 PR A — golive 출시 권한(docs/m19-workplan.md §7 「더할 변이」) ──
+    Mutant(
+        # 문이 권한 판정의 답을 보지 않는다 — 역할 확인만 남아 grant 없는 client 도 plan · 번호
+        # 검사까지 간다(GL29 (a))
+        name="m19-golive-release-without-right",
+        path="src/remote_ci_monitor/server.py",
+        old="        if why is not None:  # mutcheck: m19-golive-release-without-right\n",
+        new='        if why == "role_not_configured":\n',
+        tests=(
+            "tests/test_release_grant_m19.py::"
+            "test_gl1_a_token_without_the_right_gets_403_with_or_without_a_plan",
+            "tests/test_release_grant_m19.py::test_gl4_a_grant_is_for_one_repository_by_its_exact_name",
+        ),
+    ),
+    Mutant(
+        # grant 판정이 저장소를 견주지 않는다 — `app` 의 grant 로 `other` · `app2` 를 출시한다
+        # (GL29 (b))
+        name="m19-grant-any-repo",
+        path="src/remote_ci_monitor/store.py",
+        old='            "AND repo=?",  # mutcheck: m19-grant-any-repo\n',
+        new='            "AND ? IS NOT NULL",\n',
+        tests=(
+            "tests/test_release_grant_m19.py::test_gl4_a_grant_is_for_one_repository_by_its_exact_name",
+        ),
+    ),
+    Mutant(
+        # 잡을 넣는 트랜잭션이 권한을 다시 보지 않는다 — 문을 지난 뒤 끝난 거두기가 잡을 남긴다
+        # (GL29 (c))
+        name="m19-create-skips-right-recheck",
+        path="src/remote_ci_monitor/store.py",
+        old="        if right is None:  # mutcheck: m19-create-skips-right-recheck\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_release_grant_m19.py::"
+            "test_gl13_a_grant_withdrawn_between_the_gate_and_the_insert_leaves_no_job",
+        ),
+    ),
+    Mutant(
+        # 거두기의 훑기가 holder · 저장소를 가리지 않는다 — 남의 예약까지 취소한다(GL29 (d))
+        name="m19-withdraw-ignores-holder",
+        path="src/remote_ci_monitor/store.py",
+        old="            if not mine:  # mutcheck: m19-withdraw-ignores-holder\n",
+        new="            if False:\n",
+        tests=(
+            "tests/test_release_grant_m19.py::"
+            "test_gl46_revoking_one_grant_cancels_only_that_holders_bookings_for_that_repo",
+        ),
+    ),
+    Mutant(
+        # `finish(RETRIED)` 가 권한 출처를 보지 않는다 — 거둔 뒤에도 75 가 다음 시도를 만든다
+        # (GL29 (e))
+        name="m19-retry-ignores-right",
+        path="src/remote_ci_monitor/store.py",
+        old="            if not auth_ok:  # mutcheck: m19-retry-ignores-right\n",
+        new="            if False:\n",
+        tests=(
+            "tests/test_release_grant_m19.py::"
+            "test_gl31_a_a_withdrawn_grant_ends_a_local_75_without_a_next_attempt",
+        ),
+    ),
+    Mutant(
+        # 문이 grant 의 url 해시를 견주지 않는다 — url 이 바뀐 저장소를 옛 grant 로 출시한다
+        # (GL29 (f))
+        name="m19-grant-ignores-url",
+        path="src/remote_ci_monitor/store.py",
+        old="        if known is None or known != url_sha256:  # mutcheck: m19-grant-ignores-url\n",
+        new="        if known is None:\n",
+        tests=(
+            "tests/test_release_grant_m19.py::test_gl32_a_grant_for_an_old_url_does_not_open_the_gate",
+        ),
+    ),
+    Mutant(
+        # 판 28 이 옛 출시 예약을 채우지 않는다 — 폐기 · 75 가 그 예약을 보지 못한다(GL29 (g))
+        name="m19-migration-skips-backfill",
+        path="src/remote_ci_monitor/store.py",
+        old="                        self._backfill_release_auth_tx(conn, datetime.now(UTC))\n",
+        new="                        pass\n",
+        tests=(
+            "tests/test_release_grant_m19.py::test_gl35_opening_fills_the_release_auth_of_old_bookings",
         ),
     ),
 )
