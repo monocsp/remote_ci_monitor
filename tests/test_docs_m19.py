@@ -95,3 +95,40 @@ def test_gl41_the_changelog_names_the_new_database_and_the_changed_answers():
 
 
 # ── PR C — 웹의 출시 예약 영역(GL43) ────────────────────────────────────────────────────
+
+
+def _golive_item(path: str, start: str) -> str:
+    """usage 문서의 출시 예약 그림 아래 첫 번호 항목 — `start` 로 시작해 다음 번호 항목 앞까지."""
+    text = read(path)
+    at = text.find(start)
+    assert at >= 0, (path, start)
+    end = text.find("\n2. ", at)
+    return flat(text[at : end if end >= 0 else len(text)])
+
+
+def test_gl43_the_usage_guides_say_a_release_grant_can_send_a_go_live():
+    """GL43 — 두 언어의 usage 문서가 「admin 토큰이 있을 때만」 이라고 하지 않고 그 저장소의 출시
+    권한이 있는 토큰도 보낼 수 있다고 말한다. 403 에 로그인을 두고 권한을 다시 읽는 것도 말한다."""
+    en = _golive_item("docs/usage.md", "1. **Schedule go-live**, on the version page")
+    assert "only with an admin token" not in en
+    assert "an admin token or a token granted release for this repository" in en
+    assert "`rcm token grant <name> release --repo <repo>`" in en
+    assert "keeps you signed in" in en
+    ko = _golive_item("docs/usage.ko.md", "1. 버전 페이지의 **출시 예약**(Schedule go-live)")
+    assert "admin 토큰이 있을 때만" not in ko
+    assert "admin 토큰이거나 이 저장소의 출시 권한이 있는 토큰" in ko
+    assert "`rcm token grant <이름> release --repo <저장소>`" in ko
+    assert "로그인은 그대로 두고" in ko
+    for whole in (read("docs/usage.md"), read("docs/usage.ko.md")):
+        assert "only with an admin token" not in flat(whole)
+        assert "admin 토큰이 있을 때만 열린다" not in flat(whole)
+
+
+def test_gl43_plan_says_a_golive_403_does_not_erase_the_saved_token():
+    """GL43 — PLAN.md 웹 UI 절의 「401/403 만 저장값 삭제」 바로 뒤에 golive 출시의 403 예외가
+    붙어 있다(결정 809, F46)."""
+    plan = flat(read("PLAN.md"))
+    assert (
+        "401/403 만 저장값 삭제(golive 출시의 403 `release_grant_required` 는 권한이 없다는 답이라 "
+        "저장값을 지우지 않고 권한을 다시 읽는다 — M19 결정 809)"
+    ) in plan

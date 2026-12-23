@@ -1536,8 +1536,12 @@ The pictures below are drawn from sample data (an app called `app`, version 1.0.
 
 ![the version page's Schedule go-live area: both stores' state, the plan, the platform, the time, the typed build number, the Book go-live button, the booked list, and the rule below](images/ui/store-golive.png)
 
-1. **Schedule go-live**, on the version page, opens only once a store says this version is approved,
-   and only with an admin token. Its head repeats both stores' state.
+1. **Schedule go-live**, on the version page, opens only once a store says this version is approved.
+   Its head repeats both stores' state. Sending a go-live needs an admin token or a token granted
+   release for this repository (`rcm token grant <name> release --repo <repo>` on the server). With
+   any other token the button stays off and the line under it says why. If the server answers that
+   the token has no release grant, the page keeps you signed in, reads the token's rights again and
+   turns the button off.
 2. Opening it runs a read-only **plan** first: which store approved which build. Nothing goes live
    from a plan.
 3. **Platform**: only an approved store can be chosen, and **Both** only when both are.
