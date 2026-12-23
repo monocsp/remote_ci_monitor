@@ -168,7 +168,9 @@ def test_wb33_a_failure_building_the_answer_is_a_null_answer_and_whoami_still_wo
         assert status == 200, body
         assert body == NULL_ANSWER
         status, me = srv.req("GET", "/api/whoami", token="alice")
-        assert (status, me) == (200, {"name": "alice-laptop", "admin": False, "kind": "client"})
+        # M19 — `release` 는 `list_tokens` 없이 계산한다
+        alice = {"name": "alice-laptop", "admin": False, "kind": "client", "release": []}
+        assert (status, me) == (200, alice)
     finally:
         srv.close()
 
@@ -313,14 +315,16 @@ def test_wb30_the_old_documents_and_their_consumers_are_unchanged(tmp_path, monk
         assert top["schema_version"] == 1 and "here" not in top and "computer" not in top
         status, me = srv.req("GET", "/api/whoami", token="alice")
         assert status == 200
-        assert set(me) == {"name", "admin", "kind"}, me
+        assert set(me) == {"name", "admin", "kind", "release"}, me  # M19 가 `release` 를 더했다
         client = Client(f"http://127.0.0.1:{srv.port}", srv.tokens["alice"])
-        assert client.whoami() == {"name": "alice-laptop", "admin": False, "kind": "client"}
+        alice = {"name": "alice-laptop", "admin": False, "kind": "client", "release": []}
+        assert client.whoami() == alice
         status, doc = srv.req("GET", "/api/status", token="alice")
         assert status == 200 and doc["schema_version"] == 1
         assert {"schema_version", "generated_at", "server", "presets", "pools"} <= set(doc)
         assert "computer" not in doc and "here" not in doc
-        assert srv.store._conn().execute("PRAGMA user_version").fetchone()[0] == 27
+        # M19 가 27 에서 올렸다
+        assert srv.store._conn().execute("PRAGMA user_version").fetchone()[0] == 28
         # 새 라우트는 읽기만 받는다
         assert srv.req("POST", "/api/here", token="alice", json_body={})[0] == 405
         assert json.dumps(srv.req("GET", "/api/here", token="alice")[1])

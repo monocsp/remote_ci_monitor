@@ -95,7 +95,15 @@ def test_in126_a_ticket_is_worth_one_token_and_only_once(ls):
     status, doc = exchange(ls, t)
     assert status == 200 and set(doc) == {"token", "name"}, doc
     assert doc["name"] == "macmini-web"
-    assert whoami(ls, doc["token"])[1] == {"name": "macmini-web", "admin": True, "kind": "admin"}
+    # M19 — admin 의 `release` 는 설정에서 golive 역할이 있는 저장소들이다. 이 시험 서버의 `app` 은
+    # 출시 프로파일이 없으므로 빈 배열이다
+    assert [r.name for r in ls.cfg.repos if r.release is not None] == []
+    assert whoami(ls, doc["token"])[1] == {
+        "name": "macmini-web",
+        "admin": True,
+        "kind": "admin",
+        "release": [],
+    }
     # (b) 같은 표를 다시 — 403 이고 답은 하나뿐이다
     assert exchange(ls, t) == BAD
     # 받은 토큰은 43 글자의 토큰이고 표는 아니다
@@ -144,7 +152,12 @@ def test_in126_a_client_ticket_is_for_the_address_that_asked(ls):
     status, got = exchange(ls, doc["ticket"])
     assert status == 200 and got["name"] == "mbp-kim-web", got
     assert ls.store.token_row("mbp-kim-web").paired_host == "mbp-host"
-    assert whoami(ls, got["token"])[1] == {"name": "mbp-kim-web", "admin": False, "kind": "client"}
+    assert whoami(ls, got["token"])[1] == {
+        "name": "mbp-kim-web",
+        "admin": False,
+        "kind": "client",
+        "release": [],  # M19 — grant 없는 client
+    }
     # (f) 다른 주소에서 온 시도는 403 이고 표는 그대로 있다
     status, doc = ask(ls, "mbp-kim")
     assert exchange_from(ls, doc["ticket"], SECOND) is None

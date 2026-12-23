@@ -154,6 +154,11 @@ cargo 의 대상 폴더(`CARGO_TARGET_DIR`)는 동시에 도는 자리(`-j` 의 
   M5s F — `m5s-golive-release-without-admin`: golive release 의 admin 검사를 뺌 ·
      `m5s-golive-retries-not-approved`: 2(미승인)에도 반복함
      (`docs/m5s-workplan.md` §4.5 · §7)
+  M19 A/B/C — golive 출시 권한(`docs/m19-workplan.md` §7): PR A 의 `m19-*` 열(문이 권한
+     판정을 안 봄 · grant 의 저장소 · 삽입 트랜잭션의 재확인 · 훑기의 holder · 75 뒤 권한 ·
+     url 해시 · 판 28 의 채우기 · 75 뒤 읽을 수 없는 출처 · 폐기가 그 토큰이 건 잡을 안 봄 ·
+     plan 답의 읽기 실패가 500) + 앵커만 고친
+     `m5s-golive-release-without-admin` · `pair-replace-two-statements`
   M5o A — `m5o-*` 셋: 합류자 이름 검사 제거 · 업로드 중 치움 · 취소를 닫는 길이 새 잡 번호를
      잊음 (`docs/m5o-workplan.md` §7.2 · `docs/m5o-test-scenarios-a.md`)
   M5o B — `failure-summary-remote-old-text`(원격 finish 만 옛 `exit 1`) ·
@@ -2682,12 +2687,17 @@ MUTANTS = (
     ),
     # ── M5s PR F — golive 라우트 (docs/m5s-workplan.md §4.5 · §7) ──
     Mutant(
-        # golive release 의 admin 검사를 없앤다 — 클라이언트 토큰 하나로 출시를 걸 수 있다
+        # golive release 의 문을 없앤다 — 클라이언트 토큰 하나로 출시를 걸 수 있다. M19 PR A 가
+        # admin 검사를 권한 판정(`_golive_release_check`)으로 바꿔 새 줄에 다시 단다(이름 그대로)
         name="m5s-golive-release-without-admin",
         path="src/remote_ci_monitor/server.py",
-        old='        if not token.admin:\n            raise ApiError(403, "going live',
-        new='        if False:\n            raise ApiError(403, "going live',
-        tests=("tests/test_release_golive.py::test_release_needs_an_admin_token",),
+        old="        right, why = self._golive_release_check(token, repo)\n",
+        new="        right, why = None, None\n",
+        tests=(
+            "tests/test_release_golive.py::test_release_needs_an_admin_token",
+            "tests/test_release_grant_m19.py::"
+            "test_gl1_a_token_without_the_right_gets_403_with_or_without_a_plan",
+        ),
     ),
     Mutant(
         # 2(미승인)에도 반복한다 — golive 가 75 대신 2 로 승인을 기다리게 되고, 승인을 감시하는
@@ -10850,19 +10860,20 @@ MUTANTS = (
     ),
     Mutant(
         # --replace 를 폐기 + 바꾸기 두 문장으로 — 두 토큰이 함께 무효인
-        # 순간이 생긴다(PI19 b · 293)
+        # 순간이 생긴다(PI19 b · 293). M19 PR A 가 교체를 `_write()` 안으로
+        # 옮겨 들여쓰기가 네 칸 깊어졌다 — 같은 규칙을 새 줄에 다시 단다
         name="pair-replace-two-statements",
         path="src/remote_ci_monitor/store.py",
         old=(
-            "            cur = conn.execute(\n"
-            '                "UPDATE tokens SET sha256=?, pair_id=?, pool=?,'
+            "                cur = conn.execute(\n"
+            '                    "UPDATE tokens SET sha256=?, pair_id=?, pool=?,'
             ' paired_host=?, paired_addr=?, "\n'
         ),
         new=(
-            '            conn.execute("UPDATE tokens SET revoked_at=? WHERE name=?",'
+            '                conn.execute("UPDATE tokens SET revoked_at=? WHERE name=?",'
             " (_ts(now), name))\n"
-            "            cur = conn.execute(\n"
-            '                "UPDATE tokens SET sha256=?, pair_id=?, pool=?,'
+            "                cur = conn.execute(\n"
+            '                    "UPDATE tokens SET sha256=?, pair_id=?, pool=?,'
             ' paired_host=?, paired_addr=?, "\n'
         ),
         tests=("tests/test_pairing_server.py::test_pi19_b_replace_rewrites_the_row_in_one_update",),
@@ -33536,6 +33547,182 @@ MUTANTS = (
         tests=(
             "tests/test_rcm_ci_script.py::"
             "test_sl2_the_rerun_of_failed_tests_does_not_print_the_table",
+        ),
+    ),
+    # ── M19 PR A — golive 출시 권한(docs/m19-workplan.md §7 「더할 변이」) ──
+    Mutant(
+        # 문이 권한 판정의 답을 보지 않는다 — 역할 확인만 남아 grant 없는 client 도 plan · 번호
+        # 검사까지 간다(GL29 (a))
+        name="m19-golive-release-without-right",
+        path="src/remote_ci_monitor/server.py",
+        old="        if why is not None:  # mutcheck: m19-golive-release-without-right\n",
+        new='        if why == "role_not_configured":\n',
+        tests=(
+            "tests/test_release_grant_m19.py::"
+            "test_gl1_a_token_without_the_right_gets_403_with_or_without_a_plan",
+            "tests/test_release_grant_m19.py::test_gl4_a_grant_is_for_one_repository_by_its_exact_name",
+        ),
+    ),
+    Mutant(
+        # grant 판정이 저장소를 견주지 않는다 — `app` 의 grant 로 `other` · `app2` 를 출시한다
+        # (GL29 (b))
+        name="m19-grant-any-repo",
+        path="src/remote_ci_monitor/store.py",
+        old='            "AND repo=?",  # mutcheck: m19-grant-any-repo\n',
+        new='            "AND ? IS NOT NULL",\n',
+        tests=(
+            "tests/test_release_grant_m19.py::test_gl4_a_grant_is_for_one_repository_by_its_exact_name",
+        ),
+    ),
+    Mutant(
+        # 잡을 넣는 트랜잭션이 권한을 다시 보지 않는다 — 문을 지난 뒤 끝난 거두기가 잡을 남긴다
+        # (GL29 (c))
+        name="m19-create-skips-right-recheck",
+        path="src/remote_ci_monitor/store.py",
+        old="        if right is None:  # mutcheck: m19-create-skips-right-recheck\n",
+        new="        if False:\n",
+        tests=(
+            "tests/test_release_grant_m19.py::"
+            "test_gl13_a_grant_withdrawn_between_the_gate_and_the_insert_leaves_no_job",
+        ),
+    ),
+    Mutant(
+        # 거두기의 훑기가 holder · 저장소를 가리지 않는다 — 남의 예약까지 취소한다(GL29 (d))
+        name="m19-withdraw-ignores-holder",
+        path="src/remote_ci_monitor/store.py",
+        old="            if not mine:  # mutcheck: m19-withdraw-ignores-holder\n",
+        new="            if False:\n",
+        tests=(
+            "tests/test_release_grant_m19.py::"
+            "test_gl46_revoking_one_grant_cancels_only_that_holders_bookings_for_that_repo",
+        ),
+    ),
+    Mutant(
+        # `finish(RETRIED)` 가 권한 출처를 보지 않는다 — 거둔 뒤에도 75 가 다음 시도를 만든다
+        # (GL29 (e))
+        name="m19-retry-ignores-right",
+        path="src/remote_ci_monitor/store.py",
+        old="            if not auth_ok:  # mutcheck: m19-retry-ignores-right\n",
+        new="            if False:\n",
+        tests=(
+            "tests/test_release_grant_m19.py::"
+            "test_gl31_a_a_withdrawn_grant_ends_a_local_75_without_a_next_attempt",
+        ),
+    ),
+    Mutant(
+        # 문이 grant 의 url 해시를 견주지 않는다 — url 이 바뀐 저장소를 옛 grant 로 출시한다
+        # (GL29 (f))
+        name="m19-grant-ignores-url",
+        path="src/remote_ci_monitor/store.py",
+        old="        if known is None or known != url_sha256:  # mutcheck: m19-grant-ignores-url\n",
+        new="        if known is None:\n",
+        tests=(
+            "tests/test_release_grant_m19.py::test_gl32_a_grant_for_an_old_url_does_not_open_the_gate",
+        ),
+    ),
+    Mutant(
+        # 판 28 이 옛 출시 예약을 채우지 않는다 — 폐기 · 75 가 그 예약을 보지 못한다(GL29 (g))
+        name="m19-migration-skips-backfill",
+        path="src/remote_ci_monitor/store.py",
+        old="                        self._backfill_release_auth_tx(conn, datetime.now(UTC))\n",
+        new="                        pass\n",
+        tests=(
+            "tests/test_release_grant_m19.py::test_gl35_opening_fills_the_release_auth_of_old_bookings",
+        ),
+    ),
+    Mutant(
+        # 75 뒤의 판정이 읽을 수 없는 권한 출처를 유효로 친다 — 깨진 `release_auth` 의 출시 잡이
+        # 다음 시도를 만든다(명세에 없는 닫힌 쪽 규칙, P3 2라운드 지적)
+        name="m19-retry-trusts-unreadable-auth",
+        path="src/remote_ci_monitor/store.py",
+        old=(
+            "        if auth is None:  # mutcheck: m19-retry-trusts-unreadable-auth\n"
+            "            return False\n"
+        ),
+        new="        if auth is None:\n            return True\n",
+        tests=(
+            "tests/test_release_grant_m19.py::"
+            "test_gl31_an_unreadable_or_invalid_release_auth_ends_a_75_without_a_next_attempt",
+        ),
+    ),
+    Mutant(
+        # 토큰 하나를 폐기하는 훑기가 그 토큰이 직접 건 잡을 보지 않는다 — 브라우저 토큰을
+        # 폐기해도 그 토큰이 건 예약이 남아 나중에 출시된다(결정 794, P5 가장자리 점검)
+        name="m19-revoke-skips-own-bookings",
+        path="src/remote_ci_monitor/store.py",
+        old=(
+            '                held = auth["holder"] == holder or asked'
+            "  # mutcheck: m19-revoke-skips-own-bookings\n"
+        ),
+        new='                held = auth["holder"] == holder\n',
+        tests=(
+            "tests/test_release_grant_m19.py::"
+            "test_revoking_a_browser_token_cancels_the_bookings_it_made_itself",
+            "tests/test_release_grant_m19.py::"
+            "test_removing_a_browser_device_cancels_the_bookings_it_made_itself",
+        ),
+    ),
+    Mutant(
+        # 토큰 하나를 폐기하는 훑기가 로그인 사슬을 따라 올라가지 않는다 — 가운데 브라우저
+        # 토큰을 폐기해도 그 후손이 건 예약이 남아 나중에 출시된다(결정 794, 빈틈 재확인)
+        name="m19-revoke-skips-descendants",
+        path="src/remote_ci_monitor/store.py",
+        old="            current = parent  # mutcheck: m19-revoke-skips-descendants\n",
+        new="            return False\n",
+        tests=(
+            "tests/test_release_grant_m19.py::"
+            "test_revoking_a_middle_browser_token_cancels_what_its_descendants_booked",
+            "tests/test_release_grant_m19.py::"
+            "test_revoking_a_browser_token_follows_an_already_revoked_middle_token",
+        ),
+    ),
+    Mutant(
+        # 75 뒤의 판정이 요청 토큰을 보지 않는다 — 폐기 훑기를 지나지 않고 요청 토큰의 로그인
+        # 사슬이 죽거나(부모 브라우저의 다시 로그인) 요청 토큰을 읽을 수 없으면, 거둠 표시가
+        # 없는 도는 출시가 다음 시도를 받아 나중에 출시된다(결정 794, 빈틈 재확인). 폐기로
+        # 사슬이 죽은 잡은 거둠 표시(m19-withdraw-no-mark)가 먼저 막는다(batch-7)
+        name="m19-retry-ignores-requester",
+        path="src/remote_ci_monitor/store.py",
+        old="            return False  # mutcheck: m19-retry-ignores-requester\n",
+        new="            pass\n",
+        tests=(
+            "tests/test_release_grant_m19.py::"
+            "test_a_running_job_of_a_descendant_gets_no_next_attempt_after_its_parent_signs_in_again",
+            "tests/test_release_grant_m19.py::"
+            "test_a_75_whose_requesting_token_cannot_be_read_gets_no_next_attempt",
+        ),
+    ),
+    Mutant(
+        # 권한을 거둘 때 도는 출시 잡에 표시를 남기지 않는다 — 거둔 뒤 같은 브라우저가 다시
+        # 로그인하거나 같은 권한을 다시 주면 75 뒤 다음 시도가 생겨 나중에 출시된다(batch-6 §4.1)
+        name="m19-withdraw-no-mark",
+        path="src/remote_ci_monitor/store.py",
+        old=(
+            '                    if auth.get("via") != RELEASE_VIA_WITHDRAWN:'
+            "  # mutcheck: m19-withdraw-no-mark\n"
+        ),
+        new="                    if False:\n",
+        tests=(
+            "tests/test_release_grant_m19.py::"
+            "test_a_browser_that_signs_in_again_after_its_revoke_gets_no_next_attempt",
+            "tests/test_release_grant_m19.py::"
+            "test_a_browser_name_replaced_by_a_pairing_gets_no_next_attempt",
+            "tests/test_release_grant_m19.py::"
+            "test_a_grant_given_again_after_its_withdrawal_gives_no_next_attempt",
+        ),
+    ),
+    Mutant(
+        # plan 답이 권한 읽기의 예외를 감싸지 않는다 — plan 잡은 들어갔는데 500 이 나간다
+        # (P5 가장자리 점검)
+        name="m19-plan-unknown-right-raises",
+        path="src/remote_ci_monitor/server.py",
+        old=(
+            "                allowed, why = None, None  # mutcheck: m19-plan-unknown-right-raises\n"
+        ),
+        new="                raise\n",
+        tests=(
+            "tests/test_release_grant_m19.py::"
+            "test_gl33_the_plan_answer_says_unknown_when_the_right_cannot_be_read",
         ),
     ),
 )

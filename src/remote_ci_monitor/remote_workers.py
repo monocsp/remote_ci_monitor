@@ -1851,6 +1851,11 @@ class RemoteWorkersMixin:
                     # 재시도 직전에 janitor 가 닫았다 — 위와 같은 답 · mutcheck: race-closed-retry
                     raise self._closed_answer(token, current, session, gone)
                 raise _api_error(409, f"job #{job.id} is {st}", state=st)
+        if state == RETRIED:
+            # 출시 권한이 거둬졌으면 `finish` 가 다음 시도 대신 `cancelled` 로 닫았다(M19 결정
+            # 816) — 답에는 실제 끝 상태를 싣는다. 키는 그대로 `job_id` · `state` 둘이다
+            final = self.store.get_job(job.id)
+            state = final.state if final is not None else state
         if hold_cause is not None and self.store.has_open_hold(job.id):
             self._hold_created(job.id)
         self._publish_job(None, job.id)

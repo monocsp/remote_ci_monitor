@@ -162,6 +162,12 @@ CODES: dict[str, Renderer] = {
     ),
     # 마지막 시도도 그 종료코드였다(M5s 결정 212) — `exhausted`
     "retries_exhausted": lambda a: f"exit {_s(a, 'code')} on all {_s(a, 'attempts')} attempts",
+    # 반복을 선언한 종료코드였지만 그사이 출시 권한이 거둬져 다음 시도를 만들지 않았다(M19 결정
+    # 810) — 그 시도는 `cancelled` 이고 `cancelled_by` 는 `release-right-withdrawn` 이다
+    "release_right_withdrawn": lambda a: (
+        f"exit {_s(a, 'code')} on attempt {_s(a, 'attempt')} of {_s(a, 'max')}; "
+        "no retry: the release right was withdrawn"
+    ),
     # ── 업로드 · 스냅샷 ────────────────────────────────────────────────────
     "upload_abandoned": lambda a: f"upload abandoned after {_secs(a.get('seconds'))}",
     "upload_interrupted": lambda a: f"upload interrupted after {_mb(a.get('bytes'))}",

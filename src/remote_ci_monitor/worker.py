@@ -811,9 +811,17 @@ class Worker(threading.Thread):
             # 표식 잡은 반복하지 않으므로(`Job.retries_on`, P6-2 #1) 여기의 hold_cause 는 늘
             # None 이다 — 그래도 러너가 정한 값을 그대로 넘긴다
             self._close_cancelled_before_start(job, hold_cause=hold_cause)
+        final_state = oc.state
+        if closed and oc.state == RETRIED:
+            # 출시 권한이 거둬졌으면 `finish` 가 다음 시도 대신 `cancelled` 로 닫았다(M19 결정
+            # 816). 보존은 실제 끝 상태로 정한다 — 끝난 잡의 상태는 다시 바뀌지 않는다
+            final = self.store.get_job(job.id)
+            final_state = final.state if final is not None else oc.state
         # ── 정리 ──
         # 반복할 시도의 워크스페이스는 남기지 않는다(M5s §4.2) — 실패가 아니고, 12번이면 12개다
-        keep = oc.state not in (SUCCEEDED, RETRIED) and self.config.server.keep_workspace_on_failure
+        keep = (
+            final_state not in (SUCCEEDED, RETRIED) and self.config.server.keep_workspace_on_failure
+        )
         if not keep:
             shutil.rmtree(workspace, ignore_errors=True)
 

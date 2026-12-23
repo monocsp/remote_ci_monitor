@@ -55,6 +55,7 @@ PLAUSIBLE: dict[str, dict[str, Any]] = {
     "start_deadline_passed": {"at": "2026-11-23 06:15Z"},  # M5s
     "retrying": {"code": 75, "attempt": 1, "max": 12, "by": 58, "at": "2026-11-23 06:25Z"},  # M5s
     "retries_exhausted": {"code": 75, "attempts": 12},  # M5s
+    "release_right_withdrawn": {"code": 75, "attempt": 2, "max": 12},  # M19
     "upload_abandoned": {"seconds": 300},
     "upload_interrupted": {"bytes": 30_000_000},
     "snapshot_too_big": {"bytes": 700_000_000, "limit": 512_000_000},
@@ -119,6 +120,11 @@ PINNED: list[tuple[str, dict[str, Any], str]] = [
         "exit 75 on attempt 1 of 12; retry #58 at 2026-11-23 06:25Z",
     ),
     ("retries_exhausted", {"code": 75, "attempts": 12}, "exit 75 on all 12 attempts"),
+    (
+        "release_right_withdrawn",
+        {"code": 75, "attempt": 2, "max": 12},
+        "exit 75 on attempt 2 of 12; no retry: the release right was withdrawn",
+    ),
     ("upload_abandoned", {"seconds": 300}, "upload abandoned after 5m"),
     ("upload_abandoned", {"seconds": 45}, "upload abandoned after 45s"),
     ("upload_interrupted", {"bytes": 30_000_000}, "upload interrupted after 30 MB"),

@@ -189,7 +189,8 @@ def make(
 
 
 def test_db_is_v25_with_the_milestone_columns(store):
-    assert DB_VERSION == 27  # v26(M5t-b)의 열 일곱 개가 그 뒤 맨 끝이다 · v27 은 tokens 에만
+    # v26(M5t-b)의 열 일곱 개가 그 뒤에 붙고 v27 은 tokens 에만, v28(M19)은 jobs 맨 끝에 하나다
+    assert DB_VERSION == 28
     cols = [r[1] for r in store._conn().execute("PRAGMA table_info(jobs)")]
     want = [
         "not_before",
@@ -212,8 +213,9 @@ def test_db_is_v25_with_the_milestone_columns(store):
         "log_file_bytes",
         "log_complete",
     ]
-    assert cols[-len(want) - len(v26) : -len(v26)] == want
-    assert cols[-len(v26) :] == v26
+    assert cols[-len(want) - len(v26) - 1 : -len(v26) - 1] == want
+    assert cols[-len(v26) - 1 : -1] == v26
+    assert cols[-1] == "release_auth"
 
 
 def test_a_v24_database_gains_the_columns_after_a_backup(tmp_path):
@@ -243,7 +245,7 @@ def test_a_v24_database_gains_the_columns_after_a_backup(tmp_path):
     c.close()
     s = Store(path)
     try:
-        assert s.user_version() == 27  # v24 → v25 → v26(M5t-b) → v27(M5t-c)
+        assert s.user_version() == 28  # v24 → v25 → v26(M5t-b) → v27(M5t-c) → v28(M19)
         j = s.get_job(old.id)
         assert j.not_before is None and j.start_deadline is None and j.no_supersede is False
     finally:

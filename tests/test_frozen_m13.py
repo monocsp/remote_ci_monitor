@@ -20,8 +20,9 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def test_rp165_the_contract_numbers_are_the_ones_m13_froze(tmp_path):
-    """# RP165: DB 판 27 · `/api/status` 의 schema_version 1 · 워커 프로토콜 2."""
-    assert DB_VERSION == 27
+    """# RP165: DB 판 28(M19 가 27 에서 올렸다) · `/api/status` 의 schema_version 1 · 워커
+    프로토콜 2."""
+    assert DB_VERSION == 28
     assert SCHEMA_VERSION == 1
     assert remote_worker.WORKER_PROTOCOL == 2
     assert remote_workers.WORKER_PROTOCOL == 2
@@ -29,7 +30,7 @@ def test_rp165_the_contract_numbers_are_the_ones_m13_froze(tmp_path):
     try:
         status, doc = srv.req("GET", "/api/status", token="alice")
         assert status == 200 and doc["schema_version"] == 1
-        assert srv.store._conn().execute("PRAGMA user_version").fetchone()[0] == 27
+        assert srv.store._conn().execute("PRAGMA user_version").fetchone()[0] == 28
     finally:
         srv.close()
 
