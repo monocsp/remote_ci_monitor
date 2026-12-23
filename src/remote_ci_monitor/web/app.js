@@ -4111,6 +4111,17 @@
     if (status === 403) return "reread";  // mutcheck: m19-web-403-drops-token
     return "none";
   }
+  /**
+   * whoami 답의 `release`(이 토큰이 출시를 걸 수 있는 저장소 이름들, M19 결정 799 · 809). 배열일 때만 그 안의
+   * 문자열을 읽는다. 키가 없거나(옛 서버) 다른 꼴이면 모름(`null`)이고 모름은 닫힌 쪽이다.
+   */
+  function goliveReleaseOf(me) {
+    return me && Array.isArray(me.release) ? me.release.filter(function (r) { return typeof r === "string"; }) : null;  // mutcheck: m19-web-whoami-release-opens
+  }
+  /** admin 이거나 `release` 에 이 저장소 이름이 글자 그대로 있으면 보낼 수 있다(결정 796 · 809). */
+  function goliveCanRelease(admin, release, repo) {
+    return admin === true || (release || []).indexOf(repo) >= 0;
+  }
 
   // ═══════════════════════════════════════════════════════════════════════════
   // 근처 기기 탭 — 순수 함수 (docs/m5w-workplan.md §4.6 · §4.7). 서버 계약은 admin 라우트
@@ -4990,7 +5001,7 @@
     remoteListingEdits: remoteListingEdits, saveBadge: saveBadge,
     // 출시 예약(M5s §4.5)
     goliveModel: goliveModel, goliveStatusApproved: goliveStatusApproved, GOLIVE_RESULT_TONE: GOLIVE_RESULT_TONE,
-    goliveRefusalAction: goliveRefusalAction
+    goliveRefusalAction: goliveRefusalAction, goliveReleaseOf: goliveReleaseOf, goliveCanRelease: goliveCanRelease
   };
 
   // ═══════════════════════════════════════════════════════════════════════════
@@ -6379,7 +6390,7 @@
       if (state.token !== tok) state.routing = null;
       state.token = tok; state.me = me && me.name ? me.name : null; state.admin = !!(me && me.admin === true); state.tokenBad = false; lsSet("rcm.token", tok);
       // 이 토큰이 golive 출시를 걸 수 있는 저장소들(M19 결정 799 · 809). 키가 없으면(옛 서버) 모름 — 닫힌 쪽
-      state.release = me && Array.isArray(me.release) ? me.release.filter(function (r) { return typeof r === "string"; }) : null;
+      state.release = goliveReleaseOf(me);
       if (status) status.textContent = "ok · " + (state.me || "") + (me && me.admin ? " (admin)" : "");
       return true;
     }).catch(function () {
@@ -8734,7 +8745,7 @@
     return { version: v, release: v && v.release && typeof v.release === "object" ? v.release : {}, profile: profile,
       form: goliveForm(), admin: state.admin, token: !!state.token, maxAge: profile.plan_max_age_minutes,
       // M19 결정 809 — admin 이거나 whoami `release` 에 이 저장소가 있으면 보낼 수 있다. 모르면(null) 거짓
-      repo: repo, canRelease: state.admin === true || (state.release || []).indexOf(repo) >= 0 };
+      repo: repo, canRelease: goliveCanRelease(state.admin, state.release, repo) };
   }
   /**
    * 「출시 예약」 영역 — 버전 페이지의 한 절이다(시트를 덮는 대화상자가 아니다). 출시를 요청하는
