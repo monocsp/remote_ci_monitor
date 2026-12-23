@@ -1740,6 +1740,130 @@ def test_gl31_b_a_remote_75_after_a_withdrawn_grant_answers_cancelled(tmp_path):
         s.close()
 
 
+# ── 75 뒤 판정이 요청 토큰도 본다(batch-5 §4.2 · 결정 794) ────────────────────────────
+
+
+def run_local_75(st: Store, tmp_path: Path, monkeypatch, job_id: int) -> None:
+    """GL31 (a) 의 수단 — 로컬 레인이 그 시도를 돌리고 75 로 끝낸다."""
+    from remote_ci_monitor import worker as worker_mod
+    from remote_ci_monitor.config import ServerConfig
+    from remote_ci_monitor.runner import RunResult
+
+    cfg = ServerConfig()
+    cfg.server.data_dir = str(tmp_path / "data")
+    retry = {"on_exit": 75, "interval_seconds": 60, "max_attempts": 3}
+    cfg.presets = (parse_preset({**golive_preset("release-golive", "app"), "retry": retry}),)
+    w = worker_mod.Worker(1, st, cfg, now_fn=lambda: T0 + timedelta(minutes=5))
+    monkeypatch.setattr(
+        worker_mod,
+        "run_job",
+        lambda spec, observer, **kw: RunResult(
+            rc=75, started=T0, finished=T0 + timedelta(minutes=5)
+        ),
+    )
+    w.execute(st.get_job(job_id))
+
+
+def test_a_revoked_browser_token_gets_no_next_attempt_on_the_local_lane(st, tmp_path, monkeypatch):
+    """batch-5 §4.2 (a) — `macbook` 의 브라우저 토큰 `macbook-web` 이 건 출시가 도는 중에 그
+    브라우저 토큰만 폐기한다. 뿌리의 grant 는 살아 있지만 요청 토큰이 죽었으니 75 뒤 다음 시도가
+    없고 GL31 과 같은 끝이다."""
+    st.add_token("macbook", now=T0)
+    st.grant_release("macbook", "app", url_hash(APP_URL), T0)
+    web = browser_of(st, "macbook", "macbook-web")
+    jid = retry_job(st, grant_auth("macbook"), web)
+    assert st.revoke_token_report(web, T0).running == (jid,)
+    assert grants_of(st) == {("macbook", "app")}  # 권한 주인의 권한은 그대로다
+
+    run_local_75(st, tmp_path, monkeypatch, jid)
+    assert_closed_by_withdrawal(st, jid)
+
+
+def test_a_revoked_browser_token_gets_no_next_attempt_from_a_remote_worker(tmp_path):
+    """batch-5 §4.2 (a) — 원격 워커의 finish 도 같다: 답은 `state: cancelled` 이다(GL31 (b))."""
+    from remote_ci_monitor.core.model import Requester, RetryPolicy, Source
+    from test_server import sh
+    from test_worker_api import GIT_SHA, WorkerServer
+
+    s = WorkerServer(tmp_path)
+    try:
+        retry = {"on_exit": 75, "interval_seconds": 60, "max_attempts": 3}
+        s.cfg.presets = (
+            *s.cfg.presets,
+            parse_preset(
+                sh("golive", "exit 75", source_modes=["git_ref"], repo="app", retry=retry)
+            ),
+        )
+        s.store.add_token("macbook", now=T0)
+        s.store.grant_release("macbook", "app", url_hash(APP_URL), T0)
+        web = browser_of(s.store, "macbook", "macbook-web")
+        src = Source(mode="git_ref", repo="app", ref="main", sha=GIT_SHA, base_sha=GIT_SHA)
+        job = s.store.create_job(
+            preset="golive",
+            inputs={},
+            key="golive",
+            concurrency_group=None,
+            source=src,
+            requester=Requester(name=web, label=f"store:{web}"),
+            timeout_seconds=600,
+            join_key=None,
+            now=s.app.now_fn(),
+            state="queued",
+            retry=RetryPolicy(on_exit=75, interval_seconds=60, max_attempts=3),
+        )
+        s.store._conn().execute(
+            "UPDATE jobs SET release_auth=? WHERE id=?", (json.dumps(grant_auth("macbook")), job.id)
+        )
+        s.registered("build-02")
+        assert s.claimed("build-02") == job.id
+        assert s.store.revoke_token_report(web, T0).running == (job.id,)
+        status, body = s.finish("build-02", job.id, "failed", exit_code=75)
+        assert status == 200, body
+        assert body == {"job_id": job.id, "state": "cancelled"}
+        assert_closed_by_withdrawal(s.store, job.id)
+    finally:
+        s.close()
+
+
+def test_a_live_browser_token_still_gets_its_next_attempt(st):
+    """batch-5 §4.2 (b) — 회귀: 요청한 브라우저 토큰과 그 뿌리가 살아 있으면 75 뒤 다음
+    시도가 있고, 다음 시도의 요청자는 그 브라우저 토큰 그대로다."""
+    st.add_token("macbook", now=T0)
+    st.grant_release("macbook", "app", url_hash(APP_URL), T0)
+    web = browser_of(st, "macbook", "macbook-web")
+    jid = retry_job(st, grant_auth("macbook"), web)
+    assert finish_75(st, jid) is True
+    assert row_of(st, jid)["state"] == "retried"
+    (nxt,) = st._conn().execute("SELECT id FROM jobs WHERE retry_of=?", (jid,)).fetchone()
+    assert row_of(st, nxt)["state"] == "scheduled"
+    assert row_of(st, nxt)["requester_name"] == web
+
+
+def test_a_running_job_of_a_descendant_gets_no_next_attempt_after_its_middle_token_is_revoked(st):
+    """batch-5 §4.2 (c) — `macbook` → `web1` → `web2` 에서 `web1` 을 폐기하면 `web2` 의 로그인
+    사슬이 죽는다. `web2` 가 건 도는 잡은 75 뒤 다음 시도가 없다."""
+    st.add_token("macbook", now=T0)
+    st.grant_release("macbook", "app", url_hash(APP_URL), T0)
+    web1 = browser_of(st, "macbook", "macbook-web1")
+    web2 = browser_of(st, web1, "macbook-web2")
+    jid = retry_job(st, grant_auth("macbook"), web2)
+    assert st.revoke_token_report(web1, T0).running == (jid,)
+    assert finish_75(st, jid) is True
+    assert_closed_by_withdrawal(st, jid)
+
+
+@pytest.mark.parametrize("requester", ["ghost", ""], ids=["no_row", "empty"])
+def test_a_75_whose_requesting_token_cannot_be_read_gets_no_next_attempt(st, requester):
+    """batch-5 §4.2 — 요청 토큰을 읽을 수 없으면(그 이름의 행이 없다 · 이름이 비었다) 닫힌 쪽이다.
+    `requester_name` 은 NOT NULL 이라 NULL 갈래는 없다."""
+    st.add_token("macbook", now=T0)
+    st.grant_release("macbook", "app", url_hash(APP_URL), T0)
+    jid = retry_job(st, grant_auth("macbook"), "macbook")
+    st._conn().execute("UPDATE jobs SET requester_name=? WHERE id=?", (requester, jid))
+    assert finish_75(st, jid) is True
+    assert_closed_by_withdrawal(st, jid)
+
+
 # ── 미리 알기 · 우편함(§4.5 · §4.7 · GL15 · GL30 · GL33 · 결정 799 ~ 802 · 806 · 821 · 829) ──
 
 

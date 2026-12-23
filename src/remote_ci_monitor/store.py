@@ -4797,7 +4797,7 @@ class Store:
         try:
             row = conn.execute(
                 "SELECT state, cancel_by, worker_name, log_offset, log_complete, "
-                "release_auth, attempt, retry_max_attempts FROM jobs WHERE id=?",
+                "release_auth, requester_name, attempt, retry_max_attempts FROM jobs WHERE id=?",
                 (job_id,),
             ).fetchone()
             if row is None or row["state"] in TERMINAL_STATES:
@@ -4807,8 +4807,11 @@ class Store:
                 conn.execute("ROLLBACK")
                 return False
             # 권한이 거둬진 출시 잡의 75(M19 §4.4 · 결정 810 · 816) — 다음 시도를 만들지 않고 이
-            # 시도를 같은 트랜잭션에서 닫는다. exit 75 는 그대로 두고 요약은 서버가 쓴다
-            auth_ok = state != RETRIED or self._release_auth_valid_tx(conn, row["release_auth"])
+            # 시도를 같은 트랜잭션에서 닫는다. exit 75 는 그대로 두고 요약은 서버가 쓴다. 요청
+            # 토큰이 폐기됐거나 그 로그인 사슬이 죽었어도 같다(결정 794, batch-5 §4.2)
+            auth_ok = state != RETRIED or self._release_auth_valid_tx(
+                conn, row["release_auth"], row["requester_name"]
+            )
             if not auth_ok:  # mutcheck: m19-retry-ignores-right
                 state, cancelled_by = CANCELLED, RELEASE_WITHDRAWN_BY
                 summary, summary_code, summary_args = outcome.summary(
@@ -5533,19 +5536,29 @@ class Store:
             return None
         return ReleaseRight(RELEASE_VIA_GRANT, root)
 
-    def _release_auth_valid_tx(self, conn: sqlite3.Connection, raw: Any) -> bool:
-        """잡에 적힌 권한 출처가 지금도 살아 있나(§4.4 「판정」) — 다음 시도를 만들지 정한다.
+    def _release_auth_valid_tx(self, conn: sqlite3.Connection, raw: Any, requester: Any) -> bool:
+        """잡에 적힌 권한 출처와 그 잡의 요청 토큰이 지금도 살아 있나(§4.4 「판정」) — 다음
+        시도를 만들지 정한다.
 
         NULL 은 판정하지 않고 유효로 본다. 출시가 아닌 잡, `POST /jobs` 로 건 잡, 채우기가 NULL 로
         둔 옛 잡이 그렇다. 무효는 셋이다. holder 가 없거나 폐기됐거나 부모가 죽었다. `via=grant`
         인데 그 저장소의 grant 행이 없다. `via=admin` 인데 holder 가 admin 이 아니다. url 은 보지
         않는다(결정 818). 읽을 수 없는 출처도 무효로 본다 — 명세에 없는 닫힌 쪽 규칙이다(P3
-        2라운드 지적)."""
+        2라운드 지적).
+
+        요청 토큰(`requester`, 잡의 `requester_name`)도 살아 있어야 한다(결정 794 「그 토큰(과
+        브라우저 후손)이 건」 잡의 앞으로의 시작을 막는다, batch-5 §4.2). 판정은 `_release_root`
+        다: 행이 폐기되지 않았고 로그인 사슬이 그 sha256 그대로 살아 있다. 브라우저 토큰 하나만
+        폐기해 holder(뿌리)의 권한이 그대로여도 그 토큰이 건 잡은 다음 시도가 없다. 요청 토큰을
+        읽을 수 없으면(글자가 아님 · 행 없음) 무효다. 판 28 채우기는 사슬이 죽은 도는 잡에
+        holder 로 요청자를 적으므로 두 판정은 같은 답을 낸다."""
         if raw is None:
             return True
         auth = _readable_release_auth(raw)
         if auth is None:  # mutcheck: m19-retry-trusts-unreadable-auth
             return False
+        if not isinstance(requester, str) or self._release_root(requester) is None:
+            return False  # mutcheck: m19-retry-ignores-requester
         holder, via, repo = auth["holder"], auth.get("via"), auth.get("repo")
         row = conn.execute(
             "SELECT kind FROM tokens WHERE name=? AND revoked_at IS NULL", (holder,)
