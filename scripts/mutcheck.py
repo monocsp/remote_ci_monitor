@@ -33663,6 +33663,20 @@ MUTANTS = (
         ),
     ),
     Mutant(
+        # 토큰 하나를 폐기하는 훑기가 로그인 사슬을 따라 올라가지 않는다 — 가운데 브라우저
+        # 토큰을 폐기해도 그 후손이 건 예약이 남아 나중에 출시된다(결정 794, 빈틈 재확인)
+        name="m19-revoke-skips-descendants",
+        path="src/remote_ci_monitor/store.py",
+        old="            current = parent  # mutcheck: m19-revoke-skips-descendants\n",
+        new="            return False\n",
+        tests=(
+            "tests/test_release_grant_m19.py::"
+            "test_revoking_a_middle_browser_token_cancels_what_its_descendants_booked",
+            "tests/test_release_grant_m19.py::"
+            "test_revoking_a_browser_token_follows_an_already_revoked_middle_token",
+        ),
+    ),
+    Mutant(
         # plan 답이 권한 읽기의 예외를 감싸지 않는다 — plan 잡은 들어갔는데 500 이 나간다
         # (P5 가장자리 점검)
         name="m19-plan-unknown-right-raises",
