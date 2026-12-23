@@ -1915,6 +1915,181 @@ def test_a_75_whose_requesting_token_cannot_be_read_gets_no_next_attempt(st, req
     assert_closed_by_withdrawal(st, jid)
 
 
+# ── 거둔 순간 도는 잡에 「거둠」을 남긴다(batch-6 §4.1 · 결정 794 · 2026-12-23 오너 답) ─────────
+
+
+def withdrawn_auth(auth: dict) -> dict:
+    """거두기 훑기가 도는 잡에 남기는 권한 출처 — 키 넷 그대로, `via` 만 `withdrawn` 이다."""
+    return {**auth, "via": "withdrawn"}
+
+
+def revoke_by(s: Store, name: str, path: str) -> None:
+    """토큰 하나를 폐기하는 세 길(`rcm token revoke`, 기기 삭제의 시작 · 마무리)."""
+    from remote_ci_monitor.core import devices as device_rules
+
+    token = s.token_row(name)
+    if path == "revoke":
+        assert s.revoke_token(name, T0) is True
+    elif path == "device_begin":
+        step = s.begin_device_removal(
+            name,
+            connected_at=device_rules.connected_at_text(token.created_at),
+            shown=(),
+            by="boss",
+            now=T0,
+            grace_seconds=5,
+        )
+        assert step.outcome == "revoked", step
+    else:
+        assert path == "device_finish"
+        mark = {"by": "boss", "at": "2026-12-23T09:00:00Z"}
+        mark["created_at"] = device_rules.connected_at_text(token.created_at)
+        s._conn().execute(
+            "INSERT INTO server_state (key, value) VALUES (?, ?)",
+            (device_rules.removal_key(name), json.dumps(mark)),
+        )
+        assert s.finish_device_removal(name, lambda: T0).outcome == "done"
+    assert s.token_row(name).revoked_at is not None
+
+
+#: admin 브라우저 토큰은 기기 목록에 나오지 않으니(기기 삭제가 `gone`) 폐기 길은 `revoke` 하나다
+SIGN_IN_AGAIN = [
+    ("macbook", "grant", "revoke"),
+    ("macbook", "grant", "device_begin"),
+    ("macbook", "grant", "device_finish"),
+    ("boss", "admin", "revoke"),
+]
+
+
+@pytest.mark.parametrize(("root", "via", "path"), SIGN_IN_AGAIN)
+def test_a_browser_that_signs_in_again_after_its_revoke_gets_no_next_attempt(st, root, via, path):
+    """batch-6 §4.1 (a) — `root` 의 브라우저 토큰 `<root>-web` 이 건 출시가 도는 중에 그 브라우저
+    토큰을 폐기하고, 같은 브라우저가 다시 로그인해 같은 이름의 행이 되살아난 뒤 그 시도가 75 로
+    끝난다. 거둔 순간 남긴 표시 때문에 다음 시도가 없다(새로 예약해야 한다)."""
+    st.add_token(root, admin=root == "boss", now=T0)
+    if via == "grant":
+        st.grant_release(root, "app", url_hash(APP_URL), T0)
+    web = browser_of(st, root, f"{root}-web")
+    auth = grant_auth(root, via=via)
+    jid = retry_job(st, auth, web)
+
+    revoke_by(st, web, path)
+    assert row_of(st, jid)["state"] == "running"  # 도는 시도는 건드리지 않는다
+
+    browser_of(st, root, web)  # 같은 브라우저가 다시 로그인한다 — 같은 이름의 행이 살아난다
+    assert st.token_row(web).revoked_at is None
+    assert st.release_right(web, repo="app", url_sha256=url_hash(APP_URL)) is not None
+    assert finish_75(st, jid) is True
+    assert_closed_by_withdrawal(st, jid)
+    assert json.loads(row_of(st, jid)["release_auth"]) == withdrawn_auth(auth)
+
+
+@pytest.mark.parametrize("revoked_first", [True, False], ids=["revoked_first", "replaced_only"])
+def test_a_browser_name_replaced_by_a_pairing_gets_no_next_attempt(st, revoked_first):
+    """batch-6 §4.1 (b) — 같은 자리에서 `pair --replace` 가 그 브라우저 이름을 짝지은 뿌리로
+    바꾼다. 새 짝은 살아 있는 뿌리지만 그 잡을 건 토큰은 거둬졌으니 75 뒤 다음 시도가 없다."""
+    st.add_token("macbook", now=T0)
+    st.grant_release("macbook", "app", url_hash(APP_URL), T0)
+    web = browser_of(st, "macbook", "macbook-web")
+    jid = retry_job(st, grant_auth("macbook"), web)
+    if revoked_first:
+        assert st.revoke_token_report(web, T0).running == (jid,)
+    st.add_paired_token(
+        web, kind="client", pool=None, pair_id="pair-web", paired_host="macbook",
+        paired_addr="192.0.2.5", now=T0, replace=True,
+    )  # fmt: skip
+    assert st.token_row(web).revoked_at is None
+    assert row_of(st, jid)["state"] == "running"
+    assert finish_75(st, jid) is True
+    assert_closed_by_withdrawal(st, jid)
+    assert json.loads(row_of(st, jid)["release_auth"]) == withdrawn_auth(grant_auth("macbook"))
+
+
+def test_a_grant_given_again_after_its_withdrawal_gives_no_next_attempt(st):
+    """batch-6 §4.1 (c) — 저장소 권한을 거둔 뒤 그 시도가 75 로 끝나기 전에 같은 권한을 다시
+    준다. 거둔 순간 걸린 도는 잡은 다음 시도가 없고, 다시 준 뒤 새로 건 잡은 다음 시도를 받는다."""
+    st.add_token("macbook", now=T0)
+    st.grant_release("macbook", "app", url_hash(APP_URL), T0)
+    jid = retry_job(st, grant_auth("macbook"), "macbook")
+    assert st.revoke_release_grant("macbook", "app", T0).running == (jid,)
+    assert st.grant_release("macbook", "app", url_hash(APP_URL), T0) == "granted"
+    assert finish_75(st, jid) is True
+    assert_closed_by_withdrawal(st, jid)
+
+    fresh = retry_job(st, grant_auth("macbook"), "macbook")
+    assert finish_75(st, fresh) is True
+    assert row_of(st, fresh)["state"] == "retried"
+
+
+def test_the_withdrawal_mark_stays_on_the_running_jobs_the_withdrawal_reached(st):
+    """batch-6 §4.1 — 표시는 그 거두기에 걸린 도는 잡에만 남는다. 형제 브라우저 · 뿌리가 직접 건
+    잡(브라우저 폐기에서), 다른 저장소 · 다른 holder · admin 출처 · 출시가 아닌 잡은 출처가
+    그대로이고 75 뒤 다음 시도를 받는다. 표시된 잡을 뒤의 다른 훑기가 다시 만나도 탈이 없다."""
+    for name in ("macbook", "alice"):
+        st.add_token(name, now=T0)
+        st.grant_release(name, "app", url_hash(APP_URL), T0)
+    st.add_token("boss", admin=True, now=T0)
+    st.grant_release("macbook", "other", url_hash(OTHER_URL), T0)
+    web = browser_of(st, "macbook", "macbook-web")
+    sibling = browser_of(st, "macbook", "macbook-web2")
+    auths = {
+        "web": (grant_auth("macbook"), web),
+        "sibling": (grant_auth("macbook"), sibling),
+        "root": (grant_auth("macbook"), "macbook"),
+        "other_repo": (grant_auth("macbook", "other"), "macbook"),
+        "alice": (grant_auth("alice"), "alice"),
+        "boss": (grant_auth("boss", via="admin"), "boss"),
+        "not_release": (grant_auth("ghost"), "alice"),
+    }
+    jobs = {k: retry_job(st, auth, who) for k, (auth, who) in auths.items()}
+    st._conn().execute("UPDATE jobs SET release_auth=NULL WHERE id=?", (jobs["not_release"],))
+
+    def auth_now(key: str) -> dict | None:
+        raw = row_of(st, jobs[key])["release_auth"]
+        return None if raw is None else json.loads(raw)
+
+    assert st.revoke_token_report(web, T0).running == (jobs["web"],)
+    assert auth_now("web") == withdrawn_auth(auths["web"][0])
+    assert set(auth_now("web")) == {"repo", "url_sha256", "via", "holder"}  # 얼린 키 집합
+    for key in ("sibling", "root", "other_repo", "alice", "boss"):
+        assert auth_now(key) == auths[key][0], key
+
+    grant = st.revoke_release_grant("macbook", "app", T0)
+    assert grant.running == (jobs["sibling"], jobs["root"])  # 표시된 잡은 grant 출처가 아니다
+    whole = st.revoke_token_report("alice", T0)  # 상관없는 폐기도 표시된 잡을 그대로 둔다
+    assert whole.running == (jobs["alice"],) and whole.cancelled == ()
+    for key in ("web", "sibling", "root", "alice"):
+        assert auth_now(key) == withdrawn_auth(auths[key][0]), key
+        assert row_of(st, jobs[key])["state"] == "running", key
+    for key in ("other_repo", "boss"):
+        assert auth_now(key) == auths[key][0], key
+    assert auth_now("not_release") is None
+
+    st.grant_release("macbook", "app", url_hash(APP_URL), T0)
+    for key in ("web", "sibling", "root", "alice"):
+        assert finish_75(st, jobs[key]) is True
+        assert_closed_by_withdrawal(st, jobs[key])
+    for key in ("other_repo", "boss", "not_release"):
+        assert finish_75(st, jobs[key]) is True
+        assert row_of(st, jobs[key])["state"] == "retried", key
+
+
+def test_a_second_withdrawal_leaves_the_mark_as_it_is(st):
+    """batch-6 §4.1 멱등 — grant 를 거둬 표시된 도는 잡을 그 holder 토큰의 폐기가 다시 만난다.
+    표시는 같은 값이고 잡은 `running` 으로 알려지며 75 뒤 다음 시도가 없다."""
+    st.add_token("macbook", now=T0)
+    st.grant_release("macbook", "app", url_hash(APP_URL), T0)
+    jid = retry_job(st, grant_auth("macbook"), "macbook")
+    assert st.revoke_release_grant("macbook", "app", T0).running == (jid,)
+    first = row_of(st, jid)["release_auth"]
+    done = st.revoke_token_report("macbook", T0)
+    assert (done.cancelled, done.running) == ((), (jid,))
+    assert row_of(st, jid)["release_auth"] == first
+    assert json.loads(first) == withdrawn_auth(grant_auth("macbook"))
+    assert finish_75(st, jid) is True
+    assert_closed_by_withdrawal(st, jid)
+
+
 # ── 미리 알기 · 우편함(§4.5 · §4.7 · GL15 · GL30 · GL33 · 결정 799 ~ 802 · 806 · 821 · 829) ──
 
 
