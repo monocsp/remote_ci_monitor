@@ -6532,7 +6532,13 @@ def _golive_repo(cfg, name: str) -> tuple[Any, str | None]:
     """`rcm token grant` · `add --release` 가 받는 저장소(M19 §4.8 · 결정 795 · 808) — (저장소, 거절
     글). 설정의 `[[repos]]` 에 있고 릴리스 프로파일의 golive 역할이 그 저장소의 프리셋이어야 한다.
     store 는 설정을 모르므로 여기서 본다. 문이 그 저장소를 409 로 거절하는 설정이면 grant 도
-    주지 않는다."""
+    주지 않는다. 설정 파일을 찾지 못했으면(`--data-dir` 만 준 경우) 읽지 않은 설정에 대해 「그
+    저장소가 없다」고 말하지 않고 `--config` 를 말한다(`_grant_cells` 와 같은 경우)."""
+    if cfg.path is None:
+        return None, (
+            f"no server config file found, so repository '{name}' cannot be checked — "
+            "give it with rcm token --config PATH"
+        )
     repo = next((r for r in cfg.repos if r.name == name), None)
     if repo is None:
         return None, f"no repository named '{name}' in the server config"
