@@ -42695,6 +42695,168 @@ MUTANTS = (
             "test_tool_error_output_in_another_encoding_does_not_break_the_run",
         ),
     ),
+    # ── 도구 출력을 읽는 다른 곳들(2026-12-23) — 같은 꼴의 호출마다 하나 ──
+    Mutant(
+        name="client-git-decode-strict",
+        path="src/remote_ci_monitor/client.py",
+        old='            errors="replace",  # mutcheck: client-git-decode-strict\n',
+        new="",
+        tests=("tests/test_m17_tool_output_encoding_everywhere.py::test_enc_client_git_output",),
+    ),
+    Mutant(
+        name="doctor-probe-decode-strict",
+        path="src/remote_ci_monitor/doctor.py",
+        old='        errors="replace",  # mutcheck: doctor-probe-decode-strict\n',
+        new="",
+        tests=("tests/test_m17_tool_output_encoding_everywhere.py::test_enc_doctor_probe_output",),
+    ),
+    Mutant(
+        name="gitops-run-git-decode-strict",
+        path="src/remote_ci_monitor/gitops.py",
+        old='        "errors": "replace",  # mutcheck: gitops-run-git-decode-strict\n',
+        new="",
+        tests=(
+            "tests/test_m17_tool_output_encoding_everywhere.py::test_enc_gitops_run_git_output",
+        ),
+    ),
+    Mutant(
+        name="gitops-query-decode-strict",
+        path="src/remote_ci_monitor/gitops.py",
+        old='            errors="replace",  # mutcheck: gitops-query-decode-strict\n',
+        new="",
+        tests=("tests/test_m17_tool_output_encoding_everywhere.py::test_enc_gitops_query_output",),
+    ),
+    Mutant(
+        name="hostsample-command-decode-strict",
+        path="src/remote_ci_monitor/hostsample.py",
+        old='            errors="replace",  # mutcheck: hostsample-command-decode-strict\n',
+        new="",
+        tests=(
+            "tests/test_m17_tool_output_encoding_everywhere.py::test_enc_hostsample_command_output",
+        ),
+    ),
+    Mutant(
+        name="hostsample-fact-decode-strict",
+        path="src/remote_ci_monitor/hostsample.py",
+        old='            errors="replace",  # mutcheck: hostsample-fact-decode-strict\n',
+        new="",
+        tests=(
+            "tests/test_m17_tool_output_encoding_everywhere.py::test_enc_hostsample_fact_output",
+        ),
+    ),
+    Mutant(
+        name="install-tty-step-decode-strict",
+        path="src/remote_ci_monitor/install.py",
+        old='                errors="replace",  # mutcheck: install-tty-step-decode-strict\n',
+        new="",
+        tests=(
+            "tests/test_m17_tool_output_encoding_everywhere.py::test_enc_install_terminal_step_output",
+        ),
+    ),
+    Mutant(
+        name="install-captured-step-decode-strict",
+        path="src/remote_ci_monitor/install.py",
+        old='                errors="replace",  # mutcheck: install-captured-step-decode-strict\n',
+        new="",
+        tests=(
+            "tests/test_m17_tool_output_encoding_everywhere.py::test_enc_install_captured_step_output",
+        ),
+    ),
+    Mutant(
+        name="install-streamed-step-decode-strict",
+        path="src/remote_ci_monitor/install.py",
+        old='            errors="replace",  # mutcheck: install-streamed-step-decode-strict\n',
+        new="",
+        tests=(
+            "tests/test_m17_tool_output_encoding_everywhere.py::test_enc_install_streamed_step_output",
+        ),
+    ),
+    Mutant(
+        name="release-verify-keytool-decode-strict",
+        path="src/remote_ci_monitor/release_verify.py",
+        old='            errors="replace",  # mutcheck: release-verify-keytool-decode-strict\n',
+        new="",
+        tests=(
+            "tests/test_m17_tool_output_encoding_everywhere.py::test_enc_release_verify_keytool_output",
+        ),
+    ),
+    Mutant(
+        name="remote-worker-ps-decode-strict",
+        path="src/remote_ci_monitor/remote_worker.py",
+        old='            errors="replace",  # mutcheck: remote-worker-ps-decode-strict\n',
+        new="",
+        tests=(
+            "tests/test_m17_tool_output_encoding_everywhere.py::test_enc_remote_worker_ps_start_output",
+        ),
+    ),
+    Mutant(
+        name="ssh-offer-run-decode-strict",
+        path="src/remote_ci_monitor/ssh_offer.py",
+        old='            errors="replace",  # mutcheck: ssh-offer-run-decode-strict\n',
+        new="",
+        tests=("tests/test_m17_tool_output_encoding_everywhere.py::test_enc_ssh_offer_run_output",),
+    ),
+    Mutant(
+        name="win-real-offer-run-decode-strict",
+        path="src/remote_ci_monitor/win_real.py",
+        old='                errors="replace",  # mutcheck: win-real-offer-run-decode-strict\n',
+        new="",
+        tests=(
+            "tests/test_m17_tool_output_encoding_everywhere.py::test_enc_win_real_offer_run_output",
+        ),
+    ),
+    Mutant(
+        name="win-tools-vswhere-decode-strict",
+        path="src/remote_ci_monitor/win_tools.py",
+        old='            errors="replace",  # mutcheck: win-tools-vswhere-decode-strict\n',
+        new="",
+        tests=(
+            "tests/test_m17_tool_output_encoding_everywhere.py::test_enc_win_tools_vswhere_output",
+        ),
+    ),
+    Mutant(
+        name="worker-binaries-sysctl-decode-strict",
+        path="src/remote_ci_monitor/worker_binaries.py",
+        old='            errors="replace",  # mutcheck: worker-binaries-sysctl-decode-strict\n',
+        new="",
+        tests=(
+            "tests/test_m17_tool_output_encoding_everywhere.py::test_enc_worker_binaries_translated_output",
+        ),
+    ),
+    Mutant(
+        name="ci-watch-hello-decode-strict",
+        path="src/remote_ci_monitor/skills/rcm-ci-connect/templates/rcm_ci_watch.py",
+        old='            errors="replace",  # mutcheck: ci-watch-hello-decode-strict\n',
+        new="",
+        tests=(
+            "tests/test_m17_tool_output_encoding_everywhere.py::test_enc_ci_watch_hello_output",
+        ),
+    ),
+    Mutant(
+        name="ci-watch-rcm-decode-strict",
+        path="src/remote_ci_monitor/skills/rcm-ci-connect/templates/rcm_ci_watch.py",
+        old='                errors="replace",  # mutcheck: ci-watch-rcm-decode-strict\n',
+        new="",
+        tests=("tests/test_m17_tool_output_encoding_everywhere.py::test_enc_ci_watch_rcm_output",),
+    ),
+    Mutant(
+        name="candidate-version-decode-strict",
+        path="src/remote_ci_monitor/skills/rcm-store-connect/templates/rcm_candidate.py",
+        old='            errors="replace",  # mutcheck: candidate-version-decode-strict\n',
+        new="",
+        tests=(
+            "tests/test_m17_tool_output_encoding_everywhere.py::test_enc_rcm_candidate_version_output",
+        ),
+    ),
+    Mutant(
+        name="candidate-check-decode-strict",
+        path="src/remote_ci_monitor/skills/rcm-store-connect/templates/rcm_candidate.py",
+        old='            errors="replace",  # mutcheck: candidate-check-decode-strict\n',
+        new="",
+        tests=(
+            "tests/test_m17_tool_output_encoding_everywhere.py::test_enc_rcm_candidate_check_output",
+        ),
+    ),
 )
 
 

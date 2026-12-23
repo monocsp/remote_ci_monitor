@@ -586,7 +586,13 @@ def rcm_binary() -> str:
 def run_check(candidate: str, repo: str, include: bool = False) -> int:
     rcm = rcm_binary()
     try:
-        ver = subprocess.run([rcm, "--version"], capture_output=True, text=True, check=False)
+        ver = subprocess.run(
+            [rcm, "--version"],
+            capture_output=True,
+            text=True,
+            errors="replace",  # mutcheck: candidate-version-decode-strict
+            check=False,
+        )
         vtext = (ver.stdout or ver.stderr).strip()
         print(f"rcm binary: {rcm} ({vtext or 'version unknown'})")
         got = parse_version(vtext) if include else None
@@ -603,7 +609,13 @@ def run_check(candidate: str, repo: str, include: bool = False) -> int:
             )
             return 1
         argv = [rcm, "check", "--config", candidate, "--server", "http://127.0.0.1:9"]
-        r = subprocess.run(argv + ["--token", "none"], capture_output=True, text=True, check=False)
+        r = subprocess.run(
+            argv + ["--token", "none"],
+            capture_output=True,
+            text=True,
+            errors="replace",  # mutcheck: candidate-check-decode-strict
+            check=False,
+        )
     except OSError as e:
         sys.stdout.flush()
         print(f"cannot run {rcm}: {e} (set RCM=<path to the server's rcm>)", file=sys.stderr)

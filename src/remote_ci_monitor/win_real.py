@@ -644,6 +644,7 @@ def offer_env() -> Any:
                 [program, *argv[1:]],
                 capture_output=True,
                 text=True,
+                errors="replace",  # mutcheck: win-real-offer-run-decode-strict
                 timeout=timeout,
                 check=False,
                 stdin=subprocess.DEVNULL,

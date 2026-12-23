@@ -93,6 +93,7 @@ def default_run(
             argv,
             capture_output=True,
             text=True,
+            errors="replace",  # mutcheck: ssh-offer-run-decode-strict
             timeout=timeout,
             check=False,
             stdin=subprocess.DEVNULL,

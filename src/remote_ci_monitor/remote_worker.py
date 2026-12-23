@@ -1310,6 +1310,7 @@ def ps_start(pid: int) -> str | None:
             ["ps", "-o", "lstart=", "-p", str(pid)],
             capture_output=True,
             text=True,
+            errors="replace",  # mutcheck: remote-worker-ps-decode-strict
             env=env,
             timeout=5,
             check=False,

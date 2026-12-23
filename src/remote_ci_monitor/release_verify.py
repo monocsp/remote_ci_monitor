@@ -121,6 +121,7 @@ def verify_keystore(ctx: VerifyContext) -> VerifyResult:
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
+            errors="replace",  # mutcheck: release-verify-keytool-decode-strict
             timeout=max(ctx.timeout, 15.0),
         )
     except subprocess.TimeoutExpired:

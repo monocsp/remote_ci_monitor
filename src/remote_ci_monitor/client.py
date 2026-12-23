@@ -1715,6 +1715,7 @@ def _git(root: Path, *args: str) -> str | None:
             ["git", "-C", str(root), *args],
             capture_output=True,
             text=True,
+            errors="replace",  # mutcheck: client-git-decode-strict
             timeout=60,
             check=False,
         )

@@ -114,6 +114,7 @@ def _has_vs_build_tools(environ: Mapping[str, str]) -> bool:
             ],
             capture_output=True,
             text=True,
+            errors="replace",  # mutcheck: win-tools-vswhere-decode-strict
             timeout=60,
             check=False,
             cwd=root,  # mutcheck: win-tools-vswhere-from-cwd
