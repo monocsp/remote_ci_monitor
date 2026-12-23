@@ -1676,6 +1676,7 @@ def whoami(srv, token: str) -> dict:
 def test_gl15_whoami_names_the_repositories_each_token_can_go_live_for(gl, monkeypatch):
     gl.cfg.presets = (parse_preset(golive_preset("other-golive", "other")), *gl.cfg.presets)
     gl.cfg.repos = (*gl.cfg.repos, repo_with_golive("other", gl.url, "other-golive"))
+    both = gl.cfg.repos
     gl.tokens["macbook2"] = gl.store.add_token("macbook2", now=NOW, kind="client")
     gl.store.grant_release("macbook2", "ghost", url_hash(gl.url), NOW)
     parent_sha = gl.store.token_row("boss").sha256
@@ -1702,11 +1703,17 @@ def test_gl15_whoami_names_the_repositories_each_token_can_go_live_for(gl, monke
     assert whoami(gl, "boss")["release"] == ["other"]
     assert whoami(gl, "macbook")["release"] == []
 
+    # `list_tokens` 를 읽지 않는다(결정 821). 답이 `[]` 가 아닌 설정으로 되돌려 둬야 이 단언이
+    # 빨개질 수 있다 — 읽으면 그 예외가 `release` 를 빈 배열로 만들고 `last_error` 를 채운다
+    gl.cfg.repos = both
+    gl.app._last_error = None
+
     def boom(*a, **k):
         raise RuntimeError("list_tokens must not be read")
 
     monkeypatch.setattr(Store, "list_tokens", boom)
-    assert whoami(gl, "macbook")["release"] == []
+    assert whoami(gl, "macbook")["release"] == ["app"]
+    assert gl.app._last_error is None
 
 
 def test_gl15_whoami_answers_200_with_an_empty_release_when_the_rights_cannot_be_read(
