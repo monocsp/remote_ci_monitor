@@ -6521,6 +6521,13 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     return doctor.main(args, ctx)
 
 
+#: `rcm token grant` 가 `already granted` 로 끝날 때 덧붙이는 줄(P5 GAP 1)
+GRANT_RELOAD_LINE = (
+    "if the server still refuses a release for this token, it has not re-read a changed "
+    "config: run rcm reload on the server"
+)
+
+
 def _golive_repo(cfg, name: str) -> tuple[Any, str | None]:
     """`rcm token grant` · `add --release` 가 받는 저장소(M19 §4.8 · 결정 795 · 808) — (저장소, 거절
     글). 설정의 `[[repos]]` 에 있고 릴리스 프로파일의 golive 역할이 그 저장소의 프리셋이어야 한다.
@@ -6689,6 +6696,11 @@ def cmd_token(args: argparse.Namespace) -> int:
                     "(its url changed since the last grant)",
                 }[done]
             )
+            if done == "already":  # mutcheck: m19-cli-already-without-reload-line
+                # CLI 는 서버가 읽어 둔 url 을 모른다(오프라인 명령). 디스크의 url 만 바꾸고
+                # reload 하지 않았으면 서버는 이 grant 를 계속 거절하고 다시 돌려도 여기로 온다
+                # — 그 고리를 끊는 한 줄(P5 GAP 1). 종료 코드는 0 그대로다
+                _info(GRANT_RELOAD_LINE)
             return 0
         if args.token_command == "revoke-grant":
             # 설정에서 사라진 저장소의 grant 도 거둘 수 있다 — 저장소는 보지 않는다(결정 795)

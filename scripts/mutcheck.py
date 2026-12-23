@@ -160,6 +160,7 @@ cargo 의 대상 폴더(`CARGO_TARGET_DIR`)는 동시에 도는 자리(`-j` 의 
      `m5s-golive-release-without-admin` · `pair-replace-two-statements`
      + PR B 의 `m19-cli-missing-can-release-is-true`: plan 답에 `can_release` 가 없으면 CLI 가
      참으로 읽음
+     + PR B 가장자리 점검의 `m19-cli-already-without-reload-line` 과 그 뒤의 빈틈 변이
   M5o A — `m5o-*` 셋: 합류자 이름 검사 제거 · 업로드 중 치움 · 취소를 닫는 길이 새 잡 번호를
      잊음 (`docs/m5o-workplan.md` §7.2 · `docs/m5o-test-scenarios-a.md`)
   M5o B — `failure-summary-remote-old-text`(원격 finish 만 옛 `exit 1`) ·
@@ -33657,6 +33658,19 @@ MUTANTS = (
         tests=(
             "tests/test_token_grant_cli_m19.py::"
             "test_gl17_an_old_server_gives_null_and_the_plan_reads_as_before",
+        ),
+    ),
+    # ── M19 PR B — 가장자리 점검(P5)에서 닫은 빈틈 ──
+    Mutant(
+        # `already granted` 뒤에 reload 를 말하는 줄이 없다 — 디스크의 url 만 바꾼 사용자가
+        # 거절과 `already granted` 사이를 맴돈다(P5 GAP 1)
+        name="m19-cli-already-without-reload-line",
+        path="src/remote_ci_monitor/cli.py",
+        old='            if done == "already":  # mutcheck: m19-cli-already-without-reload-line\n',
+        new="            if False:\n",
+        tests=(
+            "tests/test_token_grant_cli_m19.py::"
+            "test_gap1_already_granted_after_an_unreloaded_url_change_says_to_reload",
         ),
     ),
 )
