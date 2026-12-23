@@ -425,6 +425,24 @@ def test_gl46_a_running_job_is_left_and_named(st):
     assert row_of(st, running)["cancel_requested_at"] is None
 
 
+def test_gl46_revoking_a_grant_leaves_the_same_holders_admin_booked_job(st):
+    """GL46 의 `via` 거르기(P3 2라운드) — 한 holder 가 admin 출처 잡과 grant 출처 잡을 함께 가져도
+    grant 를 거두면 grant 출처 잡만 닫는다. admin 출처 잡은 그 토큰의 폐기가 닫는다(결정 794)."""
+    st.add_token("macbook", now=T0)
+    st.grant_release("macbook", "app", url_hash(APP_URL), T0)
+    by_grant = make_job(st, "macbook", auth=grant_auth("macbook"))
+    by_admin = make_job(st, "macbook", auth=grant_auth("macbook", via="admin"), build_name="1.0.2")
+
+    done = st.revoke_release_grant("macbook", "app", T0)
+
+    assert done.cancelled == (by_grant,) and done.running == ()
+    assert (row_of(st, by_admin)["state"], row_of(st, by_admin)["cancelled_by"]) == (
+        "scheduled",
+        None,
+    )
+    assert mailbox(st) == {box(by_grant)}
+
+
 def test_revoke_grant_of_a_grant_that_is_not_there_writes_nothing(st):
     from remote_ci_monitor.store import GrantNotFound
 
