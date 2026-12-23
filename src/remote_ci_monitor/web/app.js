@@ -5900,6 +5900,8 @@
     // `hereFor` 는 그 답을 받은 토큰, `hereAsk` 는 날고 있는 물음, `herePrev` 는 직전 상태 문서의 워커 집합 열쇠와
     // 직전 물음이 네트워크 오류였는지. `bootGate` 는 첫 답(또는 시한)이 올 때까지 첫 렌더를 미룬다.
     here: undefined, hereFor: undefined, hereAsk: null, hereSeq: 0, herePrev: { sig: null, errored: false }, verifySeq: 0,
+    // `verifyFor` 는 마지막으로 시작한 토큰 확인(whoami)의 토큰. 401 은 그 토큰의 확인만 낡은 답으로 만든다(M19)
+    verifyFor: null,
     showOthers: false, bootGate: true,
     // 워커 절(M12 PR3): 펼친 카드(이름별, `rcm.board`) · 폰 폭인가 · 직전 그림 · 직전 끊김 집합(알림은 전이만)
     boardOpen: Object.create(null), boardNarrow: false, boardHtml: null, boardDown: null,
@@ -6337,9 +6339,14 @@
 
   // ── 토큰 (항목 4 · 29) ──
   function tokenRejected() {
+    var rejected = state.token;   // 부르는 쪽은 모두 그 요청의 토큰이 지금 토큰인지 먼저 본다
     state.tokenBad = true; state.me = null; state.admin = false; state.token = null; state.routing = null; lsSet("rcm.token", null); lsSet("rcm.token_via", null);
     state.release = null;
-    state.verifySeq++;   // 날고 있는 확인의 늦은 200 이 방금 잊은 토큰과 그 권한을 되살리지 못하게 한다 — mutcheck: m19-web-401-keeps-late-whoami
+    // 버리는 것은 거절된 그 토큰의 확인뿐이다. 토큰 창이 옛 토큰을 둔 채 새로 친 토큰을 확인하는 동안 옛 토큰의
+    // 401 이 와도 새 토큰의 200 은 저장되고 창이 닫힌다(M19 빈틈 재확인 1)
+    if (state.verifyFor === rejected) {
+      state.verifySeq++;   // 날고 있는 확인의 늦은 200 이 방금 잊은 토큰과 그 권한을 되살리지 못하게 한다 — mutcheck: m19-web-401-keeps-late-whoami
+    }
     dropTokenAnswer(); refreshComputer(true);
     forgetNearbyWindows();
     renderTokenButton(); render(); if (state.view === "store") renderStore();
@@ -6379,6 +6386,7 @@
     // 확인은 겹칠 수 있다(다른 탭의 토큰 · 붙여 넣은 링크 · 늦은 응답). 더 늦게 시작한 확인이 이기고, 먼저 시작한
     // 확인의 늦은 답은 방금 받은 토큰을 지우거나 되돌리지 못한다(M12 §4.1.4)
     var seq = ++state.verifySeq;
+    state.verifyFor = tok;   // 401 이 어느 토큰의 확인을 버릴지 가른다(`tokenRejected`)
     var stale = function () { return seq !== state.verifySeq; };   // mutcheck: here-late-whoami-undoes-token
     return fetch("/api/whoami", { headers: headers, cache: "no-store" }).then(function (r) {
       if (r.status === 401 || r.status === 403) return { bad: true };
